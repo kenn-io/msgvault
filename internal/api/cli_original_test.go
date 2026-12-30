@@ -11,8 +11,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -77,7 +79,7 @@ func (f *cliOriginalFixture) get(t *testing.T, target string) *httptest.Response
 func requireErrorCode(t *testing.T, w *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	require.Equal(t, status, w.Code, "status for body %s", w.Body.String())
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 	assert.Equal(t, code, resp.Error)
 }
@@ -120,7 +122,7 @@ func TestHandleCLIMessageOriginal(t *testing.T) {
 	must.NoError(err)
 	w := f.get(t, "/api/v1/cli/message/original?source_message_id=provider-original")
 	must.Equal(http.StatusConflict, w.Code)
-	var ambiguous ErrorResponse
+	var ambiguous apiwire.ErrorResponse
 	must.NoError(json.NewDecoder(w.Body).Decode(&ambiguous))
 	checks.Equal("message_ambiguous", ambiguous.Error)
 	checks.Contains(ambiguous.Message, "owner@example.com")
@@ -145,7 +147,7 @@ func TestHandleCLIMessageOriginalByteLimit(t *testing.T) {
 
 func TestHandleCLIMessageOriginalUnsupportedBackend(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	engine, err := query.NewDuckDBEngine(t.Context(), "", "", nil)
+	engine, err := analytics.Open(t.Context(), "", "", nil, fixtureEngineOptions)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
 	srv := NewServerWithOptions(ServerOptions{

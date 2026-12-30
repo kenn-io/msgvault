@@ -2,51 +2,66 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 )
 
-func runAggregateListCommand(
-	cmd *cobra.Command,
-	view query.ViewType,
-	emptyMessage string,
-	keyHeader string,
-	errorLabel string,
-) error {
-	opts, err := parseCommonFlags()
-	if err != nil {
+// aggregateList is one page of ranked rows. hint receives a note, after the
+// rows, when more exist beyond the limit. It is nil otherwise.
+type aggregateList struct {
+	rows []query.AggregateRow
+	hint io.Writer
+}
+
+// bindAggregateList adds the shared list flags and prints one aggregate view.
+func bindAggregateList(cmd *cobra.Command, view query.ViewType, emptyMessage, keyHeader, label string) {
+	addCommonAggregateFlags(cmd)
+	withHint := func(list aggregateList, err error) error {
+		if list.hint != nil {
+			_, _ = fmt.Fprintf(list.hint, "Hint: more %ss exist; raise -n\n", label)
+		}
 		return err
+	}
+	clioutput.BindResult(cmd, func(cmd *cobra.Command, _ []string) (aggregateList, error) {
+		return loadAggregateList(cmd, view, label)
+	}, func(w io.Writer, list aggregateList) error {
+		// An empty result is an empty array, never prose.
+		return withHint(list, outputAggregateJSON(w, list.rows))
+	}, func(w io.Writer, list aggregateList) error {
+		if len(list.rows) == 0 {
+			_, err := fmt.Fprintln(w, emptyMessage)
+			return withHint(list, err)
+		}
+		outputAggregateTable(w, list.rows, keyHeader)
+		return withHint(list, nil)
+	})
+}
+
+func loadAggregateList(cmd *cobra.Command, view query.ViewType, label string) (aggregateList, error) {
+	opts, err := parseCommonFlags(cmd)
+	if err != nil {
+		return aggregateList{}, err
 	}
 
 	engine, cleanup, err := openAggregateQueryEngine(cmd)
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return aggregateList{}, fmt.Errorf("open store: %w", err)
 	}
 	defer cleanup()
 
-	results, err := engine.Aggregate(cmd.Context(), view, opts)
+	rows, err := engine.Aggregate(cmd.Context(), view, opts)
 	if err != nil {
-		return query.HintRepairEncoding(fmt.Errorf("aggregate by %s: %w", errorLabel, err))
+		return aggregateList{}, query.HintRepairEncoding(fmt.Errorf("aggregate by %s: %w", label, err))
 	}
-
-	if len(results) > 0 && results[0].TotalUnique > int64(opts.Limit) {
-		defer func() {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Hint: more %ss exist; raise -n\n", errorLabel)
-		}()
+	list := aggregateList{rows: rows}
+	if len(rows) > 0 && rows[0].TotalUnique > int64(opts.Limit) {
+		list.hint = cmd.ErrOrStderr()
 	}
-	// JSON mode must stay machine-parseable even with zero results:
-	// emit an empty array, never prose.
-	if aggJSON {
-		return outputAggregateJSON(results)
-	}
-	if len(results) == 0 {
-		fmt.Println(emptyMessage)
-		return nil
-	}
-	outputAggregateTable(results, keyHeader)
-	return nil
+	return list, nil
 }
 
 func openAggregateQueryEngine(cmd *cobra.Command) (query.Engine, func(), error) {

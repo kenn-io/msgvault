@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/fileutil"
 )
 
 // DiscoveryError reports failed filesystem reads. Discovery may still return
@@ -18,7 +20,7 @@ type DiscoveryError struct {
 func (e *DiscoveryError) Error() string {
 	message := "emlx discover: " + errors.Join(e.Errors...).Error()
 	if errors.Is(e, os.ErrPermission) {
-		message += "; on macOS, check Full Disk Access for the process running the import (including the daemon), then restart the daemon from that context"
+		message += "; " + fileutil.FullDiskAccessHint
 	}
 	return message
 }
@@ -360,7 +362,7 @@ func isDigitDir(name string) bool {
 }
 
 func isEmlxFile(name string) bool {
-	return strings.HasSuffix(strings.ToLower(name), ".emlx")
+	return !isFinderMetadata(name) && strings.HasSuffix(strings.ToLower(name), ".emlx")
 }
 
 // IsPartial reports whether name (or path) is a *.partial.emlx file.

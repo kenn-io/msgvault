@@ -192,6 +192,16 @@ func TestAssembleRanksAndEnforcesExclusions(t *testing.T) {
 	require.NotNil(t, card.Meetings.LastInvitedAt)
 }
 
+func TestRenderMarkdownStripsDirectionOverrideFromMeetingTitle(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	card := Assemble(Inputs{
+		CollectedAt: now,
+		Meetings:    []Meeting{{Ref: "evt:12@20260615T110000Z", Start: now.Add(-time.Hour), Title: "Team \u202esync", Invited: true}},
+	}, Options{AsOf: now, MaxItems: 3, Format: FormatMarkdown})
+
+	assert.Contains(t, RenderMarkdown(card), "Team sync")
+}
+
 func TestRenderMarkdownEscapesUntrustedContentAndRespectsBudget(t *testing.T) {
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	card := Assemble(Inputs{
@@ -530,4 +540,29 @@ func TestChannelEnumsSlashKataPreCapMeetingsAndFactsTruncated(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPendingActionConditionAndDueText(t *testing.T) {
+	const ending = "send the documents by Friday"
+	text := strings.Repeat("x", 199-len(ending)) + " " + ending + " only after written approval from the owner"
+	for _, due := range []string{"next Friday", "before the launch meeting", strings.Repeat("a", 249) + " Friday"} {
+		card := Assemble(Inputs{CollectedAt: time.Now(), Actions: []Action{{MessageID: 1, Status: "pending", Text: text, DueDate: due}}}, Options{})
+		require.Len(t, card.Items, 1)
+		assert.False(t, card.Items[0].Overdue)
+		assert.Contains(t, card.Items[0].UntrustedText.Text, text)
+		assert.Contains(t, card.Items[0].UntrustedText.Text, due)
+		md := RenderMarkdown(card)
+		assert.Contains(t, md, text)
+		assert.Contains(t, md, due)
+	}
+}
+
+func TestLongPendingActionFitsSmallCard(t *testing.T) {
+	action := Action{MessageID: 1, Status: "pending", Text: "Send " + strings.Repeat("é", 1500)}
+	card := Assemble(Inputs{CollectedAt: time.Now(), Actions: []Action{action}}, Options{})
+	card, _ = Budget(card, FormatJSON, 2048)
+	require.Len(t, card.Items, 1)
+	assert.True(t, strings.HasPrefix(card.Items[0].UntrustedText.Text, "Send "))
+	assert.True(t, strings.HasSuffix(card.Items[0].UntrustedText.Text, "..."))
+	assert.Contains(t, RenderMarkdown(card), card.Items[0].UntrustedText.Text)
 }

@@ -1,6 +1,7 @@
 package gcal
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"io"
@@ -16,8 +17,34 @@ import (
 )
 
 func TestEventControlWire(t *testing.T) {
-	for _, operation := range []string{"create", "patch", "delete", "move", "freebusy"} {
-		t.Run(operation, func(t *testing.T) {
+	start, err := time.Parse(time.RFC3339, "2026-10-12T09:00:00+02:00")
+	require.NoError(t, err)
+	timed := EventInput{
+		Start: &EventDateTime{DateTime: start, TimeZone: "Europe/Berlin"},
+		End:   &EventDateTime{DateTime: start.Add(30 * time.Minute), TimeZone: "Europe/Berlin"},
+	}
+	allDay := EventInput{
+		Start: &EventDateTime{Date: "2026-10-12"},
+		End:   &EventDateTime{Date: "2026-10-13"},
+	}
+	empty := ""
+	attendees := []Attendee{}
+	for _, tc := range []struct {
+		operation string
+		name      string
+		patch     EventInput
+		want      string
+	}{
+		{operation: "create"},
+		{"patch", "patch", EventInput{Summary: &empty, Attendees: &attendees}, `{"summary":"","attendees":[]}`},
+		{"patch", "patch to timed", timed, `{"start":{"date":null,"dateTime":"2026-10-12T09:00:00+02:00","timeZone":"Europe/Berlin"},"end":{"date":null,"dateTime":"2026-10-12T09:30:00+02:00","timeZone":"Europe/Berlin"}}`},
+		{"patch", "patch to all day", allDay, `{"start":{"date":"2026-10-12","dateTime":null},"end":{"date":"2026-10-13","dateTime":null}}`},
+		{operation: "delete"},
+		{operation: "move"},
+		{operation: "freebusy"},
+	} {
+		operation := tc.operation
+		t.Run(cmp.Or(tc.name, operation), func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 			calls := 0
@@ -54,16 +81,11 @@ func TestEventControlWire(t *testing.T) {
 					assert.NotContains(t, body, "organizer")
 				case "patch":
 					assert.Equal(t, http.MethodPatch, r.Method)
+					assert.Equal(t, "/calendars/shared@example.com/events/event1", r.URL.Path)
 					assert.Equal(t, `"v1"`, r.Header.Get("If-Match"))
-					var body map[string]any
-					if !assertions.NoError(json.UnmarshalRead(r.Body, &body)) {
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-					assert.IsType(t, "", body["summary"])
-					assert.Empty(t, body["summary"])
-					assert.Equal(t, []any{}, body["attendees"])
-					assert.NotContains(t, body, "start")
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err)
+					assert.JSONEq(t, tc.want, string(body))
 				case "delete":
 					assert.Equal(t, http.MethodDelete, r.Method)
 					w.WriteHeader(http.StatusNoContent)
@@ -83,9 +105,7 @@ func TestEventControlWire(t *testing.T) {
 			case "create":
 				_, err = client.InsertEvent(t.Context(), "shared@example.com", EventInput{Summary: &title}, opts)
 			case "patch":
-				empty := ""
-				attendees := []Attendee{}
-				_, err = client.PatchEvent(t.Context(), "shared@example.com", "event1", EventInput{Summary: &empty, Attendees: &attendees}, opts)
+				_, err = client.PatchEvent(t.Context(), "shared@example.com", "event1", tc.patch, opts)
 			case "delete":
 				err = client.DeleteEvent(t.Context(), "shared@example.com", "event1", opts)
 			case "move":

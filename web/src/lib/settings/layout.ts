@@ -24,7 +24,7 @@ export interface Block {
 
 /** The settings each category shows up front. Everything else it owns lands in Advanced. */
 export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
-  browser: [{ rows: [['web.theme', 'web.density'], 'web.default_search_mode'] }],
+  browser: [{ rows: ['web.default_search_mode'] }],
   search: [
     { rows: ['vector.enabled'] },
     {
@@ -62,6 +62,7 @@ export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
     },
     {
       title: 'Task service',
+      description: 'For services other than Kata.',
       rows: [
         'integrations.tasks.enabled',
         ['integrations.tasks.endpoint', 'integrations.tasks.default_project'],
@@ -89,6 +90,7 @@ export const LABELS: Readonly<Record<string, string>> = {
   'slack.max_media_mb': 'Slack maximum size (MiB)',
   'discord.max_media_mb': 'Discord maximum size (MiB)',
   'teams.max_media_mb': 'Teams maximum size (MiB)',
+  'telegram.max_media_mb': 'Telegram maximum size (MiB)',
   'vector.embeddings.endpoint': 'Endpoint',
   'vector.embeddings.model': 'Model',
   'vector.embeddings.api_key': 'API key',

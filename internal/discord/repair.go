@@ -77,7 +77,8 @@ func (imp *Importer) repairMessage(ctx context.Context,
 		return
 	}
 
-	mapped, err := mapMessage(&message, item.ConversationID, sourceID)
+	// Repair keeps the stored body, so it needs no channel names.
+	mapped, err := mapMessage(&message, item.ConversationID, sourceID, nil)
 	if err != nil {
 		sum.Errors++
 		return
@@ -88,8 +89,8 @@ func (imp *Importer) repairMessage(ctx context.Context,
 	}
 
 	attachmentMetadata := make(map[string]string, len(mapped.Attachments))
-	if message.Flags&discordVoiceMessageFlag != 0 {
-		for _, attachment := range mapped.Attachments {
+	for _, attachment := range mapped.Attachments {
+		if attachment.Metadata != "" {
 			attachmentMetadata[attachment.SourceAttachmentID] = attachment.Metadata
 		}
 	}

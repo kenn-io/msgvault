@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -143,9 +144,10 @@ func TestArchiveBoundsNetworkRequestsByCountAndBytes(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		urls, size, want int
+		wantAfterEdit    int
 	}{
-		{"count", 65, 16, 64},
-		{"bytes", 5, 10 << 20, 3},
+		{"count", 65, 16, 64, 1},
+		{"bytes", 5, 10 << 20, 3, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -180,6 +182,15 @@ func TestArchiveBoundsNetworkRequestsByCountAndBytes(t *testing.T) {
 			assert.Equal(tc.want, result.Downloaded)
 			assert.Equal(int64(tc.want), requests.Load())
 			assert.NotEmpty(result.Errors)
+			assert.False(result.Retry, "another attempt meets the same limit")
+
+			result = f.Archive(t.Context(), st, t.TempDir(), id, body.String())
+			assert.Equal(tc.want, result.Reused)
+			assert.Zero(result.Downloaded, "attempts must not add up to more than the limit")
+			assert.Equal(int64(tc.want), requests.Load())
+
+			result = f.Archive(t.Context(), st, t.TempDir(), id, `<img src="http://images.example/edited">`)
+			assert.Equal(tc.wantAfterEdit, result.Downloaded, "images of the earlier text are kept and use up the size limit")
 		})
 	}
 }
@@ -324,4 +335,47 @@ func TestArchiveRecordsSavedImagesWhenCancelledAfterSave(t *testing.T) {
 	var count int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT attachment_count FROM messages WHERE id = ?`), id).Scan(&count))
 	assert.Equal(1, count, "the saved image must be counted")
+}
+
+func TestArchiveTellsTemporaryFailuresFromFinalOnes(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("eml", "user@example.com")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), src.ID, "thread", "Images")
+	require.NoError(t, err)
+	id, err := st.PersistMessage(&store.MessagePersistData{Message: &store.Message{SourceID: src.ID, SourceMessageID: "message", ConversationID: conv, MessageType: "email"}})
+	require.NoError(t, err)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/text":
+			w.Header().Set("Content-Type", "text/html")
+		case "/fake":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("not an image"))
+		default:
+			status, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+			assert.NoError(t, err)
+			w.WriteHeader(status)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	f := NewFetcher()
+	f.LookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "private.example" {
+			return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	f.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+	}
+	for target, retry := range map[string]bool{
+		"images.example/404": false, "images.example/403": false, "images.example/text": false,
+		"images.example/fake": false, "private.example/x": false, "127.0.0.1/x": false,
+		"images.example/429": true, "images.example/503": true, "images.example/408": true,
+	} {
+		result := f.Archive(t.Context(), st, t.TempDir(), id, `<img src="http://`+target+`">`)
+		assert.Len(t, result.Errors, 1, target)
+		assert.Equal(t, retry, result.Retry, target)
+	}
 }

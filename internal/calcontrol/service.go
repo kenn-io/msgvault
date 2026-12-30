@@ -244,12 +244,42 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 	}
 	input := r.Event
 	var existing *gcal.Event
+	var selected gcal.Event
 	if r.Action != actionCreate {
 		existing, err = s.Client.GetEvent(ctx, cal.ID, r.EventID)
 		if err != nil {
 			return nil, fmt.Errorf("read event: %w", err)
 		}
-		existing, err = s.selectScope(ctx, cal, *existing, r)
+		selected = *existing
+		existing, err = s.selectScope(ctx, cal, selected, r)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// Check guest permissions before validating times. Validation compares the
+	// request with event dates that the caller may lack permission to read.
+	invite := updates != "none" || (input.Attendees != nil) || len(r.AddAttendees) > 0 || r.Action == "respond"
+	// Deleting, moving, or editing invited events can change invitation state
+	// even when email notifications are suppressed with sendUpdates=none.
+	if existing != nil && hasGuestAttendee(existing.Attendees) {
+		invite = true
+	}
+	// A change to a whole series can also reach single occurrences that were
+	// edited to have guests of their own. The lookup is needed only when those
+	// guests would decide the outcome.
+	if !invite && existing != nil && len(existing.Recurrence) > 0 && r.Scope == "all" &&
+		s.authorize(cal.ID, account, true, true, grant) != nil {
+		if invite, err = s.occurrencesHaveGuests(ctx, cal.ID, existing.ID); err != nil {
+			return nil, err
+		}
+	}
+	if invite {
+		if err := s.authorize(cal.ID, account, true, true, grant); err != nil {
+			return nil, err
+		}
+	}
+	if r.Action == actionUpdate && r.Scope == "all" {
+		input, err = s.seriesPatch(ctx, cal, *existing, selected, r)
 		if err != nil {
 			return nil, err
 		}
@@ -263,7 +293,7 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 		}
 		if len(recurrence) > 0 && r.Scope != scopeFuture {
 			// Google requires an explicit expansion time zone for timed series.
-			// Use the target calendar's zone when no event zone was supplied.
+			// Keep the series zone when an update supplies only an offset.
 			for _, bounds := range []struct {
 				target **gcal.EventDateTime
 				prior  gcal.EventDateTime
@@ -275,25 +305,11 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 				if value.IsZero() || value.IsAllDay() {
 					continue
 				}
-				if value.TimeZone == "" {
-					value.TimeZone = cal.TimeZone
+				*bounds.target, err = recurrenceTimeZone(&value, bounds.prior.TimeZone, cal.TimeZone)
+				if err != nil {
+					return nil, err
 				}
-				if value.TimeZone == "" {
-					return nil, invalid("timed recurrence requires a time zone on the event or target calendar")
-				}
-				*bounds.target = &value
 			}
-		}
-	}
-	invite := updates != "none" || (input.Attendees != nil) || len(r.AddAttendees) > 0 || r.Action == "respond"
-	// Deleting, moving, or editing invited events can change invitation state
-	// even when email notifications are suppressed with sendUpdates=none.
-	if existing != nil && hasGuestAttendee(existing.Attendees) {
-		invite = true
-	}
-	if invite {
-		if err := s.authorize(cal.ID, account, true, true, grant); err != nil {
-			return nil, err
 		}
 	}
 	if r.Action == actionUpdate && len(r.AddAttendees) > 0 {
@@ -398,10 +414,7 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 		return nil, ErrPlanChanged
 	}
 	result.Plan = redactPlannedWrites(plan, r, account, grant)
-	if r.DryRun {
-		return result, nil
-	}
-	if s.AcquireWrite != nil {
+	if !r.DryRun && s.AcquireWrite != nil {
 		release, err := s.AcquireWrite(ctx)
 		if err != nil {
 			return nil, err
@@ -421,6 +434,9 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 		if err := s.ValidateWritableSources(ctx, calendarIDs); err != nil {
 			return nil, err
 		}
+	}
+	if r.DryRun {
+		return result, nil
 	}
 	opts := gcal.MutationOptions{SendUpdates: updates}
 	if existing != nil {
@@ -713,6 +729,11 @@ func (s *Service) availability(ctx context.Context, r Request, grant *agentgrant
 		if !slices.ContainsFunc(items, func(item gcal.FreeBusyItem) bool { return item.ID == target.ID }) {
 			items = append(items, gcal.FreeBusyItem{ID: target.ID})
 		}
+	}
+	// Google merges overlapping events in one calendar into one busy period,
+	// so a single calendar would always look free of conflicts.
+	if r.Action == "conflicts" && len(items) < 2 {
+		return nil, invalid("conflicts needs at least two different calendars; overlaps within one calendar are not detected")
 	}
 	busy, err := s.Client.FreeBusy(ctx, gcal.FreeBusyRequest{TimeMin: r.TimeMin, TimeMax: r.TimeMax, TimeZone: r.TimeZone, Items: items})
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -44,6 +45,14 @@ type ImportJobSummary struct {
 	Errors    int64 `json:"errors"`
 }
 
+func (s *ImportJobSummary) add(processed, added, updated, failures int64) {
+	s.Processed += processed
+	s.Added += added
+	s.Updated += updated
+	s.Skipped += max(0, processed-added-updated)
+	s.Errors += failures
+}
+
 type ImportJobResponse struct {
 	JobID      string            `json:"job_id"`
 	Account    string            `json:"account"`
@@ -65,22 +74,22 @@ type importJobStore interface {
 	GetSyncOperation(operationID string) (*store.SyncOperation, error)
 }
 
-func (s *Server) registerImportJobRoutes(api huma.API) {
+func registerImportJobRoutes(api huma.API) {
 	createOp := rawAPIV1Operation("createImportJob", http.MethodPost, "/imports", "Start a bounded historical import")
-	createOp.RequestBody = jsonRequestBodyFor[ImportJobRequest](api)
-	createOp.Responses = jsonResponsesFor[ImportJobResponse](api, http.StatusAccepted)
-	addErrorResponses(api, createOp.Responses,
+	createOp.RequestBody = apiwire.JSONRequestBodyFor[ImportJobRequest](api)
+	createOp.Responses = apiwire.JSONResponsesFor[ImportJobResponse](api, http.StatusAccepted)
+	apiwire.AddErrorResponses(api, createOp.Responses,
 		http.StatusBadRequest, http.StatusConflict, http.StatusNotFound,
 		http.StatusRequestEntityTooLarge, http.StatusUnauthorized,
 		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity,
 		http.StatusInternalServerError, http.StatusServiceUnavailable,
 	)
-	registerRawHumaRoute(api, createOp, s.handleCreateImportJob)
+	apiwire.RegisterRawRoute(api, createOp, withServer((*Server).handleCreateImportJob))
 
 	getOp := rawAPIV1Operation("getImportJob", http.MethodGet, "/imports/{job_id}", "Get historical import status")
-	getOp.Responses = jsonResponsesFor[ImportJobResponse](api)
-	addErrorResponses(api, getOp.Responses, http.StatusNotFound, http.StatusUnauthorized)
-	registerRawHumaRoute(api, getOp, s.handleGetImportJob)
+	getOp.Responses = apiwire.JSONResponsesFor[ImportJobResponse](api)
+	apiwire.AddErrorResponses(api, getOp.Responses, http.StatusNotFound, http.StatusUnauthorized)
+	apiwire.RegisterRawRoute(api, getOp, withServer((*Server).handleGetImportJob))
 }
 
 func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
@@ -91,13 +100,13 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 	runner, runnerOK := s.store.(CLISyncRunner)
 	jobStore, storeOK := s.store.(importJobStore)
 	if !runnerOK || !storeOK {
-		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
 		return
 	}
 	sources, err := jobStore.GetSourcesByIdentifierOrDisplayName(req.Account)
 	if err != nil {
 		s.logger.Error("failed to resolve historical import account", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
 		return
 	}
 	if req.SourceID != 0 {
@@ -112,17 +121,17 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 	source, err := resolveExactImportSource(sources, req.Account)
 	switch {
 	case errors.Is(err, errImportAmbiguousSource):
-		writeError(w, http.StatusConflict, "ambiguous_account", "Import account matches multiple syncable sources")
+		apiwire.WriteError(w, http.StatusConflict, "ambiguous_account", "Import account matches multiple syncable sources")
 		return
 	case errors.Is(err, errImportUnsyncable):
-		writeError(w, http.StatusUnprocessableEntity, "account_not_syncable", "Import account must be a Gmail or IMAP source")
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "account_not_syncable", "Import account must be a Gmail or IMAP source")
 		return
 	case err != nil || source == nil:
-		writeError(w, http.StatusNotFound, "not_found", "Import account not found")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Import account not found")
 		return
 	}
 	if source.SourceType == "imap" && req.Query != "" {
-		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "query is not supported for IMAP imports")
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "query is not supported for IMAP imports")
 		return
 	}
 
@@ -139,13 +148,13 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 	jobID, err := newImportJobID()
 	if err != nil {
 		release()
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to create import job")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to create import job")
 		return
 	}
 	finishIdleWork, idleAcquired := s.idleTracker.BeginWorkContext(r.Context())
 	if !idleAcquired {
 		release()
-		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
 		return
 	}
 	runReq := CLISyncRequest{
@@ -158,7 +167,7 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 		s.importMu.Unlock()
 		finishIdleWork()
 		release()
-		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
 		return
 	}
 	s.importWG.Add(1)
@@ -169,17 +178,29 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 		finishIdleWork()
 		release()
 		if errors.Is(err, store.ErrSyncAlreadyActive) {
-			writeError(w, http.StatusConflict, "sync_already_active", "Import account already has an active sync")
+			apiwire.WriteError(w, http.StatusConflict, "sync_already_active", "Import account already has an active sync")
 			return
 		}
 		s.logger.Error("failed to persist historical import", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to create import job")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to create import job")
 		return
 	}
 	go func() {
 		defer s.importWG.Done()
 		defer finishIdleWork()
-		defer release()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		if gate, ok := s.operationGate.(LabeledOperationGate); ok {
+			runReq.YieldGate = func() bool {
+				release()
+				var acquired bool
+				release, acquired = gate.BeginLabeledWorkContext(s.importContext, "msgvault historical import")
+				return acquired
+			}
+		}
 		err := runner.RunCLISync(s.importContext, runReq, func(CLISyncEvent) error { return nil })
 		if err != nil {
 			s.logger.Error("historical import failed", "job_id", jobID, "error", err)
@@ -188,16 +209,16 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 
 	response, err := importJobResponse(jobStore, op)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to read import job")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to read import job")
 		return
 	}
-	writeJSON(w, http.StatusAccepted, response)
+	apiwire.WriteJSON(w, http.StatusAccepted, response)
 }
 
 func decodeImportJobRequest(w http.ResponseWriter, r *http.Request) (ImportJobRequest, bool) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != applicationJSONMediaType {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+	if err != nil || mediaType != apiwire.JSONMediaType {
+		apiwire.WriteError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
 		return ImportJobRequest{}, false
 	}
 	var req ImportJobRequest
@@ -205,18 +226,18 @@ func decodeImportJobRequest(w http.ResponseWriter, r *http.Request) (ImportJobRe
 
 	if err := json.UnmarshalDecode(decoder, &req); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Import request exceeds 16 KiB")
+			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Import request exceeds 16 KiB")
 			return ImportJobRequest{}, false
 		}
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid import request JSON")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid import request JSON")
 		return ImportJobRequest{}, false
 	}
-	if !requireSingleJSONValue(w, decoder, "bad_request") {
+	if !apiwire.RequireSingleJSONValue(w, decoder, "bad_request") {
 		return ImportJobRequest{}, false
 	}
 	req.Account = strings.TrimSpace(req.Account)
 	if validationErr := validateImportJobRequest(req); validationErr != "" {
-		writeError(w, http.StatusUnprocessableEntity, "validation_failed", validationErr)
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", validationErr)
 		return ImportJobRequest{}, false
 	}
 	return req, true
@@ -225,24 +246,24 @@ func decodeImportJobRequest(w http.ResponseWriter, r *http.Request) (ImportJobRe
 func (s *Server) handleGetImportJob(w http.ResponseWriter, r *http.Request) {
 	jobStore, ok := s.store.(importJobStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
 		return
 	}
 	op, err := jobStore.GetSyncOperation(r.PathValue("job_id"))
 	if errors.Is(err, store.ErrSyncRunNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "Import job not found")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Import job not found")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to read import job")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to read import job")
 		return
 	}
 	response, err := importJobResponse(jobStore, op)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to read import job")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to read import job")
 		return
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (ImportJobResponse, error) {
@@ -261,15 +282,27 @@ func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (Import
 		startedAt := op.StartedAt.Time.UTC()
 		response.StartedAt = &startedAt
 	}
-	var summary ImportJobSummary
+	var summary, scan ImportJobSummary
+	var resuming bool
 	for _, run := range op.Runs {
-		processed, added, skipped := importRunCounts(run)
-		summary.Processed += processed
-		summary.Added += added
-		summary.Updated += run.MessagesUpdated
-		summary.Skipped += skipped
-		summary.Errors += run.ErrorsCount
+		switch {
+		case run.SyncType == "incremental" && run.PausedForChange():
+			summary.add(run.MessagesAdded, run.MessagesAdded, 0, 0) // Replay skips saved additions.
+		case run.SyncType == "incremental" || (!resuming && !run.PausedForChange()):
+			summary.add(run.MessagesProcessed, run.MessagesAdded, run.MessagesUpdated, run.ErrorsCount)
+		default:
+			scan.Added = max(scan.Added, run.MessagesAdded)
+			scan.Updated = max(scan.Updated, run.MessagesUpdated)
+			scan.Errors = run.ErrorsCount
+			scan.Processed = max(scan.Processed, run.MessagesProcessed, scan.Added+scan.Updated)
+			resuming = run.PausedForChange()
+			if !resuming {
+				summary.add(scan.Processed, scan.Added, scan.Updated, scan.Errors)
+				scan = ImportJobSummary{}
+			}
+		}
 	}
+	summary.add(scan.Processed, scan.Added, scan.Updated, scan.Errors)
 	response.Processed = summary.Processed
 	response.Added = summary.Added
 	response.Skipped = summary.Skipped
@@ -284,13 +317,6 @@ func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (Import
 		response.Error = "import failed"
 	}
 	return response, nil
-}
-
-func importRunCounts(run *store.SyncRun) (processed, added, skipped int64) {
-	processed = run.MessagesProcessed
-	added = run.MessagesAdded
-	skipped = max(0, processed-added-run.MessagesUpdated)
-	return processed, added, skipped
 }
 
 func newImportJobID() (string, error) {

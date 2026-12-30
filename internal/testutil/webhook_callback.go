@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,7 +35,7 @@ func NewWebhookCallbackFixture(t *testing.T, publicIP string) WebhookCallbackHoo
 		}
 		if json.Unmarshal(body, &probe) == nil && probe.Type == "verification" {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.MarshalWrite(w, map[string]string{"challenge": probe.Challenge})
+			assert.NoError(t, json.MarshalWrite(w, map[string]string{"challenge": probe.Challenge}))
 			return
 		}
 		w.WriteHeader(http.StatusOK)

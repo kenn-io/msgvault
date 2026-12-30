@@ -65,3 +65,7 @@ func (a *storeAPIAdapter) CommitmentMessagesContext(ctx context.Context, q store
 func (a *storeAPIAdapter) SetCommitmentDecisionContext(ctx context.Context, messageID int64, state string, until *time.Time) (bool, error) {
 	return a.store.SetCommitmentDecisionContext(ctx, messageID, state, until)
 }
+
+func (a *storeAPIAdapter) LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error) {
+	return a.store.LastSourceSyncsContext(ctx)
+}

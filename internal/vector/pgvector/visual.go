@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/filemeta"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
@@ -118,7 +120,7 @@ func (b *VisualBackend) Search(ctx context.Context, request visual.SearchRequest
 		JOIN attachments a ON a.id = vp.representative_attachment_id
 		WHERE vp.generation_id = $1 AND vg.state = 'active' AND vv.dimension = ` + dimension + `
 		  AND vp.state = 'current' AND ` + b.backend.liveMessageWhere("m") + `
-		  AND a.message_id = vp.message_id AND a.attachment_role = 'standalone'`
+		  AND a.message_id = vp.message_id AND ` + dbschema.VisualRoleWhere("a")
 	args := []any{int64(request.GenerationID), vectorLiteral(request.Vector), request.Limit}
 	if request.Person != nil {
 		predicate, personArgs := personscope.MessagePredicate(*request.Person, "m", "c")
@@ -137,10 +139,15 @@ func (b *VisualBackend) Search(ctx context.Context, request visual.SearchRequest
 		args = append(args, request.MessageID)
 	}
 	if request.Filename != "" {
-		query += fmt.Sprintf(` AND LOWER(COALESCE(a.filename, '')) LIKE '%%' || LOWER($%d) || '%%'`, len(args)+1)
-		args = append(args, request.Filename)
+		dialect := &store.PostgreSQLDialect{}
+		query += ` AND ` + dialect.FoldExpression("COALESCE(a.filename, '')") + ` LIKE ` +
+			dialect.FoldExpression("$"+strconv.Itoa(len(args)+1)) + ` ESCAPE '\'`
+		args = append(args, "%"+escapeLikeSubject(request.Filename)+"%")
 	}
-	if request.MIMEPrefix != "" {
+	if request.MIMEPrefix == "image/" || request.MIMEPrefix == "video/" {
+		query += " AND " + filemeta.MIMEFamilySQL("a.mime_type", "a.filename") + " = $" + strconv.Itoa(len(args)+1)
+		args = append(args, strings.TrimSuffix(request.MIMEPrefix, "/"))
+	} else if request.MIMEPrefix != "" {
 		query += fmt.Sprintf(` AND LOWER(COALESCE(a.mime_type, '')) LIKE LOWER($%d) || '%%'`, len(args)+1)
 		args = append(args, request.MIMEPrefix)
 	}

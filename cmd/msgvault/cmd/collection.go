@@ -4,9 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"text/tabwriter"
+	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/daemonclient"
 )
@@ -32,14 +33,12 @@ var collectionListCmd = &cobra.Command{
 	Use:   cmdUseList,
 	Short: "List all collections",
 	Args:  cobra.NoArgs,
-	RunE:  runCollectionList,
 }
 
 var collectionShowCmd = &cobra.Command{
 	Use:   "show <name>",
 	Short: "Show collection details",
 	Args:  cobra.ExactArgs(1),
-	RunE:  runCollectionShow,
 }
 
 var collectionAddCmd = &cobra.Command{
@@ -54,6 +53,13 @@ var collectionRemoveCmd = &cobra.Command{
 	Short: "Remove accounts from a collection",
 	Args:  cobra.ExactArgs(1),
 	RunE:  runCollectionRemove,
+}
+
+var collectionRenameCmd = &cobra.Command{
+	Use:   "rename <name> <new-name>",
+	Short: "Rename a collection without changing its members",
+	Args:  cobra.ExactArgs(2),
+	RunE:  runCollectionRename,
 }
 
 var collectionDeleteCmd = &cobra.Command{
@@ -97,53 +103,45 @@ func renderCollectionCreateResult(out io.Writer, result collectionops.MutationRe
 		result.Name, result.SourceCount)
 }
 
-func runCollectionList(cmd *cobra.Command, _ []string) error {
+func runCollectionList(cmd *cobra.Command, _ []string) ([]daemonclient.CLICollection, error) {
 	st, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = st.Close() }()
 
-	collections, err := st.GetCLICollections(cmd.Context())
-	if err != nil {
-		return err
-	}
-	renderCollectionList(cmd.OutOrStdout(), collections)
-	return nil
+	return st.GetCLICollections(cmd.Context())
 }
 
-func renderCollectionList(out io.Writer, collections []daemonclient.CLICollection) {
+func renderCollectionList(out io.Writer, collections []daemonclient.CLICollection) error {
 	if len(collections) == 0 {
-		_, _ = fmt.Fprintln(out, "No collections.")
-		return
+		if _, err := fmt.Fprintln(out, "No collections."); err != nil {
+			return fmt.Errorf("write collections: %w", err)
+		}
+		return nil
 	}
 
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	w := newTableWriter(out)
 	_, _ = fmt.Fprintln(w, "NAME\tSOURCES\tMESSAGES")
 	for _, c := range collections {
 		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\n",
 			c.Name, len(c.SourceIDs),
 			formatCount(c.MessageCount))
 	}
-	_ = w.Flush()
+	return w.Flush()
 }
 
-func runCollectionShow(cmd *cobra.Command, args []string) error {
+func runCollectionShow(cmd *cobra.Command, args []string) (*daemonclient.CLICollection, error) {
 	st, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = st.Close() }()
 
-	coll, err := st.GetCLICollection(cmd.Context(), args[0])
-	if err != nil {
-		return err
-	}
-	renderCollectionShow(cmd.OutOrStdout(), *coll)
-	return nil
+	return st.GetCLICollection(cmd.Context(), args[0])
 }
 
-func renderCollectionShow(out io.Writer, coll daemonclient.CLICollection) {
+func renderCollectionShow(out io.Writer, coll *daemonclient.CLICollection) error {
 	_, _ = fmt.Fprintf(out, "Collection: %s\n", coll.Name)
 	if coll.Description != "" {
 		_, _ = fmt.Fprintf(out, "Description: %s\n", coll.Description)
@@ -167,6 +165,7 @@ func renderCollectionShow(out io.Writer, coll daemonclient.CLICollection) {
 			_, _ = fmt.Fprintf(out, "- %s (id %d)\n", label, src.ID)
 		}
 	}
+	return nil
 }
 
 func runCollectionAdd(cmd *cobra.Command, args []string) error {
@@ -223,6 +222,27 @@ func renderCollectionRemoveResult(out io.Writer, result collectionops.MutationRe
 		result.SourceCount, result.Name)
 }
 
+func runCollectionRename(cmd *cobra.Command, args []string) error {
+	st, _, err := OpenHTTPStore(cmd.Context())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+
+	result, err := st.RenameCLICollection(cmd.Context(), daemonclient.CLICollectionRenameRequest{
+		Name: args[0], NewName: args[1],
+	})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Renamed collection %q to %q.\n",
+		strings.TrimSpace(args[0]), result.Name)
+	if err != nil {
+		return fmt.Errorf("collection renamed to %q, but writing confirmation failed: %w", result.Name, err)
+	}
+	return nil
+}
+
 func runCollectionDelete(cmd *cobra.Command, args []string) error {
 	st, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
@@ -260,7 +280,11 @@ func init() {
 	collectionCmd.AddCommand(collectionShowCmd)
 	collectionCmd.AddCommand(collectionAddCmd)
 	collectionCmd.AddCommand(collectionRemoveCmd)
+	collectionCmd.AddCommand(collectionRenameCmd)
 	collectionCmd.AddCommand(collectionDeleteCmd)
+
+	clioutput.BindResult(collectionListCmd, runCollectionList, clioutput.WriteIndentedJSON, renderCollectionList)
+	clioutput.BindResult(collectionShowCmd, runCollectionShow, clioutput.WriteIndentedJSON, renderCollectionShow)
 
 	collectionCreateCmd.Flags().StringVar(&collectionCreateAccounts,
 		"accounts", "", "Comma-separated account emails or source IDs")

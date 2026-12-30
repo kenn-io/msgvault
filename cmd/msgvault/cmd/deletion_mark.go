@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 )
 
 func newDeletionMarkCommand() *cobra.Command {
@@ -13,8 +14,9 @@ func newDeletionMarkCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mark",
 		Short: "Mark archived messages deleted at their source without purging them",
-		Long: `Mark messages deleted at the source by internal message ID. Search stops
-showing them at once, and 'msgvault gc' purges them later, so many removals
+		Long: `Mark messages deleted at the source by internal message ID. Fast search and
+sender totals update after the next cache refresh.
+'msgvault gc' purges marked messages later, so many removals
 share one database compaction. --undo clears the mark. The command changes
 nothing unless every ID names an archived message, and it never contacts
 message providers. Note that re-syncing live sources whose sync restores
@@ -27,7 +29,7 @@ inline) clears the mark before 'msgvault gc' runs.`,
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			messageIDs, err := parseStageDeleteMessageIDs(ids)
+			messageIDs, err := deletioncmd.ParseMessageIDs(ids)
 			if err != nil {
 				return validationErr(cmd, err)
 			}

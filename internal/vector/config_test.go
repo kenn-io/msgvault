@@ -12,6 +12,15 @@ import (
 	"go.kenn.io/kit/embedlocal"
 )
 
+func TestMultimodalPolicyFingerprint(t *testing.T) {
+	var cfg Config
+	cfg.Multimodal.Enabled = true
+	assert.Empty(t, cfg.MultimodalPolicyFingerprint(""))
+	assert.NotEqual(t, "provider", cfg.MultimodalPolicyFingerprint("provider"))
+	cfg.Multimodal.IncludeImages = new(false)
+	assert.Equal(t, "provider", cfg.MultimodalPolicyFingerprint("provider"))
+}
+
 func TestBuiltinTextModelCompatibility(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -883,9 +892,13 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 		{"future worker", strings.Replace(known, ":e1", ":e2", 1), true},
 		{"unknown suffix", known + ":zfuture:dabc", true},
 		{"unknown API", known + ":akit2:dabc", true},
-		{"unrecognized", "old:4", true},
+		{"legacy", "old:4", false},
+		{"unknown", "old:4:future", true},
+		{"unknown numeric extension", known + ":2", true},
 	} {
-		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, NewerGenerationPolicy(Generation{Model: "old", Dimension: 4, Fingerprint: tc.fingerprint}))
+		})
 	}
 }
 
@@ -908,4 +921,11 @@ func TestEmbeddingsRequiredFields(t *testing.T) {
 			assert.Equal(t, "vector.embeddings.model", field.Key)
 		})
 	}
+}
+
+func TestLegacyDimensionSuffix(t *testing.T) {
+	assert.False(t, NewerGenerationPolicy(Generation{Model: "amazon.titan-embed-text-v2:0", Dimension: 1024, Fingerprint: "amazon.titan-embed-text-v2:0:1024"}))
+	assert.True(t, NewerGenerationPolicy(Generation{Model: "model:123", Dimension: 4, Fingerprint: "model:future:4"}))
+	assert.True(t, NewerGenerationPolicy(Generation{Model: "wrong", Dimension: 4, Fingerprint: "wrong:4:future:2"}))
+	assert.False(t, NewerGenerationPolicy(Generation{Model: "name:v1", Dimension: 768, Fingerprint: "name:v1:768"}))
 }

@@ -18,19 +18,20 @@ func NewImporter(st *store.Store) *Importer { return &Importer{store: st} }
 
 // ImportOptions selects one registered source and optional recorder-local audio.
 type ImportOptions struct {
-	Identifier        string
-	AccountEmail      string
-	MeetingsDir       string
-	AttachmentsDir    string
-	LockDir           string
-	RemoteTarget      string
-	Full              bool
-	Recordings        bool
-	RecordingMaxBytes int64
-	Limit             int
-	StartedAfter      time.Time
-	Progress          func(string)
-	SendRecording     func(context.Context, RecordingUpload, *meetingarchive.Recording) error
+	Identifier         string
+	AccountEmail       string
+	MeetingsDir        string
+	RequireMeetingsDir bool
+	AttachmentsDir     string
+	LockDir            string
+	RemoteTarget       string
+	Full               bool
+	Recordings         bool
+	RecordingMaxBytes  int64
+	Limit              int
+	StartedAfter       time.Time
+	Progress           func(string)
+	SendRecording      func(context.Context, RecordingUpload, *meetingarchive.Recording) error
 }
 type ImportSummary struct {
 	SourceID          int64
@@ -86,7 +87,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			_ = scoped.InterruptSyncWithCheckpoint(ctx, syncID, syncErr, checkpoint())
 		}
 	}()
-	reader, err := Open(ctx, opts.MeetingsDir)
+	reader, err := Open(ctx, opts.MeetingsDir, opts.RequireMeetingsDir)
 	if err != nil {
 		return sum, err
 	}

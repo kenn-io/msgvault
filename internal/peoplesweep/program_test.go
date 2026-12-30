@@ -23,6 +23,16 @@ func (extractionConsent) HasSuccessfulPersonInferenceCheck(context.Context, stri
 	return true, nil
 }
 
+func (extractionConsent) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (extractionConsent) RevokePersonCommitmentConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (extractionConsent) InvalidatePersonInferenceCheck(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 type extractionTransport struct{ output json.RawMessage }
 
 func (t extractionTransport) Prepare(_ ProviderProfile, request StructuredRequest) (PreparedStructuredRequest, error) {
@@ -89,11 +99,11 @@ func TestAssemblerAppliesConfiguredOutputCap(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, claims, 1)
 
-	for _, cap := range []int{0, -1, extractionMaxOutputTokensLimit + 1} {
+	for _, limit := range []int{0, -1, extractionMaxOutputTokensLimit + 1} {
 		batch := batches[0]
-		batch.Request.MaxOutputTokens = cap
+		batch.Request.MaxOutputTokens = limit
 		_, err := ParseExtraction(json.RawMessage(valid), batch, profile)
-		require.ErrorContains(t, err, "invalid output cap", "cap %d", cap)
+		require.ErrorContains(t, err, "invalid output cap", "cap %d", limit)
 	}
 }
 

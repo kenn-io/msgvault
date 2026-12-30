@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -17,10 +16,12 @@ import (
 	"github.com/mattn/go-sqlite3"      // SQLite driver for vectors.db metadata commands.
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/pgvector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -229,7 +230,7 @@ func runEmbeddingsList(cmd *cobra.Command, _ []string) (resultErr error) {
 		}
 	}
 
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "ID\tSTATE\tMODEL\tDIM\tLIVE\tEMBEDDED\tBLANK\tMISSING\tACCELERATOR\tANN_ROWS\tANN_STARTED\tANN_COMPLETED\tANN_ERROR\tFINGERPRINT\tSTARTED\tCOMPLETED\tACTIVATED")
 	for _, row := range rows {
 		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
@@ -260,11 +261,7 @@ func runEmbeddingsList(cmd *cobra.Command, _ []string) (resultErr error) {
 
 func formatAcceleratorError(message string) string {
 	message = strings.NewReplacer("\t", " ", "\r", " ", "\n", " ").Replace(message)
-	runes := []rune(message)
-	if len(runes) > 160 {
-		return string(runes[:157]) + "..."
-	}
-	return message
+	return textutil.TruncateRunes(message, 160)
 }
 
 func runEmbeddingsPruneCommand(cmd *cobra.Command, args []string) error {
@@ -868,10 +865,7 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 	if err := sqlitevec.RegisterExtension(); err != nil {
 		return nil, nil, fmt.Errorf("register sqlite-vec: %w", err)
 	}
-	vecPath := cfg.Vector.DBPath
-	if vecPath == "" {
-		vecPath = filepath.Join(cfg.Data.DataDir, "vectors.db")
-	}
+	vecPath := sqliteVectorPath(cfg)
 	if _, err := os.Stat(vecPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, fmt.Errorf("vectors.db not found at %s", vecPath)
@@ -895,11 +889,27 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 	if err != nil {
 		return nil, nil, fmt.Errorf("open main db for embeddings backend: %w", err)
 	}
-	b, err := sqlitevec.Open(ctx, sqlitevec.Options{
+	b, err := openSQLiteEmbeddingIndex(ctx, cfg, mainStore, readOnly)
+	if err != nil {
+		_ = mainStore.Close()
+		return nil, nil, fmt.Errorf("open vectors.db backend: %w", err)
+	}
+	return b, func() { _ = b.Close(); _ = mainStore.Close() }, nil
+}
+
+func sqliteVectorPath(cfg *config.Config) string {
+	if cfg.Vector.DBPath != "" {
+		return cfg.Vector.DBPath
+	}
+	return filepath.Join(cfg.Data.DataDir, "vectors.db")
+}
+
+func openSQLiteEmbeddingIndex(ctx context.Context, cfg *config.Config, mainStore *store.Store, readOnly bool) (*sqlitevec.Backend, error) {
+	return sqlitevec.Open(ctx, sqlitevec.Options{
 		PolicyStore:      mainStore,
-		Path:             vecPath,
+		Path:             sqliteVectorPath(cfg),
 		MetadataReadOnly: readOnly,
-		MainPath:         dsn,
+		MainPath:         cfg.DatabaseDSN(),
 		Dimension:        cfg.Vector.Embeddings.Dimension,
 		MainDB:           mainStore.DB(),
 		BuildScope:       cfg.Vector.Embed.Scope.BuildScope(),
@@ -907,11 +917,6 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 		ANNNProbe:        cfg.Vector.Search.ANNNProbe,
 		AcceleratorMode:  cfg.Vector.Search.SQLiteAccelerator,
 	})
-	if err != nil {
-		_ = mainStore.Close()
-		return nil, nil, fmt.Errorf("open vectors.db backend: %w", err)
-	}
-	return b, func() { _ = b.Close(); _ = mainStore.Close() }, nil
 }
 
 func sqliteDSNWithBusyTimeout(path string) string {

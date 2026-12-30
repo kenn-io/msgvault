@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/messageimport"
 )
 
@@ -96,12 +97,12 @@ func runImportMessages(cmd *cobra.Command, path, attachmentsRoot string) error {
 		},
 	})
 	_, _ = fmt.Fprintf(out, "Messages: %d created, %d updated, %d unchanged, %d %s skipped\n",
-		total.Created, total.Updated, total.Unchanged, total.Invalid, plural(int64(total.Invalid), "line", "lines"))
+		total.Created, total.Updated, total.Unchanged, total.Invalid, clioutput.Plural(int64(total.Invalid), "line", "lines"))
 	if total.AttachmentsStored+total.AttachmentsSkipped > 0 {
 		_, _ = fmt.Fprintf(out, "Attachments: %d stored, %d not stored\n", total.AttachmentsStored, total.AttachmentsSkipped)
 	}
 	if importErr == nil && total.Invalid > 0 {
-		importErr = fmt.Errorf("%d %s not imported", total.Invalid, plural(int64(total.Invalid), "line was", "lines were"))
+		importErr = fmt.Errorf("%d %s not imported", total.Invalid, clioutput.Plural(int64(total.Invalid), "line was", "lines were"))
 	}
 	// Refresh even when no message changed: confirming an account address
 	// changes which messages count as sent. The refresh skips a current cache,

@@ -20,6 +20,7 @@ import (
 )
 
 func TestMergeSourcesRequiresCompleteMIMEAttachments(t *testing.T) {
+	st := testutil.NewTestStore(t) // each case has its own two sources
 	for _, tc := range []struct {
 		name                                                                            string
 		failed, partial, sameAttachment, changedBody, sameRFC822ID, extraHistoricalPart bool
@@ -39,10 +40,9 @@ func TestMergeSourcesRequiresCompleteMIMEAttachments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
-			history, err := st.GetOrCreateSource("mbox", "history@example.test")
+			history, err := st.GetOrCreateSource("mbox", "history "+tc.name)
 			require.NoError(err)
-			live, err := st.GetOrCreateSource("mbox", "live@example.test")
+			live, err := st.GetOrCreateSource("mbox", "live "+tc.name)
 			require.NoError(err)
 			dir := t.TempDir()
 			if tc.failed {
@@ -135,11 +135,11 @@ func TestMergeSourcesRequiresCompleteMIMEAttachments(t *testing.T) {
 			if len(report.Groups) > 0 {
 				assert.Equal(ids[1], report.Groups[0].Messages[report.Groups[0].Survivor].ID)
 			}
-			summary, err := engine.Execute(t.Context(), report, "merged-mime-attachments")
+			summary, err := engine.Execute(t.Context(), report, "merged "+tc.name)
 			require.NoError(err)
 			assert.Equal(tc.dedupHidden, summary.MessagesRemoved)
 			if tc.hidden == 0 && tc.dedupHidden == 0 {
-				_, err := st.MergeDuplicates(t.Context(), ids[1], []int64{ids[0]}, "direct-merged-mime-attachments")
+				_, err := st.MergeDuplicates(t.Context(), ids[1], []int64{ids[0]}, "direct merged "+tc.name)
 				require.ErrorContains(err, "would hide historical content")
 			}
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_id = ? AND deleted_at IS NULL`), live.ID).Scan(&visible))

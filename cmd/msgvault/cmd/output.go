@@ -1,42 +1,42 @@
 package cmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
 )
+
+// newTableWriter and padRight align command-line columns by terminal cells.
+var newTableWriter, padRight = textutil.NewTableWriter, textutil.PadRight
 
 // Common flag variables used across aggregate commands.
 var (
 	aggLimit  int
 	aggAfter  string
 	aggBefore string
-	aggJSON   bool
 )
 
 // parseCommonFlags converts string flags to AggregateOptions.
-func parseCommonFlags() (query.AggregateOptions, error) {
+func parseCommonFlags(cmd *cobra.Command) (query.AggregateOptions, error) {
 	opts := query.DefaultAggregateOptions()
 
 	if aggLimit <= 0 {
-		return opts, fmt.Errorf("limit must be a positive integer, got %d", aggLimit)
+		return opts, usageErr(cmd, fmt.Errorf("limit must be a positive integer, got %d", aggLimit))
 	}
 	opts.Limit = aggLimit
 
 	if aggAfter != "" {
 		t, err := time.Parse("2006-01-02", aggAfter)
 		if err != nil {
-			return opts, fmt.Errorf("invalid after date: %w", err)
+			return opts, validationErr(cmd, fmt.Errorf("invalid after date: %w", err))
 		}
 		opts.After = &t
 	}
@@ -44,7 +44,7 @@ func parseCommonFlags() (query.AggregateOptions, error) {
 	if aggBefore != "" {
 		t, err := time.Parse("2006-01-02", aggBefore)
 		if err != nil {
-			return opts, fmt.Errorf("invalid before date: %w", err)
+			return opts, validationErr(cmd, fmt.Errorf("invalid before date: %w", err))
 		}
 		opts.Before = &t
 	}
@@ -65,16 +65,13 @@ func addCommonAggregateFlags(cmd *cobra.Command) {
 		&aggBefore, "before", "",
 		"Filter to messages before date (YYYY-MM-DD)",
 	)
-	cmd.Flags().BoolVar(
-		&aggJSON, flagJSON, false, "Output as JSON",
-	)
 }
 
 // outputAggregateTable prints aggregate results as a table.
 func outputAggregateTable(
-	rows []query.AggregateRow, keyHeader string,
+	out io.Writer, rows []query.AggregateRow, keyHeader string,
 ) {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := newTableWriter(out)
 	_, _ = fmt.Fprintf(
 		w, "%s\tCOUNT\tSIZE\tATT SIZE\n",
 		strings.ToUpper(keyHeader),
@@ -87,14 +84,14 @@ func outputAggregateTable(
 
 	for _, row := range rows {
 		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\n",
-			truncate(textutil.SanitizeTerminal(row.Key), 40),
+			clioutput.Truncate(textutil.SanitizeTerminal(row.Key), 40),
 			row.Count,
-			formatSize(row.TotalSize),
-			formatSize(row.AttachmentSize),
+			clioutput.FormatSize(row.TotalSize),
+			clioutput.FormatSize(row.AttachmentSize),
 		)
 	}
 	_ = w.Flush()
-	fmt.Printf("\n%s\n", formatShowingResults(len(rows)))
+	_, _ = fmt.Fprintf(out, "\n%s\n", formatShowingResults(len(rows)))
 }
 
 // formatShowingResults renders the results footer with singular/plural
@@ -107,7 +104,7 @@ func formatShowingResults(n int) string {
 }
 
 // outputAggregateJSON prints aggregate results as JSON.
-func outputAggregateJSON(rows []query.AggregateRow) error {
+func outputAggregateJSON(w io.Writer, rows []query.AggregateRow) error {
 	output := make([]map[string]any, len(rows))
 	for i, row := range rows {
 		output[i] = map[string]any{
@@ -117,26 +114,7 @@ func outputAggregateJSON(rows []query.AggregateRow) error {
 			"attachment_size": row.AttachmentSize,
 		}
 	}
-	return printJSON(output)
-}
-
-func formatSize(bytes int64) string {
-	const (
-		KB = 1024
-		MB = 1024 * KB
-		GB = 1024 * MB
-	)
-
-	switch {
-	case bytes >= GB:
-		return fmt.Sprintf("%.1fG", float64(bytes)/float64(GB))
-	case bytes >= MB:
-		return fmt.Sprintf("%.1fM", float64(bytes)/float64(MB))
-	case bytes >= KB:
-		return fmt.Sprintf("%.1fK", float64(bytes)/float64(KB))
-	default:
-		return fmt.Sprintf("%dB", bytes)
-	}
+	return clioutput.WriteIndentedJSON(w, output)
 }
 
 // formatCount formats a number with thousand separators.
@@ -158,10 +136,5 @@ func formatCount(n int64) string {
 }
 
 func printJSON(v any) error {
-	return printJSONTo(os.Stdout, v)
-}
-
-func printJSONTo(w io.Writer, value any) error {
-	encoder := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-	return json.MarshalEncode(encoder, value, json.Deterministic(true))
+	return clioutput.WriteIndentedJSON(os.Stdout, v)
 }

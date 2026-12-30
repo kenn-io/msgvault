@@ -3,8 +3,11 @@ package storetest
 import (
 	"fmt"
 	"strings"
+	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // DocumentAttachment describes a mirrored attachment for a search fixture.
@@ -27,4 +30,15 @@ func (f *Fixture) SeedDocumentAttachments(messageID int64, documents []DocumentA
 		require.NoError(f.T, err)
 	}
 	require.NoError(f.T, tx.Commit())
+}
+
+// MirroredPDF records one delivered PDF and returns the matching Docbank hit.
+func MirroredPDF(t *testing.T, st *store.Store, destination string, messageIDs ...int64) *docbankmedia.SearchReport {
+	t.Helper()
+	hash := strings.Repeat("a", 64)
+	for _, mid := range messageIDs {
+		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Filename: "report.pdf", StoragePath: "aa/" + hash, State: "stored"}))
+	}
+	require.NoError(t, st.RecordDocbankAttachment(t.Context(), destination, store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: 7, VersionID: "00000000-0000-4000-8000-000000000001"}, ""))
+	return &docbankmedia.SearchReport{RequestedMode: "lexical", ActualMode: "lexical", Coverage: docbankmedia.SearchCoverage{State: "unknown"}, Results: []docbankmedia.SearchHit{{VaultUID: "00000000-0000-4000-8000-000000000010", NodeID: 7, ContentVersionID: "00000000-0000-4000-8000-000000000001", Rank: 1, Excerpt: "quartz in the PDF", Evidence: []docbankmedia.SearchEvidence{{Kind: "rendition_segment", BuildID: "build", SegmentID: "segment"}}}}}
 }

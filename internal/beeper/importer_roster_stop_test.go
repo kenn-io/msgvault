@@ -8,11 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestRosterRouteProofStopLeavesChatResumable(t *testing.T) {
@@ -20,13 +22,13 @@ func TestRosterRouteProofStopLeavesChatResumable(t *testing.T) {
 	chatID := "!review-count:beeper.local"
 	trigger := `AFTER UPDATE OF metadata ON conversations WHEN json_extract(NEW.metadata, '$.messaging_route.membership_complete') = 1`
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat(chatID, 2, time.Now().Add(-48*time.Hour))
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
-	provider := f.handler()
-	imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	provider := f.Handler()
+	imp.client.HTTPClient.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/signal" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"accountID":"signal","bridge":{"type":"signal"},"status":"connected"}`))
@@ -76,14 +78,14 @@ func TestRosterMatchingStopLeavesChatResumable(t *testing.T) {
 	chatID := "!observe-stop:beeper.local"
 	trigger := `AFTER UPDATE OF service_id ON participant_identifiers`
 	assertions, requirements := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat(chatID, 2, time.Now().Add(-48*time.Hour))
 	chat.ParticipantsTruncated = true
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { requirements.NoError(st.Close()) })
-	provider := f.handler()
-	imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	provider := f.Handler()
+	imp.client.HTTPClient.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/signal" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"accountID":"signal","bridge":{"type":"signal"},"status":"connected"}`))
@@ -94,11 +96,11 @@ func TestRosterMatchingStopLeavesChatResumable(t *testing.T) {
 
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	requirements.NoError(err)
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.Participants[0]["username"] = "newname"
 	chat.Participants[1]["username"] = "othername"
 	chat.LastActivity = time.Now().Add(time.Hour)
-	f.mu.Unlock()
+	f.Mu.Unlock()
 
 	st.DB().SetMaxOpenConns(1)
 	yield := false
@@ -134,11 +136,11 @@ func TestRosterMatchingStopLeavesChatResumable(t *testing.T) {
 	assertions.Equal("archive_verified", routes.Routes.Items[0].Status)
 	requirements.NotNil(state.Chats[chat.ID].RosterWork)
 	assertions.Contains([]string{"matching", "matching_retry"}, state.Chats[chat.ID].RosterWork.Phase)
-	f.mu.Lock()
-	f.reqs = nil
-	chat.Msgs = append(chat.Msgs, fakeMsg{ID: "resume", SortKey: 99, Timestamp: time.Now(), Text: "new", SenderID: "@signal_ann:beeper.local"})
+	f.Mu.Lock()
+	f.Reqs = nil
+	chat.Msgs = append(chat.Msgs, beepertest.Message{ID: "resume", SortKey: 99, Timestamp: time.Now(), Text: "new", SenderID: "@signal_ann:beeper.local"})
 	chat.LastActivity = time.Now()
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	imp = NewImporter(st, imp.client)
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true})
 	requirements.NoError(err)
@@ -173,14 +175,14 @@ func TestRosterMatchingStopLeavesChatResumable(t *testing.T) {
 func TestQuietRosterYieldRetriesWithoutBackoff(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	testutil.SkipIfPostgres(t, "sqlite trigger")
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	quiet := mediaChat()
-	f.addChat(quiet)
+	f.AddChat(quiet)
 	active := mediaChat()
 	active.ID = "!active-probe:beeper.local"
 	active.LastActivity = time.Now().UTC()
 	active.Msgs = nil
-	f.addChat(active)
+	f.AddChat(active)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -191,11 +193,11 @@ func TestQuietRosterYieldRetriesWithoutBackoff(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = '{}'
 		WHERE source_id = ? AND source_conversation_id = ?`), source.ID, quiet.ID)
 	require.NoError(err)
-	f.mu.Lock()
+	f.Mu.Lock()
 	for _, n := range []string{"bob", "cy", "di"} {
 		quiet.Participants = append(quiet.Participants, map[string]any{"id": "@signal_" + n + ":beeper.local", "fullName": n})
 	}
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	st.DB().SetMaxOpenConns(1)
 	yield := false
 	registerSQLiteFunc(t, st, "probe_yield", func() int { yield = true; return 0 })
@@ -216,7 +218,7 @@ func TestQuietRosterYieldRetriesWithoutBackoff(t *testing.T) {
 	assert.NotContains(ids, quiet.ID, "identical retry should advance the repair")
 }
 
-func rosterRetryChat() *fakeChat {
+func rosterRetryChat() *beepertest.Chat {
 	chat := budgetTestChat("!retry-budget:example.test", 2, time.Now().Add(-48*time.Hour))
 	chat.Type = "group"
 	for i := 2; i < 64; i++ {
@@ -228,7 +230,7 @@ func rosterRetryChat() *fakeChat {
 }
 
 // richRetryChat gives every added member a synthetic phone or email.
-func richRetryChat() *fakeChat {
+func richRetryChat() *beepertest.Chat {
 	chat := budgetTestChat("!rich-retry:example.test", 2, time.Now().Add(-48*time.Hour))
 	chat.Type = "group"
 	for i := 2; i < 64; i++ {
@@ -251,7 +253,7 @@ func registerSQLiteFunc(t *testing.T, st *store.Store, name string, fn any) {
 	conn, err := st.DB().Conn(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, conn.Raw(func(raw any) error {
-		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(raw)
 		if !ok {
 			return fmt.Errorf("expected SQLite driver connection, got %T", raw)
 		}
@@ -264,10 +266,10 @@ func registerSQLiteFunc(t *testing.T, st *store.Store, name string, fn any) {
 func TestRosterProgressSurvivesFreshImporters(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		chat func() *fakeChat
+		chat func() *beepertest.Chat
 	}{
 		{"phone and email", richRetryChat},
-		{"whitespace names", func() *fakeChat {
+		{"whitespace names", func() *beepertest.Chat {
 			chat := rosterRetryChat()
 			for i, member := range chat.Participants {
 				member["fullName"] = "   "
@@ -278,16 +280,16 @@ func TestRosterProgressSurvivesFreshImporters(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := tc.chat()
-			f.addChat(chat)
+			f.AddChat(chat)
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			previous := slog.Default()
 			handler := &rosterOperationQuota{Handler: slog.DiscardHandler}
 			slog.SetDefault(slog.New(handler))
-			store.ConfigureSQLLogging(store.SQLLogOptions{SlowMs: -1})
-			t.Cleanup(func() { slog.SetDefault(previous); store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+			sqltrace.Configure(sqltrace.Options{SlowMs: -1})
+			t.Cleanup(func() { slog.SetDefault(previous); sqltrace.Configure(sqltrace.Options{}) })
 			var sourceID int64
 			stopped, attempts := false, 0
 			for range 30 {
@@ -312,9 +314,9 @@ func TestRosterProgressSurvivesFreshImporters(t *testing.T) {
 	t.Run("bare members", func(t *testing.T) {
 		size := 64
 		assert, require := assert.New(t), require.New(t)
-		f := newFakeBeeper(t)
+		f := beepertest.New(t)
 		chat := rosterRetryChat()
-		f.addChat(chat)
+		f.AddChat(chat)
 		imp, st := newHandlerTestImporter(t, f)
 		t.Cleanup(func() { require.NoError(st.Close()) })
 		sourceID := newBeeperTestSource(t, st, "signal")
@@ -378,7 +380,7 @@ func TestRosterMatchingProgressSurvivesFreshImporters(t *testing.T) {
 	for _, changing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("changing=%t", changing), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			room := budgetTestChat("!quota-room:example.test", 2, time.Now().Add(-48*time.Hour))
 			aliases := budgetTestChat("!quota-aliases:example.test", 2, time.Now().Add(-72*time.Hour))
 			room.Type, aliases.Type = "group", "group"
@@ -388,29 +390,29 @@ func TestRosterMatchingProgressSurvivesFreshImporters(t *testing.T) {
 				aliases.Participants = append(aliases.Participants, map[string]any{"id": fmt.Sprintf("@signal_aliasquota%d:example.test", i), "providerID": native})
 			}
 			aliases.Participants = append(aliases.Participants, map[string]any{"id": "@signal_quota_alias_late:example.test", "providerID": "quota-native-late"})
-			f.addChat(room)
-			f.addChat(aliases)
+			f.AddChat(room)
+			f.AddChat(aliases)
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 			require.NoError(err)
 			require.True(linked(t, st, participantForBeeperUser(t, st, "@signal_quota61:example.test"), participantForBeeperUser(t, st, "@signal_aliasquota61:example.test")))
-			f.mu.Lock()
+			f.Mu.Lock()
 			room.Participants = append(room.Participants, map[string]any{"id": "@signal_quota_late:example.test", "providerID": "quota-native-late"})
 			room.LastActivity = time.Now().Add(time.Hour)
-			f.mu.Unlock()
+			f.Mu.Unlock()
 			previous := slog.Default()
 			handler := &rosterOperationQuota{Handler: slog.DiscardHandler}
 			slog.SetDefault(slog.New(handler))
-			store.ConfigureSQLLogging(store.SQLLogOptions{SlowMs: -1})
-			t.Cleanup(func() { slog.SetDefault(previous); store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+			sqltrace.Configure(sqltrace.Options{SlowMs: -1})
+			t.Cleanup(func() { slog.SetDefault(previous); sqltrace.Configure(sqltrace.Options{}) })
 			stopped, attempts := false, 0
 			for attempt := range 30 {
 				attempts++
 				if changing && attempt > 0 {
-					f.mu.Lock()
+					f.Mu.Lock()
 					room.Participants = append(room.Participants, map[string]any{"id": fmt.Sprintf("@signal_new%02d:example.test", attempt)})
-					f.mu.Unlock()
+					f.Mu.Unlock()
 				}
 				handler.operations = 0
 				imp = NewImporter(st, imp.client)
@@ -451,11 +453,11 @@ func TestRosterCleanupResumesAgainstChangedSnapshot(t *testing.T) {
 	for _, prune := range []bool{false, true} {
 		t.Run(fmt.Sprintf("prune=%t", prune), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := rosterRetryChat()
-			f.addChat(chat)
+			f.AddChat(chat)
 			other := budgetTestChat("!other:example.test", 1, time.Now())
-			f.addChat(other)
+			f.AddChat(other)
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -465,10 +467,10 @@ func TestRosterCleanupResumesAgainstChangedSnapshot(t *testing.T) {
 			require.NotEmpty(otherReceipts)
 			work := &rosterWork{}
 			restoredMember := chat.Participants[40]
-			f.mu.Lock()
+			f.Mu.Lock()
 			chat.Participants = chat.Participants[:24]
 			chat.Participants[1]["isAdmin"] = true
-			f.mu.Unlock()
+			f.Mu.Unlock()
 			detail, err := imp.client.GetChat(t.Context(), chat.ID)
 			require.NoError(err)
 			opts := ImportOptions{AccountID: "signal", rosterState: work, ShouldStop: func() bool {
@@ -499,9 +501,9 @@ func TestRosterCleanupResumesAgainstChangedSnapshot(t *testing.T) {
 			remaining := rosterMembers(t, st, sum.SourceID, chat.ID)
 			receiptsBefore, err := st.BeeperRosterReceiptsContext(t.Context(), sum.SourceID, rosterProvider(chat.ID))
 			require.NoError(err)
-			f.mu.Lock()
+			f.Mu.Lock()
 			chat.Participants = append(chat.Participants, restoredMember)
-			f.mu.Unlock()
+			f.Mu.Unlock()
 			if !prune {
 				_, complete, _, err := imp.ensureConversation(t.Context(), 0, sum.SourceID, detail, ImportOptions{AccountID: "signal", rosterState: work}, &ImportSummary{})
 				require.NoError(err)
@@ -558,19 +560,19 @@ func TestRosterCleanupResumesAgainstChangedSnapshot(t *testing.T) {
 func TestFinalMemberStopKeepsMessageTurn(t *testing.T) {
 	testutil.SkipIfPostgres(t, "uses a SQLite trigger to stop during the last member's capture")
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!final-member:example.test", 2, time.Now().Add(-48*time.Hour))
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	state := latestBeeperState(t, imp)
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.Participants[1]["username"] = "newname"
-	chat.Msgs = append(chat.Msgs, fakeMsg{ID: chat.ID + "-2", SortKey: 2, Timestamp: time.Now().Add(-time.Hour), Text: "msg 2", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"})
+	chat.Msgs = append(chat.Msgs, beepertest.Message{ID: chat.ID + "-2", SortKey: 2, Timestamp: time.Now().Add(-time.Hour), Text: "msg 2", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"})
 	chat.LastActivity = time.Now().Add(-time.Hour)
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	detail, err := imp.client.GetChat(t.Context(), chat.ID)
 	require.NoError(err)
 	st.DB().SetMaxOpenConns(1)

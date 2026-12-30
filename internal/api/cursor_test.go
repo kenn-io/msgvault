@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -159,10 +160,10 @@ func TestChangesCursorRejectsAMalformedToken(t *testing.T) {
 			_, err := decodeChangesCursor(tc.raw)
 			require.Error(t, err, "decode %q", tc.raw)
 
-			var pe *paramError
+			var pe *apiwire.ParamError
 			require.ErrorAs(t, err, &pe,
 				"the failure must name the parameter, so the response carries invalid_cursor")
-			assert.Equal(t, "cursor", pe.param, "parameter")
+			assert.Equal(t, "cursor", pe.Param, "parameter")
 		})
 	}
 }
@@ -229,10 +230,10 @@ func TestChangesCursorIsBoundToTheArchiveThatIssuedIt(t *testing.T) {
 
 			err = got.boundTo(testArchiveUID)
 			require.Errorf(err, "a position from %q must not be honoured here", issuedBy)
-			var pe *paramError
+			var pe *apiwire.ParamError
 			require.ErrorAs(err, &pe,
 				"the failure must name the parameter, so the response carries invalid_cursor")
-			assert.Equal("cursor", pe.param, "parameter")
+			assert.Equal("cursor", pe.Param, "parameter")
 			assert.Contains(err.Error(), "different archive", "the message must name the cause")
 			assert.Contains(err.Error(), "from the beginning", "and the repair")
 		})

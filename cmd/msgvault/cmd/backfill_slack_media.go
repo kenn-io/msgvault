@@ -13,8 +13,9 @@ import (
 
 func newBackfillSlackMediaCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "backfill-slack-media [team-id]",
-		Short: "Retry pending Slack file downloads",
+		Use:     "backfill-slack-media [team-id]",
+		PreRunE: refuseBlankSelector("team ID"),
+		Short:   "Retry pending Slack file downloads",
 		Long: `Retry eligible Slack file downloads.
 
 This command retries unfinished downloads and policy exclusions that are now
@@ -57,7 +58,7 @@ Examples:
 				if ctx.Err() != nil {
 					break
 				}
-				teamID, userID, ok := splitSlackIdentifier(src.Identifier)
+				teamID, userID, ok := slack.SplitIdentifier(src.Identifier)
 				if !ok {
 					runErrors = append(runErrors, fmt.Errorf("%s: malformed slack identifier", src.Identifier))
 					continue

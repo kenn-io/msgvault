@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/loops"
 )
 
@@ -57,14 +58,14 @@ func loopCommitments(commitments []loops.Commitment) []LoopCommitment {
 	return response
 }
 
-func (s *Server) registerCommitmentDecision(api huma.API) {
+func registerCommitmentDecision(api huma.API) {
 	op := rawAPIV1Operation("setCommitmentDecision", http.MethodPost, "/loops/commitments/{commitment_id}/decision", "Mark a message's promises done, snoozed, or open")
 	op.Errors = []int{400, 401, 403, 404, 413, 415, 500, 503}
-	op.Parameters = []*huma.Param{pathStringParam("commitment_id", "The commitment ID, for example c12")}
-	op.RequestBody = jsonRequestBodyFor[CommitmentDecisionRequest](api)
-	op.Responses = jsonResponsesFor[CommitmentDecisionResponse](api)
-	addActivityErrorResponses(api, op.Responses, op.Errors...)
-	registerRawHumaRoute(api, op, s.handleCommitmentDecision)
+	op.Parameters = []*huma.Param{apiwire.PathStringParam("commitment_id", "The commitment ID, for example c12")}
+	op.RequestBody = apiwire.JSONRequestBodyFor[CommitmentDecisionRequest](api)
+	op.Responses = apiwire.JSONResponsesFor[CommitmentDecisionResponse](api)
+	apiwire.AddErrorResponses(api, op.Responses, op.Errors...)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleCommitmentDecision))
 }
 
 func (s *Server) handleCommitmentDecision(w http.ResponseWriter, r *http.Request) {
@@ -74,24 +75,24 @@ func (s *Server) handleCommitmentDecision(w http.ResponseWriter, r *http.Request
 	}
 	id, err := loops.ParseCommitmentID(r.PathValue("commitment_id"))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	var request CommitmentDecisionRequest
-	if !decodeEntityRequest(w, r, &request, "commitment decision") {
+	if !apiwire.DecodeEntityRequest(w, r, &request, "commitment decision") {
 		return
 	}
 	err = loops.DecideCommitment(r.Context(), loopStore, id, request.State, request.Until, s.clockNow())
 	switch {
 	case errors.Is(err, loops.ErrInvalidCommitmentDecision):
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, loops.ErrDecisionNotFound):
-		writeError(w, http.StatusNotFound, "commitment_not_found", "Commitment not found")
+		apiwire.WriteError(w, http.StatusNotFound, "commitment_not_found", "Commitment not found")
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to update the commitment")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to update the commitment")
 	default:
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, CommitmentDecisionResponse{
+		apiwire.WriteJSON(w, http.StatusOK, CommitmentDecisionResponse{
 			ID: loops.FormatCommitmentID(id), State: request.State, SnoozedUntil: request.Until,
 		})
 	}

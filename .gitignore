@@ -60,9 +60,6 @@ __pycache__/
 # Claude Code
 .claude/
 
-# Testify migration coverage baseline
-.testify-coverage/
-
 # Hegel property-test examples
 .hegel/
 
@@ -82,5 +79,5 @@ docs/screenshots/web-capture.*/
 .kata.local.toml
 /contextual-retrieval-eval
 
-# rapid property-test failure files
-**/testdata/rapid/
+# Hegel property-test failure databases
+.hegel/

@@ -861,6 +861,27 @@ func TestPersonProviderAddRejectsInvalidSnapshotCapsBeforeSecretOrProvider(t *te
 	assert.Zero(writes)
 }
 
+func TestPersonProviderSetWithdrawnSharedOffer(t *testing.T) {
+	path, loaded := providerSetupConfigFile(t)
+	before, err := config.ReadConfigFile(path)
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(path, before.ETag, []config.TableEdit{{
+		Path:   []string{"people", "sweep", "providers", "default"},
+		Values: map[string]any{"preset_id": "shared", "supplier_label": "App", "endpoint": "http://127.0.0.1:1234/v1"},
+	}})
+	require.NoError(t, err)
+	t.Setenv("DEFAULT_KEY", providerSetupSecretCanary)
+	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps.setup.sharedOffer = config.SharedOfferReader(path)
+	deps.newChecker = defaultPersonProviderCommandDeps().newChecker
+	deps.setup.negotiate = func(context.Context, peoplesweep.ProviderConfig, peoplesweep.Credential) (peoplesweep.NegotiatedCapabilities, error) {
+		return peoplesweep.NegotiatedCapabilities{}, errors.New("unexpected negotiation with withdrawn provider")
+	}
+
+	_, err = executePersonProviderCommand(t, deps, "set", "default", "--model", "updated-model", "--yes")
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+}
+
 func TestPersonProviderSetUpdatesExistingProfile(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -2068,7 +2089,7 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 			return config.ConfigFile{}, readErr
 		}
 		if _, editErr := config.EditConfigFile(path, operator.ETag, []config.Edit{{
-			Key: "web.theme", Value: "dark",
+			Key: "web.default_search_mode", Value: "hybrid",
 		}}); editErr != nil {
 			return config.ConfigFile{}, editErr
 		}
@@ -2092,7 +2113,7 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 	finalConfig, err := config.Load(path, "")
 	require.NoError(err)
 	assert.Equal("conflict-old-model", finalConfig.People.Sweep.Providers["old"].Model)
-	assert.Equal("dark", finalConfig.Web.Theme)
+	assert.Equal("hybrid", finalConfig.Web.DefaultSearchMode)
 }
 
 // TestPersonProviderAddRollsBackExactConfigAndNewCredential catches a failed
@@ -2258,7 +2279,7 @@ func TestPersonProviderAddConfigConflictKeepsConcurrentEditAndDeletesOnlyNewCred
 			return config.ConfigFile{}, err
 		}
 		if _, err := config.EditConfigFile(path, current.ETag, []config.Edit{{
-			Key: "web.theme", Value: "dark",
+			Key: "web.default_search_mode", Value: "hybrid",
 		}}); err != nil {
 			return config.ConfigFile{}, err
 		}
@@ -2276,7 +2297,7 @@ func TestPersonProviderAddConfigConflictKeepsConcurrentEditAndDeletesOnlyNewCred
 	assert.NotContains(err.Error(), providerSetupSecretCanary)
 	content, err := os.ReadFile(path)
 	require.NoError(err)
-	assert.Contains(string(content), `theme = "dark"`)
+	assert.Contains(string(content), `default_search_mode = "hybrid"`)
 	assert.NotContains(string(content), "providers.conflicted")
 	assert.NotContains(string(content), providerSetupSecretCanary)
 	assert.NotContains(output, providerSetupSecretCanary)

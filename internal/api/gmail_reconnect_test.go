@@ -38,16 +38,17 @@ type gmailReconnect struct {
 
 func newGmailReconnect(t *testing.T, clientKind string, redirectURIs ...string) *gmailReconnect {
 	t.Helper()
+	lockGoogleCallbackPort(t)
 	fixture := &gmailReconnect{actual: reconnectAccount}
 	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/profile" {
-			_ = json.NewEncoder(w).Encode(map[string]string{"emailAddress": fixture.actual})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"emailAddress": fixture.actual}))
 			return
 		}
 		assert.NoError(t, r.ParseForm())
 		fixture.exchanged = r.Form
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "new-access", "refresh_token": "new-refresh", "token_type": "Bearer", "expires_in": 3600, "scope": oauth.ScopeGmailReadonly + " " + oauth.ScopeCalendarReadonly})
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"access_token": "new-access", "refresh_token": "new-refresh", "token_type": "Bearer", "expires_in": 3600, "scope": oauth.ScopeGmailReadonly + " " + oauth.ScopeCalendarReadonly}))
 	}))
 	t.Cleanup(google.Close)
 	googleURL, err := url.Parse(google.URL)

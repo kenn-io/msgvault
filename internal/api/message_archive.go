@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/emailtags"
 )
 
@@ -16,26 +17,26 @@ type MessageArchiveStore interface {
 	ArchiveMessage(ctx context.Context, id int64, change emailtags.ArchiveChange, grant *agentgrant.Grant, beginMutation func(context.Context) (func(), error)) (*emailtags.ArchiveResult, error)
 }
 
-func (s *Server) registerMessageArchiveRoute(api huma.API) {
+func registerMessageArchiveRoute(api huma.API) {
 	op := rawAPIV1Operation("archiveMessage", http.MethodPost, "/messages/{id}/archive", "Set a Gmail message or Beeper chat archive state")
-	op.Parameters = []*huma.Param{param("id", "path", huma.TypeInteger, "Archived message ID", true)}
-	op.RequestBody = jsonRequestBodyFor[emailtags.ArchiveChange](api)
-	op.Responses = jsonResponsesFor[emailtags.ArchiveResult](api)
-	for key, response := range jsonResponsesFor[emailtags.MessageTagError](api, 400, 403, 404, 409, 500, 501, 502, 503) {
+	op.Parameters = []*huma.Param{apiwire.Param("id", "path", huma.TypeInteger, "Archived message ID", true)}
+	op.RequestBody = apiwire.JSONRequestBodyFor[emailtags.ArchiveChange](api)
+	op.Responses = apiwire.JSONResponsesFor[emailtags.ArchiveResult](api)
+	for key, response := range apiwire.JSONResponsesFor[emailtags.MessageTagError](api, 400, 403, 404, 409, 500, 501, 502, 503) {
 		if key != "default" {
 			op.Responses[key] = response
 		}
 	}
-	registerRawHumaRoute(api, op, s.handleMessageArchive)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleMessageArchive))
 }
 
 func decodeArchiveChange(w http.ResponseWriter, r *http.Request, change *emailtags.ArchiveChange) bool {
-	fields, ok := decodeEntityRequestFields(w, r, change, "message archive")
+	fields, ok := apiwire.DecodeEntityRequestFields(w, r, change, "message archive")
 	if !ok {
 		return false
 	}
 	if string(fields["dry_run"]) == "null" || string(fields["whole_chat"]) == "null" {
-		writeError(w, http.StatusBadRequest, "invalid_request", "dry_run and whole_chat must be true or false")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "dry_run and whole_chat must be true or false")
 		return false
 	}
 	return true
@@ -44,16 +45,16 @@ func decodeArchiveChange(w http.ResponseWriter, r *http.Request, change *emailta
 func (s *Server) handleMessageArchive(w http.ResponseWriter, r *http.Request) {
 	auth := s.requestAuthentication(r)
 	if !s.apiRequestAuthorized(r) && auth.Grant == nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Owner or delegated authorization is required")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Owner or delegated authorization is required")
 		return
 	}
 	if auth.Grant != nil && !auth.Grant.HasPermission(agentgrant.PermissionMessageArchive) {
-		writeError(w, http.StatusForbidden, "permission_denied", "Agent grant requires message.archive")
+		apiwire.WriteError(w, http.StatusForbidden, "permission_denied", "Agent grant requires message.archive")
 		return
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "message ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "message ID must be a positive integer")
 		return
 	}
 	var change emailtags.ArchiveChange
@@ -61,12 +62,12 @@ func (s *Server) handleMessageArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if change.Archived == nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "archived must be true or false")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "archived must be true or false")
 		return
 	}
 	backend, ok := s.store.(MessageArchiveStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "archive_unavailable", "Provider archiving is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "archive_unavailable", "Provider archiving is unavailable")
 		return
 	}
 	result, err := backend.ArchiveMessage(r.Context(), id, change, auth.Grant, s.beginMutation("message archive change"))
@@ -88,5 +89,5 @@ func (s *Server) handleMessageArchive(w http.ResponseWriter, r *http.Request) {
 		s.writeEmailTagError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	apiwire.WriteJSON(w, http.StatusOK, result)
 }

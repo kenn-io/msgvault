@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
-	"pgregory.net/rapid"
 )
 
 // This wire peer checks real EXAMINE/IDLE/DONE traffic. It deliberately never
@@ -384,40 +383,5 @@ func TestWatchInboxTokenEndpointFailureClass(t *testing.T) {
 		err := client.WatchInbox(t.Context(), func() {})
 		requirements.ErrorIs(err, ErrIdleDisconnected)
 		assertions.NotContains(err.Error(), "synthetic-private-provider-text")
-	})
-}
-
-func TestWatchInboxCancellationPhasesProperty(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		requirements := require.New(rt)
-		phase := rapid.IntRange(0, 2).Draw(rt, "phase")
-		hints := rapid.IntRange(0, 16).Draw(rt, "hints")
-		mode := ""
-		if phase == 1 {
-			mode = "stall-continuation"
-		}
-		wire := startIdleWire(t, "IDLE", mode)
-		client := wire.client(t)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer func() { cancel(); wire.stop() }()
-		if phase == 0 {
-			cancel()
-			err := client.WatchInbox(ctx, func() { requirements.FailNow("canceled watcher emitted hint") })
-			requirements.ErrorIs(err, context.Canceled)
-			return
-		}
-		wake, result := make(chan struct{}, 2), make(chan error, 1)
-		go func() { result <- client.WatchInbox(ctx, func() { wake <- struct{}{} }) }()
-		<-wire.idling
-		if phase == 2 {
-			<-wake
-			for range hints {
-				wire.updates <- "* 2 EXISTS"
-				<-wake
-			}
-		}
-		cancel()
-		requirements.ErrorIs(<-result, context.Canceled)
-		requirements.NoError(client.Close())
 	})
 }

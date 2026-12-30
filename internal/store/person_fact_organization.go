@@ -430,8 +430,8 @@ func (l *personFactOrganizationLockSet) canonicalOrganization(
 			return nil, nil, ErrOrganizationNotFound
 		}
 		if organization.MergedIntoID == nil {
-			if organization.Kind != OrganizationKindCompany || organization.RetiredAt != nil {
-				return nil, nil, fmt.Errorf("%w: organization %d is not an active company",
+			if organization.RetiredAt != nil {
+				return nil, nil, fmt.Errorf("%w: organization %d is retired",
 					ErrOrganizationInvalid, organization.ID)
 			}
 			return referenced, organization, nil
@@ -494,7 +494,7 @@ func personFactOrganizationCandidateSetKey(
 func (s *Store) personFactOrganizationCandidateIDsTx(
 	ctx context.Context, tx *loggedTx, keys []personFactOrganizationLookupKey,
 ) ([]int64, error) {
-	var candidates map[int64]struct{}
+	var candidates map[int64]OrganizationKind
 	for _, key := range keys {
 		if key.Kind == "id" {
 			continue
@@ -526,21 +526,22 @@ func (s *Store) personFactOrganizationCandidateIDsTx(
 			return nil, fmt.Errorf("unknown person fact organization lookup kind %q", key.Kind)
 		}
 		rows, err := tx.QueryContext(ctx, `
-			SELECT o.id FROM organizations o
-			WHERE o.kind = 'company' AND o.retired_at IS NULL AND o.merged_into_id IS NULL
+			SELECT o.id, o.kind FROM organizations o
+			WHERE o.retired_at IS NULL AND o.merged_into_id IS NULL
 			  AND `+condition+`
 			ORDER BY o.id`, key.Value, key.Value)
 		if err != nil {
 			return nil, fmt.Errorf("query person fact organization %s match: %w", key.Kind, err)
 		}
-		matched := make(map[int64]struct{})
+		matched := make(map[int64]OrganizationKind)
 		for rows.Next() {
 			var id int64
-			if scanErr := rows.Scan(&id); scanErr != nil {
+			var kind OrganizationKind
+			if scanErr := rows.Scan(&id, &kind); scanErr != nil {
 				_ = rows.Close()
 				return nil, fmt.Errorf("scan person fact organization match: %w", scanErr)
 			}
-			matched[id] = struct{}{}
+			matched[id] = kind
 		}
 		if rowsErr := rows.Err(); rowsErr != nil {
 			_ = rows.Close()
@@ -559,9 +560,18 @@ func (s *Store) personFactOrganizationCandidateIDsTx(
 			}
 		}
 	}
-	ids := make([]int64, 0, len(candidates))
-	for id := range candidates {
-		ids = append(ids, id)
+	// Prefer companies only after matching every supplied identifier.
+	var companies, others []int64
+	for id, kind := range candidates {
+		if kind == OrganizationKindCompany {
+			companies = append(companies, id)
+		} else {
+			others = append(others, id)
+		}
+	}
+	ids := companies
+	if len(ids) == 0 {
+		ids = others
 	}
 	slices.Sort(ids)
 	return ids, nil
@@ -571,10 +581,6 @@ func (s *Store) verifyPersonFactOrganizationReferenceTx(
 	ctx context.Context, tx *loggedTx, organization Organization,
 	ref personfacts.OrganizationReference,
 ) error {
-	if organization.Kind != OrganizationKindCompany {
-		return fmt.Errorf("%w: organization %d is not a company",
-			ErrOrganizationInvalid, organization.ID)
-	}
 	nameMatches := NormalizeOrganizationName(organization.Name) == NormalizeOrganizationName(ref.Name)
 	if !nameMatches {
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS (

@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/signalfixture"
 )
@@ -23,7 +24,7 @@ func TestRerunAfterPackingKeepsMediaPacked(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT content_hash, storage_path FROM attachments`).Scan(&hash, &storagePath))
 	layout, err := packstore.NewLayout(storage, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(err)
-	maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(st), layout, packstore.MaintainerOptions{})
+	maintainer, err := packstore.NewMaintainer(packcatalog.New(st), layout, packstore.MaintainerOptions{})
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(maintainer.Close()) })
 	stats, err := maintainer.Pack(t.Context(), packstore.PackOptions{})
@@ -41,7 +42,7 @@ func TestRerunAfterPackingKeepsMediaPacked(t *testing.T) {
 	assert.Zero(summary.Errors)
 	assert.Zero(summary.AttachmentsStored)
 	assert.NoFileExists(filepath.Join(storage, storagePath))
-	blobs, err := attachmentstore.New(store.NewPackCatalog(st), storage)
+	blobs, err := attachmentstore.New(packcatalog.New(st), storage)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(blobs.Close()) })
 	content, _, err := blobs.ReadBounded(hash, 100)
@@ -429,6 +430,9 @@ func TestRerunPreservesGroupRecipients(t *testing.T) {
 				require.NoError(err)
 				assert.Equal(int64(1), summary.Errors)
 				assert.Zero(countRows(t, st, `SELECT COUNT(*) FROM messages`), "leave the chat's messages unarchived until its roster can be read")
+				_, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+				require.Len(items, 1)
+				assert.Contains(items[0], "Example Group: query group membership:")
 				changeFixture(t, dir, `ALTER TABLE unreadable_membership RENAME TO group_membership`)
 			case "changed membership":
 				changeFixture(t, dir,

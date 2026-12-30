@@ -271,6 +271,10 @@ type ClientInterface interface {
 	ListCLICollections(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*ListCLICollectionsResponse, error)
 	ListCLICollectionsWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*ListCLICollectionsResp, error)
 
+	// RenameCLICollection Rename a collection for CLI use
+	RenameCLICollection(ctx context.Context, options *RenameCLICollectionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RenameCLICollectionResponse, error)
+	RenameCLICollectionWithResponse(ctx context.Context, options *RenameCLICollectionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RenameCLICollectionResp, error)
+
 	// CreateCLICollection Create a collection for CLI use
 	CreateCLICollection(ctx context.Context, options *CreateCLICollectionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateCLICollectionResponse, error)
 	CreateCLICollectionWithResponse(ctx context.Context, options *CreateCLICollectionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateCLICollectionResp, error)
@@ -314,6 +318,10 @@ type ClientInterface interface {
 	// PlanCLIDeletionPurge Plan a local archive message purge for CLI use
 	PlanCLIDeletionPurge(ctx context.Context, options *PlanCLIDeletionPurgeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIDeletionPurgeResponse, error)
 	PlanCLIDeletionPurgeWithResponse(ctx context.Context, options *PlanCLIDeletionPurgeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIDeletionPurgeResp, error)
+
+	// RunDraft Run a managed draft operation
+	RunDraft(ctx context.Context, options *RunDraftRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RunDraftResponse, error)
+	RunDraftWithResponse(ctx context.Context, options *RunDraftRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RunDraftResp, error)
 
 	// PlanCLIEmbeddings Plan CLI embeddings management
 	PlanCLIEmbeddings(ctx context.Context, options *PlanCLIEmbeddingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIEmbeddingsResponse, error)
@@ -478,6 +486,10 @@ type ClientInterface interface {
 	// GetDomainTimeline Get one domain's canonical activity timeline
 	GetDomainTimeline(ctx context.Context, options *GetDomainTimelineRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetDomainTimelineResponse, error)
 	GetDomainTimelineWithResponse(ctx context.Context, options *GetDomainTimelineRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetDomainTimelineResp, error)
+
+	// DisableLocalEmbeddings Turn off search by meaning
+	DisableLocalEmbeddings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error)
+	DisableLocalEmbeddingsWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*DisableLocalEmbeddingsResp, error)
 
 	// GetLocalEmbeddings Get local search setup
 	GetLocalEmbeddings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetLocalEmbeddingsResponse, error)
@@ -827,7 +839,7 @@ type ClientInterface interface {
 	UnlinkMessageTask(ctx context.Context, options *UnlinkMessageTaskRequestOptions, reqEditors ...runtime.RequestEditorFn) (*UnlinkMessageTaskResponse, error)
 	UnlinkMessageTaskWithResponse(ctx context.Context, options *UnlinkMessageTaskRequestOptions, reqEditors ...runtime.RequestEditorFn) (*UnlinkMessageTaskResp, error)
 
-	// StartVisualAttachmentBuild Consent and run one bounded visual attachment embedding pass
+	// StartVisualAttachmentBuild Start photo model setup or run one visual attachment embedding pass
 	StartVisualAttachmentBuild(ctx context.Context, options *StartVisualAttachmentBuildRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartVisualAttachmentBuildResponse, error)
 	StartVisualAttachmentBuildWithResponse(ctx context.Context, options *StartVisualAttachmentBuildRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartVisualAttachmentBuildResp, error)
 
@@ -959,11 +971,11 @@ type ClientInterface interface {
 	CreateStandalonePerson(ctx context.Context, options *CreateStandalonePersonRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateStandalonePersonResponseJSON, error)
 	CreateStandalonePersonWithResponse(ctx context.Context, options *CreateStandalonePersonRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateStandalonePersonResp, error)
 
-	// GetDeliveryPolicy Inspect an exact contact delivery policy
+	// GetDeliveryPolicy Inspect a delivery policy
 	GetDeliveryPolicy(ctx context.Context, options *GetDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetDeliveryPolicyResponse, error)
 	GetDeliveryPolicyWithResponse(ctx context.Context, options *GetDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetDeliveryPolicyResp, error)
 
-	// WriteDeliveryPolicy Set or clear a contact delivery policy
+	// WriteDeliveryPolicy Set or clear a delivery policy
 	WriteDeliveryPolicy(ctx context.Context, options *WriteDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*WriteDeliveryPolicyResponse, error)
 	WriteDeliveryPolicyWithResponse(ctx context.Context, options *WriteDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*WriteDeliveryPolicyResp, error)
 
@@ -5082,6 +5094,70 @@ func (c *Client) ListCLICollections(ctx context.Context, reqEditors ...runtime.R
 	return responseParser(ctx, resp)
 }
 
+// RenameCLICollection Rename a collection for CLI use
+func (c *Client) RenameCLICollection(ctx context.Context, options *RenameCLICollectionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RenameCLICollectionResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/cli/collections",
+		Method:      "PATCH",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*RenameCLICollectionResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(RenameCLICollectionErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "RenameCLICollectionErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(RenameCLICollectionResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "RenameCLICollectionResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/cli/collections")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
 // CreateCLICollection Create a collection for CLI use
 func (c *Client) CreateCLICollection(ctx context.Context, options *CreateCLICollectionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateCLICollectionResponse, error) {
 	var err error
@@ -5779,6 +5855,56 @@ func (c *Client) PlanCLIDeletionPurge(ctx context.Context, options *PlanCLIDelet
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/cli/deletion-purge/plan")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// RunDraft Run a managed draft operation
+func (c *Client) RunDraft(ctx context.Context, options *RunDraftRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RunDraftResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/cli/draft",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*RunDraftResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(RunDraftErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "RunDraftErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		result := RunDraftResponse(bodyBytes)
+		return &result, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/cli/draft")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -8194,6 +8320,53 @@ func (c *Client) GetDomainTimeline(ctx context.Context, options *GetDomainTimeli
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/domains/{domain}/timeline")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// DisableLocalEmbeddings Turn off search by meaning
+func (c *Client) DisableLocalEmbeddings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/embeddings/local",
+		Method:     "DELETE",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*struct{}, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 204 {
+			target := new(DisableLocalEmbeddingsErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "DisableLocalEmbeddingsErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		return nil, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/embeddings/local")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -13652,7 +13825,7 @@ func (c *Client) UnlinkMessageTask(ctx context.Context, options *UnlinkMessageTa
 	return responseParser(ctx, resp)
 }
 
-// StartVisualAttachmentBuild Consent and run one bounded visual attachment embedding pass
+// StartVisualAttachmentBuild Start photo model setup or run one visual attachment embedding pass
 func (c *Client) StartVisualAttachmentBuild(ctx context.Context, options *StartVisualAttachmentBuildRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartVisualAttachmentBuildResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
@@ -15679,7 +15852,7 @@ func (c *Client) CreateStandalonePerson(ctx context.Context, options *CreateStan
 	return responseParser(ctx, resp)
 }
 
-// GetDeliveryPolicy Inspect an exact contact delivery policy
+// GetDeliveryPolicy Inspect a delivery policy
 func (c *Client) GetDeliveryPolicy(ctx context.Context, options *GetDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetDeliveryPolicyResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
@@ -15743,7 +15916,7 @@ func (c *Client) GetDeliveryPolicy(ctx context.Context, options *GetDeliveryPoli
 	return responseParser(ctx, resp)
 }
 
-// WriteDeliveryPolicy Set or clear a contact delivery policy
+// WriteDeliveryPolicy Set or clear a delivery policy
 func (c *Client) WriteDeliveryPolicy(ctx context.Context, options *WriteDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*WriteDeliveryPolicyResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{

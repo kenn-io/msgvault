@@ -19,12 +19,28 @@ func DBPathForTest(s *Store) string {
 	return s.dbPath
 }
 
+// RefreshPhoneSenderFTSPagesForTest is RefreshPhoneSenderFTSContext with a
+// small page.
+func RefreshPhoneSenderFTSPagesForTest(ctx context.Context, s *Store, phone, messageType string, pageSize int) error {
+	return s.refreshPhoneSenderFTSPages(ctx, phone, messageType, pageSize)
+}
+
 var pgTestStore func(*testing.T) *Store
 
 // SetPGTestStoreForTest lets package store_test provide testutil's clone fixture,
 // which internal tests can't import because testutil imports store.
 func SetPGTestStoreForTest(f func(*testing.T) *Store) {
 	pgTestStore = f
+}
+
+// sqliteTestStoreAt clones testutil's initialized SQLite template to a new
+// path and closes the store on cleanup. Replaying InitSchema per test costs
+// several times more; keep that for tests of InitSchema and migrations.
+var sqliteTestStoreAt func(t *testing.T, dbPath string) *Store
+
+// SetSQLiteTestStoreForTest is SetPGTestStoreForTest for SQLite fixtures.
+func SetSQLiteTestStoreForTest(f func(t *testing.T, dbPath string) *Store) {
+	sqliteTestStoreAt = f
 }
 
 // MessagesTableColumns returns the live column names of the messages table on
@@ -56,6 +72,21 @@ func MessagesTableColumns(s *Store) ([]string, error) {
 	return cols, rows.Err()
 }
 
+func (s *Store) SetEmailReplyBatchSizeForTest(size int) {
+	s.emailReplyBatchSizeOverride = size
+}
+
+// SetFilenameCandidateLimitsForTest keeps the posting and distinct-ID boundaries independent.
+func (s *Store) SetFilenameCandidateLimitsForTest(candidates, postings, page int) {
+	s.filenameCandidateLimitOverride = candidates
+	s.filenamePostingLimitOverride = postings
+	s.filenamePostingPageOverride = page
+}
+
+func (s *Store) SetFilenameProvenanceLimitForTest(limit int) {
+	s.filenameProvenanceLimitOverride = limit
+}
+
 // SetFTS5AvailableForTest flips the cached availability flag. Tests use this
 // to exercise the guarantee that RebuildFTS works even when FTS5 looks
 // unavailable — the symptom that motivates a rebuild in the first place.
@@ -73,13 +104,6 @@ func (s *Store) SetSenderRepairMessageLockHookForTest(fn func()) {
 // unlocked routing snapshot and before the ordered resolution transaction.
 func (s *Store) SetCardDAVConflictResolutionSnapshotHookForTest(fn func()) {
 	s.cardDAVConflictResolveSnapshotHook = fn
-}
-
-// SetCardDAVConflictTombstonePreparationSnapshotHookForTest pauses keep-local
-// tombstone preparation after its unlocked routing snapshot and before the
-// ordered mutation transaction.
-func (s *Store) SetCardDAVConflictTombstonePreparationSnapshotHookForTest(fn func()) {
-	s.cardDAVTombstonePrepareSnapshotHook = fn
 }
 
 // SetBackfillFTSBatchErrHookForTest installs (or, with nil, clears) the
@@ -116,17 +140,30 @@ func (s *Store) SetActivityContactLockChunkForTest(size int) {
 	s.activityContactLockChunkOverride = size
 }
 
+// SetLoopChunkConversationsForTest changes how many conversations load together.
+func (s *Store) SetLoopChunkConversationsForTest(size int) {
+	s.loopChunkConversationsOverride = max(0, size)
+}
+
 // SetDocbankAttachmentPageSizeForTest overrides the page size for
 // SendingDocbankAttachments in tests.
 func (s *Store) SetDocbankAttachmentPageSizeForTest(size int) {
 	s.docbankAttachmentPageSizeOverride = size
 }
 
-// SetPersonNetworkBoundsForTest overrides the node and edge limits for
-// GetPersonNetworkContext in tests.
-func (s *Store) SetPersonNetworkBoundsForTest(maxNodes, maxEdges int) {
-	s.personNetworkMaxNodesOverride = maxNodes
-	s.personNetworkMaxEdgesOverride = maxEdges
+// SetDirectoryInitialChunkForTest changes the first batch of raw directory candidates.
+func (s *Store) SetDirectoryInitialChunkForTest(size int) {
+	s.directoryInitialChunkOverride = size
+}
+
+// SetPersonTierPageSizeForTest changes the number of people read per tier preview page.
+func (s *Store) SetPersonTierPageSizeForTest(size int) {
+	s.personTierPageSizeOverride = size
+}
+
+// SetEmploymentPageSizeForTest changes the default size of paged employment queries.
+func (s *Store) SetEmploymentPageSizeForTest(size int) {
+	s.employmentPageSizeOverride = size
 }
 
 // SetMaxSenderRelationshipMessagesForTest overrides the outbound candidate
@@ -410,13 +447,6 @@ func RollbackPersonEnrichmentAttemptCompletionForTest(
 	return err
 }
 
-// SetPersonNetworkSourceReadHookForTest records the finite layer budget and
-// raw adjacency rows consumed before edge deduplication or hydration.
-func (s *Store) SetPersonNetworkSourceReadHookForTest(fn func(limit, count int)) func() {
-	s.personNetworkSourceReadHook = fn
-	return func() { s.personNetworkSourceReadHook = nil }
-}
-
 func (s *Store) SetCardDAVPublicationReviewBeforePersonLockHookForTest(fn func()) {
 	s.cardDAVReviewPersonLockHook = fn
 }
@@ -462,3 +492,15 @@ func (s *Store) ApplyAcceptedIdentityMatchSnapshotForTest(ctx context.Context, c
 	_, _, _, err := s.applyAcceptedIdentityMatchCandidateContext(ctx, candidate, actor) //nolint:dogsled // This helper exposes only the error.
 	return err
 }
+
+// RemoveSource removes a source the way production does, for tests that do not
+// need the sync and packed-attachment results. testutil has the same helper for
+// other packages.
+func (s *Store) RemoveSource(sourceID int64) error {
+	_, _, err := s.RemoveSourceSerialized(context.Background(), sourceID)
+	return err
+}
+
+// SetScoringCandidatesPerClaimForTest limits the candidates that one judgment
+// claim examines.
+func (s *Store) SetScoringCandidatesPerClaimForTest(n int) { s.scoringCandidatesPerClaim = n }

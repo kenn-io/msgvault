@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -453,14 +454,23 @@ func TestSweepReadingPromisesStaysInBudget(t *testing.T) {
 	s.worker.Config.Commitments.MaxItems = 1
 	s.worker.Config.Budgets.MaxRequestsPerPerson = 2
 	s.worker.Config.Budgets.MaxRequestsPerRun = 3
+	recipient := map[int64]string{}
 	for _, address := range []string{alex, "sam@example.test"} {
 		s.track(address)
 		for i := range 3 {
-			s.email(address, []string{me}, "I'll do task "+strconv.Itoa(i)+" for "+address, ago(time.Duration(i+1)*day))
+			id := s.email(address, []string{me}, "I'll do task "+strconv.Itoa(i)+" for "+address, ago(time.Duration(i+1)*day))
+			recipient[id] = address
 		}
 	}
-	assert.Len(s.run(), 3, "two for the first person, then one before the run limit")
-	assert.Len(s.run(), 3, "the rest stay unread for the next run")
+	readPerPerson := func() []int {
+		counts := map[string]int{}
+		for _, id := range s.run() {
+			counts[recipient[id]]++
+		}
+		return slices.Sorted(maps.Values(counts))
+	}
+	assert.Equal([]int{1, 2}, readPerPerson(), "two for the first person, then one before the run limit")
+	assert.Equal([]int{1, 2}, readPerPerson(), "the rest stay unread for the next run")
 	assert.Empty(s.run())
 	assert.Len(s.listed(0), 6)
 

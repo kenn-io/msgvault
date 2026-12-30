@@ -9,6 +9,8 @@
     cadenceOverdue?: boolean;
     lastAt?: string;
     saved: boolean;
+    /** The saved profile also covers another row. */
+    sharedProfile?: boolean;
     domain: boolean;
   }
 </script>
@@ -292,7 +294,7 @@
                   {/if}
                   {#if row.lastAt}<span class="when" data-mono>{relativeDate(row.lastAt)}</span>{/if}
                 </div>
-                {#if row.detail}<span class="detail" data-mono>{row.detail}</span>{/if}
+                {#if row.detail || row.sharedProfile}<span class="detail" data-mono>{[row.detail, row.sharedProfile ? 'Shared profile' : ''].filter(Boolean).join(' · ')}</span>{/if}
                 {#if row.cadence}<span class="cadence" class:overdue={row.cadenceOverdue}>{row.cadence}</span>{/if}
               </div>
             </div>

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-11"
+last_edited: "2026-12-15"
 title: Architecture Overview
 description: How msgvault captures communications, preserves the archive, and serves people, search, and automation.
 ---
@@ -38,8 +38,9 @@ The daemon also serves [native MCP endpoints](../usage/chat.md#native-daemon-end
   [PostgreSQL scope](postgresql.md#current-scope).
 - Optional processing may contact external services. Consent and configuration
   are specific to each feature; ordinary keyword search needs neither.
-- Profile briefs currently summarize supported chat and text inputs only.
-  They do not cover email, meeting transcripts, documents, or the user's replies.
+- [Person briefs](../usage/people-briefs.md) summarize supported chat and text
+  messages. Email requires `verified_email` and verification by a pinned
+  receiver. Meeting transcripts, documents, and the user's replies stay out.
 
 ## Data flow
 
@@ -113,7 +114,7 @@ reported separately so clients can reconcile a partial failure.
 | Store | Archive schema, transactions, messages, provenance, profiles, and durable job state | `internal/store`, `internal/sqldialect` |
 | Attachment storage | Shared bytes, streaming reads, media policies, and packed/loose layouts | `internal/attachmentstore`, `internal/attachmentpolicy`, shared pack engine |
 | Search and analytics | Search parsing, query engines, caches, vector generations, and Docbank document search | `internal/search`, `internal/query`, `internal/vector`, `internal/docbankmedia` |
-| People | Observed identity links, curated facts, profiles, activity, consented maintenance, and contact sync | `internal/identityindex`, `internal/personfacts`, `internal/activity`, `internal/peoplesweep`, `internal/personenrichment`, `internal/carddav` |
+| People | Observed identity links, curated facts, profiles, activity, consented maintenance, and contact sync | `internal/identityindex`, `internal/personfacts`, `internal/activity`, `internal/peoplesweep`, `internal/personenrichment`, `internal/carddav`, `internal/store/carddavrepo` |
 | Preservation and removal | Backups, duplicate handling, deletion manifests, and explicit execution | `internal/backupapp`, `internal/dedup`, `internal/deletion` |
 
 ## Rules that matter across components

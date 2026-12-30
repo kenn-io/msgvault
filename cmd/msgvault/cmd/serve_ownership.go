@@ -6,17 +6,15 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
-	"github.com/gofrs/flock"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/store"
 )
-
-const daemonOwnerLockFile = "daemon.lock"
 
 type serveOwnership struct {
 	mu            sync.Mutex
@@ -24,50 +22,41 @@ type serveOwnership struct {
 	dataDir       string
 	shutdownToken string
 	record        daemon.RuntimeRecord
-	daemonLock    *daemonOwnerLock
-	lock          *writeOwnerLock
+	daemonLock    *cliarchive.DaemonOwnerLock
+	lock          *cliarchive.WriteOwnerLock
 }
 
-func claimServeOwnership(
-	ctx context.Context,
-	cfg *config.Config,
-	host string,
-	port int,
-	version string,
-) (*serveOwnership, error) {
+func acquireServeLocks(ctx context.Context, cfg *config.Config) (*serveOwnership, error) {
 	if cfg == nil {
 		return nil, errors.New("nil config")
 	}
-	daemonLock, err := tryAcquireDaemonOwnerLock(cfg.Data.DataDir)
+	daemonLock, err := cliarchive.TryAcquireDaemonOwnerLock(cfg.Data.DataDir)
 	if err != nil {
 		return nil, err
 	}
-	var lock *writeOwnerLock
+	var lock *cliarchive.WriteOwnerLock
 	if !store.IsPostgresURL(cfg.DatabaseDSN()) {
-		lock, err = acquireWriteOwnerLock(ctx, cfg.Data.DataDir)
+		lock, err = cliarchive.AcquireWriteOwnerLock(ctx, cfg.Data.DataDir)
 		if err != nil {
 			_ = daemonLock.Close()
 			return nil, err
 		}
 	}
+	return &serveOwnership{dataDir: cfg.Data.DataDir, daemonLock: daemonLock, lock: lock}, nil
+}
+
+func (o *serveOwnership) publishRuntime(cfg *config.Config, host string, port int, version string) error {
 	// A rejected contender must not mint a key that changes how clients
 	// authenticate to the daemon that already owns this archive.
 	if err := cfg.PrepareServerKey(); err != nil {
-		return nil, errors.Join(err, lock.Close(), daemonLock.Close())
+		return err
 	}
-	record, shutdownToken, err := writeDaemonRuntime(cfg.Data.DataDir, host, port, version, cfg.Server.AuthenticationKey(), effectiveDaemonIdleTimeout(cfg, nil))
+	record, token, err := writeDaemonRuntime(o.dataDir, host, port, version, cfg.Server.AuthenticationKey(), effectiveDaemonIdleTimeout(cfg, nil))
 	if err != nil {
-		_ = lock.Close()
-		_ = daemonLock.Close()
-		return nil, fmt.Errorf("write daemon runtime: %w", err)
+		return fmt.Errorf("write daemon runtime: %w", err)
 	}
-	return &serveOwnership{
-		dataDir:       cfg.Data.DataDir,
-		shutdownToken: shutdownToken,
-		record:        record,
-		daemonLock:    daemonLock,
-		lock:          lock,
-	}, nil
+	o.record, o.shutdownToken = record, token
+	return nil
 }
 
 // SetStartupPhase publishes what the starting daemon is currently doing in
@@ -78,7 +67,7 @@ func (o *serveOwnership) SetStartupPhase(phase string) error {
 	return o.setRuntimeMetadata(runtimeStartupPhase, phase)
 }
 
-func (o *serveOwnership) SetStartupCacheBuildOutcome(outcome startupCacheBuildOutcome) error {
+func (o *serveOwnership) SetStartupCacheBuildOutcome(outcome daemonanalytics.Outcome) error {
 	if o == nil {
 		return nil
 	}
@@ -87,7 +76,7 @@ func (o *serveOwnership) SetStartupCacheBuildOutcome(outcome startupCacheBuildOu
 	if o.closed {
 		return nil
 	}
-	if outcome == startupCacheBuildOutcomeFatal {
+	if outcome == daemonanalytics.OutcomeFatal {
 		if err := writeDurableStartupCacheBuildOutcome(o.dataDir, o.record, outcome); err != nil {
 			return err
 		}
@@ -190,78 +179,4 @@ func runtimeRecordHeartbeat(ctx context.Context, ownership *serveOwnership, inte
 			_ = ownership.EnsureRuntimeRecord()
 		}
 	}
-}
-
-type daemonOwnerLock struct {
-	path string
-	lock *flock.Flock
-}
-
-func daemonOwnerLockPath(dataDir string) string {
-	return filepath.Join(dataDir, daemonOwnerLockFile)
-}
-
-// daemonOwnerLockHeld reports whether another process currently owns the
-// archive's daemon lease. A missing lock is cleanly unheld; other filesystem
-// errors are returned so safety-critical callers can fail closed. The lease
-// can establish that daemon startup is in progress even when process
-// create-time reads are temporarily inconsistent; it does not authenticate a
-// runtime record's PID or HTTP endpoint.
-func daemonOwnerLockHeld(dataDir string) (bool, error) {
-	path := daemonOwnerLockPath(dataDir)
-	lock := flock.New(path, flock.SetFlag(os.O_RDWR))
-	locked, err := lock.TryLock()
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("probe daemon lock %s: %w", path, err)
-	}
-	if err := lock.Close(); err != nil {
-		return false, fmt.Errorf("close daemon lock probe %s: %w", path, err)
-	}
-	return !locked, nil
-}
-
-func tryAcquireDaemonOwnerLock(dataDir string) (*daemonOwnerLock, error) {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create data dir for daemon lock: %w", err)
-	}
-	path := daemonOwnerLockPath(dataDir)
-	lock := flock.New(path)
-	locked, err := lock.TryLock()
-	if err != nil {
-		return nil, fmt.Errorf("acquire daemon lock %s: %w", path, err)
-	}
-	if !locked {
-		return nil, daemonOwnerLockHeldError{path: path}
-	}
-	return &daemonOwnerLock{path: path, lock: lock}, nil
-}
-
-func (l *daemonOwnerLock) Close() error {
-	if l == nil || l.lock == nil {
-		return nil
-	}
-	if err := l.lock.Unlock(); err != nil {
-		return fmt.Errorf("release daemon lock %s: %w", l.path, err)
-	}
-	return nil
-}
-
-type daemonOwnerLockHeldError struct {
-	path string
-	url  string
-}
-
-func (e daemonOwnerLockHeldError) Error() string {
-	if e.url != "" {
-		return fmt.Sprintf("msgvault running at %s; open this URL in your browser; to run in the foreground, run msgvault daemon stop first", e.url)
-	}
-	return fmt.Sprintf(
-		"msgvault daemon is already running for this data directory "+
-			"(daemon lock %s is held); stop it with `msgvault daemon stop` "+
-			"or use `msgvault daemon status` to inspect it",
-		e.path,
-	)
 }

@@ -50,23 +50,18 @@ func Extract(input Input) Result {
 		if json.Unmarshal([]byte(block), &value, jsonexact.PreserveNumbers) != nil {
 			continue
 		}
-		walk(value, contextAbsent, 0, &nodes, func(object map[string]any, context jsonldContext) {
-			if len(result.Records) >= MaxRecords {
-				return
-			}
-			name := recordType(object["@type"], context == contextSchema)
-			if name == "" {
-				return
-			}
-			record := extractRecord(name, object, context, source, visible, origin)
+		pending := make([]graphRecord, 0, MaxRecords-len(result.Records))
+		walkGraph(value, contextAbsent, 0, &nodes, &pending)
+		for _, item := range pending {
+			record := extractRecord(item, source, visible, origin)
 			result.Records = append(result.Records, record)
 			result.Dropped += record.Dropped
 			if result.Kind == "none" {
-				result.Kind = kinds[name]
+				result.Kind = kinds[item.name]
 				result.KindSource = "json_ld"
 				result.KindTrust = "claimed_by_sender"
 			}
-		})
+		}
 		if nodes >= maxNodes || len(result.Records) >= MaxRecords {
 			break
 		}
@@ -166,30 +161,81 @@ func objectContext(object map[string]any, inherited jsonldContext) jsonldContext
 	return inherited
 }
 
-func walk(value any, context jsonldContext, depth int, nodes *int, visit func(map[string]any, jsonldContext)) {
-	if depth > maxDepth || *nodes >= maxNodes {
+type graphRecord struct {
+	name    string
+	object  map[string]any
+	context jsonldContext
+	graph   graphIndex
+}
+
+type graphIndex map[string]map[string]any
+
+// Type, context and index annotations alone do not supply inline data.
+func isReference(object map[string]any) bool {
+	for key := range object {
+		if key != "@id" && key != "@type" && key != "@context" && key != "@index" {
+			return false
+		}
+	}
+	return true
+}
+
+// A nil entry keeps duplicate or unsupported definitions unresolved.
+func (g graphIndex) add(object map[string]any, context jsonldContext) {
+	id, _ := object["@id"].(string)
+	if !strings.HasPrefix(id, "#") || isReference(object) {
 		return
 	}
+	if _, exists := g[id]; exists || context == contextUnsupported {
+		g[id] = nil
+		return
+	}
+	g[id] = object
+}
+
+func walkGraph(value any, context jsonldContext, depth int, nodes *int, pending *[]graphRecord) {
+	graph := make(graphIndex)
+	if !walk(value, context, depth, nodes, graph, pending) {
+		// Skipped values may hide conflicting definitions.
+		clear(graph)
+	}
+}
+
+func walk(value any, context jsonldContext, depth int, nodes *int, graph graphIndex, pending *[]graphRecord) bool {
+	if depth > maxDepth || *nodes >= maxNodes {
+		return false
+	}
 	*nodes++
+	complete := true
 	switch v := value.(type) {
 	case []any:
 		for _, child := range v {
-			walk(child, context, depth+1, nodes, visit)
+			if !walk(child, context, depth+1, nodes, graph, pending) {
+				complete = false
+			}
 		}
 	case map[string]any:
 		context = objectContext(v, context)
-		visit(v, context)
+		graph.add(v, context)
+		if name := recordType(v["@type"], context == contextSchema); name != "" && len(*pending) < cap(*pending) {
+			*pending = append(*pending, graphRecord{name, v, context, graph})
+		}
 		keys := make([]string, 0, len(v))
 		for key := range v {
-			if key != "@context" {
+			if key != "@context" && key != "@value" {
 				keys = append(keys, key)
 			}
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			walk(v[key], context, depth+1, nodes, visit)
+			if key == "@graph" {
+				walkGraph(v[key], context, depth+1, nodes, pending)
+			} else if !walk(v[key], context, depth+1, nodes, graph, pending) {
+				complete = false
+			}
 		}
 	}
+	return complete
 }
 
 var kinds = map[string]string{

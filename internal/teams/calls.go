@@ -73,12 +73,12 @@ func (imp *Importer) persistCall(ctx context.Context, sourceID, convID int64, op
 		owner = &organizer
 	}
 
-	title := strings.TrimSpace(ch.Topic)
-	if title == "" {
-		title = "Teams call"
-	}
 	ended := gm.CreatedDateTime.UTC()
 	started := ended.Add(-time.Duration(seconds * float64(time.Second)))
+	title := strings.TrimSpace(ch.Topic)
+	if title == "" {
+		title = meetingarchive.UntitledName(started, imp.location)
+	}
 	normalized := map[string]any{
 		"title": title, "call_id": call.CallID,
 		"started_at": started, "ended_at": ended, "duration_seconds": seconds, "teams": gm.EventDetail,

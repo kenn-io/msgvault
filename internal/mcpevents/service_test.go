@@ -101,6 +101,11 @@ func (d *deterministicSQLiteStore) insertMessage(t *testing.T, sourceID, convID 
 		IsFromMe:        isFromMe,
 	})
 	require.NoError(t, err)
+	if isFromMe {
+		sent, err := d.EnsureLabel(t.Context(), sourceID, "SENT", "Sent", "system")
+		require.NoError(t, err)
+		require.NoError(t, d.LinkMessageLabel(t.Context(), msgID, sent))
+	}
 	_, err = d.DB().ExecContext(
 		t.Context(),
 		`UPDATE messages SET content_changed_at = ? WHERE id = ?`,
@@ -165,7 +170,7 @@ func newWebhookHarness(t *testing.T) *webhookHarness {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
 			if status >= 200 && status < 300 {
-				_ = json.MarshalWrite(w, map[string]string{"challenge": probe.Challenge})
+				assert.NoError(t, json.MarshalWrite(w, map[string]string{"challenge": probe.Challenge}))
 			}
 			return
 		}

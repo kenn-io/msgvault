@@ -8,11 +8,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/tui/termtext"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/loops"
+	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -36,7 +38,6 @@ The wording rules read English only.`,
 
 func newLoopsListCommand() *cobra.Command {
 	var opts daemonclient.LoopListOptions
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "list",
 		Short: "List conversations waiting on replies",
@@ -48,25 +49,21 @@ func newLoopsListCommand() *cobra.Command {
 	}
 	command.Flags().IntVar(&opts.Limit, "limit", loops.DefaultLimit, "Limit for loops and for promises (1 through 200 each)")
 	command.Flags().Int64Var(&opts.PersonID, "person", 0, "Show loops with this person ID")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
-	command.RunE = func(cmd *cobra.Command, _ []string) error {
+	clioutput.BindResult(command, func(cmd *cobra.Command, _ []string) (result generated.LoopListResponse, err error) {
 		if cmd.Flags().Changed("person") && opts.PersonID <= 0 {
-			return usageErr(cmd, errors.New("--person must be a positive person ID"))
+			return result, usageErr(cmd, errors.New("--person must be a positive person ID"))
 		}
 		if opts.Limit < 1 || opts.Limit > loops.MaxLimit {
-			return usageErr(cmd, fmt.Errorf("--limit must be from 1 through %d", loops.MaxLimit))
+			return result, usageErr(cmd, fmt.Errorf("--limit must be from 1 through %d", loops.MaxLimit))
 		}
-		return withLoopsClient(cmd, func(client *daemonclient.Client) error {
-			result, err := client.ListLoops(cmd.Context(), opts)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return writeJSONOutput(cmd, result)
-			}
-			return writeLoops(cmd.OutOrStdout(), result, opts.Limit, time.Now())
+		err = withLoopsClient(cmd, func(client *daemonclient.Client) error {
+			result, err = client.ListLoops(cmd.Context(), opts)
+			return err
 		})
-	}
+		return result, err
+	}, clioutput.WriteCompactJSON, func(w io.Writer, result generated.LoopListResponse) error {
+		return writeLoops(w, result, opts.Limit, time.Now())
+	})
 	return command
 }
 
@@ -88,7 +85,7 @@ A distinct question can list again, whatever its message date.`,
 		if strings.HasPrefix(args[0], "c") {
 			return runCommitmentDecision(cmd, args[0], "done", nil)
 		}
-		id, err := positivePersonCLIArg(cmd, args[0], "message")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "message")
 		if err != nil {
 			return err
 		}
@@ -148,7 +145,7 @@ Decisions apply to this person's currently open questions.`,
 			}
 			return runCommitmentDecision(cmd, args[0], "snoozed", &at)
 		}
-		id, err := positivePersonCLIArg(cmd, args[0], "message")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "message")
 		if err != nil {
 			return err
 		}
@@ -192,7 +189,7 @@ Reopening a reply loop clears the decision for one exact question.`,
 			if strings.HasPrefix(args[0], "c") {
 				return runCommitmentDecision(cmd, args[0], "open", nil)
 			}
-			id, err := positivePersonCLIArg(cmd, args[0], "message")
+			id, err := profileRuntime.PositiveID(cmd, args[0], "message")
 			if err != nil {
 				return err
 			}
@@ -258,7 +255,7 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 	if len(result.Items) == 0 && len(result.Commitments) == 0 {
 		var sb strings.Builder
 		sb.WriteString("No open loops.\n")
-		writeLoopWarnings(&sb, result.SkippedUnparseable, result.CoverageIncomplete)
+		freshness.WriteWarnings(&sb, result, now, loopAge)
 		if _, err := io.WriteString(w, sb.String()); err != nil {
 			return fmt.Errorf("write loops: %w", err)
 		}
@@ -272,8 +269,8 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 			subject: loopSubject(item),
 			id:      strconv.FormatInt(item.AnchorMessageID, 10),
 		}
-		ageWidth, withWidth = max(ageWidth, utf8.RuneCountInString(row.age)), max(withWidth, utf8.RuneCountInString(row.with))
-		subjectWidth = max(subjectWidth, utf8.RuneCountInString(row.subject))
+		ageWidth, withWidth = max(ageWidth, termtext.DisplayWidth(row.age)), max(withWidth, termtext.DisplayWidth(row.with))
+		subjectWidth = max(subjectWidth, termtext.DisplayWidth(row.subject))
 		for i := range sections {
 			if string(item.Kind) == sections[i].kind {
 				sections[i].rows = append(sections[i].rows, row)
@@ -281,16 +278,13 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 		}
 	}
 	var sb strings.Builder
-	pad := func(s string, width int) string {
-		return s + strings.Repeat(" ", width-utf8.RuneCountInString(s))
-	}
 	for _, section := range sections {
 		if len(section.rows) == 0 {
 			continue
 		}
 		sb.WriteString(section.title + "\n")
 		for _, row := range section.rows {
-			fmt.Fprintf(&sb, "  %s   %s   %s   %s\n", pad(row.age, ageWidth), pad(row.with, withWidth), pad(row.subject, subjectWidth), row.id)
+			fmt.Fprintf(&sb, "  %s   %s   %s   %s\n", padRight(row.age, ageWidth), padRight(row.with, withWidth), padRight(row.subject, subjectWidth), row.id)
 		}
 	}
 	writeLoopCommitments(&sb, result.Commitments, now)
@@ -316,7 +310,7 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 			fmt.Fprintf(&notes, "Showing up to %d messages with promises; more remain.\n", limit)
 		}
 	}
-	writeLoopWarnings(&notes, result.SkippedUnparseable, result.CoverageIncomplete)
+	freshness.WriteWarnings(&notes, result, now, loopAge)
 	if notes.Len() > 0 {
 		sb.WriteString("\n" + notes.String())
 	}
@@ -351,19 +345,6 @@ func writeLoopCommitments(sb *strings.Builder, commitments []generated.LoopCommi
 				sb.WriteString("\n")
 			}
 		}
-	}
-}
-
-// writeLoopWarnings reports unreadable originals and incomplete archive scans.
-func writeLoopWarnings(sb *strings.Builder, skipped int64, incomplete bool) {
-	switch {
-	case skipped == 1:
-		sb.WriteString("1 stored message could not be read, so a reply in it may have settled a loop.\n")
-	case skipped > 1:
-		fmt.Fprintf(sb, "%d stored messages could not be read, so a reply in one may have settled a loop.\n", skipped)
-	}
-	if incomplete {
-		fmt.Fprint(sb, "More history remains. Run the list again to continue checking.\n")
 	}
 }
 

@@ -16,7 +16,8 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/scheduler/applejob"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -43,7 +44,7 @@ func TestBuildImessageOptsWiresAttachmentCapture(t *testing.T) {
 			requirements.NoError(err)
 			t.Cleanup(func() { _ = s.Close() })
 			requirements.NoError(s.InitSchema())
-			src, err := resolveImessageSource(s)
+			src, err := applejob.ResolveIMessageSource(t.Context(), s)
 			requirements.NoError(err)
 
 			opts, err := buildImessageOpts(slog.Default(), archive, messagesRoot, tc.noAttachments, config.IMessageConfig{}.MediaPolicy())
@@ -66,96 +67,6 @@ func TestBuildImessageOptsWiresAttachmentCapture(t *testing.T) {
 				return
 			}
 			requirements.Len(stored, 1)
-		})
-	}
-}
-
-// TestImportIMessage_NoAutoDefaultIdentity pins the documented behavior: the
-// apple_messages source uses identifier "local" and the spec explicitly excludes
-// this ingest path from auto-default-identity. After source creation via
-// resolveImessageSource, account_identities must remain empty.
-func TestImportIMessage_NoAutoDefaultIdentity(t *testing.T) {
-	require := require.New(t)
-	// After a successful import, account_identities has zero rows for the
-	// apple_messages source. The source identifier is "local"; we never
-	// auto-write because there's no per-user identifier known at source
-	// creation time. Spec § Auto-default-identity § "Ingest paths that do
-	// not auto-write".
-	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
-
-	src, err := resolveImessageSource(s)
-	require.NoError(err, "resolveImessageSource")
-
-	rows, err := s.ListAccountIdentities(src.ID)
-	require.NoError(err, "ListAccountIdentities")
-	assert.Empty(t, rows, "expected no account_identities rows for apple_messages source")
-}
-
-func TestResolveImessageSource(t *testing.T) {
-	tests := []struct {
-		name           string
-		seedSources    []struct{ sourceType, identifier string }
-		wantIdentifier string
-	}{
-		{
-			name:           "no existing sources — creates local",
-			seedSources:    nil,
-			wantIdentifier: localValue,
-		},
-		{
-			name: "only local exists — reuses local",
-			seedSources: []struct{ sourceType, identifier string }{
-				{"apple_messages", localValue},
-			},
-			wantIdentifier: localValue,
-		},
-		{
-			name: "only legacy exists — reuses legacy",
-			seedSources: []struct{ sourceType, identifier string }{
-				{"apple_messages", "+15551234567"},
-			},
-			wantIdentifier: "+15551234567",
-		},
-		{
-			name: "both legacy and local — prefers legacy",
-			seedSources: []struct{ sourceType, identifier string }{
-				{"apple_messages", localValue},
-				{"apple_messages", "+15551234567"},
-			},
-			wantIdentifier: "+15551234567",
-		},
-		{
-			name: "multiple legacy — picks first non-local",
-			seedSources: []struct{ sourceType, identifier string }{
-				{"apple_messages", localValue},
-				{"apple_messages", "alice@icloud.com"},
-				{"apple_messages", "+15551234567"},
-			},
-			// ListSources returns sorted by identifier;
-			// +15551234567 sorts before alice@icloud.com
-			wantIdentifier: "+15551234567",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require := require.New(t)
-			s, err := store.Open(":memory:")
-			require.NoError(err)
-			defer func() { _ = s.Close() }()
-
-			require.NoError(s.InitSchema())
-
-			for _, seed := range tt.seedSources {
-				_, err := s.GetOrCreateSource(
-					seed.sourceType, seed.identifier,
-				)
-				require.NoError(err, "seed source %q", seed.identifier)
-			}
-
-			src, err := resolveImessageSource(s)
-			require.NoError(err, "resolveImessageSource")
-			assert.Equal(t, tt.wantIdentifier, src.Identifier, "identifier")
 		})
 	}
 }
@@ -272,7 +183,7 @@ func TestImessageMediaLimitsChangeStoredAttachments(t *testing.T) {
 			st, err := store.Open(filepath.Join(home, "msgvault.db"))
 			require.NoError(err)
 			t.Cleanup(func() { _ = st.Close() })
-			src, err := resolveImessageSource(st)
+			src, err := applejob.ResolveIMessageSource(t.Context(), st)
 			require.NoError(err)
 			var messageID int64
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
@@ -343,7 +254,7 @@ func TestImportImessageCLIRefusesDifferentChatDB(t *testing.T) {
 	st, err := store.Open(filepath.Join(home, "msgvault.db"))
 	require.NoError(err)
 	t.Cleanup(func() { _ = st.Close() })
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
 	var body string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m JOIN message_bodies b ON b.message_id = m.id WHERE m.source_id = ? AND m.source_message_id = '1'`, src.ID).Scan(&body))
@@ -354,6 +265,7 @@ func TestImportImessageCLIRefusesDifferentChatDB(t *testing.T) {
 }
 
 func TestImportImessageNoBuildCacheSkipsCacheRefresh(t *testing.T) {
+	useRealCacheRebuild(t)
 	home := t.TempDir()
 	path, chat := testutil.NewIMessageChatDB(t)
 	_, err := chat.ExecContext(t.Context(), `
@@ -365,9 +277,9 @@ func TestImportImessageNoBuildCacheSkipsCacheRefresh(t *testing.T) {
 
 	runImessageImport(t, home, "--no-attachments", "--no-build-cache", "--db-path", path)
 
-	readiness, err := query.InspectCacheReadiness(filepath.Join(home, "analytics"))
+	readiness, err := cachepub.InspectCacheReadiness(filepath.Join(home, "analytics"))
 	require.NoError(t, err)
-	assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
+	assert.Equal(t, cachepub.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
 
 	st, err := store.Open(filepath.Join(home, "msgvault.db"))
 	require.NoError(t, err)

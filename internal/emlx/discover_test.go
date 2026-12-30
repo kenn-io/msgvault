@@ -44,7 +44,7 @@ func TestDiscoverMailboxes_SingleMailbox(t *testing.T) {
 	require := require.New(t)
 	root := t.TempDir()
 	mboxDir := filepath.Join(root, "INBOX.mbox")
-	mkMailbox(t, mboxDir, "1.emlx", "2.emlx")
+	mkMailbox(t, mboxDir, "1.emlx", "2.emlx", "._1.emlx")
 
 	// Pass the .mbox directory itself.
 	mailboxes, err := DiscoverMailboxes(mboxDir)
@@ -101,20 +101,6 @@ func TestDiscoverMailboxes_EmptyMailbox(t *testing.T) {
 	mailboxes, err := DiscoverMailboxes(root)
 	require.NoError(t, err, "DiscoverMailboxes")
 	require.Empty(t, mailboxes)
-}
-
-func TestDiscoverMailboxes_PartialEmlxIncluded(t *testing.T) {
-	require := require.New(t)
-	root := t.TempDir()
-	mboxDir := filepath.Join(root, "Test.mbox")
-	mkMailbox(t, mboxDir, "1.emlx", "2.partial.emlx")
-
-	mailboxes, err := DiscoverMailboxes(mboxDir)
-	require.NoError(err, "DiscoverMailboxes")
-	require.Len(mailboxes, 1)
-	require.Len(mailboxes[0].Files, 2, "partial should be included")
-	require.Equal("1.emlx", filepath.Base(mailboxes[0].Files[0]))
-	require.Equal("2.partial.emlx", filepath.Base(mailboxes[0].Files[1]))
 }
 
 // A mailbox whose Messages/ directory contains only *.partial.emlx

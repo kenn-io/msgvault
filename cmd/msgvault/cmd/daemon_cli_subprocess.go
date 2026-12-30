@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/kit/consolewindow"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
 )
@@ -26,7 +27,7 @@ const daemonCLIImportCancelEnv = "MSGVAULT_DAEMON_CLI_CANCEL_STDIN"
 // ErrSyncPaused signals a sync that paused until a later run.
 var ErrSyncPaused = errors.New("sync paused")
 
-// ErrSyncInterrupted identifies a child sync interrupted while its client is connected.
+// ErrSyncInterrupted identifies a sync interrupted while its client is connected.
 var ErrSyncInterrupted = errors.New("sync interrupted")
 
 // ExitCodeSyncPaused carries a paused outcome from the CLI child to the daemon.
@@ -56,7 +57,7 @@ func runDaemonCLISubprocessStreamWithEnv(
 	if err != nil {
 		return err
 	}
-	if isMailImportCommand(args) {
+	if isMailImportCommand(args) || (len(args) > 0 && args[0] == "import-whatsapp") {
 		input, err := cmd.StdinPipe()
 		if err != nil {
 			return fmt.Errorf("open import cancellation pipe: %w", err)
@@ -70,7 +71,7 @@ func runDaemonCLISubprocessStreamWithEnv(
 				}
 				return fmt.Errorf("signal import cancellation: %w", err)
 			}
-			return nil
+			return os.ErrProcessDone // Let the child's exit status decide whether cancellation came too late.
 		}
 	}
 	stdout, err := cmd.StdoutPipe()
@@ -128,9 +129,11 @@ func waitForDaemonImportCancellation(input io.Reader, cancel context.CancelFunc)
 // match on this exact value.
 const cliSubprocessExitSentinel = "msgvault: cli subprocess exited non-zero"
 
+var errCLIInterrupted = errors.New(cliSubprocessExitSentinel)
+
 // classifyDaemonCLIWaitErr maps a subprocess Wait() error to what the proxy
 // should report. A paused exit emits its outcome and succeeds; an interrupted
-// full sync emits its outcome and fails. Other non-zero exits become the
+// mail import emits its outcome and fails. Other non-zero exits become the
 // sentinel: their real error was already streamed to the caller's stderr, so the
 // client must not print a second, redundant "CLI subprocess ...: exit status
 // 1" wrapper. Any other failure (couldn't start, signal, etc.) is wrapped with
@@ -141,13 +144,13 @@ func classifyDaemonCLIWaitErr(waitErr error, args []string, emit func(string, st
 	}
 	var exitErr *exec.ExitError
 	if errors.As(waitErr, &exitErr) && exitErr.Exited() {
-		if exitErr.ExitCode() == ExitCodeInterrupted && len(args) > 0 && (args[0] == "sync-full" || isMailImportCommand(args)) {
+		if exitErr.ExitCode() == ExitCodeInterrupted && isMailImportCommand(args) {
 			if emit != nil {
 				if err := emit("outcome", "interrupted"); err != nil {
 					return err
 				}
 			}
-			return errors.New(cliSubprocessExitSentinel)
+			return errCLIInterrupted
 		}
 		if exitErr.ExitCode() == ExitCodeSyncPaused {
 			if emit != nil {
@@ -211,7 +214,7 @@ func daemonCLIChildEnv(base []string, parentPID int, extra map[string]string) []
 			continue
 		}
 		if key, ok := splitEnvEntry(entry); ok {
-			if strings.EqualFold(key, remoteDeleteEnvVar) {
+			if strings.EqualFold(key, deletioncmd.RemoteDeleteEnvVar) {
 				continue
 			}
 			if extraValue, exists := extra[key]; exists {
@@ -228,9 +231,9 @@ func daemonCLIChildEnv(base []string, parentPID int, extra map[string]string) []
 		out = append(out, value)
 	}
 	for _, key := range sortedEnvKeys(extra) {
-		if strings.EqualFold(key, remoteDeleteEnvVar) {
-			if key == remoteDeleteEnvVar {
-				out = append(out, remoteDeleteEnvVar+"="+extra[key])
+		if strings.EqualFold(key, deletioncmd.RemoteDeleteEnvVar) {
+			if key == deletioncmd.RemoteDeleteEnvVar {
+				out = append(out, deletioncmd.RemoteDeleteEnvVar+"="+extra[key])
 			}
 			continue
 		}

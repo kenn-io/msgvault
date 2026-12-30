@@ -6,6 +6,8 @@ import type { EntryRowReadState } from "./entryRowReadState";
 import type { MatchSummary } from "./matchSummary";
 
 export interface EntryRow {
+  /** Calendar start date (YYYY-MM-DD) for an all-day event. */
+  all_day_date?: string;
   anchor_message_id?: number;
   attachment_count: number;
   attachment_size: number;
@@ -17,6 +19,7 @@ export interface EntryRow {
   has_attachments: boolean;
   /** Provider Inbox membership last observed by sync; missing observations are unknown. */
   inbox_state?: EntryRowInboxState;
+  is_draft?: boolean;
   key: string;
   kind: string;
   match: MatchSummary;
@@ -24,6 +27,7 @@ export interface EntryRow {
   matched_sender_identities: string[];
   message_count: number;
   message_type: string;
+  not_in_cache?: boolean;
   occurred_at: string;
   participant_ids?: number[];
   participant_labels?: string[];
@@ -31,6 +35,8 @@ export interface EntryRow {
   /** Provider read status last observed by sync; separate from msgvault local read state. */
   read_state?: EntryRowReadState;
   sender_label?: string;
+  /** Participant who sent the anchor message, when known. */
+  sender_participant_id?: number;
   source_id: number;
   source_identifier: string;
   source_type: string;

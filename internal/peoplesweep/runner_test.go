@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -69,6 +70,16 @@ func (c *countingConsent) HasSuccessfulPersonInferenceCheck(
 		c.order("verification")
 	}
 	return !c.unverified, c.verificationErr
+}
+
+func (c *countingConsent) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (c *countingConsent) RevokePersonCommitmentConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (c *countingConsent) InvalidatePersonInferenceCheck(context.Context, string) (bool, error) {
+	return true, nil
 }
 
 type countingTransport struct {
@@ -844,6 +855,21 @@ func TestRunnerCallsVerificationConsentCredentialAndTransportInOrder(t *testing.
 	assert.Equal(peoplesweep.AuthBearer, transport.credentialScheme)
 }
 
+func TestRunnerRefusesReplacedProviderUntilDaemonRestarts(t *testing.T) {
+	authority := &countingConsent{active: true}
+	transport := &countingTransport{}
+	runner, err := peoplesweep.NewRunner(runnerTestConfig(), authority, testDriverRegistry(transport),
+		lookupCredentialResolver(func(string) (string, bool) { return "test-key", true }))
+	require.NoError(t, err)
+
+	// Replacing the provider revokes consent and removes the check while the daemon retains the old profile.
+	authority.active = false
+	authority.unverified = true
+	_, err = runner.RunStructured(t.Context(), structuredTestRequest())
+	require.ErrorIs(t, err, peoplesweep.ErrPersonSweepConsentRevoked)
+	assert.Zero(t, transport.calls.Load())
+}
+
 func TestRunnerFailsClosedBeforeCredentialOrTransport(t *testing.T) {
 	baseRequest := structuredTestRequest()
 	tests := []struct {
@@ -876,7 +902,7 @@ func TestRunnerFailsClosedBeforeCredentialOrTransport(t *testing.T) {
 		},
 		{
 			name: "missing verification", config: runnerTestConfig(), request: baseRequest,
-			unverified: true, wantVerified: 1, want: "run msgvault person provider status",
+			unverified: true, consented: true, wantVerified: 1, wantConsent: 1, want: "run msgvault person provider status",
 		},
 		{
 			name: "missing consent", config: runnerTestConfig(), request: baseRequest,
@@ -1163,7 +1189,7 @@ func TestRunnerCheckUsesOnlyFixedSyntheticInput(t *testing.T) {
 	assert := assert.New(t)
 	consent := &countingConsent{unverified: true}
 	transport := &countingTransport{response: peoplesweep.DriverResponse{
-		CandidateJSON: json.RawMessage(`{"ok":true}`),
+		CandidateJSON: json.RawMessage(`{"claims":[]}`),
 	}}
 	runner, err := peoplesweep.NewRunner(
 		runnerTestConfig(), consent, testDriverRegistry(transport),
@@ -1177,14 +1203,9 @@ func TestRunnerCheckUsesOnlyFixedSyntheticInput(t *testing.T) {
 	assert.Equal("1", transport.request.ProgramVersion)
 	assert.Empty(transport.request.Sources)
 	assert.False(transport.request.ContainsSensitive)
-	assert.Equal("Return an object with ok set to true.", transport.request.InputText)
-	assert.Equal("provider_check", transport.request.SchemaName)
-	assert.JSONEq(`{
-		"type":"object",
-		"properties":{"ok":{"type":"boolean","const":true}},
-		"required":["ok"],
-		"additionalProperties":false
-	}`, string(transport.request.JSONSchema))
+	assert.Equal("Return an object with claims set to an empty array.", transport.request.InputText)
+	assert.Equal(peoplesweep.ExtractionSchemaName, transport.request.SchemaName)
+	assert.JSONEq(string(peoplesweep.ExtractionJSONSchema()), string(transport.request.JSONSchema))
 	assert.Zero(consent.verificationCalls.Load())
 	assert.Zero(consent.calls.Load())
 }
@@ -1410,4 +1431,217 @@ func TestRunnerReturnsVerificationCheckFailureBeforeConsentOrCredential(t *testi
 	assert.Equal(int64(1), authority.verificationCalls.Load())
 	assert.Zero(authority.calls.Load())
 	assert.Zero(credentialCalls.Load())
+}
+
+type sharedOfferAuthority struct {
+	countingConsent
+
+	revoked, invalidated atomic.Int64
+	withdrawn            atomic.Bool
+	checkInvalidated     atomic.Bool
+}
+
+func (a *sharedOfferAuthority) RevokePersonInferenceConsent(_ context.Context, _, _ string) (bool, error) {
+	a.revoked.Add(1)
+	a.withdrawn.Store(true)
+	return true, nil
+}
+func (a *sharedOfferAuthority) InvalidatePersonInferenceCheck(_ context.Context, _ string) (bool, error) {
+	a.invalidated.Add(1)
+	a.checkInvalidated.Store(true)
+	return true, nil
+}
+
+func (a *sharedOfferAuthority) HasSuccessfulPersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error) {
+	if a.checkInvalidated.Load() {
+		return false, nil
+	}
+	return a.countingConsent.HasSuccessfulPersonInferenceCheck(ctx, fingerprint)
+}
+func (a *sharedOfferAuthority) HasActivePersonInferenceConsent(ctx context.Context, fingerprint string) (bool, error) {
+	if a.withdrawn.Load() {
+		return false, nil
+	}
+	return a.countingConsent.HasActivePersonInferenceConsent(ctx, fingerprint)
+}
+
+func TestSharedOfferRunnerBlocksWithdrawnAndChanged(t *testing.T) {
+	config := runnerTestConfig()
+	offer := &peoplesweep.SharedProvider{Label: "App", Endpoint: "http://127.0.0.1:8080/v1", Model: "model"}
+	mutateActiveProvider(&config, func(p *peoplesweep.ProviderConfig) {
+		supplier := offer.ProviderConfig()
+		p.PresetID, p.SupplierLabel, p.Endpoint, p.Model = supplier.PresetID, supplier.SupplierLabel, supplier.Endpoint, supplier.Model
+		p.Auth, p.Credential, p.CredentialEnv = supplier.Auth, supplier.Credential, ""
+	})
+	auth := &sharedOfferAuthority{}
+	auth.active = true
+	transport := &countingTransport{response: peoplesweep.DriverResponse{CandidateJSON: json.RawMessage(`{"claims":[]}`)}}
+	current := offer
+	runner, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(transport), lookupCredentialResolver(nil), peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) { return current, nil }))
+	require.NoError(t, err)
+	_, err = runner.Check(t.Context())
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, transport.calls.Load())
+	current = nil
+	_, err = runner.Check(t.Context())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	assert.EqualValues(t, 1, auth.revoked.Load())
+	assert.EqualValues(t, 1, auth.invalidated.Load())
+	current = offer
+	_, err = runner.RunStructured(t.Context(), structuredTestRequest())
+	require.ErrorIs(t, err, peoplesweep.ErrPersonSweepConsentRevoked)
+	auth.checkInvalidated.Store(false)
+	_, err = runner.RunStructured(t.Context(), structuredTestRequest())
+	require.ErrorIs(t, err, peoplesweep.ErrPersonSweepConsentRevoked)
+	auth.withdrawn.Store(false)
+	assert.EqualValues(t, 1, transport.calls.Load())
+	restarted, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(transport), lookupCredentialResolver(nil), peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) { return &peoplesweep.SharedProvider{}, nil }))
+	require.NoError(t, err)
+	_, err = restarted.Check(t.Context())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	assert.EqualValues(t, 1, transport.calls.Load())
+	for _, mutate := range []func(*peoplesweep.SharedProvider){
+		func(s *peoplesweep.SharedProvider) { s.Endpoint = "http://127.0.0.1:8081/v1" },
+		func(s *peoplesweep.SharedProvider) { s.Model = "other" },
+		func(s *peoplesweep.SharedProvider) { s.Label = "other" },
+		func(s *peoplesweep.SharedProvider) { s.KeyEnv = "OTHER_KEY" },
+	} {
+		changed := *offer
+		mutate(&changed)
+		current = &changed
+		_, err = runner.Check(t.Context())
+		require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+		assert.EqualValues(t, 1, transport.calls.Load())
+	}
+	assert.Positive(t, auth.revoked.Load())
+	assert.Positive(t, auth.invalidated.Load())
+	noReader, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(transport), lookupCredentialResolver(nil))
+	require.NoError(t, err)
+	_, err = noReader.Check(t.Context())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	failingReader, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(transport), lookupCredentialResolver(nil), peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) { return nil, errors.New("secret path") }))
+	require.NoError(t, err)
+	revocations, invalidations := auth.revoked.Load(), auth.invalidated.Load()
+	_, err = failingReader.Check(t.Context())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	assert.NotContains(t, err.Error(), "secret path")
+	assert.Equal(t, revocations+1, auth.revoked.Load())
+	assert.Equal(t, invalidations+1, auth.invalidated.Load())
+	assert.EqualValues(t, 1, transport.calls.Load())
+	assert.Positive(t, auth.revoked.Load())
+	assert.Positive(t, auth.invalidated.Load())
+}
+
+func TestSharedOfferWithdrawalRevokesBeforeCredentialFailure(t *testing.T) {
+	for _, path := range []string{"check", "execution"} {
+		t.Run(path, func(t *testing.T) {
+			config := runnerTestConfig()
+			offer := &peoplesweep.SharedProvider{Label: "App", Endpoint: "http://127.0.0.1:8080/v1", Model: "model"}
+			mutateActiveProvider(&config, func(p *peoplesweep.ProviderConfig) {
+				supplier := offer.ProviderConfig()
+				p.PresetID, p.SupplierLabel, p.Endpoint, p.Model = supplier.PresetID, supplier.SupplierLabel, supplier.Endpoint, supplier.Model
+				p.Auth, p.Credential, p.CredentialEnv = supplier.Auth, supplier.Credential, ""
+			})
+			auth := &sharedOfferAuthority{}
+			auth.active = true
+			resolver := credentialResolverFunc(func(string, peoplesweep.ProviderProfile) (peoplesweep.Credential, error) {
+				return peoplesweep.Credential{}, errors.New("missing credential")
+			})
+			runner, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(&countingTransport{}), resolver, peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) {
+				return nil, nil //nolint:nilnil // A withdrawn offer is represented by nil without an error.
+			}))
+			require.NoError(t, err)
+			if path == "check" {
+				_, err = runner.Check(t.Context())
+			} else {
+				var primary peoplesweep.PreparedStructuredRequest
+				primary, err = runner.PrepareStructured(t.Context(), structuredTestRequest())
+				require.NoError(t, err)
+				_, err = runner.BeginStructuredExecution(t.Context(), primary)
+			}
+			require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+			assert.EqualValues(t, 1, auth.revoked.Load())
+			assert.EqualValues(t, 1, auth.invalidated.Load())
+		})
+	}
+}
+
+func TestSharedOfferReaderIgnoredForNonSharedProfile(t *testing.T) {
+	var reads atomic.Int64
+	transport := &countingTransport{response: peoplesweep.DriverResponse{CandidateJSON: json.RawMessage(`{"ok":true}`)}}
+	runner, err := peoplesweep.NewRunner(runnerTestConfig(), &countingConsent{active: true}, testDriverRegistry(transport), lookupCredentialResolver(func(string) (string, bool) { return "test-key", true }), peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) {
+		reads.Add(1)
+		return nil, errors.New("offer unavailable")
+	}))
+	require.NoError(t, err)
+	_, err = runner.RunStructured(t.Context(), structuredTestRequest())
+	require.NoError(t, err)
+	assert.Zero(t, reads.Load())
+	assert.EqualValues(t, 1, transport.calls.Load())
+}
+
+func TestSharedOfferConcurrentChecksPreserveConfig(t *testing.T) {
+	config := runnerTestConfig()
+	offer := &peoplesweep.SharedProvider{Label: "App", Endpoint: "http://127.0.0.1:8080/v1", Model: "model"}
+	mutateActiveProvider(&config, func(p *peoplesweep.ProviderConfig) {
+		supplier := offer.ProviderConfig()
+		p.PresetID, p.SupplierLabel, p.Endpoint, p.Model = supplier.PresetID, supplier.SupplierLabel, supplier.Endpoint, supplier.Model
+		p.Auth, p.Credential, p.CredentialEnv = supplier.Auth, supplier.Credential, ""
+	})
+	before := maps.Clone(config.Providers)
+	var current atomic.Pointer[peoplesweep.SharedProvider]
+	current.Store(offer)
+	auth := &sharedOfferAuthority{}
+	auth.active = true
+	transport := &countingTransport{response: peoplesweep.DriverResponse{CandidateJSON: json.RawMessage(`{"claims":[]}`)}}
+	runner, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(transport), lookupCredentialResolver(nil), peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) { return current.Load(), nil }))
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 10 {
+				_, _ = runner.Check(t.Context())
+			}
+		})
+	}
+	for range 40 {
+		current.Store(nil)
+		current.Store(offer)
+	}
+	wg.Wait()
+	assert.Equal(t, before, config.Providers)
+}
+
+func TestSharedOfferWithdrawalBlocksRepair(t *testing.T) {
+	config := runnerTestConfig()
+	offer := &peoplesweep.SharedProvider{Label: "App", Endpoint: "http://127.0.0.1:8080/v1", Model: "model"}
+	mutateActiveProvider(&config, func(p *peoplesweep.ProviderConfig) {
+		supplier := offer.ProviderConfig()
+		p.PresetID, p.SupplierLabel, p.Endpoint, p.Model = supplier.PresetID, supplier.SupplierLabel, supplier.Endpoint, supplier.Model
+		p.Auth, p.Credential, p.CredentialEnv = supplier.Auth, supplier.Credential, ""
+	})
+	current := offer
+	transport := &repairTransport{responses: []peoplesweep.DriverResponse{{CandidateJSON: json.RawMessage(`{"ok":false}`), ProviderVersion: "provider-v1", ModelVersion: "model-v1"}}}
+	auth := &sharedOfferAuthority{}
+	auth.active = true
+	runner, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(transport), lookupCredentialResolver(nil), peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) { return current, nil }))
+	require.NoError(t, err)
+	primary, err := runner.PrepareStructured(t.Context(), structuredTestRequest())
+	require.NoError(t, err)
+	session, err := runner.BeginStructuredExecution(t.Context(), primary)
+	require.NoError(t, err)
+	call, err := session.PrimaryCall(primary)
+	require.NoError(t, err)
+	_, err = call.Execute(t.Context(), func(context.Context) error { return nil })
+	var failure *peoplesweep.ValidationFailure
+	require.ErrorAs(t, err, &failure)
+	repair, err := session.PrepareRepair(*failure)
+	require.NoError(t, err)
+	repairCall, err := session.RepairCall(repair)
+	require.NoError(t, err)
+	current = nil
+	_, err = repairCall.Execute(t.Context(), func(context.Context) error { return nil })
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	assert.Equal(t, 1, transport.calls)
+	assert.Positive(t, auth.revoked.Load())
 }

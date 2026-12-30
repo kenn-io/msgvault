@@ -34,14 +34,15 @@ from a provider's payload when a message is imported, so improving how they are
 derived leaves already-archived rows stale. This command recomputes them from
 the verbatim payload stored alongside every message. Sources with retained MIME,
 including custom email labels, rebuild bodies, HTML, previews, and search.
+Events from calendar files, CalDAV, and emailed invitations rebuild their text,
+so search finds them by guest name.
 For every source it also derives account attribution (the
 address searched by account: and received:) for email and calendar rows still
 waiting for it. It also derives explicit email linkage from archived MIME.
 
-Syncing already heals an archive on its own — each source re-derives once, on its
-next sync, and every sync or import derives pending account attribution — so
-this is for repairing on demand instead of waiting, for file imports that will
-not run again, or for re-running after an interrupted pass. It works entirely
+After an upgrade, the daemon rebuilds saved email text in the background.
+Syncs and imports retry failed saves and derive pending account attribution.
+Run this command to repair the archive immediately. It works entirely
 against the local archive: no provider connection is needed, and messages the
 provider no longer holds are repaired too. Only derived columns are rewritten;
 raw payloads, downloaded media, and sync cursors are untouched, so it is

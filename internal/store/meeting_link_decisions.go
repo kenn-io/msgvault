@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 // MeetingLinkDecisionResult reports the saved choice or restored automatic matching.
@@ -22,50 +24,6 @@ type MeetingLinkDecisionResult struct {
 var ErrMeetingLinkConflict = errors.New("a saved choice conflicts with this request")
 var ErrMeetingLinkSameCopy = errors.New("meeting references name the same copy")
 var ErrInvalidMeetingLinkDecision = errors.New("invalid meeting decision")
-
-type meetingDecisionEndpoint struct {
-	ID        int64
-	Kind, Key string
-}
-
-func (e meetingDecisionEndpoint) ref() string {
-	if e.Kind == meetingRefEvent {
-		ref, err := e.meetingRef()
-		if err == nil {
-			return formatMeetingOccurrence(ref.OccurrenceRef)
-		}
-	}
-	return fmt.Sprintf("%s:%d", e.Kind, e.ID)
-}
-
-func endpointFromRef(ref MeetingLinkRef) meetingDecisionEndpoint {
-	e := meetingDecisionEndpoint{ID: ref.MessageID, Kind: ref.Kind}
-	if ref.Identity != (calrecur.Identity{}) {
-		e.Key = ref.Identity.Key()
-	}
-	return e
-}
-
-func (e meetingDecisionEndpoint) meetingRef() (MeetingLinkRef, error) {
-	ref := fmt.Sprintf("%s:%d", e.Kind, e.ID)
-	if e.Key != "" {
-		ref += "@" + e.Key
-	}
-	return ParseMeetingLinkRef(ref)
-}
-
-func compareMeetingEndpoints(a, b meetingDecisionEndpoint) int {
-	if a.ID < b.ID {
-		return -1
-	}
-	if a.ID > b.ID {
-		return 1
-	}
-	if c := strings.Compare(a.Kind, b.Kind); c != 0 {
-		return c
-	}
-	return strings.Compare(a.Key, b.Key)
-}
 
 func validateMeetingLinkDecision(decision string) error {
 	if decision != "link" && decision != "unlink" && decision != "clear" {
@@ -99,12 +57,12 @@ func (s *Store) resolveMeetingMessage(ctx context.Context, id int64) (int64, boo
 }
 
 // validateMeetingInput checks a dated event reference before normalizing it.
-func (s *Store) validateMeetingInput(ctx context.Context, endpoint meetingDecisionEndpoint, budget *int) error {
-	if endpoint.Kind != meetingRefEvent || endpoint.Key == "" {
+func (s *Store) validateMeetingInput(ctx context.Context, endpoint meetinglink.Endpoint, budget *int) error {
+	if endpoint.Kind != meetinglink.Event || endpoint.Key == "" {
 		return nil
 	}
 	if *budget <= 0 {
-		return calendarRecurrenceBudgetError()
+		return calendarwindow.BudgetError()
 	}
 	scope, args := sourceScopeClause(ctx, "m.source_id")
 	var kind, date, originalDate string
@@ -115,10 +73,10 @@ func (s *Store) validateMeetingInput(ctx context.Context, endpoint meetingDecisi
 		return err
 	}
 	*budget--
-	if kind == calendarSingleKind && (!start.Valid || (calrecur.Identity{Instant: start.Time, Date: date, AllDay: allDay}).Key() != endpoint.Key) {
+	if kind == calendarwindow.SingleKind && (!start.Valid || (calrecur.Identity{Instant: start.Time, Date: date, AllDay: allDay}).Key() != endpoint.Key) {
 		return sql.ErrNoRows
 	}
-	if kind == calendarExceptionKind {
+	if kind == calendarwindow.ExceptionKind {
 		identity := calrecur.Identity{Instant: original.Time, Date: originalDate, AllDay: originalDate != ""}
 		if originalDate == "" && !original.Valid || identity.Key() != endpoint.Key {
 			return sql.ErrNoRows
@@ -128,7 +86,7 @@ func (s *Store) validateMeetingInput(ctx context.Context, endpoint meetingDecisi
 }
 
 // meetingOccurrenceKey identifies an occurrence from its own calendar row.
-func (s *Store) meetingOccurrenceKey(ctx context.Context, endpoint meetingDecisionEndpoint, budget *int) (meetingDecisionEndpoint, error) {
+func (s *Store) meetingOccurrenceKey(ctx context.Context, endpoint meetinglink.Endpoint, budget *int) (meetinglink.Endpoint, error) {
 	id, ok, err := s.resolveMeetingMessage(ctx, endpoint.ID)
 	if err != nil {
 		return endpoint, err
@@ -137,7 +95,7 @@ func (s *Store) meetingOccurrenceKey(ctx context.Context, endpoint meetingDecisi
 		return endpoint, sql.ErrNoRows
 	}
 	endpoint.ID = id
-	if endpoint.Kind == meetingRefMessage {
+	if endpoint.Kind == meetinglink.Message {
 		var exists bool
 		err := s.meetingSQLReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND message_type='meeting_transcript')`, id).Scan(&exists)
 		if err != nil {
@@ -159,7 +117,7 @@ func (s *Store) meetingOccurrenceKey(ctx context.Context, endpoint meetingDecisi
 	}
 	row := rows[0]
 	switch row.Event.Kind {
-	case calendarSeriesKind:
+	case calendarwindow.SeriesKind:
 		if endpoint.Key == "" {
 			return endpoint, ErrMeetingOccurrenceRequired
 		}
@@ -180,7 +138,7 @@ func (s *Store) meetingOccurrenceKey(ctx context.Context, endpoint meetingDecisi
 		if len(edits) == 1 {
 			endpoint.ID = edits[0].MessageID
 		}
-	case calendarExceptionKind:
+	case calendarwindow.ExceptionKind:
 		key := ""
 		if row.Event.Original != nil {
 			key = row.Event.Original.Key()
@@ -202,13 +160,13 @@ func (s *Store) meetingOccurrenceKey(ctx context.Context, endpoint meetingDecisi
 	return endpoint, nil
 }
 
-func (s *Store) meetingPublicRef(ctx context.Context, endpoint meetingDecisionEndpoint, budget *int) (string, error) {
-	if endpoint.Kind == meetingRefEvent && endpoint.Key != "" {
+func (s *Store) meetingPublicRef(ctx context.Context, endpoint meetinglink.Endpoint, budget *int) (string, error) {
+	if endpoint.Kind == meetinglink.Event && endpoint.Key != "" {
 		rows, err := s.meetingEventRows(ctx, `e.message_id=?`, []any{endpoint.ID}, budget)
 		if err != nil {
 			return "", err
 		}
-		if len(rows) > 0 && rows[0].Event.Kind == calendarExceptionKind {
+		if len(rows) > 0 && rows[0].Event.Kind == calendarwindow.ExceptionKind {
 			series, err := s.meetingSameSourceSeries(ctx, rows[0].SourceID, rows[0].Event.SeriesProviderID, budget)
 			if err != nil {
 				return "", err
@@ -220,20 +178,20 @@ func (s *Store) meetingPublicRef(ctx context.Context, endpoint meetingDecisionEn
 			}
 		}
 	}
-	return endpoint.ref(), nil
+	return endpoint.Reference(), nil
 }
 
-func (s *Store) meetingAutomaticRecordForEndpoint(ctx context.Context, endpoint meetingDecisionEndpoint, budget *int, notesOnly bool) (MeetingRecord, error) {
-	ref, err := endpoint.meetingRef()
+func (s *Store) meetingAutomaticRecordForEndpoint(ctx context.Context, endpoint meetinglink.Endpoint, budget *int, notesOnly bool) (MeetingRecord, error) {
+	ref, err := endpoint.MeetingRef()
 	if err != nil {
 		return MeetingRecord{}, err
 	}
-	if ref.Kind == meetingRefEvent && endpoint.Key != "" {
+	if ref.Kind == meetinglink.Event && endpoint.Key != "" {
 		rows, err := s.meetingEventRows(ctx, `e.message_id = ?`, []any{endpoint.ID}, budget)
 		if err != nil {
 			return MeetingRecord{}, err
 		}
-		if len(rows) > 0 && rows[0].Event.Kind != calendarSeriesKind {
+		if len(rows) > 0 && rows[0].Event.Kind != calendarwindow.SeriesKind {
 			ref.Identity = calrecur.Identity{}
 		}
 	}
@@ -241,27 +199,27 @@ func (s *Store) meetingAutomaticRecordForEndpoint(ctx context.Context, endpoint 
 }
 
 // DecideMeetingLinkContext saves or clears a choice between two copies.
-func (s *Store) DecideMeetingLinkContext(ctx context.Context, left, right MeetingLinkRef, decision string) (result MeetingLinkDecisionResult, err error) {
+func (s *Store) DecideMeetingLinkContext(ctx context.Context, left, right meetinglink.Ref, decision string) (result MeetingLinkDecisionResult, err error) {
 	if err := validateMeetingLinkDecision(decision); err != nil {
 		return result, err
 	}
-	a, b := endpointFromRef(left), endpointFromRef(right)
-	if compareMeetingEndpoints(a, b) > 0 {
+	a, b := meetinglink.FromRef(left), meetinglink.FromRef(right)
+	if meetinglink.Compare(a, b) > 0 {
 		a, b = b, a
 	}
 	err = s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error { return s.lockIdentityMutationTxContext(ctx, tx) }, func(tx *loggedTx) error {
 		if err := s.lockSyncMaintenanceGate(ctx, tx); err != nil {
 			return err
 		}
-		for _, e := range []meetingDecisionEndpoint{a, b} {
+		for _, e := range []meetinglink.Endpoint{a, b} {
 			if err := s.lockMeetingEvidenceWith(ctx, tx, e.ID); err != nil {
 				return err
 			}
 		}
 		ctx := withWritableSnapshot(ctx, s.db.DB, tx)
 		budget := calrecur.RequestReadBudget
-		bareA := a.Kind == meetingRefEvent && a.Key == ""
-		bareB := b.Kind == meetingRefEvent && b.Key == ""
+		bareA := a.Kind == meetinglink.Event && a.Key == ""
+		bareB := b.Kind == meetinglink.Event && b.Key == ""
 		ca, err := s.meetingOccurrenceKey(ctx, a, &budget)
 		if err != nil {
 			if err := s.clearStoredMeetingDecision(ctx, tx, a, b, bareA, bareB, bareA, bareB, decision, err, &result); err != nil {
@@ -278,15 +236,15 @@ func (s *Store) DecideMeetingLinkContext(ctx context.Context, left, right Meetin
 			_, err = s.bumpIdentityRevisionContext(ctx, tx)
 			return err
 		}
-		for _, endpoint := range []meetingDecisionEndpoint{a, b} {
+		for _, endpoint := range []meetinglink.Endpoint{a, b} {
 			if err := s.validateMeetingInput(ctx, endpoint, &budget); err != nil {
 				return err
 			}
 		}
-		if decision != "clear" && compareMeetingEndpoints(ca, cb) == 0 {
+		if decision != "clear" && meetinglink.Compare(ca, cb) == 0 {
 			return ErrMeetingLinkSameCopy
 		}
-		if compareMeetingEndpoints(ca, cb) > 0 {
+		if meetinglink.Compare(ca, cb) > 0 {
 			ca, cb = cb, ca
 			bareA, bareB = bareB, bareA
 		}
@@ -299,8 +257,8 @@ func (s *Store) DecideMeetingLinkContext(ctx context.Context, left, right Meetin
 			return err
 		}
 		missing := false
-		for _, endpoint := range []meetingDecisionEndpoint{ca, cb} {
-			if endpoint.Kind != meetingRefEvent {
+		for _, endpoint := range []meetinglink.Endpoint{ca, cb} {
+			if endpoint.Kind != meetinglink.Event {
 				continue
 			}
 			record, err := s.meetingAutomaticRecordForEndpoint(ctx, endpoint, &budget, false)
@@ -318,15 +276,15 @@ func (s *Store) DecideMeetingLinkContext(ctx context.Context, left, right Meetin
 		if missing && decision != "clear" {
 			return sql.ErrNoRows
 		}
-		var active []meetingDecisionEdge
+		var active []meetinglink.Edge
 		if decision != "clear" {
-			graph, err := s.loadMeetingDecisionGraph(ctx, []meetingDecisionEndpoint{ca, cb}, &budget, false)
+			graph, err := s.loadMeetingDecisionGraph(ctx, []meetinglink.Endpoint{ca, cb}, &budget, false)
 			if err != nil {
 				return err
 			}
-			root, links := graph.reduce()
+			root, links := graph.Reduce()
 			for _, link := range links {
-				if root(link.a.ref()) == root(link.b.ref()) {
+				if root(link.Left.Reference()) == root(link.Right.Reference()) {
 					active = append(active, link)
 				}
 			}
@@ -345,7 +303,7 @@ func (s *Store) DecideMeetingLinkContext(ctx context.Context, left, right Meetin
 		}
 		if decision == "clear" {
 			for _, edge := range equivalent {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM meeting_link_decisions WHERE id=?`, edge.id); err != nil {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM meeting_link_decisions WHERE id=?`, edge.ID); err != nil {
 					return err
 				}
 			}
@@ -362,13 +320,13 @@ func (s *Store) DecideMeetingLinkContext(ctx context.Context, left, right Meetin
 			return err
 		}
 		for _, edge := range equivalent {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM meeting_link_decisions WHERE id=?`, edge.id); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM meeting_link_decisions WHERE id=?`, edge.ID); err != nil {
 				return err
 			}
 		}
 		for i, edge := range slices.Backward(active) {
-			x, y := edge.a, edge.b
-			if compareMeetingEndpoints(x, y) > 0 {
+			x, y := edge.Left, edge.Right
+			if meetinglink.Compare(x, y) > 0 {
 				x, y = y, x
 			}
 			if x == ca && y == cb {
@@ -385,19 +343,19 @@ func (s *Store) DecideMeetingLinkContext(ctx context.Context, left, right Meetin
 		}
 		{
 			budget = calrecur.RequestReadBudget
-			graph, err := s.loadMeetingDecisionGraph(ctx, []meetingDecisionEndpoint{ca, cb}, &budget, false)
+			graph, err := s.loadMeetingDecisionGraph(ctx, []meetinglink.Endpoint{ca, cb}, &budget, false)
 			if err != nil {
 				return err
 			}
-			conflict, found := meetingDecisionConflict(graph, ca, cb, state == "link", active)
+			conflict, found := graph.Conflict(ca, cb, state == "link", active)
 			if found {
-				root, _ := graph.reduce()
-				for _, edge := range graph.candidates {
-					if edge.id != insertedID && edge.decision == "split" && ((root(edge.a.ref()) == root(conflict.a.ref()) && root(edge.b.ref()) == root(conflict.b.ref())) || (root(edge.b.ref()) == root(conflict.a.ref()) && root(edge.a.ref()) == root(conflict.b.ref()))) {
-						return fmt.Errorf("%w: %s %s", ErrMeetingLinkConflict, edge.a.ref(), edge.b.ref())
+				root, _ := graph.Reduce()
+				for _, edge := range graph.Candidates {
+					if edge.ID != insertedID && edge.Decision == "split" && ((root(edge.Left.Reference()) == root(conflict.Left.Reference()) && root(edge.Right.Reference()) == root(conflict.Right.Reference())) || (root(edge.Right.Reference()) == root(conflict.Left.Reference()) && root(edge.Left.Reference()) == root(conflict.Right.Reference()))) {
+						return fmt.Errorf("%w: %s %s", ErrMeetingLinkConflict, edge.Left.Reference(), edge.Right.Reference())
 					}
 				}
-				return fmt.Errorf("%w: %s %s", ErrMeetingLinkConflict, conflict.a.ref(), conflict.b.ref())
+				return fmt.Errorf("%w: %s %s", ErrMeetingLinkConflict, conflict.Left.Reference(), conflict.Right.Reference())
 			}
 		}
 		result = MeetingLinkDecisionResult{Left: leftRef, Right: rightRef, State: state}
@@ -408,14 +366,14 @@ func (s *Store) DecideMeetingLinkContext(ctx context.Context, left, right Meetin
 }
 
 // meetingPairKeys resolves both endpoints; ok is false once either no longer names an occurrence.
-func (s *Store) meetingPairKeys(ctx context.Context, a, b meetingDecisionEndpoint, budget *int) (x, y meetingDecisionEndpoint, ok bool, err error) {
+func (s *Store) meetingPairKeys(ctx context.Context, a, b meetinglink.Endpoint, budget *int) (x, y meetinglink.Endpoint, ok bool, err error) {
 	x, y, ok, err = s.meetingPairEndpoints(ctx, a, b, budget)
 	return x, y, ok && x != y, err
 }
 
-func (s *Store) meetingPairEndpoints(ctx context.Context, a, b meetingDecisionEndpoint, budget *int) (x, y meetingDecisionEndpoint, ok bool, err error) {
-	for _, endpoint := range []meetingDecisionEndpoint{a, b} {
-		if endpoint.Kind != meetingRefEvent || endpoint.Key != "" {
+func (s *Store) meetingPairEndpoints(ctx context.Context, a, b meetinglink.Endpoint, budget *int) (x, y meetinglink.Endpoint, ok bool, err error) {
+	for _, endpoint := range []meetinglink.Endpoint{a, b} {
+		if endpoint.Kind != meetinglink.Event || endpoint.Key != "" {
 			continue
 		}
 		var kind string
@@ -428,7 +386,7 @@ func (s *Store) meetingPairEndpoints(ctx context.Context, a, b meetingDecisionEn
 		if err != nil {
 			return x, y, false, err
 		}
-		if kind == calendarSingleKind && (start.Valid || date != "") {
+		if kind == calendarwindow.SingleKind && (start.Valid || date != "") {
 			return x, y, false, nil
 		}
 	}
@@ -442,24 +400,24 @@ func (s *Store) meetingPairEndpoints(ctx context.Context, a, b meetingDecisionEn
 }
 
 // equivalentMeetingDecisions finds saved pairs that resolve to the requested pair.
-func (s *Store) equivalentMeetingDecisions(ctx context.Context, a, b meetingDecisionEndpoint, budget *int) ([]meetingDecisionEdge, error) {
+func (s *Store) equivalentMeetingDecisions(ctx context.Context, a, b meetinglink.Endpoint, budget *int) ([]meetinglink.Edge, error) {
 	seen := map[int64]bool{}
-	var matches []meetingDecisionEdge
-	for _, endpoint := range []meetingDecisionEndpoint{a, b} {
+	var matches []meetinglink.Edge
+	for _, endpoint := range []meetinglink.Endpoint{a, b} {
 		edges, err := s.meetingDecisionEdges(ctx, endpoint, budget)
 		if err != nil {
 			return nil, err
 		}
 		for _, edge := range edges {
-			if seen[edge.id] {
+			if seen[edge.ID] {
 				continue
 			}
-			seen[edge.id] = true
-			x, y, ok, err := s.meetingPairKeys(ctx, edge.a, edge.b, budget)
+			seen[edge.ID] = true
+			x, y, ok, err := s.meetingPairKeys(ctx, edge.Left, edge.Right, budget)
 			if err != nil {
 				return nil, err
 			}
-			if compareMeetingEndpoints(x, y) > 0 {
+			if meetinglink.Compare(x, y) > 0 {
 				x, y = y, x
 			}
 			if ok && x == a && y == b {
@@ -470,17 +428,17 @@ func (s *Store) equivalentMeetingDecisions(ctx context.Context, a, b meetingDeci
 	return matches, nil
 }
 
-func (s *Store) clearStoredMeetingDecision(ctx context.Context, tx *loggedTx, a, b meetingDecisionEndpoint, matchSingleA, matchSingleB, bareA, bareB bool, decision string, cause error, result *MeetingLinkDecisionResult) error {
+func (s *Store) clearStoredMeetingDecision(ctx context.Context, tx *loggedTx, a, b meetinglink.Endpoint, matchSingleA, matchSingleB, bareA, bareB bool, decision string, cause error, result *MeetingLinkDecisionResult) error {
 	if decision != "clear" || (cause != nil && !errors.Is(cause, sql.ErrNoRows) && !errors.Is(cause, ErrMeetingOccurrenceRequired)) {
 		return cause
 	}
 	type side struct {
-		endpoint  meetingDecisionEndpoint
+		endpoint  meetinglink.Endpoint
 		copies    []int64
 		single    bool
 		exception bool
 	}
-	prepare := func(endpoint meetingDecisionEndpoint, matchSingle, bare bool) (side, error) {
+	prepare := func(endpoint meetinglink.Endpoint, matchSingle, bare bool) (side, error) {
 		id, ok, err := s.resolveMeetingMessage(ctx, endpoint.ID)
 		if err != nil {
 			return side{}, err
@@ -494,13 +452,13 @@ func (s *Store) clearStoredMeetingDecision(ctx context.Context, tx *loggedTx, a,
 			return side{}, err
 		}
 		prepared := side{endpoint: endpoint, copies: copies}
-		if endpoint.Kind == meetingRefEvent {
+		if endpoint.Kind == meetinglink.Event {
 			var kind string
 			if err := s.meetingSQLReader(ctx).QueryRowContext(ctx, `SELECT kind FROM calendar_events WHERE message_id=?`, id).Scan(&kind); err != nil {
 				return side{}, err
 			}
-			prepared.single = matchSingle && kind == calendarSingleKind
-			prepared.exception = bare && kind != calendarSeriesKind
+			prepared.single = matchSingle && kind == calendarwindow.SingleKind
+			prepared.exception = bare && kind != calendarwindow.SeriesKind
 		}
 		return prepared, nil
 	}
@@ -543,13 +501,13 @@ func (s *Store) clearStoredMeetingDecision(ctx context.Context, tx *loggedTx, a,
 	if count == 0 && cause != nil {
 		return cause
 	}
-	*result = MeetingLinkDecisionResult{Left: left.endpoint.ref(), Right: right.endpoint.ref(), State: "automatic"}
+	*result = MeetingLinkDecisionResult{Left: left.endpoint.Reference(), Right: right.endpoint.Reference(), State: "automatic"}
 	return nil
 }
 
 // deleteMeetingDecisionPair removes a saved pair so its replacement gets a newer
 // id, which reads and cleanup use as its priority.
-func deleteMeetingDecisionPair(ctx context.Context, tx *loggedTx, a, b meetingDecisionEndpoint) error {
+func deleteMeetingDecisionPair(ctx context.Context, tx *loggedTx, a, b meetinglink.Endpoint) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM meeting_link_decisions WHERE left_message_id=? AND left_kind=? AND left_key=? AND right_message_id=? AND right_kind=? AND right_key=?`, a.ID, a.Kind, a.Key, b.ID, b.Kind, b.Key)
 	return err
 }
@@ -574,10 +532,6 @@ func (s *Store) preservePurgedMeetingDecisionsWith(ctx context.Context, tx inter
 	// Traverse the copy graph once for all rows being deleted. UNION also
 	// prevents a damaged cycle from making cleanup loop forever.
 	visibilityAfterPurge := calendarEventVisibilityExcluding("e", "m", " AND om.id NOT IN (SELECT id FROM targets)")
-	restore, err := s.meetingGraphWithoutJIT(ctx, reader)
-	if err != nil {
-		return err
-	}
 	rows, err := reader.QueryContext(ctx, `WITH RECURSIVE
  targets(id) AS (SELECT id FROM messages WHERE (`+predicate+`) AND message_type IN ('calendar_event', 'meeting_transcript')),
  `+meetingCopyGraphSQL(`SELECT 0,id FROM targets`, "", "", meetingSeriesLinksSQL(""))+`
@@ -628,7 +582,7 @@ func (s *Store) preservePurgedMeetingDecisionsWith(ctx context.Context, tx inter
 			occurrences[series.Int64] = append(occurrences[series.Int64], occurrenceCopy{id, key})
 		}
 	}
-	if err := errors.Join(rows.Err(), rows.Close(), restore()); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	if len(ids) == 0 {
@@ -710,7 +664,7 @@ func (s *Store) preservePurgedMeetingDecisionsWith(ctx context.Context, tx inter
 		}
 		return 0, false
 	}
-	var edges []meetingDecisionEdge
+	var edges []meetinglink.Edge
 	seenEdges := map[int64]bool{}
 	for batch := range slices.Chunk(ids, 200) {
 		params := make([]any, 0, len(batch)*2)
@@ -727,12 +681,12 @@ func (s *Store) preservePurgedMeetingDecisionsWith(ctx context.Context, tx inter
 			}
 			defer func() { _ = rows.Close() }()
 			for rows.Next() {
-				var edge meetingDecisionEdge
-				if err := rows.Scan(&edge.id, &edge.a.ID, &edge.a.Kind, &edge.a.Key, &edge.b.ID, &edge.b.Kind, &edge.b.Key, &edge.decision); err != nil {
+				var edge meetinglink.Edge
+				if err := rows.Scan(&edge.ID, &edge.Left.ID, &edge.Left.Kind, &edge.Left.Key, &edge.Right.ID, &edge.Right.Kind, &edge.Right.Key, &edge.Decision); err != nil {
 					return err
 				}
-				if !seenEdges[edge.id] {
-					seenEdges[edge.id] = true
+				if !seenEdges[edge.ID] {
+					seenEdges[edge.ID] = true
 					edges = append(edges, edge)
 				}
 			}
@@ -741,11 +695,11 @@ func (s *Store) preservePurgedMeetingDecisionsWith(ctx context.Context, tx inter
 			return err
 		}
 	}
-	slices.SortFunc(edges, func(a, b meetingDecisionEdge) int { return cmp.Compare(b.id, a.id) })
+	slices.SortFunc(edges, func(a, b meetinglink.Edge) int { return cmp.Compare(b.ID, a.ID) })
 	// Keep a choice on a surviving copy when possible. All choices resolving
 	// to the same deleted visible copy use the same replacement for priority.
 	for _, edge := range edges {
-		for _, endpoint := range []meetingDecisionEndpoint{edge.a, edge.b} {
+		for _, endpoint := range []meetinglink.Endpoint{edge.Left, edge.Right} {
 			deleted, affected := purged[endpoint.ID]
 			if !affected || deleted {
 				continue
@@ -756,36 +710,36 @@ func (s *Store) preservePurgedMeetingDecisionsWith(ctx context.Context, tx inter
 			}
 		}
 	}
-	type pair struct{ a, b meetingDecisionEndpoint }
+	type pair struct{ a, b meetinglink.Endpoint }
 	type resolved struct {
-		edge  meetingDecisionEdge
+		edge  meetinglink.Edge
 		pair  pair
 		valid bool
 	}
 	resolvedEdges := make([]resolved, 0, len(edges))
 	for _, edge := range edges {
-		if !purged[edge.a.ID] && !purged[edge.b.ID] {
+		if !purged[edge.Left.ID] && !purged[edge.Right.ID] {
 			continue
 		}
 		// A rescheduled occurrence can be inactive while its saved choice survives.
-		a, b, ok := edge.a, edge.b, true
-		if purged[edge.a.ID] {
+		a, b, ok := edge.Left, edge.Right, true
+		if purged[edge.Left.ID] {
 			var found bool
-			if a.Kind == meetingRefEvent && a.Key == "" {
+			if a.Kind == meetinglink.Event && a.Key == "" {
 				a.Key = originalKeys[a.ID]
 			}
-			a.ID, found = replacement(edge.a.ID, a.Key)
+			a.ID, found = replacement(edge.Left.ID, a.Key)
 			ok = ok && found
 		}
-		if purged[edge.b.ID] {
+		if purged[edge.Right.ID] {
 			var found bool
-			if b.Kind == meetingRefEvent && b.Key == "" {
+			if b.Kind == meetinglink.Event && b.Key == "" {
 				b.Key = originalKeys[b.ID]
 			}
-			b.ID, found = replacement(edge.b.ID, b.Key)
+			b.ID, found = replacement(edge.Right.ID, b.Key)
 			ok = ok && found
 		}
-		if compareMeetingEndpoints(a, b) > 0 {
+		if meetinglink.Compare(a, b) > 0 {
 			a, b = b, a
 		}
 		p := pair{a, b}
@@ -847,15 +801,15 @@ func (s *Store) preservePurgedMeetingDecisionsWith(ctx context.Context, tx inter
 	}
 	seen := map[pair]int64{}
 	for _, edge := range edges {
-		if !purged[edge.a.ID] && !purged[edge.b.ID] {
-			seen[pair{edge.a, edge.b}] = edge.id
+		if !purged[edge.Left.ID] && !purged[edge.Right.ID] {
+			seen[pair{edge.Left, edge.Right}] = edge.ID
 		}
 	}
 	var updates []resolved
 	for _, item := range resolvedEdges {
 		previous := seen[item.pair]
-		if !item.valid || previous > item.edge.id {
-			if _, err := tx.ExecContext(ctx, s.dialect.Rebind(`DELETE FROM meeting_link_decisions WHERE id=?`), item.edge.id); err != nil {
+		if !item.valid || previous > item.edge.ID {
+			if _, err := tx.ExecContext(ctx, s.dialect.Rebind(`DELETE FROM meeting_link_decisions WHERE id=?`), item.edge.ID); err != nil {
 				return err
 			}
 			continue
@@ -866,12 +820,12 @@ func (s *Store) preservePurgedMeetingDecisionsWith(ctx context.Context, tx inter
 				return err
 			}
 		}
-		seen[item.pair] = item.edge.id
+		seen[item.pair] = item.edge.ID
 		updates = append(updates, item)
 	}
 	for _, item := range updates {
 		p := item.pair
-		if _, err := tx.ExecContext(ctx, s.dialect.Rebind(`UPDATE meeting_link_decisions SET left_message_id=?,left_kind=?,left_key=?,right_message_id=?,right_kind=?,right_key=? WHERE id=?`), p.a.ID, p.a.Kind, p.a.Key, p.b.ID, p.b.Kind, p.b.Key, item.edge.id); err != nil {
+		if _, err := tx.ExecContext(ctx, s.dialect.Rebind(`UPDATE meeting_link_decisions SET left_message_id=?,left_kind=?,left_key=?,right_message_id=?,right_kind=?,right_key=? WHERE id=?`), p.a.ID, p.a.Kind, p.a.Key, p.b.ID, p.b.Kind, p.b.Key, item.edge.ID); err != nil {
 			return err
 		}
 	}

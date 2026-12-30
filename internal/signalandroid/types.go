@@ -79,6 +79,7 @@ func DefaultOptions() ImportOptions {
 
 // ImportSummary reports what an import did.
 type ImportSummary struct {
+	failures           []store.ImportError
 	Duration           time.Duration
 	SourceID           int64
 	ChatsProcessed     int64
@@ -138,6 +139,7 @@ type sigMessage struct {
 	ParentStoryID    int64          `json:"parent_story_id,omitzero"`
 	RemoteDeleted    int64          `json:"remote_deleted,omitzero"`
 	ScheduledDate    int64          `json:"scheduled_date,omitzero"`
+	SharedContacts   string         `json:"shared_contacts,omitzero"` // Signal's own JSON, unparsed
 }
 
 // sigAttachment is one attachment row.

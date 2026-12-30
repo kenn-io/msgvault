@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"hash"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 var ErrIdentityMatchReviewStale = errors.New("identity match review snapshot is stale")
@@ -17,7 +19,7 @@ var ErrIdentityMatchReviewStale = errors.New("identity match review snapshot is 
 // identityMatchReviewQuerier is shared by ordinary reads and the transaction
 // holding the identity mutation lock. The same fingerprint code runs in both.
 type identityMatchReviewQuerier interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 

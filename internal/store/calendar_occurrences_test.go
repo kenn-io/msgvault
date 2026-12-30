@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -166,7 +167,7 @@ func TestListCalendarOccurrencesMasterChangesValueTypeSparseCancellation(t *test
 			require.NoError(st.UpsertMessageRawWithFormat(master, []byte(fmt.Sprintf(`{"id":"weekly","status":"confirmed","start":%s,"end":%s,"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"]}`, tc.newStart, tc.newEnd)), "gcal_json"))
 			page, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 1, 0))
 			require.NoError(err)
-			assert.Equal([]CalendarUnexpandable{{MessageID: cancelled, Reason: "exception original type differs from series and event bounds are missing"}}, page.Unexpandable)
+			assert.Equal([]calendarwindow.CalendarUnexpandable{{MessageID: cancelled, Reason: "exception original type differs from series and event bounds are missing"}}, page.Unexpandable)
 			require.Len(page.Occurrences, 3, "the current series must remain visible after its type changes")
 			for i, occurrence := range page.Occurrences {
 				assert.Equal(master, occurrence.MessageID)
@@ -190,7 +191,7 @@ func TestListCalendarOccurrencesUnidentifiedExceptions(t *testing.T) {
 	from := time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC)
 	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 21))
 	require.NoError(err)
-	assert.ElementsMatch([]CalendarUnexpandable{
+	assert.ElementsMatch([]calendarwindow.CalendarUnexpandable{
 		{MessageID: edit, Reason: "exception has no original start"},
 		{MessageID: unidentified, Reason: "exception has no original start"},
 	}, page.Unexpandable)
@@ -242,7 +243,7 @@ func TestListCalendarOccurrencesUnidentifiedExceptionsWithoutRecurrence(t *testi
 			from := time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC)
 			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
 			require.NoError(err)
-			assert.ElementsMatch([]CalendarUnexpandable{
+			assert.ElementsMatch([]calendarwindow.CalendarUnexpandable{
 				{MessageID: edit, Reason: "exception has no original start"},
 				{MessageID: cancelled, Reason: "exception has no original start"},
 			}, page.Unexpandable)
@@ -289,7 +290,7 @@ func TestListCalendarOccurrencesYearlyByMonth(t *testing.T) {
 
 func TestListCalendarOccurrencesUndecodableEvent(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
-	var expected []CalendarUnexpandable
+	var expected []calendarwindow.CalendarUnexpandable
 	for _, tt := range []struct {
 		name, raw, reason string
 	}{
@@ -299,7 +300,7 @@ func TestListCalendarOccurrencesUndecodableEvent(t *testing.T) {
 		{"missing-bounds", `{"id":"missing-bounds"}`, "missing event bounds"},
 	} {
 		_, id := calendarFixture(t, st, tt.name, tt.raw)
-		expected = append(expected, CalendarUnexpandable{MessageID: id, Reason: tt.reason})
+		expected = append(expected, calendarwindow.CalendarUnexpandable{MessageID: id, Reason: tt.reason})
 	}
 	assertions, requirements := assert.New(t), require.New(t)
 	from := time.Date(2027, time.March, 1, 0, 0, 0, 0, time.UTC)
@@ -333,7 +334,7 @@ func TestListCalendarOccurrencesRequestBudgetKeepsCompletedResults(t *testing.T)
 	}
 	assertions.ElementsMatch([]int64{completed, completedException, interruptedException, laterException, single}, ids)
 	requirements.Len(page.Unexpandable, 11)
-	assertions.Equal([]CalendarUnexpandable{
+	assertions.Equal([]calendarwindow.CalendarUnexpandable{
 		{MessageID: interrupted, Reason: "request work limit reached; long-running series count their steps from their start"},
 		{MessageID: later, Reason: "request work limit reached; long-running series count their steps from their start"},
 	}, page.Unexpandable[9:])
@@ -352,7 +353,7 @@ func TestListCalendarOccurrencesOrphanExceptions(t *testing.T) {
 	assertions.Equal(complete, page.Occurrences[0].MessageID)
 	assertions.Zero(page.Occurrences[0].SeriesMessageID)
 	assertions.Equal("2027-03-03T17:00:00Z", page.Occurrences[0].Start.Format(time.RFC3339))
-	assertions.ElementsMatch([]CalendarUnexpandable{{MessageID: incomplete, Reason: "missing series master and event bounds"}, {MessageID: unidentified, Reason: "exception has no original start"}}, page.Unexpandable)
+	assertions.ElementsMatch([]calendarwindow.CalendarUnexpandable{{MessageID: incomplete, Reason: "missing series master and event bounds"}, {MessageID: unidentified, Reason: "exception has no original start"}}, page.Unexpandable)
 }
 
 func TestListCalendarOccurrencesAllDayQueryZone(t *testing.T) {
@@ -601,7 +602,7 @@ func TestListCalendarOccurrencesCancelledSinglesWithoutBounds(t *testing.T) {
 		calendarFixture(t, st, fmt.Sprintf("cancelled-%d", i), fmt.Sprintf(`{"id":"cancelled-%d","status":"cancelled"}`, i))
 	}
 	from := time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)
-	rows, err := calendarEventRowsInWindow(t.Context(), st.meetingSQLReader(t.Context()), st.dialect, from, from.AddDate(0, 0, 1))
+	rows, _, err := calendarEventRowsInWindow(t.Context(), st.meetingSQLReader(t.Context()), st.dialect, from, from.AddDate(0, 0, 1))
 	requirements.NoError(err)
 	assertions.Empty(rows, "tombstones must consume no request budget")
 	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
@@ -611,7 +612,7 @@ func TestListCalendarOccurrencesCancelledSinglesWithoutBounds(t *testing.T) {
 	_, unknown := calendarFixture(t, st, "unknown", `{"id":"unknown"}`)
 	page, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
 	requirements.NoError(err)
-	assertions.Equal([]CalendarUnexpandable{{MessageID: unknown, Reason: "missing event bounds"}}, page.Unexpandable)
+	assertions.Equal([]calendarwindow.CalendarUnexpandable{{MessageID: unknown, Reason: "missing event bounds"}}, page.Unexpandable)
 	for _, tc := range []struct{ name, bound, recurrence string }{
 		{"end timed", `"end":{"dateTime":"2027-03-14T11:00:00Z"}`, ""},
 		{"supported-end", `"end":{"dateTime":"2027-03-15T11:00:00Z"}`, "RRULE:FREQ=WEEKLY;COUNT=2"},
@@ -715,11 +716,29 @@ func TestListCalendarOccurrencesDeletedSeriesKeepsOnlyExceptions(t *testing.T) {
 	ctx, release, err := st.BeginReadSnapshotContext(t.Context())
 	require.NoError(err)
 	defer release()
-	rows, err := calendarEventRowsInWindow(ctx, st.meetingSQLReader(ctx), st.dialect, later, later.AddDate(0, 0, 14))
+	rows, _, err := calendarEventRowsInWindow(ctx, st.meetingSQLReader(ctx), st.dialect, later, later.AddDate(0, 0, 14))
 	require.NoError(err)
 	assert.Empty(rows)
 	page, err = st.ListCalendarOccurrencesContext(t.Context(), later, later.AddDate(0, 0, 14))
 	require.NoError(err)
 	assert.Empty(page.Occurrences)
 	assert.Empty(page.Unexpandable)
+}
+
+func TestListCalendarOccurrencesLimitsRepeatedDetails(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	previous := maxCalendarPageDetailBytes
+	maxCalendarPageDetailBytes = 700
+	t.Cleanup(func() { maxCalendarPageDetailBytes = previous })
+	st := newRFC822IDBackfillBackendStore(t)
+	_, id := calendarFixture(t, st, "crowded", `{"id":"crowded","start":{"dateTime":"2027-03-02T17:00:00Z"},"end":{"dateTime":"2027-03-02T18:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=5"],"attendees":[{"email":"one@example.com"},{"email":"two@example.com"}]}`)
+	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 10))
+	requirements.NoError(err)
+	requirements.Len(page.Occurrences, 5)
+	assertions.NotEmpty(page.Occurrences[0].Attendees)
+	assertions.Empty(page.Occurrences[4].Attendees)
+	assertions.NotNil(page.Occurrences[4].Attendees)
+	assertions.Equal("Example event", page.Occurrences[4].Subject)
+	assertions.Equal([]calendarwindow.CalendarUnexpandable{{MessageID: id, Reason: "some occurrences omit attendees; the window repeats too much event detail"}}, page.Unexpandable)
 }

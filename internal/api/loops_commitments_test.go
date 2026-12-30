@@ -1,8 +1,9 @@
-package api
+package api_test
 
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -32,7 +33,11 @@ func TestLoopsCommitmentsAPIAndDecisions(t *testing.T) {
 
 	paged := l.list(t, "?limit=1")
 	assert.True(paged.CommitmentsTruncated)
+	require.NotEmpty(paged.NextCursor)
 	require.Len(paged.Commitments, 1)
+	next := l.list(t, "?limit=1&cursor="+url.QueryEscape(paged.NextCursor))
+	assert.Len(next.Items, 1)
+	assert.Empty(next.Commitments, "only the first page has promises")
 	c := paged.Commitments[0]
 	assert.Equal(late, c.ID, "overdue comes first")
 	assert.Equal(fmt.Sprintf("c%d", c.MessageID), c.ID)
@@ -59,51 +64,4 @@ func TestLoopsCommitmentsAPIAndDecisions(t *testing.T) {
 	assert.Equal(http.StatusBadRequest, code)
 	code, _ = decide("c999999", `{"state":"done"}`)
 	assert.Equal(http.StatusNotFound, code)
-}
-
-func TestPeopleInferenceKeyReplacementRevokesCommitmentConsent(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	ctx := t.Context()
-
-	f := storetest.New(t)
-	cfg := peoplesweep.Config{
-		Enabled:  true,
-		Provider: peoplesweep.ProviderSelection{Name: "default"},
-		Providers: map[string]peoplesweep.ProviderConfig{"default": {
-			Protocol:            peoplesweep.ProtocolOpenAIChat,
-			Endpoint:            "https://api.example.test/v1",
-			Model:               "gpt-test",
-			Auth:                peoplesweep.AuthBearer,
-			Credential:          peoplesweep.CredentialEnv,
-			CredentialEnv:       "TEST_KEY",
-			OutputMode:          peoplesweep.OutputModeNativeJSONSchema,
-			TokenLimitParameter: "max_completion_tokens",
-			RetentionPosture:    "zero_retention",
-			TrainingPosture:     "no_training",
-			AllowedSources:      []peoplesweep.SourceClass{peoplesweep.SourceConversationText},
-			SourceSince:         "2026-01-01",
-			AllowSensitive:      true,
-			RequestTimeout:      time.Second,
-		}},
-		Commitments: peoplesweep.CommitmentConfig{Enabled: true},
-	}
-	cfg.ApplyDefaults()
-	profile, err := cfg.Profile()
-	require.NoError(err)
-	_, err = f.Store.EnsurePersonInferenceProfile(ctx, profile)
-	require.NoError(err)
-	_, _, err = f.Store.GrantPersonInferenceConsent(ctx, profile.Fingerprint, "owner")
-	require.NoError(err)
-	_, _, err = f.Store.GrantPersonCommitmentConsent(ctx, profile.Fingerprint, "owner")
-	require.NoError(err)
-
-	target := peopleInferenceKeyTarget{fingerprints: []string{profile.Fingerprint}, store: f.Store}
-	require.NoError(target.revokeAuthority(ctx))
-	infActive, err := f.Store.HasActivePersonInferenceConsent(ctx, profile.Fingerprint)
-	require.NoError(err)
-	assert.False(infActive)
-	commitActive, err := f.Store.HasActivePersonCommitmentConsent(ctx, profile.Fingerprint)
-	require.NoError(err)
-	assert.False(commitActive)
 }

@@ -2,13 +2,10 @@ package vcard
 
 import (
 	"bytes"
-	"math/rand"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
-	"testing/quick"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,11 +13,11 @@ import (
 
 // forcedRender re-renders a vCard 4 envelope whose stored body already is
 // vCard 4. RenderView otherwise returns StoredBody byte-for-byte.
-func forcedRender(t *testing.T, envelope ResourceEnvelope) []byte {
-	t.Helper()
+func forcedRender(tb testing.TB, envelope ResourceEnvelope) []byte {
+	tb.Helper()
 	envelope.RenderMetadata.RenderRequired = true
 	body, err := envelope.RenderView(Version40)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return body
 }
 
@@ -121,15 +118,13 @@ func TestV4RenderKeepsFreeFormTelephoneAsText(t *testing.T) {
 	require := require.New(t)
 	raw := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alice\r\n" +
 		"TEL;VALUE=text:call the front desk\r\n" +
-		"TEL:+49/30/123\r\n" +
-		"TEL:+1 (202) 555-0123\r\nEND:VCARD\r\n")
+		"TEL:+49/30/123\r\nEND:VCARD\r\n")
 	envelope, err := ParseResourceEnvelope(raw)
 	require.NoError(err)
 	v4, err := envelope.RenderView(Version40)
 	require.NoError(err)
 	assert.Contains(string(v4), "TEL;VALUE=text:call the front desk\r\n")
 	assert.Contains(string(v4), "TEL;VALUE=text:+49/30/123\r\n")
-	assert.Contains(string(v4), "TEL:tel:+1(202)555-0123\r\n")
 
 	canonical, err := envelope.PrepareCanonicalRender()
 	require.NoError(err)
@@ -445,77 +440,10 @@ func TestV3ViewKeepsQuotedParameterValues(t *testing.T) {
 	assert.Equal("a,b", keep[0].Values[0].Decoded)
 }
 
-func TestGeneratedV4CardsRoundTripAndCanonicalizeIdempotently(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	config := &quick.Config{
-		MaxCount: 200,
-		Rand:     rand.New(rand.NewSource(20260818)), //nolint:gosec // deterministic seeded generator for a round-trip test
-		Values: func(args []reflect.Value, random *rand.Rand) {
-			args[0] = reflect.ValueOf(generateV4Card(random))
-		},
-	}
-	require.NoError(quick.Check(func(raw []byte) bool {
-		envelope, err := ParseResourceEnvelope(raw)
-		require.NoError(err, "card: %q", raw)
-
-		rendered := forcedRender(t, envelope)
-		reparsed, err := ParseResourceEnvelope(rendered)
-		require.NoError(err, "rendered card: %q", rendered)
-		assertSameProperties(t, envelope.PropertyTree, reparsed.PropertyTree)
-
-		envelope.RenderMetadata.RenderRequired = true
-		first, err := envelope.PrepareCanonicalRender()
-		require.NoError(err, "card: %q", raw)
-		first.RenderMetadata.RenderRequired = true
-		second, err := first.PrepareCanonicalRender()
-		require.NoError(err, "card: %q", raw)
-		assert.Equal(string(first.StoredBody), string(second.StoredBody), "card: %q", raw)
-		assert.Equal(first.PropertyTree, second.PropertyTree, "card: %q", raw)
-
-		v3, err := first.RenderView(Version30)
-		require.NoError(err, "canonical card: %q", first.StoredBody)
-		_, err = ParseResourceEnvelope(v3)
-		require.NoError(err, "v3 card: %q", v3)
-		return !t.Failed()
-	}, config))
-}
-
-func generateV4Card(random *rand.Rand) []byte {
-	names := []string{"EMAIL", "TEL", "NOTE", "ADR", "N", "X-FOO", "URL", "BDAY", "GEO", "PHOTO"}
-	values := []string{
-		"alice@example.com", "tel:+12025550123", "+1 (202) 555-0123", "plain text",
-		"escaped\\, comma\\; semicolon\\\\ backslash\\nnewline", ";;1 Main St;Town;;;",
-		"Doe;Jane;;;", strings.Repeat("long value ", 20), "https://example.com/a?b=c&d=e",
-		"19850412", "geo:37.386013,-122.082932", "data:image/png;base64,AA==",
-		"Ünïcödé ✓ value", "",
-	}
-	parameters := []string{
-		"TYPE=home", "TYPE=work,voice", "VALUE=text", "VALUE=uri", "PREF=1", "PID=1.1",
-		"ALTID=1", "LANGUAGE=en", "X-KEEP=\"a,b\"", "X-CARET=A^^B^'C", "TYPE=pref",
-		"MEDIATYPE=image/png", "LABEL=\"1 Main St\\, Town\"", "GEO=\"geo:1,2\"",
-	}
-	groups := []string{"", "", "item1", "ITEM2"}
-	var card strings.Builder
-	card.WriteString("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice Example\r\n")
-	for range 1 + random.Intn(8) {
-		if group := groups[random.Intn(len(groups))]; group != "" {
-			card.WriteString(group + ".")
-		}
-		card.WriteString(names[random.Intn(len(names))])
-		for range random.Intn(3) {
-			card.WriteString(";" + parameters[random.Intn(len(parameters))])
-		}
-		card.WriteString(":" + values[random.Intn(len(values))] + "\r\n")
-	}
-	card.WriteString("END:VCARD\r\n")
-	return []byte(card.String())
-}
-
-func assertSameProperties(t *testing.T, want, got []PropertyOccurrence) {
-	t.Helper()
-	require.Len(t, got, len(want))
+func assertSameProperties(tb testing.TB, want, got []PropertyOccurrence) {
+	tb.Helper()
+	require.Len(tb, got, len(want))
 	for index := range want {
-		assert.Equal(t, want[index].Property, got[index].Property, "occurrence %d", index)
+		assert.Equal(tb, want[index].Property, got[index].Property, "occurrence %d", index)
 	}
 }

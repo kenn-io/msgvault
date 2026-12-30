@@ -842,3 +842,24 @@ func TestImportEmlxDir_WarnsOnAttachmentReadFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestImportEmlxDir_NamesFailedFile(t *testing.T) {
+	r, a := require.New(t), assert.New(t)
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "Inbox.mbox")
+	mkMailboxDir(t, root, nil)
+	r.NoError(os.WriteFile(filepath.Join(root, "Messages", "1.emlx"), nil, 0600))
+	summary, err := ImportEmlxDir(t.Context(), st, root, EmlxImportOptions{Identifier: "owner@example.test"})
+	r.NoError(err)
+	run, err := st.GetLatestSyncContext(t.Context(), summary.SourceID, 0)
+	r.NoError(err)
+	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+	r.NoError(err)
+	r.Len(items, 1)
+	rel := filepath.Join("Messages", "1.emlx")
+	a.Equal(filepath.Join(root, rel), items[0].SourceMessageID)
+	a.Equal(rel+": empty file", items[0].ErrorMessage)
+	unresolved, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	r.NoError(err)
+	a.Empty(unresolved)
+}

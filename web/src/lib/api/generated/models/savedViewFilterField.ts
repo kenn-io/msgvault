@@ -9,6 +9,7 @@ export const SavedViewFilterField = {
   inbox_state: "inbox_state",
   read_state: "read_state",
   source: "source",
+  conversation_scope: "conversation_scope",
   identity: "identity",
   participant: "participant",
   domain: "domain",

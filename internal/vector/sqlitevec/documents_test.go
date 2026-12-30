@@ -412,7 +412,7 @@ func TestDocumentJournalDisablesAfterLastContextualGenerationSQLite(t *testing.T
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	require.NoError(t, st.InitSchema())
-	b, err := Open(t.Context(), Options{
+	b, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath,
 		MainDB: st.DB(), Dimension: 768,
 	})
@@ -483,7 +483,7 @@ func TestDocumentJournalCleanupWaitsForWriterSQLite(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = st.Close() })
 	require.NoError(st.InitSchema())
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath,
 		MainDB: st.DB(), Dimension: 768,
 	})
@@ -532,7 +532,7 @@ func TestDocumentJournalCleanupFailureDoesNotMaskLifecycleSQLite(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = st.Close() })
 	require.NoError(st.InitSchema())
-	b, err := Open(t.Context(), Options{
+	b, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath,
 		MainDB: st.DB(), Dimension: 768,
 	})
@@ -683,7 +683,7 @@ func TestDocumentMigrationFreshUpgradeAndOrdinaryBasisSQLite(t *testing.T) {
 
 	// Ordinary flat Upsert rows keep the zero-value subject+body basis.
 	main := openMainDBWithOneMessage(t)
-	b, err := Open(ctx, Options{Path: filepath.Join(t.TempDir(), "fresh.db"), Dimension: 768, MainDB: main})
+	b, err := openFixtureBackend(ctx, Options{Path: filepath.Join(t.TempDir(), "fresh.db"), Dimension: 768, MainDB: main})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	gen, err := b.CreateGeneration(ctx, "model", 768, "")

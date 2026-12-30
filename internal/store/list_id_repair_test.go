@@ -29,7 +29,7 @@ func TestRepairListIDsReplaysArchivedMIME(t *testing.T) {
 	stale := f.CreateMessage("list-id-stale")
 	unchanged := f.CreateMessage("list-id-unchanged")
 
-	setRaw(t, f, missing,
+	storetest.SetRaw(t, f, missing,
 		[]byte("List-Id: Announcements <announce.example.test>\r\n\r\nbody"), "")
 	require.NoError(f.Store.UpsertMessageRaw(stale, []byte("Subject: no list\r\n\r\nbody")))
 	require.NoError(f.Store.UpsertMessageRaw(unchanged,
@@ -140,7 +140,7 @@ func TestRepairListIDsSkipsNonMIMEAndUndecodableRows(t *testing.T) {
 		[]byte("List-Id: <chat.example.test>\r\n\r\nbody")))
 	require.NoError(f.Store.UpsertMessageRawWithFormat(unsupported,
 		[]byte("List-Id: <other.example.test>\r\n\r\nbody"), "gcal_json"))
-	setRaw(t, f, corrupt, []byte("not-zlib"), "zlib")
+	storetest.SetRaw(t, f, corrupt, []byte("not-zlib"), "zlib")
 	require.NoError(f.Store.UpsertMessageRaw(oversized,
 		[]byte("List-Id: <"+strings.Repeat("a", 256)+">\r\n\r\nbody")))
 	setListID(t, f, nonEmailID, "<keep-chat.example.test>")
@@ -257,8 +257,8 @@ func TestRepairListIDsBoundsRawDataRead(t *testing.T) {
 	past := f.CreateMessage("list-id-past-raw-limit")
 	withinRaw := append([]byte("List-Id: <within.example.test>\r\n\r\n"), bytes.Repeat([]byte("x"), 512)...)
 	pastRaw := []byte("X-Pad: " + strings.Repeat("p", 128) + "\r\nList-Id: <past.example.test>\r\n\r\nbody")
-	setRaw(t, f, within, withinRaw, "")
-	setRaw(t, f, past, pastRaw, "")
+	storetest.SetRaw(t, f, within, withinRaw, "")
+	storetest.SetRaw(t, f, past, pastRaw, "")
 
 	summary, err := f.Store.RepairListIDs(t.Context(), store.ListIDRepairOptions{
 		Apply:          true,
@@ -318,8 +318,8 @@ func TestRepairListIDsIncludesNonpositiveMessageIDs(t *testing.T) {
 	f := storetest.New(t)
 	zero := insertMessageAtID(t, f, 0, "list-id-zero")
 	negative := insertMessageAtID(t, f, -1, "list-id-negative")
-	setRaw(t, f, zero, []byte("List-Id: <zero.example.test>\r\n\r\n"), "")
-	setRaw(t, f, negative, []byte("List-Id: <negative.example.test>\r\n\r\n"), "")
+	storetest.SetRaw(t, f, zero, []byte("List-Id: <zero.example.test>\r\n\r\n"), "")
+	storetest.SetRaw(t, f, negative, []byte("List-Id: <negative.example.test>\r\n\r\n"), "")
 
 	summary, err := f.Store.RepairListIDs(t.Context(), store.ListIDRepairOptions{Apply: true}, nil)
 	require.NoError(t, err)
@@ -340,8 +340,8 @@ func TestRepairListIDsHonorsExactHeaderLimit(t *testing.T) {
 	overRaw := listIDHeaderAtLength(maxHeaderBytes + 1)
 	require.Len(withinRaw, maxHeaderBytes)
 	require.Len(overRaw, maxHeaderBytes+1)
-	setRaw(t, f, within, withinRaw, "")
-	setRaw(t, f, over, overRaw, "")
+	storetest.SetRaw(t, f, within, withinRaw, "")
+	storetest.SetRaw(t, f, over, overRaw, "")
 
 	summary, err := f.Store.RepairListIDs(t.Context(), store.ListIDRepairOptions{
 		Apply:          true,
@@ -690,14 +690,6 @@ func messageWatermarks(t *testing.T, f *storetest.Fixture, messageID int64) (str
 		WHERE id = ?`), messageID).Scan(&lastModified, &contentChangedAt)
 	require.NoError(t, err)
 	return lastModified, contentChangedAt
-}
-
-func setRaw(t *testing.T, f *storetest.Fixture, messageID int64, raw []byte, compression string) {
-	t.Helper()
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
-		INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
-		VALUES (?, ?, ?, ?)`), messageID, raw, "mime", compression)
-	require.NoError(t, err)
 }
 
 func insertMessageAtID(t *testing.T, f *storetest.Fixture, id int64, sourceMessageID string) int64 {

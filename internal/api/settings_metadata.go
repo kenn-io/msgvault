@@ -32,7 +32,7 @@ type settingMetadata struct {
 var settingsGroups = []SettingGroup{
 	{
 		ID: "browser", Label: "Appearance",
-		Description: "How the web app looks and which search mode it opens in.",
+		Description: "Which search mode the web app opens in.",
 	},
 	{
 		ID: "server", Label: "Daemon",
@@ -60,7 +60,7 @@ var settingsGroups = []SettingGroup{
 			{ID: sectionProvider, Label: "Text embedding provider", Description: "Save endpoint changes before storing a credential."},
 			{ID: "schedule", Label: "Embedding schedule and scope"},
 			{ID: "people", Label: "Person embeddings", Description: "Sends consented person fields to the text embedding provider."},
-			{ID: sectionVisual, Label: "Visual attachment search", Description: "Sends images to a hosted provider. Semantic search must also be on."},
+			{ID: sectionVisual, Label: "Visual attachment search", Description: "Hosted providers receive your images. The built-in model keeps them on your server. Semantic search must also be on."},
 			{ID: "ranking", Label: "Hybrid ranking", Description: "How full-text and semantic results combine."},
 			{ID: "preprocess", Label: "Text preprocessing", Description: "What to strip from message text before embedding it."},
 		},
@@ -91,6 +91,7 @@ var settingsGroups = []SettingGroup{
 			{ID: "discord", Label: "Discord"},
 			{ID: "teams", Label: "Teams"},
 			{ID: "imessage", Label: "iMessage"},
+			{ID: sourceTypeTelegram, Label: "Telegram"},
 		},
 	},
 	{
@@ -111,8 +112,6 @@ var settingsMetadata = map[string]settingMetadata{
 	"carddav.provider":        {"CardDAV provider", "Google Contacts or a server using a password.", "carddav"},
 	"carddav.oauth_app":       {"CardDAV OAuth app", "Named Google OAuth application used for contacts.", "carddav"},
 	"web.default_search_mode": {"Default search mode", "Used when a tab opens without a search mode in its link. Your current search keeps its mode.", ""},
-	"web.theme":               {"Theme", "Light, dark, or follow the system.", ""},
-	"web.density":             {"Density", "Spacing of tables and toolbars.", ""},
 
 	"server.bind_addr":           {"Bind address", "Address the daemon listens on.", "listener"},
 	"server.api_port":            {"API port", "Port the daemon listens on.", "listener"},
@@ -225,6 +224,8 @@ var settingsMetadata = map[string]settingMetadata{
 	"telegram.chats":                {"Included Telegram chats", "Chat keys to sync, such as user123 or chat456. Empty means all chats that are not excluded.", sourceTypeTelegram},
 	"telegram.exclude_chats":        {"Excluded Telegram chats", "Chat keys to skip. Exclusions win over included chats.", sourceTypeTelegram},
 	"telegram.channels":             {"Telegram broadcast channels", "When all chats sync, sync broadcast channels too. A channel that you choose always syncs.", sourceTypeTelegram},
+	"telegram.media":                {"Download Telegram media", "Download photos, files, and voice notes of new messages in future Telegram syncs.", sourceTypeTelegram},
+	"telegram.max_media_mb":         {"Telegram maximum size", "Largest Telegram file to download, in MiB.", sourceTypeTelegram},
 	"slack.enabled":                 {"Scheduled Slack sync", "Sync Slack channels on the schedule below.", sourceTypeSlack},
 	"slack.schedule":                {"Slack schedule", "When Slack sync runs.", sourceTypeSlack},
 	"slack.channels":                {"Included Slack channels", "Channel names to sync. One-to-one and group DMs follow their own settings.", sourceTypeSlack},
@@ -269,7 +270,7 @@ var settingsMetadata = map[string]settingMetadata{
 	"integrations.tasks.default_project":      {"Default task project", "Project used when creating or looking up tasks.", ""},
 	"integrations.kata.enabled":               {"Kata person agendas", "Show live Kata tasks linked to people.", ""},
 	"integrations.kata.trust_private_network": {"Trust private network", "Allow plaintext HTTP, including the API key, on a network you trust.", ""},
-	"integrations.kata.endpoint":              {"Kata endpoint", "Where Kata listens. Leave blank to use Kata on this computer (macOS and Linux).", ""},
+	"integrations.kata.endpoint":              {"Kata endpoint", "Where Kata listens. Leave blank to use Kata on this computer.", ""},
 	"integrations.kata.api_key":               {"Kata API key", "Bearer key the daemon sends to Kata.", ""},
 	"integrations.kata.default_project":       {"Kata project", "Kata project used for person agendas.", ""},
 }
@@ -278,7 +279,7 @@ var settingsMetadata = map[string]settingMetadata{
 // write a valid value; it never restates what the setting does, and it
 // never spells out a bound that Minimum, Maximum, or Off already carry.
 var settingsValidation = map[string]SettingValidation{
-	"server.api_port":                withOff(numberRange(1, 65_535), "The daemon picks a free port", "8080"),
+	"server.api_port":                withOff(numberRange(1, 65_535), "The daemon reuses the last automatic port if available", "8080"),
 	"server.daemon_idle_timeout":     withOffValue(durationValidation("30s, 15m, or 2h"), "0s", "Never stops for being idle", "20m"),
 	"analytics.min_rebuild_interval": withOffValue(durationValidation("15m or 2h"), "0s", "Rebuilds can run back to back", "15m"),
 	"analytics.builder_memory_limit": withOffValue(sizeValidation("512MiB or 2GB"), "", "No limit", "512MiB"),
@@ -341,6 +342,7 @@ var settingsValidation = map[string]SettingValidation{
 	"discord.max_media_mb":            mediaSizeOff("Discord", config.DefaultDiscordMaxMediaBytes),
 	"teams.max_media_mb":              mediaSizeOff("Teams", config.DefaultChatMaxMediaBytes),
 	"imessage.max_media_mb":           mediaSizeOff("iMessage", config.DefaultChatMaxMediaBytes),
+	"telegram.max_media_mb":           mediaSizeOff("Telegram", config.DefaultTelegramMaxMediaBytes),
 
 	"activity.timezone":                {Hint: "UTC or an IANA name such as America/New_York.", Required: true},
 	"activity.max_direct_counterparts": numberRange(1, 10_000),
@@ -351,7 +353,9 @@ var settingsValidation = map[string]SettingValidation{
 	"people.enrichment.batch_size":     atLeast(1),
 	"people.enrichment.lease_duration": {Hint: "Duration such as 5m or 1h.", Required: true},
 	"integrations.tasks.endpoint":      {Hint: "HTTPS URL, loopback HTTP URL, or a Unix socket you own."},
-	"integrations.kata.endpoint":       {Hint: "HTTPS, loopback HTTP, trusted private-network HTTP, or a Unix socket you own."},
+	"integrations.kata.endpoint":       {Hint: "Leave blank for Kata on this computer."},
+	"integrations.tasks.api_key":       {Hint: "Required for HTTP addresses."},
+	"integrations.kata.api_key":        {Hint: "Required for HTTP addresses."},
 }
 
 func atLeast(minimum float64) SettingValidation {

@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
+	"go.kenn.io/msgvault/internal/cliprogress"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
+	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
@@ -34,13 +39,17 @@ func newImportWhatsAppCmd() *cobra.Command {
 	var format string
 	var textOpts whatsapp.TextOptions
 	command := &cobra.Command{
-		Use:   "import-whatsapp <file>",
-		Short: "Import WhatsApp messages from a database or per-chat text export",
-		Long: `Import messages from a decrypted Android msgstore.db backup or an
-Apple ChatStorage.sqlite database. Apple imports include text and URL messages
+		Use:     "import-whatsapp <file>",
+		PreRunE: refuseBlankFlags("after", "before"),
+		Short:   "Import WhatsApp messages from a database or per-chat text export",
+		Long: `Import messages from an Android msgstore.db or an Apple
+ChatStorage.sqlite database. Apple imports include text and URL messages
 from direct and group chats and link replies to quoted messages in the archive.
 Reading the native macOS WhatsApp store may require Full Disk Access in
 System Settings > Privacy & Security.
+
+An encrypted Android msgstore.db.crypt15 backup needs --key-file. crypt12,
+crypt14, password and passkey backups are not supported.
 
 For an unpacked per-chat TXT export, select --format text and supply --chat-id,
 --chat-type, --date-order and --timezone (plus optional --me for your sender
@@ -48,6 +57,7 @@ label). See the text messages guide for scope.
 
 Examples:
   msgvault import-whatsapp --phone "+447700900000" /path/to/msgstore.db
+  msgvault import-whatsapp --phone "+447700900000" --key-file key.txt /path/to/msgstore.db.crypt15
   msgvault import-whatsapp --phone "+447700900000" "$HOME/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite"
   msgvault import-whatsapp --phone "+447700900000" --contacts ~/contacts.vcf /path/to/msgstore.db
   msgvault import-whatsapp --phone "+447700900000" --media-dir /path/to/Media /path/to/msgstore.db
@@ -62,7 +72,7 @@ imports the rest. Android msgstore.db imports reject both flags.`,
 				return usageErr(cmd, errors.New("--format must be database or text"))
 			}
 			if format == "text" {
-				for _, name := range []string{"contacts", "limit", "full", "after", "before", "display-name"} {
+				for _, name := range []string{"key-file", "contacts", "limit", "full", "after", "before", "display-name"} {
 					if cmd.Flags().Changed(name) {
 						return usageErr(cmd, fmt.Errorf("--%s is not supported with --format text", name))
 					}
@@ -77,7 +87,7 @@ imports the rest. Android msgstore.db imports reject both flags.`,
 				}
 			}
 			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
+				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 			}
 			return runWhatsAppImport(cmd, args[0])
 		},
@@ -89,6 +99,7 @@ imports the rest. Android msgstore.db imports reject both flags.`,
 	command.Flags().IntVar(&importLimit, "limit", 0, "limit number of messages (for testing)")
 	command.Flags().StringVar(&importDisplayName, "display-name", "", "display name for the phone owner")
 	command.Flags().BoolVar(&importFull, "full", false, "Apple only: compare every message, including chats unchanged since the last import")
+	command.Flags().String("key-file", "", "file containing the 64-digit key for an encrypted msgstore.db.crypt15 backup")
 	command.Flags().StringVar(&importWhatsAppAfter, "after", "", "only Apple messages on or after this date (YYYY-MM-DD)")
 	command.Flags().StringVar(&importWhatsAppBefore, "before", "", "only Apple messages before this date (YYYY-MM-DD)")
 	command.Flags().BoolVar(&noDefaultIdentityImportWhatsApp, "no-default-identity", false, noDefaultIdentityHelp)
@@ -144,6 +155,36 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 		}
 	}
 
+	inputPath := sourcePath
+	if cmd.Flags().Changed("key-file") {
+		keyFile, err := cmd.Flags().GetString("key-file")
+		if err != nil {
+			return err //nolint:wrapcheck // pflag already identifies the flag and the error.
+		}
+		file, err := os.Open(keyFile)
+		var key string
+		if err == nil {
+			key, err = providercredentials.ReadSecret(file)
+			_ = file.Close()
+		}
+		if err != nil {
+			// Leave the path out: it may be the key itself, passed by mistake.
+			if pathErr, ok := errors.AsType[*os.PathError](err); ok {
+				err = pathErr.Err
+			}
+			return fmt.Errorf("cannot read the key file: %w; set --key-file to the path of a text file that contains the 64-digit key", err)
+		}
+		dir, err := config.MkTempDir("msgvault-whatsapp-", cfg.Data.DataDir)
+		if err != nil {
+			return fmt.Errorf("cannot make a temporary directory for the decrypted backup: %w; check its free space and permissions, then try again", err)
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		inputPath = filepath.Join(dir, "msgstore.db")
+		if err := whatsapp.DecryptCrypt15(cmd.Context(), sourcePath, key, inputPath); err != nil {
+			return err
+		}
+	}
+
 	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 	if err != nil {
 		return err
@@ -195,7 +236,7 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	}
 	fmt.Println()
 
-	summary, err := importer.Import(ctx, sourcePath, opts)
+	summary, err := importer.Import(ctx, inputPath, opts)
 	if err != nil {
 		if ctx.Err() != nil {
 			fmt.Println("\nImport interrupted. Run again to continue.")
@@ -243,7 +284,13 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	fmt.Printf("  Reactions:      %d\n", summary.ReactionsAdded)
 	fmt.Printf("  Attachments:    %d found", summary.AttachmentsFound)
 	if summary.MediaCopied > 0 {
-		fmt.Printf(", %d files copied", summary.MediaCopied)
+		fmt.Printf(", %d copied", summary.MediaCopied)
+	}
+	if summary.MediaMissing > 0 {
+		fmt.Printf(", %d missing", summary.MediaMissing)
+	}
+	if summary.MediaOversized > 0 {
+		fmt.Printf(", %d skipped (over %d MiB)", summary.MediaOversized, opts.MaxMediaFileSize>>20)
 	}
 	fmt.Println()
 	if summary.Errors > 0 {
@@ -311,14 +358,14 @@ func (p *ImportCLIProgress) OnProgress(processed, added, skipped int64) {
 		rate = float64(added) / elapsed.Seconds()
 	}
 
-	elapsedStr := formatCLIProgressDuration(elapsed, cliProgressDurationSpaced)
+	elapsedStr := cliprogress.FormatDuration(elapsed, cliprogress.DurationSpaced)
 
 	chatStr := ""
 	if p.currentChat != "" {
 		// Truncate long chat names and sanitize to prevent terminal injection.
 		name := textutil.SanitizeTerminal(p.currentChat)
 		if len(name) > 30 {
-			name = name[:27] + "..."
+			name = textcut.PrefixBytes(name, 27) + "..."
 		}
 		chatStr = " | Chat: " + name
 	}
@@ -339,43 +386,16 @@ func (p *ImportCLIProgress) OnError(err error) {
 	fmt.Printf("\nWarning: %s\n", textutil.SanitizeTerminal(err.Error()))
 }
 
-// Deprecated: "import --type whatsapp" forwards to "import-whatsapp".
-// Remove after one release cycle.
-var importType string
-
+// importCmd groups the per-format import commands. configureImportGroup sets
+// its help text and argument check.
 var importCmd = &cobra.Command{
-	Use:        "import [path]",
-	Short:      "Import messages (deprecated: use import-whatsapp)",
-	Deprecated: "use import-whatsapp instead",
-	Hidden:     true,
-	Args:       cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		if strings.ToLower(importType) != "whatsapp" {
-			return fmt.Errorf(
-				"unsupported import type %q; use import-whatsapp",
-				importType,
-			)
-		}
-		fmt.Fprintln(os.Stderr,
-			"Warning: 'import --type whatsapp' is deprecated."+
-				" Use 'import-whatsapp' instead.")
-		return runWhatsAppImport(cmd, args[0])
+	Use: "import",
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return cmd.Help()
 	},
 }
 
 func init() {
-	// import-whatsapp (canonical)
 	rootCmd.AddCommand(importWhatsappCmd)
-
-	// Deprecated "import --type whatsapp" alias
-	importCmd.Flags().StringVar(&importType, "type", "", "import source type")
-	importCmd.Flags().StringVar(&importPhone, "phone", "", "your phone number in E.164 format")
-	importCmd.Flags().StringVar(&importMediaDir, "media-dir", "", "path to decrypted Media folder")
-	importCmd.Flags().StringVar(&importContacts, "contacts", "", "path to contacts .vcf file")
-	importCmd.Flags().IntVar(&importLimit, "limit", 0, "limit number of messages")
-	importCmd.Flags().StringVar(&importDisplayName, "display-name", "", "display name for the phone owner")
 	rootCmd.AddCommand(importCmd)
 }

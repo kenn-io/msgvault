@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 )
 
@@ -117,7 +118,7 @@ func TestSessionOpenAPIRoutesDoNotReplaceAPIKeySecurity(t *testing.T) {
 
 	health := doc.Paths["/api/v1/health"].Get
 	requirements.Len(health.Security, 1)
-	assertions.Contains(health.Security[0], apiKeySecurityScheme)
+	assertions.Contains(health.Security[0], apiwire.APIKeySecurityScheme)
 	assertions.Len(doc.Components.SecuritySchemes, 1, "cookie sessions stay additive to the documented API-key scheme")
 }
 

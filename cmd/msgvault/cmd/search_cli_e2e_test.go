@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -81,7 +82,7 @@ func TestSearchDiscoverabilityBuiltCLI(t *testing.T) {
 		{MessageID: ids[2], Vector: []float32{1, 0, 0, 0}},
 	}))
 	require.NoError(backend.ActivateGeneration(t.Context(), gen, true))
-	engine := hybrid.NewEngine(backend, st.DB(), stubEmbedder{}, hybrid.Config{ExpectedFingerprint: fingerprint, RRFK: 60, KPerSignal: 10, SubjectBoost: 1})
+	engine := hybrid.NewEngine(backend, st.DB(), evaltest.Embedder{}, hybrid.Config{ExpectedFingerprint: fingerprint, RRFK: 60, KPerSignal: 10, SubjectBoost: 1})
 	cfg := &config.Config{HomeDir: root}
 	cfg.Data.DataDir = root
 	server := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st, config: cfg, logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}, Engine: query.NewSQLiteEngine(st.DB()), Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))})
@@ -226,7 +227,7 @@ func TestSearchDiscoverabilityBuiltCLI(t *testing.T) {
 	} {
 		vectorCfg.Search.KPerSignal = step.k
 		vectorCfg.Search.MaxPageSizeHybrid = new(step.cap)
-		server.SetVectorFeatures(hybrid.NewEngine(backend, st.DB(), stubEmbedder{}, hybrid.Config{ExpectedFingerprint: fingerprint, RRFK: 60, KPerSignal: step.k, SubjectBoost: 1}), nil, backend, vectorCfg)
+		server.SetVectorFeatures(hybrid.NewEngine(backend, st.DB(), evaltest.Embedder{}, hybrid.Config{ExpectedFingerprint: fingerprint, RRFK: 60, KPerSignal: step.k, SubjectBoost: 1}), nil, backend, vectorCfg)
 		for _, asJSON := range []bool{false, true} {
 			args := []string{"--home", home, "--log-level=error", "search", "invoice", "--mode", "hybrid", "--limit", strconv.Itoa(step.limit)}
 			if asJSON {

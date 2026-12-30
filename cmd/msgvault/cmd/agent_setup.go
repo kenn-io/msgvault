@@ -6,10 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/agentmcp"
 	"go.kenn.io/kit/agentsetup"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/skills"
 )
 
@@ -17,6 +19,11 @@ var agentCmd = &cobra.Command{Use: "agent", Short: "Set up agents"}
 
 func agentSetupItems(agent string) ([]agentsetup.Item, error) {
 	server := agentmcp.Server{Command: "msgvault", Args: []string{"mcp"}}
+	if agent == "codex" {
+		if err := addCodexEnvironment(&server); err != nil {
+			return nil, err
+		}
+	}
 	mcp := agentsetup.MCP(agent, "msgvault", server)
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -54,6 +61,41 @@ func agentSetupItems(agent string) ([]agentsetup.Item, error) {
 	return []agentsetup.Item{item, mcp}, nil
 }
 
+// addCodexEnvironment records what Codex needs to open the same archive as this
+// shell, because Codex doesn't pass its environment on to MCP servers.
+func addCodexEnvironment(server *agentmcp.Server) error {
+	remote := []string{
+		"MSGVAULT_REMOTE_URL",
+		"MSGVAULT_REMOTE_ALLOW_INSECURE",
+		"MSGVAULT_REMOTE_API_KEY",
+		"MSGVAULT_REMOTE_API_KEY_FILE",
+		"MSGVAULT_REMOTE_API_KEY_ENV",
+	}
+	if slices.ContainsFunc(remote, func(name string) bool {
+		_, ok := os.LookupEnv(name)
+		return ok
+	}) {
+		server.EnvVars = remote
+	}
+	keyNames := []string{os.Getenv("MSGVAULT_REMOTE_API_KEY_ENV")}
+	if cfg, err := config.LoadClientWithOverrides("", "", config.RuntimeOverrides{}); err == nil {
+		keyNames = append(keyNames, cfg.Remote.APIKeyEnv)
+	}
+	for _, name := range keyNames {
+		if name != "" && !slices.Contains(server.EnvVars, name) {
+			server.EnvVars = append(server.EnvVars, name)
+		}
+	}
+	if os.Getenv("MSGVAULT_HOME") != "" {
+		dir, err := filepath.Abs(config.DefaultHome())
+		if err != nil {
+			return fmt.Errorf("resolve MSGVAULT_HOME: %w", err)
+		}
+		server.Env = map[string]string{"MSGVAULT_HOME": dir}
+	}
+	return nil
+}
+
 func checkAgentSetup(ctx context.Context) (agentsetup.Report, error) {
 	if !agentCLIAvailable() {
 		return agentsetup.Report{}, ctx.Err()
@@ -77,6 +119,8 @@ func agentCLIAvailable() bool {
 }
 
 func init() {
-	agentCmd.AddCommand(agentsetup.NewCommand(agentsetup.Options{SetupCommand: "msgvault agent setup", Items: agentSetupItems}))
+	setup := agentsetup.NewCommand(agentsetup.Options{SetupCommand: "msgvault agent setup", Items: agentSetupItems})
+	setup.PreRunE = refuseBlankFlags("agent")
+	agentCmd.AddCommand(setup)
 	rootCmd.AddCommand(agentCmd)
 }

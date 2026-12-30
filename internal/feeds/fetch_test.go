@@ -155,6 +155,31 @@ func TestFetchRefusesAFeedWhoseXMLBaseExpandsWithoutBound(t *testing.T) {
 	assert.Equal("https://example.com/blog/post", fetched.Feed.Items[0].Link)
 }
 
+func TestFetchRefusesADeeplyNestedFeed(t *testing.T) {
+	rss := func(depth int) string {
+		return `<rss version="2.0" xmlns:x="urn:example:x"><channel><title>Deep</title>` +
+			strings.Repeat("<x:a>", depth) + strings.Repeat("</x:a>", depth) + `</channel></rss>`
+	}
+	server := newFeedServer(t, map[string]string{"/deep.xml": rss(maxElementDepth), "/ordinary.xml": rss(20)})
+	fetcher := NewFetcher("msgvault-test")
+	_, err := fetcher.Fetch(t.Context(), server.url("/deep.xml"), Validators{})
+	require.ErrorIs(t, err, ErrFeedTooLarge)
+	_, err = fetcher.Fetch(t.Context(), server.url("/ordinary.xml"), Validators{})
+	require.NoError(t, err)
+}
+
+func TestFetchRefusesARedirectToALongAddress(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		http.Redirect(w, r, "/"+strings.Repeat("a", maxURLChars), http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+	_, err := NewFetcher("msgvault-test").Fetch(t.Context(), server.URL, Validators{})
+	require.ErrorIs(t, err, errRedirectTooLong)
+	assert.Equal(t, 1, requests)
+}
+
 func TestFollowRejectsAnUnsolicitedNotModified(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

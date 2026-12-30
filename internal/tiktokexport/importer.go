@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -144,10 +144,7 @@ func Import(ctx context.Context, st *store.Store, identifier, filename string) (
 			return nil, fmt.Errorf("check existing message: %w", err)
 		}
 		body := m.body()
-		snippet := body
-		if utf8.RuneCountInString(snippet) > 200 {
-			snippet = string([]rune(snippet)[:200])
-		}
+		snippet := textcut.PrefixRunes(body, 200)
 		linkSource := ""
 		if m.LinkFromTXT {
 			linkSource = "txt"

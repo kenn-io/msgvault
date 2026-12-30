@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
+
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,15 +25,17 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
-	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -313,7 +318,7 @@ func TestMCPPersonNameRetainsEnrichmentDispatchRefusal(t *testing.T) {
 	requirements.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(participant)
 	requirements.NoError(err)
-	profile := scheduleTestEnrichmentProfile(t)
+	profile := enrichmenttest.Profile(t)
 	_, err = st.EnsurePersonEnrichmentProfile(t.Context(), profile)
 	requirements.NoError(err)
 	_, _, err = st.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
@@ -322,10 +327,10 @@ func TestMCPPersonNameRetainsEnrichmentDispatchRefusal(t *testing.T) {
 	requirements.NoError(err)
 	now := time.Now().UTC()
 	run, _, err := st.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "mcp-dispatch-test", RequestedAt: now,
+		Kind: "scheduled", RequestedBy: "mcp-dispatch-test", RequestedAt: now,
 	})
 	requirements.NoError(err)
-	attempt := scheduleTestAttempt(t, st, profile, run.ID, person, now, "mcp-worker", "a")
+	attempt := enrichmenttest.Attempt(t, st, profile, run.ID, person, now, "mcp-worker", "a")
 	requirements.NoError(st.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
 		Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler),
@@ -398,8 +403,8 @@ func TestMCPPersonCommittedRenameWithMissingETagRemainsUncertain(t *testing.T) {
 func TestMCPCacheBuildStatusKeepsUnknownJobRefusal(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	jobs := newCacheBuildJobs(t.Context(), nil, nil)
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, CacheBuildStatusReader: jobs.status, Logger: slog.New(slog.DiscardHandler)}))
+	jobs := daemonanalytics.NewJobs(t.Context(), nil, nil, runCacheRefresh)
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, CacheBuildStatusReader: jobs.Status, Logger: slog.New(slog.DiscardHandler)}))
 	result, err := backend.ExecuteOperation(t.Context(), "get_cache_build_status", map[string]any{"job_id": "synthetic-missing-job"})
 	requirements.NoError(err)
 	requirements.NotNil(result)
@@ -516,9 +521,9 @@ func TestMCPParticipantIdentityRetainsRealLinkedCluster(t *testing.T) {
 		_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: []string{"synthetic-primary", "synthetic-secondary"}[index], MessageType: "email", SenderID: sql.NullInt64{Int64: participant, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 9, index+1, 12, 0, 0, 0, time.UTC), Valid: true}, Subject: sql.NullString{String: "Synthetic subject", Valid: true}})
 		requirements.NoError(err)
 	}
-	_, err = buildCache(t.Context(), dbPath, analytics, true)
+	_, err = cachebuild.Build(t.Context(), dbPath, analytics, true)
 	requirements.NoError(err)
-	engine, err := query.NewDuckDBEngine(t.Context(), analytics, "", nil)
+	engine, err := queryanalytics.Open(t.Context(), analytics, "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() {
 		assertions.NoError(engine.Close())
@@ -585,7 +590,7 @@ func TestMCPSourceStatusRetainsRealSchedulerQueue(t *testing.T) {
 	requirements.NoError(sched.AddAccount("queued@example.com", "0 2 * * *"))
 	t.Cleanup(func() { release(); sched.Stop() })
 	requirements.NoError(sched.TriggerSync("queued@example.com", false))
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler)}))
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler)}))
 	var status generated.SourceStatusResponse
 	requirements.Eventually(func() bool {
 		result, err := backend.ExecuteOperation(t.Context(), "list_source_status", nil)
@@ -605,33 +610,33 @@ func TestMCPCacheJobStatusRetainsRealLifecycle(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	directory := t.TempDir()
-	_, dbPath := mcpSQLiteStoreWithPath(t)
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	jobs := newCacheBuildJobs(ctx, nil, func(ctx context.Context, _ buildCacheMode) error {
+	jobs := daemonanalytics.NewJobs(ctx, nil, nil, func(ctx context.Context, _ daemonanalytics.RefreshMode) error {
 		started <- struct{}{}
 		select {
 		case <-release:
-			_, err := buildCache(ctx, dbPath, filepath.Join(directory, "analytics"), true)
-			return err
+			return nil
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	})
-	jobs.logger = slog.New(slog.DiscardHandler)
-	t.Cleanup(func() { cancel(); jobs.wg.Wait() })
-	first, err := jobs.accept(buildCacheModeAuto)
+	t.Cleanup(func() {
+		cancel()
+		jobs.WaitContext(context.WithoutCancel(t.Context()))
+	})
+	first, err := jobs.Accept(daemonanalytics.RefreshAuto)
 	requirements.NoError(err)
 	select {
 	case <-started:
 	case <-time.After(10 * time.Second):
 		requirements.FailNow("cache job did not start")
 	}
-	pending, err := jobs.acceptAfterWrite(buildCacheModeAuto)
+	pending, err := jobs.AcceptAfterWrite(daemonanalytics.RefreshAuto)
 	requirements.NoError(err)
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, CacheBuildStatusReader: jobs.status, Logger: slog.New(slog.DiscardHandler)}))
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, CacheBuildStatusReader: jobs.Status, Logger: slog.New(slog.DiscardHandler)}))
 	for _, tc := range []struct{ id, status string }{{first.JobID, api.CacheBuildRunning}, {pending.JobID, api.CacheBuildQueued}} {
 		result, err := backend.ExecuteOperation(t.Context(), "get_cache_build_status", map[string]any{"job_id": tc.id})
 		requirements.NoError(err)
@@ -642,12 +647,10 @@ func TestMCPCacheJobStatusRetainsRealLifecycle(t *testing.T) {
 		assertions.Nil(status.FinishedAt)
 	}
 	close(release)
-	// Two real cache publications run sequentially. Bound the observable
-	// completion wait without making their throughput a correctness condition.
 	requirements.Eventually(func() bool {
-		status, ok := jobs.status(pending.JobID)
+		status, ok := jobs.Status(pending.JobID)
 		return ok && status.Status == api.CacheBuildPublished
-	}, 2*time.Minute, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 	for _, id := range []string{first.JobID, pending.JobID} {
 		result, err := backend.ExecuteOperation(t.Context(), "get_cache_build_status", map[string]any{"job_id": id})
 		requirements.NoError(err)
@@ -655,19 +658,18 @@ func TestMCPCacheJobStatusRetainsRealLifecycle(t *testing.T) {
 		assertions.Equal(api.CacheBuildPublished, status.Status)
 		assertions.NotNil(status.FinishedAt)
 	}
-	failedJobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error {
-		_, err := buildCache(t.Context(), filepath.Join(directory, "missing", "archive.db"), filepath.Join(directory, "failed-analytics"), true)
+	failedJobs := daemonanalytics.NewJobs(t.Context(), nil, nil, func(context.Context, daemonanalytics.RefreshMode) error {
+		_, err := cachebuild.Build(t.Context(), filepath.Join(directory, "missing", "archive.db"), filepath.Join(directory, "failed-analytics"), true)
 		return err
 	})
-	failedJobs.logger = slog.New(slog.DiscardHandler)
-	t.Cleanup(failedJobs.wg.Wait)
-	failed, err := failedJobs.accept(buildCacheModeAuto)
+	t.Cleanup(func() { failedJobs.WaitContext(context.WithoutCancel(t.Context())) })
+	failed, err := failedJobs.Accept(daemonanalytics.RefreshAuto)
 	requirements.NoError(err)
 	requirements.Eventually(func() bool {
-		status, ok := failedJobs.status(failed.JobID)
+		status, ok := failedJobs.Status(failed.JobID)
 		return ok && status.Status == api.CacheBuildFailed
 	}, 10*time.Second, 10*time.Millisecond)
-	failedBackend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, CacheBuildStatusReader: failedJobs.status, Logger: slog.New(slog.DiscardHandler)}))
+	failedBackend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, CacheBuildStatusReader: failedJobs.Status, Logger: slog.New(slog.DiscardHandler)}))
 	result, err := failedBackend.ExecuteOperation(t.Context(), "get_cache_build_status", map[string]any{"job_id": failed.JobID})
 	requirements.NoError(err)
 	status := operationOutput[generated.CacheBuildStatus](t, result)

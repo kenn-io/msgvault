@@ -5,6 +5,8 @@ package whatsapp
 import (
 	"database/sql"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // waChat represents a chat/conversation from the WhatsApp jid + chat tables.
@@ -53,6 +55,7 @@ type waMedia struct {
 
 // waReaction represents a reaction from the message_add_on table.
 type waReaction struct {
+	FromMe          int
 	MessageRowID    int64          // FK to message._id
 	SenderJIDRowID  sql.NullInt64  // jid of reactor
 	SenderRawString sql.NullString // jid.raw_string
@@ -64,11 +67,12 @@ type waReaction struct {
 
 // waGroupMember represents a member of a group chat.
 type waGroupMember struct {
-	GroupJID     string // group_participants.gjid (text, raw JID string)
-	MemberJID    string // group_participants.jid (text, raw JID string)
-	MemberUser   string // jid.user (parsed from MemberJID)
-	MemberServer string // jid.server (parsed from MemberJID)
-	Admin        int    // group_participants.admin (0=member, 1=admin, 2=superadmin)
+	MemberJIDRowID sql.NullInt64
+	GroupJID       string // group_participants.gjid (text, raw JID string)
+	MemberJID      string // group_participants.jid (text, raw JID string)
+	MemberUser     string // jid.user (parsed from MemberJID)
+	MemberServer   string // jid.server (parsed from MemberJID)
+	Admin          int    // group_participants.admin (0=member, 1=admin, 2=superadmin)
 }
 
 // waQuoted represents a quoted/replied-to message reference.
@@ -80,9 +84,11 @@ type waQuoted struct {
 // waLidMapping maps a "lid" JID row to its corresponding phone JID,
 // populated from the WhatsApp jid_map table.
 type waLidMapping struct {
-	LidRowID    int64  // jid._id for the lid entry
-	PhoneUser   string // jid.user for the phone entry (e.g., "447700900000")
-	PhoneServer string // jid.server for the phone entry (e.g., "s.whatsapp.net")
+	LidRowID       int64  // jid._id for the lid entry
+	LidRawString   string // jid.raw_string for the lid entry (e.g., "999999999@lid")
+	PhoneUser      string // jid.user for the phone entry (e.g., "447700900000")
+	PhoneServer    string // jid.server for the phone entry (e.g., "s.whatsapp.net")
+	PhoneRawString string // jid.raw_string for the phone entry (e.g., "447700900000@s.whatsapp.net")
 }
 
 // ImportOptions configures the WhatsApp import process.
@@ -133,6 +139,7 @@ func DefaultOptions() ImportOptions {
 
 // ImportSummary holds statistics from a completed import.
 type ImportSummary struct {
+	failures          []store.ImportError
 	Duration          time.Duration
 	SourceID          int64
 	ChatsProcessed    int64
@@ -143,6 +150,8 @@ type ImportSummary struct {
 	ReactionsAdded    int64
 	AttachmentsFound  int64
 	MediaCopied       int64
+	MediaMissing      int64
+	MediaOversized    int64
 	Participants      int64
 	Errors            int64
 }

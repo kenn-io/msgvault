@@ -2,9 +2,7 @@ package store_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -14,6 +12,7 @@ import (
 	internalmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -74,7 +73,7 @@ func TestRepairHistoricalAttachmentRolesResumesFromDurableCursor(t *testing.T) {
 	require.NoError(err)
 	require.NotEmpty(parsed.Attachments)
 	for _, part := range parsed.Attachments {
-		assert.Equal(digestString("second-bytes"), part.ContentHash)
+		assert.Equal(mediafixture.DigestString("second-bytes"), part.ContentHash)
 		assert.NotEmpty(part.PartKey)
 	}
 
@@ -227,8 +226,8 @@ func TestRepairHistoricalAttachmentRolesPreservesMergedLegacyAttachment(t *testi
 	into, err := st.GetOrCreateSource("gmail", "repair-live@example.test")
 	require.NoError(err)
 	recipients := []string{"recipient@example.test"}
-	survivorID := emailMergeFixtureMessage(t, st, into.ID, "live-message", recipients, true)
-	historyID := emailMergeFixtureMessage(t, st, from.ID, "history-message", recipients, true)
+	survivorID := storetest.EmailMergeMessage(t, st, into.ID, "live-message", recipients, true)
+	historyID := storetest.EmailMergeMessage(t, st, from.ID, "history-message", recipients, true)
 	raw := historicalMIME(t, "attachment", "history-part", "same-bytes")
 	parsed, err := internalmime.Parse(raw)
 	require.NoError(err)
@@ -333,7 +332,7 @@ func TestRepairHistoricalAttachmentRolesDoesNotApplyStaleMIMEEvidence(t *testing
 	messageID := seedHistoricalMIMEAttachment(
 		t, f, "repair-concurrent-resync", "attachment", "old-content", "old-bytes",
 	)
-	newHash := digestString("new-bytes")
+	newHash := mediafixture.DigestString("new-bytes")
 	restore := f.Store.SetAttachmentRoleRepairPreparedHookForTest(func() {
 		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 			UPDATE attachments
@@ -374,7 +373,7 @@ func seedHistoricalMIMEAttachment(
 
 func insertHistoricalAttachment(t *testing.T, f *storetest.Fixture, messageID int64, content string) {
 	t.Helper()
-	hash := digestString(content)
+	hash := mediafixture.DigestString(content)
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 		INSERT INTO attachments
 			(message_id, filename, mime_type, storage_path, content_hash, size, created_at)
@@ -382,11 +381,6 @@ func insertHistoricalAttachment(t *testing.T, f *storetest.Fixture, messageID in
 		messageID, "asset.bin", "application/octet-stream", hash[:2]+"/"+hash, hash, len(content),
 	)
 	require.NoError(t, err)
-}
-
-func digestString(content string) string {
-	digest := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(digest[:])
 }
 
 func historicalMIME(t *testing.T, parts ...string) []byte {

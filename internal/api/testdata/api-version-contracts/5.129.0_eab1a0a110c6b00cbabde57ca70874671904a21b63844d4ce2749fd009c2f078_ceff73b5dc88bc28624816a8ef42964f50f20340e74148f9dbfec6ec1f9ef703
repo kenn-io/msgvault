@@ -1,0 +1,1 @@
+Add sender_participant_id to EntryRow so clients can identify the sender.

@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
-// Import replays explicit parts, preserving first-imported snapshots and
-// enriching only missing media slots. A failed run can be replayed in full.
+// Import preserves first-imported snapshots, repairs media from the original
+// records, and adds reactions from the incoming export. A failed run can be replayed in full.
 func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *ImportSummary, retErr error) {
 	summary = &ImportSummary{}
 	start := time.Now()
@@ -123,12 +123,20 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	}
 	var ids []string
 	var existing map[string]store.StoredMessage
+	exportNames := map[string]bool{}
 	knownEmails := map[string]bool{}
-	for _, member := range info.Members {
-		if email, err := NormalizeOwner(member.Email); err == nil {
-			knownEmails[email] = true
+	var peerEmail string
+	for i := range info.Members {
+		member := &info.Members[i]
+		member.Email, _ = NormalizeOwner(member.Email)
+		if member.Email != "" {
+			knownEmails[member.Email] = true
+			if member.Email != owner {
+				peerEmail = member.Email
+			}
 		}
 	}
+	hasPair := len(info.Members) == 2 && knownEmails[owner] && peerEmail != ""
 	if raw != nil {
 		if err := json.Unmarshal(raw, &envelope); err != nil {
 			return false, fmt.Errorf("googlechat: messages JSON: %w", err)
@@ -138,6 +146,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		}
 		// Batch lookup stays bounded by one JSON file, without archive-wide ID maps.
 		for _, record := range envelope.Messages {
+			claimExportNames(exportNames, record)
 			var m message
 			if json.Unmarshal(record, &m) == nil && m.ID != "" {
 				ids = append(ids, m.ID)
@@ -164,14 +173,15 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	}
 	kind := conversationKind(group, len(info.Members))
 	var emailGroups map[string]string
+	var dmPeerRoot string
 	if kind == "chat" {
-		var isGroup bool
-		isGroup, emailGroups, err = classifyDMParticipants(ctx, st, sourceID, group, knownEmails)
+		kind, emailGroups, err = classifyDMParticipants(ctx, st, sourceID, group, knownEmails)
 		if err != nil {
 			return false, err
 		}
-		if isGroup {
-			kind = "group_chat"
+		if kind != "group_chat" && hasPair && emailGroups[peerEmail] != emailGroups[owner] {
+			kind = "direct_chat"
+			dmPeerRoot = emailGroups[peerEmail]
 		}
 	}
 	conversationID, err := st.EnsureConversationWithTypeContext(ctx, sourceID, group, kind, info.Name)
@@ -180,9 +190,8 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	}
 	summary.Conversations++
 	var (
-		ownerID    int64
-		ownerName  string
-		dmPeerRoot string
+		ownerID   int64
+		ownerName string
 	)
 	for _, member := range info.Members {
 		id, err := resolve(member)
@@ -196,17 +205,9 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if err := st.EnsureConversationParticipantContext(ctx, conversationID, id, "member"); err != nil {
 			return false, err
 		}
-		if kind == "chat" && len(info.Members) == 2 {
-			memberEmail, _ := NormalizeOwner(member.Email)
-			if memberEmail == owner {
-				ownerID, ownerName = id, member.Name
-			} else if memberEmail != "" {
-				dmPeerRoot = emailGroups[memberEmail]
-			}
+		if dmPeerRoot != "" && member.Email == owner {
+			ownerID, ownerName = id, member.Name
 		}
-	}
-	if dmPeerRoot != "" && dmPeerRoot == emailGroups[owner] {
-		dmPeerRoot = ""
 	}
 	if raw == nil {
 		return false, nil
@@ -237,15 +238,26 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			if len(stored.Raw) == 0 {
 				return false, fmt.Errorf("googlechat: unsupported or unreadable stored raw format for %q", m.ID)
 			}
-			// Repair the archived slots using their original provider references.
-			// A later edit/reordering must not attach a different file by index.
+			// Repair the archived slots using their original provider references,
+			// unless this export reuses a name. A later edit/reordering must not
+			// attach a different file by index.
 			original := stored.Raw
 			var archived message
 			if err := json.Unmarshal(original, &archived); err != nil {
 				return false, fmt.Errorf("googlechat: read archived media references: %w", err)
 			}
+			reactions, err := m.reactionRefs(resolve)
+			if err != nil {
+				return false, err
+			}
+			for _, r := range reactions {
+				if err := st.UpsertReaction(ctx, id, r.ParticipantID, r.Type, r.Value, r.CreatedAt); err != nil {
+					return false, err
+				}
+				summary.ReactionsSupplied++
+			}
 			var mediaSummary ImportSummary
-			writes, err := mediaWrites(ctx, st, reader, group, id, &archived, opts, &mediaSummary)
+			writes, err := mediaWrites(ctx, st, reader, group, id, &archived, m.Files, exportNames, opts, &mediaSummary)
 			if err != nil {
 				return false, err
 			}
@@ -258,6 +270,10 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			summary.addMediaOutcomes(mediaSummary)
 			summary.Duplicates++
 			continue
+		}
+		reactions, err := m.reactionRefs(resolve)
+		if err != nil {
+			return false, err
 		}
 		sender, err := resolve(m.Creator)
 		if err != nil {
@@ -273,13 +289,11 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		email, _ := NormalizeOwner(m.Creator.Email)
 		var refs []store.ConversationParticipantRef
 		var recipients []store.RecipientSet
-		var toAddr string
 		if sender != 0 {
 			refs = append(refs, store.ConversationParticipantRef{ParticipantID: sender, Role: "member"})
 			recipients = append(recipients, store.RecipientSet{Type: "from", ParticipantIDs: []int64{sender}, DisplayNames: []string{m.Creator.Name}, EmailAddresses: []string{email}})
 			if ownerID != 0 && dmPeerRoot != "" && emailGroups[email] == dmPeerRoot {
 				recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{ownerID}, DisplayNames: []string{ownerName}, EmailAddresses: []string{owner}})
-				toAddr = owner
 			}
 		}
 		metadata, err := json.Marshal(struct {
@@ -291,7 +305,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			return false, err
 		}
 		var mediaSummary ImportSummary
-		writes, err := mediaWrites(ctx, st, reader, group, 0, &m, opts, &mediaSummary)
+		writes, err := mediaWrites(ctx, st, reader, group, 0, &m, nil, nil, opts, &mediaSummary)
 		if err != nil {
 			return false, err
 		}
@@ -299,11 +313,16 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if len(writes) > 0 {
 			replacement = &writes
 		}
-		snippet := textutil.PrefixRunes(strings.TrimSpace(m.Text), 200)
+		var snapshot *[]store.ReactionRef
+		if len(reactions) > 0 {
+			snapshot = &reactions
+		}
+		snippet := textcut.PrefixRunes(strings.TrimSpace(m.Text), 200)
 		id, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
+			Reactions:    snapshot,
 			Message:      &store.Message{SourceID: sourceID, SourceMessageID: m.ID, MessageType: store.MessageTypeGoogleChat, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: sender != 0 && email == owner, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(record))},
 			Conversation: &store.ConversationPersistData{SourceConversationID: group, ConversationType: kind, Title: info.Name, Participants: refs, PreserveExistingParticipants: true, PreserveExistingType: kind != "group_chat"},
-			RawMIME:      record, RawFormat: "google_chat_json", BodyText: sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(metadata), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, FTS: &store.FTSDoc{Body: m.Text, FromAddr: email, ToAddrs: toAddr},
+			RawMIME:      record, RawFormat: "google_chat_json", BodyText: sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(metadata), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, IndexStoredFTS: true,
 		})
 		if err != nil {
 			return false, fmt.Errorf("googlechat: persist message: %w", err)
@@ -316,6 +335,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		}
 		existing[m.ID] = store.StoredMessage{ID: id, ConversationID: conversationID, Raw: record}
 		summary.MessagesAdded++
+		summary.ReactionsSupplied += len(reactions)
 	}
 	return len(envelope.Messages) > 0, nil
 }
@@ -328,7 +348,7 @@ func conversationKind(group string, members int) string {
 	return "chat"
 }
 
-func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64, group string, knownEmails map[string]bool) (bool, map[string]string, error) {
+func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64, group string, knownEmails map[string]bool) (string, map[string]string, error) {
 	var existingConvID int64
 	var existingType string
 	err := st.DB().QueryRowContext(
@@ -337,10 +357,10 @@ func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64
 		sourceID, group,
 	).Scan(&existingConvID, &existingType)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, nil, fmt.Errorf("googlechat: read conversation type: %w", err)
+		return "", nil, fmt.Errorf("googlechat: read conversation type: %w", err)
 	}
 	if err == nil && existingType == "group_chat" {
-		return true, nil, nil
+		return "group_chat", nil, nil
 	}
 
 	parent := map[string]string{}
@@ -385,7 +405,7 @@ func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64
 			[]any{existingConvID},
 			linkRow,
 		); err != nil {
-			return false, nil, err
+			return "", nil, err
 		}
 	}
 	for email := range knownEmails {
@@ -404,7 +424,7 @@ func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64
 			[]any{email, email},
 			linkRow,
 		); err != nil {
-			return false, nil, err
+			return "", nil, err
 		}
 	}
 
@@ -413,13 +433,16 @@ func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64
 		roots[find(k)] = true
 	}
 	if len(roots) > 2 {
-		return true, nil, nil
+		return "group_chat", nil, nil
 	}
 	emailGroups := make(map[string]string, len(knownEmails))
 	for email := range knownEmails {
 		emailGroups[email] = find("e:" + email)
 	}
-	return false, emailGroups, nil
+	if existingType == "direct_chat" {
+		return existingType, emailGroups, nil
+	}
+	return "chat", emailGroups, nil
 }
 
 func scanParticipantAliases(ctx context.Context, st *store.Store, query string, args []any, fn func(int64, sql.NullString, sql.NullString)) error {
@@ -446,4 +469,29 @@ func (summary *ImportSummary) addMediaOutcomes(media ImportSummary) {
 	summary.AttachmentsMissing += media.AttachmentsMissing
 	summary.AttachmentsUnsupported += media.AttachmentsUnsupported
 	summary.AttachmentsOversized += media.AttachmentsOversized
+}
+
+func (m *message) reactionRefs(resolve func(person) (int64, error)) ([]store.ReactionRef, error) {
+	var entries []jsontext.Value
+	if json.Unmarshal(m.Reactions, &entries) != nil {
+		entries = nil
+	}
+	var refs []store.ReactionRef
+	for _, raw := range entries {
+		var r reaction
+		if json.Unmarshal(raw, &r) != nil || strings.TrimSpace(r.Emoji.Unicode) == "" {
+			continue
+		}
+		for _, email := range r.ReactorEmails {
+			id, err := resolve(person{Email: email})
+			if err != nil {
+				return nil, err
+			}
+			if id == 0 {
+				continue
+			}
+			refs = append(refs, store.ReactionRef{ParticipantID: id, Type: "emoji", Value: r.Emoji.Unicode})
+		}
+	}
+	return refs, nil
 }

@@ -14,13 +14,15 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/inline"
 	matrixsource "go.kenn.io/msgvault/internal/matrix"
+	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/mscalendar"
 	"go.kenn.io/msgvault/internal/oauth"
@@ -40,6 +42,9 @@ const (
 // before the cache rebuild.
 var removeAccountAfterCascadeHook func()
 
+// buildCacheAfterRemoval is replaced in tests that do not check the cache.
+var buildCacheAfterRemoval = cachebuild.BuildLocked
+
 // removeAccountBeforeDiscordLifecycleLockHook lets tests observe that store
 // initialization has finished before the Discord credential lifecycle lock is
 // acquired.
@@ -54,6 +59,12 @@ from the local database. This is irreversible.
 
 If the same identifier exists for multiple source types (e.g., gmail
 and mbox), use --type to specify which one to remove.
+
+If deduplicate hid a copy of this account's mail in another account, removal
+is refused even if that account still shows a copy.
+The error gives the "msgvault deduplicate --undo" command that makes the hidden
+copies visible again. Run it, then remove the account again. Use --dry-run to
+check without removing anything.
 
 The Parquet analytics cache is rebuilt automatically because it is shared
 across accounts.
@@ -296,7 +307,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	isSQLite := !store.IsPostgresURL(cfg.DatabaseDSN())
 	var unlockCache func() error
 	if isSQLite {
-		unlockCache, err = lockCacheAndInvalidateSyncState(s, cfg.AnalyticsDir())
+		unlockCache, err = cachebuild.LockCacheAndInvalidateSyncState(s, cfg.AnalyticsDir())
 		if err != nil {
 			return fmt.Errorf("protect analytics cache for account removal: %w", err)
 		}
@@ -353,24 +364,24 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			removeAccountAfterCascadeHook()
 		}
 		fmt.Println("\nRebuilding analytics cache...")
-		_, refreshErr := buildCacheLocked(
+		_, refreshErr := buildCacheAfterRemoval(
 			cmd.Context(),
 			cfg.DatabaseDSN(),
 			cfg.AnalyticsDir(),
 			true,
 			false,
-			analyticsBuilderOverrides(cfg.Analytics),
+			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
 		)
 		return errors.Join(
 			refreshErr,
-			wrapError(unlockCache(), "release analytics cache lock"),
+			cachebuild.WrapError(unlockCache(), "release analytics cache lock"),
 		)
 	}
 	if removeErr != nil {
 		cacheRefreshErr := refreshCache()
 		return errors.Join(
 			fmt.Errorf("remove account: %w", removeErr),
-			wrapError(cacheRefreshErr, "restore analytics cache after failed account removal"),
+			cachebuild.WrapError(cacheRefreshErr, "restore analytics cache after failed account removal"),
 		)
 	}
 
@@ -386,7 +397,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			)
 		}
 	default:
-		deletedFiles, preservedFiles = deleteOrphanedAttachmentFiles(
+		deletedFiles, preservedFiles = mediapurge.AfterAccountRemoval(
 			cmd.Context(), s, attachmentPaths, cfg.AttachmentsDir(),
 		)
 	}
@@ -475,7 +486,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 				"Warning: could not check remaining beeper sources: %v\n", lerr,
 			)
 		} else if len(remaining) == 0 {
-			if err := beeper.DeleteToken(cfg.TokensDir()); err != nil {
+			if err := desktop.DeleteToken(cfg.TokensDir()); err != nil {
 				fmt.Fprintf(os.Stderr,
 					"Warning: could not remove Beeper token: %v\n", err,
 				)
@@ -485,7 +496,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		// The dedicated device and local credential were revoked before the
 		// source cascade so a remote failure could abort removal safely.
 	case sourceTypeSlack:
-		if teamID, userID, ok := splitSlackIdentifier(source.Identifier); ok {
+		if teamID, userID, ok := slack.SplitIdentifier(source.Identifier); ok {
 			if err := slack.DeleteToken(cfg.TokensDir(), teamID, userID); err != nil {
 				fmt.Fprintf(os.Stderr,
 					"Warning: could not remove Slack token: %v\n", err,
@@ -697,62 +708,6 @@ func logoutMatrixDevice(ctx context.Context, creds matrixsource.Credentials) err
 		return fmt.Errorf("log out Matrix device %s: %w", creds.DeviceID, err)
 	}
 	return nil
-}
-
-// Account cleanup holds the write lock so a sync cannot reference a candidate during removal.
-func deleteOrphanedAttachmentFiles(
-	ctx context.Context,
-	s *store.Store,
-	paths []string,
-	attachmentsDir string,
-) (deleted, preserved int) {
-	if len(paths) == 0 {
-		return 0, 0
-	}
-
-	lockErr := s.WithExclusiveLock(ctx, func() error {
-		// Catch a sync started after source deletion released its lock.
-		running, err := s.HasAnyActiveSync(ctx)
-		if err != nil {
-			fmt.Fprintf(os.Stderr,
-				"Warning: could not check for active syncs: %v; "+
-					"attachment files were not deleted.\n"+
-					"Orphaned files may remain in %s\n",
-				err, attachmentsDir,
-			)
-			return nil
-		}
-		if running {
-			fmt.Fprintf(os.Stderr,
-				"Warning: a sync is in progress; "+
-					"attachment files were not deleted.\n"+
-					"Orphaned files may remain in %s\n",
-				attachmentsDir,
-			)
-			return nil
-		}
-
-		candidates := make([]attachmentFileCandidate, 0, len(paths))
-		for _, path := range paths {
-			candidates = append(candidates, attachmentFileCandidate{path: path})
-		}
-		counts, cleanupErr := sweepAttachmentCandidates(context.WithoutCancel(ctx), s, attachmentsDir, candidates, os.Remove)
-		deleted, preserved = counts.removed+counts.missing, counts.preserved
-		if cleanupErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove %d attachment file(s) from disk: %v\n",
-				len(paths)-deleted-preserved, cleanupErr)
-		}
-		return nil
-	})
-	if lockErr != nil {
-		fmt.Fprintf(os.Stderr,
-			"Warning: could not acquire exclusive lock; "+
-				"skipping file deletion: %v\n"+
-				"Orphaned files may remain in %s\n",
-			lockErr, attachmentsDir,
-		)
-	}
-	return deleted, preserved
 }
 
 // resolveSource finds the unique source for the given identifier.

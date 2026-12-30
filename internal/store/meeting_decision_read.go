@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 // MeetingTranscriptGroupsContext resolves all visible transcripts in one graph.
@@ -20,7 +22,7 @@ func (s *Store) MeetingTranscriptGroupsContext(ctx context.Context, through int6
 		return nil, err
 	}
 	defer release()
-	var seeds []meetingDecisionEndpoint
+	var seeds []meetinglink.Endpoint
 	groups := make(map[int64]int64)
 	rows, err := s.meetingSQLReader(ctx).QueryContext(ctx, `SELECT id FROM messages WHERE message_type = 'meeting_transcript' AND deleted_at IS NULL AND sent_at IS NOT NULL AND id <= ? ORDER BY id`, through)
 	if err != nil {
@@ -32,7 +34,7 @@ func (s *Store) MeetingTranscriptGroupsContext(ctx context.Context, through int6
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		seeds = append(seeds, meetingDecisionEndpoint{ID: id, Kind: meetingRefMessage})
+		seeds = append(seeds, meetinglink.Endpoint{ID: id, Kind: meetinglink.Message})
 		groups[id] = id
 	}
 	if err := rows.Err(); err != nil {
@@ -48,20 +50,20 @@ func (s *Store) MeetingTranscriptGroupsContext(ctx context.Context, through int6
 		return nil, err
 	}
 	for _, warning := range graph.warnings {
-		if warning.warning.Reason == calendarSeriesWorkLimitReason || warning.warning.Reason == calrecur.ErrBudgetExceeded.Error() {
-			return nil, calendarRecurrenceBudgetError()
+		if warning.warning.Reason == calendarwindow.WorkLimitReason || warning.warning.Reason == calrecur.ErrBudgetExceeded.Error() {
+			return nil, calendarwindow.BudgetError()
 		}
 	}
-	root, _ := graph.reduce()
+	root, _ := graph.Reduce()
 	minimum := make(map[string]int64)
 	for _, seed := range seeds {
-		key := root(seed.ref())
+		key := root(seed.Reference())
 		if id, ok := minimum[key]; !ok || seed.ID < id {
 			minimum[key] = seed.ID
 		}
 	}
 	for _, seed := range seeds {
-		groups[seed.ID] = minimum[root(seed.ref())]
+		groups[seed.ID] = minimum[root(seed.Reference())]
 	}
 	return groups, nil
 }
@@ -75,26 +77,19 @@ func MeetingTranscriptGroupsSQLiteSnapshotContext(ctx context.Context, reader SQ
 	return s.MeetingTranscriptGroupsContext(ctx, through)
 }
 
-type meetingDecisionEdge struct {
-	id       int64
-	a, b     meetingDecisionEndpoint
-	decision string
-}
-
-func newerMeetingDecision(a, b meetingDecisionEdge) bool {
-	return a.id > b.id
-}
-
 // meetingDecisionEdges finds choices saved on the occurrence or its exception.
-func (s *Store) meetingDecisionEdges(ctx context.Context, endpoint meetingDecisionEndpoint, budget *int) ([]meetingDecisionEdge, error) {
-	groups, err := s.meetingDecisionEdgesBatch(ctx, []meetingDecisionEndpoint{endpoint}, budget)
+func (s *Store) meetingDecisionEdges(ctx context.Context, endpoint meetinglink.Endpoint, budget *int) ([]meetinglink.Edge, error) {
+	groups, err := s.meetingDecisionEdgesBatch(ctx, []meetinglink.Endpoint{endpoint}, budget)
 	return groups[endpoint], err
 }
 
+// meetingChoiceBatchSize bounds the endpoints in one choice lookup.
+const meetingChoiceBatchSize = 100
+
 // meetingDecisionEdgesBatch shares copy traversal among occurrences with the same key.
-func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meetingDecisionEndpoint, budget *int) (map[meetingDecisionEndpoint][]meetingDecisionEdge, error) {
+func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meetinglink.Endpoint, budget *int) (map[meetinglink.Endpoint][]meetinglink.Edge, error) {
 	type key struct{ kind, occurrence string }
-	groups := map[key][]meetingDecisionEndpoint{}
+	groups := map[key][]meetinglink.Endpoint{}
 	var keys []key
 	for _, endpoint := range endpoints {
 		k := key{endpoint.Kind, endpoint.Key}
@@ -103,7 +98,7 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 		}
 		groups[k] = append(groups[k], endpoint)
 	}
-	result := map[meetingDecisionEndpoint][]meetingDecisionEdge{}
+	result := map[meetinglink.Endpoint][]meetinglink.Edge{}
 	reader := s.meetingSQLReader(ctx)
 	leftScope, leftArgs := sourceScopeClause(ctx, "l.source_id")
 	rightScope, rightArgs := sourceScopeClause(ctx, "r.source_id")
@@ -125,8 +120,8 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 		}
 		var originalDate string
 		var originalTime any
-		if k.kind == meetingRefEvent && k.occurrence != "" {
-			ref, err := groups[k][0].meetingRef()
+		if k.kind == meetinglink.Event && k.occurrence != "" {
+			ref, err := groups[k][0].MeetingRef()
 			if err != nil {
 				return nil, err
 			}
@@ -137,12 +132,12 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 			}
 		}
 		type decisionBatch struct {
-			endpoints []meetingDecisionEndpoint
+			endpoints []meetinglink.Endpoint
 			direct    bool
 		}
 		var batches []decisionBatch
-		for batch := range slices.Chunk(groups[k], 100) {
-			if k.kind != meetingRefMessage {
+		for batch := range slices.Chunk(groups[k], cmp.Or(s.meetingChoiceBatch, meetingChoiceBatchSize)) {
+			if k.kind != meetinglink.Message {
 				batches = append(batches, decisionBatch{endpoints: batch})
 				continue
 			}
@@ -187,14 +182,6 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 			query := prefix + `
  SELECT i.idx,d.id,d.left_message_id,d.left_kind,d.left_key,d.right_message_id,d.right_kind,d.right_key,d.decision FROM inputs i JOIN meeting_link_decisions d ON ((d.left_message_id IN (` + matches + `) AND d.left_kind=? AND (d.left_key=? OR (d.left_kind='evt' AND d.left_key=''))) OR (d.right_message_id IN (` + matches + `) AND d.right_kind=? AND (d.right_key=? OR (d.right_kind='evt' AND d.right_key='')))) JOIN messages l ON l.id=d.left_message_id JOIN messages r ON r.id=d.right_message_id WHERE TRUE` + leftScope + rightScope + ` LIMIT ?`
 			err := func() error {
-				restore := func() error { return nil }
-				if !item.direct {
-					var err error
-					restore, err = s.meetingGraphWithoutJIT(ctx, reader)
-					if err != nil {
-						return err
-					}
-				}
 				rows, err := reader.QueryContext(ctx, query, args...)
 				if err != nil {
 					return err
@@ -202,20 +189,20 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 				defer func() { _ = rows.Close() }()
 				for rows.Next() {
 					var index int
-					var edge meetingDecisionEdge
-					if err := rows.Scan(&index, &edge.id, &edge.a.ID, &edge.a.Kind, &edge.a.Key, &edge.b.ID, &edge.b.Kind, &edge.b.Key, &edge.decision); err != nil {
+					var edge meetinglink.Edge
+					if err := rows.Scan(&index, &edge.ID, &edge.Left.ID, &edge.Left.Kind, &edge.Left.Key, &edge.Right.ID, &edge.Right.Kind, &edge.Right.Key, &edge.Decision); err != nil {
 						return err
 					}
 					result[batch[index]] = append(result[batch[index]], edge)
 					*budget--
 				}
-				return errors.Join(rows.Err(), rows.Close(), restore())
+				return errors.Join(rows.Err(), rows.Close())
 			}()
 			if err != nil {
 				return nil, err
 			}
 			if *budget < 0 {
-				return nil, calendarRecurrenceBudgetError()
+				return nil, calendarwindow.BudgetError()
 			}
 		}
 	}
@@ -223,7 +210,7 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 }
 
 // A note can only have copies if it appears at either end of copy metadata.
-func (s *Store) partitionMeetingNotesByCopies(ctx context.Context, batch []meetingDecisionEndpoint) (without, with []meetingDecisionEndpoint, err error) {
+func (s *Store) partitionMeetingNotesByCopies(ctx context.Context, batch []meetinglink.Endpoint) (without, with []meetinglink.Endpoint, err error) {
 	values := make([]string, len(batch))
 	args := make([]any, 0, len(batch)*2)
 	for i, endpoint := range batch {
@@ -260,59 +247,58 @@ func (s *Store) partitionMeetingNotesByCopies(ctx context.Context, batch []meeti
 }
 
 // MeetingRecordContext follows automatic evidence and owner choices in one snapshot.
-func (s *Store) MeetingRecordContext(ctx context.Context, ref MeetingLinkRef) (MeetingRecord, error) {
+func (s *Store) MeetingRecordContext(ctx context.Context, ref meetinglink.Ref) (MeetingRecord, error) {
 	return s.meetingRecordContext(ctx, ref, false)
 }
 
 type meetingDecisionNode struct {
-	endpoint meetingDecisionEndpoint
+	endpoint meetinglink.Endpoint
 	link     *MeetingLink
 }
 
 type meetingDecisionWarning struct {
-	endpoint meetingDecisionEndpoint
-	warning  CalendarUnexpandable
+	endpoint meetinglink.Endpoint
+	warning  calendarwindow.CalendarUnexpandable
 }
 
 type meetingDecisionGraph struct {
-	nodes      map[string]meetingDecisionNode
-	groups     [][]meetingDecisionEndpoint
-	warnings   []meetingDecisionWarning
-	candidates []meetingDecisionEdge
-	automatic  MeetingRecord
+	meetinglink.Graph[meetingDecisionNode]
+
+	warnings  []meetingDecisionWarning
+	automatic MeetingRecord
 }
 
-func (s *Store) meetingRecordContext(ctx context.Context, ref MeetingLinkRef, notesOnly bool) (MeetingRecord, error) {
-	result := MeetingRecord{Links: []MeetingLink{}, MessageIDs: []int64{}, Unexpandable: []CalendarUnexpandable{}}
+func (s *Store) meetingRecordContext(ctx context.Context, ref meetinglink.Ref, notesOnly bool) (MeetingRecord, error) {
+	result := MeetingRecord{Links: []MeetingLink{}, MessageIDs: []int64{}, Unexpandable: []calendarwindow.CalendarUnexpandable{}}
 	ctx, release, err := s.BeginReadSnapshotContext(ctx)
 	if err != nil {
 		return result, err
 	}
 	defer release()
 	budget := calrecur.RequestReadBudget
-	if err := s.validateMeetingInput(ctx, endpointFromRef(ref), &budget); err != nil {
+	if err := s.validateMeetingInput(ctx, meetinglink.FromRef(ref), &budget); err != nil {
 		return result, err
 	}
-	seed, err := s.meetingOccurrenceKey(ctx, endpointFromRef(ref), &budget)
+	seed, err := s.meetingOccurrenceKey(ctx, meetinglink.FromRef(ref), &budget)
 	if err != nil {
 		return result, err
 	}
-	graph, err := s.loadMeetingDecisionGraph(ctx, []meetingDecisionEndpoint{seed}, &budget, notesOnly)
+	graph, err := s.loadMeetingDecisionGraph(ctx, []meetinglink.Endpoint{seed}, &budget, notesOnly)
 	if err != nil {
 		return result, err
 	}
-	if len(graph.candidates) == 0 {
+	if len(graph.Candidates) == 0 {
 		return graph.automatic, nil
 	}
 	return graph.record(seed), nil
 }
 
-func (s *Store) loadMeetingDecisionGraph(ctx context.Context, seeds []meetingDecisionEndpoint, budget *int, notesOnly bool) (*meetingDecisionGraph, error) {
+func (s *Store) loadMeetingDecisionGraph(ctx context.Context, seeds []meetinglink.Endpoint, budget *int, notesOnly bool) (*meetingDecisionGraph, error) {
 	ctx = withMeetingExpansions(ctx)
 	nodes := map[string]meetingDecisionNode{}
-	var queue []meetingDecisionEndpoint
-	add := func(endpoint meetingDecisionEndpoint, link *MeetingLink) {
-		key := endpoint.ref()
+	var queue []meetinglink.Endpoint
+	add := func(endpoint meetinglink.Endpoint, link *MeetingLink) {
+		key := endpoint.Reference()
 		if existing, ok := nodes[key]; ok {
 			if existing.link == nil && link != nil {
 				existing.link = link
@@ -327,25 +313,27 @@ func (s *Store) loadMeetingDecisionGraph(ctx context.Context, seeds []meetingDec
 		add(seed, nil)
 	}
 	var warnings []meetingDecisionWarning
-	var groups [][]meetingDecisionEndpoint
+	var groups [][]meetinglink.Endpoint
 	var automatic MeetingRecord
 	seenDecisions := map[int64]bool{}
-	var candidates []meetingDecisionEdge
+	var candidates []meetinglink.Edge
 	resolved := map[string]bool{}
 	for len(queue) > 0 {
 		if err := s.meetingWarmExpansions(ctx, queue, budget); err != nil {
 			return nil, err
 		}
-		var pending []meetingDecisionEndpoint
+		var pending []meetinglink.Endpoint
 		for len(queue) > 0 {
 			endpoint := queue[0]
 			queue = queue[1:]
-			if !resolved[endpoint.ref()] {
+			if !resolved[endpoint.Reference()] {
 				record, err := s.meetingAutomaticRecordForEndpoint(ctx, endpoint, budget, notesOnly)
 				if errors.Is(err, sql.ErrNoRows) && endpoint != seeds[0] {
 					// A choice on a missing occurrence stays saved but joins nothing.
-					delete(nodes, endpoint.ref())
-					candidates = slices.DeleteFunc(candidates, func(c meetingDecisionEdge) bool { return c.a.ref() == endpoint.ref() || c.b.ref() == endpoint.ref() })
+					delete(nodes, endpoint.Reference())
+					candidates = slices.DeleteFunc(candidates, func(c meetinglink.Edge) bool {
+						return c.Left.Reference() == endpoint.Reference() || c.Right.Reference() == endpoint.Reference()
+					})
 					continue
 				}
 				if err != nil {
@@ -361,25 +349,25 @@ func (s *Store) loadMeetingDecisionGraph(ctx context.Context, seeds []meetingDec
 				for _, warning := range record.Unexpandable {
 					warnings = append(warnings, meetingDecisionWarning{endpoint, warning})
 				}
-				members := []meetingDecisionEndpoint{endpoint}
-				memberSet := map[string]bool{endpoint.ref(): true}
-				addMember := func(member meetingDecisionEndpoint) {
-					if !memberSet[member.ref()] {
+				members := []meetinglink.Endpoint{endpoint}
+				memberSet := map[string]bool{endpoint.Reference(): true}
+				addMember := func(member meetinglink.Endpoint) {
+					if !memberSet[member.Reference()] {
 						members = append(members, member)
-						memberSet[member.ref()] = true
+						memberSet[member.Reference()] = true
 					}
 				}
 				for _, id := range record.MessageIDs {
-					member := meetingDecisionEndpoint{ID: id, Kind: meetingRefMessage}
+					member := meetinglink.Endpoint{ID: id, Kind: meetinglink.Message}
 					add(member, nil)
 					addMember(member)
 				}
 				for _, link := range record.Links {
-					ref, err := ParseMeetingLinkRef(link.Ref)
+					ref, err := meetinglink.Parse(link.Ref)
 					if err != nil {
 						return nil, err
 					}
-					member, err := s.meetingOccurrenceKey(ctx, endpointFromRef(ref), budget)
+					member, err := s.meetingOccurrenceKey(ctx, meetinglink.FromRef(ref), budget)
 					if err != nil {
 						return nil, err
 					}
@@ -388,7 +376,7 @@ func (s *Store) loadMeetingDecisionGraph(ctx context.Context, seeds []meetingDec
 					addMember(member)
 				}
 				for _, member := range members {
-					resolved[member.ref()] = true
+					resolved[member.Reference()] = true
 				}
 				groups = append(groups, members)
 			}
@@ -400,10 +388,10 @@ func (s *Store) loadMeetingDecisionGraph(ctx context.Context, seeds []meetingDec
 		}
 		for _, endpoint := range pending {
 			for _, choice := range choices[endpoint] {
-				if seenDecisions[choice.id] {
+				if seenDecisions[choice.ID] {
 					continue
 				}
-				a, b, ok, err := s.meetingPairKeys(ctx, choice.a, choice.b, budget)
+				a, b, ok, err := s.meetingPairKeys(ctx, choice.Left, choice.Right, budget)
 				if err != nil {
 					return nil, err
 				}
@@ -413,15 +401,18 @@ func (s *Store) loadMeetingDecisionGraph(ctx context.Context, seeds []meetingDec
 				if a != endpoint && b != endpoint || a == b {
 					continue
 				}
-				seenDecisions[choice.id] = true
-				choice.a, choice.b = a, b
-				add(choice.a, nil)
-				add(choice.b, nil)
+				seenDecisions[choice.ID] = true
+				choice.Left, choice.Right = a, b
+				add(choice.Left, nil)
+				add(choice.Right, nil)
 				candidates = append(candidates, choice)
 			}
 		}
 	}
-	return &meetingDecisionGraph{nodes: nodes, groups: groups, warnings: warnings, candidates: candidates, automatic: automatic}, nil
+	return &meetingDecisionGraph{
+		Nodes: nodes, Groups: groups, Candidates: candidates,
+		warnings: warnings, automatic: automatic,
+	}, nil
 }
 
 // Resolve links before marking their members as discovered, including automatic links.
@@ -435,7 +426,7 @@ func (s *Store) meetingResolveOccurrenceLinks(ctx context.Context, record Meetin
 		}
 	}
 	for _, link := range record.Links {
-		ref, err := ParseMeetingLinkRef(link.Ref)
+		ref, err := meetinglink.Parse(link.Ref)
 		if err != nil {
 			return record, err
 		}
@@ -443,11 +434,11 @@ func (s *Store) meetingResolveOccurrenceLinks(ctx context.Context, record Meetin
 			add(link)
 			continue
 		}
-		member, err := s.meetingOccurrenceKey(ctx, endpointFromRef(ref), budget)
+		member, err := s.meetingOccurrenceKey(ctx, meetinglink.FromRef(ref), budget)
 		if err != nil {
 			return record, err
 		}
-		edits, err := s.meetingOccurrenceEdits(ctx, endpointFromRef(ref), budget)
+		edits, err := s.meetingOccurrenceEdits(ctx, meetinglink.FromRef(ref), budget)
 		if err != nil {
 			return record, err
 		}
@@ -460,7 +451,7 @@ func (s *Store) meetingResolveOccurrenceLinks(ctx context.Context, record Meetin
 			if member.ID != ref.MessageID && edit.MessageID != member.ID {
 				continue
 			}
-			copyRecord, err := s.meetingAutomaticRecord(ctx, MeetingLinkRef{Kind: meetingRefEvent, MessageID: edit.MessageID}, budget, false)
+			copyRecord, err := s.meetingAutomaticRecord(ctx, meetinglink.Ref{Kind: meetinglink.Event, MessageID: edit.MessageID}, budget, false)
 			if err != nil {
 				return record, err
 			}
@@ -486,134 +477,28 @@ func (s *Store) meetingResolveOccurrenceLinks(ctx context.Context, record Meetin
 	return record, nil
 }
 
-func meetingDecisionConflict(graph *meetingDecisionGraph, a, b meetingDecisionEndpoint, linked bool, active []meetingDecisionEdge) (meetingDecisionEdge, bool) {
-	root, _ := graph.reduce()
-	if (root(a.ref()) == root(b.ref())) != linked {
-		return meetingDecisionEdge{a: a, b: b}, true
-	}
-	for _, link := range active {
-		if root(link.a.ref()) != root(link.b.ref()) {
-			return link, true
-		}
-	}
-	return meetingDecisionEdge{}, false
-}
-
-func (g *meetingDecisionGraph) reduce() (func(string) string, []meetingDecisionEdge) {
-	var explicit, splits []meetingDecisionEdge
-	// Choose one effective contribution per pair.
-	effective := map[string]meetingDecisionEdge{}
-	for _, choice := range g.candidates {
-		left, right := choice.a, choice.b
-		if compareMeetingEndpoints(left, right) > 0 {
-			left, right = right, left
-		}
-		choice.a, choice.b = left, right
-		key := left.ref() + "/" + right.ref()
-		old, exists := effective[key]
-		if !exists || newerMeetingDecision(choice, old) {
-			effective[key] = choice
-		}
-	}
-	for _, choice := range effective {
-		if choice.decision == "split" {
-			splits = append(splits, choice)
-		} else {
-			explicit = append(explicit, choice)
-		}
-	}
-	parent := map[string]string{}
-	for key := range g.nodes {
-		parent[key] = key
-	}
-	var root func(string) string
-	root = func(key string) string {
-		if parent[key] != key {
-			parent[key] = root(parent[key])
-		}
-		return parent[key]
-	}
-	groupByMember := map[string][][]meetingDecisionEndpoint{}
-	var vertices []meetingDecisionEndpoint
-	for _, group := range g.groups {
-		for _, member := range group {
-			key := member.ref()
-			if len(groupByMember[key]) == 0 {
-				vertices = append(vertices, member)
-			}
-			groupByMember[key] = append(groupByMember[key], group)
-		}
-	}
-	slices.SortFunc(explicit, func(a, b meetingDecisionEdge) int {
-		if c := compareMeetingEndpoints(a.a, b.a); c != 0 {
-			return c
-		}
-		return compareMeetingEndpoints(a.b, b.b)
-	})
-	join := func(edge meetingDecisionEdge) {
-		a, b := root(edge.a.ref()), root(edge.b.ref())
-		if a == b {
-			return
-		}
-		for _, split := range splits {
-			x, y := root(split.a.ref()), root(split.b.ref())
-			if x == a && y == b || x == b && y == a {
-				return
-			}
-		}
-		parent[b] = a
-	}
-	slices.SortFunc(vertices, compareMeetingEndpoints)
-	// Join copies first so a note split applies to every copy still joined.
-	var others []meetingDecisionEndpoint
-	for _, events := range []bool{true, false} {
-		for _, pair := range explicit {
-			if (pair.a.Kind == meetingRefEvent && pair.b.Kind == meetingRefEvent) == events {
-				join(pair)
-			}
-		}
-		for _, member := range vertices {
-			others = others[:0]
-			for _, group := range groupByMember[member.ref()] {
-				for _, other := range group {
-					if compareMeetingEndpoints(member, other) < 0 {
-						others = append(others, other)
-					}
-				}
-			}
-			slices.SortFunc(others, compareMeetingEndpoints)
-			for _, other := range others {
-				if (member.Kind == meetingRefEvent && other.Kind == meetingRefEvent) == events {
-					join(meetingDecisionEdge{a: member, b: other})
-				}
-			}
-		}
-	}
-	return root, explicit
-}
-
-func (g *meetingDecisionGraph) record(seed meetingDecisionEndpoint) MeetingRecord {
-	result := MeetingRecord{Links: []MeetingLink{}, MessageIDs: []int64{}, Unexpandable: []CalendarUnexpandable{}}
-	root, _ := g.reduce()
-	seedRoot := root(seed.ref())
+func (g *meetingDecisionGraph) record(seed meetinglink.Endpoint) MeetingRecord {
+	result := MeetingRecord{Links: []MeetingLink{}, MessageIDs: []int64{}, Unexpandable: []calendarwindow.CalendarUnexpandable{}}
+	root, _ := g.Reduce()
+	seedRoot := root(seed.Reference())
 	visibleEvents := map[int64]bool{}
-	for key, n := range g.nodes {
-		if n.endpoint.Kind == meetingRefEvent {
+	for key, n := range g.Nodes {
+		if n.endpoint.Kind == meetinglink.Event {
 			visibleEvents[n.endpoint.ID] = visibleEvents[n.endpoint.ID] || root(key) == seedRoot
 		}
 	}
 	// Keep a warning with its event when known, or with the group that found it.
 	for _, entry := range g.warnings {
 		visible, present := visibleEvents[entry.warning.MessageID]
-		if visible || !present && root(entry.endpoint.ref()) == seedRoot {
+		if visible || !present && root(entry.endpoint.Reference()) == seedRoot {
 			result.Unexpandable = append(result.Unexpandable, entry.warning)
 		}
 	}
-	for key, n := range g.nodes {
+	for key, n := range g.Nodes {
 		if root(key) != seedRoot {
 			continue
 		}
-		if n.endpoint.Kind == meetingRefMessage {
+		if n.endpoint.Kind == meetinglink.Message {
 			result.MessageIDs = append(result.MessageIDs, n.endpoint.ID)
 		} else if n.link != nil {
 			result.Links = append(result.Links, *n.link)
@@ -638,7 +523,7 @@ func (g *meetingDecisionGraph) record(seed meetingDecisionEndpoint) MeetingRecor
 		}
 		return cmp.Compare(a.Ref, b.Ref)
 	})
-	slices.SortFunc(result.Unexpandable, func(a, b CalendarUnexpandable) int {
+	slices.SortFunc(result.Unexpandable, func(a, b calendarwindow.CalendarUnexpandable) int {
 		if c := cmp.Compare(a.MessageID, b.MessageID); c != 0 {
 			return c
 		}

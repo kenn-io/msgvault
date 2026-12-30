@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 )
 
 const calendarRaw = `{"id":"event-example","status":"confirmed","start":{"dateTime":"2027-03-02T17:00:00Z"},"end":{"dateTime":"2027-03-02T18:00:00Z"},"iCalUID":"event-uid@example.com","description":"Raw description","attendees":[{"email":"PERSON@EXAMPLE.COM","responseStatus":"accepted"}]}`
@@ -40,7 +41,7 @@ func calendarFixture(t *testing.T, st *Store, key, raw string, calendars ...stri
 	return data, id
 }
 
-func calendarRows(t *testing.T, st *Store, ids ...int64) []CalendarEventRow {
+func calendarRows(t *testing.T, st *Store, ids ...int64) []calendarwindow.Row {
 	t.Helper()
 	ctx, release, err := st.BeginReadSnapshotContext(t.Context())
 	require.NoError(t, err)
@@ -248,12 +249,10 @@ func TestCopySubsetRebuildsCalendarEvents(t *testing.T) {
 	}
 	requirements := require.New(t)
 	path := filepath.Join(t.TempDir(), "source.db")
-	st, err := OpenForTest(t.Context(), path)
-	requirements.NoError(err)
-	requirements.NoError(st.InitSchemaContext(t.Context()))
+	st := sqliteTestStoreAt(t, path)
 	_, id := calendarFixture(t, st, "subset", calendarRaw)
 	// Stale derived data must not be copied or trusted.
-	_, err = st.db.Exec(`UPDATE calendar_events SET provider_event_id = 'stale'`)
+	_, err := st.db.Exec(`UPDATE calendar_events SET provider_event_id = 'stale'`)
 	requirements.NoError(err)
 	requirements.NoError(st.Close())
 	dest := filepath.Join(t.TempDir(), "subset")

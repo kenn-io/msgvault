@@ -9,12 +9,19 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 docs_root="$(cd "$script_dir/.." && pwd)"
 generated="$docs_root/assets/generated"
 
+# Run as the caller so every generated file stays removable without root.
+# In a rootless Docker container, the caller is root.
+container_user="$(id -u):$(id -g)"
+case "$(docker info --format '{{.SecurityOptions}}')" in
+*name=rootless*) container_user=0:0 ;;
+esac
+
 rm -rf "$generated"
 bash "$script_dir/generate-all.sh"
 
 echo "==> Rendering concept diagrams..."
 docker build -t msgvault-diagrams "$docs_root/diagrams"
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+docker run --rm --user "$container_user" -e HOME=/tmp \
     -e CHROME=/usr/bin/chromium -e CHROME_ARGS=--no-sandbox \
     -v "$docs_root:/docs" -w /docs/diagrams \
     msgvault-diagrams bash build.sh
@@ -46,7 +53,7 @@ git -C "$repo_root" ls-files -z --cached --others --exclude-standard |
         fi
     done |
     (cd "$repo_root" && tar --null -T - -cf -) | tar -xf - -C "$web_source"
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+docker run --rm --user "$container_user" -e HOME=/tmp \
     -e GOPATH=/tmp/go -e GOCACHE=/tmp/go-build -e BUN_INSTALL_CACHE_DIR=/tmp/bun-cache \
     -e MSGVAULT_DOCS_SCREENSHOT_OUTPUT_DIR=/capture \
     -v "$web_source:/src" -v "$capture_output:/capture" -w /src \

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,15 +22,11 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/mcpevents"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestServeMCPNativeEventsEndToEnd(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 
 	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(t, err)
@@ -150,10 +147,7 @@ func TestServeMCPNativeEventsEndToEnd(t *testing.T) {
 }
 
 func TestServeMCPEventsHoldsIdleTrackerUntilExpiry(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 
 	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(t, err)
@@ -188,7 +182,7 @@ func TestServeMCPEventsHoldsIdleTrackerUntilExpiry(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		fired := make(chan struct{}, 1)
-		tracker := api.NewIdleTracker(20*time.Minute, func() { fired <- struct{}{} })
+		tracker := idletrack.New(20*time.Minute, func() { fired <- struct{}{} })
 
 		svc, err := newServeMCPEventsService(cfg, st, tracker, slog.New(slog.DiscardHandler))
 		require.NoError(t, err)

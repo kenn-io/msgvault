@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -26,8 +27,8 @@ func TestMessagesActivityColumnsAreRealColumns(t *testing.T) {
 	for _, col := range actual {
 		actualSet[col] = true
 	}
-	require.NotEmpty(store.MessagesActivityColumns)
-	for _, col := range store.MessagesActivityColumns {
+	require.NotEmpty(dbschema.MessagesActivityColumns)
+	for _, col := range dbschema.MessagesActivityColumns {
 		assert.True(actualSet[col],
 			"MessagesActivityColumns names %q, which is not a column of messages", col)
 	}

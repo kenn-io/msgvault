@@ -184,7 +184,7 @@ func TestEngine_ApplePlaceholderUnrelatedCollisionKeepsFallback(t *testing.T) {
 	}{
 		{"subject", "Subject: Attachment restoration", "Subject: Another synthetic message"},
 		{"sender", "From: sender@example.test", "From: other@example.test"},
-		{"body", "Please read the attachment.", "An unrelated synthetic body."},
+		{"body", "Please read the attachment.", "Please read the attachment. An added synthetic text."},
 		{"attachment name", "filename=notes.bin", "filename=other.bin"},
 		{"unrelated encoding", "Content-Type: text/plain\n\nPlease read the attachment.",
 			"Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nUGxlYXNlIHJlYWQgdGhlIGF0dGFjaG1lbnQu"},
@@ -198,7 +198,7 @@ func TestEngine_ApplePlaceholderUnrelatedCollisionKeepsFallback(t *testing.T) {
 			restored := appleCopyMIME("", "\n", true, []byte("synthetic attachment"))
 			unrelated := []byte(strings.Replace(string(restored), tc.old, tc.replacement, 1))
 			require.NotEqual(restored, unrelated)
-			otherID := ingestRawMessage(t, f.Store, f.Source, "unrelated", unrelated, older.Add(time.Hour))
+			otherID := ingestRawMessage(t, f.Store, f.Source, "unrelated", unrelated, older)
 			setArchivedAt(t, f.Store, partialID, older)
 			setArchivedAt(t, f.Store, otherID, older.Add(time.Hour))
 			engine := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil)
@@ -223,8 +223,8 @@ func FuzzEngine_ApplePlaceholderUnrelatedCollision(f *testing.F) {
 			appleCopyMIME("X-Apple-Content-Length", "\n", nested, nil), older)
 		restored := appleCopyMIME("", "\n", nested, []byte("synthetic attachment"))
 		unrelated := []byte(strings.Replace(string(restored), "Please read the attachment.",
-			"Other synthetic body: "+base64.StdEncoding.EncodeToString(content), 1))
-		otherID := ingestRawMessage(t, fixture.Store, fixture.Source, "unrelated", unrelated, older.Add(time.Hour))
+			"Please read the attachment. Other synthetic text: "+base64.StdEncoding.EncodeToString(content), 1))
+		otherID := ingestRawMessage(t, fixture.Store, fixture.Source, "unrelated", unrelated, older)
 		setArchivedAt(t, fixture.Store, partialID, older)
 		setArchivedAt(t, fixture.Store, otherID, older.Add(time.Hour))
 		engine := dedup.NewEngine(fixture.Store, dedup.Config{AccountSourceIDs: []int64{fixture.Source.ID}}, nil)
@@ -330,12 +330,17 @@ func TestEngine_ApplePlaceholderUnrepresentedMIMEKeepsFallback(t *testing.T) {
 func TestEngine_ApplePlaceholderConflictingRestorationsKeepFallback(t *testing.T) {
 	f := storetest.New(t)
 	older := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	// Text files do not tell emails apart, so all three count as copies.
+	textCopy := func(header string, content []byte) []byte {
+		raw := string(appleCopyMIME(header, "\n", true, content))
+		return []byte(strings.Replace(raw, "application/octet-stream", "text/csv", 1))
+	}
 	partialID := ingestRawMessage(t, f.Store, f.Source, "partial",
-		appleCopyMIME("X-Apple-Content-Length", "\n", true, nil), older)
+		textCopy("X-Apple-Content-Length", nil), older)
 	firstID := ingestRawMessage(t, f.Store, f.Source, "restored-a",
-		appleCopyMIME("", "\n", true, []byte("first restored attachment")), older.Add(time.Hour))
+		textCopy("", []byte("first restored attachment")), older.Add(time.Hour))
 	secondID := ingestRawMessage(t, f.Store, f.Source, "restored-b",
-		appleCopyMIME("", "\n", true, []byte("contradictory attachment")), older.Add(2*time.Hour))
+		textCopy("", []byte("contradictory attachment")), older.Add(2*time.Hour))
 	setArchivedAt(t, f.Store, partialID, older)
 	setArchivedAt(t, f.Store, firstID, older.Add(time.Hour))
 	setArchivedAt(t, f.Store, secondID, older.Add(2*time.Hour))

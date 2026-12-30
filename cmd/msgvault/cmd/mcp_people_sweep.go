@@ -103,11 +103,11 @@ func (b *daemonMCPOperations) peopleSweepDisclosure(ctx context.Context, name st
 	if err != nil {
 		return "", true, &mcpserver.OperationRefusalError{Code: invalidArguments}
 	}
-	output, code, _ := b.runPeopleSweepCLI(ctx, "get_people_sweep_status", nil)
-	if code != "" {
-		return "", true, &mcpserver.OperationRefusalError{Code: code}
+	result := b.runPeopleSweepCLI(ctx, "get_people_sweep_status", nil)
+	if failure, ok := result.Output.(operationFailureOutput); ok {
+		return "", true, &mcpserver.OperationRefusalError{Code: failure.Error, Text: result.Text}
 	}
-	status, ok := output.(*mcpserver.SweepStatus)
+	status, ok := result.Output.(*mcpserver.SweepStatus)
 	switch {
 	case !ok || status.Enabled && (status.Provider == "" || status.ProviderFingerprint == "" || status.WorkBatchSize < 1):
 		return "", true, &mcpserver.OperationRefusalError{Code: "invalid_operation_response"}
@@ -143,49 +143,43 @@ func (b *daemonMCPOperations) executePeopleSweep(ctx context.Context, name strin
 	if name != "get_people_sweep_status" && name != "list_people_sweep_history" && name != "run_people_sweep" {
 		return nil, false
 	}
-	output, code, uncertain := b.runPeopleSweepCLI(ctx, name, args)
-	if code != "" {
-		return operationFailure(code, uncertain), true
-	}
-	return &mcpserver.OperationResult{Output: output}, true
+	return b.runPeopleSweepCLI(ctx, name, args), true
 }
 
-// runPeopleSweepCLI returns the decoded output, or a safe failure code and
-// whether the operation may have completed.
-func (b *daemonMCPOperations) runPeopleSweepCLI(ctx context.Context, name string, args map[string]any) (any, string, bool) {
+func (b *daemonMCPOperations) runPeopleSweepCLI(ctx context.Context, name string, args map[string]any) *mcpserver.OperationResult {
 	writes := name == "run_people_sweep"
 	cmd, positional, _, err := sweepCommand(name, args)
 	if err != nil {
-		return nil, invalidArguments, false
+		return operationFailure(invalidArguments, false)
 	}
 	argv, err := daemonCLIArgsFromCobra(cmd, positional)
 	if err != nil {
-		return nil, invalidArguments, false
+		return operationFailure(invalidArguments, false)
 	}
 	body := generated.RunCLIBody{Args: argv}
 	response, err := b.client.DoGeneratedStreamingRequestWithContext(ctx, http.MethodPost, "/api/v1/cli/run", &generated.RunCLIRequestOptions{Body: &body})
 	if err != nil {
 		if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
-			return nil, local.APIErrorCode(), false
+			return operationFailure(local.APIErrorCode(), false)
 		}
-		return nil, "operation_failed", writes
+		return operationFailure("operation_failed", writes)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		data, readErr := io.ReadAll(io.LimitReader(response.Body, 65537))
 		if readErr != nil || len(data) > 65536 {
-			return nil, "operation_response_failed", writes
+			return operationFailure("operation_response_failed", writes)
 		}
-		var failure struct {
-			Error string `json:"error"`
+		failure, busy := decodeOperationFailure(data)
+		if busy != nil {
+			return busy
 		}
-		_ = json.Unmarshal(data, &failure)
-		switch failure.Error {
-		case "operation_in_progress", "command_not_allowed", "unauthorized", "forbidden",
+		switch failure {
+		case "command_not_allowed", "unauthorized", "forbidden",
 			"server_busy", "rate_limit_exceeded", "cli_store_unavailable", "invalid_request":
-			return nil, failure.Error, false
+			return operationFailure(failure, false)
 		}
-		return nil, "operation_refused", writes
+		return operationFailure("operation_refused", writes)
 	}
 	var stdout, stderr strings.Builder
 	code, uncertain := "", false
@@ -209,10 +203,10 @@ func (b *daemonMCPOperations) runPeopleSweepCLI(ctx context.Context, name string
 		return false, nil
 	})
 	if code != "" {
-		return nil, code, uncertain
+		return operationFailure(code, uncertain)
 	}
 	if err != nil {
-		return nil, "operation_response_failed", writes
+		return operationFailure("operation_response_failed", writes)
 	}
 	var output any
 	switch name {
@@ -224,9 +218,9 @@ func (b *daemonMCPOperations) runPeopleSweepCLI(ctx context.Context, name string
 		output = &mcpserver.SweepRun{}
 	}
 	if err := json.Unmarshal(bytes.TrimSpace([]byte(stdout.String())), output); err != nil {
-		return nil, "invalid_operation_response", writes
+		return operationFailure("invalid_operation_response", writes)
 	}
-	return output, "", false
+	return &mcpserver.OperationResult{Output: output}
 }
 
 // sweepRefusalCode maps the last CLI diagnostic to a code only when the CLI

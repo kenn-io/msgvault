@@ -23,6 +23,13 @@ type ChatState struct {
 	// oldest pages.
 	TailProbeCursor string `json:"tail_probe_cursor,omitempty"`
 	Done            bool   `json:"done,omitzero"`
+	// NewerPending records that the last visit stopped, usually at a run's
+	// message limit, before it reached the chat's newest message, or resumed a
+	// walk below messages that may have arrived since. The next run
+	// visits the chat even when it is Done and too quiet to be listed. Clearing
+	// Done instead would walk history again, including history a re-anchor chose
+	// to skip.
+	NewerPending bool `json:"newer_pending,omitzero"`
 	// PendingReplies holds [child, parent] source-message-ID pairs whose
 	// parents were not yet archived when the walk stopped (backfill walks
 	// newest→oldest) or whose link write failed; they are retried on a later sync.
@@ -58,12 +65,19 @@ type ChatState struct {
 	// probeChatTail advances Oldest across pages of already-archived messages
 	// until it reaches unarchived history or exhausts history.
 	OldestUncertain bool `json:"oldest_uncertain,omitzero"`
-	// UnverifiedBackfillCursor resumes a bounded backfill walk that has so far
-	// seen only non-persisted events before any anchor probe could be armed.
-	// Excluded from hasSavedSyncPositions so bounded runs advance through
-	// event-only pages without tripping verifyArchivedSample; cleared once an
-	// anchor is armed or the walk finishes.
+	// UnverifiedBackfillCursor resumes a history walk that must not save
+	// Oldest: one that has so far seen only non-persisted events before any
+	// anchor probe could be armed, or a keep-history walk, which stays Done and
+	// ends at ReconcileAfter. Excluded from hasSavedSyncPositions so bounded
+	// runs advance through event-only pages without tripping
+	// verifyArchivedSample; cleared once Oldest takes over or the walk finishes.
 	UnverifiedBackfillCursor string `json:"unverified_backfill_cursor,omitempty"`
+}
+
+// walkUnfinished reports whether a history walk still has pages to read. A
+// keep-history walk leaves Done set, so its saved cursor is the only sign.
+func (cs *ChatState) walkUnfinished() bool {
+	return !cs.Done || cs.UnverifiedBackfillCursor != ""
 }
 
 func (cs *ChatState) markUnfinished(messageID string, timestamp time.Time) {
@@ -118,6 +132,10 @@ type SyncState struct {
 	// TailScanStarted identifies the tail scan in progress (RFC3339 start).
 	// It is cleared when a run finishes the scan.
 	TailScanStarted string `json:"tail_scan_started,omitempty"`
+	// MergedInto maps a chat that Beeper merged to the merge container that
+	// holds its messages. It tells a new merge or split from one whose
+	// conversation policy was carried over already.
+	MergedInto map[string]string `json:"merged_into,omitempty"`
 }
 
 func NewSyncState() *SyncState {
@@ -136,6 +154,13 @@ func LoadSyncState(blob string) (*SyncState, error) {
 		s.Chats = map[string]*ChatState{}
 	}
 	return s, nil
+}
+
+func (s *SyncState) setMergedInto(memberID, containerID string) {
+	if s.MergedInto == nil {
+		s.MergedInto = map[string]string{}
+	}
+	s.MergedInto[memberID] = containerID
 }
 
 func (s *SyncState) Marshal() (string, error) {
@@ -173,13 +198,14 @@ func (s *SyncState) Merge(other *SyncState) {
 		if ocs.Newest != "" {
 			cs.Newest = ocs.Newest
 		}
-		if ocs.Oldest != "" {
+		if ocs.Oldest != "" || (ocs.Merged && !ocs.Done) {
 			cs.Oldest = ocs.Oldest
 		}
 		cs.Visited = ocs.Visited
 		cs.TailProbeCursor = ocs.TailProbeCursor
 		cs.PendingReplies = ocs.PendingReplies
 		cs.Done = ocs.Done
+		cs.NewerPending = ocs.NewerPending
 		cs.Gone = ocs.Gone
 		cs.Merged = ocs.Merged
 		cs.RosterRetryAfter = ocs.RosterRetryAfter
@@ -204,4 +230,5 @@ func (s *SyncState) Merge(other *SyncState) {
 	}
 	s.CycleWatermark = other.CycleWatermark
 	s.TailScanStarted = other.TailScanStarted
+	s.MergedInto = other.MergedInto
 }

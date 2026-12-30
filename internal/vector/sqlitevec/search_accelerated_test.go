@@ -466,7 +466,7 @@ func openAcceleratedSearchBackend(
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "main.db")
-	mainDB, err := sql.Open("sqlite3", mainPath)
+	mainDB, err := sql.Open("sqlite3", mainPath+"?_synchronous=OFF")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, mainDB.Close()) })
 	_, err = mainDB.ExecContext(t.Context(), `CREATE TABLE messages (
@@ -491,7 +491,7 @@ func openAcceleratedSearchBackend(
 	overrides.MainPath = mainPath
 	overrides.MainDB = mainDB
 	overrides.Dimension = dimension
-	backend, err := Open(t.Context(), overrides)
+	backend, err := openFixtureBackend(t.Context(), overrides)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, backend.Close()) })
 	generationID, err := backend.CreateGeneration(t.Context(), "model", dimension, "model:test")

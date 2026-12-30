@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/identityops"
 )
 
@@ -61,8 +62,8 @@ type cliIdentityImportOutput struct {
 	Body identityops.ImportResult
 }
 
-func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+func registerCLIIdentityHumaRoutes(api huma.API) {
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID: "listCLIIdentities",
 		Method:      http.MethodGet,
 		Path:        "/cli/identities",
@@ -70,6 +71,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		Summary:     "List confirmed account identities",
 		Errors:      []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliIdentityListInput) (*cliIdentitiesOutput, error) {
+		s := servingServer(ctx)
 		resp, err := s.getCLIIdentities(
 			ctx, input.Account, input.Collection, input.SourceID.Value, input.SourceID.IsSet, input.PrimaryOnly,
 		)
@@ -79,7 +81,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		return &cliIdentitiesOutput{Body: resp}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "addCLIIdentity",
 		Method:           http.MethodPost,
 		Path:             "/cli/identities",
@@ -88,6 +90,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliIdentityAddInput) (*cliIdentityAddOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.addCLIIdentity(ctx, input.Body)
 		if err != nil {
 			return nil, err
@@ -95,7 +98,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		return &cliIdentityAddOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "removeCLIIdentity",
 		Method:           http.MethodDelete,
 		Path:             "/cli/identities",
@@ -104,6 +107,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliIdentityRemoveInput) (*cliIdentityRemoveOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.removeCLIIdentity(ctx, input.Body)
 		if err != nil {
 			return nil, err
@@ -111,7 +115,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		return &cliIdentityRemoveOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "importCLIIdentities",
 		Method:           http.MethodPost,
 		Path:             "/cli/identities/import",
@@ -120,6 +124,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliIdentityImportInput) (*cliIdentityImportOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.importCLIIdentities(ctx, input.Body)
 		if err != nil {
 			return nil, err
@@ -128,13 +133,13 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 	})
 }
 
-func (s *Server) registerCLIIdentityDiscoveryRoute(api huma.API) {
+func registerCLIIdentityDiscoveryRoute(api huma.API) {
 	registerAPIV1RawHumaNDJSONRouteWithRequest[identityops.DiscoverRequest, identityops.DiscoverEvent](
 		api,
 		"discoverCLIIdentities",
 		http.MethodPost,
 		"/cli/identities/discover",
 		"Discover source-scoped account identities",
-		s.handleCLIIdentityDiscover,
+		withServer((*Server).handleCLIIdentityDiscover),
 	)
 }

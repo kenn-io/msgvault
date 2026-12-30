@@ -38,6 +38,7 @@ var (
 	}
 	ChatFallbackMessageTypes = []string{"", "chat", "text"}
 	ChatConversationTypes    = []string{"direct_chat", "group_chat", "channel", "chat"}
+	ChatConversationTypesSQL = "('" + strings.Join(ChatConversationTypes, "', '") + "')"
 
 	RequiredDatasets = []string{
 		DatasetActivity,

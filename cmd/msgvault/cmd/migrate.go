@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -35,7 +36,7 @@ func runMigrate(cmd *cobra.Command) (runErr error) {
 	if IsRemoteMode(inv) {
 		return errors.New("migrate is local-only; run it on the archive host or pass --local")
 	}
-	daemonLock, err := tryAcquireDaemonOwnerLock(currentCfg.Data.DataDir)
+	daemonLock, err := cliarchive.TryAcquireDaemonOwnerLock(currentCfg.Data.DataDir)
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
@@ -43,9 +44,9 @@ func runMigrate(cmd *cobra.Command) (runErr error) {
 	if !store.IsPostgresURL(currentCfg.DatabaseDSN()) {
 		// Always claim ownership: even a daemon-child environment must not bypass
 		// the offline command's exclusion contract.
-		writer, err := tryAcquireWriteOwnerLock(currentCfg.Data.DataDir)
+		writer, err := cliarchive.TryAcquireWriteOwnerLock(currentCfg.Data.DataDir)
 		if err != nil {
-			if errors.As(err, &writeOwnerLockHeldError{}) {
+			if errors.As(err, &cliarchive.WriteOwnerLockHeldError{}) {
 				return archiveOwnedError(cmd.Context(), currentCfg.Data.DataDir)
 			}
 			return fmt.Errorf("migrate: %w", err)

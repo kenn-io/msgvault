@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -18,6 +19,9 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/tui"
+	"go.kenn.io/msgvault/internal/tui/daemonsettings"
+	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
+	"go.uber.org/fx"
 )
 
 var forceLocalTUI bool
@@ -82,89 +86,109 @@ HTTP Mode:
 		if state == nil || state.cfg == nil {
 			return errors.New("configuration is unavailable")
 		}
-		currentCfg := state.cfg
-		currentLogResult := state.logResult
 		local, err := cmd.Flags().GetBool(localValue)
 		if err != nil {
 			return fmt.Errorf("read --local flag: %w", err)
 		}
-		backend, err := openTUIBackendWithLocal(withInvocation(cmd.Context(), state), local)
+		ctx, err := tuiClientContext(withInvocation(cmd.Context(), state), local)
 		if err != nil {
 			return err
 		}
-		defer backend.cleanup()
-		if backend.info.Kind == HTTPStoreConfiguredRemote {
-			fmt.Printf("Connected to remote: %s\n", currentCfg.Remote.URL)
-		}
+		return runClientCommand(ctx, runTUI,
+			fx.Supply(state),
+			fx.Provide(openCommandClient, newTUIBackend, newTUIGate, newTUIProgram),
+		)
+	},
+}
 
-		// The shipped daemon engine provides Texts directly. People uses the
-		// focused wrapper because Engine.Search has a different query contract.
-		var textEngine query.TextEngine = backend.engine
-		peopleBackend := tuiPeopleBackend(backend.client, backend.engine)
+type tuiSession struct {
+	fx.In
 
-		notice := analyticsCacheNotice(cmd.Context(), backend.client)
-		if notice != "" {
-			fmt.Println(notice)
-		}
+	Program *tea.Program
+	Backend *tuiBackend
+	Gate    *tuiTelemetryGate
+	State   *invocation
+}
 
-		// Create and run TUI
-		semanticSearch := tuiSemanticSearcher(cmd.Context(), backend.client, backend.engine)
-		collectionScopes := tuiCollectionScopes(backend.client, backend.engine)
-		gate := newTUITelemetryGate(currentCfg.Data.DataDir, backend.client.BaseURL())
-		localTimezone, _ := resolveLocalTimezone()
-		model := tui.New(backend.engine, tui.Options{
-			DataDir:               currentCfg.Data.DataDir,
-			ExportDir:             currentCfg.ExportDir(),
-			Version:               Version,
-			Distribution:          Distribution,
-			TextEngine:            textEngine,
-			PeopleBackend:         peopleBackend,
-			LocalTimezone:         localTimezone,
-			Timeline:              tuiTimelineBackend(cmd.Context(), backend.client),
-			ManifestSaver:         backend.client,
-			AttachmentReader:      tuiAttachmentOpener{client: backend.client},
-			SemanticSearch:        semanticSearch,
-			RemoteDaemon:          backend.info.Kind == HTTPStoreConfiguredRemote,
-			AnalyticsNotice:       notice,
-			SettingsBackend:       backend.settings,
-			CollectionScopeLister: collectionScopes,
-			ReportScreen:          tuiScreenReporter(gate, backend.client),
-			ReportAction:          tuiActionReporter(gate, backend.client),
-		})
-		p := tea.NewProgram(model)
-		noticeCtx, stopNoticeRefresh := context.WithCancel(cmd.Context())
-		defer stopNoticeRefresh()
-		if notice != "" {
-			go refreshAnalyticsCacheNotice(
-				noticeCtx,
-				backend.client,
-				analyticsCacheNoticeRefreshInterval,
-				p.Send,
-			)
-		}
+func newTUIGate(state *invocation, backend *tuiBackend) *tuiTelemetryGate {
+	return newTUITelemetryGate(state.cfg.Data.DataDir, backend.client.BaseURL())
+}
 
-		// Swap the slog default to a file-only logger for the
-		// duration of the TUI. Bubble Tea owns the terminal in
-		// alt-screen mode; any stderr write from slog corrupts
-		// the render. The daily log file still receives
-		// everything, so 'msgvault logs -f' in another pane
-		// continues to work for diagnostics.
-		if err := withTUIFileLogger(currentLogResult, func() error {
-			started := time.Now()
-			_, err := p.Run()
-			if err == nil || errors.Is(err, tea.ErrInterrupted) {
-				reportTUISession(cmd.Context(), currentCfg, backend.info, time.Since(started), gate)
-			}
-			if err != nil {
-				return fmt.Errorf("run tui: %w", err)
+func newTUIProgram(ctx context.Context, lc fx.Lifecycle, state *invocation, backend *tuiBackend, gate *tuiTelemetryGate) *tea.Program {
+	currentCfg := state.cfg
+	if backend.info.Kind == HTTPStoreConfiguredRemote {
+		fmt.Printf("Connected to remote: %s\n", currentCfg.Remote.URL)
+	}
+
+	// The shipped daemon engine provides Texts directly. People uses the
+	// focused wrapper because Engine.Search has a different query contract.
+	peopleBackend := tuiPeopleBackend(backend.client, backend.engine)
+
+	notice := analyticsCacheNotice(ctx, backend.client)
+	if notice != "" {
+		fmt.Println(notice)
+	}
+
+	semanticSearch := tuiSemanticSearcher(ctx, backend.client, backend.engine)
+	collectionScopes := tuiCollectionScopes(backend.client, backend.engine)
+
+	localTimezone, _ := resolveLocalTimezone()
+	model := tui.New(backend.engine, tui.Options{
+		DataDir:               currentCfg.Data.DataDir,
+		ExportDir:             currentCfg.ExportDir(),
+		Version:               Version,
+		Distribution:          Distribution,
+		TextEngine:            backend.engine,
+		PeopleBackend:         peopleBackend,
+		LocalTimezone:         localTimezone,
+		DisplayLocation:       currentCfg.DayLocation(),
+		Timeline:              tuiTimelineBackend(ctx, backend.client),
+		ManifestSaver:         backend.client,
+		AttachmentReader:      tuiAttachmentOpener{client: backend.client},
+		SemanticSearch:        semanticSearch,
+		RemoteDaemon:          backend.info.Kind == HTTPStoreConfiguredRemote,
+		AnalyticsNotice:       notice,
+		SettingsBackend:       backend.settings,
+		CollectionScopeLister: collectionScopes,
+		ReportScreen:          tuiScreenReporter(gate, backend.client),
+		ReportAction:          tuiActionReporter(gate, backend.client),
+	})
+
+	// Canceling the program also unblocks Send if the terminal never opened.
+	programCtx, cancel := context.WithCancel(ctx)
+	p := tea.NewProgram(model, tea.WithContext(programCtx))
+	var refresh sync.WaitGroup
+	lc.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			if notice != "" {
+				refresh.Go(func() {
+					refreshAnalyticsCacheNotice(programCtx, backend.client, analyticsCacheNoticeRefreshInterval, p.Send)
+				})
 			}
 			return nil
-		}); err != nil {
-			return err
-		}
+		},
+		OnStop: func(context.Context) error {
+			cancel()
+			refresh.Wait()
+			return nil
+		},
+	})
+	return p
+}
 
+func runTUI(ctx context.Context, session tuiSession) error {
+	// Bubble Tea owns the terminal. Keep diagnostics in the daily log.
+	return withTUIFileLogger(session.State.logResult, func() error {
+		started := time.Now()
+		_, err := session.Program.Run()
+		if err == nil || errors.Is(err, tea.ErrInterrupted) {
+			reportTUISession(ctx, session.State.cfg, session.Backend.info, time.Since(started), session.Gate)
+		}
+		if err != nil {
+			return fmt.Errorf("run tui: %w", err)
+		}
 		return nil
-	},
+	})
 }
 
 func reportTUISession(ctx context.Context, cfg *config.Config, info HTTPStoreInfo, duration time.Duration, gate *tuiTelemetryGate) {
@@ -175,7 +199,7 @@ func reportTUISession(ctx context.Context, cfg *config.Config, info HTTPStoreInf
 	if inv == nil {
 		return
 	}
-	clientConfig := daemonclient.Config{URL: info.URL, APIKey: httpStoreAPIKey(info, cfg), AllowInsecure: true}
+	clientConfig := daemonclient.Config{URL: info.URL, APIKey: httpStoreAPIKey(info, cfg), LocalDaemonToken: info.localToken, AllowInsecure: true, HTTPClient: info.httpClient(cfg)}
 	if info.Kind == HTTPStoreConfiguredRemote {
 		clientConfig.AllowInsecure = cfg.Remote.AllowInsecure
 	}
@@ -260,9 +284,8 @@ func (o tuiAttachmentOpener) OpenAttachment(ctx context.Context, contentHash str
 type tuiBackend struct {
 	engine   *daemonclient.Engine
 	client   *daemonclient.Client
-	settings tui.SettingsBackend
+	settings tuisettings.Backend
 	info     HTTPStoreInfo
-	cleanup  func()
 }
 
 const (
@@ -330,15 +353,7 @@ func refreshAnalyticsCacheNotice(
 	}
 }
 
-func openTUIBackend(ctx context.Context) (*tuiBackend, error) {
-	state := invocationFromContext(ctx)
-	if state == nil {
-		return nil, errors.New("configuration is unavailable")
-	}
-	return openTUIBackendWithLocal(ctx, forceLocalTUI)
-}
-
-func openTUIBackendWithLocal(ctx context.Context, forceLocal bool) (*tuiBackend, error) {
+func tuiClientContext(ctx context.Context, forceLocal bool) (context.Context, error) {
 	if forceLocal {
 		inv := invocationFromContext(ctx)
 		if inv == nil {
@@ -352,18 +367,16 @@ func openTUIBackendWithLocal(ctx context.Context, forceLocal bool) (*tuiBackend,
 		ctx = withInvocation(ctx, &local)
 	}
 
-	st, info, err := OpenHTTPStore(ctx)
-	if err != nil {
-		return nil, err
-	}
-	engine := daemonclient.NewEngineAdapter(st)
+	return ctx, nil
+}
+
+func newTUIBackend(st *daemonclient.Client, info HTTPStoreInfo) *tuiBackend {
 	return &tuiBackend{
-		engine:   engine,
+		engine:   daemonclient.NewEngineAdapter(st),
 		client:   st,
-		settings: newTUISettingsBackend(st),
+		settings: daemonsettings.New(st),
 		info:     info,
-		cleanup:  func() { _ = engine.Close() },
-	}, nil
+	}
 }
 
 func init() {

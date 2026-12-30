@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/applemail"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
@@ -33,9 +34,19 @@ var (
 	importEmlxNoBuildCache       bool
 )
 
+// refuseBlankImportEmlx also checks the legacy <identifier> <mail-dir> form. A
+// blank identifier there would import every account.
+func refuseBlankImportEmlx(cmd *cobra.Command, args []string) error {
+	if len(args) == 2 {
+		return refuseBlankSelector("identifier", "account", "identifier")(cmd, args)
+	}
+	return refuseBlankFlags("account", "identifier")(cmd, args)
+}
+
 var importEmlxCmd = &cobra.Command{
-	Use:   "import-emlx [mail-dir]",
-	Short: "Import Apple Mail .emlx files into msgvault",
+	Use:     "import-emlx [mail-dir]",
+	PreRunE: refuseBlankImportEmlx,
+	Short:   "Import Apple Mail .emlx files into msgvault",
 	Long: `Import Apple Mail .emlx files into msgvault.
 
 By default, auto-discovers accounts from Apple Mail's V10 directory layout
@@ -78,7 +89,7 @@ Examples:
 		}
 		cfg := state.cfg
 		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 		}
 
 		// Use a local copy so we don't mutate the package-global
@@ -424,10 +435,8 @@ func importAutoAccounts(
 		grandTotal.FilesUnchanged += summary.FilesUnchanged
 		grandTotal.PartialFiles += summary.PartialFiles
 		grandTotal.AttachmentsRestored += summary.AttachmentsRestored
+		grandTotal.AttachmentsUnresolved += summary.AttachmentsUnresolved
 		grandTotal.Errors += summary.Errors
-		if summary.HardErrors {
-			grandTotal.HardErrors = true
-		}
 	}
 
 	if len(accounts) > 1 {
@@ -439,26 +448,18 @@ func importAutoAccounts(
 		for _, e := range importErrors {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error: %v\n", e)
 		}
-		return fmt.Errorf("import completed with %d account error(s)", len(importErrors))
+		return fmt.Errorf("import completed with %d account %s", len(importErrors), clioutput.Plural(int64(len(importErrors)), "error", "errors"))
 	}
 
-	if ctx.Err() != nil {
-		return context.Canceled
-	}
-
-	if grandTotal.HardErrors {
-		return fmt.Errorf("import completed with %d errors", grandTotal.Errors)
-	}
-
-	return nil
+	return importResultError(ctx, grandTotal)
 }
 
 func importResultError(ctx context.Context, summary importer.EmlxImportSummary) error {
 	if ctx.Err() != nil {
 		return context.Canceled
 	}
-	if summary.HardErrors {
-		return fmt.Errorf("import completed with %d errors", summary.Errors)
+	if summary.Errors > 0 {
+		return fmt.Errorf("import completed with %d %s", summary.Errors, clioutput.Plural(summary.Errors, "error", "errors"))
 	}
 	return nil
 }
@@ -500,6 +501,9 @@ func printImportStats(out io.Writer, summary importer.EmlxImportSummary) {
 	)
 	if summary.FilesUnchanged > 0 {
 		_, _ = fmt.Fprintf(out, "  Unchanged:      %d files (content reads avoided)\n", summary.FilesUnchanged)
+	}
+	if summary.AttachmentsUnresolved > 0 {
+		_, _ = fmt.Fprintf(out, "  Unresolved attachment placeholders (files read this run): %d\n", summary.AttachmentsUnresolved)
 	}
 	if summary.PartialFiles > 0 {
 		_, _ = fmt.Fprintf(out,

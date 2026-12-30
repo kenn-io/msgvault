@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -51,12 +52,15 @@ func resolveChatwootProfiles(args []string, cfg *config.Config, inboxScoped bool
 	return cfg.Chatwoot, nil
 }
 
+// newChatwootAPIClient is a variable so tests can skip the request pacing.
+var newChatwootAPIClient = chatwoot.NewClient
+
 func configuredChatwootClient(src config.ChatwootSource) (*chatwoot.Client, error) {
 	token := os.Getenv(src.APIKeyEnv)
 	if strings.TrimSpace(token) == "" {
 		return nil, fmt.Errorf("chatwoot profile %q needs %s in the daemon environment", src.Identifier, src.APIKeyEnv)
 	}
-	return chatwoot.NewClient(src.URL, src.AccountID, token)
+	return newChatwootAPIClient(src.URL, src.AccountID, token)
 }
 
 func warnUnavailableChatwootInboxes(src config.ChatwootSource, ids []int64, inboxes []chatwoot.Inbox) {
@@ -229,13 +233,13 @@ func runConfiguredChatwootSync(ctx context.Context, st *store.Store, src config.
 	return errors.Join(err, rebuildChatwootCacheAfterScheduledSync(context.WithoutCancel(ctx), job))
 }
 
-func registerScheduledChatwootJob(sched *scheduler.Scheduler, src config.ChatwootSource, maintenance *attachmentMaintenance, run func(context.Context) error) error {
+func registerScheduledChatwootJob(sched *scheduler.Scheduler, src config.ChatwootSource, maintenance *attachmentjobs.Maintenance, run func(context.Context) error) error {
 	job, ok := api.ChatwootJobNameForAccount(src.URL, src.AccountID)
 	if !ok {
 		return errors.New("invalid Chatwoot scheduler identity")
 	}
 	return sched.AddJob(scheduler.Job{Name: job, Schedule: src.Schedule, Run: func(ctx context.Context) error {
-		return runScheduledSource(ctx, maintenance, true, run)
+		return attachmentjobs.RunScheduledSource(ctx, maintenance, true, run)
 	}})
 }
 

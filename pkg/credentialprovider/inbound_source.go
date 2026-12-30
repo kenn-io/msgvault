@@ -161,7 +161,7 @@ func (s *InboundSource) exchangeLocked(ctx context.Context) (InboundToken, error
 // valid bounds both monotonic and wall-clock elapsed time. The monotonic clock
 // may stop while the host sleeps; the wall clock does not.
 func (h *heldCredential) valid(now time.Time) bool {
-	return h != nil && now.Sub(h.started) < h.usable && now.Round(0).Sub(h.started.Round(0)) < h.usable
+	return h != nil && (h.started.IsZero() || now.Sub(h.started) < h.usable && now.Round(0).Sub(h.started.Round(0)) < h.usable)
 }
 
 func (h *heldCredential) token() InboundToken {

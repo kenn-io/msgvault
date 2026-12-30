@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appShortcuts, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, TextInput, Tooltip } from '@kenn-io/kit-ui';
+  import { appShortcuts, IconButton, InlineRename, Menu, MenuContent, MenuItem, MenuTrigger, TextInput, Tooltip } from '@kenn-io/kit-ui';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import { tick } from 'svelte';
 
@@ -18,6 +18,7 @@
 
   let { view, onOpen, onRename, onDelete, onDescribe = undefined }: Props = $props();
 
+  const reasonID = $props.id();
   let describing = $state(false);
   let descriptionView: SavedView;
   let description = $state('');
@@ -50,11 +51,8 @@
   }
 
   let renaming = $state(false);
+  // The revision the user started from, even if a refresh brings a newer one.
   let renameView: SavedView;
-  let renameBusy = $state(false);
-  let draft = $state('');
-  let error = $state('');
-  let input = $state<HTMLInputElement>();
   let menuOpen = $state(false);
   $effect(() => {
     if (menuOpen) return appShortcuts.pushScope('saved-view-menu');
@@ -68,69 +66,32 @@
         .join('\n'),
   );
 
-  async function beginRename(): Promise<void> {
+  function beginRename(): void {
     renameView = view;
-    draft = view.name;
-    error = '';
     renaming = true;
-    await tick();
-    input?.focus();
-    input?.select();
   }
 
-  async function commitRename(): Promise<void> {
-    if (!renaming || renameBusy) return;
-    const restoreFocus = document.activeElement === input;
-    renameBusy = true;
-    const failure = await onRename(renameView, draft);
-    renameBusy = false;
-    if (failure) {
-      error = failure;
-      return;
-    }
-    renaming = false;
-    if (restoreFocus && (document.activeElement === input || document.activeElement === document.body)) await focusOpen();
-  }
-
-  async function cancelRename(): Promise<void> {
-    if (renameBusy) return;
-    renaming = false;
-    error = '';
-    await focusOpen();
+  function openButton(): HTMLElement | null | undefined {
+    return row?.querySelector<HTMLElement>('.saved-view__open');
   }
 
   async function focusOpen(): Promise<void> {
     await tick();
-    row?.querySelector<HTMLElement>('.saved-view__open')?.focus();
-  }
-
-  function renameKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      void commitRename();
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      cancelRename();
-    }
+    openButton()?.focus();
   }
 </script>
 
 <div class="saved-view" data-saved-view-id={view.id} class:saved-view--open={menuOpen} bind:this={row}>
   {#if renaming}
-    <div class="saved-view__rename">
-      <TextInput
-        ariaLabel={`Rename ${view.name}`}
-        size="sm"
-        block
-        readonly={renameBusy}
-        bind:value={draft}
-        bind:inputEl={input}
-        onkeydown={renameKeydown}
-        onblur={() => void commitRename()}
-      />
-      {#if error}<span class="saved-view__error" role="alert">{error}</span>{/if}
-    </div>
+    <InlineRename
+      class="saved-view__rename"
+      name={view.name}
+      ariaLabel={`Rename ${view.name}`}
+      saveOnBlur
+      onsave={name => onRename(renameView, name)}
+      onclose={() => (renaming = false)}
+      returnFocus={openButton}
+    />
   {:else}
     {#snippet openView()}
     <button
@@ -138,6 +99,7 @@
       class="saved-view__open"
       title={incompatible ? undefined : tooltip}
       aria-disabled={incompatible ? 'true' : undefined}
+      aria-describedby={incompatible ? reasonID : undefined}
       onclick={() => {
         if (!incompatible) onOpen(view);
       }}
@@ -146,7 +108,9 @@
     </button>
     {/snippet}
     {#if incompatible}
-      <Tooltip text={incompatible} side="right" class="saved-view-reason">{@render openView()}</Tooltip>
+      <Tooltip text={incompatible} side="right" focusable class="saved-view-reason">{@render openView()}</Tooltip>
+      <!-- The focusable tooltip describes its wrapper, so the button needs its own copy. -->
+      <span id={reasonID} hidden>{incompatible}</span>
     {:else}
       {@render openView()}
     {/if}
@@ -161,7 +125,7 @@
         </MenuTrigger>
         <MenuContent ariaLabel={`${view.name} actions`}>
           {#if !incompatible}
-            <MenuItem onselect={() => void beginRename()}>Rename</MenuItem>
+            <MenuItem onselect={beginRename}>Rename</MenuItem>
             {#if onDescribe}<MenuItem onselect={beginDescribe}>Edit description…</MenuItem>{/if}
           {/if}
           <MenuItem tone="danger" onselect={() => onDelete(view)}>Delete</MenuItem>
@@ -263,11 +227,7 @@
     .saved-view__menu { display: flex; }
   }
 
-  .saved-view__rename {
-    display: flex;
-    width: 100%;
-    flex-direction: column;
-    gap: var(--label-gap);
+  .saved-view > :global(.saved-view__rename) {
     padding: var(--space-1) var(--space-2);
   }
 

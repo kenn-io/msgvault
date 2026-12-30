@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
@@ -262,7 +262,7 @@ func countSenderMessageVisits(t *testing.T, db *sql.DB) *int {
 	require.NoError(err)
 	visits := new(int)
 	require.NoError(conn.Raw(func(raw any) error {
-		c, ok := raw.(*sqlite3.SQLiteConn)
+		c, ok := sqliteutil.SQLiteConnection(raw)
 		require.True(ok)
 		return c.RegisterFunc("record_message_visit", func(int64) bool { (*visits)++; return true }, false)
 	}))

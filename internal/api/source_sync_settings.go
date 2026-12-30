@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -47,49 +48,49 @@ type scheduleSourceResolver interface {
 	GetSourcesByIdentifierOrDisplayNameContext(ctx context.Context, query string) ([]*store.Source, error)
 }
 
-func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
+func registerSourceSyncSettingsRoutes(api huma.API) {
 	for _, spec := range []struct{ id, method string }{{"getSourceSyncSettings", http.MethodGet}, {"putSourceSyncSettings", http.MethodPut}} {
 		op := rawAPIV1Operation(spec.id, spec.method, sourceSyncSettingsRoute, "Read or update mail account sync settings")
-		op.Parameters = append(op.Parameters, &huma.Param{Name: sourceSyncSettingsIDParam, In: pathKey, Required: true, Schema: &huma.Schema{Type: huma.TypeInteger}})
+		op.Parameters = append(op.Parameters, &huma.Param{Name: sourceSyncSettingsIDParam, In: apiwire.PathKey, Required: true, Schema: &huma.Schema{Type: huma.TypeInteger}})
 		if spec.method == http.MethodPut {
-			op.Parameters = append(op.Parameters, &huma.Param{Name: ifMatchHeaderName, In: headerParamLocation, Required: true, Schema: &huma.Schema{Type: huma.TypeString}})
-			op.RequestBody = jsonRequestBodyFor[MailSyncUpdate](api)
+			op.Parameters = append(op.Parameters, &huma.Param{Name: apiwire.IfMatchHeaderName, In: apiwire.HeaderParamLocation, Required: true, Schema: &huma.Schema{Type: huma.TypeString}})
+			op.RequestBody = apiwire.JSONRequestBodyFor[MailSyncUpdate](api)
 		}
-		op.Responses = jsonResponsesFor[MailSyncSettings](api)
+		op.Responses = apiwire.JSONResponsesFor[MailSyncSettings](api)
 		for _, status := range []int{400, 404, 409, 412, 422, 428} {
-			op.Responses[httpStatusKey(status)] = errorResponseFor(api)
+			op.Responses[apiwire.HTTPStatusKey(status)] = apiwire.ErrorResponseFor(api)
 		}
-		addSettingsETagHeader(op.Responses[httpStatusKey(http.StatusOK)])
-		registerRawHumaRoute(api, op, s.handleSourceSyncSettings)
+		addSettingsETagHeader(op.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+		apiwire.RegisterRawRoute(api, op, withServer((*Server).handleSourceSyncSettings))
 	}
 }
 
 func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue(sourceSyncSettingsIDParam), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, 400, "invalid_source_id", "Source ID must be a positive integer")
+		apiwire.WriteError(w, 400, "invalid_source_id", "Source ID must be a positive integer")
 		return
 	}
 	st, ok := s.store.(agentGrantSourceResolver)
 	if !ok {
-		writeError(w, 503, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, 503, "store_unavailable", "Database not available")
 		return
 	}
 	source, err := st.GetSourceByIDContext(r.Context(), id)
 	if errors.Is(err, store.ErrSourceNotFound) {
-		writeError(w, 404, "source_not_found", "Source not found")
+		apiwire.WriteError(w, 404, "source_not_found", "Source not found")
 		return
 	}
 	if err != nil {
-		writeError(w, 500, "internal_error", "Failed to retrieve source")
+		apiwire.WriteError(w, 500, "internal_error", "Failed to retrieve source")
 		return
 	}
 	if source.MergedIntoSourceID != 0 {
-		writeError(w, 404, "source_not_found", "Source not found")
+		apiwire.WriteError(w, 404, "source_not_found", "Source not found")
 		return
 	}
 	if !isMailSyncSource(source.SourceType) {
-		writeError(w, 400, "source_not_mail", "Source is not a mail account")
+		apiwire.WriteError(w, 400, "source_not_mail", "Source is not a mail account")
 		return
 	}
 	var request MailSyncUpdate
@@ -103,26 +104,26 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if (source.SourceType != sourceTypeIMAP && request.SkipFolders != nil) || (source.SourceType != "gmail" && request.SkipSpamTrash != nil) {
-			writeError(w, 400, "invalid_field", "Field does not apply to this account")
+			apiwire.WriteError(w, 400, "invalid_field", "Field does not apply to this account")
 			return
 		}
 		if (request.Schedule == nil) != (request.Enabled == nil) {
-			writeError(w, 400, "invalid_field", "Schedule and enabled must be supplied together")
+			apiwire.WriteError(w, 400, "invalid_field", "Schedule and enabled must be supplied together")
 			return
 		}
 		if request.Enabled != nil && *request.Enabled && scheduler.ValidateCronExpr(*request.Schedule) != nil {
-			writeError(w, 422, "validation_failed", "Enter a valid schedule")
+			apiwire.WriteError(w, 422, "validation_failed", "Enter a valid schedule")
 			return
 		}
 	}
 	snapshot, cfg, err := s.readPersistedSettings()
 	if err != nil {
-		writeError(w, 500, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, 500, "settings_read_failed", "Could not read settings")
 		return
 	}
 	resolver, ok := s.store.(scheduleSourceResolver)
 	if !ok {
-		writeError(w, 503, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, 503, "store_unavailable", "Database not available")
 		return
 	}
 	var account config.AccountSchedule
@@ -146,7 +147,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	for _, entry := range cfg.Accounts {
 		matches, lookupErr := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), entry.Email)
 		if lookupErr != nil {
-			writeError(w, 500, "internal_error", "Failed to resolve schedule")
+			apiwire.WriteError(w, 500, "internal_error", "Failed to resolve schedule")
 			return
 		}
 		matches, _ = scheduler.SelectSyncSources(matches, entry.Email)
@@ -179,7 +180,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		} else {
 			matches, lookupErr := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), label)
 			if lookupErr != nil {
-				writeError(w, 500, "internal_error", "Failed to resolve schedule")
+				apiwire.WriteError(w, 500, "internal_error", "Failed to resolve schedule")
 				return
 			}
 			matches, _ = scheduler.SelectSyncSources(matches, label)
@@ -190,12 +191,12 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		if (fallback == nil && request.Enabled != nil && *request.Enabled) || (len(ruleLabels) == 0 && request.SkipSpamTrash != nil && *request.SkipSpamTrash) {
 			matches, lookupErr := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), source.Identifier)
 			if lookupErr != nil {
-				writeError(w, 500, "internal_error", "Failed to resolve schedule")
+				apiwire.WriteError(w, 500, "internal_error", "Failed to resolve schedule")
 				return
 			}
 			matches, _ = scheduler.SelectSyncSources(matches, source.Identifier)
 			if !slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == source.ID }) {
-				writeError(w, 409, "ambiguous_source", "Account identifier matches another source")
+				apiwire.WriteError(w, 409, "ambiguous_source", "Account identifier matches another source")
 				return
 			}
 		}
@@ -253,7 +254,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
-	w.Header().Set(etagHeaderName, snapshot.ETag)
+	w.Header().Set(apiwire.ETagHeaderName, snapshot.ETag)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }

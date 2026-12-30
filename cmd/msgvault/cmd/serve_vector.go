@@ -690,7 +690,7 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 type visualRuntimeCredential struct {
 	APIKey         string
 	HTTPClient     *http.Client
-	ConnectBuiltin func(context.Context) (string, error)
+	ConnectBuiltin func(context.Context, bool) (string, error)
 }
 
 func newVisualRuntime(
@@ -786,13 +786,18 @@ func newVisualRuntime(
 		AuthorizedCapabilities() []string
 		PolicyFingerprint() string
 	}
-	if vecCfg.Multimodal.Provider == "builtin" {
-		connect := func(ctx context.Context) (string, error) {
+	if vecCfg.Multimodal.Provider == builtinProvider {
+		connect := func(ctx context.Context, download bool) (string, error) {
 			dir, err := localEmbeddingsDirFor(ctx, "nomic-embed-text")
 			if err != nil {
 				return "", err
 			}
-			installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: "nomic-embed-text", Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+			installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: "nomic-embed-text", SkipGPUPacks: true, Confirm: func(context.Context, int64) (bool, error) {
+				if !download {
+					return false, visual.ErrModelsMissing
+				}
+				return true, nil
+			}})
 			if err != nil {
 				return "", fmt.Errorf("install local visual server: %w", err)
 			}
@@ -802,15 +807,23 @@ func newVisualRuntime(
 					args = append(args, "--offline")
 				}
 				command := exec.CommandContext(ctx, installation.Executable, args...) //nolint:gosec // executable is installed by embedlocal
+				command.Env = installation.Environ()
 				consolewindow.Hide(command)
 				return command.Run()
 			}
 			if err := resolve(true); err != nil {
+				exit, ok := errors.AsType[*exec.ExitError](err)
+				if !ok || exit.ExitCode() == 2 || !exit.Exited() {
+					return "", fmt.Errorf("resolve local visual model: %w", err)
+				}
+				if !download {
+					return "", fmt.Errorf("%w: %w", visual.ErrModelsMissing, err)
+				}
 				if err := resolve(false); err != nil {
 					return "", fmt.Errorf("resolve local visual model: %w", err)
 				}
 			}
-			return localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Executable: installation.Executable, Model: "nomic-embed-text", SkipOllama: true})
+			return localVisualEndpoint(ctx, providerHTTPClientWithoutRedirects(httpClient), embedlocal.Options{DataDir: dir, Executable: installation.Executable, Model: "nomic-embed-text", SkipOllama: true})
 		}
 		if credential.ConnectBuiltin != nil {
 			connect = credential.ConnectBuiltin
@@ -859,22 +872,27 @@ func newVisualRuntime(
 	mediaPolicy.AuthorizedCapabilities = eligibleVisualCapabilities(
 		provider.AuthorizedCapabilities(), !vecCfg.Multimodal.UsesKit() && vecCfg.Multimodal.MaxContextChars > 0)
 	consumerKey := "visual/" + fingerprint
-	if provider.PolicyFingerprint() != "" {
-		// A changed capability manifest re-opens reconciliation so every
-		// candidate is re-evaluated under the new upload authority.
+	providerPolicy := provider.PolicyFingerprint()
+	policyFingerprint := vecCfg.MultimodalPolicyFingerprint(providerPolicy)
+	// Keep the old scan scope until Build records consent for body photos.
+	scanPolicy := policyFingerprint
+	if vecCfg.Multimodal.Provider != builtinProvider && generation.ConsentPolicyFingerprint == providerPolicy {
+		scanPolicy = providerPolicy
+	}
+	if scanPolicy != "" {
 		if _, err := mainStore.SyncVisualGenerationCapabilityFingerprint(
-			ctx, generation.ID, consumerKey, provider.PolicyFingerprint()); err != nil {
+			ctx, generation.ID, consumerKey, scanPolicy); err != nil {
 			return nil, err
 		}
 	}
 	buildScope := vecCfg.Multimodal.Scope.BuildScope()
 	scopeCheck := visualScopeCheck(mainStore, vecCfg.Multimodal.Scope.Accounts, buildScope.SourceIDs)
 	leaseDuration, providerTimeout := 2*time.Minute, 45*time.Second
-	if vecCfg.Multimodal.Provider == "builtin" {
+	if vecCfg.Multimodal.Provider == builtinProvider {
 		leaseDuration, providerTimeout = 6*time.Minute, 5*time.Minute
 	}
 	reconciler, err := visual.NewReconciler(mainStore, opener, visual.ReconcileConfig{
-		GenerationID: generation.ID, ConsumerKey: consumerKey,
+		GenerationID: generation.ID, ConsumerKey: consumerKey, StandaloneOnly: scanPolicy != policyFingerprint,
 		MessageTypes: buildScope.MessageTypes, SourceIDs: buildScope.SourceIDs,
 		// Two maximum-size media items remain below the provider's 64 MiB
 		// encoded-request ceiling. The reconciler enforces this as a per-pass
@@ -901,7 +919,7 @@ func newVisualRuntime(
 	if err != nil {
 		return nil, err
 	}
-	return &visualFeatures{Archive: mainStore, Backend: visualBackend, Provider: provider, Reconciler: reconciler, Worker: worker, Generation: generation, PolicyFingerprint: provider.PolicyFingerprint(), ScopeCheck: scopeCheck}, nil
+	return &visualFeatures{Archive: mainStore, Backend: visualBackend, Provider: provider, Reconciler: reconciler, Worker: worker, Generation: generation, PolicyFingerprint: policyFingerprint, ProviderFingerprint: providerPolicy, ScopeCheck: scopeCheck}, nil
 }
 
 // visualScopeCheck re-resolves the configured multimodal account scope and

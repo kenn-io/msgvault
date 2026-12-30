@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
@@ -61,7 +62,7 @@ func TestDaemonCLIPolicyMutationFencesVectorPublication(t *testing.T) {
 	requirements.NoError(err)
 	_, err = s.EnsureConversation(t.Context(), src.ID, "room", "Room")
 	requirements.NoError(err)
-	owner, err := tryAcquireWriteOwnerLock(dir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dir)
 	requirements.NoError(err)
 	defer func() { require.NoError(t, owner.Close()) }()
 	r, err := s.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)

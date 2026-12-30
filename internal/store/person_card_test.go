@@ -1,12 +1,15 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 func TestListPersonRecentMeetingsContextIncludesRecurringSeriesAndParticipated(t *testing.T) {
@@ -174,8 +177,8 @@ func TestListPersonRecentMeetingsContextIncludesRecurringSeriesAndParticipated(t
 	// them into one entry before counting and capping (5 -> 4 unique meetings,
 	// freeing a slot instead of double-counting).
 	_, err = st.DecideMeetingLinkContext(ctx,
-		MeetingLinkRef{Kind: "evt", MessageID: singleEvtID},
-		MeetingLinkRef{Kind: "msg", MessageID: meetingMsgID},
+		meetinglink.Ref{Kind: "evt", MessageID: singleEvtID},
+		meetinglink.Ref{Kind: "msg", MessageID: meetingMsgID},
 		"link",
 	)
 	require.NoError(t, err)
@@ -223,9 +226,9 @@ func TestListPersonRecentMeetingsContextIncludesRecurringSeriesAndParticipated(t
 		VALUES (?, ?, 'meet-june8', 'meeting_transcript', ?, 'June 8 Transcript', ?)
 		RETURNING id`), src.ID, convID, partID, tMovedJune8.Add(5*time.Minute)).Scan(&june8TranscriptID)
 	require.NoError(t, err)
-	occRef, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20260608T140000Z", seriesEvtID))
+	occRef, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20260608T140000Z", seriesEvtID))
 	require.NoError(t, err)
-	_, err = st.DecideMeetingLinkContext(ctx, occRef, MeetingLinkRef{Kind: "msg", MessageID: june8TranscriptID}, "link")
+	_, err = st.DecideMeetingLinkContext(ctx, occRef, meetinglink.Ref{Kind: "msg", MessageID: june8TranscriptID}, "link")
 	require.NoError(t, err)
 
 	editedRes, err := st.ListPersonRecentMeetingsContext(ctx, []int64{partID}, []string{"carol@example.com"}, from, to, 10)
@@ -341,15 +344,15 @@ func TestResolveEmailMatchesContextCombinesCuratedObservedAndLinkedClusters(t *t
 	require.NoError(t, err)
 	personA, _, err := st.CreatePersonFromParticipantContext(ctx, partA)
 	require.NoError(t, err)
+	partB, err := st.EnsureParticipantContext(ctx, "conflict@example.com", "Person B", "example.com")
+	require.NoError(t, err)
+	personB, _, err := st.CreatePersonFromParticipantContext(ctx, partB)
+	require.NoError(t, err)
 	_, err = st.AddPersonContactPointContext(ctx, personA.ID, PersonContactPointInput{
 		AddressKind:   ContactAddressEmail,
 		OriginalValue: "conflict@example.com",
 		Envelope:      ValueEnvelopeInput{Source: ProvenanceUser},
 	})
-	require.NoError(t, err)
-	partB, err := st.EnsureParticipantContext(ctx, "conflict@example.com", "Person B", "example.com")
-	require.NoError(t, err)
-	personB, _, err := st.CreatePersonFromParticipantContext(ctx, partB)
 	require.NoError(t, err)
 
 	conflict, err := st.ResolveEmailMatchesContext(ctx, "conflict@example.com")
@@ -446,4 +449,148 @@ func TestResolveEmailMatchesContextCombinesCuratedObservedAndLinkedClusters(t *t
 	svcMatch, err := st.ResolveEmailMatchesContext(ctx, "mixedcase.matrix@example.com")
 	require.NoError(t, err)
 	assert.Equal(t, []int64{svcPerson.ID}, svcMatch.PersonIDs)
+}
+
+func TestPersonRecentMeetingsDistinctBeforeLimit(t *testing.T) {
+	f := newMeetingQueryFixture(t)
+	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	review := start.Add(24 * time.Hour)
+	f.persistMeeting(t, f.sourceOne, "visit", "Site visit", &start, "{}")
+	a := f.persistMeeting(t, f.sourceOne, "notes", "Review notes", &review, "{}")
+	b := f.persistMeeting(t, f.sourceOne, "recording", "Review recording", &review, "{}")
+	_, err := f.store.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: a}, meetinglink.Ref{Kind: "msg", MessageID: b}, "link")
+	require.NoError(t, err)
+	page, err := f.store.ListPersonRecentMeetingsContext(t.Context(), []int64{f.attendee}, nil, start.Add(-time.Hour), review.Add(time.Hour), 2)
+	require.NoError(t, err)
+	assert.False(t, page.Truncated)
+	require.Len(t, page.Items, 2)
+	assert.Equal(t, "Site visit", page.Items[1].Title)
+}
+
+func TestPersonRecentMeetingsLinkedInvitations(t *testing.T) {
+	st := openTestStore(t)
+	const raw = `{"id":"review","start":{"dateTime":"2026-01-02T10:00:00Z"},"end":{"dateTime":"2026-01-02T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`
+	_, a := calendarFixture(t, st, "a", raw, "a@example.org")
+	_, b := calendarFixture(t, st, "b", raw, "b@example.org")
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: a}, meetinglink.Ref{Kind: "evt", MessageID: b}, "link")
+	require.NoError(t, err)
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListPersonRecentMeetingsContext(t.Context(), nil, []string{"guest@example.org"}, start, start.Add(24*time.Hour), 2)
+	require.NoError(t, err)
+	assert.Len(t, page.Items, 1)
+	assert.False(t, page.Truncated)
+}
+
+func TestPersonRecentMeetingsTokyoAllDay(t *testing.T) {
+	st := openTestStore(t)
+	calendarFixture(t, st, "tokyo", `{"id":"tokyo","start":{"date":"2026-06-01","timeZone":"Asia/Tokyo"},"end":{"date":"2026-06-02","timeZone":"Asia/Tokyo"},"attendees":[{"email":"guest@example.org"}]}`)
+	date := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListPersonRecentMeetingsContext(t.Context(), nil, []string{"guest@example.org"}, date.Add(-24*time.Hour), date.Add(24*time.Hour), 2)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, date, page.Items[0].Start)
+	assert.Equal(t, &date, page.LastInvitedAt)
+}
+
+func TestPersonRecentMeetingsNewestLinkedInvitation(t *testing.T) {
+	st := openTestStore(t)
+	var ids []int64
+	for day := 1; day <= 3; day++ {
+		raw := fmt.Sprintf(`{"id":"day%[1]d","start":{"dateTime":"2026-01-0%[1]dT10:00:00Z"},"end":{"dateTime":"2026-01-0%[1]dT11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`, day)
+		_, id := calendarFixture(t, st, fmt.Sprintf("day%d", day), raw)
+		ids = append(ids, id)
+	}
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: ids[0]}, meetinglink.Ref{Kind: "evt", MessageID: ids[2]}, "link")
+	require.NoError(t, err)
+	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	page, err := st.ListPersonRecentMeetingsContext(t.Context(), nil, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(0, 0, 3), 2)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 2)
+	assert.False(t, page.Truncated)
+	assert.Equal(t, start.AddDate(0, 0, 2), page.Items[0].Start)
+	assert.Equal(t, start.AddDate(0, 0, 1), page.Items[1].Start)
+}
+
+func TestPersonRecentMeetingsBoundLinkCandidates(t *testing.T) {
+	f := newMeetingQueryFixture(t)
+	start := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	old := f.persistMeeting(t, f.sourceOne, "old", "Old transcript", &start, "{}")
+	calendarFixture(t, f.store, "daily", `{"id":"daily","start":{"dateTime":"2027-01-02T10:00:00Z","timeZone":"UTC"},"end":{"dateTime":"2027-01-02T11:00:00Z","timeZone":"UTC"},"recurrence":["RRULE:FREQ=DAILY;COUNT=2"],"attendees":[{"email":"guest@example.org"}]}`)
+	_, latest := calendarFixture(t, f.store, "latest", `{"id":"latest","start":{"dateTime":"2027-12-01T10:00:00Z"},"end":{"dateTime":"2027-12-01T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`)
+	_, err := f.store.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: old}, meetinglink.Ref{Kind: "evt", MessageID: latest}, "link")
+	require.NoError(t, err)
+	const candidateLimit = 3
+	candidates := 0
+	coalesce := func(ctx context.Context, meetings []PersonMeetingSummary) ([]PersonMeetingSummary, bool, error) {
+		candidates += len(meetings)
+		return f.store.coalescePersonMeetings(ctx, meetings)
+	}
+	page, err := f.store.listPersonRecentMeetings(t.Context(), []int64{f.attendee}, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(1, 0, 0), 1, candidateLimit, coalesce)
+	require.NoError(t, err)
+	assert.Equal(t, candidateLimit, candidates)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, start.AddDate(0, 11, 0), page.Items[0].Start)
+	assert.Equal(t, &start, page.LastMetAt)
+	assert.True(t, page.Truncated)
+}
+
+func TestPersonRecentMeetingsCombinedKeepsNewestStart(t *testing.T) {
+	f := newMeetingQueryFixture(t)
+	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	notes := f.persistMeeting(t, f.sourceOne, "notes", "Transcript", &start, "{}")
+	_, invite := calendarFixture(t, f.store, "invite", `{"id":"invite","start":{"dateTime":"2026-01-03T10:00:00Z"},"end":{"dateTime":"2026-01-03T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`)
+	calendarFixture(t, f.store, "other", `{"id":"other","start":{"dateTime":"2026-01-02T10:00:00Z"},"end":{"dateTime":"2026-01-02T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`)
+	_, err := f.store.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: notes}, meetinglink.Ref{Kind: "evt", MessageID: invite}, "link")
+	require.NoError(t, err)
+	page, err := f.store.ListPersonRecentMeetingsContext(t.Context(), []int64{f.attendee}, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(0, 0, 3), 1)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, fmt.Sprintf("meeting:%d", notes), page.Items[0].Ref)
+	assert.Equal(t, start.AddDate(0, 0, 2), page.Items[0].Start)
+}
+
+type countingSQLReader struct {
+	SQLReader
+
+	reads *int
+}
+
+func (r countingSQLReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	*r.reads++
+	return r.SQLReader.QueryContext(ctx, query, args...)
+}
+
+func (r countingSQLReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	*r.reads++
+	return r.SQLReader.QueryRowContext(ctx, query, args...)
+}
+
+func TestPersonRecentMeetingsUnrelatedInvitationsAddNoLinkReads(t *testing.T) {
+	st := openTestStore(t)
+	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	added := 0
+	readsWith := func(invitations int) int {
+		for ; added < invitations; added++ {
+			day := start.AddDate(0, 0, added).Format(time.DateOnly)
+			calendarFixture(t, st, day, fmt.Sprintf(`{"id":"e%[1]d","iCalUID":"e%[1]d@example.org","start":{"dateTime":"%[2]sT10:00:00Z"},"end":{"dateTime":"%[2]sT11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`, added, day))
+		}
+		reads := 0
+		ctx := WithReadSnapshotReaderContext(t.Context(), st.db.DB, countingSQLReader{SQLReader: st.db.DB, reads: &reads})
+		page, err := st.ListPersonRecentMeetingsContext(ctx, nil, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(0, 1, 0), 50)
+		require.NoError(t, err)
+		require.Len(t, page.Items, invitations)
+		return reads
+	}
+	assert.Equal(t, readsWith(2), readsWith(10))
+}
+
+func TestPersonRecentMeetingsAutomaticCopies(t *testing.T) {
+	st := openTestStore(t)
+	const raw = `{"id":"review","iCalUID":"review@example.org","start":{"dateTime":"2026-01-02T10:00:00Z"},"end":{"dateTime":"2026-01-02T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`
+	calendarFixture(t, st, "a", raw, "a@example.org")
+	calendarFixture(t, st, "b", raw, "b@example.org")
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListPersonRecentMeetingsContext(t.Context(), nil, []string{"guest@example.org"}, start, start.Add(24*time.Hour), 2)
+	require.NoError(t, err)
+	assert.Len(t, page.Items, 1)
 }

@@ -27,21 +27,14 @@ func TestValidateGmailSendAsRequiresPrimaryOrAccepted(t *testing.T) {
 		{Email: "accepted@example.com", VerificationStatus: "accepted"},
 		{Email: "primary@example.com", Primary: true, VerificationStatus: "pending"},
 	}
-	requirements.NoError(validateGmailSendAs(entries, "ACCEPTED@example.com"))
-	requirements.NoError(validateGmailSendAs(entries, "primary@example.com"))
-	requirements.ErrorContains(validateGmailSendAs(entries, "pending@example.com"), "invalid_from")
-	requirements.ErrorContains(validateGmailSendAs(entries, "missing@example.com"), "invalid_from")
-}
-
-func TestParseDraftSendAsArgs(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	account, jsonOutput, err := parseDraftSendAsArgs([]string{"draft-send-as", "alice@example.com", "--json"})
+	_, err := validateGmailSendAs(entries, "ACCEPTED@example.com")
 	requirements.NoError(err)
-	assertions.Equal("alice@example.com", account)
-	assertions.True(jsonOutput)
-	_, _, err = parseDraftSendAsArgs([]string{"draft-send-as"})
-	requirements.ErrorContains(err, "invalid_args")
+	_, err = validateGmailSendAs(entries, "primary@example.com")
+	requirements.NoError(err)
+	_, err = validateGmailSendAs(entries, "pending@example.com")
+	requirements.ErrorContains(err, "invalid_from")
+	_, err = validateGmailSendAs(entries, "missing@example.com")
+	requirements.ErrorContains(err, "invalid_from")
 }
 
 func TestGmailReadErrorCodeUsesProviderMessages(t *testing.T) {

@@ -54,19 +54,28 @@ func ParseGoogleGroupsHeaders(raw []byte, fallbackGroup string) GoogleGroupsHead
 
 // ParseGmailLabels returns the labels a Gmail Takeout records on a message in
 // X-Gmail-Labels, reading only the bounded header block.
+//
+// Takeout writes the header above the original message. A sender can add one as
+// well, but it is below the headers that mail servers put on top on delivery.
 func ParseGmailLabels(raw []byte) []string {
-	return gmailLabels(tokenizeHeaders(raw))
+	raw = raw[:min(len(raw), maxRecoveryHeaderBytes)]
+	if delivery := deliveryHeader.FindIndex(raw); delivery != nil {
+		raw = raw[:delivery[0]]
+	}
+	headers := tokenizeHeaders(raw)
+	if labels := headers["x-gmail-labels"]; len(labels) > 1 {
+		headers["x-gmail-labels"] = labels[:1]
+	}
+	return gmailLabels(headers)
 }
 
-var encodedWord = regexp.MustCompile(`=\?[^?\s]+\?[bBqQ]\?[^?]*\?=`)
+var deliveryHeader = regexp.MustCompile(`(?im)^(?:Received|X-Received|Return-Path|Delivered-To|X-Original-To|Envelope-To)[ \t]*:`)
 
 func gmailLabels(headers map[string][]string) []string {
 	var result []string
 	for _, value := range headers["x-gmail-labels"] {
-		// Keep commas in encoded words from becoming CSV separators.
-		value = encodedWord.ReplaceAllStringFunc(value, func(word string) string {
-			return strings.ReplaceAll(word, ",", "=2C")
-		})
+		// Takeout can encode the entire CSV record as one or more MIME words.
+		value = gmailLineBreaks.Replace(decodeHeader(value))
 		reader := csv.NewReader(strings.NewReader(value))
 		reader.TrimLeadingSpace = true
 		labels, err := reader.Read()
@@ -74,7 +83,6 @@ func gmailLabels(headers map[string][]string) []string {
 			labels = strings.Split(value, ",")
 		}
 		for _, label := range labels {
-			label = decodeHeader(label)
 			if label = strings.TrimSpace(textutil.ReplaceNUL(strings.ToValidUTF8(label, "\uFFFD"))); label != "" {
 				result = append(result, label)
 			}
@@ -82,3 +90,5 @@ func gmailLabels(headers map[string][]string) []string {
 	}
 	return result
 }
+
+var gmailLineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")

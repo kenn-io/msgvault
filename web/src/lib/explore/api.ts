@@ -279,10 +279,14 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
         canonicalQueryHash: data.canonical_query_hash,
       };
     },
-    async runCoverageAction(action, _status, signal) {
+    async runCoverageAction(action, status, signal) {
       if (action === 'retry') return;
+      // Another tab may have finished the first build since coverage was loaded.
+      const args = status === 'unavailable'
+        ? ['embeddings', 'build', '--yes', '--setup-if-needed', '--backstop']
+        : ['embeddings', 'build', '--full-rebuild', '--yes'];
       const { data, error, response } = await generatedRunCLI(
-        { args: ['embeddings', 'build', '--full-rebuild', '--yes'] },
+        { args },
         {
           ...client,
           signal,

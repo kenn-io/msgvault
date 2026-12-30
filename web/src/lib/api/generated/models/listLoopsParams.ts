@@ -8,6 +8,10 @@ export type ListLoopsParams = {
    */
   person_id?: number;
   /**
+   * Continue from the next_cursor on the previous page
+   */
+  cursor?: string;
+  /**
    * Maximum loops and commitments to return per collection
    * @minimum 1
    * @maximum 200

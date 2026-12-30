@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // cancelAfterCommitHandler cancels synchronously on the first committed
@@ -58,8 +58,8 @@ func CancelAfterCommit(tb testing.TB, cancel context.CancelFunc, committed func(
 	handler := &cancelAfterCommitHandler{Handler: slog.DiscardHandler, cancel: cancel, committed: committed}
 	// A commit over the slow threshold logs "sql tx slow" in place of the
 	// line the handler waits for.
-	store.ConfigureSQLLogging(store.SQLLogOptions{SlowMs: -1})
-	tb.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{SlowMs: -1})
+	tb.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	previous := slog.Default()
 	slog.SetDefault(slog.New(handler))
 	tb.Cleanup(func() { slog.SetDefault(previous) })

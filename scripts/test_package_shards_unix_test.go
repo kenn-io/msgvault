@@ -164,6 +164,52 @@ func TestUnlisted(t *testing.T) {}
 	}
 }
 
+func TestPackageShardsUnixLeavesOutSkippedTests(t *testing.T) {
+	_, run := newPackageShardsUnixFixture(t, "2", `package shardfixture
+
+import "testing"
+
+func TestKept(t *testing.T) {}
+
+func TestElsewhere(t *testing.T) { t.Fatal("must not run") }
+`)
+	t.Setenv("TEST_SKIP", "^(TestElsewhere)$")
+	result, err := run(t)
+	require.NoError(t, err, result)
+	assert.Contains(t, result, "--- PASS: TestKept (")
+	assert.NotContains(t, result, "TestElsewhere (")
+}
+
+func TestPackageShardsUnixPartsCoverEveryTestOnce(t *testing.T) {
+	_, run := newPackageShardsUnixFixture(t, "2", `package shardfixture
+
+import "testing"
+
+func TestA(t *testing.T) {}
+func TestB(t *testing.T) {}
+func TestC(t *testing.T) {}
+func TestD(t *testing.T) {}
+func TestE(t *testing.T) {}
+`)
+	var ran []string
+	for _, part := range []string{"1/2", "2/2"} {
+		t.Setenv("TEST_PART", part)
+		result, err := run(t)
+		require.NoError(t, err, result)
+		names := regexp.MustCompile(`--- PASS: (Test\w)`).FindAllStringSubmatch(result, -1)
+		assert.GreaterOrEqual(t, len(names), 2, "part %s", part)
+		for _, name := range names {
+			ran = append(ran, name[1])
+		}
+	}
+	assert.ElementsMatch(t, []string{"TestA", "TestB", "TestC", "TestD", "TestE"}, ran)
+
+	t.Setenv("TEST_PART", "3/2")
+	result, err := run(t)
+	require.Error(t, err)
+	assert.Contains(t, result, "Invalid TEST_PART: 3/2")
+}
+
 func newPackageShardsUnixFixture(t *testing.T, shards, source string) (string, func(*testing.T) (string, error)) {
 	t.Helper()
 	script, err := filepath.Abs("test-package-shards.sh")
@@ -178,6 +224,7 @@ func newPackageShardsUnixFixture(t *testing.T, shards, source string) (string, f
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/shardfixture\n\ngo 1.25\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "fixture_test.go"), []byte(source), 0o600))
 	t.Setenv("MSGVAULT_TEST_DB", "")
+	t.Setenv("TEST_PART", "") // CI sets this for the job that runs these tests.
 	return dir, func(t *testing.T) (string, error) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)

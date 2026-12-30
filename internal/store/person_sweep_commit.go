@@ -393,6 +393,13 @@ func (s *Store) applyPersonSweepWithAligner(
 			if briefErr != nil {
 				return briefErr
 			}
+			if slices.ContainsFunc(briefEvidence, func(item preparedBriefEvidence) bool {
+				return strings.HasPrefix(item.input.SourceVersion, briefEmailVersionPrefix)
+			}) {
+				if err := s.recordBriefEmailSupportTx(ctx, tx, brief.ID, brief.GenerationID, brief.GeneratedAt, nil); err != nil {
+					return err
+				}
+			}
 			result.Mutations.BriefVersion = brief.Version
 			result.Mutations.BriefEvidenceRowsInserted = len(briefIDs)
 			if err := personSweepApplyStage(ctx, "brief"); err != nil {
@@ -505,7 +512,7 @@ func validatePersonSweepApplyRequest(request peoplesweep.ApplyRequest) error {
 	coordinates := make([]personSweepBatchCoordinate, 0, len(request.Batches))
 	for _, batch := range request.Batches {
 		if batch.Ordinal < 0 || batch.ReservationID == "" || batch.InputHash == "" ||
-			!validPersonSweepCallCoordinate(batch.CallOrdinal, batch.Purpose) ||
+			!peoplesweep.ValidCallCoordinate(batch.CallOrdinal, batch.Purpose) ||
 			batch.Usage.InputTokens < 0 || batch.Usage.OutputTokens < 0 ||
 			batch.ActualCostMicroUSD < 0 || batch.Latency < 0 ||
 			batch.ProviderVersion != request.Generation.ProviderVersion ||
@@ -757,7 +764,7 @@ func (s *Store) reconcilePersonSweepSuccessBatchesTx(
 			batch.inputHash != completed.InputHash {
 			return 0, errors.New("apply person sweep completed batch is not the running reservation")
 		}
-		if batch.budgetFingerprint != personSweepBudgetFingerprint(request.Budget) {
+		if batch.budgetFingerprint != request.Budget.Fingerprint() {
 			return 0, errors.New("apply person sweep completed batch budget does not match its reservation")
 		}
 		actual := batch.reserved
@@ -791,10 +798,10 @@ func (s *Store) reconcilePersonSweepSuccessBatchesTx(
 			return 0, errors.New("apply person sweep batch lost running state")
 		}
 		if err := s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-			negatePersonSweepUsage(batch.reserved), actual); err != nil {
+			batch.reserved.Negate(), actual); err != nil {
 			return 0, err
 		}
-		actualTotal, err = addPersonSweepUsage(actualTotal, actual)
+		actualTotal, err = actualTotal.Add(actual)
 		if err != nil {
 			return 0, err
 		}
@@ -1001,6 +1008,7 @@ func preparePersonSweepBriefEvidence(
 	if aligner == nil {
 		return nil, errors.New("apply person sweep brief: archive evidence aligner is required")
 	}
+	ctx = request.Brief.EvidenceContext(ctx)
 	mandatory := make(map[string]bool)
 	for _, memory := range request.Brief.Boundary.EventMemory {
 		for _, ref := range memory.Sources {
@@ -1009,6 +1017,13 @@ func preparePersonSweepBriefEvidence(
 				return nil, err
 			}
 			mandatory[encoded] = true
+		}
+	}
+	// Never publish prose from email whose authentication changed while
+	// the provider was running, even for an ordinary (non-event) citation.
+	for _, input := range request.Brief.Evidence {
+		if strings.HasPrefix(input.SourceVersion, briefEmailVersionFamily) {
+			mandatory[input.SourceRef] = true
 		}
 	}
 	// A source can have multiple cited versions; every one must still align.
@@ -1121,7 +1136,7 @@ func (s *Store) failPersonSweepBriefBatchTx(
 	if !found {
 		return errors.New("apply person sweep brief batch is missing")
 	}
-	if batch.budgetFingerprint != personSweepBudgetFingerprint(request.Budget) {
+	if batch.budgetFingerprint != request.Budget.Fingerprint() {
 		return errors.New("apply person sweep brief batch budget does not match its reservation")
 	}
 	if batch.status != "reserved" && batch.status != personSweepBatchStatusRunning {
@@ -1149,5 +1164,5 @@ func (s *Store) failPersonSweepBriefBatchTx(
 		return errors.New("apply person sweep brief batch lost its reservation state")
 	}
 	return s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-		negatePersonSweepUsage(batch.reserved), actual)
+		batch.reserved.Negate(), actual)
 }

@@ -55,7 +55,7 @@ func DiscoverMailboxes(root string) ([]Mailbox, error) {
 		}
 		files := make([]string, 0)
 		for _, child := range children {
-			if child.IsDir() || !strings.EqualFold(filepath.Ext(child.Name()), ".eml") {
+			if child.IsDir() || strings.HasPrefix(child.Name(), "._") || !strings.EqualFold(filepath.Ext(child.Name()), ".eml") {
 				continue
 			}
 			childInfo, err := child.Info()

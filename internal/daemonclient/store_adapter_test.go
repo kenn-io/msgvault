@@ -667,7 +667,7 @@ func TestGetStatsRejectsEmptyGeneratedOKBody(t *testing.T) {
 	defer srv.Close()
 
 	s := newTestStore(srv, "key")
-	_, err := s.GetCLIStats(t.Context(), "", "")
+	_, err := s.GetCLIStats(t.Context(), "", "", 0)
 
 	require.Error(t, err, "empty 200 JSON body must fail")
 	assert.NotContains(t, err.Error(), "API error (200)", "empty success decode failures are not API errors")
@@ -734,18 +734,6 @@ func TestGeneratedAPIResponseErrorReturnsTransportErrorWithoutResponse(t *testin
 	err := APIResponseError(nil, transportErr)
 
 	require.ErrorIs(t, err, transportErr, "transport error")
-}
-
-func TestGeneratedAPIResponseErrorAcceptsOK(t *testing.T) {
-	resp := &generated.GetStatsResp{
-		StatusCode: http.StatusOK,
-		Body:       []byte(`{}`),
-		JSON200:    &generated.GetStatsResponse{},
-	}
-
-	err := APIResponseError(resp, nil)
-
-	require.NoError(t, err, "OK response")
 }
 
 func TestGeneratedResponseWrappersApplyStoreErrorMapping(t *testing.T) {
@@ -853,7 +841,7 @@ func TestGetCLIStats_Success(t *testing.T) {
 	defer srv.Close()
 
 	s := newTestStore(srv, "key")
-	stats, err := s.GetCLIStats(t.Context(), "", "Important")
+	stats, err := s.GetCLIStats(t.Context(), "", "Important", 0)
 	require.NoError(t, err, "GetCLIStats")
 
 	require.NotNil(t, stats.Stats, "Stats")
@@ -862,6 +850,16 @@ func TestGetCLIStats_Success(t *testing.T) {
 	assert.Equal(int64(2), stats.Stats.SourceCount, "SourceCount")
 	assert.Equal("Important", stats.ScopeLabel, "ScopeLabel")
 	assert.Equal(2, stats.ScopeSourceCount, "ScopeSourceCount")
+}
+
+func TestGetCLISearchRejectsUnsupportedRelevance(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/health", r.URL.Path)
+		writeJSONResponse(t, w, map[string]any{"status": "ok", "api_schema_version": "5.153.0"})
+	}))
+	defer srv.Close()
+	_, err := newTestStore(srv, "key").GetCLISearch(t.Context(), CLISearchRequest{Query: "plan", Sort: "relevance"})
+	require.ErrorContains(t, err, "5.154.0")
 }
 
 func TestGetCLISearch_Success(t *testing.T) {
@@ -1167,9 +1165,17 @@ func TestCLICollectionMutations(t *testing.T) {
 				http.Error(w, "bad create request", http.StatusBadRequest)
 				return
 			}
-			assert.Equal(collectionName, req.Name, "create name")
+			assert.Equal("..", req.Name, "create name")
 			assert.Equal([]string{"alice@example.com", "bob@example.com"}, req.Accounts, "create accounts")
-			_, _ = w.Write([]byte(`{"name":"Team/One","source_count":2}`))
+			_, _ = w.Write([]byte(`{"name":"..","source_count":2}`))
+		case r.Method == http.MethodPatch && r.RequestURI == "/api/v1/cli/collections":
+			var req CLICollectionRenameRequest
+			if !assert.NoError(json.NewDecoder(r.Body).Decode(&req), "decode rename request") {
+				http.Error(w, "bad rename request", http.StatusBadRequest)
+				return
+			}
+			assert.Equal(CLICollectionRenameRequest{Name: "..", NewName: collectionName}, req)
+			_, _ = w.Write([]byte(`{"name":"Team/One"}`))
 		case r.Method == http.MethodPatch && r.RequestURI == "/api/v1/cli/collections/Team%2FOne/sources":
 			var req CLICollectionSourcesRequest
 			if !assert.NoError(json.NewDecoder(r.Body).Decode(&req), "decode add request") {
@@ -1196,14 +1202,20 @@ func TestCLICollectionMutations(t *testing.T) {
 
 	s := newTestStore(srv, "key")
 	createResult, err := s.CreateCLICollection(t.Context(), CLICollectionCreateRequest{
-		Name:     collectionName,
+		Name:     "..",
 		Accounts: []string{"alice@example.com", "bob@example.com"},
 	})
 	require.NoError(
 		err, "CreateCLICollection")
 
-	assert.Equal(collectionName, createResult.Name, "create result name")
+	assert.Equal("..", createResult.Name, "create result name")
 	assert.Equal(2, createResult.SourceCount, "create source count")
+
+	renameResult, err := s.RenameCLICollection(t.Context(), CLICollectionRenameRequest{
+		Name: "..", NewName: collectionName,
+	})
+	require.NoError(err)
+	assert.Equal(collectionName, renameResult.Name)
 
 	addResult, err := s.AddCLICollectionSources(t.Context(), collectionName, CLICollectionSourcesRequest{
 		Accounts: []string{"alice@example.com"},
@@ -1520,6 +1532,7 @@ func TestGetCLIMessage_Success(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"id": 42,
+            "reply_to_message_id": 41,
             "related_message_id": 43,
 			"source_message_id": "remote-42",
 			"conversation_id": 7,
@@ -1543,6 +1556,7 @@ func TestGetCLIMessage_Success(t *testing.T) {
 
 	require.NotNil(t, msg, "message")
 	assert.Equal(int64(42), msg.ID, "ID")
+	assert.Equal(new(int64(41)), msg.ReplyToMessageID)
 	assert.Equal(new(int64(43)), msg.RelatedMessageID)
 	assert.Equal("remote-42", msg.SourceMessageID, "SourceMessageID")
 	assert.Empty(msg.RFC822MessageID, "older daemons may omit the RFC Message-ID")
@@ -1787,8 +1801,9 @@ func TestGetMessage_Success(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("/api/v1/messages/42", r.URL.Path, "path")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(generated.MessageDetail{
+		assert.NoError(json.NewEncoder(w).Encode(generated.MessageDetail{
 			ID:               42,
+			ReplyToMessageID: new(int64(41)),
 			RelatedMessageID: new(int64(43)),
 			Subject:          "Test Subject",
 			From:             "sender@example.com",
@@ -1800,7 +1815,7 @@ func TestGetMessage_Success(t *testing.T) {
 			Attachments: []generated.AttachmentInfo{
 				{Filename: "doc.pdf", MimeType: "application/pdf", SizeBytes: 1024},
 			},
-		})
+		}))
 	}))
 	defer srv.Close()
 
@@ -1810,8 +1825,10 @@ func TestGetMessage_Success(t *testing.T) {
 	require.NotNil(msg, "GetMessage returned nil")
 	assert.Equal("Test Subject", msg.Subject, "Subject")
 	assert.Equal("Hello, world!", msg.Body, "Body")
+	assert.Equal(new(int64(41)), msg.ReplyToMessageID)
 	assert.Equal(new(int64(43)), msg.RelatedMessageID)
-	assert.Equal(msg.RelatedMessageID, queryDetailFromAPIMessage(msg).RelatedMessageID)
+	assert.Equal(msg.ReplyToMessageID, queryDetailFromAPIMessage(msg, nil).ReplyToMessageID)
+	assert.Equal(msg.RelatedMessageID, queryDetailFromAPIMessage(msg, nil).RelatedMessageID)
 	require.Len(msg.Attachments, 1, "len(Attachments)")
 	assert.Equal("doc.pdf", msg.Attachments[0].Filename, "Attachments[0].Filename")
 }
@@ -1880,7 +1897,7 @@ func TestListMessages_ZeroLimit(t *testing.T) {
 			PageSize: 20,
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		assert.NoError(json.NewEncoder(w).Encode(resp))
 	}))
 	defer srv.Close()
 
@@ -1899,7 +1916,7 @@ func TestListMessages_NegativeLimit(t *testing.T) {
 		assert.Equal(t, "20", ps, "page_size should default to 20")
 		resp := generated.MessageListResponse{Total: 0, Page: 1, PageSize: 20}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		assert.NoError(t, json.NewEncoder(w).Encode(resp))
 	}))
 	defer srv.Close()
 
@@ -1964,7 +1981,7 @@ func TestSearchMessages_ZeroLimit(t *testing.T) {
 			PageSize: 20,
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		assert.NoError(json.NewEncoder(w).Encode(resp))
 	}))
 	defer srv.Close()
 
@@ -2043,7 +2060,7 @@ func TestListMessages_PageCalculation(t *testing.T) {
 				assert.Equal(t, tt.wantSize, ps, "page_size")
 				resp := generated.MessageListResponse{Total: 0, Page: 1, PageSize: 20}
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(resp)
+				assert.NoError(t, json.NewEncoder(w).Encode(resp))
 			}))
 			defer srv.Close()
 
@@ -2138,7 +2155,7 @@ func TestGetCLIHybridSearchAttachmentMetadataAvailability(t *testing.T) {
 	}
 }
 
-func TestRunCLICommandPreservesRecognizedStreamErrorCodes(t *testing.T) {
+func TestRunDraftPreservesRecognizedStreamErrorCodes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -2154,11 +2171,11 @@ func TestRunCLICommandPreservesRecognizedStreamErrorCodes(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			s := newGeneratedClientAdapterStore(t, func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal("/api/v1/cli/run", r.URL.Path)
+				assert.Equal("/api/v1/cli/draft", r.URL.Path)
 				w.Header().Set("Content-Type", "application/x-ndjson")
 				_, _ = fmt.Fprintf(w, `{"type":"error","error":%q}`+"\n", tc.eventErr)
 			})
-			err := s.RunCLICommand(t.Context(), CLIRunRequest{Args: []string{"draft-get", "d1"}}, nil)
+			err := s.RunDraft(t.Context(), apiprotocol.DraftRequest{Operation: "draft-get", DraftID: "d1"}, nil)
 			require.Error(err)
 			cliErr, ok := errors.AsType[*CLIRunError](err)
 			require.True(ok)
@@ -2182,4 +2199,20 @@ func TestOpenCLIAttachmentNotFoundKind(t *testing.T) {
 	require.Error(err)
 	assert.Equal(opserr.KindNotFound, opserr.KindOf(err))
 	assert.Contains(err.Error(), hash)
+}
+
+func TestRunCLICommandProvesOwnershipWhenChoosingProgram(t *testing.T) {
+	var tokens []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokens = append(tokens, r.Header.Get(apiprotocol.DaemonRuntimeTokenHeader))
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write([]byte(`{"type":"complete"}` + "\n"))
+	}))
+	t.Cleanup(srv.Close)
+	st, err := New(Config{URL: srv.URL, AllowInsecure: true, HTTPClient: srv.Client(), LocalDaemonToken: "runtime-secret"})
+	require.NoError(t, err)
+	for _, args := range [][]string{{"add-inline", "--cli-path=inline"}, {"sync-inline"}} {
+		require.NoError(t, st.RunCLICommand(t.Context(), CLIRunRequest{Args: args}, nil))
+	}
+	assert.Equal(t, []string{"runtime-secret", ""}, tokens, "the token goes only with a request that needs it")
 }

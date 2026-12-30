@@ -82,6 +82,24 @@ func (s *Store) recordEmailHeadersContext(
 	})
 }
 
+// EmailReplyMetadata builds metadata for a new email without an existing row.
+func EmailReplyMetadata(inReplyTo string) (sql.NullString, error) {
+	return EmailThreadMetadata(inReplyTo, "")
+}
+
+// EmailThreadMetadata includes the durable thread key for new PST mail.
+func EmailThreadMetadata(inReplyTo, threadKey string) (sql.NullString, error) {
+	inReplyTo, threadKey = mime.NormalizeMessageID(inReplyTo), mime.NormalizeMessageID(threadKey)
+	if inReplyTo == "" && threadKey == "" {
+		return sql.NullString{}, nil
+	}
+	encoded, _, err := mergeEmailHeaderMetadata(sql.NullString{}, inReplyTo, threadKey)
+	if err != nil {
+		return sql.NullString{}, err
+	}
+	return sql.NullString{String: encoded, Valid: true}, nil
+}
+
 // mergeEmailHeaderMetadata adds header facts that metadata does not already
 // hold. A thread key is dropped when the stored parent differs from inReplyTo,
 // because the key would then describe a different reply chain.
@@ -175,11 +193,15 @@ func (s *Store) ResolveEmailReplyParentsContext(ctx context.Context, sourceID, a
 }
 
 func (s *Store) unresolvedEmailReplyPage(ctx context.Context, sourceID, afterID int64) ([]int64, error) {
+	batchSize := emailReplyBatchSize
+	if s.emailReplyBatchSizeOverride > 0 {
+		batchSize = s.emailReplyBatchSizeOverride
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM messages
   WHERE source_id = ? AND message_type = 'email' AND id > ?
    AND reply_to_message_id IS NULL AND deleted_at IS NULL
    AND CAST(metadata AS TEXT) LIKE '%"email_in_reply_to"%'
-  ORDER BY id LIMIT ?`, sourceID, afterID, emailReplyBatchSize)
+  ORDER BY id LIMIT ?`, sourceID, afterID, batchSize)
 	if err != nil {
 		return nil, fmt.Errorf("list email replies: %w", err)
 	}

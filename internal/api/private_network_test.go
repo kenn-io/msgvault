@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -19,7 +20,7 @@ func TestPrivateNetworkKataAPIPaths(t *testing.T) {
 	cfg.Integrations.Kata = config.TaskIntegrationConfig{Enabled: true, Endpoint: "http://kata:7777", TrustPrivateNetwork: true}
 	// No key means authentication_required before dialing. An omitted flag
 	// instead fails endpoint validation, so this covers both production paths.
-	_, err := connectKata(t.Context(), cfg.Integrations.Kata)
+	_, err := directory.ConnectKata(t.Context(), cfg.Integrations.Kata)
 	requirements.ErrorIs(err, taskclient.ErrAuthenticationRequired)
 	s := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger()})
 	response := httptest.NewRecorder()

@@ -36,8 +36,8 @@ func testInvocationWithConfig(cfg *config.Config) *invocation {
 func testLoggerValue() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func testInvocationContext(ctx context.Context, cfg *config.Config, options invocationOptions) context.Context {
-	state := newInvocation()
-	state.cfg = cfg
+	// A stalled CI output pipe must not block daemon requests through logging.
+	state := testInvocationWithConfig(cfg)
 	state.options = options
 	return withInvocation(ctx, state)
 }
@@ -91,6 +91,28 @@ func TestInvocationIsolation(t *testing.T) {
 	require.Len(homes, 2)
 	assert.Equal(explicitHome, homes[0])
 	assert.Equal(defaultHome, homes[1])
+}
+
+func TestInvocationReleasesCommandContextAndLogger(t *testing.T) {
+	previous := slog.Default()
+	root := newRootCommand()
+	root.SetErr(io.Discard)
+	var commandDone <-chan struct{}
+	root.AddCommand(&cobra.Command{Use: "probe", RunE: func(cmd *cobra.Command, _ []string) error {
+		commandDone = cmd.Context().Done()
+		require.NoError(t, cmd.Context().Err())
+		assert.Same(t, invocationFromCommand(cmd).logger, slog.Default())
+		return errors.New("probe failed")
+	}})
+	root.SetArgs([]string{"--home", t.TempDir(), "--no-log-file", "probe"})
+	require.ErrorContains(t, executeRootContext(t.Context(), root), "probe failed")
+	select {
+	case <-commandDone:
+	default:
+		require.FailNow(t, "command context is still active after exit")
+	}
+	require.NoError(t, t.Context().Err())
+	assert.Same(t, previous, slog.Default())
 }
 
 func TestInvocationRepeatedExecution(t *testing.T) {
@@ -341,11 +363,20 @@ func TestInvocationMCPStatusOptions(t *testing.T) {
 	root := rootCmd
 	root.SetErr(io.Discard)
 	root.SetOut(io.Discard)
+	t.Cleanup(func() {
+		// A --json left set changes "mcp status" output in later tests.
+		command, _, err := root.Find([]string{"mcp", "status"})
+		require.NoError(err)
+		jsonFlag := command.Flags().Lookup(flagJSON)
+		require.NoError(jsonFlag.Value.Set("false"))
+		jsonFlag.Changed = false
+	})
 	status := func(args ...string) mcpdiscovery.Endpoint {
 		var output bytes.Buffer
 		root.SetOut(&output)
 		root.SetArgs(args)
 		require.NoError(executeRootContext(t.Context(), root))
+		assert.Nil(invocationFromContext(root.Context()).cfg)
 		var endpoints []mcpdiscovery.Endpoint
 		require.NoError(json.Unmarshal(output.Bytes(), &endpoints))
 		require.Len(endpoints, 1)

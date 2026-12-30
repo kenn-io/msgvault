@@ -22,6 +22,7 @@ export interface PeopleInferenceProfileSetting {
   selected: boolean;
   source_since: string;
   source_until?: string;
+  supplier_label?: string;
   training_posture: string;
   [key: string]: unknown;
 }

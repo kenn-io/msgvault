@@ -156,7 +156,8 @@ func (s *Store) SaveCommitmentReads(ctx context.Context, reads []peoplesweep.Com
 	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
 		for _, read := range reads {
 			var body sql.NullString
-			err := tx.QueryRowContext(ctx, `SELECT body_text FROM message_bodies WHERE message_id = ?`, read.MessageID).Scan(&body)
+			// The lock makes a concurrent edit wait, and its trigger then removes this row.
+			err := tx.QueryRowContext(ctx, `SELECT body_text FROM message_bodies WHERE message_id = ?`+s.dialect.SelectForUpdate(), read.MessageID).Scan(&body)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
@@ -250,24 +251,24 @@ func (s *Store) ReserveCommitmentBudget(ctx context.Context, r peoplesweep.Commi
 		if err != nil {
 			return err
 		}
-		if run, err = addPersonSweepUsage(run, r.RunUsage); err != nil {
+		if run, err = run.Add(r.RunUsage); err != nil {
 			return err
 		}
 		person, err := personSweepBudgetUsageTx(ctx, tx, usage+` AND a.person_id = ?`, r.RunID, r.PersonID)
 		if err != nil {
 			return err
 		}
-		if person, err = addPersonSweepUsage(person, r.PersonUsage); err != nil {
+		if person, err = person.Add(r.PersonUsage); err != nil {
 			return err
 		}
 		// One call too large for a person's share must not look like a spent run.
 		shared := r.Budget
 		shared.MaxRequestsPerPerson = math.MaxInt
 		shared.MaxInputTokensPerPerson, shared.MaxOutputTokensPerPerson = math.MaxInt64, math.MaxInt64
-		if err := enforcePersonSweepBudget(peoplesweep.Usage{}, run, day, r.Estimate, shared); err != nil {
+		if err := shared.CheckReservation(peoplesweep.Usage{}, run, day, r.Estimate); err != nil {
 			return err
 		}
-		if enforcePersonSweepBudget(person, run, day, r.Estimate, r.Budget) != nil {
+		if r.Budget.CheckReservation(person, run, day, r.Estimate) != nil {
 			return peoplesweep.ErrPersonBudgetExceeded
 		}
 		return s.adjustPersonSweepDailyUsage(ctx, tx, r.UTCDate, r.Estimate, peoplesweep.Usage{})
@@ -281,6 +282,6 @@ func (s *Store) ReserveCommitmentBudget(ctx context.Context, r peoplesweep.Commi
 // SettleCommitmentBudget replaces a reservation with what the call used.
 func (s *Store) SettleCommitmentBudget(ctx context.Context, utcDate string, reserved, actual peoplesweep.Usage) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		return s.adjustPersonSweepDailyUsage(ctx, tx, utcDate, negatePersonSweepUsage(reserved), actual)
+		return s.adjustPersonSweepDailyUsage(ctx, tx, utcDate, reserved.Negate(), actual)
 	})
 }

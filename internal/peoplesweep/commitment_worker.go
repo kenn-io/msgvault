@@ -229,10 +229,10 @@ func (p *commitmentPass) call(ctx context.Context, personID int64, sources []Com
 	if err := p.Commitments.SettleCommitmentBudget(settleCtx, day, estimate, actual); err != nil {
 		return nil, errors.Join(runErr, err)
 	}
-	if p.usage, err = addUsage(p.usage, actual); err != nil {
+	if p.usage, err = p.usage.Add(actual); err != nil {
 		return nil, err
 	}
-	if p.person, err = addUsage(p.person, actual); err != nil {
+	if p.person, err = p.person.Add(actual); err != nil {
 		return nil, err
 	}
 	if runErr != nil {

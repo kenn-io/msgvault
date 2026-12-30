@@ -12,10 +12,12 @@ import (
 
 // ProjectPersonEnvelope merges one semantic snapshot into an envelope and
 // returns a complete prepared vCard 4 value. The caller commits it with the
-// snapshot fingerprint through the store's revision-qualified API.
+// snapshot fingerprint through the store's revision-qualified API. version
+// selects the spelling of derived chat handles and defaults to vCard 4.
 func ProjectPersonEnvelope(
 	snapshot store.PersonVCardSnapshot,
 	envelope vcard.ResourceEnvelope,
+	version ...vcard.Version,
 ) (vcard.ResourceEnvelope, error) {
 	// Canonicalize an imported legacy envelope before anything reads its
 	// tree. Canonicalization can synthesize occurrences — a derived FN for a
@@ -29,7 +31,7 @@ func ProjectPersonEnvelope(
 		}
 		envelope = canonical
 	}
-	desired, retained, err := projectPersonProperties(snapshot)
+	desired, retained, err := projectPersonProperties(snapshot, version...)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
 	}
@@ -121,7 +123,7 @@ func mergeProjectedProperties(
 		return vcard.ResourceEnvelope{}, err
 	}
 	stale := staleMappedOccurrences(envelope, bindings, retainedOwners)
-	bindings = dropRedundantFullName(envelope.PropertyTree, bindings, stale)
+	bindings = dropRedundantAppends(envelope.PropertyTree, bindings, stale)
 	edits, err := projectedEdits(envelope, bindings)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
@@ -273,12 +275,10 @@ func staleMappedOccurrences(
 	return stale
 }
 
-// dropRedundantFullName removes the derived FN when the card keeps a
-// non-empty FN of its own that no projected owner claims and that is not
-// about to be retired: the mandatory FN is then the imported one, and deriving
-// another would render two. A derived FN the projection already owns is bound
-// through its persisted mapping and is updated in place instead.
-func dropRedundantFullName(
+// dropRedundantAppends leaves an existing FN or matching chat profile
+// unowned when it can stand in for a derived property. Stale occurrences
+// cannot stand in because the merge will delete them.
+func dropRedundantAppends(
 	tree []vcard.PropertyOccurrence, bindings []projectedBinding,
 	stale []vcard.PropertyIdentity,
 ) []projectedBinding {
@@ -288,13 +288,25 @@ func dropRedundantFullName(
 	}
 	kept := make([]projectedBinding, 0, len(bindings))
 	for _, binding := range bindings {
-		if binding.property.FullNameFallback && binding.appended() &&
-			hasUnclaimedFullName(tree, taken) {
+		if binding.appended() && redundantAppend(binding, tree, taken) {
 			continue
 		}
 		kept = append(kept, binding)
 	}
 	return kept
+}
+
+func redundantAppend(binding projectedBinding, tree []vcard.PropertyOccurrence, taken map[string]struct{}) bool {
+	if binding.property.FullNameFallback {
+		return hasUnclaimedFullName(tree, taken)
+	}
+	if binding.property.Owner.Table != ownerChatHandle.table {
+		return false
+	}
+	return slices.ContainsFunc(tree, func(occurrence vcard.PropertyOccurrence) bool {
+		_, used := taken[occurrence.Identity.Key()]
+		return !used && vcard.SameChatProfile(binding.property.Property, occurrence.Property)
+	})
 }
 
 func hasUnclaimedFullName(tree []vcard.PropertyOccurrence, taken map[string]struct{}) bool {
@@ -330,7 +342,10 @@ func projectedEdits(
 				return nil, err
 			}
 			original := occurrences[binding.identity.Key()].Property
-			property = withCarriedParameters(identified, original, binding.property.CarriedParameters)
+			if binding.property.Owner.Table == ownerChatHandle.table && vcard.SameChatProfile(identified, original) {
+				continue
+			}
+			property = binding.property.withCarriedParameters(identified, original)
 		}
 		edits = append(edits, vcard.PropertyEdit{
 			Identity: binding.identity, Property: property,
@@ -370,12 +385,28 @@ func withoutUsedPropID(property vcard.Property, used map[string]struct{}) vcard.
 	return property
 }
 
-func withCarriedParameters(property, original vcard.Property, names []string) vcard.Property {
-	for _, name := range names {
+func (p *projectedProperty) withCarriedParameters(property, original vcard.Property) vcard.Property {
+	for _, name := range p.CarriedParameters {
 		if len(property.ParametersNamed(name)) > 0 {
 			continue
 		}
 		property.Parameters = append(property.Parameters, original.ParametersNamed(name)...)
+	}
+	return p.preservePhoneText(property, original)
+}
+
+func (p *projectedProperty) preservePhoneText(property, original vcard.Property) vcard.Property {
+	if p.ImportedPhoneText == "" {
+		return property
+	}
+	// Explicit text was decoded on import. Legacy escape cleanup would
+	// remove a literal backslash before a comma or semicolon.
+	for _, param := range original.ParametersNamed("VALUE") {
+		if len(param.Values) > 0 && strings.EqualFold(param.Values[0].Decoded, "text") {
+			if value, err := vcard.UnescapeText(original.RawValue); err == nil && value == p.ImportedPhoneText {
+				property.RawValue = original.RawValue
+			}
+		}
 	}
 	return property
 }

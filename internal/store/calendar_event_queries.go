@@ -10,32 +10,33 @@ import (
 	"slices"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
-	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
-var ErrQueryTooBroad = errors.New("calendar query is too broad")
+const (
+	calendarSeriesCap    = 2000
+	calendarExceptionCap = 20000
+)
 
-type CalendarEventRow struct {
-	MessageID, SourceID int64
-	SubjectOriginID     int64
-	Subject             string
-	CalendarID          string
-	DeletedFromSource   bool
-	Event               calevent.Event
-}
-
-const maxCalendarSeries = 2000
-const maxCalendarExceptions = 20000
-const calendarCandidateMargin = 28 * time.Hour
+var (
+	maxCalendarSeries     = calendarSeriesCap
+	maxCalendarExceptions = calendarExceptionCap
+)
 
 var calendarEventSelect = `SELECT e.message_id, m.source_id, COALESCE(m.subject, ''),
- m.deleted_from_source_at IS NOT NULL,
+ m.deleted_from_source_at IS NOT NULL, ` + calendarEmailInvite + `,
  e.ical_uid, e.provider_event_id, e.series_provider_id, e.kind, e.original_start_at, e.original_start_date,
  e.status, e.all_day, e.start_at, e.end_at, e.start_date, e.end_date,
- e.event_time_zone, e.calendar_time_zone, e.recurrence_json
+ e.event_time_zone, e.calendar_time_zone, e.recurrence_json, m.metadata
  ` + calendarEventFrom
+
+// Anyone can email an invitation, so emailed series yield to synced calendars
+// when a window holds too many.
+var calendarEmailInvite = calevent.EmailInviteSQL("m.message_type", "(SELECT src.source_type FROM sources src WHERE src.id = m.source_id)",
+	"EXISTS (SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id)")
 
 var calendarEventFrom = `FROM calendar_events e JOIN messages m ON m.id = e.message_id
  WHERE m.deleted_at IS NULL
@@ -59,7 +60,7 @@ func calendarEventVisibilityExcluding(event, message, exclusion string) string {
    OR other.message_id < %[1]s.message_id)))`, event, message, exclusion)
 }
 
-func queryCalendarEventRowsWithinBudget(ctx context.Context, r SQLReader, predicate string, args []any, budget int) ([]CalendarEventRow, error) {
+func queryCalendarEventRowsWithinBudget(ctx context.Context, r SQLReader, predicate string, args []any, budget int) ([]calendarwindow.Row, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -76,12 +77,12 @@ func queryCalendarEventRowsWithinBudget(ctx context.Context, r SQLReader, predic
 		return nil, fmt.Errorf("probe calendar event breadth: %w", err)
 	}
 	if count > budget {
-		return nil, fmt.Errorf("%w; narrow the window", ErrQueryTooBroad)
+		return nil, fmt.Errorf("%w; narrow the window", calendarwindow.ErrQueryTooBroad)
 	}
 	return queryCalendarEventRows(ctx, r, predicate, args, budget+1)
 }
 
-func queryCalendarEventRows(ctx context.Context, r SQLReader, predicate string, args []any, limit int) ([]CalendarEventRow, error) {
+func queryCalendarEventRows(ctx context.Context, r SQLReader, predicate string, args []any, limit int) ([]calendarwindow.Row, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -95,21 +96,22 @@ func queryCalendarEventRows(ctx context.Context, r SQLReader, predicate string, 
 		return nil, fmt.Errorf("query calendar events: %w", err)
 	}
 	defer func() { _ = result.Close() }()
-	var out []CalendarEventRow
+	var out []calendarwindow.Row
 	for result.Next() {
-		var row CalendarEventRow
+		var row calendarwindow.Row
 		e := &row.Event
 		var original, start, end nullableTimestamp
 		var originalDate, recurrence string
-		var uid sql.NullString
-		err := result.Scan(&row.MessageID, &row.SourceID, &row.Subject, &row.DeletedFromSource,
+		var uid, metadata sql.NullString
+		err := result.Scan(&row.MessageID, &row.SourceID, &row.Subject, &row.DeletedFromSource, &row.EmailInvite,
 			&uid, &e.ProviderEventID, &e.SeriesProviderID, &e.Kind, &original, &originalDate, &e.Status, &e.AllDay,
-			&start, &end, &e.StartDate, &e.EndDate, &e.EventTimeZone, &e.CalendarTimeZone, &recurrence)
+			&start, &end, &e.StartDate, &e.EndDate, &e.EventTimeZone, &e.CalendarTimeZone, &recurrence, &metadata)
 		if err != nil {
 			_ = result.Close()
 			return nil, fmt.Errorf("scan calendar event: %w", err)
 		}
 		e.ICalUID = uid.String
+		row.EventType = calendarEventType(metadata.String)
 		if originalDate != "" {
 			e.Original = &calrecur.Identity{Date: originalDate, AllDay: true}
 		} else if original.Valid {
@@ -142,7 +144,19 @@ func queryCalendarEventRows(ctx context.Context, r SQLReader, predicate string, 
 	return out, nil
 }
 
-func loadCalendarAttendees(ctx context.Context, r SQLReader, events []CalendarEventRow) error {
+// calendarEventType reads Google's event type from calendar event metadata.
+// Missing or unreadable metadata has none.
+func calendarEventType(metadata string) string {
+	var event struct {
+		EventType string `json:"event_type"`
+	}
+	if err := json.Unmarshal([]byte(metadata), &event); err != nil {
+		return ""
+	}
+	return event.EventType
+}
+
+func loadCalendarAttendees(ctx context.Context, r SQLReader, events []calendarwindow.Row) error {
 	byID := make(map[int64]int, len(events))
 	for i, event := range events {
 		byID[event.MessageID] = i
@@ -178,37 +192,39 @@ func loadCalendarAttendees(ctx context.Context, r SQLReader, events []CalendarEv
 	return nil
 }
 
-func calendarEventRowsInWindow(ctx context.Context, r SQLReader, dialect Dialect, from, to time.Time) ([]CalendarEventRow, error) {
+// calendarEventRowsInWindow returns the window's events. When emailed series
+// were left out to stay within the series cap, omitted is the newest of them.
+func calendarEventRowsInWindow(ctx context.Context, r SQLReader, dialect Dialect, from, to time.Time) (events []calendarwindow.Row, omitted int64, err error) {
 	// Empty calendars need no window queries.
 	var hasEvents bool
 	if err := r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM calendar_events)`).Scan(&hasEvents); err != nil {
-		return nil, fmt.Errorf("check for calendar events: %w", err)
+		return nil, 0, fmt.Errorf("check for calendar events: %w", err)
 	}
 	if !hasEvents {
-		return nil, nil
+		return nil, 0, nil
 	}
-	lower, upper := from.UTC().Add(-calendarCandidateMargin), to.UTC().Add(calendarCandidateMargin)
+	lower, upper := from.UTC().Add(-calendarwindow.CandidateMargin), to.UTC().Add(calendarwindow.CandidateMargin)
 	// RDATE can precede DTSTART by any amount. Retain those masters for exact
 	// expansion rather than treating their stored start as the earliest instance.
 	// A cancelled series, or one deleted at the source, keeps only its archived
 	// exceptions, so it never counts toward the series cap.
-	masters, err := queryCalendarSeriesWithinBudget(ctx, r, `e.kind = 'series' AND m.deleted_from_source_at IS NULL AND e.status <> 'cancelled' AND (e.start_at IS NULL OR e.start_at < ? OR e.recurrence_json LIKE '%RDATE%') AND (e.recurrence_end_at IS NULL OR e.recurrence_end_at >= ?)`, []any{upper, lower})
+	masters, omitted, err := queryCalendarMastersPreferringSynced(ctx, r, `e.kind = 'series' AND m.deleted_from_source_at IS NULL AND e.status <> 'cancelled' AND (e.start_at IS NULL OR e.start_at < ? OR e.recurrence_json LIKE '%RDATE%') AND (e.recurrence_end_at IS NULL OR e.recurrence_end_at >= ?)`, []any{upper, lower})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// Standalones count toward the request budget; cap them before materializing
 	// more candidates than any occurrence reader could consider. Unknown bounds
 	// remain candidates so the reader can report them.
 	singles, err := queryCalendarEventRowsWithinBudget(ctx, r, `e.kind = 'single' AND ((e.start_at < ? AND e.end_at >= ?) OR (e.status <> 'cancelled' AND (e.start_at IS NULL OR e.end_at IS NULL)))`, []any{upper, lower}, calrecur.RequestReadBudget)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	exceptions, err := queryCalendarExceptionsInWindow(ctx, r, dialect, lower, upper)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	byID := make(map[int64]CalendarEventRow, len(masters)+len(singles)+len(exceptions))
-	for _, rows := range [][]CalendarEventRow{masters, singles, exceptions} {
+	byID := make(map[int64]calendarwindow.Row, len(masters)+len(singles)+len(exceptions))
+	for _, rows := range [][]calendarwindow.Row{masters, singles, exceptions} {
 		for _, row := range rows {
 			byID[row.MessageID] = row
 		}
@@ -237,43 +253,89 @@ func calendarEventRowsInWindow(ctx context.Context, r SQLReader, dialect Dialect
    AND x.series_provider_id = e.provider_event_id AND mx.source_id = m.source_id)`
 		parents, err := queryCalendarSeriesWithinBudget(ctx, r, predicate, append(seriesIDs, ids...))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for _, row := range parents {
 			if _, exists := byID[row.MessageID]; !exists {
-				byID[row.MessageID] = row
 				// A cancelled or source-deleted parent only places its archived
 				// exceptions.
-				if row.Event.Kind == calendarSeriesKind && !row.DeletedFromSource && row.Event.Status != calendarCancelledStatus {
+				if row.Event.Kind == calendarwindow.SeriesKind && !row.DeletedFromSource && row.Event.Status != calendarwindow.CancelledStatus {
+					if seriesCount == maxCalendarSeries {
+						if row.EmailInvite {
+							omitted = max(omitted, row.MessageID)
+							continue
+						}
+						// A synced series takes the place of the oldest emailed one.
+						oldest := oldestEmailedSeries(byID)
+						if oldest == 0 {
+							return nil, 0, calendarSeriesLimitError()
+						}
+						delete(byID, oldest)
+						omitted = max(omitted, oldest)
+						seriesCount--
+					}
 					seriesCount++
 				}
-				if seriesCount > maxCalendarSeries {
-					return nil, calendarSeriesLimitError()
-				}
+				byID[row.MessageID] = row
 			}
 		}
 	}
-	out := make([]CalendarEventRow, 0, len(byID))
+	out := make([]calendarwindow.Row, 0, len(byID))
 	for _, row := range byID {
 		out = append(out, row)
 	}
-	slices.SortFunc(out, func(a, b CalendarEventRow) int { return cmp.Compare(a.MessageID, b.MessageID) })
-	return out, nil
+	slices.SortFunc(out, func(a, b calendarwindow.Row) int { return cmp.Compare(a.MessageID, b.MessageID) })
+	return out, omitted, nil
+}
+
+// oldestEmailedSeries returns the message ID of the oldest emailed series that
+// counts toward the series cap, or 0.
+func oldestEmailedSeries(rows map[int64]calendarwindow.Row) int64 {
+	oldest := int64(0)
+	for id, row := range rows {
+		if row.EmailInvite && row.Event.Kind == calendarwindow.SeriesKind && !row.DeletedFromSource &&
+			row.Event.Status != calendarwindow.CancelledStatus && (oldest == 0 || id < oldest) {
+			oldest = id
+		}
+	}
+	return oldest
+}
+
+// queryCalendarMastersPreferringSynced keeps every synced series and fills the
+// rest of the cap with the newest emailed ones.
+func queryCalendarMastersPreferringSynced(ctx context.Context, r SQLReader, predicate string, args []any) ([]calendarwindow.Row, int64, error) {
+	rows, err := queryCalendarSeriesWithinBudget(ctx, r, predicate, args)
+	if !errors.Is(err, calendarwindow.ErrQueryTooBroad) {
+		return rows, 0, err
+	}
+	synced, err := queryCalendarSeriesWithinBudget(ctx, r, predicate+" AND NOT "+calendarEmailInvite, args)
+	if err != nil {
+		return nil, 0, err
+	}
+	predicate += " AND " + calendarEmailInvite
+	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
+	omittedArgs := append(append(slices.Clone(args), scopeArgs...), maxCalendarSeries-len(synced))
+	var omitted int64
+	if err := r.QueryRowContext(ctx, `SELECT e.message_id `+calendarEventFrom+"("+predicate+")"+scope+` ORDER BY e.message_id DESC LIMIT 1 OFFSET ?`, omittedArgs...).Scan(&omitted); err != nil {
+		return nil, 0, fmt.Errorf("find newest emailed calendar series: %w", err)
+	}
+	emailed, err := queryCalendarSeriesWithinBudget(ctx, r, predicate+" AND e.message_id > ?", append(slices.Clone(args), omitted))
+	return append(synced, emailed...), omitted, err
 }
 
 func calendarSeriesLimitError() error {
-	return fmt.Errorf("%w: more than %d recurring series overlap the window; a narrower window will not reduce open-ended series", ErrQueryTooBroad, maxCalendarSeries)
+	return fmt.Errorf("%w: more than %d recurring series overlap the window; a narrower window will not reduce open-ended series", calendarwindow.ErrQueryTooBroad, maxCalendarSeries)
 }
 
-func queryCalendarSeriesWithinBudget(ctx context.Context, r SQLReader, predicate string, args []any) ([]CalendarEventRow, error) {
+func queryCalendarSeriesWithinBudget(ctx context.Context, r SQLReader, predicate string, args []any) ([]calendarwindow.Row, error) {
 	rows, err := queryCalendarEventRowsWithinBudget(ctx, r, predicate, args, maxCalendarSeries)
-	if errors.Is(err, ErrQueryTooBroad) {
+	if errors.Is(err, calendarwindow.ErrQueryTooBroad) {
 		return nil, calendarSeriesLimitError()
 	}
 	return rows, err
 }
 
-func queryCalendarExceptionsInWindow(ctx context.Context, r SQLReader, dialect Dialect, lower, upper time.Time) ([]CalendarEventRow, error) {
+func queryCalendarExceptionsInWindow(ctx context.Context, r SQLReader, dialect Dialect, lower, upper time.Time) ([]calendarwindow.Row, error) {
 	predicate, args := calendarExceptionWindow(dialect, lower, upper)
 	return queryCalendarEventRowsWithinBudget(ctx, r, predicate, args, maxCalendarExceptions)
 }
@@ -288,7 +350,11 @@ func calendarExceptionWindow(dialect Dialect, lower, upper time.Time) (string, [
 	dateEnd := `julianday(e.original_start_date) + (julianday(p.end_date) - julianday(p.start_date)) >= julianday(?)`
 	if dialect.DriverName() == postgresDriverName {
 		timedEnd = `e.original_start_at + (p.end_at - p.start_at) >= ?`
-		dateEnd = `NULLIF(e.original_start_date, '')::date + (NULLIF(p.end_date, '')::date - NULLIF(p.start_date, '')::date) >= ?::date`
+		// Rows archived by earlier versions can hold year 0, which has no date.
+		date := func(column string) string {
+			return `(CASE WHEN ` + column + ` >= '0001-01-01' THEN ` + column + `::date END)`
+		}
+		dateEnd = date("e.original_start_date") + ` + (` + date("p.end_date") + ` - ` + date("p.start_date") + `) >= ?::date`
 	}
 	predicate := `e.kind = 'exception' AND ((e.recurrence_json LIKE '%RECURRENCE-ID;RANGE=THISANDFUTURE:%' AND EXISTS (
     SELECT 1 FROM calendar_events p JOIN messages pm ON pm.id = p.message_id
@@ -314,66 +380,22 @@ func calendarExceptionWindow(dialect Dialect, lower, upper time.Time) (string, [
 	}
 }
 
-// Only sparse cancellations inherit omitted details from the master.
-func inheritCalendarCancellation(ctx context.Context, r *loggedDB, row, master CalendarEventRow) (CalendarEventRow, error) {
+func (s *Store) calendarCancellationFields(ctx context.Context, messageID int64) (map[string]any, error) {
 	var stored []byte
 	var compression, format sql.NullString
-	if err := r.QueryRowContext(ctx, `SELECT raw_data, compression, raw_format FROM message_raw WHERE message_id = ?`, row.MessageID).Scan(&stored, &compression, &format); err != nil {
-		return row, fmt.Errorf("read cancellation evidence: %w", err)
+	if err := s.db.QueryRowContext(ctx, `SELECT raw_data, compression, raw_format FROM message_raw WHERE message_id = ?`, messageID).Scan(&stored, &compression, &format); err != nil {
+		return nil, fmt.Errorf("read cancellation evidence: %w", err)
 	}
 	if format.String == rawFormatICS {
-		return inheritSparseCalendarCancellation(row, master, nil), nil
+		return map[string]any{}, nil
 	}
-	raw, _, err := decodeMessageRawBounded(stored, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
+	raw, _, err := rawmessage.DecodeBounded(stored, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
 	if err != nil {
-		return row, err
+		return nil, err
 	}
 	var fields map[string]any
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return row, fmt.Errorf("decode cancellation evidence: %w", err)
+		return nil, fmt.Errorf("decode cancellation evidence: %w", err)
 	}
-	if fields["start"] != nil || fields["end"] != nil {
-		return row, nil
-	}
-	return inheritSparseCalendarCancellation(row, master, fields), nil
-}
-
-func inheritSparseCalendarCancellation(row, master CalendarEventRow, fields map[string]any) CalendarEventRow {
-	if _, supplied := fields["summary"]; !supplied {
-		row.Subject = master.Subject
-		row.SubjectOriginID = master.MessageID
-	}
-	row.Event.Attendees = inheritSparseCalendarAttendees(row.Event.Attendees, master.Event.Attendees, fields)
-	return row
-}
-
-func inheritSparseCalendarAttendees(own, master []calevent.Attendee, fields map[string]any) []calevent.Attendee {
-	attendees := master
-	if _, supplied := fields["attendees"]; supplied {
-		attendees = own
-	}
-	organizers := master
-	if _, supplied := fields["organizer"]; supplied || slices.ContainsFunc(own, func(a calevent.Attendee) bool { return a.Role == "organizer" }) {
-		organizers = own
-	}
-	attendees = slices.Clone(attendees)
-	for _, a := range organizers {
-		if a.Role != "organizer" {
-			continue
-		}
-		email := gcalmodel.NormalizeParticipantEmail(a.Email)
-		i := slices.IndexFunc(attendees, func(guest calevent.Attendee) bool {
-			return email != "" && gcalmodel.NormalizeParticipantEmail(guest.Email) == email
-		})
-		if i >= 0 {
-			attendees[i].Role = "organizer"
-		} else {
-			attendees = append(attendees, a)
-		}
-	}
-	return slices.DeleteFunc(attendees, func(a calevent.Attendee) bool {
-		return a.Role == "organizer" && !slices.ContainsFunc(organizers, func(organizer calevent.Attendee) bool {
-			return organizer.Role == "organizer" && gcalmodel.NormalizeParticipantEmail(organizer.Email) == gcalmodel.NormalizeParticipantEmail(a.Email)
-		})
-	})
+	return fields, nil
 }

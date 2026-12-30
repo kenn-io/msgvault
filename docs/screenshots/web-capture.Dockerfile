@@ -27,3 +27,5 @@ RUN ln -s /usr/local/bin/bun /usr/local/bin/bunx
 
 ENV PATH=/usr/local/go/bin:$PATH \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+# pwuser in the Playwright image
+USER 1001:1001

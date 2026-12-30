@@ -28,7 +28,7 @@ func TestPersonMatchBlockingSeedsMissingEmailPairOnlyOnce(t *testing.T) {
 			item.participantID, item.sourceID, store.ProvenanceArchiveObservation)
 		require.NoError(err)
 	}
-	seedFullObservationTestSupport(t, st)
+	storetest.SeedFullObservationSupport(t, st)
 	created, err := st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 2)
 	require.NoError(err)
 	assert.Equal(1, created)
@@ -47,7 +47,7 @@ func TestPersonMatchBlockingSeedsMissingEmailPairOnlyOnce(t *testing.T) {
 	for _, support := range candidates[0].SourceSupport {
 		assert.False(support.IsConservative)
 	}
-	seedFullObservationTestSupport(t, st)
+	storetest.SeedFullObservationSupport(t, st)
 	created, err = st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 2)
 	require.NoError(err)
 	assert.Zero(created)
@@ -79,7 +79,7 @@ func TestPersonMatchBlockingDeduplicatesPairsAndAddsCorroboration(t *testing.T) 
 		require.NoError(err)
 	}
 
-	seedFullObservationTestSupport(t, st)
+	storetest.SeedFullObservationSupport(t, st)
 
 	created, err := st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 1)
 	require.NoError(err)
@@ -102,7 +102,7 @@ func TestPersonMatchBlockingDeduplicatesPairsAndAddsCorroboration(t *testing.T) 
 			item.participantID, item.sourceID, store.ProvenanceArchiveObservation)
 		require.NoError(err)
 	}
-	seedFullObservationTestSupport(t, st)
+	storetest.SeedFullObservationSupport(t, st)
 	created, err = st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 1)
 	require.NoError(err)
 	assert.Zero(created, "complete pair evidence must not be counted as newly created")
@@ -111,7 +111,7 @@ func TestPersonMatchBlockingDeduplicatesPairsAndAddsCorroboration(t *testing.T) 
 	require.Len(candidates, 1)
 	assert.Len(candidates[0].Evidence[0].SourceSupport, 4, "new source support must attach to an existing candidate")
 	assert.Len(candidates[0].SourceSupport, 4)
-	seedFullObservationTestSupport(t, st)
+	storetest.SeedFullObservationSupport(t, st)
 	created, err = st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 1)
 	require.NoError(err)
 	assert.Equal(1, created, "the next distinct email pair must not be starved by already-supported observations")
@@ -145,7 +145,7 @@ func TestPersonMatchBlockingSkipsParticipantsAlreadyConnected(t *testing.T) {
 		require.NoError(err)
 	}
 
-	seedFullObservationTestSupport(t, st)
+	storetest.SeedFullObservationSupport(t, st)
 
 	created, err := st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 1)
 	require.NoError(err)
@@ -185,7 +185,7 @@ func TestPersonMatchBlockingSkipsHighFanoutEmails(t *testing.T) {
 		require.NoError(err)
 	}
 
-	seedFullObservationTestSupport(t, st)
+	storetest.SeedFullObservationSupport(t, st)
 
 	created, err := st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 1)
 	require.NoError(err)
@@ -214,7 +214,7 @@ func TestPersonMatchBlockingSkipsArchiveObservationsWithoutSourceIDs(t *testing.
 		require.NoError(err)
 	}
 
-	seedFullObservationTestSupport(t, st)
+	storetest.SeedFullObservationSupport(t, st)
 
 	created, err := st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 1)
 	require.NoError(err)
@@ -255,7 +255,7 @@ func TestPersonMatchBlockingDoesNotRelabelDeclaredObservationsAsArchiveEvidence(
 		require.NoError(err)
 	}
 
-	seedFullObservationTestSupport(t, st)
+	storetest.SeedFullObservationSupport(t, st)
 
 	created, err := st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 10)
 	require.NoError(err)
@@ -287,7 +287,7 @@ func TestPersonMatchBlockingPreservesScopedCandidateDecisions(t *testing.T) {
 				} {
 					_, err := st.RecordContactObservationContext(t.Context(), item.participantID,
 						store.ParticipantContactObservationInput{
-							SourceID: &item.sourceID, ConversationID: new(fullObservationTestRoom(t, st, item.sourceID)), AddressKind: store.ContactAddressEmail,
+							SourceID: &item.sourceID, ConversationID: new(storetest.FullObservationRoom(t, st, item.sourceID)), AddressKind: store.ContactAddressEmail,
 							ServiceSlug: new("slack"), ScopeKind: new("workspace"), ScopeValue: &scope,
 							OriginalValue: "scoped@example.test", ProviderUserID: new("shared-provider-id"),
 							Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
@@ -311,7 +311,7 @@ func TestPersonMatchBlockingPreservesScopedCandidateDecisions(t *testing.T) {
 				before = append(before, candidate)
 			}
 
-			seedFullObservationTestSupport(t, st)
+			storetest.SeedFullObservationSupport(t, st)
 
 			created, err := st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 1)
 			require.NoError(err)
@@ -366,7 +366,7 @@ func TestPersonMatchBlockingSkipsPairWhoseEmailEndsBeforeLock(t *testing.T) {
 	})
 	defer release()
 
-	seedFullObservationTestSupport(t, st)
+	storetest.SeedFullObservationSupport(t, st)
 
 	created, err := st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 2)
 	require.NoError(err)

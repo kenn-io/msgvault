@@ -86,6 +86,11 @@ type Job struct {
 	Name     string
 	Schedule string
 	Run      func(context.Context) error
+	// MaxStartDelay skips a scheduled run whose callback starts more than this
+	// long after its slot, for example after the computer wakes from sleep. The
+	// next slot runs as usual. Time spent waiting for the work gate does not
+	// count, and manual runs are unaffected. Zero allows any delay.
+	MaxStartDelay time.Duration
 	// Preemptible permits cancellation for another scheduled job. Enable only
 	// when the job can resume from persisted progress after cancellation.
 	Preemptible bool
@@ -173,11 +178,13 @@ type Scheduler struct {
 	visualPostRunning bool
 	visualPostPending bool
 
-	ctx     context.Context    // cancelled on Stop
-	cancel  context.CancelFunc // cancels ctx
-	wg      sync.WaitGroup     // tracks running sync goroutines
-	started bool               // true after Start(), false after Stop()
-	stopped bool               // true after Stop()
+	embedCtx    context.Context
+	cancelEmbed context.CancelCauseFunc
+	ctx         context.Context    // cancelled on Stop
+	cancel      context.CancelFunc // cancels ctx
+	wg          sync.WaitGroup     // tracks running sync goroutines
+	started     bool               // true after Start(), false after Stop()
+	stopped     bool               // true after Stop()
 }
 
 // SetVisualPostSyncJob installs the independently consented visual lane's
@@ -197,7 +204,10 @@ func (s *Scheduler) WithCompletion(completion func()) *Scheduler {
 // New creates a new Scheduler with the given sync callback.
 func New(syncFunc SyncFunc) *Scheduler {
 	ctx, cancel := context.WithCancel(context.Background())
+	embedCtx, cancelEmbed := context.WithCancelCause(ctx)
 	return &Scheduler{
+		embedCtx:           embedCtx,
+		cancelEmbed:        cancelEmbed,
 		cron:               cron.New(cron.WithParser(cronexpr.Parser)),
 		accounts:           make(map[string]*accountRegistration),
 		syncFunc:           syncFunc,
@@ -258,6 +268,13 @@ func (s *Scheduler) WithLogger(logger *slog.Logger) *Scheduler {
 
 func (s *Scheduler) WithWorkTracker(tracker WorkTracker) *Scheduler {
 	s.work = tracker
+	return s
+}
+
+// WithYieldPollInterval sets how often a running job checks for waiters.
+// Tests outside this package use it to avoid the real five-second wait.
+func (s *Scheduler) WithYieldPollInterval(interval time.Duration) *Scheduler {
+	s.yieldPollInterval = interval
 	return s
 }
 
@@ -363,15 +380,28 @@ func (s *Scheduler) AddJob(job Job) error {
 // addJob registers job. An indexing job may have no schedule and also says
 // whether it runs after each successful sync.
 func (s *Scheduler) addJob(job Job, afterSync bool) error {
+	if job.MaxStartDelay < 0 {
+		return errors.New("job start delay limit must be non-negative")
+	}
 	if job.MaxRuntime < 0 {
 		return errors.New("job runtime budget must be non-negative")
 	}
 	if job.Name == "" || job.Run == nil {
 		return errors.New("job name and run function are required")
 	}
-	callback := func() {
+	callback := cron.FuncJobWithContext(func(ctx context.Context) {
+		if info, ok := cron.RunInfoFromContext(ctx); ok && job.MaxStartDelay > 0 {
+			// Round(0) drops the slot's monotonic reading, which can exclude
+			// time the computer spent asleep.
+			if delay := time.Since(info.ScheduledTime.Round(0)); delay > job.MaxStartDelay {
+				s.logger.Info("scheduled job skipped: started too long after its slot",
+					"job", job.Name, "slot", info.ScheduledTime,
+					"delay", delay, "max_start_delay", job.MaxStartDelay)
+				return
+			}
+		}
 		s.onJobTick(job.Name)
-	}
+	})
 	var entryID cron.EntryID
 	schedule := job.Schedule
 	if job.Interval != 0 {
@@ -384,14 +414,14 @@ func (s *Scheduler) addJob(job Job, afterSync bool) error {
 			return fmt.Errorf("invalid job interval %s: use positive whole seconds", job.Interval)
 		}
 		var err error
-		entryID, err = s.cron.ScheduleJob(cron.Every(job.Interval), cron.FuncJob(callback))
+		entryID, err = s.cron.ScheduleJob(cron.Every(job.Interval), callback)
 		if err != nil {
 			return fmt.Errorf("schedule job every %s: %w", job.Interval, err)
 		}
 		schedule = "@every " + job.Interval.String()
 	} else if job.Schedule != "" {
 		var err error
-		entryID, err = s.cron.AddFunc(job.Schedule, callback)
+		entryID, err = s.cron.AddJob(job.Schedule, callback)
 		if err != nil {
 			return fmt.Errorf("invalid cron expression %q: %w", job.Schedule, err)
 		}
@@ -472,16 +502,51 @@ const embedJobName = jobctx.ScheduledEmbeddingLabel
 // continuation behind any waiting work.
 const indexingPassRuntime = 5 * time.Minute
 
+var errEmbeddingOff = errors.New("search by meaning is off; choose Turn on in Settings to build its index")
+
+// EmbeddingContext stops a manual build even if it is still waiting for the archive.
+func (s *Scheduler) EmbeddingContext(ctx context.Context) (context.Context, func()) {
+	s.mu.RLock()
+	lifetime := s.embedCtx
+	s.mu.RUnlock()
+	return embeddingContext(ctx, lifetime)
+}
+
+func embeddingContext(ctx, lifetime context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(lifetime, func() { cancel(context.Cause(lifetime)) })
+	if lifetime.Err() != nil {
+		cancel(context.Cause(lifetime))
+	}
+	return ctx, func() { stop(); cancel(nil) }
+}
+
 // SetEmbedJob registers the embed job on a cron schedule. If schedule
 // is empty, no cron entry is created (the job can still run after each
 // successful sync when runAfterSync is true). Replacing a previously-set
 // job removes the old cron entry. Passing nil clears any existing job.
 // A schedule rejected by ValidateCronExpr leaves the previous job in place.
 func (s *Scheduler) SetEmbedJob(job *EmbedJob, schedule string, runAfterSync bool) error {
+	s.mu.Lock()
+	if job == nil {
+		s.cancelEmbed(errEmbeddingOff)
+		s.embedCtx, s.cancelEmbed = context.WithCancelCause(s.ctx)
+	}
+	lifetime := s.embedCtx
+	s.mu.Unlock()
+
 	var run func(context.Context) error
 	maxRuntime := indexingPassRuntime
 	if job != nil {
-		run = job.Run
+		run = func(ctx context.Context) error {
+			ctx, finish := embeddingContext(ctx, lifetime)
+			defer finish()
+			err := job.Run(ctx)
+			if errors.Is(context.Cause(ctx), errEmbeddingOff) {
+				return ErrDeferUntilNextTrigger
+			}
+			return err
+		}
 		// Keep the usual pass limit for the default remote configuration.
 		// Other configurations need room for every request in a split batch.
 		if job.RequestTimeout > 0 && (job.RequestTimeout != 30*time.Second || job.BatchSize != 32) {
@@ -1080,15 +1145,22 @@ const preemptAfter = time.Minute
 // jobctx.ErrRunBudgetExceeded. Other jobs keep their own runtime budgets. The
 // returned stop function must be called when the job finishes.
 func (s *Scheduler) jobContext(label string, preemptible, cooperative bool, maxRuntime time.Duration) (context.Context, func()) {
-	return s.cooperativeJobContext(s.ctx, label, preemptible, cooperative, maxRuntime)
+	return s.cooperativeJobContext(s.ctx, label, preemptible, cooperative, maxRuntime, s.yieldPollInterval)
+}
+
+// YieldingJobContext cancels a daemon subprocess when a request needs the gate.
+func (s *Scheduler) YieldingJobContext(ctx context.Context, label string) (context.Context, func()) {
+	// Leave time in the request's ten-second wait for the child to
+	// checkpoint, close the archive, and exit.
+	return s.cooperativeJobContext(ctx, label, false, false, 0, 250*time.Millisecond)
 }
 
 // CooperativeJobContext gives daemon-owned work the same yield policy as scheduled jobs.
 func (s *Scheduler) CooperativeJobContext(ctx context.Context, label string) (context.Context, func()) {
-	return s.cooperativeJobContext(ctx, label, true, true, 0)
+	return s.cooperativeJobContext(ctx, label, true, true, 0, s.yieldPollInterval)
 }
 
-func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, preemptible, cooperative bool, maxRuntime time.Duration) (context.Context, func()) {
+func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, preemptible, cooperative bool, maxRuntime, pollInterval time.Duration) (context.Context, func()) {
 	started := time.Now()
 	baseCtx, cancelShutdown := context.WithCancel(parent)
 	stopShutdown := context.AfterFunc(s.ctx, cancelShutdown)
@@ -1102,7 +1174,6 @@ func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, 
 	if s.work == nil {
 		return preemptCtx, func() { stopBudget(); stopShutdown(); cancelShutdown() }
 	}
-	pollInterval := s.yieldPollInterval
 	if pollInterval <= 0 {
 		pollInterval = yieldPollInterval
 	}
@@ -1241,18 +1312,7 @@ func NormalizeCronExpr(expr string) string {
 	return trimmed
 }
 
-// ValidateCronExpr validates a cron expression without scheduling anything.
-// It accepts what the scheduler's parser accepts: five fields, optionally
-// preceded by a "CRON_TZ=<zone>" or "TZ=<zone>" prefix. It also rejects a
-// field made only of commas, which the parser stores but never matches.
+// ValidateCronExpr validates a schedule without registering a job.
 func ValidateCronExpr(expr string) error {
-	for field := range strings.FieldsSeq(expr) {
-		if strings.Trim(field, ",") == "" {
-			return fmt.Errorf("invalid cron expression: field %q lists no values", field)
-		}
-	}
-	if _, err := cronexpr.Parser.Parse(expr); err != nil {
-		return fmt.Errorf("invalid cron expression: %w", err)
-	}
-	return nil
+	return cronexpr.Validate(expr)
 }

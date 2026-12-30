@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 )
 
 // TestHelperProcess is a cross-platform subprocess used by the classify tests.
@@ -29,18 +30,22 @@ func TestHelperProcess(t *testing.T) {
 	}
 	switch os.Getenv("GO_HELPER_MODE") {
 	case "mail-checkpoint":
-		_, _ = fmt.Fprintln(os.Stdout, "ready")
-		if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
-			os.Exit(1)
-		}
-		_, _ = fmt.Fprintln(os.Stdout, "checkpoint saved")
-		os.Exit(130)
+		runMailCheckpointHelper()
 	case "paused":
 		os.Exit(ExitCodeSyncPaused)
 	case "interrupted":
 		os.Exit(130)
 	case "exit3":
 		os.Exit(3)
+	case "startup-error":
+		_, _ = fmt.Fprintln(os.Stderr, "Error: start API server: listen tcp 127.0.0.1:8080: bind: address already in use")
+		_, _ = fmt.Fprintln(os.Stderr, "hint: check 'msgvault daemon status'")
+		os.Exit(7)
+	case "startup-silent":
+		os.Exit(7)
+	case "startup-no-error-line":
+		_, _ = fmt.Fprintln(os.Stderr, "applying database upgrade")
+		os.Exit(7)
 	case "stdout-stderr-ok":
 		_, _ = fmt.Fprintln(os.Stdout, "cache build detail")
 		_, _ = fmt.Fprintln(os.Stderr, "cache build warning")
@@ -64,24 +69,53 @@ func TestHelperProcess(t *testing.T) {
 	}
 }
 
+func runMailCheckpointHelper() {
+	fmt.Println("ready")
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		os.Exit(1)
+	}
+	if os.Getenv("GO_IMPORT_COMPLETE") == "1" {
+		fmt.Println("Import complete.")
+		os.Exit(0)
+	}
+	fmt.Println("checkpoint saved")
+	os.Exit(130)
+}
+
+func TestDaemonCLICompletedImportAfterCancel(t *testing.T) {
+	t.Setenv("GO_IMPORT_COMPLETE", "1")
+	stdout, err := cancelImport(t, "import-mbox")
+	require.Contains(t, stdout, "Import complete.")
+	require.NoError(t, err)
+}
+
 func TestDaemonCLIImportCancellation(t *testing.T) {
-	previous := daemonCLIExecutableResolver
-	daemonCLIExecutableResolver = os.Executable
-	t.Cleanup(func() { daemonCLIExecutableResolver = previous })
+	for _, command := range []string{"import-mbox", "import-whatsapp"} {
+		t.Run(command, func(t *testing.T) {
+			stdout, err := cancelImport(t, command)
+			require.EqualError(t, err, cliSubprocessExitSentinel)
+			require.Contains(t, stdout, "checkpoint saved")
+		})
+	}
+}
+
+func cancelImport(t *testing.T, command string) (string, error) {
+	t.Helper()
+	useTestCLIExecutable(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var stdout strings.Builder
-	err := runDaemonCLISubprocessStreamWithEnv(ctx, []string{"import-mbox"}, map[string]string{"GO_WANT_HELPER_PROCESS": "1", "GO_HELPER_MODE": "mail-checkpoint"}, "", func(stream, data string) error {
-		if stream == "stdout" {
-			stdout.WriteString(data)
-			if strings.Contains(stdout.String(), "ready") {
-				cancel()
-			}
+	err := runDaemonCLISubprocessStreamWithEnv(ctx, []string{command}, map[string]string{"GO_WANT_HELPER_PROCESS": "1", "GO_HELPER_MODE": "mail-checkpoint"}, "", func(stream, data string) error {
+		if stream != "stdout" {
+			return nil
+		}
+		stdout.WriteString(data)
+		if strings.Contains(stdout.String(), "ready") {
+			cancel()
 		}
 		return nil
 	})
-	require.EqualError(t, err, cliSubprocessExitSentinel)
-	require.Contains(t, stdout.String(), "checkpoint saved")
+	return stdout.String(), err
 }
 
 func helperProcessCommand(ctx context.Context, mode string) *exec.Cmd {
@@ -108,11 +142,10 @@ func TestClassifyDaemonCLIWaitErrExitStatus(t *testing.T) {
 	}{
 		{name: "other exit", mode: "exit3", command: "sync-omi", wantError: cliSubprocessExitSentinel},
 		{name: "paused", mode: "paused", command: "sync-omi", wantEvents: []string{"outcome=paused"}},
-		{name: "interrupted", mode: "interrupted", command: "sync-full", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted mbox", mode: "interrupted", command: "import-mbox", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted pst", mode: "interrupted", command: "import-pst", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted other command", mode: "interrupted", command: "sync-omi", wantError: cliSubprocessExitSentinel},
-		{name: "interrupted emit failure", mode: "interrupted", command: "sync-full", emitErr: emitErr},
+		{name: "interrupted emit failure", mode: "interrupted", command: "import-mbox", emitErr: emitErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			waitErr := helperProcessCommand(t.Context(), tc.mode).Run()
@@ -198,7 +231,7 @@ func TestDaemonCLIChildEnvStripsUnforwardedRemoteDeleteConsent(t *testing.T) {
 		"PATH=/usr/bin",
 		"msgvault_enable_remote_delete=1",
 		"MsgVault_Enable_Remote_Delete=true",
-		remoteDeleteEnvVar + "=1",
+		deletioncmd.RemoteDeleteEnvVar + "=1",
 	}
 	tests := []struct {
 		name  string
@@ -208,7 +241,7 @@ func TestDaemonCLIChildEnvStripsUnforwardedRemoteDeleteConsent(t *testing.T) {
 		{name: "no consent"},
 		{name: "lowercase extra ignored", extra: map[string]string{"msgvault_enable_remote_delete": "1"}},
 		{name: "mixed case extra ignored", extra: map[string]string{"MsgVault_Enable_Remote_Delete": "1"}},
-		{name: "canonical consent", extra: map[string]string{remoteDeleteEnvVar: "1"}, want: []string{remoteDeleteEnvVar + "=1"}},
+		{name: "canonical consent", extra: map[string]string{deletioncmd.RemoteDeleteEnvVar: "1"}, want: []string{deletioncmd.RemoteDeleteEnvVar + "=1"}},
 	}
 
 	for _, tt := range tests {
@@ -217,7 +250,7 @@ func TestDaemonCLIChildEnvStripsUnforwardedRemoteDeleteConsent(t *testing.T) {
 			var equivalents []string
 			for _, entry := range got {
 				key, ok := splitEnvEntry(entry)
-				if ok && strings.EqualFold(key, remoteDeleteEnvVar) {
+				if ok && strings.EqualFold(key, deletioncmd.RemoteDeleteEnvVar) {
 					equivalents = append(equivalents, entry)
 				}
 			}
@@ -301,4 +334,11 @@ func TestStreamDaemonCLIPipeDrainsAfterEmitFailure(t *testing.T) {
 	assert.Zero(t, r1.Len())
 	assert.Zero(t, r2.Len())
 	assert.Zero(t, r3.Len())
+}
+
+func useTestCLIExecutable(t *testing.T) {
+	t.Helper()
+	previous := daemonCLIExecutableResolver
+	daemonCLIExecutableResolver = os.Executable
+	t.Cleanup(func() { daemonCLIExecutableResolver = previous })
 }

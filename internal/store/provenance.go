@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 // ErrInvalidProvenance reports a source value outside the fixed provenance
@@ -20,7 +22,7 @@ type Provenance string
 
 const (
 	ProvenanceUser               Provenance = "user"
-	ProvenanceCardDAVImport      Provenance = "carddav_import"
+	ProvenanceCardDAVImport      Provenance = carddavrecord.ImportedProvenance
 	ProvenanceVCardImport        Provenance = "vcard_import"
 	ProvenanceArchiveObservation Provenance = "archive_observation"
 	ProvenanceExtraction         Provenance = "extraction"
@@ -53,6 +55,9 @@ func (p Provenance) IsDeclared() bool {
 		return false
 	}
 }
+
+// isExternal reports whether the value was supplied from outside the archive.
+func (p Provenance) isExternal() bool { return p.IsDeclared() || p == ProvenanceEnrichment }
 
 // ParseProvenance trims whitespace and parses an exact provenance value.
 func ParseProvenance(raw string) (Provenance, error) {

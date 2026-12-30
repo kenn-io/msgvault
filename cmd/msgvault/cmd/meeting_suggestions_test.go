@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -21,7 +22,7 @@ type suggestionCLIClient struct {
 func (c *suggestionCLIClient) SuggestMeetingLinks(_ context.Context, ref string, limit int) (store.MeetingSuggestionPage, error) {
 	c.called = true
 	c.ref, c.limit = ref, limit
-	return store.MeetingSuggestionPage{Suggestions: []store.MeetingSuggestion{{Ref: "evt:7", MemberMessageID: 3, Title: "Planning", Start: time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), OverlapMinutes: 30, SharedAttendees: 2}}, Unexpandable: []store.CalendarUnexpandable{}}, nil
+	return store.MeetingSuggestionPage{Suggestions: []store.MeetingSuggestion{{Ref: "evt:7", MemberMessageID: 3, Title: "Planning", Start: time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), OverlapMinutes: 30, SharedAttendees: 2}}, Unexpandable: []calendarwindow.CalendarUnexpandable{}}, nil
 }
 func TestMeetingSuggestionsCLI(t *testing.T) {
 	for _, tc := range []struct {

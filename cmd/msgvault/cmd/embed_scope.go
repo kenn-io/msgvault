@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/msgvault/internal/cliscope"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
@@ -74,7 +75,7 @@ func resolveEmbedScopeFlags(ctx context.Context, s *store.Store, accounts, colle
 		if name == "" {
 			return nil, errors.New("--collection: collection name is required")
 		}
-		scope, err := ResolveCollectionFlag(s, name)
+		scope, err := cliscope.ResolveCollectionFlag(s, name)
 		if err != nil {
 			return nil, fmt.Errorf("--collection: %w", err)
 		}
@@ -92,8 +93,7 @@ func resolveEmbedScopeFlags(ctx context.Context, s *store.Store, accounts, colle
 
 // resolveEmbedAccountList resolves embedding account selectors. Unlike
 // collection-management inputs, durable embedding configuration must never
-// accept numeric source IDs: SQLite may reuse an ID after an account is
-// removed.
+// accept numeric source IDs: they identify rows in one archive only.
 //
 // requireIdentifier restricts matches to the account's CANONICAL identifier
 // (rejecting display-name matches) and must be set for durable
@@ -137,7 +137,7 @@ func resolveEmbedAccountList(ctx context.Context, s *store.Store, accounts []str
 
 // configuredEmbedBuildScope resolves the durable account configuration anew.
 // It is used by each daemon job run (and the search preflight's drift check)
-// to detect source-ID reuse before the cached worker can send any message
+// to detect account changes before the cached worker can send any message
 // content to the embedding endpoint. A DETERMINISTIC resolution failure — a
 // configured account removed, ambiguous, or malformed — is wrapped with
 // vector.ErrScopeUnresolvable so callers latch vector search stale instead
@@ -249,7 +249,7 @@ func resolveLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Co
 	}
 	endpoint, err := localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
 	if errors.Is(err, embedlocal.ErrNotFound) {
-		installation, installErr := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: func(context.Context, int64) (bool, error) {
+		installation, installErr := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, SkipGPUPacks: true, Confirm: func(context.Context, int64) (bool, error) {
 			if stockBuiltinNomic(cfg.Embeddings) {
 				return true, nil
 			}

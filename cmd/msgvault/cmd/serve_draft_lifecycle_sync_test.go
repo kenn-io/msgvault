@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	msgsync "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -61,14 +62,14 @@ func TestDelegatedDraftLifecycleConcurrentIMAPSync(t *testing.T) {
 		name, operation, sender        string
 		allowed, pending, validateOnly bool
 	}{
-		{"get excluded sender", api.CLIRunDraftGetCommand, "other@example.test", false, false, false},
-		{"get excluded candidate sender", api.CLIRunDraftGetCommand, "other@example.test", false, true, false},
-		{"get allowed candidate sender", api.CLIRunDraftGetCommand, "alice@example.com", true, true, false},
-		{"get allowed sender", api.CLIRunDraftGetCommand, "alice@example.com", true, false, false},
-		{"edit excluded sender", api.CLIRunDraftEditCommand, "other@example.test", false, false, false},
-		{"delete excluded sender", api.CLIRunDraftDeleteCommand, "other@example.test", false, false, false},
-		{"preview excluded sender", api.CLIRunDraftEditCommand, "other@example.test", false, false, true},
-		{"preview allowed sender", api.CLIRunDraftEditCommand, "alice@example.com", true, false, true},
+		{"get excluded sender", api.DraftGet, "other@example.test", false, false, false},
+		{"get excluded candidate sender", api.DraftGet, "other@example.test", false, true, false},
+		{"get allowed candidate sender", api.DraftGet, "alice@example.com", true, true, false},
+		{"get allowed sender", api.DraftGet, "alice@example.com", true, false, false},
+		{"edit excluded sender", api.DraftEdit, "other@example.test", false, false, false},
+		{"delete excluded sender", api.DraftDelete, "other@example.test", false, false, false},
+		{"preview excluded sender", api.DraftEdit, "other@example.test", false, false, true},
+		{"preview allowed sender", api.DraftEdit, "alice@example.com", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -114,6 +115,14 @@ func TestDelegatedDraftLifecycleConcurrentIMAPSync(t *testing.T) {
 			opts := msgsync.DefaultOptions()
 			opts.SourceType = "imap"
 			syncer := msgsync.New(client, fixture.store, opts)
+			// The first finished sync refreshes the planner statistics, which needs
+			// every connection. The sync below runs inside a read that holds one, so
+			// finish another sync first.
+			other, err := fixture.store.GetOrCreateSource("gmail", "other-account@example.test")
+			require.NoError(err)
+			run, err := fixture.store.StartSync(other.ID, "full")
+			require.NoError(err)
+			require.NoError(fixture.store.CompleteSync(run, ""))
 			var synced atomic.Bool
 			if tc.pending {
 				_, err := fixture.store.ClaimIMAPDraftContext(t.Context(), fixture.draft.DraftID, 1, store.IMAPDraftOperationEdit, []byte(original))
@@ -143,10 +152,10 @@ func TestDelegatedDraftLifecycleConcurrentIMAPSync(t *testing.T) {
 				grant.Sources[0].SenderKeys = []string{tc.sender}
 			}
 			args := []string{tc.operation, fixture.draft.DraftID, "--json"}
-			if tc.operation != api.CLIRunDraftGetCommand {
+			if tc.operation != api.DraftGet {
 				args = append(args, "--revision", "1")
 			}
-			if tc.operation == api.CLIRunDraftEditCommand {
+			if tc.operation == api.DraftEdit {
 				args = append(args, "--body", "delegated body")
 			}
 			if tc.validateOnly {
@@ -159,7 +168,7 @@ func TestDelegatedDraftLifecycleConcurrentIMAPSync(t *testing.T) {
 				return factory(ctx, source)
 			}
 			var events []api.CLIRunEvent
-			err = fixture.adapter.runCLIDraftLifecycle(store.WithRequestID(t.Context(), "draft-sync-race"), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+			err = fixture.adapter.RunDraft(sqltrace.WithRequestID(t.Context(), "draft-sync-race"), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 				events = append(events, event)
 				return nil
 			})
@@ -232,10 +241,7 @@ func TestDelegatedGmailEditPreviewConcurrentArchiveRefresh(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(previous) })
 
 			var events []api.CLIRunEvent
-			err := f.adapter.runCLIDraftLifecycle(store.WithRequestID(t.Context(), "draft-sync-race"), api.CLIRunRequest{
-				Args:  []string{"draft-edit", draft.DraftID, "--revision", "1", "--body", "Thanks", "--validate-only", "--json"},
-				Grant: grant,
-			}, func(event api.CLIRunEvent) error {
+			err := f.adapter.RunDraft(sqltrace.WithRequestID(t.Context(), "draft-sync-race"), testDraftRequest(t, []string{"draft-edit", draft.DraftID, "--revision", "1", "--body", "Thanks", "--validate-only", "--json"}), grant, func(event api.CLIRunEvent) error {
 				events = append(events, event)
 				return nil
 			})

@@ -7,13 +7,14 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/personscope"
 	personresolver "go.kenn.io/msgvault/internal/personscope/resolver"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
@@ -22,7 +23,6 @@ var (
 	multimodalSearchLimit     int
 	multimodalSearchJSON      bool
 	multimodalBuildYes        bool
-	multimodalStatusJSON      bool
 	multimodalSenderPersonID  int64
 	multimodalPersonID        int64
 	multimodalParticipantID   int64
@@ -144,11 +144,11 @@ var multimodalSearchCmd = &cobra.Command{
 		if multimodalSearchJSON {
 			return printJSON(response)
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := newTableWriter(cmd.OutOrStdout())
 		_, _ = fmt.Fprintln(w, "RANK\tDATE\tFILE\tMESSAGE\tSCORE")
 		for _, result := range response.Results {
 			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%.4f\n", result.Rank,
-				result.SentAt.Format("2006-01-02"), result.Filename, result.MessageID, result.Score)
+				formatSummaryDate(result.SentAt), textutil.SanitizeTerminal(result.Filename), result.MessageID, result.Score)
 		}
 		if response.NextCursor != "" {
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "next cursor:", response.NextCursor)
@@ -159,47 +159,46 @@ var multimodalSearchCmd = &cobra.Command{
 
 var multimodalStatusCmd = &cobra.Command{
 	Use: multimodalStatusSubcommand, Short: "Show visual attachment embedding status", Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		// The operator status view includes per-format coverage; the daemon
-		// serializes the underlying archive scan.
-		status, err := client.VisualStatusWithCoverage(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if multimodalStatusJSON {
-			return printJSON(status)
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Generation #%d: %s\nCurrent: %d/%d  stale: %d  retryable: %d  journal lag: %d\n",
-			status.Generation.ID, status.Generation.State, status.Current, status.Eligible,
-			status.Stale, status.Retryable, status.JournalLag)
-		if err != nil {
-			return fmt.Errorf("write visual status: %w", err)
-		}
-		return nil
-	},
+}
+
+func runMultimodalStatus(cmd *cobra.Command, _ []string) (*visual.Status, error) {
+	client, _, err := OpenHTTPStore(cmd.Context())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	// The operator status view includes per-format coverage; the daemon
+	// serializes the underlying archive scan.
+	return client.VisualStatusWithCoverage(cmd.Context())
+}
+
+func writeMultimodalStatus(w io.Writer, status *visual.Status) error {
+	_, err := fmt.Fprintf(w, "Generation #%d: %s\nCurrent: %d/%d  stale: %d  retryable: %d  journal lag: %d\n",
+		status.Generation.ID, status.Generation.State, status.Current, status.Eligible,
+		status.Stale, status.Retryable, status.JournalLag)
+	if err != nil {
+		return fmt.Errorf("write visual status: %w", err)
+	}
+	return nil
 }
 
 var multimodalBuildCmd = &cobra.Command{
 	Use: multimodalBuildSubcommand, Short: "Consent and build visual attachment embeddings", Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		if !multimodalBuildYes {
-			return usageErr(cmd, errors.New("hosted visual processing sends eligible attachment bytes and, with Voyage, bounded message context to the configured provider; pass --yes to continue"))
+		state := invocationFromCommand(cmd)
+		if !multimodalBuildYes && !IsRemoteMode(state) && state.cfg.Vector.Multimodal.Provider != builtinProvider {
+			return usageErr(cmd, errors.New("this build sends attachments and photos in email bodies to your search provider and, with Voyage, part of the message text; pass --yes to continue"))
 		}
-		return runVisualBuildLoop(cmd, true)
+		return runVisualBuildLoop(cmd, true, multimodalBuildYes)
 	},
 }
 
 var multimodalResumeCmd = &cobra.Command{
 	Use: cmdUseResume, Short: "Resume a consented visual attachment build", Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error { return runVisualBuildLoop(cmd, false) },
+	RunE: func(cmd *cobra.Command, _ []string) error { return runVisualBuildLoop(cmd, false, false) },
 }
 
-func runVisualBuildLoop(cmd *cobra.Command, consent bool) error {
+func runVisualBuildLoop(cmd *cobra.Command, start, confirmed bool) error {
 	client, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
 		return err
@@ -208,8 +207,8 @@ func runVisualBuildLoop(cmd *cobra.Command, consent bool) error {
 	first := true
 	for {
 		var status *visual.Status
-		if first && consent {
-			status, err = client.ConsentVisualBuildPass(cmd.Context())
+		if first && start {
+			status, err = client.StartVisualBuildPass(cmd.Context(), confirmed)
 		} else {
 			status, err = client.RunVisualBuildPass(cmd.Context())
 		}
@@ -291,8 +290,9 @@ func init() {
 	multimodalSearchCmd.Flags().Int64Var(&multimodalSearchMessageID, "message", 0, "Only attachments owned by this message ID")
 	multimodalSearchCmd.Flags().StringVar(&multimodalSearchFilename, "filename", "", "Case-insensitive filename substring")
 	multimodalSearchCmd.Flags().StringVar(&multimodalSearchMIME, "mime-prefix", "", "Case-insensitive MIME prefix")
-	multimodalStatusCmd.Flags().BoolVar(&multimodalStatusJSON, "json", false, "Output JSON")
-	multimodalBuildCmd.Flags().BoolVar(&multimodalBuildYes, "yes", false, "Confirm hosted processing and skip the disclosure prompt")
+	clioutput.BindResult(multimodalStatusCmd, runMultimodalStatus, clioutput.WriteIndentedJSON, writeMultimodalStatus)
+	multimodalStatusCmd.Flags().Lookup(flagJSON).Usage = "Output JSON"
+	multimodalBuildCmd.Flags().BoolVar(&multimodalBuildYes, "yes", false, "Confirm sending attachments and photos in email bodies to a hosted provider; the built-in model needs no confirmation")
 	multimodalRetryCmd.Flags().Int64Var(&multimodalRetryMessageID, "message", 0, "Owning message ID")
 	multimodalRetryCmd.Flags().StringVar(&multimodalRetryHash, "hash", "", "Attachment SHA-256 hash")
 	multimodalRetireCmd.Flags().BoolVar(&multimodalRetireYes, "yes", false, "Confirm retirement and vector deletion")

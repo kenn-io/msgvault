@@ -42,6 +42,9 @@ type FileOptions struct {
 
 	// maxLineBytes bounds one line; zero means MaxRequestBytes.
 	maxLineBytes int
+	// batchSize is the number of messages written in one transaction; zero
+	// means defaultBatchSize.
+	batchSize int
 }
 
 // fileSource is one source's lines of an import file.
@@ -72,6 +75,10 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 	maxLineBytes := opts.maxLineBytes
 	if maxLineBytes == 0 {
 		maxLineBytes = int(MaxRequestBytes)
+	}
+	batchSize := opts.batchSize
+	if batchSize == 0 {
+		batchSize = defaultBatchSize
 	}
 	skip := func(line int, err error) {
 		total.Invalid++
@@ -112,7 +119,7 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 		if len(group.messages) == 0 {
 			continue
 		}
-		result, err := i.importSource(ctx, group, files, opts.Skipped)
+		result, err := i.importSource(ctx, group, files, batchSize, opts.Skipped)
 		total.Created += result.Created
 		total.Updated += result.Updated
 		total.Unchanged += result.Unchanged
@@ -170,7 +177,7 @@ func addLine(text []byte, line int, attachmentsRoot string, sources map[string]*
 // Source setup and identity confirmation run once, messages are written many
 // to a transaction, and conversation stats are refreshed once: a transaction
 // and a refresh per message make a long chat log slow to load.
-func (i *Importer) importSource(ctx context.Context, group *fileSource, files *attachmentFiles, skipped func(line int, err error)) (BatchResult, error) {
+func (i *Importer) importSource(ctx context.Context, group *fileSource, files *attachmentFiles, batchSize int, skipped func(line int, err error)) (BatchResult, error) {
 	result := BatchResult{Invalid: group.invalid}
 	source := group.source
 	source.AccountEmail = group.emails[0]
@@ -190,7 +197,7 @@ func (i *Importer) importSource(ctx context.Context, group *fileSource, files *a
 					return apiimport.Write{}, fmt.Errorf("confirm source identity: %w", err)
 				}
 			}
-			err := writeMessages(ctx, st, sourceID, group, files, skipped, &result)
+			err := writeMessages(ctx, st, sourceID, group, files, batchSize, skipped, &result)
 			// Messages written before a failure or a stop request have
 			// committed, so their conversations are refreshed regardless.
 			if statsErr := st.RecomputeConversationStatsContext(context.WithoutCancel(ctx), sourceID); statsErr != nil {
@@ -210,13 +217,13 @@ func (i *Importer) importSource(ctx context.Context, group *fileSource, files *a
 	return result, err
 }
 
-// batchSize is the number of messages written in one transaction.
-const batchSize = 500
+// defaultBatchSize is the number of messages written in one transaction.
+const defaultBatchSize = 500
 
 // writeMessages stores a source's validated messages batchSize at a time,
 // then each batch's attachments, and counts what it stored in result. It
 // leaves conversation stats to its caller.
-func writeMessages(ctx context.Context, st *store.Store, sourceID int64, group *fileSource, files *attachmentFiles, skipped func(line int, err error), result *BatchResult) error {
+func writeMessages(ctx context.Context, st *store.Store, sourceID int64, group *fileSource, files *attachmentFiles, batchSize int, skipped func(line int, err error), result *BatchResult) error {
 	var (
 		snapshots []Snapshot
 		indexes   []int // snapshots[k] is group.messages[indexes[k]]

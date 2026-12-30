@@ -1,6 +1,9 @@
 package cmd
 
-import "github.com/spf13/cobra"
+import (
+	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/api"
+)
 
 func init() {
 	rootCmd.AddCommand(newDraftReplyCommand())
@@ -17,7 +20,7 @@ func newDraftReplyCommand() *cobra.Command {
 			if !cmd.Flags().Changed("body") {
 				return usageErr(cmd, errDraftReplyBodyRequired)
 			}
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			return runDraftCommand(api.DraftReply)(cmd, args)
 		},
 	}
 	command.Flags().String(draftFromFlag, "", "confirmed source identity for the draft")

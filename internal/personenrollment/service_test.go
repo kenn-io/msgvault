@@ -31,7 +31,7 @@ func TestServiceRemoveStoredProfileCredentials(t *testing.T) {
 			configured.HomeDir = t.TempDir()
 			configured.Data.DataDir = configured.HomeDir
 			require.NoError(configured.Save())
-			service := NewService(configured.ConfigFilePath(), testutil.NewTestStore(t))
+			service := NewService(configured, testutil.NewTestStore(t), "test")
 			before, err := config.ReadConfigFile(configured.ConfigFilePath())
 			require.NoError(err)
 			provider, err := peoplesweep.PresetProviderConfig("openai", "example-model")
@@ -56,7 +56,7 @@ func TestServiceRemoveStoredProfileCredentials(t *testing.T) {
 				require.NoError(os.MkdirAll(configured.TokensDir(), 0o700))
 				require.NoError(os.WriteFile(filepath.Join(configured.TokensDir(), "provider-credentials.json"), []byte("{"), 0o600))
 			}
-			_, err = service.RemoveProfile(t.Context(), created.ETag, "remote", "", "test", credentials)
+			_, err = service.RemoveProfile(t.Context(), created.ETag, "remote", credentials)
 			if state == "unreadable store" {
 				require.Error(err)
 				after, err := config.ReadConfigFile(configured.ConfigFilePath())
@@ -83,7 +83,7 @@ func TestServiceRemoveAndRecreateRequiresFreshCheck(t *testing.T) {
 	configured.Data.DataDir = configured.HomeDir
 	require.NoError(configured.Save())
 	st := testutil.NewTestStore(t)
-	service := NewService(configured.ConfigFilePath(), st)
+	service := NewService(configured, st, "test")
 	before, err := config.ReadConfigFile(configured.ConfigFilePath())
 	require.NoError(err)
 	provider, err := peoplesweep.PresetProviderConfig("openai", "example-model")
@@ -110,7 +110,7 @@ func TestServiceRemoveAndRecreateRequiresFreshCheck(t *testing.T) {
 	}))
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
-	removed, err := service.RemoveProfile(t.Context(), created.ETag, "remote", "", "test", credentials)
+	removed, err := service.RemoveProfile(t.Context(), created.ETag, "remote", credentials)
 	require.NoError(err)
 	recreated, err := service.CreateProfile(removed.ETag, "remote", provider)
 	require.NoError(err)
@@ -133,7 +133,7 @@ func TestServiceCreatesProfileWithoutSelectionAndRequiresCheckAndConsent(t *test
 	configured.HomeDir = t.TempDir()
 	require.NoError(configured.Save())
 	st := testutil.NewTestStore(t)
-	service := NewService(configured.ConfigFilePath(), st)
+	service := NewService(configured, st, "test")
 	before, err := config.ReadConfigFile(configured.ConfigFilePath())
 	require.NoError(err)
 	provider := peoplesweep.ProviderConfig{
@@ -191,7 +191,7 @@ func TestServiceRemoveProfileRevokesAndKeepsSelectedFallback(t *testing.T) {
 	configured.HomeDir = t.TempDir()
 	require.NoError(configured.Save())
 	st := testutil.NewTestStore(t)
-	service := NewService(configured.ConfigFilePath(), st)
+	service := NewService(configured, st, "test")
 	before, err := config.ReadConfigFile(configured.ConfigFilePath())
 	require.NoError(err)
 	provider := peoplesweep.ProviderConfig{
@@ -207,21 +207,21 @@ func TestServiceRemoveProfileRevokesAndKeepsSelectedFallback(t *testing.T) {
 	require.NoError(err)
 	second, err := service.CreateProfile(first.ETag, "second", provider)
 	require.NoError(err)
-	_, err = service.RemoveProfile(t.Context(), second.ETag, "missing", "", "test", nil)
+	_, err = service.RemoveProfile(t.Context(), second.ETag, "missing", nil)
 	require.ErrorIs(err, ErrProfileMissing)
 	selected, err := config.EditConfigTables(configured.ConfigFilePath(), second.ETag,
 		[]config.TableEdit{{Path: []string{"people", "sweep"}, Values: map[string]any{"provider": "second", "enabled": false}}})
 	require.NoError(err)
-	removed, err := service.RemoveProfile(t.Context(), selected.ETag, "second", "", "test", nil)
+	removed, err := service.RemoveProfile(t.Context(), selected.ETag, "second", nil)
 	require.NoError(err)
 	assert.Equal("second", removed.Name)
 	after, err := config.Load(configured.ConfigFilePath(), "")
 	require.NoError(err)
 	assert.NotContains(after.People.Sweep.Providers, "second")
 	assert.Equal("default", after.People.Sweep.Provider.Name)
-	removedFirst, err := service.RemoveProfile(t.Context(), removed.ETag, "first", "", "test", nil)
+	removedFirst, err := service.RemoveProfile(t.Context(), removed.ETag, "first", nil)
 	require.NoError(err)
-	_, err = service.RemoveProfile(t.Context(), removedFirst.ETag, "default", "", "test", nil)
+	_, err = service.RemoveProfile(t.Context(), removedFirst.ETag, "default", nil)
 	assert.ErrorIs(err, ErrOnlyProfile)
 }
 
@@ -237,7 +237,7 @@ func TestServiceRemoveLeftoverKeyThenRecreateRequiresFreshConsent(t *testing.T) 
 	configured.Data.DataDir = configured.HomeDir
 	require.NoError(configured.Save())
 	st := testutil.NewTestStore(t)
-	service := NewService(configured.ConfigFilePath(), st)
+	service := NewService(configured, st, "test")
 	provider := leftoverKeyTestProvider(t)
 	before, err := config.ReadConfigFile(configured.ConfigFilePath())
 	require.NoError(err)
@@ -254,7 +254,7 @@ func TestServiceRemoveLeftoverKeyThenRecreateRequiresFreshConsent(t *testing.T) 
 		Path: []string{"people", "sweep", "providers", "remote"}, Remove: true,
 	}})
 	require.NoError(err)
-	_, err = service.RemoveProfile(t.Context(), edited.ETag, "remote", "", "test", credentials)
+	_, err = service.RemoveProfile(t.Context(), edited.ETag, "remote", credentials)
 	require.NoError(err)
 
 	_, present, err := credentials.Revision("remote", provider.Endpoint)
@@ -394,7 +394,7 @@ func TestDisableAndRemoveProfileRevokeCommitmentConsent(t *testing.T) {
 	snapshot, err := config.ReadConfigFile(configured.ConfigFilePath())
 	require.NoError(err)
 
-	service := NewService(configured.ConfigFilePath(), st)
+	service := NewService(configured, st, "test")
 	provider := leftoverKeyTestProvider(t)
 	provider.AllowSensitive = true
 	first, err := service.CreateProfile(snapshot.ETag, "primary", provider)
@@ -411,10 +411,16 @@ func TestDisableAndRemoveProfileRevokeCommitmentConsent(t *testing.T) {
 
 	selected, err := service.SelectProfile(ctx, second.ETag, "primary")
 	require.NoError(err)
+	// The daemon still runs the backup profile.
+	saved, err := config.Load(configured.ConfigFilePath(), "")
+	require.NoError(err)
+	configured.People.Sweep = saved.People.Sweep
+	configured.People.Sweep.Enabled = true
+	configured.People.Sweep.Provider.Name = "backup"
 
 	// Disabling people sweep must revoke commitment consent for both configured
 	// and running fingerprints so in-process workers stop immediately.
-	disabled, err := service.Disable(ctx, selected.ETag, backupFP, "test")
+	disabled, err := service.Disable(ctx, selected.ETag)
 	require.NoError(err)
 	for _, fp := range []string{primaryFP, backupFP} {
 		active, err := st.HasActivePersonInferenceConsent(ctx, fp)
@@ -430,7 +436,7 @@ func TestDisableAndRemoveProfileRevokeCommitmentConsent(t *testing.T) {
 	_, _, err = st.GrantPersonCommitmentConsent(ctx, backupFP, "test")
 	require.NoError(err)
 	credentials := peoplesweep.NewStoredCredentials(t.TempDir())
-	_, err = service.RemoveProfile(ctx, disabled.ETag, "backup", "", "test", credentials)
+	_, err = service.RemoveProfile(ctx, disabled.ETag, "backup", credentials)
 	require.NoError(err)
 	commitActive, err := st.HasActivePersonCommitmentConsent(ctx, backupFP)
 	require.NoError(err)

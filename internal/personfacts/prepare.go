@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -42,7 +43,9 @@ func PreparePersonFactGeneration(
 		}
 		normalizeProposedClaimTimes(&canonicalInput.Claims[i])
 	}
-	sortPreparedClaims(claims)
+	if err := sortPreparedClaims(claims); err != nil {
+		return PreparedGeneration{}, err
+	}
 	if err := rejectDuplicateCanonicalClaims(claims); err != nil {
 		return PreparedGeneration{}, err
 	}
@@ -619,7 +622,9 @@ func canonicalGenerationJSON(
 	if err != nil {
 		return nil, err
 	}
-	sortPreparedClaims(claims)
+	if err := sortPreparedClaims(claims); err != nil {
+		return nil, err
+	}
 	claimViews := make([]canonicalClaim, len(claims))
 	for i := range claims {
 		claimViews[i] = canonicalClaimView(claims[i])
@@ -678,12 +683,30 @@ func canonicalClaimView(prepared PreparedClaim) canonicalClaim {
 	}
 }
 
-func sortPreparedClaims(claims []PreparedClaim) {
-	sort.Slice(claims, func(i, j int) bool {
-		left, _ := json.Marshal(canonicalClaimView(claims[i]), json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-		right, _ := json.Marshal(canonicalClaimView(claims[j]), json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-		return string(left) < string(right)
-	})
+func sortPreparedClaims(claims []PreparedClaim) error {
+	return sortByCanonicalJSON(claims, func(claim PreparedClaim) any { return canonicalClaimView(claim) })
+}
+
+// sortByCanonicalJSON sorts items by the canonical JSON of each item's view.
+// It leaves items unsorted when a view cannot be encoded.
+func sortByCanonicalJSON[T any](items []T, view func(T) any) error {
+	type keyed struct {
+		key  string
+		item T
+	}
+	sorted := make([]keyed, len(items))
+	for i, item := range items {
+		encoded, err := json.Marshal(view(item), json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
+		if err != nil {
+			return fmt.Errorf("encode canonical sort key: %w", err)
+		}
+		sorted[i] = keyed{key: string(encoded), item: item}
+	}
+	slices.SortStableFunc(sorted, func(a, b keyed) int { return strings.Compare(a.key, b.key) })
+	for i := range sorted {
+		items[i] = sorted[i].item
+	}
+	return nil
 }
 
 func rejectDuplicateCanonicalClaims(claims []PreparedClaim) error {

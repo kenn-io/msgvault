@@ -7,11 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/tui/termtext"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/query"
 )
 
@@ -59,12 +64,35 @@ func runHTTPQuery(cmd *cobra.Command, sqlStr string) error {
 	}
 	defer func() { _ = st.Close() }()
 
-	result, accepted, err := st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, queryFresh)
-	if err != nil {
-		return fmt.Errorf("query: %w", err)
-	}
-	for accepted != nil {
-		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache build %s: %s; waiting for completion\n",
+	var result *query.QueryResult
+	fresh := queryFresh
+	reportedStartup := false
+	for {
+		var accepted *daemonclient.CacheBuildAccepted
+		result, accepted, err = st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, fresh)
+		if err != nil {
+			// A missing DuckDB engine also returns engine_unavailable. Only
+			// startup rejects the query before the runner can accept a build.
+			apiErr, ok := errors.AsType[*daemonclient.APIError](err)
+			if !ok || apiErr.Status != http.StatusServiceUnavailable ||
+				apiErr.Code != "engine_unavailable" || apiErr.Message != api.AnalyticsInitializingMessage {
+				return fmt.Errorf("query: %w", err)
+			}
+			if !reportedStartup {
+				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "Analytics engine loading; waiting to run query"); err != nil {
+					return fmt.Errorf("write startup status: %w", err)
+				}
+				reportedStartup = true
+			}
+			if !httpretry.Wait(cmd.Context(), 250*time.Millisecond) {
+				return fmt.Errorf("query: %w", cmd.Context().Err())
+			}
+			continue
+		}
+		if accepted == nil {
+			break
+		}
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache build %s: %s; waiting for completion\n",
 			accepted.Status, accepted.JobID)
 		if err != nil {
 			return fmt.Errorf("write cache build status: %w", err)
@@ -72,10 +100,7 @@ func runHTTPQuery(cmd *cobra.Command, sqlStr string) error {
 		if err := st.WaitForCacheBuild(cmd.Context(), accepted.JobID); err != nil {
 			return fmt.Errorf("query: %w", err)
 		}
-		result, accepted, err = st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, false)
-		if err != nil {
-			return fmt.Errorf("query: %w", err)
-		}
+		fresh = false
 	}
 	if strings.ToLower(strings.TrimSpace(queryFormat)) != outputFormatJSON && result.Cache != nil {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache published %s; generation %s",
@@ -164,16 +189,17 @@ func writeTable(
 		}
 	}
 
-	// Calculate column widths (min = header length)
+	// Calculate column widths (min = header length), measuring each value once
 	widths := make([]int, len(cols))
 	for i, col := range cols {
-		widths[i] = len(col)
+		widths[i] = termtext.DisplayWidth(col)
 	}
-	for _, row := range strRows {
-		for i, val := range row {
-			if len(val) > widths[i] {
-				widths[i] = len(val)
-			}
+	cellWidths := make([][]int, len(strRows))
+	for i, row := range strRows {
+		cellWidths[i] = make([]int, len(row))
+		for j, val := range row {
+			cellWidths[i][j] = termtext.DisplayWidth(val)
+			widths[j] = max(widths[j], cellWidths[i][j])
 		}
 	}
 
@@ -182,7 +208,7 @@ func writeTable(
 		if i > 0 {
 			_, _ = fmt.Fprint(w, "  ")
 		}
-		_, _ = fmt.Fprintf(w, "%-*s", widths[i], col)
+		_, _ = fmt.Fprint(w, padRight(col, widths[i]))
 	}
 	_, _ = fmt.Fprintln(w)
 
@@ -196,12 +222,12 @@ func writeTable(
 	_, _ = fmt.Fprintln(w)
 
 	// Print rows
-	for _, row := range strRows {
-		for i, val := range row {
-			if i > 0 {
+	for i, row := range strRows {
+		for j, val := range row {
+			if j > 0 {
 				_, _ = fmt.Fprint(w, "  ")
 			}
-			_, _ = fmt.Fprintf(w, "%-*s", widths[i], val)
+			_, _ = fmt.Fprint(w, val, strings.Repeat(" ", widths[j]-cellWidths[i][j]))
 		}
 		_, _ = fmt.Fprintln(w)
 	}

@@ -1,3 +1,4 @@
+import { dismissFlash, getFlashes } from '@kenn-io/kit-ui';
 import { directoryPerson, mergeResult, person as profile } from '../../directory/entity-fixtures.test-support';
 import { DirectoryReviewController } from '../../directory/review-controller.svelte';
 import { emptyProfile } from '../../directory/profile-fixtures.test-support';
@@ -54,6 +55,19 @@ it('shows Saved badges only when the Saved filter is off', async () => {
     expect(list.queryByRole('img', { name: 'Saved' })).toBeNull();
     await view.rerender({ urlState });
     expect(await list.findByRole('img', { name: 'Saved' })).toBeDefined();
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
+});
+
+it('marks each row whose saved profile covers another row', async () => {
+  const row = (id: number, shared: boolean) => ({ canonical_id: id, display_label: `Alex ${id}`, member_ids: [id], score: 1, signals: { sent_count: 3, last_interaction_at: when }, last_at: when, person_id: 7, shared_profile: shared });
+  const client = clientFor({ '/api/v1/relationships': () => Response.json({ rows: [row(1, true), row(2, true), row(3, false)], total_count: 3, cache_revision: 'cache-1', identity_revision: 1 }) });
+  const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
+  const view = render(PeopleWorkspace, { props: { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target: null, filesOpen: false, predicate: {}, onNavigate: vi.fn(), onReplaceNavigation: vi.fn(), onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() } });
+  try {
+    const list = within(screen.getByRole('complementary', { name: 'People' }));
+    await list.findByText('Alex 1');
+    expect(list.getAllByText('3 from you · Shared profile')).toHaveLength(2);
+    expect(list.getByText('3 from you')).toBeDefined();
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });
 
@@ -140,6 +154,40 @@ it('Escape from People results closes the reader before leaving the person', asy
     await fireEvent.keyDown(people, { key: 'Escape' });
     expect(state.current.relationshipTarget).toBeNull();
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); window.history.replaceState(null, '', '/'); }
+});
+
+it.each([{ width: 1200, covers: false }, { width: 600, covers: true }])('Escape closes one layer at a time with people selected at $width px', async ({ width, covers }) => {
+  const observers = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(element: Element) { observers.set(element, this.callback); }
+    unobserve() {}
+    disconnect() {}
+  });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const client = clientFor({
+    '/api/v1/people/directory': () => Response.json({ people: [directoryPerson(7)] }),
+    '/api/v1/people/7': () => Response.json(profile(7, 4, []), { headers: { ETag: '"person-7-r4"' } }),
+  });
+  const controller = new RelationshipsController(client, () => 'UTC'), directory = new DirectoryController(client), state = new ExploreState(null);
+  state.commitNavigation({ workspace: 'relationships', relationshipSaved: true });
+  const navigate = (patch: Parameters<typeof state.commitNavigation>[0]) => { state.commitNavigation(patch); void view.rerender({ urlState: state.current }); };
+  const view = render(PeopleWorkspace, { props: { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target: null, filesOpen: false, predicate: {}, onNavigate: navigate, onReplaceNavigation: navigate, onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() } });
+  try {
+    const root = screen.getByRole('main', { name: 'People' });
+    await act(() => observers.get(root)?.([{ target: root, contentRect: { width } } as unknown as ResizeObserverEntry], {} as ResizeObserver));
+    await fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Synthetic One' }));
+    await fireEvent.click(within(screen.getByRole('grid', { name: 'People results' })).getByText('Synthetic One'));
+    await screen.findByRole('heading', { name: 'Synthetic One' });
+    const selected = () => screen.queryByRole('button', { name: 'Clear selection' }) !== null;
+    const personOpen = () => state.current.directoryPersonID !== null;
+
+    await fireEvent.keyDown(screen.getByRole('heading', { name: 'Synthetic One' }), { key: 'Escape' });
+    await waitFor(() => expect([selected(), personOpen()]).toEqual(covers ? [true, false] : [false, true]));
+
+    await fireEvent.keyDown(screen.getByRole('grid', { name: 'People results' }), { key: 'Escape' });
+    await waitFor(() => expect([selected(), personOpen()]).toEqual([false, false]));
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });
 
 it('Escape in Possible duplicates preserves the selected person on returning to People', async () => {
@@ -543,7 +591,7 @@ it.each(['link', 'merge'])('keeps Details current and its draft mounted after a 
     },
     '/api/v1/people/7/brief-enrollment': () => Response.json({ person_id: 7, enrolled: merged, enabled_at: merged ? when : null, actor: 'api' }),
     '/api/v1/people/7/brief': () => Response.json({ error: 'person_brief_not_found', message: 'Person brief not found' }, { status: 404 }),
-    '/api/v1/people/7/merge': () => { merged = true; changed = true; return Response.json(mergeResult(survivor), { headers: { ETag: '"person-7-r5"' } }); },
+    '/api/v1/people/7/merge': () => { merged = true; changed = true; return Response.json({ ...mergeResult(survivor), carddav_publish_opt_out: true }, { headers: { ETag: '"person-7-r5"' } }); },
   });
   const state = new ExploreState(null);
   state.commitNavigation({ workspace: 'relationships', relationshipSaved: true, relationshipTarget: 'cluster:1' });
@@ -572,12 +620,14 @@ it.each(['link', 'merge'])('keeps Details current and its draft mounted after a 
     await fireEvent.mouseDown(await screen.findByRole('option', { name: /Bob Example/ }));
     await fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
     if (operation === 'merge') {
+      onTestFinished(() => dismissFlash());
       await screen.findByRole('dialog', { name: 'Resolve person merge' });
       await fireEvent.click(screen.getByRole('radio', { name: 'Synthetic One (Person 7)' }));
       await fireEvent.click(screen.getByRole('checkbox', { name: /I understand this consolidates both profiles/ }));
       await fireEvent.click(screen.getByRole('button', { name: 'Merge into selected survivor' }));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Resolve person merge' })).toBeNull());
       expect(onOpenDirectoryPerson).toHaveBeenCalledWith(7);
+      expect(getFlashes()).toMatchObject([{ message: expect.stringContaining("CardDAV sync will skip Synthetic One until you publish them") }]);
     }
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Merge Synthetic One' })).toBeNull());
     expect(changed).toBe(true);

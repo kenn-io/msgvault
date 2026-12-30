@@ -402,6 +402,8 @@ func TestImportAppleType7DuplicateStanzas(t *testing.T) {
 	assert.Equal(int64(1), summary.MessagesAdded)
 	assert.Equal(int64(4), summary.MessagesSkipped)
 	assert.Equal(int64(1), summary.Errors)
+	count, _ := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.Equal(summary.Errors, count)
 
 	var sourceMessageIDs []string
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT source_message_id FROM messages ORDER BY source_message_id`)
@@ -472,6 +474,17 @@ func TestImportApplePushNames(t *testing.T) {
 	need.NoError(rows.Err())
 	check.Equal("Push Roster Only", names["+15555550103"])
 	check.Equal("Push Name Only", names["+15555550104"])
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Push Roster Only", "Push Name Only")
+	check.Len(before, 2, "every sender term matches after import")
+	check.Equal(before, after)
+	provenance := func(source store.Provenance) (count int) {
+		need.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+			`SELECT COUNT(*) FROM participant_contact_observations WHERE original_value = 'Push Name Only' AND source = ?`,
+		), source).Scan(&count))
+		return count
+	}
+	check.Zero(provenance(store.ProvenanceVCardImport), "a push name did not come from a vCard")
+	check.Equal(1, provenance(store.ProvenanceArchiveObservation))
 
 	var messageCount int
 	need.NoError(st.DB().QueryRowContext(

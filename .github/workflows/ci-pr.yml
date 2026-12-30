@@ -18,7 +18,7 @@ jobs:
     uses: kenn-io/msgvault/.github/workflows/ci.yml@main
 
   released-commands:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1

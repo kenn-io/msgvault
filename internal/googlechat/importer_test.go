@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -181,7 +182,7 @@ func TestImportGoogleChatMediaSafety(t *testing.T) {
 			case "oversized":
 				f, err := os.Create(filepath.Join(dir, tc.ref))
 				require.NoError(err)
-				require.NoError(f.Truncate(251 << 20))
+				require.NoError(f.Truncate(251 << 20)) //nolint:kennlint // benchtest: sparse file above the size limit
 				require.NoError(f.Close())
 			}
 			opts := ImportOptions{Me: "owner@example.com", Roots: []string{a, b}, AttachmentsDir: t.TempDir()}
@@ -295,6 +296,153 @@ func TestImportGoogleChatReplayKeepsOriginalMediaSlots(t *testing.T) {
 	assert.Equal("second bytes", string(content))
 }
 
+// A later export can hand an archived filename to another message. Repair must
+// follow the archived message's own reference in that export, or stay missing.
+func TestImportGoogleChatRepairIgnoresReassignedExportName(t *testing.T) {
+	const (
+		draft  = `{"message_id":"draft","attached_files":[%s]}`
+		final  = `{"message_id":"final","attached_files":[{"original_name":"budget.txt","export_name":"File-budget.txt"}]}`
+		first  = `{"original_name":"budget.txt","export_name":"File-budget.txt"}`
+		second = `{"original_name":"budget.txt","export_name":"File-budget(1).txt"}`
+		third  = `{"original_name":"budget.txt","export_name":"File-budget(2).txt"}`
+		// Neither message can be imported, but both still name their files.
+		badText = `{"message_id":"final","text":5,"attached_files":[{"original_name":"budget.txt","export_name":"File-budget.txt"}]}`
+		badFile = `{"message_id":"final","attached_files":[5,{"original_name":5,"export_name":"File-budget.txt"}]}`
+	)
+	export := func(draftFiles string, others ...string) string {
+		return `{"messages":[` + strings.Join(append(others, strings.Replace(draft, "%s", draftFiles, 1)), ",") + `]}`
+	}
+	for _, tc := range []struct {
+		name, archived, later string
+		want                  map[string]string
+		missing               int
+	}{
+		{
+			name:     "renamed attachment",
+			archived: export(first),
+			later:    export(second, final),
+			want:     map[string]string{"draft/file:0": "Draft 500", "final/file:0": "Approved 800"},
+		},
+		{
+			name:     "renamed attachment among distinct names",
+			archived: export(first + `,{"original_name":"notes.txt","export_name":"File-notes.txt"}`),
+			later:    export(`{"original_name":"notes.txt","export_name":"File-notes.txt"},`+second, final),
+			want:     map[string]string{"draft/file:0": "Draft 500", "draft/file:1": "Draft notes", "final/file:0": "Approved 800"},
+		},
+		{
+			name:     "two repeated names renamed",
+			archived: export(first + "," + second),
+			later:    export(second+","+third, final),
+			want:     map[string]string{"draft/file:0": "", "draft/file:1": "", "final/file:0": "Approved 800"},
+			missing:  2,
+		},
+		{
+			name:     "one of two repeated names removed",
+			archived: export(first + "," + second),
+			later:    export(second, final),
+			want:     map[string]string{"draft/file:0": "", "draft/file:1": "", "final/file:0": "Approved 800"},
+			missing:  2,
+		},
+		{
+			name:     "repeated name added",
+			archived: export(first),
+			later:    export(second+","+third, final),
+			want:     map[string]string{"draft/file:0": "", "final/file:0": "Approved 800"},
+			missing:  1,
+		},
+		{
+			name:     "attachment gone from the later export",
+			archived: export(first),
+			later:    export("", final),
+			want:     map[string]string{"draft/file:0": "", "final/file:0": "Approved 800"},
+			missing:  1,
+		},
+		{
+			name:     "name claimed by a record without an ID",
+			archived: export(first),
+			later:    export("", strings.Replace(final, `"message_id":"final",`, "", 1)),
+			want:     map[string]string{"draft/file:0": ""},
+			missing:  1,
+		},
+		{
+			name:     "name claimed by a record with an unreadable field",
+			archived: export(first),
+			later:    export(second, badText),
+			want:     map[string]string{"draft/file:0": "Draft 500"},
+		},
+		{
+			name:     "name claimed by an unreadable attachment reference",
+			archived: export(first),
+			later:    export(second, badFile),
+			want:     map[string]string{"draft/file:0": "Draft 500"},
+		},
+		{
+			name:     "different attachment without an original name",
+			archived: export(`{"export_name":"File-budget.txt"}`),
+			later:    export(`{"export_name":"File-budget(2).txt"}`, final),
+			want:     map[string]string{"draft/file:0": "", "final/file:0": "Approved 800"},
+			missing:  1,
+		},
+		{
+			name:     "unchanged attachment without an original name",
+			archived: export(`{"export_name":"File-budget.txt"}`),
+			later:    export(`{"export_name":"File-budget.txt"}`),
+			want:     map[string]string{"draft/file:0": "Approved 800"},
+		},
+		{
+			name:     "unchanged repeated names",
+			archived: export(first + "," + second),
+			later:    export(first + "," + second),
+			want:     map[string]string{"draft/file:0": "Approved 800", "draft/file:1": "Draft 500"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			before, after := t.TempDir(), t.TempDir()
+			write(t, before, "Groups/DM a/messages.json", tc.archived)
+			opts := ImportOptions{Me: "owner@example.com", Roots: []string{before}, AttachmentsDir: t.TempDir()}
+			_, err := Import(t.Context(), st, opts)
+			require.NoError(err)
+
+			write(t, after, "Groups/DM a/messages.json", tc.later)
+			write(t, after, "Groups/DM a/File-budget.txt", "Approved 800")
+			write(t, after, "Groups/DM a/File-budget(1).txt", "Draft 500")
+			write(t, after, "Groups/DM a/File-budget(2).txt", "Draft 650")
+			write(t, after, "Groups/DM a/File-notes.txt", "Draft notes")
+			opts.Roots = []string{after}
+			summary, err := Import(t.Context(), st, opts)
+			require.NoError(err)
+			assert.Equal(tc.missing, summary.AttachmentsMissing)
+			assert.Equal(tc.want, storedMedia(t, st, opts.AttachmentsDir))
+		})
+	}
+}
+
+// storedMedia maps "message/slot" to its archived bytes, empty when missing.
+func storedMedia(t *testing.T, st *store.Store, dir string) map[string]string {
+	t.Helper()
+	require := require.New(t)
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT m.source_message_id, a.source_part_key, a.storage_path
+		FROM attachments a JOIN messages m ON m.id = a.message_id`)
+	require.NoError(err)
+	defer func() { require.NoError(rows.Close()) }()
+	media := map[string]string{}
+	for rows.Next() {
+		var message, slot, path string
+		require.NoError(rows.Scan(&message, &slot, &path))
+		media[message+"/"+slot] = ""
+		if path != "" {
+			content, err := os.ReadFile(filepath.Join(dir, path))
+			require.NoError(err)
+			media[message+"/"+slot] = string(content)
+		}
+	}
+	require.NoError(rows.Err())
+	return media
+}
+
 // Public export derivatives retain provider structure, with wholly replaced
 // identities/content/media and documented publisher irregularities. See testdata.
 func TestImportGoogleChatRedactedPublicExports(t *testing.T) {
@@ -336,6 +484,17 @@ func TestImportGoogleChatRedactedPublicExports(t *testing.T) {
 				require.NoError(json.Unmarshal(record, &provider))
 				var id int64
 				require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`), provider.ID).Scan(&id))
+				emoji := map[string]string{
+					"QKEMddQcZK8/UM1YyBweHch/UM1YyBweHch": "👍",
+					"QKEMddQcZK8/u2CEwnopcPU/u2CEwnopcPU": "😋",
+				}[provider.ID]
+				if emoji != "" {
+					pid, err := st.EmailParticipantContext(t.Context(), opts.Me)
+					require.NoError(err)
+					got, err := st.MessageReactionsBatchContext(t.Context(), []int64{id})
+					require.NoError(err)
+					assert.Equal([]store.ReactionRef{{ParticipantID: pid, Type: "emoji", Value: emoji}}, got[id])
+				}
 				raw, err := st.GetMessageRawContext(t.Context(), id)
 				require.NoError(err)
 				assert.Equal(string(record), string(raw), "all optional metadata and absent text remain intact")
@@ -355,7 +514,9 @@ func TestImportGoogleChatConversationKindRequiresRosterEvidence(t *testing.T) {
 		{"missing roster", "DM test", "", "chat"},
 		{"empty roster", "DM test", `{"members":[]}`, "chat"},
 		{"partial roster", "DM test", `{"members":[{"email":"owner@example.com"}]}`, "chat"},
-		{"two person DM", "DM test", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"}]}`, "chat"},
+		{"two person DM", "DM test", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"}]}`, "direct_chat"},
+		{"duplicate owner", "DM test", `{"members":[{"email":"owner@example.com"},{"email":"owner@example.com"}]}`, "chat"},
+		{"unknown peer", "DM test", `{"members":[{"email":"owner@example.com"},{}]}`, "chat"},
 		{"group DM", "DM test", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"},{"email":"third@example.com"}]}`, "group_chat"},
 		{"space", "Space test", "", "group_chat"},
 	} {
@@ -375,6 +536,62 @@ func TestImportGoogleChatConversationKindRequiresRosterEvidence(t *testing.T) {
 			assert.Equal(tc.want, kind)
 		})
 	}
+}
+
+func TestGoogleChatDirectUpgrade(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	write(t, root, "Groups/DM verified/group_info.json", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"}]}`)
+	incoming := strings.ReplaceAll(fixtureMessages(t), "owner@example.com", "peer@example.com")
+	write(t, root, "Groups/DM verified/messages.json", incoming)
+	write(t, root, "Groups/DM outgoing/group_info.json", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"}]}`)
+	write(t, root, "Groups/DM outgoing/messages.json", strings.ReplaceAll(fixtureMessages(t), "group/topic/message", "outgoing"))
+	write(t, root, "Groups/DM sparse/messages.json", strings.ReplaceAll(incoming, "group/topic/message", "other"))
+	write(t, root, "Groups/DM unverified/messages.json", `{"messages":[
+		{"message_id":"unverified/in","creator":{"email":"peer@example.com"},"text":"hello"},
+		{"message_id":"unverified/out","creator":{"email":"owner@example.com"},"text":"hi"}
+	]}`)
+	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}}
+	_, err := Import(ctx, st, opts)
+	require.NoError(t, err)
+
+	var ownerID int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id FROM participants WHERE email_address = 'owner@example.com'`).Scan(&ownerID))
+	primaryID, err := st.EnsureParticipantContext(ctx, "primary@example.org", "Owner Primary", "example.org")
+	require.NoError(t, err)
+	require.NoError(t, st.MergeParticipantsContext(ctx, ownerID, primaryID))
+
+	// Restore the state left by the previous importer.
+	for _, stmt := range []string{
+		`UPDATE conversations SET conversation_type = 'chat'`,
+		`DELETE FROM applied_migrations WHERE name = 'google_chat_direct_v1'`,
+		`UPDATE archive_metadata SET value = '73' WHERE key = 'schema_version'`,
+	} {
+		_, err = st.DB().ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, st.InitSchemaContext(ctx))
+	check := func() {
+		t.Helper()
+		for group, want := range map[string]string{
+			"DM verified":   "direct_chat",
+			"DM outgoing":   "direct_chat",
+			"DM sparse":     "chat",
+			"DM unverified": "chat",
+		} {
+			var kind string
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT conversation_type FROM conversations WHERE source_conversation_id = ?`), group).Scan(&kind))
+			assert.Equal(t, want, kind, group)
+		}
+	}
+	check()
+	replay := t.TempDir()
+	write(t, replay, "Groups/DM verified/messages.json", incoming)
+	opts.Roots = []string{replay}
+	_, err = Import(ctx, st, opts)
+	require.NoError(t, err)
+	check()
 }
 
 func TestImportGoogleChatGroupDMTypeSurvivesPartialReplay(t *testing.T) {
@@ -433,7 +650,7 @@ func TestImportGoogleChatGroupDMTypeSurvivesPartialReplay(t *testing.T) {
 
 		var kind string
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_type FROM conversations`).Scan(&kind))
-		assert.Equal("chat", kind)
+		assert.Equal("direct_chat", kind)
 
 		// Additive membership reaching 3 unique participants promotes to group_chat.
 		second := t.TempDir()
@@ -525,7 +742,7 @@ func TestImportGoogleChatGroupDMTypeSurvivesPartialReplay(t *testing.T) {
 
 		var kind string
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_type FROM conversations`).Scan(&kind))
-		assert.Equal("chat", kind)
+		assert.Equal("direct_chat", kind)
 		var toCount int
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM message_recipients WHERE recipient_type = 'to'`).Scan(&toCount))
 		assert.Equal(2, toCount)
@@ -567,7 +784,7 @@ func TestImportGoogleChatGroupDMTypeSurvivesPartialReplay(t *testing.T) {
 		assert.Equal([]personscope.Role{personscope.RoleFrom}, provenance[primaryMsgID].Roles)
 		assert.Equal([]personscope.Role{personscope.RoleFrom}, provenance[aliasMsgID].Roles)
 
-		// A replay with only the merged primary address in messages also keeps chat and to: owner.
+		// A replay with only the merged primary address in messages also keeps direct_chat and to: owner.
 		primaryOnly := t.TempDir()
 		write(t, primaryOnly, "Groups/DM merged/group_info.json", `{"members":[{"email":"owner@example.com","name":"Owner"},{"email":"peer@example.com","name":"Peer"}]}`)
 		write(t, primaryOnly, "Groups/DM merged/messages.json", `{"messages":[{"creator":{"name":"Peer Primary","email":"primary@example.org"},"created_date":"Monday, January 18, 2021 at 1:30:45 PM UTC","text":"primary only replay","message_id":"group/topic/primary-only"}]}`)
@@ -575,7 +792,7 @@ func TestImportGoogleChatGroupDMTypeSurvivesPartialReplay(t *testing.T) {
 		_, err = Import(t.Context(), st, opts)
 		require.NoError(err)
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_type FROM conversations`).Scan(&kind))
-		assert.Equal("chat", kind)
+		assert.Equal("direct_chat", kind)
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM message_recipients WHERE recipient_type = 'to'`).Scan(&toCount))
 		assert.Equal(3, toCount)
 
@@ -702,7 +919,7 @@ func TestImportGoogleChatFillsMissingParticipantName(t *testing.T) {
 			return count
 		}
 		assert.Equal(t, 1, eligibleNameCount("Chat Imported Name"))
-		require.NoError(st.RemoveSource(summary.SourceID))
+		require.NoError(testutil.RemoveSource(st, summary.SourceID))
 		assert.Zero(t, eligibleNameCount("Chat Imported Name"))
 	})
 }
@@ -817,7 +1034,7 @@ func TestImportGoogleChatDoesNotInferRecipientsFromRoster(t *testing.T) {
 				for _, search := range []struct {
 					term string
 					want int
-				}{{"recipientneedle1", 0}, {"recipientneedle2", 0}, {"Bodyneedle", 1}, {"senderneedle", tc.fromCount}} {
+				}{{"recipientneedle1", 0}, {"recipientneedle2", 0}, {"Bodyneedle", 1}, {"senderneedle", tc.fromCount}, {"Example Owner", tc.fromCount}} {
 					_, count, err := st.SearchMessagesContext(t.Context(), search.term, 0, 10)
 					require.NoError(err)
 					assert.EqualValues(search.want, count, "term=%s rebuilt=%t", search.term, rebuilt)
@@ -863,12 +1080,12 @@ func cancelAfterCommittedMessage(t *testing.T, st *store.Store, opts ImportOptio
 	previous := slog.Default()
 	slog.SetDefault(slog.New(handler))
 	defer slog.SetDefault(previous)
-	store.ConfigureSQLLogging(store.SQLLogOptions{SlowMs: -1})
-	defer store.ConfigureSQLLogging(store.SQLLogOptions{})
+	sqltrace.Configure(sqltrace.Options{SlowMs: -1})
+	defer sqltrace.Configure(sqltrace.Options{})
 	return Import(ctx, st, opts)
 }
 
-func TestImportGoogleChatRosterDoesNotProveDelivery(t *testing.T) {
+func TestImportGoogleChatDirectRecipientSurvivesReplayWithoutRoster(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -891,10 +1108,11 @@ func TestImportGoogleChatRosterDoesNotProveDelivery(t *testing.T) {
 	provenance, err := st.PersonProvenanceForMessages(t.Context(), []int64{messageID}, scope)
 	require.NoError(err)
 	require.NotNil(provenance[messageID])
-	assert.Equal([]personscope.Role{personscope.RoleConversationMember}, provenance[messageID].Roles)
+	assert.Equal([]personscope.Role{personscope.RoleTo}, provenance[messageID].Roles)
 	rows, err := st.FilenameSuggestionRowsContext(t.Context(), []int64{attachmentID}, store.FilenameSuggestionScope{Person: &scope})
 	require.NoError(err)
-	assert.Empty(rows)
+	require.Len(rows, 1)
+	assert.Equal(attachmentID, rows[0].File.ID)
 }
 
 func TestImportGoogleChatTwoPersonReceivedDMPopulatesOwnerRecipient(t *testing.T) {
@@ -950,7 +1168,7 @@ func TestImportGoogleChatFailedMessageDoesNotCountMedia(t *testing.T) {
 			if tc.name == "oversized" {
 				f, err := os.Create(filepath.Join(a, "Groups/DM a/large.txt"))
 				require.NoError(err)
-				require.NoError(f.Truncate(251 << 20))
+				require.NoError(f.Truncate(251 << 20)) //nolint:kennlint // benchtest: sparse file above the size limit
 				require.NoError(f.Close())
 			}
 			if tc.name == "stored" {
@@ -1009,4 +1227,41 @@ func TestImportGoogleChatPreservesOriginalSenderEmailAcrossMergeAndFTSRebuild(t 
 	_, mergedTotal, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("primary-after-merge@example.com"), 0, 10)
 	require.NoError(err)
 	assert.Zero(mergedTotal)
+}
+
+func TestImportGoogleChatReactions(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+	var id int64
+	const path = "Groups/Space synthetic/messages.json"
+	importReactions := func(reactions string, supplied int) []store.ReactionRef {
+		t.Helper()
+		write(t, root, path, `{"messages":[{"message_id":"space/topic/reply","creator":{"email":"sender@example.com"},"reactions":`+reactions+`}]}`)
+		summary, err := Import(ctx, st, opts)
+		require.NoError(t, err)
+		assert.Equal(t, supplied, summary.ReactionsSupplied)
+		require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT id FROM messages WHERE source_message_id='space/topic/reply'").Scan(&id))
+		got, err := st.MessageReactionsBatchContext(ctx, []int64{id})
+		require.NoError(t, err)
+		return got[id]
+	}
+	assert.Empty(t, importReactions(`{}`, 0))
+	const both = `[{"emoji":{"unicode":"👍"},"reactor_emails":["owner@example.com","peer@example.net",""]},{"emoji":{"custom_emoji":{}},"reactor_emails":["owner@example.com"]}]`
+	got := importReactions(both, 2)
+	var want []store.ReactionRef
+	for _, email := range []string{"owner@example.com", "peer@example.net"} {
+		pid, err := st.EmailParticipantContext(ctx, email)
+		require.NoError(t, err)
+		want = append(want, store.ReactionRef{ParticipantID: pid, Type: "emoji", Value: "👍"})
+	}
+	assert.ElementsMatch(t, want, got)
+	assert.ElementsMatch(t, want, importReactions(`[{"emoji":{"unicode":"👍"},"reactor_emails":["owner@example.com"]}]`, 1))
+	// Simulate an archive imported before reactions were supported.
+	require.NoError(t, st.ReplaceReactionsContext(ctx, id, nil))
+	assert.ElementsMatch(t, want, importReactions(both, 2))
+	var timed int
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT COUNT(created_at) FROM reactions WHERE message_id = ?"), id).Scan(&timed))
+	assert.Zero(t, timed)
 }

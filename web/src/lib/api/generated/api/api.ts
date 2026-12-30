@@ -138,6 +138,7 @@ import type {
   DocbankAttachmentBackfillResponse,
   DocbankAttachmentStatus,
   DomainSummary,
+  DraftRequest,
   EmailFamily,
   EmbeddingStatus,
   Employment,
@@ -1319,6 +1320,23 @@ export const createCLIDeletionManifest = (
   );
 };
 /**
+ * @summary Run a managed draft operation
+ */
+export const runDraft = (
+  draftRequest: DraftRequest,
+  options?: SecondParameter<typeof orvalText<CLIRunEvent>>,
+) => {
+  return orvalText<CLIRunEvent>(
+    {
+      url: `/api/v1/cli/draft`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: draftRequest,
+    },
+    options,
+  );
+};
+/**
  * @summary Plan CLI embeddings management
  */
 export const planCLIEmbeddings = (
@@ -1791,6 +1809,17 @@ export const getDomain = (
       url: `/api/v1/domains/${encodeURIComponent(String(domain))}`,
       method: "GET",
     },
+    options,
+  );
+};
+/**
+ * @summary Turn off search by meaning
+ */
+export const disableLocalEmbeddings = (
+  options?: SecondParameter<typeof orvalFetch<void>>,
+) => {
+  return orvalFetch<void>(
+    { url: `/api/v1/embeddings/local`, method: "DELETE" },
     options,
   );
 };
@@ -2896,7 +2925,7 @@ export const unlinkMessageTask = (
   );
 };
 /**
- * @summary Consent and run one bounded visual attachment embedding pass
+ * @summary Start photo model setup or run one visual attachment embedding pass
  */
 export const startVisualAttachmentBuild = (
   visualBuildRequest: VisualBuildRequest,
@@ -3330,8 +3359,8 @@ export const createStandalonePerson = (
   );
 };
 /**
- * Returns stored and effective policy, inheritance source, canonical UID, saved address, and delivery policy revision. Pass that revision as expected_revision on a write. Omit endpoint to inspect the person-wide default.
- * @summary Inspect an exact contact delivery policy
+ * Choose exactly one of person_uid (optionally with a saved email endpoint), source_id or an exact lowercase ASCII domain. Returns stored and effective policy, inheritance source, reason and revision. Person and address reads exclude account rules. Pass that revision as expected_revision on a write.
+ * @summary Inspect a delivery policy
  */
 export const getDeliveryPolicy = (
   deliveryPolicyQuery: DeliveryPolicyQuery,
@@ -3348,8 +3377,8 @@ export const getDeliveryPolicy = (
   );
 };
 /**
- * Owner only. Sets draft_only or send_allowed, or clears an override when clear is true. Requires expected_revision from getDeliveryPolicy and a reason. Approving the person-wide default requires scope_acknowledgement person_all_routes.
- * @summary Set or clear a contact delivery policy
+ * Owner only. Use the same single target as getDeliveryPolicy. Set draft_only or send_allowed, or clear an override with clear=true. Only source_id accepts off, which blocks all sending on that account. Requires expected_revision from getDeliveryPolicy and a reason. Person and address receipts exclude account rules. Approving the person-wide default requires scope_acknowledgement person_all_routes.
+ * @summary Set or clear a delivery policy
  */
 export const writeDeliveryPolicy = (
   deliveryPolicyWrite: DeliveryPolicyWrite,

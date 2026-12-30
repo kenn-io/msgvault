@@ -10,7 +10,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -38,33 +40,33 @@ type ParticipantCompletionHTTPResponse struct {
 	CacheRevision string                         `json:"cache_revision"`
 }
 
-func (s *Server) registerParticipantCompletionRoute(api huma.API) {
+func registerParticipantCompletionRoute(api huma.API) {
 	op := rawAPIV1Operation(
 		"completeParticipants", http.MethodPost, "/participants/completions",
 		"Complete observed people by typed contact primitives",
 	)
 	op.Description = "Returns a bounded, typed completion set from the committed observed-person index and current curated profile primitives. The private query stays in the JSON body."
-	op.RequestBody = jsonRequestBodyFor[ParticipantCompletionHTTPRequest](api)
-	op.Responses = jsonResponsesFor[ParticipantCompletionHTTPResponse](api)
-	addErrorResponses(api, op.Responses, http.StatusBadRequest,
+	op.RequestBody = apiwire.JSONRequestBodyFor[ParticipantCompletionHTTPRequest](api)
+	op.Responses = apiwire.JSONResponsesFor[ParticipantCompletionHTTPResponse](api)
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest,
 		http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleCompleteParticipants)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleCompleteParticipants))
 }
 
 func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var request ParticipantCompletionHTTPRequest
-	if !decodeEntityRequest(w, r, &request, "people completion") {
+	if !apiwire.DecodeEntityRequest(w, r, &request, "people completion") {
 		return
 	}
 	queryText := strings.TrimSpace(request.Query)
 	if queryText == "" {
-		writeError(w, http.StatusBadRequest, "invalid_completion_query",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_completion_query",
 			"Completion query must not be blank")
 		return
 	}
 	if utf8.RuneCountInString(queryText) > query.MaxPeopleCompletionQueryRunes {
-		writeError(w, http.StatusBadRequest, "invalid_completion_query",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_completion_query",
 			fmt.Sprintf("Completion query must not exceed %d characters",
 				query.MaxPeopleCompletionQueryRunes))
 		return
@@ -74,7 +76,7 @@ func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Reque
 		limit = query.DefaultPeopleCompletionLimit
 	}
 	if limit < 1 || limit > query.MaxPeopleCompletionLimit {
-		writeError(w, http.StatusBadRequest, "invalid_completion_limit",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_completion_limit",
 			fmt.Sprintf("Completion limit must be between 1 and %d",
 				query.MaxPeopleCompletionLimit))
 		return
@@ -82,12 +84,12 @@ func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Reque
 
 	completer, ok := s.queryEngineForContext(r.Context()).(query.PeopleCompleter)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	profiles, ok := s.store.(PersonCompletionStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "people_completion_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "people_completion_unavailable",
 			"Curated people completion is unavailable")
 		return
 	}
@@ -102,16 +104,16 @@ func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Reque
 		Query: queryText, Limit: store.MaxPersonCompletionLimit,
 	})
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("complete curated people failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error",
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error",
 			"Could not complete curated people")
 		return
 	}
 	if observed == nil {
-		writeError(w, http.StatusInternalServerError, "internal_error",
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error",
 			"Observed people completion returned no response")
 		return
 	}
@@ -119,7 +121,7 @@ func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Reque
 	merged, err := s.mergeParticipantCompletions(queryText, observed.Rows, curated)
 	if err != nil {
 		s.logger.Error("merge people completions failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error",
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error",
 			"Could not merge people completions")
 		return
 	}
@@ -136,7 +138,7 @@ func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Reque
 			Kind: row.Kind, Value: row.Value, Source: row.Source,
 		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) mergeParticipantCompletions(

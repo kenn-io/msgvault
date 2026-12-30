@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
@@ -392,6 +394,7 @@ func TestPersonProviderStatusReportsExactPolicyWithoutMutation(t *testing.T) {
 	assert.Contains(human, "Packet renderer: person-sweep-packet-v1")
 	assert.Contains(human, "Extraction program fingerprint: "+peoplesweep.ProgramFingerprint())
 	assert.Contains(human, personBriefProviderDisclosureLine)
+	assert.Contains(human, personFactProviderDisclosureLine)
 	assert.Contains(human, "Disclosed packet field classes:")
 	for _, field := range []string{
 		"person_id", "program_identity", "catalog", "current_projection",
@@ -687,6 +690,24 @@ func TestPersonProviderReverifySelectsDisabledNamedProfile(t *testing.T) {
 	assert.Equal(profile.Fingerprint, status.Profile.Fingerprint)
 	assert.True(status.Consent.Active)
 	assert.Equal(int64(1), checker.calls.Load())
+}
+
+func TestPersonProviderDisclosureDestination(t *testing.T) {
+	for _, test := range []struct {
+		name, preset, supplier, want, absent string
+	}{
+		{"shared", "shared", "Partner", "Provider: the provider set in Partner", "Destination:"},
+		{"other", "openai", "", "Destination: https://example.test/v1", "Provider: the provider set in"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			printPersonProviderDisclosure(&output, peoplesweep.ProviderProfile{
+				PresetID: test.preset, SupplierLabel: test.supplier, Endpoint: "https://example.test/v1",
+			})
+			assert.Contains(t, output.String(), test.want)
+			assert.NotContains(t, output.String(), test.absent)
+		})
+	}
 }
 
 func TestPersonProviderConsentDisclosesBeforeConfirmationAndIsIdempotent(t *testing.T) {
@@ -1283,7 +1304,7 @@ func personProviderMutationNoticeFixture(
 		configHomeDir: func() string { return filepath.Dir(path) },
 		removeWithDaemon: func(ctx context.Context, name, etag string) error {
 			record("daemon-remove")
-			_, err := personenrollment.NewService(path, st).RemoveProfile(ctx, etag, name, "", "cli", nil)
+			_, err := personenrollment.NewService(&config.Config{HomeDir: filepath.Dir(path)}, st, "cli").RemoveProfile(ctx, etag, name, nil)
 			return err
 		},
 		proxy: func(*cobra.Command, []string, map[string]string) error {
@@ -1568,8 +1589,9 @@ func (s *unreleasedOperationStarter) Start(
 
 func unreleasedCodexCommandConfig(t *testing.T) peoplesweep.Config {
 	t.Helper()
-	executable, err := os.Executable()
-	require.NoError(t, err)
+	// Verification hashes the whole file, so a small one stands in for Codex.
+	executable := filepath.Join(t.TempDir(), "codex.exe")
+	require.NoError(t, os.WriteFile(executable, []byte("not a released codex"), 0o700))
 	config := commandCodexConfig()
 	mutateConfiguredPersonProvider(&config, func(provider *peoplesweep.ProviderConfig) {
 		provider.Executable = executable
@@ -2025,6 +2047,28 @@ func TestPersonProviderCommitmentConsentDisclosure(t *testing.T) {
 	active, err := st.HasActivePersonCommitmentConsent(t.Context(), profile.Fingerprint)
 	require.NoError(err)
 	assert.True(active)
+
+	// The daemon can still run a policy that differs from the saved one.
+	running := cfg
+	running.Providers = maps.Clone(cfg.Providers)
+	mutateConfiguredPersonProvider(&running, func(provider *peoplesweep.ProviderConfig) {
+		provider.Model = "running-model"
+	})
+	runningProfile, err := running.Profile()
+	require.NoError(err)
+	_, err = st.EnsurePersonInferenceProfile(t.Context(), runningProfile)
+	require.NoError(err)
+	_, _, err = st.GrantPersonCommitmentConsent(t.Context(), runningProfile.Fingerprint, "owner")
+	require.NoError(err)
+	t.Setenv(runningPeopleProviderEnv, runningProfile.Fingerprint+" "+cfg.Provider.Name)
+
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--commitments")
+	require.NoError(err)
+	for _, fingerprint := range []string{profile.Fingerprint, runningProfile.Fingerprint} {
+		active, err = st.HasActivePersonCommitmentConsent(t.Context(), fingerprint)
+		require.NoError(err)
+		assert.False(active)
+	}
 }
 
 var _ personProviderStore = (*store.Store)(nil)
@@ -2116,19 +2160,18 @@ func TestLocalPersonRevokeRetryAfterLegacyFailure(t *testing.T) {
 	externalCfg.Embeddings.Endpoint = "http://localhost:11434/v1"
 	external, err := externalCfg.SemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
-	_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), external)
-	require.NoError(t, err)
-	_, _, err = st.GrantPersonSemanticEmbeddingConsent(t.Context(), external.Fingerprint, "test")
+	externalCfg.Embeddings = vector.EmbeddingsConfig{Endpoint: "http://localhost:11434/v1", Model: setupNomicTextModel, Dimension: 768, APIKeyEnv: "MY_OLLAMA_KEY"}
+	keyed, err := externalCfg.SemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
 	otherCfg := cfg
 	otherCfg.People.RetentionPosture = "other retention"
 	otherCfg.People.TrainingPosture = "other training"
 	other, err := otherCfg.ExactSemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
-	_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), other)
-	require.NoError(t, err)
-	_, _, err = st.GrantPersonSemanticEmbeddingConsent(t.Context(), other.Fingerprint, "test")
-	require.NoError(t, err)
+	independent := []vector.SemanticPersonEmbeddingProfile{external, keyed, other}
+	for _, profile := range independent {
+		require.NoError(t, grantPersonSemanticConsent(t.Context(), st, profile))
+	}
 	wrapped := &revokeFailingPersonProviderStore{personProviderStore: st, fail: true}
 	deps := localPersonProviderDeps(personProviderTestConfig(), wrapped, nil)
 	deps.vectorConfig = func() vector.Config { return cfg }
@@ -2145,10 +2188,59 @@ func TestLocalPersonRevokeRetryAfterLegacyFailure(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, active)
 	}
-	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), external.Fingerprint)
-	require.NoError(t, err)
-	assert.True(t, active)
-	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), other.Fingerprint)
-	require.NoError(t, err)
-	assert.True(t, active)
+	for _, profile := range independent {
+		active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), profile.Fingerprint)
+		require.NoError(t, err)
+		assert.True(t, active, "expected consent to remain active for %s (%s)", profile.Model, profile.APIKeyEnv)
+	}
+}
+
+func TestPersonProviderDisclosureFileCredential(t *testing.T) {
+	var out bytes.Buffer
+	printPersonProviderDisclosure(&out, peoplesweep.ProviderProfile{Credential: peoplesweep.CredentialFile, CredentialRef: "/tmp/key"})
+	assert.Contains(t, out.String(), "credential file /tmp/key")
+}
+
+func TestPersonProviderRevokeCoversTheRunningPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, runningName string
+		wantActive        bool
+	}{
+		{"same provider", "default", false},
+		{"daemon runs another provider", "beta", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			running := config.NewDefaultConfig()
+			running.People.Sweep = personProviderTestConfig()
+			saved := personProviderTestConfig()
+			changed := configuredPersonProvider(saved)
+			running.People.Sweep.Provider.Name = tc.runningName
+			running.People.Sweep.Providers[tc.runningName] = changed
+			changed.Model = "saved-model"
+			saved.Providers["default"] = changed
+			runningProfile, err := running.People.Sweep.Profile()
+			require.NoError(err)
+			st := testutil.NewSQLiteTestStore(t)
+			_, err = st.EnsurePersonInferenceProfile(t.Context(), runningProfile)
+			require.NoError(err)
+			_, _, err = st.GrantPersonInferenceConsent(t.Context(), runningProfile.Fingerprint, "test")
+			require.NoError(err)
+
+			// Run the request through the daemon, and the command it starts here.
+			adapter := &storeAPIAdapter{store: st, config: running}
+			err = adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{
+				Args: []string{"person", "provider", "revoke", "default"},
+				Env:  map[string]string{runningPeopleProviderEnv: "supplied by the caller"},
+			}, nil, func(_ context.Context, args []string, env map[string]string, _ string, _ func(string, string) error) error {
+				t.Setenv(runningPeopleProviderEnv, env[runningPeopleProviderEnv])
+				_, err := executePersonProviderCommand(t, localPersonProviderDeps(saved, st, nil), args[2:]...)
+				return err
+			})
+			require.NoError(err)
+			active, err := st.HasActivePersonInferenceConsent(t.Context(), runningProfile.Fingerprint)
+			require.NoError(err)
+			assert.Equal(t, tc.wantActive, active)
+		})
+	}
 }

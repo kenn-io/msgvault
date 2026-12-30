@@ -14,16 +14,17 @@ import (
 // fakeMsg is one message held by the fake Slack server. Channel messages
 // live oldest→newest; ts values are assigned by the test.
 type fakeMsg struct {
-	TS        string
-	ThreadTS  string
-	User      string
-	BotID     string
-	Username  string
-	Subtype   string
-	Text      string
-	Edited    bool
-	Reactions []map[string]any
-	Files     []map[string]any
+	TS           string
+	ParentUserID string
+	ThreadTS     string
+	User         string
+	BotID        string
+	Username     string
+	Subtype      string
+	Text         string
+	Edited       bool
+	Reactions    []map[string]any
+	Files        []map[string]any
 	// LegacyAttachments/Blocks emit as "attachments"/"blocks" (bot payloads).
 	LegacyAttachments []map[string]any
 	Blocks            []map[string]any
@@ -46,6 +47,13 @@ func (m *fakeMsg) toJSON() map[string]any {
 	}
 	if m.ThreadTS != "" {
 		out["thread_ts"] = m.ThreadTS
+		if m.ParentUserID != "" {
+			if m.Subtype == "thread_broadcast" {
+				out["root"] = map[string]string{"user": m.ParentUserID}
+			} else {
+				out["parent_user_id"] = m.ParentUserID
+			}
+		}
 	}
 	if len(m.Replies) > 0 {
 		out["thread_ts"] = m.TS
@@ -71,17 +79,21 @@ func (m *fakeMsg) toJSON() map[string]any {
 }
 
 type fakeConv struct {
-	ID        string
-	Name      string
-	Kind      string // "public" | "private" | "mpim" | "im"
-	IMUser    string // peer for im
-	Members   []string
-	Msgs      []fakeMsg // top-level messages, oldest → newest
-	NotMember bool
+	ID            string
+	Name          string
+	PreviousNames []string
+	Kind          string // "public" | "private" | "mpim" | "im"
+	IMUser        string // peer for im
+	Members       []string
+	Msgs          []fakeMsg // top-level messages, oldest → newest
+	NotMember     bool
 }
 
 func (c *fakeConv) toJSON() map[string]any {
 	out := map[string]any{"id": c.ID, "name": c.Name, "is_member": true}
+	if len(c.PreviousNames) > 0 {
+		out["previous_names"] = c.PreviousNames
+	}
 	switch c.Kind {
 	case "im":
 		out["is_im"] = true
@@ -138,9 +150,11 @@ type fakeSlack struct {
 	pageSize int
 	scopes   string
 
-	mu    sync.Mutex
-	users []map[string]any
-	convs []*fakeConv
+	mu        sync.Mutex
+	users     []map[string]any
+	userInfo  map[string]map[string]any
+	infoCalls []string
+	convs     []*fakeConv
 	// failHistory / failReplies / failMembers make the named channel / root
 	// ts answer a method error (a non-retryable fetch failure).
 	failHistory  map[string]bool
@@ -174,6 +188,7 @@ type fakeSlack struct {
 	// failHistoryContinuations fails only history requests carrying a page
 	// cursor, emulating a walk that dies partway through a multi-page window.
 	failHistoryContinuations bool
+	historyLimited           bool
 	// invalidHistoryCursors makes conversations.history reject the named
 	// cursor strings as expired/invalid Slack pagination state.
 	invalidHistoryCursors map[string]bool
@@ -254,6 +269,17 @@ func (f *fakeSlack) serve() *httptest.Server {
 		})
 	})
 	mux.HandleFunc("/users.list", f.handleUsersList)
+	mux.HandleFunc("/users.info", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		id := r.FormValue("user")
+		f.infoCalls = append(f.infoCalls, id)
+		if user := f.userInfo[id]; user != nil {
+			f.reply(w, map[string]any{"user": user})
+			return
+		}
+		f.replyErr(w, "user_not_found")
+	})
 	mux.HandleFunc("/users.conversations", f.handleUsersConversations)
 	mux.HandleFunc("/conversations.list", f.handleUsersConversations)
 	mux.HandleFunc("/conversations.members", f.handleMembers)
@@ -439,6 +465,7 @@ func (f *fakeSlack) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	f.reply(w, map[string]any{
 		"messages":          msgs,
+		"is_limited":        f.historyLimited,
 		"has_more":          next != "" && !f.forceHasMoreFalse,
 		"response_metadata": map[string]any{"next_cursor": next},
 	})

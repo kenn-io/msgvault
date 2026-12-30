@@ -10,8 +10,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
+	"go.kenn.io/msgvault/internal/scheduler/applejob"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -38,7 +40,7 @@ func TestBuildCacheAfterIMessageSentinelDates(t *testing.T) {
 	}
 	dbPath := filepath.Join(tmp, "msgvault.db")
 	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
 	require.NoError(st.AddAccountIdentity(src.ID, "owner@example.test", "manual"))
 	c, err := imessage.NewClient(t.Context(), chatPath, imessage.WithOwnerHandle("owner@example.test"))
@@ -55,7 +57,7 @@ func TestBuildCacheAfterIMessageSentinelDates(t *testing.T) {
 	assert.Equal(2, undated)
 	require.NoError(st.Close())
 	analyticsDir := filepath.Join(tmp, "analytics")
-	result, err := buildCache(t.Context(), dbPath, analyticsDir, true)
+	result, err := cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err, "sentinel placeholders must not break identity validation")
 	assert.False(result.Skipped)
 
@@ -86,7 +88,7 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 	cfg.Data.DataDir = tmp
 	dbPath := cfg.DatabaseDSN()
 	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
 	require.NoError(st.AddAccountIdentity(src.ID, "owner@example.test", "manual"))
 	c, err := imessage.NewClient(t.Context(), chatPath)
@@ -98,7 +100,7 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 	assert.Zero(summary.Skipped)
 	_ = retitleImessageChats(t.Context(), st)
 	require.NoError(st.Close())
-	result, err := buildCache(t.Context(), dbPath, cfg.AnalyticsDir(), true)
+	result, err := cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err)
 	assert.False(result.Skipped)
 
@@ -139,9 +141,10 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 }
 
 func TestFinishImessageImportSkipsCacheBuildForPostgres(t *testing.T) {
+	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
 	participantID, err := st.EnsureParticipant("peer@example.test", "Synthetic Person", "example.test")
 	require.NoError(err)
@@ -189,7 +192,9 @@ func TestPrintImessageSummaryPointsAtMessagesRootForCustomDatabase(t *testing.T)
 	importImessageDBPath, importImessageMessagesRoot = "/copy/chat.db", ""
 	done := captureStdout(t)
 	printImessageSummary(summary, time.Now())
-	assert.Contains(done(), "--messages-root")
+	output := done()
+	assert.Contains(output, "--messages-root")
+	assert.Contains(output, "msgvault daemon restart")
 
 	importImessageDBPath, importImessageMessagesRoot = "", ""
 	done = captureStdout(t)

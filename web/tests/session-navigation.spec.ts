@@ -102,41 +102,39 @@ test('Settings navigation sends a CSRF-protected session mutation', async ({ pag
       });
       await route.fulfill({
         headers: { ETag: '"etag-b"' },
-        json: settingsDocument('dark')
+        json: settingsDocument('hybrid')
       });
       return;
     }
     await route.fulfill({
       headers: { ETag: '"etag-a"' },
-      json: settingsDocument('system')
+      json: settingsDocument('full_text')
     });
   });
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Appearance', exact: true }).click();
-  await selectKitOption(page, 'Theme', 'Dark');
+  await selectKitOption(page, 'Search opens in', 'Best match');
   await page.getByRole('button', { name: 'Save changes' }).click();
 
   const patch = await patchCaptured;
   expect(patch.headers['x-csrf-token']).toBe('csrf-token');
   expect(patch.headers['if-match']).toBe('"etag-a"');
   expect(patch.body).toEqual({
-    updates: [{ key: 'web.theme', value: { string: 'dark' } }]
+    updates: [{ key: 'web.default_search_mode', value: { string: 'hybrid' } }]
   });
 });
 
 async function installSettingsDaemon(context: BrowserContext): Promise<void> {
   const current: Record<string, string> = {
-    'web.theme': 'system', 'web.density': 'compact', 'web.default_search_mode': 'full_text'
+    'web.default_search_mode': 'full_text'
   };
   const options: Record<string, string[]> = {
-    'web.theme': ['system', 'light', 'dark'],
-    'web.density': ['compact', 'comfortable'],
     'web.default_search_mode': ['full_text', 'semantic', 'hybrid']
   };
   const labels: Record<string, string> = {
-    'web.theme': 'Theme', 'web.density': 'Density', 'web.default_search_mode': 'Default search mode'
+    'web.default_search_mode': 'Default search mode'
   };
   const document = () => ({
     groups: [
@@ -199,27 +197,39 @@ test('a saved default search mode applies to new tabs', async ({ context, page }
   await expect(next.getByRole('radio', { name: 'Hybrid' })).toBeChecked();
 });
 
-test('a Display menu theme override wins over a saved theme', async ({ context, page }) => {
+test('a theme and density picked anywhere show everywhere and survive a new tab', async ({ context, page }) => {
   await installSettingsDaemon(context);
   await page.goto('/?workspace=settings');
   await setKitTheme(page, 'light');
   await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   await selectKitOption(page, 'Theme', 'Dark');
-  await page.getByRole('button', { name: 'Save changes' }).click();
+  await selectKitOption(page, 'Density', 'Comfortable');
+  await expectKitTheme(page, 'dark');
   await expect(page.getByRole('button', { name: 'Save changes' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Display', exact: true }).click();
+  await expect(page.getByRole('menuitemradio', { name: 'Dark', exact: true })).toBeChecked();
+  await expect(page.getByRole('menuitemradio', { name: 'Comfortable' })).toBeChecked();
+  await page.keyboard.press('Escape');
+
+  const next = await context.newPage();
+  await next.goto('/?workspace=settings');
+  await expectKitTheme(next, 'dark');
+  await expect(next.locator('html')).toHaveAttribute('data-density', 'comfortable');
+  await setKitTheme(next, 'light');
+  // The first tab follows the second.
   await expectKitTheme(page, 'light');
 });
 
-function settingsDocument(theme: string) {
+function settingsDocument(mode: string) {
   return {
     groups: [{ id: 'browser', label: 'Appearance', description: 'How the web app looks.' }],
     settings: [
       {
-        key: 'web.theme',
+        key: 'web.default_search_mode',
         group: 'browser',
         kind: 'string',
-        value: { string: theme },
-        options: ['system', 'light', 'dark'],
+        value: { string: mode },
+        options: ['full_text', 'semantic', 'hybrid'],
         restart_required: false
       }
     ],

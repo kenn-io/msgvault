@@ -84,6 +84,11 @@ type CatalogResult struct {
 	Containers    []CatalogContainer
 	ThreadCatalog map[string]ThreadCatalogState
 	Issues        []CatalogIssue
+
+	// channelNames maps guild channel IDs to names for rendering mentions.
+	// The guild list includes channels that public collection must not reveal,
+	// so that profile names selected channels only.
+	channelNames map[string]string
 }
 
 // DiscoverCatalog refreshes top-level message containers, active threads, and
@@ -117,7 +122,7 @@ func discoverCatalog(
 	prior map[string]ThreadCatalogState, scan catalogScan,
 ) (CatalogResult, error) {
 	full, publicOnly := scan.full, scan.publicOnly
-	result := CatalogResult{ThreadCatalog: cloneThreadCatalog(prior)}
+	result := CatalogResult{ThreadCatalog: cloneThreadCatalog(prior), channelNames: make(map[string]string)}
 	if api == nil {
 		return result, errors.New("discover Discord catalog: nil API")
 	}
@@ -134,6 +139,9 @@ func discoverCatalog(
 	threadParents := make(map[string]string)
 	for _, channel := range channels {
 		parents[channel.ID] = channel
+		if !publicOnly || ContainerIncluded(guildConfig, channel.ID, "") {
+			result.channelNames[channel.ID] = channel.Name
+		}
 		if !IsThreadCatalogParent(channel.Type) {
 			continue
 		}
@@ -165,10 +173,10 @@ func discoverCatalog(
 				fatalErrors = append(fatalErrors, malformedErr)
 				continue
 			}
-			if _, ok := parents[thread.ParentID]; !ok {
-				malformedErr := fmt.Errorf("%w: active thread %s has unknown parent %s", ErrMalformedCatalog, thread.ID, thread.ParentID)
-				result.Issues = append(result.Issues, newCatalogIssue(CatalogScopeActiveThreads, guildID, thread.ParentID, malformedErr))
-				fatalErrors = append(fatalErrors, malformedErr)
+			// Discord can list an active thread and leave its parent out of the channel list.
+			// Filters need only the parent's ID, and an unreadable thread is skipped
+			// on its own. Public collection cannot confirm that such a parent is public.
+			if _, listed := parents[thread.ParentID]; !listed && publicOnly {
 				continue
 			}
 			if err := recordCatalogThreadParent(threadParents, thread.ID, thread.ParentID); err != nil {

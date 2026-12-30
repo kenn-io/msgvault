@@ -61,6 +61,7 @@ func TestPeopleInferenceRemovalRevokesRunningPolicyBeforeRestart(t *testing.T) {
 	srv, path := newSettingsTestServer(t, peopleInferenceSettingsConfig("first-model", true))
 	st := testutil.NewTestStore(t)
 	srv.store = st
+	srv.peopleInferenceStore = st
 	running, err := srv.cfg.People.Sweep.Profile()
 	require.NoError(err)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), running)
@@ -75,7 +76,7 @@ func TestPeopleInferenceRemovalRevokesRunningPolicyBeforeRestart(t *testing.T) {
 	require.NoError(os.WriteFile(path, []byte(peopleInferenceSettingsConfig("second-model", false)), 0o600))
 	snapshot, err := config.ReadConfigFile(path)
 	require.NoError(err)
-	backup, err := personenrollment.NewService(path, st).CreateProfile(snapshot.ETag, "backup", completeAPIProvider("EXAMPLE_KEY", "backup-model"))
+	backup, err := personenrollment.NewService(srv.cfg, st, "web").CreateProfile(snapshot.ETag, "backup", completeAPIProvider("EXAMPLE_KEY", "backup-model"))
 	require.NoError(err)
 	stale := performSettingsRequest(t, srv, http.MethodDelete,
 		peopleInferenceSettingsPath+"/providers/primary", nil, snapshot.ETag, "")
@@ -100,9 +101,10 @@ func TestPeopleInferenceSelectionRequiresCheckAndConsent(t *testing.T) {
 	srv, path := newSettingsTestServer(t, "")
 	st := testutil.NewTestStore(t)
 	srv.store = st
+	srv.peopleInferenceStore = st
 	before, err := config.ReadConfigFile(path)
 	require.NoError(err)
-	service := personenrollment.NewService(path, st)
+	service := personenrollment.NewService(srv.cfg, st, "web")
 	created, err := service.CreateProfile(before.ETag, "remote", completeAPIProvider("EXAMPLE_KEY", "example-model"))
 	require.NoError(err)
 	request := []byte(`{"name":"remote"}`)
@@ -188,8 +190,7 @@ func TestPeopleInferencePresetRejectsDaemonEnvironmentReference(t *testing.T) {
 }
 
 type failingPeopleInferenceStore struct {
-	MessageStore
-	peoplesweep.ProviderAuthority
+	PeopleInferenceStore
 }
 
 func (f failingPeopleInferenceStore) HasSuccessfulPersonInferenceCheck(context.Context, string) (bool, error) {
@@ -201,10 +202,11 @@ func TestPeopleInferenceSelectionReportsStoreFailureAsServerError(t *testing.T) 
 	require := require.New(t)
 	srv, path := newSettingsTestServer(t, "")
 	st := testutil.NewTestStore(t)
-	srv.store = failingPeopleInferenceStore{MessageStore: st, ProviderAuthority: st}
+	srv.store = st
+	srv.peopleInferenceStore = failingPeopleInferenceStore{PeopleInferenceStore: st}
 	before, err := config.ReadConfigFile(path)
 	require.NoError(err)
-	service := personenrollment.NewService(path, nil)
+	service := personenrollment.NewService(srv.cfg, nil, "web")
 	created, err := service.CreateProfile(before.ETag, "remote", completeAPIProvider("EXAMPLE_KEY", "example-model"))
 	require.NoError(err)
 	resp := performSettingsRequest(t, srv, http.MethodPost,
@@ -219,9 +221,10 @@ func TestPeopleInferenceKeyWriteUsesSeparateRevisionAndInvalidatesAuthority(t *t
 	srv, path := newSettingsTestServer(t, "")
 	st := testutil.NewTestStore(t)
 	srv.store = st
+	srv.peopleInferenceStore = st
 	before, err := config.ReadConfigFile(path)
 	require.NoError(err)
-	service := personenrollment.NewService(path, st)
+	service := personenrollment.NewService(srv.cfg, st, "web")
 	provider, err := peoplesweep.PresetProviderConfig("openrouter", "example-model")
 	require.NoError(err)
 	provider.RetentionPosture = "operator-confirmed"
@@ -368,14 +371,14 @@ func TestPeopleInferenceCheckRejectsKeyChangedDuringRequest(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		_, err := io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}`)
+		_, err := io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}]}`)
 		assert.NoError(err)
 	}))
 	defer providerServer.Close()
 	defer close(respond)
 	srv, path := newSettingsTestServer(t, "")
 	st := testutil.NewTestStore(t)
-	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, Logger: srv.logger, OperationGate: NewSerialOperationGate()})
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, PeopleInferenceStore: st, Logger: srv.logger, OperationGate: NewSerialOperationGate()})
 	target, err := url.Parse(providerServer.URL)
 	require.NoError(err)
 	srv.peopleInferenceHTTPClient = &http.Client{Transport: peopleInferenceRewriteTransport{target: target}}
@@ -386,7 +389,7 @@ func TestPeopleInferenceCheckRejectsKeyChangedDuringRequest(t *testing.T) {
 	provider.RetentionPosture, provider.TrainingPosture = "operator-confirmed", "operator-confirmed"
 	provider.AllowedSources = []peoplesweep.SourceClass{peoplesweep.SourceConversationText}
 	provider.SourceSince = "2025-01-01"
-	created, err := personenrollment.NewService(path, st).CreateProfile(before.ETag, "remote", provider)
+	created, err := personenrollment.NewService(srv.cfg, st, "web").CreateProfile(before.ETag, "remote", provider)
 	require.NoError(err)
 	credentials := peoplesweep.NewStoredCredentials(srv.cfg.TokensDir())
 	revision, _, err := credentials.Revision("remote", provider.Endpoint)
@@ -432,9 +435,9 @@ func TestPeopleInferenceAPICheckConsentAndSelectUsesSyntheticProviderPath(t *tes
 		if !assert.NoError(err) {
 			return
 		}
-		assert.Contains(string(body), "Return an object with ok set to true")
+		assert.Contains(string(body), "Return an object with claims set to an empty array")
 		assert.NotContains(string(body), "archive-private-canary")
-		_, err = io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		_, err = io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
 		assert.NoError(err)
 	}))
 	defer providerServer.Close()
@@ -443,7 +446,7 @@ func TestPeopleInferenceAPICheckConsentAndSelectUsesSyntheticProviderPath(t *tes
 
 	srv, path := newSettingsTestServer(t, "")
 	st := testutil.NewTestStore(t)
-	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, Logger: srv.logger, OperationGate: gate})
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, PeopleInferenceStore: st, Logger: srv.logger, OperationGate: gate})
 	srv.peopleInferenceHTTPClient = &http.Client{Transport: peopleInferenceRewriteTransport{target: target}}
 	before, err := config.ReadConfigFile(path)
 	require.NoError(err)
@@ -453,7 +456,7 @@ func TestPeopleInferenceAPICheckConsentAndSelectUsesSyntheticProviderPath(t *tes
 	provider.TrainingPosture = "operator-confirmed"
 	provider.AllowedSources = []peoplesweep.SourceClass{peoplesweep.SourceConversationText}
 	provider.SourceSince = "2025-01-01"
-	created, err := personenrollment.NewService(path, st).CreateProfile(before.ETag, "remote", provider)
+	created, err := personenrollment.NewService(srv.cfg, st, "web").CreateProfile(before.ETag, "remote", provider)
 	require.NoError(err)
 	get := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	require.Equal(http.StatusOK, get.Code)
@@ -530,7 +533,7 @@ func TestPeopleInferenceAPICheckConsentAndSelectUsesSyntheticProviderPath(t *tes
 	invalidRemove := performSettingsRequest(t, srv, http.MethodDelete,
 		peopleInferenceSettingsPath+"/providers/bad%20name", nil, disabled.Header().Get("ETag"), "")
 	assert.Equal(http.StatusBadRequest, invalidRemove.Code)
-	backup, err := personenrollment.NewService(path, st).CreateProfile(disabled.Header().Get("ETag"), "backup", provider)
+	backup, err := personenrollment.NewService(srv.cfg, st, "web").CreateProfile(disabled.Header().Get("ETag"), "backup", provider)
 	require.NoError(err)
 	removed := performSettingsRequest(t, srv, http.MethodDelete,
 		peopleInferenceSettingsPath+"/providers/remote", nil, backup.ETag, "")
@@ -547,7 +550,9 @@ func TestPeopleInferenceKeyMutationDoesNotRequireRestart(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv, _ := newSettingsTestServer(t, storedRemotePeopleProviderTOML)
-	srv.store = testutil.NewTestStore(t)
+	st := testutil.NewTestStore(t)
+	srv.store = st
+	srv.peopleInferenceStore = st
 	get := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	require.Equal(http.StatusOK, get.Code, get.Body.String())
 	var initial PeopleInferenceSettingsResponse
@@ -601,7 +606,9 @@ model = "synthetic-model"
 dimension = 8
 
 `+storedRemotePeopleProviderTOML)
-	srv.store = testutil.NewTestStore(t)
+	st := testutil.NewTestStore(t)
+	srv.store = st
+	srv.peopleInferenceStore = st
 	get := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	require.Equal(http.StatusOK, get.Code, get.Body.String())
 	var initial PeopleInferenceSettingsResponse
@@ -649,4 +656,26 @@ source_since = "2025-01-01"
 request_timeout = "45s"
 `, "ENABLED", status)
 	return strings.ReplaceAll(content, "MODEL", model)
+}
+
+func TestPeopleInferenceCredentialNoneForNonSharedProvider(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, peopleInferenceSettingsConfig("model", true))
+	provider := srv.cfg.People.Sweep.Providers["primary"]
+	provider.Credential = peoplesweep.CredentialNone
+	srv.cfg.People.Sweep.Providers["primary"] = provider
+	response, err := srv.buildPeopleInferenceSettingsResponse(t.Context(), srv.cfg)
+	require.NoError(t, err)
+	require.Len(t, response.Profiles, 1)
+	assert.False(t, response.Profiles[0].CredentialConfigured)
+}
+
+func TestPeopleInferenceExistingProviderMissingEnvironmentCheck(t *testing.T) {
+	t.Setenv("TEST_KEY_ENV_NAME", "")
+	srv, _ := newSettingsTestServer(t, peopleInferenceSettingsConfig("model", true))
+	st := testutil.NewTestStore(t)
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, PeopleInferenceStore: st, Logger: srv.logger})
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/primary/check", nil, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusBadGateway, check.Code, check.Body.String())
+	assert.Contains(t, check.Body.String(), "provider_check_failed")
 }

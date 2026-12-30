@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -1057,6 +1058,7 @@ func TestInterruptedMediaPageProgressesAcrossRuns(t *testing.T) {
 		rt := &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
 		client.mediaTransport = rt
 		imp := NewImporter(st, client, "T01")
+		imp.now = func() time.Time { return tsBase }
 		sum := &ImportSummary{}
 		err := imp.processPage(ctx, cc, msgs, sum)
 		cancel()
@@ -1070,6 +1072,10 @@ func TestInterruptedMediaPageProgressesAcrossRuns(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotEmpty(t, refs["slack:first"].ContentHash)
 			assert.Equal(t, attachmentpolicy.StatePending, refs["slack:second"].State)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+				`SELECT attachment_count FROM messages WHERE id = ?`), ids["C01:100.000001"]).Scan(&count))
+			assert.Equal(t, 2, count, "both the download and the pending marker count after cancellation")
 			assert.Equal(t, 1, sum.AttachmentsDownloaded)
 			assert.Equal(t, 1, sum.AttachmentsPending)
 			pending, err := st.ListSlackPendingAttachmentMessages(source.ID)

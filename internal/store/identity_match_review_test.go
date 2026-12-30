@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -522,7 +524,7 @@ func TestIdentityMatchReviewPendingRetryAppliesOnce(t *testing.T) {
 func TestIdentityMatchReviewCardDAVResourceRevision(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	ctx := t.Context()
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books
 		SET is_write_target = FALSE WHERE id = ?`), book.ID)
@@ -541,11 +543,11 @@ func TestIdentityMatchReviewCardDAVResourceRevision(t *testing.T) {
 		})
 		require.NoError(err)
 	}
-	input := remoteResource(book.CanonicalURL+"review-card.vcf", "remote-review-card",
+	input := carddavfixture.RemoteResource(book.CanonicalURL+"review-card.vcf", "remote-review-card",
 		"Review Card", "shared@example.test", `"one"`)
-	_, err = st.ApplyCardDAVSyncPlanContext(ctx, store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(ctx, carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{input},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{input},
 	})
 	require.NoError(err)
 	candidates, err := st.ListIdentityMatchReviewsContext(ctx,
@@ -702,7 +704,7 @@ func TestIdentityMatchReviewPendingRecoverySettlesExistingConnection(t *testing.
 func TestIdentityMatchReviewIgnoresPublicationTimestampRefresh(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, _, book := newCardDAVResourceStore(t)
+	st, _, book := storetest.NewCardDAVStore(t)
 	ctx := t.Context()
 	left, err := st.EnsureParticipantByIdentifier("beeper", "refresh-left", "Synthetic Left")
 	require.NoError(err)

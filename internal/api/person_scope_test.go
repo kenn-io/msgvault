@@ -25,19 +25,6 @@ func TestWritePersonScopeErrorMapsBindingConflict(t *testing.T) {
 	assert.Contains(t, response.Body.String(), `"error":"person_binding_conflict"`)
 }
 
-func TestWritePersonScopeErrorMapsMissingPerson(t *testing.T) {
-	t.Parallel()
-	server, _ := newTestServerWithMockStore(t)
-	response := httptest.NewRecorder()
-
-	server.writePersonScopeError(response,
-		resolver.Reference{Kind: resolver.ReferencePerson, ID: 40},
-		fmt.Errorf("resolve person: %w", store.ErrPersonNotFound), "visual")
-
-	assert.Equal(t, http.StatusNotFound, response.Code)
-	assert.Contains(t, response.Body.String(), `"error":"person_not_found"`)
-}
-
 func TestWritePersonScopeErrorReportsEmptyIdentityPopulation(t *testing.T) {
 	t.Parallel()
 	server, _ := newTestServerWithMockStore(t)

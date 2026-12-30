@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
@@ -102,7 +103,7 @@ func TestExtractMessages_SupportPST(t *testing.T) {
 	assert.Equal("RCS Support", found.SenderName)
 	assert.NotEmpty(found.TransportHeaders, "expected TransportHeaders to be non-empty for an internet-delivered message")
 	assert.NotEmpty(found.MessageID, "expected MessageID to be non-empty")
-	assert.False(found.SentAt.IsZero(), "expected SentAt to be non-zero")
+	assert.Equal(time.Date(2015, 3, 6, 16, 19, 13, 0, time.UTC), found.SentAt)
 
 	// 16 of 17 messages store their only body as binary PidTagHtml (0x1013);
 	// the remaining message ("test") stores plain text in PidTagBody (0x1000).
