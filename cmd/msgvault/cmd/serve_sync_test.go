@@ -1,0 +1,173 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
+)
+
+func TestSyncHTTPUsesOpenArchive(t *testing.T) {
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 1, "Folder,With,Comma": 1, `Path\To\File`: 1})
+	st, src, cfg, _ := scheduledIMAPSyncFixture(t, addr)
+	// The config's empty data directory has credentials but no archive.
+	cfg.Sync.IMAPSkipFolders = map[string][]string{src.Identifier: {"Folder,With,Comma"}}
+	require.NoError(t, st.UpdateSourceDisplayName(src.ID, "-reader@example.org"))
+	_, err := st.GetOrCreateSource("gmail", src.Identifier)
+	require.NoError(t, err)
+	adapter := &storeAPIAdapter{store: st, config: cfg}
+	srv := api.NewServer(cfg, adapter, nil, slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	server := httptest.NewServer(srv.Router())
+	t.Cleanup(server.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true, RequestMode: daemonclient.RequestModeCLI})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	var stdout, stderr strings.Builder
+	emit := func(stream, data string) error {
+		if stream == "stdout" {
+			stdout.WriteString(data)
+		} else {
+			stderr.WriteString(data)
+		}
+		return nil
+	}
+	err = client.RunCLISync(t.Context(), daemonclient.CLISyncRequest{Full: true, SourceID: src.ID, SourceIDSet: true, Query: "ignored", Folders: []string{"Folder,With,Comma"}, NoBuildCache: true}, emit)
+	require.NoError(t, err, stderr.String())
+	assert.Contains(t, stdout.String(), "Warning: --query is not supported for IMAP")
+	assert.Contains(t, stdout.String(), "Starting full sync for -reader@example.org")
+	assert.Contains(t, stdout.String(), "Checked 1 folders")
+	assert.Contains(t, stdout.String(), "Sync complete!")
+	ids := []string{"INBOX|1", "Trash|1", "Folder,With,Comma|1", `Path\To\File|1`}
+	got, err := st.MessageExistsWithRawBatchContext(t.Context(), src.ID, ids)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Contains(t, got, "Folder,With,Comma|1")
+	stdout.Reset()
+	err = client.RunCLISync(t.Context(), daemonclient.CLISyncRequest{Email: "-reader@example.org", SkipFolders: []string{"Trash", "Folder,With,Comma", `Path\To\File`}}, emit)
+	require.NoError(t, err, stderr.String())
+	assert.Contains(t, stdout.String(), "uses folder-based sync")
+	got, err = st.MessageExistsWithRawBatchContext(t.Context(), src.ID, ids)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Contains(t, got, "INBOX|1")
+	stderr.Reset()
+	err = client.RunCLISync(t.Context(), daemonclient.CLISyncRequest{Full: true, SourceID: src.ID, SourceIDSet: true, RefreshLabels: true}, emit)
+	require.ErrorContains(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, stderr.String(), "Error: --refresh-labels requires exactly one configured Gmail source")
+	require.NoFileExists(t, cfg.DatabaseDSN())
+}
+
+func TestSyncOperationCancellationAndOutput(t *testing.T) {
+	for _, mode := range []string{"before", "interrupted", "outcome failure", "output", "panic", "success"} {
+		t.Run(mode, func(t *testing.T) {
+			addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1})
+			st, src, cfg, _ := scheduledIMAPSyncFixture(t, addr)
+			adapter := &storeAPIAdapter{store: st, config: cfg}
+			_, err := st.CreateSyncOperation(src.ID, "operation-1")
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if mode == "before" {
+				cancel()
+			}
+			outputErr := errors.New("stream closed")
+			var outcome string
+			var complete bool
+			err = adapter.RunCLISync(ctx, api.CLISyncRequest{Full: true, SourceIDSet: true, SourceID: src.ID, OperationID: "operation-1"}, func(event api.CLISyncEvent) error {
+				if event.Type == "outcome" {
+					outcome = event.Data
+					if mode == "outcome failure" {
+						return outputErr
+					}
+				}
+				if event.Type != "stdout" {
+					return nil
+				}
+				switch mode {
+				case "interrupted", "outcome failure":
+					cancel()
+				case "output":
+					return outputErr
+				case "panic":
+					panic("broken output")
+				case "success":
+					if strings.Contains(event.Data, "Sync complete!") {
+						op, readErr := st.GetSyncOperation("operation-1")
+						require.NoError(t, readErr)
+						assert.Equal(t, "running", op.Status)
+						complete = true
+					}
+				}
+				return nil
+			})
+			switch mode {
+			case "before":
+				require.ErrorIs(t, err, context.Canceled)
+			case "interrupted":
+				require.EqualError(t, err, cliSubprocessExitSentinel)
+				assert.Equal(t, "interrupted", outcome)
+			case "outcome failure":
+				require.ErrorIs(t, err, outputErr)
+				assert.Equal(t, "interrupted", outcome)
+			case "output":
+				require.ErrorIs(t, err, outputErr)
+				assert.Empty(t, outcome)
+			case "panic":
+				require.ErrorContains(t, err, "mail sync failed unexpectedly")
+			case "success":
+				require.NoError(t, err)
+				assert.True(t, complete)
+			}
+			op, err := st.GetSyncOperation("operation-1")
+			require.NoError(t, err)
+			assert.True(t, op.FinishedAt.Valid)
+			if mode == "success" {
+				assert.Equal(t, "done", op.Status)
+				assert.Len(t, op.Runs, 1)
+			} else {
+				assert.Equal(t, "failed", op.Status)
+			}
+			if mode == "before" {
+				assert.False(t, op.StartedAt.Valid)
+				assert.Empty(t, op.Runs)
+			}
+		})
+	}
+}
+
+func TestStoreAPIAdapterRunCLISyncDefersPacking(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		f := packfixture.New(t, attachmentjobs.New, true)
+		hash := f.AddLoose([]byte("CLI sync attachment payload"))
+		addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1})
+		_, src, cfg, _ := scheduledIMAPSyncFixture(t, addr)
+		target, err := f.Store.GetOrCreateSource("imap", src.Identifier)
+		require.NoError(t, err)
+		if !fail {
+			require.NoError(t, f.Store.UpdateSourceSyncConfig(t.Context(), target.ID, src.SyncConfig.String))
+		}
+		adapter := &storeAPIAdapter{store: f.Store, config: cfg, attachmentMaintenance: f.Maintenance}
+		err = adapter.RunCLISync(t.Context(), api.CLISyncRequest{SourceID: target.ID, SourceIDSet: true}, func(api.CLISyncEvent) error {
+			assert.False(t, f.Maintenance.PackPending())
+			return nil
+		})
+		if fail {
+			require.EqualError(t, err, cliSubprocessExitSentinel)
+		} else {
+			require.NoError(t, err)
+		}
+		assert.Nil(t, f.PackedEntry(hash))
+		assert.True(t, f.Maintenance.PackPending())
+	}
+}

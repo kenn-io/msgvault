@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -13,10 +12,8 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
-	"go.kenn.io/msgvault/internal/gmail"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
-	msgsync "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -26,15 +23,9 @@ type importMCPStore struct {
 
 	requests chan api.CLISyncRequest
 	release  chan struct{}
-	runner   func(context.Context, api.CLISyncRequest) error
 }
 
 func (s *importMCPStore) RunCLISync(ctx context.Context, req api.CLISyncRequest, emit func(api.CLISyncEvent) error) error {
-	if s.runner != nil {
-		return s.runCLISyncOperationWithRunner(ctx, req, emit, func(ctx context.Context, _ []string, _ func(string, string) error) error {
-			return s.runner(ctx, req)
-		})
-	}
 	s.requests <- req
 	select {
 	case <-s.release:
@@ -157,29 +148,18 @@ func TestMCPImportRealWorker(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
-			cfg := config.NewDefaultConfig()
-			cfg.Data.DataDir = t.TempDir()
+			addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+			for _, id := range []string{"one", "two", "three"} {
+				testutil.AppendIMAPRawMessage(t, user, "INBOX", []byte("From: sender@example.com\r\nTo: archive@example.com\r\nSubject: Example\r\nMessage-ID: <"+id+"@example.com>\r\n\r\nExample body"))
+			}
+			archive, source, cfg, _ := scheduledIMAPSyncFixture(t, addr)
+			if fail {
+				requirements.NoError(archive.UpdateSourceSyncConfig(t.Context(), source.ID, ""))
+			}
 			cfg.Analytics.AutoBuildCache = true
 			refreshes := make(chan struct{}, 2)
 			jobs := daemonanalytics.NewJobs(t.Context(), nil, nil, func(context.Context, daemonanalytics.RefreshMode) error { refreshes <- struct{}{}; return nil })
-			st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), config: cfg, cacheJobs: jobs}}
-			source, err := st.store.GetOrCreateSource("gmail", "archive@example.com")
-			requirements.NoError(err)
-			client := gmail.NewMockAPI()
-			client.MessagePages = [][]string{{"one", "two", "three"}}
-			for _, id := range client.MessagePages[0] {
-				client.AddMessage(id, []byte("From: sender@example.com\r\nTo: archive@example.com\r\nSubject: Example\r\nMessage-ID: <"+id+"@example.com>\r\n\r\nExample body"), []string{"INBOX"})
-			}
-			if fail {
-				client.ProfileError = errors.New("provider failed")
-			}
-			st.runner = func(ctx context.Context, req api.CLISyncRequest) error {
-				opts := msgsync.DefaultOptions()
-				opts.Limit = req.Limit
-				opts.OperationID = req.OperationID
-				_, syncErr := newMessageSyncer(client, st.store, opts, testInvocationWithConfig(cfg)).WithLogger(slog.New(slog.DiscardHandler)).FullWithFinalizer(ctx, source, nil)
-				return syncErr
-			}
+			st := &storeAPIAdapter{store: archive, config: cfg, cacheJobs: jobs}
 			srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, Logger: slog.New(slog.DiscardHandler)})
 			t.Cleanup(func() {
 				assertions.NoError(srv.Shutdown(context.WithoutCancel(t.Context())))
@@ -192,7 +172,7 @@ func TestMCPImportRealWorker(t *testing.T) {
 				approvals++
 				return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
 			}})
-			result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "create_import_job", Arguments: map[string]any{"account": "archive@example.com", "limit": 2}})
+			result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "create_import_job", Arguments: map[string]any{"account": source.Identifier, "limit": 2}})
 			requirements.NoError(err)
 			created := loopToolOutput[generated.ImportJobResponse](t, result)
 			assertions.Equal(1, approvals)
@@ -260,10 +240,14 @@ func TestImportFailureWhileWriteWaits(t *testing.T) {
 			unlock()
 		}
 	}()
-	req := api.CLISyncRequest{OperationID: "failure", Full: true, YieldGate: func() bool { return false }}
-	err = a.runCLISyncOperationWithRunner(ctx, req, nil, func(attempt context.Context, args []string, emit func(string, string) error) error {
-		<-attempt.Done()
-		return classifyDaemonCLIWaitErr(helperProcessCommand(ctx, "exit3").Run(), args, emit)
+	require.Eventually(t, gate.HasRequestWaiters, time.Second, time.Millisecond)
+	a.config = lifecycleTestConfig(t.TempDir())
+	req := api.CLISyncRequest{OperationID: "failure", Full: true, SourceID: source.ID, SourceIDSet: true, YieldGate: func() bool { assert.Fail(t, "a provider failure must not retry"); return false }}
+	err = a.RunCLISync(ctx, req, func(event api.CLISyncEvent) error {
+		if event.Type == "stderr" {
+			assert.True(t, gate.HasRequestWaiters())
+		}
+		return nil
 	})
 	cancel()
 	<-done

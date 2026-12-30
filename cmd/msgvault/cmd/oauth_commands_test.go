@@ -286,9 +286,9 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 					args = []string{"reader@example.com"}
 				}
 				if full {
-					err = runSyncFullLocalForTest(cmd, args)
+					err = syncFullFixture(cmd, args)
 				} else {
-					err = runSyncIncrementalLocal(cmd, args)
+					err = syncIncrementalFixture(cmd, args)
 				}
 				output := getOutput()
 				require.Error(err)
@@ -435,7 +435,7 @@ func checkCredentialCancellation(t *testing.T, args []string) {
 	require.NoError(t, st.Close())
 	ctx, cancel := context.WithCancel(withInvocation(t.Context(), state))
 	defer cancel()
-	command := &cobra.Command{Use: "sync-full", RunE: runSyncFullLocalForTest}
+	command := &cobra.Command{Use: "sync-full", RunE: syncFullFixture}
 	command.SetArgs(args)
 	result := make(chan error, 1)
 	done := make(chan struct{})

@@ -2225,27 +2225,15 @@ func (a *storeAPIAdapter) RunCLISync(
 	req api.CLISyncRequest,
 	emit func(api.CLISyncEvent) error,
 ) error {
-	ctx = a.invocationContext(ctx)
-	return a.runCLISyncOperationWithRunner(ctx, req, emit, func(ctx context.Context, args []string, emit func(string, string) error) error {
-		return a.runChild(ctx, args, nil, "", emit)
-	})
-}
-
-func (a *storeAPIAdapter) runCLISyncOperationWithRunner(
-	ctx context.Context,
-	req api.CLISyncRequest,
-	emit func(api.CLISyncEvent) error,
-	run cliSyncSubprocessRunner,
-) error {
 	defer queueActivityProjection(a.embeddingsScheduler, a.logger)
 	var err error
 	for {
 		if req.YieldGate == nil || a.embeddingsScheduler == nil {
-			err = a.runCLISyncWithRunner(ctx, req, emit, run)
+			err = a.syncAttempt(ctx, req, emit)
 			break
 		}
 		attempt, stop := a.embeddingsScheduler.YieldingJobContext(ctx, "msgvault historical import")
-		err = a.runCLISyncWithRunner(attempt, req, emit, run)
+		err = a.syncAttempt(attempt, req, emit)
 		stop()
 		if !errors.Is(err, errCLIInterrupted) || !jobctx.YieldedToWaiter(attempt) || ctx.Err() != nil {
 			break
@@ -2275,100 +2263,6 @@ func (a *storeAPIAdapter) runCLISyncOperationWithRunner(
 		err = errors.Join(err, queueErr)
 	}
 	return err
-}
-
-type cliSyncSubprocessRunner func(
-	context.Context,
-	[]string,
-	func(stream, data string) error,
-) error
-
-func (a *storeAPIAdapter) runCLISyncWithRunner(
-	ctx context.Context,
-	req api.CLISyncRequest,
-	emit func(api.CLISyncEvent) error,
-	run cliSyncSubprocessRunner,
-) error {
-	emitSubprocess := func(stream, data string) error {
-		if emit == nil {
-			return nil
-		}
-		return emit(api.CLISyncEvent{Type: stream, Data: data})
-	}
-	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, func(ctx context.Context) error {
-		return run(ctx, cliSyncSubprocessArgs(req), emitSubprocess)
-	})
-}
-
-// emitFolderArgs appends a --folder/--skip-folder flag for each
-// element in values, e.g. "--folder Inbox --folder Archive".
-
-func emitFolderArgs(args []string, flag string, values []string) []string {
-	for _, v := range values {
-		args = append(args, flag, v)
-	}
-	return args
-}
-
-func cliSyncSubprocessArgs(req api.CLISyncRequest) []string {
-	if req.Full {
-		args := []string{"sync-full"}
-		if req.BuildCache {
-			args = append(args, "--build-cache")
-		}
-		if req.NoBuildCache {
-			args = append(args, "--no-build-cache")
-		}
-		if req.SourceIDSet {
-			args = append(args, "--source-id", strconv.FormatInt(req.SourceID, 10))
-		}
-		if req.OperationID != "" {
-			args = append(args, "--sync-operation-id", req.OperationID)
-		}
-		if req.Query != "" {
-			args = append(args, "--query", req.Query)
-		}
-		if req.NoResume {
-			args = append(args, "--noresume")
-		}
-		if req.RefreshLabels {
-			args = append(args, "--refresh-labels")
-		}
-		if req.Before != "" {
-			args = append(args, "--before", req.Before)
-		}
-		if req.After != "" {
-			args = append(args, "--after", req.After)
-		}
-		if req.Limit > 0 {
-			args = append(args, "--limit", strconv.Itoa(req.Limit))
-		}
-		args = emitFolderArgs(args, "--folder", req.Folders)
-		args = emitFolderArgs(args, "--skip-folder", req.SkipFolders)
-		if req.Email != "" {
-			args = append(args, "--", req.Email)
-		}
-		return args
-	}
-	args := []string{syncIncrementalCmd.Name()}
-	if req.RecoverExpiredHistory {
-		args = append(args, "--recover-expired-history")
-	}
-	if req.BuildCache {
-		args = append(args, "--build-cache")
-	}
-	if req.NoBuildCache {
-		args = append(args, "--no-build-cache")
-	}
-	if req.SourceIDSet {
-		args = append(args, "--source-id", strconv.FormatInt(req.SourceID, 10))
-	}
-	args = emitFolderArgs(args, "--folder", req.Folders)
-	args = emitFolderArgs(args, "--skip-folder", req.SkipFolders)
-	if req.Email != "" {
-		args = append(args, "--", req.Email)
-	}
-	return args
 }
 
 func (a *storeAPIAdapter) RunCLIRepairEncoding(
@@ -4075,16 +3969,10 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 		}
 	}
 
-	opts := sync.DefaultOptions()
-	opts.GmailSkipSpamTrash, err = gmailSkipsSpamTrash(ctx, cfg, s, source)
+	opts, err := gmailHistoryOptions(ctx, s, source, cfg, false)
 	if err != nil {
 		return nil, err
 	}
-	opts.GmailStopOnExpiredHistory, err = gmailStopsOnExpiredHistory(ctx, cfg, s, source)
-	if err != nil {
-		return nil, err
-	}
-	opts.AttachmentsDir = cfg.AttachmentsDir()
 
 	syncer := newMessageSyncer(client, s, opts, state).WithLogger(logger)
 
@@ -4183,16 +4071,7 @@ func runScheduledIMAPSync(ctx context.Context, src *store.Source, s *store.Store
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}
 
-	summary, err := syncer.FullWithFinalizer(
-		ctx,
-		src,
-		func(summary *gmail.SyncSummary) error {
-			if err := imapsync.SaveFolderStates(ctx, s, src, apiClient, summary, 0); err != nil {
-				return fmt.Errorf("save IMAP incremental state: %w", err)
-			}
-			return nil
-		},
-	)
+	summary, err := syncMailbox(ctx, s, src, apiClient, syncer, opts.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("IMAP sync failed: %w", err)
 	}

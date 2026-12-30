@@ -1,0 +1,151 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+)
+
+// Each attempt owns its credentials, logger and output. The stream can be
+// written by provider workers as well as the foreground progress reporter.
+func (a *storeAPIAdapter) syncAttempt(ctx context.Context, req api.CLISyncRequest, emit func(api.CLISyncEvent) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, func(ctx context.Context) (err error) {
+		defer a.store.ReloadSQLitePlannerStatistics(ctx)
+		defer func() {
+			if r := recover(); r != nil {
+				repairLogger(a.logger).Error("mail sync panicked", "panic", r)
+				err = errors.New("mail sync failed unexpectedly")
+			}
+		}()
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var mu sync.Mutex
+		var streamErr error
+		send := func(stream, data string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if emit != nil && streamErr == nil {
+				streamErr = emit(api.CLISyncEvent{Type: stream, Data: data})
+				if streamErr != nil {
+					cancel()
+				}
+			}
+			return streamErr
+		}
+		stdout := archiveOutput(func(data string) error { return send(cliStreamStdout, data) })
+		stderr := archiveOutput(func(data string) error { return send(cliStreamStderr, data) })
+		err = a.syncMail(ctx, req, stdout, stderr)
+		if streamErr != nil {
+			return streamErr
+		}
+		if err == nil {
+			return nil
+		}
+		if req.Full && errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			if err := send("outcome", "interrupted"); err != nil {
+				return err
+			}
+			return errCLIInterrupted
+		}
+		renderCLIError(stderr, classifyCLIError(nil, err), false)
+		if streamErr != nil {
+			return streamErr
+		}
+		return errors.New(cliSubprocessExitSentinel)
+	})
+}
+
+func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, out, stderr io.Writer) error {
+	if !req.Full {
+		// The incremental route accepts only history recovery and folder filters.
+		req.Query, req.After, req.Before, req.Limit, req.NoResume = "", "", "", 0, false
+	}
+	if err := validateMailRequest(req); err != nil {
+		name := "sync"
+		if req.Full {
+			name = "sync-full"
+		}
+		return withHint(err, "run 'msgvault "+name+" --help' for flags and examples")
+	}
+	if a.config == nil {
+		return errors.New("configuration is unavailable")
+	}
+	// Manual sync previously loaded the saved mail settings on each run.
+	// Keep the daemon's storage locations paired with its open archive.
+	state := newInvocationWithLogger(a.logger)
+	state.cfg = a.config
+	state.options = a.options
+	snapshot, err := config.ReadConfigFile(a.config.ConfigFilePath())
+	if err != nil {
+		return err
+	}
+	if snapshot.Exists {
+		cfg, err := a.config.ReloadConfigFile(snapshot)
+		if err != nil {
+			return err
+		}
+		cfg.Data = a.config.Data
+		state.cfg = cfg
+	}
+	ctx = withInvocation(ctx, state)
+	level := state.options.logLevel
+	if level == "" {
+		level = state.cfg.Log.Level
+	}
+	override := logging.ResolveConsoleLevel(level, state.options.verbose, true, false, true)
+	human := override != nil
+	if state.options.verbose {
+		override = new(slog.LevelDebug)
+	} else if state.options.logSQL || state.cfg.Log.SQLTrace {
+		override = nil
+		human = false
+	}
+	logs, err := logging.BuildHandler(logging.Options{FileDisabled: true, LevelString: level, LevelOverride: override, HumanConsole: human, Stderr: stderr})
+	if err != nil {
+		return err
+	}
+	defer logs.Close()
+	state.logger = slog.New(logs.Handler)
+	_, cleanup, err := activateConversationPolicyWriter(ctx, state, a.store, func() {})
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	return runManualSync(ctx, a.store, req, out)
+}
+
+// Direct HTTP callers bypass the CLI's flag checks. Never let a blank
+// selector or filter silently widen a sync.
+func validateMailRequest(req api.CLISyncRequest) error {
+	if req.Email != "" && strings.TrimSpace(req.Email) == "" {
+		return errors.New("invalid account: blank value")
+	}
+	if req.RecoverExpiredHistory && req.Email == "" && !req.SourceIDSet {
+		return errors.New("--recover-expired-history requires one explicit Gmail account or --source-id")
+	}
+	if req.Query != "" && strings.TrimSpace(req.Query) == "" {
+		return errors.New("invalid --query: blank value")
+	}
+	for _, v := range req.Folders {
+		if strings.TrimSpace(v) == "" {
+			return errors.New("--folder cannot be blank")
+		}
+	}
+	for _, v := range req.SkipFolders {
+		if strings.TrimSpace(v) == "" {
+			return errors.New("invalid --skip-folder: blank value")
+		}
+	}
+	return validateSyncDates(req.After, req.Before)
+}
