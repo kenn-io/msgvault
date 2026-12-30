@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func appendInferenceReviewNote(t *testing.T, st *store.Store, personID int64, text string) {
@@ -145,11 +147,11 @@ func TestReviewedPublicationTransportFailureKeepsExactAuthorization(t *testing.T
 	preview, err := service.PreviewPublication(t.Context(), personID)
 	require.NoError(err)
 	require.Error(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
-	pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	pending, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Equal(preview.VCard, string(pending.OutgoingBody))
 	require.NotNil(pending.ApprovedBodySHA256)
-	assert.Equal(store.CardDAVBodySHA256(pending.OutgoingBody), *pending.ApprovedBodySHA256)
+	assert.Equal(carddavrecord.BodySHA256(pending.OutgoingBody), *pending.ApprovedBodySHA256)
 	require.NotNil(pending.ApprovedMutationRevision)
 	assert.Equal(pending.MutationRevision, *pending.ApprovedMutationRevision)
 	require.NotNil(pending.ApprovedInferenceRevision)
@@ -361,7 +363,7 @@ func TestCurrentPublicationApprovalScopeChangesAfterUnpublishAndNewTarget(t *tes
 	require.NoError(err)
 	require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
 	require.NoError(service.UnpublishPerson(t.Context(), personID))
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	allowed := true
 	updatedAccount, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
@@ -472,7 +474,7 @@ func TestReviewedPublicationIntentMetadataClearsWithBody(t *testing.T) {
 			switch operation {
 			case "commit":
 				err = st.CommitCardDAVPublicationContext(t.Context(), store.CardDAVCanonicalMutation{
-					Publication: *pending, Remote: store.CardDAVRemoteResource{Href: pending.Href,
+					Publication: *pending, Remote: carddavrecord.RemoteResource{Href: pending.Href,
 						RemoteBody: pending.OutgoingBody, SemanticHash: pending.OutgoingSemanticHash, RemoteETag: `"canonical"`},
 				})
 			case "rollback":
@@ -481,9 +483,9 @@ func TestReviewedPublicationIntentMetadataClearsWithBody(t *testing.T) {
 				err = st.RollbackCardDAVPublicationThrottleContext(t.Context(), pending, time.Now().Add(time.Minute))
 			}
 			require.NoError(err)
-			after, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			after, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			if operation == "rollback" {
-				require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+				require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 				return
 			}
 			require.NoError(err)
@@ -606,19 +608,19 @@ func TestImportConnectionIdentityChangeReviewsExposedInferredFullName(t *testing
 			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), importBook.ID, store.CardDAVBookRoles{
 				IsSubscribed: true, IsLookupSource: true,
 			}, nil))
-			books, err = st.ListCardDAVAddressBooksContext(t.Context(), account.ID)
+			books, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), account.ID)
 			require.NoError(err)
 			require.Len(books, 1)
 			importBook = books[0]
 			resource, err := parseRemoteResource(importBook.CanonicalURL+"person.vcf", `"imported"`,
 				[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person\r\nFN:Imported Example\r\nEND:VCARD\r\n"))
 			require.NoError(err)
-			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: importBook.ID, ConnectionGeneration: account.ConnectionGeneration,
-				SyncRevision: importBook.SyncRevision, Upserts: []store.CardDAVRemoteResource{resource},
+				SyncRevision: importBook.SyncRevision, Upserts: []carddavrecord.RemoteResource{resource},
 			})
 			require.NoError(err)
-			mapping, err := st.GetCardDAVResourceContext(t.Context(), importBook.ID, resource.Href)
+			mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), importBook.ID, resource.Href)
 			require.NoError(err)
 			require.NotNil(mapping.PersonID)
 			personID := *mapping.PersonID
@@ -708,7 +710,7 @@ func TestKeepRemoteFullNameRemovalReviewsInferredNameInAnotherBook(t *testing.T)
 			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), importBook.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 			_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 			require.NoError(err)
-			mapping, err := st.GetCardDAVResourceContext(t.Context(), importBook.ID, server.URL+imported.href)
+			mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), importBook.ID, server.URL+imported.href)
 			require.NoError(err)
 			require.NotNil(mapping.PersonID)
 			personID := *mapping.PersonID

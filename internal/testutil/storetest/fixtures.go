@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -82,7 +83,7 @@ func (f *Fixture) PersistChatQuestion(provider string, sentAt time.Time, replyBo
 }
 
 // NewCardDAVStore returns a store with one discovered CardDAV address book.
-func NewCardDAVStore(t *testing.T) (*store.Store, store.CardDAVAccount, store.CardDAVAddressBook) {
+func NewCardDAVStore(t *testing.T) (*store.Store, carddavrecord.Account, carddavrecord.AddressBook) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
 	allowed := true

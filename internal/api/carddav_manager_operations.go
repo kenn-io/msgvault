@@ -5,6 +5,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 // Store-only projections cover the whole directory. Each network operation
@@ -19,8 +20,8 @@ func (m *cardDAVManagerOperations) Sync(ctx context.Context, options carddav.Syn
 	return m.controller.Sync(ctx, CardDAVSyncRequest{Full: options.Full})
 }
 
-func (m *cardDAVManagerOperations) ListBooks(ctx context.Context) ([]store.CardDAVAddressBook, error) {
-	return m.controller.store.ListCardDAVAddressBooksContext(ctx, store.AllCardDAVAccounts)
+func (m *cardDAVManagerOperations) ListBooks(ctx context.Context) ([]carddavrecord.AddressBook, error) {
+	return m.controller.repo().ListAddressBooks(ctx, carddavrecord.AllAccounts)
 }
 
 func (m *cardDAVManagerOperations) SetBookRoles(ctx context.Context, id int64, roles carddav.BookRoles) error {
@@ -30,7 +31,7 @@ func (m *cardDAVManagerOperations) SetBookRoles(ctx context.Context, id int64, r
 }
 
 func (m *cardDAVManagerOperations) forBook(ctx context.Context, id int64) (CardDAVOperations, error) {
-	owner, err := m.controller.store.GetCardDAVAccountForBookContext(ctx, id)
+	owner, err := m.controller.repo().GetAccountForBook(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +59,7 @@ func (m *cardDAVManagerOperations) forPerson(ctx context.Context, id int64) (Car
 		bookID = source.ProspectiveBookID
 	}
 	if bookID == 0 {
-		return nil, store.ErrCardDAVNoWriteTarget
+		return nil, carddavrecord.ErrNoWriteTarget
 	}
 	return m.forBook(ctx, bookID)
 }
@@ -96,7 +97,7 @@ func (m *cardDAVManagerOperations) UnpublishPersonFromBook(ctx context.Context, 
 }
 
 func (m *cardDAVManagerOperations) ResolveConflictAtRevision(ctx context.Context, id int64, choice carddav.ResolutionChoice, expectedRevision *int64) error {
-	conflict, err := m.controller.store.GetCardDAVConflictContext(ctx, id)
+	conflict, err := m.controller.repo().GetConflict(ctx, id)
 	if err != nil {
 		return err
 	}

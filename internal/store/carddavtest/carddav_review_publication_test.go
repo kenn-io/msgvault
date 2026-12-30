@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"testing"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
@@ -21,7 +23,7 @@ func TestReviewTokenBindsFenceWithInvalidUTF8ETag(t *testing.T) {
 	changed := reviewed
 	changed.BodySHA256 = "changed"
 	assert.NotEqual(t, carddavfixture.ReviewToken(t, reviewed), carddavfixture.ReviewToken(t, changed))
-	assert.NotEqual(t, store.CardDAVBodySHA256(nil), carddavfixture.ReviewToken(t, reviewed))
+	assert.NotEqual(t, carddavrecord.BodySHA256(nil), carddavfixture.ReviewToken(t, reviewed))
 }
 
 func TestOptOutUnpublishedRejectsChangedPublicationOrTarget(t *testing.T) {
@@ -35,10 +37,10 @@ func TestOptOutUnpublishedRejectsChangedPublicationOrTarget(t *testing.T) {
 				plan := carddavfixture.ReviewedCurrentPlan(t, st, personID).Publication
 				_, err := st.PrepareCardDAVPublicationContext(ctx, plan)
 				require.NoError(t, err)
-				require.ErrorIs(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, personID), store.ErrCardDAVPublicationChanged)
+				require.ErrorIs(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, personID), carddavrecord.ErrPublicationChanged)
 			} else {
 				require.NoError(t, st.SetCardDAVBookRolesContext(ctx, book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
-				require.ErrorIs(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, personID), store.ErrCardDAVNoWriteTarget)
+				require.ErrorIs(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, personID), carddavrecord.ErrNoWriteTarget)
 			}
 			var count int
 			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT count(*) FROM carddav_publication_optouts WHERE address_book_id = ? AND person_id = ?`), book.ID, personID).Scan(&count))
@@ -92,8 +94,8 @@ func TestReviewedPublicationStoreRejectsChangedArtifactFences(t *testing.T) {
 			var approvedRevision int64
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT approved_revision FROM person_carddav_inference_state WHERE person_id = ?`), personID).Scan(&approvedRevision))
 			assert.Zero(t, approvedRevision)
-			_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-			require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+			_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+			require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 		})
 	}
 }
@@ -163,8 +165,8 @@ func TestReviewedPublicationZeroStateRemainsSparseAndIntentAuthorized(t *testing
 	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT inference_revision FROM person_carddav_inference_state WHERE person_id = ?`), personID).Scan(&revision)
 	require.ErrorIs(err, sql.ErrNoRows)
 	require.NoError(st.RollbackCardDAVPublicationContext(t.Context(), pending))
-	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 }
 
 func TestReviewedPublicationUpgradeLeavesLegacyIntentUnapproved(t *testing.T) {
@@ -184,7 +186,7 @@ func TestReviewedPublicationUpgradeLeavesLegacyIntentUnapproved(t *testing.T) {
 	for range 2 {
 		require.NoError(st.InitSchema())
 	}
-	upgraded, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	upgraded, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Equal(pending.OutgoingBody, upgraded.OutgoingBody)
 	assert.Equal(pending.MutationRevision, upgraded.MutationRevision)
@@ -203,9 +205,9 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books SET sync_revision = sync_revision + 1 WHERE id = ?`), book.ID)
 		require.NoError(t, err)
 		_, err = st.PrepareCardDAVPublicationContext(t.Context(), reviewed.Publication)
-		require.ErrorIs(t, err, store.ErrCardDAVStalePlan)
-		_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-		require.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
+		require.ErrorIs(t, err, carddavrecord.ErrStalePlan)
+		_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+		require.ErrorIs(t, err, carddavrecord.ErrPublicationNotFound)
 	})
 
 	all := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, PublishPolicy: "all"}
@@ -224,7 +226,7 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 			if change == "identity candidate" || change == "decided identity conflict" {
 				id = carddavfixture.InferenceReviewPerson(t, st)
 			}
-			ids, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+			ids, err := carddavrepo.New(st.Core()).ListAutoPublishPersonIDs(ctx, account.ID)
 			require.NoError(t, err)
 			require.Contains(t, ids, id)
 
@@ -235,7 +237,7 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 				pending, err := st.PrepareCardDAVPublicationContext(ctx, plan)
 				require.NoError(t, err)
 				require.NoError(t, st.CommitCardDAVPublicationContext(ctx, store.CardDAVCanonicalMutation{
-					Publication: *pending, Remote: store.CardDAVRemoteResource{
+					Publication: *pending, Remote: carddavrecord.RemoteResource{
 						Href: plan.Href, RemoteETag: "one", RemoteBody: plan.OutgoingBody, SemanticHash: plan.OutgoingSemanticHash,
 					},
 				}))
@@ -283,14 +285,14 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 			prepared, err := st.PrepareCardDAVPublicationContext(ctx, plan)
 			switch change {
 			case "transfer":
-				require.ErrorIs(t, err, store.ErrCardDAVNoWriteTarget)
+				require.ErrorIs(t, err, carddavrecord.ErrNoWriteTarget)
 			default:
 				require.NoError(t, err)
 				assert.True(t, prepared.Noop)
 				assert.False(t, prepared.Desired)
 			}
 			if change == "unpublish" || change == "before first publish" {
-				ids, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+				ids, err := carddavrepo.New(st.Core()).ListAutoPublishPersonIDs(ctx, account.ID)
 				require.NoError(t, err)
 				assert.NotContains(t, ids, id)
 				publish()

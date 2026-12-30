@@ -80,6 +80,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
@@ -1533,7 +1534,7 @@ func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig conf
 				logger.Warn("skipping scheduled CardDAV sync while archive upgrade is pending", "connection", name)
 				return errors.New("scheduled CardDAV sync skipped while archive upgrade is running; it runs at the next scheduled time")
 			}
-			_, err := service.Sync(ctx, carddav.SyncOptions{Trigger: store.CardDAVSyncTriggerScheduled})
+			_, err := service.Sync(ctx, carddav.SyncOptions{Trigger: carddavrepo.SyncTriggerScheduled})
 			// Completed books remain committed after cancellation.
 			if refreshErr := rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), jobName); refreshErr != nil {
 				logger.Error("identity cache refresh failed", "error", refreshErr)
@@ -1547,7 +1548,7 @@ func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig conf
 }
 
 func recoverCardDAVSyncRunsAtStartup(ctx context.Context, st *store.Store, logger *slog.Logger) error {
-	recovered, err := st.RecoverCardDAVSyncRunsContext(ctx)
+	recovered, err := carddavrepo.New(st.Core()).RecoverSyncRuns(ctx)
 	if err != nil {
 		return fmt.Errorf("recover CardDAV sync runs at daemon startup: %w", err)
 	}
