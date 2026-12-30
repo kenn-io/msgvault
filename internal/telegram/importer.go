@@ -90,7 +90,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		return summary, ErrNoOwner
 	}
 	owner := "user" + strconv.FormatInt(ownerID, 10)
-	source, err := st.GetOrCreateSource(SourceType, owner)
+	source, err := st.GetOrCreateSourceContext(ctx, SourceType, owner)
 	if err != nil {
 		return summary, err
 	}

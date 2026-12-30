@@ -29,7 +29,7 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 		ctx, finish = a.embeddingsScheduler.EmbeddingContext(ctx)
 		defer finish()
 	}
-	return canceledCause(ctx, runManagedEmbeddingsCLI(ctx, req, emit, func(root *cobra.Command) {
+	return canceledCause(ctx, runManagedCLI(ctx, req, emit, func(root *cobra.Command) {
 		newCommand := func(use string, rebuild bool) *cobra.Command {
 			var opts managedEmbedOptions
 			cmd := &cobra.Command{Use: use, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {

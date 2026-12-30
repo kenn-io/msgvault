@@ -176,6 +176,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/imapsync \
 	./internal/imazingcsv \
 	./internal/imessage \
+	./internal/importcmd \
 	./internal/importer \
 	./internal/importer/mboxzip \
 	./internal/inline \

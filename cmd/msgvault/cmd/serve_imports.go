@@ -1,0 +1,164 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/clioutput"
+	"go.kenn.io/msgvault/internal/duckdbutil"
+	"go.kenn.io/msgvault/internal/importcmd"
+	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
+)
+
+// importRunner carries out an import command once its flags are valid. The CLI
+// forwards the command to the daemon, and the daemon runs operation.
+type importRunner func(cmd *cobra.Command, args []string, operation func(context.Context, importcmd.Archive) error) error
+
+func forwardImport(cmd *cobra.Command, args []string, _ func(context.Context, importcmd.Archive) error) error {
+	return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
+}
+
+// bindImportResult gives an import --json through clioutput.BindResult. Only the
+// daemon has a result to print; the CLI relays what the daemon printed.
+func bindImportResult[T any](
+	command *cobra.Command, run importRunner,
+	operation func(context.Context, importcmd.Archive, []string) (T, error),
+	writeText func(io.Writer, T) error,
+) {
+	var archive importcmd.Archive
+	clioutput.BindResult(command, func(cmd *cobra.Command, args []string) (T, error) {
+		return operation(cmd.Context(), archive, args)
+	}, clioutput.WriteIndentedJSON, writeText)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	printResult := command.RunE
+	command.RunE = func(cmd *cobra.Command, args []string) error {
+		return run(cmd, args, func(ctx context.Context, open importcmd.Archive) error {
+			archive = open
+			cmd.SetContext(ctx)
+			return printResult(cmd, args)
+		})
+	}
+}
+
+// daemonImportCommand reports an import that runCLIImport runs. Every other
+// import still runs in a child process.
+func daemonImportCommand(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "import", "import-discord-package", "import-ics", "import-line", "import-linkedin",
+		"import-reddit", "import-telegram", "import-tiktok", "import-x":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) (err error) {
+	defer func() {
+		// A panic must not skip the callers that release the attachment lease.
+		if recovered := recover(); recovered != nil {
+			repairLogger(a.logger).Error("import panicked", "panic", recovered, "stack", string(debug.Stack()))
+			err = fmt.Errorf("import stopped by an internal error: %v", recovered)
+		}
+	}()
+	defer a.store.ReloadSQLitePlannerStatistics(ctx)
+	dir := req.Cwd
+	if dir != "" && filepath.Separator != '\\' {
+		// Checkpoints record the directory as a process running in it sees it:
+		// without symbolic links, except on Windows.
+		if dir, err = filepath.EvalSymlinks(dir); err != nil {
+			return fmt.Errorf("open the import's working directory: %w", err)
+		}
+	}
+	run := func(cmd *cobra.Command, _ []string, operation func(context.Context, importcmd.Archive) error) error {
+		return a.runImport(cmd, dir, operation)
+	}
+	var tree *cobra.Command
+	err = runManagedCLI(ctx, req, emit, func(root *cobra.Command) {
+		tree = root
+		group := &cobra.Command{Use: "import", RunE: func(*cobra.Command, []string) error {
+			return errors.New("choose an import format")
+		}}
+		group.AddCommand(newImportGoogleChatCmd(run), newImportInstagramCmd(run),
+			newImportSignalExportCmd(run), newImportWeechatCmd(run))
+		root.AddCommand(group, newImportDiscordPackageCmd(run), newImportICSCommand(run), newImportLineCmd(run),
+			newImportLinkedInCmd(run), newImportRedditCmd(run), newImportTelegramCmd(run),
+			newImportTikTokCmd(run), newImportXCmd(run))
+	})
+	if err == nil || emit == nil || ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
+		return err
+	}
+	// Only this side has the typed error that decides the code and hint, so the
+	// error is printed here, and the client must not print another.
+	command, _, findErr := tree.Find(req.Args)
+	if findErr != nil {
+		command = tree
+	}
+	var diagnostic strings.Builder
+	renderCLIError(&diagnostic, classifyCommandError(command, err, true), cliJSONRequested(command, req.Args))
+	if err := emit(api.CLIRunEvent{Type: cliStreamStderr, Data: diagnostic.String()}); err != nil {
+		return err
+	}
+	return errors.New(cliSubprocessExitSentinel)
+}
+
+func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation func(context.Context, importcmd.Archive) error) error {
+	ctx := cmd.Context()
+	state := invocationFromContext(ctx)
+	if state == nil || state.cfg == nil {
+		return errors.New("configuration is unavailable")
+	}
+	cfg, err := savedRequestConfig(state.cfg)
+	if err != nil {
+		return err
+	}
+	state.cfg = cfg
+	if err := refreshConversationPolicyForSync(ctx, a.store, currentConversationPolicySettingsSource(state), time.Now()); err != nil {
+		return err
+	}
+	logger, trace, closeLogs, err := requestLogger(prepareInvocation(cmd), cmd.ErrOrStderr())
+	if err != nil {
+		return err
+	}
+	defer closeLogs()
+	ctx = sqltrace.WithLogger(ctx, logger, trace)
+	state.logger = logger
+	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	return operation(ctx, importcmd.Archive{
+		Store: a.store, AttachmentsDir: cfg.AttachmentsDir(), Dir: dir,
+		Logger: logger, Out: out, Err: errOut,
+		RefreshCache: func(ctx context.Context) error {
+			build := func(ctx context.Context, _, _ string, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
+				// The child process reports its own progress.
+				return &cachebuild.Result{Skipped: true}, buildCacheAfterDaemonImport(ctx, func(event api.CLICacheBuildEvent) error {
+					w := out
+					if event.Type == cliStreamStderr {
+						w = errOut
+					}
+					// The build outlives a caller that disconnects.
+					_, _ = io.WriteString(w, event.Data)
+					return nil
+				})
+			}
+			return cachebuild.RefreshAfterWrite(ctx, cfg.DatabaseDSN(), cfg, logger, build)
+		},
+	})
+}
+
+// buildCacheAfterDaemonImport keeps DuckDB's SQLite library out of the daemon.
+// Tests replace it, because the test binary has no build-cache command.
+var buildCacheAfterDaemonImport = func(ctx context.Context, emit func(api.CLICacheBuildEvent) error) error {
+	return buildCacheSubprocessStream(ctx, false, true, emit)
+}
