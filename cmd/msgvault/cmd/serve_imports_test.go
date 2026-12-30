@@ -192,6 +192,7 @@ func TestFailedJSONImportReportsErrorCode(t *testing.T) {
 				require.Equal("unavailable", result.Error.Code)
 				require.Equal(7, result.Error.ExitCode)
 				require.Contains(result.Error.Message, "missing.zip")
+				require.Empty(result.Error.Hint, "the daemon is running, so starting it is no help")
 			})
 		}
 	}

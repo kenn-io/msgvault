@@ -107,7 +107,7 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunReques
 		command = tree
 	}
 	var diagnostic strings.Builder
-	renderCLIError(&diagnostic, classifyCLIError(command, err), cliJSONRequested(command, req.Args))
+	renderCLIError(&diagnostic, classifyCommandError(command, err, true), cliJSONRequested(command, req.Args))
 	if err := emit(api.CLIRunEvent{Type: cliStreamStderr, Data: diagnostic.String()}); err != nil {
 		return err
 	}
