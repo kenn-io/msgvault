@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
-    autoReposition, Button, dismissable,
+    Button,
+    Popover,
     Tooltip,
   } from '@kenn-io/kit-ui';
   import type { Snippet } from 'svelte';
@@ -15,7 +16,6 @@
   import type { ExploreSelectionState } from '../../explore/state.svelte';
   import { formatBytes } from '../../util/format';
   import MeetingContextExport from '../meetings/MeetingContextExport.svelte';
-  import { popoverStyle } from './popover-position';
 
   type Preflight = GeneratedExplorePreflightResponse;
 
@@ -48,7 +48,7 @@
   const stageReason = $derived(
     preflight?.unavailable_actions.find((item) => item.action === 'stage_deletion' && !item.reason.startsWith(MULTI_ACCOUNT_PREFIX))?.reason,
   );
-  const visible = $derived(selection.mode === 'all_matching' || selection.count > 0);
+  const visible = $derived(selection.active);
   const exportTarget = $derived(preflight?.action_targets?.find((item) => item.action === 'export'));
   const contextSelectionCount = $derived(
     meetingSelection?.mode === 'explicit'
@@ -65,36 +65,12 @@
 
   const meetingEligible = $derived(Boolean(client && meetingSelection && canExportMeetings));
   let meetingOpen = $state(false);
-  let meetingTrigger = $state<HTMLSpanElement>();
-  let meetingPanel = $state<HTMLDivElement>();
-  let meetingStyle = $state('');
 
-  function position(): void {
-    if (!meetingTrigger || !meetingPanel) return;
-    meetingStyle = popoverStyle(meetingTrigger, meetingPanel);
-  }
-
-  function hideOnFocusOutside(event: FocusEvent): void {
+  function hideOnFocusOutside(event: FocusEvent & { currentTarget: HTMLElement }): void {
     const target = event.relatedTarget;
-    if (target instanceof Node && !meetingTrigger?.contains(target) && !meetingPanel?.contains(target)) {
-      meetingOpen = false;
-    }
+    if (target instanceof Node && !event.currentTarget.contains(target)) meetingOpen = false;
   }
 
-  $effect(() => {
-    if (!meetingOpen) return;
-    position();
-    const stopPositioning = autoReposition(() => [meetingPanel, meetingTrigger], position);
-    const stopDismissal = dismissable({
-      owners: () => [meetingPanel, meetingTrigger],
-      dismiss: () => (meetingOpen = false),
-      escapeFocus: () => meetingTrigger?.querySelector('button'),
-    });
-    return () => {
-      stopPositioning();
-      stopDismissal();
-    };
-  });
   $effect(() => {
     if (!visible || !meetingEligible) meetingOpen = false;
   });
@@ -148,20 +124,16 @@
       {@render gated(exportReason ? preflightReasonLabel('export', exportReason) : undefined, exportControl)}
     {/if}
     {#if meetingEligible && client && meetingSelection}
-      <span bind:this={meetingTrigger} onfocusout={hideOnFocusOutside}>
-        <Button
-          size="sm"
-          surface="soft"
-          label="Meeting context…"
-          ariaExpanded={meetingOpen}
-          onclick={() => (meetingOpen = !meetingOpen)}
-        />
+      <span onfocusout={hideOnFocusOutside}>
+        <Popover bind:open={meetingOpen} ariaLabel="Meeting context" padding="none" width="320px" maxWidth="calc(100vw - 2 * var(--space-4))">
+          {#snippet trigger({ toggle })}
+            <Button size="sm" surface="soft" label="Meeting context…" onclick={toggle} />
+          {/snippet}
+            <div class="meeting-panel">
+              <MeetingContextExport {client} request={{ selection: meetingSelection }} disabledReason={contextDisabledReason} />
+            </div>
+        </Popover>
       </span>
-      {#if meetingOpen}
-        <div class="meeting-panel kit-popover-card" role="dialog" aria-label="Meeting context" bind:this={meetingPanel} style={meetingStyle} onfocusout={hideOnFocusOutside}>
-          <MeetingContextExport {client} request={{ selection: meetingSelection }} disabledReason={contextDisabledReason} />
-        </div>
-      {/if}
     {/if}
     {#if onReviewDeletion}
       {#snippet deletionControl()}
@@ -229,10 +201,6 @@
   }
 
   .meeting-panel {
-    position: fixed;
-    z-index: var(--z-popover);
-    width: 320px;
-    max-width: calc(100vw - 2 * var(--space-4));
     padding: var(--pane-pad-x);
   }
 </style>

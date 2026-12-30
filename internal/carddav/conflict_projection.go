@@ -6,7 +6,7 @@ import (
 	"unicode"
 
 	"go.kenn.io/kit/textcut"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -39,7 +39,7 @@ type AddressBookIdentity struct {
 type ConflictListItem struct {
 	ID                 int64
 	AddressBook        AddressBookIdentity
-	Status             store.CardDAVConflictStatus
+	Status             carddavrecord.ConflictStatus
 	LocalState         ConflictSideState
 	RemoteState        ConflictSideState
 	AllowedResolutions []ResolutionChoice
@@ -50,8 +50,8 @@ type ConflictDetail struct {
 	ID                 int64
 	AddressBook        AddressBookIdentity
 	ReviewRevision     int64
-	Status             store.CardDAVConflictStatus
-	Resolution         store.CardDAVConflictResolution
+	Status             carddavrecord.ConflictStatus
+	Resolution         carddavrecord.ConflictResolution
 	Base               ContactSummary
 	Local              ContactSummary
 	Remote             ContactSummary

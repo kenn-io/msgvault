@@ -3,16 +3,18 @@ package store
 import (
 	"context"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 // CardDAVBinding identifies one CardDAV resource that is currently mapped to
 // a durable person. Connection and book are their configured display names.
 type CardDAVBinding struct {
-	Connection    string               `json:"connection"`
-	Book          string               `json:"book"`
-	Href          string               `json:"href"`
-	RemoteUID     string               `json:"remote_uid"`
-	MappingStatus CardDAVMappingStatus `json:"mapping_status"`
+	Connection    string                      `json:"connection"`
+	Book          string                      `json:"book"`
+	Href          string                      `json:"href"`
+	RemoteUID     string                      `json:"remote_uid"`
+	MappingStatus carddavrecord.MappingStatus `json:"mapping_status"`
 }
 
 // listCardDAVBindingsTx returns the bindings of the given people, keyed by

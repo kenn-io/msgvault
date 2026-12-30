@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -199,7 +200,7 @@ func TestWithdrawnMatchKeepsMembersOnTheCard(t *testing.T) {
 			body := func(lines []string) []byte {
 				return []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:card-alex\r\nFN:Alex Example\r\n" + strings.Join(lines, "\r\n") + "\r\nEND:VCARD\r\n")
 			}
-			var card store.CardDAVRemoteResource
+			var card carddavrecord.RemoteResource
 			putCard := func(version string, lines []string) {
 				t.Helper()
 				card = carddavfixture.RemoteResource(book.CanonicalURL+"alex.vcf", "card-alex", "Alex Example", "alex@example.test", version)

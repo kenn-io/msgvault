@@ -394,7 +394,7 @@ test('opening a message fires no sender-host request until images are enabled', 
 test.describe('designed archived mail', () => {
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
-      sessionStorage.setItem('msgvault.appearance.override', JSON.stringify({ theme: 'dark' }));
+      localStorage.setItem('msgvault.appearance.theme', 'dark');
     });
     await page.route('**/api/session', (route) => route.fulfill({ json: {
       auth_mode: 'loopback', https: false, plain_http_warning: false
@@ -509,7 +509,7 @@ test.describe('designed archived mail', () => {
 
 test('switching to light ignores the original-colors override for simple mail', async ({ page }) => {
   await page.addInitScript(() => {
-    sessionStorage.setItem('msgvault.appearance.override', JSON.stringify({ theme: 'dark' }));
+    localStorage.setItem('msgvault.appearance.theme', 'dark');
   });
   await page.route('**/api/session', (route) => route.fulfill({ json: {
     auth_mode: 'loopback', https: false, plain_http_warning: false
