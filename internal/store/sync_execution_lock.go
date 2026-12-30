@@ -26,52 +26,64 @@ type syncExecutionLock interface {
 type syncRunExecutionLock struct {
 	lock            syncExecutionLock
 	releaseWhenDone bool
-	owner           *syncRunOwner
 }
 
-// syncRunOwner identifies one OwnSyncRuns call.
+// syncRunOwner lists the runs one OwnSyncRuns call started. The lock state's
+// mutex guards it.
 type syncRunOwner struct {
-	_ byte // distinct pointers need a size
+	runs []int64
 }
 
 type syncRunOwnerKey struct{}
 
-// OwnSyncRuns calls fn and then ends every sync run that fn started through its
-// context and left open, however fn returns. The daemon keeps running after a
-// request panics, so an open run would hold its source until a restart. The
-// request entry points own the release so that no importer can forget it.
+// OwnSyncRuns calls fn and decides how the sync runs fn started through its
+// context end. A run left open is recorded as failed and gives up its source,
+// however fn returns. If fn panics, every run it started is recorded as failed,
+// because an importer's own cleanup can mark a run completed while it unwinds.
+//
+// The daemon keeps running after a request panics. A child process used to die
+// there, so these runs are recorded as those of an exited worker, and the next
+// import resumes from the last checkpoint. Call it inside the function that
+// recovers the panic.
 func (s *Store) OwnSyncRuns(ctx context.Context, fn func(context.Context) error) (err error) {
 	owner := &syncRunOwner{}
+	panicked := true
 	defer func() {
 		// Callers compare some errors directly, so join only a real failure.
-		if endErr := s.endOwnedSyncRuns(ctx, owner); endErr != nil {
+		if endErr := s.endOwnedSyncRuns(ctx, owner, panicked); endErr != nil {
 			err = errors.Join(err, endErr)
 		}
 	}()
-	return fn(context.WithValue(ctx, syncRunOwnerKey{}, owner))
+	err = fn(context.WithValue(ctx, syncRunOwnerKey{}, owner))
+	panicked = false
+	return err
 }
 
-func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner) error {
+func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner, panicked bool) error {
 	base := s.withoutSyncScope()
 	state := base.syncExecutionLocks
 	if state == nil {
 		return nil
 	}
-	var open []int64
+	var unfinished []int64
 	state.mu.Lock()
-	for runID, run := range state.byRun {
-		if run.owner == owner && run.releaseWhenDone {
-			open = append(open, runID)
+	for _, runID := range owner.runs {
+		run, held := state.byRun[runID]
+		if panicked || held && run.releaseWhenDone {
+			unfinished = append(unfinished, runID)
 		}
 	}
 	state.mu.Unlock()
+	statuses := `'running'`
+	if panicked {
+		statuses = `'running', 'completed'`
+	}
 	var err error
-	for _, runID := range open {
-		// A canceled request must still end its runs. A run that already has an
-		// outcome keeps it and only gives up the source.
+	for _, runID := range unfinished {
+		// A canceled request must still end its runs.
 		_, runErr := base.db.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`
 			UPDATE sync_runs SET status = 'failed', completed_at = %s, error_message = ?
-			WHERE id = ? AND status = 'running'`, base.dialect.Now()), ErrSyncPanicked.Error(), runID)
+			WHERE id = ? AND status IN (%s)`, base.dialect.Now(), statuses), syncWorkerExitedMessage, runID)
 		err = errors.Join(err, base.finalizeSyncExecution(runID, runErr))
 	}
 	return err
@@ -314,10 +326,12 @@ func (s *Store) registerSyncExecutionLock(
 	}
 	owner, _ := ctx.Value(syncRunOwnerKey{}).(*syncRunOwner)
 	state.mu.Lock()
+	if owner != nil {
+		owner.runs = append(owner.runs, runID)
+	}
 	state.byRun[runID] = syncRunExecutionLock{
 		lock:            lock,
 		releaseWhenDone: releaseWhenDone,
-		owner:           owner,
 	}
 	if releaseWhenDone {
 		state.bySource[sourceID] = lock

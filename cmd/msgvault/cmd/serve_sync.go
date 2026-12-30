@@ -24,7 +24,7 @@ func (a *storeAPIAdapter) syncAttempt(ctx context.Context, req api.CLISyncReques
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	run := func(ctx context.Context) (err error) {
+	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, func(ctx context.Context) (err error) {
 		defer a.store.ReloadSQLitePlannerStatistics(ctx)
 		defer func() {
 			if r := recover(); r != nil {
@@ -49,7 +49,9 @@ func (a *storeAPIAdapter) syncAttempt(ctx context.Context, req api.CLISyncReques
 		}
 		stdout := archiveOutput(func(data string) error { return send(cliStreamStdout, data) })
 		stderr := archiveOutput(func(data string) error { return send(cliStreamStderr, data) })
-		err = a.syncMail(ctx, req, stdout, stderr)
+		err = a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+			return a.syncMail(ctx, req, stdout, stderr)
+		})
 		if streamErr != nil {
 			return streamErr
 		}
@@ -67,9 +69,6 @@ func (a *storeAPIAdapter) syncAttempt(ctx context.Context, req api.CLISyncReques
 			return streamErr
 		}
 		return errors.New(cliSubprocessExitSentinel)
-	}
-	return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
-		return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, run)
 	})
 }
 

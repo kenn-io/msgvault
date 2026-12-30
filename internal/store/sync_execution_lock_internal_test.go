@@ -275,6 +275,10 @@ func TestOwnSyncRunsEndsRunsLeftOpen(t *testing.T) {
 		{name: "returns without an outcome", want: SyncStatusFailed},
 		{name: "canceled", cancel: true, want: SyncStatusFailed},
 		{name: "panics", finish: func(*Store, int64) error { panic("synthetic failure") }, want: SyncStatusFailed},
+		{name: "marks the run completed while it panics", finish: func(st *Store, id int64) error {
+			defer func() { _ = st.CompleteSyncContext(t.Context(), id, "") }()
+			panic("synthetic failure")
+		}, want: SyncStatusFailed},
 		{name: "completes", finish: func(st *Store, id int64) error { return st.CompleteSyncContext(t.Context(), id, "") }, want: SyncStatusCompleted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
