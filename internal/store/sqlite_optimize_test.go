@@ -828,16 +828,16 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 			s.db.SetMaxOpenConns(2)
 			s.db.SetMaxIdleConns(2)
 			require.NoError(s.InitSchema())
-			seedLiveMessages(t, s, 2_100)
+			seedLiveMessages(t, s, 210)
 			_, err = s.db.Exec(`INSERT INTO sources (id, source_type, identifier) VALUES
 				(2, 'gmail', 'second@example.com'), (3, 'gmail', 'third@example.com');
 				UPDATE messages SET source_id = (id % 3) + 1,
 				 sent_at = datetime('2015-01-01', '+' || id || ' hours');
-				PRAGMA analysis_limit=1000; ANALYZE messages`)
+				PRAGMA analysis_limit=100; ANALYZE messages`)
 			require.NoError(err)
 			var sampled string
 			require.NoError(s.db.QueryRow(`SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'`).Scan(&sampled))
-			assert.NotEqual("2100 700", sampled)
+			assert.NotEqual("210 70", sampled)
 
 			plan := func(conn *sql.Conn) string {
 				var id, parent, unused int
@@ -848,7 +848,7 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 			}
 			if failAnalysis {
 				// Model old statistics that make the source index look selective.
-				_, err = s.db.Exec(`UPDATE sqlite_stat1 SET stat='2100 1' WHERE idx='idx_messages_source'`)
+				_, err = s.db.Exec(`UPDATE sqlite_stat1 SET stat='210 1' WHERE idx='idx_messages_source'`)
 				require.NoError(err)
 				var held []*sql.Conn
 				for range 2 {
@@ -872,7 +872,7 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 				}
 				// A child has committed exact statistics while serving connections
 				// still hold the old values. The full scan will be denied.
-				_, err = held[0].ExecContext(t.Context(), `UPDATE sqlite_stat1 SET stat='2100 700' WHERE idx='idx_messages_source'`)
+				_, err = held[0].ExecContext(t.Context(), `UPDATE sqlite_stat1 SET stat='210 70' WHERE idx='idx_messages_source'`)
 				require.NoError(err)
 				for _, conn := range held {
 					require.Contains(plan(conn), "idx_messages_source",
@@ -888,7 +888,7 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 				require.NoError(report.OptimizeErr)
 				var exact string
 				require.NoError(s.db.QueryRow(`SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'`).Scan(&exact))
-				assert.Equal("2100 700", exact)
+				assert.Equal("210 70", exact)
 			}
 			if failAnalysis {
 				for range 2 {

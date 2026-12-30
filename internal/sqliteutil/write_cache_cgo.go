@@ -75,6 +75,16 @@ func SQLiteConnection(driverConn any) (*sqlite3.SQLiteConn, bool) {
 	return conn, ok
 }
 
+// SQLiteDriver returns the go-sqlite3 driver behind the driver registered as
+// DriverName.
+func SQLiteDriver(d driver.Driver) (*sqlite3.SQLiteDriver, bool) {
+	if cached, ok := d.(*writeCacheDriver); ok {
+		return cached.base, true
+	}
+	base, ok := d.(*sqlite3.SQLiteDriver)
+	return base, ok
+}
+
 func (c *writeCacheConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	stmt, reuse, err := c.take(ctx, query, args)
 	if err != nil {
