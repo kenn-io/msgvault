@@ -21,14 +21,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/config"
 	matrixsource "go.kenn.io/msgvault/internal/matrix"
+	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegramsync"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 // chatSyncFixture is a daemon adapter whose Matrix accounts use a fake
@@ -131,6 +134,20 @@ func (e *chatSyncEvents) emit(event api.CLIRunEvent) error {
 		e.outcomes = append(e.outcomes, event.Data)
 	}
 	return nil
+}
+
+func testChatRunner(t *testing.T, st *store.Store) chatsync.Runner {
+	t.Helper()
+	return newChatRunner(testInvocationWithConfig(lifecycleTestConfig(t.TempDir())), st, io.Discard)
+}
+
+// runDaemonCommand runs args in a daemon that has st open.
+func runDaemonCommand(t *testing.T, st *store.Store, cfg *config.Config, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	adapter := &storeAPIAdapter{store: st, config: cfg, logger: testDiscardLogger()}
+	var events chatSyncEvents
+	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, events.emit)
+	return events.stdout.String(), events.stderr.String(), err
 }
 
 func (f *chatSyncFixture) server(t *testing.T, gate *api.SerialOperationGate) *httptest.Server {
@@ -423,4 +440,95 @@ func TestManualMediaBackfillRefreshesCacheInChildProcess(t *testing.T) {
 	require.ErrorIs(err, refreshErr)
 	assert.Equal(t, 1, builds)
 	assert.Contains(t, events.stderr.String(), "refresh analytics cache: synthetic cache build failure")
+}
+
+// Every converted command must reach the daemon's own store. A child would
+// open the empty archive that cfg names, or fail to start.
+func TestDaemonRunsEveryChatCommandItself(t *testing.T) {
+	resolver := daemonCLIExecutableResolver
+	t.Cleanup(func() { daemonCLIExecutableResolver = resolver })
+	daemonCLIExecutableResolver = func() (string, error) { return "", errors.New("chat command started a child process") }
+	for _, tt := range []struct {
+		args       string
+		want, hint string
+	}{
+		{"sync-beeper", "no Beeper Desktop token found", ""},
+		{"sync-beeper reanchor --account=signal", "no Beeper Desktop token found", ""},
+		{"backfill-beeper-media", "no Beeper Desktop token found", ""},
+		{"sync-slack", "no Slack workspaces registered", ""},
+		{"backfill-slack-media", "no Slack workspaces registered", ""},
+		{"sync-teams user@example.com", "microsoft OAuth not configured", ""},
+		{"backfill-teams-media user@example.com", "microsoft OAuth not configured", ""},
+		{"sync-matrix", "no Matrix accounts registered", ""},
+		{"sync-telegram", "no Telegram accounts", ""},
+		{"sync-discord", "no Discord guilds are registered", "msgvault source discord sync --help"},
+		{"sync-discord --after=yesterday", `invalid --after "yesterday"`, "msgvault source discord sync --help"},
+		{"backfill-discord-media", "no Discord guilds are registered", "msgvault source discord backfill-media --help"},
+		{"sync-inline", "no Inline accounts configured", ""},
+		{"sync-inline --probe", "no Inline accounts configured", ""},
+		{"backfill-inline-media", "no Inline accounts configured", ""},
+		{"source facebook-comments sync", "configure [[facebook_comments]]", "msgvault source facebook-comments add <identifier>"},
+		{"source instagram-comments sync", "configure [[instagram_comments]]", "msgvault source instagram-comments add <identifier>"},
+		{"source instagram-mentions sync", "configure [[instagram_comments]]", "msgvault source instagram-comments add <identifier>"},
+		{"source facebook-messages sync", "configure [[facebook_messages]]", "msgvault source facebook-messages add <identifier>"},
+		{"source instagram-messages sync", "configure [[instagram_messages]]", "msgvault source instagram-messages add <identifier>"},
+	} {
+		t.Run(tt.args, func(t *testing.T) {
+			cfg := lifecycleTestConfig(t.TempDir())
+			_, stderr, err := runDaemonCommand(t, testutil.NewTestStore(t), cfg, strings.Fields(tt.args)...)
+			require.ErrorContains(t, err, cliSubprocessExitSentinel)
+			assert.Contains(t, stderr, tt.want)
+			assert.Contains(t, stderr, tt.hint)
+		})
+	}
+}
+
+func TestManualMetaSyncPanicRecordsFailedRun(t *testing.T) {
+	t.Setenv("EXAMPLE_META_TOKEN", "synthetic-page-token")
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	respond := func(r *http.Request, body string) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	}
+	// The panic comes from the first request after the identity checks.
+	http.DefaultTransport = testTransport(func(r *http.Request) (*http.Response, error) {
+		switch path.Base(r.URL.Path) {
+		case "me":
+			return respond(r, `{"id":"100","name":"Example Page","category":"Community"}`)
+		case "100":
+			return respond(r, `{"id":"100","instagram_business_account":{"id":"200"}}`)
+		}
+		panic("synthetic panic")
+	})
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.FacebookComments = []config.FacebookCommentsSource{{Identifier: "page", AppID: "9", PageID: "100", TokenEnv: "EXAMPLE_META_TOKEN"}}
+	cfg.InstagramComments = []config.InstagramCommentsSource{{Identifier: "account", AppID: "9", PageID: "100", InstagramAccountID: "200", TokenEnv: "EXAMPLE_META_TOKEN", Mentions: true}}
+	for _, tt := range []struct{ command, sourceType, identifier string }{
+		{"facebook-comments", meta.SourceType, meta.SourceIdentifier("9", "100")},
+		{"instagram-mentions", meta.MentionsSourceType, meta.InstagramSourceIdentifier("9", "100", "200")},
+	} {
+		t.Run(tt.command, func(t *testing.T) {
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			client, err := chatsync.InstagramCommentsClient(cfg.InstagramComments[0])
+			require.NoError(err)
+			if tt.command == "facebook-comments" {
+				_, err = meta.NewImporter(st, client).Register(t.Context(), "9", "100")
+			} else {
+				_, err = meta.NewMentionImporter(st, client).Register(t.Context(), "9", "100", "200")
+			}
+			require.NoError(err)
+
+			_, stderr, err := runDaemonCommand(t, st, cfg, "source", tt.command, "sync")
+			require.Error(err)
+			assert.Equal(t, "Error: unexpected internal failure\n", stderr)
+			source, err := st.GetSourceByTypeAndIdentifier(t.Context(), tt.sourceType, tt.identifier)
+			require.NoError(err)
+			run, err := st.GetLatestSync(source.ID)
+			require.NoError(err)
+			assert.Equal(t, store.SyncStatusFailed, run.Status, "a panic is not a paused or finished sync")
+			_, err = st.StartSync(source.ID, tt.sourceType)
+			require.NoError(err, "the source is free to sync again")
+		})
+	}
 }

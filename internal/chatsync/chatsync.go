@@ -23,10 +23,19 @@ type Runner struct {
 	Logger *slog.Logger
 	// Out receives progress and summaries. Write failures do not stop a sync.
 	Out io.Writer
+	// WorkDir is the directory the command was run from. A relative Inline
+	// executable path starts there, as it did when the account was added.
+	// Scheduled syncs leave it empty and use the daemon's own directory.
+	WorkDir string
 	// NewBeeperClient connects to Beeper Desktop with a saved token.
 	NewBeeperClient func(token string) *desktop.Client
 	// SyncTelegramAccount downloads one Telegram account.
 	SyncTelegramAccount TelegramAccountSyncer
+	// DiscordAPIURL is the Discord REST endpoint.
+	DiscordAPIURL string
+	// RefreshPolicy applies saved conversation retention settings before a
+	// Discord guild syncs.
+	RefreshPolicy func(ctx context.Context) error
 	// RecordAttempt reports the outcome of one account's sync.
 	RecordAttempt func(ctx context.Context, sourceType, identifier string, err error) error
 	// RefreshCache updates analytics after a media backfill. It must also

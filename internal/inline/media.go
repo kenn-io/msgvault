@@ -360,9 +360,10 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (sum
 		return sum, err
 	}
 	scoped := &Importer{store: imp.store.ScopedToSync(source.ID, runID), client: imp.client, mediaTransport: imp.mediaTransport}
+	defer scoped.store.FailSyncOnPanic(ctx, runID)
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, scoped.store.FailSync(runID, "Inline media backfill did not complete"))
+			err = errors.Join(err, scoped.store.FailSyncContext(context.WithoutCancel(ctx), runID, "Inline media backfill did not complete"))
 		}
 	}()
 	// Media work must preserve the latest message-sync resume blob unchanged.

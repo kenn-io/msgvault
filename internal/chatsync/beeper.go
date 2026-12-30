@@ -139,3 +139,21 @@ func (r Runner) beeperImportOptions(accountID string) beeper.ImportOptions {
 	opts.Progress = func(line string) { r.printf("  %s\n", line) }
 	return opts
 }
+
+// BeeperReanchorOptions selects the account whose message anchors to repair.
+type BeeperReanchorOptions struct {
+	Account     string // ID or alias; may be history-only
+	Apply       bool
+	Resolutions map[string]beeper.AnchorResolution
+}
+
+// ReanchorBeeper previews or applies a re-anchor plan.
+func (r Runner) ReanchorBeeper(ctx context.Context, options BeeperReanchorOptions) (*beeper.ReanchorReport, error) {
+	importer, accountIDs, err := r.openBeeper(ctx, []string{options.Account}, true)
+	if err != nil {
+		return nil, err
+	}
+	return importer.Reanchor(ctx, beeper.ReanchorOptions{
+		AccountID: accountIDs[0], Apply: options.Apply, Resolutions: options.Resolutions,
+	})
+}

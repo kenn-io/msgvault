@@ -258,3 +258,17 @@ func ambiguous(input string, sources []*store.Source) error {
 func sourceNotFound(input string) error {
 	return opserr.NotFound(fmt.Errorf("no account found for %q", input))
 }
+
+// StateError explains to a provider command why its source cannot sync.
+func StateError(err error, provider string) error {
+	switch {
+	case errors.Is(err, store.ErrSourceNotFound):
+		return opserr.WithExit(opserr.NotFound(err), 4, fmt.Sprintf("register the profile with 'msgvault source %s add <identifier>'", provider))
+	case errors.Is(err, store.ErrSyncAlreadyActive):
+		return opserr.WithExit(err, 6, "wait for the active sync to finish, then retry")
+	case errors.Is(err, store.ErrSourceRetired):
+		return opserr.WithExit(err, 6, "select the active source profile; a retired source cannot sync")
+	default:
+		return err
+	}
+}

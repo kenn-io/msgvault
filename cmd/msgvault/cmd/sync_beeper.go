@@ -16,12 +16,14 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+const syncBeeperCommandName = "sync-beeper"
+
 // newSyncBeeperCmd builds the command for the CLI, which forwards it to the
 // daemon, or for the daemon, which supplies run.
 func newSyncBeeperCmd(run func(*cobra.Command, chatsync.BeeperOptions) error) *cobra.Command {
 	var opts chatsync.BeeperOptions
 	cmd := &cobra.Command{
-		Use:   "sync-beeper",
+		Use:   syncBeeperCommandName,
 		Short: "Sync chats from Beeper Desktop (all connected networks)",
 		Long: `Sync chats from Beeper Desktop for every registered Beeper account.
 
@@ -52,7 +54,7 @@ Examples:
 	cmd.Flags().StringArrayVar(&opts.Accounts, "account", nil, "Beeper accountID to sync (repeatable; default: all registered accounts)")
 	cmd.Flags().BoolVar(&opts.NoMedia, "no-media", false, "skip attachment downloads for this run")
 	if run == nil {
-		cmd.AddCommand(newSyncBeeperReanchorCmd())
+		cmd.AddCommand(newSyncBeeperReanchorCmd(nil))
 		cmd.AddCommand(newSyncBeeperRepairMergedCmd(nil))
 	}
 	return addManualSyncCacheFlags(cmd)

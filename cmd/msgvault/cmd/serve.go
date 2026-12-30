@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/dedupcmd"
 	"go.kenn.io/msgvault/internal/mediapurge"
@@ -171,7 +172,7 @@ var (
 		return s.PrepareSchemaForDaemonContext(ctx)
 	}
 	startServeVectorInit                = startVectorInit
-	importDiscordSourceForScheduledRun  = importDiscordSource
+	importDiscordSourceForScheduledRun  = chatsync.Runner.ImportDiscord
 	rebuildCacheAfterScheduledSourceRun = rebuildCacheAfterScheduledSync
 	startServeAPIServer                 = func(server *api.Server, listener net.Listener) error {
 		return server.StartOnListener(listener)
@@ -878,8 +879,8 @@ func registerServeChat(in serveInputs) {
 			logger.Error("failed to schedule Instagram mentions", "profile", source.Identifier, "error", err)
 		}
 	}
-	for _, provider := range []inboxProvider{facebookInbox, instagramInbox} {
-		for _, err := range provider.scheduleJobs(sched, cfg, s, attachmentMaint, state) {
+	for _, provider := range []chatsync.InboxProvider{chatsync.FacebookInbox, chatsync.InstagramInbox} {
+		for _, err := range scheduleInboxJobs(provider, sched, cfg, s, attachmentMaint, state) {
 			logger.Error("failed to schedule Meta inbox sync", "error", err)
 		}
 	}
@@ -2481,8 +2482,8 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if command, args := a.maintenanceCommand(req); command != nil {
 		return a.runMaintenance(ctx, command, args, emitSubprocess)
 	}
-	if command := a.newDaemonChatSyncCmd(req.Args); command != nil {
-		return a.runDaemonChatSync(ctx, command, emitSubprocess)
+	if command := a.newDaemonChatSyncCmd(req.Args, req.Cwd); command != nil {
+		return a.runDaemonChatSync(ctx, command, req.Args, emitSubprocess)
 	}
 	runCommand := func(ctx context.Context) error {
 		if importCommand(req.Args) {
@@ -3810,7 +3811,7 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 		case sourceTypeDiscord:
 			var discordSummary *discord.ImportSummary
 			discordSummary, err = importDiscordSourceForScheduledRun(
-				ctx, s, src, defaultDiscordCommandDeps().bind(ctx), false, time.Time{}, nil,
+				newChatRunner(state, s, io.Discard), ctx, src, chatsync.DiscordOptions{},
 			)
 			logScheduledDiscordIssues(identifier, discordSummary, logger)
 		default:
