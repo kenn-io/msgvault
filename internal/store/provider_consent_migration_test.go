@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 )
 
 // Verbatim consent DDL from f5f59b1c, the last schema before provider_consents.
@@ -148,10 +150,10 @@ func TestProviderConsentMigrationKeepsHistoryAndIDs(t *testing.T) {
 		assert.False(exists, table+" must be dropped after the copy")
 	}
 
-	statuses := map[string]*ProviderConsentStatus{}
+	statuses := map[string]*providerconsent.Status{}
 	statuses["person_inference_consents"], err = st.GetPersonInferenceConsentStatus(ctx, fingerprint)
 	require.NoError(err)
-	statuses["person_enrichment_consents"], err = st.PersonEnrichmentConsentStatus(ctx, fingerprint)
+	statuses["person_enrichment_consents"], err = enrichment.New(st).PersonEnrichmentConsentStatus(ctx, fingerprint)
 	require.NoError(err)
 	statuses["person_semantic_embedding_consents"], err = st.GetPersonSemanticEmbeddingConsentStatus(ctx, fingerprint)
 	require.NoError(err)

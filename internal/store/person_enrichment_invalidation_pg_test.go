@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 )
 
 func TestPersonEnrichmentResultAndInvalidationSharePersonFirstLockOrder(t *testing.T) {
@@ -99,7 +100,7 @@ func TestPersonEnrichmentResultAndInvalidationSharePersonFirstLockOrder(t *testi
 		requireReceiveEnrichmentBarrier(t, invalidationBeforeLock, "invalidation did not reach person gate")
 	}
 	requireReceiveEnrichmentBarrier(t, invalidationLocked, "invalidation never acquired released person gate")
-	rows, err := f.store.ListPersonEnrichmentWorkContext(t.Context(), PersonEnrichmentWorkFilter{
+	rows, err := f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
 	})
 	require.NoError(err)

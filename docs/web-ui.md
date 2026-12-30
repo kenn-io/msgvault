@@ -11,7 +11,7 @@ your contact directory, and check whether sync and indexing jobs have finished.
 It comes embedded in the release binary and runs under `msgvault serve`, and
 you do not need a separate web application process.
 
-AI assistants reach the same archive through the [MCP server](usage/chat.md),
+[AI assistants](usage/ai-assistant.md) reach the same archive through MCP,
 and scripts use the [HTTP API](api-server.md). Any saved views, staged
 deletions, or people edits you make in one place show up in the others.
 
@@ -481,7 +481,7 @@ saved profiles, including people with no archived messages. To link observed
 identities, check multiple observed people and select **Merge**. To delete
 saved profiles in bulk, select them from the list.
 
-With **People** sorted by **Closest**, the list also shows saved people’s keep-in-touch list or custom frequency and due status. In **Filter**, **Keep in touch** narrows the ranked People list to overdue, due within 0–3660 UTC days (including overdue), no list, or unknown due date. Clear search, Saved, and profile filters to use it. Unsaved clusters have no cadence. **Due date updating** marks stale cadence without claiming a current due date.
+When you sort **People** by **Closest**, the list also shows any keep-in-touch list or custom frequency and any due status for saved people. Open **Filter** and choose **Keep in touch** to narrow the ranked People list to people who are overdue, due within 0–3660 UTC days (including overdue), on no list, or with an unknown due date. To use the **Keep in touch** filter, sort by **Closest** and clear search, **Saved**, and profile filters; unsaved clusters have no cadence. **Due date updating** marks stale cadence without claiming a current due date.
 
 Selecting a person or domain opens three tabs: **Messages**, **Files**, and
 **Details**. **Messages** uses the same table and reader as the Messages

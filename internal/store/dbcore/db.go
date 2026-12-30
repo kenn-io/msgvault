@@ -6,6 +6,7 @@ type Dialect interface {
 	InsertOrIgnore(query string) string
 	Rebind(query string) string
 	Now() string
+	SelectForUpdate() string
 	TimestampParam(t time.Time) any
 }
 

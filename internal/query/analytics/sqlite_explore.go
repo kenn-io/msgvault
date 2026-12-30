@@ -104,8 +104,8 @@ func (e *LiveExploreEngine) BeginExploreSnapshot(ctx context.Context) (context.C
 	if err != nil {
 		return fail(err)
 	}
-	var version int64
-	if err := tx.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version); err != nil {
+	version, err := store.SQLiteDataVersion(ctx, tx)
+	if err != nil {
 		_ = tx.Rollback()
 		return fail(err)
 	}
@@ -131,15 +131,19 @@ func (e *LiveExploreEngine) ArchiveEmpty(ctx context.Context) (bool, error) {
 	return !exists, nil
 }
 
+// SupportsLiveExploreFilters reports whether the archive can apply these filters without the cache.
+func SupportsLiveExploreFilters(c query.Context) bool {
+	return len(c.ParticipantIDs) == 0 && len(c.AdditionalParticipantGroups) == 0 && !needsLocalDateFilter(c)
+}
+
 // Explore lists current archive rows while auto mode has no analytical cache.
 func (e *LiveExploreEngine) Explore(ctx context.Context, request query.ExploreRequest) (*query.ExploreResponse, error) {
 	if needsLocalDateFilter(request.Context) {
 		if _, _, err := validateRelationshipTimezone(request.Context.Timezone); err != nil {
 			return nil, err
 		}
-		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
-	if len(request.Context.ParticipantIDs) > 0 || len(request.Context.AdditionalParticipantGroups) > 0 ||
+	if !SupportsLiveExploreFilters(request.Context) ||
 		request.SentOnly || request.PersonInteractionsOnly || request.Search.Mode == query.SearchSemantic || request.Search.Mode == query.SearchHybrid {
 		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}

@@ -3,7 +3,6 @@ package cmd
 import (
 	"bufio"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -25,7 +24,6 @@ import (
 	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/mscalendar"
-	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/plaud"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/sourceops"
@@ -349,7 +347,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			if cascadeErr != nil {
 				return cascadeErr
 			}
-			removeDiscordCredentialAfterCascade(s, discordTokens, discordCredential, hadActiveSync)
+			removeDiscordCredentialAfterCascade(cmd, s, cfg, discordTokens, discordCredential, hadActiveSync)
 			return nil
 		})
 	} else {
@@ -405,41 +403,9 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	// Remove credentials for the source type.
 	switch source.SourceType {
 	case sourceTypeGmail:
-		remaining, listErr := s.ListSources(sourceTypeGmail)
-		remainingEmails := make([]string, 0, len(remaining))
-		for _, remainingSource := range remaining {
-			remainingEmails = append(remainingEmails, remainingSource.Identifier)
-		}
-		tokenManager := oauth.NewStoredTokenManager(cfg.TokensDir(), cfg.OAuth.Tokens)
-		grantInUse, grantErr := tokenManager.EquivalentGrantInUse(cmd.Context(), source.Identifier, remainingEmails)
-		listErr = errors.Join(listErr, grantErr)
-		grantInUse = grantInUse || listErr != nil
-		if listErr != nil {
-			fmt.Fprintf(os.Stderr,
-				"Warning: could not check remaining Gmail accounts; Google grant was not revoked: %v\n",
-				listErr,
-			)
-		}
-		// Revoke the grant at Google before deleting the local file, so
-		// copies of the refresh token do not outlive the account — a later
-		// re-add (read-only or otherwise) has no way to know this grant
-		// ever existed. Best-effort, matching the Microsoft path: the
-		// credential may already be dead, and removal must still complete.
-		// Keep a shared grant while an equivalent Gmail source still uses it.
-		if !grantInUse {
-			if err := tokenManager.RevokeToken(cmd.Context(), source.Identifier); err != nil &&
-				!errors.Is(err, os.ErrNotExist) &&
-				!errors.Is(err, oauth.ErrRevokeCredentialInvalid) {
-				fmt.Fprintf(os.Stderr,
-					"Warning: could not revoke Google grant for %s (revoke it at "+
-						"https://myaccount.google.com/permissions): %v\n",
-					source.Identifier, err,
-				)
-			}
-		}
-		if err := tokenManager.DeleteToken(cmd.Context(), source.Identifier); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove Google token: %v\n", err)
-		}
+		removeGoogleSignIn(cmd, s, cfg, sourceTypeGmail, source.Identifier)
+	case sourceTypeCalendar:
+		removeGoogleSignIn(cmd, s, cfg, sourceTypeCalendar, calendarSourceAccount(source))
 	case sourceTypeTeams:
 		graphMgr := microsoft.NewGraphManager(
 			cfg.Microsoft.ClientID,
@@ -454,44 +420,16 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			)
 		}
 	case sourceTypeMSMail:
-		if err := removeMicrosoftMailTokens(s, cfg, logger, source, source.Identifier, true); err != nil {
+		if err := removeMicrosoftMailTokens(cmd, s, cfg, logger, source, source.Identifier, true); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not remove Microsoft Graph mail token: %v\n", err)
 		}
 	case mscalendar.SourceType:
-		// One token serves every calendar of the account. Keep it while
-		// another of its calendars remains.
-		var calCfg struct {
-			AccountEmail string `json:"account_email"`
-		}
-		_ = json.Unmarshal([]byte(source.SyncConfig.String), &calCfg)
-		remaining, lerr := s.GetSourcesByTypeAndAccount(mscalendar.SourceType, calCfg.AccountEmail)
-		switch {
-		case lerr != nil:
-			fmt.Fprintf(os.Stderr, "Warning: could not check remaining Microsoft calendars: %v\n", lerr)
-		case calCfg.AccountEmail != "" && len(remaining) == 0:
-			if err := newGraphCalendarManager(state).DeleteToken(calCfg.AccountEmail); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: could not remove Microsoft Graph calendar token: %v\n", err)
-			}
-		}
+		removeMicrosoftCalendarSignIn(cmd, s, state, calendarSourceAccount(source))
 	case sourceTypeDiscord:
 		// Discord credential cleanup is part of the lifecycle-locked cascade
 		// above so a concurrent guild registration cannot lose its bot token.
 	case sourceTypeBeeper:
-		// The token is shared by every Beeper network-account source; only
-		// remove it when the last one is gone. The source row was already
-		// removed above, so any remaining rows belong to other accounts.
-		remaining, lerr := s.ListSources(sourceTypeBeeper)
-		if lerr != nil {
-			fmt.Fprintf(os.Stderr,
-				"Warning: could not check remaining beeper sources: %v\n", lerr,
-			)
-		} else if len(remaining) == 0 {
-			if err := desktop.DeleteToken(cfg.TokensDir()); err != nil {
-				fmt.Fprintf(os.Stderr,
-					"Warning: could not remove Beeper token: %v\n", err,
-				)
-			}
-		}
+		removeBeeperSignIn(cmd, s, cfg)
 	case sourceTypeMatrix:
 		// The dedicated device and local credential were revoked before the
 		// source cascade so a remote failure could abort removal safely.
@@ -525,7 +463,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			if parseErr == nil {
 				switch imapCfg.EffectiveAuthMethod() {
 				case imaplib.AuthXOAuth2:
-					if err := removeMicrosoftMailTokens(s, cfg, logger, source, imapCfg.Username, false); err != nil {
+					if err := removeMicrosoftMailTokens(cmd, s, cfg, logger, source, imapCfg.Username, false); err != nil {
 						fmt.Fprintf(os.Stderr, "Warning: could not remove Microsoft token: %v\n", err)
 					}
 				default:
@@ -587,7 +525,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 }
 
 func removeDiscordCredentialAfterCascade(
-	s *store.Store,
+	cmd *cobra.Command, s *store.Store, cfg *config.Config,
 	manager *discord.TokenManager,
 	removedCredential *discord.TokenRecord,
 	hadActiveSync bool,
@@ -600,24 +538,19 @@ func removeDiscordCredentialAfterCascade(
 			"Warning: Discord credential was preserved because the removed source had an active sync")
 		return
 	}
-	remaining, err := s.ListSources(sourceTypeDiscord)
-	if err != nil {
-		fmt.Fprintf(os.Stderr,
-			"Warning: could not check remaining Discord sources; credential was preserved: %v\n", err)
+	users, use, err := signInUsers(cmd.Context(), s, cfg, sourceTypeDiscord, "", func(user signInUser) (signInUse, error) {
+		if user.kind != sourceTypeDiscord {
+			return signInUnused, nil
+		}
+		record, err := manager.Resolve(user.app)
+		if err != nil || record.BotUserID == removedCredential.BotUserID {
+			return signInTokenUsed, err
+		}
+		return signInUnused, nil
+	})
+	if use != signInUnused {
+		reportKeptSignIn(cmd, "Discord", "the bot", users, err)
 		return
-	}
-	for _, source := range remaining {
-		record, resolveErr := manager.Resolve(sourceOAuthApp(source))
-		if resolveErr != nil {
-			fmt.Fprintf(os.Stderr,
-				"Warning: could not resolve remaining Discord source %s; credential was preserved: %v\n",
-				source.Identifier, resolveErr,
-			)
-			return
-		}
-		if record.BotUserID == removedCredential.BotUserID {
-			return
-		}
 	}
 	if err := manager.Delete(removedCredential.BotUserID); err != nil {
 		fmt.Fprintf(os.Stderr,
@@ -754,7 +687,7 @@ func init() {
 	rootCmd.AddCommand(newRemoveAccountCmd())
 }
 
-func removeMicrosoftMailTokens(s *store.Store, cfg *config.Config, logger *slog.Logger, source *store.Source, email string, graph bool) error {
+func removeMicrosoftMailTokens(cmd *cobra.Command, s *store.Store, cfg *config.Config, logger *slog.Logger, source *store.Source, email string, graph bool) error {
 	dirs := []string{cfg.TokensDir()}
 	root := filepath.Join(cfg.TokensDir(), "microsoft-apps")
 	entries, err := os.ReadDir(root)
@@ -777,11 +710,9 @@ func removeMicrosoftMailTokens(s *store.Store, cfg *config.Config, logger *slog.
 		} else if err != nil {
 			return err
 		}
-		used, err := microsoftMailTokenInUse(s, cfg, email, path, graph)
-		if err != nil {
-			return err
-		}
-		if used {
+		users, use, err := microsoftMailSignInUsers(cmd.Context(), s, cfg, email, path, graph)
+		if use != signInUnused {
+			reportKeptSignIn(cmd, "Microsoft mail", email, users, err)
 			continue
 		}
 		if current != nil && filepath.Clean(current.TokenPath(email)) == filepath.Clean(path) {
@@ -796,25 +727,58 @@ func removeMicrosoftMailTokens(s *store.Store, cfg *config.Config, logger *slog.
 	return nil
 }
 
-func microsoftMailTokenInUse(s *store.Store, cfg *config.Config, email, tokenPath string, graph bool) (bool, error) {
+func microsoftMailSignInUsers(ctx context.Context, s *store.Store, cfg *config.Config, email, tokenPath string, graph bool) ([]string, signInUse, error) {
 	typ := sourceTypeIMAP
 	if graph {
 		typ = sourceTypeMSMail
 	}
-	sources, err := s.ListSources(typ)
-	if err != nil {
-		return false, fmt.Errorf("check remaining Microsoft sources: %w", err)
-	}
-	for _, source := range sources {
-		if source.MergedIntoSourceID != 0 {
-			continue
+	return signInUsers(ctx, s, cfg, typ, email, func(user signInUser) (signInUse, error) {
+		if user.kind != typ {
+			return signInUnused, nil
 		}
-		used, err := microsoftSourceUsesToken(cfg, source, email, tokenPath, graph)
+		used, err := microsoftSourceUsesToken(cfg, user.source, email, tokenPath, graph)
 		if err != nil || used {
-			return used, err
+			return signInTokenUsed, err
 		}
+		return signInUnused, nil
+	})
+}
+
+func removeMicrosoftCalendarSignIn(cmd *cobra.Command, s *store.Store, state *invocation, email string) {
+	manager := newGraphCalendarManager(state)
+	if _, err := os.Stat(manager.TokenPath(email)); errors.Is(err, os.ErrNotExist) {
+		return
 	}
-	return false, nil
+	users, use, err := signInUsers(cmd.Context(), s, state.cfg, mscalendar.SourceType, email, func(user signInUser) (signInUse, error) {
+		if user.kind == mscalendar.SourceType && strings.EqualFold(user.account, email) {
+			return signInTokenUsed, nil
+		}
+		return signInUnused, nil
+	})
+	if use != signInUnused {
+		reportKeptSignIn(cmd, "Microsoft calendar", email, users, err)
+		return
+	}
+	if err := manager.DeleteToken(email); err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Microsoft Graph calendar token: %v\n", err)
+	}
+}
+
+// removeBeeperSignIn deletes the token that every Beeper account shares.
+func removeBeeperSignIn(cmd *cobra.Command, s *store.Store, cfg *config.Config) {
+	users, use, err := signInUsers(cmd.Context(), s, cfg, sourceTypeBeeper, "", func(user signInUser) (signInUse, error) {
+		if user.kind == sourceTypeBeeper {
+			return signInTokenUsed, nil
+		}
+		return signInUnused, nil
+	})
+	if use != signInUnused {
+		reportKeptSignIn(cmd, "Beeper", "Beeper Desktop", users, err)
+		return
+	}
+	if err := desktop.DeleteToken(cfg.TokensDir()); err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Beeper token: %v\n", err)
+	}
 }
 
 func microsoftSourceUsesToken(cfg *config.Config, source *store.Source, email, tokenPath string, graph bool) (bool, error) {
@@ -840,7 +804,7 @@ func microsoftSourceUsesToken(cfg *config.Config, source *store.Source, email, t
 	if err != nil {
 		return false, err
 	}
-	return sameMicrosoftTokenFile(tokenPath, microsoftTokenPath(dir, username, graph))
+	return sameTokenFile(tokenPath, microsoftTokenPath(dir, username, graph))
 }
 
 func microsoftTokenPath(dir, email string, graph bool) string {
@@ -848,25 +812,4 @@ func microsoftTokenPath(dir, email string, graph bool) string {
 		return microsoft.NewGraphMailManager("", "", "", dir, nil).TokenPath(email)
 	}
 	return microsoft.NewManager("", "", "", dir, nil).TokenPath(email)
-}
-
-func sameMicrosoftTokenFile(first, second string) (bool, error) {
-	if filepath.Clean(first) == filepath.Clean(second) {
-		return true, nil
-	}
-	firstInfo, err := os.Stat(first)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	secondInfo, err := os.Stat(second)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return os.SameFile(firstInfo, secondInfo), nil
 }

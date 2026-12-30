@@ -770,6 +770,9 @@ describe('EverythingWorkspace', () => {
     }));
     await Promise.resolve();
     await Promise.resolve();
+    // kit-ui batches scrollbar layout in an animation frame. Flush that work
+    // before checking for a leaked coverage poll, whose first delay is 1s.
+    vi.advanceTimersToNextFrame();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(2_000);
 
@@ -1663,20 +1666,24 @@ describe('EverythingWorkspace', () => {
   });
 
 
-  it('counts listed mail the cache lacks, and selects only what the cache has', async ({ onTestFinished }) => {
+  it.for([
+    { revision: 'cache-1', count: 5, uncached: 2 },
+    { revision: 'live-1', count: 3, uncached: 3 }
+  ])('counts listed mail once and selects only cached mail ($revision)', async ({ revision, count, uncached }, { onTestFinished }) => {
     window.history.replaceState(null, '', '/');
-    const rows = [1, 2, 3, 4, 5].map((index) => ({ ...entry(index), not_in_cache: index <= 2 }));
+    const rows = Array.from({ length: count }, (_, i) => ({ ...entry(i + 1), not_in_cache: i < uncached }));
     const fetchFn = vi.fn<typeof fetch>(async (input) => Response.json(new URL((input as Request).url).pathname.endsWith('/explore/preflight')
       ? { count: 3, deletable_count: 3, estimated_bytes: 30, cache_revision: 'cache-1', search_provenance: {}, unavailable_actions: [], action_targets: [], operation_token: 'operation-1', expires_at: '2027-07-19T10:05:00Z' }
-      : exploreResponse({ rows, total_count: 3 })));
+      : exploreResponse({ rows, total_count: 3, cache_revision: revision })));
     const state = new ExploreState(window);
     const view = render(AppShell, { client: createAPIClient(fetchFn), state });
     onTestFinished(() => { view.unmount(); state.destroy(); });
     const grid = await screen.findByRole('grid', { name: 'Messages results' });
-    await screen.findByText('Synthetic subject 5');
+    await screen.findByText(`Synthetic subject ${count}`);
 
-    expect(await screen.findByText('5 items')).toBeTruthy();
-    expect(grid.getAttribute('aria-rowcount')).toBe('6');
+    expect(await screen.findByText(`${count} items`)).toBeTruthy();
+    expect(grid.getAttribute('aria-rowcount')).toBe(String(count + 1));
+    if (uncached === count) return;
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Select all selectable items' }));
     await fireEvent.click(await screen.findByRole('button', { name: 'Select all 3 matching' }));
     expect(await screen.findByText('All 3 selected')).toBeTruthy();

@@ -14,20 +14,10 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-func trackedTestPerson(t *testing.T) (*store.Store, *store.Person) {
-	t.Helper()
-	fixture := storetest.New(t)
-	participant := fixture.EnsureParticipant(
-		"tracked@example.com", "tracked", "example.com")
-	person, _, err := fixture.Store.CreatePersonFromParticipant(participant)
-	require.NoError(t, err)
-	return fixture.Store, person
-}
-
 func TestPersonTrackingIsIdempotentPresenceState(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, person := trackedTestPerson(t)
+	st, person := storetest.TrackingPerson(t)
 	ctx := t.Context()
 
 	state, err := st.GetPersonTrackingContext(ctx, person.ID)
@@ -75,7 +65,7 @@ func TestPersonTrackingIsIdempotentPresenceState(t *testing.T) {
 
 func TestPersonTrackingRejectsUnknownPersonAndCascadesOnDelete(t *testing.T) {
 	require := require.New(t)
-	st, person := trackedTestPerson(t)
+	st, person := storetest.TrackingPerson(t)
 	ctx := t.Context()
 
 	_, err := st.GetPersonTrackingContext(ctx, person.ID+9999)
@@ -99,7 +89,7 @@ func TestPersonTrackingRejectsUnknownPersonAndCascadesOnDelete(t *testing.T) {
 func TestPersonTrackingCreatesSweepWork(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
-	st, person := trackedTestPerson(t)
+	st, person := storetest.TrackingPerson(t)
 
 	state, err := st.SetPersonTrackingContext(t.Context(), person.ID, true)
 	requirements.NoError(err)
@@ -136,7 +126,7 @@ func TestPersonTrackingCreatesSweepWork(t *testing.T) {
 func TestPersonTrackingReenrollmentForcesFreshBackstop(t *testing.T) {
 	checks := assert.New(t)
 	must := require.New(t)
-	st, person := trackedTestPerson(t)
+	st, person := storetest.TrackingPerson(t)
 	_, err := st.SetPersonTrackingContext(t.Context(), person.ID, true)
 	must.NoError(err)
 	key := brieftest.ConversationCursorKey(person.ID)

@@ -470,14 +470,16 @@ file is idempotent, and it resumes from checkpoints by default. If you
 first imported it with `--no-attachments`, a rerun without that flag doesn't add
 the attachments.
 
-Importing a later export of the same mailbox under the same identifier adds new
-mail and missing attachments. An email matches one already imported from a PST
-when their Message-ID, date, sender, subject, and text are the same and either
-one's files are all in the other's. It isn't added again. It gets the folder's
-label, and the attachments it lacks, for example after `--no-attachments`, are
-added to it without losing saved ones. Importing a PST again keeps attachments
-added since. With `[sync] archive_remote_images` on, missing remote images are
-still fetched. `--no-attachments` adds neither attachments nor images.
+When you import a later export of the same mailbox under the same identifier,
+msgvault adds new mail and missing attachments. An incoming email matches one
+already imported from a PST when they share the same Message-ID, date, sender,
+subject, and text, and all of one copy's files are present in the other's.
+Rather than adding the incoming email again, msgvault applies the folder's label
+to the saved email and adds any attachments it lacks (for example, after an
+earlier run with `--no-attachments`) without losing saved ones. Re-importing a
+PST keeps attachments added since. When `[sync] archive_remote_images` is on,
+msgvault still fetches missing remote images; passing `--no-attachments` adds
+neither attachments nor images.
 
 An inline text or HTML file that has no name is saved as an attachment called
 `attachment`.

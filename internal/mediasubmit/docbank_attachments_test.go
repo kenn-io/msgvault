@@ -578,21 +578,37 @@ func TestAttachmentMirrorLostResponse(t *testing.T) {
 	}
 }
 
+// Serial because the timeout case changes http.DefaultTransport.
 func TestAttachmentMirrorOutageRecovery(t *testing.T) {
-	t.Parallel()
 	for _, fault := range []int{http.StatusServiceUnavailable, docbanktest.FaultTimeout} {
 		t.Run(strconv.Itoa(fault), func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			r := newMirrorRig(t)
+			runOutageBatch := func() {
+				t.Helper()
+				require.Error(r.runBatch(t.Context()))
+			}
 			if fault == docbanktest.FaultTimeout {
-				r.worker.uploadTimeout = 100 * time.Millisecond //nolint:kennlint // deadlinetest: the stalled upload must expire to exercise outage recovery
+				// Only the stalled handlers block until the upload deadline.
+				// Keep database setup and the HTTP server outside the bubble.
+				transport := http.DefaultTransport
+				defer func() { http.DefaultTransport = transport }()
+				http.DefaultTransport = beepertest.HandlerTransport(r.serve)
+				runOutageBatch = func() {
+					t.Helper()
+					var err error
+					synctest.Test(t, func(t *testing.T) {
+						err = r.runBatch(t.Context())
+					})
+					require.ErrorIs(err, context.DeadlineExceeded)
+				}
 			}
 			for i := range 3 {
 				hash := r.add(t.Context(), "report.pdf", "application/pdf", fmt.Appendf(nil, "document %d", i))
 				r.UploadFaults.Store(hash, fault)
 			}
-			require.Error(r.runBatch(t.Context()))
+			runOutageBatch()
 			assert.Equal(int32(2), r.Uploads.Load())
 			assert.Zero(r.status().Remaining, "discovery queued the file the outage left unsent")
 			assert.Equal(int64(3), r.status().Sending)
@@ -602,7 +618,7 @@ func TestAttachmentMirrorOutageRecovery(t *testing.T) {
 			assert.Equal(2, retries)
 			for range 2 {
 				r.makeRetriesDue()
-				require.Error(r.runBatch(t.Context()))
+				runOutageBatch()
 			}
 			r.makeRetriesDue()
 			intents, err := r.f.Store.SendingDocbankAttachments(t.Context(), "dest")
@@ -612,9 +628,10 @@ func TestAttachmentMirrorOutageRecovery(t *testing.T) {
 				assert.Equal(2, intent.Attempts)
 			}
 			fresh := r.add(t.Context(), "fresh.pdf", "application/pdf", []byte("fresh document"))
-			require.Error(r.runBatch(t.Context()))
+			runOutageBatch()
 			_, delivered := r.Uploaded.Load(fresh)
 			assert.True(delivered)
+			assert.Equal(int64(1), r.status().Delivered)
 		})
 	}
 }

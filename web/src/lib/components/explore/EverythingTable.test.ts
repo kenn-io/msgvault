@@ -642,6 +642,11 @@ describe('EverythingTable', () => {
     expect(screen.getByText('No items match this view')).toBeDefined();
     expect(grid.getAttribute('aria-rowcount')).toBe('2');
 
+    await rerender({ rows: [], selection, loading: false, unfiltered: true });
+    expect(screen.getByText('No items yet')).toBeDefined();
+    expect(screen.queryByText('No items match this view')).toBeNull();
+    expect(screen.queryByText(/clear filters/)).toBeNull();
+
     void rerender({
       rows: [],
       selection,

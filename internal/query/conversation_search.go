@@ -195,7 +195,12 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 		if _, ok := byID[id]; !ok {
 			byID[id] = len(result.Conversations)
 			ids = append(ids, id)
-			hit := ConversationHit{NewestAt: newest.Time, MessageCount: count, Participants: []string{}}
+			hit := ConversationHit{MessageCount: count, Participants: []string{}}
+			// PostgreSQL can return the zero instant in the host's local zone.
+			// Keep the UTC zero value for unknown dates and preserve known offsets.
+			if !newest.Time.IsZero() {
+				hit.NewestAt = newest.Time
+			}
 			result.Conversations = append(result.Conversations, hit)
 		}
 		if strings.TrimSpace(label) != "" {

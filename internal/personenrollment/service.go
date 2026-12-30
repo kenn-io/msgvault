@@ -19,6 +19,8 @@ var (
 	ErrInvalidProfile  = errors.New("people provider profile is invalid")
 	ErrProfileActive   = errors.New("active people provider must be disabled before removal")
 	ErrOnlyProfile     = errors.New("selected people provider is the only remaining profile")
+	// ErrConsentRevoked accompanies a removal that failed after revoking consent.
+	ErrConsentRevoked = errors.New("exact people provider consent remains revoked")
 )
 
 // ProfileRevocationStore also lists saved policies, so authority can be
@@ -101,15 +103,16 @@ func storedKeyFingerprints(ctx context.Context, st ProfileRevocationStore, name 
 // Service writes named policies with config ETags and gates selection on the
 // exact check and consent records. It does not hold credentials in memory.
 type Service struct {
-	running *config.Config
-	store   ProfileRevocationStore
-	actor   string
+	running    *config.Config
+	store      ProfileRevocationStore
+	actor      string
+	editTables func(path, ifMatch string, edits []config.TableEdit) (config.ConfigFile, error)
 }
 
 // NewService uses the daemon's running policy as well as the saved settings
 // because a restart can be pending when a credential changes.
 func NewService(running *config.Config, store ProfileRevocationStore, actor string) *Service {
-	return &Service{running: running, store: store, actor: actor}
+	return &Service{running: running, store: store, actor: actor, editTables: config.EditConfigTables}
 }
 
 type Selection struct {
@@ -323,7 +326,7 @@ func (s *Service) RemoveProfile(
 		}
 		revision, present, err = credentials.Revision(name, provider.Endpoint)
 		if err != nil {
-			return Selection{}, err
+			return Selection{}, fmt.Errorf("preflight stored people provider credential deletion: %w", err)
 		}
 	}
 	if s.store == nil {
@@ -336,14 +339,19 @@ func (s *Service) RemoveProfile(
 	if err := peoplesweep.RevokeProviderAuthority(ctx, s.store, s.actor, fingerprints...); err != nil {
 		return Selection{}, err
 	}
-	written, err := config.EditConfigTables(s.running.ConfigFilePath(), snapshot.ETag, edits)
+	written, err := s.editTables(s.running.ConfigFilePath(), snapshot.ETag, edits)
+	if errors.Is(err, config.ErrConfigChanged) {
+		// The profile is gone from the file, but its key is not deleted yet.
+		_, restoreErr := config.RestoreConfigFile(s.running.ConfigFilePath(), written, snapshot)
+		err = errors.Join(err, restoreErr)
+	}
 	if err != nil {
-		return Selection{}, err
+		return Selection{}, errors.Join(err, ErrConsentRevoked)
 	}
 	if present {
 		if _, err := credentials.DeleteIfRevision(name, revision); err != nil {
 			_, restoreErr := config.RestoreConfigFile(s.running.ConfigFilePath(), written, snapshot)
-			return Selection{}, errors.Join(err, restoreErr)
+			return Selection{}, errors.Join(err, restoreErr, ErrConsentRevoked)
 		}
 	}
 	return Selection{Name: name, Fingerprint: profile.Fingerprint, ETag: written.ETag}, nil

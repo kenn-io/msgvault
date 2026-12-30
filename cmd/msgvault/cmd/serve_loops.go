@@ -14,6 +14,10 @@ import (
 // each loop read and write is forwarded for the open-loop routes to see it.
 var _ loops.Store = (*storeAPIAdapter)(nil)
 
+func (a *storeAPIAdapter) ArchiveVersionContext(ctx context.Context) (string, error) {
+	return a.store.ArchiveVersionContext(ctx)
+}
+
 func (a *storeAPIAdapter) LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error] {
 	return a.store.LoopConversationsContext(ctx, q)
 }

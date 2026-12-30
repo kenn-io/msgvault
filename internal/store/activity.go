@@ -2139,9 +2139,9 @@ func (s *Store) RecomputeContactStateContext(
 			account != revisions.AccountIdentityRevision {
 			return &ErrActivityProjectionStale{Reason: "identity epoch changed"}
 		}
-		if err := s.lockActivityProjectionQueueFreshnessTx(ctx, tx); err != nil {
-			return err
-		}
+		// A change may be queued after this check and before the commit. Readers
+		// treat a contact as stale while anything is queued, so it is never
+		// reported as current before that change is projected.
 		var pending int64
 		if err := tx.QueryRowContext(ctx, activityProjectionPendingQuery).Scan(&pending); err != nil {
 			return fmt.Errorf("count pending activity projections: %w", err)
@@ -2167,28 +2167,6 @@ func (s *Store) RecomputeContactStateContext(
 		}
 		return nil
 	})
-}
-
-// lockActivityProjectionQueueFreshnessTx closes PostgreSQL's READ COMMITTED
-// phantom window between observing an empty projection queue and publishing
-// fresh contact state. Trigger inserts take ROW EXCLUSIVE and therefore wait
-// behind this SHARE lock. The identity-mutation row must always be locked
-// first, matching BeginExclusive's global PostgreSQL lock order.
-//
-// SQLite writer transactions already serialize the queue observation and
-// contact-state write, so no extra statement is required there.
-func (s *Store) lockActivityProjectionQueueFreshnessTx(
-	ctx context.Context,
-	tx *loggedTx,
-) error {
-	if !s.IsPostgreSQL() {
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx,
-		`LOCK TABLE activity_projection_queue, activity_projection_conversation_queue IN SHARE MODE`); err != nil {
-		return fmt.Errorf("lock activity projection queue freshness: %w", err)
-	}
-	return nil
 }
 
 type contactEvidenceRow struct {
@@ -2398,11 +2376,6 @@ func (s *Store) reclassifyPersonActivityTx(
 	contactIDs := sortedInt64Set(contactPeople)
 	if err := s.lockActivityContactPersonsTx(ctx, tx, contactIDs); err != nil {
 		return nil, err
-	}
-	if len(rewrites) > 0 {
-		if err := s.lockActivityProjectionQueueFreshnessTx(ctx, tx); err != nil {
-			return nil, err
-		}
 	}
 	for _, rewrite := range rewrites {
 		if rewrite.next == nil {

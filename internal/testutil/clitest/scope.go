@@ -20,7 +20,7 @@ func NewScopeFixture(t *testing.T) (
 	accountID = f.Source.Identifier // "test@example.com"
 
 	collectionName = "inbox-collection"
-	_, err := f.Store.CreateCollection(collectionName, "", []int64{f.Source.ID})
+	_, err := f.Store.CreateCollectionContext(t.Context(), collectionName, "", []int64{f.Source.ID})
 	require.NoError(t, err, "CreateCollection")
 
 	return f, accountID, collectionName

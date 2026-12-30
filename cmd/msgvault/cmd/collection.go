@@ -12,71 +12,69 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 )
 
-var collectionCmd = &cobra.Command{
-	Use:   "collection",
-	Short: "Manage named groups of accounts",
-	Long: `Collections are named groupings of accounts that let you view and
+// newCollectionCmd builds the collection commands. Each call has its own flag
+// values, so one invocation cannot see another's --accounts.
+func newCollectionCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:   "collection",
+		Short: "Manage named groups of accounts",
+		Long: `Collections are named groupings of accounts that let you view and
 deduplicate across multiple sources as one unified archive.
 
 A default "All" collection is created automatically and includes
 every account.`,
+	}
+	create := &cobra.Command{
+		Use:   "create <name> --accounts <email1,email2,...>",
+		Short: "Create a new collection",
+		Args:  cobra.ExactArgs(1),
+		RunE:  runCollectionCreate,
+	}
+	list := &cobra.Command{
+		Use:   cmdUseList,
+		Short: "List all collections",
+		Args:  cobra.NoArgs,
+	}
+	show := &cobra.Command{
+		Use:   "show <name>",
+		Short: "Show collection details",
+		Args:  cobra.ExactArgs(1),
+	}
+	add := &cobra.Command{
+		Use:   "add <name> --accounts <email1,email2,...>",
+		Short: "Add accounts to a collection",
+		Args:  cobra.ExactArgs(1),
+		RunE:  runCollectionAdd,
+	}
+	remove := &cobra.Command{
+		Use:   "remove <name> --accounts <email1,email2,...>",
+		Short: "Remove accounts from a collection",
+		Args:  cobra.ExactArgs(1),
+		RunE:  runCollectionRemove,
+	}
+	rename := &cobra.Command{
+		Use:   "rename <name> <new-name>",
+		Short: "Rename a collection without changing its members",
+		Args:  cobra.ExactArgs(2),
+		RunE:  runCollectionRename,
+	}
+	deleteCmd := &cobra.Command{
+		Use:   "delete <name>",
+		Short: "Delete a collection (sources and messages are untouched)",
+		Args:  cobra.ExactArgs(1),
+		RunE:  runCollectionDelete,
+	}
+	for _, cmd := range []*cobra.Command{create, add, remove} {
+		cmd.Flags().String("accounts", "", "Comma-separated account emails or source IDs")
+	}
+	clioutput.BindResult(list, runCollectionList, clioutput.WriteIndentedJSON, renderCollectionList)
+	clioutput.BindResult(show, runCollectionShow, clioutput.WriteIndentedJSON, renderCollectionShow)
+	root.AddCommand(create, list, show, add, remove, rename, deleteCmd)
+	return root
 }
-
-var collectionCreateCmd = &cobra.Command{
-	Use:   "create <name> --accounts <email1,email2,...>",
-	Short: "Create a new collection",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runCollectionCreate,
-}
-
-var collectionListCmd = &cobra.Command{
-	Use:   cmdUseList,
-	Short: "List all collections",
-	Args:  cobra.NoArgs,
-}
-
-var collectionShowCmd = &cobra.Command{
-	Use:   "show <name>",
-	Short: "Show collection details",
-	Args:  cobra.ExactArgs(1),
-}
-
-var collectionAddCmd = &cobra.Command{
-	Use:   "add <name> --accounts <email1,email2,...>",
-	Short: "Add accounts to a collection",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runCollectionAdd,
-}
-
-var collectionRemoveCmd = &cobra.Command{
-	Use:   "remove <name> --accounts <email1,email2,...>",
-	Short: "Remove accounts from a collection",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runCollectionRemove,
-}
-
-var collectionRenameCmd = &cobra.Command{
-	Use:   "rename <name> <new-name>",
-	Short: "Rename a collection without changing its members",
-	Args:  cobra.ExactArgs(2),
-	RunE:  runCollectionRename,
-}
-
-var collectionDeleteCmd = &cobra.Command{
-	Use:   "delete <name>",
-	Short: "Delete a collection (sources and messages are untouched)",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runCollectionDelete,
-}
-
-var (
-	collectionCreateAccounts string
-	collectionAddAccounts    string
-	collectionRemoveAccounts string
-)
 
 func runCollectionCreate(cmd *cobra.Command, args []string) error {
-	accounts, err := collectionAccountsFromFlag(cmd, collectionCreateAccounts)
+	accounts, err := collectionAccountsFromFlag(cmd)
 	if err != nil {
 		return err
 	}
@@ -169,7 +167,7 @@ func renderCollectionShow(out io.Writer, coll *daemonclient.CLICollection) error
 }
 
 func runCollectionAdd(cmd *cobra.Command, args []string) error {
-	accounts, err := collectionAccountsFromFlag(cmd, collectionAddAccounts)
+	accounts, err := collectionAccountsFromFlag(cmd)
 	if err != nil {
 		return err
 	}
@@ -196,7 +194,7 @@ func renderCollectionAddResult(out io.Writer, result collectionops.MutationResul
 }
 
 func runCollectionRemove(cmd *cobra.Command, args []string) error {
-	accounts, err := collectionAccountsFromFlag(cmd, collectionRemoveAccounts)
+	accounts, err := collectionAccountsFromFlag(cmd)
 	if err != nil {
 		return err
 	}
@@ -262,10 +260,14 @@ func renderCollectionDeleteResult(out io.Writer, result collectionops.MutationRe
 	_, _ = fmt.Fprintf(out, "Deleted collection %q.\n", result.Name)
 }
 
-func collectionAccountsFromFlag(cmd *cobra.Command, accounts string) ([]string, error) {
+func collectionAccountsFromFlag(cmd *cobra.Command) ([]string, error) {
+	accounts, err := cmd.Flags().GetString("accounts")
+	if err != nil {
+		return nil, fmt.Errorf("read --accounts: %w", err)
+	}
 	parsed, err := collectionops.ParseAccountsFlag(accounts)
 	if err != nil {
-		if cmd != nil && errors.Is(err, collectionops.ErrAccountsRequired) {
+		if errors.Is(err, collectionops.ErrAccountsRequired) {
 			return nil, usageErr(cmd, err)
 		}
 		return nil, err
@@ -274,22 +276,5 @@ func collectionAccountsFromFlag(cmd *cobra.Command, accounts string) ([]string, 
 }
 
 func init() {
-	rootCmd.AddCommand(collectionCmd)
-	collectionCmd.AddCommand(collectionCreateCmd)
-	collectionCmd.AddCommand(collectionListCmd)
-	collectionCmd.AddCommand(collectionShowCmd)
-	collectionCmd.AddCommand(collectionAddCmd)
-	collectionCmd.AddCommand(collectionRemoveCmd)
-	collectionCmd.AddCommand(collectionRenameCmd)
-	collectionCmd.AddCommand(collectionDeleteCmd)
-
-	clioutput.BindResult(collectionListCmd, runCollectionList, clioutput.WriteIndentedJSON, renderCollectionList)
-	clioutput.BindResult(collectionShowCmd, runCollectionShow, clioutput.WriteIndentedJSON, renderCollectionShow)
-
-	collectionCreateCmd.Flags().StringVar(&collectionCreateAccounts,
-		"accounts", "", "Comma-separated account emails or source IDs")
-	collectionAddCmd.Flags().StringVar(&collectionAddAccounts,
-		"accounts", "", "Comma-separated account emails or source IDs")
-	collectionRemoveCmd.Flags().StringVar(&collectionRemoveAccounts,
-		"accounts", "", "Comma-separated account emails or source IDs")
+	rootCmd.AddCommand(newCollectionCmd())
 }

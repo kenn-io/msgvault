@@ -39,6 +39,8 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -75,7 +77,8 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	key := strings.Repeat("d", 32)
 	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 	require.NoError(err)
-	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	repo := enrichment.New(f.Store)
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE participants SET display_name = NULL WHERE id = ?`), participantID)
@@ -96,10 +99,10 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	person, err = f.Store.GetPersonContext(t.Context(), person.ID)
 	require.NoError(err)
 	now := time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC)
-	run, _, err := f.Store.StartManualPersonEnrichmentRunContext(
+	run, _, err := repo.StartManualPersonEnrichmentRunContext(
 		t.Context(), person.ID, profile.Fingerprint, "disabled-deletion-history", now)
 	require.NoError(err)
-	lease, err := f.Store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+	lease, err := repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: run.ID, Owner: "disabled-deletion-worker", ProviderName: profile.Name, ProfileFingerprint: profile.Fingerprint,
 		Now: now, LeaseDuration: time.Minute,
 	})
@@ -109,7 +112,7 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	require.NoError(err)
 	oldDigest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "old-delete@example.test")
-	_, _, err = f.Store.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
+	_, _, err = repo.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
 		RunID: run.ID, PersonID: person.ID, ProfileFingerprint: profile.Fingerprint,
 		PayloadHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("b", 64),
 		PersonRevision: person.Revision, Trigger: lease.Trigger,
@@ -128,17 +131,17 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	}
 
 	requestPersonDeletion(t, adapter, person.ID, person.Revision+1, http.StatusConflict, "person_revision_conflict")
-	found, err := f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
+	found, err := repo.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
 	require.NoError(err)
 	assert.False(t, found)
 
 	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusNoContent, "")
-	found, err = f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
+	found, err = repo.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
 	require.NoError(err)
 	assert.True(t, found)
 	digest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "delete.person@example.test")
-	found, err = f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
+	found, err = repo.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
 	require.NoError(err)
 	assert.True(t, found)
 	nameCompany, err := personenrichment.NormalizeSuppressionIdentifier(
@@ -146,7 +149,7 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	require.NoError(err)
 	digest = hasher.Digest(profile.ProviderNamespace, nameCompany.Class,
 		nameCompany.NormalizationVersion, nameCompany.Value)
-	found, err = f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
+	found, err = repo.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
 	require.NoError(err)
 	assert.True(t, found)
 }
@@ -190,11 +193,11 @@ func TestStoreAPIAdapterDeletePersonFailsClosedWithoutMatchingSuppressionKey(t *
 				require.NoError(t, err)
 				digest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
 					personenrichment.EmailNormalizationV1, "other@example.test")
-				require.NoError(t, f.Store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
-					[]store.PersonEnrichmentSuppressionInput{{
+				require.NoError(t, enrichment.New(f.Store).InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
+					[]ledger.SuppressionInput{{
 						ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 						NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
-						Digest: digest.Digest, Reason: store.PersonEnrichmentSuppressionOptOut, Actor: "test",
+						Digest: digest.Digest, Reason: ledger.SuppressionOptOut, Actor: "test",
 					}}))
 			},
 			key: func(string) (string, bool) { return strings.Repeat("n", 32), true },
@@ -258,7 +261,8 @@ func TestStoreAPIAdapterDeletePersonRollsBackSuppressionsWhileReferenced(t *test
 	})
 	require.NoError(t, err)
 	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusConflict, "person_referenced")
-	found, err := f.Store.HasPersonEnrichmentSuppressionContext(ctx, digest)
+	repo := enrichment.New(f.Store)
+	found, err := repo.HasPersonEnrichmentSuppressionContext(ctx, digest)
 	require.NoError(t, err)
 	assert.False(t, found)
 
@@ -267,7 +271,7 @@ func TestStoreAPIAdapterDeletePersonRollsBackSuppressionsWhileReferenced(t *test
 	})
 	require.NoError(t, err)
 	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusNoContent, "")
-	found, err = f.Store.HasPersonEnrichmentSuppressionContext(ctx, digest)
+	found, err = repo.HasPersonEnrichmentSuppressionContext(ctx, digest)
 	require.NoError(t, err)
 	assert.True(t, found)
 }
@@ -282,12 +286,13 @@ func TestStoreAPIAdapterDeletePersonRejectsRecordedAttemptKeyMismatch(t *testing
 	require.NoError(err)
 	_, profile, _ := enrichmenttest.WorkerProfile(t, f, "attempt-key-provider", "TEST_ATTEMPT_PROVIDER_KEY")
 	now := time.Date(2026, 8, 23, 22, 0, 0, 0, time.UTC)
-	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	repo := enrichment.New(f.Store)
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
-	run, _, err := f.Store.StartManualPersonEnrichmentRunContext(
+	run, _, err := repo.StartManualPersonEnrichmentRunContext(
 		t.Context(), person.ID, profile.Fingerprint, "attempt-key-run", now)
 	require.NoError(err)
-	lease, err := f.Store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+	lease, err := repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: run.ID, Owner: "attempt-key-worker", ProviderName: profile.Name, ProfileFingerprint: profile.Fingerprint,
 		Now: now, LeaseDuration: time.Minute,
 	})
@@ -297,7 +302,7 @@ func TestStoreAPIAdapterDeletePersonRejectsRecordedAttemptKeyMismatch(t *testing
 	require.NoError(err)
 	oldDigest := oldHasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "attempt-key@example.test")
-	_, _, err = f.Store.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
+	_, _, err = repo.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
 		RunID: run.ID, PersonID: person.ID, ProfileFingerprint: profile.Fingerprint,
 		PayloadHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("b", 64),
 		PersonRevision: person.Revision, Trigger: lease.Trigger,
@@ -315,8 +320,8 @@ func TestStoreAPIAdapterDeletePersonRejectsRecordedAttemptKeyMismatch(t *testing
 	require.ErrorIs(err, personenrichment.ErrSuppressionKeyMismatch)
 	_, err = f.Store.GetPersonContext(t.Context(), person.ID)
 	require.NoError(err)
-	attempts, err := f.Store.ListPersonEnrichmentAttemptsContext(t.Context(),
-		store.PersonEnrichmentAttemptFilter{PersonID: person.ID, Limit: 10})
+	attempts, err := repo.ListPersonEnrichmentAttemptsContext(t.Context(),
+		enrichment.PersonEnrichmentAttemptFilter{PersonID: person.ID, Limit: 10})
 	require.NoError(err)
 	assert.NotEmpty(t, attempts)
 }

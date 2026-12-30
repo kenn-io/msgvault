@@ -876,24 +876,26 @@ Cold text is never deleted. Message and conversation detail requests still read
 it, and lexical search finds it with `--include-cold` or `include:cold`.
 Include-cold never makes cold text eligible for embedding or semantic search.
 
-`stub` and `skip` work for Slack, Slackdump, Beeper, Discord (including data
-packages) and Teams. Other sources, including native `sync-telegram`, reject
-them. Both tiers preserve the roster and existing history. Search retained text
-with `include:cold`.
+You can use `stub` and `skip` with Slack, Slackdump, Beeper, Discord (including
+data packages), and Teams; other sources, including native `sync-telegram`,
+reject both tiers. Both tiers preserve the roster and existing history, and you
+can search retained text with `include:cold`.
 
-Slack and Slackdump keep replies under `stub` only when the parent author is
-known to be you, unless the message is yours or mentions you. For older Beeper
-messages without a mention list, a Matrix link to your ID counts as a mention
-outside the quoted reply. Teams reads your ID from Graph and leaves out call
-records in meeting chats under `stub`.
+Each supported provider handles `stub` slightly differently:
 
-Slack `sync-slack --maintenance` doesn't refresh a kept reply whose parent was
-left out and is more than 30 days old. Run `sync-slack --full` to refresh it.
-
-For Discord sync, run `msgvault identity add --source-id <source-id> <numeric-discord-user-id>`.
-Without a numeric user ID, sync records a channel error for each `stub` room
-and continues with other rooms. After adding your ID, sync again without
-`--full`. Discord keeps replies whose parent it cannot return.
+- **Slack and Slackdump.** Sync keeps a reply only when the parent author is
+  known to be you, unless the message is yours or mentions you.
+  `sync-slack --maintenance` does not refresh a kept reply whose omitted parent
+  is more than 30 days old; to refresh it, run `sync-slack --full`.
+- **Beeper.** For older messages without a mention list, a Matrix link to your
+  ID outside the quoted reply counts as a mention.
+- **Teams.** Teams reads your ID from Graph and, under `stub`, leaves out call
+  records in meeting chats.
+- **Discord.** For Discord sync, run
+  `msgvault identity add --source-id <source-id> <numeric-discord-user-id>`.
+  Without a numeric user ID, sync records a channel error for each `stub` room
+  and continues with other rooms; after you add your ID, sync again without
+  `--full`. Discord also keeps replies whose parent Discord cannot return.
 
 `skip` also stops updates and deletion marks for stored messages.
 A tier set on a single Teams call note doesn't stop sync from updating it; set
@@ -948,23 +950,25 @@ merged chat, so a `cold` Signal chat does not make the WhatsApp messages `cold`.
 To include the new chat, set it to `full`. In Beeper, do this after msgvault has
 synced the merge or split. A `full` that you set earlier does not stop it.
 
-`list` prints JSON with source IDs, provider room IDs, roster status, effective
-tiers and selected overrides. Use its source ID and provider ID with `set` or
-`reset`. A saved CLI override wins over config. Reset removes that saved value
-and restores config or automatic selection. Config overrides match the exact
-source type, source identifier and provider room ID; duplicate keys are rejected.
-Beeper source identifiers are account IDs; Slack uses `TeamID:UserID`, Discord
-uses guild IDs, and Teams uses account email addresses. `list` also reports last
-activity and whether the roster count is authoritative. Set and reset change
-eligibility immediately and request an analytics rebuild; they do not purge
-messages or contact a provider.
+`list` prints JSON containing each room's source ID, provider room ID, roster
+status, effective tier, selected overrides, last activity, and whether the
+roster count is authoritative. Pass the source ID and provider room ID from that
+output to `set` or `reset`. A saved CLI override wins over config; `reset`
+removes that saved CLI override and restores config overrides or automatic
+selection. In config, overrides match the exact source type, source identifier,
+and provider room ID, and duplicate keys are rejected. Source identifiers are
+account IDs for Beeper, `TeamID:UserID` for Slack, guild IDs for Discord, and
+account email addresses for Teams. Both `set` and `reset` update eligibility
+immediately and request an analytics rebuild without purging messages or
+contacting a provider.
 
-The daemon configures the whole archive before other work starts, including
-quiet and disabled sources. It then checks settings and activity once a minute,
-so a quiet room can go cold up to a minute after its activity window ends. A
-malformed config reload keeps the last validated settings, and expiry continues.
-A failure during initial configuration blocks startup. Cache-only analytics are
-unavailable while an invalidated cache rebuilds. Legacy contact observations
+The daemon configures the whole archive, including quiet and disabled sources,
+before analytics cache refreshes and embeddings start. It then checks settings
+and activity once a minute, so a quiet room can go cold up to a minute after its
+activity window ends. If a config reload is malformed, the daemon keeps the last
+validated settings and expiry continues. If initial configuration fails, the
+daemon keeps running and retries every minute. Cache-only analytics are
+unavailable while an invalidated cache rebuilds, and legacy contact observations
 without confirmed conversation support stay excluded until a normal sync
 supplies that evidence.
 
@@ -1587,6 +1591,16 @@ again while its old copy was still in the cache. Email dated earlier than the
 first page also waits. To select new email for bulk actions, reload after the
 cache updates.
 
+During a first sync, before the cache has any messages, **Messages** shows the
+mail saved so far, including with most filters and full-text search. Except in
+text searches and views filtered by person or by date outside UTC, an empty list fills in when
+the first matching mail is saved, and the list reloads when the cache is ready.
+Reload to see other new mail sooner.
+While mail is still being saved, you can browse only the first 500 items in a
+list (the newest, by default); loading more shows "Results changed".
+Until the cache is ready, you can't select rows for bulk actions, and person
+filters and date filters outside UTC don't find new mail.
+
 In `auto` mode on SQLite without a usable cache, **Messages** serves live
 archive rows while the cache rebuilds and after a failed build, showing a
 recovery notice if a build fails. Grouping, person filters, semantic search,
@@ -1626,24 +1640,25 @@ tells you to upgrade the daemon. The same rule applies to the daemon named by
 | `certificate` | — | One or more PEM-encoded X.509 certificates to trust for this HTTPS origin |
 | `allow_insecure` | `false` | Allow HTTP remote connections without a certificate pin |
 
-Use [`msgvault remote configure`](cli-reference.md#remote) to replace the
-default remote from JSON. You can also set `certificate` in a multiline
-TOML string. Include the complete `BEGIN CERTIFICATE` and `END CERTIFICATE`
-lines. Private keys, other PEM block types and extra text are rejected.
+To replace the default remote from JSON, run
+[`msgvault remote configure`](cli-reference.md#remote). You can also set
+`certificate` directly in a multiline TOML string, including the complete
+`BEGIN CERTIFICATE` and `END CERTIFICATE` lines; private keys, other PEM block
+types, and extra text are rejected.
 
-With `certificate` set, msgvault trusts only the listed certificates for
-that origin. You can pin a self-signed server certificate or trust a CA
-that signs server certificates. TLS 1.2 or newer is required. The server
-certificate must cover the URL's hostname or IP address in its subject
-alternative names. A loopback URL such as `https://127.0.0.1:8443` needs
-an IP entry for `127.0.0.1`. To rotate a pin, include both certificates
-during the change, then remove the old one. Omit `certificate` to use
-system roots.
+When you set `certificate`, msgvault trusts only the listed certificates for
+that origin (not system roots) and requires TLS 1.2 or newer. You can either pin
+a self-signed server certificate or trust a CA that signs server certificates.
+Make sure the server certificate covers the URL's hostname or IP address in its
+subject alternative names (for example, a loopback URL such as
+`https://127.0.0.1:8443` needs an IP entry for `127.0.0.1`). To rotate a pin,
+include both certificates during the change and then remove the old one. To use
+system roots instead, omit `certificate`.
 
-The client refuses redirects. With a pin or a non-delegated helper,
-`MSGVAULT_REMOTE_URL` cannot switch the saved origin. Select a named
-remote for a different server. A helper takes precedence over runtime
-API key variables and never falls back to them.
+The client refuses redirects. When a certificate pin or a non-delegated helper
+is configured, `MSGVAULT_REMOTE_URL` cannot change the saved origin; to target a
+different server, select a named remote. A configured helper takes precedence
+over runtime API key variables and never falls back to those variables.
 
 Commands that use `[remote]` include `search` (FTS mode), `query`,
 `show-message`, `stats`, `list-accounts`, `list-senders`, `list-domains`,
@@ -1799,18 +1814,20 @@ config. Sources that are missing, retired, non-IMAP, or lack a single enabled
 account schedule log a warning at startup and keep polling fallback instead of
 stopping the daemon.
 
-The listener uses the source's existing password or Microsoft OAuth credentials
-and TLS/STARTTLS policy. It examines INBOX read-only and uses EXISTS, FETCH and
-EXPUNGE only as hints for the existing full sync. It never changes flags, marks
-mail Seen, applies a deletion, or moves a sync cursor from a hint. Other folders
-and missed changes remain covered by polling; keep the enabled cron schedule.
+Each listener reuses the source's existing password or Microsoft OAuth
+credentials and TLS/STARTTLS policy. It examines INBOX read-only and treats
+EXISTS, FETCH, and EXPUNGE responses only as hints for the existing full sync.
+From a hint, the listener never changes flags, marks mail Seen, applies a
+deletion, or moves a sync cursor. Polling still covers other folders and missed
+changes; keep the enabled cron schedule.
 
-Startup and reconnect request catchup. Hints coalesce without replacing a queued
-manual or polling sync. Temporary connection failures retry with
-backoff; unsupported IDLE or an authentication/configuration failure stops the
-listener and logs polling fallback. Sources removed, retired, or replaced after
-startup cannot receive a pending push sync. Embeddings keep their existing
-asynchronous post-sync behavior. Restart the daemon after changing push settings.
+Startup and reconnects each request a catchup sync, and incoming hints coalesce
+without replacing a queued manual or polling sync. Temporary connection failures
+retry with backoff, while unsupported IDLE or an authentication or configuration
+failure stops the listener and logs polling fallback. If a source is removed,
+retired, or replaced after startup, it cannot receive a pending push sync.
+Embeddings keep their existing asynchronous post-sync behavior. After changing
+push settings, restart the daemon.
 
 #### Gmail notifications
 
@@ -1834,35 +1851,37 @@ The topic must belong to the Google developer project used by the source's OAuth
 application. Grant topic publishing permission to
 `gmail-api-push@system.gserviceaccount.com`, as described in
 [Google's Gmail push setup](https://developers.google.com/workspace/gmail/api/guides/push).
-msgvault uses the source's existing Gmail credentials and verifies the
-authenticated profile before watch setup and archive catchup. It does not start
-a new authorization flow or change the source's grant.
+msgvault uses the source's existing Gmail credentials: it verifies the
+authenticated profile first, then sets up the watch, and then runs archive
+catchup. It does not start a new authorization flow or change the source's
+grant.
 
-Supply the subscriber's service-account or authorized-user JSON at the explicit
-`credentials_file` path. These credentials must be able to read the subscription,
-pull messages, and acknowledge them. They are separate from the Gmail account
-credentials; default credential discovery is not used. Resources and permissions
-are configured by the operator. msgvault does not create them or expose a public
-webhook.
+Point `credentials_file` to the subscriber's service-account or authorized-user
+JSON file. Those credentials must be able to read the subscription, pull
+messages, and acknowledge them. They are separate from the Gmail account
+credentials, and msgvault does not use default credential discovery. You
+configure the resources and permissions yourself; msgvault does not create them
+or expose a public webhook.
 
-The subscription must use Pull delivery (no push endpoint) and reference the
-exact configured topic. Source IDs and full subscription names must be unique.
-No other consumer may use a configured subscription; different subscriptions
-may share a topic. Sources that are missing, retired, non-Gmail, or lack a
-single enabled account schedule log a warning at startup and keep polling
-fallback instead of stopping the daemon.
+Configure the subscription for Pull delivery (no push endpoint) pointing to the
+exact configured topic. Source IDs and full subscription names must be unique,
+and no other consumer may use a configured subscription, though different
+subscriptions may share a topic. If a configured source is missing, retired,
+non-Gmail, or lacks a single enabled account schedule, the daemon logs a warning
+at startup and keeps polling fallback instead of stopping.
 
-Startup, successful watch renewal, and recovered Pull connections request
-catchup. Renewal runs independently daily or sooner when the provider reports a
-shorter watch lifetime. Deliveries are acknowledged on receipt and wake the
-source's existing scheduled incremental sync (`WakeAccount`); notification and
-watch history IDs never replace the committed archive cursor.
+Startup, successful watch renewal, and recovered Pull connections each request
+catchup. Watch renewal runs independently of deliveries, daily or sooner when
+the provider reports a shorter watch lifetime. msgvault acknowledges deliveries
+on receipt and wakes the source's existing scheduled incremental sync
+(`WakeAccount`); notification and watch history IDs never replace the committed
+archive cursor.
 
-Broker retention is finite and notifications can be missed. Keep the enabled
-polling schedule; startup catchup also covers time spent offline. Temporary
-failures retry with bounded backoff. Source retirement or replacement stops its
-listener. Embeddings remain asynchronous. Restart the daemon after changing push
-configuration.
+Because broker retention is finite and notifications can be missed, keep the
+enabled polling schedule; startup catchup also covers time spent offline.
+Temporary failures retry with bounded backoff, and retiring or replacing a
+source stops that source's listener. Embeddings remain asynchronous. After
+changing push configuration, restart the daemon.
 
 ### SyncTech SMS sources
 
@@ -2935,9 +2954,9 @@ schedule = "15 */6 * * *"
 
 ### Hex sources
 
-Configure `[[hex]]` on the computer where Hex records. Remote clients read the
-folders locally and send selected meeting evidence to the daemon. Same-host
-sync reads on the daemon's computer.
+Configure `[[hex]]` on the computer where Hex records. In remote mode, the
+client reads Hex folders locally and sends selected meeting evidence to the
+daemon; in same-host mode, sync reads them on the daemon's computer.
 
 ```toml
 [[hex]]
@@ -2960,28 +2979,31 @@ schedule = "*/30 * * * *"
 | `recordings` | Follows **Keep audio** in Hex's default store | Set `true` to archive available WAV tracks or `false` to skip audio, regardless of Hex's setting |
 | `recording_max_bytes` | `4294967296` | Per-track recorder cap; `0` uses 4 GiB |
 
-The default folder is `~/Library/Application Support/hex/meetings` on macOS,
+By default, msgvault looks for Hex meetings in
+`~/Library/Application Support/hex/meetings` on macOS,
 `%APPDATA%\hex\meetings` on Windows, and
-`${XDG_DATA_HOME:-~/.local/share}/hex/meetings` on Linux.
-`HEX_APPLICATION_SUPPORT_DIR` overrides the support root; its `meetings`
-subfolder is used. Register with `msgvault add-hex recorder`. For same-host
-capture, keep the daemon running. For remote capture, keep
-`msgvault sync-hex recorder --watch` running on the Hex computer; the remote
-daemon cannot read its folders. Hex defaults to 24-hour retention, so being
-offline longer can lose meetings before they are archived. See [Hex meetings](usage/meetings.md#hex) for retention and
-partial-evidence behavior.
+`${XDG_DATA_HOME:-~/.local/share}/hex/meetings` on Linux. If you set
+`HEX_APPLICATION_SUPPORT_DIR` to override the support root, msgvault uses its
+`meetings` subfolder. Register the source with `msgvault add-hex recorder`. For
+same-host capture, keep the daemon running; for remote capture, keep
+`msgvault sync-hex recorder --watch` running on the Hex computer (the remote
+daemon cannot read that computer's folders). Hex defaults to 24-hour retention,
+so being offline longer can lose meetings before they are archived. See
+[Hex meetings](usage/meetings.md#hex) for retention and partial-evidence
+behavior.
 
 When you omit `recordings`, each scan checks `settings.json` in Hex's support
 folder on the computer reading the meetings. Only an explicit **Keep audio**
-period (`day`, `week`, `month` or `forever`) enables audio. If the setting is
-missing or unreadable, or audio follows **Keep meetings**, sync skips audio.
+period (`day`, `week`, `month`, or `forever`) can enable audio; if the setting
+is missing or unreadable, or if audio follows **Keep meetings**, sync skips
+audio.
 
-For an alternate Hex installation, set `HEX_APPLICATION_SUPPORT_DIR` to the
-same support folder for Hex and the process reading the meetings (the
-local daemon or the remote recorder client). A `meetings_dir` alias can
-follow that installation's setting. Avoid `..` after a symlink. If resolving
-the link first changes which folder the path selects, sync skips automatic
-audio capture. For a separate store, set `recordings = true` to include audio.
+If you use an alternate Hex installation, set `HEX_APPLICATION_SUPPORT_DIR` to
+the same support folder for both Hex and the process reading the meetings (the
+local daemon or the remote recorder client). A `meetings_dir` alias can follow
+that installation's setting. Avoid `..` after a symlink: if resolving the link
+first changes which folder the path selects, sync skips automatic audio capture.
+For a separate store, set `recordings = true` to include audio.
 
 ### Bland sources
 

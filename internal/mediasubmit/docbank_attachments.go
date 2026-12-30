@@ -46,7 +46,6 @@ type AttachmentMirror struct {
 	destination     string
 	options         AttachmentMirrorOptions
 	gate            func(context.Context) (func(), bool)
-	uploadTimeout   time.Duration
 	replayBatchSize int
 }
 
@@ -451,10 +450,7 @@ func (w *AttachmentMirror) uploadSource(
 	if loose {
 		source.digest, source.expectedHash, source.remaining = sha256.New(), d.ContentHash, size
 	}
-	timeout := w.uploadTimeout
-	if timeout == 0 {
-		timeout = beeperMediaOperationTimeout(beeperMediaActionTimeout, size, beeperMediaUploadRate)
-	}
+	timeout := beeperMediaOperationTimeout(beeperMediaActionTimeout, size, beeperMediaUploadRate)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	receipt, err := w.client.UploadAttachment(ctx, parent, d.Name, d.MIMEType, d.ContentHash, size, source)

@@ -1,6 +1,7 @@
 package cliscope
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"testing"
@@ -17,7 +18,7 @@ func TestMain(m *testing.M) { os.Exit(clitest.Run(m)) }
 func TestResolveAccountFlag_EmptyInput(t *testing.T) {
 	f, _, _ := clitest.NewScopeFixture(t)
 
-	scope, err := ResolveAccountFlag(f.Store, "")
+	scope, err := ResolveAccountFlag(t.Context(), f.Store, "")
 	require.NoError(t, err)
 	assert.True(t, scope.IsEmpty(), "expected empty scope, got source=%v collection=%v",
 		scope.Source, scope.Collection)
@@ -26,7 +27,7 @@ func TestResolveAccountFlag_EmptyInput(t *testing.T) {
 func TestResolveCollectionFlag_EmptyInput(t *testing.T) {
 	f, _, _ := clitest.NewScopeFixture(t)
 
-	scope, err := ResolveCollectionFlag(f.Store, "")
+	scope, err := ResolveCollectionFlag(t.Context(), f.Store, "")
 	require.NoError(t, err)
 	assert.True(t, scope.IsEmpty(), "expected empty scope, got source=%v collection=%v",
 		scope.Source, scope.Collection)
@@ -37,7 +38,7 @@ func TestResolveAccountFlag_ValidAccount(t *testing.T) {
 	assert := assert.New(t)
 	f, accountID, _ := clitest.NewScopeFixture(t)
 
-	scope, err := ResolveAccountFlag(f.Store, accountID)
+	scope, err := ResolveAccountFlag(t.Context(), f.Store, accountID)
 	require.NoError(err)
 	require.NotNil(scope.Source, "expected Source to be populated")
 	assert.Equal(accountID, scope.Source.Identifier, "source identifier")
@@ -65,7 +66,7 @@ func TestResolveAccountFlag_IncludesCalendarSourcesForAccountEmail(t *testing.T)
 	workCal := mkCalendarSource("test@example.com/work", "test@example.com")
 	otherCal := mkCalendarSource("other@example.com/primary", "other@example.com")
 
-	scope, err := ResolveAccountFlag(f.Store, accountID)
+	scope, err := ResolveAccountFlag(t.Context(), f.Store, accountID)
 	require.NoError(err)
 	require.NotNil(scope.Source, "direct Gmail source should still be available")
 	assert.Equal(f.Source.ID, scope.Source.ID, "source ID")
@@ -90,7 +91,7 @@ func TestResolveAccountFlag_IncludesCalendarSourcesForDisplayName(t *testing.T) 
 	require.NoError(err, "marshal sync_config")
 	require.NoError(f.Store.UpdateSourceSyncConfig(t.Context(), cal.ID, string(cfg)), "UpdateSourceSyncConfig")
 
-	scope, err := ResolveAccountFlag(f.Store, "Work")
+	scope, err := ResolveAccountFlag(t.Context(), f.Store, "Work")
 	require.NoError(err)
 	require.NotNil(scope.Source, "display-name lookup should resolve the Gmail source")
 	assert.Equal(f.Source.ID, scope.Source.ID, "source ID")
@@ -110,7 +111,7 @@ func TestResolveAccountFlag_CalendarOnlyAccountEmail(t *testing.T) {
 	require.NoError(err, "marshal sync_config")
 	require.NoError(f.Store.UpdateSourceSyncConfig(t.Context(), cal.ID, string(cfg)), "UpdateSourceSyncConfig")
 
-	scope, err := ResolveAccountFlag(f.Store, "calendar.only@example.com")
+	scope, err := ResolveAccountFlag(t.Context(), f.Store, "calendar.only@example.com")
 	require.NoError(err)
 	assert.Nil(scope.Source, "calendar-only account has no single source")
 	assert.ElementsMatch([]int64{cal.ID}, scope.SourceIDs())
@@ -123,17 +124,26 @@ func TestResolveCollectionFlag_ValidCollection(t *testing.T) {
 	assert := assert.New(t)
 	f, _, collectionName := clitest.NewScopeFixture(t)
 
-	scope, err := ResolveCollectionFlag(f.Store, collectionName)
+	scope, err := ResolveCollectionFlag(t.Context(), f.Store, collectionName)
 	require.NoError(err)
 	require.NotNil(scope.Collection, "expected Collection to be populated")
 	assert.Equal(collectionName, scope.Collection.Name, "collection name")
 	assert.Nil(scope.Source, "expected Source to be nil")
 }
 
+func TestResolveCollectionFlag_HonorsCancellation(t *testing.T) {
+	f, _, collectionName := clitest.NewScopeFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := ResolveCollectionFlag(ctx, f.Store, collectionName)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func TestResolveAccountFlag_RejectsCollectionName(t *testing.T) {
 	f, _, collectionName := clitest.NewScopeFixture(t)
 
-	_, err := ResolveAccountFlag(f.Store, collectionName)
+	_, err := ResolveAccountFlag(t.Context(), f.Store, collectionName)
 	require.Error(t, err, "expected error for collection name passed as --account")
 	require.ErrorContains(t, err, "is a collection")
 	assert.ErrorContains(t, err, "--collection")
@@ -142,7 +152,7 @@ func TestResolveAccountFlag_RejectsCollectionName(t *testing.T) {
 func TestResolveCollectionFlag_RejectsAccountIdentifier(t *testing.T) {
 	f, accountID, _ := clitest.NewScopeFixture(t)
 
-	_, err := ResolveCollectionFlag(f.Store, accountID)
+	_, err := ResolveCollectionFlag(t.Context(), f.Store, accountID)
 	require.Error(t, err, "expected error for account identifier passed as --collection")
 	require.ErrorContains(t, err, "is an account")
 	assert.ErrorContains(t, err, "--account")
@@ -160,10 +170,10 @@ func TestResolveAccountFlag_BothExist(t *testing.T) {
 	src2, err := f.Store.GetOrCreateSource("mbox", sharedName)
 	require.NoError(err, "GetOrCreateSource")
 
-	_, err = f.Store.CreateCollection(sharedName, "", []int64{f.Source.ID})
+	_, err = f.Store.CreateCollectionContext(t.Context(), sharedName, "", []int64{f.Source.ID})
 	require.NoError(err, "CreateCollection")
 
-	scope, err := ResolveAccountFlag(f.Store, sharedName)
+	scope, err := ResolveAccountFlag(t.Context(), f.Store, sharedName)
 	require.NoError(err)
 	require.NotNil(scope.Source, "expected Source to be populated")
 	assert.Equal(src2.ID, scope.Source.ID, "source ID")
@@ -181,10 +191,10 @@ func TestResolveCollectionFlag_BothExist(t *testing.T) {
 	_, err := f.Store.GetOrCreateSource("mbox", sharedName)
 	require.NoError(err, "GetOrCreateSource")
 
-	_, err = f.Store.CreateCollection(sharedName, "", []int64{f.Source.ID})
+	_, err = f.Store.CreateCollectionContext(t.Context(), sharedName, "", []int64{f.Source.ID})
 	require.NoError(err, "CreateCollection")
 
-	scope, err := ResolveCollectionFlag(f.Store, sharedName)
+	scope, err := ResolveCollectionFlag(t.Context(), f.Store, sharedName)
 	require.NoError(err)
 	require.NotNil(scope.Collection, "expected Collection to be populated")
 	assert.Equal(sharedName, scope.Collection.Name, "collection name")
@@ -230,10 +240,10 @@ func TestDeduplicateCollectionResolution_MultiSource(t *testing.T) {
 	require.NoError(err, "GetOrCreateSource src2")
 
 	collName := "two-account-collection"
-	_, err = f.Store.CreateCollection(collName, "", []int64{f.Source.ID, src2.ID})
+	_, err = f.Store.CreateCollectionContext(t.Context(), collName, "", []int64{f.Source.ID, src2.ID})
 	require.NoError(err, "CreateCollection")
 
-	scope, err := ResolveCollectionFlag(f.Store, collName)
+	scope, err := ResolveCollectionFlag(t.Context(), f.Store, collName)
 	require.NoError(err)
 	ids := scope.SourceIDs()
 	assert.Len(ids, 2, "expected 2 source IDs, got %v", ids)

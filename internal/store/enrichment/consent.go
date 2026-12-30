@@ -1,4 +1,4 @@
-package store
+package enrichment
 
 import (
 	"context"
@@ -12,6 +12,8 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 )
 
 // EnsurePersonEnrichmentProfile inserts one immutable canonical policy or
@@ -27,7 +29,7 @@ func (s *Store) EnsurePersonEnrichmentProfile(
 		INSERT INTO person_enrichment_profiles
 			(fingerprint, provider_name, provider_kind, provider_namespace,
 			 endpoint, api_key_env, policy_json)
-		VALUES (?, ?, ?, ?, ?, ?, `+s.dialect.JSONBindExpr()+`)
+		VALUES (?, ?, ?, ?, ?, ?, `+s.db.JSONBindExpr()+`)
 		ON CONFLICT (fingerprint) DO NOTHING`,
 		profile.Fingerprint, profile.Name, profile.Kind, profile.ProviderNamespace,
 		profile.Endpoint, profile.APIKeyEnv, string(profile.PolicyJSON),
@@ -61,7 +63,7 @@ func (s *Store) verifyPersonEnrichmentProfile(
 	}
 	if fingerprint != profile.Fingerprint || name != profile.Name || kind != profile.Kind ||
 		namespace != profile.ProviderNamespace || endpoint != profile.Endpoint ||
-		apiKeyEnv != profile.APIKeyEnv || !equalJSON([]byte(policyJSON), profile.PolicyJSON) {
+		apiKeyEnv != profile.APIKeyEnv || !dbcore.EqualJSON([]byte(policyJSON), profile.PolicyJSON) {
 		return errors.New("person enrichment profile fingerprint already has different immutable policy")
 	}
 	return nil
@@ -116,7 +118,7 @@ func (s *Store) ListPersonEnrichmentProfilesContext(
 	}
 	profiles := make([]personenrichment.ProviderProfile, 0, len(fingerprints))
 	for _, fingerprint := range fingerprints {
-		profile, err := s.loadPersonEnrichmentProfile(ctx, s.db, fingerprint, false)
+		profile, err := ledger.LoadProfile(ctx, s.db, fingerprint, "")
 		if err != nil {
 			return nil, fmt.Errorf("load person enrichment profile %q: %w", fingerprint, err)
 		}
@@ -130,8 +132,8 @@ func (s *Store) ListPersonEnrichmentProfilesContext(
 func (s *Store) GrantPersonEnrichmentConsent(
 	ctx context.Context,
 	fingerprint, actor string,
-) (*ProviderConsent, bool, error) {
-	actor, err := validateConsentInput(ConsentPersonEnrichment, fingerprint, actor)
+) (*providerconsent.Record, bool, error) {
+	actor, err := providerconsent.ValidateInput(providerconsent.PersonEnrichment, fingerprint, actor)
 	if err != nil {
 		return nil, false, err
 	}
@@ -141,8 +143,8 @@ func (s *Store) GrantPersonEnrichmentConsent(
 		if grantErr == nil {
 			return consent, created, nil
 		}
-		if !errors.Is(grantErr, errConsentChangedConcurrent) &&
-			!s.dialect.IsBusyError(grantErr) {
+		if !errors.Is(grantErr, providerconsent.ErrChangedConcurrent) &&
+			!s.owner.IsBusyError(grantErr) {
 			return nil, false, grantErr
 		}
 	}
@@ -152,29 +154,29 @@ func (s *Store) GrantPersonEnrichmentConsent(
 
 func (s *Store) grantPersonEnrichmentConsentOnce(
 	ctx context.Context, fingerprint, actor string,
-) (*ProviderConsent, bool, error) {
-	var consent *ProviderConsent
+) (*providerconsent.Record, bool, error) {
+	var consent *providerconsent.Record
 	created := false
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := s.lockPersonEnrichmentAuthorityMutationTx(ctx, tx); err != nil {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		if err := ledger.LockAuthority(ctx, tx); err != nil {
 			return err
 		}
-		profileExists, err := consentProfileExists(ctx, tx, ConsentPersonEnrichment, fingerprint)
+		profileExists, err := providerconsent.ProfileExists(ctx, tx, providerconsent.PersonEnrichment, fingerprint)
 		if err != nil {
 			return fmt.Errorf("check person enrichment profile: %w", err)
 		}
 		if !profileExists {
 			return errors.New("person enrichment consent profile does not exist")
 		}
-		consent, created, err = grantConsentOnce(ctx, tx, ConsentPersonEnrichment, fingerprint, actor)
+		consent, created, err = providerconsent.GrantOnce(ctx, tx, providerconsent.PersonEnrichment, fingerprint, actor)
 		if err == nil && created {
 			generation := "consent:" + strconv.FormatInt(consent.ID, 10)
-			dueAt := s.personEnrichmentTime()
+			dueAt := s.runtime.Now()
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO person_enrichment_work
 					(person_id, profile_fingerprint, trigger_mask, trigger_generation, due_at)
 				SELECT pt.person_id, ?, 1, ?, ? FROM person_tracking pt WHERE 1 = 1`+
-				personEnrichmentWorkConflictClause,
+				ledger.WorkConflictClause,
 				fingerprint, generation, dueAt); err != nil {
 				return fmt.Errorf("publish person enrichment consent work: %w", err)
 			}
@@ -190,26 +192,28 @@ func (s *Store) RevokePersonEnrichmentConsent(
 	ctx context.Context,
 	fingerprint, actor string,
 ) (bool, error) {
-	actor, err := validateConsentInput(ConsentPersonEnrichment, fingerprint, actor)
+	actor, err := providerconsent.ValidateInput(providerconsent.PersonEnrichment, fingerprint, actor)
 	if err != nil {
 		return false, err
 	}
-	changed, err := retryContendedWrite(ctx, s, "revoke person enrichment consent", func() (*bool, error) {
-		result, revokeErr := s.revokePersonEnrichmentConsentOnce(ctx, fingerprint, actor)
-		return &result, revokeErr
+	var changed bool
+	err = s.owner.RetryContended(ctx, "revoke person enrichment consent", func() error {
+		var err error
+		changed, err = s.revokePersonEnrichmentConsentOnce(ctx, fingerprint, actor)
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
-	return *changed, nil
+	return changed, nil
 }
 
 func (s *Store) revokePersonEnrichmentConsentOnce(
 	ctx context.Context, fingerprint, actor string,
 ) (bool, error) {
 	changed := false
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := s.lockPersonEnrichmentAuthorityMutationTx(ctx, tx); err != nil {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		if err := ledger.LockAuthority(ctx, tx); err != nil {
 			return err
 		}
 		var err error
@@ -220,7 +224,7 @@ func (s *Store) revokePersonEnrichmentConsentOnce(
 }
 
 func (s *Store) revokePersonEnrichmentConsentTx(
-	ctx context.Context, tx *loggedTx, fingerprint, actor string,
+	ctx context.Context, tx dbcore.BoundTx, fingerprint, actor string,
 ) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT p.id FROM persons p
 			WHERE EXISTS (SELECT 1 FROM person_tracking pt WHERE pt.person_id = p.id)
@@ -246,26 +250,26 @@ func (s *Store) revokePersonEnrichmentConsentTx(
 	if err := rows.Close(); err != nil {
 		return false, fmt.Errorf("close people affected by person enrichment consent revocation: %w", err)
 	}
-	if s.personEnrichmentTxBarrier != nil {
-		s.personEnrichmentTxBarrier("revoke_affected_people_snapshotted")
+	if s.runtime.Hooks.Tx != nil {
+		s.runtime.Hooks.Tx("revoke_affected_people_snapshotted")
 	}
 	for _, personID := range personIDs {
-		if s.personEnrichmentTxBarrier != nil {
-			s.personEnrichmentTxBarrier("revoke_before_person_lock")
+		if s.runtime.Hooks.Tx != nil {
+			s.runtime.Hooks.Tx("revoke_before_person_lock")
 		}
-		if _, err := lockPersonEnrichmentPersonTx(ctx, tx, s.dialect, personID); err != nil {
+		if _, err := ledger.LockPerson(ctx, tx, personID); err != nil {
 			return false, err
 		}
-		if s.personEnrichmentTxBarrier != nil {
-			s.personEnrichmentTxBarrier("revoke_person_locked")
+		if s.runtime.Hooks.Tx != nil {
+			s.runtime.Hooks.Tx("revoke_person_locked")
 		}
 	}
-	revoked, err := revokeConsent(ctx, tx, ConsentPersonEnrichment, fingerprint, actor)
+	revoked, err := providerconsent.Revoke(ctx, tx, providerconsent.PersonEnrichment, fingerprint, actor)
 	if err != nil || !revoked {
 		return false, err
 	}
-	if s.personEnrichmentTxBarrier != nil {
-		s.personEnrichmentTxBarrier("revoke_authority_removed")
+	if s.runtime.Hooks.Tx != nil {
+		s.runtime.Hooks.Tx("revoke_authority_removed")
 	}
 	for _, personID := range personIDs {
 		if err := s.cancelPersonEnrichmentTx(ctx, tx, personID, fingerprint); err != nil {
@@ -282,30 +286,32 @@ func (s *Store) RevokeAllPersonEnrichmentConsents(ctx context.Context, actor str
 	if actor == "" {
 		return 0, errors.New("person enrichment consent actor is required")
 	}
-	revoked, err := retryContendedWrite(ctx, s, "revoke all person enrichment consents", func() (*int64, error) {
-		count, revokeErr := s.revokeAllPersonEnrichmentConsentsOnce(ctx, actor)
-		return &count, revokeErr
+	var revoked int64
+	err := s.owner.RetryContended(ctx, "revoke all person enrichment consents", func() error {
+		var err error
+		revoked, err = s.revokeAllPersonEnrichmentConsentsOnce(ctx, actor)
+		return err
 	})
 	if err != nil {
 		return 0, err
 	}
-	return *revoked, nil
+	return revoked, nil
 }
 
 func (s *Store) revokeAllPersonEnrichmentConsentsOnce(
 	ctx context.Context, actor string,
 ) (int64, error) {
 	var revoked int64
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := s.lockPersonEnrichmentAuthorityMutationTx(ctx, tx); err != nil {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		if err := ledger.LockAuthority(ctx, tx); err != nil {
 			return err
 		}
-		fingerprints, err := activeConsentFingerprints(ctx, tx, ConsentPersonEnrichment)
+		fingerprints, err := providerconsent.ActiveFingerprints(ctx, tx, providerconsent.PersonEnrichment)
 		if err != nil {
 			return err
 		}
-		if s.personEnrichmentTxBarrier != nil {
-			s.personEnrichmentTxBarrier("revoke_all_consents_snapshotted")
+		if s.runtime.Hooks.Tx != nil {
+			s.runtime.Hooks.Tx("revoke_all_consents_snapshotted")
 		}
 		for _, fingerprint := range fingerprints {
 			changed, err := s.revokePersonEnrichmentConsentTx(ctx, tx, fingerprint, actor)
@@ -325,18 +331,13 @@ func (s *Store) revokeAllPersonEnrichmentConsentsOnce(
 }
 
 // PersonEnrichmentConsentStatus reports exact current and historical state.
-func (s *Store) PersonEnrichmentConsentStatus(ctx context.Context, fingerprint string) (*ProviderConsentStatus, error) {
-	return consentStatus(ctx, s.db, ConsentPersonEnrichment, fingerprint)
+func (s *Store) PersonEnrichmentConsentStatus(ctx context.Context, fingerprint string) (*providerconsent.Status, error) {
+	return providerconsent.ReadStatus(ctx, s.db, providerconsent.PersonEnrichment, fingerprint)
 }
 
 // HasActivePersonEnrichmentConsent is the narrow exact-purpose egress gate.
 func (s *Store) HasActivePersonEnrichmentConsent(ctx context.Context, fingerprint string) (bool, error) {
-	return s.hasActiveConsent(ctx, ConsentPersonEnrichment, fingerprint)
-}
-
-func validPersonEnrichmentProviderNamespace(namespace, kind string) bool {
-	prefix, fingerprint, ok := strings.Cut(namespace, ":")
-	return ok && prefix == kind && dbcore.ValidLowerSHA256(fingerprint)
+	return providerconsent.HasActive(ctx, s.db, providerconsent.PersonEnrichment, fingerprint)
 }
 
 func (s *Store) ResolvePersonEnrichmentProfile(ctx context.Context, provider personenrichment.ProviderConfig, catalog personfacts.Catalog) (personenrichment.ProviderProfile, error) {
@@ -352,7 +353,7 @@ func (s *Store) ResolvePersonEnrichmentProfile(ctx context.Context, provider per
 }
 
 func (s *Store) activeEnrichmentProfiles(ctx context.Context, name string) ([]personenrichment.ProviderProfile, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.fingerprint FROM person_enrichment_profiles p JOIN `+activeConsentsSQL(ConsentPersonEnrichment)+` c ON c.fingerprint=p.fingerprint WHERE p.provider_name=? ORDER BY c.id DESC`, name)
+	rows, err := s.db.QueryContext(ctx, `SELECT p.fingerprint FROM person_enrichment_profiles p JOIN `+providerconsent.ActiveSQL(providerconsent.PersonEnrichment)+` c ON c.fingerprint=p.fingerprint WHERE p.provider_name=? ORDER BY c.id DESC`, name)
 	if err != nil {
 		return nil, err
 	}
@@ -433,7 +434,7 @@ func (s *Store) PersonEnrichmentProviderStateContext(ctx context.Context, profil
 }
 
 func (s *Store) enrichmentUsage(ctx context.Context, state *PersonEnrichmentProviderState) error {
-	now := s.personEnrichmentTime().UTC()
+	now := s.runtime.Now().UTC()
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN utc_day=? THEN requests_started ELSE 0 END),0),
  (SELECT COALESCE(SUM(d.cost_charged_usd_micros),0)
  FROM person_enrichment_day_counters d JOIN person_enrichment_profiles p ON p.fingerprint=d.profile_fingerprint
