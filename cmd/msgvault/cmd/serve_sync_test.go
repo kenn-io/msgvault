@@ -304,6 +304,7 @@ func TestSyncFullCreatesFirstGmailSourceWithLegacyIdentity(t *testing.T) {
 // an HTTP sync between its source write and default identity confirmation.
 type mailRegistrationStore struct {
 	*storeAPIAdapter
+
 	register func(context.Context) error
 }
 
