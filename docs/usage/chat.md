@@ -28,7 +28,9 @@ scheduled syncs back.
 Through the daemon, MCP can search your archive, manage drafts, and edit native
 email tags. It cannot send email or read Google credentials. Semantic search
 sends queries to your configured embedding endpoint, so use a local or
-self-hosted endpoint when search text needs to stay on your machine or network.
+self-hosted endpoint to keep that step on your machine or network. When search
+reranking is enabled (`[vector.rerank]` in `config.toml`), each reranked query
+and the text of its top candidates also go to the configured reranking provider.
 See [vector search](/docs/usage/vector-search/).
 
 By default, stdio clients can edit native email tags, manage Saved Views,
