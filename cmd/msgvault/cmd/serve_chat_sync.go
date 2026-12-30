@@ -68,7 +68,7 @@ func (a *storeAPIAdapter) chatCommand(args []string, cwd string) ([]string, *cob
 	if len(args) == 0 {
 		return nil, nil
 	}
-	if args[0] == "source" {
+	if args[0] == sourceCommandName {
 		if len(args) < 3 || args[2] != "sync" {
 			return nil, nil
 		}

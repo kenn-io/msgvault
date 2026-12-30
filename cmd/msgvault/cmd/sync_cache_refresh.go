@@ -43,7 +43,7 @@ func manualSyncCLICommand(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	if args[0] == "source" {
+	if args[0] == sourceCommandName {
 		if len(args) < 3 {
 			return false
 		}
