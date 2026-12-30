@@ -190,6 +190,8 @@
   const listedCount = $derived(loader.result?.totalCount === undefined ? undefined
     : loader.result.totalCount + loader.rows.filter((row) => row.not_in_cache).length);
 
+  const unfiltered = $derived(!scope && !exploreState.current.query.trim() && exploreState.current.filters.length === 0);
+
   const countLabel = $derived.by(() => {
     const result = loader.result;
     if (loader.loading) return 'Counting…';
@@ -918,6 +920,7 @@
                 onRetry={loader.retry}
                 {timeSort}
                 onTimeSort={timeSortToggle}
+                {unfiltered}
               />
             {:else}
               <EverythingTable
@@ -952,6 +955,7 @@
                 onRetry={loader.retry}
                 {timeSort}
                 onTimeSort={timeSortToggle}
+                {unfiltered}
               />
             {/if}
             {#if !scope}<SelectionBar

@@ -49,6 +49,7 @@ const REVISION_CHANGED_NOTICE = 'Results changed while loading another page. Rel
 export const END_PAUSE_NOTICE =
   'End paused loading to keep the table responsive; press End again to continue or refine the filters.';
 const CACHE_BUILD_RETRY_DELAY_MS = 1_000;
+export const EMPTY_LIST_PROBE_MS = 5_000;
 
 function samePageAuthority(
   next: Pick<ExploreResult, 'cacheRevision' | 'searchProvenance' | 'candidateSnapshotId'>,
@@ -126,12 +127,15 @@ export class ExploreLoader {
   private selectionFingerprint = '';
   private cacheBuildRetry: ReturnType<typeof setTimeout> | undefined;
   private stopRefreshWatch: (() => void) | undefined;
+  private emptyListProbe: ReturnType<typeof setTimeout> | undefined;
+  private readonly scoped: boolean;
   #retryRevision = $state(0);
 
   constructor(client: APIClient, state: ExploreState, callbacks: ExploreLoaderCallbacks, scope?: TimelineScope) {
     this.state = state;
     this.client = client;
     this.api = createExploreAPI(client, scope);
+    this.scoped = scope !== undefined;
     this.callbacks = callbacks;
 
     // Declared as a constructor-local (rather than a class field) because a
@@ -151,6 +155,7 @@ export class ExploreLoader {
     const submitted = untrack(() => this.submitted);
     this.submitted = false;
     this.clearCacheBuildRetry();
+    clearTimeout(this.emptyListProbe);
     const workspace = this.state.current.workspace;
     const restorationEpoch = this.state.restorationEpoch;
     void this.#retryRevision;
@@ -252,6 +257,9 @@ export class ExploreLoader {
           this.groupRows = [];
           this.resultFingerprint = fingerprint;
           this.pageAuthority = entryResult;
+          if (!this.scoped && !predicate.query && !predicate.filters?.length && entryResult.rows.length === 0) {
+            this.watchEmptyList(generation, controller);
+          }
         } else {
           const groupResult = loaded.result as ExploreGroupResult;
           this.result = {
@@ -314,6 +322,29 @@ export class ExploreLoader {
         this.watchCacheRefresh(generation, controller, probe.servedEngine);
       }
     });
+  }
+
+  /** A first sync can save mail after an empty list loaded, without the
+   * daemon announcing a refresh. Recheck while the tab is visible and reload
+   * once a row exists. */
+  private watchEmptyList(generation: number, controller: AbortController): void {
+    this.emptyListProbe = setTimeout(() => {
+      void (async () => {
+        if (document.visibilityState === 'visible') {
+          try {
+            const probe = await this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
+            if (generation !== this.requestGeneration) return;
+            if (probe.status !== 'unavailable' && probe.result.rows.length > 0) {
+              this.#retryRevision += 1;
+              return;
+            }
+          } catch {
+            // The next probe tries again.
+          }
+        }
+        if (generation === this.requestGeneration) this.watchEmptyList(generation, controller);
+      })();
+    }, EMPTY_LIST_PROBE_MS);
   }
 
   /** A deep-restoration walk behaves like one composite initial load: its
@@ -530,6 +561,7 @@ export class ExploreLoader {
 
   destroy = (): void => {
     this.clearCacheBuildRetry();
+    clearTimeout(this.emptyListProbe);
     this.requestGeneration += 1;
     this.requestController?.abort();
   };

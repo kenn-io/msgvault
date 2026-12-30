@@ -65,6 +65,8 @@
     /** The server's time order. With `onTimeSort`, the Time header toggles it. */
     timeSort?: SortDirection;
     onTimeSort?: () => void;
+    /** No scope, search, or filter narrows the rows, so none means nothing is saved. */
+    unfiltered?: boolean;
   }
 
   let {
@@ -96,7 +98,8 @@
     onVisibleRows = undefined,
     onRetry = undefined,
     timeSort = 'desc',
-    onTimeSort = undefined
+    onTimeSort = undefined,
+    unfiltered = false
   }: Props = $props();
 
   const compact = new MediaQuery(MEDIA.compact);
@@ -676,7 +679,11 @@
         {/each}
       {:else if rows.length === 0}
         <tr class="state-row"><td class="empty" colspan={columnCount}>
-          <EmptyState title="No items match this view" description="Adjust the search or clear filters to widen the view." />
+          {#if unfiltered}
+            <EmptyState title="No items yet" />
+          {:else}
+            <EmptyState title="No items match this view" description="Adjust the search or clear filters to widen the view." />
+          {/if}
         </td></tr>
       {:else}
         <tr class="state-row"><td colspan={columnCount}><p class="empty" role="status">Preparing table layout…</p></td></tr>

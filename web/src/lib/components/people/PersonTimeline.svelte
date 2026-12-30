@@ -34,13 +34,14 @@
     onVisibleRows?: (keys: string[]) => void;
     timeSort?: SortDirection;
     onTimeSort?: () => void;
+    unfiltered?: boolean;
   }
 
   let { rows, filters = [], totalCount = undefined, loading = false, loadingMore = false, hasMore = false,
     generation = 0, error = '', loadFailure = undefined, errorAction = undefined, pageError = '', unavailable = undefined, onOpen = undefined, onRetry = undefined,
     onLoadMore = undefined, onLoadThroughEnd = undefined, selection: providedSelection = undefined,
     focusedKey = null, inspectedKey = null, scrollAnchor = null, restoring = false,
-    onActiveKey = undefined, onScrollAnchor = undefined, onVisibleRows = undefined, timeSort = 'desc', onTimeSort = undefined }: Props = $props();
+    onActiveKey = undefined, onScrollAnchor = undefined, onVisibleRows = undefined, timeSort = 'desc', onTimeSort = undefined, unfiltered = false }: Props = $props();
   const selection = untrack(() => providedSelection ?? new ExploreSelectionState());
 </script>
 
@@ -52,7 +53,7 @@
   <EverythingTable {rows} {filters} {selection} {loading} {loadingMore} {hasMore} {generation} {error} {loadFailure} {errorAction}
     {pageError} {unavailable} {totalCount} {onOpen} {onRetry} {onLoadMore} {onLoadThroughEnd}
     {focusedKey} {inspectedKey} {scrollAnchor} {restoring} {onActiveKey} {onScrollAnchor} {onVisibleRows}
-    {timeSort} {onTimeSort} />
+    {timeSort} {onTimeSort} {unfiltered} />
 </section>
 
 <style>
