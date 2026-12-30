@@ -770,6 +770,9 @@ describe('EverythingWorkspace', () => {
     }));
     await Promise.resolve();
     await Promise.resolve();
+    // kit-ui batches scrollbar layout in an animation frame. Flush that work
+    // before checking for a leaked coverage poll, whose first delay is 1s.
+    vi.advanceTimersToNextFrame();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(2_000);
 
