@@ -583,13 +583,18 @@ func (s *Store) attachActivityCounterpartChunkContext(
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(messageIDs)), ",")
 
 	query := `
-		WITH from_envelopes AS (
+		WITH direct AS (
+			SELECT mr.message_id, mr.participant_id, mr.recipient_type,
+			       mr.email_address AS envelope_address
+			FROM message_recipients mr
+			WHERE mr.message_id IN (` + placeholders + `)
+		),
+		from_envelopes AS (
 			SELECT message_id
-			FROM message_recipients
-			WHERE message_id IN (` + placeholders + `)
-			  AND recipient_type = 'from'
-			  AND email_address IS NOT NULL
-			  AND TRIM(email_address) <> ''
+			FROM direct
+			WHERE recipient_type = 'from'
+			  AND envelope_address IS NOT NULL
+			  AND TRIM(envelope_address) <> ''
 			GROUP BY message_id
 		),
 		sender_counterparts AS (
@@ -606,11 +611,11 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			FROM messages m
 			JOIN participants p ON p.id = m.sender_id
 			WHERE m.id IN (` + placeholders + `)
-			  AND m.id NOT IN (
-				SELECT message_id
-				FROM message_recipients
-				WHERE message_id IN (` + placeholders + `)
-				  AND recipient_type = 'from'
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM message_recipients d
+				WHERE d.message_id = m.id
+				  AND d.recipient_type = 'from'
 			  )
 		),
 		raw_counterparts AS (
@@ -646,11 +651,10 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			  ON cp.conversation_id = m.conversation_id
 			JOIN participants p ON p.id = cp.participant_id
 			WHERE m.id IN (` + placeholders + `)
-			  AND m.id NOT IN (
-				SELECT message_id
-				FROM message_recipients
-				WHERE message_id IN (` + placeholders + `)
-				  AND recipient_type IN ('to', 'cc', 'bcc')
+			  AND NOT EXISTS (
+				SELECT 1 FROM message_recipients d
+				WHERE d.message_id = m.id
+				  AND d.recipient_type IN ('to', 'cc', 'bcc')
 			  )
 			UNION ALL
 			SELECT
@@ -733,7 +737,11 @@ func (s *Store) attachActivityCounterpartChunkContext(
 		LEFT JOIN person_participants pp ON pp.participant_id = cp.participant_id
 		ORDER BY cp.message_id, cp.participant_id, cp.recipient_type`
 
-	args := slices.Repeat(messageIDs, 6)
+	args := make([]any, 0, len(messageIDs)*4)
+	args = append(args, messageIDs...)
+	args = append(args, messageIDs...)
+	args = append(args, messageIDs...)
+	args = append(args, messageIDs...)
 	rows, err := queryer.QueryContext(ctx, s.dialect.Rebind(query), args...)
 	if err != nil {
 		return fmt.Errorf("load activity counterparts: %w", err)
