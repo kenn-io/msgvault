@@ -25,7 +25,7 @@
   import SourcePanel from './SourcePanel.svelte';
 
   type Source = SourceStatus;
-  type RequestError = { message: string; details?: string };
+  type RequestError = { message: string; details?: string; tone?: 'info' };
   const MIN_POLL_MS = 500;
   const MAX_POLL_MS = 8000;
 
@@ -76,7 +76,7 @@
   let triggerErrorRunID: number | undefined;
   let triggering = $state<string>();
   $effect(() => {
-    if (triggerError) return reportError(() => client, () => 'sync');
+    if (triggerError && triggerError.tone !== 'info') return reportError(() => client, () => 'sync');
   });
   let controller: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -227,13 +227,17 @@
     const requestController = (controller = new AbortController());
     const signal = AbortSignal.any([requestController.signal, AbortSignal.timeout(requestTimeoutMs)]);
     try {
-      const { data, error: responseError } = await generatedListSourceStatus(undefined, { ...client, signal });
+      const { data, error: responseError, response } = await generatedListSourceStatus(undefined, { ...client, signal });
       if (requestGeneration !== generation || disposed) return;
       if (!data) throw new Error(messageFor(responseError, 'Unable to load source status.'));
       const next = (data.sources ?? []).filter(source => !source.retired);
       sources = next;
-      // A newer run for the failed source supersedes its start error.
-      if (triggerError && next.some(source => source.id === triggerErrorSourceID && source.latest_sync?.id !== triggerErrorRunID)) triggerError = undefined;
+      // The upgrade notice lasts as long as the upgrade. A newer run supersedes a start error.
+      if (triggerError?.tone === 'info') {
+        if (response.headers.get('X-Msgvault-Archive-Upgrade') !== 'pending') triggerError = undefined;
+      } else if (triggerError && next.some(source => source.id === triggerErrorSourceID && source.latest_sync?.id !== triggerErrorRunID)) {
+        triggerError = undefined;
+      }
       if (next.length) loading = false;
       let nextDelay: number | undefined;
       let lockHoldPoll = false;
@@ -346,6 +350,11 @@
         signal,
       });
       if (response.status !== 202 || !data) {
+        // Text shared with writeOperationGateBusyWithUpgradeFailed in internal/api/operation_gate.go.
+        if (messageFor(responseError, '').startsWith('archive upgrade has been running for ')) {
+          triggerError = { message: 'MsgVault is still upgrading your archive. Try syncing again when it finishes.', tone: 'info' };
+          return;
+        }
         throw new Error(messageFor(responseError, `Unable to start sync for ${source.identifier}.`));
       }
       stopPolling();
