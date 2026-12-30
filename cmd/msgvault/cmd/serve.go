@@ -81,6 +81,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
@@ -1570,7 +1571,7 @@ func recoverNativeOperationRunsAtStartup(ctx context.Context, st *store.Store, l
 	if err := st.RecoverOperationInvocations(ctx, recoveredAt); err != nil {
 		return fmt.Errorf("recover operation invocations at daemon startup: %w", err)
 	}
-	sweepRuns, err := st.RecoverPersonSweepRunsContext(ctx)
+	sweepRuns, err := sweep.New(st).RecoverPersonSweepRunsContext(ctx)
 	if err != nil {
 		return fmt.Errorf("recover person sweep runs at daemon startup: %w", err)
 	}

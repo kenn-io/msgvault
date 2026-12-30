@@ -1,4 +1,4 @@
-package store_test
+package sweep_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -23,43 +24,43 @@ func TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle(t *testing.T) 
 	t.Run("deadlock victim marks the batch running from a fresh transaction", func(t *testing.T) {
 		checks := assert.New(t)
 		requirements := require.New(t)
-		f := newPersonSweepBudgetFixture(t, "pg-deadlock-retry")
-		if !f.store.IsPostgreSQL() {
+		f := brieftest.NewSweepBudget(t, "pg-deadlock-retry")
+		if !f.Store.IsPostgreSQL() {
 			t.Skip("PostgreSQL-only mark/reclaim deadlock regression")
 		}
-		reservation, err := f.store.ReservePersonSweepBudget(t.Context(),
+		reservation, err := f.Work.ReservePersonSweepBudget(t.Context(),
 			sweepReservation(f, 0, 100, "provider-fingerprint", generousSweepBudget()))
 		requirements.NoError(err)
 
 		writeErr := forcePersonSweepReclaimLockCycle(t.Context(), t, f, func() error {
-			return f.store.MarkPersonSweepBudgetStarted(t.Context(), reservation,
-				sweepAttemptLease(f))
+			return f.Work.MarkPersonSweepBudgetStarted(t.Context(), reservation,
+				brieftest.SweepAttemptLease(f))
 		})
 		requirements.NoError(writeErr,
 			"the mark must retry the 40P01 deadlock instead of surfacing it")
 
 		var status string
-		requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+		requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 			SELECT status FROM person_sweep_batches
 			WHERE attempt_id = ? AND batch_ordinal = 0 AND call_ordinal = 0`),
-			f.attemptID).Scan(&status))
+			f.AttemptID).Scan(&status))
 		checks.Equal("running", status)
 	})
 
 	t.Run("reclaim that wins the cycle converges to the typed lease-lost error", func(t *testing.T) {
 		checks := assert.New(t)
 		requirements := require.New(t)
-		f := newPersonSweepBudgetFixture(t, "pg-deadlock-reclaim")
-		if !f.store.IsPostgreSQL() {
+		f := brieftest.NewSweepBudget(t, "pg-deadlock-reclaim")
+		if !f.Store.IsPostgreSQL() {
 			t.Skip("PostgreSQL-only mark/reclaim deadlock regression")
 		}
-		reservation, err := f.store.ReservePersonSweepBudget(t.Context(),
+		reservation, err := f.Work.ReservePersonSweepBudget(t.Context(),
 			sweepReservation(f, 0, 100, "provider-fingerprint", generousSweepBudget()))
 		requirements.NoError(err)
-		staleLease := sweepAttemptLease(f)
+		staleLease := brieftest.SweepAttemptLease(f)
 		// Expire the lease so a concurrent claim reclaims this attempt while
 		// the stale worker is still marking its reserved batch started.
-		_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
+		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 			UPDATE person_sweep_work SET lease_until = ? WHERE person_id = ?`),
 			time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), staleLease.PersonID)
 		requirements.NoError(err)
@@ -69,7 +70,7 @@ func TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle(t *testing.T) 
 		// trigger on the first abandoned-batch update waits on an advisory
 		// lock this test holds.
 		const advisoryKey int64 = 725043
-		holder, err := f.store.DB().Conn(t.Context())
+		holder, err := f.Store.DB().Conn(t.Context())
 		requirements.NoError(err)
 		claimStarted := false
 		markStarted := false
@@ -81,22 +82,22 @@ func TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle(t *testing.T) 
 				context.WithoutCancel(t.Context()),
 				`SELECT pg_advisory_unlock($1)`, advisoryKey)
 			if claimStarted {
-				waitForPostgreSQLTestGoroutine(t, claimFinished)
+				storetest.WaitForPostgreSQLTestGoroutine(t, claimFinished)
 			}
 			if markStarted {
-				waitForPostgreSQLTestGoroutine(t, markFinished)
+				storetest.WaitForPostgreSQLTestGoroutine(t, markFinished)
 			}
-			_, _ = f.store.DB().ExecContext(
+			_, _ = f.Store.DB().ExecContext(
 				context.WithoutCancel(t.Context()),
 				`DROP TRIGGER IF EXISTS park_reclaimed_batch_update ON person_sweep_batches`)
-			_, _ = f.store.DB().ExecContext(
+			_, _ = f.Store.DB().ExecContext(
 				context.WithoutCancel(t.Context()),
 				`DROP FUNCTION IF EXISTS park_reclaimed_batch_update()`)
 			_ = holder.Close()
 		})
 		_, err = holder.ExecContext(t.Context(), `SELECT pg_advisory_lock($1)`, advisoryKey)
 		requirements.NoError(err)
-		_, err = f.store.DB().ExecContext(t.Context(), fmt.Sprintf(`
+		_, err = f.Store.DB().ExecContext(t.Context(), fmt.Sprintf(`
 			CREATE FUNCTION park_reclaimed_batch_update() RETURNS trigger AS $$
 			BEGIN
 				-- Keep the reclaim from choosing itself as the victim, including
@@ -109,26 +110,26 @@ func TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle(t *testing.T) 
 			END;
 			$$ LANGUAGE plpgsql`, advisoryKey))
 		requirements.NoError(err)
-		_, err = f.store.DB().ExecContext(t.Context(), `
+		_, err = f.Store.DB().ExecContext(t.Context(), `
 			CREATE TRIGGER park_reclaimed_batch_update
 			BEFORE UPDATE ON person_sweep_batches
 			FOR EACH ROW EXECUTE FUNCTION park_reclaimed_batch_update()`)
 		requirements.NoError(err)
 
-		waitingBefore := storetest.PostgreSQLWaitingLockCount(t, f.store)
+		waitingBefore := storetest.PostgreSQLWaitingLockCount(t, f.Store)
 		claimDone := make(chan *peoplesweep.Lease, 1)
 		claimErrs := make(chan error, 1)
 		claimStarted = true
 		go func() {
 			defer close(claimFinished)
-			lease, claimErr := f.store.ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+			lease, claimErr := f.Work.ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 				WorkerID: "reclaim-worker", LeaseDuration: time.Minute,
 			})
 			claimDone <- lease
 			claimErrs <- claimErr
 		}()
 		requirements.Eventually(func() bool {
-			return storetest.PostgreSQLWaitingLockCount(t, f.store) >= waitingBefore+1
+			return storetest.PostgreSQLWaitingLockCount(t, f.Store) >= waitingBefore+1
 		}, 5*time.Second, 10*time.Millisecond,
 			"the reclaim did not park on the batch update trigger")
 
@@ -136,11 +137,11 @@ func TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle(t *testing.T) 
 		markStarted = true
 		go func() {
 			defer close(markFinished)
-			markDone <- f.store.MarkPersonSweepBudgetStarted(t.Context(),
+			markDone <- f.Work.MarkPersonSweepBudgetStarted(t.Context(),
 				reservation, staleLease)
 		}()
 		requirements.Eventually(func() bool {
-			return storetest.PostgreSQLWaitingLockCount(t, f.store) >= waitingBefore+2
+			return storetest.PostgreSQLWaitingLockCount(t, f.Store) >= waitingBefore+2
 		}, 5*time.Second, 10*time.Millisecond,
 			"the mark did not park behind the reclaim's batch row lock")
 		_, err = holder.ExecContext(t.Context(), `SELECT pg_advisory_unlock($1)`, advisoryKey)
@@ -156,22 +157,22 @@ func TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle(t *testing.T) 
 		reclaimed := <-claimDone
 		requirements.NoError(claimErr, "the reclaim must win the lock cycle")
 		requirements.NotNil(reclaimed)
-		checks.Equal(f.personID, reclaimed.PersonID)
+		checks.Equal(f.PersonID, reclaimed.PersonID)
 		requirements.ErrorIs(markErr, peoplesweep.ErrLeaseLost,
 			"the retried mark must converge to the typed error after the reclaim commits")
 
 		var attemptStatus, attemptClass, batchStatus, workOwner string
 		var workFence int64
-		requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+		requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 			SELECT status, failure_class FROM person_sweep_attempts WHERE id = ?`),
-			f.attemptID).Scan(&attemptStatus, &attemptClass))
-		requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+			f.AttemptID).Scan(&attemptStatus, &attemptClass))
+		requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 			SELECT status FROM person_sweep_batches
 			WHERE attempt_id = ? AND batch_ordinal = 0 AND call_ordinal = 0`),
-			f.attemptID).Scan(&batchStatus))
-		requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+			f.AttemptID).Scan(&batchStatus))
+		requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 			SELECT lease_owner, lease_fence FROM person_sweep_work WHERE person_id = ?`),
-			f.personID).Scan(&workOwner, &workFence))
+			f.PersonID).Scan(&workOwner, &workFence))
 		checks.Equal("failed", attemptStatus)
 		checks.Equal(string(peoplesweep.FailureLeaseLost), attemptClass)
 		checks.Equal("cancelled", batchStatus,
@@ -190,11 +191,11 @@ func TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle(t *testing.T) 
 // The blocker releases cleanly; the mark's own outcome is returned for the
 // caller to judge.
 func forcePersonSweepReclaimLockCycle(
-	ctx context.Context, t *testing.T, f personSweepBudgetFixture, mark func() error,
+	ctx context.Context, t *testing.T, f brieftest.SweepBudget, mark func() error,
 ) error {
 	t.Helper()
 	requirements := require.New(t)
-	blocker, err := f.store.DB().BeginTx(ctx, nil)
+	blocker, err := f.Store.DB().BeginTx(ctx, nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = blocker.Rollback() })
 	_, err = blocker.ExecContext(ctx, `SET LOCAL deadlock_timeout = '1h'`)
@@ -202,13 +203,13 @@ func forcePersonSweepReclaimLockCycle(
 	var lockedPerson int64
 	requirements.NoError(blocker.QueryRowContext(ctx,
 		`SELECT person_id FROM person_sweep_work WHERE person_id = $1 FOR UPDATE`,
-		f.personID).Scan(&lockedPerson))
-	requirements.Equal(f.personID, lockedPerson)
+		f.PersonID).Scan(&lockedPerson))
+	requirements.Equal(f.PersonID, lockedPerson)
 
 	markDone := make(chan error, 1)
 	go func() { markDone <- mark() }()
 	requirements.Eventually(func() bool {
-		return storetest.PostgreSQLWaitingLockCount(t, f.store) >= 1
+		return storetest.PostgreSQLWaitingLockCount(t, f.Store) >= 1
 	}, 5*time.Second, 10*time.Millisecond, "the mark did not park behind the work row lock")
 
 	blockerDone := make(chan error, 1)
@@ -216,7 +217,7 @@ func forcePersonSweepReclaimLockCycle(
 		var lockedAttempt string
 		lockErr := blocker.QueryRowContext(ctx,
 			`SELECT id FROM person_sweep_attempts WHERE id = $1 FOR UPDATE`,
-			f.attemptID).Scan(&lockedAttempt)
+			f.AttemptID).Scan(&lockedAttempt)
 		if lockErr == nil {
 			lockErr = blocker.Commit()
 		} else {

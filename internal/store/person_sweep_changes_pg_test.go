@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 func TestPersonSweepJournalPostgreSQLSequenceFollowsCommitOrder(t *testing.T) {
@@ -24,7 +25,7 @@ func TestPersonSweepJournalPostgreSQLSequenceFollowsCommitOrder(t *testing.T) {
 	secondConversation, err := f.store.EnsureConversationWithType(
 		secondSource.ID, "second", "direct_chat", "Second")
 	requirements.NoError(err)
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 
 	first, err := f.store.DB().BeginTx(t.Context(), nil)
 	requirements.NoError(err)

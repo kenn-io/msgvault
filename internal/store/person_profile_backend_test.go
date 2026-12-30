@@ -120,7 +120,7 @@ func TestProfileTableColumnsMatchOnTheConfiguredBackend(t *testing.T) {
 		},
 	}
 	for _, tc := range tests {
-		got := liveTableColumns(t, st, tc.table)
+		got := storetest.LiveTableColumns(t, st, tc.table)
 		want := append([]string(nil), tc.want...)
 		sort.Strings(want)
 		assert.Equal(want, got, "column set for %s", tc.table)
@@ -149,7 +149,7 @@ func TestInitSchemaAddsObservationConflictOriginToExistingCandidateTable(t *test
 	}
 	require.NoError(st.InitSchemaContext(ctx))
 
-	columns := liveTableColumns(t, st, "identity_match_candidates")
+	columns := storetest.LiveTableColumns(t, st, "identity_match_candidates")
 	assert.Contains(columns, "observation_conflict_origin")
 	assert.Contains(columns, "pre_conflict_state")
 	assert.Contains(columns, "application_pending")
@@ -425,21 +425,4 @@ func TestFullProfileLifecycleOnConfiguredBackend(t *testing.T) {
 	require.NoError(err, "GetPersonProfileHistoryContext")
 	assert.Len(history.ContactPoints, 3)
 	assert.Len(history.Observations, 1)
-}
-
-func liveTableColumns(t *testing.T, st *store.Store, table string) []string {
-	t.Helper()
-	require := require.New(t)
-
-	rows, err := st.DB().QueryContext(
-		t.Context(), "SELECT * FROM "+table+" WHERE 1 = 0",
-	)
-	require.NoError(err, "table %s must exist and be queryable", table)
-	defer func() { _ = rows.Close() }()
-
-	columns, err := rows.Columns()
-	require.NoError(err, "read columns of %s", table)
-	require.NoError(rows.Err(), "iterate columns of %s", table)
-	sort.Strings(columns)
-	return columns
 }

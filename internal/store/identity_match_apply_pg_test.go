@@ -54,10 +54,10 @@ func TestPostgreSQLSystemAcceptanceCannotOverwriteConcurrentRejection(t *testing
 				`SELECT pg_advisory_unlock($1)`, advisoryKey)
 		}
 		if rejectionStarted {
-			waitForPostgreSQLTestGoroutine(t, rejectionFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, rejectionFinished)
 		}
 		if systemStarted {
-			waitForPostgreSQLTestGoroutine(t, systemFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, systemFinished)
 		}
 		_ = holder.Close()
 	})
@@ -166,10 +166,10 @@ func TestPostgreSQLAcceptedMatchApplicationRechecksStateAfterLock(t *testing.T) 
 				`SELECT pg_advisory_unlock($1)`, advisoryKey)
 		}
 		if decisionStarted {
-			waitForPostgreSQLTestGoroutine(t, decisionFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, decisionFinished)
 		}
 		if applicationStarted {
-			waitForPostgreSQLTestGoroutine(t, applicationFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, applicationFinished)
 		}
 		_ = holder.Close()
 	})
@@ -283,10 +283,10 @@ func TestPostgreSQLAppliedMatchBlocksConcurrentConflictDecision(t *testing.T) {
 				`SELECT pg_advisory_unlock($1)`, advisoryKey)
 		}
 		if applicationStarted {
-			waitForPostgreSQLTestGoroutine(t, applicationFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, applicationFinished)
 		}
 		if decisionStarted {
-			waitForPostgreSQLTestGoroutine(t, decisionFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, decisionFinished)
 		}
 		_ = holder.Close()
 	})
@@ -426,10 +426,10 @@ func testPostgreSQLAcceptedApplicationDuringParticipantMerge(
 				`SELECT pg_advisory_unlock($1)`, advisoryKey)
 		}
 		if mergeStarted {
-			waitForPostgreSQLTestGoroutine(t, mergeFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, mergeFinished)
 		}
 		if applicationStarted {
-			waitForPostgreSQLTestGoroutine(t, applicationFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, applicationFinished)
 		}
 		_ = holder.Close()
 	})
@@ -546,13 +546,4 @@ func testPostgreSQLAcceptedApplicationDuringParticipantMerge(
 	assertions.Equal(other, reloaded.RightID)
 	assertions.True(storetest.LinkedPair(t, st, survivor, other),
 		"recovery must apply the rewritten accepted candidate endpoints")
-}
-
-func waitForPostgreSQLTestGoroutine(t *testing.T, finished <-chan struct{}) {
-	t.Helper()
-	select {
-	case <-finished:
-	case <-time.After(5 * time.Second):
-		assert.Fail(t, "PostgreSQL test goroutine did not finish during cleanup")
-	}
 }

@@ -263,6 +263,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/searchoperators \
 	./internal/store/storerecords \
 	./internal/store/subsetcopy \
+	./internal/store/sweep \
 	./internal/store/syncstatus \
 	./internal/store/valuetest \
 	./internal/store/visibility \
