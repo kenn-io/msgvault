@@ -24,7 +24,7 @@ type ActivityCounterpart struct {
 }
 
 func (c *ActivityCandidate) directChatReceived() bool {
-	return c.ConversationType == string(MessageExportConversationDirectChat) && !c.SourceIsFromMe && !c.directRecipientUnknown
+	return c.ConversationType == conversationDirectChat && !c.SourceIsFromMe && !c.directRecipientUnknown
 }
 
 // ActivityQueueObservation is the exact durable queue generation observed

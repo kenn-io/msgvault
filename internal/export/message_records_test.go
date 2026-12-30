@@ -1,8 +1,11 @@
-package messagetest
+package export
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strconv"
@@ -16,30 +19,52 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-type collectingMessageExportSink struct {
+// exportedRecords is a record stream read back from its JSON Lines form.
+type exportedRecords struct {
 	phases        []string
-	sources       []store.MessageExportSource
-	conversations []store.MessageExportConversation
-	messages      []store.MessageExportMessage
+	sources       []messagesSourceRecord
+	conversations []messagesConversationRecord
+	messages      []messagesMessageRecord
 }
 
-func (s *collectingMessageExportSink) Source(source store.MessageExportSource) error {
-	s.phases = append(s.phases, "source")
-	s.sources = append(s.sources, source)
-	return nil
+func exportRecords(ctx context.Context, st *store.Store, filter messageFilter) (exportedRecords, messagesCounts, error) {
+	var records exportedRecords
+	var stream bytes.Buffer
+	counts, err := writeMessageRecords(ctx, st, filter, jsontext.NewEncoder(&stream))
+	if err != nil {
+		return records, counts, err
+	}
+	for line := range bytes.Lines(stream.Bytes()) {
+		var kind struct {
+			RecordType string `json:"record_type"`
+		}
+		if err := json.Unmarshal(line, &kind); err != nil {
+			return records, counts, err
+		}
+		records.phases = append(records.phases, kind.RecordType)
+		switch kind.RecordType {
+		case "source":
+			err = appendRecord(&records.sources, line)
+		case "conversation":
+			err = appendRecord(&records.conversations, line)
+		case "message":
+			err = appendRecord(&records.messages, line)
+		default:
+			err = fmt.Errorf("unexpected record type %q", kind.RecordType)
+		}
+		if err != nil {
+			return records, counts, err
+		}
+	}
+	return records, counts, nil
 }
 
-func (s *collectingMessageExportSink) Conversation(
-	conversation store.MessageExportConversation,
-) error {
-	s.phases = append(s.phases, "conversation")
-	s.conversations = append(s.conversations, conversation)
-	return nil
-}
-
-func (s *collectingMessageExportSink) Message(message store.MessageExportMessage) error {
-	s.phases = append(s.phases, "message")
-	s.messages = append(s.messages, message)
+func appendRecord[T any](records *[]T, line []byte) error {
+	var record T
+	if err := json.Unmarshal(line, &record); err != nil {
+		return err
+	}
+	*records = append(*records, record)
 	return nil
 }
 
@@ -69,10 +94,9 @@ func TestExportMessagesInMemory(t *testing.T) {
 	// Bound a blocked connection acquisition so a regression cannot hang the suite.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	sink := &collectingMessageExportSink{}
-	counts, err := st.ExportMessages(ctx, store.MessageExportFilter{Start: start, End: start.Add(time.Hour)}, sink)
+	sink, counts, err := exportRecords(ctx, st, messageFilter{start: start, end: start.Add(time.Hour)})
 	requirements.NoError(err)
-	assertions.Equal(store.MessageExportCounts{Sources: 1, Conversations: 1, Messages: 3}, counts)
+	assertions.Equal(messagesCounts{Sources: 1, Conversations: 1, Messages: 3}, counts)
 	requirements.Len(sink.messages, 3)
 	type messageBody struct{ id, text string }
 	assertions.Equal([]messageBody{{"a", "Body a"}, {"b", ""}, {"c", ""}}, []messageBody{
@@ -107,8 +131,7 @@ func TestExportMessagesSourceSyncLeavesOutWebhookRuns(t *testing.T) {
 	conversation := insertMessageExportConversation(t, st, source.ID, "post-1", "Post", "thread", `{}`)
 	insertMessageExportMessage(t, st, source.ID, conversation, "comment-1", "facebook_comment", start.Add(time.Hour), "Comment body", "", 0, false, false)
 
-	sink := &collectingMessageExportSink{}
-	_, err = st.ExportMessages(t.Context(), store.MessageExportFilter{Start: start, End: start.Add(24 * time.Hour)}, sink)
+	sink, _, err := exportRecords(t.Context(), st, messageFilter{start: start, end: start.Add(24 * time.Hour)})
 	requirements.NoError(err)
 	requirements.Len(sink.sources, 1)
 	requirements.NotNil(sink.sources[0].LastSuccessfulSyncAt)
@@ -147,14 +170,13 @@ func TestExportMessagesStreamsDeterministicPhases(t *testing.T) {
 		start.Add(time.Hour), "Chat body", "", 0, false, false,
 	)
 
-	sink := &collectingMessageExportSink{}
-	counts, err := st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start: start,
-		End:   start.Add(24 * time.Hour),
-	}, sink)
+	sink, counts, err := exportRecords(t.Context(), st, messageFilter{
+		start: start,
+		end:   start.Add(24 * time.Hour),
+	})
 	requirements.NoError(err)
 
-	assertions.Equal(store.MessageExportCounts{
+	assertions.Equal(messagesCounts{
 		Sources: 2, Conversations: 2, Messages: 2,
 	}, counts)
 	assertions.Equal([]string{"source", "source", "conversation", "conversation", "message", "message"},
@@ -172,7 +194,7 @@ func TestExportMessagesStreamsDeterministicPhases(t *testing.T) {
 	requirements.Len(sink.conversations, 2)
 	assertions.Equal("discord", sink.conversations[0].SourceType)
 	assertions.Equal("200", sink.conversations[0].ID)
-	assertions.Equal(store.MessageExportConversationChannel, sink.conversations[0].ConversationType)
+	assertions.Equal("channel", sink.conversations[0].ConversationType)
 	assertions.Equal("gmail", sink.conversations[1].SourceType)
 
 	requirements.Len(sink.messages, 2)
@@ -226,11 +248,10 @@ func TestExportMessagesUsesHalfOpenEffectiveTimestampWindow(t *testing.T) {
 	`), sentID)
 	requirements.NoError(err)
 
-	sink := &collectingMessageExportSink{}
-	counts, err := st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start: start,
-		End:   start.Add(3 * time.Hour),
-	}, sink)
+	sink, counts, err := exportRecords(t.Context(), st, messageFilter{
+		start: start,
+		end:   start.Add(3 * time.Hour),
+	})
 	requirements.NoError(err)
 	assertions.Equal(2, counts.Messages)
 	requirements.Len(sink.messages, 2)
@@ -276,15 +297,14 @@ func TestExportMessagesFiltersSourcesAndMessageTypes(t *testing.T) {
 		start, "wrong source", "", 0, false, false,
 	)
 
-	sink := &collectingMessageExportSink{}
-	counts, err := st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start:        start,
-		End:          start.Add(time.Hour),
-		SourceIDs:    []int64{first.ID},
-		MessageTypes: []string{"text"},
-	}, sink)
+	sink, counts, err := exportRecords(t.Context(), st, messageFilter{
+		start:        start,
+		end:          start.Add(time.Hour),
+		sourceIDs:    []int64{first.ID},
+		messageTypes: []string{"text"},
+	})
 	requirements.NoError(err)
-	assertions.Equal(store.MessageExportCounts{
+	assertions.Equal(messagesCounts{
 		Sources: 1, Conversations: 1, Messages: 1,
 	}, counts)
 	requirements.Len(sink.messages, 1)
@@ -299,14 +319,13 @@ func TestExportMessagesEmitsExplicitEmptySources(t *testing.T) {
 	requirements.NoError(err)
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
 
-	sink := &collectingMessageExportSink{}
-	counts, err := st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start:     start,
-		End:       start.Add(time.Hour),
-		SourceIDs: []int64{source.ID},
-	}, sink)
+	sink, counts, err := exportRecords(t.Context(), st, messageFilter{
+		start:     start,
+		end:       start.Add(time.Hour),
+		sourceIDs: []int64{source.ID},
+	})
 	requirements.NoError(err)
-	assertions.Equal(store.MessageExportCounts{Sources: 1}, counts)
+	assertions.Equal(messagesCounts{Sources: 1}, counts)
 	requirements.Len(sink.sources, 1)
 	assertions.Equal("empty", sink.sources[0].Identifier)
 	assertions.Empty(sink.conversations)
@@ -348,17 +367,16 @@ func TestExportMessagesNormalizesConversationsAuthorsAndDeletion(t *testing.T) {
 		sql.NullString{String: `{"author_display_name":"Example User"}`, Valid: true},
 	))
 
-	sink := &collectingMessageExportSink{}
-	counts, err := st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start: start,
-		End:   start.Add(time.Hour),
-	}, sink)
+	sink, counts, err := exportRecords(t.Context(), st, messageFilter{
+		start: start,
+		end:   start.Add(time.Hour),
+	})
 	requirements.NoError(err)
-	assertions.Equal(store.MessageExportCounts{
+	assertions.Equal(messagesCounts{
 		Sources: 1, Conversations: 1, Messages: 1,
 	}, counts)
 	requirements.Len(sink.conversations, 1)
-	assertions.Equal(store.MessageExportConversationThread, sink.conversations[0].ConversationType)
+	assertions.Equal("thread", sink.conversations[0].ConversationType)
 	requirements.NotNil(sink.conversations[0].ParentID)
 	assertions.Equal("parent", *sink.conversations[0].ParentID)
 	requirements.Len(sink.messages, 1)
@@ -380,8 +398,7 @@ func TestExportMessagesNormalizesConversationsAuthorsAndDeletion(t *testing.T) {
 
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET deleted_at=NULL, deleted_from_source_at=CURRENT_TIMESTAMP WHERE id=?"), hidden)
 	requirements.NoError(err)
-	sink = &collectingMessageExportSink{}
-	_, err = st.ExportMessages(t.Context(), store.MessageExportFilter{Start: start, End: start.Add(time.Hour)}, sink)
+	sink, _, err = exportRecords(t.Context(), st, messageFilter{start: start, end: start.Add(time.Hour)})
 	requirements.NoError(err)
 	requirements.Len(sink.messages, 2)
 	for _, msg := range sink.messages {
@@ -402,14 +419,14 @@ func TestExportMessagesUsesClosedConversationVocabulary(t *testing.T) {
 	cases := []struct {
 		id      string
 		rawType string
-		want    store.MessageExportConversationType
+		want    string
 	}{
-		{"calendar", "calendar_event", store.MessageExportConversationCalendar},
-		{"direct", "oneOnOne", store.MessageExportConversationDirectChat},
-		{"email", "email_thread", store.MessageExportConversationEmailThread},
-		{"group", "group_chat", store.MessageExportConversationGroupChat},
-		{"meeting", "meeting", store.MessageExportConversationMeeting},
-		{"other", "provider_specific", store.MessageExportConversationOther},
+		{"calendar", "calendar_event", "calendar"},
+		{"direct", "oneOnOne", "direct_chat"},
+		{"email", "email_thread", "email_thread"},
+		{"group", "group_chat", "group_chat"},
+		{"meeting", "meeting", "meeting"},
+		{"other", "provider_specific", "other"},
 	}
 	for i, tc := range cases {
 		conversationID := insertMessageExportConversation(
@@ -421,11 +438,10 @@ func TestExportMessagesUsesClosedConversationVocabulary(t *testing.T) {
 		)
 	}
 
-	sink := &collectingMessageExportSink{}
-	_, err = st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start: start,
-		End:   start.Add(time.Hour),
-	}, sink)
+	sink, _, err := exportRecords(t.Context(), st, messageFilter{
+		start: start,
+		end:   start.Add(time.Hour),
+	})
 	requirements.NoError(err)
 	requirements.Len(sink.conversations, len(cases))
 	for i, tc := range cases {
@@ -456,11 +472,10 @@ func TestExportMessagesNormalizesParticipantAuthor(t *testing.T) {
 		start, "", "", participantID, false, false,
 	)
 
-	sink := &collectingMessageExportSink{}
-	_, err = st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start: start,
-		End:   start.Add(time.Hour),
-	}, sink)
+	sink, _, err := exportRecords(t.Context(), st, messageFilter{
+		start: start,
+		end:   start.Add(time.Hour),
+	})
 	requirements.NoError(err)
 	requirements.Len(sink.messages, 1)
 	requirements.NotNil(sink.messages[0].Author)
@@ -493,11 +508,10 @@ func TestExportMessagesPrefersDiscordMessageAuthorName(t *testing.T) {
 		},
 	))
 
-	sink := &collectingMessageExportSink{}
-	_, err = st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start: start,
-		End:   start.Add(time.Hour),
-	}, sink)
+	sink, _, err := exportRecords(t.Context(), st, messageFilter{
+		start: start,
+		end:   start.Add(time.Hour),
+	})
 	requirements.NoError(err)
 	requirements.Len(sink.messages, 1)
 	requirements.NotNil(sink.messages[0].Author)
@@ -529,8 +543,7 @@ func TestRelayedFromAddressSurvivesContactLink(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NoError(st.MergeParticipants(author, contact))
 	requirements.NoError(st.MergeParticipants(alias, contact))
-	sink := &collectingMessageExportSink{}
-	_, err = st.ExportMessages(t.Context(), store.MessageExportFilter{Start: start, End: start.Add(time.Hour)}, sink)
+	sink, _, err := exportRecords(t.Context(), st, messageFilter{start: start, end: start.Add(time.Hour)})
 	requirements.NoError(err)
 	addresses := make(map[string]string)
 	for _, message := range sink.messages {
@@ -575,11 +588,10 @@ func TestExportMessagesUsesLegacyFromRecipientAuthor(t *testing.T) {
 	`), messageID, participantID, "Message Author Name")
 	requirements.NoError(err)
 
-	sink := &collectingMessageExportSink{}
-	_, err = st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start: start,
-		End:   start.Add(time.Hour),
-	}, sink)
+	sink, _, err := exportRecords(t.Context(), st, messageFilter{
+		start: start,
+		end:   start.Add(time.Hour),
+	})
 	requirements.NoError(err)
 	requirements.Len(sink.messages, 1)
 	requirements.NotNil(sink.messages[0].Author)
@@ -614,11 +626,10 @@ func TestExportMessagesPrefersCanonicalSenderOverStaleFromRecipient(t *testing.T
 	`), messageID, staleID, "Stale Message Author")
 	requirements.NoError(err)
 
-	sink := &collectingMessageExportSink{}
-	_, err = st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start: start,
-		End:   start.Add(time.Hour),
-	}, sink)
+	sink, _, err := exportRecords(t.Context(), st, messageFilter{
+		start: start,
+		end:   start.Add(time.Hour),
+	})
 	requirements.NoError(err)
 	requirements.Len(sink.messages, 1)
 	requirements.NotNil(sink.messages[0].Author)
@@ -668,10 +679,9 @@ func TestExportMessagesOrdersByIdentityKey(t *testing.T) {
 		)
 	}
 
-	sink := &collectingMessageExportSink{}
-	counts, err := st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start: start, End: start.Add(24 * time.Hour),
-	}, sink)
+	sink, counts, err := exportRecords(t.Context(), st, messageFilter{
+		start: start, end: start.Add(24 * time.Hour),
+	})
 	requirements.NoError(err)
 	assertions.Equal(messageCount, counts.Messages)
 	got := make([]identity, len(sink.messages))
@@ -684,21 +694,9 @@ func TestExportMessagesOrdersByIdentityKey(t *testing.T) {
 	assertions.Equal(want, got)
 }
 
-type failingMessageExportSink struct {
-	err error
-}
+type failingWriter struct{ err error }
 
-func (s failingMessageExportSink) Source(store.MessageExportSource) error {
-	return s.err
-}
-
-func (s failingMessageExportSink) Conversation(store.MessageExportConversation) error {
-	return s.err
-}
-
-func (s failingMessageExportSink) Message(store.MessageExportMessage) error {
-	return s.err
-}
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
 
 func TestExportMessagesStopsWhenSinkFails(t *testing.T) {
 	requirements := require.New(t)
@@ -708,9 +706,9 @@ func TestExportMessagesStopsWhenSinkFails(t *testing.T) {
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
 
 	sentinel := errors.New("write stopped")
-	_, err = st.ExportMessages(t.Context(), store.MessageExportFilter{
-		Start: start, End: start.Add(time.Hour), SourceIDs: []int64{source.ID},
-	}, failingMessageExportSink{err: sentinel})
+	_, err = writeMessageRecords(t.Context(), st, messageFilter{
+		start: start, end: start.Add(time.Hour), sourceIDs: []int64{source.ID},
+	}, jsontext.NewEncoder(failingWriter{err: sentinel}))
 	requirements.ErrorIs(err, sentinel)
 }
 
@@ -718,15 +716,13 @@ func TestExportMessagesRejectsInvalidFilter(t *testing.T) {
 	requirements := require.New(t)
 	st := testutil.NewTestStore(t)
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	tests := []store.MessageExportFilter{
-		{Start: start, End: start},
-		{Start: start, End: start.Add(time.Hour), SourceIDs: []int64{0}},
-		{Start: start, End: start.Add(time.Hour), MessageTypes: []string{""}},
+	tests := []messageFilter{
+		{start: start, end: start},
+		{start: start, end: start.Add(time.Hour), sourceIDs: []int64{0}},
+		{start: start, end: start.Add(time.Hour), messageTypes: []string{""}},
 	}
 	for _, filter := range tests {
-		_, err := st.ExportMessages(
-			t.Context(), filter, &collectingMessageExportSink{},
-		)
+		_, _, err := exportRecords(t.Context(), st, filter)
 		requirements.Error(err)
 	}
 }
@@ -828,24 +824,22 @@ func TestExportMessagesPersonAuthorAndScope(t *testing.T) {
 		conv := insertMessageExportConversation(t, st, source.ID, key, "Test", "email_thread", `{}`)
 		insertMessageExportMessage(t, st, source.ID, conv, key, "email", start, "body", "subject", id, false, false)
 	}
-	filter := store.MessageExportFilter{Start: start, End: start.Add(time.Hour)}
-	sink := &collectingMessageExportSink{}
-	_, err = st.ExportMessages(t.Context(), filter, sink)
+	filter := messageFilter{start: start, end: start.Add(time.Hour)}
+	sink, _, err := exportRecords(t.Context(), st, filter)
 	requirements.NoError(err)
 	requirements.Len(sink.messages, 2)
-	assertions.Equal(&store.MessageExportAuthor{DisplayName: name, Address: "alice@example.com"}, sink.messages[0].Author)
-	assertions.Equal(&store.MessageExportAuthor{DisplayName: "Bob Observed", Address: "bob@example.com"}, sink.messages[1].Author)
+	assertions.Equal(&messagesAuthorRecord{DisplayName: name, Address: "alice@example.com"}, sink.messages[0].Author)
+	assertions.Equal(&messagesAuthorRecord{DisplayName: "Bob Observed", Address: "bob@example.com"}, sink.messages[1].Author)
 	for _, ids := range [][]int64{{alice}, {}, {-1}} {
-		sink := &collectingMessageExportSink{}
-		filter.PersonScope = &personscope.Scope{ParticipantIDs: ids, Directions: []personscope.Direction{personscope.FromPerson}}
-		filter.SourceIDs = []int64{source.ID}
-		counts, err := st.ExportMessages(t.Context(), filter, sink)
+		filter.personScope = &personscope.Scope{ParticipantIDs: ids, Directions: []personscope.Direction{personscope.FromPerson}}
+		filter.sourceIDs = []int64{source.ID}
+		sink, counts, err := exportRecords(t.Context(), st, filter)
 		if len(ids) > 0 && ids[0] < 0 {
 			requirements.Error(err)
 			assertions.Empty(sink.phases)
 			continue
 		}
 		requirements.NoError(err)
-		assertions.Equal(store.MessageExportCounts{Sources: len(ids), Conversations: len(ids), Messages: len(ids)}, counts)
+		assertions.Equal(messagesCounts{Sources: len(ids), Conversations: len(ids), Messages: len(ids)}, counts)
 	}
 }

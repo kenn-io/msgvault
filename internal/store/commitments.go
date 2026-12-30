@@ -124,7 +124,7 @@ func (s *Store) hydrateCommitments(ctx context.Context, rows []CommitmentMessage
 	var direct []int64
 	for i, m := range rows {
 		ids[i] = m.ID
-		if m.ConversationType == string(MessageExportConversationDirectChat) {
+		if m.ConversationType == conversationDirectChat {
 			direct = append(direct, m.ConversationID)
 		}
 	}
