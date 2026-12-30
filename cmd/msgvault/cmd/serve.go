@@ -84,7 +84,6 @@ import (
 	"go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
 	"go.kenn.io/msgvault/internal/synctechsms"
-	"go.kenn.io/msgvault/internal/teams"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/twilio"
 	"go.uber.org/fx"
@@ -2485,6 +2484,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if api.IsCLIRunDraftLifecycle(req.Args) {
 		return a.runCLIDraftLifecycle(ctx, req, emit)
 	}
+	if command := a.newDaemonChatSyncCmd(req.Args); command != nil {
+		return a.runDaemonChatSync(ctx, command, emitSubprocess)
+	}
 	runSubprocess := func(ctx context.Context) error {
 		args := req.Args
 		if req.GrantDecided {
@@ -4207,7 +4209,6 @@ func runScheduledTeamsSync(ctx context.Context, src *store.Source, s *store.Stor
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
 	logger := state.logger
 	email := src.Identifier
 
@@ -4226,22 +4227,7 @@ func runScheduledTeamsSync(ctx context.Context, src *store.Source, s *store.Stor
 	if err := refreshConversationPolicyForSync(ctx, s, currentConversationPolicySettingsSource(state), time.Now()); err != nil {
 		return err
 	}
-	client, err := newTeamsClient(ctx, cfg, logger, email)
-	if err != nil {
-		return err
-	}
-	opts := scheduledTeamsImportOptions(email, cfg)
-	_, err = teams.NewImporter(s, client).WithLocation(cfg.DayLocation()).Import(ctx, opts)
-	return err
-}
-
-func scheduledTeamsImportOptions(email string, cfg *config.Config) teams.ImportOptions {
-	return teams.ImportOptions{
-		Email:           email,
-		AttachmentsDir:  cfg.AttachmentsDir(),
-		MediaPolicy:     cfg.Teams.MediaPolicy(email),
-		IncludeChannels: true,
-	}
+	return newChatRunner(state, s, io.Discard).SyncScheduledTeams(ctx, email)
 }
 
 func (a *storeAPIAdapter) LoadMessageMarks(ctx context.Context, ids []int64) (map[int64]store.MessageMarks, error) {

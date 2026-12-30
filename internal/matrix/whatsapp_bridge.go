@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/identityops"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/whatsapp"
@@ -478,7 +478,7 @@ func whatsAppBridgeSource(ctx context.Context, s *store.Store, phone string) (*s
 	if err != nil {
 		return nil, err
 	}
-	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, source.ID, phone, phone, "phone-e164", slog.Default())
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, source.ID, phone, phone, "phone-e164", logging.FromContext(ctx))
 	return source, nil
 }
 

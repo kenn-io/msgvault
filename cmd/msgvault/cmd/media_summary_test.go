@@ -10,34 +10,18 @@ import (
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/beepercmd"
 	"go.kenn.io/msgvault/internal/discord"
-	"go.kenn.io/msgvault/internal/slack"
-	"go.kenn.io/msgvault/internal/teams"
 )
 
 func TestProviderSyncSummariesReportPolicySkips(t *testing.T) {
 	tests := []struct {
 		name  string
 		print func(*cobra.Command)
-		empty func(*cobra.Command)
-		want  string
 	}{
 		{
 			name: "beeper",
 			print: func(cmd *cobra.Command) {
 				beepercmd.WriteSummary(cmd.OutOrStdout(), "account", &beeper.ImportSummary{AttachmentsSkipped: 2})
 			},
-		},
-		{
-			name: "slack",
-			print: func(cmd *cobra.Command) {
-				printSlackSummary(cmd, "workspace", &slack.ImportSummary{
-					AttachmentsSkipped: 2, Errors: 2, FirstMediaError: "F123: \x1b[31mslack file GET: status 503\x1b[0m\n",
-				})
-			},
-			empty: func(cmd *cobra.Command) {
-				printSlackSummary(cmd, "workspace", &slack.ImportSummary{})
-			},
-			want: ", 2 errors, first media error: F123: slack file GET: status 503 \n",
 		},
 	}
 	for _, tt := range tests {
@@ -48,13 +32,6 @@ func TestProviderSyncSummariesReportPolicySkips(t *testing.T) {
 			cmd.SetOut(&output)
 			tt.print(cmd)
 			assert.Contains(output.String(), "2 media skipped by policy")
-			if tt.empty != nil {
-				assert.Contains(output.String(), tt.want)
-				output.Reset()
-				tt.empty(cmd)
-				assert.NotContains(output.String(), "errors")
-				assert.NotContains(output.String(), "first media error")
-			}
 		})
 	}
 }
@@ -63,8 +40,6 @@ func TestRemainingProviderSummariesReportPolicySkips(t *testing.T) {
 	tests := []struct {
 		name  string
 		print func(*bytes.Buffer)
-		empty func(*bytes.Buffer)
-		want  string
 	}{
 		{
 			name: "discord sync",
@@ -73,33 +48,9 @@ func TestRemainingProviderSummariesReportPolicySkips(t *testing.T) {
 			},
 		},
 		{
-			name: "teams sync",
-			print: func(out *bytes.Buffer) {
-				writeTeamsSyncSummary(out, &teams.ImportSummary{InlineImagesSkipped: 2})
-			},
-		},
-		{
 			name: "beeper backfill",
 			print: func(out *bytes.Buffer) {
 				beepercmd.WriteBackfillSummary(out, "account", &beeper.ImportSummary{AttachmentsSkipped: 2})
-			},
-		},
-		{
-			name: "slack backfill",
-			print: func(out *bytes.Buffer) {
-				writeSlackMediaBackfillSummary(out, "workspace", &slack.ImportSummary{
-					AttachmentsSkipped: 2, Errors: 2, FirstMediaError: "F123: \x1b[31mslack file GET: status 503\x1b[0m\n",
-				})
-			},
-			empty: func(out *bytes.Buffer) {
-				writeSlackMediaBackfillSummary(out, "workspace", &slack.ImportSummary{})
-			},
-			want: ", 2 errors, first media error: F123: slack file GET: status 503 \n",
-		},
-		{
-			name: "teams backfill",
-			print: func(out *bytes.Buffer) {
-				writeTeamsMediaBackfillSummary(out, &teams.ImportSummary{InlineImagesSkipped: 2})
 			},
 		},
 	}
@@ -110,13 +61,6 @@ func TestRemainingProviderSummariesReportPolicySkips(t *testing.T) {
 			tt.print(&output)
 			assert.Contains(output.String(), "2")
 			assert.Contains(strings.ToLower(output.String()), "skipped by policy")
-			if tt.empty != nil {
-				assert.Contains(output.String(), tt.want)
-				output.Reset()
-				tt.empty(&output)
-				assert.NotContains(output.String(), "errors")
-				assert.NotContains(output.String(), "first media error")
-			}
 		})
 	}
 }

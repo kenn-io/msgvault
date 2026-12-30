@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -74,7 +74,7 @@ func (imp *Importer) repairQuietRoster(ctx context.Context, syncID, sourceID int
 		cs.RosterRetryAfter = formatWatermark(now.Add(rosterRepairBackoff))
 		if status == store.SyncRunItemStatusError {
 			sum.RosterRepairErrors++
-			slog.Warn("quiet Beeper roster repair failed", "chat", chatID, "error", cause)
+			logging.FromContext(ctx).Warn("quiet Beeper roster repair failed", "chat", chatID, "error", cause)
 		}
 		imp.recordItem(syncID, chatID, "membership", status, reason, cause)
 		return opts.stopRequested(), nil

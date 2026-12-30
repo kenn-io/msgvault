@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -18,6 +17,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/namematch"
 	"go.kenn.io/msgvault/internal/store"
@@ -859,7 +859,7 @@ func (imp *Importer) resolveRoomSelection(
 		if !severalAccounts {
 			return nil, nil, unknown
 		}
-		slog.Warn("Matrix room filter matches nothing in this account", "account", opts.UserID, "error", unknown)
+		logging.FromContext(ctx).Warn("Matrix room filter matches nothing in this account", "account", opts.UserID, "error", unknown)
 	}
 
 	knownList := slices.Collect(maps.Keys(knownRooms))

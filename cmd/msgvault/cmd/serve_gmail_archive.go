@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
@@ -35,19 +36,22 @@ func (a *storeAPIAdapter) gmailArchive(ctx context.Context) syncer.GmailArchive 
 			client, _, err := newDaemonGmailClient(ctx, email, src, oauthManagerCache(state), state, oauth.Scopes)
 			return client, err
 		},
-		RefreshCache: func(ctx context.Context) error {
-			// A committed repair must finish its synchronous refresh even if
-			// the caller disconnects. Keep DuckDB's SQLite in a separate process.
-			ctx = context.WithoutCancel(ctx)
-			if !cachebuild.NeedsBuildContext(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild {
-				return nil
-			}
-			if err := buildCacheSubprocess(ctx, false, true); err != nil {
-				return fmt.Errorf("refresh analytics cache: %w", err)
-			}
-			return nil
-		},
+		RefreshCache: func(ctx context.Context) error { return refreshCacheAfterDaemonWrite(ctx, cfg) },
 	}
+}
+
+// refreshCacheAfterDaemonWrite publishes committed changes before a command
+// finishes, even if its caller disconnected. The build runs in a separate
+// process to keep DuckDB's SQLite out of the daemon.
+func refreshCacheAfterDaemonWrite(ctx context.Context, cfg *config.Config) error {
+	ctx = context.WithoutCancel(ctx)
+	if !cachebuild.NeedsBuildContext(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild {
+		return nil
+	}
+	if err := buildCacheSubprocessForRun(ctx, false); err != nil {
+		return fmt.Errorf("refresh analytics cache: %w", err)
+	}
+	return nil
 }
 
 type archiveOutput func(data string) error

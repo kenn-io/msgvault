@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"time"
@@ -141,4 +142,8 @@ func resolveSlackdumpMediaPolicy(teamID string, overrideMB int64, cfg *config.Co
 
 func init() {
 	rootCmd.AddCommand(newImportSlackdumpCmd())
+}
+
+func writeSlackProgress(out io.Writer, line string) {
+	_, _ = fmt.Fprintln(out, "  "+textutil.SanitizeTerminal(line))
 }

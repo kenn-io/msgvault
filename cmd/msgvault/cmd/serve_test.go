@@ -1045,7 +1045,7 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		wantQueued  bool
 		wantMode    daemonanalytics.RefreshMode
 	}{
-		{name: "default inside interval", args: []string{"sync-slack"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "default inside interval", args: []string{"sync-discord"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline default inside interval", args: []string{"sync-inline"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline media backfill", args: []string{"backfill-inline-media"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline media partial failure", args: []string{"backfill-inline-media"}, childError: errors.New("partial backfill"), wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
@@ -1057,10 +1057,10 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		{name: "inline probe", args: []string{"sync-inline", "--probe"}},
 		{name: "inline explicit probe", args: []string{"sync-inline", "--probe=true"}},
 		{name: "inline false probe", args: []string{"sync-inline", "--probe=false"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "forced inside interval", args: []string{"sync-teams", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
+		{name: "forced inside interval", args: []string{"sync-discord", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "default when due", args: []string{"sync-calendar"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "skip when due", args: []string{"sync-slack", "--no-build-cache"}},
-		{name: "shutdown skips forced refresh", args: []string{"sync-teams", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
+		{name: "skip when due", args: []string{"sync-discord", "--no-build-cache"}},
+		{name: "shutdown skips forced refresh", args: []string{"sync-discord", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
@@ -1399,7 +1399,7 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 		},
 		{
 			name:           "allowlisted failure",
-			args:           []string{"sync-teams", "alice@example.com"},
+			args:           []string{"sync-discord", "example-guild"},
 			predecessorErr: errors.New("command subprocess failed"),
 			wantPending:    true,
 		},
@@ -2279,30 +2279,6 @@ func TestScheduledSyncSkipsRetiredLegacyGmailSourceWithoutFallback(t *testing.T)
 		return nil, errors.New("retired legacy source incorrectly reached Gmail fallback")
 	}, state)
 	assert.Same(scheduler.ErrDeferUntilNextTrigger, err, "retired legacy source defers without entering the Gmail fallback")
-}
-
-func TestScheduledTeamsImportOptionsApplyMediaPolicy(t *testing.T) {
-	cfg := testConfigValue()
-
-	oldConfig := cfg
-	t.Cleanup(func() { cfg = oldConfig })
-	enabled := true
-	cfg = &config.Config{
-		Data: config.DataConfig{DataDir: t.TempDir()},
-		Teams: config.TeamsConfig{
-			MediaScope: "direct",
-			AccountsConfig: map[string]config.MediaAccountConfig{
-				"user@example.com": {Media: &enabled, MaxMediaMB: 7},
-			},
-		},
-	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-
-	opts := scheduledTeamsImportOptions("user@example.com", cfg)
-	assert.Equal(t, cfg.Teams.MediaPolicy("user@example.com"), opts.MediaPolicy)
-	assert.Equal(t, cfg.AttachmentsDir(), opts.AttachmentsDir)
-	assert.True(t, opts.IncludeChannels)
 }
 
 func TestRunScheduledSyncUsesSharedDiscordImporterAndRebuildsOnce(t *testing.T) {

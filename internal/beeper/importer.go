@@ -9,7 +9,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
@@ -504,9 +504,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		} else if aerr != nil {
 			sum.IdentityReplayErrors++
 			sum.Errors++
-			slog.Warn("re-applying accepted identity matches failed", "error", aerr)
+			logging.FromContext(ctx).Warn("re-applying accepted identity matches failed", "error", aerr)
 		} else if applied > 0 {
-			slog.Info("applied accepted identity matches", "count", applied)
+			logging.FromContext(ctx).Info("applied accepted identity matches", "count", applied)
 		}
 		if opts.stopRequested() {
 			sum.Stopped = true
@@ -516,7 +516,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	// A tail scan must see every chat, not just recently-active ones: a chat
 	// gains backfilled history without its lastActivity moving, so the usual
 	// enumeration filter would skip exactly the chats worth probing.
-	discardFutureWatermarks(state, start)
+	discardFutureWatermarks(ctx, state, start)
 	tailScan := opts.Full || state.TailScanStarted != "" || tailScanDue(state.LastTailScan, start)
 	if tailScan && state.TailScanStarted == "" {
 		state.TailScanStarted = tailScanCycleID(start)
@@ -945,12 +945,12 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 // run lists every chat again. An interrupted cycle starts over as well: the
 // chats it had visited can have new messages by now, and the new boundary would
 // move past them.
-func discardFutureWatermarks(state *SyncState, now time.Time) {
+func discardFutureWatermarks(ctx context.Context, state *SyncState, now time.Time) {
 	listed := parseWatermark(state.ListWatermark).After(now)
 	if !listed && !parseWatermark(state.CycleWatermark).After(now) {
 		return
 	}
-	slog.Warn("saved Beeper activity time is in the future; checking chats again",
+	logging.FromContext(ctx).Warn("saved Beeper activity time is in the future; checking chats again",
 		"saved", state.ListWatermark, "cycle", state.CycleWatermark)
 	if listed {
 		state.ListWatermark = ""
@@ -1866,7 +1866,7 @@ func (imp *Importer) captureObservations(
 		BridgePrefix: bridgePrefix,
 	})
 	if err != nil && ctx.Err() == nil {
-		slog.Warn("beeper observation capture failed",
+		logging.FromContext(ctx).Warn("beeper observation capture failed",
 			"participant_id", participantID, "beeper_user_id", u.ID, "error", err)
 		sum.Errors++
 	}
@@ -1881,7 +1881,7 @@ func (imp *Importer) captureObservations(
 		if merr != nil {
 			imp.obs = newObservationRecorder(imp.store)
 			if ctx.Err() == nil {
-				slog.Warn("beeper identity matching failed",
+				logging.FromContext(ctx).Warn("beeper identity matching failed",
 					"participant_id", participantID, "beeper_user_id", u.ID, "error", merr)
 				sum.Errors++
 			}

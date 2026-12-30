@@ -33,7 +33,7 @@ func TestBeeperMergedRepairCommand(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	run := func(args ...string) (string, error) {
 		var out bytes.Buffer
-		cmd := newSyncBeeperCmd()
+		cmd := newSyncBeeperCmd(nil)
 		cmd.SetContext(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
@@ -80,7 +80,7 @@ func TestBeeperMergedRepairUsesDaemonRunner(t *testing.T) {
 		assert.Equal(t, []string{"sync-beeper", "repair-merged", "--yes"}, req.Args)
 	}, `{"type":"stdout","data":"done\n"}`, `{"type":"complete"}`)
 	root := &cobra.Command{Use: "msgvault"}
-	root.AddCommand(newSyncBeeperCmd())
+	root.AddCommand(newSyncBeeperCmd(nil))
 	root.SetContext(configureRemoteDaemonForTest(t, server.URL))
 	var out bytes.Buffer
 	root.SetOut(&out)
