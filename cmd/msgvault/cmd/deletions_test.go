@@ -31,7 +31,6 @@ import (
 func TestRemoteDeleteEnabledUsesConfigOrEnvironment(t *testing.T) {
 	cfg := testConfigValue()
 
-	t.Setenv(daemonCLISubprocessEnv, "")
 	tests := []struct {
 		name          string
 		configEnabled bool

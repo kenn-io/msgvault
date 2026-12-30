@@ -38,14 +38,8 @@ func TestManagedEmbeddingsCommandsDispatch(t *testing.T) {
 	} {
 		t.Run(args[0]+"/"+args[len(args)-1], func(t *testing.T) {
 			adapter := &storeAPIAdapter{config: &config.Config{}}
-			childCalled := false
-			err := adapter.runCLICommandWithRunner(adapter.invocationContext(t.Context()), api.CLIRunRequest{Args: args}, nil,
-				func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-					childCalled = true
-					return nil
-				})
+			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, nil)
 			require.ErrorContains(t, err, "vector search not enabled")
-			assert.False(t, childCalled)
 		})
 	}
 }

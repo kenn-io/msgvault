@@ -25,6 +25,27 @@ const (
 	cliStreamStderr = "stderr"
 )
 
+// ErrSyncPaused signals a sync that paused until a later run.
+var ErrSyncPaused = errors.New("sync paused")
+
+// ErrSyncInterrupted identifies a sync interrupted while its client is connected.
+var ErrSyncInterrupted = errors.New("sync interrupted")
+
+// ExitCodeSyncPaused identifies a paused sync.
+const ExitCodeSyncPaused = 75
+
+// ExitCodeInterrupted follows the shell convention for an interrupted command.
+const ExitCodeInterrupted = 130
+
+// The wire value is shared with older clients. The error was already streamed.
+const cliSubprocessExitSentinel = "msgvault: cli subprocess exited non-zero"
+
+var errCLIInterrupted = errors.New(cliSubprocessExitSentinel)
+
+func isMailImportCommand(args []string) bool {
+	return len(args) > 0 && (args[0] == "import-mbox" || args[0] == "import-pst")
+}
+
 func runDaemonCLICommandHTTPFromCobra(cmd *cobra.Command, args []string) error {
 	return runDaemonCLICommandHTTPFromCobraWithEnv(cmd, args, nil)
 }

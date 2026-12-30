@@ -64,7 +64,6 @@ func TestDiscordCommandsRouteThroughDaemonCLIRunner(t *testing.T) {
 				assert.Equal(t, tt.wantEnv, req.Env)
 			}, `{"type":"complete"}`)
 			testCtx := configureRemoteDaemonForTest(t, server.URL)
-			t.Setenv(daemonCLISubprocessEnv, "")
 
 			cmd := tt.command(discordCommandDeps{})
 			cmd.SetContext(testCtx)

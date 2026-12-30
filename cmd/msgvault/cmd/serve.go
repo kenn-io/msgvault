@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/dedupcmd"
 	"go.kenn.io/msgvault/internal/mediapurge"
+	"go.kenn.io/msgvault/internal/repaircmd"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
@@ -1756,6 +1757,7 @@ func (a *storeAPIAdapter) invocationContext(ctx context.Context) context.Context
 	}
 	state := newInvocationWithLogger(a.logger)
 	state.cfg = a.publishedConfig(ctx)
+	state.archive = a.store
 	state.options = a.options
 	return withInvocation(ctx, state)
 }
@@ -2384,8 +2386,12 @@ func (a *storeAPIAdapter) RunCLIRepairEncoding(
 	ctx context.Context,
 	emit func(api.CLIRepairEncodingEvent) error,
 ) error {
-	ctx = a.invocationContext(ctx)
-	return a.runChild(ctx, []string{"repair-encoding"}, nil, "", func(stream, data string) error {
+	command := &cobra.Command{Use: "repair-encoding", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		state := invocationFromCommand(cmd)
+		rt := repaircmd.Runtime{Store: a.store, Config: state.cfg, Logger: state.logger, RebuildLocked: rebuildLockedCache}
+		return rt.RepairEncoding(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+	}}
+	return a.runMaintenance(ctx, command, []string{}, func(stream, data string) error {
 		if emit == nil {
 			return nil
 		}
@@ -2397,30 +2403,8 @@ func (a *storeAPIAdapter) RunCLICommand(
 	ctx context.Context,
 	req api.CLIRunRequest,
 	emit func(api.CLIRunEvent) error,
-) error {
-	ctx = a.invocationContext(ctx)
-	return a.runCLICommandWithRunner(ctx, req, emit, a.runChild)
-}
-
-func (a *storeAPIAdapter) runChild(ctx context.Context, args []string, env map[string]string, cwd string, emit func(string, string) error) error {
-	defer a.store.ReloadSQLitePlannerStatistics(ctx)
-	return runDaemonCLISubprocessStreamWithEnv(ctx, args, env, cwd, emit)
-}
-
-type cliCommandSubprocessRunner func(
-	context.Context,
-	[]string,
-	map[string]string,
-	string,
-	func(stream, data string) error,
-) error
-
-func (a *storeAPIAdapter) runCLICommandWithRunner(
-	ctx context.Context,
-	req api.CLIRunRequest,
-	emit func(api.CLIRunEvent) error,
-	run cliCommandSubprocessRunner,
 ) (runErr error) {
+	ctx = a.invocationContext(ctx)
 	if api.IsCLIRunEmbeddingsBuild(req.Args) {
 		return a.runCLIEmbeddingsBuild(ctx, req, emit)
 	}
@@ -2449,7 +2433,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(force, skip))
 		}()
 	}
-	emitSubprocess := func(stream, data string) error {
+	emitStream := func(stream, data string) error {
 		if emit == nil {
 			return nil
 		}
@@ -2459,14 +2443,19 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return a.runCLIMessageSend(ctx, req, emit)
 	}
 	if command, args := a.maintenanceCommand(req); command != nil {
-		return a.runMaintenance(ctx, command, args, emitSubprocess)
+		return a.runMaintenance(ctx, command, args, emitStream)
 	}
 	if command := a.newDaemonChatSyncCmd(req.Args, req.Cwd); command != nil {
-		return a.runDaemonChatSync(ctx, command, req.Args, emitSubprocess)
+		return a.runDaemonChatSync(ctx, command, req.Args, emitStream)
 	}
 	runCommand := func(ctx context.Context) error {
 		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
+		}
+		if len(req.Args) > 0 && req.Args[0] == removeAccountCommandName {
+			command := newRemoveAccountCmd()
+			command.RunE = removeAccountOperation{store: a.store, rebuild: rebuildLockedCache}.run
+			return a.runMaintenance(ctx, command, req.Args[1:], emitStream)
 		}
 		if command := newSourceCommand(req.Args); command != nil {
 			return a.runSourceCommand(ctx, command, req, emit)
@@ -2474,10 +2463,14 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		args := req.Args
 		if len(args) > 0 {
 			if command := a.meetingCommand(args[0], req.Env); command != nil {
-				return a.runMeetingCommand(ctx, command, args[1:], emitSubprocess)
+				return a.runMeetingCommand(ctx, command, args[1:], emitStream)
 			}
 		}
-		return run(ctx, args, req.Env, req.Cwd, emitSubprocess)
+		if len(args) >= 2 && args[0] == "backup" && args[1] == "create" {
+			defer a.store.ReloadSQLitePlannerStatistics(ctx)
+			return runBackupScanner(ctx, args[2:], req.Cwd, emitStream)
+		}
+		return errors.New("unsupported daemon command")
 	}
 	if len(req.Args) > 0 && req.Args[0] == "repack-attachments" {
 		if !repackAttachmentsParentArgsAllowed(req.Args[1:]) {

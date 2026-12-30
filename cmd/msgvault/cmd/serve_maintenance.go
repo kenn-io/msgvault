@@ -32,13 +32,16 @@ func (a *storeAPIAdapter) maintenanceCommand(req api.CLIRunRequest) (*cobra.Comm
 	}
 	args := req.Args[1:]
 	repairs := repaircmd.Commands{
+		Now:             time.Now,
 		CheckIdentifier: refuseBlankSelector("identifier"),
 		Local: func(cmd *cobra.Command) (repaircmd.Runtime, error) {
-			return repaircmd.Runtime{Store: a.store, Logger: loggerFromContext(cmd.Context()), Refresh: refreshMaintenanceCache}, nil
+			return repaircmd.Runtime{Store: a.store, Config: invocationFromCommand(cmd).cfg, Logger: loggerFromContext(cmd.Context()), Refresh: refreshMaintenanceCache, RebuildLocked: rebuildLockedCache}, nil
 		},
 	}
 	manifests := deletioncmd.Runtime{ManifestConfig: deletionRuntime.ManifestConfig, UsageError: usageErr}
 	switch req.Args[0] {
+	case "repair-dates":
+		return repairs.Dates(), args
 	case "gc":
 		return newGCCmd(a.store), args
 	case "deduplicate":
@@ -236,8 +239,16 @@ func refreshMaintenanceCache(ctx context.Context) error {
 	}
 	// Only the DuckDB build needs a separate process. Keep its progress
 	// on the request that performed the write.
+	return streamMaintenanceBuild(ctx, buildCacheModeAuto)
+}
+
+func rebuildLockedCache(ctx context.Context) error {
+	return streamMaintenanceBuild(ctx, buildCacheModeLocked)
+}
+
+func streamMaintenanceBuild(ctx context.Context, mode buildCacheMode) error {
 	cmd := invocationFromContext(ctx).command
-	err := streamMaintenanceCache(ctx, buildCacheModeAuto, func(event api.CLICacheBuildEvent) error {
+	err := streamMaintenanceCache(ctx, mode, func(event api.CLICacheBuildEvent) error {
 		out := cmd.OutOrStdout()
 		if event.Type == cliStreamStderr {
 			out = cmd.ErrOrStderr()

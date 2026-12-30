@@ -302,7 +302,7 @@ func githubPersonCreate(t *testing.T, cfg *config.Config, args ...string) (strin
 	t.Helper()
 
 	command := newPersonCreateCommand()
-	command.SetContext(testSourceContext(t, testInvocationContext(t.Context(), cfg, invocationOptions{})))
+	command.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	var out bytes.Buffer
 	command.SetOut(&out)
 	command.SetErr(&out)

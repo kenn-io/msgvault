@@ -1891,25 +1891,25 @@ func (s *Store) finishSyncWithCheckpoint(ctx context.Context, syncID int64, stat
 
 // GetActiveSync returns the most recent running sync for a source, if any.
 func (s *Store) GetActiveSync(sourceID int64) (*SyncRun, error) {
-	run, err := s.getActiveSync(sourceID)
+	return s.GetActiveSyncContext(context.Background(), sourceID)
+}
+
+func (s *Store) GetActiveSyncContext(ctx context.Context, sourceID int64) (*SyncRun, error) {
+	run, err := s.getActiveSyncContext(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
 	if s.readOnly {
 		return run, nil
 	}
-	recovered, err := s.recoverSyncSourceIfUnowned(context.Background(), sourceID)
+	recovered, err := s.recoverSyncSourceIfUnowned(ctx, sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("recover active sync for source %d: %w", sourceID, err)
 	}
 	if !recovered {
 		return run, nil
 	}
-	return s.getActiveSync(sourceID)
-}
-
-func (s *Store) getActiveSync(sourceID int64) (*SyncRun, error) {
-	return s.getActiveSyncContext(context.Background(), sourceID)
+	return s.getActiveSyncContext(ctx, sourceID)
 }
 
 // GetActiveSyncReadOnly returns a running sync without recovering abandoned runs.

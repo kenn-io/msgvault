@@ -356,11 +356,15 @@ func TestCLICommandQueuesProjectionOnlyAfterWrites(t *testing.T) {
 					runs++
 					return nil
 				}}))
-				adapter := &storeAPIAdapter{embeddingsScheduler: sched}
-				require.NoError(t, adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: []string{tc.command}}, nil,
-					func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-						return nil
-					}))
+				adapter := &storeAPIAdapter{embeddingsScheduler: sched, config: sourceTestConfig(t), store: testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))}
+				args := []string{tc.command}
+				if tc.command == "archive-remote-images" {
+					args = append(args, "--allow-tracking")
+					previous := buildCacheSubprocessForRun
+					t.Cleanup(func() { buildCacheSubprocessForRun = previous })
+					buildCacheSubprocessForRun = func(context.Context, bool) error { return nil }
+				}
+				require.NoError(t, adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, nil))
 				synctest.Wait()
 				assert.Equal(t, tc.want, runs)
 			})

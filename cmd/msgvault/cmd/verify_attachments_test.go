@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -47,12 +46,9 @@ func TestVerifyAttachmentsDaemonUsesSharedReaderWithoutChildOrMaintenance(t *tes
 	require.False(f.Maintenance.VerificationPending())
 	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 	var stdout strings.Builder
-	err = adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: []string{"attachment", "verify", "--json"}}, func(event api.CLIRunEvent) error {
+	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"attachment", "verify", "--json"}}, func(event api.CLIRunEvent) error {
 		_, err := stdout.WriteString(event.Data)
 		require.NoError(err)
-		return nil
-	}, func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-		require.FailNow("diagnostic must run with shared daemon reader")
 		return nil
 	})
 	require.NoError(err)
@@ -71,7 +67,7 @@ func TestVerifyAttachmentsDaemonUsesSharedReaderWithoutChildOrMaintenance(t *tes
 	assert.False(f.Maintenance.VerificationPending())
 	// Transport/write failures must be returned rather than becoming success.
 	failure := errors.New("output rejected")
-	err = adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: []string{"attachment", "verify", "--json"}}, func(api.CLIRunEvent) error { return failure }, nil)
+	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"attachment", "verify", "--json"}}, func(api.CLIRunEvent) error { return failure })
 	require.ErrorIs(err, failure)
 }
 

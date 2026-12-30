@@ -56,7 +56,7 @@ func runChildCommandForTest(ctx context.Context, child *exec.Cmd) (stdout, stder
 		return "", "", err
 	}
 	// The child checks that these name its parent process.
-	for _, name := range []string{daemonCLISubprocessEnv, buildCacheDaemonSubprocessEnv} {
+	for _, name := range []string{backupScannerEnv, buildCacheDaemonSubprocessEnv} {
 		if os.Getenv(name) == strconv.Itoa(os.Getpid()) {
 			if err := os.Setenv(name, strconv.Itoa(os.Getppid())); err != nil {
 				return "", "", err

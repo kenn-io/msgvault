@@ -153,9 +153,24 @@ func TestRevokeMatrixCredentialsPreservesCredentialsUntilLogoutSucceeds(t *testi
 	})
 }
 
+var buildCacheAfterRemoval = cachebuild.BuildLocked
+
 func newRemoveAccountLocalTestCmd() *cobra.Command {
 	cmd := newRemoveAccountCmd()
-	cmd.RunE = runRemoveAccountLocal
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		state := invocationFromCommand(cmd)
+		st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		op := removeAccountOperation{store: st, rebuild: func(ctx context.Context) error {
+			cfg := state.cfg
+			_, err := buildCacheAfterRemoval(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true, false, cachebuild.AnalyticsBuilderOverrides(cfg.Analytics))
+			return err
+		}}
+		return op.run(cmd, args)
+	}
 	return cmd
 }
 
@@ -1395,7 +1410,7 @@ func TestRemoveAccountKeepsSharedMicrosoftToken(t *testing.T) {
 			}
 			_, _, err = st.RemoveSourceSerialized(t.Context(), removedID)
 			require.NoError(t, err)
-			used, err := microsoftMailTokenInUse(st, cfg, "user@example.com", path, false)
+			used, err := microsoftMailTokenInUse(t.Context(), st, cfg, "user@example.com", path, false)
 			require.NoError(t, err)
 			assert.Equal(t, shared, used)
 		})
@@ -1420,16 +1435,16 @@ func TestMicrosoftGraphTokenUseByRemainingSource(t *testing.T) {
 	src, err := st.GetOrCreateSource(sourceTypeMSMail, "USER@example.com")
 	require.NoError(t, err)
 	require.NoError(t, st.UpdateSourceOAuthApp(t.Context(), src.ID, sql.NullString{String: "second", Valid: true}))
-	used, err := microsoftMailTokenInUse(st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
+	used, err := microsoftMailTokenInUse(t.Context(), st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
 	require.NoError(t, err)
 	assert.True(t, used)
 	if errors.Is(caseErr, os.ErrNotExist) {
-		used, err = microsoftMailTokenInUse(st, cfg, "user@example.com", mgr.TokenPath("user@example.com"), true)
+		used, err = microsoftMailTokenInUse(t.Context(), st, cfg, "user@example.com", mgr.TokenPath("user@example.com"), true)
 		require.NoError(t, err)
 		assert.False(t, used)
 	}
 	cfg.Microsoft.Apps["second"] = config.MicrosoftApp{ClientID: "client-b"}
-	used, err = microsoftMailTokenInUse(st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
+	used, err = microsoftMailTokenInUse(t.Context(), st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
 	require.NoError(t, err)
 	assert.False(t, used)
 	_, otherDir, err := microsoftMailApp(cfg, "second")
@@ -1437,7 +1452,7 @@ func TestMicrosoftGraphTokenUseByRemainingSource(t *testing.T) {
 	require.NoError(t, os.MkdirAll(otherDir, 0o700))
 	otherPath := microsoft.NewGraphMailManager("", "", "", otherDir, nil).TokenPath("USER@example.com")
 	require.NoError(t, os.Link(mgr.TokenPath("USER@example.com"), otherPath))
-	used, err = microsoftMailTokenInUse(st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
+	used, err = microsoftMailTokenInUse(t.Context(), st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
 	require.NoError(t, err)
 	assert.True(t, used)
 }
@@ -2009,7 +2024,7 @@ func TestRemoveMicrosoftMailTokensPreservesRemainingSource(t *testing.T) {
 	_, _, err = st.RemoveSourceSerialized(t.Context(), removed.ID)
 	require.NoError(t, err)
 	removed.OAuthApp = sql.NullString{String: "work", Valid: true}
-	require.NoError(t, removeMicrosoftMailTokens(st, cfg, testDiscardLogger(), removed, "user@example.com", false))
+	require.NoError(t, removeMicrosoftMailTokens(t.Context(), st, cfg, testDiscardLogger(), removed, "user@example.com", false))
 	_, err = os.Stat(defaultPath)
 	require.NoError(t, err)
 	_, err = os.Stat(namedPath)

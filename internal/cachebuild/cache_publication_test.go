@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -246,7 +247,7 @@ func TestCacheLocksAllowReadersDuringStagingAndMaintenanceWhileExcludingBuilders
 	})
 	requirements.NoError(err)
 	requirements.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
-	unlockCache, err := LockCacheAndInvalidateSyncState(testutil.NewSQLiteTestStore(t), analyticsDir)
+	unlockCache, err := LockCacheAndInvalidateSyncState(t.Context(), testutil.NewSQLiteTestStore(t), analyticsDir, io.Discard)
 	requirements.NoError(err, "destructive maintenance locks")
 	defer func() { requirements.NoError(unlockCache()) }()
 	release, err = cachepub.AcquireCacheReadLock(readCtx, analyticsDir)

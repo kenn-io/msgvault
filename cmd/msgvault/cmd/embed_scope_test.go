@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/clitest"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -266,4 +267,8 @@ func TestResolveEmbedScopeSourceIDs_ConfiguredNumericIDFails(t *testing.T) {
 	err := resolveEmbedScopeSourceIDs(t.Context(), f.Store, invocationFromContext(testCtx))
 	require.Error(err, "durable account configuration must not accept source IDs")
 	assert.Nil(t, cfg.Vector.Embed.Scope.SourceIDs)
+}
+
+func resolveEmbedScopeSourceIDs(ctx context.Context, s *store.Store, state *invocation) error {
+	return resolveEmbedScopeSourceIDsFor(ctx, s, state, embedAccounts, embedCollections)
 }

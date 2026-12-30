@@ -99,7 +99,7 @@ func TestPersonTiersUseTheLoadedConfig(t *testing.T) {
 		cfg, err := config.Load(path, home)
 		require.NoError(err)
 		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-		stdout, stderr, err := executePersonTiersCommandContext(testSourceContext(t, ctx), personTierRuntime(), "preview", "--json")
+		stdout, stderr, err := executePersonTiersCommandContext(testSourceContext(ctx, t), personTierRuntime(), "preview", "--json")
 		require.NoError(err)
 		var out store.PersonTierPreview
 		require.NoError(json.Unmarshal([]byte(stdout), &out))
@@ -123,7 +123,7 @@ func TestPersonTiersUseTheLoadedConfig(t *testing.T) {
 	lenient, err := config.LoadClientConfigFile(snapshot, home)
 	require.NoError(err)
 	ctx := testInvocationContext(t.Context(), lenient, invocationOptions{})
-	_, _, err = executePersonTiersCommandContext(testSourceContext(t, ctx), personTierRuntime(), "preview", "--json")
+	_, _, err = executePersonTiersCommandContext(testSourceContext(ctx, t), personTierRuntime(), "preview", "--json")
 	require.ErrorIs(err, persontiers.ErrInvalidConfig)
 	assert.ErrorContains(err, "min_active_days_lng")
 }

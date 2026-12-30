@@ -51,9 +51,6 @@ func TestMain(m *testing.M) {
 	if os.Getenv("GO_HELPER_MODE") == "mail-checkpoint" {
 		TestHelperProcess(nil)
 	}
-	if os.Getenv("MSGVAULT_TEST_PLANNER_DB") != "" {
-		runPlannerRefreshChild()
-	}
 	// Commands open throwaway databases with production durability.
 	sqliteutil.SkipDiskSyncForTests()
 	duckdbutil.SkipExtensionSignaturesForTest()

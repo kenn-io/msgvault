@@ -28,7 +28,6 @@ func TestRepairDatesAlwaysProxiesThroughDaemonCLIRunner(t *testing.T) {
 		`{"type":"complete"}`,
 	)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
 	cmd := archiveRepairs().Dates()
@@ -53,7 +52,6 @@ func TestRepairLabelsCommandRoutesThroughDaemonCLIRunner(t *testing.T) {
 		`{"type":"complete"}`,
 	)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	cmd := archiveRepairs().Labels()
 	checkRepairRegistration(t, cmd)
@@ -77,7 +75,6 @@ func TestRepairListIDsCommandRoutesThroughDaemonCLIRunner(t *testing.T) {
 		`{"type":"complete"}`,
 	)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	cmd := archiveRepairs().ListIDs()
 	checkRepairRegistration(t, cmd)
@@ -99,7 +96,6 @@ func TestRepairSendersAlwaysProxiesThroughDaemonCLIRunner(t *testing.T) {
 		`{"type":"complete"}`,
 	)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
 	cmd := archiveRepairs().Senders()
@@ -125,7 +121,6 @@ func TestRepairAttachmentRolesCommandRoutesThroughDaemonCLIRunner(t *testing.T) 
 		`{"type":"complete"}`,
 	)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	cmd := archiveRepairs().AttachmentRoles()
 	checkRepairRegistration(t, cmd)

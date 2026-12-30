@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/mattn/go-sqlite3"
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/rederive"
+	"go.kenn.io/msgvault/internal/repaircmd"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -788,9 +789,8 @@ func TestRepairEncodingReturnsCacheRefreshError(t *testing.T) {
 	cachebuild.BuildCacheBeforeMessagesExportHook = func() error { return sentinel }
 	t.Cleanup(func() { cachebuild.BuildCacheBeforeMessagesExportHook = nil })
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	err := runRepairEncodingLocal(cmd)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	err := testEncodingRepair(testCtx, st, cfg)
 	require.ErrorIs(err, sentinel)
 	require.ErrorContains(err, "encoding repair completed")
 	require.ErrorContains(err, "analytics cache refresh failed")
@@ -885,16 +885,7 @@ func TestRepairEncodingRebuildsCacheWithRegeneratedCalendarSnippet(t *testing.T)
 	require.NoError(err, "insert damaged calendar message")
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO message_bodies (message_id, body_text) VALUES (1, ?)`, canonicalBody)
 	require.NoError(err, "insert canonical calendar body")
-	require.NoError(st.Close(), "close fixture store")
-
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
-	require.NoError(runRepairEncodingLocal(cmd), "run local encoding repair")
-
-	st, err = store.Open(dbPath)
-	require.NoError(err, "reopen repaired store")
-	defer func() { assert.NoError(st.Close()) }()
+	require.NoError(testEncodingRepair(testCtx, st, cfg))
 	var stored string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE id = 1`).Scan(&stored),
 		"read repaired SQLite snippet")
@@ -1195,4 +1186,12 @@ func TestCacheRefresherShutdownWhileWaitingForBuilderLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	assert.NoError(t, refresher.Shutdown(ctx), "shutdown cancels a readiness check blocked behind another builder")
+}
+
+func testEncodingRepair(ctx context.Context, st *store.Store, cfg *config.Config) error {
+	rt := repaircmd.Runtime{Store: st, Config: cfg, Logger: testDiscardLogger(), RebuildLocked: func(ctx context.Context) error {
+		_, err := cachebuild.BuildLocked(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true, false, cachebuild.AnalyticsBuilderOverrides(cfg.Analytics))
+		return err
+	}}
+	return rt.RepairEncoding(ctx, io.Discard, io.Discard)
 }

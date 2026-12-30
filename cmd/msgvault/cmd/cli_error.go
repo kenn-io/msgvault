@@ -89,7 +89,7 @@ func ExitCode(err error) int {
 }
 
 func classifyCLIError(cmd *cobra.Command, err error) *cliError {
-	return classifyCommandError(cmd, err, isDaemonCLISubprocess())
+	return classifyCommandError(cmd, err, isBackupScanner())
 }
 
 func classifyCommandError(cmd *cobra.Command, err error, inDaemon bool) *cliError {

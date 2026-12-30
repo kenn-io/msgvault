@@ -1055,7 +1055,6 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		{name: "inline false probe", args: []string{"sync-inline", "--probe=false"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "forced inside interval", args: []string{"sync-inline", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "default when due", args: []string{"sync-inline"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "archiving remote images skips refresh", args: []string{"archive-remote-images"}},
 		{name: "shutdown skips forced refresh", args: []string{"sync-inline", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1080,9 +1079,8 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 			adapter := &storeAPIAdapter{store: s, config: c, cacheJobs: jobs}
 			// A sync runs in the daemon. It fails here without an account, and a
 			// failed sync still refreshes the cache for what it stored.
-			child := test.args[0] == "archive-remote-images"
-			reported, childRan := false, false
-			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: test.args},
+			reported := false
+			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: test.args},
 				func(api.CLIRunEvent) error {
 					reported = true
 					assert.False(jobs.Active(), "cache work starts after the sync returns")
@@ -1091,17 +1089,9 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 					}
 					return nil
 				},
-				func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-					childRan = true
-					return nil
-				})
-			if child {
-				require.NoError(err)
-			} else {
-				require.ErrorContains(err, "no Inline accounts configured")
-			}
-			assert.Equal(!child, reported)
-			assert.Equal(child, childRan)
+			)
+			require.ErrorContains(err, "no Inline accounts configured")
+			assert.True(reported)
 			assert.Equal(test.wantQueued, jobs.Active())
 			if test.wantQueued {
 				select {
@@ -1195,76 +1185,6 @@ func TestStoreAPIAdapterServesSourceStatus(t *testing.T) {
 	assert.Equal(store.SyncStatusCompleted, got.LastSuccessfulSync.Status, "LastSuccessfulSync.Status")
 }
 
-func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *testing.T) {
-	tests := []struct {
-		name           string
-		args           []string
-		predecessorErr error
-		wantPending    bool
-	}{
-		{
-			name:        "allowlisted success",
-			args:        []string{"archive-remote-images"},
-			wantPending: true,
-		},
-		{
-			name: "unrelated success",
-			args: []string{"remove-account", "alice@example.com"},
-		},
-		{
-			name:           "allowlisted failure",
-			args:           []string{"archive-remote-images"},
-			predecessorErr: errors.New("command subprocess failed"),
-			wantPending:    true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			f := packfixture.New(t, attachmentjobs.New, true)
-			hash := f.AddLoose([]byte("generic CLI attachment payload"))
-			adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
-			var events []api.CLIRunEvent
-			runnerCalls := 0
-
-			err := adapter.runCLICommandWithRunner(
-				t.Context(),
-				api.CLIRunRequest{Args: tt.args, Env: map[string]string{"TEST": "value"}, Cwd: "/tmp"},
-				func(event api.CLIRunEvent) error {
-					events = append(events, event)
-					return nil
-				},
-				func(
-					_ context.Context,
-					args []string,
-					env map[string]string,
-					cwd string,
-					_ func(string, string) error,
-				) error {
-					runnerCalls++
-					assert.Equal(tt.args, args)
-					assert.Equal(map[string]string{"TEST": "value"}, env)
-					assert.Equal("/tmp", cwd)
-					assert.Nil(f.PackedEntry(hash), "packing must follow subprocess success")
-					return tt.predecessorErr
-				},
-			)
-
-			if tt.predecessorErr != nil {
-				require.ErrorIs(err, tt.predecessorErr)
-			} else {
-				require.NoError(err)
-			}
-			assert.Equal(1, runnerCalls)
-			assert.Nil(f.PackedEntry(hash))
-			assert.Empty(events)
-			assert.Equal(tt.wantPending, f.Maintenance.PackPending())
-		})
-	}
-}
-
 func TestStoreAPIAdapterInterceptsExplicitRepackInDaemonParent(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1273,14 +1193,10 @@ func TestStoreAPIAdapterInterceptsExplicitRepackInDaemonParent(t *testing.T) {
 	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 	var events []api.CLIRunEvent
 
-	err := adapter.runCLICommandWithRunner(
+	err := adapter.RunCLICommand(
 		t.Context(), api.CLIRunRequest{Args: []string{"repack-attachments"}},
 		func(event api.CLIRunEvent) error {
 			events = append(events, event)
-			return nil
-		},
-		func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-			require.FailNow("explicit repack must never spawn a child process")
 			return nil
 		},
 	)
@@ -1298,13 +1214,9 @@ func TestStoreAPIAdapterRejectsExplicitRepackInLooseAttachmentMode(t *testing.T)
 	f := packfixture.New(t, attachmentjobs.New, false)
 	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 
-	err := adapter.runCLICommandWithRunner(
+	err := adapter.RunCLICommand(
 		t.Context(), api.CLIRunRequest{Args: []string{"repack-attachments"}},
 		nil,
-		func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-			require.FailNow(t, "disabled repack must never spawn a child process")
-			return nil
-		},
 	)
 
 	require.Error(t, err)
@@ -1318,15 +1230,11 @@ func TestStoreAPIAdapterExplicitRepackAcceptsLoggingPassthroughFlags(t *testing.
 	oldPackID := f.MakeZeroLivePack([]byte("explicit repack with root logging flags"))
 	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 
-	err := adapter.runCLICommandWithRunner(
+	err := adapter.RunCLICommand(
 		t.Context(), api.CLIRunRequest{Args: []string{
 			"repack-attachments", "--log-level=debug", "--log-sql",
 			"--log-sql-slow-ms=250", "--verbose",
 		}}, nil,
-		func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-			require.FailNow("explicit repack with root flags must still run in the daemon parent")
-			return nil
-		},
 	)
 
 	require.NoError(err)
@@ -1359,38 +1267,28 @@ func TestRepackAttachmentsParentArgsAllowed(t *testing.T) {
 
 func TestStoreAPIAdapterRepackAfterSuccessfulRemovalOnly(t *testing.T) {
 	tests := []struct {
-		name           string
-		args           []string
-		predecessorErr error
-		wantRemoved    bool
+		name        string
+		wantRemoved bool
 	}{
-		{name: "successful account removal", args: []string{"remove-account", "alice@example.com", "--yes"}, wantRemoved: true},
-		{name: "failed account removal", args: []string{"remove-account", "alice@example.com", "--yes"}, predecessorErr: errors.New("remove failed")},
+		{"existing account", true}, {"missing account", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
+			require, assert := require.New(t), assert.New(t)
 			f := packfixture.New(t, attachmentjobs.New, true)
 			oldPackID := f.MakeZeroLivePack([]byte("post removal dead bytes"))
-			adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
-			runnerCalls := 0
-
-			err := adapter.runCLICommandWithRunner(
-				t.Context(),
-				api.CLIRunRequest{Args: tt.args},
-				nil,
-				func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-					runnerCalls++
-					return tt.predecessorErr
-				},
-			)
-			if tt.predecessorErr != nil {
-				require.ErrorIs(err, tt.predecessorErr)
-			} else {
+			stubLockedCache(t)
+			adapter := &storeAPIAdapter{store: f.Store, config: lifecycleTestConfig(t.TempDir()), attachmentMaintenance: f.Maintenance}
+			if tt.wantRemoved {
+				_, err := f.Store.GetOrCreateSource("mbox", "account@example.com")
 				require.NoError(err)
 			}
-			assert.Equal(1, runnerCalls)
+			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"remove-account", "account@example.com", "--yes"}}, nil)
+			if tt.wantRemoved {
+				require.NoError(err)
+			} else {
+				require.Error(err)
+			}
 			has, hasErr := f.Store.HasPackRecordContext(t.Context(), oldPackID)
 			require.NoError(hasErr)
 			assert.Equal(!tt.wantRemoved, has)
@@ -1401,25 +1299,11 @@ func TestStoreAPIAdapterRepackAfterSuccessfulRemovalOnly(t *testing.T) {
 func TestStoreAPIAdapterPostRemovalRepackWarningPreservesSuccess(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	maintenance, _, catalog := packfixture.Failing(t, attachmentjobs.New)
-	adapter := &storeAPIAdapter{store: catalog, attachmentMaintenance: maintenance}
-	var events []api.CLIRunEvent
-
-	err := adapter.runCLICommandWithRunner(
-		t.Context(), api.CLIRunRequest{Args: []string{"remove-account", "alice@example.com", "--yes"}},
-		func(event api.CLIRunEvent) error {
-			events = append(events, event)
-			return nil
-		},
-		func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-			return nil
-		},
-	)
-
+	maintenance, _, _ := packfixture.Failing(t, attachmentjobs.New)
+	var warning string
+	err := attachmentjobs.Remove(t.Context(), maintenance, func(context.Context) error { return nil }, func(message string) error { warning = message; return nil })
 	require.NoError(err)
-	require.Len(events, 1)
-	assert.Equal("stderr", events[0].Type)
-	assert.Contains(events[0].Data, "repack-attachments")
+	assert.Contains(warning, "repack-attachments")
 }
 
 func TestStoreAPIAdapterPostRemovalRepackCancellationPreservesSuccess(t *testing.T) {
@@ -1427,22 +1311,10 @@ func TestStoreAPIAdapterPostRemovalRepackCancellationPreservesSuccess(t *testing
 	assert := assert.New(t)
 	f := packfixture.New(t, attachmentjobs.New, true)
 	oldPackID := f.MakeZeroLivePack([]byte("canceled post-removal repack remains retryable"))
-	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 	ctx, cancel := context.WithCancel(t.Context())
-	var events []api.CLIRunEvent
-
-	err := adapter.runCLICommandWithRunner(
-		ctx, api.CLIRunRequest{Args: []string{"remove-account", "alice@example.com", "--yes"}},
-		func(event api.CLIRunEvent) error {
-			events = append(events, event)
-			return nil
-		},
-		func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-			cancel()
-			return nil
-		},
-	)
-
+	defer cancel()
+	var events []string
+	err := attachmentjobs.Remove(ctx, f.Maintenance, func(context.Context) error { cancel(); return nil }, func(w string) error { events = append(events, w); return nil })
 	require.NoError(err, "maintenance cancellation cannot erase committed removal success")
 	assert.Empty(events, "cancellation is informational, not a streamed warning")
 	has, err := f.Store.HasPackRecordContext(t.Context(), oldPackID)
@@ -1460,12 +1332,8 @@ func TestStoreAPIAdapterExplicitRepackCancellationFailsFast(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := adapter.runCLICommandWithRunner(
+	err := adapter.RunCLICommand(
 		ctx, api.CLIRunRequest{Args: []string{"repack-attachments"}}, nil,
-		func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-			require.FailNow("explicit repack must never spawn a child process")
-			return nil
-		},
 	)
 
 	require.ErrorIs(err, context.Canceled)

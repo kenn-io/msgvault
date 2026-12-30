@@ -13,7 +13,7 @@ import (
 )
 
 func TestDaemonBuildCacheChildUsesQuietConsolePolicy(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, "")
+
 	t.Setenv(buildCacheDaemonSubprocessEnv, strconv.Itoa(os.Getppid()))
 	assert.True(t, isDaemonConsoleSubprocess())
 }

@@ -280,49 +280,6 @@ func TestDeduplicateFailsFastWhenArchiveOwned(t *testing.T) {
 	assert.Contains(err.Error(), "cannot start", "explains daemon autostart is blocked")
 }
 
-func TestEmbeddingsRetireFailsFastWhenArchiveOwned(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(
-		t)
-
-	dataDir := t.TempDir()
-	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(dataDir))
-
-	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
-	require.NoError(
-		err, "acquire owner lock")
-
-	t.Cleanup(func() { _ = owner.Close() })
-
-	cmd := &cobra.Command{Use: "retire"}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
-	err = runEmbeddingsRetire(cmd, []string{"1"})
-	require.Error(err, "embeddings retire must fail while the archive is owned")
-	assert.Contains(err.Error(), "owned", "actionable ownership error")
-	assert.Contains(err.Error(), "msgvault daemon stop", "points at the remedy")
-}
-
-func TestEmbeddingsPruneFailsFastWhenArchiveOwned(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	dataDir := t.TempDir()
-	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(dataDir))
-
-	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
-	require.NoError(err, "acquire owner lock")
-	t.Cleanup(func() { _ = owner.Close() })
-
-	cmd := &cobra.Command{Use: "prune"}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
-	err = runEmbeddingsPrune(cmd, nil)
-	require.Error(err, "embeddings prune must fail while the archive is owned")
-	assert.Contains(err.Error(), "owned", "actionable ownership error")
-	assert.Contains(err.Error(), "msgvault daemon stop", "points at the remedy")
-}
-
 func TestEmbeddingsListReadsMetadataWhenArchiveOwned(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(
@@ -438,20 +395,6 @@ func TestBuildCacheDaemonChildBypassesArchiveOwnershipLock(t *testing.T) {
 	t.Setenv(buildCacheDaemonSubprocessEnv, strconv.Itoa(os.Getppid()))
 	release, err := acquireBuildCacheWriteLock(t.Context(), testCfg, &invocation{cfg: testCfg, logger: testDiscardLogger()})
 	require.NoError(t, err, "daemon-owned build-cache child should not reacquire the daemon lock")
-	release()
-}
-
-func TestDaemonCLIChildBypassesArchiveOwnershipLock(t *testing.T) {
-	dataDir := t.TempDir()
-	testCfg := lifecycleTestConfig(dataDir)
-
-	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
-	require.NoError(t, err, "acquire daemon owner lock")
-	t.Cleanup(func() { _ = owner.Close() })
-
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	release, err := acquireDirectSQLiteWriteLock(t.Context(), testCfg, &invocation{cfg: testCfg, logger: testDiscardLogger()})
-	require.NoError(t, err, "daemon-owned CLI child should not reacquire the daemon lock")
 	release()
 }
 

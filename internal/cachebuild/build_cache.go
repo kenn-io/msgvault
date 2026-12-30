@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -132,18 +133,18 @@ func invalidateSyncStateFile(stateFile string) error {
 // and rebuild; no policy or cache lock spans a Store mutation, which may itself
 // require the exclusive policy fence. A destructive mutation must not proceed
 // when invalidation or unlocking fails.
-func LockCacheAndInvalidateSyncState(s *store.Store, analyticsDir string) (func() error, error) {
-	builderLock, err := AcquireCacheBuildLock(context.Background(), analyticsDir)
+func LockCacheAndInvalidateSyncState(ctx context.Context, s *store.Store, analyticsDir string, out io.Writer) (func() error, error) {
+	builderLock, err := acquireCacheBuildLock(ctx, analyticsDir, out)
 	if err != nil {
 		return nil, fmt.Errorf("serialize against cache builders: %w", err)
 	}
-	releasePolicy, err := s.AcquireSQLiteConversationPolicyFence(context.Background(), store.ConversationPolicyShared)
+	releasePolicy, err := s.AcquireSQLiteConversationPolicyFence(ctx, store.ConversationPolicyShared)
 	if err != nil {
 		_ = builderLock.Unlock()
 		return nil, err
 	}
 	defer releasePolicy()
-	if err := InvalidateCacheWithPublicationLock(context.Background(), analyticsDir, func(*flock.Flock) error {
+	if err := InvalidateCacheWithPublicationLock(ctx, analyticsDir, func(*flock.Flock) error {
 		return invalidateSyncStateFile(cachepub.CacheStatePath(analyticsDir))
 	}); err != nil {
 		return nil, errors.Join(err, WrapError(builderLock.Unlock(), "unlock cache builder lock"))
@@ -749,6 +750,9 @@ func buildCacheWithOptions(
 // by this lock — they keep querying the committed generation until the
 // publication step briefly takes the reader-coordination lock.
 func AcquireCacheBuildLock(ctx context.Context, analyticsDir string) (*flock.Flock, error) {
+	return acquireCacheBuildLock(ctx, analyticsDir, os.Stdout)
+}
+func acquireCacheBuildLock(ctx context.Context, analyticsDir string, out io.Writer) (*flock.Flock, error) {
 	buildLock, err := CacheBuilderFileLock(analyticsDir)
 	if err != nil {
 		return nil, err
@@ -756,7 +760,7 @@ func AcquireCacheBuildLock(ctx context.Context, analyticsDir string) (*flock.Flo
 	if locked, err := buildLock.TryLock(); err != nil {
 		return nil, fmt.Errorf("acquire cache build lock: %w", err)
 	} else if !locked {
-		fmt.Println("Waiting for another msgvault process to finish a cache build...")
+		fmt.Fprintln(out, "Waiting for another msgvault process to finish a cache build...")
 		if _, err := buildLock.TryLockContext(ctx, BuilderLockPollInterval); err != nil {
 			return nil, fmt.Errorf("acquire cache build lock: %w", err)
 		}

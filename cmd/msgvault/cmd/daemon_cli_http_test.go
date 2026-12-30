@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,11 +21,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importcmd"
 )
-
-func markDaemonCLISubprocessForTest(t *testing.T) {
-	t.Helper()
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-}
 
 type daemonCLIRunTestRequest struct {
 	Args []string          `json:"args"`
@@ -608,7 +602,7 @@ func TestDaemonMailImportInterruptedDuringStartup(t *testing.T) {
 }
 
 func TestLocalFileImportsRejectConfiguredRemote(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, "")
+
 	server, requests := newDaemonCLIRunnerTestServer(t, nil)
 	ctx := configureRemoteDaemonForTest(t, server.URL)
 	sms, whatsApp := newImportSynctechSMSCmd(forwardImport), newImportWhatsAppCmd(forwardImport)

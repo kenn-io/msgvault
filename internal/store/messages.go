@@ -8604,7 +8604,11 @@ var errRawNeedsAttributionLock = errors.New("raw write replaces MIME and needs t
 // (or vice versa) is preserved. Call this before removing the source so the cascade
 // has not run yet.
 func (s *Store) AttachmentPathsUniqueToSource(sourceID int64) ([]string, error) {
-	rows, err := s.db.Query(`
+	return s.AttachmentPathsUniqueToSourceContext(context.Background(), sourceID)
+}
+
+func (s *Store) AttachmentPathsUniqueToSourceContext(ctx context.Context, sourceID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
 		WITH source_blob_paths(blob_hash, blob_path) AS (
 		    SELECT a.content_hash, a.storage_path
 		    FROM attachments a

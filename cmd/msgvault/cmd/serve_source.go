@@ -30,6 +30,8 @@ func newSourceCommand(args []string) *cobra.Command {
 		return nil
 	}
 	switch args[0] {
+	case embeddingsCommandName:
+		return newEmbeddingsManagementCmd()
 	case "person":
 		person := &cobra.Command{Use: "person"}
 		person.AddCommand(newPersonCreateCommand(), newPersonSweepCommand(defaultPersonSweepCommandDeps()), personTierRuntime().Tiers(), enrichmentcmd.NewCommand(personEnrichmentRuntime()), newPersonProviderCommand(defaultPersonProviderCommandDeps()))
@@ -245,9 +247,16 @@ func (a *storeAPIAdapter) runSourceCommand(ctx context.Context, command *cobra.C
 	}
 	defer a.store.ReloadSQLitePlannerStatistics(ctx)
 	var root *cobra.Command
+	var streamErr error
+	send := func(event api.CLIRunEvent) error {
+		if emit != nil {
+			streamErr = emit(event)
+		}
+		return streamErr
+	}
 	err := func() (err error) {
 		defer func() { syncerr.Recovered(recover(), &err) }()
-		return runManagedCLI(ctx, req, emit, func(tree *cobra.Command) {
+		return runManagedCLI(ctx, req, send, func(tree *cobra.Command) {
 			root = tree
 			root.AddCommand(command)
 			root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
@@ -259,11 +268,16 @@ func (a *storeAPIAdapter) runSourceCommand(ctx context.Context, command *cobra.C
 			silenceUsageInRunE(root)
 		})
 	}()
+	if streamErr != nil {
+		return streamErr
+	}
 	if err == nil || emit == nil {
 		return err
 	}
-	if found, _, findErr := root.Find(req.Args); findErr == nil {
-		command = found
+	if root != nil {
+		if found, _, findErr := root.Find(req.Args); findErr == nil {
+			command = found
+		}
 	}
 	if command.SilenceErrors {
 		return errors.New(cliSubprocessExitSentinel)
@@ -296,6 +310,7 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, req api.CLIRu
 	cfg.Vector = a.publishedConfig(cmd.Context()).Vector
 	state := newInvocationWithLogger(a.logger)
 	state.cfg, state.options, state.command = &cfg, a.options, cmd
+	state.archive = a.store
 	// The caller's logging flags replace the daemon's.
 	flags := cmd.Flags()
 	if flags.Changed("log-level") {

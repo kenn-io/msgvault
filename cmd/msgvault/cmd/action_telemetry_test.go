@@ -141,14 +141,10 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 					case "sync-omi":
 						w.Header().Set("Content-Type", "application/x-ndjson")
 						_, _ = fmt.Fprintln(w, `{"type":"stdout","data":"Omi sync output"}`)
-						var waitErr error
 						if outcome.paused {
-							waitErr = helperProcessCommand(r.Context(), "paused").Run()
+							_, _ = fmt.Fprintln(w, `{"type":"outcome","data":"paused"}`)
 						}
-						assert.NoError(classifyDaemonCLIWaitErr(waitErr, []string{"sync-omi"}, func(stream, data string) error {
-							return json.MarshalWrite(w, map[string]string{"type": stream, "data": data})
-						}))
-						_, _ = fmt.Fprintln(w, "\n"+`{"type":"complete"}`)
+						_, _ = fmt.Fprintln(w, `{"type":"complete"}`)
 					case "sync", "sync-slack", "muesli-hook":
 						w.Header().Set("Content-Type", "application/x-ndjson")
 						_, _ = w.Write([]byte("{\"type\":\"complete\"}\n"))
@@ -313,13 +309,13 @@ func TestCLIActionSenderSuppressesNonInteractiveCalls(t *testing.T) {
 		{name: "stderr", stream: "stderr", want: true},
 		{name: "Codex", stream: "stdout", env: "CODEX_THREAD_ID"},
 		{name: "Claude Code", stream: "stdout", env: "CLAUDECODE"},
-		{name: "daemon subprocess", stream: "stdout", env: daemonCLISubprocessEnv},
+		{name: "daemon subprocess", stream: "stdout", env: backupScannerEnv},
 		{name: "delegated agent", stream: "stdout", agent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CODEX_THREAD_ID", "")
 			t.Setenv("CLAUDECODE", "")
-			t.Setenv(daemonCLISubprocessEnv, "")
+
 			if tc.env != "" {
 				t.Setenv(tc.env, strconv.Itoa(os.Getppid()))
 			}

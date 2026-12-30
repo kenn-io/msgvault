@@ -108,11 +108,8 @@ func countEmbeddingCoverage(
 	if state == nil || state.cfg == nil {
 		return vector.EmbeddingCoverage{}, errors.New("configuration is unavailable")
 	}
-	s, err := store.OpenReadOnlyContext(ctx, state.cfg.DatabaseDSN())
-	if err != nil {
-		return vector.EmbeddingCoverage{}, fmt.Errorf("open main db for coverage: %w", err)
-	}
-	defer func() { _ = s.Close() }()
+	s := state.archive
+	var err error
 	var coverage vector.EmbeddingCoverage
 	coverage.Live, coverage.Stamped, err = s.ScanEmbeddingCoverage(ctx, int64(gen), store.EmbeddingCoverageScan{
 		MessageTypes: scope.MessageTypes,
@@ -131,27 +128,6 @@ func countEmbeddingCoverage(
 		return vector.EmbeddingCoverage{}, err
 	}
 	return coverage, nil
-}
-
-// ensureMainSchema opens the main DB and runs InitSchema so that an
-// upgraded SQLite archive (whose messages table predates the embed_gen
-// column) gets the column added before any management command reads
-// embed_gen via CoverageCounts. Mirrors the serve.go / runEmbed pattern.
-// Cheap and idempotent on an already-current schema; harmless on PG.
-func ensureMainSchema(ctx context.Context, state *invocation) error {
-	state = invocationState(ctx, state)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	s, err := store.OpenContext(ctx, state.cfg.DatabaseDSN())
-	if err != nil {
-		return fmt.Errorf("open main db: %w", err)
-	}
-	defer func() { _ = s.Close() }()
-	if err := s.InitSchemaContext(ctx); err != nil {
-		return fmt.Errorf("init schema: %w", err)
-	}
-	return nil
 }
 
 func runEmbeddingsList(cmd *cobra.Command, _ []string) (resultErr error) {
@@ -197,12 +173,7 @@ func runEmbeddingsList(cmd *cobra.Command, _ []string) (resultErr error) {
 	}
 	sqliteAcceleratorOnly := !store.IsPostgresURL(cfg.DatabaseDSN()) && sqlitevec.Available()
 	if needCoverage {
-		reader, err := store.OpenReadOnlyContext(cmd.Context(), cfg.DatabaseDSN())
-		if err != nil {
-			return err
-		}
-		applied, err := reader.IsMigrationAppliedContext(cmd.Context(), vector.EmbedGenBackfillMigration, 1)
-		_ = reader.Close()
+		applied, err := state.archive.IsMigrationAppliedContext(cmd.Context(), vector.EmbedGenBackfillMigration, 1)
 		if err != nil {
 			return err
 		}
@@ -265,7 +236,7 @@ func formatAcceleratorError(message string) string {
 }
 
 func runEmbeddingsPruneCommand(cmd *cobra.Command, args []string) error {
-	if !isDaemonCLISubprocess() {
+	if !inDaemon(cmd.Context()) {
 		return runDaemonCLICommandHTTPFromCobra(cmd, args)
 	}
 	return runEmbeddingsPrune(cmd, args)
@@ -276,16 +247,7 @@ func runEmbeddingsPrune(cmd *cobra.Command, _ []string) error {
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
-	release, err := acquireDirectSQLiteWriteLock(cmd.Context(), cfg, state)
-	if err != nil {
-		return err
-	}
-	defer release()
 
-	if err := ensureMainSchema(cmd.Context(), state); err != nil {
-		return err
-	}
 	backend, closeBackend, err := openEmbeddingsBackend(cmd.Context())
 	if err != nil {
 		return err
@@ -319,17 +281,8 @@ func runEmbeddingsRetire(cmd *cobra.Command, args []string) error {
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
 	gen, err := parseGenerationID(args[0])
 	if err != nil {
-		return err
-	}
-	release, err := acquireDirectSQLiteWriteLock(cmd.Context(), cfg, state)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := ensureMainSchema(cmd.Context(), state); err != nil {
 		return err
 	}
 
@@ -349,12 +302,12 @@ func runEmbeddingsRetire(cmd *cobra.Command, args []string) error {
 		return nil
 	case vector.GenerationBuilding:
 	case vector.GenerationActive:
-		if !embeddingsRetireForceActive {
+		if !invocationBoolFlag(cmd.Flags(), "force-active") {
 			return errRetireActiveGeneration(gen)
 		}
 	}
 
-	if !embeddingsRetireYes {
+	if !invocationBoolFlag(cmd.Flags(), "yes") {
 		prompt := fmt.Sprintf("Retire generation %d (%s)? ", gen, row.Fingerprint)
 		if !confirmEmbed(cmd, prompt) {
 			return errors.New("aborted")
@@ -376,7 +329,7 @@ func runEmbeddingsRetire(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer closeBackend()
-	if err := backend.RetireGeneration(cmd.Context(), gen, embeddingsRetireForceActive); err != nil {
+	if err := backend.RetireGeneration(cmd.Context(), gen, invocationBoolFlag(cmd.Flags(), "force-active")); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Generation %d retired.\n", gen)
@@ -384,8 +337,8 @@ func runEmbeddingsRetire(cmd *cobra.Command, args []string) error {
 }
 
 func runEmbeddingsRetireCommand(cmd *cobra.Command, args []string) error {
-	if !isDaemonCLISubprocess() {
-		return runEmbeddingsConfirmedHTTP(cmd, args, cliEmbeddingsOperationRetire, embeddingsRetireYes, embeddingsRetireForceActive)
+	if !inDaemon(cmd.Context()) {
+		return runEmbeddingsConfirmedHTTP(cmd, args, cliEmbeddingsOperationRetire, invocationBoolFlag(cmd.Flags(), "yes"), invocationBoolFlag(cmd.Flags(), "force-active"))
 	}
 	return runEmbeddingsRetire(cmd, args)
 }
@@ -418,14 +371,6 @@ func runEmbeddingsActivate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	release, err := acquireDirectSQLiteWriteLock(cmd.Context(), cfg, state)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := ensureMainSchema(cmd.Context(), state); err != nil {
-		return err
-	}
 	if err := ensureEmbedScopeResolved(cmd.Context(), state); err != nil {
 		return err
 	}
@@ -444,7 +389,7 @@ func runEmbeddingsActivate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("generation %d is %q, not %q", gen, row.State, vector.GenerationBuilding)
 	}
 	expected := cfg.Vector.GenerationFingerprint()
-	if row.Fingerprint != expected && !embeddingsActivateForce {
+	if row.Fingerprint != expected && !invocationBoolFlag(cmd.Flags(), "force") {
 		return fmt.Errorf("generation %d fingerprint=%q does not match config=%q; pass --force to activate anyway",
 			gen, row.Fingerprint, expected)
 	}
@@ -454,7 +399,7 @@ func runEmbeddingsActivate(cmd *cobra.Command, args []string) error {
 	// revalidation remains the stale-write/deletion safety boundary if source
 	// state changes after this convergence snapshot.
 	var contextualSequence *int64
-	if !embeddingsActivateForce {
+	if !invocationBoolFlag(cmd.Flags(), "force") {
 		state, err := configuredConvergenceState(cmd.Context(), cfg.Vector, gen)
 		if err != nil {
 			return err
@@ -471,7 +416,7 @@ func runEmbeddingsActivate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !embeddingsActivateYes {
+	if !invocationBoolFlag(cmd.Flags(), "yes") {
 		prompt := fmt.Sprintf("Activate generation %d (%s)", gen, row.Fingerprint)
 		if hasActive {
 			prompt += fmt.Sprintf(" and retire active generation %d (%s)", active.ID, active.Fingerprint)
@@ -502,7 +447,7 @@ func runEmbeddingsActivate(cmd *cobra.Command, args []string) error {
 		}
 		err = activator.ActivateGenerationIfConverged(cmd.Context(), gen, *contextualSequence)
 	} else {
-		err = backend.ActivateGeneration(cmd.Context(), gen, embeddingsActivateForce)
+		err = backend.ActivateGeneration(cmd.Context(), gen, invocationBoolFlag(cmd.Flags(), "force"))
 	}
 	if err != nil {
 		return err
@@ -512,8 +457,8 @@ func runEmbeddingsActivate(cmd *cobra.Command, args []string) error {
 }
 
 func runEmbeddingsActivateCommand(cmd *cobra.Command, args []string) error {
-	if !isDaemonCLISubprocess() {
-		return runEmbeddingsConfirmedHTTP(cmd, args, cliEmbeddingsOperationActivate, embeddingsActivateYes, embeddingsActivateForce)
+	if !inDaemon(cmd.Context()) {
+		return runEmbeddingsConfirmedHTTP(cmd, args, cliEmbeddingsOperationActivate, invocationBoolFlag(cmd.Flags(), "yes"), invocationBoolFlag(cmd.Flags(), "force"))
 	}
 	return runEmbeddingsActivate(cmd, args)
 }
@@ -567,9 +512,6 @@ func planCLIEmbeddingsRetire(
 	gen vector.GenerationID,
 	forceActive bool,
 ) (api.CLIEmbeddingsPlanResponse, error) {
-	if err := ensureMainSchema(ctx, invocationFromContext(ctx)); err != nil {
-		return api.CLIEmbeddingsPlanResponse{}, err
-	}
 	db, rebind, closeDB, err := openEmbeddingsMetadataDB(ctx)
 	if err != nil {
 		return api.CLIEmbeddingsPlanResponse{}, err
@@ -600,13 +542,14 @@ func planCLIEmbeddingsActivate(
 	gen vector.GenerationID,
 	force bool,
 ) (api.CLIEmbeddingsPlanResponse, error) {
-	if err := ensureMainSchema(ctx, invocationFromContext(ctx)); err != nil {
-		return api.CLIEmbeddingsPlanResponse{}, err
-	}
 	// This runs on daemon HTTP handler goroutines, so the account scope is
 	// resolved into a per-request config copy — mutating the shared global
 	// cfg here would race with concurrent plan requests.
-	vecCfg, err := openResolvedVectorConfig(ctx, invocationFromContext(ctx))
+	state := invocationFromContext(ctx)
+	if state == nil || state.cfg == nil || state.archive == nil {
+		return api.CLIEmbeddingsPlanResponse{}, errors.New("archive unavailable")
+	}
+	vecCfg, err := resolvedVectorConfig(ctx, state.archive, state.cfg.Vector)
 	if err != nil {
 		return api.CLIEmbeddingsPlanResponse{}, err
 	}
@@ -671,11 +614,7 @@ func configuredConvergenceState(ctx context.Context, vecCfg vector.Config, gen v
 	if inv == nil || inv.cfg == nil {
 		return scheduler.ConvergenceResult{}, errors.New("configuration is unavailable")
 	}
-	mainStore, err := store.OpenContext(ctx, inv.cfg.DatabaseDSN())
-	if err != nil {
-		return scheduler.ConvergenceResult{}, fmt.Errorf("open main db for convergence: %w", err)
-	}
-	defer func() { _ = mainStore.Close() }()
+	mainStore := inv.archive
 	backend, closeBackend, err := openEmbeddingsBackend(ctx)
 	if err != nil {
 		return scheduler.ConvergenceResult{}, err
@@ -722,15 +661,11 @@ func openEmbeddingsMetadataDBWithMode(ctx context.Context, readOnly bool) (*sql.
 	cfg := state.cfg
 	dsn := cfg.DatabaseDSN()
 	if store.IsPostgresURL(dsn) {
-		// Use the store-level PG opener so that connection runtime params
-		// (statement_timeout) and the pgx stdlib registration are applied
-		// consistently with the rest of the codebase. Raw sql.Open("pgx",
-		// dsn) bypasses those settings.
-		db, cleanup, err := openEmbeddingsPostgres(ctx, dsn, readOnly)
+		main, closeDB, err := embeddingPostgresStore(ctx, state, readOnly)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("open postgres for embeddings metadata: %w", err)
+			return nil, nil, nil, err
 		}
-		closeDB := func() { _ = db.Close(); cleanup() }
+		db := main.DB()
 		// Pre-check that the embedding metadata tables exist. They are created
 		// only by pgvector.Migrate (on an embed/serve run), not by the core PG
 		// store init, so on a PG deployment where no embed run has happened yet
@@ -801,17 +736,20 @@ func embeddingsUpgradeHint(state *invocation) string {
 	return "run \"msgvault daemon restart\" to apply it"
 }
 
-// openEmbeddingsPostgres opens the main PostgreSQL database for embedding
-// management; readOnly returns a query-only handle.
-func openEmbeddingsPostgres(ctx context.Context, dsn string, readOnly bool) (*sql.DB, func(), error) {
+// A listing must enforce transaction_read_only on every PostgreSQL connection.
+// That pool cannot share the daemon's writable session settings.
+func embeddingPostgresStore(ctx context.Context, state *invocation, readOnly bool) (*store.Store, func(), error) {
 	if !readOnly {
-		return store.OpenPostgresDB(dsn)
+		if state.archive == nil {
+			return nil, nil, errors.New("archive unavailable")
+		}
+		return state.archive, func() {}, nil
 	}
-	reader, err := store.OpenReadOnlyContext(ctx, dsn)
+	reader, err := store.OpenReadOnlyContext(ctx, state.cfg.DatabaseDSN())
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("open read-only postgres for embeddings: %w", err)
 	}
-	return reader.DB(), func() { _ = reader.Close() }, nil
+	return reader, func() { _ = reader.Close() }, nil
 }
 
 // openEmbeddingsBackend constructs the vector backend for the active dialect,
@@ -835,15 +773,9 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 	cfg := state.cfg
 	dsn := cfg.DatabaseDSN()
 	if store.IsPostgresURL(dsn) {
-		var mainStore *store.Store
-		var err error
-		if readOnly {
-			mainStore, err = store.OpenReadOnlyContext(ctx, dsn)
-		} else {
-			mainStore, err = store.OpenPostgresContext(ctx, dsn)
-		}
+		mainStore, release, err := embeddingPostgresStore(ctx, state, readOnly)
 		if err != nil {
-			return nil, nil, fmt.Errorf("open postgres for embeddings backend: %w", err)
+			return nil, nil, err
 		}
 		// Writable management opens still apply extension-less upgrades. Listing
 		// sets both ReadOnly and SkipMigrate to avoid schema work and backfills.
@@ -856,10 +788,10 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 			BuildScope:  cfg.Vector.Embed.Scope.BuildScope(),
 		})
 		if err != nil {
-			_ = mainStore.Close()
+			release()
 			return nil, nil, fmt.Errorf("open pgvector backend: %w", err)
 		}
-		return b, func() { _ = b.Close(); _ = mainStore.Close() }, nil
+		return b, func() { _ = b.Close(); release() }, nil
 	}
 
 	if err := sqlitevec.RegisterExtension(); err != nil {
@@ -872,29 +804,14 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 		}
 		return nil, nil, fmt.Errorf("stat vectors.db: %w", err)
 	}
-	// On SQLite the messages table (and embed_gen) lives in the main DB,
-	// in a SEPARATE file from vectors.db. Backend methods that gate on
-	// live-message coverage — ActivateGeneration's hasMissingForGen, and
-	// the live-intersected EmbeddedMessageCount — dereference b.mainDB, so
-	// the management path must open and pass a main-DB handle just like
-	// embed_vector.go does. Omitting it leaves b.mainDB nil and panics on
-	// `msgvault embeddings activate`. Close it in the returned cleanup.
-	var mainStore *store.Store
-	var err error
-	if readOnly {
-		mainStore, err = store.OpenReadOnlyContext(ctx, dsn)
-	} else {
-		mainStore, err = store.OpenContext(ctx, dsn)
+	if state.archive == nil {
+		return nil, nil, errors.New("archive unavailable")
 	}
+	b, err := openSQLiteEmbeddingIndex(ctx, cfg, state.archive, readOnly)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open main db for embeddings backend: %w", err)
-	}
-	b, err := openSQLiteEmbeddingIndex(ctx, cfg, mainStore, readOnly)
-	if err != nil {
-		_ = mainStore.Close()
 		return nil, nil, fmt.Errorf("open vectors.db backend: %w", err)
 	}
-	return b, func() { _ = b.Close(); _ = mainStore.Close() }, nil
+	return b, func() { _ = b.Close() }, nil
 }
 
 func sqliteVectorPath(cfg *config.Config) string {

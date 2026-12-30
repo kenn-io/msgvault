@@ -27,9 +27,6 @@ func acquireDirectSQLiteWriteLock(ctx context.Context, cfg *config.Config, state
 	if cfg == nil {
 		return nil, errors.New("nil config")
 	}
-	if isDaemonCLISubprocess() {
-		return func() {}, nil
-	}
 	if store.IsPostgresURL(cfg.DatabaseDSN()) {
 		return func() {}, nil
 	}

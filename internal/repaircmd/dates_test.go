@@ -88,7 +88,7 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 
 	now := time.Date(2026, 7, 23, 12, 0, 0, 123, time.UTC)
 	var dryRunOut bytes.Buffer
-	dryRunCmd := localDates(cfg, now)
+	dryRunCmd := localDates(t, cfg, now)
 	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
 	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
@@ -114,7 +114,7 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 		"dry run must not dirty contact state")
 
 	var applyOut bytes.Buffer
-	applyCmd := localDates(cfg, now)
+	applyCmd := localDates(t, cfg, now)
 	applyCmd.SetArgs([]string{"--apply"})
 	applyCmd.SetOut(&applyOut)
 	require.NoError(applyCmd.ExecuteContext(t.Context()))
@@ -161,7 +161,7 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 	assert.False(readContactDirtyAt(t, cfg.DatabaseDSN(), person.ID).Valid)
 
 	var secondApplyOut bytes.Buffer
-	secondApplyCmd := localDates(cfg, now)
+	secondApplyCmd := localDates(t, cfg, now)
 	secondApplyCmd.SetArgs([]string{"--apply"})
 	secondApplyCmd.SetOut(&secondApplyOut)
 	require.NoError(secondApplyCmd.ExecuteContext(t.Context()))
@@ -233,7 +233,7 @@ func TestRunRepairDatesLocalReportsUnresolvedReasons(t *testing.T) {
 
 	now := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
 	var dryRunOut bytes.Buffer
-	dryRunCmd := localDates(cfg, now)
+	dryRunCmd := localDates(t, cfg, now)
 	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
 	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
@@ -290,7 +290,7 @@ func TestRunRepairDatesLocalRecoversPstDates(t *testing.T) {
 	require.NoError(st.Close())
 
 	var out bytes.Buffer
-	cmd := localDates(cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
+	cmd := localDates(t, cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
 	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&out)
 	require.NoError(cmd.ExecuteContext(t.Context()))
@@ -480,7 +480,7 @@ func TestRunRepairDatesLocalInvalidatesAndUnlocksCacheWhenApplyFails(t *testing.
 	statePath := cachepub.CacheStatePath(cfg.AnalyticsDir())
 	require.NoError(os.WriteFile(statePath, []byte("{}\n"), 0o600))
 
-	cmd := localDates(cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
+	cmd := localDates(t, cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
 	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&bytes.Buffer{})
 	err = cmd.ExecuteContext(t.Context())
@@ -542,7 +542,7 @@ func TestRunRepairDatesLocalReportsCommittedRepairWhenContactInvalidationFails(t
 	require.NoError(err)
 	require.NoError(st.Close())
 
-	cmd := localDates(cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
+	cmd := localDates(t, cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
 	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&bytes.Buffer{})
 	err = cmd.ExecuteContext(t.Context())

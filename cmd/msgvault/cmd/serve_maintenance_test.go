@@ -5,16 +5,20 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/deletioncmd"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
@@ -349,4 +353,117 @@ func TestMaintenancePack(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Packed 1 blob(s)")
 	assert.NotNil(t, f.PackedEntry(hash))
+}
+
+func stubLockedCache(t *testing.T) {
+	t.Helper()
+	old := streamMaintenanceCache
+	t.Cleanup(func() { streamMaintenanceCache = old })
+	streamMaintenanceCache = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
+		assert.Equal(t, buildCacheModeLocked, mode)
+		cfg := invocationFromContext(ctx).cfg
+		lock, err := cachebuild.CacheBuilderFileLock(cfg.AnalyticsDir())
+		if err != nil {
+			return err
+		}
+		held, err := lock.TryLock()
+		if err != nil {
+			return err
+		}
+		if held {
+			return errors.Join(errors.New("builder lock released before publication"), lock.Unlock())
+		}
+		return emit(api.CLICacheBuildEvent{Type: cliStreamStdout, Data: "Building analytics cache..."})
+	}
+}
+
+func TestDaemonArchiveRepairDates(t *testing.T) {
+	cfg := sourceTestConfig(t)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	a := &storeAPIAdapter{store: st, config: cfg}
+	stubLockedCache(t)
+	_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "item", "Subject", "body")
+	require.NoError(t, err)
+	epoch := time.Unix(0, 0).UTC()
+	actual := time.Date(2012, 4, 3, 10, 0, 0, 0, time.UTC)
+	_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET sent_at=?,internal_date=? WHERE id=?", epoch, actual, id)
+	require.NoError(t, err)
+	checkDate := func(want time.Time) {
+		t.Helper()
+		var got time.Time
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT sent_at FROM messages WHERE id=?", id).Scan(&got))
+		assert.True(t, want.Equal(got), "got %v, want %v", got, want)
+	}
+	out, err := maintenanceOutput(t.Context(), a, "repair-dates")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Dry run")
+	checkDate(epoch)
+	refused := errors.New("output closed")
+	req := api.CLIRunRequest{Args: []string{"repair-dates", "--apply"}}
+	err = a.RunCLICommand(t.Context(), req, func(api.CLIRunEvent) error { return refused })
+	require.ErrorIs(t, err, refused)
+	checkDate(epoch)
+	out, err = maintenanceOutput(t.Context(), a, req.Args...)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Building analytics cache...")
+	assert.Contains(t, out, "Analytics cache rebuilt.")
+	checkDate(actual)
+}
+
+func TestDaemonArchiveEncodingRepair(t *testing.T) {
+	cfg := sourceTestConfig(t)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	a := &storeAPIAdapter{store: st, config: cfg}
+	stubLockedCache(t)
+	_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "item", "Subject", "body")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET subject=?,embed_gen=4 WHERE id=?", "broken\x80", id)
+	require.NoError(t, err)
+	var output strings.Builder
+	err = a.RunCLIRepairEncoding(t.Context(), func(event api.CLIRepairEncodingEvent) error {
+		output.WriteString(event.Data)
+		return nil
+	})
+	require.NoError(t, err, output.String())
+	assert.Contains(t, output.String(), "Subjects:")
+	assert.Contains(t, output.String(), "Analytics cache rebuilt.")
+	var subject string
+	var needsEmbedding bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT subject,embed_gen IS NULL FROM messages WHERE id=?", id).Scan(&subject, &needsEmbedding))
+	assert.True(t, utf8.ValidString(subject))
+	assert.True(t, needsEmbedding)
+}
+
+func TestDaemonArchiveCancelRepairWaitingForBuilder(t *testing.T) {
+	cfg := sourceTestConfig(t)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, err := st.GetOrCreateSource("mbox", "fixture@example.test")
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: st, config: cfg}
+	lock, err := cachebuild.AcquireCacheBuildLock(t.Context(), cfg.AnalyticsDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, lock.Unlock()) })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waiting := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- a.RunCLIRepairEncoding(ctx, func(e api.CLIRepairEncodingEvent) error {
+			if strings.Contains(e.Data, "Waiting for another") {
+				close(waiting)
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-waiting:
+	case err := <-done:
+		require.FailNow(t, "repair returned before waiting", "%v", err)
+	case <-t.Context().Done():
+		require.FailNow(t, "repair never waited for the builder")
+	}
+	out, err := maintenanceOutput(t.Context(), a, "remove-account", "fixture@example.test", "--dry-run")
+	cancel()
+	assert.ErrorIs(t, <-done, context.Canceled)
+	require.NoError(t, err, out)
 }
