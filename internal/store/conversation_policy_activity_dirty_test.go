@@ -81,13 +81,28 @@ func TestConversationPolicyActivityDirtyRecovery(t *testing.T) {
 }
 
 func TestConversationPolicyActivityBeeperSelfProof(t *testing.T) {
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	require.NoError(t, err)
+	tier := func(t *testing.T, room int64) conversationpolicy.Tier {
+		t.Helper()
+		rows, err := s.ListConversationPolicies(t.Context())
+		require.NoError(t, err)
+		for _, row := range rows {
+			if row.ConversationID == room {
+				return row.EffectiveTier
+			}
+		}
+		require.FailNow(t, "the room has no policy")
+		return ""
+	}
 	for _, variant := range []string{"unknown roster", "wrong account", "wrong room", "network label", "bad network", "account failure", "remove proof", "membership fetch failure", "deleted source messages", "room account lookup failure", "room not connected", "room account binding failure", "room chat binding failure", "room network failure", "unknown proof failure"} {
 		t.Run(variant, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			s := testutil.NewTestStore(t)
-			src, err := s.GetOrCreateSource("beeper", "account")
+			account := "account " + variant
+			src, err := s.GetOrCreateSource("beeper", account)
 			requirements.NoError(err)
 			room, err := s.EnsureConversationWithType(src.ID, "room", "group_chat", "Room")
 			requirements.NoError(err)
@@ -96,9 +111,7 @@ func TestConversationPolicyActivityBeeperSelfProof(t *testing.T) {
 			id, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "mention", MessageType: "beeper", SentAt: sql.NullTime{Time: activityNow.Add(-time.Hour), Valid: true}})
 			requirements.NoError(err)
 			requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{self}, nil))
-			_, err = s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
-			requirements.NoError(err)
-			proof := store.MessagingRouteEvidence{ChatID: "room", AccountID: "account", Network: "slack", ProviderType: "group", ObservedAt: activityNow.Add(-time.Hour), SelfParticipantIDs: []int64{self}}
+			proof := store.MessagingRouteEvidence{ChatID: "room", AccountID: account, Network: "slack", ProviderType: "group", ObservedAt: activityNow.Add(-time.Hour), SelfParticipantIDs: []int64{self}}
 			switch variant {
 			case "wrong account":
 				proof.AccountID = "other"
@@ -132,22 +145,17 @@ func TestConversationPolicyActivityBeeperSelfProof(t *testing.T) {
 			}
 			_, err = s.ExpireConversationPolicy(t.Context(), activityNow)
 			requirements.NoError(err)
-			rows, err := s.ListConversationPolicies(t.Context())
-			requirements.NoError(err)
-			requirements.Len(rows, 1)
 			want := conversationpolicy.Cold
 			if variant == "unknown roster" || variant == "remove proof" || variant == "membership fetch failure" || variant == "deleted source messages" {
 				want = conversationpolicy.Full
 			}
-			assertions.Equal(want, rows[0].EffectiveTier)
+			assertions.Equal(want, tier(t, room))
 			if variant == "remove proof" {
 				proof.SelfParticipantIDs = nil
 				requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, proof))
 				_, err = s.ExpireConversationPolicy(t.Context(), activityNow)
 				requirements.NoError(err)
-				rows, err = s.ListConversationPolicies(t.Context())
-				requirements.NoError(err)
-				assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
+				assertions.Equal(conversationpolicy.Cold, tier(t, room))
 			}
 		})
 	}
