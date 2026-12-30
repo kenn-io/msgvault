@@ -778,6 +778,19 @@ func TestMediaSearchLocalGapsUseDurableWork(t *testing.T) {
 }
 
 func TestMediaSearchSharedSourceAllowedInputs(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (f *mediaSearchFixture, first, second recordingSeed) {
+		t.Helper()
+		f = newMediaSearchFixture(t)
+		f.transcripts["first-input"] = "caption A"
+		first = f.retained(t, "first-input")
+		f.sameAudio["second-input"] = "first-input"
+		f.transcripts["second-input"] = "caption B"
+		second = f.audio(t, f.message(t, "second-input"), "second-input", "", "delivery-second-input", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
+		return f, first, second
+	}
+	shared, sharedFirst, sharedSecond := setup(t)
+	emptyReport := shared.report
 	for _, test := range []struct {
 		name              string
 		hits, attribution int
@@ -789,13 +802,12 @@ func TestMediaSearchSharedSourceAllowedInputs(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := newMediaSearchFixture(t)
-			f.transcripts["first-input"] = "caption A"
-			first := f.retained(t, "first-input")
-			f.sameAudio["second-input"] = "first-input"
-			f.transcripts["second-input"] = "caption B"
-			secondID := f.message(t, "second-input")
-			second := f.audio(t, secondID, "second-input", "", "delivery-second-input", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
+			f, first, second := shared, sharedFirst, sharedSecond
+			f.report, f.requests = emptyReport, nil
+			switch test.name {
+			case "late caption", "hide unmatched", "hide selected", "no-hit bytes":
+				f, first, second = setup(t) // These change the archive during the search.
+			}
 			source := docbankmedia.SearchMediaSource{SourceID: first.sourceID, SourceVersionID: "version", ContentVersionID: first.contentVersionID}
 			selection := docbankmedia.SearchMediaSelection{SearchMediaSource: source, Origin: "supplied", SuppliedInputID: second.suppliedInputID, Completeness: "complete"}
 			if strings.HasPrefix(test.name, "generated") || test.name == "partial generated" || test.name == "degraded provenance" {
@@ -846,6 +858,7 @@ func TestMediaSearchSharedSourceAllowedInputs(t *testing.T) {
 
 // The cases build on one archive, because each needs all 64 allowed inputs.
 func TestMediaSearchSuppliedInputLimit(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	f := newMediaSearchFixture(t)
 	f.transcripts["first-input"] = "caption A"
@@ -938,10 +951,14 @@ func TestMediaSearchSuppliedInputLimit(t *testing.T) {
 	})
 }
 
+func (f *mediaSearchFixture) attachmentReader() *mediasearch.DocbankAttachmentReader {
+	return &mediasearch.DocbankAttachmentReader{Store: f.f.Store, Client: f.client, Destination: "attachments"}
+}
+
 func (f *mediaSearchFixture) document(t *testing.T, server *Server) (int64, int64) {
 	t.Helper()
 	first, second := f.message(t, "first-document"), f.message(t, "second-document")
-	server.docbankAttachments = &mediasearch.DocbankAttachmentReader{Store: f.f.Store, Client: f.client, Destination: "attachments"}
+	server.docbankAttachments = f.attachmentReader()
 	f.documentReport = storetest.MirroredPDF(t, f.f.Store, "attachments", first, second)
 	return first, second
 }
@@ -1004,6 +1021,29 @@ func TestMediaSearchDocumentsOccurrenceLimit(t *testing.T) {
 }
 
 func TestMediaSearchDocumentsSearchesPastFenceLimit(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (f *mediaSearchFixture, first, second int64) {
+		t.Helper()
+		f = newMediaSearchFixture(t)
+		f.match(t, "audio")
+		first, second = f.document(t, f.server(false))
+		return f, first, second
+	}
+	seedVersions := func(f *mediaSearchFixture, message int64, last int) {
+		var documents []storetest.DocumentAttachment
+		for i := 2; i <= last; i++ {
+			documents = append(documents, storetest.DocumentAttachment{MIMEType: "application/pdf", VersionID: fmt.Sprintf("00000000-0000-4000-8000-%012x", i)})
+		}
+		f.f.SeedDocumentAttachments(message, documents)
+	}
+	shared, sharedFirst, sharedSecond := setup(t)
+	sharedReport := *shared.documentReport
+	seedVersions(shared, sharedFirst, 7)
+	// A recent version sorts differently by date and ID, exposing API reordering.
+	_, err := shared.f.Store.DB().ExecContext(t.Context(), shared.f.Store.Rebind(`UPDATE attachments SET message_id = ? WHERE LOWER(content_hash) = (SELECT content_hash FROM docbank_attachment_deliveries WHERE version_id = ?)`), sharedSecond, "00000000-0000-4000-8000-000000000007")
+	require.NoError(t, err)
+	_, err = shared.f.Store.DB().ExecContext(t.Context(), shared.f.Store.Rebind(`UPDATE messages SET sent_at=?,received_at=NULL,internal_date=NULL WHERE id=?`), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), sharedSecond)
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name                 string
 		mode                 string
@@ -1019,10 +1059,16 @@ func TestMediaSearchDocumentsSearchesPastFenceLimit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := newMediaSearchFixture(t)
-			f.match(t, "audio")
+			readOnly := !tc.laterBatchFailure && !tc.hiddenBetweenBatches
+			f, first, second := shared, sharedFirst, sharedSecond
+			if readOnly {
+				report := sharedReport
+				f.documentReport, f.documentRequests = &report, nil
+			} else {
+				f, first, second = setup(t)
+			}
 			server := f.server(false)
-			first, second := f.document(t, server)
+			server.docbankAttachments = f.attachmentReader()
 			mode := tc.mode
 			if mode == "" {
 				mode = "lexical"
@@ -1036,17 +1082,8 @@ func TestMediaSearchDocumentsSearchesPastFenceLimit(t *testing.T) {
 			if tc.hiddenBetweenBatches {
 				lastVersion = 6
 			}
-			var documents []storetest.DocumentAttachment
-			for i := 2; i <= lastVersion; i++ {
-				documents = append(documents, storetest.DocumentAttachment{MIMEType: "application/pdf", VersionID: fmt.Sprintf("00000000-0000-4000-8000-%012x", i)})
-			}
-			f.f.SeedDocumentAttachments(first, documents)
-			if !tc.laterBatchFailure && !tc.hiddenBetweenBatches {
-				// A recent version sorts differently by date and ID, exposing API reordering.
-				_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE attachments SET message_id = ? WHERE LOWER(content_hash) = (SELECT content_hash FROM docbank_attachment_deliveries WHERE version_id = ?)`), second, "00000000-0000-4000-8000-000000000007")
-				require.NoError(err)
-				_, err = f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE messages SET sent_at=?,received_at=NULL,internal_date=NULL WHERE id=?`), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), second)
-				require.NoError(err)
+			if !readOnly {
+				seedVersions(f, first, lastVersion)
 			}
 			if tc.hiddenBetweenBatches {
 				survivor := f.message(t, "visible-document")
@@ -1151,6 +1188,10 @@ func TestMediaSearchDocumentsSearchesPastFenceLimit(t *testing.T) {
 }
 
 func TestMediaSearchDocumentsAttachmentFailure(t *testing.T) {
+	t.Parallel()
+	f := newMediaSearchFixture(t)
+	f.match(t, "audio")
+	f.document(t, f.server(false))
 	for _, test := range []struct {
 		name   string
 		status int
@@ -1164,14 +1205,17 @@ func TestMediaSearchDocumentsAttachmentFailure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := newMediaSearchFixture(t)
-			f.match(t, "audio")
 			server := f.server(false)
-			f.document(t, server)
-			f.documentStatus = test.status
+			server.docbankAttachments = f.attachmentReader()
+			f.documentStatus, f.duringDocumentSearch = test.status, nil
 			storeFailure := func() {
 				_, err := f.f.Store.DB().ExecContext(t.Context(), `ALTER TABLE docbank_attachment_deliveries RENAME TO unavailable_attachment_deliveries`)
 				require.NoError(err)
+				t.Cleanup(func() {
+					// Cleanup runs after the test context is canceled.
+					_, err := f.f.Store.DB().ExecContext(context.WithoutCancel(t.Context()), `ALTER TABLE unavailable_attachment_deliveries RENAME TO docbank_attachment_deliveries`)
+					require.NoError(err)
+				})
 			}
 			switch test.name {
 			case "store failure":
@@ -1233,6 +1277,10 @@ func TestMediaSearchDocumentsEmptyScope(t *testing.T) {
 }
 
 func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
+	f := newMediaSearchFixture(t)
+	f.match(t, "audio")
+	f.document(t, f.server(false))
+	report := f.report
 	for _, test := range []struct {
 		name            string
 		recordingStatus int
@@ -1249,10 +1297,9 @@ func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := newMediaSearchFixture(t)
-			f.match(t, "audio")
+			f.report, f.duringSearch = report, nil
 			server := f.server(false)
-			f.document(t, server)
+			server.docbankAttachments = f.attachmentReader()
 			f.remoteStatus, f.documentStatus = test.recordingStatus, test.documentStatus
 			f.waitForCancel = test.timeout
 			if test.name == "late store failure" {
@@ -1261,11 +1308,16 @@ func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
 					_, err := f.f.Store.DB().ExecContext(t.Context(), `ALTER TABLE beeper_media_occurrences RENAME TO unavailable_media_occurrences`)
 					assert.NoError(err)
 				}
+				t.Cleanup(func() {
+					// Cleanup runs after the test context is canceled.
+					_, err := f.f.Store.DB().ExecContext(context.WithoutCancel(t.Context()), `ALTER TABLE unavailable_media_occurrences RENAME TO beeper_media_occurrences`)
+					require.NoError(err)
+				})
 			}
 			ctx := t.Context()
 			if test.timeout {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+				ctx, cancel = context.WithTimeout(ctx, time.Second)
 				defer cancel()
 			}
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/media/search?q=quartz", nil).WithContext(ctx)
@@ -1513,14 +1565,20 @@ func TestMediaSearchRecordingModesWithoutSearch(t *testing.T) {
 }
 
 func TestMediaSearchDocumentFallbackAndCoverage(t *testing.T) {
+	t.Parallel()
+	f := newMediaSearchFixture(t)
+	f.match(t, "audio")
+	f.document(t, f.server(false))
+	documentReport := *f.documentReport
 	for _, scenario := range []string{"unconfigured hybrid", "unconfigured semantic", "remote downgrade", "incomplete empty", "lexical unknown", "semantic consent denied"} {
 		t.Run(scenario, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := newMediaSearchFixture(t)
+			report := documentReport
+			f.documentReport, f.documentRequests = &report, nil
+			f.documentStatus, f.documentReason = 0, ""
 			server := f.server(false)
-			f.match(t, "audio")
-			f.document(t, server)
+			server.docbankAttachments = f.attachmentReader()
 			mode := "hybrid"
 			switch scenario {
 			case "unconfigured semantic":
@@ -1598,6 +1656,7 @@ func TestMediaSearchDocumentFallbackAndCoverage(t *testing.T) {
 }
 
 func TestMediaSearchDocumentsFolderScope(t *testing.T) {
+	t.Parallel()
 	t.Run("unscoped uses single folder-scoped search and filters visibility", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)

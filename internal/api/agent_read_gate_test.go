@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,77 +114,101 @@ func (s *agentReadGateStore) NeedsFTSBackfillQuickContext(ctx context.Context) b
 }
 
 func TestAgentReadSourceMergeSnapshot(t *testing.T) {
-	for _, route := range []string{"list", "changes", "search", "aggregate", "message", "store message", "thread", "domain", "stats", "subaggregate", "cached search"} {
+	t.Parallel()
+	for _, tc := range []struct {
+		change string
+		routes []string
+	}{
+		{"merge", []string{"list", "changes", "search", "aggregate", "domain", "stats", "subaggregate", "cached search"}},
+		// A merge can leave the requested message and its thread intact.
+		{"remove", []string{"message", "store message", "thread"}},
+	} {
+		t.Run(tc.change, func(t *testing.T) { testAgentReadSourceChangeSnapshot(t, tc.change, tc.routes) })
+	}
+}
+
+// testAgentReadSourceChangeSnapshot holds one read per route after it has read
+// its sources, changes the sources once, and then checks each finished read.
+func testAgentReadSourceChangeSnapshot(t *testing.T, change string, routes []string) {
+	t.Helper()
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	// Every held read keeps a connection.
+	st.DB().SetMaxOpenConns(3 * len(routes))
+	src, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.com", "message", "glacier allowed", "allowed body")
+	requirements.NoError(err)
+	outside, outsideID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "outside@example.test", "outside", "glacier private", "private body")
+	requirements.NoError(err)
+	participant, err := st.EnsureParticipant(src.Identifier, "Synthetic", "example.com")
+	requirements.NoError(err)
+	requirements.NoError(st.ReplaceMessageRecipients(id, "from", []int64{participant}, nil))
+	requirements.NoError(st.ReplaceMessageRecipients(outsideID, "from", []int64{participant}, nil))
+	for _, row := range []struct {
+		sourceID, messageID int64
+		label               string
+	}{{src.ID, id, "Allowed"}, {outside.ID, outsideID, "Private"}} {
+		label, err := st.EnsureLabel(t.Context(), row.sourceID, row.label, row.label, "user")
+		requirements.NoError(err)
+		requirements.NoError(st.AddMessageLabels(t.Context(), row.messageID, []int64{label}))
+	}
+	paths := map[string]string{"cached search": "/api/v1/search/fast?q=glacier", "domain": "/api/v1/search/domains?domains=example.com", "stats": "/api/v1/stats/total", "subaggregate": "/api/v1/aggregates/sub?view_type=labels&sender=reader%40example.com", "list": "/api/v1/messages", "changes": "/api/v1/messages/changes", "search": "/api/v1/search/fast?q=glacier", "aggregate": "/api/v1/aggregates", "message": fmt.Sprintf("/api/v1/messages/%d", id), "store message": fmt.Sprintf("/api/v1/messages/%d", id), "thread": fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id)}
+
+	gate := NewSerialOperationGate()
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	type heldRead struct {
+		get  func() *httptest.ResponseRecorder
+		done chan *httptest.ResponseRecorder
+	}
+	reads := make(map[string]heldRead, len(routes))
+	for _, route := range routes {
+		ready := make(chan struct{})
+		var once sync.Once
+		protected := &agentReadGateStore{agentReadGateTestStore: st, Store: st, onSources: func() { once.Do(func() { close(ready); <-resume }) }}
+		opts := ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: protected, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger(), OperationGate: gate}
+		if route == "cached search" {
+			opts.Engine = newExploreDuckDBFixture(t)
+		}
+		if route == "store message" {
+			opts.Engine = nil
+		}
+		srv := NewServerWithOptions(opts)
+		t.Cleanup(srv.agentGrants.Close)
+		_, secret, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead, agentgrant.PermissionStatsRead, agentgrant.PermissionVerificationRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
+		requirements.NoError(err)
+		read := heldRead{done: make(chan *httptest.ResponseRecorder, 1), get: func() *httptest.ResponseRecorder {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, paths[route], nil)
+			r.Header.Set(apiprotocol.AgentTokenHeader, secret)
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, r)
+			return w
+		}}
+		reads[route] = read
+		go func() { read.done <- read.get() }()
+		select {
+		case <-ready:
+		case response := <-read.done:
+			requirements.Failf("read finished before the source change", "%s: %s", route, response.Body.String())
+		}
+	}
+
+	changed, ok := gate.BeginRequestWorkContext(t.Context(), "source change")
+	requirements.True(ok)
+	if change == "remove" {
+		_, _, err = st.RemoveSourceSerialized(t.Context(), src.ID)
+	} else {
+		_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: outside.ID, IntoSourceID: src.ID})
+	}
+	changed()
+	release()
+	requirements.NoError(err)
+
+	for _, route := range routes {
 		t.Run(route, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			st := testutil.NewTestStore(t)
-			src, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.com", "message", "glacier allowed", "allowed body")
-			requirements.NoError(err)
-			outside, outsideID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "outside@example.test", "outside", "glacier private", "private body")
-			requirements.NoError(err)
-			participant, err := st.EnsureParticipant(src.Identifier, "Synthetic", "example.com")
-			requirements.NoError(err)
-			requirements.NoError(st.ReplaceMessageRecipients(id, "from", []int64{participant}, nil))
-			requirements.NoError(st.ReplaceMessageRecipients(outsideID, "from", []int64{participant}, nil))
-			if route == "subaggregate" {
-				for _, row := range []struct {
-					sourceID, messageID int64
-					label               string
-				}{{src.ID, id, "Allowed"}, {outside.ID, outsideID, "Private"}} {
-					label, err := st.EnsureLabel(t.Context(), row.sourceID, row.label, row.label, "user")
-					requirements.NoError(err)
-					requirements.NoError(st.AddMessageLabels(t.Context(), row.messageID, []int64{label}))
-				}
-			}
-			ready, resume := make(chan struct{}), make(chan struct{})
-			var once sync.Once
-			protected := &agentReadGateStore{agentReadGateTestStore: st, Store: st, onSources: func() { once.Do(func() { close(ready); <-resume }) }}
-			gate := NewSerialOperationGate()
-			opts := ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: protected, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger(), OperationGate: gate}
-			if route == "cached search" {
-				opts.Engine = newExploreDuckDBFixture(t)
-			}
-			if route == "store message" {
-				opts.Engine = nil
-			}
-			srv := NewServerWithOptions(opts)
-			t.Cleanup(srv.agentGrants.Close)
-			_, secret, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead, agentgrant.PermissionStatsRead, agentgrant.PermissionVerificationRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
-			requirements.NoError(err)
-			path := map[string]string{"cached search": "/api/v1/search/fast?q=glacier", "domain": "/api/v1/search/domains?domains=example.com", "stats": "/api/v1/stats/total", "subaggregate": "/api/v1/aggregates/sub?view_type=labels&sender=reader%40example.com", "list": "/api/v1/messages", "changes": "/api/v1/messages/changes", "search": "/api/v1/search/fast?q=glacier", "aggregate": "/api/v1/aggregates", "message": fmt.Sprintf("/api/v1/messages/%d", id), "store message": fmt.Sprintf("/api/v1/messages/%d", id), "thread": fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id)}[route]
-			get := func() *httptest.ResponseRecorder {
-				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
-				r.Header.Set(apiprotocol.AgentTokenHeader, secret)
-				w := httptest.NewRecorder()
-				srv.Router().ServeHTTP(w, r)
-				return w
-			}
-			readDone := make(chan *httptest.ResponseRecorder, 1)
-			go func() { readDone <- get() }()
-			<-ready
-			mutationDone := make(chan error, 1)
-			go func() {
-				done, ok := gate.BeginRequestWorkContext(t.Context(), "source change")
-				if !ok {
-					mutationDone <- context.Canceled
-					return
-				}
-				defer done()
-				// A merge can leave the requested message and its thread intact.
-				switch route {
-				case "message", "store message", "thread":
-					_, _, err := st.RemoveSourceSerialized(t.Context(), src.ID)
-					mutationDone <- err
-					return
-				}
-				_, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: outside.ID, IntoSourceID: src.ID})
-				mutationDone <- err
-			}()
-			err = <-mutationDone
-			close(resume)
-			requirements.NoError(err)
-			response := <-readDone
+			response := <-reads[route].done
 			requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 			assertions.NotContains(response.Body.String(), "glacier private")
 			switch route {
@@ -223,7 +248,7 @@ func TestAgentReadSourceMergeSnapshot(t *testing.T) {
 				assertions.Contains(response.Body.String(), "glacier allowed")
 			}
 			if route == "list" {
-				assertions.Contains(get().Body.String(), "glacier private")
+				assertions.Contains(reads[route].get().Body.String(), "glacier private")
 			}
 		})
 	}
@@ -890,6 +915,21 @@ func TestAgentSearchDeadlineReleasesSnapshot(t *testing.T) {
 }
 
 func TestAgentReadSnapshotPoolPressure(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	st.DB().SetMaxOpenConns(4)
+	source, err := st.GetOrCreateSource("test", "reader@example.test")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic")
+	require.NoError(t, err)
+	id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "message", MessageType: "email"})
+	require.NoError(t, err)
+	imageURL := "https://images.example.test/chart.png"
+	key := fmt.Sprintf("remote-image:%x", sha256.Sum256([]byte(imageURL)))
+	require.NoError(t, st.UpsertMessageBody(id, sql.NullString{}, sql.NullString{String: `<img src="` + imageURL + `">`, Valid: true}))
+	require.NoError(t, st.UpsertRemoteImageAttachment(t.Context(), id, store.AttachmentWrite{SourcePartKey: key, SourceAttachmentID: key, ContentID: key, StoragePath: "images/chart.png", ContentHash: strings.Repeat("a", 64), MIMEType: "image/png"}))
+	ownerStats, err := st.GetStatsForScope([]int64{source.ID})
+	require.NoError(t, err)
+	assert.Positive(t, ownerStats.DatabaseSize)
 	for _, tc := range []struct {
 		name, path string
 		permission agentgrant.Permission
@@ -904,21 +944,6 @@ func TestAgentReadSnapshotPoolPressure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			st := testutil.NewTestStore(t)
-			st.DB().SetMaxOpenConns(4)
-			source, err := st.GetOrCreateSource("test", "reader@example.test")
-			requirements.NoError(err)
-			conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic")
-			requirements.NoError(err)
-			id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "message", MessageType: "email"})
-			requirements.NoError(err)
-			imageURL := "https://images.example.test/chart.png"
-			key := fmt.Sprintf("remote-image:%x", sha256.Sum256([]byte(imageURL)))
-			requirements.NoError(st.UpsertMessageBody(id, sql.NullString{}, sql.NullString{String: `<img src="` + imageURL + `">`, Valid: true}))
-			requirements.NoError(st.UpsertRemoteImageAttachment(t.Context(), id, store.AttachmentWrite{SourcePartKey: key, SourceAttachmentID: key, ContentID: key, StoragePath: "images/chart.png", ContentHash: strings.Repeat("a", 64), MIMEType: "image/png"}))
-			ownerStats, err := st.GetStatsForScope([]int64{source.ID})
-			requirements.NoError(err)
-			assertions.Positive(ownerStats.DatabaseSize)
 			path := tc.path
 			if strings.HasPrefix(tc.name, "html") {
 				path = fmt.Sprintf("/api/v1/messages/%d", id)
@@ -1038,6 +1063,11 @@ func (s *agentPackingStream) OpenStream(ctx context.Context, hash string) (io.Re
 }
 
 func testAgentPackingSnapshot(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("test", "reader@example.test")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic")
+	require.NoError(t, err)
 	for _, route := range []string{"content", "cli", "cid"} {
 		for _, transition := range []string{
 			"pack before open",
@@ -1049,16 +1079,12 @@ func testAgentPackingSnapshot(t *testing.T) {
 			t.Run(route+"/masked/"+transition, func(t *testing.T) {
 				requirements := require.New(t)
 				assertions := assert.New(t)
-				st := testutil.NewTestStore(t)
-				source, err := st.GetOrCreateSource("test", "reader@example.test")
+				// The cases share an archive, so each stores its own message and bytes.
+				id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: route + "/" + transition, MessageType: "email"})
 				requirements.NoError(err)
-				conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic")
-				requirements.NoError(err)
-				id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "message", MessageType: "email"})
-				requirements.NoError(err)
-				content := []byte("packing preserves authorized bytes")
+				content := []byte("packing preserves authorized bytes: " + route + "/" + transition)
 				if route == "cid" {
-					content = fakePNG
+					content = append(slices.Clone(fakePNG), transition...)
 				}
 				hash := fmt.Sprintf("%x", sha256.Sum256(content))
 				cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
