@@ -123,7 +123,6 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 			retErr = scoped.CompleteSyncAndUpdateSourceCursorContext(cleanup, syncID, sourceID, cp.PageToken)
 		}
 	}()
-	defer scoped.FailSyncOnPanic(ctx, syncID) // runs before the defer above
 	self, err := selfUser(ctx, api)
 	if paused(summary, err) {
 		return summary, nil
