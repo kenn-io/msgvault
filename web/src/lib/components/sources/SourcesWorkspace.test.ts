@@ -708,7 +708,7 @@ describe('SourcesWorkspace', () => {
 
   it('keeps the sync notice until the archive upgrade ends, even if a newer run appears', async () => {
     const events: unknown[] = [];
-    const notice = 'msgvault is still upgrading your archive. Try syncing again when it finishes.';
+    const notice = "Couldn't start the sync because msgvault was upgrading your archive. Try again in a few minutes.";
     let pending = true;
     let latest = run('failed', 0);
     const fetchFn = api([], (url, request) => {
