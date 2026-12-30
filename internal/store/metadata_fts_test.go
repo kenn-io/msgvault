@@ -118,14 +118,17 @@ func TestMetadataTrigramUpgrade(t *testing.T) {
 }
 
 func TestMetadataTrigramRepairsMissingIndex(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
 	st := metadataTrigramStore(t)
-	_, err := st.DB().ExecContext(t.Context(), `DROP TABLE messages_metadata_fts; DROP TABLE recipients_metadata_fts`)
-	require.NoError(err)
-	require.NoError(st.InitSchema())
-	assert.Equal(1, metadataTrigramCount(t, st, "messages_metadata_fts", "needle"))
-	assert.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
+	// One at a time, because either missing index rebuilds both.
+	for _, tc := range []struct{ index, term string }{
+		{"messages_metadata_fts", "needle"},
+		{"recipients_metadata_fts", "rrence"},
+	} {
+		_, err := st.DB().ExecContext(t.Context(), `DROP TABLE `+tc.index)
+		require.NoError(t, err)
+		require.NoError(t, st.InitSchema())
+		assert.Equal(t, 1, metadataTrigramCount(t, st, tc.index, tc.term), tc.index)
+	}
 }
 
 func metadataTrigramVersionOne(t *testing.T, st *Store) {
