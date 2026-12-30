@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -678,4 +679,65 @@ func TestImportWhatsAppBridgeMedia(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before, downloads.Load())
 	assert.EqualValues(t, 2, fetches.Load())
+}
+
+// A canceled import recounts the account before it stops. A recount that takes
+// too long must end, so the run is closed and the next import can start.
+func TestWhatsAppBridgeStopsLongRecountAfterCancel(t *testing.T) {
+	require := require.New(t)
+	const me = "@me:example.org"
+	st := testutil.NewTestStore(t)
+	if st.IsPostgreSQL() {
+		t.Skip("blocks the recount with a SQLite trigger")
+	}
+	previous := failedRecountLimit
+	failedRecountLimit = 50 * time.Millisecond
+	t.Cleanup(func() { failedRecountLimit = previous })
+
+	f := newBridgeFixture(t)
+	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
+	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '33611111111@s.whatsapp.net', '33600000001', '!dm:example.org', '')`)
+	for i, name := range []string{"first", "second"} {
+		f.message(t, "33611111111@s.whatsapp.net", "33600000001", "33611111111@s.whatsapp.net", "WA-"+name, "$"+name, time.Now().Add(time.Duration(i-10)*time.Hour), 0)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		eventID := "$first"
+		if strings.HasSuffix(r.URL.Path, "/$second") {
+			eventID = "$second"
+			cancel()
+		}
+		_, _ = fmt.Fprintf(w, `{"type":"m.room.message","event_id":%q,"sender":"@a:example.org","content":{"msgtype":"m.text","body":"hello"}}`, eventID)
+	}))
+	defer server.Close()
+	client, err := mautrix.NewClient(server.URL, id.UserID(me), "token")
+	require.NoError(err)
+	client.DefaultHTTPRetries = 0
+	bridge, err := OpenWhatsAppBridge(t.Context(), f.path)
+	require.NoError(err)
+	defer func() { _ = bridge.Close() }()
+
+	_, err = st.DB().ExecContext(t.Context(), `CREATE VIEW endless AS
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER slow_recount BEFORE UPDATE OF message_count ON conversations
+		BEGIN SELECT COUNT(*) FROM endless; END`)
+	require.NoError(err)
+	_, err = ImportWhatsAppBridge(ctx, st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me})
+	require.ErrorIs(err, context.Canceled)
+	require.ErrorContains(err, "recompute WhatsApp conversation stats", "the recount must have started")
+	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+33600000001")
+	require.NoError(err)
+	var status string
+	var added int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status, messages_added FROM sync_runs WHERE source_id = ?`, source.ID).Scan(&status, &added))
+	assert.Equal(t, store.SyncStatusFailed, status)
+	assert.Equal(t, 1, added, "the canceled run keeps its progress")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER slow_recount`)
+	require.NoError(err)
+	sum, err := ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me})
+	require.NoError(err)
+	assert.Equal(t, int64(1), sum.MessagesAdded)
 }
