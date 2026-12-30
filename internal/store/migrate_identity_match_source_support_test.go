@@ -11,10 +11,7 @@ import (
 func TestInitSchemaBackfillsLegacyIdentityMatchSourceSupport(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := Open(filepath.Join(t.TempDir(), "legacy-identity-support.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "legacy-identity-support.db"))
 
 	firstSource, err := st.GetOrCreateSource("beeper", "account-a")
 	require.NoError(err)

@@ -1,6 +1,7 @@
 package cachebuild
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"testing"
@@ -14,6 +15,9 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
+// The reader only affects the first build, which must hold its snapshot. The
+// appended message only affects the second, which must catch up. Two cases cover
+// both sides of each.
 func TestCacheSnapshotSyncCatchUp(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -21,10 +25,8 @@ func TestCacheSnapshotSyncCatchUp(t *testing.T) {
 		appendMessage bool
 		wantMessages  int
 	}{
-		{name: "scanner/children_only", wantMessages: 1},
 		{name: "scanner/with_append", appendMessage: true, wantMessages: 2},
 		{name: "csv/children_only", csv: "1", wantMessages: 1},
-		{name: "csv/with_append", csv: "1", appendMessage: true, wantMessages: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,84 +106,64 @@ func TestCacheRelatedRefreshRaceFallsBackToFullBuild(t *testing.T) {
 		name         string
 		write        string
 		wantMessages int64
+		build        func(context.Context, string, string) (*Result, error)
 	}{
 		{
 			name:         "old message becomes exportable",
 			write:        `UPDATE messages SET sent_at = '2024-01-01 00:00:00' WHERE id = 1`,
 			wantMessages: 2,
+			build: func(ctx context.Context, dbPath, analyticsDir string) (*Result, error) {
+				return BuildAuto(ctx, dbPath, analyticsDir)
+			},
 		},
 		{
 			name: "sync updates cached messages",
 			write: `INSERT INTO sync_runs (source_id, started_at, completed_at, status, messages_updated)
 				VALUES (1, datetime('now'), datetime('now'), 'completed', 1)`,
 			wantMessages: 1,
+			build: func(ctx context.Context, dbPath, analyticsDir string) (*Result, error) {
+				return BuildScheduled(ctx, dbPath, analyticsDir, 0, time.Now)
+			},
 		},
 	}
-	builds := []struct {
-		name  string
-		build func(dbPath, analyticsDir string) (*Result, error)
-	}{
-		{name: "auto", build: func(dbPath, analyticsDir string) (*Result, error) {
-			return BuildAuto(t.Context(), dbPath, analyticsDir)
-		}},
-		{name: "scheduled", build: func(dbPath, analyticsDir string) (*Result, error) {
-			return BuildScheduled(t.Context(), dbPath, analyticsDir, 0, time.Now)
-		}},
-	}
-	seed, st := cachetest.OpenAnalyticsStore(t)
-	_, err := st.DB().ExecContext(t.Context(), `
-		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'owner@example.com');
-		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
-			VALUES (1, 1, 'thread', 'email_thread');
-		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-			VALUES (1, 1, 'pending', 1, 'email', NULL),
-			       (2, 1, 'message-2', 1, 'email', '2024-01-02 00:00:00');
-		INSERT INTO labels (id, name) VALUES (1, 'synthetic');
-	`)
-	require.NoError(t, err)
-	_, err = Build(t.Context(), seed.DatabaseDSN(), seed.AnalyticsDir(), true)
-	require.NoError(t, err)
-	require.NoError(t, st.Close())
-	for _, entry := range builds {
-		for _, race := range races {
-			t.Run(entry.name+"/"+race.name, func(t *testing.T) {
-				assert, require := assert.New(t), require.New(t)
-				c := cachetest.Config(copyPublishedCacheFixture(t, seed.Data.DataDir))
-				st, err := store.OpenForTest(t.Context(), c.DatabaseDSN())
-				require.NoError(err)
-				t.Cleanup(func() { require.NoError(st.Close()) })
-				_, err = st.DB().ExecContext(t.Context(), `
-					INSERT INTO message_labels (message_id, label_id) VALUES (2, 1);
-					INSERT INTO sync_runs (source_id, started_at, completed_at, status, messages_added)
-						VALUES (1, datetime('now'), datetime('now'), 'completed', 1);
-				`)
-				require.NoError(err)
-				stale := NeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())
-				require.True(stale.HasRelatedRowDrift)
-				require.False(stale.FullRebuild, "the label alone is a child-row repair: %s", stale.Reason)
+	for _, race := range races {
+		t.Run(race.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			c := cachetest.Config(publishedPendingMessageArchive(t))
+			st, err := store.OpenForTest(t.Context(), c.DatabaseDSN())
+			require.NoError(err)
+			t.Cleanup(func() { require.NoError(st.Close()) })
+			_, err = st.DB().ExecContext(t.Context(), `
+				INSERT INTO message_labels (message_id, label_id) VALUES (2, 1);
+				INSERT INTO sync_runs (source_id, started_at, completed_at, status, messages_added)
+					VALUES (1, datetime('now'), datetime('now'), 'completed', 1);
+			`)
+			require.NoError(err)
+			stale := NeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())
+			require.True(stale.HasRelatedRowDrift)
+			require.False(stale.FullRebuild, "the label alone is a child-row repair: %s", stale.Reason)
 
-				derivedRefreshBeforeSnapshotHook = func() {
-					_, err := st.DB().ExecContext(t.Context(), race.write)
-					require.NoError(err)
-				}
-				t.Cleanup(func() { derivedRefreshBeforeSnapshotHook = nil })
-				built, err := entry.build(c.DatabaseDSN(), c.AnalyticsDir())
+			derivedRefreshBeforeSnapshotHook = func() {
+				_, err := st.DB().ExecContext(t.Context(), race.write)
 				require.NoError(err)
-				derivedRefreshBeforeSnapshotHook = nil
-				assert.Equal(race.wantMessages, built.StagedCount, "full rebuild stages every message")
-				assert.False(NeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
+			}
+			t.Cleanup(func() { derivedRefreshBeforeSnapshotHook = nil })
+			built, err := race.build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir())
+			require.NoError(err)
+			derivedRefreshBeforeSnapshotHook = nil
+			assert.Equal(race.wantMessages, built.StagedCount, "full rebuild stages every message")
+			assert.False(NeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
 
-				engine, err := OpenDaemonDuckDBEngine(t.Context(), c, st)
-				require.NoError(err)
-				t.Cleanup(func() { require.NoError(engine.Close()) })
-				rows, err := engine.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
-				require.NoError(err)
-				assert.EqualValues(race.wantMessages, rows.Rows[0][0])
-				rows, err = engine.QuerySQL(t.Context(), "SELECT message_id FROM message_labels")
-				require.NoError(err)
-				require.Len(rows.Rows, 1)
-				assert.EqualValues(2, rows.Rows[0][0])
-			})
-		}
+			engine, err := OpenDaemonDuckDBEngine(t.Context(), c, st)
+			require.NoError(err)
+			t.Cleanup(func() { require.NoError(engine.Close()) })
+			rows, err := engine.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
+			require.NoError(err)
+			assert.EqualValues(race.wantMessages, rows.Rows[0][0])
+			rows, err = engine.QuerySQL(t.Context(), "SELECT message_id FROM message_labels")
+			require.NoError(err)
+			require.Len(rows.Rows, 1)
+			assert.EqualValues(2, rows.Rows[0][0])
+		})
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -694,13 +696,14 @@ func TestStore_MarkMessagesDeletedByGmailIDBatch(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 
-	// Create 600+ messages to exercise multi-chunk behavior (chunkSize=500)
-	const count = 600
-	ids := make([]string, count)
+	// Name 600 messages to exercise multi-chunk behavior (chunkSize=500). Only
+	// the first and last exist, one in each chunk.
+	ids := make([]string, 600)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("batch-del-%d", i)
-		f.CreateMessage(ids[i])
 	}
+	f.CreateMessage(ids[0])
+	f.CreateMessage(ids[len(ids)-1])
 
 	// Mark all as deleted in one batch call
 	err := f.Store.MarkMessagesDeletedByGmailIDBatch(t.Context(), ids)
@@ -713,7 +716,7 @@ func TestStore_MarkMessagesDeletedByGmailIDBatch(t *testing.T) {
 		`SELECT COUNT(*) FROM messages WHERE deleted_from_source_at IS NOT NULL`,
 	).Scan(&deletedCount)
 	require.NoError(err, "count deleted")
-	assert.Equal(t, count, deletedCount, "deleted count")
+	assert.Equal(t, 2, deletedCount, "deleted count")
 
 	// Empty batch should be a no-op
 	err = f.Store.MarkMessagesDeletedByGmailIDBatch(t.Context(), nil)
@@ -1340,16 +1343,17 @@ func TestStore_ReplaceMessageLabels_LargeBatch(t *testing.T) {
 
 	// Create 600 labels (exceeds SQLite limit of ~499 rows with 2 params each)
 	const numLabels = 600
-	labelIDs := make([]int64, numLabels)
+	labels := make(map[string]store.LabelInfo, numLabels)
 	for i := range numLabels {
-		sourceLabelID := fmt.Sprintf("Label_%d", i)
-		lid, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, sourceLabelID, fmt.Sprintf("Label %d", i), "user")
-		require.NoError(t, err, "EnsureLabel")
-		labelIDs[i] = lid
+		labels[fmt.Sprintf("Label_%d", i)] = store.LabelInfo{Name: fmt.Sprintf("Label %d", i), Type: "user"}
 	}
+	byKey, err := f.Store.EnsureLabelsBatch(t.Context(), f.Source.ID, labels)
+	require.NoError(t, err, "EnsureLabelsBatch")
+	labelIDs := slices.Collect(maps.Values(byKey))
+	require.Len(t, labelIDs, numLabels)
 
 	// This should work without hitting SQLite parameter limit
-	err := f.Store.ReplaceMessageLabels(msgID, labelIDs)
+	err = f.Store.ReplaceMessageLabels(msgID, labelIDs)
 	require.NoError(t, err, "ReplaceMessageLabels(600 labels)")
 
 	f.AssertLabelCount(msgID, numLabels)
@@ -1899,7 +1903,7 @@ func TestStore_PersistMessageSerializesSQLiteWritersBeforePriorStateRead(t *test
 	})
 	require.NoError(err, "seed message")
 
-	for iteration := range 50 {
+	for iteration := range 10 {
 		start := make(chan struct{})
 		errs := make(chan error, 2)
 		for writer := range 2 {

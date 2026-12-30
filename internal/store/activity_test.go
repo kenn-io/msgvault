@@ -1649,6 +1649,7 @@ func TestActivityCandidateUsesLiveUnsentEvidence(t *testing.T) {
 }
 
 func TestActivityFlagReplayKeepsFormerDraftQueueDrained(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name     string
 		update   string
@@ -1663,7 +1664,7 @@ func TestActivityFlagReplayKeepsFormerDraftQueueDrained(t *testing.T) {
 		for _, hook := range []string{"flags", "attribution"} {
 			t.Run(tc.name+"/"+hook, func(t *testing.T) {
 				require := require.New(t)
-				f, personID := activityProjectionFixture(t)
+				f, personID := activityProjectionFixtureOn(t, emptiedFixture(t, shared))
 				occurredAt := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
 				messageID := f.NewMessage().WithSourceMessageID("former-draft").WithSentAt(occurredAt).Create(t, f.Store)
 				_, err := activityExec(t.Context(), f.Store, `UPDATE sources SET source_type = 'imap' WHERE id = ?`, f.Source.ID)
@@ -1720,6 +1721,7 @@ func TestActivityFlagReplayKeepsFormerDraftQueueDrained(t *testing.T) {
 
 func TestUnsentCandidatePredicateParity(t *testing.T) {
 	testutil.SkipIfPostgres(t, "analytics candidate SQL is SQLite-only")
+	shared := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name       string
 		sourceType string
@@ -1751,7 +1753,7 @@ func TestUnsentCandidatePredicateParity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
-			f := storetest.New(t)
+			f := emptiedFixture(t, shared)
 			_, err := f.Store.DB().ExecContext(t.Context(), `UPDATE sources SET source_type = ? WHERE id = ?`, tc.sourceType, f.Source.ID)
 			require.NoError(err)
 			replacement := f.NewMessage().WithSourceMessageID("replacement").WithSentAt(time.Now()).Create(t, f.Store)
@@ -1828,7 +1830,22 @@ func activityProjectionFixture(
 	t *testing.T,
 ) (*storetest.Fixture, int64) {
 	t.Helper()
-	f := storetest.New(t)
+	return activityProjectionFixtureOn(t, storetest.New(t))
+}
+
+// emptiedFixture is storetest.New on an emptied shared store.
+func emptiedFixture(t *testing.T, st *store.Store) *storetest.Fixture {
+	t.Helper()
+	store.EmptyArchiveForTest(t, st)
+	source, err := st.GetOrCreateSource("gmail", storetest.OwnerAddress)
+	require.NoError(t, err)
+	convID, err := st.EnsureConversation(t.Context(), source.ID, "default-thread", "Default Thread")
+	require.NoError(t, err)
+	return &storetest.Fixture{T: t, Store: st, Source: source, ConvID: convID}
+}
+
+func activityProjectionFixtureOn(t *testing.T, f *storetest.Fixture) (*storetest.Fixture, int64) {
+	t.Helper()
 	participantID := f.EnsureParticipant(
 		"activity-contact@example.com", "Activity Contact", "example.com")
 	person, created, err := f.Store.CreatePersonFromParticipant(participantID)
@@ -3503,6 +3520,7 @@ func TestFirstSeenOrder(t *testing.T) {
 }
 
 func TestFirstAppearanceRequiresUnambiguousFromEnvelope(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name                  string
 		addresses             []string
@@ -3522,7 +3540,7 @@ func TestFirstAppearanceRequiresUnambiguousFromEnvelope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := require.New(t)
 			check := assert.New(t)
-			f := storetest.New(t)
+			f := emptiedFixture(t, shared)
 			req.NoError(f.Store.AddAccountIdentity(f.Source.ID, "owner@example.test", "manual"))
 			owner := f.EnsureParticipant("owner@example.test", "Owner", "example.test")
 			sender := f.EnsureParticipant("sender@example.test", "Sender", "example.test")
@@ -3575,6 +3593,7 @@ func TestFirstAppearanceRequiresUnambiguousFromEnvelope(t *testing.T) {
 }
 
 func TestFirstAppearanceRosterEvidence(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name, conversationType string
 		meeting, explicit      bool
@@ -3586,7 +3605,7 @@ func TestFirstAppearanceRosterEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := require.New(t)
 			check := assert.New(t)
-			f := storetest.New(t)
+			f := emptiedFixture(t, shared)
 			target := f.EnsureParticipant("customer@example.test", "Customer", "example.test")
 			person, _, err := f.Store.CreatePersonFromParticipant(target)
 			req.NoError(err)
