@@ -1451,6 +1451,9 @@ func (s *Store) CompleteSyncContext(ctx context.Context, syncID int64, finalHist
 // CompleteSyncResolvingContext completes a sync and, in the same transaction,
 // records the given items as resolved by it.
 func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, finalHistoryID string, resolved []string) error {
+	if unwindingPanic() {
+		return s.failUnwindingSync(ctx, syncID)
+	}
 	// Terminal writes already fence status/current-generation inside their
 	// callback. Avoid the scoped mutation pre-fence here: cursor publication
 	// takes the source row before the run row, matching StartSync's lock order.
@@ -1532,6 +1535,9 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 	updateCursor bool,
 ) error {
 	completionStore := s.withoutSyncScope()
+	if unwindingPanic() {
+		return completionStore.failUnwindingSync(ctx, syncID)
+	}
 	err := completionStore.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.validateCurrentSyncGeneration(
 			ctx, tx, sourceID, syncID, SyncStatusRunning,

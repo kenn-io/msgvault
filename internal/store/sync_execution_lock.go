@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,11 +37,9 @@ type syncRunOwner struct {
 
 type syncRunOwnerKey struct{}
 
-// OwnSyncRuns calls fn and decides how the sync runs fn started through its
-// context end. A run left open is recorded as failed and gives up its source,
-// however fn returns. If fn panics, the last run it started is recorded as
-// failed even if it says completed, because an importer's own cleanup can
-// complete the run while it unwinds. Runs that completed earlier stay so.
+// OwnSyncRuns calls fn and ends the sync runs that fn started through its
+// context and left open. Each is recorded as failed and gives up its source,
+// however fn returns.
 //
 // The daemon keeps running after a request panics. A child process used to die
 // there, so these runs are recorded as those of an exited worker, and the next
@@ -78,22 +77,42 @@ func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner, panic
 	var err error
 	for _, runID := range unfinished {
 		// A canceled request must still end its runs.
-		unwound := panicked && runID == owner.runs[len(owner.runs)-1]
-		runErr := base.recordExitedSyncRun(context.WithoutCancel(ctx), runID, unwound)
+		runErr := base.recordExitedSyncRun(context.WithoutCancel(ctx), runID)
 		err = errors.Join(err, base.finalizeSyncExecution(runID, runErr))
 	}
 	return err
 }
 
-func (s *Store) recordExitedSyncRun(ctx context.Context, runID int64, unwound bool) error {
-	statuses := `'running'`
-	if unwound {
-		statuses = `'running', 'completed'`
-	}
+// recordExitedSyncRun fails a run that has no outcome yet.
+func (s *Store) recordExitedSyncRun(ctx context.Context, runID int64) error {
 	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
 		UPDATE sync_runs SET status = 'failed', completed_at = %s, error_message = ?
-		WHERE id = ? AND status IN (%s)`, s.dialect.Now(), statuses), syncWorkerExitedMessage, runID)
+		WHERE id = ? AND status = 'running'`, s.dialect.Now()), syncWorkerExitedMessage, runID)
 	return err
+}
+
+// failUnwindingSync replaces a completion that a panic is unwinding through. An
+// importer that finishes its run in a deferred function sees no error there,
+// but the import did not complete.
+func (s *Store) failUnwindingSync(ctx context.Context, runID int64) error {
+	err := s.withoutSyncScope().recordExitedSyncRun(context.WithoutCancel(ctx), runID)
+	return s.finalizeSyncExecution(runID, errors.Join(ErrSyncPanicked, err))
+}
+
+// unwindingPanic reports whether a deferred function called it while a panic
+// unwinds the stack. recover would tell too, but it also stops the panic.
+func unwindingPanic() bool {
+	pcs := make([]uintptr, 256)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if frame.Function == "runtime.gopanic" {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 type syncExecutionLockState struct {
