@@ -170,12 +170,17 @@ func (a *storeAPIAdapter) prepareRequest(cmd *cobra.Command, cwd string) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	// The vector index belongs to the archive the daemon has open. Every other
-	// vector setting is the saved one, so that a consent covers the provider and
-	// policy the user sees in the file.
 	cfg := *saved
-	index := a.publishedConfig(cmd.Context()).Vector
-	cfg.Vector.Backend, cfg.Vector.DBPath, cfg.Vector.SkipExtensionCreate = index.Backend, index.DBPath, index.SkipExtensionCreate
+	running := a.publishedConfig(cmd.Context()).Vector
+	if parent := cmd.Parent(); parent != nil && parent.Name() == personProviderCommandName {
+		// Consent and its status are about the saved provider and policy. Only
+		// the index stays the one that belongs to the open archive.
+		cfg.Vector.Backend, cfg.Vector.DBPath, cfg.Vector.SkipExtensionCreate = running.Backend, running.DBPath, running.SkipExtensionCreate
+	} else {
+		// Everything else works on the index as the daemon uses it. A saved model
+		// that is not in use yet must not change what an activation does.
+		cfg.Vector = running
+	}
 	state := newInvocationWithLogger(a.logger)
 	state.cfg, state.options, state.command = &cfg, a.options, cmd
 	// The caller and the saved settings choose the logging, not the flags that
