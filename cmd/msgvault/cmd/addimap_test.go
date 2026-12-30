@@ -67,7 +67,7 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 		cmd := newAddIMAPCmd()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		cmd.SetContext(testSourceContext(t, testInvocationContext(ctx, sourceTestConfig(t), invocationOptions{})))
+		cmd.SetContext(testSourceContext(testInvocationContext(ctx, sourceTestConfig(t), invocationOptions{}), t))
 		if security == nil {
 			security = []string{"--no-tls"}
 		}

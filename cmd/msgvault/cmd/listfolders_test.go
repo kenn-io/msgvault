@@ -45,7 +45,7 @@ func TestListFoldersCmd_NoIMAPAccounts(t *testing.T) {
 	logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	root := newTestRootCmd()
-	root.SetContext(testSourceContext(t, testCtx))
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(newListFoldersCmd())
 	root.SetArgs([]string{"list-folders"})
 
@@ -86,7 +86,7 @@ func TestListFoldersCmd_GmailIdentifier(t *testing.T) {
 	logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	root := newTestRootCmd()
-	root.SetContext(testSourceContext(t, testCtx))
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(newListFoldersCmd())
 	root.SetArgs([]string{"list-folders", "g@example.com"})
 
@@ -135,7 +135,7 @@ func TestListFoldersCmd_IMAPNoCredentials(t *testing.T) {
 	getOutput := captureStdout(t)
 
 	root := newTestRootCmd()
-	root.SetContext(testSourceContext(t, testCtx))
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(newListFoldersCmd())
 	root.SetArgs([]string{"list-folders", "i@example.com"})
 
@@ -189,7 +189,7 @@ func TestListFoldersCmd_ListAllPrintsEachSource(t *testing.T) {
 	getOutput := captureStdout(t)
 
 	root := newTestRootCmd()
-	root.SetContext(testSourceContext(t, testCtx))
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(newListFoldersCmd())
 	root.SetArgs([]string{"list-folders"})
 
@@ -243,7 +243,7 @@ func TestListFoldersCmd_BrokenOAuthDoesNotBlockIMAP(t *testing.T) {
 	getOutput := captureStdout(t)
 
 	root := newTestRootCmd()
-	root.SetContext(testSourceContext(t, testCtx))
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(newListFoldersCmd())
 	root.SetArgs([]string{"list-folders"})
 

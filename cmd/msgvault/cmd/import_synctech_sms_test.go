@@ -71,13 +71,12 @@ func TestSynctechSMSRejectsInvalidOwnerPhone(t *testing.T) {
 		require.Zero(t, f.count(t, "sources"))
 	})
 	t.Run("add-synctech-sms-drive", func(t *testing.T) {
-
 		cfg := config.NewDefaultConfig()
 		cfg.HomeDir = t.TempDir()
 		cfg.Data.DataDir = cfg.HomeDir
 		for _, phone := range phones {
 			cmd := newTestRootCmd()
-			cmd.SetContext(testSourceContext(t, testInvocationContext(t.Context(), cfg, invocationOptions{})))
+			cmd.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 			cmd.AddCommand(newAddSynctechSMSDriveCmd())
 			cmd.SetArgs([]string{"add-synctech-sms-drive", "backup", "--owner-phone", phone, "--folder-id", "folder", "--google-account", "user@example.com", "--skip-auth-for-test"})
 			require.ErrorContains(t, cmd.Execute(), want, phone)
@@ -126,7 +125,7 @@ func TestSynctechSMSExistingOwnerPhone(t *testing.T) {
 	require.Equal(t, 1, f.count(t, "sources"), "the old key must not become a second source")
 
 	cmd := newTestRootCmd()
-	cmd.SetContext(testSourceContext(t, testInvocationContext(t.Context(), f.cfg, invocationOptions{})))
+	cmd.SetContext(testSourceContext(testInvocationContext(t.Context(), f.cfg, invocationOptions{}), t))
 	cmd.AddCommand(newAddSynctechSMSDriveCmd())
 	cmd.SetArgs([]string{"add-synctech-sms-drive", "pixel", "--folder-id", "folder", "--google-account", "user@example.com", "--skip-auth-for-test", "--owner-phone", phone})
 	require.NoError(t, cmd.Execute())

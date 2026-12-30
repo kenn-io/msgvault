@@ -37,7 +37,7 @@ func commentCommandFixture(t *testing.T) (*config.Config, *store.Store, int64, f
 		cmd.SetOut(&output)
 		cmd.SetErr(&output)
 		cmd.SetArgs(args)
-		cmd.SetContext(testSourceContext(t, testInvocationContext(t.Context(), cfg, invocationOptions{})))
+		cmd.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 		err := cmd.Execute()
 		return output.String(), err
 	}

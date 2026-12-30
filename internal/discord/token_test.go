@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -431,4 +432,45 @@ func TestTokenManagerDeleteRejectsNonDirectoryTokenRoot(t *testing.T) {
 	data, readErr := os.ReadFile(root)
 	require.NoError(readErr)
 	assert.Equal(t, "not a directory", string(data))
+}
+
+// cancelOnLockWait cancels the first time the lock checks for interruption.
+type cancelOnLockWait struct {
+	context.Context
+
+	cancel context.CancelFunc
+}
+
+func (c cancelOnLockWait) Done() <-chan struct{} {
+	c.cancel()
+	return c.Context.Done()
+}
+
+func TestTokenManagerCanceledLockWait(t *testing.T) {
+	dir := t.TempDir()
+	manager := NewTokenManager(dir)
+	first := newTestTokenRecord(testBotID1, "archive-bot", "original", "work")
+	requireCredentialSuccess(t, manager.Save(t.Context(), first))
+	for _, name := range []string{".discord-token.lock", ".discord-lifecycle.lock"} {
+		lock := flock.New(filepath.Join(dir, name), flock.SetPermissions(0600))
+		require.NoError(t, lock.Lock())
+		t.Cleanup(func() { require.NoError(t, lock.Unlock()) })
+	}
+	for _, operation := range []func(context.Context) error{
+		func(ctx context.Context) error {
+			return manager.Save(ctx, newTestTokenRecord(testBotID1, "archive-bot", "replacement", "work"))
+		},
+		func(ctx context.Context) error { return manager.Delete(ctx, testBotID1) },
+		func(ctx context.Context) error {
+			return manager.WithLifecycleLock(ctx, func() error { require.FailNow(t, "lifecycle callback ran"); return nil })
+		},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		err := operation(cancelOnLockWait{ctx, cancel})
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		got, err := manager.Resolve(first.Binding)
+		require.NoError(t, err)
+		assertTokenRecord(t, first, got)
+	}
 }

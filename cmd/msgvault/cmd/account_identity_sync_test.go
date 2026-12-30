@@ -114,7 +114,7 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 		}
 		cmd.SetArgs(args)
 		stop := captureStdout(t)
-		err := cmd.ExecuteContext(testSourceContext(t, ctx))
+		err := cmd.ExecuteContext(testSourceContext(ctx, t))
 		output := stop()
 		require.NoError(err)
 		assert.Contains(output, "msgvault sync-full user@example.com\n")
@@ -284,7 +284,7 @@ func TestAddIMAPDefaultIdentityScheduledSync(t *testing.T) {
 		}
 		cmd.SetArgs(args)
 		stop := captureStdout(t)
-		err := cmd.ExecuteContext(testSourceContext(t, ctx))
+		err := cmd.ExecuteContext(testSourceContext(ctx, t))
 		output := stop()
 		require.NoError(err)
 		assert.Contains(output, "msgvault sync-full imap://"+testutil.IMAPTestUsername+"@"+net.JoinHostPort(host, port)+"\n")
@@ -309,7 +309,6 @@ func TestAddIMAPDefaultIdentityScheduledSync(t *testing.T) {
 }
 
 func TestAddMicrosoftDefaultIdentityOptOut(t *testing.T) {
-
 	for _, tc := range []struct {
 		name       string
 		newCommand func() *cobra.Command
@@ -339,7 +338,7 @@ func TestAddMicrosoftDefaultIdentityOptOut(t *testing.T) {
 				}
 				cmd.SetArgs(args)
 				stop := captureStdout(t)
-				err := cmd.ExecuteContext(testSourceContext(t, ctx))
+				err := cmd.ExecuteContext(testSourceContext(ctx, t))
 				output := stop()
 				require.NoError(err)
 				assert.Contains(output, tc.output)

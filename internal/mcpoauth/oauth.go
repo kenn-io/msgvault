@@ -88,7 +88,11 @@ func NewManager(provider Provider, endpoint, tokensDir string, logger *slog.Logg
 	}
 }
 
-func (m Manager) WithAuthorizationOutput(out io.Writer) *Manager { m.authOutput = out; return &m }
+func (m *Manager) WithAuthorizationOutput(out io.Writer) *Manager {
+	current := *m
+	current.authOutput = out
+	return &current
+}
 
 // Endpoint returns the MCP endpoint this manager authorizes against.
 func (m *Manager) Endpoint() string { return m.endpoint }

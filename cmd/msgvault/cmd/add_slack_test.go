@@ -44,7 +44,7 @@ func TestAddSlackContinuesWhenDisplayNameConflictsWithAlias(t *testing.T) {
 		return slack.NewClientWithCredentials(server.URL, credentials)
 	})
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	cmd.SetContext(testSourceContext(t, ctx))
+	cmd.SetContext(testSourceContext(ctx, t))
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)

@@ -90,7 +90,6 @@ func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 }
 
 func TestDiagnoseGmailInventoryRejectsInvalidArguments(t *testing.T) {
-
 	for _, tc := range []struct {
 		name string
 		args []string

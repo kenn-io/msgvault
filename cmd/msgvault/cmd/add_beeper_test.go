@@ -63,7 +63,7 @@ func TestAddBeeperKeepsCustomDisplayNamesOnReregistration(t *testing.T) {
 	require.NoError(st.Close())
 
 	cmd := newAddBeeperCmd()
-	cmd.SetContext(testSourceContext(t, testInvocationContext(t.Context(), cfg, invocationOptions{})))
+	cmd.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)

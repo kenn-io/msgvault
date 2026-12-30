@@ -1072,7 +1072,6 @@ func registerAddAccountFlags(cmd *cobra.Command) {
 	cmd.Flags().String("oauth-app", "", "Named OAuth app from config (for Google Workspace orgs)")
 	cmd.Flags().Bool("no-default-identity", false, savedDefaultIdentityHelp)
 	cmd.Flags().Bool("readonly", false, "Request Gmail read-only access instead of read+write (refused if the account already holds write access)")
-
 }
 
 func init() {

@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"golang.org/x/oauth2"
 
@@ -57,10 +55,6 @@ func addCalendarOptionsFrom(cmd *cobra.Command) addCalendarOptions {
 func init() {
 	rootCmd.AddCommand(newAddCalendarCmd())
 	rootCmd.AddCommand(newSyncCalendarCmd())
-}
-
-func interactiveStdin() bool {
-	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
 }
 
 func newAddCalendarCmd() *cobra.Command {

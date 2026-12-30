@@ -104,7 +104,7 @@ Examples:
 				return fmt.Errorf("connection test failed: %w", err)
 			}
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Connected successfully as %s\n", profile.EmailAddress); err != nil {
-				return err
+				return fmt.Errorf("report IMAP connection: %w", err)
 			}
 			if err := cmd.Context().Err(); err != nil {
 				return err
