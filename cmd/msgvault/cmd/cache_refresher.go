@@ -147,22 +147,6 @@ func (r *backgroundCacheRefresher) Shutdown(ctx context.Context) error {
 	}
 }
 
-// shutdownBackgroundCacheRefresher covers startup exits that return before the
-// daemon reaches its normal shutdown sequence. Shutdown is safe to call again
-// there after the normal path has already drained the worker.
-func shutdownBackgroundCacheRefresher(r *backgroundCacheRefresher) error {
-	if r == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), serveOperationDrainTimeout)
-	defer cancel()
-	if err := r.Shutdown(ctx); err != nil {
-		loggerFromContext(r.ctx).Warn("analytics cache refresh did not stop during cleanup", "error", err)
-		return err
-	}
-	return nil
-}
-
 func (r *backgroundCacheRefresher) loop(identifier string) {
 	defer r.wg.Done()
 	for {

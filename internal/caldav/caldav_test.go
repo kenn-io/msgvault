@@ -205,7 +205,7 @@ func TestSyncArchivesEventsReadOnly(t *testing.T) {
 	requirements.Len(sources, 1)
 	assertions.Equal("work/http://203.0.113.1:80/home/cal/", sources[0].Identifier)
 	assertions.Equal("work / Work", sources[0].DisplayName.String)
-	native, err := f.st.CountNativeMessagesForSource(sources[0].ID)
+	native, err := f.st.CountNativeMessagesForSource(t.Context(), sources[0].ID)
 	requirements.NoError(err)
 	assertions.Equal(int64(3), native, "CalDAV events are the calendar's own records, not email invites")
 	run, err := f.st.GetLastSuccessfulSync(sources[0].ID)

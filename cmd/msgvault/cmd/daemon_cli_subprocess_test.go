@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 )
 
 // TestHelperProcess is a cross-platform subprocess used by the classify tests.
@@ -89,7 +90,7 @@ func TestDaemonCLICompletedImportAfterCancel(t *testing.T) {
 }
 
 func TestDaemonCLIImportCancellation(t *testing.T) {
-	for _, command := range []string{"import-mbox", "import-whatsapp", "sync-full"} {
+	for _, command := range []string{"import-mbox", "import-whatsapp"} {
 		t.Run(command, func(t *testing.T) {
 			stdout, err := cancelImport(t, command)
 			require.EqualError(t, err, cliSubprocessExitSentinel)
@@ -141,11 +142,10 @@ func TestClassifyDaemonCLIWaitErrExitStatus(t *testing.T) {
 	}{
 		{name: "other exit", mode: "exit3", command: "sync-omi", wantError: cliSubprocessExitSentinel},
 		{name: "paused", mode: "paused", command: "sync-omi", wantEvents: []string{"outcome=paused"}},
-		{name: "interrupted", mode: "interrupted", command: "sync-full", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted mbox", mode: "interrupted", command: "import-mbox", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted pst", mode: "interrupted", command: "import-pst", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted other command", mode: "interrupted", command: "sync-omi", wantError: cliSubprocessExitSentinel},
-		{name: "interrupted emit failure", mode: "interrupted", command: "sync-full", emitErr: emitErr},
+		{name: "interrupted emit failure", mode: "interrupted", command: "import-mbox", emitErr: emitErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			waitErr := helperProcessCommand(t.Context(), tc.mode).Run()
@@ -231,7 +231,7 @@ func TestDaemonCLIChildEnvStripsUnforwardedRemoteDeleteConsent(t *testing.T) {
 		"PATH=/usr/bin",
 		"msgvault_enable_remote_delete=1",
 		"MsgVault_Enable_Remote_Delete=true",
-		remoteDeleteEnvVar + "=1",
+		deletioncmd.RemoteDeleteEnvVar + "=1",
 	}
 	tests := []struct {
 		name  string
@@ -241,7 +241,7 @@ func TestDaemonCLIChildEnvStripsUnforwardedRemoteDeleteConsent(t *testing.T) {
 		{name: "no consent"},
 		{name: "lowercase extra ignored", extra: map[string]string{"msgvault_enable_remote_delete": "1"}},
 		{name: "mixed case extra ignored", extra: map[string]string{"MsgVault_Enable_Remote_Delete": "1"}},
-		{name: "canonical consent", extra: map[string]string{remoteDeleteEnvVar: "1"}, want: []string{remoteDeleteEnvVar + "=1"}},
+		{name: "canonical consent", extra: map[string]string{deletioncmd.RemoteDeleteEnvVar: "1"}, want: []string{deletioncmd.RemoteDeleteEnvVar + "=1"}},
 	}
 
 	for _, tt := range tests {
@@ -250,7 +250,7 @@ func TestDaemonCLIChildEnvStripsUnforwardedRemoteDeleteConsent(t *testing.T) {
 			var equivalents []string
 			for _, entry := range got {
 				key, ok := splitEnvEntry(entry)
-				if ok && strings.EqualFold(key, remoteDeleteEnvVar) {
+				if ok && strings.EqualFold(key, deletioncmd.RemoteDeleteEnvVar) {
 					equivalents = append(equivalents, entry)
 				}
 			}

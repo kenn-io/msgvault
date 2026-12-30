@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 // cliOriginalMessageResponse carries one message's provenance and its
@@ -146,6 +147,8 @@ func (s *Server) writeOriginalExportError(w http.ResponseWriter, operation strin
 	case errors.Is(err, query.ErrInvalidMessageRef):
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request",
 			"Provide exactly one of id, source_message_id, or thread_id")
+	case errors.Is(err, visibility.ErrMessageHidden):
+		apiwire.WriteError(w, http.StatusNotFound, cliErrorMessageHidden, visibility.ErrMessageHidden.Error())
 	case errors.Is(err, store.ErrMessageNotFound):
 		apiwire.WriteError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
 	case errors.Is(err, query.ErrThreadTooLarge):

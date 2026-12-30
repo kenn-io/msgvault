@@ -18,7 +18,6 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/mcpevents"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -32,10 +31,7 @@ func mcpEventsTestSecret(seed byte) string {
 
 func newMCPEventsAPITestFixture(t *testing.T, enabled bool) (*Server, *agentgrant.Registry, int64) {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
+	st := testutil.NewSQLiteTestStore(t)
 
 	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(t, err)

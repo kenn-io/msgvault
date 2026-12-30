@@ -588,9 +588,6 @@ func persistSlackdumpAttachments(
 	if err := st.ReplaceMessageSlackAttachmentsContext(ctx, messageID, refs); err != nil {
 		return fmt.Errorf("replace attachment rows: %w", err)
 	}
-	if err := st.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-		return fmt.Errorf("recompute attachment stats: %w", err)
-	}
 	return nil
 }
 

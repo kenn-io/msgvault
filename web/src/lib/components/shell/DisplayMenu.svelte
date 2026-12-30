@@ -20,8 +20,6 @@
 
   interface Props {
     open?: boolean;
-    overridden?: boolean;
-    onUseDefaults?: () => void;
     theme: ThemePreference;
     density: DensityPreference;
     onThemeChange: (value: ThemePreference) => void;
@@ -36,8 +34,6 @@
 
   let {
     open = $bindable(false),
-    overridden = false,
-    onUseDefaults = () => undefined,
     theme,
     density,
     onThemeChange,
@@ -129,10 +125,6 @@
         <MenuRadioItem value="below">Below</MenuRadioItem>
         <MenuRadioItem value="right">Right</MenuRadioItem>
       </MenuRadioGroup>
-    {/if}
-    {#if overridden}
-      <MenuSeparator />
-      <MenuItem onselect={onUseDefaults}>Use Settings defaults</MenuItem>
     {/if}
   </MenuContent>
 </Menu>

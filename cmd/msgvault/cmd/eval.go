@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/evalcmd"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
@@ -36,8 +37,8 @@ func runEvalWithRerankerFactory(cmd *cobra.Command, _ []string, makeReranker eva
 	return evalOptions.Run(cmd, evalcmd.Runtime{
 		Config:       cfg,
 		UsageError:   usageErr,
-		PrintJSON:    printJSONTo,
-		FormatSize:   formatSize,
+		PrintJSON:    clioutput.WriteIndentedJSON[any],
+		FormatSize:   clioutput.FormatSize,
 		MakeReranker: makeReranker,
 		OpenVector:   openEvalVector,
 		InitStore: func(ctx context.Context, s *store.Store) error {

@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"fmt"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 func TestCardDAVCreateCollisionAndMergeUseCompatibleLocks(t *testing.T) {
@@ -29,7 +31,7 @@ func TestCardDAVCreateCollisionAndMergeUseCompatibleLocks(t *testing.T) {
 	body := []byte(fmt.Sprintf("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:%s\r\nFN:Local\r\nEND:VCARD\r\n", person.VCardUID))
 	pending, err := st.PrepareCardDAVPublicationContext(t.Context(), CardDAVPublicationPlan{PersonID: id, Desired: true, AddressBookID: book.ID, Href: book.CanonicalURL + "collision.vcf", OutgoingBody: body, OutgoingSemanticHash: "local", LocalHash: source.Fingerprint})
 	require.NoError(err)
-	remote := CardDAVRemoteResource{Href: pending.Href, RemoteUID: "remote", RemoteETag: `"remote"`, RemoteBody: []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:remote\r\nFN:Remote\r\nEND:VCARD\r\n"), SemanticHash: "remote"}
+	remote := carddavrecord.RemoteResource{Href: pending.Href, RemoteUID: "remote", RemoteETag: `"remote"`, RemoteBody: []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:remote\r\nFN:Remote\r\nEND:VCARD\r\n"), SemanticHash: "remote"}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	reached, resume := make(chan struct{}), make(chan struct{})

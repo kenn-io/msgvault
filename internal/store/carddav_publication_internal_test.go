@@ -7,9 +7,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
-func cardDAVPublicationStores(t *testing.T) (*Store, *Store, *Person, *CardDAVAccount, CardDAVAddressBook) {
+func cardDAVPublicationStores(t *testing.T) (*Store, *Store, *Person, *carddavrecord.Account, carddavrecord.AddressBook) {
 	t.Helper()
 	require := require.New(t)
 
@@ -62,7 +64,7 @@ func TestCardDAVWritesRetryConcurrentCommit(t *testing.T) {
 			st, writer, person, account, book := cardDAVPublicationStores(t)
 			snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
 			require.NoError(t, err)
-			var conflict *CardDAVConflict
+			var conflict *carddavrecord.Conflict
 			if operation == "resolve conflict" {
 				conflict = cardDAVDeletionConflict(t, st, account, book)
 			}
@@ -80,17 +82,17 @@ func TestCardDAVWritesRetryConcurrentCommit(t *testing.T) {
 			}
 			switch operation {
 			case "sync":
-				_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), CardDAVSyncPlan{
+				_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 					AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 					SyncRevision: book.SyncRevision, NextSyncToken: "next",
 				})
 			case "resolve conflict":
-				var resolved *CardDAVConflict
+				var resolved *carddavrecord.Conflict
 				resolved, err = st.ResolveCardDAVConflictRemoteContext(t.Context(), CardDAVConflictRemoteResolution{
 					ConflictID: conflict.ID, ExpectedMappingRevision: conflict.MappingRevision, RemoteTombstone: true,
 				})
 				require.NoError(t, err)
-				assert.Equal(t, CardDAVConflictResolved, resolved.Status)
+				assert.Equal(t, carddavrecord.ConflictResolved, resolved.Status)
 			case "publish":
 				_, err = st.PrepareCardDAVPublicationContext(t.Context(), CardDAVPublicationPlan{
 					PersonID: person.ID, Desired: true, AddressBookID: book.ID,
@@ -128,28 +130,28 @@ func TestCardDAVSyncRunRetriesWriterLock(t *testing.T) {
 		}
 		return rebind(query)
 	}
-	run, err := st.StartCardDAVSyncRunContext(t.Context(), CardDAVSyncRunStart{
-		AccountID: account.ID, Trigger: CardDAVSyncTriggerScheduled,
+	run, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{
+		AccountID: account.ID, Trigger: carddavrepo.SyncTriggerScheduled,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 2, attempts)
 	assert.Equal(t, account.ID, run.AccountID)
 }
 
-func cardDAVDeletionConflict(t *testing.T, st *Store, account *CardDAVAccount, book CardDAVAddressBook) *CardDAVConflict {
+func cardDAVDeletionConflict(t *testing.T, st *Store, account *carddavrecord.Account, book carddavrecord.AddressBook) *carddavrecord.Conflict {
 	t.Helper()
-	card := CardDAVRemoteResource{
+	card := carddavrecord.RemoteResource{
 		Href: book.CanonicalURL + "bob.vcf", RemoteUID: "bob", RemoteETag: `"one"`, SemanticHash: "bob",
 		RemoteBody: []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:bob\r\nFN:Bob\r\nEND:VCARD\r\n"), DisplayName: "Bob",
 	}
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []CardDAVRemoteResource{card},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{card},
 	})
 	require.NoError(t, err)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, card.Href)
 	require.NoError(t, err)
-	conflict, err := st.RecordCardDAVConflictContext(t.Context(), CardDAVConflictCapture{
+	conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavrecord.ConflictCapture{
 		AddressBookID: book.ID, Href: card.Href, ExpectedMappingRevision: mapping.MappingRevision,
 		BaseLocalHash: mapping.LocalHash, LocalHash: mapping.LocalHash, LocalBody: card.RemoteBody,
 		BaseRemoteHash: mapping.RemoteSemanticHash, BaseRemoteETag: mapping.RemoteETag, RemoteTombstone: true,

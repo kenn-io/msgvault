@@ -15,6 +15,8 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -44,7 +46,7 @@ func evalVectorConfig(t *testing.T, format vector.EmbeddingAPIFormat, model stri
 func TestAttachVector_RejectsUnusableEmbeddingConfig(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, _, _ := setupScopeFixture(t)
+	f, _, _ := clitest.NewScopeFixture(t)
 
 	c := evalVectorConfig(t, "voyage", "voyage-context-4")
 	testCtx := withTestConfig(t, c)
@@ -124,10 +126,7 @@ func TestAttachVectorFiltersColdCandidatesBeforeEvalRanking(t *testing.T) {
 	_, endpoint := embedTestServer(t, `{"data":[{"index":0,"embedding":[1,0,0]}]}`)
 	c.Vector.Embeddings.Endpoint = endpoint
 	ctx := withTestConfig(t, c)
-	s, err := store.Open(c.DatabaseDSN())
-	require.NoError(t, err)
-	defer func() { require.NoError(t, s.Close()) }()
-	require.NoError(t, s.InitSchema())
+	s := testutil.NewSQLiteTestStoreAt(t, c.DatabaseDSN())
 	source, err := s.GetOrCreateSource("slack", "synthetic-workspace")
 	require.NoError(t, err)
 	fullRoom, err := s.EnsureConversation(t.Context(), source.ID, "full-room", "Full room")
@@ -170,7 +169,7 @@ func TestAttachVectorFiltersColdCandidatesBeforeEvalRanking(t *testing.T) {
 func TestAttachVector_RejectsContextualModelMismatch(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, _, _ := setupScopeFixture(t)
+	f, _, _ := clitest.NewScopeFixture(t)
 
 	testCtx := withTestConfig(t, evalVectorConfig(t, vector.APIFormatVoyageContextual, "voyage-large-4"))
 	_ = testCtx

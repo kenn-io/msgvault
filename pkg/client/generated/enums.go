@@ -867,6 +867,29 @@ func (d DocbankAttachmentStatusState) Validate() error {
 	}
 }
 
+type DraftRequestOperation string
+
+const (
+	DraftCompose DraftRequestOperation = "draft-compose"
+	DraftDelete  DraftRequestOperation = "draft-delete"
+	DraftEdit    DraftRequestOperation = "draft-edit"
+	DraftForward DraftRequestOperation = "draft-forward"
+	DraftGet     DraftRequestOperation = "draft-get"
+	DraftRecover DraftRequestOperation = "draft-recover"
+	DraftReply   DraftRequestOperation = "draft-reply"
+	DraftSendAs  DraftRequestOperation = "draft-send-as"
+)
+
+// Validate checks if the DraftRequestOperation value is valid
+func (d DraftRequestOperation) Validate() error {
+	switch d {
+	case DraftCompose, DraftDelete, DraftEdit, DraftForward, DraftGet, DraftRecover, DraftReply, DraftSendAs:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid DraftRequestOperation value, got: %v", d))
+	}
+}
+
 type EmploymentBodySource string
 
 const (
@@ -1551,6 +1574,24 @@ func (l LocalEmbeddingsStatusPhase) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LocalEmbeddingsStatusPhase value, got: %v", l))
+	}
+}
+
+// LoopCommitmentDirection owed_by is a promise you made; owed_to is one made to you
+type LoopCommitmentDirection string
+
+const (
+	OwedBy LoopCommitmentDirection = "owed_by"
+	OwedTo LoopCommitmentDirection = "owed_to"
+)
+
+// Validate checks if the LoopCommitmentDirection value is valid
+func (l LoopCommitmentDirection) Validate() error {
+	switch l {
+	case OwedBy, OwedTo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LoopCommitmentDirection value, got: %v", l))
 	}
 }
 
@@ -3901,6 +3942,24 @@ func (t ThreadMessageSenderRelationship) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ThreadMessageSenderRelationship value, got: %v", t))
+	}
+}
+
+type WhoKnowsResponseLimits string
+
+const (
+	DeclaredTruncated WhoKnowsResponseLimits = "declared_truncated"
+	PartialIndex      WhoKnowsResponseLimits = "partial_index"
+	PoolFull          WhoKnowsResponseLimits = "pool_full"
+)
+
+// Validate checks if the WhoKnowsResponseLimits value is valid
+func (w WhoKnowsResponseLimits) Validate() error {
+	switch w {
+	case DeclaredTruncated, PartialIndex, PoolFull:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid WhoKnowsResponseLimits value, got: %v", w))
 	}
 }
 

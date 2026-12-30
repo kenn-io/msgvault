@@ -140,7 +140,7 @@ func TestSourceIdentitiesOpenAPIContract(t *testing.T) {
 		doc  *huma.OpenAPI
 	}{
 		{name: "public", doc: OpenAPIDocument()},
-		{name: "client", doc: openAPIClientDocument()},
+		{name: "client", doc: OpenAPIClientDocument()},
 	} {
 		t.Run(document.name, func(t *testing.T) {
 			path := document.doc.Paths["/api/v1/sources/{source_id}/identities"]

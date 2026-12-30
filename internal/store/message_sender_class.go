@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // MessageSenderEvidence holds the archive-owned inputs for one message's
@@ -38,7 +40,7 @@ func (s *Store) MessageSenderEvidenceContext(ctx context.Context, messageIDs []i
 		return queryInChunksContext(ctx, tx, messageIDs, nil, `SELECT m.id, m.source_id, COALESCE((`+ownership+`), FALSE),
             COALESCE((SELECT CASE WHEN COUNT(*)=1 THEN MIN(`+senderRecipientAddress+`) ELSE '' END
             FROM message_recipients mr WHERE mr.message_id=m.id AND mr.recipient_type='from'), '')
-            FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+            FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id IN (%s)`, func(rows *sqltrace.Rows) error {
 			var id, sourceID int64
 			var row MessageSenderEvidence
 			if err := rows.Scan(&id, &sourceID, &row.SourceIsFromMe, &row.Address); err != nil {

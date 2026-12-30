@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/email"
 )
 
 func TestImportMboxCmd_GoogleGroupsTakeout(t *testing.T) {
@@ -77,7 +78,7 @@ Content-Disposition: attachment; filename=test.txt
 Synthetic attachment.
 --parts--
 `
-	writeZipFile(t, zipPath, map[string]string{
+	email.WriteZip(t, zipPath, map[string]string{
 		"Takeout/Groups/googlegroups.com/test-group@googlegroups.com/topics.mbox":  raw,
 		"Takeout/Groups/googlegroups.com/other-group@googlegroups.com/topics.mbox": strings.ReplaceAll(strings.ReplaceAll(raw, "test-group", "other-group"), "one@example.com", "two@example.com"),
 		"Takeout/Groups/googlegroups.com/test-group@googlegroups.com/members.csv":  "Email\nalice@example.com\n",

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
@@ -33,6 +34,7 @@ var (
 	searchMode          string
 	searchIncludeCold   bool
 	searchExplain       bool
+	searchRerank        bool
 	searchDeletionScope string
 	searchMessageTypes  []string
 )
@@ -196,6 +198,9 @@ Examples:
 			return usageErr(cmd, err)
 		}
 		if searchMode == searchModeFTS {
+			if searchRerank {
+				return usageErr(cmd, errors.New("--rerank requires --mode=vector or --mode=hybrid"))
+			}
 			parsed := search.ParseOR(queryStr)
 			for _, warning := range search.LiteralORWarnings(queryStr) {
 				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "Warning:", warning); err != nil {
@@ -440,7 +445,7 @@ func formatSummarySize(size int64) string {
 	if size <= 0 {
 		return "-"
 	}
-	return formatSize(size)
+	return clioutput.FormatSize(size)
 }
 
 func summaryFromDisplay(msg query.MessageSummary) string {
@@ -545,6 +550,8 @@ func init() {
 	searchCmd.Flags().StringVar(&searchMode, "mode", searchModeFTS, "Search mode: fts|vector|hybrid")
 	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained history from cold, stub and skip rooms (--mode fts only)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false, "Include per-signal scores in output (hybrid/vector modes)")
+	searchCmd.Flags().BoolVar(&searchRerank, "rerank", false,
+		"Rescore top hits with the configured [vector.rerank] provider (vector/hybrid modes); --rerank=false skips a configured default")
 	searchCmd.Flags().StringVar(&searchDeletionScope, "deletion-scope", "active",
 		"Source deletion scope: active|deleted|any (FTS mode only; [search] default_deletion_scope sets the FTS default)")
 	searchCmd.Flags().StringSliceVar(&searchMessageTypes, "message-type", nil,

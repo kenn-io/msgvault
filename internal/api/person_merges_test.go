@@ -320,7 +320,7 @@ func TestPersonMergeOpenAPIContract(t *testing.T) {
 	require.Contains(split.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Headers, apiwire.ETagHeaderName)
 	require.Contains(split.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Headers,
 		directory.NewPersonETagOpenAPIHeaderName)
-	clientDocument := openAPIClientDocument()
+	clientDocument := OpenAPIClientDocument()
 	for schemaName, properties := range map[string][]string{
 		"PersonMergeDetail": {"participants", "review_candidates", "rows", "splits"},
 		"PersonMergeResult": {"review_candidates"},

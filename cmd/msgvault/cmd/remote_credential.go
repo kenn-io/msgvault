@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,13 +15,7 @@ import (
 // delegation. A helper failure never falls back to an API key.
 func remoteCredentialSource(cfg *config.Config) (*remotecredential.Source, error) {
 	remote := cfg.Remote
-	if remote.APIKey != "" || remote.APIKeyFile != "" || remote.APIKeyEnv != "" {
-		return nil, errors.New("a remote with credential_provider cannot also set api_key, api_key_file, or api_key_env")
-	}
 	delegation := remote.Delegation
-	if delegation == nil {
-		return nil, errors.New("a remote with credential_provider needs a delegation table with archive_id, client_id, delegation_id, and source_ids")
-	}
 	ids := slices.Sorted(slices.Values(delegation.SourceIDs))
 	sourceIDs := make([]string, len(ids))
 	for i, id := range ids {

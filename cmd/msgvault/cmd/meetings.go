@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/meetingcontent"
@@ -260,66 +261,60 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 	var scopeFlags meetingScopeFlags
 	var assignee, status, queryText, cursor string
 	var limit int64
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "actions",
 		Short: "List archived meeting action evidence",
 		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			scope, err := scopeFlags.request(command)
-			if err != nil {
-				return usageErr(command, err)
-			}
-			if limit < 1 || limit > 200 {
-				return usageErr(command, errors.New("--limit must be between 1 and 200"))
-			}
-			status = strings.ToLower(strings.TrimSpace(status))
-			if status != "" && status != "pending" && status != "completed" && status != "cancelled" && status != "unknown" {
-				return usageErr(command, errors.New("--status must be pending, completed, cancelled, or unknown"))
-			}
-			queryText = strings.TrimSpace(queryText)
-			if utf8.RuneCountInString(queryText) > 256 {
-				return usageErr(command, errors.New("--query must be at most 256 characters"))
-			}
-			client, cleanup, err := openMeetingCommandClient(command.Context(), deps)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			body := generated.ListMeetingActionItemsBody{Scope: scope, Limit: &limit}
-			if assignee = strings.TrimSpace(assignee); assignee != "" {
-				body.AssigneeEmail = &assignee
-			}
-			if status != "" {
-				value := generated.MeetingActionsRequestStatus(status)
-				body.Status = &value
-			}
-			if queryText != "" {
-				body.Query = &queryText
-			}
-			if cursor = strings.TrimSpace(cursor); cursor != "" {
-				body.Cursor = &cursor
-			}
-			result, err := client.ListMeetingActionItems(command.Context(), body)
-			if err != nil {
-				return meetingCommandError(err)
-			}
-			if result == nil {
-				return errors.New("meeting actions response was empty")
-			}
-			if jsonOutput {
-				return writeMeetingJSON(command, result)
-			}
-			return writeMeetingActions(command, result, dayLocation(invocationFromCommand(command)))
-		},
 	}
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (*meetingcontent.ActionsPage, error) {
+		scope, err := scopeFlags.request(command)
+		if err != nil {
+			return nil, usageErr(command, err)
+		}
+		if limit < 1 || limit > 200 {
+			return nil, usageErr(command, errors.New("--limit must be between 1 and 200"))
+		}
+		status = strings.ToLower(strings.TrimSpace(status))
+		if status != "" && status != "pending" && status != "completed" && status != "cancelled" && status != "unknown" {
+			return nil, usageErr(command, errors.New("--status must be pending, completed, cancelled, or unknown"))
+		}
+		queryText = strings.TrimSpace(queryText)
+		if utf8.RuneCountInString(queryText) > 256 {
+			return nil, usageErr(command, errors.New("--query must be at most 256 characters"))
+		}
+		client, cleanup, err := openMeetingCommandClient(command.Context(), deps)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		body := generated.ListMeetingActionItemsBody{Scope: scope, Limit: &limit}
+		if assignee = strings.TrimSpace(assignee); assignee != "" {
+			body.AssigneeEmail = &assignee
+		}
+		if status != "" {
+			value := generated.MeetingActionsRequestStatus(status)
+			body.Status = &value
+		}
+		if queryText != "" {
+			body.Query = &queryText
+		}
+		if cursor = strings.TrimSpace(cursor); cursor != "" {
+			body.Cursor = &cursor
+		}
+		result, err := client.ListMeetingActionItems(command.Context(), body)
+		if err != nil {
+			return nil, meetingCommandError(err)
+		}
+		return clioutput.NonEmpty(result, "meeting actions response was empty")
+	}, writeMeetingJSON, func(w io.Writer, result *meetingcontent.ActionsPage) error {
+		return writeMeetingActions(w, result, dayLocation(invocationFromCommand(command)))
+	})
 	addMeetingScopeFlags(command, &scopeFlags)
 	command.Flags().StringVar(&assignee, "assignee", "", "Exact assignee email")
 	command.Flags().StringVar(&status, "status", "", "Normalized source status")
 	command.Flags().StringVar(&queryText, "query", "", "Literal title or description substring")
 	command.Flags().Int64Var(&limit, "limit", 50, "Maximum action rows")
 	command.Flags().StringVar(&cursor, "cursor", "", "Opaque continuation cursor")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
 	return command
 }
 
@@ -331,8 +326,8 @@ func dayLocation(state *invocation) *time.Location {
 	return state.cfg.DayLocation()
 }
 
-func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPage, days *time.Location) error {
-	out := newTableWriter(command.OutOrStdout())
+func writeMeetingActions(w io.Writer, page *meetingcontent.ActionsPage, days *time.Location) error {
+	out := newTableWriter(w)
 	if _, err := fmt.Fprintf(out, "MEETING\tDATE\tSTATUS\tASSIGNEE\tACTION\n"); err != nil {
 		return fmt.Errorf("write meeting actions: %w", err)
 	}
@@ -374,41 +369,32 @@ func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPag
 
 func newMeetingMetricsCommand(deps meetingCommandDeps) *cobra.Command {
 	var scopeFlags meetingScopeFlags
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "metrics",
 		Short: "Show archived meeting duration metrics",
 		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			scope, err := scopeFlags.request(command)
-			if err != nil {
-				return usageErr(command, err)
-			}
-			client, cleanup, err := openMeetingCommandClient(command.Context(), deps)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			result, err := client.GetMeetingMetrics(command.Context(), generated.GetMeetingMetricsBody{Scope: scope})
-			if err != nil {
-				return meetingCommandError(err)
-			}
-			if result == nil {
-				return errors.New("meeting metrics response was empty")
-			}
-			if jsonOutput {
-				return writeMeetingJSON(command, result)
-			}
-			return writeMeetingMetrics(command, result)
-		},
 	}
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (*meetingcontent.Metrics, error) {
+		scope, err := scopeFlags.request(command)
+		if err != nil {
+			return nil, usageErr(command, err)
+		}
+		client, cleanup, err := openMeetingCommandClient(command.Context(), deps)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		result, err := client.GetMeetingMetrics(command.Context(), generated.GetMeetingMetricsBody{Scope: scope})
+		if err != nil {
+			return nil, meetingCommandError(err)
+		}
+		return clioutput.NonEmpty(result, "meeting metrics response was empty")
+	}, writeMeetingJSON, writeMeetingMetrics)
 	addMeetingScopeFlags(command, &scopeFlags)
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
 	return command
 }
 
-func writeMeetingMetrics(command *cobra.Command, metrics *meetingcontent.Metrics) error {
-	out := command.OutOrStdout()
+func writeMeetingMetrics(out io.Writer, metrics *meetingcontent.Metrics) error {
 	if _, err := fmt.Fprintf(out,
 		"Meetings: %d\nKnown duration: %d\nUnknown duration: %d\nTotal known seconds: %.0f\n",
 		metrics.Totals.MeetingCount, metrics.Totals.KnownDurationCount,
@@ -450,12 +436,12 @@ func writeMeetingMetrics(command *cobra.Command, metrics *meetingcontent.Metrics
 	return nil
 }
 
-func writeMeetingJSON(command *cobra.Command, value any) error {
+func writeMeetingJSON[T any](w io.Writer, value T) error {
 	encoded, err := json.Marshal(value, jsontext.EscapeForHTML(false))
 	if err != nil {
 		return fmt.Errorf("write meeting JSON: %w", err)
 	}
-	if _, err := fmt.Fprintln(command.OutOrStdout(), string(encoded)); err != nil {
+	if _, err := fmt.Fprintln(w, string(encoded)); err != nil {
 		return fmt.Errorf("write meeting JSON: %w", err)
 	}
 	return nil

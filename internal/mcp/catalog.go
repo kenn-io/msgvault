@@ -91,7 +91,7 @@ func searchVisualAttachmentsDefinition() toolDefinition {
 		"from_person", "to_person", "group")
 	definition := readDefinition(
 		messages.ToolSearchVisualAttachments,
-		"Search the visual content of authoritative standalone attachments by text or a bounded base64 query image. Results preserve exact attachment and owning-message provenance.",
+		"Search the visual content of attachments and photos in email bodies by text or a bounded base64 query image. Skips email body GIFs, email body images under 240 pixels on the shorter side, and downloaded remote images. Results preserve exact attachment and owning-message provenance.",
 		closedObject(map[string]*jsonschema.Schema{
 			messages.BodyFormatText:   stringSchema("Natural-language visual query"),
 			"image_base64":            stringSchema("Base64 JPEG, PNG, or WebP query image; not persisted"),
@@ -772,6 +772,9 @@ func semanticSearchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDef
 			contract.ArgMode:     mode,
 			"explain":            booleanSchema("Include per-signal scores in the response (for debugging or ranking inspection)"),
 			contract.ArgMinScore: scoreSchema("Minimum chunk similarity score for included match excerpts (default 0); does not filter ranked messages"),
+			contract.ArgRerank: booleanSchema("Rescore top hits with the server's configured [vector.rerank] provider. " +
+				"Omit to use the server default. Sends the query and top candidates' text to the configured provider. " +
+				"Returns rerank_unavailable if no reranker is configured; rerank.fallback reports a provider failure while keeping retrieval order."),
 		}, contract.ArgQuery),
 		outputSchemaFor[messages.SearchMessageBodiesResponse](),
 		(*handlers).SemanticSearchMessages,

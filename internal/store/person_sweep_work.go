@@ -196,7 +196,7 @@ func (s *Store) finalizeReclaimedPersonSweepAttempt(
 			return fmt.Errorf("finalize abandoned person sweep batch: %w", err)
 		}
 		if err := s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-			negatePersonSweepUsage(batch.reserved), actual); err != nil {
+			batch.reserved.Negate(), actual); err != nil {
 			return err
 		}
 	}

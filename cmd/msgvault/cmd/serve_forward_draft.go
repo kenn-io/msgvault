@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"time"
 
@@ -14,15 +13,10 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
-
-type draftForwardIntent struct {
-	draftComposeIntent
-
-	MessageID int64
-}
 
 type draftForwardProblem struct {
 	Filename string `json:"filename,omitempty"`
@@ -36,67 +30,12 @@ type draftForwardPreflightOutput struct {
 	Problems []draftForwardProblem `json:"problems"`
 }
 
-// parseDraftForwardArgs takes one message ID plus draft-compose's flags,
-// except --subject, which the forward derives from the parent.
-func parseDraftForwardArgs(args []string) (draftForwardIntent, error) {
-	invalid := func(format string, args ...any) (draftForwardIntent, error) {
-		return draftForwardIntent{}, draftReplyError("invalid_args", fmt.Errorf(format, args...))
-	}
-	if !api.IsCLIRunDraftForward(args) {
-		return invalid("expected %s as the first argument", api.CLIRunDraftForwardCommand)
-	}
-	composeArgs := []string{api.CLIRunDraftComposeCommand}
-	var positional []string
-	for i := 1; i < len(args); i++ {
-		nameValue, isFlag := strings.CutPrefix(args[i], "--")
-		name, _, hasValue := strings.Cut(nameValue, "=")
-		switch {
-		case !isFlag:
-			positional = append(positional, args[i])
-		case name == "subject":
-			return invalid("unknown flag --subject")
-		default:
-			composeArgs = append(composeArgs, args[i])
-			switch name {
-			case draftFromFlag, "account", "source-id", "body", "to", "cc", "bcc", "log-level", "log-sql-slow-ms":
-				if !hasValue && i+1 < len(args) {
-					i++
-					composeArgs = append(composeArgs, args[i])
-				}
-			}
-		}
-	}
-	if len(positional) != 1 {
-		return invalid("expected exactly one message ID")
-	}
-	messageID, err := strconv.ParseInt(strings.TrimSpace(positional[0]), 10, 64)
-	if err != nil || messageID <= 0 {
-		return invalid("message ID must be a positive integer")
-	}
-	compose, err := parseDraftComposeArgs(composeArgs)
-	if err != nil {
-		return draftForwardIntent{}, err
-	}
-	return draftForwardIntent{draftComposeIntent: compose, MessageID: messageID}, nil
-}
-
-func (a *storeAPIAdapter) runCLIForwardDraft(
-	ctx context.Context,
-	req api.CLIRunRequest,
+func (a *storeAPIAdapter) runForwardDraft(
+	ctx context.Context, intent draftComposeIntent, messageID int64,
 	emit func(api.CLIRunEvent) error,
 ) error {
-	if req.Grant != nil {
-		return draftReplyError("not_permitted", errors.New("draft-forward requires owner access"))
-	}
-	if len(req.Env) != 0 || req.Cwd != "" {
-		return draftReplyError("invalid_args", errors.New("draft-forward accepts no environment or working directory"))
-	}
-	intent, err := parseDraftForwardArgs(req.Args)
-	if err != nil {
-		return err
-	}
 	target, from, _, err := a.resolveDraftTarget(
-		ctx, &intent.MessageID, intent.Account, intent.SourceID, intent.SourceIDSet,
+		ctx, &messageID, intent.Account, intent.SourceID, intent.SourceIDSet,
 		intent.From, nil, false,
 	)
 	if err != nil {
@@ -111,10 +50,10 @@ func (a *storeAPIAdapter) runCLIForwardDraft(
 		parent.Attachments[i].Filename = textutil.EnsureUTF8(parent.Attachments[i].Filename)
 	}
 	maintenance := a.attachmentMaintenance
-	if maintenance != nil && maintenance.blob == nil {
+	if maintenance != nil && maintenance.Blob == nil {
 		maintenance = nil
 	}
-	return runWithAttachmentMutation(ctx, maintenance, func(ctx context.Context) error {
+	return attachmentjobs.WithMutation(ctx, maintenance, func(ctx context.Context) error {
 		refs, err := a.store.MessageMIMEAttachmentsContext(ctx, target.parent.ID)
 		if err != nil {
 			return draftReplyError("attachment_preflight_failed", err)
@@ -206,7 +145,7 @@ func (a *storeAPIAdapter) readForwardAttachments(
 			problems = append(problems, problem)
 			continue
 		}
-		reader, _, openErr := a.attachmentMaintenance.blob.OpenStream(ctx, ref.ContentHash)
+		reader, _, openErr := a.attachmentMaintenance.Blob.OpenStream(ctx, ref.ContentHash)
 		if openErr != nil {
 			problems = append(problems, draftForwardProblem{Filename: ref.Filename, PartKey: part.PartKey, Reason: "unreadable_file", Detail: openErr.Error()})
 			continue

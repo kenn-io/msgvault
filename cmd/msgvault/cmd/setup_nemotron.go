@@ -32,20 +32,11 @@ func checkNemotronBackend(cfg *config.Config) error {
 
 func nemotronRecipe(e vector.EmbeddingsConfig, server string) vector.EmbeddingsConfig {
 	info, _ := embedlocal.TextInfoFor(embedlocal.Nemotron35Embed8BModel)
-	e.Endpoint, e.APIFormat, e.LocalOnly = kitServerBase(server), vector.APIFormatKit, false
+	e.Endpoint, e.APIFormat, e.LocalOnly = config.KitServerBase(server), vector.APIFormatKit, false
 	e.Model, e.Dimension = info.Name, info.Dimensions
 	e.DocumentPrefix, e.QueryPrefix = info.DocumentPrefix, info.QueryPrefix
 	e.MaxInputChars, e.BatchSize = 2048, 8
 	return e
-}
-
-// Use the same set of keys for publication and the rollback snapshot.
-func serverRecipeEdit(e vector.EmbeddingsConfig) config.TableEdit {
-	edit := builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
-	edit.Values["endpoint"], edit.Values["api_format"] = e.Endpoint, string(e.APIFormat)
-	edit.Values["local_only"] = e.LocalOnly
-	edit.Values["batch_size"] = e.BatchSize
-	return edit
 }
 
 func checkNemotronCredentials(snapshot providercredentials.Snapshot, current vector.Config, target vector.EmbeddingsConfig, lookup func(string) (string, bool)) error {
@@ -77,7 +68,7 @@ func checkNemotronCredentials(snapshot providercredentials.Snapshot, current vec
 }
 
 func prepareNemotron(ctx context.Context, deps setupProvidersDeps, before config.ConfigFile, loaded *config.Config, plan *setupProvidersPlan, keys toml.MetaData) error {
-	digest, marker, err := graniteMigrationDigest(before)
+	digest, marker, err := config.GraniteMigrationDigest(before)
 	if err != nil {
 		return err
 	}
@@ -142,13 +133,13 @@ func prepareNemotron(ctx context.Context, deps setupProvidersDeps, before config
 	if !loaded.Vector.Enabled || estimate.source == "" {
 		// No serving provider. Use the ordinary server setup and build.
 		plan.migrateText = false
-		lane.edits = []config.TableEdit{serverRecipeEdit(target), {Path: []string{tomlTableVector}, Values: map[string]any{"enabled": true}}}
+		lane.edits = []config.TableEdit{config.ServerRecipeEdit(target), {Path: []string{tomlTableVector}, Values: map[string]any{"enabled": true}}}
 		lane.edits = append(lane.edits, setupScheduleEdits(keys, "embed")...)
 		return nil
 	}
 	values := map[string]any{"version": 2, "settings": digest, "target": "nemotron", "server": target.Endpoint, "state": "requested",
 		"archive_scope_digest": estimate.source}
-	for key, value := range serverRecipeEdit(old).Values {
+	for key, value := range config.ServerRecipeEdit(old).Values {
 		values["previous_"+key] = value
 	}
 	lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "granite_migration"}, Values: values}}

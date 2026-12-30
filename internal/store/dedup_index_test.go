@@ -19,10 +19,7 @@ func TestGetDuplicateGroupMessages_UsesRFC822Index(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	s, err := OpenForTest(t.Context(), filepath.Join(dir, "dedup_index.db"))
-	require.NoError(err)
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema())
+	s := sqliteTestStoreAt(t, filepath.Join(dir, "dedup_index.db"))
 
 	var idxCount int
 	require.NoError(s.db.QueryRow(
@@ -92,10 +89,7 @@ func TestFindDuplicatesByRFC822ID_UsesCanonicalExpressionIndex(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	s, err := OpenForTest(t.Context(), filepath.Join(dir, "dedup_canonical_index.db"))
-	require.NoError(err)
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema())
+	s := sqliteTestStoreAt(t, filepath.Join(dir, "dedup_canonical_index.db"))
 
 	indexPresent := func() bool {
 		var idxCount int
@@ -109,7 +103,7 @@ func TestFindDuplicatesByRFC822ID_UsesCanonicalExpressionIndex(t *testing.T) {
 	// Fresh schemas carry the index; existing databases that ran InitSchema
 	// before the index existed pick it up on the next InitSchema.
 	require.True(indexPresent(), "fresh schema must create "+rfc822CanonicalIndexName)
-	_, err = s.db.Exec(`DROP INDEX ` + rfc822CanonicalIndexName)
+	_, err := s.db.Exec(`DROP INDEX ` + rfc822CanonicalIndexName)
 	require.NoError(err, "drop the index to simulate a pre-index database")
 	require.False(indexPresent(), "index must be gone after the drop")
 	require.NoError(s.InitSchema(), "re-init must upgrade the existing database")

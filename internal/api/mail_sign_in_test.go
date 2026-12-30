@@ -100,10 +100,10 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				switch r.URL.Path {
 				case "/token":
 					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "test-access", "refresh_token": "test-refresh", "token_type": "Bearer", "expires_in": 3600, "scope": scopes})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"access_token": "test-access", "refresh_token": "test-refresh", "token_type": "Bearer", "expires_in": 3600, "scope": scopes}))
 				case "/profile":
 					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(map[string]string{"emailAddress": tc.actualEmail})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"emailAddress": tc.actualEmail}))
 				default:
 					http.NotFound(w, r)
 				}

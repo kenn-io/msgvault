@@ -5,20 +5,21 @@ import (
 	"errors"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
 type conflictGuardKey struct{}
 
 func (s *Service) conflictPersonOperation(ctx context.Context, conflictID int64) (context.Context, func(), error) {
-	conflict, err := s.store.GetCardDAVConflictContext(ctx, conflictID)
+	conflict, err := s.repo.GetConflict(ctx, conflictID)
 	if err != nil {
 		return ctx, nil, err
 	}
 	if err := s.requireOwnBook(ctx, conflict.AddressBookID); err != nil {
 		return ctx, nil, err
 	}
-	mapping, err := s.store.GetCardDAVResourceContext(ctx, conflict.AddressBookID, conflict.Href)
+	mapping, err := s.repo.GetResource(ctx, conflict.AddressBookID, conflict.Href)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -32,7 +33,7 @@ func (s *Service) conflictPersonOperation(ctx context.Context, conflictID int64)
 	if err != nil {
 		return ctx, nil, err
 	}
-	current, err := s.store.GetCardDAVResourceContext(ctx, conflict.AddressBookID, conflict.Href)
+	current, err := s.repo.GetResource(ctx, conflict.AddressBookID, conflict.Href)
 	if err != nil || current.PersonID == nil || *current.PersonID != *mapping.PersonID || current.MappingRevision != mapping.MappingRevision {
 		release()
 		return ctx, nil, store.ErrCardDAVReviewStale
@@ -65,7 +66,7 @@ func (s *Service) conflictPublicationPlanUnlocked(ctx context.Context, conflictI
 		return nil, plan, store.ErrCardDAVReviewStale
 	}
 	if len(source.Conflict.LocalMutationIntent) > 0 || source.Publication != nil && source.Publication.PendingOperation != "" {
-		return nil, plan, store.ErrCardDAVPublicationPending
+		return nil, plan, carddavrecord.ErrPublicationPending
 	}
 	envelope, err := s.preparePublicationEnvelope(source)
 	if err != nil {
@@ -79,8 +80,12 @@ func (s *Service) conflictPublicationPlanUnlocked(ctx context.Context, conflictI
 		return nil, plan, err
 	}
 	plan.Body, plan.EnvelopeMetadata = envelope.StoredBody, metadata
-	plan.Fence = store.CardDAVConflictReviewFence(source, plan.Body)
-	plan.ApprovalToken = store.CardDAVReviewToken(plan.Fence)
+	if plan.Fence, err = store.CardDAVConflictReviewFence(source, plan.Body); err != nil {
+		return nil, plan, err
+	}
+	if plan.ApprovalToken, err = store.CardDAVReviewToken(plan.Fence); err != nil {
+		return nil, plan, err
+	}
 	return source, plan, nil
 }
 

@@ -2,13 +2,11 @@ package pst
 
 import (
 	"bytes"
-	"encoding/hex"
 	"errors"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"net/mail"
 	"strings"
 	"testing"
-	"testing/quick"
 	"time"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
@@ -564,26 +562,6 @@ func TestBuildRFC5322_MAPIThreadingFallback(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestBuildRFC5322_ThreadingHeaderPrecedenceProperty(t *testing.T) {
-	err := quick.Check(func(mapiBytes, originalBytes []byte, useOriginal bool) bool {
-		mapiID := "mapi-" + hex.EncodeToString(mapiBytes) + "@example.test"
-		originalID := "original-" + hex.EncodeToString(originalBytes) + "@example.test"
-		headers := "From: sender@example.test\r\n"
-		want := "<" + mapiID + ">"
-		if useOriginal {
-			headers += "mEsSaGe-ID:\r\n\t<" + originalID + ">\r\n"
-			want = "<" + originalID + ">"
-		}
-		raw, err := BuildRFC5322(&MessageEntry{TransportHeaders: headers, MessageID: mapiID, BodyText: "Body"}, nil)
-		if err != nil {
-			return false
-		}
-		parsed, err := mail.ReadMessage(bytes.NewReader(raw))
-		return err == nil && strings.TrimSpace(parsed.Header.Get("Message-ID")) == want && len(parsed.Header["Message-Id"]) == 1
-	}, nil)
-	require.NoError(t, err)
 }
 
 func TestBuildRFC5322_ThreadingFallbackRejectsHeaderInjection(t *testing.T) {

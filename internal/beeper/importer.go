@@ -2,6 +2,7 @@ package beeper
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
@@ -314,6 +315,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		previous := state
 		state = NewSyncState()
 		state.Anchors = previous.Anchors
+		state.MergedInto = previous.MergedInto
 		// Keep known chat IDs so the full listing can reconcile disappearances.
 		// Each chat starts with empty progress so its history is fetched again.
 		for chatID, previousChat := range previous.Chats {
@@ -980,10 +982,112 @@ func chatActivityCutoff(opts ImportOptions, state *SyncState, reconcileCutoff ti
 	return cutoff
 }
 
+// carryMergedChatExclusions keeps an excluded chat excluded after Beeper merges
+// it into another chat or splits it off again. It must run before the visit
+// writes messages: new ones arrive first, and the archived ones that show where
+// the chat was before may come in a later run or not at all.
+func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int64, opts ImportOptions, ch *wire.Chat, state *SyncState) error {
+	if ch.MergedIntoChatID != "" {
+		return nil // The container receives the messages.
+	}
+	if !isMergeContainer(ch) {
+		container := state.MergedInto[ch.ID]
+		if container == "" {
+			return nil
+		}
+		if err := imp.carryChatExclusion(ctx, sourceID, container, ch); err != nil {
+			return err
+		}
+		delete(state.MergedInto, ch.ID)
+		return nil
+	}
+	for _, memberID := range ch.Merge.ChatIDs {
+		previous := state.MergedInto[memberID]
+		if previous == ch.ID {
+			continue
+		}
+		// The container also lists chats of other accounts. Their earlier
+		// container says nothing about this account's messages.
+		_, ours, err := imp.store.LookupConversationIDContext(ctx, sourceID, memberID)
+		if err != nil {
+			return fmt.Errorf("look up Beeper chat %q: %w", memberID, err)
+		}
+		if !ours && previous != "" {
+			ours = imp.mayOwnChat(ctx, opts, memberID)
+		} else if !ours {
+			ours, err = imp.archiveConfiguredMember(ctx, sourceID, opts.AccountID, memberID, ch)
+			if err != nil {
+				return err
+			}
+		}
+		if ours {
+			if err := imp.carryChatExclusion(ctx, sourceID, cmp.Or(previous, memberID), ch); err != nil {
+				return err
+			}
+		}
+		state.setMergedInto(memberID, ch.ID)
+	}
+	return nil
+}
+
+// mayOwnChat asks Beeper whether a chat that was only ever seen inside a merge
+// container belongs to the imported account. Without an answer it may, because
+// text that is excluded by mistake can be included later, but not the reverse.
+func (imp *Importer) mayOwnChat(ctx context.Context, opts ImportOptions, chatID string) bool {
+	requestCtx, cancel := opts.requestContext(ctx)
+	defer cancel()
+	chat, err := imp.client.GetChat(requestCtx, chatID)
+	return err != nil || chat.AccountID == "" || chat.AccountID == opts.AccountID
+}
+
+// archiveConfiguredMember creates the conversation of a member that the user's
+// configuration names but that was merged before its first import, so that the
+// container can take over its tier. It reports whether the member is configured.
+func (imp *Importer) archiveConfiguredMember(ctx context.Context, sourceID int64, accountID, memberID string, container *wire.Chat) (bool, error) {
+	settings, err := imp.store.ConversationPolicySettingsContext(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read conversation policy: %w", err)
+	}
+	if !slices.ContainsFunc(settings.Overrides, func(o conversationpolicy.Override) bool {
+		return o.SourceType == sourceTypeBeeper && o.SourceIdentifier == accountID && o.ConversationID == memberID
+	}) {
+		return false, nil
+	}
+	if _, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, memberID, conversationType(container.Type), ""); err != nil {
+		return false, fmt.Errorf("ensure conversation for Beeper chat %q: %w", memberID, err)
+	}
+	return true, nil
+}
+
+// carryChatExclusion keeps the messages of a chat excluded when they go to
+// another chat, even if the user set that chat to full. That choice can be from
+// before an earlier merge or split. It runs once per merge or split, so a full
+// that the user sets afterwards stays.
+func (imp *Importer) carryChatExclusion(ctx context.Context, sourceID int64, fromChatID string, to *wire.Chat) error {
+	from, archived, err := imp.store.LookupConversationIDContext(ctx, sourceID, fromChatID)
+	if err != nil {
+		return fmt.Errorf("look up Beeper chat %q: %w", fromChatID, err)
+	}
+	if !archived {
+		return nil
+	}
+	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, to.ID, conversationType(to.Type), to.Title)
+	if err != nil {
+		return fmt.Errorf("ensure conversation for Beeper chat %q: %w", to.ID, err)
+	}
+	if err := imp.store.CarryConversationExclusionOverFullContext(ctx, from, convID); err != nil {
+		return fmt.Errorf("carry policy of Beeper chat %q to %q: %w", fromChatID, to.ID, err)
+	}
+	return nil
+}
+
 // syncChat ensures the conversation and its participants, then backfills or
 // incrementally extends the chat's messages. Returns the processed message
 // count, whether the chat work completed, and any fatal error.
 func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *wire.Chat, opts ImportOptions, state *SyncState, reconcileCutoff time.Time, tailScan, tailOnly bool, sum *ImportSummary) (_ int64, chatComplete bool, err error) {
+	if err := imp.carryMergedChatExclusions(ctx, sourceID, opts, ch, state); err != nil {
+		return 0, false, err
+	}
 	cs := state.EnsureChat(ch.ID)
 	cs.Merged = isMergeContainer(ch)
 	if cs.RosterWork == nil {
@@ -1244,7 +1348,10 @@ func (m chatMembership) policyCount(policy attachmentpolicy.Policy) int {
 func (imp *Importer) ensureConversation(
 	ctx context.Context, syncID, sourceID int64, ch *wire.Chat, opts ImportOptions, sum *ImportSummary,
 ) (int64, bool, chatMembership, error) {
-	listingSignature := rosterSignature(ch, opts.AccountID)
+	listingSignature, err := rosterSignature(ch, opts.AccountID)
+	if err != nil {
+		return 0, false, chatMembership{}, err
+	}
 	detail := ch
 	detailFailed := false
 	membershipComplete := !ch.Participants.HasMore
@@ -1317,8 +1424,12 @@ func (imp *Importer) ensureConversation(
 	if err != nil {
 		return 0, false, chatMembership{}, err
 	}
+	signature, err := rosterSignature(detail, opts.AccountID)
+	if err != nil {
+		return 0, false, chatMembership{}, err
+	}
 	if opts.skipRoster {
-		if opts.rosterState != nil && opts.rosterState.Verified && opts.rosterState.ListingSignature == listingSignature && opts.rosterState.Signature == rosterSignature(detail, opts.AccountID) {
+		if opts.rosterState != nil && opts.rosterState.Verified && opts.rosterState.ListingSignature == listingSignature && opts.rosterState.Signature == signature {
 			keys := imp.rosterKeys(detail.Participants.Items)
 			settled, err := imp.refreshRosterProof(ctx, sourceID, convID, rosterProvider(ch.ID), detail, detail.Participants.Items, keys, opts.AccountID, routeEvidence, membership, opts.rosterState)
 			if err != nil {
@@ -1350,7 +1461,6 @@ func (imp *Importer) ensureConversation(
 	if work == nil {
 		work = &rosterWork{}
 	}
-	signature := rosterSignature(detail, opts.AccountID)
 	if work.Signature != signature {
 		work.Signature = signature
 		work.Phase = rosterPhaseMembers
@@ -1438,7 +1548,11 @@ func (imp *Importer) ensureConversation(
 		if err := ctx.Err(); err != nil {
 			return convID, false, membership, err
 		}
-		if verifyErr == nil && (verified == nil || verified.ID != ch.ID || verified.Participants.HasMore || rosterSignature(verified, opts.AccountID) != signature) {
+		var verifiedSignature string
+		if verifyErr == nil && verified != nil {
+			verifiedSignature, verifyErr = rosterSignature(verified, opts.AccountID)
+		}
+		if verifyErr == nil && (verified == nil || verified.ID != ch.ID || verified.Participants.HasMore || verifiedSignature != signature) {
 			verifyErr = errors.New("beeper roster changed or became incomplete during verification")
 			work.DetailBacked = true
 		}

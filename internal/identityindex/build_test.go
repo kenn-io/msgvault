@@ -849,6 +849,32 @@ func TestValidateRejectsInvalidRelationshipTemperatureSummary(t *testing.T) {
 	require.ErrorContains(t, err, "invalid relationship temperature summary")
 }
 
+func TestValidateRejectsSourceRollupsThatDoNotMatchTotals(t *testing.T) {
+	root, db := writeRelationshipBaseFixture(t, false)
+	_, err := Build(t.Context(), db, BuildOptions{
+		Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root,
+	})
+	require.NoError(t, err)
+	oldRoot := moveRelationshipDatasetAside(t, root, DatasetPeople)
+	source := quoteSQLString(relationshipParquetGlob(oldRoot, DatasetPeople))
+	validate := func(replacement string) error {
+		writeRelationshipParquet(t, db, root, DatasetPeople, "SELECT * REPLACE ("+replacement+") FROM read_parquet('"+source+"')")
+		return Validate(t.Context(), db, ValidationOptions{OutputRoot: root, RequiredOutputDatasets: RequiredDatasets})
+	}
+	require.NoError(t, validate("activity_count AS activity_count"))
+	for _, replacement := range []string{
+		"list_filter(source_rollups, lambda item: false) AS source_rollups",
+		"file_count + 1 AS file_count",
+		"meeting_count + 1 AS meeting_count",
+		"first_at - INTERVAL 1 SECOND AS first_at",
+		"last_at + INTERVAL 1 SECOND AS last_at",
+		"list_filter(source_counts, lambda item: false) AS source_counts",
+		"activity_count + 1 AS activity_count",
+	} {
+		require.ErrorContains(t, validate(replacement), "source rollups do not decompose identity totals", replacement)
+	}
+}
+
 func TestValidateRejectsPreEpochAnnualTemperature(t *testing.T) {
 	root, db := writeRelationshipBaseFixture(t, false)
 	_, err := Build(t.Context(), db, BuildOptions{
@@ -1259,4 +1285,37 @@ func TestBuildAcceptsValuesFarOutsideTheOrdinaryRange(t *testing.T) {
 			assert.FileExists(t, filepath.Join(root, DatasetActivity, "occurred_year=40000", "data_0.parquet"))
 		})
 	}
+}
+
+func TestConversationParticipantsFingerprintParallelSort(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	policy := duckdbutil.BuilderPolicy(filepath.Join(root, "tmp"))
+	policy.Threads = 4
+	db, err := duckdbutil.Open(ctx, policy)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	// Span multiple DuckDB row groups so a parallel sort can emit separate runs.
+	path := filepath.Join(root, "participants.parquet")
+	_, err = db.ExecContext(ctx, `COPY (
+		SELECT i // 100 AS conversation_id, i % 100 AS participant_id
+		FROM range(250000) r(i) ORDER BY i DESC
+	) TO ? (FORMAT PARQUET)`, path)
+	require.NoError(t, err)
+	got, err := conversationParticipantsFingerprint(ctx, db, path)
+	require.NoError(t, err)
+	var preserve bool
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT current_setting('preserve_insertion_order')").Scan(&preserve))
+	assert.False(t, preserve)
+
+	_, err = db.ExecContext(ctx, "SET threads = 1")
+	require.NoError(t, err)
+	rows, err := db.QueryContext(ctx, "SELECT i // 100, i % 100 FROM range(250000) r(i) ORDER BY i")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	want, err := FingerprintConversationParticipants(rows)
+	require.NoError(t, err)
+	require.NoError(t, rows.Err())
+	assert.Equal(t, want, got)
 }

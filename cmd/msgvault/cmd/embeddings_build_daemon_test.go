@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,7 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -77,10 +78,7 @@ func testBuildBelowWatermark(t *testing.T, settings bool) {
 	}))
 	t.Cleanup(provider.Close)
 	cfg.Vector.Embeddings.Endpoint = provider.URL
-	st, err := store.OpenForTest(ctx, cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchemaContext(ctx))
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	_, messageID, err := testutil.CreateIndexedSourceMessage(ctx, st, "archive@example.test", "first", "First", "First message")
 	require.NoError(t, err)
 	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 4})
@@ -126,6 +124,12 @@ func testBuildBelowWatermark(t *testing.T, settings bool) {
 }
 
 func TestManagedEmbeddingsReportsGateWait(t *testing.T) {
+	t.Run("request canceled", func(t *testing.T) { testManagedGateWait(t, false) })
+	t.Run("search turned off", func(t *testing.T) { testManagedGateWait(t, true) })
+}
+
+func testManagedGateWait(t *testing.T, disable bool) {
+	t.Helper()
 	gate := api.NewSerialOperationGate()
 	release, ok := gate.BeginWorkContext(t.Context())
 	require.True(t, ok)
@@ -134,7 +138,10 @@ func TestManagedEmbeddingsReportsGateWait(t *testing.T) {
 	cfg.Vector.Enabled = true
 	cfg.Vector.Embeddings.Endpoint = "https://example.com/v1"
 	cfg.Vector.Embeddings.Model = "test-model"
-	adapter := &storeAPIAdapter{config: cfg, operationGate: gate}
+	cfg.HomeDir, cfg.Data.DataDir = t.TempDir(), t.TempDir()
+	sched := scheduler.New(nil)
+	defer func() { <-sched.Stop().Done() }()
+	adapter := &storeAPIAdapter{config: cfg, operationGate: gate, embeddingsScheduler: sched}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	events := make(chan api.CLIRunEvent, 1)
@@ -155,6 +162,11 @@ func TestManagedEmbeddingsReportsGateWait(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "gate wait message was not emitted")
 	}
+	if disable {
+		require.NoError(t, sched.SetEmbedJob(nil, "", false))
+		require.ErrorContains(t, <-result, "search by meaning is off")
+		return
+	}
 	cancel()
 	require.ErrorIs(t, <-result, context.Canceled)
 }
@@ -168,11 +180,8 @@ func TestManagedEmbeddingsBuildWithoutConfirmationAborts(t *testing.T) {
 	cfg.Vector.Embeddings.Endpoint = "https://example.com/v1"
 	cfg.Vector.Embeddings.Model = "test-model"
 	cfg.Vector.Embeddings.Dimension = 4
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
-	_, err = st.DB().ExecContext(t.Context(), `DROP INDEX idx_messages_source_sent_at`)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, err := st.DB().ExecContext(t.Context(), `DROP INDEX idx_messages_source_sent_at`)
 	require.NoError(t, err)
 	input, writer, err := os.Pipe()
 	require.NoError(t, err)
@@ -261,16 +270,13 @@ func TestManagedEmbeddingsReconcilesMessageChangedDuringYield(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	cfg.Vector.Embeddings.Endpoint = provider.URL
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	_, firstID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "One", "First message")
 	require.NoError(t, err)
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "second", "Two", "Second message")
 	require.NoError(t, err)
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "sync")).WithYieldPollInterval(10 * time.Millisecond)
+	sched := scheduler.New(nil).WithWorkTracker(daemonjobs.Label(gate, "sync")).WithYieldPollInterval(10 * time.Millisecond)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: gate, embeddingsScheduler: sched}
 	result := make(chan error, 1)
@@ -401,16 +407,13 @@ func TestManagedEmbeddingsRejectsReplacedScopedSourceAfterYield(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	cfg.Vector.Embeddings.Endpoint = provider.URL
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "original@example.test", "first", "First", "First message")
 	require.NoError(t, err)
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "original@example.test", "second", "Second", "Second message")
 	require.NoError(t, err)
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "sync")).WithYieldPollInterval(10 * time.Millisecond)
+	sched := scheduler.New(nil).WithWorkTracker(daemonjobs.Label(gate, "sync")).WithYieldPollInterval(10 * time.Millisecond)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: gate, embeddingsScheduler: sched}
 	result := make(chan error, 1)
@@ -478,11 +481,8 @@ func TestManagedEmbeddingsStreamsWorkerWarnings(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	cfg.Vector.Embeddings.Endpoint = provider.URL
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
-	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "First", "First message")
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "First", "First message")
 	require.NoError(t, err)
 	adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: api.NewSerialOperationGate()}
 	var stderr strings.Builder
@@ -496,7 +496,7 @@ func TestManagedEmbeddingsStreamsWorkerWarnings(t *testing.T) {
 }
 
 func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
-	for _, scenario := range []string{"saved provider", "published builtin"} {
+	for _, scenario := range []string{"saved provider", "published builtin", "explicitly disabled", "explicitly disabled mixed case"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := config.NewDefaultConfig()
@@ -527,22 +527,26 @@ func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
 			stripQuotes := false
 			saved.Vector.Preprocess.StripQuotes = &stripQuotes
 			saved.Vector.DBPath = filepath.Join(dir, "other-vectors.db")
-			if scenario == "published builtin" {
+			switch scenario {
+			case "published builtin":
 				endpoint := localEmbeddingEndpoint
 				oldDir := localEmbeddingsDir
 				localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return provider.URL, nil }
 				localEmbeddingsDir = func() (string, error) { return filepath.Join(dir, "embeddings"), nil }
 				t.Cleanup(func() { localEmbeddingEndpoint, localEmbeddingsDir = endpoint, oldDir })
-				saved.Vector.Enabled = false
-				saved.Vector.Embeddings.Model = ""
-				saved.Vector.Embeddings.Endpoint = ""
+				// Omit [vector] enabled so the saved file leaves text search unset.
+				require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(fmt.Sprintf("[data]\ndata_dir = %q\n[vector.preprocess]\nstrip_quotes = false\n", dir)), 0o600))
+			case "explicitly disabled", "explicitly disabled mixed case":
+				key := "enabled"
+				if scenario == "explicitly disabled mixed case" {
+					key = "Enabled"
+				}
+				require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(fmt.Sprintf("[data]\ndata_dir = %q\n[vector]\n%s = false\n", dir, key)), 0o600))
+			default:
+				require.NoError(t, saved.Save())
 			}
-			require.NoError(t, saved.Save())
-			st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = st.Close() })
-			require.NoError(t, st.InitSchema())
-			_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "First", "First message\n> quoted text")
+			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+			_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "First", "First message\n> quoted text")
 			require.NoError(t, err)
 			adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: api.NewSerialOperationGate()}
 			published := cfg.Vector
@@ -552,6 +556,11 @@ func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
 			t.Cleanup(func() { _ = server.Shutdown(context.WithoutCancel(t.Context())) })
 			ctx := server.WithPublishedVectorConfig(t.Context())
 			err = adapter.RunCLICommand(ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes"}, Env: map[string]string{"TEST_EMBEDDING_KEY": "synthetic-key"}}, nil)
+			if strings.HasPrefix(scenario, "explicitly disabled") {
+				require.ErrorContains(t, err, "vector search not enabled")
+				assert.Empty(t, inputs)
+				return
+			}
 			require.NoError(t, err)
 			if scenario == "saved provider" {
 				assert.Equal(t, "saved-model", model)

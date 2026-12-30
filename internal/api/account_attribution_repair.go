@@ -153,7 +153,7 @@ func (s *Server) queueAccountAttributionRepair(ctx context.Context, st accountAt
 		failed = err != nil
 		release()
 		if summary.Scanned > 0 {
-			s.scheduleAccountIdentityCacheRebuild(ctx)
+			s.scheduleAccountIdentityCacheRebuild()
 		}
 		if err != nil {
 			s.logger.Error("failed to repair account attribution", "source_id", id, "error", err)

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
@@ -937,11 +938,22 @@ func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	const forwarded = `{"forwarded_from":"Channel"}`
-	addChatQuestion(t, f, "incoming", false, forwarded)
-	addChatQuestion(t, f, "outgoing", true, forwarded)
+	incoming := addChatQuestion(t, f, "incoming", false, forwarded)
+	outgoing := addChatQuestion(t, f, "outgoing", true, forwarded)
 	direct := addChatQuestion(t, f, "direct", false, "{}")
 
 	result := list(t, f, loops.Options{})
 	require.Len(result.Loops, 1)
 	assert.Equal(t, direct, result.Loops[0].Anchor.ID)
+
+	const body = "Can you send me your bank details today?"
+	for _, id := range []int64{incoming, outgoing, direct} {
+		require.NoError(f.Store.SaveCommitmentReads(t.Context(), []peoplesweep.CommitmentRead{{
+			MessageID: id, BodySHA256: store.CommitmentBodyHash(body),
+			Promises: []peoplesweep.CommitmentPromise{{Summary: "Synthetic", Quote: body}},
+		}}))
+	}
+	result = list(t, f, loops.Options{})
+	require.Len(result.Commitments, 1, "forwarded words are not the sender's promise")
+	assert.Equal(t, direct, result.Commitments[0].MessageID)
 }

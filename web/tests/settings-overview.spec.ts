@@ -20,9 +20,10 @@ test('Build index confirmation preserves feature labels at 768px', async ({ page
   for (const row of await rows.all()) {
     const geometry = await row.evaluate(element => {
       const range = document.createRange();
-      range.selectNodeContents(element.querySelector('.row__name')!);
+      // The search-by-meaning row's name comes from its kit-ui component.
+      range.selectNodeContents(element.querySelector('.row__name, .kit-search-by-meaning__name')!);
       const text = range.getBoundingClientRect();
-      const chip = element.querySelector('.row__chip')!.getBoundingClientRect();
+      const chip = element.querySelector('.row__chip, .kit-chip')!.getBoundingClientRect();
       return { name: range.toString().trim(), textRight: text.right, chipLeft: chip.left };
     });
     expect(geometry.textRight, geometry.name).toBeLessThanOrEqual(geometry.chipLeft);
@@ -70,10 +71,24 @@ for (const width of [1280, 390]) {
       expect(spacing.errorGap).toBeGreaterThanOrEqual(0);
       await expect(row.getByRole('button', { name: /^Retry/ })).toHaveCount(1);
       await expect(row.getByRole('button', { name: 'Build index, Search by meaning' })).toHaveCount(1);
-      if (provider === 'ollama') await expect(row.getByRole('button')).toHaveText(['Retry', 'Build index']);
+      await expect(row.getByRole('button', { name: 'Turn off, Search by meaning' })).toHaveCount(1);
+      if (provider === 'ollama') await expect(row.getByRole('button')).toHaveText(['Retry', 'Build index', 'Turn off']);
     });
   }
 }
+
+test('failed start with search off keeps Retry and Turn off on one line', async ({ page }) => {
+  await installOperations(page);
+  await page.route('**/api/v1/embeddings/local', route => route.fulfill({ json: {
+    host: 'archive.example.test', enabled: false, provider: 'builtin', phase: 'idle', download_bytes: 290000000,
+    done_bytes: 0, total_bytes: 0, error: 'embedding endpoint failed'
+  } }));
+  await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'settings' }))}`);
+  const row = page.locator('[data-feature="message_embedding"]');
+  const retry = await row.getByRole('button', { name: 'Retry', exact: true }).boundingBox();
+  const off = await row.getByRole('button', { name: 'Turn off, Search by meaning' }).boundingBox();
+  expect(off!.y).toBe(retry!.y);
+});
 
 test('local search hint follows results', async ({ page }) => {
   await installOperations(page);

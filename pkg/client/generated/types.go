@@ -3352,6 +3352,45 @@ func (c CodexModel) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
+type CommitmentDecisionRequest struct {
+	// State open, done, or snoozed
+	State string `json:"state" validate:"required"`
+
+	// Until Required when state is snoozed, and must be in the future
+	Until *time.Time `json:"until,omitempty"`
+}
+
+func (c CommitmentDecisionRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CommitmentDecisionResponse struct {
+	ID           string     `json:"id" validate:"required"`
+	SnoozedUntil *time.Time `json:"snoozed_until,omitempty"`
+
+	// State open, done, or snoozed
+	State string `json:"state" validate:"required"`
+}
+
+func (c CommitmentDecisionResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CommitmentPromise struct {
+	// DueOn Set only when the quote states the date
+	DueOn *string `json:"due_on,omitzero"`
+	End   int64   `json:"end"`
+	Quote string  `json:"quote" validate:"required"`
+
+	// Start Rune offset of the quote in the message text
+	Start   int64  `json:"start"`
+	Summary string `json:"summary" validate:"required"`
+}
+
+func (c CommitmentPromise) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
 type CommunicationService struct {
 	Aliases              []string  `json:"aliases" validate:"required"`
 	CreatedAt            time.Time `json:"created_at" validate:"required"`
@@ -4674,6 +4713,40 @@ func (d DomainSummary) Validate() error {
 	return errors
 }
 
+type DraftRequest struct {
+	Account      *string               `json:"account,omitzero"`
+	All          *bool                 `json:"all,omitempty"`
+	Bcc          []string              `json:"bcc,omitempty"`
+	Body         *string               `json:"body,omitzero"`
+	Cc           []string              `json:"cc,omitempty"`
+	Conversation *int64                `json:"conversation,omitempty"`
+	DraftID      *string               `json:"draft_id,omitzero"`
+	From         *string               `json:"from,omitzero"`
+	JSON         *bool                 `json:"json,omitempty"`
+	MessageID    *int64                `json:"message_id,omitempty"`
+	Operation    DraftRequestOperation `json:"operation" validate:"required"`
+	ReplyTo      *int64                `json:"reply_to,omitempty"`
+	Revision     *int64                `json:"revision,omitempty"`
+	SourceID     *int64                `json:"source_id,omitempty"`
+	Strict       *bool                 `json:"strict,omitempty"`
+	Subject      *string               `json:"subject,omitzero"`
+	To           []string              `json:"to,omitempty"`
+	ValidateOnly *bool                 `json:"validate_only,omitempty"`
+}
+
+func (d DraftRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(d.Operation).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Operation", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type DuplicateCostRisk struct {
 	AtLeastOnce        bool   `json:"at_least_once"`
 	Detail             string `json:"detail" validate:"required"`
@@ -5120,6 +5193,7 @@ type EntryRow struct {
 	MatchedSenderIdentities    []string            `json:"matched_sender_identities" validate:"required"`
 	MessageCount               int64               `json:"message_count"`
 	MessageType                string              `json:"message_type" validate:"required"`
+	NotInCache                 *bool               `json:"not_in_cache,omitempty"`
 	OccurredAt                 time.Time           `json:"occurred_at" validate:"required"`
 	ParticipantIds             []int64             `json:"participant_ids,omitempty"`
 	ParticipantLabels          []string            `json:"participant_labels,omitempty"`
@@ -7069,6 +7143,17 @@ func (h HybridGenerationSummary) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(h))
 }
 
+type HybridRerankSummary struct {
+	Applied    bool    `json:"applied"`
+	Candidates int64   `json:"candidates"`
+	Fallback   *string `json:"fallback,omitzero"`
+	Model      string  `json:"model" validate:"required"`
+}
+
+func (h HybridRerankSummary) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(h))
+}
+
 type HybridSearchItem struct {
 	AttachmentCount   *int64              `json:"attachment_count,omitempty"`
 	AttachmentNames   []string            `json:"attachment_names,omitempty"`
@@ -7205,6 +7290,7 @@ type HybridSearchResponse struct {
 	PoolSaturated         bool                    `json:"pool_saturated"`
 	Query                 string                  `json:"query" validate:"required"`
 	RankingLimitReached   *int64                  `json:"ranking_limit_reached,omitempty"`
+	Rerank                *HybridRerankSummary    `json:"rerank,omitempty"`
 	Results               []HybridSearchItem      `json:"results" validate:"required"`
 	Returned              int64                   `json:"returned"`
 	ScopeLabel            *string                 `json:"scope_label,omitzero"`
@@ -7225,6 +7311,13 @@ func (h HybridSearchResponse) Validate() error {
 	}
 	if err := typesValidator.Var(h.Query, "required"); err != nil {
 		errors = errors.Append("Query", err)
+	}
+	if h.Rerank != nil {
+		if v, ok := any(h.Rerank).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Rerank", err)
+			}
+		}
 	}
 	if err := typesValidator.Var(h.Results, "required"); err != nil {
 		errors = errors.Append("Results", err)
@@ -7248,9 +7341,10 @@ func (h HybridSearchResponse) Validate() error {
 }
 
 type HybridSearchTimings struct {
-	HydrationMs      int64 `json:"hydration_ms"`
-	QueryEmbeddingMs int64 `json:"query_embedding_ms"`
-	RetrievalMs      int64 `json:"retrieval_ms"`
+	HydrationMs      int64  `json:"hydration_ms"`
+	QueryEmbeddingMs int64  `json:"query_embedding_ms"`
+	RerankMs         *int64 `json:"rerank_ms,omitempty"`
+	RetrievalMs      int64  `json:"retrieval_ms"`
 }
 
 type IdentityConfirmationOutcome struct {
@@ -8205,6 +8299,54 @@ func (l LoopBehindSource) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(l))
 }
 
+type LoopCommitment struct {
+	Counterparty LoopCounterparty `json:"counterparty"`
+
+	// Direction owed_by is a promise you made; owed_to is one made to you
+	Direction LoopCommitmentDirection `json:"direction" validate:"required"`
+
+	// ID The ID to pass to the decision route, for example c12. A decision covers every promise in the message.
+	ID         string              `json:"id" validate:"required"`
+	MessageID  int64               `json:"message_id"`
+	Overdue    bool                `json:"overdue"`
+	PromisedAt time.Time           `json:"promised_at" validate:"required"`
+	Promises   []CommitmentPromise `json:"promises" validate:"required"`
+}
+
+func (l LoopCommitment) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(l.Counterparty).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Counterparty", err)
+		}
+	}
+	if v, ok := any(l.Direction).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Direction", err)
+		}
+	}
+	if err := typesValidator.Var(l.ID, "required"); err != nil {
+		errors = errors.Append("ID", err)
+	}
+	if err := typesValidator.Var(l.PromisedAt, "required"); err != nil {
+		errors = errors.Append("PromisedAt", err)
+	}
+	if err := typesValidator.Var(l.Promises, "required"); err != nil {
+		errors = errors.Append("Promises", err)
+	}
+	for i, item := range l.Promises {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Promises[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type LoopCounterparty struct {
 	Address       string `json:"address"`
 	DisplayName   string `json:"display_name"`
@@ -8292,16 +8434,23 @@ type LoopListResponse struct {
 	BehindSources []LoopBehindSource `json:"behind_sources" validate:"required"`
 
 	// BehindSourcesUnknown True when sync times or schedules could not be read. behind_sources is then empty, but accounts may still be behind.
-	BehindSourcesUnknown bool `json:"behind_sources_unknown"`
+	BehindSourcesUnknown bool             `json:"behind_sources_unknown"`
+	Commitments          []LoopCommitment `json:"commitments,omitempty"`
+
+	// CommitmentsTruncated True when more messages with open promises remain than the limit returned
+	CommitmentsTruncated *bool `json:"commitments_truncated,omitempty"`
 
 	// CoverageIncomplete True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
 	CoverageIncomplete bool       `json:"coverage_incomplete"`
 	Items              []LoopItem `json:"items" validate:"required"`
 
+	// NextCursor Pass as cursor to continue after the last loop.
+	NextCursor *string `json:"next_cursor,omitzero"`
+
 	// SkippedUnparseable Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop
 	SkippedUnparseable int64 `json:"skipped_unparseable"`
 
-	// Truncated True when more loops are open than limit returned
+	// Truncated True when more reply loops remain than the limit returned
 	Truncated bool `json:"truncated"`
 }
 
@@ -8314,6 +8463,13 @@ func (l LoopListResponse) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("BehindSources[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range l.Commitments {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Commitments[%d]", i), err)
 			}
 		}
 	}
@@ -17281,6 +17437,7 @@ func (s ScopeProvenance) Validate() error {
 
 type ScoreBreakdown struct {
 	Bm25           *float64 `json:"bm25,omitempty"`
+	Rerank         *float64 `json:"rerank,omitempty"`
 	Rrf            *float64 `json:"rrf,omitempty"`
 	SubjectBoosted *bool    `json:"subject_boosted,omitempty"`
 	Vector         *float64 `json:"vector,omitempty"`
@@ -20171,4 +20328,96 @@ type VisualTextSearchRequest struct {
 
 func (v VisualTextSearchRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(v))
+}
+
+type WhoKnowsCitation struct {
+	MessageID           int64      `json:"message_id"`
+	MessageType         string     `json:"message_type" validate:"required"`
+	SenderAuthenticated bool       `json:"sender_authenticated"`
+	SentAt              *time.Time `json:"sent_at,omitempty"`
+	Subject             *string    `json:"subject,omitzero"`
+}
+
+func (w WhoKnowsCitation) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WhoKnowsEntry struct {
+	AskMeAbout       []string           `json:"ask_me_about,omitempty"`
+	AuthoredMessages int64              `json:"authored_messages"`
+	Citations        []WhoKnowsCitation `json:"citations" validate:"required"`
+	DeclaredBoost    float64            `json:"declared_boost"`
+	DisplayName      *string            `json:"display_name,omitzero"`
+	EmailAddress     *string            `json:"email_address,omitzero"`
+	MessageScore     float64            `json:"message_score"`
+	ParticipantID    *int64             `json:"participant_id,omitempty"`
+	PersonID         *int64             `json:"person_id,omitempty"`
+	Rank             int64              `json:"rank"`
+	Score            float64            `json:"score"`
+}
+
+func (w WhoKnowsEntry) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(w.Citations, "required"); err != nil {
+		errors = errors.Append("Citations", err)
+	}
+	for i, item := range w.Citations {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Citations[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type WhoKnowsResponse struct {
+	Limits          []WhoKnowsResponseLimits `json:"limits" validate:"required"`
+	People          []WhoKnowsEntry          `json:"people" validate:"required"`
+	Topic           string                   `json:"topic" validate:"required"`
+	UnsavedContacts []WhoKnowsEntry          `json:"unsaved_contacts" validate:"required"`
+}
+
+func (w WhoKnowsResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(w.Limits, "required"); err != nil {
+		errors = errors.Append("Limits", err)
+	}
+	for i, item := range w.Limits {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Limits[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(w.People, "required"); err != nil {
+		errors = errors.Append("People", err)
+	}
+	for i, item := range w.People {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("People[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(w.Topic, "required"); err != nil {
+		errors = errors.Append("Topic", err)
+	}
+	if err := typesValidator.Var(w.UnsavedContacts, "required"); err != nil {
+		errors = errors.Append("UnsavedContacts", err)
+	}
+	for i, item := range w.UnsavedContacts {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("UnsavedContacts[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }

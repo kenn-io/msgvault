@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appShortcuts, ROOT_SCOPE, Button, NumberInput, Modal, PageHeader, TextInput, SelectDropdown, type FilterDropdownSection } from '@kenn-io/kit-ui';
+  import { appShortcuts, ROOT_SCOPE, Button, ConfirmDialog, NumberInput, PageHeader, TextInput, SelectDropdown, type FilterDropdownSection } from '@kenn-io/kit-ui';
   import { RelationshipsHTTPRequestCadence as Cadence } from '../../api/generated/models/relationshipsHTTPRequestCadence';
   import { DUE_WITHIN_MAX, validDueWithin } from '../../explore/models';
   import { deletePerson } from '../../api/generated/api/api';
@@ -140,16 +140,21 @@
     onNavigate({ directoryPersonID: key.startsWith('person:') ? Number(key.slice(7)) : null, relationshipTarget: key.startsWith('person:') ? null : key, relationshipFiles: false });
   }
   function escape(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !hasPerson || urlState.peopleDuplicates || appShortcuts.activeScope() !== ROOT_SCOPE) return;
+    const clearsSelection = selection.count > 0 && !(narrow && hasPerson) && !bulkPending && !bulkConflict;
+    if (event.key !== 'Escape' || !(hasPerson || clearsSelection) || urlState.peopleDuplicates || appShortcuts.activeScope() !== ROOT_SCOPE) return;
     if ((event.target as Element | null)?.closest('input, textarea, select, [contenteditable]') || document.querySelector('.kit-popover-card')) return;
-    close();
+    if (clearsSelection) {
+      selection.clear();
+      void tick().then(() => { if (document.activeElement === document.body) focusList(); });
+    } else close();
     event.preventDefault();
     event.stopPropagation();
   }
   function close(): void {
     onNavigate({ directoryPersonID: null, relationshipTarget: null, relationshipFiles: false });
-    void tick().then(() => root?.querySelector<HTMLElement>('[aria-label="People results"]')?.focus());
+    void tick().then(focusList);
   }
+  function focusList(): void { root?.querySelector<HTMLElement>('[aria-label="People results"]')?.focus(); }
   function reset(): void { onNavigate({ relationshipSaved: false, relationshipShowAll: false, relationshipCadence: '', relationshipDueWithinDays: null, directoryContactState: '', directoryCategory: '', directoryOrganization: '', directoryPrimaryChannel: '', directoryLastContactAfter: '', directoryLastContactBefore: '' }); }
   const filterSections = $derived<FilterDropdownSection[]>([{ items: [
     { id: 'duplicates', active: false, label: 'Possible duplicates', onSelect: () => onNavigate({ peopleDuplicates: true, identityState: 'candidate' }) },
@@ -311,7 +316,16 @@
   </div>
   {/if}
   {#if bulkConflict}<PersonBindingConflictModal client={page.client} conflict={bulkConflict} onOpenProfile={(id) => page.onOpenDirectoryPerson?.(id)} onSuccess={merged} onClose={() => { bulkConflict = undefined; bulkMessage = `${bulkCompleted} of ${bulkIDs.length - 1} linked. Linking stopped.`; }} />{/if}
-  {#if confirmDelete}<Modal title="Delete people" onclose={() => { if (!bulkPending) confirmDelete = false; }}><p>This permanently deletes {selectedSaved.length} saved profiles, their contact points, and profile history. Archived messages stay.</p>{#snippet footer()}<Button label="Cancel" disabled={bulkPending} onclick={() => confirmDelete = false} /><Button label={bulkPending ? 'Deleting…' : 'Confirm delete'} disabled={bulkPending} tone="danger" onclick={() => void deleteSelected()} />{/snippet}</Modal>{/if}
+  <ConfirmDialog
+    open={confirmDelete}
+    title="Delete people"
+    message={`This permanently deletes ${selectedSaved.length} saved profiles, their contact points, and profile history. Archived messages stay.`}
+    confirmLabel="Confirm delete"
+    busyLabel="Deleting…"
+    busy={bulkPending}
+    onconfirm={() => void deleteSelected()}
+    oncancel={() => (confirmDelete = false)}
+  />
 </main>
 <style>
   .people { display: flex; min-height: 0; height: 100%; flex-direction: column; background: var(--bg-canvas); }

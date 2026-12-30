@@ -128,7 +128,7 @@ Replacing characters in these keys could falsely match a different identity.
 The original MIME and decoded attachment bytes remain unchanged, as do raw-part
 fingerprints. Ingestion, replay, message repair, and text re-derivation use this
 same parser policy. Existing email bodies and body-derived snippets are rebuilt
-from retained MIME on the next sync or with `repair-derived`; that pass does not
+from retained MIME in the background or with `repair-derived`; that pass does not
 rewrite subjects, participants, or attachment metadata. Those fields require
 message repair or re-import when their old projections contain NUL.
 

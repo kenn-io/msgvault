@@ -165,12 +165,16 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		sum.Duration = time.Since(start)
 		if retErr != nil {
 			paused := syncPaused(ctx, retErr)
-			var checkpointErr error
-			if paused {
+			cp, checkpointErr := checkpoint(sum, scan)
+			switch {
+			case checkpointErr != nil:
+				// Keep the last saved scan instead of replacing it.
+				checkpointErr = errors.Join(checkpointErr, st.FailSync(syncID, retErr.Error()))
+			case paused:
 				// A canceled run still records its terminal state.
-				checkpointErr = st.PauseSyncWithCheckpoint(context.WithoutCancel(ctx), syncID, checkpoint(sum, scan))
-			} else {
-				checkpointErr = st.FailSyncWithCheckpoint(syncID, retErr.Error(), checkpoint(sum, scan))
+				checkpointErr = st.PauseSyncWithCheckpoint(context.WithoutCancel(ctx), syncID, cp)
+			default:
+				checkpointErr = st.FailSyncWithCheckpoint(syncID, retErr.Error(), cp)
 			}
 			sum.CheckpointSaved = checkpointErr == nil
 			if paused && checkpointErr == nil {
@@ -192,7 +196,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		requestSize = PageSize
 	}
 	save := func() error {
-		if err := st.UpdateSyncCheckpoint(syncID, checkpoint(sum, scan)); err != nil {
+		cp, err := checkpoint(sum, scan)
+		if err != nil {
+			return err
+		}
+		if err := st.UpdateSyncCheckpoint(syncID, cp); err != nil {
 			return err
 		}
 		jobctx.RecordProgress(ctx)
@@ -380,7 +388,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}
 
-	if err := st.UpdateSyncCheckpoint(syncID, checkpoint(sum, scan)); err != nil {
+	cp, err := checkpoint(sum, scan)
+	if err != nil {
+		return sum, err
+	}
+	if err := st.UpdateSyncCheckpoint(syncID, cp); err != nil {
 		return sum, err
 	}
 	// A limited or creation-bounded run leaves older conversations unread, so
@@ -399,9 +411,12 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	return sum, nil
 }
 
-func checkpoint(sum *ImportSummary, scan scanCheckpoint) *store.Checkpoint {
-	token, _ := json.Marshal(scan, json.Deterministic(true))
-	return &store.Checkpoint{PageToken: string(token), MessagesProcessed: sum.MeetingsProcessed, MessagesAdded: sum.MeetingsAdded, MessagesUpdated: sum.MeetingsUpdated, ErrorsCount: sum.Errors}
+func checkpoint(sum *ImportSummary, scan scanCheckpoint) (*store.Checkpoint, error) {
+	token, err := json.Marshal(scan, json.Deterministic(true))
+	if err != nil {
+		return nil, fmt.Errorf("encode Omi scan checkpoint: %w", err)
+	}
+	return &store.Checkpoint{PageToken: string(token), MessagesProcessed: sum.MeetingsProcessed, MessagesAdded: sum.MeetingsAdded, MessagesUpdated: sum.MeetingsUpdated, ErrorsCount: sum.Errors}, nil
 }
 
 func snapshot(sourceID int64, c Conversation, content meetingcontent.Content, loc *time.Location) (meetingarchive.Snapshot, error) {

@@ -237,7 +237,9 @@ func testRosterEachChatKeepsItsOwnPhone(t *testing.T, messageFirst, sameRun, ver
 		require.Equal(newOwner, participantForBeeperUser(t, st, "@signal_user:example.test"))
 		work.MemberFirst = false
 	} else if messageFirst {
-		state.Chats[old.ID].RosterWork = &rosterWork{MemberFirst: false, Phase: "matching", Signature: rosterSignature(detail, "signal")}
+		signature, err := rosterSignature(detail, "signal")
+		require.NoError(err)
+		state.Chats[old.ID].RosterWork = &rosterWork{MemberFirst: false, Phase: "matching", Signature: signature}
 	}
 	_, _, err = imp.syncChat(t.Context(), 0, sourceID, detail, opts, state, time.Now().Add(-time.Hour), false, false, &ImportSummary{})
 	require.NoError(err)

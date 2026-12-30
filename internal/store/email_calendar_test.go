@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -195,14 +196,14 @@ func TestEmailCalendarSourceCountsAndActivityCandidates(t *testing.T) {
 	})
 	requirements.NoError(err)
 	for _, sourceID := range []int64{mailSource, gcalData.Message.SourceID, icsSource} {
-		count, err := st.CountNativeMessagesForSource(sourceID)
+		count, err := st.CountNativeMessagesForSource(t.Context(), sourceID)
 		requirements.NoError(err)
 		assertions.Equal(int64(1), count)
-		rawCount, err := st.CountMessagesWithRaw(sourceID)
+		rawCount, err := st.CountMessagesWithRaw(t.Context(), sourceID)
 		requirements.NoError(err)
 		assertions.Equal(int64(1), rawCount)
 	}
-	count, err := st.CountNativeMessagesForSource(imported.ID)
+	count, err := st.CountNativeMessagesForSource(t.Context(), imported.ID)
 	requirements.NoError(err)
 	assertions.Equal(int64(1), count)
 	for _, source := range []struct {
@@ -214,7 +215,7 @@ func TestEmailCalendarSourceCountsAndActivityCandidates(t *testing.T) {
 		_, err = st.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: source.id, IntoSourceID: destination.ID})
 		requirements.NoError(err)
 		if source.typ == "message_import" {
-			count, err = st.CountNativeMessagesForSource(destination.ID)
+			count, err = st.CountNativeMessagesForSource(t.Context(), destination.ID)
 			requirements.NoError(err)
 			assertions.Equal(int64(1), count)
 		}
@@ -239,6 +240,7 @@ func TestEmailCalendarSourceCountsAndActivityCandidates(t *testing.T) {
 }
 
 func TestEmailCalendarEventsUseConfirmedMailAccountScope(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name      string
 		confirmed bool
@@ -253,7 +255,7 @@ func TestEmailCalendarEventsUseConfirmedMailAccountScope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			source, err := st.GetOrCreateSource("gmail", "owner@example.com")
 			requirements.NoError(err)
 			if tc.confirmed {
@@ -275,9 +277,10 @@ func TestEmailCalendarEventsUseConfirmedMailAccountScope(t *testing.T) {
 }
 
 func TestEmailCalendarMaterialization(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	setup := func(t *testing.T) (*Store, int64, int64, []int64, []byte) {
 		t.Helper()
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		request := inviteEmail([]byte(strings.ReplaceAll(string(calendarFamilyDocument()), "UID:family@example.com\r\n", "UID:family@example.com\r\nORGANIZER:mailto:organizer@example.com\r\nATTENDEE:mailto:guest@example.org\r\n")))
 		parent, source := persistInviteEmail(t, st, "organizer-message", request)
 		ids := emailEvents(t, st, source)
@@ -357,6 +360,7 @@ func TestEmailCalendarMaterializesOnRawMIMEUpsert(t *testing.T) {
 }
 
 func TestEmailCalendarInvalidPartPreservesEmail(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name string
 		part []byte
@@ -366,7 +370,7 @@ func TestEmailCalendarInvalidPartPreservesEmail(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			var logs bytes.Buffer
 			previous := slog.Default()
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
@@ -410,9 +414,10 @@ func TestEmailCalendarConflictingMethodPreservesEvent(t *testing.T) {
 }
 
 func TestEmailCalendarRevisionAfterSourceMerge(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	t.Run("master and exception retain renamed conversation", func(t *testing.T) {
 		assertions, requirements := assert.New(t), require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		family := strings.ReplaceAll(string(calendarFamilyDocument()), "UID:family@example.com\r\n", "UID:family@example.com\r\nORGANIZER:mailto:organizer@example.com\r\n")
 		_, from := persistInviteEmail(t, st, "family", inviteEmail([]byte(family)))
 		into, err := st.GetOrCreateSource("mbox", "destination@example.com")
@@ -441,7 +446,7 @@ func TestEmailCalendarRevisionAfterSourceMerge(t *testing.T) {
 	})
 	t.Run("masterless exception retains conversation", func(t *testing.T) {
 		assertions, requirements := assert.New(t), require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		unrelated, err := st.GetOrCreateSource("mbox", "unrelated@example.com")
 		requirements.NoError(err)
 		persistInviteEmailForSource(t, st, unrelated.ID, "other-source", emailFrom("other@example.com", calendarDocument("REQUEST", "RECURRENCE-ID:20270303T120000Z\r\nDTSTART:20270303T130000Z\r\nORGANIZER:mailto:other@example.com")))
@@ -527,13 +532,14 @@ func TestEmailCalendarChangedOrganizerCreatesEvent(t *testing.T) {
 }
 
 func TestEmailCalendarRejectsOtherSenders(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	t.Run("occurrence before series", func(t *testing.T) {
 		var logs bytes.Buffer
 		old := slog.Default()
 		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 		t.Cleanup(func() { slog.SetDefault(old) })
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		edit := calendarDocument("REQUEST", "RECURRENCE-ID:20270303T120000Z\r\nDTSTART:20270303T140000Z\r\nORGANIZER:mailto:organizer@example.com")
 		id, source := persistInviteEmail(t, st, "edit", emailFrom("attendee@example.org", edit))
 		r.Contains(logs.String(), "calendar invite ignored")
@@ -543,26 +549,26 @@ func TestEmailCalendarRejectsOtherSenders(t *testing.T) {
 	})
 	t.Run("no sender or organizer", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		_, source := persistInviteEmail(t, st, "anonymous", emailFrom("", calendarDocument("REQUEST", "DTSTART:20270302T120000Z")))
 		r.Empty(emailEvents(t, st, source))
 	})
 	t.Run("missing sender", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		_, source := persistInviteEmail(t, st, "missing-sender", emailFrom("", emailCalendarDocument("DTSTART:20270302T120000Z")))
 		r.Empty(emailEvents(t, st, source))
 	})
 	t.Run("missing organizer", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		_, source := persistInviteEmail(t, st, "missing-organizer", inviteEmail(calendarDocument("REQUEST", "DTSTART:20270302T120000Z")))
 		r.Empty(emailEvents(t, st, source))
 	})
 	for _, method := range []string{"REQUEST", "CANCEL"} {
 		t.Run(method, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			_, source := persistInviteEmail(t, st, "original", inviteEmail(calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nSUMMARY:Original\r\nORGANIZER:mailto:organizer@example.com")))
 			id := persistInviteEmailForSource(t, st, source, "spoof", emailFrom("attendee@example.org", calendarDocument(method, "SEQUENCE:9\r\nDTSTART:20270302T140000Z\r\nSUMMARY:Changed\r\nORGANIZER:mailto:organizer@example.com")))
 			ids := emailEvents(t, st, source)
@@ -577,7 +583,7 @@ func TestEmailCalendarRejectsOtherSenders(t *testing.T) {
 	}
 	t.Run("unedited occurrence", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		_, source := persistInviteEmail(t, st, "series", inviteEmail(calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=2\r\nORGANIZER:mailto:organizer@example.com")))
 		persistInviteEmailForSource(t, st, source, "cancel", emailFrom("attendee@example.org", calendarDocument("CANCEL", "RECURRENCE-ID:20270303T120000Z\r\nSEQUENCE:9\r\nORGANIZER:mailto:organizer@example.com")))
 		r.Len(emailEvents(t, st, source), 1)
@@ -727,6 +733,7 @@ func TestEmailCalendarCanceledAfterCommit(t *testing.T) {
 }
 
 func TestEmailCalendarFailedSenderCheckKeepsEvent(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	const organizer = "\r\nORGANIZER:mailto:organizer@example.com"
 	original := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Original"+organizer)
 	withResults := func(results string, calendar []byte) []byte {
@@ -734,7 +741,7 @@ func TestEmailCalendarFailedSenderCheckKeepsEvent(t *testing.T) {
 	}
 	const failed = "mx.example.net; spf=pass smtp.mailfrom=other.example; dmarc=fail (p=NONE) header.from=example.com"
 	t.Run("move arrived first", func(t *testing.T) {
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		move := emailCalendarDocument("RECURRENCE-ID:20270303T120000Z\r\nDTSTART:20270303T140000Z\r\nDTSTAMP:20270201T120000Z")
 		_, source := persistInviteEmail(t, st, "move", inviteEmail(move))
 		series := emailCalendarDocument("DTSTART:20270302T150000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nDTSTAMP:20270202T120000Z")
@@ -748,7 +755,7 @@ func TestEmailCalendarFailedSenderCheckKeepsEvent(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			_, source := persistInviteEmail(t, st, "original", inviteEmail(original))
 			persistInviteEmailForSource(t, st, source, "forged", withResults(failed, update))
 			ids := emailEvents(t, st, source)
@@ -764,7 +771,7 @@ func TestEmailCalendarFailedSenderCheckKeepsEvent(t *testing.T) {
 		})
 	}
 	t.Run("new event", func(t *testing.T) {
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		raw := withResults(failed, original)
 		id, source := persistInviteEmail(t, st, "forwarded", raw)
 		require.Len(t, emailEvents(t, st, source), 1)
@@ -804,10 +811,11 @@ func TestEmailCalendarOverflowingIntervalKeepsEmail(t *testing.T) {
 	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
 	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
 	require.NoError(t, err)
-	assert.Equal(t, []CalendarUnexpandable{{MessageID: events[0], Reason: "unsupported recurrence"}}, page.Unexpandable)
+	assert.Equal(t, []calendarwindow.CalendarUnexpandable{{MessageID: events[0], Reason: "unsupported recurrence"}}, page.Unexpandable)
 }
 
 func TestEmailCalendarLimitsEventsAndAttendees(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	previousEvents, previousAttendees := maxEmailCalendarEvents, maxEmailCalendarAttendees
 	maxEmailCalendarEvents, maxEmailCalendarAttendees = 2, 3
 	t.Cleanup(func() { maxEmailCalendarEvents, maxEmailCalendarAttendees = previousEvents, previousAttendees })
@@ -831,7 +839,7 @@ func TestEmailCalendarLimitsEventsAndAttendees(t *testing.T) {
 		{"too many attendees across events", emailSeries("spread", 2, attendees(1)), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			raw := inviteEmail(tc.calendar)
 			id, source := persistInviteEmail(t, st, "limits", raw)
 			assert.Len(t, emailEvents(t, st, source), tc.events)
@@ -861,7 +869,7 @@ func TestEmailedSeriesDoNotCrowdOutCalendarSeries(t *testing.T) {
 		shown = append(shown, occurrence.MessageID)
 	}
 	assertions.ElementsMatch([]int64{synced, emailed[2], emailed[3]}, shown)
-	assertions.Equal([]CalendarUnexpandable{{MessageID: emailed[1], Reason: "this and older emailed series are not shown; more than 3 recurring series overlap the window"}}, page.Unexpandable)
+	assertions.Equal([]calendarwindow.CalendarUnexpandable{{MessageID: emailed[1], Reason: "this and older emailed series are not shown; more than 3 recurring series overlap the window"}}, page.Unexpandable)
 }
 
 // A synced series that ended still has to show an occurrence moved into the window.
@@ -890,6 +898,7 @@ func TestEmailedSeriesMakeRoomForMovedOccurrence(t *testing.T) {
 }
 
 func TestEmailCalendarRetimedSeries(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name                           string
 		reverse, keep, unstamped, stop bool
@@ -901,7 +910,7 @@ func TestEmailCalendarRetimedSeries(t *testing.T) {
 		{name: "stops repeating", stop: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			series := "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=WEEKLY;COUNT=3"
 			edit := "RECURRENCE-ID:20270309T120000Z\r\nDTSTART:20270309T140000Z\r\nDURATION:PT1H"
 			if !tc.unstamped {

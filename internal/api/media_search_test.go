@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -66,7 +68,7 @@ func TestMediaSearchStatus(t *testing.T) {
 			assert.Zero(f.validated)
 			assert.Empty(f.requests)
 			require.Equal(http.StatusOK, response.Code, response.Body.String())
-			var status MediaSearchStatusResponse
+			var status mediasearch.MediaSearchStatusResponse
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &status))
 			assert.Equal(state == "configured", status.Configured)
 			assert.Zero(f.docbank.requestCount())
@@ -102,9 +104,9 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 				return
 			}
 			assert.NotContains(t, request, "content_version_ids")
-			_ = json.NewEncoder(w).Encode(struct {
+			assert.NoError(t, json.NewEncoder(w).Encode(struct {
 				Fence docbankmedia.SearchFence `json:"fence"`
-			}{docbankmedia.SearchFence{VaultUID: "00000000-0000-4000-8000-000000000010", ContentVersionIDs: []string{}}})
+			}{docbankmedia.SearchFence{VaultUID: "00000000-0000-4000-8000-000000000010", ContentVersionIDs: []string{}}}))
 		case "/api/v1/search", "/api/v1/search/validate":
 			var request docbankmedia.SearchRequest
 			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
@@ -129,7 +131,7 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 				}
 				f.documentRequests = append(f.documentRequests, request)
 				if request.Mode == "lexical" {
-					assert.Equal(t, suppliedTranscriptProfile, request.Profile)
+					assert.Equal(t, "supplied-transcript", request.Profile)
 				}
 
 				if f.duringDocumentSearch != nil {
@@ -138,7 +140,7 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 				if f.documentStatus != 0 {
 					w.WriteHeader(f.documentStatus)
 					if f.documentReason != "" {
-						_ = json.NewEncoder(w).Encode(map[string]any{"title": http.StatusText(f.documentStatus), "status": f.documentStatus, "code": f.documentReason, "detail": "synthetic private detail"})
+						assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"title": http.StatusText(f.documentStatus), "status": f.documentStatus, "code": f.documentReason, "detail": "synthetic private detail"}))
 					}
 					return
 				}
@@ -150,7 +152,7 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 				} else {
 					report.Results = slices.Clone(report.Results)
 				}
-				_ = json.NewEncoder(w).Encode(report)
+				assert.NoError(t, json.NewEncoder(w).Encode(report))
 				return
 			}
 			f.requests = append(f.requests, request)
@@ -165,7 +167,7 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 			if f.duringSearch != nil {
 				f.duringSearch()
 			}
-			_ = json.NewEncoder(w).Encode(f.report)
+			assert.NoError(t, json.NewEncoder(w).Encode(f.report))
 		default:
 			f.docbank.server.Config.Handler.ServeHTTP(w, r)
 		}
@@ -191,13 +193,13 @@ func (f *mediaSearchFixture) match(t *testing.T, id string) recordingSeed {
 	return seed
 }
 
-func searchMediaFor(t *testing.T, server *Server, query string) (int, MediaSearchResponse, string) {
+func searchMediaFor(t *testing.T, server *Server, query string) (int, mediasearch.MediaSearchResponse, string) {
 	t.Helper()
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/media/search?"+query, nil)
 	r.Header.Set("X-Api-Key", recordingsTestAPIKey)
 	w := httptest.NewRecorder()
 	server.Router().ServeHTTP(w, r)
-	var response MediaSearchResponse
+	var response mediasearch.MediaSearchResponse
 	if w.Code == http.StatusOK {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 	}
@@ -213,7 +215,7 @@ func TestMediaSearchOccurrencesAndTiming(t *testing.T) {
 	seed := f.match(t, "first")
 	f.sameAudio["second"] = "first"
 	id := f.message(t, "second")
-	f.audio(t, id, "second", "", "delivery-first", &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: seed.sourceID, ContentVersionID: seed.contentVersionID})
+	f.audio(t, id, "second", "", "delivery-first", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: seed.sourceID, ContentVersionID: seed.contentVersionID})
 	f.report.Results[0].Evidence[0].TimeSpan = &docbankmedia.MediaTimeSpan{StartMS: 1200, EndMS: 2800}
 	sentAt := time.Date(2026, time.July, 18, 12, 0, 0, 0, time.UTC)
 	_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE messages SET subject = ?, sent_at = ? WHERE id = ?`), "Quarterly review", sentAt, seed.messageID)
@@ -307,26 +309,19 @@ func TestMediaSearchParametersAndAuthorization(t *testing.T) {
 // cloneSearchOccurrences creates clones that share the seed's attachment, message, source, and processing key and differ only in occurrence_ref and content_version_id.
 func cloneSearchOccurrences(t *testing.T, f *mediaSearchFixture, ref string, count int) {
 	t.Helper()
-	require := require.New(t)
-
 	// Clone mapped identities to exercise the public fence ceiling without thousands of imports.
-	transaction, err := f.f.Store.DB().BeginTx(t.Context(), nil)
-	require.NoError(err)
-	t.Cleanup(func() { _ = transaction.Rollback() })
-	for i := range count {
-		_, err := transaction.ExecContext(t.Context(), f.f.Store.Rebind(`INSERT INTO beeper_media_occurrences (
-			destination_key, occurrence_ref, revision, source_type, source_identifier, source_conversation_id,
-			source_message_id, source_attachment_id, source_part_key, source_sha256, byte_length,
-			occurrence_json, request_filename, request_mime_type, retention_state, vault_uid,
-			source_id, source_version_id, content_version_id, processing_key)
-			SELECT destination_key, ?, revision, source_type, source_identifier, source_conversation_id,
-			source_message_id, source_attachment_id, source_part_key, source_sha256, byte_length,
-			occurrence_json, request_filename, request_mime_type, retention_state, vault_uid,
-			source_id, source_version_id, ?, processing_key
-			FROM beeper_media_occurrences WHERE occurrence_ref = ?`), fmt.Sprintf("msgvault:copy-%d", i), fmt.Sprintf("content-%d", i), ref)
-		require.NoError(err)
-	}
-	require.NoError(transaction.Commit())
+	_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO beeper_media_occurrences (
+		destination_key, occurrence_ref, revision, source_type, source_identifier, source_conversation_id,
+		source_message_id, source_attachment_id, source_part_key, source_sha256, byte_length,
+		occurrence_json, request_filename, request_mime_type, retention_state, vault_uid,
+		source_id, source_version_id, content_version_id, processing_key)
+		SELECT destination_key, 'msgvault:copy-' || i, revision, source_type, source_identifier, source_conversation_id,
+		source_message_id, source_attachment_id, source_part_key, source_sha256, byte_length,
+		occurrence_json, request_filename, request_mime_type, retention_state, vault_uid,
+		source_id, source_version_id, 'content-' || i, processing_key
+		FROM beeper_media_occurrences, n WHERE occurrence_ref = ?`), count, ref)
+	require.NoError(t, err)
 }
 
 func TestMediaSearchOversizedPopulation(t *testing.T) {
@@ -559,7 +554,7 @@ func TestMediaSearchSelectedProfilesForSharedContent(t *testing.T) {
 	f.transcripts["supplied"] = "current supplied quarterly numbers"
 	f.sameAudio["supplied"] = "generated"
 	messageID := f.message(t, "supplied")
-	supplied := f.audio(t, messageID, "supplied", "", "delivery-supplied", &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: "other-source", ContentVersionID: generated.contentVersionID})
+	supplied := f.audio(t, messageID, "supplied", "", "delivery-supplied", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: "other-source", ContentVersionID: generated.contentVersionID})
 	_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE beeper_media_deliveries SET phase = 'blocked' WHERE processing_key = ?`), "delivery-supplied")
 	require.NoError(err)
 	f.report.Results[0].Evidence[0].BuildID = "current-asr"
@@ -753,7 +748,7 @@ func TestMediaSearchLocalGapsUseDurableWork(t *testing.T) {
 				_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE attachments SET attachment_state = 'skipped', content_hash = NULL, storage_path = '' WHERE id = ?`), attachmentID)
 				require.NoError(err)
 			case "another destination":
-				seed := f.audio(t, id, "pending", "", "", &store.BeeperMediaResult{VaultUID: "vault"})
+				seed := f.audio(t, id, "pending", "", "", &mediadelivery.Result{VaultUID: "vault"})
 				_, err := f.f.Store.DB().ExecContext(t.Context(), `UPDATE sources SET source_type = 'gmail'`)
 				require.NoError(err)
 				_, err = f.f.Store.DB().ExecContext(t.Context(), `UPDATE beeper_media_occurrences SET source_type = 'gmail', destination_key = 'other-destination'`)
@@ -800,7 +795,7 @@ func TestMediaSearchSharedSourceAllowedInputs(t *testing.T) {
 			f.sameAudio["second-input"] = "first-input"
 			f.transcripts["second-input"] = "caption B"
 			secondID := f.message(t, "second-input")
-			second := f.audio(t, secondID, "second-input", "", "delivery-second-input", &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
+			second := f.audio(t, secondID, "second-input", "", "delivery-second-input", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
 			source := docbankmedia.SearchMediaSource{SourceID: first.sourceID, SourceVersionID: "version", ContentVersionID: first.contentVersionID}
 			selection := docbankmedia.SearchMediaSelection{SearchMediaSource: source, Origin: "supplied", SuppliedInputID: second.suppliedInputID, Completeness: "complete"}
 			if strings.HasPrefix(test.name, "generated") || test.name == "partial generated" || test.name == "degraded provenance" {
@@ -849,90 +844,104 @@ func TestMediaSearchSharedSourceAllowedInputs(t *testing.T) {
 	}
 }
 
+// The cases build on one archive, because each needs all 64 allowed inputs.
 func TestMediaSearchSuppliedInputLimit(t *testing.T) {
-	for _, test := range []struct {
-		name          string
-		inputs        int
-		ordinary      bool
-		pending       bool
-		sharedVersion bool
-	}{
-		{"64 inputs", 64, false, false, false},
-		{"65 inputs and ordinary recording", 65, true, false, false},
-		{"65 inputs with pending caption", 65, false, true, false},
-		{"65 inputs and shared content version", 65, true, false, true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			f := newMediaSearchFixture(t)
-			f.transcripts["first-input"] = "caption A"
-			first := f.retained(t, "first-input")
-			inputs := []string{first.suppliedInputID}
-			for i := 1; i < test.inputs; i++ {
-				id := fmt.Sprintf("caption-%d", i)
-				f.transcripts[id] = id
-				f.sameAudio[id] = "first-input"
-				seed := f.audio(t, f.message(t, id), id, "", "delivery-"+id, &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
-				f.deliver(t, "delivery-"+id, "succeeded")
-				if test.pending && i == 64 {
-					_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE beeper_media_deliveries SET phase = 'pending-process', operation_state = 'queued' WHERE processing_key = ?`), "delivery-"+id)
-					require.NoError(err)
-				}
-				inputs = append(inputs, seed.suppliedInputID)
-			}
-			// A repeated caption on another occurrence uses the same allowed input.
-			f.transcripts["duplicate"] = "caption A"
-			f.sameAudio["duplicate"] = "first-input"
-			f.audio(t, f.message(t, "duplicate"), "duplicate", "", "delivery-first-input", &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
-			selected := first
-			if test.sharedVersion {
-				selected = f.audio(t, f.message(t, "ordinary"), "ordinary", "", "delivery-ordinary", &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: "ordinary-source", ContentVersionID: first.contentVersionID})
-				f.deliver(t, "delivery-ordinary", "succeeded")
-				source := docbankmedia.SearchMediaSource{SourceID: selected.sourceID, SourceVersionID: "version", ContentVersionID: selected.contentVersionID}
-				f.report.MediaSelections = []docbankmedia.SearchMediaSelection{{SearchMediaSource: source, Origin: "supplied", SuppliedInputID: selected.suppliedInputID, Completeness: "complete"}}
-				f.report.Results = []docbankmedia.SearchHit{{VaultUID: "vault", NodeID: 1, ContentVersionID: selected.contentVersionID, Rank: 1, Excerpt: "ordinary caption", Evidence: []docbankmedia.SearchEvidence{{Kind: "rendition_segment", BuildID: "build", SegmentID: "segment", MediaSources: []docbankmedia.SearchMediaSource{source}}}}}
-			} else if test.ordinary {
-				selected = f.match(t, "ordinary")
-			}
-			if test.inputs == 64 {
-				f.report.MediaSelections = []docbankmedia.SearchMediaSelection{{SourceID: first.sourceID, SourceVersionID: "version", ContentVersionID: first.contentVersionID, Origin: "supplied", SuppliedInputID: first.suppliedInputID, Completeness: "complete"}}
-			}
-			status, response, raw := searchMediaFor(t, f.server(true), "q=words")
-			require.Equal(http.StatusOK, status, raw)
-			if test.inputs == 65 {
-				assert.Equal(test.inputs+1, response.UnavailableOccurrences)
-				assert.True(response.Partial)
-			} else {
-				assert.Zero(response.UnavailableOccurrences)
-			}
-			assert.Zero(response.PendingOccurrences)
-			if test.inputs == 65 && !test.ordinary {
-				assert.Empty(f.requests)
-				assert.Equal(1, f.validated)
-				assert.Empty(response.Results)
-				return
-			}
-			assert.Zero(f.validated)
-			require.Len(f.requests, 1)
-			assert.Equal([]string{selected.contentVersionID}, f.requests[0].Fence.ContentVersionIDs)
-			require.Len(f.requests[0].MediaSources, 1)
-			assert.Equal(docbankmedia.SearchMediaSource{SourceID: selected.sourceID, SourceVersionID: "version", ContentVersionID: selected.contentVersionID}, f.requests[0].MediaSources[0].SearchMediaSource)
-			if test.ordinary {
-				assert.Equal([]string{selected.suppliedInputID}, f.requests[0].MediaSources[0].SuppliedInputIDs)
-				require.Len(response.Results, 1)
-				assert.Equal(selected.messageID, response.Results[0].MessageID)
-			} else {
-				assert.ElementsMatch(inputs, f.requests[0].MediaSources[0].SuppliedInputIDs)
-			}
-		})
+	require := require.New(t)
+	f := newMediaSearchFixture(t)
+	f.transcripts["first-input"] = "caption A"
+	first := f.retained(t, "first-input")
+	inputs := []string{first.suppliedInputID}
+	addInput := func(i int) string {
+		id := fmt.Sprintf("caption-%d", i)
+		f.transcripts[id] = id
+		f.sameAudio[id] = "first-input"
+		seed := f.audio(t, f.message(t, id), id, "", "delivery-"+id, &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
+		f.deliver(t, "delivery-"+id, "succeeded")
+		inputs = append(inputs, seed.suppliedInputID)
+		return id
 	}
+	for i := 1; i < 64; i++ {
+		addInput(i)
+	}
+	// A repeated caption on another occurrence uses the same allowed input.
+	f.transcripts["duplicate"] = "caption A"
+	f.sameAudio["duplicate"] = "first-input"
+	f.audio(t, f.message(t, "duplicate"), "duplicate", "", "delivery-first-input", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
+	emptyReport := f.report
+	search := func(t *testing.T) mediasearch.MediaSearchResponse {
+		t.Helper()
+		f.requests, f.validated = nil, 0
+		status, response, raw := searchMediaFor(t, f.server(true), "q=words")
+		require.Equal(http.StatusOK, status, raw)
+		assert.Zero(t, response.PendingOccurrences)
+		return response
+	}
+	requireRequest := func(t *testing.T, selected recordingSeed, wantInputs []string) {
+		t.Helper()
+		assert.Zero(t, f.validated)
+		require.Len(f.requests, 1)
+		assert.Equal(t, []string{selected.contentVersionID}, f.requests[0].Fence.ContentVersionIDs)
+		require.Len(f.requests[0].MediaSources, 1)
+		assert.Equal(t, docbankmedia.SearchMediaSource{SourceID: selected.sourceID, SourceVersionID: "version", ContentVersionID: selected.contentVersionID}, f.requests[0].MediaSources[0].SearchMediaSource)
+		assert.ElementsMatch(t, wantInputs, f.requests[0].MediaSources[0].SuppliedInputIDs)
+	}
+
+	t.Run("64 inputs", func(t *testing.T) {
+		f.report.MediaSelections = []docbankmedia.SearchMediaSelection{{SourceID: first.sourceID, SourceVersionID: "version", ContentVersionID: first.contentVersionID, Origin: "supplied", SuppliedInputID: first.suppliedInputID, Completeness: "complete"}}
+		response := search(t)
+		assert.Zero(t, response.UnavailableOccurrences)
+		requireRequest(t, first, inputs)
+	})
+
+	last := addInput(64)
+	t.Run("65 inputs with pending caption", func(t *testing.T) {
+		_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE beeper_media_deliveries SET phase = 'pending-process', operation_state = 'queued' WHERE processing_key = ?`), "delivery-"+last)
+		require.NoError(err)
+		f.report = emptyReport
+		response := search(t)
+		assert.Equal(t, 66, response.UnavailableOccurrences)
+		assert.True(t, response.Partial)
+		assert.Empty(t, f.requests)
+		assert.Equal(t, 1, f.validated)
+		assert.Empty(t, response.Results)
+	})
+	f.deliver(t, "delivery-"+last, "succeeded")
+
+	t.Run("65 inputs and shared content version", func(t *testing.T) {
+		shared := f.audio(t, f.message(t, "shared"), "shared", "", "delivery-shared", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: "ordinary-source", ContentVersionID: first.contentVersionID})
+		f.deliver(t, "delivery-shared", "succeeded")
+		source := docbankmedia.SearchMediaSource{SourceID: shared.sourceID, SourceVersionID: "version", ContentVersionID: shared.contentVersionID}
+		f.report = emptyReport
+		f.report.MediaSelections = []docbankmedia.SearchMediaSelection{{SearchMediaSource: source, Origin: "supplied", SuppliedInputID: shared.suppliedInputID, Completeness: "complete"}}
+		f.report.Results = []docbankmedia.SearchHit{{VaultUID: "vault", NodeID: 1, ContentVersionID: shared.contentVersionID, Rank: 1, Excerpt: "ordinary caption", Evidence: []docbankmedia.SearchEvidence{{Kind: "rendition_segment", BuildID: "build", SegmentID: "segment", MediaSources: []docbankmedia.SearchMediaSource{source}}}}}
+		response := search(t)
+		assert.Equal(t, 66, response.UnavailableOccurrences)
+		assert.True(t, response.Partial)
+		requireRequest(t, shared, []string{shared.suppliedInputID})
+		require.Len(response.Results, 1)
+		assert.Equal(t, shared.messageID, response.Results[0].MessageID)
+		_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`DELETE FROM beeper_media_occurrences WHERE attachment_id = ?`), shared.attachmentID)
+		require.NoError(err)
+		_, err = f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`DELETE FROM attachments WHERE id = ?`), shared.attachmentID)
+		require.NoError(err)
+	})
+
+	t.Run("65 inputs and ordinary recording", func(t *testing.T) {
+		f.report = emptyReport
+		ordinary := f.match(t, "ordinary")
+		response := search(t)
+		assert.Equal(t, 66, response.UnavailableOccurrences)
+		assert.True(t, response.Partial)
+		requireRequest(t, ordinary, []string{ordinary.suppliedInputID})
+		require.Len(response.Results, 1)
+		assert.Equal(t, ordinary.messageID, response.Results[0].MessageID)
+	})
 }
 
 func (f *mediaSearchFixture) document(t *testing.T, server *Server) (int64, int64) {
 	t.Helper()
 	first, second := f.message(t, "first-document"), f.message(t, "second-document")
-	server.docbankAttachments = &DocbankAttachmentReader{Store: f.f.Store, Client: f.client, Destination: "attachments"}
+	server.docbankAttachments = &mediasearch.DocbankAttachmentReader{Store: f.f.Store, Client: f.client, Destination: "attachments"}
 	f.documentReport = storetest.MirroredPDF(t, f.f.Store, "attachments", first, second)
 	return first, second
 }
@@ -1019,7 +1028,7 @@ func TestMediaSearchDocumentsSearchesPastFenceLimit(t *testing.T) {
 				mode = "lexical"
 			}
 			const batchLimit = 4
-			server.docbankAttachments.maxSearchVersions = batchLimit
+			server.docbankAttachments.MaxSearchVersions = batchLimit
 			server.docbankAttachments.SearchProfile = "existing-profile"
 			f.documentReport.RequestedMode, f.documentReport.ActualMode = mode, mode
 			f.documentReport.Coverage = docbankmedia.SearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1}
@@ -1192,7 +1201,7 @@ func TestMediaSearchDocumentsEmptyScope(t *testing.T) {
 			f.match(t, "audio")
 			server := f.server(false)
 			if name != "no Docbank hits" {
-				server.docbankAttachments = &DocbankAttachmentReader{Store: f.f.Store, Client: f.client, Destination: "attachments"}
+				server.docbankAttachments = &mediasearch.DocbankAttachmentReader{Store: f.f.Store, Client: f.client, Destination: "attachments"}
 			} else {
 				f.document(t, server)
 				f.documentReport.Results = []docbankmedia.SearchHit{}
@@ -1256,7 +1265,7 @@ func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
 			ctx := t.Context()
 			if test.timeout {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 4*time.Second)
+				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
 				defer cancel()
 			}
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/media/search?q=quartz", nil).WithContext(ctx)
@@ -1272,7 +1281,7 @@ func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
 			if test.status != http.StatusOK {
 				return
 			}
-			var response MediaSearchResponse
+			var response mediasearch.MediaSearchResponse
 			require.NoError(json.Unmarshal(recorder.Body.Bytes(), &response))
 			require.NotNil(response.Attachments)
 			require.NotNil(response.RecordingsError)
@@ -1319,7 +1328,7 @@ func TestMediaSearchDocumentsUnlinkedDuringSearch(t *testing.T) {
 	require.Empty(response.Attachments.Results)
 }
 
-// Local attribution can outlast the remote budget after a slow successful response.
+// Local attribution can outlast the remote budget after a successful response.
 func TestMediaSearchLocalMappingAfterDocbankBudget(t *testing.T) {
 	for _, kind := range []string{"recording", "attachment"} {
 		t.Run(kind, func(t *testing.T) {
@@ -1328,25 +1337,20 @@ func TestMediaSearchLocalMappingAfterDocbankBudget(t *testing.T) {
 			f := newMediaSearchFixture(t)
 			recording := f.match(t, "audio")
 			server := f.server(false)
-			remoteCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			remoteCtx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			slowCtx, slowCancel := context.WithTimeout(t.Context(), time.Second)
-			defer slowCancel()
-			slow := func() { <-slowCtx.Done() }
 			resolve := func() (*personscope.Scope, error) {
 				// The request still has time for local queries when Docbank's budget ends.
-				<-remoteCtx.Done()
+				cancel()
 				return nil, nil //nolint:nilnil // No Person filter searches the full visible archive.
 			}
 			if kind == "recording" {
-				f.duringSearch = slow
-				response, err := server.messageRecordings.search(t.Context(), remoteCtx, "quartz", "lexical", 20, nil, resolve)
+				response, err := server.messageRecordings.SearchRecordings(t.Context(), remoteCtx, "quartz", "lexical", 20, nil, resolve)
 				require.NoError(err)
 				require.Len(response.Results, 1)
 				assert.Equal(recording.messageID, response.Results[0].MessageID)
 			} else {
 				first, second := f.document(t, server)
-				f.duringDocumentSearch = slow
 				response, err := server.docbankAttachments.SearchAttachments(t.Context(), remoteCtx, "quartz", "lexical", 20, nil, resolve)
 				require.NoError(err)
 				assert.Nil(response.Error)
@@ -1411,7 +1415,7 @@ func TestMediaSearchRecordingModes(t *testing.T) {
 	}{
 		{name: "semantic", mode: "semantic", profile: "transcript-vectors", docbankMode: "semantic", wantMode: "semantic", wantProfile: "transcript-vectors", wantDegradations: []string{}},
 		{name: "hybrid", mode: "hybrid", profile: "transcript-vectors", docbankMode: "hybrid", wantMode: "hybrid", wantProfile: "transcript-vectors", wantDegradations: []string{}},
-		{name: "unconfigured hybrid", mode: "hybrid", docbankMode: "lexical", wantMode: "lexical", wantProfile: suppliedTranscriptProfile, wantDegradations: []string{"semantic_unconfigured"}, wantPartial: true},
+		{name: "unconfigured hybrid", mode: "hybrid", docbankMode: "lexical", wantMode: "lexical", wantProfile: "supplied-transcript", wantDegradations: []string{"semantic_unconfigured"}, wantPartial: true},
 		{name: "embeddings unavailable", mode: "semantic", profile: "transcript-vectors", docbankMode: "lexical", docbankDegradations: []string{"semantic_unavailable"}, wantMode: "semantic", wantProfile: "transcript-vectors", wantDegradations: []string{"semantic_unavailable"}, wantPartial: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1650,7 +1654,7 @@ func TestMediaSearchDocumentsFolderScope(t *testing.T) {
 		f := newMediaSearchFixture(t)
 		f.match(t, "audio")
 		server := f.server(false)
-		server.docbankAttachments = &DocbankAttachmentReader{
+		server.docbankAttachments = &mediasearch.DocbankAttachmentReader{
 			Store: f.f.Store, Client: f.client, Destination: "attachments", Folder: "/msgvault", SearchProfile: "existing-profile",
 		}
 		status, response, raw := searchMediaFor(t, server, "q=quartz&mode=semantic")
@@ -1744,7 +1748,7 @@ func TestMediaSearchDocumentsFolderScope(t *testing.T) {
 		server := f.server(false)
 		first, second := f.document(t, server)
 		server.docbankAttachments.Folder = "/msgvault"
-		server.docbankAttachments.maxSearchVersions = 2
+		server.docbankAttachments.MaxSearchVersions = 2
 
 		// Seed two newer PDFs so they fill batch 1, pushing the older known match
 		// ("00000000-0000-4000-8000-000000000001") into batch 2.

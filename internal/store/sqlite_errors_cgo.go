@@ -3,7 +3,6 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"strings"
 
@@ -24,21 +23,6 @@ func isSQLiteError(err error, substr string) bool {
 	var sqliteErrPtr *sqlite3.Error
 	if errors.As(err, &sqliteErrPtr) && sqliteErrPtr != nil {
 		return strings.Contains(sqliteErrPtr.Error(), substr)
-	}
-	return false
-}
-
-// isSQLiteContention reports errors that mean the database was busy rather
-// than broken: expected on a loaded archive and retried later.
-func isSQLiteContention(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	if sqliteErr, ok := errors.AsType[sqlite3.Error](err); ok {
-		switch sqliteErr.Code {
-		case sqlite3.ErrBusy, sqlite3.ErrLocked, sqlite3.ErrInterrupt:
-			return true
-		}
 	}
 	return false
 }

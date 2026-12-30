@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,8 +10,12 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/meetinglink"
+	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/subsetcopy"
 
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/store/subsetfixture"
 )
 
@@ -59,7 +62,7 @@ func TestSubsetPersonMergePacketRebuildsDerivedActivity(t *testing.T) {
 	require.NoError(source.DB().QueryRowContext(ctx, source.Rebind(`SELECT
 		snapshot_blob, snapshot_sha256 FROM person_merges WHERE id = ?`),
 		merged.Merge.ID).Scan(&snapshotBlob, &snapshotSHA256))
-	snapshot, err := decodePersonMergeSnapshot(snapshotBlob, snapshotSHA256)
+	snapshot, err := personmerge.Decode(snapshotBlob, snapshotSHA256)
 	require.NoError(err)
 	snapshotTables := make([]string, 0, len(snapshot.Rows))
 	for _, row := range snapshot.Rows {
@@ -70,7 +73,7 @@ func TestSubsetPersonMergePacketRebuildsDerivedActivity(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 1, CopySubsetOptions{
+	_, err = CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 1, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -95,159 +98,8 @@ func createTestSourceDB(t *testing.T, dir string, msgCount int) string {
 	return dbPath
 }
 
-func TestCopySubset_UpgradedAttachmentColumnOrder(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	srcDB := createTestSourceDB(t, t.TempDir(), 1)
-	dstDir := filepath.Join(t.TempDir(), "dst")
-
-	legacy, err := sql.Open(sqliteutil.DriverName(), srcDB+"?_foreign_keys=OFF")
-	require.NoError(err)
-	_, err = legacy.ExecContext(t.Context(), `
-		DROP TRIGGER IF EXISTS trg_attachment_message_live_change;
-		DROP TABLE attachments;
-		CREATE TABLE attachments (
-			id INTEGER PRIMARY KEY,
-			message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-			filename TEXT,
-			mime_type TEXT,
-			size INTEGER,
-			content_hash TEXT,
-			storage_path TEXT NOT NULL,
-			media_type TEXT,
-			width INTEGER,
-			height INTEGER,
-			duration_ms INTEGER,
-			thumbnail_hash TEXT,
-			thumbnail_path TEXT,
-			source_attachment_id TEXT,
-			attachment_metadata JSON,
-			encryption_version INTEGER DEFAULT 0,
-			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-		);
-	`)
-	require.NoError(err, "restore pre-occurrence attachment schema")
-	_, err = legacy.ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = ?`, migrationAttachmentOccurrenceUnique)
-	require.NoError(err, "reopen attachment occurrence migration")
-	require.NoError(legacy.Close())
-
-	upgraded, err := Open(srcDB)
-	require.NoError(err)
-	require.NoError(upgraded.InitSchema(), "upgrade attachment schema")
-	hash := strings.Repeat("ab", 32)
-	require.NoError(upgraded.UpsertAttachmentRecord(t.Context(), 1, AttachmentWrite{
-		Filename: "evidence.pdf", MIMEType: "application/pdf", Size: 1234,
-		ContentHash: hash, StoragePath: hash[:2] + "/" + hash,
-		SourceAttachmentID: "teams:link:a1", Metadata: `{"origin":"upgraded"}`,
-		Role: AttachmentRoleStandalone, RoleSource: AttachmentRoleSourceProviderExplicit,
-		SourcePartKey: "teams:link:a1", ContentID: "evidence@example.invalid",
-	}))
-	_, err = upgraded.DB().ExecContext(t.Context(), `UPDATE attachments SET encryption_version = 7 WHERE message_id = 1`)
-	require.NoError(err)
-	require.NoError(upgraded.Close())
-
-	result, err := CopySubset(t.Context(), srcDB, dstDir, 1, false)
-	require.NoError(err, "copy subset from upgraded attachment schema")
-	assert.Equal(int64(1), result.Messages)
-
-	destination, err := sql.Open(sqliteutil.DriverName(), filepath.Join(dstDir, "msgvault.db"))
-	require.NoError(err)
-	defer func() { _ = destination.Close() }()
-	var (
-		filename, mimeType, contentHash, storagePath   string
-		sourceAttachmentID, metadata, role, roleSource string
-		sourcePartKey, contentID                       string
-		size, encryptionVersion                        int64
-	)
-	require.NoError(destination.QueryRowContext(t.Context(), `
-		SELECT filename, mime_type, size, content_hash, storage_path,
-		       source_attachment_id, attachment_metadata, attachment_role,
-		       role_source, source_part_key, content_id, encryption_version
-		FROM attachments WHERE message_id = 1
-	`).Scan(
-		&filename, &mimeType, &size, &contentHash, &storagePath,
-		&sourceAttachmentID, &metadata, &role, &roleSource,
-		&sourcePartKey, &contentID, &encryptionVersion,
-	))
-	assert.Equal("evidence.pdf", filename)
-	assert.Equal("application/pdf", mimeType)
-	assert.Equal(int64(1234), size)
-	assert.Equal(hash, contentHash)
-	assert.Equal(hash[:2]+"/"+hash, storagePath)
-	assert.Equal("teams:link:a1", sourceAttachmentID)
-	assert.JSONEq(`{"origin":"upgraded"}`, metadata)
-	assert.Equal(string(AttachmentRoleStandalone), role)
-	assert.Equal(string(AttachmentRoleSourceProviderExplicit), roleSource)
-	assert.Equal("teams:link:a1", sourcePartKey)
-	assert.Equal("evidence@example.invalid", contentID)
-	assert.Equal(int64(7), encryptionVersion)
-}
-
-// TestCopySubset_CommonColumnWithQuoteIsEscapedAndCopied covers a column
-// present in both schemas whose name contains a double quote. That name is
-// interpolated into the copy's SQL, so commonColumns escapes it — doubling the
-// quote, the way SQL escapes one inside a quoted identifier — rather than
-// refusing the copy. The name also carries an injection payload, which the
-// escaping renders inert.
-func TestCopySubset_CommonColumnWithQuoteIsEscapedAndCopied(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	dir := t.TempDir()
-	srcPath := filepath.Join(dir, "src.db")
-	dstPath := filepath.Join(dir, "dst.db")
-
-	// Closes the identifier, ends the statement, drops the table, and comments
-	// out whatever the interpolator appends after it.
-	const hostile = `we"ird" ); DROP TABLE t; --`
-	quoted := `"` + strings.ReplaceAll(hostile, `"`, `""`) + `"`
-
-	for _, path := range []string{srcPath, dstPath} {
-		db, err := sql.Open(sqliteutil.DriverName(), path)
-		require.NoError(err, "open %s", path)
-		_, err = db.ExecContext(t.Context(), `CREATE TABLE t (id INTEGER, `+quoted+` TEXT)`)
-		require.NoError(err, "create t in %s", path)
-		require.NoError(db.Close(), "close %s", path)
-	}
-
-	srcDB, err := sql.Open(sqliteutil.DriverName(), srcPath)
-	require.NoError(err, "open source db")
-	_, err = srcDB.ExecContext(t.Context(), `INSERT INTO t (id, `+quoted+`) VALUES (1, 'carried')`)
-	require.NoError(err, "seed source row")
-	require.NoError(srcDB.Close(), "close source db")
-
-	db, err := sql.Open(sqliteutil.DriverName(), dstPath)
-	require.NoError(err, "open destination db")
-	defer func() { _ = db.Close() }()
-	_, err = db.ExecContext(t.Context(), fmt.Sprintf("ATTACH DATABASE '%s' AS src", srcPath))
-	require.NoError(err, "attach source db")
-
-	tx, err := db.BeginTx(t.Context(), nil)
-	require.NoError(err, "begin transaction")
-	defer func() { _ = tx.Rollback() }()
-
-	cols, err := commonColumns(t.Context(), tx, "t")
-	require.NoError(err, "commonColumns must render a quoted column name, not refuse it")
-	assert.Equal([]string{`"id"`, quoted}, cols,
-		"the embedded quote must be doubled, not dropped and not rejected")
-
-	_, err = copyByName(t.Context(), tx, "t", "id = ?", 1)
-	require.NoError(err, "copy through the escaped column list")
-
-	var carried string
-	require.NoError(tx.QueryRowContext(t.Context(), `SELECT `+quoted+` FROM t WHERE id = 1`).Scan(&carried),
-		"read the copied value")
-	assert.Equal("carried", carried, "the copy must carry the oddly named column's value")
-
-	var tables int
-	require.NoError(tx.QueryRowContext(
-		t.Context(),
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 't'`).Scan(&tables),
-		"read sqlite_master")
-	assert.Equal(1, tables, "the payload riding in the column name must not have executed")
-}
-
-// TestCopySubset_UpgradedAuxiliaryColumnOrder covers copying from a source
-// archive whose labels, participants, and conversations tables carry the
+// TestCopySubset_UpgradedColumnOrder covers copying from a source archive
+// whose labels, participants, conversations, and attachments tables carry the
 // upgraded column order: the legacy ALTER TABLE ADD COLUMN migrations append
 // system_role, phone_number/canonical_id, and title/conversation_type at the
 // end of their tables, while a fresh schema.sql database declares them
@@ -256,7 +108,7 @@ func TestCopySubset_CommonColumnWithQuoteIsEscapedAndCopied(t *testing.T) {
 // labels.color swap, which loses the 'sent' role that sent-folder identity
 // discovery depends on. The copy names its columns, so every value must land
 // in its own column.
-func TestCopySubset_UpgradedAuxiliaryColumnOrder(t *testing.T) {
+func TestCopySubset_UpgradedColumnOrder(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	srcDir := t.TempDir()
@@ -270,7 +122,7 @@ func TestCopySubset_UpgradedAuxiliaryColumnOrder(t *testing.T) {
 	// columns before installing person-sweep triggers; mirror that order so
 	// SQLite does not validate current trigger bodies against an intermediate
 	// historical table shape.
-	require.NoError(dropPersonSweepSQLiteTriggers(db), "drop sweep triggers before reverse migration")
+	require.NoError(dbschema.DropPersonSweepSQLiteTriggers(db), "drop sweep triggers before reverse migration")
 
 	// Rebuild each table into the shape the legacy ADD COLUMN migrations
 	// produce: the late-added columns re-appended at the end, in migration
@@ -321,7 +173,33 @@ func TestCopySubset_UpgradedAuxiliaryColumnOrder(t *testing.T) {
 		_, err = db.ExecContext(t.Context(), stmt)
 		require.NoError(err, "rebuild upgraded order: %s", stmt)
 	}
-	for _, stmt := range personSweepSQLiteTriggerStatements() {
+	_, err = db.ExecContext(t.Context(), `
+		DROP TRIGGER IF EXISTS trg_attachment_message_live_change;
+		DROP TABLE attachments;
+		CREATE TABLE attachments (
+			id INTEGER PRIMARY KEY,
+			message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+			filename TEXT,
+			mime_type TEXT,
+			size INTEGER,
+			content_hash TEXT,
+			storage_path TEXT NOT NULL,
+			media_type TEXT,
+			width INTEGER,
+			height INTEGER,
+			duration_ms INTEGER,
+			thumbnail_hash TEXT,
+			thumbnail_path TEXT,
+			source_attachment_id TEXT,
+			attachment_metadata JSON,
+			encryption_version INTEGER DEFAULT 0,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
+	`)
+	require.NoError(err, "restore pre-occurrence attachment schema")
+	_, err = db.ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = ?`, migrationAttachmentOccurrenceUnique)
+	require.NoError(err, "reopen attachment occurrence migration")
+	for _, stmt := range dbschema.PersonSweepSQLiteTriggerStatements() {
 		_, err = db.ExecContext(t.Context(), stmt)
 		require.NoError(err, "restore sweep triggers after reverse migration: %s", stmt)
 	}
@@ -342,6 +220,16 @@ func TestCopySubset_UpgradedAuxiliaryColumnOrder(t *testing.T) {
 	upgraded, err := Open(srcDB)
 	require.NoError(err)
 	require.NoError(upgraded.InitSchema())
+	hash := strings.Repeat("ab", 32)
+	require.NoError(upgraded.UpsertAttachmentRecord(t.Context(), 1, AttachmentWrite{
+		Filename: "evidence.pdf", MIMEType: "application/pdf", Size: 1234,
+		ContentHash: hash, StoragePath: hash[:2] + "/" + hash,
+		SourceAttachmentID: "teams:link:a1", Metadata: `{"origin":"upgraded"}`,
+		Role: AttachmentRoleStandalone, RoleSource: AttachmentRoleSourceProviderExplicit,
+		SourcePartKey: "teams:link:a1", ContentID: "evidence@example.invalid",
+	}))
+	_, err = upgraded.DB().ExecContext(t.Context(), `UPDATE attachments SET encryption_version = 7 WHERE message_id = 1`)
+	require.NoError(err)
 	require.NoError(upgraded.Close())
 
 	_, err = CopySubset(t.Context(), srcDB, dstDir, 100, false)
@@ -379,13 +267,43 @@ func TestCopySubset_UpgradedAuxiliaryColumnOrder(t *testing.T) {
 	).Scan(&title, &convType), "read copied conversation")
 	assert.Equal("Thread 1", title, "conversations.title")
 	assert.Equal("email_thread", convType, "conversations.conversation_type")
+
+	var (
+		filename, mimeType, contentHash, storagePath   string
+		sourceAttachmentID, metadata, role, roleSource string
+		sourcePartKey, contentID                       string
+		size, encryptionVersion                        int64
+	)
+	require.NoError(dstDB.QueryRowContext(t.Context(), `
+		SELECT filename, mime_type, size, content_hash, storage_path,
+		       source_attachment_id, attachment_metadata, attachment_role,
+		       role_source, source_part_key, content_id, encryption_version
+		FROM attachments WHERE message_id = 1
+	`).Scan(
+		&filename, &mimeType, &size, &contentHash, &storagePath,
+		&sourceAttachmentID, &metadata, &role, &roleSource,
+		&sourcePartKey, &contentID, &encryptionVersion,
+	))
+	assert.Equal("evidence.pdf", filename)
+	assert.Equal("application/pdf", mimeType)
+	assert.Equal(int64(1234), size)
+	assert.Equal(hash, contentHash)
+	assert.Equal(hash[:2]+"/"+hash, storagePath)
+	assert.Equal("teams:link:a1", sourceAttachmentID)
+	assert.JSONEq(`{"origin":"upgraded"}`, metadata)
+	assert.Equal(string(AttachmentRoleStandalone), role)
+	assert.Equal(string(AttachmentRoleSourceProviderExplicit), roleSource)
+	assert.Equal("teams:link:a1", sourcePartKey)
+	assert.Equal("evidence@example.invalid", contentID)
+	assert.Equal(int64(7), encryptionVersion)
 }
 
-// TestCopySubset_LegacyMessageRecipientsWithoutEnvelopeAddress covers a
+// TestCopySubset_LegacyRecipientsAndAttachments covers a
 // source archive from before message_recipients.email_address was added. The
 // destination has the new column, so the copy must match columns by name and
-// let the destination default the missing envelope snapshot to NULL.
-func TestCopySubset_LegacyMessageRecipientsWithoutEnvelopeAddress(t *testing.T) {
+// let the destination default the missing envelope snapshot to NULL. The copy
+// must also repair attachments stored without a content hash.
+func TestCopySubset_LegacyRecipientsAndAttachments(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	srcDB := createTestSourceDB(t, t.TempDir(), 2)
@@ -396,7 +314,7 @@ func TestCopySubset_LegacyMessageRecipientsWithoutEnvelopeAddress(t *testing.T) 
 	// A source old enough to lack the envelope column predates person-sweep
 	// triggers. The fixture is constructed backwards from today's schema, so
 	// remove those later triggers before rebuilding the legacy table.
-	require.NoError(dropPersonSweepSQLiteTriggers(db), "drop sweep triggers before legacy recipient rebuild")
+	require.NoError(dbschema.DropPersonSweepSQLiteTriggers(db), "drop sweep triggers before legacy recipient rebuild")
 	for _, stmt := range []string{
 		`DROP INDEX IF EXISTS idx_message_recipients_envelope`,
 		`DROP INDEX IF EXISTS idx_message_recipients_message`,
@@ -423,6 +341,20 @@ func TestCopySubset_LegacyMessageRecipientsWithoutEnvelopeAddress(t *testing.T) 
 		_, err = db.ExecContext(t.Context(), stmt)
 		require.NoError(err, "rebuild legacy message_recipients: %s", stmt)
 	}
+	hash := strings.Repeat("ab", 32)
+
+	// The same release could store attachment rows the hash guard now rejects.
+	for _, name := range attachmentBytesHashTriggers {
+		_, err := db.ExecContext(t.Context(), `DROP TRIGGER `+name)
+		require.NoError(err)
+	}
+	_, err = db.ExecContext(t.Context(), `
+		INSERT INTO attachments (message_id, filename, storage_path, attachment_state, source_attachment_id, thumbnail_path)
+		VALUES (1, 'alias', ?, 'stored', 'slack:F1', NULL),
+		       (1, 'lost', 'legacy/report.pdf', 'stored', NULL, NULL),
+		       (2, 'thumb', 'https://files.example.com/a.png', 'pending', NULL, 'thumbs/a.jpg')`,
+		hash[:2]+"/"+hash)
+	require.NoError(err)
 	require.NoError(db.Close(), "close source db")
 
 	_, err = CopySubset(t.Context(), srcDB, dstDir, 100, false)
@@ -438,6 +370,28 @@ func TestCopySubset_LegacyMessageRecipientsWithoutEnvelopeAddress(t *testing.T) 
 		`SELECT COUNT(*) FROM message_recipients WHERE email_address IS NULL`,
 	).Scan(&count), "count legacy recipients without envelope snapshots")
 	assert.Equal(int64(4), count)
+
+	got := map[string][3]string{}
+	rows, err := dstDB.QueryContext(t.Context(), `
+		SELECT filename, COALESCE(content_hash, ''), COALESCE(attachment_state, ''), COALESCE(thumbnail_path, '')
+		FROM attachments WHERE filename IN ('alias', 'lost', 'thumb')`)
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var name string
+		var row [3]string
+		require.NoError(rows.Scan(&name, &row[0], &row[1], &row[2]))
+		got[name] = row
+	}
+	require.NoError(rows.Err())
+	assert.Equal(map[string][3]string{
+		"alias": {hash, "stored", ""},
+		"lost":  {"", "failed", ""},
+		"thumb": {"", "pending", ""},
+	}, got)
+
+	_, err = dstDB.ExecContext(t.Context(), `UPDATE attachments SET content_hash = NULL WHERE filename = 'alias'`)
+	assert.Error(err, "the copy reinstalls the guard")
 }
 
 func TestCopySubsetKeepsPendingDraftOutOfReceived(t *testing.T) {
@@ -478,396 +432,328 @@ func TestCopySubsetKeepsPendingDraftOutOfReceived(t *testing.T) {
 	assert.Equal(accountPathSent, path.String, "a copied draft is written, not received")
 }
 
-func TestCopySubsetMeetingDecisionOnDeduplicatedCopy(t *testing.T) {
-	r := require.New(t)
-	sourcePath := filepath.Join(t.TempDir(), "source.db")
-	source := sqliteTestStoreAt(t, sourcePath)
-	_, survivor := projectionFixture(t, source, "subset-kept", "meeting_json", `{}`)
-	_, duplicate := projectionFixture(t, source, "subset-hidden", "meeting_json", `{}`)
-	_, other := projectionFixture(t, source, "subset-other", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
-	_, err := source.DecideMeetingLinkContext(t.Context(), ref(duplicate), ref(other), "link")
-	r.NoError(err)
-	_, err = source.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "subset")
-	r.NoError(err)
-	r.NoError(source.Close())
-	dir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubset(t.Context(), sourcePath, dir, 2, false)
-	r.NoError(err)
-	destination, err := Open(filepath.Join(dir, "msgvault.db"))
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(destination.Close()) })
-	record, err := destination.MeetingRecordContext(t.Context(), ref(other))
-	r.NoError(err)
-	assert.Equal(t, []int64{survivor, other}, record.MessageIDs)
-
-	limited := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubset(t.Context(), sourcePath, limited, 1, false)
-	r.NoError(err)
-	partial, err := Open(filepath.Join(limited, "msgvault.db"))
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(partial.Close()) })
-	record, err = partial.MeetingRecordContext(t.Context(), ref(other))
-	r.NoError(err)
-	assert.Equal(t, []int64{other}, record.MessageIDs)
+// meetingSubsetCase saves meeting choices in the source archive and returns the
+// check to run on a copy of it. Each case uses its own calendars and event IDs,
+// so many cases share one source and one copy.
+type meetingSubsetCase struct {
+	name string
+	save func(t *testing.T, source *Store) (check func(t *testing.T, copied *Store), selected []int64)
 }
 
-func TestCopySubsetPreservesUndatedChoice(t *testing.T) {
-	for _, tc := range []struct{ name, updated string }{
-		{"single", `{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`},
-		{"series", `{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func msgRef(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
+func evtRef(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "evt", MessageID: id} }
+
+func timedEvent(id, day, extra string) string {
+	return `{"id":"` + id + `","start":{"dateTime":"2027-03-` + day + `T10:00:00Z"},"end":{"dateTime":"2027-03-` + day + `T11:00:00Z"}` + extra + `}`
+}
+
+func weeklyEvent(id string) string {
+	return timedEvent(id, "14", `,"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]`)
+}
+
+// editedEvent moves the first occurrence of a weekly series by a day.
+func editedEvent(id, series string) string {
+	return timedEvent(id, "15", `,"recurringEventId":"`+series+`","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"}`)
+}
+
+// runMeetingSubsetCases saves every case in one source, copies the selected
+// messages, and checks each case on the copy.
+func runMeetingSubsetCases(t *testing.T, cases []meetingSubsetCase) {
+	t.Helper()
+	r := require.New(t)
+	path := filepath.Join(t.TempDir(), "source.db")
+	source := sqliteTestStoreAt(t, path)
+	checks := make([]func(*testing.T, *Store), len(cases))
+	var selected []int64
+	for i, tc := range cases {
+		check, ids := tc.save(t, source)
+		checks[i] = check
+		selected = append(selected, ids...)
+	}
+	_, err := source.DB().ExecContext(t.Context(), `UPDATE messages SET sent_at = '2020-01-01T00:00:00Z'`)
+	r.NoError(err)
+	for _, id := range selected {
+		_, err = source.DB().ExecContext(t.Context(), `UPDATE messages SET sent_at = '2029-01-01T00:00:00Z' WHERE id = ?`, id)
+		r.NoError(err)
+	}
+	r.NoError(source.Close())
+	dir := filepath.Join(t.TempDir(), "subset")
+	_, err = CopySubset(t.Context(), path, dir, len(selected), false)
+	r.NoError(err)
+	copied, err := Open(filepath.Join(dir, "msgvault.db"))
+	r.NoError(err)
+	t.Cleanup(func() { r.NoError(copied.Close()) })
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { checks[i](t, copied) })
+	}
+}
+
+func requireMessageCopied(t *testing.T, copied *Store, id int64, want bool) {
+	t.Helper()
+	var got bool
+	require.NoError(t, copied.DB().QueryRowContext(t.Context(), `SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?)`, id).Scan(&got))
+	require.Equal(t, want, got)
+}
+
+func requireDecidedLink(t *testing.T, copied *Store, note, event int64) {
+	t.Helper()
+	record, err := copied.MeetingRecordContext(t.Context(), msgRef(note))
+	require.NoError(t, err)
+	require.Len(t, record.Links, 1)
+	require.Equal(t, event, record.Links[0].MessageID)
+}
+
+func requireNoLinks(t *testing.T, copied *Store, note int64) {
+	t.Helper()
+	record, err := copied.MeetingRecordContext(t.Context(), msgRef(note))
+	require.NoError(t, err)
+	require.Empty(t, record.Links)
+}
+
+func TestCopySubsetKeepsMeetingChoices(t *testing.T) {
+	undatedChoice := func(name, updated string) meetingSubsetCase {
+		return meetingSubsetCase{"undated choice/" + name, func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
 			r := require.New(t)
-			path := filepath.Join(t.TempDir(), "source.db")
-			source := sqliteTestStoreAt(t, path)
-			initial := `{"id":"event","status":"cancelled"}`
-			data, event := calendarFixture(t, source, "subset-undated-event", initial)
-			_, note := projectionFixture(t, source, "subset-undated-note", "meeting_json", `{}`)
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-			_, err := source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event}, noteRef, "link")
+			initial := `{"id":"undated-` + name + `","status":"cancelled"}`
+			data, event := calendarFixture(t, source, "undated-event-"+name, initial, "undated-"+name+"@example.com")
+			_, note := projectionFixture(t, source, "undated-note-"+name, "meeting_json", `{}`)
+			_, err := source.DecideMeetingLinkContext(t.Context(), evtRef(event), msgRef(note), "link")
 			r.NoError(err)
-			data.RawMIME = []byte(tc.updated)
+			data.RawMIME = []byte(updated)
 			_, err = source.PersistMessage(data)
 			r.NoError(err)
-			before, err := source.MeetingRecordContext(t.Context(), noteRef)
-			r.NoError(err)
-			r.Empty(before.Links)
-			r.NoError(source.Close())
-			dir := filepath.Join(t.TempDir(), "subset")
-			_, err = CopySubset(t.Context(), path, dir, 2, false)
-			r.NoError(err)
-			dst, err := Open(filepath.Join(dir, "msgvault.db"))
-			r.NoError(err)
-			t.Cleanup(func() { r.NoError(dst.Close()) })
-			var key string
-			r.NoError(dst.DB().QueryRowContext(t.Context(), `SELECT left_key FROM meeting_link_decisions WHERE left_kind='evt'`).Scan(&key))
-			r.Empty(key)
-			record, err := dst.MeetingRecordContext(t.Context(), noteRef)
-			r.NoError(err)
-			r.Empty(record.Links)
-			data.RawMIME = []byte(initial)
-			_, err = dst.PersistMessage(data)
-			r.NoError(err)
-			record, err = dst.MeetingRecordContext(t.Context(), noteRef)
-			r.NoError(err)
-			r.Contains(record.MessageIDs, note)
-			r.Len(record.Links, 1)
-			r.Equal(event, record.Links[0].MessageID)
-		})
+			requireNoLinks(t, source, note)
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				r := require.New(t)
+				var key string
+				r.NoError(copied.DB().QueryRowContext(t.Context(), `SELECT left_key FROM meeting_link_decisions WHERE left_message_id = ?`, event).Scan(&key))
+				r.Empty(key)
+				requireNoLinks(t, copied, note)
+				data.RawMIME = []byte(initial)
+				_, err := copied.PersistMessage(data)
+				r.NoError(err)
+				requireDecidedLink(t, copied, note, event)
+			}, []int64{event, note}
+		}}
 	}
-}
-
-func TestCopySubsetUndatedEditGainsOriginalTime(t *testing.T) {
-	r := require.New(t)
-	path := filepath.Join(t.TempDir(), "source.db")
-	source := sqliteTestStoreAt(t, path)
-	data, edit := calendarFixture(t, source, "subset-undated-edit", `{"id":"edit","recurringEventId":"series","status":"cancelled"}`)
-	_, note := projectionFixture(t, source, "subset-undated-edit-note", "meeting_json", `{}`)
-	eventRef := MeetingLinkRef{Kind: "evt", MessageID: edit}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-	_, err := source.DecideMeetingLinkContext(t.Context(), eventRef, noteRef, "link")
-	r.NoError(err)
-	data.RawMIME = []byte(`{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`)
-	_, err = source.PersistMessage(data)
-	r.NoError(err)
-	r.NoError(source.Close())
-	dir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubset(t.Context(), path, dir, 2, false)
-	r.NoError(err)
-	dst, err := Open(filepath.Join(dir, "msgvault.db"))
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(dst.Close()) })
-	var key string
-	r.NoError(dst.DB().QueryRowContext(t.Context(), `SELECT left_key FROM meeting_link_decisions WHERE left_kind='evt'`).Scan(&key))
-	r.Empty(key)
-	record, err := dst.MeetingRecordContext(t.Context(), eventRef)
-	r.NoError(err)
-	r.Contains(record.MessageIDs, note)
-	record, err = dst.MeetingRecordContext(t.Context(), noteRef)
-	r.NoError(err)
-	r.Len(record.Links, 1)
-	r.Equal(edit, record.Links[0].MessageID)
-}
-
-func TestCopySubsetRetainsInactiveSingleChoice(t *testing.T) {
-	r := require.New(t)
-	path := filepath.Join(t.TempDir(), "source.db")
-	source := sqliteTestStoreAt(t, path)
-	initial := `{"id":"single","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
-	data, event := calendarFixture(t, source, "subset-inactive-single", initial)
-	_, note := projectionFixture(t, source, "subset-inactive-note", "meeting_json", `{}`)
-	eventRef := MeetingLinkRef{Kind: "evt", MessageID: event}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-	_, err := source.DecideMeetingLinkContext(t.Context(), eventRef, noteRef, "link")
-	r.NoError(err)
-	data.RawMIME = []byte(`{"id":"single","start":{"dateTime":"2027-03-21T10:00:00Z"},"end":{"dateTime":"2027-03-21T11:00:00Z"}}`)
-	_, err = source.PersistMessage(data)
-	r.NoError(err)
-	_, err = source.DecideMeetingLinkContext(t.Context(), eventRef, noteRef, "unlink")
-	r.NoError(err)
-	var oldID, newID int64
-	r.NoError(source.DB().QueryRowContext(t.Context(), `SELECT id FROM meeting_link_decisions WHERE decision='link'`).Scan(&oldID))
-	r.NoError(source.DB().QueryRowContext(t.Context(), `SELECT id FROM meeting_link_decisions WHERE decision='split'`).Scan(&newID))
-	r.Less(oldID, newID)
-	r.NoError(source.Close())
-	dir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubset(t.Context(), path, dir, 2, false)
-	r.NoError(err)
-	dst, err := Open(filepath.Join(dir, "msgvault.db"))
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(dst.Close()) })
-	var copiedOld, copiedNew int64
-	r.NoError(dst.DB().QueryRowContext(t.Context(), `SELECT id FROM meeting_link_decisions WHERE decision='link'`).Scan(&copiedOld))
-	r.NoError(dst.DB().QueryRowContext(t.Context(), `SELECT id FROM meeting_link_decisions WHERE decision='split'`).Scan(&copiedNew))
-	r.Equal(oldID, copiedOld)
-	r.Equal(newID, copiedNew)
-	data.RawMIME = []byte(initial)
-	_, err = dst.PersistMessage(data)
-	r.NoError(err)
-	record, err := dst.MeetingRecordContext(t.Context(), eventRef)
-	r.NoError(err)
-	r.Contains(record.MessageIDs, note)
-	record, err = dst.MeetingRecordContext(t.Context(), noteRef)
-	r.NoError(err)
-	r.Len(record.Links, 1)
-	r.Equal(event, record.Links[0].MessageID)
-}
-
-func TestCopySubsetRetainsInactiveChoiceOnMergedCopy(t *testing.T) {
-	r := require.New(t)
-	path := filepath.Join(t.TempDir(), "source.db")
-	source := sqliteTestStoreAt(t, path)
-	initial := `{"id":"single","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
-	originalData, original := calendarFixture(t, source, "subset-inactive-original", initial, "a@example.com")
-	keptData, kept := calendarFixture(t, source, "subset-inactive-kept", initial, "b@example.com")
-	_, note := projectionFixture(t, source, "subset-inactive-copy-note", "meeting_json", `{}`)
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-	_, err := source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: original}, noteRef, "link")
-	r.NoError(err)
-	changed := `{"id":"single","start":{"dateTime":"2027-03-21T10:00:00Z"},"end":{"dateTime":"2027-03-21T11:00:00Z"}}`
-	originalData.RawMIME = []byte(changed)
-	keptData.RawMIME = []byte(changed)
-	_, err = source.PersistMessage(originalData)
-	r.NoError(err)
-	_, err = source.PersistMessage(keptData)
-	r.NoError(err)
-	_, err = source.MergeDuplicates(t.Context(), kept, []int64{original}, "subset-inactive-copy")
-	r.NoError(err)
-	r.NoError(source.Close())
-	dir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubset(t.Context(), path, dir, 2, false)
-	r.NoError(err)
-	dst, err := Open(filepath.Join(dir, "msgvault.db"))
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(dst.Close()) })
-	var count int
-	r.NoError(dst.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE id=?`, original).Scan(&count))
-	r.Zero(count)
-	keptData.RawMIME = []byte(initial)
-	_, err = dst.PersistMessage(keptData)
-	r.NoError(err)
-	record, err := dst.MeetingRecordContext(t.Context(), noteRef)
-	r.NoError(err)
-	r.Len(record.Links, 1)
-	r.Equal(kept, record.Links[0].MessageID)
-}
-
-func TestCopySubsetMeetingDecisionAcrossOccurrenceRepresentations(t *testing.T) {
-	for _, keep := range []string{"exception", "series"} {
-		t.Run(keep, func(t *testing.T) {
+	runMeetingSubsetCases(t, []meetingSubsetCase{
+		undatedChoice("single", timedEvent("undated-single", "14", "")),
+		undatedChoice("series", weeklyEvent("undated-series")),
+		{"undated edit gains its original time", func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
 			r := require.New(t)
-			sourcePath := filepath.Join(t.TempDir(), "source.db")
-			source := sqliteTestStoreAt(t, sourcePath)
-			seriesRaw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`
-			editRaw := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-14T12:00:00Z"},"end":{"dateTime":"2027-03-14T13:00:00Z"}}`
-			var series, edit int64
-			if keep == "exception" {
-				_, series = calendarFixture(t, source, "subset-series", seriesRaw)
+			data, edit := calendarFixture(t, source, "gains-edit", `{"id":"gains-edit","recurringEventId":"gains-series","status":"cancelled"}`, "gains@example.com")
+			_, note := projectionFixture(t, source, "gains-note", "meeting_json", `{}`)
+			_, err := source.DecideMeetingLinkContext(t.Context(), evtRef(edit), msgRef(note), "link")
+			r.NoError(err)
+			data.RawMIME = []byte(editedEvent("gains-edit", "gains-series"))
+			_, err = source.PersistMessage(data)
+			r.NoError(err)
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				r := require.New(t)
+				var key string
+				r.NoError(copied.DB().QueryRowContext(t.Context(), `SELECT left_key FROM meeting_link_decisions WHERE left_message_id = ?`, edit).Scan(&key))
+				r.Empty(key)
+				record, err := copied.MeetingRecordContext(t.Context(), evtRef(edit))
+				r.NoError(err)
+				r.Contains(record.MessageIDs, note)
+				requireDecidedLink(t, copied, note, edit)
+			}, []int64{edit, note}
+		}},
+		{"inactive choice on a single event", func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
+			r := require.New(t)
+			initial := timedEvent("inactive-single", "14", "")
+			data, event := calendarFixture(t, source, "inactive-single", initial, "inactive@example.com")
+			_, note := projectionFixture(t, source, "inactive-note", "meeting_json", `{}`)
+			_, err := source.DecideMeetingLinkContext(t.Context(), evtRef(event), msgRef(note), "link")
+			r.NoError(err)
+			data.RawMIME = []byte(timedEvent("inactive-single", "21", ""))
+			_, err = source.PersistMessage(data)
+			r.NoError(err)
+			_, err = source.DecideMeetingLinkContext(t.Context(), evtRef(event), msgRef(note), "unlink")
+			r.NoError(err)
+			decisionIDs := func(t *testing.T, st *Store) (link, split int64) {
+				t.Helper()
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT
+					(SELECT id FROM meeting_link_decisions WHERE left_message_id = ? AND decision = 'link'),
+					(SELECT id FROM meeting_link_decisions WHERE left_message_id = ? AND decision = 'split')`, event, event).Scan(&link, &split))
+				return link, split
 			}
-			_, edit = calendarFixture(t, source, "subset-edit", editRaw)
-			_, note := projectionFixture(t, source, "subset-note", "meeting_json", `{}`)
-			_, err := source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: edit}, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+			oldID, newID := decisionIDs(t, source)
+			r.Less(oldID, newID)
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				r := require.New(t)
+				copiedOld, copiedNew := decisionIDs(t, copied)
+				r.Equal(oldID, copiedOld)
+				r.Equal(newID, copiedNew)
+				data.RawMIME = []byte(initial)
+				_, err := copied.PersistMessage(data)
+				r.NoError(err)
+				record, err := copied.MeetingRecordContext(t.Context(), evtRef(event))
+				r.NoError(err)
+				r.Contains(record.MessageIDs, note)
+				requireDecidedLink(t, copied, note, event)
+			}, []int64{event, note}
+		}},
+		{"inactive choice on a merged copy", func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
+			r := require.New(t)
+			initial, changed := timedEvent("merged-single", "14", ""), timedEvent("merged-single", "21", "")
+			originalData, original := calendarFixture(t, source, "merged-original", initial, "merged-a@example.com")
+			keptData, kept := calendarFixture(t, source, "merged-kept", initial, "merged-b@example.com")
+			_, note := projectionFixture(t, source, "merged-note", "meeting_json", `{}`)
+			_, err := source.DecideMeetingLinkContext(t.Context(), evtRef(original), msgRef(note), "link")
 			r.NoError(err)
-			if keep == "series" {
-				_, series = calendarFixture(t, source, "subset-series", seriesRaw)
+			for _, data := range []*MessagePersistData{originalData, keptData} {
+				data.RawMIME = []byte(changed)
+				_, err = source.PersistMessage(data)
+				r.NoError(err)
 			}
-			selected, excluded := edit, series
-			if keep == "series" {
-				selected, excluded = series, edit
-			}
-			_, err = source.DB().ExecContext(t.Context(), `UPDATE messages SET sent_at = CASE WHEN id = ? THEN '2020-01-01T00:00:00Z' ELSE '2029-01-01T00:00:00Z' END WHERE id IN (?, ?, ?)`, excluded, series, edit, note)
+			_, err = source.MergeDuplicates(t.Context(), kept, []int64{original}, "merged-copy")
 			r.NoError(err)
-			r.NoError(source.Close())
-			dir := filepath.Join(t.TempDir(), "subset")
-			_, err = CopySubset(t.Context(), sourcePath, dir, 2, false)
-			r.NoError(err)
-			destination, err := Open(filepath.Join(dir, "msgvault.db"))
-			r.NoError(err)
-			t.Cleanup(func() { r.NoError(destination.Close()) })
-			record, err := destination.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
-			r.NoError(err)
-			if keep == "series" {
-				r.Empty(record.Links)
-				return
-			}
-			r.Len(record.Links, 1)
-			assert.Equal(t, selected, record.Links[0].MessageID)
-		})
-	}
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				requireMessageCopied(t, copied, original, false)
+				keptData.RawMIME = []byte(initial)
+				_, err := copied.PersistMessage(keptData)
+				require.NoError(t, err)
+				requireDecidedLink(t, copied, note, kept)
+			}, []int64{kept, note}
+		}},
+		{"choice on a deduplicated copy", func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
+			survivor, other := saveDeduplicatedNoteChoice(t, source, "selected")
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				record, err := copied.MeetingRecordContext(t.Context(), msgRef(other))
+				require.NoError(t, err)
+				require.Equal(t, []int64{survivor, other}, record.MessageIDs)
+			}, []int64{survivor, other}
+		}},
+	})
 }
 
-func TestCopySubsetMeetingDecisionKeepsNewestOccurrenceChoice(t *testing.T) {
-	r := require.New(t)
-	sourcePath := filepath.Join(t.TempDir(), "source.db")
-	source := sqliteTestStoreAt(t, sourcePath)
-	seriesRaw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`
-	editRaw := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-14T12:00:00Z"},"end":{"dateTime":"2027-03-14T13:00:00Z"}}`
-	_, oldSeries := calendarFixture(t, source, "priority-old", seriesRaw, "old@example.com")
-	_, note := projectionFixture(t, source, "priority-note", "meeting_json", `{}`)
-	occurrence := MeetingLinkRef{Kind: "evt", MessageID: oldSeries, Identity: occurrenceIdentity(t, "20270314T100000Z")}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-	_, err := source.DecideMeetingLinkContext(t.Context(), occurrence, noteRef, "unlink")
-	r.NoError(err)
-	_, edit := calendarFixture(t, source, "priority-edit", editRaw)
-	_, err = source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: edit}, noteRef, "link")
-	r.NoError(err)
-	_, series := calendarFixture(t, source, "priority-series", seriesRaw)
-	_, err = source.MergeDuplicates(t.Context(), series, []int64{oldSeries}, "priority-subset")
-	r.NoError(err)
-	_, err = source.DB().ExecContext(t.Context(), `UPDATE messages SET sent_at=CASE WHEN id IN (?, ?) THEN '2029-01-01T00:00:00Z' ELSE '2020-01-01T00:00:00Z' END`, edit, note)
-	r.NoError(err)
-	r.NoError(source.Close())
-	dir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubset(t.Context(), sourcePath, dir, 2, false)
-	r.NoError(err)
-	destination, err := Open(filepath.Join(dir, "msgvault.db"))
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(destination.Close()) })
-	record, err := destination.MeetingRecordContext(t.Context(), noteRef)
-	r.NoError(err)
-	r.Len(record.Links, 1)
-	assert.Equal(t, edit, record.Links[0].MessageID)
+// saveDeduplicatedNoteChoice links a note to another note, then hides the
+// chosen note behind survivor.
+func saveDeduplicatedNoteChoice(t *testing.T, source *Store, prefix string) (survivor, other int64) {
+	t.Helper()
+	_, survivor = projectionFixture(t, source, prefix+"-kept", "meeting_json", `{}`)
+	_, duplicate := projectionFixture(t, source, prefix+"-hidden", "meeting_json", `{}`)
+	_, other = projectionFixture(t, source, prefix+"-other", "meeting_json", `{}`)
+	_, err := source.DecideMeetingLinkContext(t.Context(), msgRef(duplicate), msgRef(other), "link")
+	require.NoError(t, err)
+	_, err = source.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, prefix+"-dedup")
+	require.NoError(t, err)
+	return survivor, other
 }
 
-func TestCopySubsetMeetingDecisionOnEditedCopyInAnotherCalendar(t *testing.T) {
-	r := require.New(t)
-	sourcePath := filepath.Join(t.TempDir(), "source.db")
-	source := sqliteTestStoreAt(t, sourcePath)
-	seriesRaw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`
-	editRaw := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`
-	_, series := calendarFixture(t, source, "subset-series-cross", seriesRaw, "original@example.com")
-	_, original := calendarFixture(t, source, "subset-edit-cross", editRaw, "original@example.com")
-	_, survivor := calendarFixture(t, source, "subset-edit-survivor", editRaw, "other@example.com")
-	_, note := projectionFixture(t, source, "subset-cross-note", "meeting_json", `{}`)
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-	_, err := source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: survivor}, noteRef, "unlink")
-	r.NoError(err)
-	_, err = source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: original}, noteRef, "link")
-	r.NoError(err)
-	_, err = source.MergeDuplicates(t.Context(), survivor, []int64{original}, "subset-cross")
-	r.NoError(err)
-	before, err := source.MeetingRecordContext(t.Context(), noteRef)
-	r.NoError(err)
-	r.Len(before.Links, 1)
-	_, err = source.DB().ExecContext(t.Context(), `UPDATE messages SET sent_at=CASE WHEN id IN (?, ?) THEN '2029-01-01T00:00:00Z' ELSE '2020-01-01T00:00:00Z' END`, survivor, note)
-	r.NoError(err)
-	r.NoError(source.Close())
-	dir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubset(t.Context(), sourcePath, dir, 2, false)
-	r.NoError(err)
-	destination, err := Open(filepath.Join(dir, "msgvault.db"))
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(destination.Close()) })
-	record, err := destination.MeetingRecordContext(t.Context(), noteRef)
-	r.NoError(err)
-	r.Len(record.Links, 1)
-	r.Equal(survivor, record.Links[0].MessageID)
-	var storedID int64
-	r.NoError(destination.DB().QueryRowContext(t.Context(), `SELECT left_message_id FROM meeting_link_decisions WHERE left_kind='evt'`).Scan(&storedID))
-	r.Equal(survivor, storedID)
-	var count int
-	r.NoError(destination.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE id=?`, series).Scan(&count))
-	r.Zero(count)
-}
-
-func TestCopySubsetNoteOnlyAfterOccurrenceEdit(t *testing.T) {
-	r := require.New(t)
-	path := filepath.Join(t.TempDir(), "source.db")
-	source := sqliteTestStoreAt(t, path)
-	seriesData, series := calendarFixture(t, source, "subset-excluded-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "excluded@example.com")
-	_, note := projectionFixture(t, source, "subset-only-note", "meeting_json", `{}`)
-	slot := MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")}
-	_, err := source.DecideMeetingLinkContext(t.Context(), slot, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
-	r.NoError(err)
-	_, edit := calendarFixture(t, source, "subset-excluded-edit", `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`, "excluded@example.com")
-	_, err = source.DB().ExecContext(t.Context(), `UPDATE messages SET sent_at=CASE WHEN id=? THEN '2029-01-01T00:00:00Z' ELSE '2020-01-01T00:00:00Z' END`, note)
-	r.NoError(err)
-	r.NoError(source.Close())
-	dir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubset(t.Context(), path, dir, 1, false)
-	r.NoError(err)
-	dst, err := Open(filepath.Join(dir, "msgvault.db"))
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(dst.Close()) })
-	var count int
-	r.NoError(dst.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE id IN (?,?)`, series, edit).Scan(&count))
-	r.Zero(count)
-	r.NoError(dst.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sources WHERE id=?`, seriesData.Message.SourceID).Scan(&count))
-	r.Zero(count)
-	record, err := dst.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
-	r.NoError(err)
-	r.Empty(record.Links)
-}
-
-func TestCopySubsetRepairsLegacyAttachmentsWithoutHash(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	srcDB := createTestSourceDB(t, t.TempDir(), 2)
-	dstDir := filepath.Join(t.TempDir(), "dst")
-	hash := strings.Repeat("ab", 32)
-
-	// A source written by an older release holds rows the guard rejects.
-	src, err := sql.Open(sqliteutil.DriverName(), srcDB)
-	require.NoError(err)
-	defer func() { _ = src.Close() }()
-	for _, name := range attachmentBytesHashTriggers {
-		_, err := src.ExecContext(t.Context(), `DROP TRIGGER `+name)
-		require.NoError(err)
-	}
-	_, err = src.ExecContext(t.Context(), `
-		INSERT INTO attachments (message_id, filename, storage_path, attachment_state, source_attachment_id, thumbnail_path)
-		VALUES (1, 'alias', ?, 'stored', 'slack:F1', NULL),
-		       (1, 'lost', 'legacy/report.pdf', 'stored', NULL, NULL),
-		       (2, 'thumb', 'https://files.example.com/a.png', 'pending', NULL, 'thumbs/a.jpg')`,
-		hash[:2]+"/"+hash)
-	require.NoError(err)
-
-	_, err = CopySubset(t.Context(), srcDB, dstDir, 2, false)
-	require.NoError(err)
-
-	dst, err := sql.Open(sqliteutil.DriverName(), filepath.Join(dstDir, "msgvault.db"))
-	require.NoError(err)
-	defer func() { _ = dst.Close() }()
-	got := map[string][3]string{}
-	rows, err := dst.QueryContext(t.Context(), `
-		SELECT filename, COALESCE(content_hash, ''), COALESCE(attachment_state, ''), COALESCE(thumbnail_path, '')
-		FROM attachments WHERE filename IN ('alias', 'lost', 'thumb')`)
-	require.NoError(err)
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var name string
-		var row [3]string
-		require.NoError(rows.Scan(&name, &row[0], &row[1], &row[2]))
-		got[name] = row
-	}
-	require.NoError(rows.Err())
-	assert.Equal(map[string][3]string{
-		"alias": {hash, "stored", ""},
-		"lost":  {"", "failed", ""},
-		"thumb": {"", "pending", ""},
-	}, got)
-
-	_, err = dst.ExecContext(t.Context(), `UPDATE attachments SET content_hash = NULL WHERE filename = 'alias'`)
-	assert.Error(err, "the copy reinstalls the guard")
+func TestCopySubsetMeetingChoicesWithExcludedMessages(t *testing.T) {
+	runMeetingSubsetCases(t, []meetingSubsetCase{
+		{"edited occurrence without its series", func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
+			_, series := calendarFixture(t, source, "exception-series", weeklyEvent("exception-series"), "exception@example.com")
+			_, edit := calendarFixture(t, source, "exception-edit", editedEvent("exception-edit", "exception-series"), "exception@example.com")
+			_, note := projectionFixture(t, source, "exception-note", "meeting_json", `{}`)
+			_, err := source.DecideMeetingLinkContext(t.Context(), evtRef(edit), msgRef(note), "link")
+			require.NoError(t, err)
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				requireMessageCopied(t, copied, series, false)
+				requireDecidedLink(t, copied, note, edit)
+			}, []int64{edit, note}
+		}},
+		{"series without the chosen edited occurrence", func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
+			_, edit := calendarFixture(t, source, "master-edit", editedEvent("master-edit", "master-series"), "master@example.com")
+			_, note := projectionFixture(t, source, "master-note", "meeting_json", `{}`)
+			_, err := source.DecideMeetingLinkContext(t.Context(), evtRef(edit), msgRef(note), "link")
+			require.NoError(t, err)
+			_, series := calendarFixture(t, source, "master-series", weeklyEvent("master-series"), "master@example.com")
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				requireMessageCopied(t, copied, edit, false)
+				requireMessageCopied(t, copied, series, true)
+				requireNoLinks(t, copied, note)
+			}, []int64{series, note}
+		}},
+		{"newest occurrence choice", func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
+			r := require.New(t)
+			_, oldSeries := calendarFixture(t, source, "priority-old", weeklyEvent("priority-series"), "priority-old@example.com")
+			_, note := projectionFixture(t, source, "priority-note", "meeting_json", `{}`)
+			occurrence := meetinglink.Ref{Kind: "evt", MessageID: oldSeries, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+			_, err := source.DecideMeetingLinkContext(t.Context(), occurrence, msgRef(note), "unlink")
+			r.NoError(err)
+			_, edit := calendarFixture(t, source, "priority-edit", editedEvent("priority-edit", "priority-series"), "priority@example.com")
+			_, err = source.DecideMeetingLinkContext(t.Context(), evtRef(edit), msgRef(note), "link")
+			r.NoError(err)
+			_, series := calendarFixture(t, source, "priority-series", weeklyEvent("priority-series"), "priority@example.com")
+			_, err = source.MergeDuplicates(t.Context(), series, []int64{oldSeries}, "priority-subset")
+			r.NoError(err)
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				requireDecidedLink(t, copied, note, edit)
+			}, []int64{edit, note}
+		}},
+		{"edited copy in another calendar", func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
+			r := require.New(t)
+			edited := editedEvent("cross-edit", "cross-series")
+			_, series := calendarFixture(t, source, "cross-series", weeklyEvent("cross-series"), "cross-original@example.com")
+			_, original := calendarFixture(t, source, "cross-edit", edited, "cross-original@example.com")
+			_, survivor := calendarFixture(t, source, "cross-survivor", edited, "cross-other@example.com")
+			_, note := projectionFixture(t, source, "cross-note", "meeting_json", `{}`)
+			_, err := source.DecideMeetingLinkContext(t.Context(), evtRef(survivor), msgRef(note), "unlink")
+			r.NoError(err)
+			_, err = source.DecideMeetingLinkContext(t.Context(), evtRef(original), msgRef(note), "link")
+			r.NoError(err)
+			_, err = source.MergeDuplicates(t.Context(), survivor, []int64{original}, "cross-subset")
+			r.NoError(err)
+			before, err := source.MeetingRecordContext(t.Context(), msgRef(note))
+			r.NoError(err)
+			r.Len(before.Links, 1)
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				requireDecidedLink(t, copied, note, survivor)
+				var storedID int64
+				require.NoError(t, copied.DB().QueryRowContext(t.Context(), `SELECT left_message_id FROM meeting_link_decisions WHERE left_kind = 'evt' AND right_message_id = ?`, note).Scan(&storedID))
+				require.Equal(t, survivor, storedID)
+				requireMessageCopied(t, copied, series, false)
+			}, []int64{survivor, note}
+		}},
+		{"note without its edited occurrence", func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
+			seriesData, series := calendarFixture(t, source, "excluded-series", weeklyEvent("excluded-series"), "excluded@example.com")
+			_, note := projectionFixture(t, source, "excluded-note", "meeting_json", `{}`)
+			slot := meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+			_, err := source.DecideMeetingLinkContext(t.Context(), slot, msgRef(note), "link")
+			require.NoError(t, err)
+			_, edit := calendarFixture(t, source, "excluded-edit", editedEvent("excluded-edit", "excluded-series"), "excluded@example.com")
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				requireMessageCopied(t, copied, series, false)
+				requireMessageCopied(t, copied, edit, false)
+				var sources int
+				require.NoError(t, copied.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sources WHERE id = ?`, seriesData.Message.SourceID).Scan(&sources))
+				require.Zero(t, sources)
+				requireNoLinks(t, copied, note)
+			}, []int64{note}
+		}},
+		{"note without its deduplicated copy", func(t *testing.T, source *Store) (func(*testing.T, *Store), []int64) {
+			t.Helper()
+			survivor, other := saveDeduplicatedNoteChoice(t, source, "limited")
+			return func(t *testing.T, copied *Store) {
+				t.Helper()
+				requireMessageCopied(t, copied, survivor, false)
+				record, err := copied.MeetingRecordContext(t.Context(), msgRef(other))
+				require.NoError(t, err)
+				require.Equal(t, []int64{other}, record.MessageIDs)
+			}, []int64{other}
+		}},
+	})
 }

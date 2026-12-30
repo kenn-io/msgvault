@@ -58,7 +58,7 @@ func (a *storeAPIAdapter) newDaemonVerifyAttachmentsCmd(cmdArgs []string, emit f
 		if a.attachmentMaintenance == nil {
 			return errors.New("attachment reader is unavailable")
 		}
-		report, err := attachmentverify.Run(cmd.Context(), a.store, a.attachmentMaintenance.blob, a.attachmentMaintenance.attachmentsDir, opts)
+		report, err := attachmentverify.Run(cmd.Context(), a.store, a.attachmentMaintenance.Blob, a.attachmentMaintenance.AttachmentsDir, opts)
 		if err != nil {
 			return err
 		}

@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -725,7 +726,7 @@ func cardDAVBindingsFromGenerated(bindings []generated.CardDAVBinding) []store.C
 		converted[index] = store.CardDAVBinding{
 			Connection: binding.Connection, Book: binding.Book, Href: binding.Href,
 			RemoteUID:     binding.RemoteUID,
-			MappingStatus: store.CardDAVMappingStatus(binding.MappingStatus),
+			MappingStatus: carddavrecord.MappingStatus(binding.MappingStatus),
 		}
 	}
 	return converted

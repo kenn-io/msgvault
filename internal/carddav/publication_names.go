@@ -2,6 +2,7 @@ package carddav
 
 import (
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -12,7 +13,7 @@ import (
 func adoptLegacyPublicationFullName(source *store.CardDAVPublicationReviewSource, envelope vcard.ResourceEnvelope) (vcard.ResourceEnvelope, error) {
 	publication, resource := source.Publication, source.Resource
 	if publication == nil || !publication.Desired || publication.PendingOperation != "" ||
-		resource == nil || resource.Governance != store.CardDAVGovernanceLocal ||
+		resource == nil || resource.Governance != carddavrecord.GovernanceLocal ||
 		!resource.LocallyPublished ||
 		publication.PersonID != source.Person.ID || publication.AddressBookID != source.Book.ID ||
 		publication.Href != resource.Href || source.HasImportedNameHistory {

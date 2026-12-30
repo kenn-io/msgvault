@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
@@ -240,7 +241,7 @@ func TestBackupFreezeWatchdogAutoReleasesGateAndInvalidatesToken(t *testing.T) {
 		synctest.Sleep(5 * time.Minute)
 		assert.Equal(http.StatusBadRequest, gatedProbeStatus(t.Context(), srv),
 			"gate should auto-release after watchdog fires")
-		logLine := findJSONLogLine(t, buf.String(), "backup freeze watchdog fired; releasing operation gate")
+		logLine := apitest.FindJSONLogLine(t, buf.String(), "backup freeze watchdog fired; releasing operation gate")
 		assert.Equal("ERROR", logLine["level"], "watchdog log level")
 		assert.Equal(token, logLine["token"], "watchdog log token")
 
@@ -548,7 +549,7 @@ func TestBackupFreezeCancelsSlowInFlightAPIReadAfterGrace(t *testing.T) {
 		require.NoError(json.Unmarshal(queryResp.Body.Bytes(), &errResp))
 		assert.Equal("query_canceled", errResp.Error)
 
-		logLine := findJSONLogLine(t, buf.String(), "canceling in-flight API read for backup freeze")
+		logLine := apitest.FindJSONLogLine(t, buf.String(), "canceling in-flight API read for backup freeze")
 		assert.Equal("WARN", logLine["level"])
 		assert.Equal(http.MethodPost, logLine["method"])
 		assert.Equal(queryEndpointPath, logLine["path"])
@@ -1042,6 +1043,11 @@ func (c *routerFreezeCoordinator) End(ctx context.Context) error {
 
 func TestBackupFreezeCheckpointsRealSQLiteWALWhenAPIReadBlocksCheckpoint(t *testing.T) {
 	t.Parallel()
+	// The freeze gives running reads a grace period before it cancels them.
+	synctest.Test(t, testBackupFreezeCheckpointsRealSQLiteWAL)
+}
+
+func testBackupFreezeCheckpointsRealSQLiteWAL(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 

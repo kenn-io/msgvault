@@ -7,6 +7,9 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/cliarchive"
+	"go.kenn.io/msgvault/internal/clioutput"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 )
 
 var unpackAttachmentsCmd = &cobra.Command{
@@ -61,7 +64,7 @@ func runUnpackAttachmentsLocal(cmd *cobra.Command) (runErr error) {
 			"unpack-attachments is local-only; run it on the archive host, " +
 				"or pass --local to select this machine's local archive intentionally")
 	}
-	daemonLock, err := tryAcquireDaemonOwnerLock(cfg.Data.DataDir)
+	daemonLock, err := cliarchive.TryAcquireDaemonOwnerLock(cfg.Data.DataDir)
 	if err != nil {
 		return fmt.Errorf("unpack-attachments: %w", err)
 	}
@@ -82,12 +85,12 @@ func runUnpackAttachmentsLocal(cmd *cobra.Command) (runErr error) {
 	}
 	defer cleanup()
 
-	maintenance, err := newAttachmentMaintenance(s, cfg.AttachmentsDir(), nil, false)
+	maintenance, err := attachmentjobs.New(s, cfg.AttachmentsDir(), nil, false)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = maintenance.close() }()
-	stats, err := maintenance.unpack(cmd.Context())
+	defer func() { _ = maintenance.Close() }()
+	stats, err := maintenance.Unpack(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -99,7 +102,7 @@ func runUnpackAttachmentsLocal(cmd *cobra.Command) (runErr error) {
 func writeUnpackAttachmentsStats(out io.Writer, stats packstore.UnpackStats) {
 	_, _ = fmt.Fprintf(out,
 		"Restored %d blob(s) (%s) from %d pack(s) to loose files.\n",
-		stats.BlobsRestored, formatSize(stats.BytesRestored), stats.PacksUnpacked)
+		stats.BlobsRestored, clioutput.FormatSize(stats.BytesRestored), stats.PacksUnpacked)
 	if stats.MappingsPruned > 0 {
 		_, _ = fmt.Fprintf(out, "Pruned %d stale packed blob mapping(s).\n", stats.MappingsPruned)
 	}

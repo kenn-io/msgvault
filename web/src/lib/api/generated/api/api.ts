@@ -90,6 +90,8 @@ import type {
   CliRunStopResponse,
   CliSearchResponse,
   CliStatsResponse,
+  CommitmentDecisionRequest,
+  CommitmentDecisionResponse,
   CommunicationService,
   CommunicationServicesResponse,
   ConsentSettingsPeopleInferenceProviderPathParameters,
@@ -136,6 +138,7 @@ import type {
   DocbankAttachmentBackfillResponse,
   DocbankAttachmentStatus,
   DomainSummary,
+  DraftRequest,
   EmailFamily,
   EmbeddingStatus,
   Employment,
@@ -152,6 +155,7 @@ import type {
   FilteredMessagesResponse,
   FindContactCandidatesParams,
   FindKataIssuesParams,
+  FindPeopleWhoKnowParams,
   FindSimilarMessagesParams,
   GeneratePersonBriefPathParameters,
   GetActivityDayParams,
@@ -473,6 +477,7 @@ import type {
   SearchMessagesParams,
   SearchResult,
   SearchTextMessagesParams,
+  SetCommitmentDecisionPathParameters,
   SetOrganizationAttributeBody,
   SetOrganizationAttributePathParameters,
   SetPersonAttributeParams,
@@ -531,6 +536,7 @@ import type {
   VerifyCLIParams,
   VisualBuildRequest,
   VisualRetryRequest,
+  WhoKnowsResponse,
 } from "../models";
 
 import { orvalFetch } from "../../runtime";
@@ -1316,6 +1322,23 @@ export const createCLIDeletionManifest = (
   );
 };
 /**
+ * @summary Run a managed draft operation
+ */
+export const runDraft = (
+  draftRequest: DraftRequest,
+  options?: SecondParameter<typeof orvalText<CLIRunEvent>>,
+) => {
+  return orvalText<CLIRunEvent>(
+    {
+      url: `/api/v1/cli/draft`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: draftRequest,
+    },
+    options,
+  );
+};
+/**
  * @summary Plan CLI embeddings management
  */
 export const planCLIEmbeddings = (
@@ -1788,6 +1811,17 @@ export const getDomain = (
       url: `/api/v1/domains/${encodeURIComponent(String(domain))}`,
       method: "GET",
     },
+    options,
+  );
+};
+/**
+ * @summary Turn off search by meaning
+ */
+export const disableLocalEmbeddings = (
+  options?: SecondParameter<typeof orvalFetch<void>>,
+) => {
+  return orvalFetch<void>(
+    { url: `/api/v1/embeddings/local`, method: "DELETE" },
     options,
   );
 };
@@ -2466,6 +2500,24 @@ export const listLoops = (
 ) => {
   return orvalFetch<LoopListResponse>(
     { url: `/api/v1/loops`, method: "GET", params },
+    options,
+  );
+};
+/**
+ * @summary Mark a message's promises done, snoozed, or open
+ */
+export const setCommitmentDecision = (
+  { commitmentId }: SetCommitmentDecisionPathParameters,
+  commitmentDecisionRequest: CommitmentDecisionRequest,
+  options?: SecondParameter<typeof orvalFetch<CommitmentDecisionResponse>>,
+) => {
+  return orvalFetch<CommitmentDecisionResponse>(
+    {
+      url: `/api/v1/loops/commitments/${encodeURIComponent(String(commitmentId))}/decision`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: commitmentDecisionRequest,
+    },
     options,
   );
 };
@@ -3395,6 +3447,19 @@ export const previewPersonTiers = (
 ) => {
   return orvalFetch<PersonTierPreview>(
     { url: `/api/v1/people/tiers`, method: "GET" },
+    options,
+  );
+};
+/**
+ * Ranks saved people, then unsaved contacts, by how many recent full-text matching messages they wrote plus matching declared ask_me_about topics. Each entry cites its messages. limits lists each way the search came up short: pool_full when more messages matched beyond the search pool, partial_index when full-text search was unavailable and fell back to subjects and snippets, and declared_truncated when declared topics were searched only in part. A message's From address is not a verified identity unless its citation has sender_authenticated.
+ * @summary Find people who wrote about a topic
+ */
+export const findPeopleWhoKnow = (
+  params: FindPeopleWhoKnowParams,
+  options?: SecondParameter<typeof orvalFetch<WhoKnowsResponse>>,
+) => {
+  return orvalFetch<WhoKnowsResponse>(
+    { url: `/api/v1/people/who-knows`, method: "GET", params },
     options,
   );
 };

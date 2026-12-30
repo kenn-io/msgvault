@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -61,7 +62,7 @@ func (s *Store) cardDAVParticipantClaimsTx(ctx context.Context, tx *loggedTx) (m
  AND (conflict.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM carddav_publications publication
    WHERE publication.person_id = resource.person_id
    AND publication.address_book_id = resource.address_book_id AND publication.href = resource.href
-   AND publication.pending_operation = 'create')) ORDER BY resource.id`, CardDAVMappingMapped)
+   AND publication.pending_operation = 'create')) ORDER BY resource.id`, carddavrecord.MappingMapped)
 	if err != nil {
 		return nil, nil, nil, nil, 0, fmt.Errorf("read CardDAV participant claims: %w", err)
 	}

@@ -39,7 +39,7 @@ func shortDigest(data []byte) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func rosterSignature(ch *wire.Chat, accountID string) string {
+func rosterSignature(ch *wire.Chat, accountID string) (string, error) {
 	type member struct {
 		ID, Username, Phone, Email, Name, Native string
 		Self, Admin                              bool
@@ -47,7 +47,10 @@ func rosterSignature(ch *wire.Chat, accountID string) string {
 	members := make([]jsontext.Value, 0, len(ch.Participants.Items))
 	for _, p := range ch.Participants.Items {
 		native, _ := bridge.ProviderNativeUserID(p.Raw)
-		data, _ := json.Marshal(member{p.ID, p.Username, p.PhoneNumber, p.Email, p.FullName, native, p.IsSelf, p.IsAdmin}, json.Deterministic(true))
+		data, err := json.Marshal(member{p.ID, p.Username, p.PhoneNumber, p.Email, p.FullName, native, p.IsSelf, p.IsAdmin}, json.Deterministic(true))
+		if err != nil {
+			return "", fmt.Errorf("encode Beeper roster member: %w", err)
+		}
 		members = append(members, data)
 	}
 	slices.SortFunc(members, func(a, b jsontext.Value) int { return bytes.Compare(a, b) })
@@ -57,18 +60,24 @@ func rosterSignature(ch *wire.Chat, accountID string) string {
 		HasMore                                 bool
 		Members                                 []jsontext.Value
 	}{accountID, ch.ID, ch.AccountID, ch.Type, ch.Network, ch.Participants.Total, ch.Participants.HasMore, members}
-	data, _ := json.Marshal(snapshot, json.Deterministic(true))
-	return shortDigest(data)
+	data, err := json.Marshal(snapshot, json.Deterministic(true))
+	if err != nil {
+		return "", fmt.Errorf("encode Beeper roster: %w", err)
+	}
+	return shortDigest(data), nil
 }
 
-func rosterMemberSignature(u *wire.User, ch *wire.Chat, accountID, bridgePrefix string) string {
+func rosterMemberSignature(u *wire.User, ch *wire.Chat, accountID, bridgePrefix string) (string, error) {
 	native, _ := bridge.ProviderNativeUserID(u.Raw)
 	projection := struct {
 		ID, Username, Phone, Email, Name, Native, Network, Account, Bridge string
 		Self                                                               bool
 	}{u.ID, u.Username, u.PhoneNumber, u.Email, u.FullName, native, ch.Network, accountID, bridgePrefix, u.IsSelf}
-	data, _ := json.Marshal(projection, json.Deterministic(true))
-	return shortDigest(data)
+	data, err := json.Marshal(projection, json.Deterministic(true))
+	if err != nil {
+		return "", fmt.Errorf("encode Beeper roster member: %w", err)
+	}
+	return shortDigest(data), nil
 }
 
 func rosterProvider(chatID string) string {
@@ -243,7 +252,10 @@ func (imp *Importer) resolveRosterMembers(ctx context.Context, sourceID, convID 
 		if p.IsAdmin {
 			role = "admin"
 		}
-		checksum := rosterMemberInputs(p, detail, opts.AccountID, bridgePrefix, !full)
+		checksum, err := rosterMemberInputs(p, detail, opts.AccountID, bridgePrefix, !full)
+		if err != nil {
+			return err
+		}
 		if receipt, ok := receipts[key]; !opts.Full && ok && owners[key] != 0 && receipt.Checksum == store.BeeperRosterReceiptChecksum(checksum, owners[key]) {
 			imp.res.rememberRosterOwner(p.ID, owners[key])
 			continue
@@ -326,7 +338,10 @@ func (imp *Importer) refreshRosterProof(ctx context.Context, sourceID, convID in
 		return false, err
 	}
 	for i, key := range keys {
-		inputs := rosterMemberInputs(&items[i], detail, accountID, bridgePrefix, !full)
+		inputs, err := rosterMemberInputs(&items[i], detail, accountID, bridgePrefix, !full)
+		if err != nil {
+			return false, err
+		}
 		if owners[key] == 0 || receipts[key].Checksum != store.BeeperRosterReceiptChecksum(inputs, owners[key]) {
 			return false, nil
 		}
@@ -372,7 +387,7 @@ const rosterInputsRevision = ":r2"
 // rosterMemberInputs names what one member's resolution consumed. A cold room
 // resolves members without their phone or email, so its receipts differ from
 // a Full room's, and a tier change resolves each member again.
-func rosterMemberInputs(p *wire.Participant, detail *wire.Chat, accountID, bridgePrefix string, cold bool) string {
+func rosterMemberInputs(p *wire.Participant, detail *wire.Chat, accountID, bridgePrefix string, cold bool) (string, error) {
 	role := "member"
 	if p.IsAdmin {
 		role = "admin"
@@ -381,9 +396,13 @@ func rosterMemberInputs(p *wire.Participant, detail *wire.Chat, accountID, bridg
 	if strings.HasPrefix(p.PhoneNumber, "+") || strings.Contains(p.Email, "@") {
 		prefix = store.BeeperRosterRichPrefix
 	}
-	inputs := prefix + rosterMemberSignature(&p.User, detail, accountID, bridgePrefix) + ":" + role
+	signature, err := rosterMemberSignature(&p.User, detail, accountID, bridgePrefix)
+	if err != nil {
+		return "", err
+	}
+	inputs := prefix + signature + ":" + role
 	if cold {
 		inputs += ":cold"
 	}
-	return inputs + rosterInputsRevision
+	return inputs + rosterInputsRevision, nil
 }

@@ -32,10 +32,35 @@ type DiscordPendingAttachmentMessage = PendingAttachmentMessage
 // attachment rows, regardless of whether every row is already downloaded.
 type DiscordAttachmentMessage = PendingAttachmentMessage
 
+// Reconcile the provider's occurrences and count all rows, including other
+// providers and copies preserved by a source merge, in the same transaction.
 func (s *Store) replaceMessageProviderAttachmentsContext(ctx context.Context, messageID int64, providerPrefix string, refs []AttachmentRef) error {
-	return s.replaceMessageAttachmentsWhereContext(ctx,
-		messageID, `source_attachment_id LIKE ?`, refs, providerPrefix+"%",
-	)
+	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+			return err
+		}
+		var metadataChanged bool
+		if providerPrefix == "beeper:" {
+			var err error
+			metadataChanged, err = s.beeperAttachmentMetadataChangedTx(ctx, tx, messageID, refs)
+			if err != nil {
+				return err
+			}
+		}
+		if err := s.replaceMessageAttachmentsWhereTxContext(ctx, tx, messageID, `source_attachment_id LIKE ?`, refs, providerPrefix+"%"); err != nil {
+			return err
+		}
+		if err := recomputeMessageAttachmentStatsWith(q, messageID); err != nil {
+			return fmt.Errorf("recompute attachment stats: %w", err)
+		}
+		if metadataChanged {
+			if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+				return fmt.Errorf("advance Beeper attachment cache revision: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 // messageProviderAttachmentsContext honors cancellation during messageProviderAttachments.

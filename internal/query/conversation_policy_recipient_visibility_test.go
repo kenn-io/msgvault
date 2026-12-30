@@ -2,13 +2,16 @@ package query_test
 
 import (
 	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -17,7 +20,7 @@ func TestConversationPolicyRecipientHydrationUsesEligibleValues(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	engine, messageID := coldNameSharedRecipientFixture(t)
+	engine, messageID, _ := coldNameSharedRecipientFixture(t)
 	rows, err := engine.ListMessages(t.Context(), query.MessageFilter{})
 	requirements.NoError(err)
 	requirements.Len(rows, 1)
@@ -45,7 +48,7 @@ func TestConversationPolicyRecipientHydrationUsesEligibleValues(t *testing.T) {
 func TestConversationPolicyRecipientNameAggregateSearchUsesEligibleNames(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	engine, _ := coldNameSharedRecipientFixture(t)
+	engine, _, _ := coldNameSharedRecipientFixture(t)
 
 	byColdName := query.DefaultAggregateOptions()
 	byColdName.SearchQuery = "message_type:slack Cold Only Contact"
@@ -78,10 +81,36 @@ func TestConversationPolicyRecipientNameAggregateSearchUsesEligibleNames(t *test
 	assertions.Equal(int64(1), stats.MessageCount, "aggregate stats must fall back to the eligible recipient address")
 }
 
-func coldNameSharedRecipientFixture(t *testing.T) (*query.SQLiteEngine, int64) {
+func TestConversationPolicyCachedAddressSearch(t *testing.T) {
+	_, _, path := coldNameSharedRecipientFixture(t)
+	dir := t.TempDir()
+	_, err := cachebuild.Build(t.Context(), path, dir, true)
+	require.NoError(t, err)
+	engine, err := query.NewDuckDBEngine(t.Context(), dir, "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	for _, tc := range []struct {
+		term string
+		want int64
+	}{
+		{"to:cold-only@hidden.test", 0},
+		{"from:cold-only@hidden.test", 0},
+		{"cc:@hidden.test", 0},
+		{"bcc:@hidden.test", 0},
+		{"-to:cold-only@hidden.test", 1},
+		{"-from:cold-only@hidden.test", 1},
+	} {
+		count, err := engine.SearchFastCount(t.Context(), search.Parse(tc.term), query.MessageFilter{})
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, count, tc.term)
+	}
+}
+
+func coldNameSharedRecipientFixture(t *testing.T) (*query.SQLiteEngine, int64, string) {
 	t.Helper()
 	requirements := require.New(t)
-	s := testutil.NewSQLiteTestStore(t)
+	path := filepath.Join(t.TempDir(), "test.db")
+	s := testutil.NewSQLiteTestStoreAt(t, path)
 	source, err := s.GetOrCreateSource("slack", "synthetic:shared-recipient-policy")
 	requirements.NoError(err)
 	supportRoom, err := s.EnsureConversation(t.Context(), source.ID, "support", "Synthetic support room")
@@ -113,13 +142,14 @@ func coldNameSharedRecipientFixture(t *testing.T) (*query.SQLiteEngine, int64) {
 		SentAt: sql.NullTime{Time: time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC), Valid: true},
 	})
 	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), messageID, "from", []int64{target.ParticipantID}, []string{""}))
 	for _, recipientType := range []string{"to", "cc", "bcc"} {
 		requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), messageID, recipientType,
 			[]int64{target.ParticipantID, visible.ParticipantID}, []string{"", ""}))
 	}
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "support", conversationpolicy.Cold))
 
-	return query.NewSQLiteEngine(s.DB()), messageID
+	return query.NewSQLiteEngine(s.DB()), messageID, path
 }
 
 // Deletion staging must select the same messages the displayed sender-name

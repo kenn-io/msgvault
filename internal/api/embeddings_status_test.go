@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -40,7 +41,7 @@ func TestEmbeddingStatusReturnsUnavailable(t *testing.T) {
 					return vector.EmbeddingStatus{}, tt.err
 				}, 10)
 			}
-			response := doRequest(t, srv.Router(), http.MethodGet, "/api/v1/embeddings/status", nil, nil)
+			response := apitest.DoRequest(t, srv.Router(), http.MethodGet, "/api/v1/embeddings/status", nil, nil)
 			require.Equal(http.StatusServiceUnavailable, response.Code)
 			var body struct {
 				Error   string `json:"error"`
@@ -95,7 +96,7 @@ func TestEmbeddingStatusRejectsInvalidSource(t *testing.T) {
 			srv.SetEmbeddingStatus(func(context.Context, int64) (vector.EmbeddingStatus, error) {
 				return vector.EmbeddingStatus{}, tt.readErr
 			}, 10)
-			response := doRequest(t, srv.Router(), http.MethodGet, tt.path, nil, nil)
+			response := apitest.DoRequest(t, srv.Router(), http.MethodGet, tt.path, nil, nil)
 			require.Equal(t, http.StatusBadRequest, response.Code)
 			assert.Contains(t, response.Body.String(), `"error":"invalid_source_id"`)
 			if tt.readErr != nil {
@@ -247,7 +248,7 @@ func TestEmbeddingStatusQueryAndJobState(t *testing.T) {
 				require.True(ok)
 				defer release()
 			}
-			response := doRequest(t, srv.Router(), http.MethodGet, tt.path, nil, nil)
+			response := apitest.DoRequest(t, srv.Router(), http.MethodGet, tt.path, nil, nil)
 			require.Equal(http.StatusOK, response.Code)
 			var status vector.EmbeddingStatus
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &status))

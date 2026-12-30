@@ -114,7 +114,7 @@ func reconcileFullBuildConversationPolicy(
 	if err := registerCacheTextFunctions(ctx, db, reconcileRepairs); err != nil {
 		return false, "", err
 	}
-	s2, err := openCacheSourceSnapshot(ctx, db, dbPath)
+	s2, err := openCacheSourceSnapshot(ctx, db, dbPath, reconcileDir)
 	if err != nil {
 		return false, "", fmt.Errorf("open SQLite snapshot for policy reconciliation: %w", err)
 	}

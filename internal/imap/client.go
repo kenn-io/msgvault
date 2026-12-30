@@ -1189,12 +1189,16 @@ func (c *Client) fetchMailboxMessageIDs(
 	}
 	fetch := func(set imap.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
 		msgs, fatal, err := c.fetchMessageIDChunk(ctx, mailbox, set)
-		if err != nil && (fatal || !fetchRefused(err)) {
+		if err != nil && (fatal || !fetchRefused(err) && !isNetworkError(err)) {
 			return nil, true, fmt.Errorf("message-ID fetch failed in %q: %w", mailbox, err)
 		}
 		return msgs, fatal, err
 	}
-	markMissing := func(chunk []batchFetchItem, _ error) { missing = append(missing, chunk[0].uid) }
+	markMissing := func(chunk []batchFetchItem, _ error) {
+		for _, item := range chunk {
+			missing = append(missing, item.uid)
+		}
+	}
 	record := func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) []batchFetchItem {
 		seen := c.recordMessageIDResults(mailbox, result, &unidentified, msgs)
 		var omitted []batchFetchItem
@@ -1770,6 +1774,9 @@ func isNetworkError(err error) bool {
 	}
 	if _, ok := errors.AsType[net.Error](err); ok {
 		return true
+	}
+	if response, ok := errors.AsType[*imap.Error](err); ok && response.Type != imap.StatusResponseTypeBye {
+		return false // The server answered, whatever its text or the folder name says.
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "use of closed network connection") ||

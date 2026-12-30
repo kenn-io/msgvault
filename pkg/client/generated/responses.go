@@ -643,6 +643,10 @@ type PlanCLIDeletionPurgeErrorResponseJSON500 = APIHTTPError
 
 type PlanCLIDeletionPurgeErrorResponseJSON503 = APIHTTPError
 
+type RunDraftResponse = []byte
+
+type RunDraftErrorResponse = ErrorResponse
+
 type PlanCLIEmbeddingsResponse = CLIEmbeddingsPlanResponse
 
 type PlanCLIEmbeddingsErrorResponse = ErrorResponse
@@ -1150,6 +1154,12 @@ func (g *GetDomainTimelineErrorResponseJSON503) UnmarshalJSON(data []byte) error
 }
 
 type GetDomainTimelineErrorResponseJSONDefault = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponse = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponseJSON = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponseJSONDefault = ErrorResponse
 
 type GetLocalEmbeddingsResponse = LocalEmbeddingsStatus
 
@@ -1984,6 +1994,26 @@ type ListLoopsErrorResponseJSON500 = ErrorResponse
 type ListLoopsErrorResponseJSON503 = ErrorResponse
 
 type ListLoopsErrorResponseJSONDefault = ErrorResponse
+
+type SetCommitmentDecisionResponse = CommitmentDecisionResponse
+
+type SetCommitmentDecisionErrorResponse = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON403 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON404 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON413 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON415 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON500 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON503 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSONDefault = ErrorResponse
 
 type MarkLoopDoneResponse = LoopDecisionResponse
 
@@ -2974,6 +3004,14 @@ type PreviewPersonTiersErrorResponse = ErrorResponse
 type PreviewPersonTiersErrorResponseJSON = ErrorResponse
 
 type PreviewPersonTiersErrorResponseJSONDefault = ErrorResponse
+
+type FindPeopleWhoKnowResponse = WhoKnowsResponse
+
+type FindPeopleWhoKnowErrorResponse = ErrorResponse
+
+type FindPeopleWhoKnowErrorResponseJSON = ErrorResponse
+
+type FindPeopleWhoKnowErrorResponseJSONDefault = ErrorResponse
 
 type DeletePersonErrorResponse = ErrorResponse
 
@@ -5339,6 +5377,13 @@ type PlanCLIDeletionPurgeResp struct {
 	JSON503      *PlanCLIDeletionPurgeErrorResponseJSON503
 }
 
+type RunDraftResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSONDefault  *RunDraftErrorResponse
+}
+
 type PlanCLIEmbeddingsResp struct {
 	HTTPResponse *http.Response
 	Body         []byte
@@ -5734,6 +5779,15 @@ type GetDomainTimelineResp struct {
 	JSON409      *GetDomainTimelineErrorResponseJSON
 	JSON503      *GetDomainTimelineErrorResponseJSON503
 	JSONDefault  *GetDomainTimelineErrorResponseJSONDefault
+}
+
+type DisableLocalEmbeddingsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON401      *DisableLocalEmbeddingsErrorResponse
+	JSON503      *DisableLocalEmbeddingsErrorResponseJSON
+	JSONDefault  *DisableLocalEmbeddingsErrorResponseJSONDefault
 }
 
 type GetLocalEmbeddingsResp struct {
@@ -6330,6 +6384,22 @@ type ListLoopsResp struct {
 	JSON500      *ListLoopsErrorResponseJSON500
 	JSON503      *ListLoopsErrorResponseJSON503
 	JSONDefault  *ListLoopsErrorResponseJSONDefault
+}
+
+type SetCommitmentDecisionResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *SetCommitmentDecisionResponse
+	JSON400      *SetCommitmentDecisionErrorResponse
+	JSON401      *SetCommitmentDecisionErrorResponseJSON
+	JSON403      *SetCommitmentDecisionErrorResponseJSON403
+	JSON404      *SetCommitmentDecisionErrorResponseJSON404
+	JSON413      *SetCommitmentDecisionErrorResponseJSON413
+	JSON415      *SetCommitmentDecisionErrorResponseJSON415
+	JSON500      *SetCommitmentDecisionErrorResponseJSON500
+	JSON503      *SetCommitmentDecisionErrorResponseJSON503
+	JSONDefault  *SetCommitmentDecisionErrorResponseJSONDefault
 }
 
 type MarkLoopDoneResp503Headers struct {
@@ -7207,6 +7277,16 @@ type PreviewPersonTiersResp struct {
 	JSON409      *PreviewPersonTiersErrorResponse
 	JSON503      *PreviewPersonTiersErrorResponseJSON
 	JSONDefault  *PreviewPersonTiersErrorResponseJSONDefault
+}
+
+type FindPeopleWhoKnowResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *FindPeopleWhoKnowResponse
+	JSON400      *FindPeopleWhoKnowErrorResponse
+	JSON503      *FindPeopleWhoKnowErrorResponseJSON
+	JSONDefault  *FindPeopleWhoKnowErrorResponseJSONDefault
 }
 
 type DeletePersonResp struct {

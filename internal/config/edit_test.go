@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -428,12 +429,12 @@ func TestEditConfigTracksArrayTableBoundaries(t *testing.T) {
 	snapshot, err := ReadConfigFile(path)
 	require.NoError(err)
 
-	after, err := EditConfigFile(path, snapshot.ETag, []Edit{{Key: "web.density", Value: "compact"}})
+	after, err := EditConfigFile(path, snapshot.ETag, []Edit{{Key: "web.default_search_mode", Value: "hybrid"}})
 	require.NoError(err)
-	assert.Equal("[web]\ntheme = \"system\"\ndensity = \"compact\"\n\n[[accounts]]\nemail = \"user-a@example.com\"\n", string(after.Content))
+	assert.Equal("[web]\ntheme = \"system\"\ndefault_search_mode = \"hybrid\"\n\n[[accounts]]\nemail = \"user-a@example.com\"\n", string(after.Content))
 	loaded, err := Load(path, "")
 	require.NoError(err)
-	assert.Equal("compact", loaded.Web.Density)
+	assert.Equal("hybrid", loaded.Web.DefaultSearchMode)
 	assert.Equal("user-a@example.com", loaded.Accounts[0].Email)
 }
 
@@ -848,6 +849,32 @@ func TestConfigEditTablesStillRefusesValueAssignedTable(t *testing.T) {
 			}})
 			require.ErrorIs(err, ErrAmbiguousConfigTarget)
 			assert.Equal(test.before, string(mustReadFile(t, path)))
+		})
+	}
+}
+
+func TestConfigEditTablesKeepsVectorOptOutOnFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, before string
+		edits        []TableEdit
+	}{
+		{"existing table", "[vector]\nEnabled = false\n", []TableEdit{{
+			Path: []string{"vector"}, Values: map[string]any{"enabled": true}, InsertOnly: true,
+		}}},
+		{"inline table", "Vector = { Enabled = false }\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.before), 0o600))
+			snapshot, err := ReadConfigFile(path)
+			require.NoError(t, err)
+			keys, err := toml.Decode(string(snapshot.Content), &map[string]any{})
+			require.NoError(t, err)
+
+			removes := CaseInsensitiveKeyRemovals(keys, "vector", "enabled", false)
+			_, err = EditConfigTablesAfter(path, snapshot.ETag, removes, tc.edits)
+			require.ErrorIs(t, err, ErrAmbiguousConfigTarget)
+			assert.Equal(t, tc.before, string(mustReadFile(t, path)))
 		})
 	}
 }
@@ -2109,14 +2136,14 @@ func TestEditDoesNotRequireLiveServerResources(t *testing.T) { //nolint:parallel
 			assert := assert.New(t)
 			require := require.New(t)
 			path := filepath.Join(t.TempDir(), "config.toml")
-			require.NoError(os.WriteFile(path, []byte("[server]\n"+server+"\n[web]\ntheme = 'system'\n"), 0o600))
+			require.NoError(os.WriteFile(path, []byte("[server]\n"+server+"\n[web]\ndefault_search_mode = 'full_text'\n"), 0o600))
 			before, err := ReadConfigFile(path)
 			require.NoError(err)
-			after, err := EditConfigFile(path, before.ETag, []Edit{{Key: "web.theme", Value: "dark"}})
+			after, err := EditConfigFile(path, before.ETag, []Edit{{Key: "web.default_search_mode", Value: "hybrid"}})
 			require.NoError(err)
 			cfg, err := LoadConfigFile(after, "")
 			require.NoError(err)
-			assert.Equal("dark", cfg.Web.Theme)
+			assert.Equal("hybrid", cfg.Web.DefaultSearchMode)
 			_, err = cfg.ResolveServerBindAddress()
 			if err == nil {
 				err = cfg.PrepareServerKey()
@@ -2198,14 +2225,14 @@ func TestReadConfigFileRejectsUnsafeTargets(t *testing.T) {
 func TestLoadConfigFileParsesSnapshotBytes(t *testing.T) {
 	require := require.New(t)
 	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(os.WriteFile(path, []byte("[web]\ntheme = \"light\"\n"), 0o600))
+	require.NoError(os.WriteFile(path, []byte("[web]\ndefault_search_mode = \"semantic\"\n"), 0o600))
 	snapshot, err := ReadConfigFile(path)
 	require.NoError(err)
-	require.NoError(os.WriteFile(path, []byte("[web]\ntheme = \"dark\"\n"), 0o600))
+	require.NoError(os.WriteFile(path, []byte("[web]\ndefault_search_mode = \"hybrid\"\n"), 0o600))
 
 	loaded, err := LoadConfigFile(snapshot, "")
 	require.NoError(err)
-	assert.Equal(t, "light", loaded.Web.Theme)
+	assert.Equal(t, "semantic", loaded.Web.DefaultSearchMode)
 }
 
 func TestLoadConfigFileUsesLogicalSymlinkPathForRelativeDefaults(t *testing.T) {

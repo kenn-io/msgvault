@@ -33,7 +33,7 @@ const identityRevisionKey = "identity_revision"
 type linkEdge struct{ a, b int64 }
 
 // rowsScanner is satisfied by both *sql.Rows (non-transactional queries) and
-// *loggedRows (queries issued through a *loggedTx), letting store read paths
+// *sqltrace.Rows (queries issued through a *loggedTx), letting store read paths
 // share scan routines without depending on one concrete query type.
 type rowsScanner interface {
 	Next() bool

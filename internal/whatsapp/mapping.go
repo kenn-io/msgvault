@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"cmp"
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,34 +92,31 @@ func mapMediaType(waMessageType int) string {
 	}
 }
 
+// skippedTypes are the message types that the import does not archive.
+var skippedTypes = []int{
+	7,  // system message
+	10, // missed call
+	11, // status/story
+	15, // deleted message
+	64, // deleted message
+	66, // poll
+	99, // album
+}
+
 // isSkippedType returns true if the message type should be skipped during import.
 func isSkippedType(waMessageType int) bool {
-	switch waMessageType {
-	case 7: // system message
-		return true
-	case 10: // missed call
-		return true
-	case 15: // deleted message
-		return true
-	case 64: // deleted message
-		return true
-	case 66: // poll
-		return true
-	case 99: // album
-		return true
-	case 11: // status/story
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(skippedTypes, waMessageType)
 }
+
+// lidServer is the WhatsApp JID server value for Linked Device IDs (LIDs).
+const lidServer = "lid"
 
 // NormalizePhone normalizes a WhatsApp JID user+server to an E.164 phone number.
 // Input: user="447700900000", server="s.whatsapp.net"
 // Output: "+447700900000"
 // Returns empty string for non-phone JIDs (e.g., lid:..., status@broadcast).
 func NormalizePhone(user, server string) string {
-	if user == "" || server == "lid" {
+	if user == "" || server == lidServer {
 		return ""
 	}
 
@@ -152,7 +150,7 @@ func NormalizePhone(user, server string) string {
 // jid_map lookup table. Only activates when the sender's server is "lid".
 // Returns a normalised E.164 phone number, or empty string if unresolvable.
 func resolveLidSender(jidRowID sql.NullInt64, server string, lidMap map[int64]waLidMapping) string {
-	if server != "lid" || !jidRowID.Valid {
+	if server != lidServer || !jidRowID.Valid {
 		return ""
 	}
 	mapping, ok := lidMap[jidRowID.Int64]
@@ -160,6 +158,28 @@ func resolveLidSender(jidRowID sql.NullInt64, server string, lidMap map[int64]wa
 		return ""
 	}
 	return NormalizePhone(mapping.PhoneUser, mapping.PhoneServer)
+}
+
+// resolveLidConversationID returns the phone-based WhatsApp JID for a mapped
+// "lid" direct chat (e.g., "447700900000@s.whatsapp.net"), or empty string if
+// the lid does not map to a valid phone JID.
+func resolveLidConversationID(jidRowID int64, lidMap map[int64]waLidMapping) string {
+	mapping, ok := lidMap[jidRowID]
+	if !ok {
+		return ""
+	}
+	phone := NormalizePhone(mapping.PhoneUser, mapping.PhoneServer)
+	if phone == "" {
+		return ""
+	}
+	if mapping.PhoneRawString != "" {
+		return mapping.PhoneRawString
+	}
+	server := mapping.PhoneServer
+	if server == "" {
+		server = "s.whatsapp.net"
+	}
+	return strings.TrimPrefix(phone, "+") + "@" + server
 }
 
 // reactionTypeEmoji is the only reaction_type WhatsApp exports; every
@@ -192,7 +212,7 @@ func chatTitle(chat waChat) string {
 	if chat.Subject.Valid && chat.Subject.String != "" {
 		return chat.Subject.String
 	}
-	if chat.User != "" && chat.Server != "lid" {
+	if chat.User != "" && chat.Server != lidServer {
 		return NormalizePhone(chat.User, chat.Server)
 	}
 	return chat.RawString

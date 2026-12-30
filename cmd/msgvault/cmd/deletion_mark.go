@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 )
 
 func newDeletionMarkCommand() *cobra.Command {
@@ -28,7 +29,7 @@ inline) clears the mark before 'msgvault gc' runs.`,
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			messageIDs, err := parseStageDeleteMessageIDs(ids)
+			messageIDs, err := deletioncmd.ParseMessageIDs(ids)
 			if err != nil {
 				return validationErr(cmd, err)
 			}

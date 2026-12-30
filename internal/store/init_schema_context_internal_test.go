@@ -15,10 +15,7 @@ import (
 func TestRunOnceMigrationAtVersionRerunsReshapedMigration(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := Open(filepath.Join(t.TempDir(), "versioned-migration.db"))
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "initialize schema")
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "versioned-migration.db"))
 
 	const name = "reshaped_migration"
 	runs := 0
@@ -40,15 +37,12 @@ func TestRunOnceMigrationAtVersionRerunsReshapedMigration(t *testing.T) {
 func TestMigrationLedgerVersionFailureAndCancellation(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := Open(filepath.Join(t.TempDir(), "versioned-migration-failure.db"))
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "initialize schema")
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "versioned-migration-failure.db"))
 
 	const name = "retryable_migration"
 	require.NoError(st.MarkMigrationApplied(name), "seed the prior migration version")
 	failure := errors.New("migration body failed")
-	err = st.runOnceMigration(t.Context(), name, 2, false, func(context.Context) error {
+	err := st.runOnceMigration(t.Context(), name, 2, false, func(context.Context) error {
 		return failure
 	})
 	require.ErrorIs(err, failure)
@@ -84,13 +78,10 @@ func TestMigrationLedgerVersionFailureAndCancellation(t *testing.T) {
 func TestInitSchemaAddsVersionToLegacyLedger(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "legacy-ledger.db"))
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "initialize current schema")
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "legacy-ledger.db"))
 
 	const appliedAt = "2020-01-02 03:04:05"
-	_, err = st.db.ExecContext(t.Context(), `
+	_, err := st.db.ExecContext(t.Context(), `
 		CREATE TABLE applied_migrations_legacy (
 			name TEXT PRIMARY KEY,
 			applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -124,10 +115,7 @@ func TestInitSchemaAddsVersionToLegacyLedger(t *testing.T) {
 
 func TestHiddenTextBackfillCancellation(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "hidden-text.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "hidden-text.db"))
 	source, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(err)
 	conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread", "")
@@ -259,11 +247,7 @@ func TestInitSchemaContext_MigrationLedgerStopsWhenTheContextIsCancelled(t *test
 			require := require.New(t)
 			assert := assert.New(t)
 
-			st, err := Open(filepath.Join(t.TempDir(), "ledger.db"))
-			require.NoError(err, "open store")
-			t.Cleanup(func() { _ = st.Close() })
-			require.NoError(st.InitSchema(),
-				"the archive has to be fully migrated before the step under test is isolated")
+			st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "ledger.db"))
 			if tc.prepare != nil {
 				tc.prepare(t, st)
 			}
@@ -274,7 +258,7 @@ func TestInitSchemaContext_MigrationLedgerStopsWhenTheContextIsCancelled(t *test
 			trigger.cancel = cancel
 			trigger.install(st.db)
 
-			err = st.InitSchemaContext(ctx)
+			err := st.InitSchemaContext(ctx)
 
 			require.True(trigger.fired,
 				"the statement this test aims at was never issued, so it proved nothing")
@@ -327,15 +311,12 @@ func TestInitSchemaContext_LegacyPhoneMergeStopsWhenTheContextIsCancelled(t *tes
 	require := require.New(t)
 	assert := assert.New(t)
 
-	st, err := Open(filepath.Join(t.TempDir(), "phone-merge.db"))
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "the archive has to exist before the migration is re-run")
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "phone-merge.db"))
 
 	// A legacy archive: the phone index is not UNIQUE, so two participants can
 	// share a phone number — which is what the migration merges. Clearing the
 	// sentinel is what an archive that has never run it looks like.
-	_, err = st.db.ExecContext(t.Context(), `DROP INDEX IF EXISTS idx_participants_phone`)
+	_, err := st.db.ExecContext(t.Context(), `DROP INDEX IF EXISTS idx_participants_phone`)
 	require.NoError(err, "drop the unique phone index a legacy archive never had")
 	for _, name := range []string{"winner", "loser"} {
 		_, err = st.db.ExecContext(t.Context(), st.Rebind(
@@ -379,10 +360,7 @@ func TestInitSchemaContext_LegacyCalendarAttributionStopsWhenTheContextIsCancell
 	require := require.New(t)
 	assert := assert.New(t)
 
-	st, err := Open(filepath.Join(t.TempDir(), "calendar-attribution.db"))
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "the archive has to exist before the migration is re-run")
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "calendar-attribution.db"))
 
 	// The literals are the migration's own: it selects on source_type 'gcal'
 	// and raw_format 'gcal_json'.
@@ -679,14 +657,11 @@ func TestEnsureParticipantsPhoneUniqueIndex_HonoursItsContext(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	st, err := Open(filepath.Join(t.TempDir(), "phone.db"))
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "the archive has to exist before the migration is re-run")
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "phone.db"))
 
 	// Re-run it from scratch: clearing the ledger entry is what an archive that
 	// has never had this migration looks like.
-	_, err = st.db.ExecContext(t.Context(), st.Rebind(`DELETE FROM applied_migrations WHERE name = ?`),
+	_, err := st.db.ExecContext(t.Context(), st.Rebind(`DELETE FROM applied_migrations WHERE name = ?`),
 		migrationPhoneUniqueIndex)
 	require.NoError(err, "clear the migration ledger entry")
 

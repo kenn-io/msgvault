@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
 )
 
@@ -508,9 +509,9 @@ func scanBeeperArchivedMessage(sc scanner) (BeeperArchivedMessage, error) {
 		return msg, err
 	}
 	if raw != nil {
-		decoded, err := decodeMessageRaw(raw, compression)
+		decoded, err := rawmessage.Decode(raw, compression)
 		switch {
-		case errors.Is(err, ErrInvalidMessageRaw):
+		case errors.Is(err, rawmessage.ErrInvalid):
 			// Leave Raw nil so fallback fields are loaded by PK.
 		case err != nil:
 			return msg, fmt.Errorf("decode raw for message %d: %w", msg.ID, err)

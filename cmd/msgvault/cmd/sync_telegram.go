@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -137,15 +138,15 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, fl
 		_ = recordSyncAttempt(ctx, telegramsync.SourceType, source.Identifier, err)
 		if summary != nil && (err == nil || summary.Chats > 0 || summary.MessagesAdded > 0 || summary.Paused != nil || summary.LimitReached || len(summary.NoAccess) > 0) {
 			_, _ = fmt.Fprintf(out, "%s: %d %s, %d new %s", textutil.SanitizeTerminal(telegramAccountLabel(source)),
-				summary.Chats, plural(int64(summary.Chats), "chat", "chats"),
-				summary.MessagesAdded, plural(summary.MessagesAdded, "message", "messages"))
+				summary.Chats, clioutput.Plural(int64(summary.Chats), "chat", "chats"),
+				summary.MessagesAdded, clioutput.Plural(summary.MessagesAdded, "message", "messages"))
 			if summary.MediaDownloaded > 0 {
-				_, _ = fmt.Fprintf(out, ", %d media %s", summary.MediaDownloaded, plural(summary.MediaDownloaded, "file", "files"))
+				_, _ = fmt.Fprintf(out, ", %d media %s", summary.MediaDownloaded, clioutput.Plural(summary.MediaDownloaded, "file", "files"))
 			}
 			_, _ = fmt.Fprintln(out)
 			resume := fmt.Sprintf("Run %s to continue.", telegramResumeCommand(flags))
 			if summary.MediaFailed > 0 {
-				_, _ = fmt.Fprintf(out, "%d media %s failed to download. Failed downloads are not retried.\n", summary.MediaFailed, plural(summary.MediaFailed, "file", "files"))
+				_, _ = fmt.Fprintf(out, "%d media %s failed to download. Failed downloads are not retried.\n", summary.MediaFailed, clioutput.Plural(summary.MediaFailed, "file", "files"))
 			}
 			switch {
 			case summary.Paused != nil:

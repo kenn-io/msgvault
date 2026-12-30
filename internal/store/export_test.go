@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personenrichment"
 )
 
@@ -43,6 +44,24 @@ func SetSQLiteTestStoreForTest(f func(t *testing.T, dbPath string) *Store) {
 	sqliteTestStoreAt = f
 }
 
+// EmptyArchiveForTest removes every account, message, person and participant,
+// so table tests whose cases each need an empty archive can share one store.
+// Opening another store costs far more than these deletes. Settings, seeded
+// catalogs and spent row IDs stay, so use a new store for tests of those.
+func EmptyArchiveForTest(t *testing.T, s *Store) {
+	t.Helper()
+	for _, table := range []string{
+		// Merge records name a source without a cascade. PostgreSQL checks that
+		// as it deletes each source, so they must go first.
+		"source_merges", "source_merge_messages", "source_merge_conversations",
+		"source_merge_attachments", "source_settings",
+		"sources", "identity_match_candidates", "persons", "participants",
+	} {
+		_, err := s.db.ExecContext(t.Context(), `DELETE FROM `+table)
+		require.NoErrorf(t, err, "empty %s", table)
+	}
+}
+
 // MessagesTableColumns returns the live column names of the messages table on
 // whichever backend the store uses. Test-only: it exists so
 // TestMessagesColumnClassificationIsExhaustive can compare the real table
@@ -72,6 +91,21 @@ func MessagesTableColumns(s *Store) ([]string, error) {
 	return cols, rows.Err()
 }
 
+func (s *Store) SetEmailReplyBatchSizeForTest(size int) {
+	s.emailReplyBatchSizeOverride = size
+}
+
+// SetFilenameCandidateLimitsForTest keeps the posting and distinct-ID boundaries independent.
+func (s *Store) SetFilenameCandidateLimitsForTest(candidates, postings, page int) {
+	s.filenameCandidateLimitOverride = candidates
+	s.filenamePostingLimitOverride = postings
+	s.filenamePostingPageOverride = page
+}
+
+func (s *Store) SetFilenameProvenanceLimitForTest(limit int) {
+	s.filenameProvenanceLimitOverride = limit
+}
+
 // SetFTS5AvailableForTest flips the cached availability flag. Tests use this
 // to exercise the guarantee that RebuildFTS works even when FTS5 looks
 // unavailable — the symptom that motivates a rebuild in the first place.
@@ -89,13 +123,6 @@ func (s *Store) SetSenderRepairMessageLockHookForTest(fn func()) {
 // unlocked routing snapshot and before the ordered resolution transaction.
 func (s *Store) SetCardDAVConflictResolutionSnapshotHookForTest(fn func()) {
 	s.cardDAVConflictResolveSnapshotHook = fn
-}
-
-// SetCardDAVConflictTombstonePreparationSnapshotHookForTest pauses keep-local
-// tombstone preparation after its unlocked routing snapshot and before the
-// ordered mutation transaction.
-func (s *Store) SetCardDAVConflictTombstonePreparationSnapshotHookForTest(fn func()) {
-	s.cardDAVTombstonePrepareSnapshotHook = fn
 }
 
 // SetBackfillFTSBatchErrHookForTest installs (or, with nil, clears) the
@@ -132,17 +159,30 @@ func (s *Store) SetActivityContactLockChunkForTest(size int) {
 	s.activityContactLockChunkOverride = size
 }
 
+// SetLoopChunkConversationsForTest changes how many conversations load together.
+func (s *Store) SetLoopChunkConversationsForTest(size int) {
+	s.loopChunkConversationsOverride = max(0, size)
+}
+
 // SetDocbankAttachmentPageSizeForTest overrides the page size for
 // SendingDocbankAttachments in tests.
 func (s *Store) SetDocbankAttachmentPageSizeForTest(size int) {
 	s.docbankAttachmentPageSizeOverride = size
 }
 
-// SetPersonNetworkBoundsForTest overrides the node and edge limits for
-// GetPersonNetworkContext in tests.
-func (s *Store) SetPersonNetworkBoundsForTest(maxNodes, maxEdges int) {
-	s.personNetworkMaxNodesOverride = maxNodes
-	s.personNetworkMaxEdgesOverride = maxEdges
+// SetDirectoryInitialChunkForTest changes the first batch of raw directory candidates.
+func (s *Store) SetDirectoryInitialChunkForTest(size int) {
+	s.directoryInitialChunkOverride = size
+}
+
+// SetPersonTierPageSizeForTest changes the number of people read per tier preview page.
+func (s *Store) SetPersonTierPageSizeForTest(size int) {
+	s.personTierPageSizeOverride = size
+}
+
+// SetEmploymentPageSizeForTest changes the default size of paged employment queries.
+func (s *Store) SetEmploymentPageSizeForTest(size int) {
+	s.employmentPageSizeOverride = size
 }
 
 // SetMaxSenderRelationshipMessagesForTest overrides the outbound candidate
@@ -424,13 +464,6 @@ func RollbackPersonEnrichmentAttemptCompletionForTest(
 		return nil
 	}
 	return err
-}
-
-// SetPersonNetworkSourceReadHookForTest records the finite layer budget and
-// raw adjacency rows consumed before edge deduplication or hydration.
-func (s *Store) SetPersonNetworkSourceReadHookForTest(fn func(limit, count int)) func() {
-	s.personNetworkSourceReadHook = fn
-	return func() { s.personNetworkSourceReadHook = nil }
 }
 
 func (s *Store) SetCardDAVPublicationReviewBeforePersonLockHookForTest(fn func()) {

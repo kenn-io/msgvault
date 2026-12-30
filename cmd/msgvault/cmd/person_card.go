@@ -99,7 +99,7 @@ func newPersonCardCommand(deps personCardCommandDeps) *cobra.Command {
 				}
 				return nil
 			}
-			return writeMeetingJSON(cmd, result)
+			return writeMeetingJSON(cmd.OutOrStdout(), result)
 		},
 	}
 

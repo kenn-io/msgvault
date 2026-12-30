@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/fbmessenger"
 )
 
@@ -127,7 +128,7 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  To retry failed threads and skipped messages, run the import again.")
 	}
 	if summary.UnreadDates > 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unread dates:   %d %s skipped, for example %q\n", summary.UnreadDates, plural(int64(summary.UnreadDates), "message", "messages"), summary.UnreadDateExample)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unread dates:   %d %s skipped, for example %q\n", summary.UnreadDates, clioutput.Plural(int64(summary.UnreadDates), "message", "messages"), summary.UnreadDateExample)
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Participants:   %d\n", summary.ParticipantsResolved)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Attachments:    %d found, %d stored\n", summary.AttachmentsFound, summary.AttachmentsStored)

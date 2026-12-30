@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/kit/humaschema"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -27,8 +28,8 @@ import (
 //
 // Replace the next line with each bump. If two branches take the same version
 // and the schema stays the same, only this line makes Git report a conflict.
-// 6.0.0 returns DuckDB decimals as JSON numbers and keeps the first date of a retimed calendar series.
-const APISchemaVersion = "6.0.0"
+// 9.0.0 moves managed drafts from CLI arguments to typed requests.
+const APISchemaVersion = "9.0.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -42,7 +43,8 @@ func OpenAPIDocument() *huma.OpenAPI {
 	return doc
 }
 
-func openAPIClientDocument() *huma.OpenAPI {
+// OpenAPIClientDocument builds the schema for Go client generation, including hidden routes.
+func OpenAPIClientDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(true)
 	hardenSourceStatusClientSchemas(doc)
 	hardenEmbeddingStatusSchemas(doc, true)
@@ -606,7 +608,7 @@ func OpenAPIYAMLVersion(version string) ([]byte, error) {
 		}
 		return out, nil
 	case "3.0":
-		out, err := openAPIClientDocument().DowngradeYAML()
+		out, err := OpenAPIClientDocument().DowngradeYAML()
 		if err != nil {
 			return nil, fmt.Errorf("render OpenAPI 3.0 YAML: %w", err)
 		}
@@ -626,7 +628,7 @@ func OpenAPIJSONVersion(version string) ([]byte, error) {
 	case "3.1":
 		raw, err = OpenAPIDocument().MarshalJSON()
 	case "3.0":
-		raw, err = openAPIClientDocument().Downgrade()
+		raw, err = OpenAPIClientDocument().Downgrade()
 	default:
 		return nil, fmt.Errorf("unsupported openapi version %q", version)
 	}
@@ -1021,7 +1023,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 	}
 	if recording := schemas["MessageRecording"]; recording != nil {
 		setEnumNames(recording.Properties["state"], qualifiedEnumNames("MessageRecordingState",
-			[]string{recordingReady, recordingProcessing, recordingMissing, recordingFailed, recordingUnsupported, recordingMediaMissing, recordingUnavailable}))
+			mediasearch.RecordingStates()))
 	}
 	if transcript := schemas["MessageTranscript"]; transcript != nil {
 		setEnumNames(transcript.Properties["origin"], qualifiedEnumNames("MessageTranscriptOrigin", []string{"supplied", "generated"}))

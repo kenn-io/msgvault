@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestServeFlagsOverrideMalformedEnvironment(t *testing.T) { //nolint:paralleltest // process environment and logger
@@ -47,6 +48,7 @@ func TestDaemonChildCommandsPreserveEffectiveServeConfig(t *testing.T) {
 	cfg, err := config.LoadWithOverrides("", home, config.RuntimeOverrides{BindAddr: new("127.0.0.1"), APIPort: new(8181)})
 	requirements.NoError(err)
 	requirements.NoError(prepareServeConfig(cfg))
+	requirements.NoError(testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN()).Close())
 	for _, tc := range []struct {
 		name, bind string
 		cache      bool
@@ -112,7 +114,7 @@ func TestServeResolvesRealLoopbackInterface(t *testing.T) {
 	require.NoError(err)
 	require.NotNil(net.ParseIP(bind))
 	assert.True(net.ParseIP(bind).IsLoopback())
-	listener, err := listenServeAPI(t.Context(), "iface:"+name, 0)
+	listener, err := listenServeAPI(t.Context(), "iface:"+name, 0, t.TempDir())
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(listener.Close()) })
 	addr, ok := listener.Addr().(*net.TCPAddr)

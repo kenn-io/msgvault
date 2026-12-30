@@ -33,7 +33,11 @@ func (w *MediaSubmitter) readVoiceTranscripts(ctx context.Context) error {
 					return nil
 				}
 				if evidence.transcript != "" {
-					return w.store.ReconcileBeeperMediaMapping(ctx, descriptorMapping(w.destination, evidence.candidate, evidence.descriptor))
+					current, err := descriptorMapping(w.destination, evidence.candidate, evidence.descriptor)
+					if err != nil {
+						return err
+					}
+					return w.store.ReconcileBeeperMediaMapping(ctx, current)
 				}
 				return w.store.SaveVoiceTranscript(ctx, mapping, text)
 			})

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
@@ -32,7 +33,7 @@ import (
 )
 
 type wiringTaskOperations struct {
-	api.TaskLinkOperations
+	taskbackend.LinkOperations
 
 	identities []tasklinks.MessageIdentity
 }

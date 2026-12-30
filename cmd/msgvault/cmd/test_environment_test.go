@@ -26,9 +26,11 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/inline"
+	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
 
 // runningInCI records CI before TestMain clears it for telemetry; prerequisite guards read this.
@@ -53,6 +55,7 @@ func TestMain(m *testing.M) {
 	}
 	// Commands open throwaway databases with production durability.
 	sqliteutil.SkipDiskSyncForTests()
+	duckdbutil.SkipExtensionSignaturesForTest()
 	// Port zero cannot reach Beeper Desktop. Explicit fixture URLs still win.
 	newBeeperClient = func(url string, token desktop.TokenFunc, qps float64) *desktop.Client {
 		return desktop.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)
@@ -187,9 +190,8 @@ func preserveGoBuildPaths(ctx context.Context) error {
 	return nil
 }
 
-func checkCLILocalSourceDefaults(t *testing.T, caller string, fixture purgeMediaFixture) {
+func checkCLILocalSourceDefaults(t *testing.T, caller string, st *store.Store, cfg *config.Config) {
 	t.Helper()
-	cfg := fixture.config
 	home := os.Getenv("MSGVAULT_HOME")
 	require.NotEmpty(t, home)
 	require.NotEqual(t, caller, home)
@@ -201,7 +203,7 @@ func checkCLILocalSourceDefaults(t *testing.T, caller string, fixture purgeMedia
 	// An empty source path must fail at the missing database in this home.
 	cfg.Analytics.AutoBuildCache = false
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	err = runScheduledWhatsAppApple(ctx, fixture.store, config.WhatsAppAppleSource{Phone: "+15550000000"})
+	err = runScheduledWhatsAppApple(ctx, st, config.WhatsAppAppleSource{Phone: "+15550000000"})
 	var missing *os.PathError
 	require.ErrorAs(t, err, &missing)
 	assert.Equal(t, filepath.Join(home, defaultWhatsAppAppleStorePath), missing.Path)
@@ -239,14 +241,14 @@ func TestCLITestsDoNotPurgeCallerAttachments(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	if caller := os.Getenv("MSGVAULT_TEST_ISOLATION_CHILD"); caller != "" {
 		cfg := config.NewDefaultConfig()
-		fixture := purgeMediaFixture{store: testutil.NewTestStore(t), config: cfg}
-		checkCLILocalSourceDefaults(t, caller, fixture)
+		st := testutil.NewTestStore(t)
+		checkCLILocalSourceDefaults(t, caller, st, cfg)
 		// Reproduce an incomplete fixture override: DataDir still uses the
 		// process default. TestMain must keep that default away from the caller.
 		cfg.HomeDir = t.TempDir()
 		hash := strings.Repeat("ab", 32)
 		path := seedAttachmentFile(t, cfg.AttachmentsDir(), hash[:2]+"/"+hash, "test-owned orphan")
-		command := newPurgeExcludedMediaLocalCmd(fixture.deps())
+		command := mediapurge.Runtime{Open: clitest.OpenArchive(st, cfg)}.Command()
 		command.SetOut(io.Discard)
 		command.SetErr(io.Discard)
 		command.SetArgs([]string{"--yes"})

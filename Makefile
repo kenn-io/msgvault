@@ -68,7 +68,7 @@ SQLITE_SHARD_TARGETS := $(addprefix test-sqlite-shard/,$(SQLITE_SHARDED_TEST_PKG
 # fastgcl builds custom-gcl: golangci-lint with Kit's plugin and a faster engine.
 # .custom-gcl.yml pins the golangci-lint version, and each fastgcl release
 # supports exactly one, so update both together.
-FASTGCL_VERSION := v0.0.4
+FASTGCL_VERSION := v0.0.6
 GOVULNCHECK_VERSION ?= v1.7.0
 HUMA_CHECK_VERSION := v0.48.4
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
@@ -117,14 +117,19 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/api \
 	./internal/api/apitest \
 	./internal/api/directory \
-	./internal/api/readgate \
+	./internal/api/mediasearch \
+	./internal/api/openapitest \
+	./internal/api/operationhistory \
+	./internal/api/queryapi \
 	./internal/api/taskbackend \
 	./internal/apiimport \
 	./internal/attachmentstore \
 	./internal/attachmentverify \
 	./internal/backupapp \
+	./internal/backupcmd \
 	./internal/beeper \
 	./internal/beeper/bridge \
+	./internal/beepercmd \
 	./internal/bland \
 	./internal/cachebuild \
 	./internal/calcontrol \
@@ -135,14 +140,20 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/chatresume \
 	./internal/chatwoot \
 	./internal/circleback \
+	./internal/cliauth \
+	./internal/cliscope \
 	./internal/collectionops \
 	./internal/config \
 	./internal/daemonanalytics \
 	./internal/daemonclient \
 	./internal/dedup \
+	./internal/dedupcmd \
 	./internal/deletion \
+	./internal/deletioncmd \
 	./internal/discord \
+	./internal/discordexport \
 	./internal/emailpush \
+	./internal/enrichmentcmd \
 	./internal/evalcmd \
 	./internal/evalcmd/evaltest \
 	./internal/export \
@@ -153,6 +164,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/gcal \
 	./internal/githubsync \
 	./internal/gmail \
+	./internal/gmail/inventory \
 	./internal/googlechat \
 	./internal/granola \
 	./internal/gvoice \
@@ -181,6 +193,8 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/mcp/readermarks \
 	./internal/mcp/searchapi \
 	./internal/mcpevents \
+	./internal/mediadelivery \
+	./internal/mediapurge \
 	./internal/mediasubmit \
 	./internal/meetingarchive \
 	./internal/meetingidentity \
@@ -201,11 +215,13 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/personenrichment \
 	./internal/personenrollment \
 	./internal/personmatchworker \
+	./internal/personnetwork \
 	./internal/personscope \
 	./internal/personscope/resolver \
 	./internal/plaud \
 	./internal/pocket \
 	./internal/postgresprofile \
+	./internal/profilecmd \
 	./internal/provideridentity \
 	./internal/query \
 	./internal/query/analytics \
@@ -220,23 +236,39 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
+	./internal/scheduler/applejob \
+	./internal/scheduler/attachmentjobs \
+	./internal/scheduler/daemonjobs \
+	./internal/scheduler/enrichmentjob \
+	./internal/scheduler/pushsync \
+	./internal/scheduler/syncattempt \
 	./internal/signalandroid \
 	./internal/signalexport \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/carddavrepo \
+	./internal/store/carddavtest \
+	./internal/store/chatdedup \
 	./internal/store/conversationtest \
+	./internal/store/directorytest \
 	./internal/store/icalendartest \
+	./internal/store/identitytest \
+	./internal/store/indextest \
 	./internal/store/messagetest \
+	./internal/store/rawmessage \
 	./internal/store/sourcetest \
 	./internal/store/packcatalog \
 	./internal/store/savedcontact \
+	./internal/store/searchoperators \
 	./internal/store/storerecords \
 	./internal/store/subsetcopy \
 	./internal/store/syncstatus \
 	./internal/store/valuetest \
+	./internal/store/visibility \
 	./internal/timeline \
 	./internal/sync \
+	./internal/synccmd \
 	./internal/synctechsms \
 	./internal/teams \
 	./internal/telegram \
@@ -245,7 +277,13 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
+	./internal/testutil/carddavfixture \
+	./internal/testutil/clitest \
+	./internal/testutil/enrichmenttest \
+	./internal/testutil/gmailtest \
 	./internal/testutil/imaptest \
+	./internal/testutil/mediafixture \
+	./internal/testutil/packfixture \
 	./internal/testutil/storetest \
 	./internal/testutil/msginspect \
 	./internal/textimport \
@@ -266,6 +304,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/vcardmap \
 	./internal/vector/chunkmatch \
 	./internal/vector/embed \
+	./internal/vector/embeddingstatus \
 	./internal/vector/hybrid \
 	./internal/vector/internal/vectortest \
 	./internal/vector/personsearch \

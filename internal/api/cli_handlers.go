@@ -44,6 +44,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 // CLIStore exposes archive operations needed by CLI-compatible HTTP routes.
@@ -778,6 +779,7 @@ type cliRebuildFTSEvent struct {
 
 const (
 	cliErrorMessageNotFound    = "message_not_found"
+	cliErrorMessageHidden      = "message_hidden"
 	cliErrorRawMessageNotFound = "raw_message_not_found"
 )
 
@@ -1442,17 +1444,15 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Args = cligrammar.Legacy(req.Args)
-	if !cliRunCommandAllowed(req.Args) {
+	auth := s.requestAuthentication(r)
+	if auth.Mode == AuthModeDelegated || !cliRunCommandAllowed(req.Args) {
 		apiwire.WriteError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
 		return
 	}
-	auth := s.requestAuthentication(r)
-	if auth.Mode == AuthModeDelegated {
-		if !delegatedCLIRunAdmitted(req.Args, auth.Grant) {
-			apiwire.WriteError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
-			return
-		}
-		req.Grant = auth.Grant
+	if flag := forwardedCLIPathFlag(r, req.Args); flag != "" {
+		apiwire.WriteError(w, http.StatusForbidden, "forwarded_path_forbidden",
+			flag+" cannot select a path on the daemon host through a proxy. Run the command directly on the daemon host.")
+		return
 	}
 	if flag := clirun.DaemonFlagIn(req.Args); flag != "" {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_args", flag+" is set by the daemon and is not accepted through the daemon CLI runner")
@@ -1537,7 +1537,7 @@ func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
 	if name == clirun.EnvTelegramLogin {
 		return len(args) > 0 && args[0] == "add-telegram"
 	}
-	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
+	if IsCLIRunMessageSend(args) {
 		return false
 	}
 	if len(args) >= 3 && args[0] == cliRunPersonCommand {
@@ -1606,6 +1606,30 @@ func (s *Server) cliRunPersonEnrichmentRunEnvAllowed(args []string, name string)
 		}
 	}
 	return false
+}
+
+// forwardedCLIPathFlag checks normalized CLI commands before they take the
+// operation gate and again at dispatch. Headers can only restrict access,
+// so their presence matters even when the peer is outside trusted_proxies.
+func forwardedCLIPathFlag(r *http.Request, args []string) string {
+	var flag string
+	switch {
+	case args[0] == "create-subset":
+		// Every subset export requires a directory. Checking the command
+		// covers all spellings of --output, including combined short flags.
+		flag = "--output"
+	case clirun.NeedsOwnerProof(args):
+		flag = "--" + clirun.InlineCLIPathFlag
+	default:
+		return ""
+	}
+	for name := range r.Header {
+		name = strings.ToLower(name)
+		if name == "forwarded" || strings.HasPrefix(name, "x-forwarded-") || name == "via" || name == "x-real-ip" {
+			return flag
+		}
+	}
+	return ""
 }
 
 func cliRunArgsContainFlag(args []string, name string) bool {
@@ -1819,13 +1843,7 @@ func cliRunCommandAllowed(args []string) bool {
 	if args[0] == "embeddings" && slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "__") }) {
 		return false
 	}
-	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) {
-		return len(args) >= 2
-	}
-	if IsCLIRunDraftSendAs(args) {
-		return len(args) >= 2
-	}
-	if IsCLIRunDraftLifecycle(args) {
+	if IsCLIRunMessageSend(args) {
 		return len(args) >= 2
 	}
 	if args[0] == "attachment" {
@@ -1854,7 +1872,7 @@ func cliRunCommandAllowed(args []string) bool {
 			return cliRunPersonProviderArgsAllowed(args[2], args[3:])
 		case "sweep":
 			switch args[2] {
-			case "run", "status", "history":
+			case "run", "status", "history", "show":
 				return true
 			}
 		case "tiers":
@@ -2010,10 +2028,12 @@ func cliRunPersonProviderFlags(operation string, args []string) (*pflag.FlagSet,
 		flags.Bool("yes", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
+		flags.Bool("commitments", false, "")
 	case "revoke":
 		flags.Bool("all", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
+		flags.Bool("commitments", false, "")
 		flags.String("if-fingerprint", "", "")
 		flags.String("fingerprint", "", "")
 	case "history":
@@ -2215,21 +2235,28 @@ func (s *Server) configuredPeopleProviderKeyEnv() string {
 }
 
 func (s *Server) currentPeopleSweepConfig() (peoplesweep.Config, bool) {
-	if s.cfg == nil {
+	cfg, ok := s.currentConfig()
+	if !ok {
 		return peoplesweep.Config{}, false
+	}
+	return cfg.People.Sweep, true
+}
+
+// currentConfig reads the config file as it is now, so an edit applies before
+// the daemon restarts.
+func (s *Server) currentConfig() (*config.Config, bool) {
+	if s.cfg == nil {
+		return nil, false
 	}
 	snapshot, err := config.ReadConfigFile(s.cfg.ConfigFilePath())
 	if err != nil {
-		return peoplesweep.Config{}, false
+		return nil, false
 	}
 	if !snapshot.Exists {
-		return s.cfg.People.Sweep, true
+		return s.cfg, true
 	}
 	loaded, err := config.LoadClientConfigFile(snapshot, s.cfg.HomeDir)
-	if err != nil {
-		return peoplesweep.Config{}, false
-	}
-	return loaded.People.Sweep, true
+	return loaded, err == nil
 }
 
 func (s *Server) cliDedupDeleteStore() (CLIDedupDeleteStore, *apiwire.HTTPError) {
@@ -3383,7 +3410,7 @@ func (s *Server) addCLIIdentity(ctx context.Context, req identityops.AddRequest)
 	// everything. Non-mutating outcomes leave the revision untouched, so
 	// the cheap synchronous derived refresh succeeds and is sufficient.
 	if result.Outcome == identityops.AddOutcomeAdded {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 		result.CacheState = identityCacheStateStale
 	} else {
 		result.CacheState = s.refreshIdentityCacheState(ctx)
@@ -3406,7 +3433,7 @@ func (s *Server) importCLIIdentities(
 
 	result, err := identityops.Import(ctx, discoveryStore, req)
 	if discoveryAddedIdentity(result.Applied) {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 	}
 	if err != nil {
 		return result, s.operationError(
@@ -3489,7 +3516,7 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 		return writeEvent(identityops.DiscoverEvent{Type: "progress", Progress: &progress})
 	})
 	if discoveryAddedIdentity(result.Applied) {
-		s.scheduleAccountIdentityCacheRebuild(r.Context())
+		s.scheduleAccountIdentityCacheRebuild()
 	}
 	if err != nil {
 		if !streamStarted {
@@ -3623,7 +3650,7 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 	// skip-synchronous-refresh path as addCLIIdentity: one scheduled
 	// background full rebuild and a stale cache report until it lands.
 	if result.Removed > 0 {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 		result.CacheState = identityCacheStateStale
 	} else {
 		result.CacheState = s.refreshIdentityCacheState(ctx)
@@ -3646,19 +3673,22 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 // kick nothing schedules a build at all — the daemon only re-evaluates
 // staleness at startup and after syncs — so direction and relationship
 // analytics would silently serve stale is_from_me values until then.
-func (s *Server) scheduleAccountIdentityCacheRebuild(ctx context.Context) {
+func (s *Server) scheduleAccountIdentityCacheRebuild() {
 	builder, ok := s.store.(CLICacheBuilder)
 	if !ok {
 		s.logger.Warn("account identity changed but no cache builder is available; " +
 			"is_from_me analytics stay stale until the next cache build")
 		return
 	}
-	// WithoutCancel: the build must outlive the HTTP request that queued it.
-	buildCtx := context.WithoutCancel(ctx)
+	// The build outlives the request, but shutdown cancels it. The next
+	// build detects the outstanding identity revision and repairs the cache.
+	finishIdle, _ := s.idleTracker.BeginMaintenanceWorkContext(s.importContext)
 	go func() {
+		defer finishIdle()
+
 		// Background gate work, not request work: nothing waits on this
 		// build, and it must not preempt a scheduled sync holding the gate.
-		done, ok := s.beginBackgroundOperationGateWork(buildCtx, "an analytics cache rebuild")
+		done, ok := s.beginBackgroundOperationGateWork(s.importContext, "an analytics cache rebuild")
 		if !ok {
 			s.logger.Warn("analytics cache rebuild after account identity change did not start; " +
 				"is_from_me analytics stay stale until the next cache build")
@@ -3666,7 +3696,7 @@ func (s *Server) scheduleAccountIdentityCacheRebuild(ctx context.Context) {
 		}
 		defer done()
 		discard := func(CLICacheBuildEvent) error { return nil }
-		if err := builder.BuildCLICache(buildCtx, false, discard); err != nil {
+		if err := builder.BuildCLICache(s.importContext, false, discard); err != nil && s.importContext.Err() == nil {
 			s.logger.Error("analytics cache rebuild after account identity change failed", "error", err)
 		}
 	}()
@@ -3703,6 +3733,10 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, query.ErrOriginalMessageTooLarge) {
 			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
+			return
+		}
+		if errors.Is(err, visibility.ErrMessageHidden) {
+			s.writeOriginalExportError(w, "resolve message", err)
 			return
 		}
 		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
@@ -3742,12 +3776,8 @@ func (s *Server) handleCLIMessageRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	// Resolve only the ID so the byte limit applies to the raw bytes returned, never the decoded body.
 	id, sourceMessageID, err := resolver.ResolveMessageID(r.Context(), idStr)
-	if errors.Is(err, query.ErrAmbiguousReference) {
+	if errors.Is(err, query.ErrAmbiguousReference) || errors.Is(err, store.ErrMessageNotFound) {
 		s.writeOriginalExportError(w, "resolve raw message", err)
-		return
-	}
-	if errors.Is(err, store.ErrMessageNotFound) {
-		apiwire.WriteError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
 		return
 	}
 	if err != nil {
@@ -3796,11 +3826,24 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var attachments []query.AttachmentInfo
-	if s.requestAuthentication(r).Grant != nil {
+	// Scoped reads require a visible candidate. Only the archive catalog can
+	// distinguish a hidden hash from an unlinked blob the owner can recover.
+	if s.sourceScopedRead(r) {
 		var apiErr *apiwire.HTTPError
 		attachments, apiErr = s.attachmentCandidatesForRequest(r, contentHash)
 		if apiErr != nil {
 			apiwire.WriteHTTPError(w, apiErr)
+			return
+		}
+	} else {
+		hidden, err := visibility.AttachmentBlobHidden(r.Context(), s.store, contentHash)
+		if err != nil {
+			s.logger.Error("failed to check attachment visibility", "error", err)
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to look up attachment")
+			return
+		}
+		if hidden {
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Attachment not found")
 			return
 		}
 	}
@@ -3908,6 +3951,12 @@ func (s *Server) resolveCLIMessage(r *http.Request, idStr string) (*query.Messag
 		// An internal ID outside the grant may still name a granted message's source ID.
 		if msg != nil && !s.agentObjectSourceAllowed(r, msg.SourceID) {
 			msg = nil
+		}
+		// A hidden internal ID must not open the message whose provider ID is the same number.
+		if resolver, ok := s.queryEngineForContext(r.Context()).(query.MessageIDResolver); ok && msg == nil {
+			if _, _, err := resolver.ResolveMessageID(r.Context(), idStr); errors.Is(err, visibility.ErrMessageHidden) {
+				return nil, err
+			}
 		}
 	}
 	if msg == nil {

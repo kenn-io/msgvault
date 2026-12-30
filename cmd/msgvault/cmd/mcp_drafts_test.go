@@ -255,7 +255,7 @@ func TestMCPOwnerDraftGetMatchesCLI(t *testing.T) {
 	server := mcpDraftTestDaemon(t, fixture.grantedAdapter(), nil)
 	ctx := withStoreResolverConfig(t, &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Remote: config.RemoteConfig{URL: server.URL, APIKey: "owner-test-key", AllowInsecure: true}})
 	session := mcpDraftTestSession(ctx, t)
-	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: mcpserver.ToolDraftReply, Arguments: map[string]any{"message_id": fixture.parentID, "from": testutil.IMAPTestUsername, "body": "reply body"}})
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: mcpserver.ToolDraftReply, Arguments: map[string]any{"message_id": fixture.parentID, "from": testutil.IMAPTestUsername, "body": ""}})
 	require.NoError(err)
 	require.False(result.IsError)
 	structured, ok := result.StructuredContent.(map[string]any)
@@ -275,6 +275,17 @@ func TestMCPOwnerDraftGetMatchesCLI(t *testing.T) {
 	assert.JSONEq(stdout.String(), mcpDraftResultText(t, result))
 }
 
+var draftCommandConstructors = map[string]func() *cobra.Command{
+	api.DraftReply:   newDraftReplyCommand,
+	api.DraftCompose: newDraftComposeCommand,
+	api.DraftForward: newDraftForwardCommand,
+	api.DraftGet:     newDraftGetCommand,
+	api.DraftEdit:    newDraftEditCommand,
+	api.DraftDelete:  newDraftDeleteCommand,
+	api.DraftRecover: newDraftRecoverCommand,
+	api.DraftSendAs:  newDraftSendAsCommand,
+}
+
 func TestMCPDraftToolPropertiesMatchCommandFlags(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -291,7 +302,7 @@ func TestMCPDraftToolPropertiesMatchCommandFlags(t *testing.T) {
 			continue
 		}
 		names = append(names, tool.Name)
-		constructor := mcpDraftCommandConstructors[strings.ReplaceAll(tool.Name, "_", "-")]
+		constructor := draftCommandConstructors[strings.ReplaceAll(tool.Name, "_", "-")]
 		require.NotNil(constructor)
 		var flags, properties []string
 		constructor().Flags().VisitAll(func(flag *pflag.Flag) {

@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
+	"go.kenn.io/msgvault/internal/scheduler/applejob"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -39,7 +40,7 @@ func TestBuildCacheAfterIMessageSentinelDates(t *testing.T) {
 	}
 	dbPath := filepath.Join(tmp, "msgvault.db")
 	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
 	require.NoError(st.AddAccountIdentity(src.ID, "owner@example.test", "manual"))
 	c, err := imessage.NewClient(t.Context(), chatPath, imessage.WithOwnerHandle("owner@example.test"))
@@ -87,7 +88,7 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 	cfg.Data.DataDir = tmp
 	dbPath := cfg.DatabaseDSN()
 	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
 	require.NoError(st.AddAccountIdentity(src.ID, "owner@example.test", "manual"))
 	c, err := imessage.NewClient(t.Context(), chatPath)
@@ -143,7 +144,7 @@ func TestFinishImessageImportSkipsCacheBuildForPostgres(t *testing.T) {
 	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
 	participantID, err := st.EnsureParticipant("peer@example.test", "Synthetic Person", "example.test")
 	require.NoError(err)

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -19,6 +20,8 @@ import (
 	"github.com/gotd/td/tg"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const (
@@ -133,8 +136,9 @@ const loopMessageFilterSQL = `%[1]s.sent_at IS NOT NULL AND %[1]s.deleted_at IS 
 	AND COALESCE(%[1]s.is_sent, TRUE)
 	AND NOT ((%[1]s.draft_authored OR %[2]s) AND NOT %[3]s)`
 
-func (s *Store) loopLiveMessageSQL(m, src string) string {
-	return fmt.Sprintf(loopMessageFilterSQL, m, draftEvidenceSQL(m, src), SentConfirmedSQL(s.dialect, "", m, src))
+// loopLiveMessageSQL applies the filter to messages m joined to sources src.
+func (s *Store) loopLiveMessageSQL() string {
+	return fmt.Sprintf(loopMessageFilterSQL, "m", draftEvidenceSQL("m", "src"), SentConfirmedSQL(s.dialect, "", "m", "src"))
 }
 
 // loopTimeKey orders instants chronologically on SQLite, whose timestamp
@@ -161,8 +165,9 @@ func (s *Store) LoopConversationsContext(ctx context.Context, q LoopQuery) iter.
 			yield(LoopConversation{}, err)
 			return
 		}
-		for start := 0; start < len(heads); start += loopChunkConversations {
-			end := min(start+loopChunkConversations, len(heads))
+		chunkSize := cmp.Or(s.loopChunkConversationsOverride, loopChunkConversations)
+		for start := 0; start < len(heads); start += chunkSize {
+			end := min(start+chunkSize, len(heads))
 			chunk, err := s.loopChunk(ctx, heads[start:end], owners)
 			if err != nil {
 				yield(LoopConversation{}, err)
@@ -208,7 +213,7 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		JOIN sources src ON src.id = m.source_id
 		LEFT JOIN loop_message_evidence e ON e.message_id = m.id AND e.rule_version = ?
 		WHERE c.conversation_type IN ('email_thread', 'direct_chat')
-			AND (m.list_id IS NULL OR m.list_id = '') AND ` + s.loopLiveMessageSQL("m", "src")
+			AND (m.list_id IS NULL OR m.list_id = '') AND ` + s.loopLiveMessageSQL()
 
 	if q.ConversationID > 0 {
 		query += ` AND m.conversation_id = ?`
@@ -257,9 +262,9 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 			SELECT m.id, m.conversation_id,
 				ROW_NUMBER() OVER (PARTITION BY m.conversation_id ORDER BY `+s.loopTimeKey("m.sent_at")+` DESC, m.id DESC) AS rn
 			FROM messages m JOIN sources src ON src.id = m.source_id
-			WHERE m.conversation_id IN (%s) AND `+strings.ReplaceAll(s.loopLiveMessageSQL("m", "src"), "%", "%%")+`
+			WHERE m.conversation_id IN (%s) AND `+strings.ReplaceAll(s.loopLiveMessageSQL(), "%", "%%")+`
 		) w WHERE rn <= `+strconv.Itoa(limit),
-			func(rows *loggedRows) error {
+			func(rows *sqltrace.Rows) error {
 				var r windowRow
 				if err := rows.Scan(&r.messageID, &r.conversationID, &r.rank); err != nil {
 					return err
@@ -296,12 +301,39 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 	for _, m := range messages {
 		byConversation[m.ConversationID] = append(byConversation[m.ConversationID], m)
 	}
-	// Importer membership snapshots avoid hydrating message history for groups.
+	groups, err := s.loopGroupChats(ctx, directIDs, owners)
+	if err != nil {
+		return nil, err
+	}
+	for i := range chunk {
+		chunk[i].GroupChat = groups[chunk[i].ConversationID]
+	}
+	out := chunk[:0:0]
+	for _, c := range chunk {
+		if count[c.ConversationID] == 0 {
+			continue
+		}
+		c.Messages = byConversation[c.ConversationID]
+		limit := loopPageMessages
+		if c.ConversationType == string(MessageExportConversationDirectChat) {
+			limit = loopFirstChatMessages
+		}
+		if count[c.ConversationID] == limit {
+			c.earlier = s.loopEarlier(ctx, c.ConversationID, lastID[c.ConversationID], owners, c.ConversationType == "email_thread")
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// loopGroupChats reports which direct chats have more than one other person.
+// Importer membership snapshots avoid hydrating message history for groups.
+func (s *Store) loopGroupChats(ctx context.Context, directIDs []int64, owners loopOwners) (map[int64]bool, error) {
 	members := map[int64]map[string]bool{}
-	err = queryInChunksContext(ctx, s.db, directIDs, nil,
+	err := queryInChunksContext(ctx, s.db, directIDs, nil,
 		`SELECT cp.conversation_id, cp.participant_id, COALESCE(pp.person_id,0)
    FROM conversation_participants cp LEFT JOIN person_participants pp ON pp.participant_id = cp.participant_id
-   WHERE cp.conversation_id IN (%s)`, func(rows *loggedRows) error {
+   WHERE cp.conversation_id IN (%s)`, func(rows *sqltrace.Rows) error {
 			var conversationID, participantID, personID int64
 			if err := rows.Scan(&conversationID, &participantID, &personID); err != nil {
 				return err
@@ -323,9 +355,10 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 	if err != nil {
 		return nil, fmt.Errorf("load loop chat membership: %w", err)
 	}
-	for i := range chunk {
+	groups := map[int64]bool{}
+	for conversationID, chat := range members {
 		external, ownerKnown := 0, false
-		for _, owner := range members[chunk[i].ConversationID] {
+		for _, owner := range chat {
 			if owner {
 				ownerKnown = true
 			} else {
@@ -336,24 +369,9 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 		if ownerKnown {
 			limit = 1
 		}
-		chunk[i].GroupChat = external > limit
+		groups[conversationID] = external > limit
 	}
-	out := chunk[:0:0]
-	for _, c := range chunk {
-		if count[c.ConversationID] == 0 {
-			continue
-		}
-		c.Messages = byConversation[c.ConversationID]
-		limit := loopPageMessages
-		if c.ConversationType == string(MessageExportConversationDirectChat) {
-			limit = loopFirstChatMessages
-		}
-		if count[c.ConversationID] == limit {
-			c.earlier = s.loopEarlier(ctx, c.ConversationID, lastID[c.ConversationID], owners, c.ConversationType == "email_thread")
-		}
-		out = append(out, c)
-	}
-	return out, nil
+	return groups, nil
 }
 
 // loopEarlier yields a conversation's live messages older than the one with
@@ -416,7 +434,7 @@ func (s *Store) loopMessagePageQuery(conversationID, after int64, limit int) (st
 	timestamp := s.loopTimeKey("m.sent_at")
 	cursor := s.loopTimeKey("(SELECT sent_at FROM messages WHERE id = ?)")
 	query := `SELECT m.id FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.conversation_id = ? AND ` + s.loopLiveMessageSQL("m", "src") + `
+		WHERE m.conversation_id = ? AND ` + s.loopLiveMessageSQL() + `
 			AND (` + timestamp + ` < ` + cursor + `
 				OR (` + timestamp + ` = ` + cursor + ` AND m.id < ?))
 		ORDER BY ` + timestamp + ` DESC, m.id DESC`
@@ -466,7 +484,7 @@ func (s *Store) loopOwnerIdentities(ctx context.Context) (loopOwners, error) {
 	}
 	err = queryInChunksContext(ctx, s.db, slices.Collect(maps.Keys(owners.participants)), nil,
 		`SELECT person_id FROM person_participants WHERE participant_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
 				return err
@@ -615,7 +633,7 @@ func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map
 	var forwarded []int64
 	err := queryInChunksContext(ctx, s.db, messageIDs, nil,
 		loopMessageDetailsSQL,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			var m LoopMessage
 			var metadata []byte
@@ -676,7 +694,7 @@ func (s *Store) loopParticipants(ctx context.Context, candidates []ActivityCandi
 	err := queryInChunksContext(ctx, s.db, ids, nil,
 		`SELECT id, COALESCE(display_name, ''), COALESCE(NULLIF(email_address, ''), phone_number, '')
 		FROM participants WHERE id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var p LoopParticipant
 			if err := rows.Scan(&p.ParticipantID, &p.DisplayName, &p.Address); err != nil {
 				return err
@@ -696,8 +714,8 @@ func (s *Store) loopParticipants(ctx context.Context, candidates []ActivityCandi
 // decompression or MIME parsing fails, so it says nothing about the sender.
 func (s *Store) LoopOriginalEvidenceContext(ctx context.Context, messageID int64) (signals mime.AutomationSignals, hasFileAttachment bool, unreadable bool, err error) {
 	raw, err := s.GetMessageRawContext(ctx, messageID)
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrInvalidMessageRaw) {
-		return mime.AutomationSignals{}, false, errors.Is(err, ErrInvalidMessageRaw), nil
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, rawmessage.ErrInvalid) {
+		return mime.AutomationSignals{}, false, errors.Is(err, rawmessage.ErrInvalid), nil
 	}
 	if err != nil {
 		return mime.AutomationSignals{}, false, false, err
@@ -793,18 +811,30 @@ func (s *Store) putLoopDecision(ctx context.Context, d LoopDecision, questions [
 	return d, nil
 }
 
-// copyLoopDecisionTx copies a decision to a confirmed duplicate survivor.
-// Hidden messages retain their own decisions so undo can restore them.
+// copyLoopDecisionTx copies reply-loop and promise decisions to a confirmed
+// duplicate survivor, and the promises themselves when it has the same text and
+// was not read yet. Hidden messages retain their own rows so undo can restore
+// them.
 func (s *Store) copyLoopDecisionTx(ctx context.Context, tx *loggedTx, from, into int64) error {
 	if from == into {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO loop_decisions(message_id,state,snoozed_until)
-  SELECT ?,state,snoozed_until FROM loop_decisions WHERE message_id = ?
+	for _, t := range []string{"loop_decisions", "commitment_decisions"} {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO `+t+`(message_id,state,snoozed_until)
+  SELECT ?,state,snoozed_until FROM `+t+` WHERE message_id = ?
   ON CONFLICT (message_id) DO UPDATE SET
-   state = CASE WHEN loop_decisions.state = 'done' OR excluded.state = 'done' THEN 'done' ELSE 'snoozed' END,
-   snoozed_until = CASE WHEN loop_decisions.state = 'done' OR excluded.state = 'done' THEN NULL
-    WHEN loop_decisions.snoozed_until > excluded.snoozed_until THEN loop_decisions.snoozed_until ELSE excluded.snoozed_until END`, into, from)
+   state = CASE WHEN `+t+`.state = 'done' OR excluded.state = 'done' THEN 'done' ELSE 'snoozed' END,
+   snoozed_until = CASE WHEN `+t+`.state = 'done' OR excluded.state = 'done' THEN NULL
+    WHEN `+t+`.snoozed_until > excluded.snoozed_until THEN `+t+`.snoozed_until ELSE excluded.snoozed_until END`, into, from); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO message_commitments(message_id,promises)
+  SELECT kept.message_id,mc.promises FROM message_commitments mc
+  JOIN message_bodies dropped ON dropped.message_id = mc.message_id
+  JOIN message_bodies kept ON kept.message_id = ? AND kept.body_text = dropped.body_text
+  WHERE mc.message_id = ?
+  ON CONFLICT (message_id) DO NOTHING`, into, from)
 	return err
 }
 

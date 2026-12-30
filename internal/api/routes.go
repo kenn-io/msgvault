@@ -15,6 +15,10 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
+	"go.kenn.io/msgvault/internal/api/queryapi"
+	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -345,8 +349,8 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerSavedViewRoutes(apiV1)
 	registerExploreRoutes(apiV1)
 	registerFilesRoutes(apiV1)
-	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchStatusResponse](apiV1, "getMediaSearchStatus", http.MethodGet, "/media/search/status", "Get recording transcript search configuration status", withServer((*Server).handleMediaSearchStatus))
-	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchResponse](apiV1, "searchMedia", http.MethodGet, "/media/search", "Search recording transcripts and mirrored attachment text as visible messages", withServer((*Server).guardedMediaSearch), http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerAPIV1RawHumaJSONRouteWithErrors[mediasearch.MediaSearchStatusResponse](apiV1, "getMediaSearchStatus", http.MethodGet, "/media/search/status", "Get recording transcript search configuration status", withMediaHandler((*mediasearch.Handler).Status))
+	registerAPIV1RawHumaJSONRouteWithErrors[mediasearch.MediaSearchResponse](apiV1, "searchMedia", http.MethodGet, "/media/search", "Search recording transcripts and mirrored attachment text as visible messages", withServer((*Server).guardedMediaSearch), http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable)
 	registerTelemetryRoutes(apiV1)
 	directoryRoutes := directory.Routes(func(ctx context.Context) *directory.Handler {
 		return servingServer(ctx).directoryHandler()
@@ -354,23 +358,28 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	directoryRoutes.RegisterStandalonePersonRoute(apiV1)
 	registerSemanticPersonSearch(apiV1)
 	directoryRoutes.RegisterPersonProfileRoutes(apiV1)
+	registerWhoKnowsRoutes(apiV1)
 	directoryRoutes.RegisterPersonIdentityRoutes(apiV1)
 	directoryRoutes.RegisterContactRouteRoutes(apiV1)
-	registerDeliveryPolicyRoutes(apiV1)
+	directoryRoutes.RegisterDeliveryPolicyRoutes(apiV1)
 	directoryRoutes.RegisterEmailFamilyRoutes(apiV1)
 	directoryRoutes.RegisterPersonNetworkRoutes(apiV1)
 	directoryRoutes.RegisterPersonTrackingRoutes(apiV1)
 	directoryRoutes.RegisterPersonTierRoutes(apiV1)
 	registerEmailTagRoutes(apiV1)
 	registerMessageArchiveRoute(apiV1)
-	registerPersonAgendaRoutes(apiV1)
+	registerAPIV1RawHumaJSONRoute[TaskIntegrationStatusResponse](apiV1,
+		"getKataIntegrationStatus", http.MethodGet, "/integrations/kata/status",
+		"Get Kata person agenda availability", withServer((*Server).handleKataIntegrationStatus))
+
+	directoryRoutes.RegisterPersonAgendaRoutes(apiV1)
 	registerKataIssueRoutes(apiV1)
-	registerPersonBriefRoutes(apiV1)
-	registerPersonCardRoutes(apiV1)
+	directoryRoutes.RegisterPersonBriefRoutes(apiV1)
+	directoryRoutes.RegisterPersonCardRoutes(apiV1)
 	directoryRoutes.RegisterPersonMergeRoutes(apiV1)
 	directoryRoutes.RegisterOrganizationRoutes(apiV1)
 	directoryRoutes.RegisterEmploymentRoutes(apiV1)
-	registerActivityRoutes(apiV1)
+	directoryRoutes.RegisterActivityRoutes(apiV1)
 	registerLoopRoutes(apiV1)
 	directoryRoutes.RegisterPersonProfileValueRoutes(apiV1)
 	directoryRoutes.RegisterCommunicationServiceRoutes(apiV1)
@@ -442,6 +451,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRouteWithRequest[CLIDeleteStagedPlanRequest, CLIDeleteStagedPlanResponse](apiV1, "planCLIDeleteStaged", http.MethodPost, "/cli/delete-staged/plan", "Plan CLI staged deletion execution", withServer((*Server).handleCLIDeleteStagedPlan))
 	registerAPIV1RawHumaJSONRouteWithRequest[deletion.Manifest, CLIDeletionManifestResponse](apiV1, "createCLIDeletionManifest", http.MethodPost, "/cli/deletion-manifests", "Create a staged deletion manifest", withServer((*Server).handleCLICreateDeletionManifest))
 	registerAPIV1RawHumaJSONRouteWithRequest[CLIEmbeddingsPlanRequest, CLIEmbeddingsPlanResponse](apiV1, "planCLIEmbeddings", http.MethodPost, "/cli/embeddings/plan", "Plan CLI embeddings management", withServer((*Server).handleCLIEmbeddingsPlan))
+	registerAPIV1RawHumaNDJSONRouteWithRequest[apiprotocol.DraftRequest, CLIRunEvent](apiV1, "runDraft", http.MethodPost, "/cli/draft", "Run a managed draft operation", withServer((*Server).handleDraft))
 	registerAPIV1RawHumaNDJSONRouteWithRequest[CLIRunRequest, CLIRunEvent](apiV1, "runCLI", http.MethodPost, "/cli/run", "Run an allowlisted CLI command", withServer((*Server).handleCLIRun))
 	registerAPIV1RawHumaJSONRouteWithErrors[cliMessageResponse](apiV1, "getCLIMessage", http.MethodGet, "/cli/message", "Get one message for CLI output", withServer((*Server).handleCLIMessage), http.StatusRequestEntityTooLarge)
 	registerAPIV1RawHumaJSONRouteWithErrors[cliOriginalMessageResponse](apiV1, "getCLIMessageOriginal", http.MethodGet, "/cli/message/original", "Get one message's original MIME for export", withServer((*Server).handleCLIMessageOriginal),
@@ -517,7 +527,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 
 	registerAPIV1RawHumaJSONRoute[MessageListResponse](apiV1, "listMessages", http.MethodGet, "/messages", "List messages", withServer((*Server).handleListMessages))
 	registerAPIV1RawHumaJSONRoute[MessageDetail](apiV1, "getMessage", http.MethodGet, "/messages/{id}", "Get one message", withServer((*Server).handleGetMessage))
-	registerAPIV1RawHumaJSONRoute[MessageRecordingsResponse](apiV1, "listMessageRecordings", http.MethodGet, "/messages/{id}/recordings", "List a message's recordings with transcript state", withServer((*Server).handleListMessageRecordings))
+	registerAPIV1RawHumaJSONRoute[mediasearch.MessageRecordingsResponse](apiV1, "listMessageRecordings", http.MethodGet, "/messages/{id}/recordings", "List a message's recordings with transcript state", withMediaHandler((*mediasearch.Handler).ListRecordings))
 	registerMeetingImportRoute(apiV1)
 	registerMessageImportRoute(apiV1)
 	registerMuesliImportRoute(apiV1)
@@ -618,8 +628,8 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		apiwire.RegisterRawRoute(apiV1, queryOp, route.handler)
 	}
 	registerAPIV1RawHumaJSONRoute[CacheBuildStatus](apiV1, "getCacheBuildStatus", http.MethodGet, "/cache-builds/{job_id}", "Get analytics cache build status", withServer((*Server).handleCacheBuildStatus))
-	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getAggregates", http.MethodGet, "/aggregates", "Get aggregate rows", withServer((*Server).handleAggregates))
-	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getSubAggregates", http.MethodGet, "/aggregates/sub", "Get nested aggregate rows", withServer((*Server).handleSubAggregates))
+	registerAPIV1RawHumaJSONRoute[queryapi.AggregateResponse](apiV1, "getAggregates", http.MethodGet, "/aggregates", "Get aggregate rows", withQueryHandler((*queryapi.Handler).Aggregates))
+	registerAPIV1RawHumaJSONRoute[queryapi.AggregateResponse](apiV1, "getSubAggregates", http.MethodGet, "/aggregates/sub", "Get nested aggregate rows", withQueryHandler((*queryapi.Handler).SubAggregates))
 	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "filterMessages", http.MethodGet, "/messages/filter", "List filtered messages", withServer((*Server).handleFilteredMessages))
 	// The change feed's error statuses are contract, not incident: a 400 means
 	// invalid input or an incompatible cursor; 404 and 422 describe a person
@@ -647,7 +657,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		http.StatusInternalServerError,
 		http.StatusServiceUnavailable,
 	)
-	registerAPIV1RawHumaOperationJSONRoute[OperationRunsResponse](
+	registerAPIV1RawHumaOperationJSONRoute[operationhistory.OperationRunsResponse](
 		apiV1, "listOperationRuns", http.MethodGet, "/operations/runs",
 		"List normalized operation history", withServer((*Server).handleOperationRuns),
 		http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError,
@@ -664,7 +674,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		http.StatusServiceUnavailable,
 	)
 	registerAPIV1RawHumaJSONRoute[GmailIDsResponse](apiV1, "getGmailIDsByFilter", http.MethodGet, "/messages/gmail-ids", "List Gmail message IDs matching a filter", withServer((*Server).handleGmailIDsByFilter))
-	registerAPIV1RawHumaJSONRoute[TotalStatsResponse](apiV1, "getTotalStats", http.MethodGet, "/stats/total", "Get aggregate totals", withServer((*Server).handleTotalStats))
+	registerAPIV1RawHumaJSONRoute[queryapi.TotalStatsResponse](apiV1, "getTotalStats", http.MethodGet, "/stats/total", "Get aggregate totals", withQueryHandler((*queryapi.Handler).TotalStats))
 	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "searchMessagesByDomains", http.MethodGet, "/search/domains", "Search messages by participant domains", withServer((*Server).handleSearchByDomains))
 	similarOp := rawAPIV1Operation("findSimilarMessages", http.MethodGet, "/search/similar", "Find messages similar to a seed message")
 	similarOp.Responses = apiwire.JSONResponsesFor[similarSearchResponse](apiV1)
@@ -672,11 +682,11 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	apiwire.RegisterRawRoute(apiV1, similarOp, withServer((*Server).handleSimilarSearch))
 	registerAPIV1RawHumaJSONRoute[SearchFastResponse](apiV1, "fastSearch", http.MethodGet, "/search/fast", "Run fast aggregate search", withServer((*Server).handleFastSearch))
 	registerAPIV1RawHumaJSONRoute[DeepSearchResponse](apiV1, "deepSearch", http.MethodGet, "/search/deep", "Run full-text message search", withServer((*Server).handleDeepSearch))
-	registerAPIV1RawHumaJSONRoute[TextConversationsResponse](apiV1, "listTextConversations", http.MethodGet, "/text/conversations", "List text conversations", withServer((*Server).handleTextConversations))
-	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getTextAggregates", http.MethodGet, "/text/aggregates", "Get text aggregate rows", withServer((*Server).handleTextAggregates))
+	registerAPIV1RawHumaJSONRoute[queryapi.TextConversationsResponse](apiV1, "listTextConversations", http.MethodGet, "/text/conversations", "List text conversations", withQueryHandler((*queryapi.Handler).TextConversations))
+	registerAPIV1RawHumaJSONRoute[queryapi.AggregateResponse](apiV1, "getTextAggregates", http.MethodGet, "/text/aggregates", "Get text aggregate rows", withQueryHandler((*queryapi.Handler).TextAggregates))
 	registerAPIV1RawHumaJSONRoute[TextMessagesResponse](apiV1, "listTextConversationMessages", http.MethodGet, "/text/conversations/{id}/messages", "List messages in a text conversation", withServer((*Server).handleTextConversationMessages))
 	registerAPIV1RawHumaJSONRoute[TextSearchResponse](apiV1, "searchTextMessages", http.MethodGet, "/text/search", "Search text messages", withServer((*Server).handleTextSearch))
-	registerAPIV1RawHumaJSONRoute[TotalStatsResponse](apiV1, "getTextStats", http.MethodGet, "/text/stats", "Get text message totals", withServer((*Server).handleTextStats))
+	registerAPIV1RawHumaJSONRoute[queryapi.TotalStatsResponse](apiV1, "getTextStats", http.MethodGet, "/text/stats", "Get text message totals", withQueryHandler((*queryapi.Handler).TextStats))
 
 	registerAPIV1RawHumaJSONRoute[AccountListResponse](apiV1, "listAccounts", http.MethodGet, "/accounts", "List scheduler-configured accounts (with sync schedules); use /cli/accounts for all archived sources", withServer((*Server).handleListAccounts))
 	registerAPIV1RawHumaJSONRouteWithRequest[AddAccountRequest, StatusMessageResponse](apiV1, "addAccount", http.MethodPost, "/accounts", "Add an account", withServer((*Server).handleAddAccount), http.StatusOK, http.StatusCreated)
@@ -863,11 +873,11 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		return []*huma.Param{q, limit, source}
 	case "listOperationRuns":
 		kind := apiwire.QueryStringParam("kind", "Exact operation kind", false)
-		kind.Schema.Enum = stringsToAny(operationKindValues())
+		kind.Schema.Enum = stringsToAny(operationhistory.KindValues())
 		lane := apiwire.QueryStringParam("lane", "Exact semantic operation lane", false)
-		lane.Schema.Enum = stringsToAny(operationLaneValues())
+		lane.Schema.Enum = stringsToAny(operationhistory.LaneValues())
 		state := apiwire.QueryStringParam("state", "Exact operation state", false)
-		state.Schema.Enum = stringsToAny(operationStateValues())
+		state.Schema.Enum = stringsToAny(operationhistory.StateValues())
 		startedFrom := apiwire.QueryStringParam("started_from", "Inclusive canonical UTC RFC3339 lower bound", false)
 		startedFrom.Schema.Format = "date-time"
 		startedBefore := apiwire.QueryStringParam("started_before", "Exclusive canonical UTC RFC3339 upper bound", false)
@@ -1054,6 +1064,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			apiwire.QueryBooleanParam("explain", "Include score explanation when hybrid or vector search runs"),
 			apiwire.QueryBooleanParam("include_matches", "Include scored semantic chunk excerpts when hybrid or vector search runs"),
 			apiwire.QueryNumberParam("min_score", "Minimum chunk score for included excerpts; does not filter ranked messages"),
+			apiwire.QueryBooleanParam("rerank", "Rescore top vector or hybrid hits with [vector.rerank]. Omitted follows [vector.rerank].default; true returns 503 rerank_unavailable when reranking is not configured"),
 			apiwire.QueryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
 		}, scopeParams(), semanticMessageFilterParams())
 	case "getAggregates":

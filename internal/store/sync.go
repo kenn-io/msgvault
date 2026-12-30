@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -91,7 +93,6 @@ func (s *Store) ScopedToSync(sourceID, syncRunID int64) *Store {
 		backfillFTSBatchErrHook:               base.backfillFTSBatchErrHook,
 		attachmentRoleRepairPreparedHook:      base.attachmentRoleRepairPreparedHook,
 		cardDAVConflictResolveSnapshotHook:    base.cardDAVConflictResolveSnapshotHook,
-		cardDAVTombstonePrepareSnapshotHook:   base.cardDAVTombstonePrepareSnapshotHook,
 		identityMatchAcceptBeforeDecisionHook: base.identityMatchAcceptBeforeDecisionHook,
 		identityMatchReviewAfterDecisionHook:  base.identityMatchReviewAfterDecisionHook,
 		personOperationBeforeIdentityLockHook: base.personOperationBeforeIdentityLockHook,
@@ -232,11 +233,21 @@ func (s *Store) withSyncSourceWriteContext(
 // exclusive identity lock, such as creating a participant, fails inside it;
 // make those writes first.
 func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
+	err := s.withSourceWriteTxContext(ctx, sourceID, ConversationPolicyShared, fn)
+	if !errors.Is(err, errMoveExcludedConversation) || writableSnapshot(ctx, s.db.DB) != nil {
+		return err
+	}
+	return s.withSourceWriteTxContext(ctx, sourceID, ConversationPolicyExclusive, fn)
+}
+
+func (s *Store) withSourceWriteTxContext(
+	ctx context.Context, sourceID int64, policyMode ConversationPolicyLockMode, fn func(context.Context) error,
+) error {
 	if err := s.requireSyncSource(sourceID); err != nil {
 		return err
 	}
 	if !s.IsPostgreSQL() && writableSnapshot(ctx, s.db.DB) == nil {
-		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyShared)
+		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, policyMode)
 		if err != nil {
 			return err
 		}
@@ -253,15 +264,28 @@ func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn
 		// locks, deadlocks with a refresh waiting on the identity row. Taking
 		// the gate before the identity row deadlocks with a source removal
 		// that holds the identity row and waits to lock sync_runs.
-		if s.IsPostgreSQL() && !tx.conversationPolicyShared {
-			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
+		if policyMode == ConversationPolicyExclusive {
+			if s.IsPostgreSQL() && !tx.conversationPolicyExclusive {
+				if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyExclusive); err != nil {
+					return err
+				}
+			}
+			tx.conversationPolicyExclusive = true
+			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+				return err
+			}
+		} else {
+			if s.IsPostgreSQL() && !tx.conversationPolicyShared {
+				if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
+					return err
+				}
+			}
+			if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
 				return err
 			}
 		}
+		// The exclusive fence covers the shared one for nested writes.
 		tx.conversationPolicyShared = true
-		if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
-			return err
-		}
 		if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
 			return err
 		}
@@ -275,6 +299,9 @@ func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn
 		}
 		if tx.attribution == nil {
 			tx.attribution = &attributionLockState{sources: make(map[int64]struct{}, 1)}
+		}
+		if policyMode == ConversationPolicyExclusive {
+			tx.attribution.exclusive = true
 		}
 		tx.attribution.sources[sourceID] = struct{}{}
 		return nil
@@ -1326,17 +1353,42 @@ const latestMessageAttachmentRepairQuery = `SELECT MAX(i.id) FROM sync_run_items
 		(SELECT sm.original_message_id FROM source_merge_messages sm WHERE sm.message_id = m.id), m.source_message_id))
 	AND ` + attachmentRepairIdentityMatch
 
+// deferredAttachmentRepairsQuery binds (sourceID, sourceID, status). It selects
+// by the same identities and latest outcome as latestMessageAttachmentRepairQuery.
+//
+// Every Gmail sync runs this, so its cost follows the few recorded repairs, not
+// the source's messages. CROSS JOIN keeps SQLite from starting at messages.
+// PostgreSQL treats CROSS JOIN plus WHERE as an ordinary inner join.
+const deferredAttachmentRepairsQuery = `
+	WITH item AS (
+		SELECT i.id, i.source_message_id, r.source_id
+		FROM sync_run_items i CROSS JOIN sync_runs r
+		WHERE i.phase = 'attachment_repair' AND r.id = i.sync_run_id
+	), outcome AS (
+		SELECT m.id AS message_id, item.id AS item_id
+		FROM item CROSS JOIN messages m
+		WHERE item.source_id = ? AND m.source_id = item.source_id
+		  AND m.source_message_id = item.source_message_id
+		UNION ALL
+		SELECT sm.message_id, item.id
+		FROM item CROSS JOIN source_merge_messages sm
+		WHERE sm.original_source_id = item.source_id
+		  AND sm.original_message_id = item.source_message_id
+	), latest AS (
+		SELECT message_id, MAX(item_id) AS item_id FROM outcome GROUP BY message_id
+	)
+	SELECT m.id, m.source_message_id, i.error_message
+	FROM latest CROSS JOIN sync_run_items i CROSS JOIN messages m
+	WHERE i.id = latest.item_id AND m.id = latest.message_id
+	  AND m.source_id = ? AND m.deleted_at IS NULL AND i.status = ?
+	ORDER BY i.id, m.id`
+
 // ListDeferredAttachmentRepairsContext reads the latest attachment repair
 // outcome per archived identity. These outcomes outlive the acquisition replay
 // boundary and are independent of fetch, ingest and remote image outcomes.
 func (s *Store) ListDeferredAttachmentRepairsContext(ctx context.Context, sourceID int64) ([]DeferredAttachmentRepair, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.source_message_id, i.error_message
-		FROM messages m
-		JOIN sync_run_items i ON i.id = (`+latestMessageAttachmentRepairQuery+`)
-		WHERE m.source_id = ? AND m.deleted_at IS NULL AND i.status = ?
-		ORDER BY i.id
-	`, sourceID, SyncRunItemStatusSkipped)
+	rows, err := s.db.QueryContext(ctx, deferredAttachmentRepairsQuery,
+		sourceID, sourceID, SyncRunItemStatusSkipped)
 	if err != nil {
 		return nil, fmt.Errorf("list deferred attachment repairs: %w", err)
 	}
@@ -1371,7 +1423,7 @@ func (s *Store) ListAcquisitionOutcomesContext(ctx context.Context, sourceID int
 	return scanSyncRunItems(rows)
 }
 
-func scanSyncRunItems(rows *loggedRows) ([]SyncRunItem, error) {
+func scanSyncRunItems(rows *sqltrace.Rows) ([]SyncRunItem, error) {
 	items := make([]SyncRunItem, 0)
 	for rows.Next() {
 		var item SyncRunItem
@@ -2256,7 +2308,7 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 			return nil, ctx.Err()
 		}
 		slog.Warn("failed to add source to default collection (self-heals on next InitSchema)",
-			sourceIDColumnName, source.ID,
+			dbschema.SourceIDColumnName, source.ID,
 			"identifier", identifier,
 			"error", err,
 		)
@@ -2355,7 +2407,7 @@ func (s *Store) HasSeveralAccounts(ctx context.Context, sourceType string) (bool
 // ListSourcesContext is the request-aware form of ListSources.
 func (s *Store) ListSourcesContext(ctx context.Context, sourceType string) ([]*Source, error) {
 	scope, scopeArgs := sourceScopeClause(ctx, "id")
-	var rows *loggedRows
+	var rows *sqltrace.Rows
 	var err error
 
 	if sourceType != "" {

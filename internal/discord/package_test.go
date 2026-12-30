@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -459,8 +460,8 @@ func TestPackageLoadsUnresolvedIDsOnce(t *testing.T) {
 	previous := slog.Default()
 	var logs bytes.Buffer
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}); slog.SetDefault(previous) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}); slog.SetDefault(previous) })
 	_, err := ImportPackage(t.Context(), st, root)
 	require.NoError(t, err)
 	assert.Equal(t, 1, strings.Count(logs.String(), "SELECT source_message_id FROM unresolved WHERE"))

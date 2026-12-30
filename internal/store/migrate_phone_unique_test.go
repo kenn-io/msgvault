@@ -38,14 +38,11 @@ func TestEnsureParticipantsPhoneUniqueIndex_LegacyNonUnique(t *testing.T) {
 	// (which would error at the first concurrent insert without a
 	// real UNIQUE constraint).
 	dbPath := filepath.Join(t.TempDir(), "phone_unique.db")
-	st, err := Open(dbPath)
-	require.NoError(err, "Open")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "InitSchema")
+	st := sqliteTestStoreAt(t, dbPath)
 
 	// Roll back to the "legacy" state: clear the applied_migrations
 	// sentinel, drop the unique index, recreate as non-unique.
-	_, err = st.db.Exec(
+	_, err := st.db.Exec(
 		`DELETE FROM applied_migrations WHERE name = ?`, migrationPhoneUniqueIndex,
 	)
 	require.NoError(err, "clear migration sentinel")
@@ -244,12 +241,9 @@ func TestEnsureParticipantsPhoneUniqueIndex_RewritesLinkEdges(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "phone_unique_links.db")
-	st, err := Open(dbPath)
-	require.NoError(err, "Open")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "InitSchema")
+	st := sqliteTestStoreAt(t, dbPath)
 
-	_, err = st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationPhoneUniqueIndex)
+	_, err := st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationPhoneUniqueIndex)
 	require.NoError(err, "clear migration sentinel")
 	_, err = st.db.Exec(`DROP INDEX IF EXISTS idx_participants_phone`)
 	require.NoError(err, "drop unique idx")
@@ -335,12 +329,9 @@ func TestEnsureParticipantsPhoneUniqueIndex_PreservesObservationsAndReconcilesMa
 	require := require.New(t)
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "phone_unique_observations.db")
-	st, err := Open(dbPath)
-	require.NoError(err, "Open")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "InitSchema")
+	st := sqliteTestStoreAt(t, dbPath)
 
-	_, err = st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationPhoneUniqueIndex)
+	_, err := st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationPhoneUniqueIndex)
 	require.NoError(err, "clear migration sentinel")
 	_, err = st.db.Exec(`DROP INDEX IF EXISTS idx_participants_phone`)
 	require.NoError(err, "drop unique idx")
@@ -479,12 +470,9 @@ func TestInitSchema_LegacyPhoneDedupeAddsParticipantLinkOwnershipColumn(t *testi
 	require := require.New(t)
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "legacy-phone-links.db")
-	st, err := Open(dbPath)
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "initial schema")
+	st := sqliteTestStoreAt(t, dbPath)
 
-	_, err = st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationPhoneUniqueIndex)
+	_, err := st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationPhoneUniqueIndex)
 	require.NoError(err, "clear phone migration sentinel")
 	_, err = st.db.Exec(`DROP INDEX IF EXISTS idx_participants_phone`)
 	require.NoError(err, "drop current phone index")
@@ -556,13 +544,10 @@ func TestEnsureParticipantsPhoneUniqueIndex_PreservesMetadata(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "phone_unique_meta.db")
-	st, err := Open(dbPath)
-	require.NoError(err, "Open")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "InitSchema")
+	st := sqliteTestStoreAt(t, dbPath)
 
 	// Roll back to the "legacy" state so duplicate phones can be seeded.
-	_, err = st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationPhoneUniqueIndex)
+	_, err := st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationPhoneUniqueIndex)
 	require.NoError(err, "clear migration sentinel")
 	_, err = st.db.Exec(`DROP INDEX IF EXISTS idx_participants_phone`)
 	require.NoError(err, "drop unique idx")

@@ -31,7 +31,7 @@ func (s *Syncer) Incremental(ctx context.Context, source *store.Source) (summary
 		return nil, errors.New("label refresh requires a full sync")
 	}
 	return s.runWithSyncExecution(ctx, source.ID, func(execution *store.SyncExecution) (*gmail.SyncSummary, error) {
-		prior, err := s.store.GetLatestCheckpointedSync(source.ID)
+		prior, err := s.store.GetLatestCheckpointedSyncContext(ctx, source.ID)
 		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 			return nil, err
 		}
@@ -73,7 +73,7 @@ func (s *Syncer) incrementalWithRecovery(
 	var predecessorID int64
 	var acquisition *recoveryCounts
 	if recovery {
-		prior, err := s.store.GetLatestCheckpointedSync(source.ID)
+		prior, err := s.store.GetLatestCheckpointedSyncContext(ctx, source.ID)
 		if err != nil {
 			return nil, fmt.Errorf("find Gmail catch-up predecessor: %w", err)
 		}
@@ -120,7 +120,11 @@ func (s *Syncer) incrementalWithRecovery(
 			checkpoint: checkpoint, recoveryPhase: recoveryCatchup, acquisition: acquisition,
 			handoffCursor: source.SyncCursor.String, predecessorID: predecessorID,
 		}
-		checkpoint = state.durableCheckpoint()
+		checkpoint, err = state.durableCheckpoint()
+		if err != nil {
+			s.failStoppedSync(syncID, err)
+			return nil, err
+		}
 		if err := s.store.UpdateSyncCheckpointContext(ctx, syncID, checkpoint); err != nil {
 			s.failStoppedSync(syncID, err)
 			return nil, fmt.Errorf("inherit Gmail catch-up checkpoint: %w", err)
@@ -182,7 +186,8 @@ func (s *Syncer) incrementalWithRecovery(
 			ctx, syncID, source.ID, pendingReplayIDs, labelMap, checkpoint, summary,
 		)
 		if err != nil {
-			if checkpointErr := s.store.UpdateSyncCheckpoint(syncID, checkpoint); checkpointErr != nil {
+			// Preserve replay progress even when cancellation stopped the sync.
+			if checkpointErr := s.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, checkpoint); checkpointErr != nil {
 				s.logger.Warn("failed to save checkpoint before failing sync", "error", checkpointErr)
 			}
 			s.failStoppedSync(syncID, err)
@@ -383,7 +388,8 @@ func (s *Syncer) incrementalWithRecovery(
 			}
 			// Recovery preserves the catchup envelope and H, not this History
 			// page token: retries replay from H (see recoveryCheckpoint).
-			if err := s.store.UpdateSyncCheckpoint(syncID, checkpoint); err != nil {
+			// A completed batch remains resumable if cancellation races the write.
+			if err := s.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, checkpoint); err != nil {
 				if recovery {
 					s.failStoppedSync(syncID, err)
 					return nil, fmt.Errorf("save Gmail catch-up checkpoint: %w", err)
@@ -523,7 +529,8 @@ func (s *Syncer) replayAcquisitionFailures(
 				}
 			}
 			checkpoint.ErrorsCount += int64(len(batchIDs))
-			if err := s.store.UpdateSyncCheckpoint(syncID, checkpoint); err != nil {
+			// A completed batch remains resumable if cancellation races the write.
+			if err := s.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, checkpoint); err != nil {
 				return nil, fmt.Errorf("checkpoint replay batch: %w", err)
 			}
 			continue

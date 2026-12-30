@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
@@ -65,7 +66,7 @@ func TestPersonSweepBriefVerifiedEmailHistory(t *testing.T) {
 	assert.Equal(t, 2, f.Runner.BriefRequests, "historical withdrawal alone needs no inference")
 }
 
-func briefEmailVersions(t *testing.T, f brieftest.Fixture) []api.PersonBrief {
+func briefEmailVersions(t *testing.T, f brieftest.Fixture) []directory.PersonBrief {
 	t.Helper()
 	cfg := &config.Config{}
 	cfg.People.Sweep = f.Worker.Config
@@ -82,7 +83,7 @@ func briefEmailVersions(t *testing.T, f brieftest.Fixture) []api.PersonBrief {
 	response := httptest.NewRecorder()
 	server.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var history api.PersonBriefVersionsResponse
+	var history directory.PersonBriefVersionsResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &history))
 	return history.Versions
 }

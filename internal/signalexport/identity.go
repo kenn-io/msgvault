@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/signalandroid"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // messageKeyVersion is fixed independently of sync-cursor state format bumps so
@@ -799,8 +800,7 @@ func resolveParticipant(ctx context.Context, st *store.Store, p peer, selfPhone 
 
 func messageKey(conversation, author string, date decimal, ordinal int) string {
 	// A JSON array avoids delimiter ambiguity and keeps the key version fixed.
-	b, _ := json.Marshal([]string{messageKeyVersion, conversation, author, string(date), strconv.Itoa(ordinal)})
-	return string(b)
+	return textutil.JSONStrings(messageKeyVersion, conversation, author, string(date), strconv.Itoa(ordinal))
 }
 
 type slotCounter struct {

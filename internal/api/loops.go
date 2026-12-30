@@ -3,14 +3,17 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/store"
@@ -38,15 +41,20 @@ type LoopItem struct {
 	LastActivityAt     time.Time        `json:"last_activity_at"`
 }
 
-// LoopListResponse lists open loops oldest first.
+// LoopListResponse lists open loops oldest first, and open promises overdue
+// first and then oldest first.
 type LoopListResponse struct {
 	BehindSources        []freshness.LoopBehindSource `json:"behind_sources" doc:"Email and chat accounts with an enabled sync schedule that never synced or last synced over 36 hours ago, so newer messages may be missing. person_id does not narrow this list."`
 	BehindSourcesUnknown bool                         `json:"behind_sources_unknown" doc:"True when sync times or schedules could not be read. behind_sources is then empty, but accounts may still be behind."`
 	Items                []LoopItem                   `json:"items"`
-	Truncated            bool                         `json:"truncated" doc:"True when more loops are open than limit returned"`
+	NextCursor           string                       `json:"next_cursor,omitempty" doc:"Pass as cursor to continue after the last loop."`
+	Truncated            bool                         `json:"truncated" doc:"True when more reply loops remain than the limit returned"`
+	CommitmentsTruncated bool                         `json:"commitments_truncated,omitempty" doc:"True when more messages with open promises remain than the limit returned"`
 	CoverageIncomplete   bool                         `json:"coverage_incomplete" doc:"True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue"`
 	// SkippedUnparseable counts stored originals the list could not parse. A reply in one of them may have settled a loop that still lists.
 	SkippedUnparseable int `json:"skipped_unparseable" doc:"Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop"`
+
+	Commitments []LoopCommitment `json:"commitments,omitempty"`
 }
 
 // LoopDecisionResponse is the result of a done, snooze, or reopen action.
@@ -65,9 +73,10 @@ func registerLoopRoutes(api huma.API) {
 	list := rawAPIV1Operation("listLoops", http.MethodGet, "/loops", "List conversations waiting on a reply")
 	list.Errors = []int{400, 401, 403, 500, 503}
 	list.Responses = apiwire.JSONResponsesFor[LoopListResponse](api)
-	addActivityErrorResponses(api, list.Responses, list.Errors...)
+	apiwire.AddErrorResponses(api, list.Responses, list.Errors...)
 	list.Parameters = loopListParameters()
 	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListLoops))
+	registerCommitmentDecision(api)
 
 	for _, action := range []struct {
 		id, path, summary string
@@ -84,7 +93,7 @@ func registerLoopRoutes(api huma.API) {
 			op.RequestBody = apiwire.JSONRequestBodyFor[SnoozeLoopRequest](api)
 		}
 		op.Responses = apiwire.JSONResponsesFor[LoopDecisionResponse](api)
-		addActivityErrorResponses(api, op.Responses, op.Errors...)
+		apiwire.AddErrorResponses(api, op.Responses, op.Errors...)
 		op.Responses["503"].Description = "Open loops unavailable, or loop_scan_incomplete: retry to continue checking retained evidence"
 		op.Responses["503"].Headers = map[string]*huma.Param{"Retry-After": {Description: "Seconds before retrying an incomplete evidence scan", Schema: &huma.Schema{Type: huma.TypeString}}}
 		id := apiwire.PathNamedIntegerParam("message_id", "ID of the message that anchors the loop")
@@ -108,7 +117,8 @@ func loopListParameters() []*huma.Param {
 	}
 	return []*huma.Param{
 		apiwire.QueryIntegerParam("person_id", "Only loops with this person"),
-		bounded("limit", "Maximum loops to return", loops.DefaultLimit, loops.MaxLimit),
+		apiwire.QueryStringParam("cursor", "Continue from the next_cursor on the previous page", false),
+		bounded("limit", "Maximum loops and commitments to return per collection", loops.DefaultLimit, loops.MaxLimit),
 	}
 }
 
@@ -136,19 +146,29 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 	opts := loops.Options{}
 	// r.URL.Query drops a parameter it cannot decode, which would silently
 	// widen the result instead of refusing the filter.
-	_, err := url.ParseQuery(r.URL.RawQuery)
+	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err == nil {
-		opts.Limit, err = boundedActivityQuery(r, "limit", loops.DefaultLimit, 1, loops.MaxLimit)
+		opts.Limit, err = directory.BoundedActivityQuery(r, "limit", loops.DefaultLimit, 1, loops.MaxLimit)
 	}
 	if err == nil {
-		if values, supplied := r.URL.Query()["person_id"]; supplied {
+		if values, supplied := query["person_id"]; supplied {
 			if opts.PersonID, err = strconv.ParseInt(values[0], 10, 64); err != nil || len(values) != 1 || opts.PersonID < 1 {
 				err = store.ErrInvalidActivityRequest
 			}
 		}
 	}
+	if values, supplied := query["cursor"]; err == nil && supplied {
+		since, anchor, _ := strings.Cut(values[0], ",")
+		at, timeErr := time.Parse(time.RFC3339Nano, since)
+		id, idErr := strconv.ParseInt(anchor, 10, 64)
+		if len(values) != 1 || timeErr != nil || idErr != nil || id < 1 {
+			err = store.ErrInvalidActivityRequest
+		} else {
+			opts.After = &loops.Position{OwedSince: at, AnchorID: id}
+		}
+	}
 	if err != nil {
-		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "person_id and limit must be valid")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "person_id, limit, and cursor must be valid")
 		return
 	}
 	now := s.clockNow().UTC()
@@ -158,12 +178,17 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 		s.logger.Warn("failed to check account freshness for open loops", "error", behindErr)
 		behind = []freshness.LoopBehindSource{}
 	}
-	result, err := loops.List(r.Context(), &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}, opts, now)
+	result, err := s.listLoops(r.Context(), loopStore, opts, now)
 	if err != nil {
 		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to list open loops")
 		return
 	}
 	response := loopListResponse(result)
+	response.Commitments = loopCommitments(result.Commitments)
+	if result.Truncated {
+		last := result.Loops[len(result.Loops)-1]
+		response.NextCursor = last.OwedSince.UTC().Format(time.RFC3339Nano) + "," + strconv.FormatInt(last.Anchor.ID, 10)
+	}
 	response.BehindSources, response.BehindSourcesUnknown = behind, behindErr != nil
 	for _, l := range result.Loops {
 		item := LoopItem{
@@ -171,12 +196,7 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 			ConversationID: l.ConversationID, SourceID: l.SourceID,
 			Channel: string(l.Channel), Summary: l.Summary,
 			OwedSinceAt: l.OwedSince.UTC(), LastActivityAt: l.LastActivity.UTC(),
-			Counterparty: LoopCounterparty{
-				ParticipantID: l.Counterparty.ParticipantID, DisplayName: l.Counterparty.DisplayName, Address: l.Counterparty.Address,
-			},
-		}
-		if l.Counterparty.PersonID != 0 {
-			item.Counterparty.PersonID = &l.Counterparty.PersonID
+			Counterparty: loopCounterparty(l.Counterparty),
 		}
 		response.Items = append(response.Items, item)
 	}
@@ -185,6 +205,23 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 	if result.CoverageIncomplete || result.Unchecked {
 		s.startLoopEvidence(loopStore, opts.PersonID)
 	}
+}
+
+func (s *Server) listLoops(ctx context.Context, loopStore loops.Store, opts loops.Options, now time.Time) (loops.Result, error) {
+	if s.cfg != nil {
+		cfg := s.cfg
+		if current, ok := s.currentConfig(); ok {
+			cfg = current
+		}
+		opts.CommitmentWindow = cfg.People.Sweep.Commitments.Window
+		// A deadline is a calendar date, so overdue depends on your time zone.
+		location, err := time.LoadLocation(cfg.Activity.Timezone)
+		if err != nil {
+			return loops.Result{}, fmt.Errorf("load activity timezone: %w", err)
+		}
+		now = now.In(location)
+	}
+	return loops.List(ctx, &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}, opts, now)
 }
 
 // startLoopEvidence fills missing evidence under the server lifetime.
@@ -240,7 +277,8 @@ func (s *Server) fillLoopEvidence(st loops.Store, personID int64) {
 func loopListResponse(result loops.Result) LoopListResponse {
 	return LoopListResponse{
 		Items: make([]LoopItem, 0, len(result.Loops)), Truncated: result.Truncated,
-		CoverageIncomplete: result.CoverageIncomplete, SkippedUnparseable: result.SkippedUnparseable,
+		CommitmentsTruncated: result.CommitmentsTruncated,
+		CoverageIncomplete:   result.CoverageIncomplete, SkippedUnparseable: result.SkippedUnparseable,
 	}
 }
 
@@ -325,6 +363,14 @@ func (s *Server) applyLoopDecision(
 			AnchorMessageID: decision.AnchorMessageID, State: decision.State, SnoozedUntil: decision.SnoozedUntil,
 		})
 	}
+}
+
+func loopCounterparty(p store.LoopParticipant) LoopCounterparty {
+	c := LoopCounterparty{ParticipantID: p.ParticipantID, DisplayName: p.DisplayName, Address: p.Address}
+	if p.PersonID != 0 {
+		c.PersonID = &p.PersonID
+	}
+	return c
 }
 
 // optionalGateWait bounds how long a read request waits for the operation gate

@@ -13,11 +13,11 @@ import (
 )
 
 func TestLoopListIncludesLegacyNullMessageTypes(t *testing.T) {
+	st, sourceID, conversationID := newLegacyNullableMessageTypeStore(t)
+	require.NoError(t, st.AddAccountIdentity(sourceID, storetest.OwnerAddress, "manual"))
 	t.Run("question stays open", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
-		st, sourceID, conversationID := newLegacyNullableMessageTypeStore(t)
-		require.NoError(st.AddAccountIdentity(sourceID, storetest.OwnerAddress, "manual"))
 
 		question := persistLegacyLoopEmail(t, st, sourceID, conversationID, "null-question",
 			"alex@example.test", storetest.OwnerAddress, "Can you send the contract?", time.Now().Add(-48*time.Hour))
@@ -35,14 +35,14 @@ func TestLoopListIncludesLegacyNullMessageTypes(t *testing.T) {
 	t.Run("answer settles question", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
-		st, sourceID, conversationID := newLegacyNullableMessageTypeStore(t)
-		require.NoError(st.AddAccountIdentity(sourceID, storetest.OwnerAddress, "manual"))
+		_, err := st.DB().ExecContext(t.Context(), `DELETE FROM messages`)
+		require.NoError(err)
 		now := time.Now().UTC()
 		persistLegacyLoopEmail(t, st, sourceID, conversationID, "outgoing-question",
 			storetest.OwnerAddress, "alex@example.test", "Can you send the contract?", now.Add(-5*24*time.Hour))
 		answer := persistLegacyLoopEmail(t, st, sourceID, conversationID, "null-answer",
 			"alex@example.test", storetest.OwnerAddress, "Here is the contract.", now.Add(-3*24*time.Hour))
-		_, err := st.DB().ExecContext(t.Context(), st.Rebind(
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(
 			`UPDATE messages SET message_type = NULL WHERE id = ?`), answer)
 		require.NoError(err)
 

@@ -340,7 +340,11 @@ func (r *participantResolver) useMessageRoster(ctx context.Context, sourceID int
 			key := r.identifierForUser(item.ID)
 			receipt := receipts[key]
 			owner := r.fallback[key]
-			if owner != 0 && receipt.Checksum == store.BeeperRosterReceiptChecksum(rosterMemberInputs(&item, ch, r.accountID, bridgePrefix, cold), owner) {
+			inputs, err := rosterMemberInputs(&item, ch, r.accountID, bridgePrefix, cold)
+			if err != nil {
+				return err
+			}
+			if owner != 0 && receipt.Checksum == store.BeeperRosterReceiptChecksum(inputs, owner) {
 				continue
 			}
 		}
