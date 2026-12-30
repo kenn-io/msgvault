@@ -329,3 +329,34 @@ func TestOwnSyncRunsEndsRunsLeftOpen(t *testing.T) {
 		})
 	}
 }
+
+// A WeeChat import runs once per network. A panic on one must not change the
+// outcome of a network that was already imported.
+func TestOwnSyncRunsKeepsEarlierCompletedRun(t *testing.T) {
+	require := require.New(t)
+	st := openTransactionTestStore(t)
+	var runs []int64
+	require.Panics(func() {
+		_ = st.OwnSyncRuns(t.Context(), func(ctx context.Context) error {
+			for _, name := range []string{"first", "second"} {
+				source, err := st.GetOrCreateSourceContext(ctx, "weechat", name)
+				require.NoError(err)
+				runID, err := st.StartSyncContext(ctx, source.ID, "full")
+				require.NoError(err)
+				runs = append(runs, runID)
+				func() {
+					defer func() { _ = st.CompleteSyncContext(ctx, runID, "") }()
+					if name == "second" {
+						panic("synthetic failure")
+					}
+				}()
+			}
+			return nil
+		})
+	})
+	for i, want := range []string{SyncStatusCompleted, SyncStatusFailed} {
+		var status string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT status FROM sync_runs WHERE id = ?`), runs[i]).Scan(&status))
+		require.Equal(want, status)
+	}
+}

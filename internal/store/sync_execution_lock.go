@@ -38,8 +38,9 @@ type syncRunOwnerKey struct{}
 
 // OwnSyncRuns calls fn and decides how the sync runs fn started through its
 // context end. A run left open is recorded as failed and gives up its source,
-// however fn returns. If fn panics, every run it started is recorded as failed,
-// because an importer's own cleanup can mark a run completed while it unwinds.
+// however fn returns. If fn panics, the last run it started is recorded as
+// failed even if it says completed, because an importer's own cleanup can
+// complete the run while it unwinds. Runs that completed earlier stay so.
 //
 // The daemon keeps running after a request panics. A child process used to die
 // there, so these runs are recorded as those of an exited worker, and the next
@@ -77,15 +78,16 @@ func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner, panic
 	var err error
 	for _, runID := range unfinished {
 		// A canceled request must still end its runs.
-		runErr := base.recordExitedSyncRun(context.WithoutCancel(ctx), runID, panicked)
+		unwound := panicked && runID == owner.runs[len(owner.runs)-1]
+		runErr := base.recordExitedSyncRun(context.WithoutCancel(ctx), runID, unwound)
 		err = errors.Join(err, base.finalizeSyncExecution(runID, runErr))
 	}
 	return err
 }
 
-func (s *Store) recordExitedSyncRun(ctx context.Context, runID int64, panicked bool) error {
+func (s *Store) recordExitedSyncRun(ctx context.Context, runID int64, unwound bool) error {
 	statuses := `'running'`
-	if panicked {
+	if unwound {
 		statuses = `'running', 'completed'`
 	}
 	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`

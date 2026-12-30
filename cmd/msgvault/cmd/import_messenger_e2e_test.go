@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -105,4 +106,28 @@ func TestImportMessenger_UnreadDates(t *testing.T) {
 	out, stderr, err := f.run(t.Context(), "import-messenger", "--me=bob@facebook.messenger", root)
 	require.NoError(t, err, stderr)
 	assert.Contains(t, out, `Unread dates:   2 messages skipped, for example "Jan 06, 2025 10:00:15 am"`)
+}
+
+// The importer's own cleanup completes the run while a panic unwinds. The run
+// must be recorded as failed, and the next import must pick it up.
+func TestImportMessengerResumesAfterPanic(t *testing.T) {
+	require := require.New(t)
+	f := newDaemonImportFixture(t)
+	args := []string{"import-messenger", "--me=test.user@facebook.messenger", messengerJSONFixture}
+	err := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{
+		Args: append([]string{args[0], "--log-level=debug"}, args[1:]...),
+	}, func(event api.CLIRunEvent) error {
+		if f.count(t, "sync_runs WHERE status = 'running' AND cursor_before <> ''") > 0 {
+			panic("synthetic failure")
+		}
+		return nil
+	})
+	require.ErrorContains(err, "import stopped by an internal error: synthetic failure")
+	require.Equal(1, f.count(t, "sync_runs WHERE status = 'failed'"))
+	require.Zero(f.count(t, "sync_runs WHERE status = 'completed'"))
+
+	stdout, stderr, err := f.run(t.Context(), args...)
+	require.NoError(err, stderr)
+	require.Contains(stdout, "Resumed from checkpoint.")
+	require.Equal(1, f.count(t, "sync_runs WHERE status = 'completed'"))
 }
