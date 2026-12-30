@@ -49,7 +49,10 @@ const REVISION_CHANGED_NOTICE = 'Results changed while loading another page. Rel
 export const END_PAUSE_NOTICE =
   'End paused loading to keep the table responsive; press End again to continue or refine the filters.';
 const CACHE_BUILD_RETRY_DELAY_MS = 1_000;
-export const EMPTY_LIST_PROBE_MS = 5_000;
+export const ARCHIVE_PROBE_MS = 5_000;
+
+/** Whether the list came straight from the archive because the analytics cache has no messages yet. */
+export const servedFromArchive = (cacheRevision: string): boolean => cacheRevision.startsWith('live-');
 
 function samePageAuthority(
   next: Pick<ExploreResult, 'cacheRevision' | 'searchProvenance' | 'candidateSnapshotId'>,
@@ -127,7 +130,7 @@ export class ExploreLoader {
   private selectionFingerprint = '';
   private cacheBuildRetry: ReturnType<typeof setTimeout> | undefined;
   private stopRefreshWatch: (() => void) | undefined;
-  private emptyListProbe: ReturnType<typeof setTimeout> | undefined;
+  private archiveProbe: ReturnType<typeof setTimeout> | undefined;
   private readonly scoped: boolean;
   #retryRevision = $state(0);
 
@@ -155,7 +158,7 @@ export class ExploreLoader {
     const submitted = untrack(() => this.submitted);
     this.submitted = false;
     this.clearCacheBuildRetry();
-    clearTimeout(this.emptyListProbe);
+    clearTimeout(this.archiveProbe);
     const workspace = this.state.current.workspace;
     const restorationEpoch = this.state.restorationEpoch;
     void this.#retryRevision;
@@ -250,6 +253,7 @@ export class ExploreLoader {
           }
           return;
         }
+        let publishWatched = false;
         if (this.pageKind === 'entries') {
           const entryResult = loaded.result as ExploreResult;
           this.result = entryResult;
@@ -257,8 +261,11 @@ export class ExploreLoader {
           this.groupRows = [];
           this.resultFingerprint = fingerprint;
           this.pageAuthority = entryResult;
-          if (!this.scoped && !predicate.query && !predicate.filters?.length && entryResult.rows.length === 0) {
-            this.watchEmptyList(generation, controller);
+          const empty = entryResult.rows.length === 0;
+          const archive = servedFromArchive(entryResult.cacheRevision);
+          if (!this.scoped && !predicate.query && (empty || archive)) {
+            this.watchArchive(generation, controller, predicate, empty);
+            publishWatched = archive;
           }
         } else {
           const groupResult = loaded.result as ExploreGroupResult;
@@ -279,7 +286,7 @@ export class ExploreLoader {
           this.pageAuthority = groupResult;
         }
         this.nextCursor = loaded.result.nextCursor;
-        if (loaded.refreshPending) this.watchCacheRefresh(generation, controller, loaded.servedEngine);
+        if (loaded.refreshPending && !publishWatched) this.watchCacheRefresh(generation, controller, loaded.servedEngine);
       })
       .catch((cause: unknown) => {
         if (generation !== this.requestGeneration) return;
@@ -307,9 +314,9 @@ export class ExploreLoader {
       });
   }
 
-  /** The newest row of the unfiltered archive, with its cache revision. */
-  private probeArchive(controller: AbortController): ReturnType<ExploreAPI['explore']> {
-    return this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
+  /** The newest row matching `predicate`, the whole archive by default, with its cache revision. */
+  private probeArchive(controller: AbortController, predicate: ExplorePredicate = { filters: [] }): ReturnType<ExploreAPI['explore']> {
+    return this.api.explore({ ...predicate, grouping: undefined, presentation: 'table', limit: 1 }, controller.signal);
   }
 
   /** While the daemon still prepares its analytical cache, the cache can
@@ -329,17 +336,18 @@ export class ExploreLoader {
     });
   }
 
-  /** A first sync can save mail after an empty list loaded, without the
-   * daemon announcing a refresh. Recheck while the tab is visible and reload
-   * once a row exists. */
-  private watchEmptyList(generation: number, controller: AbortController): void {
-    this.emptyListProbe = setTimeout(() => {
+  /** A first sync saves mail without the daemon announcing a refresh. Recheck
+   * while the tab is visible, and reload an empty list once a row for it exists,
+   * or a list served from the archive once the cache has published. */
+  private watchArchive(generation: number, controller: AbortController, predicate: ExplorePredicate, empty: boolean): void {
+    this.archiveProbe = setTimeout(() => {
       void (async () => {
         if (document.visibilityState === 'visible') {
           try {
-            const probe = await this.probeArchive(controller);
+            const probe = await this.probeArchive(controller, predicate);
             if (generation !== this.requestGeneration) return;
-            if (probe.status !== 'unavailable' && probe.result.rows.length > 0) {
+            if (probe.status !== 'unavailable' &&
+              (empty ? probe.result.rows.length > 0 : !servedFromArchive(probe.result.cacheRevision))) {
               this.#retryRevision += 1;
               return;
             }
@@ -347,9 +355,9 @@ export class ExploreLoader {
             // The next probe tries again.
           }
         }
-        if (generation === this.requestGeneration) this.watchEmptyList(generation, controller);
+        if (generation === this.requestGeneration) this.watchArchive(generation, controller, predicate, empty);
       })();
-    }, EMPTY_LIST_PROBE_MS);
+    }, ARCHIVE_PROBE_MS);
   }
 
   /** A deep-restoration walk behaves like one composite initial load: its
@@ -566,7 +574,7 @@ export class ExploreLoader {
 
   destroy = (): void => {
     this.clearCacheBuildRetry();
-    clearTimeout(this.emptyListProbe);
+    clearTimeout(this.archiveProbe);
     this.requestGeneration += 1;
     this.requestController?.abort();
   };

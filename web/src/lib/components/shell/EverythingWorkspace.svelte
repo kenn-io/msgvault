@@ -32,7 +32,7 @@
   import { createExploreAPI } from '../../explore/api';
   import { filtersForGroup, parseGroupSelection } from '../../explore/group-context';
   import { findGroupDetail } from '../../explore/group-detail';
-  import type { ExploreLoader } from '../../explore/loader.svelte';
+  import { servedFromArchive, type ExploreLoader } from '../../explore/loader.svelte';
   import { groupingByDimension } from '../../grouping/catalog';
   import { canonicalFingerprint, createAllMatchingSelection, predicateFingerprint } from '../../explore/selection';
   import type { ExploreSelectionState, ExploreState } from '../../explore/state.svelte';
@@ -186,9 +186,10 @@
     return () => recording.cancel();
   });
 
-  // The cache's total leaves out loaded mail it doesn't have yet.
+  // The cache's total leaves out loaded mail it doesn't have yet; the archive's counts it.
   const listedCount = $derived(loader.result?.totalCount === undefined ? undefined
-    : loader.result.totalCount + loader.rows.filter((row) => row.not_in_cache).length);
+    : loader.result.totalCount + (servedFromArchive(loader.result.cacheRevision) ? 0
+      : loader.rows.filter((row) => row.not_in_cache).length));
 
   const unfiltered = $derived(!scope && !exploreState.current.query.trim() && exploreState.current.filters.length === 0);
 

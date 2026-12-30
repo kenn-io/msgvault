@@ -1682,6 +1682,18 @@ describe('EverythingWorkspace', () => {
     expect(await screen.findByText('All 3 selected')).toBeTruthy();
   });
 
+  it('does not count archive-listed mail twice', async ({ onTestFinished }) => {
+    window.history.replaceState(null, '', '/');
+    const rows = [1, 2, 3].map((index) => ({ ...entry(index), not_in_cache: true }));
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json(exploreResponse({ rows, total_count: 3, cache_revision: 'live-1' })));
+    const state = new ExploreState(window);
+    const view = render(AppShell, { client: createAPIClient(fetchFn), state });
+    onTestFinished(() => { view.unmount(); state.destroy(); });
+    await screen.findByText('Synthetic subject 3');
+
+    expect(await screen.findByText('3 items')).toBeTruthy();
+  });
+
   it('loads cursor pages from grid interaction and deduplicates stable server keys', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     const requests: Request[] = [];
