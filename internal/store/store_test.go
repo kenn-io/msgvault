@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -1791,7 +1791,7 @@ func TestStore_PersistMessageContext_CancellationRollsBack(t *testing.T) {
 	conn, err := f.Store.DB().Conn(t.Context())
 	require.NoError(err, "get SQLite connection")
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok, "driver connection is SQLite")
 		return sqliteConn.RegisterFunc("wait_for_persist_cancel", func() int {
 			close(persistStarted)

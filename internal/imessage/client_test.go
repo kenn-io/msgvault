@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -969,7 +970,7 @@ func TestImportCancellationIsNotAnAttachmentFailure(t *testing.T) {
 	conn, err := c.db.Conn(t.Context())
 	require.NoError(err)
 	require.NoError(conn.Raw(func(raw any) error {
-		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(raw)
 		require.True(ok)
 		sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
 			if action == sqlite3.SQLITE_READ && table == "attachment" {

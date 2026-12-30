@@ -13,10 +13,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -245,7 +245,7 @@ func TestAccountAttributionRecoveryAfterChildCancellation(t *testing.T) {
 	conn, err := child.DB().Conn(t.Context())
 	require.NoError(t, err)
 	err = conn.Raw(func(raw any) error {
-		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(raw)
 		if !ok {
 			return fmt.Errorf("unexpected sqlite connection type %T", raw)
 		}

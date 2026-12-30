@@ -55,6 +55,7 @@ func TestMain(m *testing.M) {
 	}
 	// Commands open throwaway databases with production durability.
 	sqliteutil.SkipDiskSyncForTests()
+	duckdbutil.SkipExtensionSignaturesForTest()
 	// Port zero cannot reach Beeper Desktop. Explicit fixture URLs still win.
 	newBeeperClient = func(url string, token desktop.TokenFunc, qps float64) *desktop.Client {
 		return desktop.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)
