@@ -214,7 +214,7 @@ func (a *reusableSQLiteStore) unchanged(ctx context.Context) bool {
 // close closes the database without the maintenance of Store.Close, because
 // nothing reads the archive again.
 func (a *reusableSQLiteStore) close() error {
-	err := a.store.DB().Close()
+	err := a.store.CloseForTest()
 	if a.restorer != nil {
 		err = errors.Join(err, a.restorer.close())
 	}

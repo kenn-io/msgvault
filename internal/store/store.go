@@ -377,6 +377,7 @@ func (s *Store) RenewForTest(ctx context.Context) (*Store, error) {
 	if err := s.releaseAllSyncExecutionLocks(); err != nil {
 		return nil, err
 	}
+	s.version.close()
 	setSQLitePoolSize(s.db.DB)
 	return newSQLiteStore(ctx, s.db.DB, s.dbPath, s.sqliteFilesystemPath)
 }
@@ -665,7 +666,6 @@ func OpenPostgresDB(dbURL string) (*sql.DB, func(), error) {
 
 // Close checkpoints the WAL (unless read-only) and closes the database.
 func (s *Store) Close() error {
-	s.version.close()
 	if !s.readOnly {
 		if !s.IsPostgreSQL() {
 			// Persist statistics for short-lived commands without draining a pool
@@ -700,6 +700,7 @@ func (s *Store) CloseForTest() error {
 }
 
 func (s *Store) closeConnections() error {
+	s.version.close()
 	lockErr := s.releaseAllSyncExecutionLocks()
 	err := s.db.Close()
 	if s.closeCleanup != nil {
