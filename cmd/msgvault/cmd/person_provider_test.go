@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -2015,6 +2016,58 @@ func TestPersonProviderLoginAndModelsUseConfiguredTimeout(t *testing.T) {
 				checks.Zero(opens.Load())
 			})
 		})
+	}
+}
+
+func TestPersonProviderCommitmentConsentDisclosure(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	cfg := personProviderTestConfig()
+	mutateConfiguredPersonProvider(&cfg, func(provider *peoplesweep.ProviderConfig) {
+		provider.AllowSensitive = true
+	})
+	profile, err := cfg.Profile()
+	require.NoError(err)
+	st := testutil.NewSQLiteTestStore(t)
+	deps := localPersonProviderDeps(cfg, st, nil)
+
+	out, err := executePersonProviderCommand(t, deps, "consent", "--commitments")
+	require.Error(err)
+	assert.Contains(err.Error(), "--yes")
+	assert.Contains(out, profile.Fingerprint)
+	assert.Contains(out, "email they sent to you", "the disclosure covers mail you receive")
+	assert.Contains(out, "This grant covers reading promises only.")
+	assert.NotContains(out, personBriefProviderDisclosureLine)
+
+	out, err = executePersonProviderCommand(t, deps, "consent", "--commitments", "--yes")
+	require.NoError(err)
+	assert.Contains(out, "Commitment consent active.")
+	assert.NotContains(out, personBriefProviderDisclosureLine)
+
+	active, err := st.HasActivePersonCommitmentConsent(t.Context(), profile.Fingerprint)
+	require.NoError(err)
+	assert.True(active)
+
+	// The daemon can still run a policy that differs from the saved one.
+	running := cfg
+	running.Providers = maps.Clone(cfg.Providers)
+	mutateConfiguredPersonProvider(&running, func(provider *peoplesweep.ProviderConfig) {
+		provider.Model = "running-model"
+	})
+	runningProfile, err := running.Profile()
+	require.NoError(err)
+	_, err = st.EnsurePersonInferenceProfile(t.Context(), runningProfile)
+	require.NoError(err)
+	_, _, err = st.GrantPersonCommitmentConsent(t.Context(), runningProfile.Fingerprint, "owner")
+	require.NoError(err)
+	t.Setenv(runningPeopleProviderEnv, runningProfile.Fingerprint+" "+cfg.Provider.Name)
+
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--commitments")
+	require.NoError(err)
+	for _, fingerprint := range []string{profile.Fingerprint, runningProfile.Fingerprint} {
+		active, err = st.HasActivePersonCommitmentConsent(t.Context(), fingerprint)
+		require.NoError(err)
+		assert.False(active)
 	}
 }
 

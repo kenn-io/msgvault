@@ -652,7 +652,7 @@ type ListLoopsQuery struct {
 	// Cursor Continue from the next_cursor on the previous page
 	Cursor *string `json:"cursor,omitempty"`
 
-	// Limit Maximum loops to return
+	// Limit Maximum loops and commitments to return per collection
 	Limit *int64 `json:"limit,omitempty" validate:"omitempty,gte=1,lte=200"`
 }
 

@@ -486,6 +486,9 @@ func (a workerRepairAuthority) HasActivePersonInferenceConsent(context.Context, 
 func (workerRepairAuthority) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
 	return true, nil
 }
+func (workerRepairAuthority) RevokePersonCommitmentConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
 func (workerRepairAuthority) InvalidatePersonInferenceCheck(context.Context, string) (bool, error) {
 	return true, nil
 }

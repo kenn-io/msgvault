@@ -12,7 +12,7 @@ export type ListLoopsParams = {
    */
   cursor?: string;
   /**
-   * Maximum loops to return
+   * Maximum loops and commitments to return per collection
    * @minimum 1
    * @maximum 200
    */

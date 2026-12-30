@@ -4,10 +4,10 @@
   import { Button } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import { formatContactDate } from '../../directory/labels';
+  import { formatRelativeTime, formatShortDate } from '../../util/format';
   import { listLoops } from '../../api/generated/api/api';
-  import type { LoopBehindSource, LoopItem } from '../../api/generated/models';
+  import type { LoopBehindSource, LoopCommitment, LoopItem } from '../../api/generated/models';
   import { sourceDetails, sourceMailbox, sourceTypeLabel } from '../../sources/labels';
-  import { formatRelativeTime } from '../../util/format';
 
   // refreshKey changes when the person's identities change, so the list reloads.
   interface Props { client: APIClient; personID: number; refreshKey?: string }
@@ -15,6 +15,7 @@
   const limit = 200;
   let showAll = $state(false);
   let items = $state<LoopItem[]>([]);
+  let commitments = $state<LoopCommitment[]>([]);
   let loading = $state(true);
   type Action = 'check' | 'page';
   let pending = $state<Action>();
@@ -22,6 +23,7 @@
   let nextCursor = $state<string>();
   let failed = $state(false);
   let truncated = $state(false);
+  let commitmentsTruncated = $state(false);
   let coverageIncomplete = $state(false);
   let unreadable = $state(0);
   let behind = $state<LoopBehindSource[]>([]);
@@ -35,6 +37,8 @@
     const controller = new AbortController();
     loading = true;
     items = [];
+    commitments = [];
+    commitmentsTruncated = false;
     showAll = false;
     truncated = false;
     coverageIncomplete = false;
@@ -61,6 +65,11 @@
           if (controller.signal.aborted) return;
           if (!data) throw new Error('Open loops are unavailable.');
           const page = data.items ?? [];
+          // Promises come with the first page only.
+          if (!cursor) {
+            commitments = data.commitments ?? [];
+            commitmentsTruncated = Boolean(data.commitments_truncated);
+          }
           if (action === 'page' && data.coverage_incomplete && page.length === 0) {
             coverageIncomplete = true;
             retry = action;
@@ -106,6 +115,16 @@
     { kind: 'awaiting_reply', label: 'Waiting on them', items: shown.filter((loop) => loop.kind !== 'reply_owed') },
   ]);
 
+  // One message can hold several promises; each gets its own row.
+  const promises = $derived(
+    commitments.flatMap((message) => (message.promises ?? []).map((promise) => ({ ...promise, message }))),
+  );
+  const promiseGroups = $derived([
+    { direction: 'owed_by', label: 'Promises you made', items: promises.filter((item) => item.message.direction === 'owed_by') },
+    { direction: 'owed_to', label: 'Promises to you', items: promises.filter((item) => item.message.direction === 'owed_to') },
+  ]);
+  const openCount = $derived(items.length + promises.length);
+
   function ageLabel(since: string): string {
     const seconds = Math.max(0, (Date.now() - Date.parse(since)) / 1000);
     if (seconds >= 86400) return `${Math.floor(seconds / 86400)}d`;
@@ -122,12 +141,12 @@
 </script>
 
 <DetailSection title="Open loops">
-  {#snippet control()}{#if !loading && !failed && items.length > 0}<span class="muted">{items.length}{truncated ? '+' : ''} open</span>{/if}{/snippet}
+  {#snippet control()}{#if !loading && !failed && openCount > 0}<span class="muted">{openCount}{truncated || commitmentsTruncated ? '+' : ''} open</span>{/if}{/snippet}
   <div class="open-loops">
   {#if loading}<p class="muted" role="status">Loading…</p>
   {:else if failed}<InlineNotice message="Couldn't load open loops." />
-  {:else if items.length === 0 && coverageIncomplete}<p class="muted">No open loops found. Some messages haven't been checked yet.</p>
-  {:else if items.length === 0}<p class="muted">Nothing open with this person.</p>
+  {:else if openCount === 0 && coverageIncomplete}<p class="muted">No open loops found. Some messages haven't been checked yet.</p>
+  {:else if openCount === 0}<p class="muted">Nothing open with this person.</p>
   {:else}
     {#each groups as group (group.kind)}
       {#if group.items.length > 0}
@@ -152,6 +171,23 @@
           else loadMore('page');
         }} /></div>
     {/if}
+    {#each promiseGroups as group (group.direction)}
+      {#if group.items.length > 0}
+        <div class="group">
+          <h4>{group.label}</h4>
+          <ul>
+            {#each group.items as promise (`${promise.message.id}-${promise.start}`)}
+              <li>
+                <a href={`/messages/${promise.message.message_id}`} title={promise.quote}>{promise.quote}</a>
+                <span class="muted" title={`Made ${formatContactDate(promise.message.promised_at)}`}>
+                  {#if promise.due_on}due {formatShortDate(`${promise.due_on}T00:00:00`)}{:else}{ageLabel(promise.message.promised_at)}{/if}
+                </span>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+    {/each}
   {/if}
   {#if !loading && !failed && unreadable > 0}
     <p class="muted">

@@ -2028,10 +2028,12 @@ func cliRunPersonProviderFlags(operation string, args []string) (*pflag.FlagSet,
 		flags.Bool("yes", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
+		flags.Bool("commitments", false, "")
 	case "revoke":
 		flags.Bool("all", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
+		flags.Bool("commitments", false, "")
 		flags.String("if-fingerprint", "", "")
 		flags.String("fingerprint", "", "")
 	case "history":
@@ -2233,21 +2235,28 @@ func (s *Server) configuredPeopleProviderKeyEnv() string {
 }
 
 func (s *Server) currentPeopleSweepConfig() (peoplesweep.Config, bool) {
-	if s.cfg == nil {
+	cfg, ok := s.currentConfig()
+	if !ok {
 		return peoplesweep.Config{}, false
+	}
+	return cfg.People.Sweep, true
+}
+
+// currentConfig reads the config file as it is now, so an edit applies before
+// the daemon restarts.
+func (s *Server) currentConfig() (*config.Config, bool) {
+	if s.cfg == nil {
+		return nil, false
 	}
 	snapshot, err := config.ReadConfigFile(s.cfg.ConfigFilePath())
 	if err != nil {
-		return peoplesweep.Config{}, false
+		return nil, false
 	}
 	if !snapshot.Exists {
-		return s.cfg.People.Sweep, true
+		return s.cfg, true
 	}
 	loaded, err := config.LoadClientConfigFile(snapshot, s.cfg.HomeDir)
-	if err != nil {
-		return peoplesweep.Config{}, false
-	}
-	return loaded.People.Sweep, true
+	return loaded, err == nil
 }
 
 func (s *Server) cliDedupDeleteStore() (CLIDedupDeleteStore, *apiwire.HTTPError) {
