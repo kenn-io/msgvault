@@ -350,6 +350,52 @@ func TestRunServeFailsPendingImportFromPreviousDaemon(t *testing.T) {
 	}
 }
 
+func TestRunServeRollsBackStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(*config.Config)
+		want      string
+	}{
+		{"construct schedule", func(cfg *config.Config) {
+			cfg.EmailPush.IMAPSourceIDs = []int64{0}
+		}, "email_push.imap_source_ids"},
+		{"start webhooks after HTTP", func(cfg *config.Config) {
+			cfg.MetaWebhooks.ListenAddr = "invalid-address"
+		}, "listen for Meta webhooks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := lifecycleTestConfig(t.TempDir())
+			cfg.Server.APIPort = freeTCPPort(t)
+			cfg.Analytics.Engine = config.AnalyticsEngineSQL
+			tc.configure(cfg)
+			var db *sql.DB
+			prepare := prepareServeSchema
+			t.Cleanup(func() { prepareServeSchema = prepare })
+			prepareServeSchema = func(ctx context.Context, st *store.Store) (func(context.Context) error, error) {
+				db = st.DB()
+				return prepare(ctx, st)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
+			defer cancel()
+			cmd := &cobra.Command{Use: "serve"}
+			cmd.SetContext(testInvocationContext(ctx, cfg, invocationOptions{}))
+			require.ErrorContains(t, runServe(cmd, nil), tc.want)
+			require.NotNil(t, db)
+			require.ErrorContains(t, db.PingContext(t.Context()), "database is closed")
+			assert.Nil(t, daemonCacheRefresher)
+			records, err := daemonRuntimeStore(cfg.Data.DataDir).List()
+			require.NoError(t, err)
+			assert.Empty(t, records)
+			owner, err := acquireServeLocks(t.Context(), cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, owner.Close()) })
+			ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(cfg.Server.BindAddr, strconv.Itoa(cfg.Server.APIPort)))
+			require.NoError(t, err)
+			assert.NoError(t, ln.Close())
+		})
+	}
+}
+
 func TestRunServeImmediateCancellationWaitsForAPIStart(t *testing.T) {
 	cfg := testConfigValue()
 

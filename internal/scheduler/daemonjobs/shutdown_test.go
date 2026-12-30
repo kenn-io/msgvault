@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/scheduler"
 )
 
 type recordingServeAPIServer struct {
@@ -71,6 +73,29 @@ func TestShutdownServeRuntimeDrainsGateAroundHTTPAndScheduler(t *testing.T) {
 		"api-shutdown",
 		"gate-wait",
 	}, events, "shutdown order")
+}
+
+func TestShutdownReportsUndrainedMediaJobWithIdleGate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := api.NewSerialOperationGate()
+		primary, media := New(nil, slog.New(slog.DiscardHandler), nil, gate, nil)
+		started, release := make(chan struct{}), make(chan struct{})
+		defer close(release)
+		require.NoError(t, media.AddJob(scheduler.Job{
+			Name: MediaSubmitJob, Schedule: beeperMediaSubmitCron,
+			Run: func(context.Context) error {
+				close(started)
+				<-release
+				return nil
+			},
+		}))
+		_, err := media.StartJob(MediaSubmitJob, false)
+		require.NoError(t, err)
+		<-started
+
+		err = Shutdown(t.Context(), io.Discard, nil, Group{primary, media}, gate, false)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }
 
 type funcServeAPIServer func(context.Context) error

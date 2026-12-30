@@ -11,15 +11,12 @@ import (
 	"log/slog"
 	"maps"
 	"net"
-	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	stdsync "sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"go.kenn.io/msgvault/internal/api/idletrack"
@@ -34,7 +31,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/lifecycle"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/directory"
@@ -90,7 +87,7 @@ import (
 	"go.kenn.io/msgvault/internal/teams"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/twilio"
-	"go.kenn.io/msgvault/internal/vector/visual"
+	"go.uber.org/fx"
 	"golang.org/x/oauth2"
 )
 
@@ -225,39 +222,63 @@ func runServe(cmd *cobra.Command, args []string) error {
 			"hint", "Add accounts to config.toml or upload tokens via API first")
 	}
 
+	ctx, cancel := context.WithCancel(cmd.Context())
+	defer cancel()
+	err := lifecycle.OneShot(ctx, waitForDaemon,
+		fx.StopTimeout(serveOperationDrainTimeout),
+		fx.Supply(cmd, state, cancel),
+		fx.Provide(
+			func() context.Context { return ctx },
+			func() *idletrack.Tracker { return newDaemonIdleTracker(cfg, cancel, logger) },
+			api.NewSerialOperationGate, newServeReporter, openServeEndpoint, openServeArchive,
+			newServeAttachments, newServeAnalytics, newServeSchedule, newServeRuntime,
+		),
+	)
+	// Cancellation during the listener readiness barrier is a normal stop.
+	if err == context.Canceled && ctx.Err() != nil { //nolint:errorlint // A wrapped or joined cancellation can include a cleanup failure.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	return nil
+}
+
+type serveEndpoint struct {
+	*serveOwnership
+
+	listener net.Listener
+	host     string
+	port     int
+}
+
+func openServeEndpoint(ctx context.Context, lc fx.Lifecycle, state *invocation) (*serveEndpoint, error) {
+	cfg, logger := state.cfg, state.logger
 	bindAddr := cfg.Server.BindAddr
 	if bindAddr == "" {
 		bindAddr = defaultDaemonBindAddr
 	}
 	// Only the owner may replace a busy saved port. Release the listener first.
-	ownership, err := acquireServeLocks(cmd.Context(), cfg)
+	ownership, err := acquireServeLocks(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("claim daemon ownership: %w", err)
+		return nil, fmt.Errorf("claim daemon ownership: %w", err)
 	}
-	defer func() {
-		if err := ownership.Close(); err != nil {
-			logger.Warn("release daemon ownership failed", "error", err)
-		}
-	}()
-	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, cfg.Server.APIPort, cfg.Data.DataDir)
+	lc.Append(fx.StopHook(ownership.Close))
+	apiListener, err := listenServeAPI(ctx, bindAddr, cfg.Server.APIPort, cfg.Data.DataDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	logger.Info("Server listener bound", "address", apiListener.Addr().String(), "bind_source", cfg.BindAddressSource())
-	listenerReserved := true
-	defer func() {
-		if listenerReserved {
-			_ = apiListener.Close()
-		}
-	}()
+	// HTTP also closes the listener when it serves successfully.
+	lc.Append(fx.StopHook(func() { _ = apiListener.Close() }))
 
 	boundPort, err := listenerPort(apiListener)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if err := ownership.publishRuntime(cfg, bindAddr, boundPort, Version); err != nil {
-		return err
+		return nil, err
 	}
 	if !cfg.Server.HasCredentialSource() && !cfg.Server.AllowInsecure && cfg.Server.AuthenticationKey() != "" {
 		logger.Info("Server API credential is persisted", "path", cfg.ServerKeyFilePath())
@@ -265,207 +286,209 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if cfg.Server.AuthenticationKey() != "" && len(cfg.Server.AuthenticationKey()) < 16 {
 		logger.Warn("api_key is very short — use a randomly generated key of at least 32 characters")
 	}
-	heartbeatCtx, stopHeartbeat := context.WithCancel(cmd.Context())
+	// The published record needs a heartbeat while later constructors
+	// migrate the archive, before any start hook can run.
+	heartbeatCtx, stopHeartbeat := context.WithCancel(ctx)
 	heartbeatDone := make(chan struct{})
 	go func() {
 		defer close(heartbeatDone)
 		runtimeRecordHeartbeat(heartbeatCtx, ownership, daemonRuntimeHeartbeatInterval)
 	}()
-	defer func() {
+	lc.Append(fx.StopHook(func() {
 		stopHeartbeat()
 		<-heartbeatDone
-	}()
-	telemetryReporter := telemetry.NewReporterOrDisabled(telemetry.Options{
-		DataDir: cfg.Data.DataDir, Version: Version, Commit: Commit,
+	}))
+	return &serveEndpoint{serveOwnership: ownership, listener: apiListener, host: bindAddr, port: boundPort}, nil
+}
+
+func (e *serveEndpoint) phase(logger *slog.Logger, phase string) {
+	if err := e.SetStartupPhase(phase); err != nil {
+		logger.Warn("update daemon startup phase failed", "error", err)
+	}
+}
+
+func newServeReporter(lc fx.Lifecycle, state *invocation) *posthog.Reporter {
+	reporter := telemetry.NewReporterOrDisabled(telemetry.Options{
+		DataDir: state.cfg.Data.DataDir, Version: Version, Commit: Commit,
 	})
-	defer func() {
-		_ = telemetryReporter.Close()
-	}()
-	setStartupPhase := func(phase string) {
-		if err := ownership.SetStartupPhase(phase); err != nil {
-			logger.Warn("update daemon startup phase failed", "error", err)
-		}
-	}
+	lc.Append(fx.StopHook(reporter.Close))
+	return reporter
+}
 
-	// Open database
-	dbPath := cfg.DatabaseDSN()
-	setStartupPhase("opening archive database")
+type serveArchive struct {
+	store                         *store.Store
+	finishUpgrade                 func(context.Context) error
+	upgradePending, upgradeFailed atomic.Bool
+	upgradeReady, policyReady     chan struct{}
+
+	// A failed drain must not close resources under outstanding work.
+	retain        bool
+	analyticsInit *daemonanalytics.Handle
+	vectorInit    *vectorInitHandle
+}
+
+func openServeArchive(ctx context.Context, lc fx.Lifecycle, state *invocation, endpoint *serveEndpoint) (*serveArchive, error) {
+	cfg, logger := state.cfg, state.logger
+	endpoint.phase(logger, "opening archive database")
 	logger.Info("daemon startup step", "step", "open_archive_database", "database", cfg.DatabaseLabel())
-	s, err := store.Open(dbPath)
+	s, err := store.Open(cfg.DatabaseDSN())
 	if err != nil {
-		return fmt.Errorf("open database: %w", err)
+		return nil, fmt.Errorf("open database: %w", err)
 	}
-	var analyticsInit *daemonanalytics.Handle
-	var vectorInit *vectorInitHandle
-	var mcpInitDone <-chan struct{}
-	var cardDAVReconcileDone <-chan struct{}
-	var policyDone <-chan struct{}
-	resourceCleanupSafe := true
-	defer func() {
-		if !resourceCleanupSafe {
+	a := &serveArchive{store: s, upgradeReady: make(chan struct{}), policyReady: make(chan struct{})}
+	lc.Append(fx.StopHook(func() error {
+		if a.retain {
 			logger.Warn("archive database cleanup skipped", "error", "daemon shutdown did not complete safely")
-			return
+			return nil
 		}
-		if err := closeDaemonStoreAfterInitializers(s, analyticsInit.Done(), vectorInit); err != nil {
-			logger.Warn("archive database cleanup skipped", "error", err)
-		}
-	}()
+		return closeDaemonStoreAfterInitializers(s, a.analyticsInit.Done(), a.vectorInit)
+	}))
 	logger.Info("daemon startup step complete", "step", "open_archive_database")
-
-	setStartupPhase("migrating archive schema")
+	endpoint.phase(logger, "migrating archive schema")
 	logger.Info("daemon startup step", "step", "init_archive_schema")
-	// Under the signal-cancelled root context, not a background one: on an
-	// existing archive this step runs a one-time full-table backfill that can
-	// take hours, and it runs before the port is bound. With a background
-	// context SIGINT and SIGTERM reach the process and nothing happens — the
-	// backfill and its open transaction carry on, and the operator's only
-	// remaining move is SIGKILL on a writing process. Cancelling here stops it
-	// at the next batch boundary, keeps every batch already committed, and
-	// leaves the migration unmarked so the next start resumes.
-	finishUpgrade, err := prepareServeSchema(cmd.Context(), s)
+	// Migration may backfill an entire archive. Keep the signal-cancelled
+	// context so interrupted batches resume at the next startup.
+	finishUpgrade, err := prepareServeSchema(ctx, s)
 	if err != nil {
-		return fmt.Errorf("init schema: %w", err)
+		return nil, fmt.Errorf("init schema: %w", err)
 	}
-	if err := carryStartupPersonConsent(cmd.Context(), s, cfg.Vector); err != nil {
-		return fmt.Errorf("carry people search consent: %w", err)
+	if err := carryStartupPersonConsent(ctx, s, cfg.Vector); err != nil {
+		return nil, fmt.Errorf("carry people search consent: %w", err)
 	}
-	failedUnfinishedImports, err := s.FailUnfinishedSyncOperationsContext(cmd.Context())
+	failedUnfinishedImports, err := s.FailUnfinishedSyncOperationsContext(ctx)
 	if err != nil {
-		return fmt.Errorf("recover unfinished historical imports: %w", err)
+		return nil, fmt.Errorf("recover unfinished historical imports: %w", err)
 	}
 	if failedUnfinishedImports > 0 {
 		logger.Warn("marked historical imports abandoned by the previous daemon as failed",
 			"count", failedUnfinishedImports)
 	}
 	logger.Info("daemon startup step complete", "step", "init_archive_schema")
-	if err := recoverNativeOperationRunsAtStartup(cmd.Context(), s, logger); err != nil {
-		return err
-	}
-	if cfg == nil {
-		return errors.New("conversation policy configuration is unavailable")
+	if err := recoverNativeOperationRunsAtStartup(ctx, s, logger); err != nil {
+		return nil, err
 	}
 	if err := cfg.ConversationPolicySettings().Validate(); err != nil {
-		return fmt.Errorf("configure conversation policy: %w", err)
+		return nil, fmt.Errorf("configure conversation policy: %w", err)
 	}
-	// Legacy [identity] migration is deferred to the first scheduled sync's
-	// runPostSourceCreateMigrations call, which fires AFTER that sync's
-	// ConfirmDefaultIdentity. Calling the migration here would race
-	// ConfirmDefaultIdentity for upgraded DBs with sources + a legacy
-	// [identity] block — same ordering hole the ingest commands already
-	// close by routing the legacy migration exclusively post-source-create.
 
-	// Set up cancellable context early so vector-backend initialization
-	// (which may open files and run migrations) respects Ctrl+C.
-	ctx, cancel := context.WithCancel(cmd.Context())
-	defer cancel()
-	idleTracker := newDaemonIdleTracker(cfg, cancel, logger)
-	operationGate := api.NewSerialOperationGate()
-	analyticsInitGate := api.NewSerialOperationGate()
-	var upgradePending, upgradeFailed atomic.Bool
-	var upgradeRelease func()
-	upgradeReady := make(chan struct{})
-	policyReady := make(chan struct{})
-	if finishUpgrade != nil {
-		upgradePending.Store(true)
-	} else {
-		close(upgradeReady)
+	a.finishUpgrade = finishUpgrade
+	a.upgradePending.Store(finishUpgrade != nil)
+	if finishUpgrade == nil {
+		close(a.upgradeReady)
 	}
-	// Closed on shutdown so cached pack readers don't hold attachment pack
-	// files open past the daemon's lifetime (blocks deletion on Windows).
-	attachmentMaint, err := attachmentjobs.New(
-		s, cfg.AttachmentsDir(), logger, !cfg.Data.LooseAttachments,
-	)
+	return a, nil
+}
+
+func newServeAttachments(lc fx.Lifecycle, state *invocation, a *serveArchive) (*attachmentjobs.Maintenance, error) {
+	cfg := state.cfg
+	maintenance, err := attachmentjobs.New(a.store, cfg.AttachmentsDir(), state.logger, !cfg.Data.LooseAttachments)
 	if err != nil {
-		return fmt.Errorf("open attachment maintenance: %w", err)
+		return nil, fmt.Errorf("open attachment maintenance: %w", err)
 	}
-	defer func() {
-		if resourceCleanupSafe {
-			_ = attachmentMaint.Close()
+	// Cached pack readers must release their files on Windows.
+	lc.Append(fx.StopHook(func() error {
+		if a.retain {
+			return nil
 		}
-	}()
-	var initialAnalyticsEngine query.Engine
-	analyticsServerStarted := false
-	defer func() {
-		if resourceCleanupSafe && !analyticsServerStarted && initialAnalyticsEngine != nil {
-			_ = initialAnalyticsEngine.Close()
-		}
-	}()
-	// Due analytics cache rebuilds run here, off the scheduled job that asked
-	// for them, so a sync never holds the operation gate for a cache build.
-	cacheRefresher := newBackgroundCacheRefresher(ctx, nil, afterArchiveUpgrade{ready: policyReady, work: idleTracker})
-	daemonCacheRefresher = cacheRefresher
-	defer func() { daemonCacheRefresher = nil }()
-	cacheRefresherShutdown := false
-	defer func() {
-		if cacheRefresherShutdown {
-			return
-		}
-		if err := shutdownBackgroundCacheRefresher(cacheRefresher); err != nil {
-			resourceCleanupSafe = false
-			return
-		}
-		cacheRefresherShutdown = true
-	}()
-	defer func() {
-		if policyDone == nil {
-			return
-		}
-		cancel()
-		select {
-		case <-policyDone:
-		case <-time.After(daemonjobs.APIShutdownTimeout):
-			resourceCleanupSafe = false
-			logger.Warn("conversation policy refresh did not stop; retaining archive resources")
-		}
-	}()
-	blobStore := attachmentMaint.Blob
+		return maintenance.Close()
+	}))
+	return maintenance, nil
+}
 
+type serveAnalytics struct {
+	startup   daemonanalytics.Startup
+	intent    daemonanalytics.Intent
+	engine    query.Engine
+	mode      string
+	async     bool
+	ready     chan struct{}
+	gate      *api.SerialOperationGate
+	refresher *backgroundCacheRefresher
+	jobs      *daemonanalytics.Jobs
+	server    *api.Server
+}
+
+func newServeAnalytics(ctx context.Context, lc fx.Lifecycle, state *invocation, endpoint *serveEndpoint,
+	a *serveArchive, idle *idletrack.Tracker) (*serveAnalytics, error) {
+	cfg, logger, s := state.cfg, state.logger, a.store
+	// Rebuild outside scheduled jobs so a sync never holds the operation
+	// gate for a cache build.
+	refresher := newBackgroundCacheRefresher(ctx, nil, afterArchiveUpgrade{ready: a.policyReady, work: idle})
+	daemonCacheRefresher = refresher
+	analytics := &serveAnalytics{
+		refresher: refresher, ready: make(chan struct{}), gate: api.NewSerialOperationGate(),
+		startup: analyticsStartup(ctx),
+	}
+	lc.Append(fx.StopHook(func(ctx context.Context) error {
+		daemonCacheRefresher = nil
+		if err := refresher.Shutdown(ctx); err != nil {
+			a.retain = true
+			return fmt.Errorf("stop analytics cache refresh: %w", err)
+		}
+		if a.retain {
+			return nil
+		}
+		if analytics.server != nil {
+			return daemonanalytics.CloseEngines(analytics.server, analytics.engine, a.analyticsInit)
+		}
+		if analytics.engine != nil {
+			return analytics.engine.Close()
+		}
+		return nil
+	}))
 	// Vector misconfiguration still fails startup fast; the expensive
 	// backend open/migrate/backfill runs in the background after the API
 	// server is listening (startVectorInit below), so the TUI and other
 	// clients are not blocked by vector maintenance.
-	if err := precheckVectorFeatures(dbPath, cfg); err != nil {
-		return fmt.Errorf("vector features: %w", err)
+	if err := precheckVectorFeatures(cfg.DatabaseDSN(), cfg); err != nil {
+		return nil, fmt.Errorf("vector features: %w", err)
 	}
 	if !cfg.Vector.AnyLaneEnabled() {
 		logger.Info("daemon startup step", "step", "skip_vector_backend", "enabled", false)
 	}
 
-	setStartupPhase("building analytics cache")
+	endpoint.phase(logger, "building analytics cache")
 	logger.Info("daemon startup step", "step", "init_analytics_engine")
-	startupCacheIntent, err := startupCacheBuildIntentFromEnv()
+	intent, err := startupCacheBuildIntentFromEnv()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	startup := analyticsStartup(ctx)
-	engine, analyticsMode, cacheOutcome, analyticsAsync, engineErr := startup.Prepare(
-		ctx, cfg, s, startupCacheIntent,
-	)
-	if startupCacheIntent != daemonanalytics.IntentNone && !analyticsAsync {
-		if outcomeErr := ownership.SetStartupCacheBuildOutcome(cacheOutcome); outcomeErr != nil {
-			if engine != nil {
-				_ = engine.Close()
-			}
-			return outcomeErr
+	analytics.intent = intent
+	var outcome daemonanalytics.Outcome
+	analytics.engine, analytics.mode, outcome, analytics.async, err = analytics.startup.Prepare(ctx, cfg, s, intent)
+	if intent != daemonanalytics.IntentNone && !analytics.async {
+		if outcomeErr := endpoint.SetStartupCacheBuildOutcome(outcome); outcomeErr != nil {
+			return nil, outcomeErr
 		}
 	}
-	if engineErr != nil {
-		if engine != nil {
-			_ = engine.Close()
-		}
-		return engineErr
+	if err != nil {
+		return nil, err
 	}
-	engine, analyticsMode, engineErr = daemonanalytics.PrepareUpgradeSQLReader(cfg, s, engine, analyticsMode, finishUpgrade != nil)
-	if engineErr != nil {
-		return engineErr
+	analytics.engine, analytics.mode, err = daemonanalytics.PrepareUpgradeSQLReader(cfg, s, analytics.engine, analytics.mode, a.finishUpgrade != nil)
+	if err != nil {
+		return nil, err
 	}
-	initialAnalyticsEngine = engine
-	if !analyticsAsync {
+	if !analytics.async {
 		logger.Info("daemon startup step complete", "step", "init_analytics_engine")
 	}
+	analytics.jobs = daemonanalytics.NewJobs(ctx, idle, logger, runCacheRefresh)
+	return analytics, nil
+}
 
-	getOAuthMgr := oauthManagerCache(invocationFromCommand(cmd))
+type serveSchedule struct {
+	primary, media   *scheduler.Scheduler
+	cardDAV          *api.CardDAVController
+	getOAuthMgr      func(context.Context, string) (*oauth.Manager, error)
+	count            int
+	beeperRegistered bool
+	startEmailPush   func() *pushsync.Runtime
+}
 
+func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, attachmentMaint *attachmentjobs.Maintenance,
+	idleTracker *idletrack.Tracker, operationGate *api.SerialOperationGate, telemetryReporter *posthog.Reporter) (*serveSchedule, error) {
+	cfg, logger, s := state.cfg, state.logger, a.store
+	blobStore := attachmentMaint.Blob
+	getOAuthMgr := oauthManagerCache(state)
 	// Create sync function for the scheduler. Under scan-and-fill the
 	// Syncer no longer needs an enqueuer — newly-ingested messages get
 	// embed_gen = NULL by column default and the embed worker (registered
@@ -484,30 +507,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// Create and configure scheduler
 	state.syncFailures = &telemetry.SyncFailures{Capture: telemetryReporter.Capture}
 	state.syncAttempts = syncattempt.New(ctx, s, cfg, logger)
-	// The monitor loads its baseline in the background, so a long sync
-	// history never holds up the listener. Stop it before the store closes.
-	syncAlertsCtx, stopSyncAlerts := context.WithCancel(ctx)
-	syncAlertsDone := make(chan struct{})
-	go func() {
-		defer close(syncAlertsDone)
-		state.syncAttempts.Monitor.Run(syncAlertsCtx, syncattempt.RefreshInterval)
-	}()
-	defer func() {
-		stopSyncAlerts()
-		<-syncAlertsDone
-	}()
-	if !s.IsPostgreSQL() {
-		walWatcherCtx, stopWALWatcher := context.WithCancel(ctx)
-		walWatcherDone := make(chan struct{})
-		go func() {
-			defer close(walWatcherDone)
-			runSQLiteWALWatcher(walWatcherCtx, s, operationGate, sqliteWALCheckInterval)
-		}()
-		defer func() {
-			stopWALWatcher()
-			<-walWatcherDone
-		}()
-	}
 	var mediaSched *scheduler.Scheduler
 	sched, mediaSched = daemonjobs.New(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
 	sched.WithRunWrapper(state.syncAttempts.Wrap)
@@ -516,10 +515,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 	})
 	cardDAVController, err := api.NewCardDAVController(cfg, s, logger)
 	if err != nil {
-		return fmt.Errorf("configure CardDAV: %w", err)
+		return nil, fmt.Errorf("configure CardDAV: %w", err)
 	}
 	cardDAVController.SetConnectionScheduleReconciler(func(name string, cardDAVConfig config.CardDAVConfig, service api.CardDAVOperations) error {
-		return reconcileCardDAVSchedulerJob(sched, cardDAVConfig, service, logger, name, state, upgradePending.Load)
+		return reconcileCardDAVSchedulerJob(sched, cardDAVConfig, service, logger, name, state, a.upgradePending.Load)
 	})
 
 	// Add all scheduled accounts
@@ -635,23 +634,23 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if err := attachmentjobs.RegisterDaily(sched, attachmentMaint); err != nil {
-		return fmt.Errorf("schedule attachment maintenance: %w", err)
+		return nil, fmt.Errorf("schedule attachment maintenance: %w", err)
 	}
 	if err := attachmentjobs.RegisterPack(sched, attachmentMaint); err != nil {
-		return fmt.Errorf("schedule attachment packing: %w", err)
+		return nil, fmt.Errorf("schedule attachment packing: %w", err)
 	}
 	if err := registerSQLiteMaintenanceJob(sched, s); err != nil {
-		return fmt.Errorf("schedule SQLite maintenance: %w", err)
+		return nil, fmt.Errorf("schedule SQLite maintenance: %w", err)
 	}
 	if err := daemonjobs.RegisterFilenameDiscovery(sched, s); err != nil {
-		return fmt.Errorf("schedule filename discovery: %w", err)
+		return nil, fmt.Errorf("schedule filename discovery: %w", err)
 	}
 	if err := registerEmailTextRepairJob(sched, s, state); err != nil {
-		return fmt.Errorf("schedule email text repair: %w", err)
+		return nil, fmt.Errorf("schedule email text repair: %w", err)
 	}
 	if cfg.Server.AgentAccess {
 		if err := registerMessageCodeCheckJob(sched, s, messageCodeCheckBatchSize); err != nil {
-			return fmt.Errorf("schedule sign-in code checks: %w", err)
+			return nil, fmt.Errorf("schedule sign-in code checks: %w", err)
 		}
 	}
 	if err := daemonjobs.ConfigureStoredMedia(ctx, mediaSched, operationGate, s, blobStore,
@@ -663,17 +662,17 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	if err := registerActivityProjectionJob(
 		sched, s, cfg.Activity, logger); err != nil {
-		return fmt.Errorf("schedule activity projection: %w", err)
+		return nil, fmt.Errorf("schedule activity projection: %w", err)
 	}
 	if cfg.People.Sweep.Enabled {
 		if err := cfg.People.Sweep.Validate(); err != nil {
-			return fmt.Errorf("validate people sweep: %w", err)
+			return nil, fmt.Errorf("validate people sweep: %w", err)
 		}
 	}
 	if err := addPeopleSweepJob(
 		sched, cfg.People.Sweep, newPeopleSweepScheduledRun(cfg, s),
 	); err != nil {
-		return fmt.Errorf("schedule people sweep: %w", err)
+		return nil, fmt.Errorf("schedule people sweep: %w", err)
 	}
 	if err := enrichmentjob.Register(
 		ctx, sched, s, cfg.People.Enrichment, enrichmentjob.CredentialsForConfig(cfg),
@@ -1156,37 +1155,39 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
-	// Setup above takes the gate for index-independent writes; finish it before
-	// holding the gate for the upgrade, schedulers, and listener.
-	if finishUpgrade != nil {
-		var ok bool
-		upgradeRelease, ok = operationGate.BeginLabeledWorkContext(ctx, "archive upgrade")
-		if !ok {
-			return ctx.Err()
-		}
-		upgradeRelease = stdsync.OnceFunc(upgradeRelease)
-		defer upgradeRelease()
-	}
-
-	// Start the schedulers
-	startSyncScheduler(sched, logger)
-	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, beeperWakeupWindow, logger)
-	defer beeperEvents.Stop()
-	startSQLiteMaintenanceJob(sched, s, logger)
-	mediaSched.Start()
-
-	// Email listeners own separate read-only sessions; provider hints only
-	// enter the existing scheduled ingestion gate.
-	emailPush, err := startEmailPush(ctx, cfg, s, sched, state, attachmentMaint, getOAuthMgr)
+	startEmailPush, err := prepareEmailPush(ctx, cfg, s, sched, state, attachmentMaint, getOAuthMgr)
 	if err != nil {
-		<-daemonjobs.Group{sched, mediaSched}.Stop().Done()
-		return fmt.Errorf("configure email push: %w", err)
+		return nil, fmt.Errorf("configure email push: %w", err)
 	}
-	defer emailPush.Stop()
+	return &serveSchedule{
+		primary: sched, media: mediaSched, cardDAV: cardDAVController, getOAuthMgr: getOAuthMgr,
+		count: count, beeperRegistered: beeperJobRegistered, startEmailPush: startEmailPush,
+	}, nil
+}
 
+type serveInputs struct {
+	fx.In
+
+	Command     *cobra.Command
+	State       *invocation
+	Endpoint    *serveEndpoint
+	Archive     *serveArchive
+	Attachments *attachmentjobs.Maintenance
+	Analytics   *serveAnalytics
+	Schedule    *serveSchedule
+	Gate        *api.SerialOperationGate
+	Idle        *idletrack.Tracker
+	Reporter    *posthog.Reporter
+	Cancel      context.CancelFunc
+}
+
+func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs) *serveRuntime {
+	cmd, state, ownership := in.Command, in.State, in.Endpoint
+	cfg, logger, s := state.cfg, state.logger, in.Archive.store
+	operationGate, idleTracker, telemetryReporter := in.Gate, in.Idle, in.Reporter
+	sched, mediaSched := in.Schedule.primary, in.Schedule.media
+	attachmentMaint, blobStore := in.Attachments, in.Attachments.Blob
+	cacheJobs := in.Analytics.jobs
 	// Create adapters for the API interfaces
 	refreshCacheAfterWrite := func(_ context.Context, label string) error {
 		// The write is already durable. Keep the refresh independent of the
@@ -1209,7 +1210,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 		},
 		RefreshCache: refreshAfterImport,
 	}).WithLogger(logger)
-	cacheJobs := daemonanalytics.NewJobs(ctx, idleTracker, logger, runCacheRefresh)
 	storeAdapter := &storeAPIAdapter{
 		store:                  s,
 		operationGate:          operationGate,
@@ -1241,14 +1241,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 		logger.Warn("Attachment mirror status unavailable", "error", err)
 	}
 
-	// Create and start API server
+	// Build the server with the same operation gate and schedulers as background work.
 	var apiServer *api.Server
 	apiOpts := api.ServerOptions{
 		Config:               cfg,
 		Store:                storeAdapter,
 		SavedViewStore:       s,
 		PeopleInferenceStore: s,
-		Engine:               engine,
+		Engine:               in.Analytics.engine,
 		SQLQueryRunner: func(requestCtx context.Context, sql string, fresh bool) (*query.QueryResult, *api.CacheBuildAccepted, error) {
 			if apiServer == nil {
 				return nil, nil, errors.New("daemon API server unavailable")
@@ -1260,9 +1260,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 		},
 		CacheBuildStatusReader: cacheJobs.Status,
 		TelegramChats:          newTelegramChats(s, cfg.TokensDir(), daemonTelegramDialogsLister),
-		BackupQuiesce:          daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir(), analyticsInitGate),
+		BackupQuiesce:          daemonBackupQuiesce(in.Analytics.refresher, cacheJobs, cfg.AnalyticsDir(), in.Analytics.gate),
 		ShutdownToken:          ownership.shutdownToken,
-		ShutdownFunc:           cancel,
+		ShutdownFunc:           in.Cancel,
 		RestartFunc: func(ctx context.Context) error {
 			fresh, err := config.LoadWithOverrides(state.options.cfgFile, state.options.homeDir, serveRuntimeOverrides(cmd))
 			if err != nil {
@@ -1297,25 +1297,25 @@ func runServe(cmd *cobra.Command, args []string) error {
 					}
 				}
 			}
-			if err := validateRestartListener(fresh, cfg, bindAddr, boundPort); err != nil {
+			if err := validateRestartListener(fresh, cfg, ownership.host, ownership.port); err != nil {
 				return err
 			}
 			if err := precheckVectorFeatures(fresh.DatabaseDSN(), fresh); err != nil {
 				return err
 			}
-			return recordRestart(ctx, state, fresh, boundPort)
+			return recordRestart(ctx, state, fresh, ownership.port)
 		},
 		Scheduler:                     schedAdapter,
-		CardDAV:                       cardDAVController,
+		CardDAV:                       in.Schedule.cardDAV,
 		Logger:                        logger,
 		DaemonVersion:                 Version,
-		AnalyticsMode:                 analyticsMode,
-		AnalyticsInitializationActive: analyticsAsync,
-		AnalyticsRefreshPending:       cacheRefresher.Outstanding,
+		AnalyticsMode:                 in.Analytics.mode,
+		AnalyticsInitializationActive: in.Analytics.async,
+		AnalyticsRefreshPending:       in.Analytics.refresher.Outstanding,
 		IdleTracker:                   idleTracker,
 		OperationGate:                 operationGate,
-		ArchiveUpgradePending:         upgradePending.Load,
-		ArchiveUpgradeFailed:          upgradeFailed.Load,
+		ArchiveUpgradePending:         in.Archive.upgradePending.Load,
+		ArchiveUpgradeFailed:          in.Archive.upgradeFailed.Load,
 		OperationHistoryReader:        storeAdapter,
 		BlobStore:                     blobStore,
 		TelemetryCapture:              telemetry.CaptureHandler(telemetryReporter, cfg.Data.DataDir),
@@ -1326,7 +1326,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	apiOpts.GmailProfileAddress = func(ctx context.Context, source *store.Source) (string, error) {
 		client, serviceAccount, err := newDaemonGmailClient(
-			ctx, source.Identifier, source, getOAuthMgr, state, oauth.Scopes,
+			ctx, source.Identifier, source, in.Schedule.getOAuthMgr, state, oauth.Scopes,
 		)
 		if err != nil {
 			return "", err
@@ -1357,22 +1357,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 	apiServer = api.NewServerWithOptions(apiOpts)
-	if finishUpgrade != nil {
-		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, s.SchemaWriteReady, operationGate, upgradeRelease, idleTracker, &upgradePending, &upgradeFailed, upgradeReady, logger)
-		defer func() {
-			cancel()
-			select {
-			case <-upgradeDone:
-			case <-time.After(serveOperationDrainTimeout):
-				resourceCleanupSafe = false
-				logger.Warn("archive upgrade did not stop before shutdown")
-			}
-		}()
-	}
-	analyticsReady := make(chan struct{})
-	storeAdapter.activateAnalyticsCache = daemonanalytics.CacheActivator(cfg, s, apiServer, analyticsReady, policyReady, &analyticsInit)
+	in.Analytics.server = apiServer
 
-	apiServer.StartAccountAttributionRecovery()
+	storeAdapter.activateAnalyticsCache = daemonanalytics.CacheActivator(cfg, s, apiServer, in.Analytics.ready, in.Archive.policyReady, &in.Archive.analyticsInit)
 	if cfg.People.Sweep.Enabled {
 		// The daemon owns the people sweep worker, so it owns manual brief
 		// generation: POST /api/v1/people/{id}/brief/generate reports
@@ -1380,261 +1367,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 		apiServer.SetPersonBriefGenerator(newPersonBriefManualRun(cfg, s))
 	}
 
-	// Start API server in goroutine
-	apiAddr := apiListener.Addr().String()
-	setStartupPhase("")
-	logger.Info("daemon startup step", "step", "start_api_server", "bind", apiAddr)
-	serverErr := make(chan error, 1)
-	go func() {
-		if err := startServeAPIServer(apiServer, apiListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErr <- err
-		}
-	}()
-	var serverStartupErr error
-	var metaWebhooks *metaWebhookRuntime
-	startErr := apiServer.WaitStarted(ctx)
-	if startErr != nil {
-		if ctx.Err() == nil {
-			serverStartupErr = startErr
-		}
-		// A cancelled context may win the readiness wait before the listener
-		// goroutine gets scheduled. Wait for its startup barrier to settle before
-		// shutdown or deferred cleanup can release resources used by startup.
-		if barrierErr := apiServer.WaitStarted(context.Background()); barrierErr != nil && serverStartupErr == nil {
-			serverStartupErr = barrierErr
-		} else if barrierErr == nil {
-			listenerReserved = false
-			resourceCleanupSafe = false
-		}
-		cancel()
-		close(analyticsReady)
-	} else {
-		listenerReserved = false
-		analyticsServerStarted = true
-		resourceCleanupSafe = false
-		var webhookErr error
-		metaWebhooks, webhookErr = startMetaWebhooks(ctx, cfg, s, idleTracker, daemonjobs.Combine(idleTracker, daemonjobs.Label(operationGate, "a Meta webhook delivery")))
-		if webhookErr != nil {
-			logger.Error("Meta webhook receiver failed to start", "error", webhookErr)
-			serverStartupErr = webhookErr
-			cancel()
-		}
-		policyCh := make(chan struct{})
-		policyDone = policyCh
-		go func() {
-			defer close(policyCh)
-			lastPolicyRevision, revErr := s.ConversationPolicyRevision(ctx)
-			havePolicyRevision := revErr == nil
-			if revErr != nil && ctx.Err() == nil {
-				logger.Warn("read initial conversation policy revision failed", "error", revErr)
-			}
-			runConversationPolicyBackground(ctx, s, cfg, idleTracker, upgradeReady, policyReady, currentConversationPolicySettingsSource(state), nil, func(err error) {
-				if err != nil && ctx.Err() == nil {
-					logger.Warn("conversation policy refresh failed; retrying in 1 minute", "error", err)
-				}
-				// Existing cache admission rejects stale revisions while this rebuild runs.
-				if ctx.Err() == nil {
-					revision, readErr := s.ConversationPolicyRevision(ctx)
-					if readErr == nil {
-						if havePolicyRevision && revision != lastPolicyRevision && cfg.Analytics.AutoBuildCache && !s.IsPostgreSQL() {
-							cacheRefresher.Request("conversation-policy")
-						}
-						lastPolicyRevision = revision
-						havePolicyRevision = true
-					}
-				}
-			})
-		}()
-		cardDAVCh := make(chan struct{})
-		cardDAVReconcileDone = cardDAVCh
-		go func() {
-			defer close(cardDAVCh)
-			runCardDAVScheduleReconcile(ctx, cardDAVController.ReconcileSchedule, logger)
-		}()
-		if analyticsAsync {
-			analyticsInit = startup.Start(
-				ctx, cfg, s, startupCacheIntent, apiServer, ownership.SetStartupCacheBuildOutcome,
-				afterArchiveUpgrade{ready: policyReady, work: daemonAnalyticsCacheWorkTracker(idleTracker, analyticsInitGate)}, finishUpgrade != nil,
-			)
-		} else {
-			analyticsInit = daemonanalytics.Completed()
-		}
-		close(analyticsReady)
-		// Wait for the initializer to publish its startup barrier before vector
-		// initialization can compete for shared archive resources.
-		_ = analyticsInit.WaitStarted(ctx)
-		if eventsService != nil && eventsService.Enabled() {
-			eventsService.SyncIdleHold(ctx)
-			defer eventsService.ReleaseIdleHold()
-		}
-		if idleTracker != nil {
-			idleTracker.Touch()
-			go idleTracker.Run(ctx)
-			logger.Info("background daemon idle shutdown enabled", "timeout", cfg.Server.DaemonIdleTimeout)
-		}
-
-		vectorInit = startServeVectorInit(
-			ctx, s, dbPath,
-			afterArchiveUpgrade{
-				ready: policyReady,
-				work:  daemonjobs.Combine(idleTracker, daemonjobs.Label(operationGate, "background embedding work")),
-			},
-			apiServer, sched, blobStore,
-		)
-		mcpInitDone = startServeMCP(ctx, cmd, apiServer, state)
-		localController := &localEmbeddingsController{
-			state: state, store: s, dbPath: dbPath, handle: vectorInit, server: apiServer, scheduler: sched,
-			gate: operationGate, runner: storeAdapter, openers: []visual.StreamOpener{blobStore},
-			inspect: embedlocal.Inspect, install: embedlocal.Install, choice: embedlocal.ChoiceRecorded,
-			serverFor: embedlocal.ServerFor,
-		}
-		apiServer.SetLocalEmbeddings(localController)
-		apiServer.StartLocalEmbeddings(localController.Start)
-		if eventsService != nil && eventsService.Enabled() {
-			mcpEventsDone := make(chan struct{})
-			go func() {
-				defer close(mcpEventsDone)
-				// Wait for archive upgrades and initial policy setup before polling changed messages.
-				select {
-				case <-ctx.Done():
-					return
-				case <-policyReady:
-				}
-				eventsService.Run(ctx, mcpevents.DefaultPollInterval)
-			}()
-			// Stop MCP Events delivery before the store closes.
-			defer func() {
-				cancel()
-				<-mcpEventsDone
-			}()
-		}
-		telemetryHeartbeatDone := make(chan struct{})
-		go func() {
-			defer close(telemetryHeartbeatDone)
-			posthog.RunHeartbeat(ctx, telemetryReporter, logger)
-		}()
-		// Stop the heartbeat before the deferred telemetryReporter.Close.
-		defer func() {
-			cancel()
-			<-telemetryHeartbeatDone
-		}()
-
-		fmt.Printf("msgvault daemon started\n")
-		fmt.Printf("  API server: http://%s\n", apiAddr)
-		fmt.Printf("  Scheduled accounts: %d\n", count)
-		fmt.Printf("  Data directory: %s\n", cfg.Data.DataDir)
-		fmt.Println()
-		fmt.Println("Press Ctrl+C to stop.")
-		fmt.Println()
-
-		// Print schedule info
-		for _, status := range sched.Status() {
-			fmt.Printf("  %s: next sync at %s\n", status.Email, status.NextRun.Local().Format("2006-01-02 15:04:05"))
-		}
-		fmt.Println()
-
-		// Wait for shutdown signal or server error
-		select {
-		case sig := <-sigChan:
-			logger.Info("received shutdown signal", "signal", sig)
-			fmt.Printf("\nReceived %s, shutting down...\n", sig)
-		case err := <-serverErr:
-			logger.Error("API server error", "error", err)
-			fmt.Printf("\nAPI server error: %v\n", err)
-			serverStartupErr = err
-		case err := <-metaWebhooks.Errors():
-			logger.Error("Meta webhook receiver error", "error", err)
-			serverStartupErr = err
-		case err := <-analyticsInit.Fatal():
-			if ctx.Err() == nil {
-				logger.Error("analytics initialization error", "error", err)
-				fmt.Printf("\nAnalytics initialization error: %v\n", err)
-				serverStartupErr = err
-				cancel()
-			}
-		case <-ctx.Done():
-			logger.Info("context cancelled")
-		}
+	r := &serveRuntime{
+		in: in, server: apiServer, adapter: storeAdapter, events: eventsService,
+		workers: lifecycle.NewWorkers(),
 	}
-
-	// Stop background work first: vector init honors ctx, so cancelling
-	// lets the operation-gate drain inside daemonjobs.Shutdown complete.
-	cancel()
-	beeperEvents.Stop()
-	emailPush.Stop()
-
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), serveOperationDrainTimeout)
-	defer shutdownCancel()
-	// Stop the in-process capability probes before draining the API and
-	// releasing resources they may still be reading.
-	var mcpInitErr error
-	if mcpInitDone != nil {
-		select {
-		case <-mcpInitDone:
-		case <-shutdownCtx.Done():
-			mcpInitErr = errors.New("native MCP initialization did not stop during shutdown")
-		}
-	}
-	var cardDAVReconcileErr error
-	if cardDAVReconcileDone != nil {
-		select {
-		case <-cardDAVReconcileDone:
-		case <-shutdownCtx.Done():
-			cardDAVReconcileErr = errors.New("CardDAV schedule reconciliation did not stop during shutdown")
-		}
-	}
-	shutdownErr := errors.Join(mcpInitErr, cardDAVReconcileErr, metaWebhooks.Shutdown(shutdownCtx), daemonjobs.Shutdown(shutdownCtx, cmd.OutOrStdout(), apiServer, daemonjobs.Group{sched, mediaSched}, operationGate, state.restart.Load()))
-	if !cacheJobs.WaitContext(shutdownCtx) {
-		logger.Warn("analytics cache build did not stop within the shutdown drain timeout")
-		shutdownErr = errors.Join(shutdownErr, errors.New("analytics cache build did not stop during shutdown"))
-	}
-	if shutdownErr == nil {
-		resourceCleanupSafe = true
-	}
-	if err := cacheRefresher.Shutdown(shutdownCtx); err != nil {
-		logger.Warn("analytics cache refresh did not stop within the shutdown drain timeout", "error", err)
-		if retryErr := shutdownBackgroundCacheRefresher(cacheRefresher); retryErr != nil {
-			resourceCleanupSafe = false
-		} else {
-			cacheRefresherShutdown = true
-		}
-	} else {
-		cacheRefresherShutdown = true
-	}
-	// Wait for the background vector init regardless of the shutdown
-	// outcome: the deferred s.Close() must not run under a still-running
-	// init goroutine, and vectors.db needs closing whenever init finished.
-	// Bound the wait by the time REMAINING on shutdownCtx rather than a
-	// fresh full drain window — daemonjobs.Shutdown already consumed part
-	// of it, and `daemon stop` budgets only one drain window before it kills
-	// the daemon (serveStopGraceTimeout).
-	if vectorInit != nil {
-		if vectorInit.WaitContext(shutdownCtx) {
-			if resourceCleanupSafe {
-				vectorInit.CloseFeatures(logger)
-			}
-		} else {
-			logger.Warn("vector init did not stop within the shutdown drain timeout; skipping vectors.db close")
-		}
-	}
-	if analyticsInit != nil {
-		analyticsReady := analyticsInit.WaitContext(shutdownCtx)
-		if analyticsReady && resourceCleanupSafe {
-			if err := daemonanalytics.CloseEngines(apiServer, initialAnalyticsEngine, analyticsInit); err != nil {
-				shutdownErr = errors.Join(shutdownErr, err)
-			}
-		} else if !analyticsReady {
-			logger.Warn("analytics initialization did not stop within the shutdown drain timeout; skipping analytics engine close")
-		}
-	}
-	if shutdownErr != nil {
-		logger.Error("daemon shutdown error", "error", shutdownErr)
-		return shutdownErr
-	}
-	if serverStartupErr != nil {
-		return fmt.Errorf("API server: %w", serverStartupErr)
-	}
-	return nil
+	r.workers.SetLogger(logger)
+	lc.Append(fx.Hook{OnStart: r.listen, OnStop: r.stop})
+	lc.Append(fx.StartHook(r.startServices))
+	return r
 }
 
 func snapshotIMAPDraftPolicy(cfg *config.Config) []config.IMAPDraftSource {
