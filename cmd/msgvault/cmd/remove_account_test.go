@@ -1489,7 +1489,7 @@ func TestRemoveAccountCmd_DiscordDeletesTokenOnlyAfterFinalBotReference(t *testi
 	require.NoError(st.UpdateSourceOAuthApp(t.Context(), second.ID, sql.NullString{String: "archive", Valid: true}))
 
 	manager := discord.NewTokenManager(filepath.Join(tmpDir, "tokens"))
-	require.NoError(manager.Save(discord.NewTokenRecord(
+	require.NoError(manager.Save(t.Context(), discord.NewTokenRecord(
 		"333456789012345678", "archive-bot", "synthetic-secret", "archive",
 	)))
 	tokenPath := manager.TokenPath("333456789012345678")
@@ -1528,7 +1528,7 @@ func TestRemoveAccountCmd_DiscordPreservesTokenDuringActiveSync(t *testing.T) {
 	require.NoError(err)
 
 	manager := discord.NewTokenManager(filepath.Join(tmpDir, "tokens"))
-	require.NoError(manager.Save(discord.NewTokenRecord(
+	require.NoError(manager.Save(t.Context(), discord.NewTokenRecord(
 		"333456789012345678", "archive-bot", "synthetic-secret", "",
 	)))
 	tokenPath := manager.TokenPath("333456789012345678")
@@ -1562,7 +1562,7 @@ func TestRemoveAccountCmd_DiscordPreservesTokenWhenRemainingBindingCannotResolve
 	require.NoError(st.UpdateSourceOAuthApp(t.Context(), remaining.ID, sql.NullString{String: "missing", Valid: true}))
 
 	manager := discord.NewTokenManager(filepath.Join(tmpDir, "tokens"))
-	require.NoError(manager.Save(discord.NewTokenRecord(
+	require.NoError(manager.Save(t.Context(), discord.NewTokenRecord(
 		"333456789012345678", "archive-bot", "synthetic-secret", "archive",
 	)))
 	tokenPath := manager.TokenPath("333456789012345678")
@@ -1601,7 +1601,7 @@ func TestDiscordAddLifecycleBlocksFinalCredentialRemovalUntilGuildRegistration(t
 	record := discord.NewTokenRecord(
 		"333456789012345678", "archive-bot", "synthetic-secret", "archive",
 	)
-	require.NoError(manager.Save(record))
+	require.NoError(manager.Save(t.Context(), record))
 	tokenPath := manager.TokenPath(record.BotUserID)
 
 	savedCfg := cfg

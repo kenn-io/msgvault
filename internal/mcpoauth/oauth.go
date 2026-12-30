@@ -56,11 +56,12 @@ type tokenFile struct {
 // registration, the interactive PKCE browser flow, and per-account token
 // files under tokensDir (mirroring microsoft.GraphManager).
 type Manager struct {
-	provider  Provider
-	tokensDir string
-	endpoint  string
-	http      *http.Client
-	logger    *slog.Logger
+	authOutput io.Writer
+	provider   Provider
+	tokensDir  string
+	endpoint   string
+	http       *http.Client
+	logger     *slog.Logger
 
 	// Test hooks.
 	redirectPort  string
@@ -77,7 +78,7 @@ func NewManager(provider Provider, endpoint, tokensDir string, logger *slog.Logg
 		logger = slog.Default()
 	}
 	return &Manager{
-		provider:      provider,
+		authOutput: os.Stdout, provider: provider,
 		tokensDir:     tokensDir,
 		endpoint:      endpoint,
 		http:          &http.Client{Timeout: 30 * time.Second},
@@ -86,6 +87,8 @@ func NewManager(provider Provider, endpoint, tokensDir string, logger *slog.Logg
 		openBrowserFn: openBrowser,
 	}
 }
+
+func (m Manager) WithAuthorizationOutput(out io.Writer) *Manager { m.authOutput = out; return &m }
 
 // Endpoint returns the MCP endpoint this manager authorizes against.
 func (m *Manager) Endpoint() string { return m.endpoint }
@@ -394,8 +397,8 @@ func (m *Manager) browserFlow(ctx context.Context, conf *oauth2.Config) (*oauth2
 		oauth2.S256ChallengeOption(verifier),
 		oauth2.SetAuthURLParam("resource", m.endpoint),
 	)
-	fmt.Printf("Opening browser for %s authorization...\n", m.provider.Name)
-	fmt.Printf("If the browser doesn't open, visit:\n%s\n\n", authURL)
+	_, _ = fmt.Fprintf(m.authOutput, "Opening browser for %s authorization...\n", m.provider.Name)
+	_, _ = fmt.Fprintf(m.authOutput, "If the browser doesn't open, visit:\n%s\n\n", authURL)
 	if err := m.openBrowserFn(ctx, authURL); err != nil {
 		m.logger.Warn("failed to open browser", "error", err)
 	}

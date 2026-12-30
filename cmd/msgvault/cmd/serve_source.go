@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/logging"
@@ -26,6 +28,44 @@ func newSourceCommand(args []string) *cobra.Command {
 		return nil
 	}
 	switch args[0] {
+	case "add-account":
+		return newAddAccountCmd()
+	case "add-imap":
+		return newAddIMAPCmd()
+	case "add-o365":
+		return newAddO365Cmd()
+	case "add-calendar":
+		return newAddCalendarCmd()
+	case "add-synctech-sms-drive":
+		return newAddSynctechSMSDriveCmd()
+	case "add-beeper":
+		return newAddBeeperCmd()
+	case "add-slack":
+		return newAddSlackCmd()
+	case "add-matrix":
+		return newAddMatrixCmd()
+	case "add-telegram":
+		return newAddTelegramCmd()
+	case "add-teams":
+		return newAddTeamsCmd()
+	case "add-circleback":
+		return newAddCirclebackCmd()
+	case "add-plaud":
+		return newAddPlaudCmd()
+	case "add-inline":
+		return newAddInlineCmd()
+	case "comment":
+		return newCommentCmd()
+	case "list-folders":
+		return newListFoldersCmd()
+	case "list-telegram-chats":
+		return newListTelegramChatsCmd()
+	case "add-discord":
+		return newAddDiscordCmd(defaultDiscordCommandDeps())
+	case "export-discord":
+		return newExportDiscordCmd(defaultDiscordCommandDeps())
+	case "diagnose-gmail-inventory":
+		return newDiagnoseGmailInventoryCmd(defaultGmailInventoryDeps())
 	case "sync-calendar":
 		return newSyncCalendarCmd()
 	case "add-chatwoot":
@@ -44,6 +84,16 @@ func newSourceCommand(args []string) *cobra.Command {
 		}
 		provider := &cobra.Command{Use: args[1]}
 		switch args[1] {
+		case "facebook-comments":
+			provider.AddCommand(newAddFacebookCommentsCmd())
+		case "instagram-comments":
+			provider.AddCommand(newAddInstagramCommentsCmd())
+		case "instagram-mentions":
+			provider.AddCommand(newAddInstagramMentionsCmd())
+		case chatsync.FacebookInbox.Name:
+			provider.AddCommand(newAddFacebookInboxCmd())
+		case chatsync.InstagramInbox.Name:
+			provider.AddCommand(newAddInstagramInboxCmd())
 		case "caldav":
 			provider.AddCommand(newAddCalDAVCmd(), newSyncCalDAVCmd())
 		case "feeds":
@@ -65,17 +115,44 @@ func newSourceCommand(args []string) *cobra.Command {
 
 // sourceRequest is one source command running in the daemon.
 type sourceRequest struct {
-	cfg *config.Config
-	cwd string
-	env synccmd.SourceEnv
+	cfg          *config.Config
+	cwd          string
+	credentials  map[string]string
+	grantDecided bool
+	env          synccmd.SourceEnv
 }
 
 type sourceRequestKey struct{}
 
 // sourceRequestFrom returns nil in the CLI, which sends the command to the daemon.
 func sourceRequestFrom(cmd *cobra.Command) *sourceRequest {
-	request, _ := cmd.Context().Value(sourceRequestKey{}).(*sourceRequest)
+	return sourceRequestIn(cmd.Context())
+}
+
+func sourceRequestIn(ctx context.Context) *sourceRequest {
+	if ctx == nil {
+		return nil
+	}
+	request, _ := ctx.Value(sourceRequestKey{}).(*sourceRequest)
 	return request
+}
+
+// The caller can override only credentials allowed by the CLI endpoint.
+// An explicitly empty value must mask the daemon environment.
+func (r *sourceRequest) credential(name string) string {
+	if value, ok := r.credentials[name]; ok {
+		return value
+	}
+	return os.Getenv(name)
+}
+
+func registrationStore(ctx context.Context) (*store.Store, func(), error) {
+	request := sourceRequestIn(ctx)
+	if request == nil || request.env.Store == nil {
+		return nil, nil, errors.New("archive unavailable")
+	}
+	env, finish, err := request.open(ctx)
+	return env.Store, finish, err
 }
 
 // open prepares the archive for new messages. The returned function finishes
@@ -137,7 +214,7 @@ func (a *storeAPIAdapter) runSourceCommand(ctx context.Context, command *cobra.C
 				if err := cmd.ValidateFlagGroups(); err != nil {
 					return usageErr(cmd, err)
 				}
-				return a.prepareSourceRequest(cmd, req.Cwd)
+				return a.prepareSourceRequest(cmd, req)
 			}
 			silenceUsageInRunE(root)
 		})
@@ -163,7 +240,7 @@ func (a *storeAPIAdapter) runSourceCommand(ctx context.Context, command *cobra.C
 
 // prepareSourceRequest gives the command the saved configuration, which can be
 // newer than the daemon's, and a logger that writes to the caller.
-func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, cwd string) error {
+func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, req api.CLIRunRequest) error {
 	if a.config == nil {
 		return errors.New("configuration is unavailable")
 	}
@@ -175,7 +252,7 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, cwd string) e
 	cfg := *saved
 	cfg.Vector = a.publishedConfig(cmd.Context()).Vector
 	state := newInvocationWithLogger(a.logger)
-	state.cfg, state.options = &cfg, a.options
+	state.cfg, state.options, state.command = &cfg, a.options, cmd
 	// The caller's logging flags replace the daemon's.
 	flags := cmd.Flags()
 	if flags.Changed("log-level") {
@@ -204,6 +281,6 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, cwd string) e
 	if err != nil {
 		return err
 	}
-	cmd.SetContext(context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: &cfg, cwd: cwd, env: env}))
+	cmd.SetContext(context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: &cfg, cwd: req.Cwd, env: env, credentials: req.Env, grantDecided: req.GrantDecided}))
 	return nil
 }

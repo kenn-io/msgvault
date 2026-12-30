@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -53,7 +52,7 @@ Examples:
 				return usageErr(cmd, errors.New("--cli-path requires --transport cli"))
 			}
 			mgr := inline.NewOAuthManager(inlineMCPEndpoint, state.cfg.TokensDir(), state.logger)
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				if transport == "cli" {
 					return runDaemonCLICommandHTTPFromCobra(cmd, args)
 				}
@@ -66,7 +65,7 @@ Examples:
 				return runDaemonCLICommandHTTPFromCobraWithEnv(cmd, args, map[string]string{clirun.EnvInlineOAuth: string(payload)})
 			}
 			var client inline.Client
-			payload := []byte(os.Getenv(clirun.EnvInlineOAuth))
+			payload := []byte(sourceRequestFrom(cmd).credential(clirun.EnvInlineOAuth))
 			if transport == "cli" {
 				client = inline.NewCLIClient(cliPath)
 			} else {
@@ -104,16 +103,16 @@ Examples:
 			if _, err := config.EditInlineAccount(state.cfg.ConfigFilePath(), snapshot.ETag, entry); err != nil {
 				return fmt.Errorf("save Inline selection: %w", err)
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			s, cleanup, err := registrationStore(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer cleanup()
-			src, err := s.GetOrCreateSource(sourceTypeInline, account.Identifier())
+			src, err := s.GetOrCreateSourceContext(cmd.Context(), sourceTypeInline, account.Identifier())
 			if err != nil {
 				return err
 			}
-			if err := updateSourceDisplayNameForRegistration(s, src.ID, "Inline", state.logger); err != nil {
+			if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, src.ID, "Inline", state.logger); err != nil {
 				return err
 			}
 			if !noDefaultIdentity {

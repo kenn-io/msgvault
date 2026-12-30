@@ -49,7 +49,7 @@ func circlebackManager(src *config.CirclebackSource, state *invocation) *circleb
 func newAddCirclebackCmd() *cobra.Command {
 	cmd := newAddCirclebackLocalCmd()
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
+		if sourceRequestFrom(cmd) == nil {
 			if err := preflightAddCirclebackAuthorize(cmd, args); err != nil {
 				return err
 			}
@@ -61,7 +61,7 @@ func newAddCirclebackCmd() *cobra.Command {
 }
 
 // preflightAddCirclebackAuthorize runs the browser OAuth flow in this
-// process before proxying, so the daemon subprocess never opens a browser or
+// process before proxying, so the daemon never opens a browser or
 // waits on human consent while holding the operation gate (add-teams
 // pattern).
 func preflightAddCirclebackAuthorize(cmd *cobra.Command, args []string) error {
@@ -79,8 +79,8 @@ func preflightAddCirclebackAuthorize(cmd *cobra.Command, args []string) error {
 	if _, err := src.EffectiveAccountEmail(); err != nil {
 		return err
 	}
-	fmt.Printf("Authorizing %s with Circleback...\n", src.Identifier)
-	if err := circlebackManager(src, state).Authorize(cmd.Context(), src.Identifier); err != nil {
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Authorizing %s with Circleback...\n", src.Identifier)
+	if err := circlebackManager(src, state).WithAuthorizationOutput(cmd.OutOrStdout()).Authorize(cmd.Context(), src.Identifier); err != nil {
 		return fmt.Errorf("authorize Circleback: %w", err)
 	}
 	if err := cmd.Flags().Set(oauthPreflightedFlag, "true"); err != nil {
@@ -136,13 +136,13 @@ func runAddCirclebackLocal(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if !preflighted {
-		fmt.Printf("Authorizing %s with Circleback...\n", src.Identifier)
-		if err := circlebackManager(src, state).Authorize(cmd.Context(), src.Identifier); err != nil {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Authorizing %s with Circleback...\n", src.Identifier)
+		if err := circlebackManager(src, state).WithAuthorizationOutput(cmd.OutOrStdout()).Authorize(cmd.Context(), src.Identifier); err != nil {
 			return fmt.Errorf("authorize Circleback: %w", err)
 		}
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+	s, cleanup, err := registrationStore(cmd.Context())
 	if err != nil {
 		return err
 	}

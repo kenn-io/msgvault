@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"errors"
-	"os"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/importcmd"
@@ -41,23 +40,14 @@ func init() {
 
 var errSynctechOwnerPhoneRequired = errors.New("--owner-phone is required")
 
-// validateSynctechOwnerPhone checks a Drive source's owner in the daemon's
-// child process, which opens the archive itself.
+// Check the saved owner against the open archive on the daemon.
 func validateSynctechOwnerPhone(cmd *cobra.Command, phone string) error {
 	if phone == "" {
 		return errSynctechOwnerPhoneRequired
 	}
-	if textimport.IsE164(phone) || !isDaemonCLISubprocess() {
+	if textimport.IsE164(phone) || sourceRequestFrom(cmd) == nil {
 		return nil
 	}
 	ctx := cmd.Context()
-	st, cleanup, err := openInitializedStoreForInvocation(ctx, invocationFromCommand(cmd))
-	if errors.Is(err, os.ErrNotExist) {
-		return importcmd.ErrSynctechOwnerPhone
-	}
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	return importcmd.CheckSynctechOwnerPhone(ctx, st, phone)
+	return importcmd.CheckSynctechOwnerPhone(ctx, sourceRequestFrom(cmd).env.Store, phone)
 }

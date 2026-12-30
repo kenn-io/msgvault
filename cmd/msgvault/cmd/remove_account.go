@@ -328,7 +328,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		if removeAccountBeforeDiscordLifecycleLockHook != nil {
 			removeAccountBeforeDiscordLifecycleLockHook()
 		}
-		removeErr = discordTokens.WithLifecycleLock(func() error {
+		removeErr = discordTokens.WithLifecycleLock(cmd.Context(), func() error {
 			lockedSource, lookupErr := s.GetSourceByID(source.ID)
 			if lookupErr != nil {
 				return fmt.Errorf("reload Discord source under credential lifecycle lock: %w", lookupErr)
@@ -349,7 +349,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			if cascadeErr != nil {
 				return cascadeErr
 			}
-			removeDiscordCredentialAfterCascade(s, discordTokens, discordCredential, hadActiveSync)
+			removeDiscordCredentialAfterCascade(cmd.Context(), s, discordTokens, discordCredential, hadActiveSync)
 			return nil
 		})
 	} else {
@@ -587,6 +587,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 }
 
 func removeDiscordCredentialAfterCascade(
+	ctx context.Context,
 	s *store.Store,
 	manager *discord.TokenManager,
 	removedCredential *discord.TokenRecord,
@@ -619,7 +620,7 @@ func removeDiscordCredentialAfterCascade(
 			return
 		}
 	}
-	if err := manager.Delete(removedCredential.BotUserID); err != nil {
+	if err := manager.Delete(ctx, removedCredential.BotUserID); err != nil {
 		fmt.Fprintf(os.Stderr,
 			"Warning: could not remove Discord credential: %v\n", err)
 	}

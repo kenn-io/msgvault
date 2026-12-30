@@ -1966,6 +1966,9 @@ func (c *Client) ListMailboxes(ctx context.Context) ([]MailboxInfo, error) {
 			return err
 		}
 		for _, mb := range names {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			// STATUS round-trip per mailbox — the go-imap/v2 library
 			// at v2.0.0-beta.8 does not expose a multi-mailbox batch
 			// STATUS call, so we issue one STATUS per folder.  This

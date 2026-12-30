@@ -38,13 +38,13 @@ func defaultDiscordCommandDepsForContext(ctx context.Context) discordCommandDeps
 	return discordCommandDeps{
 		bind: defaultDiscordCommandDepsForContext,
 		openReadOnlyStore: func() (*store.Store, func(), error) {
-			return openReadOnlyStoreForInvocation(ctx, state)
+			return sourceRequestIn(ctx).env.Store, func() {}, nil
 		},
 		openStore: func() (*store.Store, func(), error) {
 			if state == nil || currentCfg == nil {
 				return nil, nil, errors.New("configuration is unavailable")
 			}
-			return openWritableStoreAndInitForIngestInvocation(ctx, state)
+			return registrationStore(ctx)
 		},
 		tokenManager: func() *discord.TokenManager {
 			if currentCfg == nil {

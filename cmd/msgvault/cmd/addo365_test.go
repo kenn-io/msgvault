@@ -86,8 +86,7 @@ func TestMicrosoftMailAppsRefreshOwnTokens(t *testing.T) {
 func TestAddO365StoresAndChangesAppBinding(t *testing.T) {
 	for _, graph := range []bool{false, true} {
 		t.Run(fmt.Sprintf("graph=%t", graph), func(t *testing.T) {
-			oldGraph, oldApp, oldIdentity := o365Graph, o365OAuthApp, noDefaultIdentityAddO365
-			t.Cleanup(func() { o365Graph, o365OAuthApp, noDefaultIdentityAddO365 = oldGraph, oldApp, oldIdentity })
+
 			cfg := lifecycleTestConfig(t.TempDir())
 			cfg.Microsoft.ClientID = "default"
 			cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"orgb": {ClientID: "b"}, "other": {ClientID: "c"}}
@@ -105,7 +104,7 @@ func TestAddO365StoresAndChangesAppBinding(t *testing.T) {
 				want string
 			}{{new("orgb"), "orgb"}, {nil, "orgb"}, {new("other"), "other"}, {new(""), ""}} {
 				cmd := newAddO365LocalCmd()
-				cmd.SetContext(ctx)
+				cmd.SetContext(testSourceContext(t, ctx))
 				require.NoError(t, cmd.Flags().Set("oauth-preflighted", "true"))
 				require.NoError(t, cmd.Flags().Set("no-default-identity", "true"))
 				if graph {
@@ -140,8 +139,7 @@ func TestAddO365StoresAndChangesAppBinding(t *testing.T) {
 }
 
 func TestAddO365ReportsUpdatedIdentifier(t *testing.T) {
-	oldGraph, oldApp, oldIdentity := o365Graph, o365OAuthApp, noDefaultIdentityAddO365
-	t.Cleanup(func() { o365Graph, o365OAuthApp, noDefaultIdentityAddO365 = oldGraph, oldApp, oldIdentity })
+
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Microsoft.ClientID = "client"
 	state := testInvocationWithConfig(cfg)
@@ -154,7 +152,7 @@ func TestAddO365ReportsUpdatedIdentifier(t *testing.T) {
 	require.NoError(t, os.MkdirAll(cfg.TokensDir(), 0o700))
 	require.NoError(t, os.WriteFile(mgr.TokenPath("user@example.com"), []byte(`{"access_token":"token"}`), 0o600))
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(ctx)
+	cmd.SetContext(testSourceContext(t, ctx))
 	require.NoError(t, cmd.Flags().Set("oauth-preflighted", "true"))
 	require.NoError(t, cmd.Flags().Set("no-default-identity", "true"))
 	require.NoError(t, cmd.Flags().Set("result-json", "true"))
@@ -167,8 +165,7 @@ func TestAddO365ReportsUpdatedIdentifier(t *testing.T) {
 }
 
 func TestAddO365FailedRegistrationPreservesOldSource(t *testing.T) {
-	oldGraph, oldApp, oldIdentity := o365Graph, o365OAuthApp, noDefaultIdentityAddO365
-	t.Cleanup(func() { o365Graph, o365OAuthApp, noDefaultIdentityAddO365 = oldGraph, oldApp, oldIdentity })
+
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Microsoft.ClientID = "old-client"
 	cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"new": {ClientID: "new-client"}}
@@ -188,7 +185,7 @@ func TestAddO365FailedRegistrationPreservesOldSource(t *testing.T) {
 	newPath := microsoft.NewManager("", "", "", dir, nil).TokenPath("user@example.com")
 	require.NoError(t, os.WriteFile(newPath, []byte(`{"access_token":"new","scopes":["https://outlook.office.com/IMAP.AccessAsUser.All"]}`), 0o600))
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(ctx)
+	cmd.SetContext(testSourceContext(t, ctx))
 	require.NoError(t, cmd.Flags().Set("oauth-preflighted", "true"))
 	require.NoError(t, cmd.Flags().Set("oauth-app", "new"))
 	require.ErrorContains(t, runAddO365Local(cmd, []string{"user@example.com"}), "binding failed")
@@ -200,8 +197,7 @@ func TestAddO365FailedRegistrationPreservesOldSource(t *testing.T) {
 }
 
 func TestAddO365FailedNewGraphBindingLeavesNoSource(t *testing.T) {
-	oldGraph, oldApp := o365Graph, o365OAuthApp
-	t.Cleanup(func() { o365Graph, o365OAuthApp = oldGraph, oldApp })
+
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Microsoft.ClientID = "default"
 	cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"new": {ClientID: "new-client"}}
@@ -211,7 +207,7 @@ func TestAddO365FailedNewGraphBindingLeavesNoSource(t *testing.T) {
 	_, err := s.DB().ExecContext(ctx, `CREATE TRIGGER fail_binding BEFORE UPDATE OF oauth_app ON sources BEGIN SELECT RAISE(ABORT, 'binding failed'); END`)
 	require.NoError(t, err)
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(ctx)
+	cmd.SetContext(testSourceContext(t, ctx))
 	require.NoError(t, cmd.Flags().Set("oauth-preflighted", "true"))
 	require.NoError(t, cmd.Flags().Set("oauth-app", "new"))
 	require.NoError(t, cmd.Flags().Set("graph", "true"))

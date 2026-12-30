@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -36,7 +34,7 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 	_, err := chatsync.InstagramCommentsClient(profile)
 	require.ErrorContains(err, "daemon environment")
 	t.Setenv(profile.TokenEnv, "synthetic-page-token")
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := "synthetic-page-token"
 		if r.URL.Path == "/v26.0/act_700/adcreatives" {
@@ -126,7 +124,7 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 	var output bytes.Buffer
 	add := newAddInstagramCommentsCmd()
 	add.SetOut(&output)
-	add.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	add.SetContext(testSourceContext(t, testInvocationContext(t.Context(), cfg, invocationOptions{})))
 	require.NoError(add.RunE(add, []string{"EXAMPLE-ACCOUNT"}))
 	assert.Contains(output.String(), "Registered Instagram professional account 200")
 	for _, action := range []string{"add", "sync"} {

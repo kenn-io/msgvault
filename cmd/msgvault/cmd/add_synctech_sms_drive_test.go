@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,6 @@ import (
 )
 
 func TestAddSynctechSMSDriveWritesConfigWithoutSecrets(t *testing.T) {
-	markDaemonCLISubprocessForTest(t)
 
 	require := require.New(t)
 	assert := assert.New(t)
@@ -32,7 +32,7 @@ func TestAddSynctechSMSDriveWritesConfigWithoutSecrets(t *testing.T) {
 	const original = "# My archive\n# [[accounts]]\n[logging]\nlevel = \"info\" # keep this\n"
 	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte(original+"[synctech_sms]\nsources = []\n"), 0600))
 	cmd := newTestRootCmd()
-	cmd.SetContext(testCtx)
+	cmd.SetContext(testSourceContext(t, testCtx))
 	cmd.AddCommand(newAddSynctechSMSDriveCmd())
 	cmd.SetArgs([]string{
 		"add-synctech-sms-drive", "pixel",
@@ -518,7 +518,7 @@ func TestSynctechSMSDriveRepairsMalformedFileToken(t *testing.T) {
 	require.NoError(os.WriteFile(filepath.Join(cfg.TokensDir(), "reader@example.com.json"), []byte("{"), 0600))
 	ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	cancel()
-	err := ensureSynctechSMSDriveToken(ctx, "reader@example.com", "")
+	err := ensureSynctechSMSDriveToken(ctx, io.Discard, "reader@example.com", "")
 	require.ErrorIs(err, context.Canceled)
 	assert.NotErrorIs(err, oauth.ErrInvalidTokenJSON)
 }

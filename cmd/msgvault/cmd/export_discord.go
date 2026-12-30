@@ -20,7 +20,7 @@ func newExportDiscordCmd(deps discordCommandDeps) *cobra.Command {
 	cmd := newExportDiscordLocalCmd(deps)
 	runLocal := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
+		if sourceRequestFrom(cmd) == nil {
 			return runDaemonCLICommandHTTPFromCobra(cmd, args)
 		}
 		return runLocal(cmd, args)

@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -98,7 +97,7 @@ func serviceAccountGmail(t *testing.T) (*config.Config, *bool) {
 
 func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	saveAddAccountFlags(t)
+
 	// Registration, service-account token creation, scheduled sync, and database
 	// writes are real.
 	cfg, _ := serviceAccountGmail(t)
@@ -115,11 +114,11 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 		}
 		cmd.SetArgs(args)
 		stop := captureStdout(t)
-		err := cmd.ExecuteContext(ctx)
+		err := cmd.ExecuteContext(testSourceContext(t, ctx))
 		output := stop()
 		require.NoError(err)
 		assert.Contains(output, "msgvault sync-full user@example.com\n")
-		src, err := findGmailSource(st, "user@example.com")
+		src, err := findGmailSource(t.Context(), st, "user@example.com")
 		require.NoError(err)
 		// Seed the cursor of an already-synced mailbox so this scheduled run
 		// completes with no new messages.
@@ -265,13 +264,7 @@ func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {
 
 func TestAddIMAPDefaultIdentityScheduledSync(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	savedHost, savedPort, savedUsername := imapHost, imapPort, imapUsername
-	savedNoTLS, savedSTARTTLS, savedNoDefault := imapNoTLS, imapSTARTTLS, noDefaultIdentityAddImap
-	t.Cleanup(func() {
-		imapHost, imapPort, imapUsername = savedHost, savedPort, savedUsername
-		imapNoTLS, imapSTARTTLS, noDefaultIdentityAddImap = savedNoTLS, savedSTARTTLS, savedNoDefault
-	})
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	t.Setenv("MSGVAULT_IMAP_PASSWORD", testutil.IMAPTestPassword)
 	addr, _ := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 1}, nil)
 	host, port, err := net.SplitHostPort(addr)
@@ -291,7 +284,7 @@ func TestAddIMAPDefaultIdentityScheduledSync(t *testing.T) {
 		}
 		cmd.SetArgs(args)
 		stop := captureStdout(t)
-		err := cmd.ExecuteContext(ctx)
+		err := cmd.ExecuteContext(testSourceContext(t, ctx))
 		output := stop()
 		require.NoError(err)
 		assert.Contains(output, "msgvault sync-full imap://"+testutil.IMAPTestUsername+"@"+net.JoinHostPort(host, port)+"\n")
@@ -316,16 +309,7 @@ func TestAddIMAPDefaultIdentityScheduledSync(t *testing.T) {
 }
 
 func TestAddMicrosoftDefaultIdentityOptOut(t *testing.T) {
-	savedGraph := o365Graph
-	savedO365, savedTeams := noDefaultIdentityAddO365, noDefaultIdentityAddTeams
-	savedO365Headless, savedTeamsHeadless := o365Headless, teamsHeadless
-	savedO365Tenant, savedTeamsTenant := o365TenantID, teamsTenantID
-	t.Cleanup(func() {
-		o365Graph = savedGraph
-		noDefaultIdentityAddO365, noDefaultIdentityAddTeams = savedO365, savedTeams
-		o365Headless, teamsHeadless = savedO365Headless, savedTeamsHeadless
-		o365TenantID, teamsTenantID = savedO365Tenant, savedTeamsTenant
-	})
+
 	for _, tc := range []struct {
 		name       string
 		newCommand func() *cobra.Command
@@ -355,7 +339,7 @@ func TestAddMicrosoftDefaultIdentityOptOut(t *testing.T) {
 				}
 				cmd.SetArgs(args)
 				stop := captureStdout(t)
-				err := cmd.ExecuteContext(ctx)
+				err := cmd.ExecuteContext(testSourceContext(t, ctx))
 				output := stop()
 				require.NoError(err)
 				assert.Contains(output, tc.output)

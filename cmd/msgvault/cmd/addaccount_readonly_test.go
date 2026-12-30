@@ -5,10 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -16,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
@@ -64,34 +63,14 @@ const gmailFullOnlyTokenJSON = `{
   "client_id": "test.apps.googleusercontent.com"
 }`
 
-// saveAddAccountFlags snapshots the package-level add-account flag globals so
-// a test can set them without leaking into the rest of the package.
-func saveAddAccountFlags(t *testing.T) {
-	t.Helper()
-	savedHeadless, savedForce, savedReadonly := headless, forceReauth, readonlyGrant
-	savedApp, savedName, savedNoDefault := oauthAppName, accountDisplayName, noDefaultIdentityAddAccount
-	t.Cleanup(func() {
-		headless, forceReauth, readonlyGrant = savedHeadless, savedForce, savedReadonly
-		oauthAppName, accountDisplayName, noDefaultIdentityAddAccount = savedApp, savedName, savedNoDefault
-	})
-}
-
-// runAddAccountForTest drives the real add-account command against the seeded
-// environment and returns everything it printed. os.Stdout is captured rather
-// than a cobra buffer because the command reports progress with fmt.Printf, so
-// a buffer alone would miss most of what an operator actually sees.
-//
-// The context is pre-cancelled, so a run that reaches the browser flow fails
-// immediately instead of hanging. Tests that expect no authorization assert on
-// the absence of that failure.
+// Cancel as soon as the command decides to authorize. Archive reads and
+// consent checks must run with a live context.
 func runAddAccountForTest(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	return runAddAccountForTestContext(ctx, t, args...)
+	return runAddAccountForTestContext(t.Context(), t, false, args...)
 }
 
-func runAddAccountForTestContext(ctx context.Context, t *testing.T, args ...string) (string, error) {
+func runAddAccountForTestContext(ctx context.Context, t *testing.T, grantDecided bool, args ...string) (string, error) {
 	t.Helper()
 	testCmd := &cobra.Command{
 		Use:  addAccountUse,
@@ -127,25 +106,20 @@ func runAddAccountForTestContext(ctx context.Context, t *testing.T, args ...stri
 		}
 	}
 
-	reader, writer, err := os.Pipe()
-	require.NoError(t, err, "create stdout pipe")
-	savedStdout := os.Stdout
-	os.Stdout = writer
-
-	captured := make(chan string, 1)
-	go func() {
-		var buf bytes.Buffer
-		_, _ = io.Copy(&buf, reader)
-		captured <- buf.String()
-	}()
-
+	ctx = testSourceContext(t, ctx)
+	sourceRequestIn(ctx).grantDecided = grantDecided
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var captured bytes.Buffer
+	root.SetOut(archiveOutput(func(data string) error {
+		captured.WriteString(data)
+		if strings.Contains(data, "Starting browser authorization") || strings.Contains(data, "Authorizing...") {
+			cancel()
+		}
+		return nil
+	}))
 	runErr := root.ExecuteContext(ctx)
-
-	os.Stdout = savedStdout
-	require.NoError(t, writer.Close(), "close stdout pipe")
-	out := <-captured
-	require.NoError(t, reader.Close(), "close stdout reader")
-
+	out := captured.String()
 	t.Log(out)
 	if runErr != nil {
 		return out, fmt.Errorf("run add-account: %w", runErr)
@@ -469,7 +443,6 @@ func TestAddAccount_ReadonlyRefusesWriteCapableAccount(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	saveAddAccountFlags(t)
 	tokenPath, restore := seedTokenEnv(t, gmailCalendarTokenJSON)
 	defer restore()
 
@@ -493,7 +466,6 @@ func TestAddAccount_ReadonlyRefusesMalformedStoredToken(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	saveAddAccountFlags(t)
 	tokenPath, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 	defer restore()
 	require.NoError(os.WriteFile(tokenPath, []byte("{not valid json"), 0600))
@@ -507,7 +479,7 @@ func TestAddAccount_ReadonlyRefusesMalformedStoredToken(t *testing.T) {
 }
 
 func TestAddAccount_ReadonlyRemediationPreservesNamedOAuthApp(t *testing.T) {
-	saveAddAccountFlags(t)
+
 	_, restore := seedTokenEnv(t, gmailOnlyTokenJSON)
 	defer restore()
 	home := os.Getenv("MSGVAULT_HOME")
@@ -518,11 +490,9 @@ func TestAddAccount_ReadonlyRemediationPreservesNamedOAuthApp(t *testing.T) {
 	cfg.OAuth.Apps = map[string]config.OAuthApp{
 		"workspace app": {ClientSecrets: cfg.OAuth.ClientSecrets},
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	ctx = testInvocationContext(ctx, cfg, invocationOptions{})
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 
-	_, err := runAddAccountForTestContext(ctx, t,
+	_, err := runAddAccountForTestContext(ctx, t, false,
 		scopeEscalationAccount,
 		"--readonly",
 		"--oauth-app", "workspace app",
@@ -545,7 +515,6 @@ func TestAddAccount_ReadonlyForceIsStillRefused(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	saveAddAccountFlags(t)
 	tokenPath, restore := seedTokenEnv(t, gmailOnlyTokenJSON)
 	defer restore()
 
@@ -572,7 +541,7 @@ func TestAddAccount_ReadonlyForceIsStillRefused(t *testing.T) {
 // against gmail.modify alone would silently downgrade nothing here and report
 // success.
 func TestAddAccount_ReadonlyRefusesFullAccessAccount(t *testing.T) {
-	saveAddAccountFlags(t)
+
 	_, restore := seedTokenEnv(t, gmailFullOnlyTokenJSON)
 	defer restore()
 
@@ -595,7 +564,6 @@ func TestAddAccount_ReadonlyRefusesLegacyTokenWithoutScopeMetadata(t *testing.T)
 	assert := assert.New(t)
 	require := require.New(t)
 
-	saveAddAccountFlags(t)
 	tokenPath, restore := seedTokenEnv(t, legacyTokenJSON)
 	defer restore()
 
@@ -622,11 +590,10 @@ func TestAddAccount_LegacyTokenStillReusableWithoutReadonly(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	saveAddAccountFlags(t)
 	_, restore := seedTokenEnv(t, legacyTokenJSON)
 	defer restore()
 
-	out, err := runAddAccountForTestContext(gmailProfileContext(t, scopeEscalationAccount), t, scopeEscalationAccount, "--no-default-identity")
+	out, err := runAddAccountForTestContext(gmailProfileContext(t, scopeEscalationAccount), t, false, scopeEscalationAccount, "--no-default-identity")
 
 	require.NoError(err)
 	assert.Contains(out, "already authorized")
@@ -637,13 +604,19 @@ func TestAddAccount_AuthenticatedPreflightRegistersWiderGrant(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	saveAddAccountFlags(t)
 	_, restore := seedTokenEnv(t, gmailOnlyTokenJSON)
 	defer restore()
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
-	out, err := runAddAccountForTestContext(gmailProfileContext(t, scopeEscalationAccount), t,
-		scopeEscalationAccount, "--readonly", "--grant-decided", "--no-default-identity")
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = os.Getenv("MSGVAULT_HOME")
+	cfg.Data.DataDir = cfg.HomeDir
+	a := &storeAPIAdapter{config: cfg, store: testutil.NewTestStore(t)}
+	var output strings.Builder
+	err := a.RunCLICommand(gmailProfileContext(t, scopeEscalationAccount), api.CLIRunRequest{
+		Args:         []string{"add-account", scopeEscalationAccount, "--readonly", "--no-default-identity"},
+		GrantDecided: true,
+	}, func(e api.CLIRunEvent) error { output.WriteString(e.Data); return nil })
+	out := output.String()
 
 	require.NoError(err)
 	assert.Contains(out, "already authorized")
@@ -652,7 +625,7 @@ func TestAddAccount_AuthenticatedPreflightRegistersWiderGrant(t *testing.T) {
 }
 
 func TestAddAccount_AuthenticatedPreflightRejectsCalendarOnlyToken(t *testing.T) {
-	saveAddAccountFlags(t)
+
 	calendarOnlyToken := strings.Replace(
 		gmailReadonlyTokenJSON,
 		oauth.ScopeGmailReadonly,
@@ -661,10 +634,9 @@ func TestAddAccount_AuthenticatedPreflightRejectsCalendarOnlyToken(t *testing.T)
 	)
 	_, restore := seedTokenEnv(t, calendarOnlyToken)
 	defer restore()
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
-	out, err := runAddAccountForTest(t,
-		scopeEscalationAccount, "--readonly", "--grant-decided", "--no-default-identity")
+	out, err := runAddAccountForTestContext(t.Context(), t, true,
+		scopeEscalationAccount, "--readonly", "--no-default-identity")
 
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Contains(t, out, "Starting browser authorization")
@@ -681,7 +653,7 @@ func TestAddAccount_ImplicitDefaultRejectsKnownDifferentClient(t *testing.T) {
 		{"explicit default", []string{"--oauth-app", ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			saveAddAccountFlags(t)
+
 			otherClientToken := strings.Replace(gmailReadonlyTokenJSON, "test.apps.googleusercontent.com", "other.apps.googleusercontent.com", 1)
 			_, restore := seedTokenEnv(t, otherClientToken)
 			defer restore()
@@ -691,10 +663,9 @@ func TestAddAccount_ImplicitDefaultRejectsKnownDifferentClient(t *testing.T) {
 			cfg.HomeDir, cfg.Data.DataDir = home, home
 			cfg.OAuth.ClientSecrets = secrets
 			cfg.OAuth.Apps = map[string]config.OAuthApp{"acme": {ClientSecrets: secrets}}
-			ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-			cancel()
+			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 			args := append([]string{scopeEscalationAccount, "--readonly", "--no-default-identity"}, tc.args...)
-			out, err := runAddAccountForTestContext(ctx, t, args...)
+			out, err := runAddAccountForTestContext(ctx, t, false, args...)
 			require.ErrorIs(t, err, context.Canceled)
 			assert.Contains(t, out, "Starting browser authorization")
 			assert.NotContains(t, out, "already authorized")
@@ -713,7 +684,6 @@ func TestAddAccount_HeadlessAppliesGrantDecision(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 
-		saveAddAccountFlags(t)
 		_, restore := seedTokenEnv(t, gmailOnlyTokenJSON)
 		defer restore()
 
@@ -731,7 +701,6 @@ func TestAddAccount_HeadlessAppliesGrantDecision(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 
-		saveAddAccountFlags(t)
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 
@@ -746,7 +715,6 @@ func TestAddAccount_HeadlessAppliesGrantDecision(t *testing.T) {
 	t.Run("copies existing token before readonly reauthorization", func(t *testing.T) {
 		require := require.New(t)
 
-		saveAddAccountFlags(t)
 		_, restore := seedTokenEnv(t, gmailReadonlyCalendarTokenJSON)
 		defer restore()
 
@@ -766,7 +734,6 @@ func TestAddAccount_HeadlessAppliesGrantDecision(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 
-		saveAddAccountFlags(t)
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 
@@ -785,7 +752,7 @@ func TestAddAccount_HeadlessReadonlyRefusesStoredTokenWithoutOAuthCredentials(t 
 	t.Run("exact token", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
-		saveAddAccountFlags(t)
+
 		_, restore := seedTokenEnv(t, gmailOnlyTokenJSON)
 		defer restore()
 		require.NoError(os.Remove(filepath.Join(os.Getenv("MSGVAULT_HOME"), "client_secret.json")))
@@ -802,7 +769,6 @@ func TestAddAccount_HeadlessReadonlyRefusesStoredTokenWithoutOAuthCredentials(t 
 		assert := assert.New(t)
 		require := require.New(t)
 
-		saveAddAccountFlags(t)
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		tokensDir := filepath.Join(os.Getenv("MSGVAULT_HOME"), "tokens")
@@ -822,7 +788,7 @@ func TestAddAccount_HeadlessReadonlyRefusesStoredTokenWithoutOAuthCredentials(t 
 	t.Run("new account still prints instructions", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
-		saveAddAccountFlags(t)
+
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		require.NoError(os.Remove(filepath.Join(os.Getenv("MSGVAULT_HOME"), "client_secret.json")))
@@ -841,14 +807,13 @@ func TestAddAccount_ReadonlyReusesAlreadyNarrowToken(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	saveAddAccountFlags(t)
 	tokenPath, restore := seedTokenEnv(t, gmailReadonlyCalendarTokenJSON)
 	defer restore()
 
 	before, err := os.ReadFile(tokenPath)
 	require.NoError(err)
 
-	out, err := runAddAccountForTestContext(gmailProfileContext(t, scopeEscalationAccount), t, scopeEscalationAccount, "--readonly", "--no-default-identity")
+	out, err := runAddAccountForTestContext(gmailProfileContext(t, scopeEscalationAccount), t, false, scopeEscalationAccount, "--readonly", "--no-default-identity")
 
 	require.NoError(err)
 	assert.Contains(out, "already authorized")
@@ -867,7 +832,6 @@ func TestAddAccount_WarnsBeforeRewideningNarrowGrant(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	saveAddAccountFlags(t)
 	_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 	defer restore()
 
@@ -942,7 +906,7 @@ func TestReadonlyGrantWarning(t *testing.T) {
 // TestAddAccount_NoWarningForBrandNewAccount is the negative half of
 // requirement 7: the most common case must stay quiet.
 func TestAddAccount_NoWarningForBrandNewAccount(t *testing.T) {
-	saveAddAccountFlags(t)
+
 	_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 	defer restore()
 
@@ -973,7 +937,7 @@ func TestAddAccount_ReadonlyRefusesAliasOfStoredToken(t *testing.T) {
 	}
 
 	t.Run("alias of a stored token points at the stored spelling", func(t *testing.T) {
-		saveAddAccountFlags(t)
+
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		seedAliasToken(t, gmailOnlyTokenJSON)
@@ -989,7 +953,6 @@ func TestAddAccount_ReadonlyRefusesAliasOfStoredToken(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 
-		saveAddAccountFlags(t)
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		seedAliasToken(t, gmailOnlyTokenJSON)
@@ -1007,7 +970,7 @@ func TestAddAccount_ReadonlyRefusesAliasOfStoredToken(t *testing.T) {
 	})
 
 	t.Run("default run ignores alias spellings", func(t *testing.T) {
-		saveAddAccountFlags(t)
+
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		seedAliasToken(t, gmailOnlyTokenJSON)
@@ -1019,7 +982,7 @@ func TestAddAccount_ReadonlyRefusesAliasOfStoredToken(t *testing.T) {
 	})
 
 	t.Run("known different OAuth client is an independent grant", func(t *testing.T) {
-		saveAddAccountFlags(t)
+
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		differentClientToken := strings.Replace(
@@ -1038,7 +1001,7 @@ func TestAddAccount_ReadonlyRefusesAliasOfStoredToken(t *testing.T) {
 	})
 
 	t.Run("unknown OAuth client remains conservative", func(t *testing.T) {
-		saveAddAccountFlags(t)
+
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		seedAliasToken(t, legacyTokenJSON)
@@ -1053,7 +1016,7 @@ func TestAddAccount_ReadonlyRefusesAliasOfStoredToken(t *testing.T) {
 	t.Run("remediation preserves named OAuth app", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
-		saveAddAccountFlags(t)
+
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		seedAliasToken(t, gmailOnlyTokenJSON)

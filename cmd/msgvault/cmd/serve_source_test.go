@@ -163,7 +163,7 @@ func TestSourceRequestKeepsRunningVectorIndex(t *testing.T) {
 	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
 	cmd := newSourceCommand([]string{"source", "feeds", "list"})
 	cmd.SetContext(t.Context())
-	require.NoError(t, adapter.prepareSourceRequest(cmd, ""))
+	require.NoError(t, adapter.prepareSourceRequest(cmd, api.CLIRunRequest{}))
 	assert.Equal(t, cfg.Vector.DBPath, sourceRequestFrom(cmd).cfg.Vector.DBPath)
 }
 
@@ -520,4 +520,92 @@ func TestCalDAVSyncReportsEachAccountFailure(t *testing.T) {
 	_, stderr, err = runDaemonSource(t.Context(), t, adapter, "source", "caldav", "add", "other")
 	require.EqualError(err, cliSubprocessExitSentinel)
 	assert.Contains(stderr, `no [[caldav]] entry is named "other"`)
+}
+
+// testSourceContext lends a prepared, synthetic archive to a command whose
+// provider or credential store is supplied by the test.
+func testSourceContext(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	state := invocationFromContext(ctx)
+	require.NotNil(t, state)
+	cfg := state.cfg
+	require.NotEmpty(t, cfg.Data.DataDir)
+	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.InitSchemaUnlessCurrentContext(t.Context()))
+	env, err := sourceEnv(ctx, st)
+	require.NoError(t, err)
+	return context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: cfg, env: env})
+}
+
+func TestSourceRegistrationIsolatedRequests(t *testing.T) {
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	host, port, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: sourceTestConfig(t)}
+	req := api.CLIRunRequest{
+		Args: []string{"add-imap", "--host", host, "--port", port, "--no-tls", "--username", testutil.IMAPTestUsername, "--result-json"},
+		Env:  map[string]string{"MSGVAULT_IMAP_PASSWORD": testutil.IMAPTestPassword},
+	}
+	var out strings.Builder
+	var other strings.Builder
+	otherDone := make(chan error, 1)
+	started := false
+	err = a.RunCLICommand(t.Context(), req, func(event api.CLIRunEvent) error {
+		if strings.Contains(event.Data, "Testing connection") {
+			// Parse another registration while the first still needs its flags.
+			started = true
+			go func() {
+				otherDone <- a.RunCLICommand(t.Context(), api.CLIRunRequest{
+					Args: []string{"add-imap", "--username", "other@example.org", "--host", host, "--port", port, "--no-tls"},
+					Env:  map[string]string{"MSGVAULT_IMAP_PASSWORD": ""},
+				}, func(e api.CLIRunEvent) error { other.WriteString(e.Data); return nil })
+			}()
+		}
+		out.WriteString(event.Data)
+		return nil
+	})
+	require.NoError(t, err, out.String())
+	require.True(t, started)
+	require.Error(t, <-otherDone)
+	assert.Contains(t, other.String(), "missing IMAP password")
+	assert.Contains(t, out.String(), `"source_id":`)
+	assert.NotContains(t, out.String(), "other@example.org")
+	assert.NotContains(t, out.String(), testutil.IMAPTestPassword)
+	sources, err := a.store.ListSourcesContext(t.Context(), sourceTypeIMAP)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	assert.Contains(t, sources[0].Identifier, testutil.IMAPTestUsername)
+	_, err = os.Stat(a.config.DatabaseDSN())
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestSourceRegistrationInterruptedBeforeSave(t *testing.T) {
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	host, port, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: sourceTestConfig(t)}
+	req := api.CLIRunRequest{Args: []string{"add-imap", "--host", host, "--port", port, "--no-tls", "--username", testutil.IMAPTestUsername}, Env: map[string]string{"MSGVAULT_IMAP_PASSWORD": testutil.IMAPTestPassword}}
+	for _, failOutput := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		connected := false
+		failure := errors.New("output closed")
+		err := a.RunCLICommand(ctx, req, func(e api.CLIRunEvent) error {
+			if strings.Contains(e.Data, "Connected successfully") {
+				connected = true
+				if failOutput {
+					return failure
+				}
+				cancel()
+			}
+			return nil
+		})
+		require.True(t, connected)
+		require.Error(t, err)
+		sources, err := a.store.ListSourcesContext(t.Context(), sourceTypeIMAP)
+		require.NoError(t, err)
+		assert.Empty(t, sources)
+	}
 }

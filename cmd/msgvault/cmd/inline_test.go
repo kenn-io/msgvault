@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -80,7 +79,7 @@ func TestAddInlineContinuesWhenDisplayNameConflictsWithSelector(t *testing.T) {
 		t.Run(selectorKind, func(t *testing.T) {
 			assertions := assert.New(t)
 			requires := require.New(t)
-			t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 			cfg := config.NewDefaultConfig()
 			cfg.HomeDir = t.TempDir()
 			cfg.Data.DataDir = cfg.HomeDir
@@ -100,7 +99,7 @@ func TestAddInlineContinuesWhenDisplayNameConflictsWithSelector(t *testing.T) {
 
 			for range 2 {
 				cmd := newAddInlineCmd()
-				cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+				cmd.SetContext(testSourceContext(t, testInvocationContext(t.Context(), cfg, invocationOptions{})))
 				var output bytes.Buffer
 				cmd.SetOut(&output)
 				cmd.SetErr(&output)

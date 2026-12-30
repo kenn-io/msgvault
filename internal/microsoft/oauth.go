@@ -200,6 +200,11 @@ func (m *Manager) oauthConfigWithTenant(tenantID string, scopes []string) *oauth
 }
 
 func (m *Manager) Authorize(ctx context.Context, email string) error {
+	return m.AuthorizeWithOutput(ctx, email, os.Stdout, os.Stderr)
+}
+
+func (m Manager) AuthorizeWithOutput(ctx context.Context, email string, out, stderr io.Writer) error {
+	m.authOutput, m.authError = out, stderr
 	scopes := scopesForEmail(email)
 	hint := email
 	if m.signInName != "" {

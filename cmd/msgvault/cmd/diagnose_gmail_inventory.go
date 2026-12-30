@@ -19,7 +19,7 @@ type gmailInventoryDeps struct {
 func defaultGmailInventoryDeps() gmailInventoryDeps {
 	return gmailInventoryDeps{
 		openStore: func(ctx context.Context) (*store.Store, func(), error) {
-			return openReadOnlyStoreForInvocation(ctx, invocationFromContext(ctx))
+			return sourceRequestIn(ctx).env.Store, func() {}, nil
 		},
 		newClient: func(ctx context.Context, source *store.Source) (gmail.API, error) {
 			return buildAPIClient(ctx, source, oauthManagerCache(invocationFromContext(ctx)), nil)
@@ -54,12 +54,10 @@ remain visible. Resource limits stop collection with a non-success result.`,
 			if opts.SourceID <= 0 || opts.Limit < 0 || opts.MaxMessages < 1 || opts.MaxMessages > 10000000 || opts.MaxPages < 1 || opts.MaxPages > 1000000 || timeout <= 0 {
 				return usageErr(cmd, errors.New("require a positive --source-id, --max-messages (1..10000000), --max-pages (1..1000000), --timeout, and nonnegative --limit"))
 			}
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			ctx, stop := withInterruptCancel(cmd, "")
-			defer stop()
-			ctx, cancel := context.WithTimeout(ctx, timeout)
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
 			st, cleanup, err := deps.openStore(ctx)
 			if err != nil {

@@ -1265,36 +1265,6 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 	}
 }
 
-func TestStoreAPIAdapterAppendsServerOwnedGrantDecision(t *testing.T) {
-	adapter := &storeAPIAdapter{}
-	req := api.CLIRunRequest{
-		Args:         []string{"add-account", "--readonly", "--", "-reader@example.org"},
-		GrantDecided: true,
-	}
-	var gotArgs []string
-
-	err := adapter.runCLICommandWithRunner(
-		t.Context(), req, nil,
-		func(
-			_ context.Context,
-			args []string,
-			_ map[string]string,
-			_ string,
-			_ func(string, string) error,
-		) error {
-			gotArgs = args
-			return nil
-		},
-	)
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{
-		"add-account", "--grant-decided=true", "--readonly", "--", "-reader@example.org",
-	}, gotArgs)
-	assert.Equal(t, []string{"add-account", "--readonly", "--", "-reader@example.org"}, req.Args,
-		"server injection must not mutate caller-owned args")
-}
-
 func TestStoreAPIAdapterInterceptsExplicitRepackInDaemonParent(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

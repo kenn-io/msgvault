@@ -15,16 +15,15 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 )
 
-var (
-	imapHost                 string
-	imapPort                 int
-	imapUsername             string
-	imapNoTLS                bool
-	imapSTARTTLS             bool
-	noDefaultIdentityAddImap bool
-)
-
 func newAddIMAPCmd() *cobra.Command {
+	var (
+		imapHost                 string
+		imapPort                 int
+		imapUsername             string
+		imapNoTLS                bool
+		imapSTARTTLS             bool
+		noDefaultIdentityAddImap bool
+	)
 	cmd := &cobra.Command{
 		Use:   "add-imap",
 		Short: "Add an IMAP account",
@@ -64,8 +63,8 @@ Examples:
 			if imapNoTLS && imapSTARTTLS {
 				return usageErr(cmd, errors.New("--no-tls and --starttls are mutually exclusive"))
 			}
-			if !isDaemonCLISubprocess() {
-				password, err := readAddIMAPPassword(cmd, true)
+			if sourceRequestFrom(cmd) == nil {
+				password, err := readAddIMAPPassword(cmd, imapUsername, imapHost)
 				if err != nil {
 					return err
 				}
@@ -83,13 +82,13 @@ Examples:
 				Username: imapUsername,
 			}
 
-			password, err := readAddIMAPPassword(cmd, false)
-			if err != nil {
-				return err
+			password := sourceRequestFrom(cmd).credential(clirun.EnvIMAPPassword)
+			if password == "" {
+				return errors.New("missing IMAP password")
 			}
 
 			// Test connection
-			fmt.Printf("Testing connection to %s...\n", imapCfg.Addr())
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Testing connection to %s...\n", imapCfg.Addr())
 			imapClient := imapclient.NewClient(imapCfg, password, imapclient.WithLogger(logger))
 			profile, err := imapClient.GetProfile(cmd.Context())
 			_ = imapClient.Close()
@@ -104,9 +103,14 @@ Examples:
 				}
 				return fmt.Errorf("connection test failed: %w", err)
 			}
-			fmt.Printf("Connected successfully as %s\n", profile.EmailAddress)
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Connected successfully as %s\n", profile.EmailAddress); err != nil {
+				return err
+			}
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
 
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			s, cleanup, err := registrationStore(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -120,7 +124,7 @@ Examples:
 			}
 
 			// Create source record
-			source, err := s.GetOrCreateSource(sourceTypeIMAP, identifier)
+			source, err := s.GetOrCreateSourceContext(cmd.Context(), sourceTypeIMAP, identifier)
 			if err != nil {
 				return fmt.Errorf("create source: %w", err)
 			}
@@ -135,7 +139,7 @@ Examples:
 			}
 
 			// Set display name from username
-			if err := updateSourceDisplayNameForRegistration(s, source.ID, imapUsername, logger); err != nil {
+			if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, imapUsername, logger); err != nil {
 				return fmt.Errorf("set display name: %w", err)
 			}
 
@@ -154,12 +158,12 @@ Examples:
 			if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
 				return err
 			}
-			fmt.Printf("\nIMAP account added successfully!\n")
-			fmt.Printf("  Identifier: %s\n", identifier)
-			fmt.Printf("  Note: Password stored on disk at %s\n", imapclient.CredentialsPath(cfg.TokensDir(), identifier))
-			fmt.Println()
-			fmt.Println("You can now run:")
-			oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", identifier)...)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nIMAP account added successfully!\n")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n", identifier)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Note: Password stored on disk at %s\n", imapclient.CredentialsPath(cfg.TokensDir(), identifier))
+			_, _ = fmt.Fprintln(cmd.OutOrStdout())
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
+			oauth.PrintHeadlessCommand(cmd.OutOrStdout(), oauth.HeadlessSyncArgs("sync-full", identifier)...)
 
 			return nil
 		},
@@ -174,12 +178,10 @@ Examples:
 	return cmd
 }
 
-func readAddIMAPPassword(cmd *cobra.Command, announceEnv bool) (string, error) {
+func readAddIMAPPassword(cmd *cobra.Command, imapUsername, imapHost string) (string, error) {
 	if envPass := os.Getenv(clirun.EnvIMAPPassword); envPass != "" {
-		if announceEnv {
-			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Using password from %s environment variable\n", clirun.EnvIMAPPassword); err != nil {
-				return "", fmt.Errorf("write password source notice: %w", err)
-			}
+		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Using password from %s environment variable\n", clirun.EnvIMAPPassword); err != nil {
+			return "", fmt.Errorf("write password source notice: %w", err)
 		}
 		return envPass, nil
 	}
