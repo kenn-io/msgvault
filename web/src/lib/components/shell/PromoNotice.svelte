@@ -3,7 +3,7 @@
   import InfoIcon from '@lucide/svelte/icons/info';
   import { onMount } from 'svelte';
   import type { APIClient } from '../../api/client';
-  import { reportPromo } from '../../telemetry/actions';
+  import { reportPromo, reportWhenVisible } from '../../telemetry/actions';
 
   interface Props {
     client: APIClient;
@@ -24,17 +24,8 @@
     }
   }
 
-  onMount(() => {
-    // A background tab must not use up the notice before anyone sees it.
-    const claimWhenVisible = () => {
-      if (document.visibilityState === 'hidden') return;
-      document.removeEventListener('visibilitychange', claimWhenVisible);
-      void claim();
-    };
-    document.addEventListener('visibilitychange', claimWhenVisible);
-    claimWhenVisible();
-    return () => document.removeEventListener('visibilitychange', claimWhenVisible);
-  });
+  // A background tab must not use up the notice before anyone sees it.
+  onMount(() => reportWhenVisible(() => void claim()));
 </script>
 
 {#if notice}
