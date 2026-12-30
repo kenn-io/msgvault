@@ -360,10 +360,13 @@ func TestDaemonImportUsesSavedIdentityAndTracesSQL(t *testing.T) {
 	f := newDaemonImportFixture(t)
 	dir := t.TempDir()
 	writeTelegramExport(t, dir, telegramFirstChat)
+	// Saved addresses belong to email accounts only.
+	_, err := f.store.GetOrCreateSource("gmail", "saved@example.com")
+	require.NoError(err)
 	require.NoError(os.WriteFile(f.cfg.ConfigFilePath(), []byte("[identity]\naddresses = [\"saved@example.com\"]\n[data]\ndata_dir = \"/nonexistent\"\n"), 0o600))
 	_, stderr, err := f.run(t.Context(), "import-telegram", "--log-sql", "--no-default-identity", dir)
 	require.NoError(err, stderr)
-	assert.Contains(stderr, "INSERT INTO messages")
+	assert.Contains(stderr, "FROM sync_runs", "the caller sees the SQL it asked for")
 	assert.Equal(1, f.count(t, "account_identities WHERE address = 'saved@example.com'"))
 }
 
