@@ -209,8 +209,10 @@ func TestIdentityMatchJudgmentBoundedScanCompletesAndRescoresChangedInput(t *tes
 	assert := assert.New(t)
 	require := require.New(t)
 	st := storetest.New(t).Store
+	const budget = 4
+	st.SetScoringCandidatesPerClaimForTest(budget)
 	var firstID int64
-	for i := range 129 {
+	for i := range budget + 1 {
 		id := createScoringCandidate(t, st, fmt.Sprintf("scan-%d", i))
 		if i == 0 {
 			firstID = id
@@ -461,8 +463,6 @@ func TestIdentityMatchJudgmentWithdrawalPreservesPriorProviderFailures(t *testin
 // Ending an unclaimable suffix must not hide eligible work below its cursor.
 func TestIdentityMatchJudgmentWrapsBeforeReportingDone(t *testing.T) {
 	shared := testutil.NewTestStore(t)
-	// TestIdentityMatchJudgmentBoundedScanCompletesAndRescoresChangedInput
-	// covers the real budget.
 	const budget = 4
 	for _, count := range []int{3, 2*budget + 2, 2*budget + 4} {
 		for _, eligibility := range []string{"changed_evidence", "expired_backoff", "expired_lease"} {

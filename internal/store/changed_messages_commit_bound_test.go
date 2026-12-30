@@ -420,6 +420,10 @@ func TestListChangedMessages_SameInstantUncommittedChangeIsNotStranded(t *testin
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(pinned), "high-changed", sharedParam, high)
 	require.NoError(err, "the committed change")
 
+	// Let the clock leave the instant before the lock is held, so the wait
+	// does not sit through the feed's write-lock probe.
+	waitForDatabaseClockPast(t, st, shared)
+
 	// The same instant takes a second change on the lower id, which stays
 	// uncommitted while the consumer polls. On SQLite this is the write holding
 	// the single writer slot; on PostgreSQL it is one transaction among many.
@@ -430,7 +434,6 @@ func TestListChangedMessages_SameInstantUncommittedChangeIsNotStranded(t *testin
 	require.NoError(err, "the pending change")
 
 	// The consumer polls while it is pending, then again once it lands.
-	waitForDatabaseClockPast(t, st, shared)
 	consumer.mustPoll(t, st)
 	require.NoError(tx.Commit(), "commit the pending change")
 

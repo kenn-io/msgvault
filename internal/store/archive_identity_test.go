@@ -53,20 +53,26 @@ func TestArchiveUIDMigrationRejectsMissingIdentityAfterLedgerRecorded(t *testing
 
 func TestArchiveUIDMigrationInitializesLegacyArchiveWithoutLedger(t *testing.T) {
 	require := require.New(t)
-	dbPath := filepath.Join(t.TempDir(), "legacy-unmigrated.db")
-	st := sqliteTestStoreAt(t, dbPath)
-	replaced, err := st.ArchiveUID()
-	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key = 'archive_uid'`)
-	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = ?`, migrationArchiveIdentity)
-	require.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "legacy-unmigrated.db"))
+	forget := func() {
+		t.Helper()
+		_, err := st.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key = 'archive_uid'`)
+		require.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = ?`, migrationArchiveIdentity)
+		require.NoError(err)
+	}
 
+	forget()
 	require.NoError(st.InitSchema())
 	uid, err := st.ArchiveUID()
 	require.NoError(err)
 	assert.Len(t, uid, 64)
-	assert.NotEqual(t, replaced, uid, "each initialization must mint its own identity")
+
+	forget()
+	require.NoError(st.ensureArchiveUID())
+	other, err := st.ArchiveUID()
+	require.NoError(err)
+	assert.NotEqual(t, uid, other, "each archive must mint its own identity")
 }
 
 func TestArchiveUIDConcurrentInitializationConverges(t *testing.T) {
