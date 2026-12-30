@@ -86,7 +86,7 @@ func TestSourceSetupFailuresAreRecorded(t *testing.T) {
 		t.Run(tt.sourceType, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st := storetest.NewIn(t, lendTestArchive(t))
+			st := storetest.NewOn(t, lendTestArchive(t))
 			cfg := config.NewDefaultConfig()
 			cfg.Data.DataDir = t.TempDir()
 			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
@@ -112,7 +112,7 @@ func TestSourceSetupFailuresAreRecorded(t *testing.T) {
 func TestScheduledGmailTokenFirstFailureOutcome(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := storetest.NewIn(t, lendTestArchive(t))
+	st := storetest.NewOn(t, lendTestArchive(t))
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})

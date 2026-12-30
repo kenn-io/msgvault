@@ -35,7 +35,7 @@ func (s *documentScheduler) JobStatus() []api.JobStatus {
 
 func TestMCPDocumentMirrorStatusProjection(t *testing.T) {
 	requirements := require.New(t)
-	f := storetest.NewIn(t, lendTestArchive(t))
+	f := storetest.NewOn(t, lendTestArchive(t))
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
 	cfg.Integrations.Docbank.Enabled = true

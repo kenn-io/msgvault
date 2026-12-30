@@ -37,7 +37,7 @@ func personRecordFixture(t *testing.T) (*daemonMCPOperations, int64) {
 
 func personRecordFixtureWithHook(t *testing.T, hook func(*http.Request)) (*daemonMCPOperations, int64) {
 	t.Helper()
-	return newPersonRecord(t, storetest.NewIn(t, lendTestArchive(t)), "synthetic@example.test", hook)
+	return newPersonRecord(t, storetest.NewOn(t, lendTestArchive(t)), "synthetic@example.test", hook)
 }
 
 // newPersonRecord adds one person to f and serves its archive.
@@ -63,7 +63,7 @@ func newPersonRecord(t *testing.T, f *storetest.Fixture, address string, hook fu
 }
 
 func TestPersonRecordDisclosure(t *testing.T) {
-	f := storetest.NewIn(t, lendTestArchive(t))
+	f := storetest.NewOn(t, lendTestArchive(t))
 	t.Run("refusals", func(t *testing.T) {
 		backend, id := newPersonRecord(t, f, "person-1@example.test", nil)
 		adds := make([]any, 201)

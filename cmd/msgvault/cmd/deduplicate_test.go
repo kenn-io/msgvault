@@ -30,7 +30,7 @@ func TestDeduplicateLocalAndDaemonPromptDescribeDerivationFence(t *testing.T) {
 		cfg := config.NewDefaultConfig()
 		cfg.Data.DataDir = t.TempDir()
 		require.NoError(cmd.Flags().Set("no-backup", "true"))
-		f := storetest.NewIn(t, lendTestArchive(t))
+		f := storetest.NewOn(t, lendTestArchive(t))
 		messageID := clitest.CreatePendingRFC822Message(t, f.Store, f.Source.ID, f.ConvID,
 			"local-prompt", "local-prompt@example.test")
 		require.NoError(cmd.Flags().Set("account", f.Source.Identifier))
@@ -53,7 +53,7 @@ func TestDeduplicateLocalAndDaemonPromptDescribeDerivationFence(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		resetDeduplicateRoutingGlobals(t)
-		f := storetest.NewIn(t, lendTestArchive(t))
+		f := storetest.NewOn(t, lendTestArchive(t))
 		messageID := clitest.CreatePendingRFC822Message(t, f.Store, f.Source.ID, f.ConvID,
 			"daemon-prompt", "daemon-prompt@example.test")
 		serverCfg := config.NewDefaultConfig()
@@ -95,7 +95,7 @@ func TestDeduplicateLocalAndDaemonPromptDescribeDerivationFence(t *testing.T) {
 		cfg := config.NewDefaultConfig()
 		cfg.Data.DataDir = t.TempDir()
 		require.NoError(cmd.Flags().Set("no-backup", "true"))
-		f := storetest.NewIn(t, lendTestArchive(t))
+		f := storetest.NewOn(t, lendTestArchive(t))
 		messageID := clitest.CreatePendingRFC822Message(t, f.Store, f.Source.ID, f.ConvID,
 			"per-source-prompt", "per-source-prompt@example.test")
 		cmd.SetContext(t.Context())
@@ -120,7 +120,7 @@ func TestDeduplicateLocalAndDaemonPromptDescribeDerivationFence(t *testing.T) {
 		cfg := config.NewDefaultConfig()
 		cfg.Data.DataDir = t.TempDir()
 		require.NoError(cmd.Flags().Set("no-backup", "true"))
-		f := storetest.NewIn(t, lendTestArchive(t))
+		f := storetest.NewOn(t, lendTestArchive(t))
 		firstID := clitest.CreatePendingRFC822Message(t, f.Store, f.Source.ID, f.ConvID,
 			"multi-first-prompt", "multi-first-prompt@example.test")
 		secondSource, err := f.Store.GetOrCreateSource("mbox", "backup@example.test")

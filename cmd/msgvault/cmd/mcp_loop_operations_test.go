@@ -40,7 +40,7 @@ func loopOperationMCPSession(t *testing.T, backend *daemonMCPOperations, familie
 
 func loopOperationFixture(t *testing.T) (*storetest.Fixture, *daemonMCPOperations, int64) {
 	t.Helper()
-	f := storetest.NewIn(t, lendTestArchive(t))
+	f := storetest.NewOn(t, lendTestArchive(t))
 	now := time.Now().UTC()
 	f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: storetest.OwnerAddress, To: []string{"alex@example.test"}, Body: "Hello", SentAt: now.Add(-10 * 24 * time.Hour)})
 	anchor := f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: "alex@example.test", To: []string{storetest.OwnerAddress}, Body: "Can you send the contract?", SentAt: now.Add(-5 * 24 * time.Hour)})
@@ -369,7 +369,7 @@ func TestMCPLoopIncompleteScanNeedsFreshApproval(t *testing.T) {
 	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(budget))
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	f := storetest.NewIn(t, lendTestArchive(t))
+	f := storetest.NewOn(t, lendTestArchive(t))
 	storetest.PersistLoopOriginalReadFixture(f, budget+1, time.Now().UTC())
 	var anchor, conversation int64
 	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), "SELECT id, conversation_id FROM messages WHERE subject = 'Can you send the contract?'").Scan(&anchor, &conversation))
@@ -416,7 +416,7 @@ func TestMCPLoopListExposesIncompleteCoverage(t *testing.T) {
 	const budget = 5
 	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(budget))
 	requirements := require.New(t)
-	f := storetest.NewIn(t, lendTestArchive(t))
+	f := storetest.NewOn(t, lendTestArchive(t))
 	storetest.PersistLoopOriginalReadFixture(f, budget+1, time.Now().UTC())
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: config.NewDefaultConfig(), Store: &storeAPIAdapter{store: f.Store}, Logger: slog.New(slog.DiscardHandler)}))
 	session := loopOperationMCPSession(t, backend, nil, &sdkmcp.ClientOptions{})
@@ -429,7 +429,7 @@ func TestMCPLoopListExposesIncompleteCoverage(t *testing.T) {
 func TestMCPLoopListExposesSkippedUnparseable(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	f := storetest.NewIn(t, lendTestArchive(t))
+	f := storetest.NewOn(t, lendTestArchive(t))
 	now := time.Now().UTC()
 	anchor := f.PersistEmail(storetest.EmailSpec{From: storetest.OwnerAddress, To: []string{"alex@example.test"}, Body: "Can you send the contract?", SentAt: now.Add(-5 * 24 * time.Hour)})
 	f.PersistEmail(storetest.EmailSpec{From: "alex@example.test", To: []string{storetest.OwnerAddress}, Body: "[MIME parsing failed: expected slash after first token]", SentAt: now.Add(-4 * 24 * time.Hour), Raw: "From: alex@example.test\r\nTo: " + storetest.OwnerAddress + "\r\nSubject: Re: Contract\r\nMIME-Version: 1.0\r\nContent-Type: multipart mixed; boundary=outer\r\n\r\n--outer\r\nContent-Type: text/plain\r\n\r\nI sent it\r\n--outer--\r\n"})
