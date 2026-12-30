@@ -802,11 +802,13 @@ func TestDerivedOnlyStaleSchemaRequiresAndCompletesFullRebuild(t *testing.T) {
 	assertions.True(stale.FullRebuild)
 	_, err = BuildDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.ErrorIs(err, ErrDerivedRefreshRequiresFullBuild)
-	_, err = Build(t.Context(), dbPath, analyticsDir, stale.FullRebuild)
+	rebuilt, err := Build(t.Context(), dbPath, analyticsDir, false)
 	requirements.NoError(err)
-	readiness, err := cachepub.InspectCacheReadiness(analyticsDir)
+	assertions.Equal(int64(5), rebuilt.StagedCount, "a new schema must export every message again")
+	state, err = cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
-	assertions.Equal(cachepub.CacheReady, readiness)
+	assertions.Equal(cachepub.CacheSchemaVersion, state.SchemaVersion)
+	assertions.Equal(cachepub.CacheReady, cachetest.MustInspectCacheReadiness(t, analyticsDir))
 }
 
 func TestScheduledCacheBuildDelay(t *testing.T) {
