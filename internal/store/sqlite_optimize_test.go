@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mattn/go-sqlite3"
@@ -39,30 +40,30 @@ func (h *plannerMaintenanceSignalHandler) Handle(ctx context.Context, record slo
 }
 
 func TestOptimizeSQLiteCancellationLogsDebug(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
+	// The pool wait blocks on channels, so the bubble's clock jumps to the deadline.
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
 
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = s.Close() })
-	require.NoError(s.InitSchema())
-	s.db.SetMaxOpenConns(1)
-	s.db.SetMaxIdleConns(1)
-	blocker, err := s.db.Conn(t.Context())
-	require.NoError(err)
-	t.Cleanup(func() { _ = blocker.Close() })
+		s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+		s.db.SetMaxOpenConns(1)
+		s.db.SetMaxIdleConns(1)
+		blocker, err := s.db.Conn(t.Context())
+		require.NoError(err)
+		t.Cleanup(func() { _ = blocker.Close() })
 
-	buf := logtest.Capture(t)
-	s.optimizeSQLiteBestEffort(t.Context(), "cancellation proof", false)
+		buf := logtest.Capture(t)
+		s.optimizeSQLiteBestEffort(t.Context(), "cancellation proof", false)
 
-	records := logtest.PlannerRecords(t, buf)
-	require.Len(records, 1)
-	assert.Equal("DEBUG", records[0]["level"])
-	assert.Equal("SQLite planner statistics maintenance interrupted", records[0]["msg"])
-	assert.Equal("cancellation proof", records[0]["trigger"])
-	errorText, ok := records[0]["error"].(string)
-	require.True(ok)
-	assert.Contains(errorText, "context deadline exceeded")
+		records := logtest.PlannerRecords(t, buf)
+		require.Len(records, 1)
+		assert.Equal("DEBUG", records[0]["level"])
+		assert.Equal("SQLite planner statistics maintenance interrupted", records[0]["msg"])
+		assert.Equal("cancellation proof", records[0]["trigger"])
+		errorText, ok := records[0]["error"].(string)
+		require.True(ok)
+		assert.Contains(errorText, "context deadline exceeded")
+	})
 }
 
 func TestPlannerMaintenanceDatabaseErrorWarns(t *testing.T) {
@@ -168,52 +169,53 @@ func TestStoreCloseDatabaseErrorWarnsAndRunsCleanup(t *testing.T) {
 }
 
 func TestStoreCloseCancellationLogsDebugAndRunsCleanup(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
+	// The pool wait blocks on channels, so the bubble's clock jumps to the deadline.
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
 
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(err)
-	require.NoError(s.InitSchema())
-	s.db.SetMaxOpenConns(1)
-	s.db.SetMaxIdleConns(1)
-	blocker, err := s.db.Conn(t.Context())
-	require.NoError(err)
-	t.Cleanup(func() { _ = blocker.Close() })
+		s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+		s.db.SetMaxOpenConns(1)
+		s.db.SetMaxIdleConns(1)
+		blocker, err := s.db.Conn(t.Context())
+		require.NoError(err)
+		t.Cleanup(func() { _ = blocker.Close() })
 
-	cleaned := false
-	s.closeCleanup = func() { cleaned = true }
-	var buf bytes.Buffer
-	previous := slog.Default()
-	signal := &plannerMaintenanceSignalHandler{
-		Handler:     slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}),
-		interrupted: make(chan struct{}),
-	}
-	slog.SetDefault(slog.New(signal))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	closeDone := make(chan error, 1)
-	go func() { closeDone <- s.Close() }()
+		cleaned := false
+		s.closeCleanup = func() { cleaned = true }
+		var buf bytes.Buffer
+		previous := slog.Default()
+		signal := &plannerMaintenanceSignalHandler{
+			Handler:     slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}),
+			interrupted: make(chan struct{}),
+		}
+		slog.SetDefault(slog.New(signal))
+		t.Cleanup(func() { slog.SetDefault(previous) })
+		closeDone := make(chan error, 1)
+		go func() { closeDone <- s.Close() }()
 
-	select {
-	case err := <-closeDone:
-		require.FailNow("Close returned before its maintenance deadline", err)
-	case <-signal.interrupted:
-	case <-time.After(5 * time.Second):
+		select {
+		case err := <-closeDone:
+			require.FailNow("Close returned before its maintenance deadline", err)
+		case <-signal.interrupted:
+		case <-time.After(5 * time.Second):
+			require.NoError(blocker.Close())
+			<-closeDone
+			require.FailNow("Close did not log interrupted maintenance")
+		}
 		require.NoError(blocker.Close())
-		<-closeDone
-		require.FailNow("Close did not log interrupted maintenance")
-	}
-	require.NoError(blocker.Close())
-	require.NoError(<-closeDone)
+		require.NoError(<-closeDone)
 
-	records := logtest.PlannerRecords(t, &buf)
-	require.Len(records, 1)
-	assert.Equal("DEBUG", records[0]["level"])
-	assert.Equal("SQLite planner statistics maintenance interrupted", records[0]["msg"])
-	assert.Equal("store close", records[0]["trigger"])
-	assert.True(cleaned)
-	for _, record := range logtest.Decode(t, &buf) {
-		assert.False(record["msg"] == "sql error" && record["level"] == "WARN")
-	}
+		records := logtest.PlannerRecords(t, &buf)
+		require.Len(records, 1)
+		assert.Equal("DEBUG", records[0]["level"])
+		assert.Equal("SQLite planner statistics maintenance interrupted", records[0]["msg"])
+		assert.Equal("store close", records[0]["trigger"])
+		assert.True(cleaned)
+		for _, record := range logtest.Decode(t, &buf) {
+			assert.False(record["msg"] == "sql error" && record["level"] == "WARN")
+		}
+	})
 }
 
 func messagePlannerStatisticCount(t *testing.T, s *Store) int {
@@ -389,10 +391,7 @@ func TestOptimizeSQLiteOpensNoExtraConnections(t *testing.T) {
 func TestOptimizeSQLiteSkipsConcurrentMaintenance(t *testing.T) {
 	require := require.New(t)
 
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(err)
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema())
+	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 
 	s.db.SetMaxOpenConns(2)
 	s.db.SetMaxIdleConns(2)
@@ -429,28 +428,28 @@ func TestOptimizeSQLiteSkipsConcurrentMaintenance(t *testing.T) {
 }
 
 func TestOptimizeSQLiteBoundsPoolReservation(t *testing.T) {
-	require := require.New(t)
+	// The pool wait blocks on channels, so the bubble's clock jumps to the deadline.
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
 
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(err)
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema())
-	s.db.SetMaxOpenConns(2)
-	s.db.SetMaxIdleConns(2)
-	blocker, err := s.db.Conn(t.Context())
-	require.NoError(err)
+		s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+		s.db.SetMaxOpenConns(2)
+		s.db.SetMaxIdleConns(2)
+		blocker, err := s.db.Conn(t.Context())
+		require.NoError(err)
 
-	result := make(chan error, 1)
-	go func() { result <- s.optimizeSQLite(t.Context()) }()
-	select {
-	case optimizeErr := <-result:
-		require.ErrorIs(optimizeErr, context.DeadlineExceeded)
-	case <-time.After(2 * time.Second):
+		result := make(chan error, 1)
+		go func() { result <- s.optimizeSQLite(t.Context()) }()
+		select {
+		case optimizeErr := <-result:
+			require.ErrorIs(optimizeErr, context.DeadlineExceeded)
+		case <-time.After(2 * time.Second):
+			require.NoError(blocker.Close())
+			<-result
+			require.FailNow("planner maintenance did not bound pool reservation")
+		}
 		require.NoError(blocker.Close())
-		<-result
-		require.FailNow("planner maintenance did not bound pool reservation")
-	}
-	require.NoError(blocker.Close())
+	})
 }
 
 func TestCloseOptimizesWithoutDrainingSQLitePool(t *testing.T) {
@@ -568,9 +567,7 @@ func TestDailyMaintenanceRetriesBusyCheckpoint(t *testing.T) {
 	require.NoError(s.InitSchema())
 	seedLiveMessages(t, s, 10)
 	s.checkpointRetryBackoff = []time.Duration{0, 0}
-	sqliteDialect, ok := s.dialect.(*SQLiteDialect)
-	require.True(ok)
-	sqliteDialect.checkpointBusyLimit = time.Second
+	s.SetCheckpointBusyLimitForTest(20 * time.Millisecond)
 
 	// A reader outside the store's pool pins an old snapshot, so later WAL
 	// frames cannot be checkpointed and TRUNCATE reports busy.
@@ -665,10 +662,7 @@ func TestCheckpointWALContextUsesConfiguredBusyCap(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "archive.db")
-	s, err := OpenForTest(t.Context(), dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = s.Close() })
-	require.NoError(s.InitSchema())
+	s := sqliteTestStoreAt(t, dbPath)
 	s.db.SetMaxOpenConns(1)
 
 	var configuredBusyTimeout int64
@@ -733,9 +727,7 @@ func TestCheckpointWALIfOversized(t *testing.T) {
 
 	// At or above threshold with a pinned reader: attempts and reports busy.
 	s.SetWALTruncateThresholdForTest(walSize)
-	sqliteDialect, ok := s.dialect.(*SQLiteDialect)
-	require.True(ok)
-	sqliteDialect.checkpointBusyLimit = time.Second
+	s.SetCheckpointBusyLimitForTest(20 * time.Millisecond)
 	assert.True(s.WALOversized())
 
 	reader, err := sql.Open("sqlite3", dbPath)
@@ -765,10 +757,7 @@ func TestTruncateOversizedWALAfterSyncRespectsCooldown(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "archive.db")
-	s, err := OpenForTest(t.Context(), dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = s.Close() })
-	require.NoError(s.InitSchema())
+	s := sqliteTestStoreAt(t, dbPath)
 
 	src, err := s.GetOrCreateSourceContext(t.Context(), "gmail", "wal-cooldown@example.com")
 	require.NoError(err)
@@ -800,22 +789,22 @@ func TestTruncateOversizedWALAfterSyncRespectsCooldown(t *testing.T) {
 }
 
 func TestCheckpointWALPassiveContextHonorsDeadlineWaitingForPool(t *testing.T) {
-	require := require.New(t)
-	dbPath := filepath.Join(t.TempDir(), "archive.db")
-	s, err := OpenForTest(t.Context(), dbPath)
-	require.NoError(err)
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema())
-	s.db.SetMaxOpenConns(1)
+	// The pool wait blocks on channels, so the bubble's clock jumps to the deadline.
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		dbPath := filepath.Join(t.TempDir(), "archive.db")
+		s := sqliteTestStoreAt(t, dbPath)
+		s.db.SetMaxOpenConns(1)
 
-	held, err := s.db.Conn(t.Context())
-	require.NoError(err)
-	defer func() { _ = held.Close() }()
+		held, err := s.db.Conn(t.Context())
+		require.NoError(err)
+		defer func() { _ = held.Close() }()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the held connection keeps the checkpoint waiting for the pool
-	defer cancel()
-	err = s.CheckpointWALPassive(ctx)
-	require.ErrorIs(err, context.DeadlineExceeded)
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the held connection keeps the checkpoint waiting for the pool
+		defer cancel()
+		err = s.CheckpointWALPassive(ctx)
+		require.ErrorIs(err, context.DeadlineExceeded)
+	})
 }
 
 func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
