@@ -156,6 +156,40 @@ it('Escape from People results closes the reader before leaving the person', asy
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); window.history.replaceState(null, '', '/'); }
 });
 
+it.each([{ width: 1200, covers: false }, { width: 600, covers: true }])('Escape closes one layer at a time with people selected at $width px', async ({ width, covers }) => {
+  const observers = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(element: Element) { observers.set(element, this.callback); }
+    unobserve() {}
+    disconnect() {}
+  });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const client = clientFor({
+    '/api/v1/people/directory': () => Response.json({ people: [directoryPerson(7)] }),
+    '/api/v1/people/7': () => Response.json(profile(7, 4, []), { headers: { ETag: '"person-7-r4"' } }),
+  });
+  const controller = new RelationshipsController(client, () => 'UTC'), directory = new DirectoryController(client), state = new ExploreState(null);
+  state.commitNavigation({ workspace: 'relationships', relationshipSaved: true });
+  const navigate = (patch: Parameters<typeof state.commitNavigation>[0]) => { state.commitNavigation(patch); void view.rerender({ urlState: state.current }); };
+  const view = render(PeopleWorkspace, { props: { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target: null, filesOpen: false, predicate: {}, onNavigate: navigate, onReplaceNavigation: navigate, onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() } });
+  try {
+    const root = screen.getByRole('main', { name: 'People' });
+    await act(() => observers.get(root)?.([{ target: root, contentRect: { width } } as unknown as ResizeObserverEntry], {} as ResizeObserver));
+    await fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Synthetic One' }));
+    await fireEvent.click(within(screen.getByRole('grid', { name: 'People results' })).getByText('Synthetic One'));
+    await screen.findByRole('heading', { name: 'Synthetic One' });
+    const selected = () => screen.queryByRole('button', { name: 'Clear selection' }) !== null;
+    const personOpen = () => state.current.directoryPersonID !== null;
+
+    await fireEvent.keyDown(screen.getByRole('heading', { name: 'Synthetic One' }), { key: 'Escape' });
+    await waitFor(() => expect([selected(), personOpen()]).toEqual(covers ? [true, false] : [false, true]));
+
+    await fireEvent.keyDown(screen.getByRole('grid', { name: 'People results' }), { key: 'Escape' });
+    await waitFor(() => expect([selected(), personOpen()]).toEqual([false, false]));
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
+});
+
 it('Escape in Possible duplicates preserves the selected person on returning to People', async () => {
   const client = clientFor({
     '/api/v1/people/directory': () => Response.json({ people: [directoryPerson(7)] }),
