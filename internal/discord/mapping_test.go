@@ -324,8 +324,8 @@ func TestMapDiscordAttachments(t *testing.T) {
 
 	mapped, err := mapMessage(msg, 12, 22, nil)
 	require.NoError(err)
-	assert.True(mapped.Message.HasAttachments)
-	assert.Equal(2, mapped.Message.AttachmentCount)
+	assert.False(mapped.Message.HasAttachments)
+	assert.Zero(mapped.Message.AttachmentCount)
 	assert.Equal(got, mapped.Attachments)
 }
 

@@ -48,7 +48,7 @@
   const stageReason = $derived(
     preflight?.unavailable_actions.find((item) => item.action === 'stage_deletion' && !item.reason.startsWith(MULTI_ACCOUNT_PREFIX))?.reason,
   );
-  const visible = $derived(selection.mode === 'all_matching' || selection.count > 0);
+  const visible = $derived(selection.active);
   const exportTarget = $derived(preflight?.action_targets?.find((item) => item.action === 'export'));
   const contextSelectionCount = $derived(
     meetingSelection?.mode === 'explicit'

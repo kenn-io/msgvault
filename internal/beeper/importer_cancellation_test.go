@@ -561,10 +561,7 @@ func TestIncrementalAuxiliaryWriteCancellationRetriesPage(t *testing.T) {
 	assert.ErrorIs(firstErr, context.Canceled)
 }
 
-// Clearing a message's pending markers commits the row replacement before it
-// refreshes the message's attachment flags. If a cancel landing between the
-// two also stopped the refresh, has_attachments and attachment_count would
-// keep counting the deleted markers, and no later run revisits the message.
+// Cancellation after commit must leave both the marker and its count cleared.
 // serial: changes slog.Default and SQL logging.
 func TestClearPendingMarkersRefreshesFlagsAfterCancel(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
@@ -581,7 +578,6 @@ func TestClearPendingMarkersRefreshesFlagsAfterCancel(t *testing.T) {
 		Filename: "photo.jpg", MimeType: "image/jpeg", StoragePath: assetURL,
 		SourceAttachmentID: wire.AttachmentID(assetURL), State: attachmentpolicy.StatePending,
 	}}))
-	require.NoError(st.RecomputeMessageAttachmentStatsContext(t.Context(), messageID))
 	attachmentFlags := func() (bool, int) {
 		var hasAttachments bool
 		var attachmentCount int
@@ -594,8 +590,6 @@ func TestClearPendingMarkersRefreshesFlagsAfterCancel(t *testing.T) {
 	require.True(hasAttachments, "the pending marker counts before it is cleared")
 	require.Equal(1, attachmentCount)
 
-	// The marker replacement is the only transaction clearPendingMarkers
-	// commits, so the cancel lands after it and before the refresh.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	handler := installCancelOnLog(t, cancel, 1, logMessage("sql tx commit"))

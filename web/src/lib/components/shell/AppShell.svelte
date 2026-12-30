@@ -14,9 +14,11 @@
     Setting,
     appShortcuts,
     initShortcuts,
+    MEDIA,
     type PaletteCommand,
   } from '@kenn-io/kit-ui';
   import { onDestroy, onMount, setContext, tick, type Snippet, untrack } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import type { APIClient } from '../../api/client';
   import { mediaReadiness } from '../../search/media-ready.svelte';
   import { visualReadiness } from '../../search/visual-ready.svelte';
@@ -1002,6 +1004,8 @@
   function changeConversationAnchor(anchorId: number): void {
     replaceCommittedNavigation({ conversationAnchor: String(anchorId) });
   }
+  // In a compact window the open reader covers the results and their selection.
+  const compact = new MediaQuery(MEDIA.compact);
   let claimedEscape: KeyboardEvent | undefined;
   // The Relationships hub owns its own Esc layering (reading pane → timeline
   // → list) and only lets an Esc it didn't consume bubble here once it has
@@ -1017,6 +1021,12 @@
     if (exploreState.current.workspace === 'relationships') return;
     if (selectedAttachmentID !== undefined) {
       void closeContextualViewer();
+    } else if (exploreState.current.workspace === 'everything' && selection.active
+      && !(compact.current && exploreState.current.selectedRow !== null)) {
+      selection.clear();
+      // Keep focus where it is, unless it was in the selection bar that just closed.
+      void tick().then(() => { if (document.activeElement === document.body) focusGrid(); });
+      return;
     } else if (exploreState.current.selectedRow !== null) {
       // Closing the reading pane clears any in-thread anchor with it —
       // the thread is the pane's default content, not a separate layer.
