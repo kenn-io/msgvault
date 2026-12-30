@@ -14,7 +14,7 @@ import (
 
 func TestCommitmentSettlementDuringLeaseTakeover(t *testing.T) {
 	t.Run("settlement waits for day without holding run", func(t *testing.T) { testCommitmentTakeover(t, false) })
-	t.Run("takeover finishes before history update", func(t *testing.T) { testCommitmentTakeover(t, true) })
+	t.Run("daily charge commits while takeover and history wait on run", func(t *testing.T) { testCommitmentTakeover(t, true) })
 }
 
 func testCommitmentTakeover(t *testing.T, multiple bool) {
@@ -52,13 +52,13 @@ func testCommitmentTakeover(t *testing.T, multiple bool) {
 	_, err = db.ExecContext(ctx, `UPDATE person_sweep_work SET lease_until = '2000-01-01' WHERE person_id = $1`, f.PersonID)
 	require.NoError(err)
 
-	// Hold the contested row independently of either writer. The second
-	// writer queues behind the first on that row, regardless of which
-	// other rows takeover locks first.
+	// Hold the contested row independently of either writer. Both
+	// writers must reach the same row before the gate opens.
 	block, key := `SELECT pg_backend_pid() FROM person_sweep_daily_usage WHERE utc_day = $1 FOR UPDATE`, call.UTCDate
 	table := "person_sweep_daily_usage"
 	if multiple {
-		block, key = `SELECT pg_backend_pid() FROM person_sweep_runs WHERE id = $1 FOR UPDATE`, f.RunID
+		// Let takeover check the attempt's foreign key before updating its run.
+		block, key = `SELECT pg_backend_pid() FROM person_sweep_runs WHERE id = $1 FOR NO KEY UPDATE`, f.RunID
 		table = "person_sweep_runs"
 	}
 	gate, err := db.BeginTx(ctx, nil)
@@ -82,7 +82,17 @@ func testCommitmentTakeover(t *testing.T, multiple bool) {
 		workers.Go(claim)
 		claimPID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, f.Store, pid, table, "takeover did not reach run")
 		workers.Go(settle)
-		storetest.WaitForPostgreSQLBlockedPID(ctx, t, f.Store, claimPID, table, "settlement did not queue behind takeover")
+		// Both updates can wait directly on the gate. A takeover that
+		// prelocks the run can instead block the settlement itself.
+		require.Eventually(func() bool {
+			var waiting bool
+			err := db.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM pg_stat_activity
+				WHERE pid <> $1 AND POSITION('person_sweep_runs' IN query) > 0
+				  AND ($1 = ANY(pg_blocking_pids(pid)) OR $2 = ANY(pg_blocking_pids(pid)))
+			)`, claimPID, pid).Scan(&waiting)
+			return err == nil && waiting
+		}, 5*time.Second, 10*time.Millisecond, "settlement did not reach the run")
 		// The daily charge is already committed while the run update waits.
 		require.NoError(db.QueryRowContext(ctx, `SELECT utc_day FROM person_sweep_daily_usage
 			WHERE utc_day = $1 AND actual_requests = 1 FOR UPDATE NOWAIT`, call.UTCDate).Scan(&locked))
