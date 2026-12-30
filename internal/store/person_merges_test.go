@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -2764,7 +2765,7 @@ func denyPersonMergeReads(t *testing.T, st *store.Store, table string) {
 	conn, connErr := st.DB().Conn(t.Context())
 	require.NoError(connErr)
 	err := conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok)
 		sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
 			if fail.Load() && action == sqlite3.SQLITE_READ && table == deniedTable {

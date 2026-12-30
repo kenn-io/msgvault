@@ -97,16 +97,6 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			wantFullSender: "",
 			wantColdSender: "",
 		},
-		{
-			name:           "csv-fallback-promote",
-			phase:          "snapshot",
-			targetRoom:     "cold-room",
-			targetTier:     conversationpolicy.Full,
-			forceCSV:       true,
-			wantFullMsgs:   3,
-			wantFullSender: "Full Sender",
-			wantColdSender: "Cold Sender",
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

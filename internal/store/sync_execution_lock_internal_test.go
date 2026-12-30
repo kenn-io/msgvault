@@ -165,7 +165,7 @@ func TestAcquireSyncExecutionReservesSQLiteWriterBeforeReadingSource(t *testing.
 	conn, err := st.db.Conn(t.Context())
 	requirements.NoError(err)
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		if !ok {
 			return fmt.Errorf("expected SQLite connection, got %T", driverConn)
 		}
