@@ -298,7 +298,7 @@ func TestRevokeAllPersonEnrichmentConsentsSerializesRacingGrant(t *testing.T) {
 	select {
 	case grant = <-grantDone:
 		grantFinishedBeforeRelease = true
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(100 * time.Millisecond): //nolint:kennlint // deadlinetest: the timeout is the expected result; a write that bypasses the lock finishes first
 	}
 	close(release)
 	revoked := <-revokeDone

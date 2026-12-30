@@ -800,7 +800,7 @@ func TestCheckpointWALPassiveContextHonorsDeadlineWaitingForPool(t *testing.T) {
 		require.NoError(err)
 		defer func() { _ = held.Close() }()
 
-		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the held connection keeps the checkpoint waiting for the pool
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
 		err = s.CheckpointWALPassive(ctx)
 		require.ErrorIs(err, context.DeadlineExceeded)

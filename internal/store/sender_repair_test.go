@@ -239,7 +239,7 @@ func TestApplySenderRepairSerializesConcurrentFromWriter(t *testing.T) {
 		<-repairDone
 		require.FailNow("concurrent From writer bypassed sender-repair lock",
 			"ReplaceMessageRecipients returned early: %v", writerErr)
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(100 * time.Millisecond): //nolint:kennlint // deadlinetest: the timeout is the expected result; a write that bypasses the lock finishes first
 	}
 
 	close(release)
