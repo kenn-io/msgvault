@@ -70,6 +70,9 @@ func TestCommitmentUsageAlongsideFactAndBrief(t *testing.T) {
 	missingDay := call
 	missingDay.UTCDate = "2026-08-24"
 	require.Error(f.Store.SettleCommitmentRunBudget(ctx, missingDay, actual))
+	missingRun := call
+	missingRun.RunID = "missing"
+	require.ErrorContains(f.Store.SettleCommitmentRunBudget(ctx, missingRun, actual), "sweep run is missing")
 	require.NoError(f.Store.SettleCommitmentRunBudget(ctx, call, actual))
 
 	// A late attempt finalization must preserve calls already settled on the run.
