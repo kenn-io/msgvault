@@ -1505,10 +1505,11 @@ func onboardSetupInferenceProfile(
 	}
 	useDeps := deps
 	useDeps.config = func() peoplesweep.Config { return sweep }
-	if err := runPersonProviderUse(target, useDeps, plan.name, false); err != nil {
+	selection, err := runPersonProviderUse(target, useDeps, plan.name)
+	if err != nil {
 		return fmt.Errorf("select people provider %q: %w", plan.name, err)
 	}
-	return nil
+	return writePersonProviderUse(target.OutOrStdout(), selection)
 }
 
 // silentSetupCommand mirrors command's context and stdin with discarded

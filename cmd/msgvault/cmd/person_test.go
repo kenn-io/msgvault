@@ -30,18 +30,23 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
+// addJSONFlag gives a detached copy of a command the --json flag its RunE reads.
+func addJSONFlag(t *testing.T, copied, registered *cobra.Command) {
+	t.Helper()
+	flag := registered.Flags().Lookup(flagJSON)
+	copied.Flags().AddFlag(flag)
+	t.Cleanup(func() {
+		_ = flag.Value.Set(flag.DefValue)
+		flag.Changed = false
+	})
+}
+
 func TestWriteCLIPersonSanitizesTerminalControls(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	malicious := "\x1b[31mAlice\x1b[0m \x1b]8;;https://attacker.test\x07Example\x1b]8;;\x07"
-	savedJSON := personJSON
-	personJSON = false
-	t.Cleanup(func() { personJSON = savedJSON })
-
 	var stdout bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.SetOut(&stdout)
-	require.NoError(writeCLIPerson(cmd, &generated.Person{
+	require.NoError(writeCLIPerson(&stdout, &generated.Person{
 		ID: 7, DisplayName: &malicious, VcardUID: malicious,
 	}))
 	assert.NotContains(stdout.String(), "\x1b")
@@ -79,9 +84,9 @@ func TestPersonGetLooksUpVCardUIDAndJSONIncludesCardDAVBindings(t *testing.T) {
 	testCtx := withStoreResolverConfig(t, &config.Config{
 		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
 	})
-	savedJSON := personJSON
-	personJSON = true
-	t.Cleanup(func() { personJSON = savedJSON })
+	savedJSON := personGetJSON
+	personGetJSON = true
+	t.Cleanup(func() { personGetJSON = savedJSON })
 
 	var lookupUID string
 	command := &cobra.Command{
@@ -159,10 +164,6 @@ func TestPersonPromoteAcceptsCreatedResponse(t *testing.T) {
 		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
 	})
 
-	savedJSON := personJSON
-	personJSON = false
-	t.Cleanup(func() { personJSON = savedJSON })
-
 	var output bytes.Buffer
 	command := &cobra.Command{
 		Use:  personPromoteCmd.Use,
@@ -216,10 +217,10 @@ func TestPersonSetDisplayNameClearSendsNull(t *testing.T) {
 		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
 	})
 
-	savedJSON, savedClear := personJSON, personClearDisplayName
-	personJSON, personClearDisplayName = false, false
+	savedClear := personClearDisplayName
+	personClearDisplayName = false
 	t.Cleanup(func() {
-		personJSON, personClearDisplayName = savedJSON, savedClear
+		personClearDisplayName = savedClear
 	})
 
 	var output bytes.Buffer
@@ -539,9 +540,6 @@ func TestPersonPromoteSeedsNameThroughDaemonAdapter(t *testing.T) {
 	server := httptest.NewServer(srv.Router())
 	t.Cleanup(server.Close)
 	testCtx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	savedJSON := personJSON
-	personJSON = false
-	t.Cleanup(func() { personJSON = savedJSON })
 	var output bytes.Buffer
 	promote := &cobra.Command{Use: personPromoteCmd.Use, Args: personPromoteCmd.Args, RunE: personPromoteCmd.RunE}
 	promote.SetOut(&output)
@@ -596,13 +594,11 @@ func TestPersonPromoteReportsGateHolderWhileWaiting(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	savedJSON := personJSON
-	personJSON = true
-	t.Cleanup(func() { personJSON = savedJSON })
 	var output bytes.Buffer
 	promote := &cobra.Command{Use: personPromoteCmd.Use, Args: personPromoteCmd.Args, RunE: personPromoteCmd.RunE}
+	addJSONFlag(t, promote, personPromoteCmd)
 	promote.SetOut(&output)
-	promote.SetArgs([]string{strconv.FormatInt(participantID, 10)})
+	promote.SetArgs([]string{strconv.FormatInt(participantID, 10), "--json"})
 	stderr := captureStderrDuring(t, func() { require.NoError(promote.ExecuteContext(ctx)) })
 	assert.True(busy.Load())
 	assert.Contains(stderr, "Waiting:")

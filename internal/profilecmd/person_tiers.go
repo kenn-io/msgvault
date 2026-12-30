@@ -65,7 +65,7 @@ IDs you choose to "person track", which accepts several.`,
 		return preview, nil
 	}, writeTierJSON, writePersonTiersPreview)
 	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
-	command.RunE = r.forwardToDaemon(command.RunE)
+	clioutput.RunFirst(command, r.forwardToDaemon)
 	return command
 }
 
@@ -93,30 +93,27 @@ func (r TierRuntime) tiersExplain() *cobra.Command {
 		return explanation, nil
 	}, writeTierJSON, writePersonTierExplanation)
 	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
-	run := r.forwardToDaemon(command.RunE)
-	command.RunE = func(command *cobra.Command, args []string) error {
+	clioutput.RunFirst(command, func(command *cobra.Command, args []string) (bool, error) {
 		// Reject a bad ID before contacting the daemon.
 		if _, err := r.PositiveID(command, args[0], personValue); err != nil {
-			return err
+			return false, err
 		}
-		return run(command, args)
-	}
+		return r.forwardToDaemon(command, args)
+	})
 	return command
 }
 
 // forwardToDaemon sends the command to the daemon from the CLI. In the daemon
-// it runs the command itself.
-func (r TierRuntime) forwardToDaemon(run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
-	return func(command *cobra.Command, args []string) error {
-		if r.IsDaemonSubprocess() {
-			return run(command, args)
-		}
-		runArgs, err := r.CommandArgs(command, args)
-		if err != nil {
-			return err
-		}
-		return r.Proxy(command, runArgs)
+// it does nothing, so the command runs there.
+func (r TierRuntime) forwardToDaemon(command *cobra.Command, args []string) (bool, error) {
+	if r.IsDaemonSubprocess() {
+		return false, nil
 	}
+	runArgs, err := r.CommandArgs(command, args)
+	if err != nil {
+		return false, err
+	}
+	return true, r.Proxy(command, runArgs)
 }
 
 func (r TierRuntime) openTiers(ctx context.Context) (TierStore, store.PersonTierOptions, func(), error) {
