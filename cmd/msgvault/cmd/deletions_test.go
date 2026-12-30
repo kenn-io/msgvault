@@ -57,23 +57,11 @@ func TestRemoteDeleteEnabledUsesConfigOrEnvironment(t *testing.T) {
 			t.Cleanup(func() { cfg = savedCfg })
 
 			assert.Equal(t, tt.want, remoteDeleteEnabled(
-				false,
 				invocationFromContext(testCtx),
 			))
 		})
 	}
 
-	t.Run("captured daemon subprocess ignores config after parent marker changes", func(t *testing.T) {
-		t.Setenv(deletioncmd.RemoteDeleteEnvVar, "")
-		t.Setenv(daemonCLISubprocessEnv, "")
-		savedCfg := cfg
-		cfg = config.NewDefaultConfig()
-		cfg.Deletion.RemoteEnabled = true
-		testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-		t.Cleanup(func() { cfg = savedCfg })
-
-		assert.False(t, remoteDeleteEnabled(true, invocationFromContext(testCtx)))
-	})
 }
 
 func TestDeleteStagedFailsFastWhenArchiveOwned(t *testing.T) {
@@ -86,24 +74,6 @@ func TestDeleteStagedFailsFastWhenArchiveOwned(t *testing.T) {
 	dataDir := t.TempDir()
 	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(dataDir))
 	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
-
-	savedPermanent := deletePermanent
-	savedYes := deleteYes
-	savedDryRun := deleteDryRun
-	savedList := deleteList
-	savedAccount := deleteAccount
-	deletePermanent = false
-	deleteYes = true
-	deleteDryRun = false
-	deleteList = false
-	deleteAccount = ""
-	t.Cleanup(func() {
-		deletePermanent = savedPermanent
-		deleteYes = savedYes
-		deleteDryRun = savedDryRun
-		deleteList = savedList
-		deleteAccount = savedAccount
-	})
 
 	mgr, err := deletion.NewManager(filepath.Join(dataDir, "deletions"))
 	require.NoError(
@@ -122,7 +92,7 @@ func TestDeleteStagedFailsFastWhenArchiveOwned(t *testing.T) {
 	cmd := &cobra.Command{Use: "delete-staged"}
 	cmd.SetContext(testCtx)
 	cmd.SetContext(testCtx)
-	err = deleteStagedCmd.RunE(cmd, nil)
+	err = (stagedOptions{PlanOptions: deletioncmd.PlanOptions{Yes: true}}).runDeleteStagedHTTP(cmd, nil)
 	require.Error(err, "delete-staged should fail while the archive is owned")
 	assert.Contains(err.Error(), "write operation is in progress")
 	assert.Contains(err.Error(), "cannot start")
@@ -135,13 +105,10 @@ func TestDeleteStagedRejectsUnsupportedSourceBeforeClaim(t *testing.T) {
 	cfg := lifecycleTestConfig(dataDir)
 	testCtx := withStoreResolverConfig(t, cfg)
 	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	resetDeleteStagedRoutingGlobals(t)
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, err := st.GetOrCreateSource("slack", "workspace.example.invalid")
 	require.NoError(err)
-	require.NoError(st.Close())
 
 	mgr, err := deletion.NewManager(filepath.Join(dataDir, "deletions"))
 	require.NoError(err)
@@ -150,7 +117,7 @@ func TestDeleteStagedRejectsUnsupportedSourceBeforeClaim(t *testing.T) {
 	})
 	require.NoError(mgr.SaveManifest(manifest))
 
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(&storeAPIAdapter{store: st}, true)
 	cmd.SetContext(testCtx)
 	cmd.SetOut(new(bytes.Buffer))
 	cmd.SetErr(new(bytes.Buffer))
@@ -168,13 +135,10 @@ func TestDeleteStagedOAuthSetupFailureLeavesManifestPending(t *testing.T) {
 	cfg := lifecycleTestConfig(dataDir)
 	testCtx := withStoreResolverConfig(t, cfg)
 	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	resetDeleteStagedRoutingGlobals(t)
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, err := st.GetOrCreateSource("gmail", "account@example.invalid")
 	require.NoError(err)
-	require.NoError(st.Close())
 
 	mgr, err := deletion.NewManager(filepath.Join(dataDir, "deletions"))
 	require.NoError(err)
@@ -183,7 +147,7 @@ func TestDeleteStagedOAuthSetupFailureLeavesManifestPending(t *testing.T) {
 	})
 	require.NoError(mgr.SaveManifest(manifest))
 
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(&storeAPIAdapter{store: st}, true)
 	cmd.SetContext(testCtx)
 	cmd.SetOut(new(bytes.Buffer))
 	cmd.SetErr(new(bytes.Buffer))
@@ -192,37 +156,6 @@ func TestDeleteStagedOAuthSetupFailureLeavesManifestPending(t *testing.T) {
 	require.ErrorContains(err, "OAuth client secrets not configured")
 	assert.FileExists(filepath.Join(mgr.PendingDir(), manifest.ID+".json"))
 	assert.NoFileExists(filepath.Join(mgr.InProgressDir(), manifest.ID+".json"))
-}
-
-func TestRunDeleteStagedExecutionRefreshesAfterPartialRunFailure(t *testing.T) {
-	claimErr := errors.New("claim second batch")
-	refreshCalls := 0
-
-	err := runDeleteStagedExecution(func(markCacheDirty func()) error {
-		markCacheDirty()
-		return claimErr
-	}, func() error {
-		refreshCalls++
-		return nil
-	})
-
-	require.ErrorIs(t, err, claimErr)
-	assert.Equal(t, 1, refreshCalls)
-}
-
-func TestRunDeleteStagedExecutionSkipsRefreshBeforeExecution(t *testing.T) {
-	claimErr := errors.New("claim first batch")
-	refreshCalls := 0
-
-	err := runDeleteStagedExecution(func(func()) error {
-		return claimErr
-	}, func() error {
-		refreshCalls++
-		return nil
-	})
-
-	require.ErrorIs(t, err, claimErr)
-	assert.Zero(t, refreshCalls)
 }
 
 func TestPlanCLIDeleteStagedReportsDeletionScopeEscalation(t *testing.T) {
@@ -308,8 +241,7 @@ func TestPlanCLIDeleteStagedMSMailScopeEscalation(t *testing.T) {
 func TestPreflightDeleteStagedGraphHeadless(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	resetDeleteStagedRoutingGlobals(t)
-	deleteHeadless = true
+
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Microsoft.ClientID = "test-client"
 	testCtx := withStoreResolverConfig(t, cfg)
@@ -336,7 +268,7 @@ func TestPreflightDeleteStagedGraphHeadless(t *testing.T) {
 		return nil, requestErr
 	})}
 	testCtx = context.WithValue(testCtx, oauth2.HTTPClient, httpClient)
-	err = preflightDeleteStagedScopeEscalation(testCtx, &daemonclient.CLIDeleteStagedPlan{
+	err = (stagedOptions{headless: true}).preflightDeleteStagedScopeEscalation(testCtx, &daemonclient.CLIDeleteStagedPlan{
 		ScopeEscalationAccount: account, ScopeEscalationSourceType: sourceTypeMSMail,
 	})
 	require.ErrorIs(err, requestErr)
@@ -410,6 +342,7 @@ func TestPlanCLIDeleteStagedEscalatesLegacyGmailTokenForPermanentDelete(t *testi
 }
 
 func TestDeleteStagedRetryFailures(t *testing.T) {
+	stubBuildCacheSubprocess(t, func(context.Context, bool) error { return nil })
 	for _, interrupt := range []bool{false, true} {
 		t.Run("interrupt-"+strconv.FormatBool(interrupt), func(t *testing.T) {
 			token, restore := seedTokenEnv(t, gmailOnlyTokenJSON)
@@ -420,12 +353,11 @@ func TestDeleteStagedRetryFailures(t *testing.T) {
 			ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
 			defer cancel()
 			t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
-			t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-			resetDeleteStagedRoutingGlobals(t)
+
 			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 			src, err := st.GetOrCreateSource("gmail", scopeEscalationAccount)
 			require.NoError(t, err)
-			require.NoError(t, st.Close())
+
 			mgr, err := deletion.NewManager(filepath.Join(dir, "deletions"))
 			require.NoError(t, err)
 			stage := func(ids ...string) {
@@ -455,21 +387,21 @@ func TestDeleteStagedRetryFailures(t *testing.T) {
 				return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 			})
 			run := func(args ...string) (string, error) {
-				cmd := newDeleteStagedRoutingTestCommand()
+				cmd := newDeleteStagedCommand(&storeAPIAdapter{store: st}, true)
 				cmd.SetContext(ctx)
 				var output bytes.Buffer
 				cmd.SetOut(&output)
 				cmd.SetErr(io.Discard)
 				cmd.SetArgs(args)
-				stop := captureStdout(t)
+
 				err := cmd.Execute()
 				if err != nil {
 					err = fmt.Errorf("execute delete-staged: %w", err)
 				}
-				return output.String() + stop(), err
+				return output.String(), err
 			}
 			out, err := run("--yes", "--account", src.Identifier)
-			deleteAccount = ""
+
 			require.ErrorContains(t, err, "retry with:\nmsgvault delete-staged ")
 			assert.NotContains(t, out, "Deletion complete!")
 			if interrupt {
@@ -482,7 +414,7 @@ func TestDeleteStagedRetryFailures(t *testing.T) {
 			require.Len(t, failed, 1)
 			assert.Equal(t, &deletion.SourceReference{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}, failed[0].Source)
 			var list bytes.Buffer
-			listCmd := deletionRuntime.List()
+			listCmd := deletioncmd.Runtime{DataDir: deletionRuntime.DataDir}.List()
 			listCmd.SetArgs([]string{})
 			listCmd.SetOut(&list)
 			require.NoError(t, listCmd.ExecuteContext(ctx))
@@ -537,8 +469,8 @@ func TestDeleteStagedPrioritizesNewWorkAndCancelsRetry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{retry.ID}, plan.PlannedBatchIDs)
 	assert.Contains(t, plan.Stdout, "Messages: 1")
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cmd := deletionRuntime.Cancel()
+
+	cmd := deletioncmd.Runtime{DataDir: deletionRuntime.DataDir, UsageError: usageErr}.Cancel()
 	cmd.SetArgs([]string{retry.ID})
 	require.NoError(t, cmd.ExecuteContext(ctx))
 	assert.True(t, mgr.ManifestCancelled(retry.ID))

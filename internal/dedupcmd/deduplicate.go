@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -150,17 +149,17 @@ func (opts *Options) RunLocal(cmd *cobra.Command, st *store.Store, cfg *config.C
 			// continuing so the user isn't left thinking the undo did
 			// nothing. Errors aggregate across batches so a failure on
 			// one batch ID doesn't skip the rest.
-			fmt.Printf("Restored %d messages from batch %q.\n",
+			fmt.Fprintf(cmd.OutOrStdout(), "Restored %d messages from batch %q.\n",
 				restored, batchID)
 			allStillRunning = append(allStillRunning, stillRunning...)
 			if err != nil {
-				fmt.Fprintf(os.Stderr,
+				fmt.Fprintf(cmd.ErrOrStderr(),
 					"\nError cancelling one or more deletion manifests "+
 						"for batch %q:\n  %v\n", batchID, err)
 				undoErrs = append(undoErrs, fmt.Errorf("undo dedup %q: %w", batchID, err))
 			}
 		}
-		printStillRunningWarning(allStillRunning)
+		printStillRunningWarning(cmd.OutOrStdout(), allStillRunning)
 		return errors.Join(undoErrs...)
 	}
 
@@ -172,7 +171,7 @@ func (opts *Options) RunLocal(cmd *cobra.Command, st *store.Store, cfg *config.C
 		return opts.runChat(cmd, st, dbPath, sourceID)
 	}
 
-	var preferenceWarnings io.Writer = os.Stderr
+	var preferenceWarnings io.Writer = cmd.ErrOrStderr()
 	if opts.planConfirmed {
 		preferenceWarnings = nil
 	}
@@ -210,19 +209,19 @@ func (opts *Options) RunLocal(cmd *cobra.Command, st *store.Store, cfg *config.C
 	}
 
 	if scope.IntroStdout != "" && !opts.planConfirmed {
-		fmt.Print(scope.IntroStdout)
+		fmt.Fprint(cmd.OutOrStdout(), scope.IntroStdout)
 	}
 
 	if len(scope.SourceIDs) == 0 {
 		// Per-source path constructs its own scoped engines per
 		// source, so no top-level engine is needed here.
-		return opts.runPerSource(cmd, os.Stdout, st, dbPath, config, logger)
+		return opts.runPerSource(cmd, cmd.OutOrStdout(), st, dbPath, config, logger)
 	}
 
 	// Single-account/single-collection path uses one engine shared
 	// across the whole scope.
 	engine := dedup.NewEngine(st, config, logger)
-	return opts.runOnce(cmd, os.Stdout, st, dbPath, config, engine)
+	return opts.runOnce(cmd, cmd.OutOrStdout(), st, dbPath, config, engine)
 }
 
 // CanUseDaemonRunner reports whether execution needs no interactive plan.
@@ -1111,7 +1110,7 @@ func loadPerSourceIdentities(ctx context.Context, st *store.Store, sourceIDs []i
 	return out, nil
 }
 
-func printStillRunningWarning(ids []string) {
+func printStillRunningWarning(out io.Writer, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
@@ -1121,12 +1120,12 @@ func printStillRunningWarning(ids []string) {
 	// different class of message from a pending-cancel *failure*
 	// (which surfaces as a returned error from Undo, not via this
 	// warning).
-	fmt.Printf(
-		"\nWarning: the following deletion manifests are currently " +
-			"executing\nand cannot be cancelled (the executor will run " +
+	fmt.Fprintf(out,
+		"\nWarning: the following deletion manifests are currently "+
+			"executing\nand cannot be cancelled (the executor will run "+
 			"them to completion):\n",
 	)
 	for _, id := range ids {
-		fmt.Printf("  - %s\n", id)
+		fmt.Fprintf(out, "  - %s\n", id)
 	}
 }

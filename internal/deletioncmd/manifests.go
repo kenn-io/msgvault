@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,11 +20,10 @@ import (
 
 // Runtime connects the deletion commands to the CLI's configuration and daemon runner.
 type Runtime struct {
-	Open               func(context.Context, daemonanalytics.Intent) (*daemonclient.Client, error)
-	DataDir            func(*cobra.Command) (string, error)
-	IsDaemonSubprocess func() bool
-	RunDaemon          func(*cobra.Command, []string) error
-	UsageError         func(*cobra.Command, error) error
+	Open       func(context.Context, daemonanalytics.Intent) (*daemonclient.Client, error)
+	DataDir    func(*cobra.Command) (string, error)
+	RunDaemon  func(*cobra.Command, []string) error
+	UsageError func(*cobra.Command, error) error
 }
 
 func openManager(dataDir string) (*deletion.Manager, error) {
@@ -52,7 +50,7 @@ full, untruncated batch IDs suitable for show-deletion and delete-staged.`,
 			if err != nil {
 				return err
 			}
-			if !r.IsDaemonSubprocess() {
+			if r.RunDaemon != nil {
 				return r.RunDaemon(cmd, args)
 			}
 			manager, err := openManager(dataDir)
@@ -170,7 +168,7 @@ func (r Runtime) Show() *cobra.Command {
 			if batchID == "" {
 				return errors.New("batch ID is required")
 			}
-			if !r.IsDaemonSubprocess() {
+			if r.RunDaemon != nil {
 				return r.RunDaemon(cmd, args)
 			}
 
@@ -184,7 +182,7 @@ func (r Runtime) Show() *cobra.Command {
 				return fmt.Errorf("get manifest: %w", err)
 			}
 
-			fmt.Print(manifest.FormatSummary())
+			fmt.Fprint(cmd.OutOrStdout(), manifest.FormatSummary())
 			return nil
 		},
 	}
@@ -210,7 +208,7 @@ Examples:
 			if cancelAll && len(args) > 0 {
 				return r.UsageError(cmd, errors.New("cannot use --all with a batch ID argument"))
 			}
-			if !r.IsDaemonSubprocess() {
+			if r.RunDaemon != nil {
 				return r.RunDaemon(cmd, args)
 			}
 
@@ -240,33 +238,33 @@ func (r Runtime) cancelBatches(cmd *cobra.Command, manager *deletion.Manager, ar
 			}
 			for _, m := range manifests {
 				if err := manager.CancelManifest(m.ID); err != nil {
-					fmt.Printf("  Failed to cancel %s: %v\n", m.ID, err)
+					fmt.Fprintf(cmd.OutOrStdout(), "  Failed to cancel %s: %v\n", m.ID, err)
 				} else {
-					fmt.Printf("  Cancelled: %s\n", m.ID)
+					fmt.Fprintf(cmd.OutOrStdout(), "  Cancelled: %s\n", m.ID)
 					count++
 				}
 			}
 		}
 		if len(listErrors) > 0 {
 			for _, e := range listErrors {
-				fmt.Fprintf(os.Stderr, "Warning: failed to list batches: %v\n", e)
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to list batches: %v\n", e)
 			}
 		}
 		if count == 0 {
 			if len(listErrors) > 0 {
 				return errors.New("could not list batches to cancel")
 			}
-			fmt.Println("No pending, in-progress, or failed batches to cancel.")
+			fmt.Fprintln(cmd.OutOrStdout(), "No pending, in-progress, or failed batches to cancel.")
 		} else {
-			fmt.Printf("Cancelled %d batch(es).\n", count)
+			fmt.Fprintf(cmd.OutOrStdout(), "Cancelled %d batch(es).\n", count)
 		}
 		return nil
 	}
 
 	if len(args) == 0 {
 		// List available batches to help the user
-		fmt.Println("No batch ID specified. Available batches:")
-		fmt.Println()
+		fmt.Fprintln(cmd.OutOrStdout(), "No batch ID specified. Available batches:")
+		fmt.Fprintln(cmd.OutOrStdout())
 		found := false
 		for _, item := range []struct {
 			label  string
@@ -281,14 +279,14 @@ func (r Runtime) cancelBatches(cmd *cobra.Command, manager *deletion.Manager, ar
 				continue
 			}
 			for _, m := range manifests {
-				fmt.Printf("  [%s] %s (%d messages)\n", item.label, m.ID, len(m.GmailIDs))
+				fmt.Fprintf(cmd.OutOrStdout(), "  [%s] %s (%d messages)\n", item.label, m.ID, len(m.GmailIDs))
 				found = true
 			}
 		}
 		if !found {
-			fmt.Println("  (none)")
+			fmt.Fprintln(cmd.OutOrStdout(), "  (none)")
 		}
-		fmt.Println()
+		fmt.Fprintln(cmd.OutOrStdout())
 		return r.UsageError(cmd, errors.New("provide a batch ID or use --all"))
 	}
 
@@ -297,7 +295,7 @@ func (r Runtime) cancelBatches(cmd *cobra.Command, manager *deletion.Manager, ar
 		return fmt.Errorf("cancel manifest: %w", err)
 	}
 
-	fmt.Printf("Cancelled deletion batch: %s\n", batchID)
+	fmt.Fprintf(cmd.OutOrStdout(), "Cancelled deletion batch: %s\n", batchID)
 	return nil
 }
 

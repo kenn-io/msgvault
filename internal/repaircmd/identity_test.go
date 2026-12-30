@@ -1,4 +1,4 @@
-package cmd
+package repaircmd
 
 import (
 	"bytes"
@@ -31,7 +31,7 @@ func TestRepairIdentities_Selection(t *testing.T) {
 	require.NoError(err)
 
 	var buf bytes.Buffer
-	n, err := repairIdentities(t.Context(), st, "gmail", "", &buf)
+	n, err := RepairIdentities(t.Context(), st, "gmail", "", &buf)
 	require.NoError(err)
 	assert.Equal(1, n, "only the valid gmail address without an identity is repaired")
 	assert.Contains(buf.String(), "Activity and contacts update at the daemon's next refresh, or now with msgvault activity build.")
@@ -54,7 +54,7 @@ func TestRepairIdentities_Selection(t *testing.T) {
 
 	// Idempotent: a second run repairs nothing (all now confirmed).
 	buf.Reset()
-	n2, err := repairIdentities(t.Context(), st, "gmail", "", &buf)
+	n2, err := RepairIdentities(t.Context(), st, "gmail", "", &buf)
 	require.NoError(err)
 	assert.Zero(n2, "re-running repairs nothing once identities are confirmed")
 }
@@ -70,7 +70,7 @@ func TestRepairIdentities_SingleTarget(t *testing.T) {
 	require.NoError(err)
 
 	var buf bytes.Buffer
-	n, err := repairIdentities(t.Context(), st, "gmail", "FRANK@example.com", &buf) // case-insensitive
+	n, err := RepairIdentities(t.Context(), st, "gmail", "FRANK@example.com", &buf) // case-insensitive
 	require.NoError(err)
 	assert.Equal(1, n)
 
@@ -94,7 +94,7 @@ func TestRepairIdentities_ReportsSkippedEmailSources(t *testing.T) {
 	require.NoError(err)
 
 	var buf bytes.Buffer
-	repaired, err := repairIdentities(t.Context(), st, "gmail", "", &buf)
+	repaired, err := RepairIdentities(t.Context(), st, "gmail", "", &buf)
 	require.NoError(err)
 	assert.Zero(repaired)
 	assert.Equal("Skipped 1 imap source(s) with an unconfirmed account address; re-run with --type imap.\nSkipped 1 mbox source(s) with an unconfirmed account address; re-run with --type mbox.\n", buf.String())
@@ -105,7 +105,7 @@ func TestRepairIdentities_ReportsSkippedEmailSources(t *testing.T) {
 	}
 
 	buf.Reset()
-	repaired, err = repairIdentities(t.Context(), st, "gmail", "owner@example.com", &buf)
+	repaired, err = RepairIdentities(t.Context(), st, "gmail", "owner@example.com", &buf)
 	require.NoError(err)
 	assert.Zero(repaired)
 	assert.Equal("Skipped 1 imap source(s) with an unconfirmed account address; re-run with --type imap and the same identifier.\n", buf.String())
@@ -118,7 +118,7 @@ func TestRepairIdentities_IMAPTargetMatchesConfiguredUsername(t *testing.T) {
 	source := newRepairIdentityIMAPSource(t, st)
 
 	var buf bytes.Buffer
-	repaired, err := repairIdentities(t.Context(), st, "imap", "OWNER@example.com", &buf)
+	repaired, err := RepairIdentities(t.Context(), st, "imap", "OWNER@example.com", &buf)
 	require.NoError(err)
 	assert.Equal(1, repaired)
 
@@ -141,7 +141,7 @@ func TestRepairIdentities_SkipsOnlyMatchingIdentity(t *testing.T) {
 	require.NoError(st.AddAccountIdentity(matching.ID, "CONFIRMED@EXAMPLE.COM", "preexisting"))
 
 	var buf bytes.Buffer
-	repaired, err := repairIdentities(t.Context(), st, "gmail", "", &buf)
+	repaired, err := RepairIdentities(t.Context(), st, "gmail", "", &buf)
 	require.NoError(err)
 	assert.Equal(1, repaired, "only the source missing its own address is repaired")
 
@@ -165,7 +165,7 @@ func TestRepairIdentities_ReturnsAddFailuresAfterRemainingSources(t *testing.T) 
 	installFailingRepairIdentityTrigger(t, st)
 
 	var buf bytes.Buffer
-	repaired, err := repairIdentities(t.Context(), st, "gmail", "", &buf)
+	repaired, err := RepairIdentities(t.Context(), st, "gmail", "", &buf)
 	require.Error(err)
 	require.ErrorContains(err, "fail@example.com")
 	require.ErrorContains(err, "forced identity failure")
@@ -200,7 +200,7 @@ func TestRepairIdentities_CancellationStopsBeforeNextSource(t *testing.T) {
 		_ = reader.CloseWithError(context.Canceled)
 	}()
 
-	repaired, err := repairIdentities(ctx, st, "gmail", "", writer)
+	repaired, err := RepairIdentities(ctx, st, "gmail", "", writer)
 	_ = writer.Close()
 	<-readDone
 	require.ErrorIs(err, context.Canceled)

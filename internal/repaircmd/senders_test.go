@@ -56,7 +56,7 @@ func TestRunRepairSendersLocalDryRunAndApply(t *testing.T) {
 	require.NoError(st.Close(), "close seed store")
 
 	var dryRunOut bytes.Buffer
-	dryRunCmd := withoutCacheBuild(cfg).Senders()
+	dryRunCmd := withoutCacheBuild(t, cfg).Senders()
 	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
 	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
@@ -68,7 +68,7 @@ func TestRunRepairSendersLocalDryRunAndApply(t *testing.T) {
 		"dry run must not set sender_id")
 
 	var applyOut bytes.Buffer
-	applyCmd := withoutCacheBuild(cfg).Senders()
+	applyCmd := withoutCacheBuild(t, cfg).Senders()
 	applyCmd.SetArgs([]string{"--apply"})
 	applyCmd.SetOut(&applyOut)
 	require.NoError(applyCmd.ExecuteContext(t.Context()))

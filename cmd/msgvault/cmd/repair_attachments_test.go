@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,7 +21,7 @@ func TestRepairDerivedAttachmentMessage(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	testutil.SkipIfPostgres(t, "command fixture opens its own local SQLite archive")
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	stubBuildCacheSubprocess(t, func(context.Context, bool) error { return nil })
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
@@ -38,21 +38,13 @@ func TestRepairDerivedAttachmentMessage(t *testing.T) {
 	require.NoError(err)
 	ids, err := st.MessageExistsBatch(source.ID, []string{"local-attachment"})
 	require.NoError(err)
-	require.NoError(st.Close())
+	t.Cleanup(func() { require.NoError(st.Close()) })
+	a := &storeAPIAdapter{store: st, config: cfg}
 	for range 2 {
-		root := newTestRootCmd()
-		root.AddCommand(newRepairDerivedCmd())
-		root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-		root.SetArgs([]string{"repair-derived", "--attachment-message", "local-attachment", "--source-id", strconv.FormatInt(source.ID, 10)})
-		var out bytes.Buffer
-		root.SetOut(&out)
-		root.SetErr(&out)
-		require.NoError(root.Execute())
-		assert.Contains(out.String(), "Attachments restored")
+		out, err := maintenanceOutput(t.Context(), a, "repair-derived", "--attachment-message", "local-attachment", "--source-id", strconv.FormatInt(source.ID, 10))
+		require.NoError(err, out)
+		assert.Contains(out, "Attachments restored")
 	}
-	st, err = store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	defer func() { require.NoError(st.Close()) }()
 	refs, err := st.MessageMIMEAttachmentsContext(t.Context(), ids["local-attachment"])
 	require.NoError(err)
 	require.Len(refs, 1)

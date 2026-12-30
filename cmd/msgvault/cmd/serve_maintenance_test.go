@@ -1,0 +1,148 @@
+package cmd
+
+import (
+	"context"
+	"io"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/deletion"
+	"go.kenn.io/msgvault/internal/deletioncmd"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
+)
+
+func maintenanceOutput(ctx context.Context, a *storeAPIAdapter, args ...string) (string, error) {
+	var out strings.Builder
+	err := a.RunCLICommand(ctx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+		out.WriteString(event.Data)
+		return nil
+	})
+	return out.String(), err
+}
+
+func TestMaintenanceRemovalRepack(t *testing.T) {
+	for _, tc := range []struct {
+		args             []string
+		removed, refused bool
+	}{
+		{[]string{"purge-excluded-media", "--yes"}, true, false},
+		{[]string{"purge-excluded-media", "--dry-run"}, false, false},
+		{[]string{"purge-excluded-media"}, false, true},
+		{[]string{"gc", "--yes"}, true, false},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			f := packfixture.New(t, attachmentjobs.New, true)
+			if tc.args[0] == "gc" && f.Store.IsPostgreSQL() {
+				t.Skip("SQLite-only GC")
+			}
+			id := f.MakeZeroLivePack([]byte("unreferenced"))
+			adapter := &storeAPIAdapter{store: f.Store, config: lifecycleTestConfig(t.TempDir()), attachmentMaintenance: f.Maintenance}
+			out, err := maintenanceOutput(t.Context(), adapter, tc.args...)
+			if tc.refused {
+				require.Error(t, err)
+				assert.Contains(t, out, "no confirmation input")
+			} else {
+				require.NoError(t, err, out)
+			}
+			has, err := f.Store.HasPackRecordContext(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, !tc.removed, has)
+		})
+	}
+}
+
+func TestMaintenanceConcurrentRequests(t *testing.T) {
+	f := storetest.New(t)
+	id := f.CreateMessage("mark")
+	a := &storeAPIAdapter{store: f.Store, config: lifecycleTestConfig(t.TempDir())}
+	args := []string{"deletion", "mark", "--ids", strconv.FormatInt(id, 10)}
+	started, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	var trace strings.Builder
+	go func() {
+		done <- a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: append(args, "--log-sql")}, func(ev api.CLIRunEvent) error {
+			trace.WriteString(ev.Data)
+			if ev.Type == "stdout" {
+				close(started)
+				<-release
+			}
+			return nil
+		})
+	}()
+	select {
+	case err := <-done:
+		require.FailNow(t, "mark returned before reporting success", "%v: %s", err, trace.String())
+	case <-started:
+	}
+	f.AssertMessageDeleted(id)
+	out, err := maintenanceOutput(t.Context(), a, append(args, "--undo")...)
+	close(release)
+	require.NoError(t, <-done)
+	require.NoError(t, err, out)
+	assert.Contains(t, trace.String(), "UPDATE messages SET deleted_from_source_at")
+	assert.Equal(t, "Cleared the deleted mark on 1 message(s).\n", out)
+	f.AssertMessageNotDeleted(id)
+}
+
+func TestMaintenanceGCStopsBeforeDelete(t *testing.T) {
+	deleted, _, _, cfg := clitest.SeedGCCommandArchive(t)
+	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	a := &storeAPIAdapter{store: st, config: cfg}
+	for _, cancelRequest := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		err := a.RunCLICommand(ctx, api.CLIRunRequest{Args: []string{"gc", "--yes", "--no-backup"}}, func(ev api.CLIRunEvent) error {
+			if ev.Type == "stdout" {
+				if cancelRequest {
+					cancel()
+					return nil
+				}
+				return io.ErrClosedPipe
+			}
+			return nil
+		})
+		cancel()
+		if cancelRequest {
+			require.ErrorIs(t, err, context.Canceled)
+		} else {
+			require.ErrorIs(t, err, io.ErrClosedPipe)
+		}
+		assert.True(t, clitest.GCMessageExists(t, cfg.DatabaseDSN(), deleted))
+	}
+}
+
+func TestMaintenanceDeleteStagedRequiresCallerConsent(t *testing.T) {
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Deletion.RemoteEnabled = true
+	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
+	mgr, err := deletion.NewManager(filepath.Join(cfg.Data.DataDir, "deletions"))
+	require.NoError(t, err)
+	m, err := mgr.CreateManifest("pending", []string{"remote-1"}, deletion.Filters{})
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	out, err := maintenanceOutput(t.Context(), a, "delete-staged", m.ID, "--yes")
+	require.ErrorContains(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, out, "remote deletion is gated")
+	assert.FileExists(t, filepath.Join(mgr.PendingDir(), m.ID+".json"))
+}
+
+func TestMaintenancePack(t *testing.T) {
+	f := packfixture.New(t, attachmentjobs.New, true)
+	hash := f.AddLoose([]byte("synthetic attachment"))
+	a := &storeAPIAdapter{store: f.Store, config: lifecycleTestConfig(t.TempDir()), attachmentMaintenance: f.Maintenance}
+	out, err := maintenanceOutput(t.Context(), a, "pack-attachments")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Packed 1 blob(s)")
+	assert.NotNil(t, f.PackedEntry(hash))
+}
