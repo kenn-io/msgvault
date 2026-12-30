@@ -289,11 +289,7 @@ func CopySubsetWithOptions(
 			strings.HasSuffix(errMsg, "no such table: messages_fts") ||
 				strings.HasSuffix(errMsg, "no such module: fts5")
 		if !ftsUnavailable {
-			fmt.Fprintf(
-				os.Stderr,
-				"warning: FTS index population failed: %v\n",
-				ftsErr,
-			)
+			result.FTSError = ftsErr
 		}
 	}
 

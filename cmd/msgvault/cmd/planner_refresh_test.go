@@ -71,10 +71,13 @@ func TestDaemonArchiveReloadsPlannerStatistics(t *testing.T) {
 				}
 				return nil
 			})
-			if mode == "success" {
+			switch mode {
+			case "success":
 				require.NoError(err)
-			} else {
-				require.Error(err)
+			case "cancel":
+				require.ErrorIs(err, context.Canceled)
+			case "fail":
+				require.EqualError(err, cliSubprocessExitSentinel)
 			}
 			var stat string
 			require.NoError(s.DB().QueryRowContext(t.Context(), `SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'`).Scan(&stat))

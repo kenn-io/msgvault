@@ -141,6 +141,9 @@ The database can be used directly:
 			return fmt.Errorf("create subset: %w", err)
 		}
 
+		if result.FTSError != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: FTS index population failed: %v\n", result.FTSError)
+		}
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 			"Created subset (%s)\n", result.Elapsed.Round(time.Millisecond),
 		)

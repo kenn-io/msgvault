@@ -38,7 +38,9 @@ func TestDaemonCLIPolicyMutationFencesVectorPublication(t *testing.T) {
 	req := api.CLIRunRequest{Args: []string{"policy", "set", strconv.FormatInt(src.ID, 10), "room", "full"}}
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) //nolint:kennlint // deadlinetest: the shared publication fence prevents this mutation
 	defer cancel()
-	requirements.ErrorIs(adapter.RunCLICommand(ctx, req, nil), context.DeadlineExceeded)
+	err = adapter.RunCLICommand(ctx, req, nil)
+	requirements.ErrorIs(err, context.DeadlineExceeded)
+	requirements.ErrorContains(err, "acquire conversation policy fence")
 	r()
 	requirements.NoError(adapter.RunCLICommand(t.Context(), req, nil))
 	rows, err := s.ListConversationPolicies(t.Context())

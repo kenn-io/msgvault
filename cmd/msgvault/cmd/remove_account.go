@@ -362,9 +362,13 @@ func (op removeAccountOperation) remove(cmd *cobra.Command, args []string, crede
 			)
 		}
 	default:
-		deletedFiles, preservedFiles = mediapurge.AfterAccountRemoval(
+		var warning string
+		deletedFiles, preservedFiles, warning = mediapurge.AfterAccountRemoval(
 			cmd.Context(), s, attachmentPaths, cfg.AttachmentsDir(),
 		)
+		if warning != "" {
+			_, _ = fmt.Fprint(cmd.ErrOrStderr(), warning)
+		}
 	}
 
 	// Remove credentials for the source type.

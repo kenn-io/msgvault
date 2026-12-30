@@ -255,10 +255,12 @@ func TestCacheLocksAllowReadersDuringStagingAndMaintenanceWhileExcludingBuilders
 	release()
 	_, err = os.Stat(cachepub.CacheStatePath(analyticsDir))
 	requirements.ErrorIs(err, os.ErrNotExist)
-	blockedCtx, cancelBlocked := context.WithTimeout(t.Context(), 150*time.Millisecond) //nolint:kennlint // deadlinetest: maintenance keeps the builder lock until release
-	defer cancelBlocked()
-	_, err = AcquireCacheBuildLock(blockedCtx, analyticsDir)
-	requirements.ErrorIs(err, context.DeadlineExceeded, "other builders stay excluded")
+	locked, err := builderLock.TryLock()
+	requirements.NoError(err)
+	if locked {
+		requirements.NoError(builderLock.Unlock())
+	}
+	requirements.False(locked, "other builders stay excluded")
 }
 
 // A build canceled while a policy change holds the room-policy fence must stop

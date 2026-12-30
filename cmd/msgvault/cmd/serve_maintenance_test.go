@@ -552,3 +552,27 @@ func TestDaemonArchiveCancelAccountCascade(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
 }
+
+func TestDaemonAccountRemovalWarning(t *testing.T) {
+	cfg := sourceTestConfig(t)
+	st := testutil.NewTestStore(t)
+	if st.IsPostgreSQL() {
+		cfg.Data.DatabaseURL = os.Getenv("MSGVAULT_TEST_DB")
+	}
+	const email = "cleanup@example.test"
+	hash := strings.Repeat("a", 64)
+	path := "aa/" + hash
+	seedMessageWithAttachment(t, st, email, "thread", "message", path, hash)
+	// A nonempty directory at the blob path makes os.Remove fail even as root.
+	kept := seedAttachmentFile(t, cfg.AttachmentsDir(), path+"/kept", "fixture")
+	stubLockedCache(t)
+	a := &storeAPIAdapter{store: st, config: cfg}
+	out, stderr, err := runDaemonSource(t.Context(), t, a, "remove-account", email, "--yes")
+	require.NoError(t, err, stderr)
+	assert.Contains(t, out, "Account "+email+" removed.")
+	assert.Contains(t, stderr, "Warning: could not remove 1 attachment file(s) from disk")
+	assert.Contains(t, stderr, path)
+	assert.FileExists(t, kept)
+	_, err = st.GetSourceByIdentifier(t.Context(), email)
+	assert.ErrorIs(t, err, store.ErrSourceNotFound)
+}

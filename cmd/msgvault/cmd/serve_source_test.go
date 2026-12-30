@@ -648,7 +648,11 @@ func TestSourceRegistrationInterruptedBeforeSave(t *testing.T) {
 			return nil
 		})
 		require.True(t, connected)
-		require.Error(t, err)
+		if failOutput {
+			require.ErrorIs(t, err, failure)
+		} else {
+			require.EqualError(t, err, cliSubprocessExitSentinel)
+		}
 		sources, err := a.store.ListSourcesContext(t.Context(), sourceTypeIMAP)
 		require.NoError(t, err)
 		assert.Empty(t, sources)
