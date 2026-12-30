@@ -106,6 +106,7 @@ describe("PersonOpenLoops", () => {
       .mockResolvedValueOnce(Response.json({ ...first, coverage_incomplete: true }))
       .mockRejectedValueOnce(new Error("temporary failure"))
       .mockResolvedValueOnce(Response.json({ items: [last] }))
+      .mockResolvedValueOnce(Response.json({ items: items.slice(0, 100), coverage_incomplete: true }))
       .mockResolvedValueOnce(Response.json(first))
       .mockRejectedValueOnce(new Error("temporary failure"))
       .mockResolvedValueOnce(Response.json({ ...first, next_cursor: "refreshed" }))
@@ -132,10 +133,14 @@ describe("PersonOpenLoops", () => {
       expect(url.searchParams.get("cursor")).toBe(first.next_cursor);
     }
 
-    screen.getByRole("button", { name: "Check more" }).click();
-    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't check more");
-    expect(screen.getByText("201 open")).toBeDefined();
-    expect(screen.getByText("Can you call me?")).toBeDefined();
+    // Neither a short, incomplete scan nor a failed second page should hide loaded loops.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      screen.getByRole("button", { name: "Check more" }).click();
+      await tick();
+      expect((await screen.findByRole("alert")).textContent).toContain("Couldn't check more");
+      expect(screen.getByText("201 open")).toBeDefined();
+      expect(screen.getByText("Can you call me?")).toBeDefined();
+    }
     screen.getByRole("button", { name: "Check more" }).click();
     await screen.findByText("202 open");
     expect(screen.getByText("Can you call me?")).toBeDefined();

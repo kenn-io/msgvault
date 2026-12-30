@@ -70,6 +70,10 @@
             cursor = data.next_cursor;
             continue;
           }
+          if (action === 'check' && incomplete && rows.length < items.length) {
+            retry = action;
+            return;
+          }
           items = rows;
           nextCursor = data.next_cursor;
           truncated = Boolean(data.truncated);
