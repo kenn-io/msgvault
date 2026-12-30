@@ -9,8 +9,9 @@ import (
 	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
-// ArchiveWhileCacheEmpty lets the first sync page through all saved mail
-// before the first nonempty cache is published.
+// ArchiveWhileCacheEmpty lets the first sync list saved mail before the
+// first nonempty cache is published. Paging works only while the archive isn't
+// changing.
 func (e *Engine) ArchiveWhileCacheEmpty() *LiveExploreEngine {
 	if e.live == nil {
 		return nil

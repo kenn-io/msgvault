@@ -1592,6 +1592,8 @@ mail saved so far, including with most filters and full-text search. Except in
 text searches and views filtered by person or by date outside UTC, an empty list fills in when
 the first matching mail is saved, and the list reloads when the cache is ready.
 Reload to see other new mail sooner.
+While mail is still being saved, you can browse only the first 500 items in a
+list (the newest, by default); loading more shows "Results changed".
 Until the cache is ready, you can't select rows for bulk actions, and person
 filters and date filters outside UTC don't find new mail.
 

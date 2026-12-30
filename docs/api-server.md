@@ -3754,8 +3754,10 @@ build. The same applies if any new row has a key already in the cache, even on
 a later page. Email that sorts beyond the first page also waits.
 
 While the published SQLite cache has no messages, such as during a first sync,
-`POST /api/v1/explore` reads saved items directly from the archive. Every row is
-marked `not_in_cache: true`, but `total_count` includes them.
+`POST /api/v1/explore` reads saved items directly from the archive, except for
+semantic or hybrid search, person filters, and date filters with a `timezone`
+other than `UTC`. Every row read this way is marked `not_in_cache: true`, but
+`total_count` includes them.
 
 In auto mode on SQLite without a usable cache, `POST /api/v1/explore` serves
 live archive rows while the cache rebuilds and after a failed build. Date, source, account,
