@@ -1,12 +1,10 @@
 package cmd
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"runtime/debug"
 	"sync"
@@ -149,9 +147,13 @@ func (a *storeAPIAdapter) runDaemonChatSync(ctx context.Context, command *cobra.
 // runChatCommand prepares one request's settings, logger and conversation
 // policy, then runs sync. note is shown when the request is canceled.
 func (a *storeAPIAdapter) runChatCommand(cmd *cobra.Command, note string, sync func(context.Context, chatsync.Runner) error) error {
-	cfg, err := a.savedConfig()
+	if a.config == nil {
+		return errors.New("configuration is unavailable")
+	}
+	// A manual sync uses saved edits without a daemon restart.
+	cfg, err := savedRequestConfig(a.config)
 	if err != nil {
-		return err
+		return fmt.Errorf("load config: %w", err)
 	}
 	ctx, state, err := a.requestInvocation(cmd, cfg)
 	if err != nil {
@@ -181,61 +183,26 @@ func (a *storeAPIAdapter) runChatCommand(cmd *cobra.Command, note string, sync f
 	return sync(ctx, newChatRunner(state, a.store, cmd.OutOrStdout()))
 }
 
-// savedConfig reads config.toml again, so a manual sync uses saved edits
-// without a daemon restart. The archive stays the one the daemon opened.
-func (a *storeAPIAdapter) savedConfig() (*config.Config, error) {
-	if a.config == nil {
-		return nil, errors.New("configuration is unavailable")
-	}
-	snapshot, err := config.ReadConfigFile(a.config.ConfigFilePath())
-	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
-	}
-	if !snapshot.Exists {
-		return a.config, nil
-	}
-	cfg, err := a.config.ReloadClientConfigFile(snapshot)
-	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
-	}
-	cfg.Data = a.config.Data
-	return cfg, nil
-}
-
 // requestInvocation sends a request's log records and SQL traces to its stderr
 // stream at the level its flags or the configuration ask for, and only
 // warnings otherwise. Nothing changes for the daemon or other requests.
 func (a *storeAPIAdapter) requestInvocation(cmd *cobra.Command, cfg *config.Config) (context.Context, *invocation, error) {
 	flags := cmd.Flags()
-	level := cmp.Or(invocationStringFlag(flags, "log-level"), cfg.Log.Level)
-	if err := logging.ValidateLevel(level); err != nil {
+	request := &invocation{cfg: cfg, options: invocationOptions{
+		logLevel:   invocationStringFlag(flags, "log-level"),
+		logSQL:     invocationBoolFlag(flags, "log-sql"),
+		logSQLSlow: invocationInt64Flag(flags, "log-sql-slow-ms"),
+		verbose:    invocationBoolFlag(flags, "verbose"),
+	}}
+	// This logger only writes to the request, so it has no file to close.
+	logger, trace, _, err := requestLogger(request, cmd.ErrOrStderr())
+	if err != nil {
 		return nil, nil, err
 	}
-	verbose := invocationBoolFlag(flags, "verbose")
-	traceSQL := invocationBoolFlag(flags, "log-sql") || cfg.Log.SQLTrace
-	var override *slog.Level
-	human := false
-	if verbose {
-		override = new(slog.LevelDebug)
-	} else if !traceSQL {
-		override = logging.ResolveConsoleLevel(level, false, true, false, true)
-		human = override != nil
-	}
-	result, err := logging.BuildHandler(logging.Options{
-		FileDisabled: true, LevelOverride: override, LevelString: level,
-		HumanConsole: human, Stderr: cmd.ErrOrStderr(),
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("build logger: %w", err)
-	}
-	logger := slog.New(result.Handler)
 	state := newInvocationWithLogger(logger)
 	state.cfg, state.options = cfg, a.options
 	ctx := logging.WithLogger(withInvocation(cmd.Context(), state), logger)
-	return sqltrace.WithLogger(ctx, logger, sqltrace.Options{
-		FullTrace: traceSQL,
-		SlowMs:    cmp.Or(invocationInt64Flag(flags, "log-sql-slow-ms"), cfg.Log.SQLSlowMs),
-	}), state, nil
+	return sqltrace.WithLogger(ctx, logger, trace), state, nil
 }
 
 // commandOutput streams a command's stdout and stderr to its caller. The first
