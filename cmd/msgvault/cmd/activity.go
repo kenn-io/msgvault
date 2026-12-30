@@ -38,7 +38,7 @@ func newActivityCommand() *cobra.Command {
 		Short: "Project archived messages into dated activity",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			return runActivityBuildLocal(cmd, backstop)
@@ -61,7 +61,7 @@ func runActivityBuildLocal(cmd *cobra.Command, backstop bool) error {
 	}
 	cfg := state.cfg
 	logger := state.logger
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
+	st, cleanup, err := requestStore(cmd.Context())
 	if err != nil {
 		return err
 	}

@@ -469,24 +469,15 @@ func TestCreateSubsetFailsFastWhenArchiveOwned(t *testing.T) {
 	require.NoError(
 		st.Close(), "close test archive")
 
-	oldRows := subsetRows
-	oldOutput := subsetOutput
-	t.Cleanup(func() {
-		subsetRows = oldRows
-		subsetOutput = oldOutput
-	})
-	subsetRows = 1
-	subsetOutput = t.TempDir()
-
 	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "acquire owner lock")
 
 	t.Cleanup(func() { _ = owner.Close() })
 
-	cmd := &cobra.Command{Use: "create-subset"}
-	cmd.SetContext(testCtx)
-	err = runCreateSubset(cmd, nil)
+	cmd := newCreateSubsetCmd()
+	cmd.SetArgs([]string{"--rows=1", "--output", t.TempDir()})
+	err = cmd.ExecuteContext(testCtx)
 	require.Error(err, "create-subset must not autostart a daemon while the archive is owned")
 	assert.Contains(err.Error(), "write operation", "actionable ownership error")
 	assert.Contains(err.Error(), "cannot start", "daemon start is refused")

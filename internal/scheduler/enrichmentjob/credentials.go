@@ -15,6 +15,10 @@ import (
 func ProviderLookup(
 	cfg *config.Config,
 ) personenrichment.ProviderCredentialLookup {
+	return providerLookup(cfg, os.LookupEnv)
+}
+
+func providerLookup(cfg *config.Config, lookup personenrichment.CredentialLookup) personenrichment.ProviderCredentialLookup {
 	return func(profile personenrichment.ProviderProfile) (string, bool, error) {
 		if cfg == nil {
 			return "", false, errors.New("provider credential config is unavailable")
@@ -31,13 +35,13 @@ func ProviderLookup(
 		}
 		credential, state, err := snapshot.Resolve(
 			providercredentials.PersonEnrichmentID(profile.Name),
-			credentialEndpoint, profile.APIKeyEnv, os.LookupEnv,
+			credentialEndpoint, profile.APIKeyEnv, lookup,
 		)
 		return credential, state.Configured, err
 	}
 }
 
-func resolvePersonEnrichmentSuppression(cfg *config.Config) (string, error) {
+func resolvePersonEnrichmentSuppression(cfg *config.Config, lookup personenrichment.CredentialLookup) (string, error) {
 	if cfg == nil {
 		return "", errors.New("person enrichment suppression config is unavailable")
 	}
@@ -53,7 +57,7 @@ func resolvePersonEnrichmentSuppression(cfg *config.Config) (string, error) {
 		return value, nil
 	}
 	if cfg.People.Enrichment.SuppressionKeyEnv != providercredentials.StoredSuppressionEnvironment {
-		value, ok := os.LookupEnv(cfg.People.Enrichment.SuppressionKeyEnv)
+		value, ok := lookup(cfg.People.Enrichment.SuppressionKeyEnv)
 		if ok && value != "" {
 			return value, nil
 		}
@@ -62,11 +66,15 @@ func resolvePersonEnrichmentSuppression(cfg *config.Config) (string, error) {
 }
 
 func EnvironmentLookup(cfg *config.Config) personenrichment.CredentialLookup {
+	return environmentLookup(cfg, os.LookupEnv)
+}
+
+func environmentLookup(cfg *config.Config, lookup personenrichment.CredentialLookup) personenrichment.CredentialLookup {
 	return func(name string) (string, bool) {
 		if name != providercredentials.StoredSuppressionEnvironment && (cfg == nil || name == "" || name != cfg.People.Enrichment.SuppressionKeyEnv) {
-			return os.LookupEnv(name)
+			return lookup(name)
 		}
-		value, err := resolvePersonEnrichmentSuppression(cfg)
+		value, err := resolvePersonEnrichmentSuppression(cfg, lookup)
 		return value, err == nil && value != ""
 	}
 }
@@ -102,5 +110,9 @@ func LoadSuppressionHasher(
 }
 
 func CredentialsForConfig(cfg *config.Config) Credentials {
-	return Credentials{Suppression: EnvironmentLookup(cfg), Provider: ProviderLookup(cfg)}
+	return CredentialsForRequest(cfg, os.LookupEnv)
+}
+
+func CredentialsForRequest(cfg *config.Config, lookup personenrichment.CredentialLookup) Credentials {
+	return Credentials{Suppression: environmentLookup(cfg, lookup), Provider: providerLookup(cfg, lookup)}
 }

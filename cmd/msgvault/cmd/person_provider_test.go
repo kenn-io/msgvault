@@ -168,7 +168,7 @@ func localPersonProviderDeps(
 		newChecker: func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error) {
 			return checker, nil
 		},
-		isDaemonSubprocess: func() bool { return true },
+		inDaemon: func() bool { return true },
 	}
 }
 
@@ -1198,9 +1198,9 @@ func TestPersonProviderUseAndRemoveRejectRemoteDaemonBeforeAnyLocalWrite(t *test
 			require := require.New(t)
 			calls := 0
 			deps := personProviderCommandDeps{
-				remoteConfigured:   func() bool { return true },
-				config:             func() peoplesweep.Config { calls++; return personProviderTestConfig() },
-				isDaemonSubprocess: func() bool { calls++; return false },
+				remoteConfigured: func() bool { return true },
+				config:           func() peoplesweep.Config { calls++; return personProviderTestConfig() },
+				inDaemon:         func() bool { calls++; return false },
 				providerStoreOwnedByDaemon: func(context.Context) (bool, error) {
 					calls++
 					return true, nil
@@ -1250,7 +1250,7 @@ func TestPersonProviderUseAndRemoveRejectRemoteDaemonBeforeAnyLocalWrite(t *test
 // mutation crossed (ownership probe, direct store, proxied revoke, edits).
 func personProviderMutationNoticeFixture(
 	t *testing.T,
-	isDaemonSubprocess bool,
+	inDaemon bool,
 	daemonOwnsStore bool,
 ) (personProviderCommandDeps, *[]string) {
 	t.Helper()
@@ -1275,8 +1275,8 @@ func personProviderMutationNoticeFixture(
 	events := []string{}
 	record := func(event string) { events = append(events, event) }
 	deps := personProviderCommandDeps{
-		config:             func() peoplesweep.Config { return configured },
-		isDaemonSubprocess: func() bool { return isDaemonSubprocess },
+		config:   func() peoplesweep.Config { return configured },
+		inDaemon: func() bool { return inDaemon },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) {
 			record("ownership")
 			return daemonOwnsStore, nil
@@ -1322,14 +1322,14 @@ func personProviderMutationNoticeFixture(
 // daemon's running policy, and uses the Settings operation from the frontend.
 func TestPersonProviderUseAndRemoveRecommendDaemonRestartWhenDaemonKeepsStartupConfig(t *testing.T) {
 	scenarios := []struct {
-		name               string
-		isDaemonSubprocess bool
-		daemonOwnsStore    bool
-		wantNotice         bool
+		name            string
+		inDaemon        bool
+		daemonOwnsStore bool
+		wantNotice      bool
 	}{
-		{name: "daemon subprocess", isDaemonSubprocess: true, daemonOwnsStore: false, wantNotice: true},
-		{name: "frontend with running local daemon", isDaemonSubprocess: false, daemonOwnsStore: true, wantNotice: true},
-		{name: "frontend without daemon", isDaemonSubprocess: false, daemonOwnsStore: false, wantNotice: false},
+		{name: "daemon subprocess", inDaemon: true, daemonOwnsStore: false, wantNotice: true},
+		{name: "frontend with running local daemon", inDaemon: false, daemonOwnsStore: true, wantNotice: true},
+		{name: "frontend without daemon", inDaemon: false, daemonOwnsStore: false, wantNotice: false},
 	}
 	for _, operation := range []struct {
 		verb    string
@@ -1343,9 +1343,9 @@ func TestPersonProviderUseAndRemoveRecommendDaemonRestartWhenDaemonKeepsStartupC
 				assert := assert.New(t)
 				require := require.New(t)
 				deps, events := personProviderMutationNoticeFixture(
-					t, scenario.isDaemonSubprocess, scenario.daemonOwnsStore)
+					t, scenario.inDaemon, scenario.daemonOwnsStore)
 				output, err := executePersonProviderCommand(t, deps, operation.verb, "beta")
-				if operation.verb == "remove" && scenario.isDaemonSubprocess {
+				if operation.verb == "remove" && scenario.inDaemon {
 					require.ErrorContains(err, "cannot identify the running people provider policy")
 					assert.NotContains(*events, "store")
 					assert.NotContains(*events, "edit")
@@ -2060,7 +2060,7 @@ func TestPersonProviderCommitmentConsentDisclosure(t *testing.T) {
 	require.NoError(err)
 	_, _, err = st.GrantPersonCommitmentConsent(t.Context(), runningProfile.Fingerprint, "owner")
 	require.NoError(err)
-	t.Setenv(runningPeopleProviderEnv, runningProfile.Fingerprint+" "+cfg.Provider.Name)
+	deps.runningSweep = running
 
 	_, err = executePersonProviderCommand(t, deps, "revoke", "--commitments")
 	require.NoError(err)
@@ -2227,16 +2227,11 @@ func TestPersonProviderRevokeCoversTheRunningPolicy(t *testing.T) {
 			_, _, err = st.GrantPersonInferenceConsent(t.Context(), runningProfile.Fingerprint, "test")
 			require.NoError(err)
 
-			// Run the request through the daemon, and the command it starts here.
+			path, _ := retainedPersonProviderTestConfig(t, saved)
+			running.HomeDir = filepath.Dir(path)
+			running.Data.DataDir = running.HomeDir
 			adapter := &storeAPIAdapter{store: st, config: running}
-			err = adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{
-				Args: []string{"person", "provider", "revoke", "default"},
-				Env:  map[string]string{runningPeopleProviderEnv: "supplied by the caller"},
-			}, nil, func(_ context.Context, args []string, env map[string]string, _ string, _ func(string, string) error) error {
-				t.Setenv(runningPeopleProviderEnv, env[runningPeopleProviderEnv])
-				_, err := executePersonProviderCommand(t, localPersonProviderDeps(saved, st, nil), args[2:]...)
-				return err
-			})
+			err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"person", "provider", "revoke", "default"}}, nil)
 			require.NoError(err)
 			active, err := st.HasActivePersonInferenceConsent(t.Context(), runningProfile.Fingerprint)
 			require.NoError(err)

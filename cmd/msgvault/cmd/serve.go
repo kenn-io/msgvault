@@ -2407,27 +2407,6 @@ func (a *storeAPIAdapter) runChild(ctx context.Context, args []string, env map[s
 	return runDaemonCLISubprocessStreamWithEnv(ctx, args, env, cwd, emit)
 }
 
-// cliChildEnv adds what a command needs to know about the running daemon. The
-// daemon keeps the people provider it started with, while the command reads the
-// saved configuration, so revoking consent has to cover both.
-func (a *storeAPIAdapter) cliChildEnv(req api.CLIRunRequest) map[string]string {
-	env := maps.Clone(req.Env)
-	delete(env, runningPeopleProviderEnv)
-	if a.config == nil || !a.config.People.Sweep.Enabled ||
-		len(req.Args) < 3 || req.Args[0] != "person" || req.Args[1] != "provider" || req.Args[2] != "revoke" {
-		return env
-	}
-	profile, err := a.config.People.Sweep.Profile()
-	if err != nil {
-		return env // an invalid profile cannot run, so there is nothing to revoke
-	}
-	if env == nil {
-		env = make(map[string]string, 1)
-	}
-	env[runningPeopleProviderEnv] = profile.Fingerprint + " " + a.config.People.Sweep.Provider.Name
-	return env
-}
-
 type cliCommandSubprocessRunner func(
 	context.Context,
 	[]string,
@@ -2498,7 +2477,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 				return a.runMeetingCommand(ctx, command, args[1:], emitSubprocess)
 			}
 		}
-		return run(ctx, args, a.cliChildEnv(req), req.Cwd, emitSubprocess)
+		return run(ctx, args, req.Env, req.Cwd, emitSubprocess)
 	}
 	if len(req.Args) > 0 && req.Args[0] == "repack-attachments" {
 		if !repackAttachmentsParentArgsAllowed(req.Args[1:]) {

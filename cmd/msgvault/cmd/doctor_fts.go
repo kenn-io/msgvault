@@ -38,23 +38,12 @@ If a response is lost, retry with the cursor supplied for that request.`,
 			if opts.Limit < 1 || opts.Limit > 1000 || opts.Timeout < time.Second || opts.Timeout > 5*time.Minute {
 				return usageErr(cmd, errors.New("--limit must be 1..1000 and --timeout must be 1s..5m"))
 			}
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				// Older daemons refuse this unrecognized command in the runner's
 				// allowlist, even if an unrelated feature uses the same API minor.
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			cfg, _ := invocationConfigLogger(invocationFromCommand(cmd))
-			if cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			st, err := store.OpenReadOnlyContext(cmd.Context(), cfg.DatabaseDSN())
-			if err != nil {
-				return errors.New("cannot open archive read-only for FTS diagnosis")
-			}
-			defer func() { _ = st.Close() }()
-			if err := st.ValidateSchemaContext(cmd.Context()); err != nil {
-				return err
-			}
+			st := sourceRequestFrom(cmd).env.Store
 			return runFTSDiagnostic(cmd, st, opts, jsonOut)
 		},
 	}

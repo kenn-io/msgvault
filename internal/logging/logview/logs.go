@@ -248,12 +248,12 @@ func readLogfmtValue(s string, i int) (string, int) {
 // supplied files. Keeping a fixed-size ring buffer keeps memory
 // bounded even on very large log files.
 func PrintTail(
-	files []string, tailN int, filter Filter, out io.Writer,
+	ctx context.Context, files []string, tailN int, filter Filter, out io.Writer,
 ) error {
 	if tailN <= 0 {
 		tailN = 50
 	}
-	ring := make([]string, 0, tailN)
+	ring := make([]string, 0, min(tailN, 1024))
 	push := func(line string) {
 		if len(ring) == tailN {
 			ring = ring[1:]
@@ -269,6 +269,10 @@ func PrintTail(
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 1024*1024), 4*1024*1024)
 		for scanner.Scan() {
+			if err := ctx.Err(); err != nil {
+				_ = f.Close()
+				return err
+			}
 			if line, ok := renderLogLine(scanner.Bytes(), filter); ok {
 				push(line)
 			}
@@ -279,7 +283,9 @@ func PrintTail(
 		}
 	}
 	for _, line := range ring {
-		_, _ = fmt.Fprintln(out, line)
+		if _, err := fmt.Fprintln(out, line); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -323,7 +329,9 @@ func Follow(
 			} else {
 				trimmed := line[:len(line)-1]
 				if rendered, ok := renderLogLine(trimmed, filter); ok {
-					_, _ = fmt.Fprintln(out, rendered)
+					if _, err := fmt.Fprintln(out, rendered); err != nil {
+						return err
+					}
 				}
 				continue
 			}

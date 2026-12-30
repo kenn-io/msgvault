@@ -51,10 +51,10 @@ var tiersTestOptions = store.PersonTierOptions{
 
 func daemonTiersDeps(st TierStore) TierRuntime {
 	return TierRuntime{
-		Runtime:            testRuntime(""),
-		Options:            func(context.Context) (store.PersonTierOptions, error) { return tiersTestOptions, nil },
-		OpenStore:          func(context.Context) (TierStore, func(), error) { return st, func() {}, nil },
-		IsDaemonSubprocess: func() bool { return true },
+		Runtime:   testRuntime(""),
+		Options:   func(context.Context) (store.PersonTierOptions, error) { return tiersTestOptions, nil },
+		OpenStore: func(context.Context) (TierStore, func(), error) { return st, func() {}, nil },
+		InDaemon:  func(context.Context) bool { return true },
 	}
 }
 

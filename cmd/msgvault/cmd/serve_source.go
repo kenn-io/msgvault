@@ -12,8 +12,10 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/enrichmentcmd"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/synccmd"
@@ -28,6 +30,24 @@ func newSourceCommand(args []string) *cobra.Command {
 		return nil
 	}
 	switch args[0] {
+	case "person":
+		person := &cobra.Command{Use: "person"}
+		person.AddCommand(newPersonCreateCommand(), newPersonSweepCommand(defaultPersonSweepCommandDeps()), personTierRuntime().Tiers(), enrichmentcmd.NewCommand(personEnrichmentRuntime()), newPersonProviderCommand(defaultPersonProviderCommandDeps()))
+		return person
+	case "activity":
+		return newActivityCommand()
+	case "logs":
+		return newLogsCmd()
+	case "doctor":
+		doctor := &cobra.Command{Use: "doctor"}
+		doctor.AddCommand(newDoctorFTSCmd())
+		return doctor
+	case "archive-remote-images":
+		return newArchiveRemoteImagesCmd()
+	case "create-subset":
+		return newCreateSubsetCmd()
+	case "export-messages":
+		return newExportMessagesLocalCmd(exportMessagesDeps{openStore: requestStore})
 	case "add-account":
 		return newAddAccountCmd()
 	case "add-imap":
@@ -118,6 +138,7 @@ type sourceRequest struct {
 	cfg          *config.Config
 	cwd          string
 	credentials  map[string]string
+	runningSweep peoplesweep.Config
 	grantDecided bool
 	env          synccmd.SourceEnv
 }
@@ -140,10 +161,29 @@ func sourceRequestIn(ctx context.Context) *sourceRequest {
 // The caller can override only credentials allowed by the CLI endpoint.
 // An explicitly empty value must mask the daemon environment.
 func (r *sourceRequest) credential(name string) string {
-	if value, ok := r.credentials[name]; ok {
-		return value
+	v, _ := r.lookup(name)
+	return v
+}
+
+func (r *sourceRequest) lookup(name string) (string, bool) {
+	if r != nil {
+		if value, ok := r.credentials[name]; ok {
+			return value, true
+		}
 	}
-	return os.Getenv(name)
+	return os.LookupEnv(name)
+}
+
+func inDaemon(ctx context.Context) bool {
+	return sourceRequestIn(ctx) != nil
+}
+
+func requestStore(ctx context.Context) (*store.Store, func(), error) {
+	request := sourceRequestIn(ctx)
+	if request == nil || request.env.Store == nil {
+		return nil, nil, errors.New("archive unavailable")
+	}
+	return request.env.Store, func() {}, nil
 }
 
 func registrationStore(ctx context.Context) (*store.Store, func(), error) {
@@ -225,6 +265,9 @@ func (a *storeAPIAdapter) runSourceCommand(ctx context.Context, command *cobra.C
 	if found, _, findErr := root.Find(req.Args); findErr == nil {
 		command = found
 	}
+	if command.SilenceErrors {
+		return errors.New(cliSubprocessExitSentinel)
+	}
 	diagnostic := classifyCommandError(command, err, true)
 	if ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
 		diagnostic.Message, diagnostic.Hint = "Interrupted", ""
@@ -281,6 +324,6 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, req api.CLIRu
 	if err != nil {
 		return err
 	}
-	cmd.SetContext(context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: &cfg, cwd: req.Cwd, env: env, credentials: req.Env, grantDecided: req.GrantDecided}))
+	cmd.SetContext(context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: &cfg, cwd: req.Cwd, env: env, credentials: req.Env, runningSweep: a.config.People.Sweep, grantDecided: req.GrantDecided}))
 	return nil
 }
