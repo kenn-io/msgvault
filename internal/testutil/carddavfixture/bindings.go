@@ -5,27 +5,29 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
-func ApplyParticipantBindingCards(t *testing.T, st *store.Store, account store.CardDAVAccount, book store.CardDAVAddressBook, cards ...store.CardDAVRemoteResource) {
+func ApplyParticipantBindingCards(t *testing.T, st *store.Store, account carddavrecord.Account, book carddavrecord.AddressBook, cards ...carddavrecord.RemoteResource) {
 	t.Helper()
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(t, err)
 	for _, current := range books {
 		if current.ID == book.ID {
 			book = current
 		}
 	}
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, Upserts: cards,
 	})
 	require.NoError(t, err)
 }
 
-func BindingCardPerson(t *testing.T, st *store.Store, book store.CardDAVAddressBook, href string) *store.Person {
+func BindingCardPerson(t *testing.T, st *store.Store, book carddavrecord.AddressBook, href string) *store.Person {
 	t.Helper()
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 	require.NoError(t, err)
 	require.NotNil(t, resource.PersonID)
 	person, err := st.GetPersonContext(t.Context(), *resource.PersonID)
@@ -40,11 +42,11 @@ func BindingOwned(t *testing.T, st *store.Store, participantID int64) bool {
 	return owned
 }
 
-func RecordBindingConflict(t *testing.T, st *store.Store, bookID int64, card store.CardDAVRemoteResource, personID int64, remoteBody []byte) {
+func RecordBindingConflict(t *testing.T, st *store.Store, bookID int64, card carddavrecord.RemoteResource, personID int64, remoteBody []byte) {
 	t.Helper()
-	resource, err := st.GetCardDAVResourceContext(t.Context(), bookID, card.Href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), bookID, card.Href)
 	require.NoError(t, err)
-	_, err = st.RecordCardDAVConflictContext(t.Context(), store.CardDAVConflictCapture{
+	_, err = st.RecordCardDAVConflictContext(t.Context(), carddavrecord.ConflictCapture{
 		AddressBookID: bookID, Href: card.Href, ExpectedPersonID: personID,
 		ExpectedMappingRevision: resource.MappingRevision, BaseLocalHash: resource.LocalHash,
 		LocalHash: resource.LocalHash, BaseRemoteHash: resource.RemoteSemanticHash,

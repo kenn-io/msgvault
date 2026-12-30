@@ -3,19 +3,22 @@ package cmd
 import (
 	"context"
 	"errors"
-	"io"
+	"fmt"
 
-	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// runExportPostImportMigrations finishes a source whose identifier is not its
-// owner's address, so it confirms no default identity.
-func runExportPostImportMigrations(ctx context.Context, out io.Writer, st *store.Store, sourceID int64, state *invocation) error {
+func runExportPostImportMigrations(ctx context.Context, st *store.Store, sourceID int64, state *invocation) error {
+	if sourceID == 0 {
+		return nil
+	}
 	if state == nil || state.logger == nil {
 		return errors.New("invocation state is required")
 	}
-	return importcmd.FinishSource(ctx, out, st, sourceID, true, state.logger, func(ctx context.Context) error {
-		return runPostSourceCreateMigrationsForInvocation(ctx, st, state)
-	})
+	// An interrupted import has already created the source and committed
+	// messages, so the migration runs on an uncancelled context.
+	if err := runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(ctx), st, state); err != nil {
+		return fmt.Errorf("post-source-create migrations: %w", err)
+	}
+	return nil
 }

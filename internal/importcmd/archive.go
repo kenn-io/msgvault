@@ -4,7 +4,6 @@ package importcmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -31,7 +30,8 @@ type Archive struct {
 	Out, Err io.Writer
 	// RemoteImages fetches images for new mail. Nil leaves them out.
 	RemoteImages *remoteimage.Fetcher
-	// Migrate finishes work that needs the import's source to exist.
+	// Migrate gives a new mail source the addresses of a legacy [identity]
+	// setting, which the daemon's own migration could not do before it existed.
 	Migrate func(context.Context) error
 	// RefreshCache makes committed messages visible to analytics. It must
 	// finish even if ctx is canceled.
@@ -86,40 +86,18 @@ func (a Archive) noteInterrupt(ctx context.Context, note string) {
 	}
 }
 
-func (a Archive) finishSource(ctx context.Context, sourceID int64, noDefaultIdentity bool) error {
-	return FinishSource(ctx, a.Out, a.Store, sourceID, noDefaultIdentity, a.Logger, a.Migrate)
-}
-
-// FinishSource records the source's own identifier as its default identity and
-// then runs migrate. A zero sourceID means the import created no source.
-func FinishSource(
-	ctx context.Context, out io.Writer, st *store.Store, sourceID int64, noDefaultIdentity bool,
-	logger *slog.Logger, migrate func(context.Context) error,
-) error {
-	if sourceID == 0 {
+// confirmSource records the source's own identifier as its default identity. A
+// zero sourceID means the import created no source. An interrupted import has
+// already created it, so a stop request does not skip this.
+func (a Archive) confirmSource(ctx context.Context, sourceID int64, noDefaultIdentity bool) error {
+	if sourceID == 0 || noDefaultIdentity {
 		return nil
 	}
-	// An interrupted import has already created the source and committed
-	// messages, so the identity and migration steps run on an uncancelled
-	// context.
 	ctx = context.WithoutCancel(ctx)
-	var identityErr error
-	if !noDefaultIdentity {
-		source, err := st.GetSourceByIDContext(ctx, sourceID)
-		if err != nil {
-			identityErr = fmt.Errorf("read import source: %w", err)
-		} else {
-			identityops.ConfirmDefaultIdentity(
-				ctx,
-				out, st, source.ID,
-				source.Identifier, source.Identifier, "account-identifier",
-				logger,
-			)
-		}
+	source, err := a.Store.GetSourceByIDContext(ctx, sourceID)
+	if err != nil {
+		return fmt.Errorf("read import source: %w", err)
 	}
-	migrationErr := migrate(ctx)
-	if migrationErr != nil {
-		migrationErr = fmt.Errorf("post-source-create migrations: %w", migrationErr)
-	}
-	return errors.Join(identityErr, migrationErr)
+	identityops.ConfirmDefaultIdentity(ctx, a.Out, a.Store, source.ID, source.Identifier, source.Identifier, "account-identifier", a.Logger)
+	return nil
 }

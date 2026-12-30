@@ -11,36 +11,40 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/calendarwindow"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 func newMeetingLinksCommand(deps meetingCommandDeps) *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{Use: "links <note-id|ref>", Short: "Show linked calendar events and notes", Long: "Show linked calendar events and notes. Takes a note ID, msg:<id>, or evt:<id>[@occurrence key].", Args: cobra.ExactArgs(1)}
-	command.Flags().BoolVar(&jsonOutput, "json", false, "print the meeting record as JSON")
-	command.RunE = func(cmd *cobra.Command, args []string) error {
+	clioutput.BindResult(command, func(cmd *cobra.Command, args []string) (store.MeetingRecord, error) {
 		ref, err := meetingLinksRef(args[0])
 		if err != nil {
-			return usageErr(cmd, err)
+			return store.MeetingRecord{}, usageErr(cmd, err)
 		}
 		client, cleanup, err := openMeetingCommandClient(cmd.Context(), deps)
 		if err != nil {
-			return err
+			return store.MeetingRecord{}, err
 		}
 		defer cleanup()
 		record, err := client.MeetingRecord(cmd.Context(), ref)
 		if err != nil {
+			return store.MeetingRecord{}, err
+		}
+		return record, nil
+	}, writeMeetingJSONWithoutNewline, func(w io.Writer, record store.MeetingRecord) error {
+		if err := writeMeetingRecord(w, record); err != nil {
 			return err
 		}
-		if jsonOutput {
-			return json.MarshalWrite(cmd.OutOrStdout(), record)
-		}
-		if err := writeMeetingRecord(cmd.OutOrStdout(), record); err != nil {
-			return err
-		}
-		return writeCalendarExpansionWarnings(cmd.ErrOrStderr(), record.Unexpandable)
-	}
+		return writeCalendarExpansionWarnings(command.ErrOrStderr(), record.Unexpandable)
+	})
+	command.Flags().Lookup(flagJSON).Usage = "print the meeting record as JSON"
 	return command
+}
+
+// writeMeetingJSONWithoutNewline keeps the output these commands have always had.
+func writeMeetingJSONWithoutNewline[T any](w io.Writer, value T) error {
+	return json.MarshalWrite(w, value)
 }
 
 // A bare number names a note; msg: and evt: refs pass through for the daemon to validate.

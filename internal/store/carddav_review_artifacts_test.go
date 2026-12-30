@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -29,7 +31,7 @@ func TestConflictArtifactUpgradeAndReopen(t *testing.T) {
 	for range 2 {
 		require.NoError(reopened.InitSchema())
 	}
-	legacy, err := reopened.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	legacy, err := carddavrepo.New(reopened.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
 	assert.Equal(int64(1), legacy.ReviewRevision)
 	assert.Equal(conflict.LocalBody, legacy.LocalBody)
@@ -37,7 +39,7 @@ func TestConflictArtifactUpgradeAndReopen(t *testing.T) {
 	plan := carddavfixture.ConflictApprovalPlan(t, reopened, conflict.ID)
 	require.NoError(reopened.ApproveCardDAVConflictLocalContext(t.Context(), plan))
 	require.NoError(reopened.InitSchema())
-	approved, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	approved, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
 	assert.Equal(int64(2), approved.ReviewRevision)
 	assert.Equal(plan.Body, approved.LocalBody)
@@ -63,13 +65,13 @@ func TestConflictIntentReopenAndRollbackPreserveExactOwnership(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	require.NoError(reopened.InitSchema())
-	persisted, err := reopened.GetCardDAVPublicationContext(t.Context(), pending.PersonID)
+	persisted, err := carddavrepo.New(reopened.Core()).GetPublication(t.Context(), pending.PersonID)
 	require.NoError(err)
 	assert.Equal(pending.OutgoingBody, persisted.OutgoingBody)
 	assert.Equal(pending.OutgoingEnvelopeMetadata, persisted.OutgoingEnvelopeMetadata)
 	require.True(persisted.HasExactBodyApproval())
 	require.NoError(reopened.RollbackCardDAVPublicationContext(t.Context(), persisted))
-	rolledBack, err := st.GetCardDAVPublicationContext(t.Context(), pending.PersonID)
+	rolledBack, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), pending.PersonID)
 	require.NoError(err)
 	assert.Empty(rolledBack.OutgoingBody)
 	assert.Empty(rolledBack.OutgoingEnvelopeMetadata)
@@ -103,12 +105,12 @@ func TestArtifactApprovalRejectsConcurrentPostgresInference(t *testing.T) {
 					return err
 				}
 			} else {
-				account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+				account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 				require.NoError(err)
 				remote := carddavfixture.RemoteResource(book.CanonicalURL+"race.vcf", "race", "Race Person", "race@example.test", `"base"`)
-				_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{remote}})
+				_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{remote}})
 				require.NoError(err)
-				mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, remote.Href)
+				mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, remote.Href)
 				require.NoError(err)
 				personID = *mapping.PersonID
 				conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavfixture.ConflictCapture(mapping))

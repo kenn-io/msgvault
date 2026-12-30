@@ -44,12 +44,12 @@ func TestApplyIMAPMailboxDeltas_LegacyMessageID(t *testing.T) {
 			}
 			for range 2 {
 				requirements.NoError(f.store.ApplyIMAPMailboxDeltas(f.source.ID, deltas))
-				known, err := f.store.GetIMAPKnownUIDs(f.source.ID)
+				known, err := f.store.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 				requirements.NoError(err)
 				assertions.Equal(map[string][]uint32{"Archive": {1, 2}, "INBOX": {1}}, known)
 				got, _ := membershipMessageAndFlags(t, f.store, f.source.ID, 78, 1)
 				assertions.Equal(id, got)
-				states, err := f.store.GetIMAPFolderStates(f.source.ID)
+				states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 				requirements.NoError(err)
 				assertions.ElementsMatch([]store.IMAPFolderState{deltas[0].State, deltas[1].State}, states)
 			}
@@ -110,7 +110,7 @@ func TestApplyIMAPMailboxDeltas_LegacyMessageIDSafety(t *testing.T) {
 			} else {
 				requirements.ErrorIs(err, sql.ErrNoRows)
 				assertions.Zero(membershipCount(t, f.store, f.source.ID))
-				states, err := f.store.GetIMAPFolderStates(f.source.ID)
+				states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 				requirements.NoError(err)
 				assertions.Empty(states)
 			}
@@ -150,7 +150,7 @@ func TestApplyIMAPMailboxDeltas_LegacyMessageIDIndependent(t *testing.T) {
 			if mode == "normalized ambiguity" || mode == "exact ambiguity" {
 				requirements.ErrorIs(err, sql.ErrNoRows)
 				assertions.True(messageTombstoned(t, f.store, oldID))
-				states, err := f.store.GetIMAPFolderStates(f.source.ID)
+				states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 				requirements.NoError(err)
 				assertions.Equal([]store.IMAPFolderState{{Mailbox: "INBOX", UIDValidity: 10, UIDNext: 2}}, states)
 				key, err := f.store.GetMessageSourceID(t.Context(), oldID)

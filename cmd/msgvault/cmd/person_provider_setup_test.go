@@ -2089,7 +2089,7 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 			return config.ConfigFile{}, readErr
 		}
 		if _, editErr := config.EditConfigFile(path, operator.ETag, []config.Edit{{
-			Key: "web.theme", Value: "dark",
+			Key: "web.default_search_mode", Value: "hybrid",
 		}}); editErr != nil {
 			return config.ConfigFile{}, editErr
 		}
@@ -2113,7 +2113,7 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 	finalConfig, err := config.Load(path, "")
 	require.NoError(err)
 	assert.Equal("conflict-old-model", finalConfig.People.Sweep.Providers["old"].Model)
-	assert.Equal("dark", finalConfig.Web.Theme)
+	assert.Equal("hybrid", finalConfig.Web.DefaultSearchMode)
 }
 
 // TestPersonProviderAddRollsBackExactConfigAndNewCredential catches a failed
@@ -2279,7 +2279,7 @@ func TestPersonProviderAddConfigConflictKeepsConcurrentEditAndDeletesOnlyNewCred
 			return config.ConfigFile{}, err
 		}
 		if _, err := config.EditConfigFile(path, current.ETag, []config.Edit{{
-			Key: "web.theme", Value: "dark",
+			Key: "web.default_search_mode", Value: "hybrid",
 		}}); err != nil {
 			return config.ConfigFile{}, err
 		}
@@ -2297,7 +2297,7 @@ func TestPersonProviderAddConfigConflictKeepsConcurrentEditAndDeletesOnlyNewCred
 	assert.NotContains(err.Error(), providerSetupSecretCanary)
 	content, err := os.ReadFile(path)
 	require.NoError(err)
-	assert.Contains(string(content), `theme = "dark"`)
+	assert.Contains(string(content), `default_search_mode = "hybrid"`)
 	assert.NotContains(string(content), "providers.conflicted")
 	assert.NotContains(string(content), providerSetupSecretCanary)
 	assert.NotContains(output, providerSetupSecretCanary)

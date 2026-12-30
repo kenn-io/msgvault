@@ -3,6 +3,7 @@ package profilecmd
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -26,7 +27,7 @@ func (r Runtime) DeliveryPolicy(operation string) *cobra.Command {
 	var revision int64
 	var domain string
 	var sourceID int64
-	var jsonOutput, allRoutes bool
+	var allRoutes bool
 	use := operation + "-delivery-policy (<person-uid> | --source-id N | --domain D)"
 	if operation == "set" {
 		use += " <policy>"
@@ -52,92 +53,41 @@ func (r Runtime) DeliveryPolicy(operation string) *cobra.Command {
 			}
 			return cobra.ExactArgs(n)(cmd, args)
 		},
-		RunE: func(cmd *cobra.Command, args []string) error {
+	}
+	personUID := func(args []string) string {
+		if sourceID != 0 || domain != "" {
+			return ""
+		}
+		return args[0]
+	}
+	if operation == "read" {
+		clioutput.BindResult(command, func(cmd *cobra.Command, args []string) (*store.DeliveryPolicyState, error) {
 			client, err := r.Open(cmd.Context())
 			if err != nil {
-				return err
+				return nil, err
 			}
 			defer func() { _ = client.Close() }()
-			var uid string
-			if sourceID == 0 && domain == "" {
-				uid = args[0]
-			}
-			var result any
-			var state *store.DeliveryPolicyState
-			if operation == "read" {
-				state, err = client.GetDeliveryPolicy(cmd.Context(), store.DeliveryPolicyQuery{PersonUID: uid, Endpoint: endpoint, SourceID: sourceID, Domain: domain})
-				result = state
-			} else {
-				write := store.DeliveryPolicyWrite{PersonUID: uid, Endpoint: endpoint, SourceID: sourceID, Domain: domain, ExpectedRevision: revision, Reason: reason}
-				if allRoutes {
-					write.ScopeAcknowledgement = store.DeliveryPersonAllRoutes
-				}
-				var receipt *store.DeliveryPolicyReceipt
-				if operation == "set" {
-					write.Policy = store.DeliveryPolicy(args[len(args)-1])
-					receipt, err = client.SetDeliveryPolicy(cmd.Context(), write)
-				} else {
-					receipt, err = client.ClearDeliveryPolicy(cmd.Context(), write)
-				}
-				if err == nil {
-					state, result = &receipt.After, receipt
-				}
-			}
+			return client.GetDeliveryPolicy(cmd.Context(), store.DeliveryPolicyQuery{PersonUID: personUID(args), Endpoint: endpoint, SourceID: sourceID, Domain: domain})
+		}, clioutput.WriteCompactJSON, writeDeliveryPolicyState)
+	} else {
+		clioutput.BindResult(command, func(cmd *cobra.Command, args []string) (*store.DeliveryPolicyReceipt, error) {
+			client, err := r.Open(cmd.Context())
 			if err != nil {
-				return err
+				return nil, err
 			}
-			if jsonOutput {
-				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), result)
+			defer func() { _ = client.Close() }()
+			write := store.DeliveryPolicyWrite{PersonUID: personUID(args), Endpoint: endpoint, SourceID: sourceID, Domain: domain, ExpectedRevision: revision, Reason: reason}
+			if allRoutes {
+				write.ScopeAcknowledgement = store.DeliveryPersonAllRoutes
 			}
-			stored := "-"
-			if state.StoredPolicy != nil {
-				stored = string(*state.StoredPolicy)
+			if operation == "set" {
+				write.Policy = store.DeliveryPolicy(args[len(args)-1])
+				return client.SetDeliveryPolicy(cmd.Context(), write)
 			}
-			source := map[string]string{
-				"system_default":          "Default",
-				"person_default":          "Person",
-				"contact_method":          "Address",
-				store.DeliveryScopeSource: "Account",
-				"domain":                  "Domain",
-			}[state.InheritanceSource]
-			if source == "" {
-				source = state.InheritanceSource
-			}
-			writer := textutil.NewTableWriter(cmd.OutOrStdout())
-			targetHeader, target := "PERSON UID\tENDPOINT", textutil.SanitizeTerminal(state.PersonUID)+"\t"+textutil.SanitizeTerminal(state.Endpoint)
-			switch {
-			case state.SourceID != 0:
-				targetHeader, target = "SOURCE", strconv.FormatInt(state.SourceID, 10)
-			case state.PersonUID == "" && state.Domain != "":
-				targetHeader, target = "DOMAIN", textutil.SanitizeTerminal(state.Domain)
-			}
-			header := targetHeader + "\tREVISION\tSTORED POLICY\tEFFECTIVE POLICY\tSOURCE"
-			row := fmt.Sprintf("%s\t%d\t%s\t%s\t%s", target,
-				state.Revision, textutil.SanitizeTerminal(stored),
-				textutil.SanitizeTerminal(string(state.EffectivePolicy)), textutil.SanitizeTerminal(source))
-			reasonText := map[string]string{
-				"detached_endpoint":         "Address no longer saved",
-				"ambiguous_endpoint":        "Address shared by multiple people",
-				"binding_changed":           "Address changed; approve again",
-				"approval_predates_address": "Address added after approval",
-				"source_off":                "Account sending is off",
-				"source_retired":            "Account was merged into another",
-			}[state.Reason]
-			if reasonText == "" && state.Reason != "" && state.Reason != "draft_required" && state.Reason != "explicit_approval" && state.Reason != "explicit_person_default" &&
-				state.Reason != "explicit_domain_default" && state.Reason != "explicit_source_default" {
-				reasonText = state.Reason
-			}
-			if reasonText == "" && state.SourceID != 0 && state.StoredPolicy == nil {
-				reasonText = "No account rule, so comment replies and calendar guest notifications aren't blocked here"
-			}
-			if reasonText != "" {
-				header += "\tREASON"
-				row += "\t" + textutil.SanitizeTerminal(reasonText)
-			}
-			_, _ = fmt.Fprintln(writer, header)
-			_, _ = fmt.Fprintln(writer, row)
-			return writer.Flush()
-		},
+			return client.ClearDeliveryPolicy(cmd.Context(), write)
+		}, clioutput.WriteCompactJSON, func(w io.Writer, receipt *store.DeliveryPolicyReceipt) error {
+			return writeDeliveryPolicyState(w, &receipt.After)
+		})
 	}
 	command.Flags().Func("source-id", "One source account ID", func(value string) error {
 		id, err := strconv.ParseInt(value, 10, 64)
@@ -155,7 +105,6 @@ func (r Runtime) DeliveryPolicy(operation string) *cobra.Command {
 		return nil
 	})
 	command.Flags().Func("endpoint", "Saved email address; omit for the person default", deliveryEndpointFlag(&endpoint))
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
 	if operation != "read" {
 		command.Long += "Writes return before/after states."
 		command.Flags().Int64Var(&revision, "expected-revision", 0, "Revision from read-delivery-policy")
@@ -167,4 +116,55 @@ func (r Runtime) DeliveryPolicy(operation string) *cobra.Command {
 		command.Long += "Writes use the revision from read-delivery-policy."
 	}
 	return command
+}
+
+func writeDeliveryPolicyState(w io.Writer, state *store.DeliveryPolicyState) error {
+	stored := "-"
+	if state.StoredPolicy != nil {
+		stored = string(*state.StoredPolicy)
+	}
+	source := map[string]string{
+		"system_default":          "Default",
+		"person_default":          "Person",
+		"contact_method":          "Address",
+		store.DeliveryScopeSource: "Account",
+		"domain":                  "Domain",
+	}[state.InheritanceSource]
+	if source == "" {
+		source = state.InheritanceSource
+	}
+	writer := textutil.NewTableWriter(w)
+	targetHeader, target := "PERSON UID\tENDPOINT", textutil.SanitizeTerminal(state.PersonUID)+"\t"+textutil.SanitizeTerminal(state.Endpoint)
+	switch {
+	case state.SourceID != 0:
+		targetHeader, target = "SOURCE", strconv.FormatInt(state.SourceID, 10)
+	case state.PersonUID == "" && state.Domain != "":
+		targetHeader, target = "DOMAIN", textutil.SanitizeTerminal(state.Domain)
+	}
+	header := targetHeader + "\tREVISION\tSTORED POLICY\tEFFECTIVE POLICY\tSOURCE"
+	row := fmt.Sprintf("%s\t%d\t%s\t%s\t%s", target,
+		state.Revision, textutil.SanitizeTerminal(stored),
+		textutil.SanitizeTerminal(string(state.EffectivePolicy)), textutil.SanitizeTerminal(source))
+	reasonText := map[string]string{
+		"detached_endpoint":         "Address no longer saved",
+		"ambiguous_endpoint":        "Address shared by multiple people",
+		"binding_changed":           "Address changed; approve again",
+		"approval_predates_address": "Address added after approval",
+		"source_off":                "Account sending is off",
+		"source_retired":            "Account was merged into another",
+	}[state.Reason]
+	if reasonText == "" && state.Reason != "" && state.Reason != "draft_required" && state.Reason != "explicit_approval" && state.Reason != "explicit_person_default" &&
+		state.Reason != "explicit_domain_default" && state.Reason != "explicit_source_default" {
+		reasonText = state.Reason
+	}
+	if reasonText == "" && state.SourceID != 0 && state.StoredPolicy == nil {
+		reasonText = "No account rule, so comment replies and calendar guest notifications aren't blocked here"
+	}
+	if reasonText != "" {
+		header += "\tREASON"
+		row += "\t" + textutil.SanitizeTerminal(reasonText)
+	}
+	_, _ = fmt.Fprintln(writer, header)
+	_, _ = fmt.Fprintln(writer, row)
+	return writer.Flush()
 }

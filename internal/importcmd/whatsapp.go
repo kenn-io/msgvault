@@ -127,18 +127,10 @@ func (a Archive) WhatsApp(ctx context.Context, opts WhatsAppOptions) error {
 		return fmt.Errorf("import failed: %w", err)
 	}
 
-	if summary.SourceID != 0 {
+	if summary.SourceID != 0 && !opts.NoDefaultIdentity {
 		// The import committed. A stop request that lands now must not skip
-		// recording the owner or the migration that follows.
-		post := context.WithoutCancel(ctx)
-		// The owner must be confirmed before the migration, which would otherwise
-		// add legacy identities first and suppress it.
-		if !opts.NoDefaultIdentity {
-			identityops.ConfirmDefaultIdentity(post, a.Out, a.Store, summary.SourceID, opts.Phone, opts.Phone, "phone-e164", a.Logger)
-		}
-		if err := a.Migrate(post); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
+		// recording the owner.
+		identityops.ConfirmDefaultIdentity(context.WithoutCancel(ctx), a.Out, a.Store, summary.SourceID, opts.Phone, opts.Phone, "phone-e164", a.Logger)
 	}
 
 	if opts.Contacts != "" {
@@ -203,7 +195,7 @@ func (a Archive) WhatsAppText(ctx context.Context, opts WhatsAppTextOptions) err
 		phone := opts.Import.Phone
 		identityops.ConfirmDefaultIdentity(post, a.Out, a.Store, summary.SourceID, phone, phone, "phone-e164", a.Logger)
 	}
-	resultErr := errors.Join(importErr, a.Migrate(post), a.refreshUnless(post, opts.NoBuildCache))
+	resultErr := errors.Join(importErr, a.refreshUnless(post, opts.NoBuildCache))
 	status := "complete"
 	if resultErr != nil {
 		status = "incomplete"

@@ -52,12 +52,6 @@ func (a Archive) Messenger(ctx context.Context, opts MessengerOptions) error {
 		return fmt.Errorf("import failed: %w", err)
 	}
 
-	// The import committed. A stop request that lands now must not skip the
-	// migration that follows.
-	if err := a.Migrate(context.WithoutCancel(ctx)); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
-
 	a.printf("\n")
 	if summary.WasResumed {
 		a.printf("Resumed from checkpoint.\n")

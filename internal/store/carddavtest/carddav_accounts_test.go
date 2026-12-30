@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
@@ -28,14 +30,14 @@ func TestCardDAVDiscoveryPersistsEveryHomeURL(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(input.HomeURLs, account.HomeURLs)
 
-	stored, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	stored, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Equal(input.HomeURLs, stored.HomeURLs)
 }
 
 func importCardDAVRoleTestPeople(
 	t *testing.T, slugs ...string,
-) (*store.Store, store.CardDAVAddressBook, map[string]store.CardDAVResource) {
+) (*store.Store, carddavrecord.AddressBook, map[string]carddavrecord.Resource) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
 	account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), carddavfixture.RoleDiscovery())
@@ -45,24 +47,24 @@ func importCardDAVRoleTestPeople(
 	require.NoError(t, st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: true,
 	}, nil))
-	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(t, err)
 	book = books[1]
-	resources := make([]store.CardDAVRemoteResource, 0, len(slugs))
+	resources := make([]carddavrecord.RemoteResource, 0, len(slugs))
 	for _, slug := range slugs {
 		resources = append(resources, carddavfixture.RemoteResource(
 			book.CanonicalURL+slug+".vcf", slug, slug, slug+"@example.test", `"one"`,
 		))
 	}
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, Upserts: resources,
 	})
 	require.NoError(t, err)
-	mappings, err := st.ListCardDAVResourcesContext(t.Context(), book.ID)
+	mappings, err := carddavrepo.New(st.Core()).ListResources(t.Context(), book.ID)
 	require.NoError(t, err)
 	require.Len(t, mappings, len(slugs))
-	bySlug := make(map[string]store.CardDAVResource, len(mappings))
+	bySlug := make(map[string]carddavrecord.Resource, len(mappings))
 	for _, mapping := range mappings {
 		require.NotNil(t, mapping.PersonID)
 		for _, slug := range slugs {
@@ -91,7 +93,7 @@ func TestCardDAVSetBookRolesAtomicallySwapsWriteTargetAndSchedulesWidening(t *te
 	}, nil)
 	require.NoError(err)
 
-	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.False(books[0].IsWriteTarget)
 	assert.True(books[0].IsSubscribed, "the old target remains materialized")
@@ -118,7 +120,7 @@ func TestCardDAVSetBookRolesRefusesUnsubscribingWriteTarget(t *testing.T) {
 	}, nil)
 	require.ErrorIs(err, store.ErrCardDAVWriteTargetSubscribed)
 
-	after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	after, listErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(listErr)
 	assert.Equal(t, books, after)
 }
@@ -136,7 +138,7 @@ func TestCardDAVSetBookRolesClearsWriteTargetAndSubscriptionTogether(t *testing.
 	require.NoError(st.SetCardDAVBookRolesContext(
 		t.Context(), books[0].ID, store.CardDAVBookRoles{}, nil,
 	))
-	after, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	after, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.False(after[0].IsWriteTarget)
 	assert.False(after[0].IsSubscribed)
@@ -163,7 +165,7 @@ func TestCardDAVSetBookRolesPreservesScheduledReconcileAcrossNarrowing(t *testin
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: false,
 	}, nil))
-	after, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	after, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.True(t, after[1].NeedsFullReconcile,
 		"a later narrow role edit must not cancel the pending materializing pull")
@@ -193,7 +195,7 @@ func TestCardDAVSetBookRolesRejectsLifecycleDeniedWriteTarget(t *testing.T) {
 			}, nil)
 			require.ErrorIs(err, store.ErrCardDAVReadOnlyAddressBook)
 			require.ErrorContains(err, privilege)
-			after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+			after, listErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 			require.NoError(listErr)
 			assert.True(after[0].IsWriteTarget)
 			assert.False(after[1].IsWriteTarget)
@@ -230,23 +232,23 @@ func TestCardDAVSetBookRolesUnsubscribeDeletesOnlyUntouchedImportedPeople(t *tes
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: true,
 	}, nil))
-	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	book = books[1]
 
-	resources := []store.CardDAVRemoteResource{
+	resources := []carddavrecord.RemoteResource{
 		carddavfixture.RemoteResource(book.CanonicalURL+"untouched.vcf", "untouched", "Untouched", "untouched@example.test", `"one"`),
 		carddavfixture.RemoteResource(book.CanonicalURL+"edited.vcf", "edited", "Edited", "edited@example.test", `"one"`),
 		carddavfixture.RemoteResource(book.CanonicalURL+"linked.vcf", "linked", "Linked", "linked@example.test", `"one"`),
 		carddavfixture.RemoteResource(book.CanonicalURL+"relationship-source.vcf", "relationship-source", "Relationship Source", "relationship-source@example.test", `"one"`),
 		carddavfixture.RemoteResource(book.CanonicalURL+"relationship-target.vcf", "relationship-target", "Relationship Target", "relationship-target@example.test", `"one"`),
 	}
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, Upserts: resources,
 	})
 	require.NoError(err)
-	mappings, err := st.ListCardDAVResourcesContext(t.Context(), book.ID)
+	mappings, err := carddavrepo.New(st.Core()).ListResources(t.Context(), book.ID)
 	require.NoError(err)
 	require.Len(mappings, 5)
 	personByHref := make(map[string]int64, len(mappings))
@@ -289,14 +291,14 @@ func TestCardDAVSetBookRolesUnsubscribeDeletesOnlyUntouchedImportedPeople(t *tes
 	_, err = st.GetPersonContext(t.Context(), personByHref[resources[4].Href])
 	require.NoError(err, "relationship target imported person must survive")
 
-	mappings, err = st.ListCardDAVResourcesContext(t.Context(), book.ID)
+	mappings, err = carddavrepo.New(st.Core()).ListResources(t.Context(), book.ID)
 	require.NoError(err)
 	require.Len(mappings, 5)
 	for _, mapping := range mappings {
 		assert.Nil(mapping.PersonID)
 		assert.Nil(mapping.PersonRevisionAtBind)
-		assert.Equal(store.CardDAVMappingUnbound, mapping.MappingStatus)
-		assert.Equal(store.CardDAVGovernanceNone, mapping.Governance)
+		assert.Equal(carddavrecord.MappingUnbound, mapping.MappingStatus)
+		assert.Equal(carddavrecord.GovernanceNone, mapping.Governance)
 	}
 }
 
@@ -312,23 +314,23 @@ func TestCardDAVSetBookRolesUnsubscribePreservesUserLinkedImports(t *testing.T) 
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: true,
 	}, nil))
-	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	book = books[1]
 
-	resources := []store.CardDAVRemoteResource{
+	resources := []carddavrecord.RemoteResource{
 		carddavfixture.RemoteResource(book.CanonicalURL+"untouched.vcf", "untouched", "Untouched", "untouched@example.test", `"one"`),
 		carddavfixture.RemoteResource(book.CanonicalURL+"user-employment.vcf", "user-employment", "User Employment", "user-employment@example.test", `"one"`),
 		carddavfixture.RemoteResource(book.CanonicalURL+"remote-employment.vcf", "remote-employment", "Remote Employment", "remote-employment@example.test", `"one"`),
 		carddavfixture.RemoteResource(book.CanonicalURL+"daily-note.vcf", "daily-note", "Daily Note", "daily-note@example.test", `"one"`),
 		carddavfixture.RemoteResource(book.CanonicalURL+"user-attribute.vcf", "user-attribute", "User Attribute", "user-attribute@example.test", `"one"`),
 	}
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, Upserts: resources,
 	})
 	require.NoError(err)
-	mappings, err := st.ListCardDAVResourcesContext(t.Context(), book.ID)
+	mappings, err := carddavrepo.New(st.Core()).ListResources(t.Context(), book.ID)
 	require.NoError(err)
 	require.Len(mappings, 5)
 	personByHref := make(map[string]int64, len(mappings))
@@ -596,27 +598,27 @@ func TestCardDAVIgnoredBookDropsLedgerOnceAndSurvivesAliasRediscovery(t *testing
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: true,
 	}, nil))
-	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	book = books[1]
 	input := carddavfixture.RemoteResource(book.CanonicalURL+"ignored.vcf", "ignored", "Ignored", "ignored@example.test", `"one"`)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{input},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{input},
 	})
 	require.NoError(err)
 
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil))
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, input.Href)
-	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
-	ignoredBooks, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, input.Href)
+	require.ErrorIs(err, carddavrecord.ErrResourceNotFound)
+	ignoredBooks, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	ignoredBook := ignoredBooks[1]
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: ignoredBook.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: ignoredBook.SyncRevision, Upserts: []store.CardDAVRemoteResource{input},
+		SyncRevision: ignoredBook.SyncRevision, Upserts: []carddavrecord.RemoteResource{input},
 	})
-	require.ErrorIs(err, store.ErrCardDAVStalePlan,
+	require.ErrorIs(err, carddavrecord.ErrStalePlan,
 		"an ignored book must reject even a revision-current apply plan")
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil),
 		"reapplying ignored roles must be idempotent")
@@ -632,7 +634,7 @@ func TestCardDAVIgnoredBookDropsLedgerOnceAndSurvivesAliasRediscovery(t *testing
 	assert.False(after[1].IsSubscribed)
 	assert.False(after[1].IsLookupSource)
 	assert.False(after[1].NeedsFullReconcile)
-	ledger, err := st.ListCardDAVResourcesContext(t.Context(), book.ID)
+	ledger, err := carddavrepo.New(st.Core()).ListResources(t.Context(), book.ID)
 	require.NoError(err)
 	assert.Empty(ledger)
 }
@@ -678,16 +680,16 @@ func TestCardDAVDiscoveryPruneUsesGovernanceAwareImportedCleanup(t *testing.T) {
 	st, account, book := storetest.NewCardDAVStore(t)
 	input := carddavfixture.RemoteResource(book.CanonicalURL+"removed.vcf", "removed", "Removed", "removed@example.test", `"one"`)
 	preserved := carddavfixture.RemoteResource(book.CanonicalURL+"preserved.vcf", "preserved", "Preserved", "preserved@example.test", `"one"`)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{input, preserved},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{input, preserved},
 	})
 	require.NoError(err)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, input.Href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, input.Href)
 	require.NoError(err)
 	require.NotNil(mapping.PersonID)
 	personID := *mapping.PersonID
-	preservedMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, preserved.Href)
+	preservedMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, preserved.Href)
 	require.NoError(err)
 	require.NotNil(preservedMapping.PersonID)
 	preservedPersonID := *preservedMapping.PersonID
@@ -749,7 +751,7 @@ func TestCardDAVDiscoveryRetainsBookWithPendingPublicationIntent(t *testing.T) {
 	})
 	require.NoError(err)
 	require.NotEmpty(pending.PendingOperation)
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(account)
 
@@ -760,7 +762,7 @@ func TestCardDAVDiscoveryRetainsBookWithPendingPublicationIntent(t *testing.T) {
 	require.NoError(err)
 	require.Len(books, 1)
 	assert.Equal(book.ID, books[0].ID)
-	after, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	after, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Equal(pending.PendingOperation, after.PendingOperation)
 }
@@ -772,14 +774,14 @@ func TestCardDAVDiscoveryRetainsBookWithSettledPublicationOwnership(t *testing.T
 	st, _, book := storetest.NewCardDAVStore(t)
 	personID, settledRemote := settleCardDAVTestPublication(t, st, book, "settled-owner")
 
-	before, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	before, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.True(before.Desired)
 	assert.Empty(before.PendingOperation)
-	resourceBefore, err := st.GetCardDAVResourceContext(t.Context(), book.ID, settledRemote.Href)
+	resourceBefore, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, settledRemote.Href)
 	require.NoError(err)
 
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(account)
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
@@ -790,11 +792,11 @@ func TestCardDAVDiscoveryRetainsBookWithSettledPublicationOwnership(t *testing.T
 	require.Len(books, 1,
 		"settled remote ownership must retain a temporarily absent address book")
 	assert.Equal(book.ID, books[0].ID)
-	after, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	after, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.True(after.Desired)
 	assert.Empty(after.PendingOperation)
-	resourceAfter, err := st.GetCardDAVResourceContext(t.Context(), book.ID, settledRemote.Href)
+	resourceAfter, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, settledRemote.Href)
 	require.NoError(err)
 	assert.Equal(resourceBefore.ID, resourceAfter.ID,
 		"discovery absence must not cascade-delete settled remote state")
@@ -819,15 +821,15 @@ func TestCardDAVDiscoveryRetainsBookWithClearedPublicationRetryState(t *testing.
 	require.NoError(err)
 	retryAfter := time.Now().UTC().Add(time.Hour)
 	require.NoError(st.RollbackCardDAVPublicationThrottleContext(t.Context(), pending, retryAfter))
-	cleared, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	cleared, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.True(cleared.Desired)
 	assert.Empty(cleared.PendingOperation)
-	gateBefore, err := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gateBefore, err := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(gateBefore)
 
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(account)
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
@@ -838,10 +840,10 @@ func TestCardDAVDiscoveryRetainsBookWithClearedPublicationRetryState(t *testing.
 	require.Len(books, 1,
 		"clearing a throttled mutation must not make its remote ownership disposable")
 	assert.Equal(book.ID, books[0].ID)
-	after, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	after, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Empty(after.PendingOperation)
-	gateAfter, err := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gateAfter, err := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(gateAfter)
 	assert.Equal(gateBefore.UTC(), gateAfter.UTC())
@@ -853,12 +855,12 @@ func TestCardDAVDiscoveryRetainsBookWithUnresolvedConflictIntent(t *testing.T) {
 
 	st, account, book := storetest.NewCardDAVStore(t)
 	initial := carddavfixture.RemoteResource(book.CanonicalURL+"conflicted.vcf", "conflicted", "Initial", "initial@example.test", `"one"`)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{initial},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{initial},
 	})
 	require.NoError(err)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, initial.Href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, initial.Href)
 	require.NoError(err)
 	require.NotNil(mapping.PersonID)
 	_, err = st.AddPersonContactPointContext(t.Context(), *mapping.PersonID, store.PersonContactPointInput{
@@ -870,10 +872,10 @@ func TestCardDAVDiscoveryRetainsBookWithUnresolvedConflictIntent(t *testing.T) {
 	require.NoError(err)
 	remote := carddavfixture.RemoteResource(initial.Href, "conflicted", "Remote", "remote@example.test", `"two"`)
 	remote.SemanticHash = "semantic-conflicted-remote"
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision + 1, Upserts: []store.CardDAVRemoteResource{remote},
-		Conflicts: []store.CardDAVConflictCapture{{
+		SyncRevision: book.SyncRevision + 1, Upserts: []carddavrecord.RemoteResource{remote},
+		Conflicts: []carddavrecord.ConflictCapture{{
 			AddressBookID: book.ID, Href: initial.Href,
 			ExpectedMappingRevision: mapping.MappingRevision,
 			BaseLocalHash:           mapping.LocalHash, LocalHash: local.Fingerprint,
@@ -890,7 +892,7 @@ func TestCardDAVDiscoveryRetainsBookWithUnresolvedConflictIntent(t *testing.T) {
 	require.NoError(err)
 	require.Len(books, 1)
 	assert.Equal(book.ID, books[0].ID)
-	conflicts, err := st.ListCardDAVConflictsContext(t.Context(), true, store.AllCardDAVAccounts)
+	conflicts, err := carddavrepo.New(st.Core()).ListConflicts(t.Context(), true, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(conflicts, 1)
 	assert.Equal(initial.Href, conflicts[0].Href)
@@ -926,11 +928,11 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingMutation(t *testing
 	err = st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, roles, nil)
 	require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
 	require.ErrorContains(err, "pending publications and existing publications")
-	after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	after, listErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(listErr)
 	assert.True(after[0].IsWriteTarget)
 	assert.False(after[1].IsWriteTarget)
-	pending, pendingErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	pending, pendingErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(pendingErr)
 	assert.NotEmpty(pending.PendingOperation)
 }
@@ -950,11 +952,11 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithSettledPublication(t *test
 	}, nil)
 	require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
 	require.ErrorContains(err, "existing publications")
-	after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	after, listErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(listErr)
 	assert.True(after[0].IsWriteTarget)
 	assert.False(after[1].IsWriteTarget)
-	settled, publicationErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	settled, publicationErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(publicationErr)
 	assert.True(settled.Desired)
 	assert.Empty(settled.PendingOperation)
@@ -980,11 +982,11 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWhenProposedTargetHasPublicati
 		IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
 	}, nil)
 	require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
-	after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	after, listErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(listErr)
 	assert.True(after[0].IsWriteTarget)
 	assert.False(after[1].IsWriteTarget)
-	_, publicationErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	_, publicationErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(publicationErr)
 }
 
@@ -1003,10 +1005,10 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingConflictIntent(t *t
 			require := require.New(t)
 
 			st, _, conflictBook, _, conflict, remote := carddavfixture.SeededTombstoneConflict(t, false)
-			pending, err := st.PrepareCardDAVConflictLocalTombstoneContext(
+			pending, err := carddavrepo.New(st.Core()).PrepareConflictTombstone(
 				t.Context(), conflict.ID, conflict.MappingRevision, nil, remote)
 			require.NoError(err)
-			require.Equal(store.CardDAVMutationDelete, pending.PendingOperation)
+			require.Equal(carddavrecord.MutationDelete, pending.PendingOperation)
 			allowed := true
 			_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
 				BaseURL: "https://contacts.example/dav", Username: "alice",
@@ -1044,7 +1046,7 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingConflictIntent(t *t
 			require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
 			require.ErrorContains(err, "pending conflict operations")
 			require.ErrorContains(err, "unresolved conflicts")
-			afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+			afterBooks, listErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 			require.NoError(listErr)
 			var actualTargetID int64
 			for _, book := range afterBooks {
@@ -1053,9 +1055,9 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingConflictIntent(t *t
 				}
 			}
 			assert.Equal(expectedTargetID, actualTargetID)
-			afterConflict, conflictErr := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			afterConflict, conflictErr := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(conflictErr)
-			assert.Equal(store.CardDAVMutationDelete, afterConflict.PendingOperation)
+			assert.Equal(carddavrecord.MutationDelete, afterConflict.PendingOperation)
 			assert.Equal(pending.MappingRevision, afterConflict.MappingRevision)
 		})
 	}
@@ -1080,7 +1082,7 @@ func TestCardDAVSetBookRolesRejectsTransitionWithUnresolvedConflict(t *testing.T
 			st, account, conflictBook, mapping := carddavfixture.SeededConflictMapping(t)
 			conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavfixture.ConflictCapture(mapping))
 			require.NoError(err)
-			require.Equal(store.CardDAVConflictUnresolved, conflict.Status)
+			require.Equal(carddavrecord.ConflictUnresolved, conflict.Status)
 			require.Empty(conflict.PendingOperation)
 			books := addCardDAVRoleTransitionBook(t, st, account, conflictBook)
 			if test.withPublication {
@@ -1109,12 +1111,12 @@ func TestCardDAVSetBookRolesRejectsTransitionWithUnresolvedConflict(t *testing.T
 			} else {
 				require.ErrorContains(err, "unresolved conflicts")
 			}
-			afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+			afterBooks, listErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 			require.NoError(listErr)
 			assert.Equal(expectedTargetID, cardDAVRoleTestWriteTargetID(afterBooks))
-			afterConflict, conflictErr := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			afterConflict, conflictErr := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(conflictErr)
-			assert.Equal(store.CardDAVConflictUnresolved, afterConflict.Status)
+			assert.Equal(carddavrecord.ConflictUnresolved, afterConflict.Status)
 			assert.Empty(afterConflict.PendingOperation)
 		})
 	}
@@ -1133,7 +1135,7 @@ func TestCardDAVSetBookRolesAllowsTransitionWithResolvedConflict(t *testing.T) {
 		ConflictID: conflict.ID, ExpectedMappingRevision: conflict.MappingRevision, Remote: retained,
 	})
 	require.NoError(err)
-	require.Equal(store.CardDAVConflictResolved, resolved.Status)
+	require.Equal(carddavrecord.ConflictResolved, resolved.Status)
 	require.Empty(resolved.PendingOperation)
 	books := addCardDAVRoleTransitionBook(t, st, account, conflictBook)
 
@@ -1141,12 +1143,12 @@ func TestCardDAVSetBookRolesAllowsTransitionWithResolvedConflict(t *testing.T) {
 		IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
 	}, nil)
 	require.NoError(err)
-	afterBooks, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	afterBooks, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.Equal(books[1].ID, cardDAVRoleTestWriteTargetID(afterBooks))
-	afterConflict, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	afterConflict, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
-	assert.Equal(store.CardDAVConflictResolved, afterConflict.Status)
+	assert.Equal(carddavrecord.ConflictResolved, afterConflict.Status)
 }
 
 func TestCardDAVSetBookRolesRejectsNonTargetNarrowingWithUnresolvedConflict(t *testing.T) {
@@ -1171,18 +1173,18 @@ func TestCardDAVSetBookRolesRejectsNonTargetNarrowingWithUnresolvedConflict(t *t
 			err = st.SetCardDAVBookRolesContext(t.Context(), conflictBook.ID, test.roles, nil)
 
 			require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
-			afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+			afterBooks, listErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 			require.NoError(listErr)
 			require.Len(afterBooks, 2)
 			assert.True(afterBooks[0].IsSubscribed)
 			assert.True(afterBooks[0].IsLookupSource)
-			afterMapping, mappingErr := st.GetCardDAVResourceContext(
+			afterMapping, mappingErr := carddavrepo.New(st.Core()).GetResource(
 				t.Context(), conflictBook.ID, mapping.Href)
 			require.NoError(mappingErr)
 			assert.Equal(conflict.MappingRevision, afterMapping.MappingRevision)
-			afterConflict, conflictErr := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			afterConflict, conflictErr := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(conflictErr)
-			assert.Equal(store.CardDAVConflictUnresolved, afterConflict.Status)
+			assert.Equal(carddavrecord.ConflictUnresolved, afterConflict.Status)
 			assert.Equal(capture.LocalBody, afterConflict.LocalBody)
 			assert.Equal(capture.RemoteBody, afterConflict.RemoteBody)
 		})
@@ -1214,10 +1216,10 @@ func TestCardDAVSetBookRolesRejectsNonTargetNarrowingWithPendingPublication(t *t
 	}, nil)
 
 	require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
-	after, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	after, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
 	assert.Equal(pending.PendingOperation, after.PendingOperation)
-	afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	afterBooks, listErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(listErr)
 	assert.True(afterBooks[0].IsSubscribed)
 }
@@ -1241,14 +1243,14 @@ func TestCardDAVSetBookRolesAllowsResolvedConflictNarrowingAndKeepsAudit(t *test
 	err = st.SetCardDAVBookRolesContext(t.Context(), conflictBook.ID, store.CardDAVBookRoles{}, nil)
 
 	require.NoError(err)
-	afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	afterBooks, listErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(listErr)
 	require.Len(afterBooks, 2)
 	assert.False(afterBooks[0].IsSubscribed)
 	assert.False(afterBooks[0].IsLookupSource)
-	afterConflict, conflictErr := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	afterConflict, conflictErr := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(conflictErr)
-	assert.Equal(store.CardDAVConflictResolved, afterConflict.Status)
+	assert.Equal(carddavrecord.ConflictResolved, afterConflict.Status)
 	assert.Equal(resolved.ResolvedAt, afterConflict.ResolvedAt)
 }
 
@@ -1261,18 +1263,18 @@ func TestCardDAVSetBookRolesAllowsOrdinaryNonTargetNarrowing(t *testing.T) {
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsLookupSource: true,
 	}, nil))
-	afterDemotion, err := st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+	afterDemotion, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
 	require.NoError(err)
 	assert.Nil(afterDemotion.PersonID)
 
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil))
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
-	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
+	require.ErrorIs(err, carddavrecord.ErrResourceNotFound)
 }
 
 func addCardDAVRoleTransitionBook(
-	t *testing.T, st *store.Store, account store.CardDAVAccount, current store.CardDAVAddressBook,
-) []store.CardDAVAddressBook {
+	t *testing.T, st *store.Store, account carddavrecord.Account, current carddavrecord.AddressBook,
+) []carddavrecord.AddressBook {
 	t.Helper()
 	require := require.New(t)
 	input := carddavfixture.RediscoveryForBook(account, current)
@@ -1297,7 +1299,7 @@ func setCardDAVRoleTestWriteTarget(t *testing.T, st *store.Store, oldID, newID i
 	require.NoError(err)
 }
 
-func cardDAVRoleTestWriteTargetID(books []store.CardDAVAddressBook) int64 {
+func cardDAVRoleTestWriteTargetID(books []carddavrecord.AddressBook) int64 {
 	for _, book := range books {
 		if book.IsWriteTarget {
 			return book.ID
@@ -1307,8 +1309,8 @@ func cardDAVRoleTestWriteTargetID(books []store.CardDAVAddressBook) int64 {
 }
 
 func settleCardDAVTestPublication(
-	t *testing.T, st *store.Store, book store.CardDAVAddressBook, slug string,
-) (int64, store.CardDAVRemoteResource) {
+	t *testing.T, st *store.Store, book carddavrecord.AddressBook, slug string,
+) (int64, carddavrecord.RemoteResource) {
 	t.Helper()
 	var personID int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid, display_name)
@@ -1402,11 +1404,11 @@ func TestCardDAVDiscoveryBumpsConnectionGenerationForConnectionOrCredentialChang
 	require.NoError(err)
 	assert.Equal(changed.ConnectionGeneration+1, credentialChanged.ConnectionGeneration)
 
-	loaded, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	loaded, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(loaded)
 	assert.Equal(credentialChanged, loaded)
-	listed, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	listed, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.Len(listed, 1)
 }
@@ -1428,7 +1430,7 @@ func TestCardDAVDiscoveryRejectsIncompleteSnapshotWithoutChangingStoredBooks(t *
 	}
 	_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 	require.ErrorContains(err, "duplicate")
-	after, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	after, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.Equal(t, before, after)
 }
@@ -1483,16 +1485,16 @@ func TestCardDAVDiscoveryCanonicalURLChangeInvalidatesIncrementalSync(t *testing
 	require := require.New(t)
 
 	st, account, book := storetest.NewCardDAVStore(t)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, NextSyncToken: "incremental-token",
 	})
 	require.NoError(err)
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(books, 1)
 	book = books[0]
-	stalePlan := store.CardDAVSyncPlan{
+	stalePlan := carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, NextSyncToken: "stale-next-token",
 	}
@@ -1511,7 +1513,7 @@ func TestCardDAVDiscoveryCanonicalURLChangeInvalidatesIncrementalSync(t *testing
 	assert.True(books[0].NeedsFullReconcile)
 	assert.Equal(book.SyncRevision+1, books[0].SyncRevision)
 	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), stalePlan)
-	require.ErrorIs(err, store.ErrCardDAVStalePlan)
+	require.ErrorIs(err, carddavrecord.ErrStalePlan)
 }
 
 func TestCardDAVDiscoveryRejectsTwoBooksClaimingOneStoredURLIdentity(t *testing.T) {
@@ -1547,11 +1549,11 @@ func TestCardDAVDiscoveryRejectsTwoBooksClaimingOneStoredURLIdentity(t *testing.
 	_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 	require.ErrorContains(err, "match the same stored book")
 
-	afterAccount, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	afterAccount, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(afterAccount)
 	assert.Equal(*beforeAccount, *afterAccount)
-	afterBooks, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	afterBooks, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.Equal(beforeBooks, afterBooks)
 }
@@ -1639,11 +1641,11 @@ func TestCardDAVDiscoveryRejectsCredentialRotationWithPendingRemoteFirstIntent(t
 		_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 
 		require.ErrorContains(err, "pending remote-first")
-		afterAccount, getErr := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+		afterAccount, getErr := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 		require.NoError(getErr)
 		require.NotNil(afterAccount)
 		assert.Equal(account.ConnectionGeneration, afterAccount.ConnectionGeneration)
-		after, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+		after, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 		require.NoError(getErr)
 		assert.Equal(pending.PendingOperation, after.PendingOperation)
 	})
@@ -1653,23 +1655,23 @@ func TestCardDAVDiscoveryRejectsCredentialRotationWithPendingRemoteFirstIntent(t
 		require := require.New(t)
 
 		st, account, book, _, conflict, remote := carddavfixture.SeededTombstoneConflict(t, false)
-		pending, err := st.PrepareCardDAVConflictLocalTombstoneContext(
+		pending, err := carddavrepo.New(st.Core()).PrepareConflictTombstone(
 			t.Context(), conflict.ID, conflict.MappingRevision, nil, remote)
 		require.NoError(err)
-		require.Equal(store.CardDAVMutationDelete, pending.PendingOperation)
+		require.Equal(carddavrecord.MutationDelete, pending.PendingOperation)
 
 		input := carddavfixture.RediscoveryForBook(account, book)
 		input.CredentialsChanged = true
 		_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 
 		require.ErrorContains(err, "pending remote-first")
-		afterAccount, getErr := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+		afterAccount, getErr := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 		require.NoError(getErr)
 		require.NotNil(afterAccount)
 		assert.Equal(account.ConnectionGeneration, afterAccount.ConnectionGeneration)
-		after, getErr := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+		after, getErr := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 		require.NoError(getErr)
-		assert.Equal(store.CardDAVMutationDelete, after.PendingOperation)
+		assert.Equal(carddavrecord.MutationDelete, after.PendingOperation)
 	})
 }
 
@@ -1687,16 +1689,16 @@ func TestCardDAVConnectionIdentityChangeCreatesFreshBooksAndCleansOldImportState
 			st, account, book := storetest.NewCardDAVStore(t)
 			removed := carddavfixture.RemoteResource(book.CanonicalURL+"removed.vcf", "removed-identity", "Removed", "removed@example.test", `"one"`)
 			preserved := carddavfixture.RemoteResource(book.CanonicalURL+"preserved.vcf", "preserved-identity", "Preserved", "preserved@example.test", `"one"`)
-			_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 				SyncRevision: book.SyncRevision, NextSyncToken: "old-account-token",
-				Upserts: []store.CardDAVRemoteResource{removed, preserved},
+				Upserts: []carddavrecord.RemoteResource{removed, preserved},
 			})
 			require.NoError(err)
-			removedMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, removed.Href)
+			removedMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, removed.Href)
 			require.NoError(err)
 			require.NotNil(removedMapping.PersonID)
-			preservedMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, preserved.Href)
+			preservedMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, preserved.Href)
 			require.NoError(err)
 			require.NotNil(preservedMapping.PersonID)
 			_, err = st.AddPersonContactPointContext(t.Context(), *preservedMapping.PersonID, store.PersonContactPointInput{
@@ -1729,9 +1731,9 @@ func TestCardDAVConnectionIdentityChangeCreatesFreshBooksAndCleansOldImportState
 			assert.Empty(books[0].SyncToken)
 			assert.True(books[0].IsWriteTarget)
 			assert.True(books[0].IsSubscribed)
-			_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, removed.Href)
-			require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
-			newResources, err := st.ListCardDAVResourcesContext(t.Context(), books[0].ID)
+			_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, removed.Href)
+			require.ErrorIs(err, carddavrecord.ErrResourceNotFound)
+			newResources, err := carddavrepo.New(st.Core()).ListResources(t.Context(), books[0].ID)
 			require.NoError(err)
 			assert.Empty(newResources)
 			_, err = st.GetPersonContext(t.Context(), *removedMapping.PersonID)
@@ -1768,12 +1770,12 @@ func TestCardDAVConnectionIdentityChangeCreatesFreshBooksAndCleansOldImportState
 			require.ErrorIs(err, store.ErrVCardResourceNotFound)
 
 			rematch := carddavfixture.RemoteResource(books[0].CanonicalURL+"rematch.vcf", "rematch-identity", "Rematch", preserved.Emails[0], `"one"`)
-			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: books[0].ID, ConnectionGeneration: afterAccount.ConnectionGeneration,
-				SyncRevision: books[0].SyncRevision, Upserts: []store.CardDAVRemoteResource{rematch},
+				SyncRevision: books[0].SyncRevision, Upserts: []carddavrecord.RemoteResource{rematch},
 			})
 			require.NoError(err)
-			rematched, err := st.GetCardDAVResourceContext(t.Context(), books[0].ID, rematch.Href)
+			rematched, err := carddavrepo.New(st.Core()).GetResource(t.Context(), books[0].ID, rematch.Href)
 			require.NoError(err)
 			require.NotNil(rematched.PersonID)
 			assert.NotEqual(*preservedMapping.PersonID, *rematched.PersonID,
@@ -1792,7 +1794,7 @@ func TestCardDAVConnectionIdentityChangeRejectsOwnedPublicationOrConflict(t *tes
 		_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 
 		require.ErrorContains(t, err, "owned remote state")
-		_, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+		_, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 		require.NoError(t, getErr)
 	})
 
@@ -1808,9 +1810,9 @@ func TestCardDAVConnectionIdentityChangeRejectsOwnedPublicationOrConflict(t *tes
 		_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 
 		require.ErrorContains(err, "owned remote state")
-		after, getErr := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+		after, getErr := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 		require.NoError(getErr)
-		assert.Equal(t, store.CardDAVConflictUnresolved, after.Status)
+		assert.Equal(t, carddavrecord.ConflictUnresolved, after.Status)
 	})
 }
 
@@ -1837,19 +1839,19 @@ func TestCardDAVDiscoveryRetainsResolvedConflictUntilAuditSweep(t *testing.T) {
 	require.NoError(err)
 	require.Len(books, 1)
 	assert.Equal(book.ID, books[0].ID)
-	retained, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	retained, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
-	assert.Equal(store.CardDAVConflictResolved, retained.Status)
+	assert.Equal(carddavrecord.ConflictResolved, retained.Status)
 
-	removed, err := st.SweepResolvedCardDAVConflictsContext(
+	removed, err := carddavrepo.New(st.Core()).SweepResolvedConflicts(
 		t.Context(), resolved.ResolvedAt.Add(30*24*time.Hour+time.Second))
 	require.NoError(err)
 	assert.Equal(int64(1), removed)
 	_, books, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), absent)
 	require.NoError(err)
 	assert.Empty(books)
-	_, err = st.GetCardDAVConflictContext(t.Context(), conflict.ID)
-	require.ErrorIs(err, store.ErrCardDAVConflictNotFound)
+	_, err = carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
+	require.ErrorIs(err, carddavrecord.ErrConflictNotFound)
 }
 
 func TestCardDAVIdentityChangeWaitsForResolvedConflictAuditSweep(t *testing.T) {
@@ -1868,19 +1870,19 @@ func TestCardDAVIdentityChangeWaitsForResolvedConflictAuditSweep(t *testing.T) {
 	changed := carddavfixture.RediscoveryForBook(account, book)
 	changed.Username = "bob"
 
-	require.ErrorIs(st.ValidateCardDAVConnectionChangeContext(
-		t.Context(), changed.BaseURL, changed.Username, false, "default"), store.ErrCardDAVIdentityChangeOwned)
+	require.ErrorIs(carddavrepo.New(st.Core()).ValidateConnectionChange(
+		t.Context(), changed.BaseURL, changed.Username, false, "default"), carddavrecord.ErrIdentityChangeOwned)
 	_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), changed)
-	require.ErrorIs(err, store.ErrCardDAVIdentityChangeOwned)
-	after, getErr := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	require.ErrorIs(err, carddavrecord.ErrIdentityChangeOwned)
+	after, getErr := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(getErr)
-	assert.Equal(store.CardDAVConflictResolved, after.Status)
+	assert.Equal(carddavrecord.ConflictResolved, after.Status)
 
-	removed, err := st.SweepResolvedCardDAVConflictsContext(
+	removed, err := carddavrepo.New(st.Core()).SweepResolvedConflicts(
 		t.Context(), resolved.ResolvedAt.Add(30*24*time.Hour+time.Second))
 	require.NoError(err)
 	assert.Equal(int64(1), removed)
-	require.NoError(st.ValidateCardDAVConnectionChangeContext(
+	require.NoError(carddavrepo.New(st.Core()).ValidateConnectionChange(
 		t.Context(), changed.BaseURL, changed.Username, false, "default"))
 	afterAccount, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), changed)
 	require.NoError(err)
@@ -1920,16 +1922,16 @@ func TestCardDAVPublishPolicyFollowsBookRoles(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, books, 1)
 	assert.Equal(t, second, books[0].ID)
-	ids, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+	ids, err := carddavrepo.New(st.Core()).ListAutoPublishPersonIDs(ctx, account.ID)
 	require.NoError(t, err)
 	assert.Empty(t, ids)
 
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, second, all, nil))
-	ids, err = st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+	ids, err = carddavrepo.New(st.Core()).ListAutoPublishPersonIDs(ctx, account.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{person.ID}, ids, "opt-outs apply only to the original book")
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, second, store.CardDAVBookRoles{IsSubscribed: true}, nil))
-	books, err = st.ListCardDAVAddressBooksContext(ctx, account.ID)
+	books, err = carddavrepo.New(st.Core()).ListAddressBooks(ctx, account.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "manual", books[0].PublishPolicy)
 }

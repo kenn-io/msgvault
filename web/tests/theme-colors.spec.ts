@@ -1,6 +1,16 @@
 import { expect, test, type Locator } from '@playwright/test';
 import { mockArchiveLayout } from './archive-layout';
 
+test('a saved dark theme applies on a light system before the app module loads', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.addInitScript(() => localStorage.setItem('msgvault.appearance.theme', 'dark'));
+  await page.route('**/assets/index-*.js', (route) => route.abort());
+  await page.goto('/');
+
+  await expect(page.locator('#app')).toBeEmpty();
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+});
+
 async function backgroundColor(element: Locator, expression: string): Promise<string> {
   return element.evaluate((el, value) => {
     const probe = document.createElement('span');

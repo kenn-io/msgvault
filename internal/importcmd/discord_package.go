@@ -35,11 +35,11 @@ func (a Archive) DiscordPackage(ctx context.Context, opts DiscordPackageOptions)
 		}
 		a.printf("Skipped %s: %d\n", label, summary.SkipReasons[reason])
 	}
-	migrationErr := a.finishSource(ctx, summary.SourceID, opts.NoDefaultIdentity)
+	identityErr := a.confirmSource(ctx, summary.SourceID, opts.NoDefaultIdentity)
 	var cacheErr error
 	if summary.SourceID != 0 {
 		// Cache already committed snapshots even after cancellation or partial failure.
 		cacheErr = a.RefreshCache(ctx)
 	}
-	return errors.Join(importErr, migrationErr, cacheErr)
+	return errors.Join(importErr, identityErr, cacheErr)
 }

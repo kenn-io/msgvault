@@ -14,6 +14,8 @@ import (
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func savedICloudAccountFixture(t *testing.T) *iCloudAccountFixture {
@@ -44,19 +46,19 @@ func TestICloudReconnectPreservesIdentityAcrossUsernameCase(t *testing.T) {
 			books, err := f.controller.scopedStoredBooks(t.Context())
 			require.NoError(err)
 			require.Len(books, 1)
-			account, err := f.controller.store.GetCardDAVAccountByNameContext(t.Context(), config.DefaultCardDAVConnection)
+			account, err := carddavrepo.New(f.controller.store.Core()).GetAccountByName(t.Context(), config.DefaultCardDAVConnection)
 			require.NoError(err)
 			require.NotNil(account)
 			href := books[0].CanonicalURL + "synthetic.vcf"
-			resource := store.CardDAVRemoteResource{Href: href, RemoteUID: "synthetic-uid", RemoteETag: `"one"`,
+			resource := carddavrecord.RemoteResource{Href: href, RemoteUID: "synthetic-uid", RemoteETag: `"one"`,
 				RemoteBody:   []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:synthetic-uid\r\nFN:Synthetic Contact\r\nEND:VCARD\r\n"),
 				SemanticHash: "synthetic-hash", DisplayName: "Synthetic Contact"}
-			_, err = f.controller.store.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			_, err = f.controller.store.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: books[0].SyncRevision,
-				Upserts: []store.CardDAVRemoteResource{resource},
+				Upserts: []carddavrecord.RemoteResource{resource},
 			})
 			require.NoError(err)
-			before, err := f.controller.store.GetCardDAVResourceContext(t.Context(), books[0].ID, href)
+			before, err := carddavrepo.New(f.controller.store.Core()).GetResource(t.Context(), books[0].ID, href)
 			require.NoError(err)
 			require.NotNil(before.PersonID)
 			personID := seedICloudOwnedPublication(t, f.controller.store, books[0])
@@ -66,10 +68,10 @@ func TestICloudReconnectPreservesIdentityAcrossUsernameCase(t *testing.T) {
 			require.NoError(err)
 			require.Len(after, 1)
 			assert.Equal(books[0].ID, after[0].ID)
-			retained, err := f.controller.store.GetCardDAVResourceContext(t.Context(), books[0].ID, href)
+			retained, err := carddavrepo.New(f.controller.store.Core()).GetResource(t.Context(), books[0].ID, href)
 			require.NoError(err)
 			assert.Equal(before.PersonID, retained.PersonID)
-			publication, err := f.controller.store.GetCardDAVPublicationContext(t.Context(), personID)
+			publication, err := carddavrepo.New(f.controller.store.Core()).GetPublication(t.Context(), personID)
 			require.NoError(err)
 			require.NotNil(publication)
 			assert.Equal(books[0].ID, publication.AddressBookID)
@@ -96,7 +98,7 @@ func testICloudRecoveryPreservesImportedIdentity(t *testing.T, withOtherAccount 
 	f := savedICloudAccountFixture(t)
 	ctx := t.Context()
 	st := f.controller.store
-	account, err := st.GetCardDAVAccountByNameContext(ctx, config.DefaultCardDAVConnection)
+	account, err := carddavrepo.New(st.Core()).GetAccountByName(ctx, config.DefaultCardDAVConnection)
 	require.NoError(err)
 	require.NotNil(account)
 	books, err := f.controller.scopedStoredBooks(ctx)
@@ -105,17 +107,17 @@ func testICloudRecoveryPreservesImportedIdentity(t *testing.T, withOtherAccount 
 	book := books[0]
 	uid := "d11a2f73-f058-4b0e-bd31-03b473ff31c9"
 	href := book.CanonicalURL + "synthetic.vcf"
-	resource := store.CardDAVRemoteResource{
+	resource := carddavrecord.RemoteResource{
 		Href: href, RemoteUID: uid, RemoteETag: `"one"`, SemanticHash: "synthetic-hash",
 		RemoteBody:  []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Synthetic Contact\r\nEND:VCARD\r\n"),
 		DisplayName: "Synthetic Contact",
 	}
-	_, err = st.ApplyCardDAVSyncPlanContext(ctx, store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(ctx, carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{resource},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{resource},
 	})
 	require.NoError(err)
-	before, err := st.GetCardDAVResourceContext(ctx, book.ID, href)
+	before, err := carddavrepo.New(st.Core()).GetResource(ctx, book.ID, href)
 	require.NoError(err)
 	require.NotNil(before.PersonID)
 	var personUID string
@@ -131,7 +133,7 @@ func testICloudRecoveryPreservesImportedIdentity(t *testing.T, withOtherAccount 
 	_, err = f.controller.Current().Sync(ctx, carddav.SyncOptions{})
 	require.ErrorIs(err, carddav.ErrICloudReconnectRequired)
 	assert.Zero(f.syncCalls)
-	after, err := st.GetCardDAVResourceContext(ctx, book.ID, href)
+	after, err := carddavrepo.New(st.Core()).GetResource(ctx, book.ID, href)
 	require.NoError(err)
 	assert.Equal(before.PersonID, after.PersonID)
 	assert.Equal(before.RemoteUID, after.RemoteUID)
@@ -178,7 +180,7 @@ func TestICloudPreflightRefusesMovedPartition(t *testing.T) {
 	f.partition = "p43"
 	f.partitionErr = &carddav.StatusError{StatusCode: http.StatusGone}
 	var runID int64
-	_, err := f.controller.Current().Sync(t.Context(), carddav.SyncOptions{Trigger: store.CardDAVSyncTriggerScheduled, OnRunStarted: func(id int64) { runID = id }})
+	_, err := f.controller.Current().Sync(t.Context(), carddav.SyncOptions{Trigger: carddavrepo.SyncTriggerScheduled, OnRunStarted: func(id int64) { runID = id }})
 	require.ErrorIs(t, err, carddav.ErrICloudReconnectRequired)
 	assert.Equal("https://p42-contacts.icloud.com", f.controller.cardDAVConfigSnapshot().BaseURL)
 	assert.Equal([]string{"https://p42-contacts.icloud.com", carddav.ICloudDiscoveryURL}, f.discovered)
@@ -224,12 +226,12 @@ func TestICloudPreflightHonorsAndPersistsRetryGate(t *testing.T) {
 	_, err := f.controller.Current().Sync(t.Context(), carddav.SyncOptions{})
 	require.Error(err)
 	assert.Equal([]string{"https://p42-contacts.icloud.com"}, f.discovered)
-	gate, err := f.controller.store.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, err := carddavrepo.New(f.controller.store.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(gate)
 	f.discovered = nil
 	_, err = f.controller.Current().Sync(t.Context(), carddav.SyncOptions{})
-	require.ErrorIs(err, store.ErrCardDAVRetryAfter)
+	require.ErrorIs(err, carddavrecord.ErrRetryAfter)
 	assert.Empty(f.discovered)
 	assert.Zero(f.syncCalls)
 }
@@ -269,11 +271,11 @@ func TestICloudHealthyPreflightDoesNotPersistDiscovery(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := savedICloudAccountFixture(t)
-	before, err := f.controller.store.GetCardDAVAccountByNameContext(t.Context(), config.DefaultCardDAVConnection)
+	before, err := carddavrepo.New(f.controller.store.Core()).GetAccountByName(t.Context(), config.DefaultCardDAVConnection)
 	require.NoError(err)
 	_, err = f.controller.Current().Sync(t.Context(), carddav.SyncOptions{})
 	require.NoError(err)
-	after, err := f.controller.store.GetCardDAVAccountByNameContext(t.Context(), config.DefaultCardDAVConnection)
+	after, err := carddavrepo.New(f.controller.store.Core()).GetAccountByName(t.Context(), config.DefaultCardDAVConnection)
 	require.NoError(err)
 	assert.Equal(before.DiscoveryRevision, after.DiscoveryRevision)
 	assert.Equal([]string{"https://p42-contacts.icloud.com"}, f.discovered)
@@ -341,7 +343,7 @@ func TestICloudRetainedSchedulerWrapperUsesLatestService(t *testing.T) {
 	_, err := f.controller.Save(t.Context(), iCloudAccountRequest())
 	require.NoError(err)
 	f.discovered = nil
-	_, err = retained.Sync(t.Context(), carddav.SyncOptions{Trigger: store.CardDAVSyncTriggerScheduled})
+	_, err = retained.Sync(t.Context(), carddav.SyncOptions{Trigger: carddavrepo.SyncTriggerScheduled})
 	require.NoError(err)
 	assert.Equal([]string{"https://p43-contacts.icloud.com"}, f.discovered)
 	assert.Equal(1, f.syncCalls)

@@ -30,9 +30,7 @@ func TestDraftReplyOutputFailureRefreshesCache(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var created draftReplyOutput
-	err := adapter.runCLIReplyDraft(ctx, api.CLIRunRequest{
-		Args: []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--from", testutil.IMAPTestUsername, "--body", "createdcache", "--json"},
-	}, func(event api.CLIRunEvent) error {
+	err := adapter.RunDraft(ctx, testDraftRequest(t, []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--from", testutil.IMAPTestUsername, "--body", "createdcache", "--json"}), nil, func(event api.CLIRunEvent) error {
 		requirements.NoError(json.Unmarshal([]byte(event.Data), &created))
 		cancel()
 		return errors.New("output disconnected")
@@ -68,9 +66,7 @@ func TestDraftEditCancelledAfterPublicationRefreshesCache(t *testing.T) {
 		},
 	}))
 	defer slog.SetDefault(previous)
-	err := adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{
-		Args: []string{api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "publishedcache", "--json"},
-	}, func(api.CLIRunEvent) error { return nil })
+	err := adapter.RunDraft(ctx, testDraftRequest(t, []string{api.DraftEdit, created.DraftID, "--revision", "1", "--body", "publishedcache", "--json"}), nil, func(api.CLIRunEvent) error { return nil })
 	requirements.ErrorContains(err, "cancelled")
 	requirements.ErrorIs(ctx.Err(), context.Canceled)
 	slog.SetDefault(previous)
@@ -121,9 +117,7 @@ func TestDraftDeleteOutputFailureRefreshesCache(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			err = adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{
-				Args: []string{api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "1", "--json"},
-			}, func(api.CLIRunEvent) error {
+			err = adapter.RunDraft(ctx, testDraftRequest(t, []string{api.DraftDelete, created.DraftID, "--revision", "1", "--json"}), nil, func(api.CLIRunEvent) error {
 				cancel()
 				return errors.New("output disconnected")
 			})
@@ -212,9 +206,7 @@ func TestDraftRecoverPublishedEditCleanupRefreshesCache(t *testing.T) {
 		},
 	}))
 	var editEvents []api.CLIRunEvent
-	err = adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{
-		Args: []string{api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "recoverpublishedcache", "--json"},
-	}, func(event api.CLIRunEvent) error {
+	err = adapter.RunDraft(ctx, testDraftRequest(t, []string{api.DraftEdit, created.DraftID, "--revision", "1", "--body", "recoverpublishedcache", "--json"}), nil, func(event api.CLIRunEvent) error {
 		editEvents = append(editEvents, event)
 		return nil
 	})
@@ -246,7 +238,7 @@ func TestDraftRecoverPublishedEditCleanupRefreshesCache(t *testing.T) {
 	}
 	assertions.Equal(int64(2), baselineDraftCount)
 
-	events, err := runReviewLifecycle(t, adapter, api.CLIRunDraftRecoverCommand, created.DraftID, "--revision", "2", "--json")
+	events, err := runReviewLifecycle(t, adapter, api.DraftRecover, created.DraftID, "--revision", "2", "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
 	engine := snapshots.open(t)

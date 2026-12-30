@@ -13,7 +13,8 @@ import (
 
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 // prepareICloudRequest resolves the bootstrap before duplicate, ownership and
@@ -88,7 +89,7 @@ func (o *iCloudOperations) Sync(ctx context.Context, options carddav.SyncOptions
 	// Extend the engine's single-run contract to the read-only work before
 	// its lease. Concurrent preflights must not race retry gates or saves.
 	if !c.iCloudSyncMu.TryLock() {
-		return carddav.SyncResult{}, store.ErrCardDAVSyncActive
+		return carddav.SyncResult{}, carddavrepo.ErrSyncActive
 	}
 	defer c.iCloudSyncMu.Unlock()
 	return c.syncCurrentICloud(ctx, options)
@@ -120,11 +121,11 @@ func (o *iCloudOperations) sync(ctx context.Context, options carddav.SyncOptions
 	if err := c.checkICloudBinding(preflightCtx, o.configured, o.credential); err != nil {
 		return carddav.SyncResult{}, safeICloudPreflightError(err)
 	}
-	account, err := c.store.GetCardDAVAccountByNameContext(preflightCtx, c.connection())
+	account, err := c.repo().GetAccountByName(preflightCtx, c.connection())
 	if err != nil || account == nil {
 		return carddav.SyncResult{}, safeICloudPreflightError(carddav.ErrConnectionUnavailable)
 	}
-	if err := c.store.CheckCardDAVRetryAfterContext(preflightCtx, account.ID); err != nil {
+	if err := c.repo().CheckRetryAfter(preflightCtx, account.ID); err != nil {
 		return carddav.SyncResult{}, safeICloudPreflightError(err)
 	}
 	probe, err := c.factory(c.store, o.configured, o.credential.Password)
@@ -173,14 +174,14 @@ func (c *CardDAVController) refuseICloudRelocation(ctx context.Context, configur
 	if err := c.checkICloudBinding(ctx, configured, credential); err != nil {
 		return err
 	}
-	account, err := c.store.GetCardDAVAccountByNameContext(ctx, c.connection())
+	account, err := c.repo().GetAccountByName(ctx, c.connection())
 	if err != nil {
 		return err
 	}
 	if account == nil {
 		return carddav.ErrCredentialNotBound
 	}
-	if err := c.store.CheckCardDAVRetryAfterContext(ctx, account.ID); err != nil {
+	if err := c.repo().CheckRetryAfter(ctx, account.ID); err != nil {
 		return err
 	}
 	// Generic identity replacement retires imported contacts and can lose book
@@ -208,7 +209,7 @@ func (c *CardDAVController) checkICloudBinding(ctx context.Context, configured c
 
 func (c *CardDAVController) discoverICloudWithGate(ctx context.Context, service cardDAVCandidate, base string, accountID, generation int64) (carddav.Discovery, error) {
 	if accountID > 0 {
-		if err := c.store.CheckCardDAVRetryAfterContext(ctx, accountID); err != nil {
+		if err := c.repo().CheckRetryAfter(ctx, accountID); err != nil {
 			return carddav.Discovery{}, err
 		}
 	}
@@ -224,17 +225,17 @@ func (c *CardDAVController) recordICloudRetryAfter(ctx context.Context, accountI
 	// from the old generation must not pause the replacement connection.
 	c.saveLock().Lock()
 	defer c.saveLock().Unlock()
-	account, err := c.store.GetCardDAVAccountByIDContext(ctx, accountID)
+	account, err := c.repo().GetAccountByID(ctx, accountID)
 	if err != nil || account == nil || account.ConnectionGeneration != generation {
 		return err
 	}
-	return c.store.SetCardDAVRetryAfterContext(ctx, time.Now().Add(delay).UTC(), accountID)
+	return c.repo().SetRetryAfter(ctx, time.Now().Add(delay).UTC(), accountID)
 }
 
 func iCloudHostFailure(ctx context.Context, err error) bool {
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, carddav.ErrUnsafeTarget) || errors.Is(err, carddav.ErrUnsafeHref) || errors.Is(err, carddav.ErrUnsafeRedirect) ||
-		errors.Is(err, carddav.ErrOperationLimit) || errors.Is(err, carddav.ErrResponseLimit) || errors.Is(err, store.ErrCardDAVRetryAfter) {
+		errors.Is(err, carddav.ErrOperationLimit) || errors.Is(err, carddav.ErrResponseLimit) || errors.Is(err, carddavrecord.ErrRetryAfter) {
 		return false
 	}
 	if _, certificateError := errors.AsType[*tls.CertificateVerificationError](err); certificateError {

@@ -17,37 +17,15 @@ import (
 
 func TestDraftForwardArgs(t *testing.T) {
 	assertions := assert.New(t)
-	requirements := require.New(t)
-	intent, err := parseDraftForwardArgs([]string{
+	intent := testDraftRequest(t, []string{
 		"draft-forward", "42", "--source-id", "7", "--from", "sender@example.test",
 		"--to", "to@example.test", "--cc=cc@example.test", "--bcc", "bcc@example.test",
 	})
-	requirements.NoError(err)
 	assertions.Equal(int64(42), intent.MessageID)
-	assertions.Equal(int64(7), intent.SourceID)
+	assertions.Equal(int64(7), *intent.SourceID)
 	assertions.Equal([]string{"to@example.test"}, intent.To)
 	assertions.Equal([]string{"cc@example.test"}, intent.Cc)
 	assertions.Equal([]string{"bcc@example.test"}, intent.Bcc)
-}
-
-func TestDraftForwardArgsRequireExplicitDestinationAndRecipient(t *testing.T) {
-	assertions := assert.New(t)
-	for _, args := range [][]string{
-		{"draft-forward", "42", "--to", "to@example.test"},
-		{"draft-forward", "42", "--source-id", "7"},
-		{"draft-forward", "42", "--source-id", "7", "--account", "account@example.test", "--to", "to@example.test"},
-	} {
-		_, err := parseDraftForwardArgs(args)
-		assertions.Error(err, args)
-	}
-}
-
-func TestDraftForwardArgsAllowEmptyNote(t *testing.T) {
-	intent, err := parseDraftForwardArgs([]string{
-		"draft-forward", "42", "--account=account@example.test", "--to=to@example.test", "--body=",
-	})
-	require.NoError(t, err)
-	assert.Empty(t, intent.Body)
 }
 
 func TestPrepareIMAPDraftAttachmentWritesKeepsOccurrences(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/importcmd"
+	"go.uber.org/fx"
 )
 
 const (
@@ -63,29 +64,36 @@ func runDaemonCLICommandHTTPWithEnv(
 	requiresLocalFiles bool,
 	grantDecided bool,
 ) error {
-	mailImport := isMailImportCommand(args)
-	st, info, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		if mailImport && errors.Is(err, context.Canceled) {
+	err := runClientCommand(cmd.Context(), func(ctx context.Context, deps commandClient) error {
+		return streamDaemonCLICommand(ctx, cmd, args, env, requiresLocalFiles, grantDecided, deps)
+	}, fx.Provide(openCommandClient))
+	if isMailImportCommand(args) && errors.Is(err, context.Canceled) {
+		if _, reported := errors.AsType[*mailImportInterruptedError](err); !reported {
 			return reportMailImportInterrupt(cmd, false)
 		}
-		return err
 	}
-	defer func() { _ = st.Close() }()
+	return err
+}
 
+type commandClient struct {
+	fx.In
+
+	Client *daemonclient.Client
+	Info   HTTPStoreInfo
+}
+
+func streamDaemonCLICommand(ctx context.Context, cmd *cobra.Command, args []string, env map[string]string, requiresLocalFiles, grantDecided bool, deps commandClient) error {
+	st, info := deps.Client, deps.Info
+	mailImport := isMailImportCommand(args)
 	cwd, err := daemonCLIRunCwd(info, requiresLocalFiles)
 	if err != nil {
 		return err
 	}
-	if api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args) {
-		cwd = ""
-	}
-
-	var draftFailureReported, paused, interrupted bool
+	var sendFailureReported, paused, interrupted bool
 	var wroteStdout bool
-	isDraft := api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args) || api.IsCLIRunMessageSend(args)
+	isSend := api.IsCLIRunMessageSend(args)
 	stderr := &childStderr{w: cmd.ErrOrStderr()}
-	runErr := st.RunCLICommand(cmd.Context(), daemonclient.CLIRunRequest{
+	runErr := st.RunCLICommand(ctx, daemonclient.CLIRunRequest{
 		Args: args, Env: env, Cwd: cwd, GrantDecided: grantDecided,
 		DrainOnCancel: mailImport,
 	}, func(stream, data string) error {
@@ -102,15 +110,15 @@ func runDaemonCLICommandHTTPWithEnv(
 			if _, err := fmt.Fprint(stderr, data); err != nil {
 				return fmt.Errorf("write CLI stderr: %w", err)
 			}
-			draftFailureReported = isDraft && data != ""
+			sendFailureReported = isSend && data != ""
 		}
 		return nil
 	})
 	if mailImport && (interrupted || errors.Is(runErr, context.Canceled)) {
 		return reportMailImportInterrupt(cmd, interrupted && wroteStdout)
 	}
-	if runErr != nil && draftFailureReported {
-		// Draft stderr already contains the structured failure result or fixed code.
+	if runErr != nil && sendFailureReported {
+		// Message send stderr already contains the structured failure result or fixed code.
 		cmd.SilenceErrors = true
 	}
 	if runErr == nil && !paused && manualSyncCLICommand(args) {

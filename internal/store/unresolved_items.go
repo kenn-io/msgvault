@@ -177,7 +177,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		aliasesByID := make(map[string]string)
 		var canonicalIDs []string
 		for mailbox, uids := range mailboxes {
-			aliases, err := s.GetIMAPSourceMessageAliases(sourceID, mailbox, uids)
+			aliases, err := s.GetIMAPSourceMessageAliases(ctx, sourceID, mailbox, uids)
 			if err != nil {
 				return summary, err
 			}
