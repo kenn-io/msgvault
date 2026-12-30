@@ -531,17 +531,15 @@ func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.
 	}
 
 	if target.PersonID > 0 {
-		if !out.ActivityUninitialized {
-			if state, err := src.Store.ContactStateContext(ctx, target.PersonID, now); err == nil {
-				header.FirstContactAt = state.FirstContactAt
-				header.LastContactAt = state.LastContactAt
-				header.LastInboundAt = state.LastInboundAt
-				header.LastOutboundAt = state.LastOutboundAt
-				header.InteractionCount = state.InteractionCount
-				header.InferredChannel = string(state.InferredChannel)
-				header.CadenceStatus = state.CadenceStatus
-				header.CadenceDueAt = state.CadenceDueAt
-			}
+		if state, err := src.Store.ContactStateContext(ctx, target.PersonID, now); err == nil && !out.ActivityUninitialized {
+			header.FirstContactAt = state.FirstContactAt
+			header.LastContactAt = state.LastContactAt
+			header.LastInboundAt = state.LastInboundAt
+			header.LastOutboundAt = state.LastOutboundAt
+			header.InteractionCount = state.InteractionCount
+			header.InferredChannel = string(state.InferredChannel)
+			header.CadenceStatus = state.CadenceStatus
+			header.CadenceDueAt = state.CadenceDueAt
 		}
 		if brief, err := src.Store.GetPersonBriefContext(ctx, target.PersonID, 0); err == nil && brief != nil && strings.TrimSpace(brief.RenderedText) != "" {
 			clipped := clipText(brief.RenderedText, maxBriefRunes)
