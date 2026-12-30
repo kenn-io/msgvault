@@ -198,6 +198,7 @@ func TestTimelineContinuesLoopEvidence(t *testing.T) { //nolint:paralleltest // 
 
 type timelineScanStore struct {
 	*store.Store
+
 	cfg   *config.Config
 	scans int
 }
