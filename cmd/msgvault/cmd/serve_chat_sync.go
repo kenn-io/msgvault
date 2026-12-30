@@ -52,7 +52,7 @@ func (a *storeAPIAdapter) newDaemonChatSyncCmd(args []string, cwd string) *cobra
 	}
 	clirun.AddLoggingFlags(command.Flags())
 	// Hints name the command by its full path, so rebuild its parents.
-	root := &cobra.Command{Use: "msgvault", SilenceErrors: true, SilenceUsage: true}
+	root := &cobra.Command{Use: rootCmd.Name(), SilenceErrors: true, SilenceUsage: true}
 	root.CompletionOptions.DisableDefaultCmd = true
 	parent := root
 	for _, name := range path[:len(path)-1] {
