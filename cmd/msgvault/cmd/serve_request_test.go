@@ -143,7 +143,7 @@ func TestRequestCancellation(t *testing.T) {
 		stderr string
 		is     error
 	}{
-		{"stopped", func(ctx context.Context) error { return fmt.Errorf("list: %w", ctx.Err()) }, "Error: Interrupted\n", context.Canceled},
+		{"stopped", func(ctx context.Context) error { return fmt.Errorf("list: %w", ctx.Err()) }, "Error: Interrupted\n", context.Canceled}, // whether or not a note came first
 		{"finished anyway", func(context.Context) error { return nil }, "", nil},
 		{"failed too", func(ctx context.Context) error { return errors.Join(ctx.Err(), failure) }, "disk full", nil},
 	} {
@@ -152,12 +152,10 @@ func TestRequestCancellation(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			result := f.request(ctx, func(cmd *cobra.Command) error {
-				defer noteInterrupt(cmd, "Saving...")()
 				cancel()
 				<-cmd.Context().Done()
 				return tc.result(cmd.Context())
 			})
-			assert.Contains(t, result.stderr, "Saving...\n")
 			assert.Contains(t, result.stderr, tc.stderr)
 			if tc.stderr == "" {
 				require.NoError(t, result.err)
@@ -167,6 +165,26 @@ func TestRequestCancellation(t *testing.T) {
 			assert.Equal(t, tc.is != nil, errors.Is(result.err, context.Canceled), "a real failure is not an interruption")
 		})
 	}
+	t.Run("note while stopping", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		noted := make(chan struct{})
+		var output strings.Builder
+		err := newRequestFixture(t).requestTo(ctx, func(_, data string) error {
+			output.WriteString(data)
+			if data == "Saving...\n" {
+				close(noted)
+			}
+			return nil
+		}, func(cmd *cobra.Command) error {
+			defer noteInterrupt(cmd, "Saving...")()
+			cancel()
+			<-noted // the caller reads the note while the command still saves
+			return cmd.Context().Err()
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, "Saving...\nError: Interrupted\n", output.String())
+	})
 	t.Run("before the start", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()

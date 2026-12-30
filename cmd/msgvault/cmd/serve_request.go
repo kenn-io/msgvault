@@ -130,16 +130,17 @@ func (o *commandOutput) write(stream, data string) error {
 	if o.err != nil || o.closed {
 		return o.err
 	}
-	func() {
-		// The store can write a diagnostic while it holds a lock. A panic must
-		// reach it as a failed write, so that it still cleans up.
-		defer func() { syncerr.Recovered(recover(), &o.err) }()
-		o.err = o.emit(stream, data)
-	}()
-	if o.err != nil {
+	if o.err = o.send(stream, data); o.err != nil {
 		o.cancel()
 	}
 	return o.err
+}
+
+// send turns a panic into a failed write. The store can write a diagnostic while
+// it holds a lock, and must still clean up.
+func (o *commandOutput) send(stream, data string) (err error) {
+	defer func() { syncerr.Recovered(recover(), &err) }()
+	return o.emit(stream, data)
 }
 
 func (o *commandOutput) failure() error {
@@ -254,18 +255,10 @@ func (h warningHandler) WithGroup(name string) slog.Handler {
 }
 
 // noteInterrupt tells a caller that is still connected why the command is
-// stopping. The returned function waits for a note that has started.
-func noteInterrupt(cmd *cobra.Command, note string) func() {
-	noted := make(chan struct{})
-	stop := context.AfterFunc(cmd.Context(), func() {
-		defer close(noted)
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), note)
-	})
-	return func() {
-		if !stop() {
-			<-noted
-		}
-	}
+// stopping. Call the returned function when the command ends. A command that
+// stops at once may end before the note.
+func noteInterrupt(cmd *cobra.Command, note string) func() bool {
+	return context.AfterFunc(cmd.Context(), func() { _, _ = fmt.Fprintln(cmd.ErrOrStderr(), note) })
 }
 
 // applySavedPolicy applies the conversation policy in the configuration file. It
@@ -357,14 +350,6 @@ const canceledRefreshGrace = 30 * time.Second
 // withCancelGrace returns a context that ends grace after ctx is canceled.
 func withCancelGrace(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
 	graced, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() {
-		timer := time.NewTimer(grace)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			cancel()
-		case <-graced.Done():
-		}
-	})
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(grace, cancel) })
 	return graced, func() { stop(); cancel() }
 }

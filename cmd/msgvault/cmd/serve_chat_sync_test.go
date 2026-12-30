@@ -206,7 +206,6 @@ func TestManualChatSyncCancellationSavesAndReleases(t *testing.T) {
 		return events.emit(event)
 	})
 	require.ErrorContains(err, cliSubprocessExitSentinel)
-	assert.Contains(events.stderr.String(), "Interrupted. Saving Matrix checkpoint...")
 	assert.Contains(events.stderr.String(), "Error: matrix sync failed")
 	assert.Contains(events.stderr.String(), "context canceled")
 	assert.Equal([]string{"!archive:example.org"}, f.history, "the second room had not started")
