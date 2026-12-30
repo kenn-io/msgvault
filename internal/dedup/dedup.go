@@ -1420,7 +1420,7 @@ func (e *Engine) stageDeletionManifests(
 		)
 	}
 
-	mgr, err := deletion.NewManager(e.config.DeletionsDir)
+	mgr, err := deletion.NewManagerWithLogger(e.config.DeletionsDir, e.logger)
 	if err != nil {
 		return nil, fmt.Errorf("open deletion manager: %w", err)
 	}
@@ -1565,7 +1565,7 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 		return restored, nil, nil
 	}
 
-	mgr, err := deletion.NewManager(e.config.DeletionsDir)
+	mgr, err := deletion.NewManagerWithLogger(e.config.DeletionsDir, e.logger)
 	if err != nil {
 		return restored, nil, fmt.Errorf("open deletion manager: %w", err)
 	}

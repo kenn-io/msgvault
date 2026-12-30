@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -133,7 +134,7 @@ func (s promiseSession) Execute(ctx context.Context, started func(context.Contex
 }
 
 // promisesOnly gives the sweep no fact work, so a run only reads promises.
-type promisesOnly struct{ *store.Store }
+type promisesOnly struct{ *sweep.Store }
 
 func (promisesOnly) ClaimPersonSweep(context.Context, peoplesweep.ClaimRequest) (*peoplesweep.Lease, error) {
 	return nil, nil //nolint:nilnil // The store reports no claimable work this way.
@@ -174,7 +175,7 @@ func newPromiseSweep(t *testing.T) *promiseSweep {
 	require.NoError(err)
 	s := &promiseSweep{t: t, f: f, model: &promiseModel{}}
 	s.worker = &peoplesweep.Worker{
-		Config: cfg, Store: promisesOnly{f.Store}, Source: f.Store, Sink: f.Store, Runner: s.model, Catalog: f.Store,
+		Config: cfg, Store: promisesOnly{sweep.New(f.Store)}, Source: f.Store, Sink: f.Store, Runner: s.model, Catalog: f.Store,
 		Context: peoplesweep.NewContextRetriever(f.Store), Commitments: loops.CommitmentReader{Store: f.Store},
 		Clock: func() time.Time { return now }, WorkerID: "test",
 		NewID: func() string { s.runs++; return "id-" + strconv.Itoa(s.runs) },

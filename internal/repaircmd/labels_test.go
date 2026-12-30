@@ -34,7 +34,7 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 	assert.Equal(beforeRevision, beforeCacheState.DerivedDataRevision)
 
 	var dryRunOut bytes.Buffer
-	dryRunCmd := localCommands(cfg).Labels()
+	dryRunCmd := localCommands(t, cfg).Labels()
 	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
 	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
@@ -47,7 +47,7 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 	assert.Equal(beforeRevision, labelRepairArchiveRevision(t, cfg))
 
 	var applyOut bytes.Buffer
-	applyCmd := localCommands(cfg).Labels()
+	applyCmd := localCommands(t, cfg).Labels()
 	applyCmd.SetArgs([]string{"--apply"})
 	applyCmd.SetOut(&applyOut)
 	require.NoError(applyCmd.ExecuteContext(t.Context()))
@@ -62,7 +62,7 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 	assert.Equal(beforeRevision+1, afterCacheState.DerivedDataRevision)
 
 	var noChangeOut bytes.Buffer
-	noChangeCmd := localCommands(cfg).Labels()
+	noChangeCmd := localCommands(t, cfg).Labels()
 	noChangeCmd.SetArgs([]string{"--apply"})
 	noChangeCmd.SetOut(&noChangeOut)
 	require.NoError(noChangeCmd.ExecuteContext(t.Context()))
@@ -83,7 +83,7 @@ func TestRunRepairLabelsLocalUnknownIdentifierErrors(t *testing.T) {
 
 	newLabelRepairArchive(t, "one@example.test", cfg)
 
-	repairCmd := withoutCacheBuild(cfg).Labels()
+	repairCmd := withoutCacheBuild(t, cfg).Labels()
 	repairCmd.SetArgs([]string{"someone-else@example.test", "--apply"})
 	repairCmd.SetOut(&bytes.Buffer{})
 	err := repairCmd.ExecuteContext(t.Context())
@@ -111,7 +111,7 @@ func TestRunRepairLabelsLocalIdentifierScopesByDisplayName(t *testing.T) {
 	require.NoError(st.Close())
 
 	var out bytes.Buffer
-	repairCmd := withoutCacheBuild(cfg).Labels()
+	repairCmd := withoutCacheBuild(t, cfg).Labels()
 	repairCmd.SetArgs([]string{"scoped@example.test", "--apply"})
 	repairCmd.SetOut(&out)
 	require.NoError(repairCmd.ExecuteContext(t.Context()))
@@ -165,7 +165,7 @@ func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
 	// succeed; the second source's own repair still runs and commits before
 	// its line fails to print.
 	out := &errAfterNWriter{n: 1}
-	repairCmd := localCommands(cfg).Labels()
+	repairCmd := localCommands(t, cfg).Labels()
 	repairCmd.SetArgs([]string{"--apply"})
 	repairCmd.SetOut(out)
 	err = repairCmd.ExecuteContext(t.Context())

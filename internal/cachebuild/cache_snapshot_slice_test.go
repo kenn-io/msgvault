@@ -35,7 +35,7 @@ func TestCacheSnapshotIncrementalSliceParallelReaders(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(duck.Close()) })
 	requireSQLiteScanner(t, duck)
-	snapshot, err := openCacheSourceSnapshot(t.Context(), duck, path)
+	snapshot, err := openCacheSourceSnapshot(t.Context(), duck, path, t.TempDir())
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(snapshot.Close()) })
 	if snapshot.csvSnapshot {

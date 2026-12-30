@@ -1,14 +1,12 @@
 package cmd
 
 import (
-	"errors"
-	"fmt"
-
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/deletioncmd"
+	"go.kenn.io/msgvault/internal/store"
 )
 
-func newDeletionMarkCommand() *cobra.Command {
+func newDeletionMarkCommand(st *store.Store) *cobra.Command {
 	var ids string
 	var undo bool
 	cmd := &cobra.Command{
@@ -26,34 +24,19 @@ inline) clears the mark before 'msgvault gc' runs.`,
   msgvault deletion mark --ids 101 --undo`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
+			if st == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			messageIDs, err := deletioncmd.ParseMessageIDs(ids)
 			if err != nil {
 				return validationErr(cmd, err)
 			}
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			finish, err := preparePolicyWrite(cmd.Context(), st)
 			if err != nil {
 				return err
 			}
-			defer cleanup()
-			if err := s.SetMessagesDeletedFromSourceByID(cmd.Context(), messageIDs, !undo); err != nil {
-				return err
-			}
-			if undo {
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Cleared the deleted mark on %d message(s).\n", len(messageIDs))
-			} else {
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Marked %d message(s) deleted at the source.\n", len(messageIDs))
-			}
-			if err != nil {
-				return fmt.Errorf("write output: %w", err)
-			}
-			return nil
+			defer finish()
+			return deletioncmd.Mark(cmd.Context(), st, cmd.OutOrStdout(), messageIDs, undo)
 		},
 	}
 	cmd.Flags().StringVar(&ids, "ids", "", "comma-separated internal message IDs to mark")

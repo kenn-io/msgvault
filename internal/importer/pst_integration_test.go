@@ -251,7 +251,7 @@ func TestImportPst_SearchFolderResume(t *testing.T) {
 				ErrorsCount:       1,
 			}
 			require.NoError(savePstCheckpoint(
-				st, syncID, absPath, archiveID,
+				t.Context(), st, syncID, absPath, archiveID,
 				tc.folderIndex, tc.folderPath, tc.messageIndex, &cp,
 			), "save checkpoint")
 			require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")

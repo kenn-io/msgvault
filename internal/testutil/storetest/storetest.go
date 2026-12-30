@@ -5,6 +5,7 @@ package storetest
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -404,4 +405,21 @@ func (f *Fixture) PersistEmail(spec EmailSpec) int64 {
 		require.NoError(f.T, err, "PersistEmail: attachment")
 	}
 	return id
+}
+
+func LiveTableColumns(t *testing.T, st *store.Store, table string) []string {
+	t.Helper()
+	require := require.New(t)
+
+	rows, err := st.DB().QueryContext(
+		t.Context(), "SELECT * FROM "+table+" WHERE 1 = 0",
+	)
+	require.NoError(err, "table %s must exist and be queryable", table)
+	defer func() { _ = rows.Close() }()
+
+	columns, err := rows.Columns()
+	require.NoError(err, "read columns of %s", table)
+	require.NoError(rows.Err(), "iterate columns of %s", table)
+	sort.Strings(columns)
+	return columns
 }

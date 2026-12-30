@@ -107,7 +107,7 @@ func TestAttachmentConversationAppliesProviderMembershipRecord(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reuseArchive(t, st)
+			store.EmptyArchiveForTest(t, st)
 			fixture := newMembershipFixture(t, st, tc.sourceType, tc.observed, tc.metadata)
 
 			conversation, err := st.AttachmentConversation(fixture.messageID)

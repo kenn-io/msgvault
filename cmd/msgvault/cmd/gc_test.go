@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/deletioncmd"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
 
@@ -27,7 +27,7 @@ func TestGCAlwaysProxiesThroughDaemonCLIRunner(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
-	cmd := newGCCmd()
+	cmd := newGCCmd(nil)
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--yes", "--no-backup"})
 	cmd.SetOut(&stdout)
@@ -49,7 +49,7 @@ func TestGCConfirmsBeforeProxyingToDaemon(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
-	cmd := newGCCmd()
+	cmd := newGCCmd(nil)
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--no-backup"})
 	cmd.SetIn(strings.NewReader("y\n"))
@@ -67,7 +67,7 @@ func TestGCCancelledConfirmationDoesNotProxy(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
-	cmd := newGCCmd()
+	cmd := newGCCmd(nil)
 	cmd.SetContext(testCtx)
 	cmd.SetIn(strings.NewReader("n\n"))
 	cmd.SetOut(&stdout)
@@ -77,7 +77,7 @@ func TestGCCancelledConfirmationDoesNotProxy(t *testing.T) {
 	assert.Contains(t, stdout.String(), "Aborted.")
 }
 
-func TestRunGCLocalBacksUpFileURIDatabaseBesideArchive(t *testing.T) {
+func TestDaemonGCBacksUpFileURIDatabaseBesideArchive(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	deletedID, _, _, cfg := clitest.SeedGCCommandArchive(t)
@@ -88,12 +88,12 @@ func TestRunGCLocalBacksUpFileURIDatabaseBesideArchive(t *testing.T) {
 		Path:   dbPath,
 	}).String()
 
-	var output bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&output)
-
-	require.NoError(runGCLocal(cmd, deletioncmd.GCOptions{Yes: true}))
+	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(st.Close()) })
+	adapter := &storeAPIAdapter{store: st, config: cfg}
+	require.NoError(adapter.RunCLICommand(testCtx, api.CLIRunRequest{Args: []string{"gc", "--yes"}}, nil))
+	assert.False(clitest.GCMessageExists(t, dbPath, deletedID))
 
 	backups, err := filepath.Glob(dbPath + ".gc-backup-*")
 	require.NoError(err, "glob GC backups")
@@ -114,7 +114,7 @@ func TestGCForwardsLabelFlagsToDaemonCLIRunner(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
-	cmd := newGCCmd()
+	cmd := newGCCmd(nil)
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--label", "SPAM", "--label", "TRASH", "--yes"})
 	cmd.SetOut(&stdout)
@@ -129,7 +129,7 @@ func TestGCRejectsBlankLabelBeforeConfirmationOrProxy(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
-	cmd := newGCCmd()
+	cmd := newGCCmd(nil)
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--label", "   "})
 	cmd.SetIn(strings.NewReader("y\n"))

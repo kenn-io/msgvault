@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,10 +55,12 @@ type writeCacheConn struct {
 
 	// writes holds the idle statements, the least recently used first.
 	writes []cachedWrite
-	// limit is how many statements to keep. It drops to zero once the
-	// connection has seen defer_foreign_keys, which SQLite resets after a
-	// transaction without expiring compiled writes.
+	// limit is how many statements to keep.
 	limit int
+	// deferred stops the cache in a transaction that ran defer_foreign_keys.
+	// SQLite resets that setting when the transaction ends, without expiring
+	// the writes compiled under it.
+	deferred bool
 }
 
 type cachedWrite struct {
@@ -83,6 +86,18 @@ func SQLiteDriver(d driver.Driver) (*sqlite3.SQLiteDriver, bool) {
 	}
 	base, ok := d.(*sqlite3.SQLiteDriver)
 	return base, ok
+}
+
+func (c *writeCacheConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	c.resume()
+	return c.SQLiteConn.BeginTx(ctx, opts) //nolint:wrapcheck // Preserve database/sql driver sentinels and typed errors.
+}
+
+// resume uses the cache again after a transaction with deferred foreign keys.
+func (c *writeCacheConn) resume() {
+	if c.deferred && c.AutoCommit() {
+		c.deferred = false
+	}
 }
 
 func (c *writeCacheConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -150,12 +165,17 @@ func (r *writeCacheRows) Close() error {
 // take returns a compiled statement that nobody else uses. It reports false
 // when the driver should run the query itself.
 func (c *writeCacheConn) take(ctx context.Context, query string, args []driver.NamedValue) (*sqlite3.SQLiteStmt, bool, error) {
-	if c.limit <= 0 {
+	if c.resume(); c.limit <= 0 || c.deferred {
 		return nil, false, nil
 	}
 	if !singleWrite(query) {
 		if strings.Contains(strings.ToLower(query), "defer_foreign_keys") {
-			c.limit = 0
+			c.deferred = true
+			if c.AutoCommit() {
+				// Without a transaction, the setting lasts until some later
+				// write commits. Nothing tells when, so stop for good.
+				c.limit = 0
+			}
 			return nil, false, c.clear()
 		}
 		return nil, false, nil
@@ -203,7 +223,11 @@ func (c *writeCacheConn) clear() error {
 	return err
 }
 
-// singleWrite reports whether query is one INSERT, UPDATE, DELETE, or REPLACE.
+// Match the write after the last CTE. A match inside a literal or comment
+// can only put a read in the write cache.
+var withWrite = regexp.MustCompile(`(?i)\)\s*(INSERT|UPDATE|DELETE)\b`)
+
+// singleWrite reports whether query looks like one INSERT, UPDATE, DELETE, or REPLACE.
 // A statement can compile only the first of several, so any semicolon, even
 // inside a literal, leaves the query to the driver.
 func singleWrite(query string) bool {
@@ -215,6 +239,8 @@ func singleWrite(query string) bool {
 	switch strings.ToUpper(strings.TrimSpace(verb)) {
 	case "INSERT", "UPDATE", "DELETE", "REPLACE":
 		return true
+	case "WITH":
+		return withWrite.MatchString(query)
 	}
 	return false
 }

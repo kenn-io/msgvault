@@ -358,6 +358,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	directoryRoutes.RegisterStandalonePersonRoute(apiV1)
 	registerSemanticPersonSearch(apiV1)
 	directoryRoutes.RegisterPersonProfileRoutes(apiV1)
+	registerWhoKnowsRoutes(apiV1)
 	directoryRoutes.RegisterPersonIdentityRoutes(apiV1)
 	directoryRoutes.RegisterContactRouteRoutes(apiV1)
 	directoryRoutes.RegisterDeliveryPolicyRoutes(apiV1)

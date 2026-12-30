@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/inline"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestAddInlineContinuesWhenDisplayNameConflictsWithSelector(t *testing.T) {
@@ -42,10 +43,7 @@ esac
 			cfg.HomeDir = t.TempDir()
 			cfg.Data.DataDir = cfg.HomeDir
 			requires.NoError(os.WriteFile(cfg.ConfigFilePath(), nil, 0600))
-			st, err := store.Open(cfg.DatabaseDSN())
-			requires.NoError(err)
-			t.Cleanup(func() { assertions.NoError(st.Close()) })
-			requires.NoError(st.InitSchema())
+			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 			identifier := "InLiNe"
 			if selectorKind == "alias" {
 				identifier = "reader@example.test"

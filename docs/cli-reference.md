@@ -189,7 +189,7 @@ failures keep their existing structured payload on stderr. Automate on
 `error.code` and the exit code rather than human message prose.
 
 Local invocation errors and direct API commands return the specific exit codes
-below. Commands whose work runs in a daemon-proxied subprocess still stream
+below. Commands whose work runs in the daemon or in a process it starts stream
 their error output to stderr, and exit `1` on runtime failure (while local
 flag/argument validation still exits `2` or `3`, paused syncs report `75` or a
 paused outcome, and signals exit `130`).
@@ -197,7 +197,7 @@ paused outcome, and signals exit `130`).
 | Exit | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Internal, unclassified, or daemon-proxied subprocess failure |
+| 1 | Internal or unclassified failure, or a failure while the daemon ran the command |
 | 2 | Usage error (unknown command/flag, wrong argument count, missing required flag) |
 | 3 | Invalid value |
 | 4 | Missing resource |
@@ -5033,6 +5033,24 @@ command reports those errors instead of falling back to an ordinary or unscoped
 search. See
 [filename suggestion limits](architecture/search-ranking.md#filename-suggestions)
 and the [API contract](api-server.md#filename-suggestions).
+
+### person who-knows
+
+On unreleased `main`, find the people who wrote about a topic. Search operators in the topic are refused. Matched declared topics print as `declared: ...`.
+
+```bash
+msgvault person who-knows <topic words...> [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--limit` | `10` | Saved people, 1–50 |
+| `--evidence` | `3` | Citations per person, 1–10 |
+| `--after`, `--before` | none | RFC3339 or YYYY-MM-DD; after is inclusive, before is exclusive. Narrows messages only; declared topics have no date |
+| `--json` | false | Return the API JSON |
+
+See [topic search](usage/people.md#find-who-knows-about-a-topic) for scoring
+and exclusions.
 
 ### person track, tiers, provider, sweep, and facts
 

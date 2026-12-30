@@ -118,6 +118,7 @@ func TestFileSuggestionsHTTP(t *testing.T) {
 }
 
 func TestFileSuggestionsHTTPDenseCandidates(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, query, common, want, wantMatch string
 		wantIndex                            int

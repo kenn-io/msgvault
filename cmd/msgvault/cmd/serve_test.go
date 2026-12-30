@@ -1196,7 +1196,7 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 	}{
 		{
 			name:        "allowlisted success",
-			args:        []string{importMboxCommand, "archive.mbox"},
+			args:        []string{"backfill-slack-media"},
 			wantPending: true,
 		},
 		{
@@ -1388,11 +1388,6 @@ func TestStoreAPIAdapterRepackAfterSuccessfulRemovalOnly(t *testing.T) {
 	}{
 		{name: "successful account removal", args: []string{"remove-account", "alice@example.com", "--yes"}, wantRemoved: true},
 		{name: "failed account removal", args: []string{"remove-account", "alice@example.com", "--yes"}, predecessorErr: errors.New("remove failed")},
-		{name: "successful excluded media purge", args: []string{"purge-excluded-media", "--yes"}, wantRemoved: true},
-		{name: "successful garbage collection", args: []string{"gc", "--yes"}, wantRemoved: true},
-		{name: "dry run is not a removal", args: []string{"purge-excluded-media", "--dry-run"}},
-		{name: "unconfirmed purge is not a removal", args: []string{"purge-excluded-media"}},
-		{name: "failed excluded media purge", args: []string{"purge-excluded-media", "--yes"}, predecessorErr: errors.New("purge failed")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2441,11 +2436,10 @@ func TestDeletionMarkQueuesCacheRefresh(t *testing.T) {
 				modes = append(modes, mode)
 				return nil
 			})
-			adapter := &storeAPIAdapter{config: cfg, cacheJobs: jobs}
-			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: args}, nil,
-				func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-					return nil
-				})
+			f := storetest.New(t)
+			args[3] = strconv.FormatInt(f.CreateMessage("mark"), 10)
+			adapter := &storeAPIAdapter{config: cfg, store: f.Store, cacheJobs: jobs}
+			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, nil)
 			require.NoError(t, err)
 			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
 			require.True(t, jobs.WaitContext(ctx))

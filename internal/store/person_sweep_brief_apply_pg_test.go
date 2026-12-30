@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store/sweep"
 )
 
 // TestPostgreSQLPersonFactClaimOriginConstraintStaysClosedAfterWidening pins
@@ -61,7 +62,7 @@ func TestPostgreSQLEnsurePersonSweepWorkPublishesOneRowUnderConcurrency(t *testi
 		go func() {
 			ready.Done()
 			<-start
-			_, publishErr := f.store.EnsurePersonSweepWork(t.Context(), f.personID, true)
+			_, publishErr := sweep.New(f.store).EnsurePersonSweepWork(t.Context(), f.personID, true)
 			errs <- publishErr
 		}()
 	}

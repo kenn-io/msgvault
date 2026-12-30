@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 var (
@@ -107,7 +108,7 @@ func (s *Store) StartManualPersonEnrichmentRunContext(
 	requestedAt time.Time,
 ) (*personenrichment.DurableRun, bool, error) {
 	idempotencyKey = strings.TrimSpace(idempotencyKey)
-	if personID <= 0 || !validLowerSHA256(profileFingerprint) || idempotencyKey == "" || requestedAt.IsZero() {
+	if personID <= 0 || !dbcore.ValidLowerSHA256(profileFingerprint) || idempotencyKey == "" || requestedAt.IsZero() {
 		return nil, false, errors.New("manual person enrichment run input is invalid")
 	}
 	requestedAt = requestedAt.UTC()
