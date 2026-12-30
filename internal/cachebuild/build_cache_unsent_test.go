@@ -33,19 +33,22 @@ func TestBuildCache_InterruptedMetadataChangeRefreshesUnsentActivity(t *testing.
 	assert.Zero(t, unsentCount(t, f))
 }
 
-// publishedUnsent keeps the IDs of the fixture that newUnsentCacheFixture copies.
-var publishedUnsent cachetest.UnsentFixture
+// publishedUnsent keeps the IDs of each archive that newUnsentCacheFixture
+// copies. Two archives can give the same label different IDs.
+var publishedUnsent = map[string]cachetest.UnsentFixture{}
 
 func newUnsentCacheFixture(t *testing.T) cachetest.UnsentFixture {
 	t.Helper()
-	dir := publishedCacheCopy(t, "unsent"+os.Getenv("MSGVAULT_FORCE_CSV_SNAPSHOT"), func() string {
-		publishedUnsent = cachetest.NewUnsentSource(t)
-		_, err := BuildAuto(t.Context(), publishedUnsent.DBPath, publishedUnsent.Analytics)
+	name := "unsent" + os.Getenv("MSGVAULT_FORCE_CSV_SNAPSHOT")
+	dir := publishedCacheCopy(t, name, func() string {
+		built := cachetest.NewUnsentSource(t)
+		_, err := BuildAuto(t.Context(), built.DBPath, built.Analytics)
 		require.NoError(t, err)
-		require.NoError(t, publishedUnsent.Store.Close())
-		return filepath.Dir(publishedUnsent.DBPath)
+		require.NoError(t, built.Store.Close())
+		publishedUnsent[name] = built
+		return filepath.Dir(built.DBPath)
 	})
-	f := publishedUnsent
+	f := publishedUnsent[name]
 	f.DBPath, f.Analytics = filepath.Join(dir, "archive.db"), filepath.Join(dir, "analytics")
 	st, err := store.OpenForTest(t.Context(), f.DBPath)
 	require.NoError(t, err)
