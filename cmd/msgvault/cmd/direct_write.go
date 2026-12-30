@@ -116,7 +116,8 @@ func openCommandArchive(ctx context.Context, state *invocation, opts ...fx.Optio
 	if state == nil || state.cfg == nil {
 		return nil, nil, errors.New("configuration is unavailable")
 	}
-	st, app, err := startCommandGraph[*store.Store](ctx, fx.Supply(state, state.cfg), fx.Options(opts...))
+	var st *store.Store
+	app, err := startCommandGraph(ctx, fx.Supply(state, state.cfg), fx.Options(opts...), fx.Populate(&st))
 	if err != nil {
 		return nil, nil, err
 	}

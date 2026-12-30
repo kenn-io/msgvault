@@ -76,6 +76,7 @@ func runDaemonCLICommandHTTPWithEnv(
 
 type commandClient struct {
 	fx.In
+
 	Client *daemonclient.Client
 	Info   HTTPStoreInfo
 }

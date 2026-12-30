@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/cligrammar"
@@ -328,6 +329,8 @@ func executeRootContext(ctx context.Context, root *cobra.Command) (result error)
 
 	// Recover and render before closing invocation resources.
 	defer func() {
+		// Commands with their own pre-run can also send reports.
+		inv.sends.Wait(50 * time.Millisecond)
 		inv.stop(ctx)
 		clearInvocationFlags(root)
 	}()

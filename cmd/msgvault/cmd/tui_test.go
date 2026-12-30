@@ -31,11 +31,12 @@ import (
 	"go.uber.org/fx"
 )
 
-func openTestTUIBackend(t *testing.T, ctx context.Context) *tuiBackend {
+func openTestTUIBackend(ctx context.Context, t *testing.T) *tuiBackend {
 	t.Helper()
 	ctx, err := tuiClientContext(ctx, forceLocalTUI)
 	require.NoError(t, err)
-	backend, app, err := startCommandGraph[*tuiBackend](ctx, fx.Provide(openCommandClient, newTUIBackend))
+	var backend *tuiBackend
+	app, err := startCommandGraph(ctx, fx.Provide(openCommandClient, newTUIBackend), fx.Populate(&backend))
 	require.NoError(t, err)
 	// Release the backend even after the test context has ended.
 	t.Cleanup(func() { require.NoError(t, app.Stop(context.WithoutCancel(ctx))) })
@@ -87,7 +88,7 @@ func TestOpenTUIEngineUsesConfiguredRemoteHTTP(t *testing.T) {
 	cfg.Remote.URL = srv.URL
 	cfg.Remote.AllowInsecure = true
 
-	backend := openTestTUIBackend(t, ctx)
+	backend := openTestTUIBackend(ctx, t)
 
 	accounts, err := backend.engine.ListAccounts(t.Context())
 	require.NoError(
@@ -148,7 +149,7 @@ func TestOpenTUIEngineLocalFlagUsesLocalDaemonHTTP(t *testing.T) {
 	require.NoError(
 		err, "write runtime")
 
-	backend := openTestTUIBackend(t, ctx)
+	backend := openTestTUIBackend(ctx, t)
 
 	accounts, err := backend.engine.ListAccounts(t.Context())
 	require.NoError(

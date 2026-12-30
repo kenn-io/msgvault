@@ -102,7 +102,7 @@ func TestFailedMigrationReleasesDatabaseAndOwnership(t *testing.T) {
 	require.ErrorIs(t, err, failure)
 	require.Nil(t, cleanup)
 	require.NotNil(t, opened)
-	assert.Error(t, opened.DB().PingContext(t.Context()))
+	require.Error(t, opened.DB().PingContext(t.Context()))
 	lock, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	require.NoError(t, err)
 	require.NoError(t, lock.Close())

@@ -103,6 +103,7 @@ HTTP Mode:
 
 type tuiSession struct {
 	fx.In
+
 	Program *tea.Program
 	Backend *tuiBackend
 	Gate    *tuiTelemetryGate

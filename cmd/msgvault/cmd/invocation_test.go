@@ -97,18 +97,21 @@ func TestInvocationReleasesCommandContextAndLogger(t *testing.T) {
 	previous := slog.Default()
 	root := newRootCommand()
 	root.SetErr(io.Discard)
-	var request context.Context
+	var commandDone <-chan struct{}
 	root.AddCommand(&cobra.Command{Use: "probe", RunE: func(cmd *cobra.Command, _ []string) error {
-		request = cmd.Context()
-		require.NoError(t, request.Err())
+		commandDone = cmd.Context().Done()
+		require.NoError(t, cmd.Context().Err())
 		assert.Same(t, invocationFromCommand(cmd).logger, slog.Default())
 		return errors.New("probe failed")
 	}})
 	root.SetArgs([]string{"--home", t.TempDir(), "--no-log-file", "probe"})
 	require.ErrorContains(t, executeRootContext(t.Context(), root), "probe failed")
-	require.NotNil(t, request)
-	assert.ErrorIs(t, request.Err(), context.Canceled)
-	assert.NoError(t, t.Context().Err())
+	select {
+	case <-commandDone:
+	default:
+		require.FailNow(t, "command context is still active after exit")
+	}
+	require.NoError(t, t.Context().Err())
 	assert.Same(t, previous, slog.Default())
 }
 
@@ -365,6 +368,7 @@ func TestInvocationMCPStatusOptions(t *testing.T) {
 		root.SetOut(&output)
 		root.SetArgs(args)
 		require.NoError(executeRootContext(t.Context(), root))
+		assert.Nil(invocationFromContext(root.Context()).cfg)
 		var endpoints []mcpdiscovery.Endpoint
 		require.NoError(json.Unmarshal(output.Bytes(), &endpoints))
 		require.Len(endpoints, 1)

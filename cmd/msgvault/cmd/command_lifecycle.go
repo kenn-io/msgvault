@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"time"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -20,6 +19,7 @@ import (
 
 type commandRuntime struct {
 	fx.In
+
 	Config    *config.Config
 	Logger    *slog.Logger
 	LogResult *logging.Result `optional:"true"`
@@ -34,25 +34,20 @@ func (inv *invocation) start(cmd *cobra.Command) error {
 		providers = fx.Supply(&config.Config{}, slog.New(slog.DiscardHandler))
 	}
 	ctx := cmd.Context()
-	app, err := lifecycle.New(ctx, nil, fx.Supply(cmd, inv.options), providers,
+	app, err := startCommandGraph(ctx, fx.Supply(cmd, inv.options), providers,
 		fx.Invoke(func(lc fx.Lifecycle, deps commandRuntime) {
 			inv.cfg, inv.logResult, inv.logger = deps.Config, deps.LogResult, deps.Logger
-			// Daemon clients use the command context for requests that outlive
-			// RunE. Give pending reports their usual grace period before canceling.
+			// Bind daemon requests to the command that created their client.
 			child, cancel := context.WithCancel(ctx)
 			cmd.SetContext(child)
 			lc.Append(fx.StopHook(func() {
-				inv.sends.Wait(50 * time.Millisecond)
 				cancel()
 				cmd.SetContext(ctx)
-				inv.cfg, inv.logResult = nil, nil
+				inv.logResult = nil
 			}))
 		}),
 	)
 	if err != nil {
-		return err
-	}
-	if err := app.Start(ctx); err != nil {
 		return err
 	}
 	inv.app = app
@@ -65,6 +60,8 @@ func (inv *invocation) stop(ctx context.Context) {
 		_ = inv.app.Stop(context.WithoutCancel(ctx))
 		inv.app = nil
 	}
+	// Config readers such as mcp status skip the local startup graph.
+	inv.cfg = nil
 }
 
 func loadCommandConfig(cmd *cobra.Command, options invocationOptions) (*config.Config, error) {
@@ -179,21 +176,21 @@ func newCommandLogger(lc fx.Lifecycle, cmd *cobra.Command, options invocationOpt
 
 // Commands acquire resources after validating their arguments. Some return a
 // release function to the caller, others run entirely inside runClientCommand.
-func startCommandGraph[P any](ctx context.Context, opts ...fx.Option) (P, *lifecycle.App, error) {
-	var deps P
-	app, err := lifecycle.New(ctx, nil, fx.Provide(func() context.Context { return ctx }), fx.Options(opts...), fx.Populate(&deps))
+func startCommandGraph(ctx context.Context, opts ...fx.Option) (*lifecycle.App, error) {
+	app, err := lifecycle.New(ctx, nil, fx.Provide(func() context.Context { return ctx }), fx.Options(opts...))
 	if err != nil {
-		return deps, nil, err
+		return nil, fmt.Errorf("prepare command: %w", err)
 	}
 	if err := app.Start(ctx); err != nil {
-		return deps, nil, err
+		return nil, fmt.Errorf("start command: %w", err)
 	}
-	return deps, app, nil
+	return app, nil
 }
 
 // The root recovers panics outside RunE. Stop the graph even on that path.
 func runClientCommand[P any](ctx context.Context, run func(context.Context, P) error, opts ...fx.Option) (err error) {
-	deps, app, err := startCommandGraph[P](ctx, opts...)
+	var deps P
+	app, err := startCommandGraph(ctx, fx.Options(opts...), fx.Populate(&deps))
 	if err != nil {
 		return err
 	}

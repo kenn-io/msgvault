@@ -277,10 +277,10 @@ func openArchive(ctx context.Context, open func() (*store.Store, error), opts ..
 		fx.Populate(&archive),
 	)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open archive: %w", err)
 	}
 	if err := app.Start(ctx); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("start archive: %w", err)
 	}
 	archive.app = app
 	return archive, nil
@@ -289,7 +289,10 @@ func openArchive(ctx context.Context, open func() (*store.Store, error), opts ..
 // Close releases the connection pool. Callers stop their sync workers first.
 func (a *Archive) Close() error {
 	// Close has its own lifetime, independent of the request that opened the pool.
-	return a.app.Stop(context.Background())
+	if err := a.app.Stop(context.Background()); err != nil {
+		return fmt.Errorf("close archive: %w", err)
+	}
+	return nil
 }
 
 // Store returns the archive's store. The Archive owns its connection lifetime.

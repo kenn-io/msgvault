@@ -180,6 +180,7 @@ func newMCPServeOptions(ctx context.Context, cmd *cobra.Command, state *invocati
 
 type mcpSession struct {
 	fx.In
+
 	HTTP    mcpserver.HTTPOptions
 	Options mcpserver.ServeOptions
 }
