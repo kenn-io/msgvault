@@ -219,19 +219,7 @@ func prepareMaintenance(cmd *cobra.Command) error {
 	return nil
 }
 
-// Stream the automatic builder's progress to the same request as the write.
-// Only the DuckDB build needs a separate process.
-var buildMaintenanceCache = func(ctx context.Context) error {
-	cmd := invocationFromContext(ctx).command
-	return buildCacheSubprocessStream(ctx, false, true, func(event api.CLICacheBuildEvent) error {
-		out := cmd.OutOrStdout()
-		if event.Type == cliStreamStderr {
-			out = cmd.ErrOrStderr()
-		}
-		_, err := fmt.Fprint(out, event.Data)
-		return err
-	})
-}
+var streamMaintenanceCache = buildCacheSubprocessStream
 
 func refreshMaintenanceCache(ctx context.Context) error {
 	// Partial writes must reach the cache even if the stream disconnected.
@@ -240,7 +228,20 @@ func refreshMaintenanceCache(ctx context.Context) error {
 	if store.IsPostgresURL(cfg.DatabaseDSN()) || !cachebuild.NeedsBuildContext(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild {
 		return nil
 	}
-	if err := buildMaintenanceCache(ctx); err != nil {
+	// Only the DuckDB build needs a separate process. Keep its progress
+	// on the request that performed the write.
+	cmd := invocationFromContext(ctx).command
+	err := streamMaintenanceCache(ctx, false, true, func(event api.CLICacheBuildEvent) error {
+		out := cmd.OutOrStdout()
+		if event.Type == cliStreamStderr {
+			out = cmd.ErrOrStderr()
+		}
+		if _, err := fmt.Fprint(out, event.Data); err != nil {
+			return fmt.Errorf("stream cache progress: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("refresh analytics cache: %w", err)
 	}
 	return nil

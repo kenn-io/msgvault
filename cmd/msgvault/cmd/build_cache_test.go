@@ -50,10 +50,18 @@ func TestRunBuildCacheLocalSkipsDeferredIdentityMigration(t *testing.T) {
 	`)
 	require.NoError(err, "insert test data")
 
-	require.NoError(
-		runBuildCacheLocal(t.Context(), false, false, invocationFromContext(testCtx)),
-		"runBuildCacheLocal",
-	)
+	output := captureStdout(t)
+	err = runBuildCacheLocal(t.Context(), false, true, invocationFromContext(testCtx))
+	progress := output()
+	require.NoError(err)
+	assert.Contains(progress, "Building analytics cache")
+	assert.NotContains(progress, "Cache build complete!")
+
+	output = captureStdout(t)
+	err = runBuildCacheLocal(t.Context(), false, false, invocationFromContext(testCtx))
+	summary := output()
+	require.NoError(err)
+	assert.Contains(summary, "Cache build complete!")
 
 	var identities int
 	require.NoError(s.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM account_identities").Scan(&identities))

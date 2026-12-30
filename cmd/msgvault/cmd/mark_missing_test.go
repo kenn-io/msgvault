@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/query/analytics"
@@ -24,7 +25,7 @@ import (
 // The owner has to see which messages a run hides, because a later gc removes
 // them for good.
 func TestMarkMissingNamesTheMessages(t *testing.T) {
-	stubMaintenanceCache(t, func(ctx context.Context) error {
+	stubMaintenanceCache(t, func(ctx context.Context, _ func(api.CLICacheBuildEvent) error) error {
 		cfg := invocationFromContext(ctx).cfg
 		_, err := cachebuild.BuildAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
 		return err
