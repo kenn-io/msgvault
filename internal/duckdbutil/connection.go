@@ -118,6 +118,20 @@ type builderResourceError struct{ error }
 
 func (e *builderResourceError) Unwrap() error { return e.error }
 
+var skipExtensionSignatures bool
+
+// SkipExtensionSignaturesForTest makes Open load extensions without checking
+// their signatures. DuckDB hashes the whole extension on every load, which
+// takes longer than opening a small test archive. Call it from TestMain.
+func SkipExtensionSignaturesForTest() { skipExtensionSignatures = true }
+
+// CheckExtensionSignaturesForTest turns the check back on until cleanup runs.
+func CheckExtensionSignaturesForTest(cleanup func(func())) {
+	previous := skipExtensionSignatures
+	skipExtensionSignatures = false
+	cleanup(func() { skipExtensionSignatures = previous })
+}
+
 // Open creates one in-memory DuckDB connection and applies policy before any
 // analytical work can run.
 func Open(ctx context.Context, policy Policy) (*sql.DB, error) {
@@ -129,7 +143,11 @@ func Open(ctx context.Context, policy Policy) (*sql.DB, error) {
 	}
 	// Bound both pools before DuckDB starts them; applying limits after opening
 	// still pays for the host-sized default pools during initialization.
-	db, err := sql.Open("duckdb", fmt.Sprintf("?threads=%d&async_threads=%d", policy.Threads, policy.Threads))
+	dsn := fmt.Sprintf("?threads=%d&async_threads=%d", policy.Threads, policy.Threads)
+	if skipExtensionSignatures {
+		dsn += "&allow_unsigned_extensions=true"
+	}
+	db, err := sql.Open("duckdb", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open duckdb: %w", err)
 	}

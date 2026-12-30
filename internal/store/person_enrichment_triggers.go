@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // EnrichmentTriggerInput is one durable, coalescing publication for an exact
@@ -55,7 +56,7 @@ func (s *Store) enqueuePersonEnrichmentTx(
 }
 
 func validateEnrichmentTriggerInput(input EnrichmentTriggerInput) error {
-	if input.PersonID <= 0 || !validLowerSHA256(input.ProfileFingerprint) ||
+	if input.PersonID <= 0 || !dbcore.ValidLowerSHA256(input.ProfileFingerprint) ||
 		strings.TrimSpace(input.Generation) == "" || input.DueAt.IsZero() {
 		return errors.New("person enrichment trigger input is invalid")
 	}
@@ -183,7 +184,7 @@ func (s *Store) EnqueueDuePersonEnrichmentContext(
 	seen := make(map[string]struct{}, len(activeFingerprints))
 	profileArgs := make([]any, 0, len(activeFingerprints))
 	for _, fingerprint := range activeFingerprints {
-		if !validLowerSHA256(fingerprint) {
+		if !dbcore.ValidLowerSHA256(fingerprint) {
 			return 0, errors.New("active person enrichment profile fingerprint is invalid")
 		}
 		if _, duplicate := seen[fingerprint]; duplicate {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -37,6 +38,10 @@ const (
 // runStartupMigrationsContext uses the invocation's config and logger for the
 // migration. Callers with a cancellable command context pass it through.
 func runStartupMigrationsContext(ctx context.Context, s *store.Store, state *invocation) error {
+	return runStartupMigrationsWithNotice(ctx, s, state, os.Stderr)
+}
+
+func runStartupMigrationsWithNotice(ctx context.Context, s *store.Store, state *invocation, notices io.Writer) error {
 	currentCfg, currentLogger := invocationConfigLogger(state)
 	if currentCfg == nil {
 		return errors.New("configuration is unavailable")
@@ -61,7 +66,7 @@ func runStartupMigrationsContext(ctx context.Context, s *store.Store, state *inv
 			"sources", res.SourceCount)
 	}
 	if res.Notice != "" {
-		fmt.Fprintln(os.Stderr, res.Notice)
+		_, _ = fmt.Fprintln(notices, res.Notice)
 	}
 	return nil
 }

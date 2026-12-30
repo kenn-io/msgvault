@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ConsentPurpose names one exact egress purpose. A grant authorizes only the
@@ -14,12 +16,14 @@ import (
 type ConsentPurpose string
 
 const (
+	ConsentPeopleCommitments       ConsentPurpose = "people_commitments"
 	ConsentPeopleInference         ConsentPurpose = "people_inference"
 	ConsentPersonEnrichment        ConsentPurpose = "person_enrichment"
 	ConsentPersonSemanticEmbedding ConsentPurpose = "person_semantic_embedding"
 )
 
 var consentPurposes = map[ConsentPurpose]struct{ profileTable, label string }{
+	ConsentPeopleCommitments:       {"person_inference_profiles", "people commitments (both conversation sides)"},
 	ConsentPeopleInference:         {"person_inference_profiles", "people inference"},
 	ConsentPersonEnrichment:        {"person_enrichment_profiles", "person enrichment"},
 	ConsentPersonSemanticEmbedding: {"person_semantic_embedding_profiles", "semantic person embedding"},
@@ -57,7 +61,7 @@ func activeConsentsSQL(purpose ConsentPurpose) string { //nolint:unparam // each
 }
 
 func validateConsentFingerprint(purpose ConsentPurpose, fingerprint string) error {
-	if !validLowerSHA256(fingerprint) {
+	if !dbcore.ValidLowerSHA256(fingerprint) {
 		return fmt.Errorf("%s consent requires a lowercase SHA-256 fingerprint", consentPurposes[purpose].label)
 	}
 	return nil

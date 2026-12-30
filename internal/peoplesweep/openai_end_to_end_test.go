@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -209,7 +210,7 @@ func newOpenAISweepFixture(
 	require.NoError(t, err)
 	catalog, err := st.BuildPersonFactCatalogContext(t.Context(), profile.AllowSensitive)
 	require.NoError(t, err)
-	_, err = st.EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
+	_, err = sweep.New(st).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
 		PersonID: person.ID, SourceLane: peoplesweep.SourceConversationText,
 		ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint,
 	}})
@@ -239,7 +240,7 @@ func newOpenAISweepFixture(
 	ids := 0
 	fixture := openAISweepFixture{store: st, config: config, personID: person.ID, now: now}
 	fixture.worker = peoplesweep.Worker{
-		Config: config, Store: st, Source: st,
+		Config: config, Store: sweep.New(st), Source: st,
 		Context: peoplesweep.NewContextRetriever(st), Sink: st, Runner: runner, Catalog: st,
 		Clock: func() time.Time { return now },
 		NewID: func() string {
@@ -359,7 +360,7 @@ func runOpenAISweep(t *testing.T, fixture openAISweepFixture) (peoplesweep.RunRe
 
 func openAISweepAttempt(t *testing.T, fixture openAISweepFixture) peoplesweep.AttemptSummary {
 	t.Helper()
-	attempts, err := fixture.store.ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{
+	attempts, err := sweep.New(fixture.store).ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{
 		PersonID: fixture.personID, Limit: 10,
 	})
 	require.NoError(t, err)

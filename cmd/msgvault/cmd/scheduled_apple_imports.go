@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/scheduler/applejob"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -39,7 +40,7 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	defer func() {
 		retErr = errors.Join(retErr, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), api.IMessageJobName))
 	}()
-	opts, err := buildImessageOpts(state.logger, state.cfg.AttachmentsDir(), "", false, imessageMediaPolicy(0, state.cfg))
+	opts, err := importcmd.IMessageOptions{}.ClientOptions(state.cfg, state.logger)
 	if err != nil {
 		return err
 	}
@@ -48,7 +49,7 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	}
 	path := cfg.DBPath
 	if path == "" {
-		path, err = defaultChatDBPath()
+		path, err = importcmd.DefaultChatDBPath()
 		if err != nil {
 			return err
 		}

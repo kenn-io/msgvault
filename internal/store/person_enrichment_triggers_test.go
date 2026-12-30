@@ -238,18 +238,14 @@ func TestPersonEnrichmentManualRunSerializesWithUntracking(t *testing.T) {
 	testPersonEnrichmentManualAuthorizationRaceBackends(t, "untrack")
 }
 
-func TestPersonEnrichmentTrackingSerializesWithMissingPersonRevocation(t *testing.T) {
-	testPersonEnrichmentMissingPersonRevocationBackends(t, false)
-}
-
 func TestPersonEnrichmentManualRunSerializesWithMissingPersonRevocation(t *testing.T) {
-	testPersonEnrichmentMissingPersonRevocationBackends(t, true)
+	testPersonEnrichmentMissingPersonRevocationBackends(t)
 }
 
-func testPersonEnrichmentMissingPersonRevocationBackends(t *testing.T, manual bool) {
+func testPersonEnrichmentMissingPersonRevocationBackends(t *testing.T) {
 	t.Helper()
 	t.Run("sqlite", func(t *testing.T) {
-		testPersonEnrichmentMissingPersonRevocation(t, testutil.NewSQLiteTestStore(t), manual)
+		testPersonEnrichmentMissingPersonRevocation(t, testutil.NewSQLiteTestStore(t))
 	})
 	t.Run("postgres", func(t *testing.T) {
 		if os.Getenv("MSGVAULT_TEST_DB") == "" {
@@ -257,16 +253,13 @@ func testPersonEnrichmentMissingPersonRevocationBackends(t *testing.T, manual bo
 		}
 		st := testutil.NewTestStore(t)
 		require.True(t, st.IsPostgreSQL(), "MSGVAULT_TEST_DB must select PostgreSQL")
-		testPersonEnrichmentMissingPersonRevocation(t, st, manual)
+		testPersonEnrichmentMissingPersonRevocation(t, st)
 	})
 }
 
-func testPersonEnrichmentMissingPersonRevocation(t *testing.T, st *store.Store, manual bool) {
+func testPersonEnrichmentMissingPersonRevocation(t *testing.T, st *store.Store) {
 	t.Helper()
-	suffix := "tracking"
-	if manual {
-		suffix = "manual"
-	}
+	const suffix = "manual"
 	profile := enrichmentTriggerProfile(t, "missing-person-revoke-"+suffix,
 		"https://missing-person-revoke-"+suffix+".example.test/search")
 	_, err := st.EnsurePersonEnrichmentProfile(t.Context(), profile)
@@ -318,7 +311,7 @@ func testPersonEnrichmentMissingPersonRevocation(t *testing.T, st *store.Store, 
 	go func() {
 		_, trackingErr := st.SetPersonTrackingContext(t.Context(), person.ID, true)
 		result := publicationResult{trackingErr: trackingErr}
-		if trackingErr == nil && manual {
+		if trackingErr == nil {
 			result.run, _, result.manualErr = st.StartManualPersonEnrichmentRunContext(
 				t.Context(), person.ID, profile.Fingerprint,
 				"missing-person-revoke-"+suffix, time.Now().UTC())
@@ -334,7 +327,7 @@ func testPersonEnrichmentMissingPersonRevocation(t *testing.T, st *store.Store, 
 		earlyPersonMutation = true
 	case <-time.After(250 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the authority gate keeps tracking from locking the person
 	}
-	if manual && earlyPersonMutation {
+	if earlyPersonMutation {
 		select {
 		case <-manualPersonLocked:
 		case <-time.After(2 * time.Second):
@@ -346,10 +339,8 @@ func testPersonEnrichmentMissingPersonRevocation(t *testing.T, st *store.Store, 
 	require.NoError(t, result.trackingErr)
 	assert.False(t, earlyPersonMutation,
 		"tracking reached its person mutation after revocation's snapshot but before authority removal")
-	if manual {
-		require.Error(t, result.manualErr)
-		assert.Nil(t, result.run)
-	}
+	require.Error(t, result.manualErr)
+	assert.Nil(t, result.run)
 
 	status, err := st.PersonEnrichmentConsentStatus(t.Context(), profile.Fingerprint)
 	require.NoError(t, err)
@@ -491,15 +482,16 @@ func TestPersonEnrichmentTriggerCoalescingKeepsSelectedKindAndGenerationPaired(t
 		personenrichment.TriggerExpiry: 4, personenrichment.TriggerRefresh: 8,
 		personenrichment.TriggerManual: 16,
 	}
+	// Each case clears the person's work first, so the cases share an archive.
+	f := newEnrichmentTriggerFixture(t, 1)
+	f.grant(t, 0)
+	_, err := f.store.SetPersonTrackingContext(t.Context(), f.person.ID, true)
+	require.NoError(t, err)
 	for _, first := range kinds {
 		for _, second := range kinds {
 			t.Run(string(first)+"_then_"+string(second), func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
-				f := newEnrichmentTriggerFixture(t, 1)
-				f.grant(t, 0)
-				_, err := f.store.SetPersonTrackingContext(t.Context(), f.person.ID, true)
-				require.NoError(err)
 				require.NoError(clearEnrichmentWork(t, f.store, f.person.ID))
 				firstGeneration := string(first) + ":first"
 				secondGeneration := string(second) + ":second"

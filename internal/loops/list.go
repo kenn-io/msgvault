@@ -19,19 +19,38 @@ import (
 type Options struct {
 	PersonID int64
 	Limit    int
+	// CommitmentWindow is how long a promise lists after it was made or due.
+	CommitmentWindow time.Duration
+	// After continues the reply loops. Promises come with the first page only.
+	After *Position
 }
 
-// Result is the oldest-first slice of open loops. Truncated is set when more
-// than Limit loops are open. SkippedUnparseable counts the stored originals
-// the list could not read, which may hide a reply that settled a loop.
+// Position identifies the last loop returned, including ties in wait time.
+type Position struct {
+	OwedSince time.Time
+	AnchorID  int64
+}
+
+func position(l Loop) Position { return Position{l.OwedSince, l.Anchor.ID} }
+
+func (p Position) compare(other Position) int {
+	return cmp.Or(p.OwedSince.Compare(other.OwedSince), cmp.Compare(p.AnchorID, other.AnchorID))
+}
+
+// Result holds open reply loops, oldest first, and open promises. Truncated and
+// CommitmentsTruncated are set when more than Limit of each are open.
+// SkippedUnparseable counts the stored originals the list could not read,
+// which may hide a reply that settled a loop.
 // CoverageIncomplete is set when List stopped after MaxListEvidenceComputations
 // uncached messages; the loops come from the conversations read in full.
 type Result struct {
-	Loops              []Loop
-	Truncated          bool
-	SkippedUnparseable int
-	CoverageIncomplete bool
-	Unchecked          bool // Some email lacked evidence when the list started.
+	Loops                []Loop
+	Truncated            bool
+	Commitments          []Commitment
+	CommitmentsTruncated bool
+	SkippedUnparseable   int
+	CoverageIncomplete   bool
+	Unchecked            bool // Some email lacked evidence when the list started.
 }
 
 // MaxListEvidenceComputations bounds uncached message classifications per request.
@@ -80,6 +99,8 @@ type Store interface {
 	MarkLoopDoneContext(ctx context.Context, anchorID int64, questions []store.LoopMessage) (store.LoopDecision, error)
 	SnoozeLoopContext(ctx context.Context, anchorID int64, until time.Time, questions []store.LoopMessage) (store.LoopDecision, error)
 	ClearLoopDecisionContext(ctx context.Context, messageID int64) (bool, error)
+	CommitmentMessagesContext(ctx context.Context, q store.CommitmentQuery) iter.Seq2[store.CommitmentMessage, error]
+	SetCommitmentDecisionContext(ctx context.Context, messageID int64, state string, until *time.Time) (bool, error)
 }
 
 type storeReader struct {
@@ -197,7 +218,24 @@ func graceElapsed(kind string, asked, now time.Time) bool {
 	return !now.Before(asked.Add(after))
 }
 
-// List returns unanswered questions. Decisions apply only to marked questions.
+// stoppedEarly reports whether a read ended at a request deadline or the
+// evidence budget, which still returns what was checked in full. A caller that
+// left gets the error.
+func stoppedEarly(ctx context.Context, err error) (bool, error) {
+	if err != nil && ctx.Err() != nil {
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return false, ctx.Err()
+		}
+		return true, nil
+	}
+	if errors.Is(err, ErrEvidenceIncomplete) {
+		return true, nil
+	}
+	return false, err
+}
+
+// List returns unanswered questions and open promises. Decisions apply only to
+// marked messages.
 func List(ctx context.Context, st Store, opts Options, now time.Time) (Result, error) {
 	if opts.Limit <= 0 {
 		opts.Limit = DefaultLimit
@@ -212,28 +250,37 @@ func List(ctx context.Context, st Store, opts Options, now time.Time) (Result, e
 			if opts.PersonID != 0 && l.Counterparty.PersonID != opts.PersonID {
 				return nil
 			}
-			at, _ := slices.BinarySearchFunc(kept, l, func(a, b Loop) int {
-				return cmp.Or(a.OwedSince.Compare(b.OwedSince), cmp.Compare(a.Anchor.ID, b.Anchor.ID))
+			key := position(l)
+			if opts.After != nil && key.compare(*opts.After) <= 0 {
+				return nil
+			}
+			at, _ := slices.BinarySearchFunc(kept, key, func(a Loop, b Position) int {
+				return position(a).compare(b)
 			})
 			kept = slices.Insert(kept, at, l)
 			kept = kept[:min(len(kept), opts.Limit+1)]
 			return nil
 		})
-	if err != nil && ctx.Err() != nil {
-		// A request deadline returns the conversations checked in full, as
-		// when the evidence budget runs out. A caller that left gets the error.
-		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return Result{}, ctx.Err()
-		}
-		err = ErrEvidenceIncomplete
-	}
-	incomplete := errors.Is(err, ErrEvidenceIncomplete)
-	if err != nil && !incomplete {
+	incomplete, err := stoppedEarly(ctx, err)
+	if err != nil {
 		return Result{}, err
 	}
 	result := Result{Loops: kept, SkippedUnparseable: unparsed, CoverageIncomplete: incomplete, Unchecked: unchecked}
 	if len(kept) > opts.Limit {
 		result.Loops, result.Truncated = kept[:opts.Limit], true
+	}
+	if opts.After != nil {
+		return result, nil
+	}
+	commitments, err := listCommitments(ctx, st, opts, now)
+	incomplete, err = stoppedEarly(ctx, err)
+	if err != nil {
+		return Result{}, err
+	}
+	result.CoverageIncomplete = result.CoverageIncomplete || incomplete
+	result.Commitments = commitments
+	if len(commitments) > opts.Limit {
+		result.Commitments, result.CommitmentsTruncated = commitments[:opts.Limit], true
 	}
 	return result, nil
 }

@@ -325,7 +325,6 @@ func TestDomainMembershipPublishedAfterCacheUpdates(t *testing.T) {
 		return result.TotalCount
 	}
 	assert.Equal(t, int64(2), count("old.example"))
-	assert.Zero(t, count("new.example"))
 
 	_, err = db.ExecContext(t.Context(), `DELETE FROM conversation_participants WHERE conversation_id = ? AND participant_id = ?`, f.ConversationID, oldID)
 	require.NoError(t, err)

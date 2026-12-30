@@ -1,6 +1,7 @@
 package messageimport
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -127,6 +128,42 @@ func TestImportFileSkipsBadLinesAndImportsTheRest(t *testing.T) {
 	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM sync_runs WHERE status = ?`, store.SyncStatusCompleted))
 	assert.Equal(1, countRows(t, st, `SELECT errors_count FROM sync_runs`),
 		"the invalid line naming chat-a is an error of its sync run")
+}
+
+func TestImportFileCanceledBetweenBatchesRefreshesAndResumes(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	file := strings.Join([]string{
+		batchLine("chat-a", "a-1", "first", `, "attachments": [{"path": "missing.pdf"}]`),
+		batchLine("chat-a", "a-2", "second", ""),
+	}, "\n")
+	var statuses []string
+	importer := NewImporter(st, Hooks{RefreshCache: func(context.Context, string) error {
+		source, err := st.GetOrCreateSource(SourceType, "chat-a")
+		require.NoError(err)
+		run, err := st.GetLatestSync(source.ID)
+		require.NoError(err)
+		statuses = append(statuses, fmt.Sprintf("%s:%d", run.Status, run.MessagesAdded))
+		execution, err := st.AcquireSyncExecutionContext(t.Context(), source.ID)
+		require.NoError(err, "the source must be free")
+		return execution.Release()
+	}})
+	opts := FileOptions{AttachmentsDir: t.TempDir(), AttachmentsRoot: t.TempDir(), batchSize: 1}
+
+	// The missing file is reported after the first message commits.
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	opts.Skipped = func(int, error) { cancel() }
+	result, err := importer.ImportFile(ctx, strings.NewReader(file), opts)
+	require.ErrorIs(err, context.Canceled)
+	assert.Equal(BatchResult{Created: 1, AttachmentsSkipped: 1}, result)
+
+	opts.Skipped = nil
+	result, err = importer.ImportFile(t.Context(), strings.NewReader(file), opts)
+	require.NoError(err)
+	assert.Equal(BatchResult{Created: 1, Unchanged: 1, AttachmentsSkipped: 1}, result)
+	assert.Equal([]string{"failed:1", "completed:1"}, statuses)
 }
 
 func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {

@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -38,16 +36,16 @@ func TestSearchOperatorsLookupPlan(t *testing.T) {
 		}
 	}
 	// More than 250 matching associations on one message must still use a lookup.
-	for id := 5; id <= 255; id++ {
-		_, err = s.db.Exec(`INSERT INTO participants (id, email_address) VALUES (?, ?)`, id, fmt.Sprintf("fanout%d@example.com", id))
-		require.NoError(err)
-		_, err = s.db.Exec(`INSERT INTO message_recipients (message_id, participant_id, recipient_type) VALUES (1, ?, 'to')`, id)
-		require.NoError(err)
-		_, err = s.db.Exec(`INSERT INTO labels (id, source_id, source_label_id, name) VALUES (?, 1, ?, ?)`, id, strconv.Itoa(id), fmt.Sprintf("fanout%d", id))
-		require.NoError(err)
-		_, err = s.db.Exec(`INSERT INTO message_labels (message_id, label_id) VALUES (1, ?)`, id)
+	for _, stmt := range []string{
+		`INSERT INTO participants (id, email_address) WITH RECURSIVE n(id) AS (SELECT 5 UNION ALL SELECT id + 1 FROM n WHERE id < 255) SELECT id, 'fanout' || id || '@example.com' FROM n`,
+		`INSERT INTO message_recipients (message_id, participant_id, recipient_type) SELECT 1, id, 'to' FROM participants WHERE id >= 5`,
+		`INSERT INTO labels (id, source_id, source_label_id, name) SELECT id, 1, id, 'fanout' || id FROM participants WHERE id >= 5`,
+		`INSERT INTO message_labels (message_id, label_id) SELECT 1, id FROM participants WHERE id >= 5`,
+	} {
+		_, err = s.db.Exec(stmt)
 		require.NoError(err)
 	}
+
 	require.NoError(s.Close())
 	s, err = Open(path)
 	require.NoError(err)

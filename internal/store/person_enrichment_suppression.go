@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 type PersonEnrichmentSuppressionReason string
@@ -97,7 +98,7 @@ func (s *Store) insertPersonEnrichmentSuppressionsForConfiguredKeyContext(
 	configuredKeyID string,
 	inputs []PersonEnrichmentSuppressionInput,
 ) error {
-	if !validLowerSHA256(configuredKeyID) {
+	if !dbcore.ValidLowerSHA256(configuredKeyID) {
 		return personenrichment.ErrSuppressionKeyMismatch
 	}
 	validated := make([]PersonEnrichmentSuppressionInput, len(inputs))
@@ -233,7 +234,7 @@ func (s *Store) lockPersonEnrichmentSuppressionKeyStateTx(
 func (s *Store) validatePersonEnrichmentSuppressionKeyStateTx(
 	ctx context.Context, tx *loggedTx, configuredKeyID string,
 ) error {
-	if !validLowerSHA256(configuredKeyID) {
+	if !dbcore.ValidLowerSHA256(configuredKeyID) {
 		return personenrichment.ErrSuppressionKeyMismatch
 	}
 	if err := s.lockPersonEnrichmentSuppressionKeyStateTx(ctx, tx); err != nil {
@@ -463,7 +464,7 @@ func (s *Store) ListPersonEnrichmentSuppressionsContext(
 		args = append(args, filter.NormalizationVersion)
 	}
 	if filter.KeyID != "" {
-		if !validLowerSHA256(filter.KeyID) {
+		if !dbcore.ValidLowerSHA256(filter.KeyID) {
 			return nil, errors.New("person enrichment suppression filter has invalid key ID")
 		}
 		clauses = append(clauses, "key_id = ?")
@@ -530,7 +531,7 @@ func (s *Store) ListPersonEnrichmentSuppressionKeyIDsContext(
 		if err := rows.Scan(&keyID); err != nil {
 			return nil, fmt.Errorf("read person enrichment suppression key ID: %w", err)
 		}
-		if !validLowerSHA256(keyID) {
+		if !dbcore.ValidLowerSHA256(keyID) {
 			return nil, errors.New("person enrichment suppression has invalid durable key ID")
 		}
 		result = append(result, keyID)
@@ -583,7 +584,7 @@ func validatePersonEnrichmentSuppressionLookup(
 		lookup.NormalizationVersion != strings.TrimSpace(lookup.NormalizationVersion) {
 		return errors.New("person enrichment suppression normalization version is required")
 	}
-	if !validLowerSHA256(lookup.KeyID) {
+	if !dbcore.ValidLowerSHA256(lookup.KeyID) {
 		return errors.New("person enrichment suppression requires a lowercase SHA-256 key ID")
 	}
 	if len(lookup.Digest) != sha256.Size {

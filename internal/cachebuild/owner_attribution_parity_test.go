@@ -80,7 +80,7 @@ func TestOwnerAttributionParityStoreVersusCache(t *testing.T) {
 
 	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err)
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", "?threads=1&async_threads=1")
 	require.NoError(err)
 	t.Cleanup(func() { _ = duckdb.Close() })
 

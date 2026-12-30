@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/namematch"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 const (
@@ -788,8 +789,8 @@ func decodeDirectoryPeopleCursor(value string) (directoryPeopleCursor, error) {
 
 	if err := json.UnmarshalDecode(decoder, &cursor); err != nil ||
 		cursor.Version != directoryCursorVersion ||
-		!validLowerSHA256(cursor.Fingerprint) ||
-		!validLowerSHA256(cursor.AnchorHash) ||
+		!dbcore.ValidLowerSHA256(cursor.Fingerprint) ||
+		!dbcore.ValidLowerSHA256(cursor.AnchorHash) ||
 		cursor.Quality < 0 || cursor.Quality > 2 ||
 		cursor.PersonID <= 0 {
 		return directoryPeopleCursor{}, ErrInvalidDirectoryCursor

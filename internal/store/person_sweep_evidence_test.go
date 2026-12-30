@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 func addSweepBody(t *testing.T, f personSweepJournalFixture, id int64, body string) {
@@ -31,7 +32,7 @@ func loadSweepWindow(t *testing.T, f personSweepJournalFixture, lane peoplesweep
 	t.Helper()
 	window, err := f.store.LoadPersonSweepWindow(t.Context(), peoplesweep.WindowRequest{
 		PersonID: f.alicePersonID, Lane: lane, AfterSequence: after,
-		ThroughSequence: latestPersonSweepSequence(t, f.store), Limit: 100,
+		ThroughSequence: brieftest.LatestSweepSequence(t, f.store), Limit: 100,
 	})
 	require.NoError(t, err)
 	return window
@@ -248,7 +249,7 @@ func TestLoadPersonSweepWindowReturnsDeletionTombstone(t *testing.T) {
 	key, err := personfacts.EvidenceKey(input)
 	requirements.NoError(err)
 	persistSweepEvidence(t, f.store, key, input)
-	after := latestPersonSweepSequence(t, f.store)
+	after := brieftest.LatestSweepSequence(t, f.store)
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM messages WHERE id = ?`), id)
 	requirements.NoError(err)
 
@@ -264,7 +265,7 @@ func TestLoadPersonSweepWindowReturnsDeletionTombstone(t *testing.T) {
 
 func TestLoadPersonSweepWindowIncludesLateOldMessage(t *testing.T) {
 	f := newPersonSweepJournalFixture(t, true, false)
-	after := latestPersonSweepSequence(t, f.store)
+	after := brieftest.LatestSweepSequence(t, f.store)
 	id := f.insertMessage(t, "late-old", "email", f.aliceID, time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
 	addSweepBody(t, f, id, "Late imported old text")
 	assert.Contains(t, sweepMessageIDs(loadSweepWindow(t, f, peoplesweep.SourceConversationText, after).Seeds), id)
@@ -599,7 +600,7 @@ func TestPersonSweepRetrievalHonorsTheJournalSequenceBound(t *testing.T) {
 	atBound := f.insertMessage(t, "at-bound", "email", f.aliceID,
 		time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC))
 	addSweepBody(t, f, atBound, "committed at the bound")
-	through := latestPersonSweepSequence(t, f.store)
+	through := brieftest.LatestSweepSequence(t, f.store)
 	bounded := personSweepChangesAfter(t, f.store, f.alicePersonID, 0)
 	requirements.NotEmpty(bounded)
 	checks.Equal(atBound, bounded[len(bounded)-1].MessageID)
@@ -609,7 +610,7 @@ func TestPersonSweepRetrievalHonorsTheJournalSequenceBound(t *testing.T) {
 	late := f.insertMessage(t, "after-planning", "meeting_transcript", f.aliceID,
 		time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC))
 	addSweepBody(t, f, late, "committed after the bound was captured")
-	checks.Greater(latestPersonSweepSequence(t, f.store), through)
+	checks.Greater(brieftest.LatestSweepSequence(t, f.store), through)
 
 	unbounded, err := f.store.ListPersonSweepHistoricalCandidates(t.Context(),
 		peoplesweep.HistoricalCandidateRequest{PersonID: f.alicePersonID, Limit: 10})
@@ -688,7 +689,7 @@ func TestPersonSweepStoredDocumentEvidenceFollowsMessage(t *testing.T) {
 			documentKey, err := personfacts.EvidenceKey(document)
 			require.NoError(err)
 			persistSweepEvidence(t, f.store, documentKey, document)
-			before := latestPersonSweepSequence(t, f.store)
+			before := brieftest.LatestSweepSequence(t, f.store)
 
 			args := []any{id}
 			if tc.effect == peoplesweep.EvidenceEffectIdentityReassigned {
@@ -853,7 +854,7 @@ func TestPersonSweepJournalUnsentToSent(t *testing.T) {
 	for _, name := range []string{"single", "batch"} {
 		t.Run(name, func(t *testing.T) {
 			f := newPersonSweepJournalFixture(t, true, false)
-			after := latestPersonSweepSequence(t, f.store)
+			after := brieftest.LatestSweepSequence(t, f.store)
 			at := time.Now().UTC().Truncate(time.Second)
 			save := func(sent bool) int64 {
 				t.Helper()

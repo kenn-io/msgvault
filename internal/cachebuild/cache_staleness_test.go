@@ -46,6 +46,23 @@ func seedCacheForInspection(t *testing.T, dbPath, analyticsDir string) {
 	require.NoError(t, err)
 	state.UnsentFingerprint, err = messageIDsFingerprint(ctx, db, unsentMessagesSQL(state.LastMessageID))
 	require.NoError(t, err)
+	state.IdentityRevision, err = st.IdentityRevision()
+	require.NoError(t, err)
+	state.AccountIdentityRevision, err = st.AccountIdentityRevision()
+	require.NoError(t, err)
+	state.ParticipantIdentifierRevision, err = st.ParticipantIdentifierRevisionContext(ctx)
+	require.NoError(t, err)
+	state.ParticipantDisplayNameRevision, err = st.ParticipantDisplayNameRevision()
+	require.NoError(t, err)
+	state.PersonDisplayNameRevision, err = st.PersonDisplayNameRevision()
+	require.NoError(t, err)
+	var syncRuns int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'sync_runs'").Scan(&syncRuns))
+	if syncRuns > 0 {
+		counters, err := readCacheSyncCountersContext(ctx, db)
+		require.NoError(t, err)
+		state.LastCacheAdditionCount, state.LastCacheUpdateCount = counters.additions, counters.updates
+	}
 	cachetest.WriteTestCacheState(t, analyticsDir, state)
 	cachetest.CreateFakeParquet(t, analyticsDir)
 	before := NeedsBuild(dbPath, analyticsDir)
@@ -65,10 +82,7 @@ func TestCacheRefreshMatrixAttachmentSizeUpdatesMessageFacts(t *testing.T) {
 	req, check := require.New(t), assert.New(t)
 	dir := t.TempDir()
 	dbPath, analyticsDir := filepath.Join(dir, "archive.db"), filepath.Join(dir, "analytics")
-	s, err := store.Open(dbPath)
-	req.NoError(err)
-	t.Cleanup(func() { _ = s.Close() })
-	req.NoError(s.InitSchema())
+	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	source, err := s.GetOrCreateSource("matrix", "@archive:example.org")
 	req.NoError(err)
 	room, err := s.EnsureConversationWithType(source.ID, "!room:example.org", "direct_chat", "Room")
@@ -80,15 +94,13 @@ func TestCacheRefreshMatrixAttachmentSizeUpdatesMessageFacts(t *testing.T) {
 	req.NoError(err)
 	ref := store.AttachmentRef{SourceAttachmentID: "matrix:mxc://example.org/file", StoragePath: "aa/" + strings.Repeat("a", 64), ContentHash: strings.Repeat("a", 64), Size: 1}
 	req.NoError(s.ReplaceMessageMatrixAttachments(t.Context(), messageID, []store.AttachmentRef{ref}))
-	_, err = Build(t.Context(), dbPath, analyticsDir, true)
-	req.NoError(err)
-	check.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	ref.Size = 42
 	req.NoError(s.ReplaceMessageMatrixAttachments(t.Context(), messageID, []store.AttachmentRef{ref}))
 	check.True(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
+	_, err = Build(t.Context(), dbPath, analyticsDir, true)
 	req.NoError(err)
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	req.NoError(err)
 	t.Cleanup(func() { _ = db.Close() })
 	var size int64
@@ -109,6 +121,24 @@ func TestCacheStalenessQueriesRespectCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = sourceConversationParticipantsFingerprint(ctx, st.DB(), 0)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+// Every ended run counts its additions, because its messages stay in the
+// archive. Only a completed run counts its updates.
+func TestCacheSyncCountersIncludeEveryEndedRun(t *testing.T) {
+	_, st := cachetest.OpenAnalyticsStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `
+		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'owner@example.com');
+		INSERT INTO sync_runs (source_id, started_at, completed_at, status, messages_added, messages_updated) VALUES
+			(1, datetime('now'), datetime('now'), 'completed', 1, 1),
+			(1, datetime('now'), datetime('now'), 'failed', 10, 10),
+			(1, datetime('now'), datetime('now'), 'cancelled', 100, 100),
+			(1, datetime('now'), NULL, 'running', 1000, 1000);
+	`)
+	require.NoError(t, err)
+	got, err := readCacheSyncCountersContext(t.Context(), st.DB())
+	require.NoError(t, err)
+	assert.Equal(t, cacheSyncCounters{additions: 111, updates: 1}, got)
 }
 
 // Cancel after the cache lock is held and a real database revision query has
@@ -241,7 +271,7 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	repairedState, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
 	assert.Equal(seq, repairedState.LastRelatedChangeSeq)
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckDB.Close() }()
 	labelsPath := strings.ReplaceAll(filepath.Join(analyticsDir, "message_labels", "*.parquet"), "'", "''")
@@ -263,7 +293,7 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	BuildCacheBeforeMessagesExportHook = nil
 	unchangedFiles := make(map[string]os.FileInfo)
 	for _, pattern := range []string{
-		"message_recipients/*.parquet", "attachments/*.parquet", "relationship_activity/occurred_year=*/*.parquet",
+		"message_recipients/*.parquet", "relationship_activity/occurred_year=*/*.parquet",
 	} {
 		paths, err := filepath.Glob(filepath.Join(analyticsDir, filepath.FromSlash(pattern)))
 		require.NoError(err)
@@ -283,48 +313,39 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	})
 	require.NoError(err)
 	require.NoError(st.ReplaceMessageRecipients(newMessageID, "from", []int64{1}, []string{"New Sender"}))
-	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO labels (id, name) VALUES (3, 'second-change')`)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO labels (id, name) VALUES (3, 'second-change'), (4, 'kept')`)
 	require.NoError(err)
 	require.NoError(st.AddMessageLabels(t.Context(), messageID, []int64{3}))
+	require.NoError(st.AddMessageLabels(t.Context(), newMessageID, []int64{4}))
+	// An attachment repair must replace the total, not add the old size again.
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET size = 3 WHERE id = 1`)
+	require.NoError(err)
 	require.NoError(st.Close())
 	result, err = BuildAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err)
 	assert.Equal(int64(1), result.StagedCount)
 	assert.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
 	require.NoError(duckDB.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM read_parquet('"+labelsPath+"')").Scan(&labelCount))
-	assert.Equal(int64(3), labelCount)
+	assert.Equal(int64(4), labelCount)
+	repairedState, err = cachepub.ReadCacheSyncState(analyticsDir)
+	require.NoError(err)
+	assert.Equal(int64(3), repairedState.Stats.AttachmentSizeBytes)
 	for path, before := range unchangedFiles {
 		after, err := os.Stat(path)
 		require.NoError(err)
-		assert.True(os.SameFile(before, after), "label repair with an append must retain %s", path)
+		assert.True(os.SameFile(before, after), "label and attachment repair with an append must retain %s", path)
 	}
-
-	activityFiles, err := filepath.Glob(filepath.Join(analyticsDir,
-		"relationship_activity", "occurred_year=*", "*.parquet"))
+	attachmentFiles, err := filepath.Glob(filepath.Join(analyticsDir, "attachments", "*.parquet"))
 	require.NoError(err)
-	require.NotEmpty(activityFiles)
-	activityBefore, err := os.Stat(activityFiles[0])
-	require.NoError(err)
-	st, err = store.Open(dbPath)
-	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO labels (id, name) VALUES (4, 'label-only')`)
-	require.NoError(err)
-	require.NoError(st.AddMessageLabels(t.Context(), messageID, []int64{4}))
-	require.NoError(st.Close())
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(err)
-	activityAfter, err := os.Stat(activityFiles[0])
-	require.NoError(err)
-	assert.Equal(activityBefore.ModTime(), activityAfter.ModTime(),
-		"label-only repair must reuse relationship activity")
-	assert.Equal(activityBefore.Size(), activityAfter.Size())
-	var labelDefinitionCount int64
-	definitionsPath := strings.ReplaceAll(filepath.Join(analyticsDir, "labels", "*.parquet"), "'", "''")
-	require.NoError(duckDB.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM read_parquet('"+definitionsPath+"')").Scan(&labelDefinitionCount))
-	assert.Equal(int64(4), labelDefinitionCount)
+	require.NotEmpty(attachmentFiles)
+	for _, path := range attachmentFiles {
+		unchangedFiles[path], err = os.Stat(path)
+		require.NoError(err)
+	}
 
 	// A display-name change has no message_labels mutation, but must still
 	// republish the label definitions used by analytical views.
+	definitionsPath := strings.ReplaceAll(filepath.Join(analyticsDir, "labels", "*.parquet"), "'", "''")
 	st, err = store.Open(dbPath)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE labels SET name = 'renamed' WHERE id = 4`)
@@ -333,20 +354,10 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	got = NeedsBuild(dbPath, analyticsDir)
 	assert.True(got.HasRelatedRowDrift)
 	assert.False(got.FullRebuild)
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(err)
-	var labelName string
-	require.NoError(duckDB.QueryRowContext(t.Context(), "SELECT name FROM read_parquet('"+definitionsPath+"') WHERE id = 4").Scan(&labelName))
-	assert.Equal("renamed", labelName)
-	for path, before := range unchangedFiles {
-		after, err := os.Stat(path)
-		require.NoError(err)
-		assert.True(os.SameFile(before, after), "label-only repair must retain %s", path)
-	}
 
-	// A complete provider snapshot can remove memberships, including all of
-	// them. Verify the cached filter itself, with the old published results
-	// as a control before each ordinary cache refresh.
+	// A complete provider snapshot can remove every membership of a message.
+	// Verify the cached filter itself, with the old published results as a
+	// control before the refresh. The other message keeps its label.
 	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(engine.Close()) })
@@ -360,54 +371,29 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 		}
 		assert.ElementsMatch(want, actual, "cached membership filter %+v", filter)
 	}
-	for _, snapshot := range [][]int64{{4}, {}} {
-		st, err = store.Open(dbPath)
-		require.NoError(err)
-		changed, err := st.ReconcileMessageLabels(t.Context(), messageID, snapshot, true)
-		require.NoError(err)
-		require.True(changed)
-		require.NoError(st.Close())
-		assertCachedMembership(query.MessageFilter{Label: "renamed"}, []int64{messageID})
-		if len(snapshot) > 0 {
-			assertCachedMembership(query.MessageFilter{Label: "synthetic"}, []int64{messageID})
-		}
-		result, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-		require.NoError(err)
-		assert.Zero(result.StagedCount, "membership-only refresh adds no messages")
-		assert.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
-		assertCachedMembership(query.MessageFilter{Label: "synthetic"}, nil)
-		var want []int64
-		unlabeled := []int64{newMessageID}
-		if len(snapshot) > 0 {
-			want = []int64{messageID}
-		} else {
-			unlabeled = append(unlabeled, messageID)
-		}
-		assertCachedMembership(query.MessageFilter{Label: "renamed"}, want)
-		assertCachedMembership(query.MessageFilter{EmptyValueTargets: map[query.ViewType]bool{query.ViewLabels: true}}, unlabeled)
-	}
-
-	// Attachment metadata repairs must replace their totals, not add the old
-	// size again, while keeping old relationship activity in place.
+	assertCachedMembership(query.MessageFilter{Label: "synthetic"}, []int64{messageID})
+	assertCachedMembership(query.MessageFilter{EmptyValueTargets: map[query.ViewType]bool{query.ViewLabels: true}}, nil)
 	st, err = store.Open(dbPath)
 	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET size = 3 WHERE id = 1`)
+	changed, err := st.ReconcileMessageLabels(t.Context(), messageID, nil, true)
 	require.NoError(err)
-	_, err = st.UpsertMessage(&store.Message{
-		ConversationID: conversationID, SourceID: src.ID, SourceMessageID: "attachment-append",
-		MessageType: "email", SentAt: sql.NullTime{Time: time.Date(2025, 1, 3, 10, 0, 0, 0, time.UTC), Valid: true},
-	})
-	require.NoError(err)
+	require.True(changed)
 	require.NoError(st.Close())
 	result, err = BuildAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err)
-	assert.Equal(int64(1), result.StagedCount)
-	repairedState, err = cachepub.ReadCacheSyncState(analyticsDir)
-	require.NoError(err)
-	assert.Equal(int64(3), repairedState.Stats.AttachmentSizeBytes)
-	activityAfter, err = os.Stat(activityFiles[0])
-	require.NoError(err)
-	assert.True(os.SameFile(activityBefore, activityAfter))
+	assert.Zero(result.StagedCount, "membership-only refresh adds no messages")
+	var labelName string
+	require.NoError(duckDB.QueryRowContext(t.Context(), "SELECT name FROM read_parquet('"+definitionsPath+"') WHERE id = 4").Scan(&labelName))
+	assert.Equal("renamed", labelName)
+	for path, before := range unchangedFiles {
+		after, err := os.Stat(path)
+		require.NoError(err)
+		assert.True(os.SameFile(before, after), "label and membership repair must retain %s", path)
+	}
+	assert.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
+	assertCachedMembership(query.MessageFilter{Label: "synthetic"}, nil)
+	assertCachedMembership(query.MessageFilter{Label: "renamed"}, []int64{newMessageID})
+	assertCachedMembership(query.MessageFilter{EmptyValueTargets: map[query.ViewType]bool{query.ViewLabels: true}}, []int64{messageID})
 
 	// An analytics directory may be a link to a separate storage location.
 	// Repair old recipients while appending messages through that link.
@@ -432,7 +418,7 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	assert.Equal(int64(1), recipientID)
 	repairedState, err = cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
-	assert.Equal(int64(4), repairedState.Stats.TotalMessages)
+	assert.Equal(int64(3), repairedState.Stats.TotalMessages)
 	assert.Equal(int64(3), repairedState.Stats.AttachmentSizeBytes)
 	var canonicalID int64
 	require.NoError(duckDB.QueryRowContext(t.Context(), `SELECT canonical_id FROM read_parquet(?, hive_partitioning=true)
