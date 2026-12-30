@@ -22,7 +22,6 @@ import (
 	"go.kenn.io/msgvault/internal/hex"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingimport"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 )
 
@@ -30,7 +29,7 @@ func TestHexRecorderToHTTPArchiveAndMeetingContext(t *testing.T) {
 	check := assert.New(t)
 	must := require.New(t)
 
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
@@ -131,7 +130,7 @@ recordings = true
 	cfg, err := config.Load(configPath, "")
 	require.NoError(t, err)
 	options := hexImportOptions(cfg.Hex[0])
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	_, err = st.GetOrCreateSource(hex.SourceType, options.Identifier)
 	require.NoError(t, err)
 
@@ -184,7 +183,7 @@ func TestSyncHexContinuesAfterMissingFolder(t *testing.T) {
 				cmd.SetOut(&out)
 				require.ErrorContains(t, cmd.RunE(cmd, nil), cfg.Hex[0].MeetingsDir)
 			} else {
-				st := testutil.NewTestStore(t)
+				st := lendTestArchive(t)
 				for _, source := range cfg.Hex {
 					_, err := st.GetOrCreateSource(hex.SourceType, source.Identifier)
 					require.NoError(t, err)

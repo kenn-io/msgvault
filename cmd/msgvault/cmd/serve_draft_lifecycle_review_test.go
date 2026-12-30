@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -18,8 +17,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"go.kenn.io/msgvault/internal/cachebuild"
 
 	emersionimap "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -35,7 +32,6 @@ import (
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/imapsync"
 	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	msgsync "go.kenn.io/msgvault/internal/sync"
@@ -1053,22 +1049,9 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 	fixture := newDraftReplyFixture(t)
 	adapter := fixture.grantedAdapter()
 	created := createReviewDraft(t, fixture, adapter, "sync projection")
-	var analyticsDir string
+	var snapshots *draftRefreshSnapshots
 	if !fixture.store.IsPostgreSQL() {
-		cacheRoot := t.TempDir()
-		cacheDB := filepath.Join(cacheRoot, "cache.db")
-		analyticsDir = filepath.Join(cacheRoot, "analytics")
-		refreshCache := func() error {
-			if err := os.Remove(cacheDB); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			if err := fixture.store.BackupDatabase(cacheDB); err != nil {
-				return err
-			}
-			_, err := cachebuild.Build(t.Context(), cacheDB, analyticsDir, true)
-			return err
-		}
-		adapter.draftCacheRefresh = func(context.Context, string) error { return refreshCache() }
+		snapshots = recordDraftCacheRefreshes(t, fixture, adapter)
 	}
 	events, err := runReviewLifecycle(t, adapter, api.DraftEdit, created.DraftID, "--revision", "1", "--body", "projected", "--json")
 	requirements.NoError(err)
@@ -1092,9 +1075,7 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 	assertions.Equal(output.Receipt.UID, draft.CurrentReceipt.UID)
 	assertions.Nil(draft.Pending)
 	if !fixture.store.IsPostgreSQL() {
-		engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
-		requirements.NoError(err)
-		t.Cleanup(func() { _ = engine.Close() })
+		engine := snapshots.open(t)
 		results, err := engine.SearchFast(t.Context(), search.Parse("projected"), query.MessageFilter{}, 100, 0)
 		requirements.NoError(err)
 		requirements.Len(results, 1)
@@ -1276,7 +1257,7 @@ func newReviewDraftReplyFixtureAtAddr(t *testing.T, addr string) draftReplyFixtu
 	require.NoError(t, err)
 	imapConfig := &imaplib.Config{Host: host, Port: port, Username: testutil.IMAPTestUsername}
 
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("imap", imapConfig.Identifier())
 	require.NoError(t, err)
 	configJSON, err := imapConfig.ToJSON()
@@ -1353,7 +1334,7 @@ func newReviewManagedLifecycleFixtureOnServer(t *testing.T, addr string, appendI
 	imapConfig := reviewIMAPConfig(t, addr)
 	appendInitial()
 	reviewStoreFlagsForLifecycle(t, addr, 1, emersionimap.StoreFlagsAdd, emersionimap.FlagDraft)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("imap", imapConfig.Identifier())
 	require.NoError(t, err)
 	configJSON, err := imapConfig.ToJSON()

@@ -20,13 +20,12 @@ import (
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 func factFixture(t *testing.T, observe ...func(*http.Request)) (*daemonMCPOperations, *store.Store, int64, personfacts.TargetDescriptor) {
 	t.Helper()
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	participant, err := st.EnsureParticipant("facts@example.test", "Synthetic Person", "example.test")
 	require.NoError(t, err)
 	person, _, err := st.CreatePersonFromParticipant(participant)
@@ -286,7 +285,7 @@ func TestPersonFactClaimsExcludeSensitiveContent(t *testing.T) {
 
 func TestPersonFactCapabilitiesRequireExactContracts(t *testing.T) {
 	requirements := require.New(t)
-	backend := factBackend(t, testutil.NewSQLiteTestStore(t))
+	backend := factBackend(t, lendEmptyArchive(t))
 	caps, err := backend.client.MCPCapabilities(t.Context())
 	requirements.NoError(err)
 	assert.Contains(t, newDaemonMCPOperations(backend.client, caps).capabilities(), "set_person_fact_pin")

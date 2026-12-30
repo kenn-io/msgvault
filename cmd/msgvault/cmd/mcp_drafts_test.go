@@ -332,6 +332,7 @@ func TestMCPDraftToolsFollowDaemonHealth(t *testing.T) {
 	previousCheck := remoteAPISchemaCheckEnabled
 	remoteAPISchemaCheckEnabled = true
 	t.Cleanup(func() { remoteAPISchemaCheckEnabled = previousCheck })
+	fixture := newDraftReplyFixture(t)
 	for _, tc := range []struct {
 		name   string
 		failed bool
@@ -343,7 +344,6 @@ func TestMCPDraftToolsFollowDaemonHealth(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			fixture := newDraftReplyFixture(t)
 			var probing atomic.Bool
 			var healthCalls atomic.Int64
 			server := mcpDraftTestDaemon(t, fixture.grantedAdapter(), func(next http.Handler) http.Handler {
@@ -373,6 +373,7 @@ func TestMCPDraftToolsFollowDaemonHealth(t *testing.T) {
 }
 
 func TestMCPDelegatedChangeFeedDiscovery(t *testing.T) {
+	fixture := newDraftReplyFixture(t)
 	for _, tc := range []struct {
 		name, permission string
 		want             bool
@@ -383,7 +384,6 @@ func TestMCPDelegatedChangeFeedDiscovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			fixture := newDraftReplyFixture(t)
 			server := mcpDraftTestDaemon(t, fixture.grantedAdapter(), nil)
 			session := mcpDraftTestSession(mcpDraftAgentContext(t, server, fixture.source.ID, []string{tc.permission}), t)
 			names := mcpDraftToolNames(t, session)

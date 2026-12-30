@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -337,7 +338,21 @@ func TestMCPSyncSourceConfirmsRunningAndQueuedJobs(t *testing.T) {
 }
 
 func TestMCPSyncSourceRejectsUnavailableSourcesBeforeConfirmation(t *testing.T) {
-	for _, tc := range []struct {
+	st := testutil.NewTestStore(t)
+	sched := scheduler.New(func(context.Context, string) error { return nil })
+	t.Cleanup(func() { <-sched.Stop().Done() })
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
+		Config: &config.Config{}, Store: &storeAPIAdapter{store: st},
+		Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler),
+	}))
+	var approvals atomic.Int32
+	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilySources}, &sdkmcp.ClientOptions{
+		ElicitationHandler: func(context.Context, *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
+			approvals.Add(1)
+			return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+		},
+	})
+	for i, tc := range []struct {
 		name, sourceType string
 		active           bool
 	}{
@@ -348,29 +363,16 @@ func TestMCPSyncSourceRejectsUnavailableSourcesBeforeConfirmation(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements, assertions := require.New(t), assert.New(t)
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSource(tc.sourceType, "sender@example.com")
+			account := fmt.Sprintf("sender-%d@example.com", i)
+			source, err := st.GetOrCreateSource(tc.sourceType, account)
 			requirements.NoError(err)
 			if tc.active {
 				_, err = st.StartSync(source.ID, "incremental")
 				requirements.NoError(err)
 			}
-			sched := scheduler.New(func(context.Context, string) error { return nil })
-			t.Cleanup(func() { <-sched.Stop().Done() })
-			requirements.NoError(sched.AddAccount("sender@example.com", "0 2 * * *"))
-			backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
-				Config: &config.Config{}, Store: &storeAPIAdapter{store: st},
-				Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler),
-			}))
-			var approvals atomic.Int32
-			session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilySources}, &sdkmcp.ClientOptions{
-				ElicitationHandler: func(context.Context, *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
-					approvals.Add(1)
-					return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
-				},
-			})
+			requirements.NoError(sched.AddAccount(account, "0 2 * * *"))
 			result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "sync_source", Arguments: map[string]any{
-				"account": "sender@example.com", "source_type": tc.sourceType,
+				"account": account, "source_type": tc.sourceType,
 			}})
 			requirements.NoError(err)
 			assertions.True(result.IsError)

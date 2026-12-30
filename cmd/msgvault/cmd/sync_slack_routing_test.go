@@ -17,13 +17,12 @@ import (
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestScheduledSlackSyncSkipsRetiredMalformedWorkspace(t *testing.T) {
 	cfg := testConfigValue()
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	retired, err := st.GetOrCreateSource(sourceTypeSlack, "malformed-no-colon")
 	require.NoError(err)
 	active, err := st.GetOrCreateSource(sourceTypeSlack, "T09:UME")
@@ -52,7 +51,7 @@ func TestRunConfiguredSlackSyncIsolatesBrokenWorkspaces(t *testing.T) {
 	cfg := testConfigValue()
 
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 
 	// One malformed identifier and one workspace whose token file is
 	// missing: the scheduler entrypoint must report both without panicking

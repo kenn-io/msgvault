@@ -123,7 +123,7 @@ func runAddAccountForTestContext(ctx context.Context, t *testing.T, args ...stri
 	// Start from a prepared archive so the command does not build the schema.
 	if dbPath := invocationFromContext(ctx).cfg.DatabaseDSN(); !store.IsPostgresURL(dbPath) {
 		if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
-			require.NoError(t, testutil.NewSQLiteTestStoreAt(t, dbPath).Close())
+			testutil.WriteSQLiteTestArchive(t, dbPath)
 		}
 	}
 
