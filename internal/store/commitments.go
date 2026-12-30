@@ -281,7 +281,35 @@ func (s *Store) ReserveCommitmentBudget(ctx context.Context, r peoplesweep.Commi
 	return nil
 }
 
-// SettleCommitmentBudget replaces a reservation with what the call used.
+// SettleCommitmentRunBudget records a call on the run and settles the daily
+// reservation atomically. A lost lease can finish the run before the call returns.
+func (s *Store) SettleCommitmentRunBudget(ctx context.Context, r peoplesweep.CommitmentReservation, actual peoplesweep.Usage) error {
+	// Reclaim can lock the same rows in reverse order. Retry only the database
+	// transaction on contention, never the provider call.
+	return retryBusyWriteErr(ctx, s, "settle commitment run budget", func() error {
+		return s.withTxContext(ctx, func(tx *loggedTx) error {
+			result, err := tx.ExecContext(ctx, `UPDATE person_sweep_runs SET
+			actual_requests = actual_requests + ?,
+			actual_input_tokens = actual_input_tokens + ?,
+			actual_output_tokens = actual_output_tokens + ?,
+			actual_cost_micro_usd = actual_cost_micro_usd + ?
+			WHERE id = ?`, actual.Requests, actual.InputTokens, actual.OutputTokens, actual.EstimatedCostMicroUSD, r.RunID)
+			if err != nil {
+				return fmt.Errorf("record commitment run usage: %w", err)
+			}
+			changed, err := result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("count updated commitment runs: %w", err)
+			}
+			if changed != 1 {
+				return errors.New("record commitment run usage: sweep run is missing")
+			}
+			return ledger.AdjustDailyUsage(ctx, s.coreTx(tx), r.UTCDate, r.Estimate.Negate(), actual)
+		})
+	})
+}
+
+// SettleCommitmentBudget settles the daily reservation without attributing it to a run.
 func (s *Store) SettleCommitmentBudget(ctx context.Context, utcDate string, reserved, actual peoplesweep.Usage) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		return ledger.AdjustDailyUsage(ctx, s.coreTx(tx), utcDate, reserved.Negate(), actual)

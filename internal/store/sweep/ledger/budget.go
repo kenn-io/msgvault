@@ -331,7 +331,15 @@ func ValidFailureClass(class peoplesweep.FailureClass) bool {
 func RefreshUsage(
 	ctx context.Context, tx dbcore.BoundTx, attemptID, runID string,
 ) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE person_sweep_attempts SET
+	// Commitment calls belong to the run but have no attempt. Apply only the
+	// change in this locked attempt so a later refresh keeps those charges.
+	var before, after peoplesweep.Usage
+	if err := tx.QueryRowContext(ctx, `SELECT request_count, input_tokens, output_tokens, estimated_cost_micro_usd
+		FROM person_sweep_attempts WHERE id = ?`, attemptID).Scan(&before.Requests, &before.InputTokens,
+		&before.OutputTokens, &before.EstimatedCostMicroUSD); err != nil {
+		return fmt.Errorf("load person sweep attempt usage: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `UPDATE person_sweep_attempts SET
 		request_count = COALESCE((SELECT SUM(actual_requests) FROM person_sweep_batches WHERE attempt_id = ?), 0),
 		input_tokens = COALESCE((SELECT SUM(actual_input_tokens) FROM person_sweep_batches WHERE attempt_id = ?), 0),
 		output_tokens = COALESCE((SELECT SUM(actual_output_tokens) FROM person_sweep_batches WHERE attempt_id = ?), 0),
@@ -340,8 +348,9 @@ func RefreshUsage(
 		provider_request_id = COALESCE((SELECT provider_request_id FROM person_sweep_batches
 			WHERE attempt_id = ? AND provider_request_id <> ''
 			ORDER BY batch_ordinal DESC, call_ordinal DESC LIMIT 1), '')
-		WHERE id = ?`, attemptID, attemptID, attemptID, attemptID, attemptID,
-		attemptID, attemptID); err != nil {
+		WHERE id = ? RETURNING request_count, input_tokens, output_tokens, estimated_cost_micro_usd`,
+		attemptID, attemptID, attemptID, attemptID, attemptID, attemptID, attemptID).Scan(
+		&after.Requests, &after.InputTokens, &after.OutputTokens, &after.EstimatedCostMicroUSD); err != nil {
 		return fmt.Errorf("refresh person sweep attempt usage: %w", err)
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE person_sweep_runs SET
@@ -349,11 +358,13 @@ func RefreshUsage(
 		success_count = (SELECT COUNT(*) FROM person_sweep_attempts WHERE run_id = ? AND status = 'succeeded'),
 		failure_count = (SELECT COUNT(*) FROM person_sweep_attempts WHERE run_id = ? AND status = 'failed'),
 		projected_write_count = COALESCE((SELECT SUM(projected_write_count) FROM person_sweep_attempts WHERE run_id = ?), 0),
-		actual_requests = COALESCE((SELECT SUM(request_count) FROM person_sweep_attempts WHERE run_id = ?), 0),
-		actual_input_tokens = COALESCE((SELECT SUM(input_tokens) FROM person_sweep_attempts WHERE run_id = ?), 0),
-		actual_output_tokens = COALESCE((SELECT SUM(output_tokens) FROM person_sweep_attempts WHERE run_id = ?), 0),
-		actual_cost_micro_usd = COALESCE((SELECT SUM(estimated_cost_micro_usd) FROM person_sweep_attempts WHERE run_id = ?), 0)
-		WHERE id = ?`, runID, runID, runID, runID, runID, runID, runID, runID, runID)
+		actual_requests = actual_requests + ?,
+		actual_input_tokens = actual_input_tokens + ?,
+		actual_output_tokens = actual_output_tokens + ?,
+		actual_cost_micro_usd = actual_cost_micro_usd + ?
+		WHERE id = ?`, runID, runID, runID, runID, after.Requests-before.Requests,
+		after.InputTokens-before.InputTokens, after.OutputTokens-before.OutputTokens,
+		after.EstimatedCostMicroUSD-before.EstimatedCostMicroUSD, runID)
 	if err != nil {
 		return fmt.Errorf("refresh person sweep run usage: %w", err)
 	}
