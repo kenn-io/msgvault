@@ -2326,7 +2326,14 @@ func (a *storeAPIAdapter) BuildCLICache(
 	if fullRebuild {
 		mode = buildCacheModeFull
 	}
-	if err := buildCacheSubprocessStream(ctx, mode, emit); err != nil {
+	out := &commandOutput{cancel: func() {}, emit: func(stream, data string) error {
+		if emit == nil {
+			return nil
+		}
+		return emit(api.CLICacheBuildEvent{Type: stream, Data: data})
+	}}
+	// A caller that disconnects ends ctx. A failed write alone lets the build finish.
+	if err := buildCacheSubprocessStream(ctx, mode, func(event api.CLICacheBuildEvent) error { return out.write(event.Type, event.Data) }); err != nil {
 		return err
 	}
 	if a.activateAnalyticsCache != nil {

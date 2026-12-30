@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3" // SQLite driver (database/sql)
@@ -549,6 +548,8 @@ var runScheduledBuildCacheSubprocess = func(ctx context.Context) error {
 	return buildCacheSubprocessMode(ctx, buildCacheModeScheduledAuto)
 }
 
+// buildCacheSubprocessStream reads the build's two output streams at the same
+// time, so emit must allow concurrent calls, as commandOutput does.
 func buildCacheSubprocessStream(
 	ctx context.Context,
 	mode buildCacheMode,
@@ -575,22 +576,12 @@ func buildCacheSubprocessStream(
 		return fmt.Errorf("start build-cache subprocess: %w", err)
 	}
 
-	var emitMu sync.Mutex
-	emitLocked := func(event api.CLICacheBuildEvent) error {
-		if emit == nil {
-			return nil
-		}
-		emitMu.Lock()
-		defer emitMu.Unlock()
-		return emit(event)
-	}
-
 	streamErrCh := make(chan error, 2)
 	go func() {
-		streamErrCh <- streamBuildCachePipe(stdout, cliStreamStdout, emitLocked)
+		streamErrCh <- streamBuildCachePipe(stdout, cliStreamStdout, emit)
 	}()
 	go func() {
-		streamErrCh <- streamBuildCachePipe(stderr, cliStreamStderr, emitLocked)
+		streamErrCh <- streamBuildCachePipe(stderr, cliStreamStderr, emit)
 	}()
 
 	firstStreamErr := <-streamErrCh
