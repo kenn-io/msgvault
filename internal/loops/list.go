@@ -192,9 +192,7 @@ func find(ctx context.Context, st Store, q store.LoopQuery, cache *Cache, found 
 			return result.unparsed, result.unchecked, err
 		}
 		result.unparsed += detection.Unparsed
-		if result.version != "" {
-			result.loops = append(result.loops, detection.Loops...)
-		}
+		result.loops = append(result.loops, detection.Loops...)
 		for _, loop := range detection.Loops {
 			found(loop)
 		}

@@ -14,7 +14,6 @@ type archiveVersion struct {
 	db         *sql.DB
 	conn       *sql.Conn
 	generation uint64
-	closed     bool
 }
 
 func (v *archiveVersion) reset() {
@@ -32,7 +31,6 @@ func (v *archiveVersion) reset() {
 func (v *archiveVersion) close() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.closed = true
 	v.reset()
 }
 
@@ -51,9 +49,6 @@ func (s *Store) ArchiveVersionContext(ctx context.Context) (string, error) {
 	v := &s.version
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.closed {
-		return "", sql.ErrConnDone
-	}
 	if v.conn == nil {
 		db, err := sqliteutil.OpenReadOnlyDatabase(ctx, s.sqliteFilesystemPath)
 		if err != nil {
