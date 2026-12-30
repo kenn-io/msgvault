@@ -39,23 +39,21 @@ func (rt Runtime) RepairEncoding(ctx context.Context, out, stderr io.Writer) (ru
 	}
 
 	reembedNeededIDs, err := repairEncoding(ctx, s, logger, out, stderr)
-	if err != nil {
-		if len(reembedNeededIDs) > 0 {
-			err = errors.Join(err, resetEmbeddingsAfterFailedRepair(ctx, s, reembedNeededIDs, cfg, out))
-		}
-		return err
-	}
-
-	// Reset embed_gen = NULL on repaired messages so the scan-and-fill
-	// embed worker re-embeds them with the corrected text on its next
-	// run (msgvault embeddings build / the serve daemon). This is the
-	// scan-and-fill replacement for the old re-enqueue step: clearing
-	// embed_gen makes the message read as "needs embedding" again.
-	// No-op when vector search is disabled — the column is harmless.
 	if len(reembedNeededIDs) > 0 {
-		if err := repairResetEmbeddings(ctx, s, reembedNeededIDs, cfg, out); err != nil {
-			_, _ = fmt.Fprintf(stderr, "Warning: %v\n", err)
+		// These batches have committed even when a later pass or output fails.
+		// Finish both the marker reset and watermark change after a disconnect.
+		resetCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		resetErr := repairResetEmbeddings(resetCtx, s, reembedNeededIDs, cfg, out)
+		cancel()
+		if err != nil {
+			return errors.Join(err, resetErr)
 		}
+		if resetErr != nil {
+			_, _ = fmt.Fprintf(stderr, "Warning: %v\n", resetErr)
+		}
+	}
+	if err != nil {
+		return err
 	}
 
 	if !usesAnalyticsCache {
@@ -66,20 +64,6 @@ func (rt Runtime) RepairEncoding(ctx context.Context, out, stderr io.Writer) (ru
 	}
 	_, _ = fmt.Fprintln(out, "\nAnalytics cache rebuilt.")
 	return nil
-}
-
-// repairResetAfterFailureTimeout bounds the embedding reset that runs after a
-// failed or cancelled repair, which can wait on a remote PostgreSQL server.
-const repairResetAfterFailureTimeout = time.Minute
-
-// resetEmbeddingsAfterFailedRepair marks the messages from committed repair
-// batches for re-embedding after a later batch or pass failed. It ignores the
-// caller's cancellation: those repairs are already committed, and skipping the
-// reset would leave their embeddings stale against the new text.
-func resetEmbeddingsAfterFailedRepair(ctx context.Context, s *store.Store, reembedNeededIDs []int64, cfg *config.Config, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repairResetAfterFailureTimeout)
-	defer cancel()
-	return repairResetEmbeddings(ctx, s, reembedNeededIDs, cfg, out)
 }
 
 // repairResetEmbeddings marks the repaired messages for re-embedding and lowers

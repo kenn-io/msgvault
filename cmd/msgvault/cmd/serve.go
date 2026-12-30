@@ -1305,6 +1305,7 @@ func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs, start
 		store:                  s,
 		operationGate:          operationGate,
 		embeddingsScheduler:    sched,
+		policyReady:            in.Archive.policyReady,
 		config:                 cfg,
 		options:                state.options,
 		logger:                 logger,
@@ -1710,6 +1711,7 @@ type storeAPIAdapter struct {
 	embeddingsOptimizeMu      stdsync.Mutex
 	embeddingsBuildRunning    atomic.Bool
 	embeddingsScheduler       *scheduler.Scheduler
+	policyReady               <-chan struct{}
 	store                     *store.Store
 	config                    *config.Config
 	options                   invocationOptions

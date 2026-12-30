@@ -1057,7 +1057,7 @@ func (d *PostgreSQLDialect) beginExclusive(ctx context.Context, conn *sql.Conn, 
 		return err
 	}
 	rollback := func(err error) error {
-		_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		rollbackExclusive(ctx, conn)
 		return err
 	}
 	// Disable the pool's statement timeout before the fence: waiting behind a

@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -382,7 +383,7 @@ func TestDaemonArchiveRepairDates(t *testing.T) {
 	cfg := sourceTestConfig(t)
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	a := &storeAPIAdapter{store: st, config: cfg}
-	stubLockedCache(t)
+	t.Setenv("MSGVAULT_HOME", cfg.HomeDir)
 	_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "item", "Subject", "body")
 	require.NoError(t, err)
 	epoch := time.Unix(0, 0).UTC()
@@ -404,11 +405,27 @@ func TestDaemonArchiveRepairDates(t *testing.T) {
 	err = a.RunCLICommand(t.Context(), req, func(api.CLIRunEvent) error { return refused })
 	require.ErrorIs(t, err, refused)
 	checkDate(epoch)
-	out, err = maintenanceOutput(t.Context(), a, req.Args...)
+	// A regular builder can own BuildMu while waiting on our file lock.
+	cachebuild.BuildMu.Lock()
+	defer cachebuild.BuildMu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	out, err = maintenanceOutput(ctx, a, req.Args...)
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Building analytics cache...")
 	assert.Contains(t, out, "Analytics cache rebuilt.")
 	checkDate(actual)
+	lock, err := cachebuild.CacheBuilderFileLock(cfg.AnalyticsDir())
+	require.NoError(t, err)
+	held, err := lock.TryLock()
+	require.NoError(t, err)
+	require.True(t, held)
+	require.NoError(t, lock.Unlock())
+	db, err := sql.Open("duckdb", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	var year int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT year FROM read_parquet(?, hive_partitioning=true)", filepath.Join(cfg.AnalyticsDir(), "messages", "**", "*.parquet")).Scan(&year))
+	assert.Equal(t, actual.Year(), year)
 }
 
 func TestDaemonArchiveEncodingRepair(t *testing.T) {
@@ -497,4 +514,41 @@ func TestDaemonArchivePostgresRepairsSkipAnalytics(t *testing.T) {
 	var date time.Time
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT sent_at FROM messages WHERE id=?"), id).Scan(&date))
 	assert.True(t, actual.Equal(date))
+}
+
+func TestDaemonArchiveCancelAccountCascade(t *testing.T) {
+	cfg := sourceTestConfig(t)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	st.DB().SetMaxOpenConns(1)
+	src, err := st.GetOrCreateSource("mbox", "archive@example.test")
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	conn, err := st.DB().Conn(ctx)
+	require.NoError(t, err)
+	err = conn.Raw(func(driver any) error {
+		raw, ok := sqliteutil.SQLiteConnection(driver)
+		if !ok {
+			return fmt.Errorf("unexpected driver %T", driver)
+		}
+		raw.RegisterUpdateHook(func(op int, _, table string, id int64) {
+			if op == sqlite3.SQLITE_DELETE && table == "sources" && id == src.ID {
+				cancel()
+			}
+		})
+		return nil
+	})
+	require.NoError(t, conn.Close())
+	require.NoError(t, err)
+	stubLockedCache(t)
+	a := &storeAPIAdapter{store: st, config: cfg}
+	out, err := maintenanceOutput(ctx, a, "remove-account", src.Identifier, "--yes")
+	require.ErrorIs(t, err, context.Canceled, out)
+	_, err = st.GetSourceByIDContext(t.Context(), src.ID)
+	require.NoError(t, err)
+	tx, err := st.DB().BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), "UPDATE sources SET identifier=? WHERE id=?", "updated@example.test", src.ID)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,9 +23,11 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -585,4 +588,90 @@ func TestManagedEmbedCancelledBeforeStoreOpen(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = os.Stat(cfg.DatabaseDSN())
 	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestManagedEmbeddingsStartupPolicy(t *testing.T) {
+	ctx := t.Context()
+	cfg := sourceTestConfig(t)
+	cfg.Vector.Enabled = true
+	cfg.Vector.DBPath = filepath.Join(cfg.Data.DataDir, "vectors.db")
+	cfg.Vector.Embeddings.Model = "test-model"
+	cfg.Vector.Embeddings.Dimension = 4
+	var sent atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []string `json:"input"`
+		}
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
+			return
+		}
+		for _, input := range body.Input {
+			assert.NotContains(t, input, "excluded")
+			assert.Contains(t, input, "eligible")
+			sent.Add(1)
+		}
+		assert.NoError(t, writeFakeEmbeddingResponse(w, len(body.Input), 4))
+	}))
+	t.Cleanup(provider.Close)
+	cfg.Vector.Embeddings.Endpoint = provider.URL
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	source, err := st.GetOrCreateSource("beeper", "quiet-account")
+	require.NoError(t, err)
+	room, err := st.EnsureConversation(ctx, source.ID, "quiet-room", "Quiet room")
+	require.NoError(t, err)
+	_, err = st.UpsertMessageContext(ctx, &store.Message{SourceID: source.ID, ConversationID: room, SourceMessageID: "quiet", MessageType: "beeper", Subject: sql.NullString{String: "excluded", Valid: true}})
+	require.NoError(t, err)
+	_, _, err = testutil.CreateIndexedSourceMessage(ctx, st, "archive@example.test", "other", "eligible", "eligible text")
+	require.NoError(t, err)
+	cfg.ConversationPolicy.Overrides = []conversationpolicy.Override{{SourceType: "beeper", SourceIdentifier: source.Identifier, ConversationID: "quiet-room", Tier: conversationpolicy.Full}}
+	require.NoError(t, initializeConversationPolicy(ctx, st, cfg, time.Now()))
+	cfg.ConversationPolicy.Overrides[0].Tier = conversationpolicy.Cold
+	ready := make(chan struct{})
+	a := &storeAPIAdapter{config: cfg, store: st, operationGate: api.NewSerialOperationGate(), policyReady: ready}
+	req := api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes"}}
+	require.ErrorContains(t, a.RunCLICommand(ctx, req, nil), "conversation policy")
+	require.Zero(t, sent.Load())
+	require.NoError(t, initializeConversationPolicy(ctx, st, cfg, time.Now()))
+	close(ready)
+	require.NoError(t, a.RunCLICommand(ctx, req, nil))
+	assert.Equal(t, int32(1), sent.Load())
+}
+
+func TestDaemonArchiveEncodingOutputFailure(t *testing.T) {
+	for _, report := range []string{"Repair Summary", "for re-embedding."} {
+		t.Run(report, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := sourceTestConfig(t)
+			cfg.Vector.Enabled = true
+			cfg.Vector.DBPath = filepath.Join(cfg.Data.DataDir, "vectors.db")
+			cfg.Vector.Embeddings.Dimension = 4
+			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+			_, id, err := testutil.CreateIndexedSourceMessage(ctx, st, "archive@example.test", "first", "First", "body")
+			require.NoError(t, err)
+			backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 4})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = backend.Close() })
+			gen, err := backend.CreateGeneration(ctx, "test-model", 4, cfg.Vector.GenerationFingerprint())
+			require.NoError(t, err)
+			_, err = backend.DB().ExecContext(ctx, "INSERT INTO embed_watermark (generation_id,watermark_id) VALUES (?,?)", gen, id+10)
+			require.NoError(t, err)
+			_, err = st.DB().ExecContext(ctx, "UPDATE messages SET subject=?, embed_gen=? WHERE id=?", "broken\x80", gen, id)
+			require.NoError(t, err)
+			a := &storeAPIAdapter{store: st, config: cfg}
+			closed := errors.New("output closed")
+			err = a.RunCLIRepairEncoding(ctx, func(e api.CLIRepairEncodingEvent) error {
+				if strings.Contains(e.Data, report) {
+					return closed
+				}
+				return nil
+			})
+			require.ErrorIs(t, err, closed)
+			var cleared bool
+			require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT embed_gen IS NULL FROM messages WHERE id=?", id).Scan(&cleared))
+			assert.True(t, cleared)
+			var watermark int64
+			require.NoError(t, backend.DB().QueryRowContext(ctx, "SELECT watermark_id FROM embed_watermark WHERE generation_id=?", gen).Scan(&watermark))
+			assert.Less(t, watermark, id)
+		})
+	}
 }

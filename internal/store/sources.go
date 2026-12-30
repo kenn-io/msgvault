@@ -346,7 +346,7 @@ func (s *Store) removeSourceSerialized(
 	committed := false
 	defer func() {
 		if !committed {
-			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+			rollbackExclusive(ctx, conn)
 		}
 	}()
 
@@ -1146,4 +1146,12 @@ func identityCandidateObservationMatchSQL(observationAlias string) string {
 		AND ` + observationAlias + `.normalized_value = c.normalized_value
 		AND ` + observationAlias + `.active_until IS NULL
 		AND ` + observationAlias + `.superseded_at IS NULL AND ` + FullObservationWhere(observationAlias)
+}
+
+// A canceled request must finish its manual transaction before the daemon
+// returns the connection to the archive pool.
+func rollbackExclusive(ctx context.Context, conn *sql.Conn) {
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), manualTransactionCleanupTimeout)
+	defer cancel()
+	_, _ = conn.ExecContext(rollbackCtx, "ROLLBACK")
 }
