@@ -12,5 +12,8 @@ import (
 func TestMain(m *testing.M) {
 	sqliteutil.SkipDiskSyncForTests()
 	duckdbutil.SkipExtensionSignaturesForTest()
-	os.Exit(testutil.RunWithTempHome(m, nil))
+	os.Exit(testutil.RunWithTempHome(m, func(root, _ string) error {
+		publishedArchive.root = root
+		return nil
+	}))
 }

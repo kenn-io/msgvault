@@ -311,6 +311,31 @@ func TestToolDiscoveryAppliesFreshArchiveFamilies(t *testing.T) {
 	}
 }
 
+// One HTTP handler serves every client, so a list for one request must not
+// change what later requests or the other protocol version see.
+func TestHTTPToolListsStayIndependent(t *testing.T) {
+	families := &ArchiveFamilies{}
+	handler, closeHandler := NewHTTPHandler(ServeOptions{
+		Calendar: &calendarMCPFake{}, AllowCalendarWrites: true,
+		DiscoverFamilies: func(context.Context) *ArchiveFamilies { return families },
+	}, HTTPOptions{AllowWrites: true})
+	defer closeHandler()
+	for _, present := range []bool{true, false, true} {
+		families = &ArchiveFamilies{Calendar: present}
+		recorder, response := task3Serve(handler, task3ModernRequest(t.Context(), "tools/list", "",
+			`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`))
+		task3RequireSuccess(t, recorder, response)
+		modern := task3ToolNames(t, response)
+		assert.Equal(t, present, slices.Contains(modern, "calendar_create"))
+
+		recorder, response = task5LegacyHTTPPost(t, handler, "2025-11-25", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+		task3RequireSuccess(t, recorder, response)
+		legacy := task3ToolNames(t, response)
+		assert.NotContains(t, legacy, "calendar_create", "older protocols cannot confirm a calendar write")
+		assert.Contains(t, legacy, ToolSearchTools)
+	}
+}
+
 func TestToolDiscoveryInputLimits(t *testing.T) {
 	assertions := assert.New(t)
 

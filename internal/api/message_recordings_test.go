@@ -520,7 +520,8 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 		budget time.Duration
 		server *Server
 	}{
-		{"Docbank budget", time.Second, rf.server(true)},
+		// This budget has run out before the first read.
+		{"Docbank budget", -time.Second, rf.server(true)},
 		{"request deadline", 0, deadlineServer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -529,6 +530,9 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 			require.Len(t, recordings, 2)
 			assert.Equal(t, "unavailable", recordings[0].State)
 			assert.Equal(t, "unsupported", recordings[1].State)
+			if tc.budget != 0 {
+				assert.Zero(t, rf.docbank.requestCount(), "a spent budget sends no request")
+			}
 		})
 	}
 	t.Run("concurrent reads", func(t *testing.T) {

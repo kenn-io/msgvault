@@ -3,11 +3,9 @@ package daemonanalytics
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"testing"
 	"time"
 
@@ -102,12 +100,10 @@ func TestOpenDaemonAnalyticsEngineReturnsCancellationWhenCacheBuilderIsLocked(t 
 func TestOpenDaemonAnalyticsEngineWarnsWhenDuckDBRefreshDisabled(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := cachetest.OpenAnalyticsStore(t)
+	c, s := publishedStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = false
-	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err, "build ready analytics cache")
 	staleness := cachebuild.NeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())
 	require.False(staleness.NeedsBuild, "test cache must be ready: %+v", staleness)
 	var logs bytes.Buffer
@@ -204,36 +200,14 @@ func TestOpenDaemonAnalyticsEngineAutoFallsBackWhenStartupBuildFails(t *testing.
 	assert.Contains(logs.String(), "step=build_analytics_cache")
 }
 
-// publishStaleTestCache builds a cache for the fixture archive, then adds a
-// message so the publication is usable but stale.
-func publishStaleTestCache(t *testing.T, c *config.Config, s *store.Store) {
-	t.Helper()
-	_, err := s.DB().ExecContext(t.Context(), `
-		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'user@example.com');
-		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title)
-			VALUES (1, 1, 'thread1', 'email_thread', 'Hello');
-		INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, subject, snippet)
-			VALUES (1, 1, 1, 'msg1', 'email', '2024-01-15 10:00:00', 'Hello', 'Preview');
-	`)
-	require.NoError(t, err, "insert published data")
-	_, err = cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(t, err, "publish cache")
-	_, err = s.DB().ExecContext(t.Context(), `
-		INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, subject, snippet)
-			VALUES (2, 1, 1, 'msg2', 'email', '2024-01-16 10:00:00', 'Later', 'Arrived after publication');
-	`)
-	require.NoError(t, err, "insert unpublished message")
-}
-
 func TestOpenDaemonAnalyticsEngineServesThrottledCacheWhileBuilderLocked(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := cachetest.OpenAnalyticsStore(t)
+	c, s := stalePublishedStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
 	c.Analytics.MinRebuildInterval = 6 * time.Hour
-	publishStaleTestCache(t, c, s)
 	lock, err := cachebuild.AcquireCacheBuildLock(t.Context(), c.AnalyticsDir())
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(lock.Unlock()) })
@@ -264,18 +238,12 @@ func TestOpenDaemonAnalyticsEngineServesPartialPublication(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%s", mode, interval), func(t *testing.T) {
 				require := require.New(t)
 				assert := assert.New(t)
-				c, s := cachetest.OpenAnalyticsStore(t)
+				c, s := stalePublishedStore(t)
 				startup := testStartup()
 				c.Analytics.Engine = mode
 				c.Analytics.AutoBuildCache = true
 				c.Analytics.MinRebuildInterval = interval
-				publishStaleTestCache(t, c, s)
-				state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
-				require.NoError(err)
-				state.FullRebuildRequired = true
-				stateData, err := json.Marshal(state)
-				require.NoError(err)
-				require.NoError(os.WriteFile(cachepub.CacheStatePath(c.AnalyticsDir()), stateData, 0o600))
+				editCacheState(t, c, func(state *cachepub.CacheSyncState) { state.FullRebuildRequired = true })
 
 				builds := 0
 				startup.Build = func(_ context.Context, full bool) error {
@@ -305,11 +273,10 @@ func TestOpenDaemonAnalyticsEngineServesPartialPublication(t *testing.T) {
 func TestOpenDaemonAnalyticsEngineServesUsablePublicationWhenStartupBuildFails(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := cachetest.OpenAnalyticsStore(t)
+	c, s := stalePublishedStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
-	publishStaleTestCache(t, c, s)
 	builds := 0
 	startup.Build = func(context.Context, bool) error {
 		builds++
@@ -330,11 +297,10 @@ func TestOpenDaemonAnalyticsEngineServesUsablePublicationWhenStartupBuildFails(t
 func TestOpenDaemonAnalyticsEngineDuckDBServesUsablePublicationWhenStartupBuildFails(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := cachetest.OpenAnalyticsStore(t)
+	c, s := stalePublishedStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineDuckDB
 	c.Analytics.AutoBuildCache = true
-	publishStaleTestCache(t, c, s)
 	startup.Build = func(context.Context, bool) error {
 		return errors.New("simulated build failure")
 	}
@@ -350,11 +316,10 @@ func TestOpenDaemonAnalyticsEngineDuckDBServesUsablePublicationWhenStartupBuildF
 func TestOpenDaemonAnalyticsEngineDuckDBServesStalePublicationWithoutAutoBuild(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := cachetest.OpenAnalyticsStore(t)
+	c, s := stalePublishedStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineDuckDB
 	c.Analytics.AutoBuildCache = false
-	publishStaleTestCache(t, c, s)
 
 	engine, mode, _, err := startup.Open(
 		t.Context(), c, s, IntentNone,
@@ -417,16 +382,13 @@ func TestOpenDaemonAnalyticsEngineExplicitFullBuildRunsWhenCacheIsFresh(t *testi
 	assert := assert.New(t)
 	require := require.New(t)
 
-	c, s := cachetest.OpenAnalyticsStore(t)
+	c, s := publishedStore(t)
 	startup := testStartup()
-	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
 	builds := 0
 	startup.BuildExplicit = func(_ context.Context, intent Intent) error {
 		builds++
 		assert.Equal(IntentFull, intent)
-		_, buildErr := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-		return buildErr
+		return nil
 	}
 
 	engine, mode, outcome, err := startup.Open(
@@ -487,11 +449,9 @@ func TestOpenDaemonAnalyticsEngineExplicitFullFailureDoesNotReuseOldCache(t *tes
 	assert := assert.New(t)
 	require := require.New(t)
 
-	c, s := cachetest.OpenAnalyticsStore(t)
+	c, s := publishedStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
-	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
 	startup.BuildExplicit = func(context.Context, Intent) error {
 		return errors.New("simulated full rebuild failure")
 	}
@@ -511,13 +471,10 @@ func TestOpenDaemonAnalyticsEngineExplicitFullFailureDoesNotReuseOldCache(t *tes
 func TestOpenDaemonAnalyticsEngineExplicitDuckDBOpenFailureMarksIntentFailed(t *testing.T) {
 	assert := assert.New(t)
 
-	c, s := cachetest.OpenAnalyticsStore(t)
+	c, s := publishedStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
-	startup.BuildExplicit = func(context.Context, Intent) error {
-		_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-		return err
-	}
+	startup.BuildExplicit = func(context.Context, Intent) error { return nil }
 	sentinel := errors.New("simulated DuckDB open failure")
 	oldOpen := openDaemonDuckDBEngineForRun
 	openDaemonDuckDBEngineForRun = func(context.Context, *config.Config, *store.Store) (*analytics.Engine, error) {

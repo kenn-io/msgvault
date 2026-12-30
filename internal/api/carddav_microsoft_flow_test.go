@@ -13,12 +13,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"golang.org/x/oauth2"
 )
@@ -60,10 +62,19 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	target, err := url.Parse(server.URL)
 	require.NoError(t, err)
 
+	st := testutil.NewTestStore(t)
+	// Sign-in waits at least a second before it polls, so the client side runs on
+	// a fake clock. An idle connection would keep that clock from moving.
+	server.Config.SetKeepAlivesEnabled(false)
+	synctest.Test(t, func(t *testing.T) { testMicrosoftCardDAVSignInAndSave(t, st, target) })
+}
+
+func testMicrosoftCardDAVSignInAndSave(t *testing.T, st *store.Store, target *url.URL) {
+	t.Helper()
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = t.TempDir(), t.TempDir()
 	require.NoError(t, cfg.Save())
-	controller := &CardDAVController{cfg: cfg, store: testutil.NewTestStore(t), microsoftGraphBaseURL: server.URL + "/v1.0"}
+	controller := &CardDAVController{cfg: cfg, store: st, microsoftGraphBaseURL: target.String() + "/v1.0"}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
 	t.Cleanup(func() {
 		// Cleanup runs after the test context is canceled.

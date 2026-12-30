@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1" //nolint:gosec // notmuch names messages without a usable ID by SHA-1
 	"errors"
 	"fmt"
@@ -13,10 +14,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/query/analytics"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
 )
@@ -24,10 +25,13 @@ import (
 // The owner has to see which messages a run hides, because a later gc removes
 // them for good.
 func TestMarkMissingNamesTheMessages(t *testing.T) {
-	useRealCacheRebuild(t)
+	stubMaintenanceCache(t, func(ctx context.Context, _ func(api.CLICacheBuildEvent) error) error {
+		cfg := invocationFromContext(ctx).cfg
+		_, err := cachebuild.BuildAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		return err
+	})
 	cfg := lifecycleTestConfig(t.TempDir())
 	ctx := withStoreResolverConfig(t, cfg)
-	markDaemonCLISubprocessForTest(t)
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	root := filepath.Join(t.TempDir(), "mail")
@@ -40,7 +44,7 @@ func TestMarkMissingNamesTheMessages(t *testing.T) {
 	require.NoError(t, err)
 	src, err := st.GetOrCreateSource("maildir", "alice@example.com")
 	require.NoError(t, err)
-	require.NoError(t, st.Close())
+
 	_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 	require.NoError(t, err)
 
@@ -48,7 +52,7 @@ func TestMarkMissingNamesTheMessages(t *testing.T) {
 	require.NoError(t, os.WriteFile(listing, []byte("id:n0@example.com\n"), 0o600))
 	run := func(args ...string) (string, error) {
 		var out bytes.Buffer
-		cmd := newMarkMissingCmd()
+		cmd := newMarkMissingCmd(st, "")
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
 		cmd.SetArgs(append([]string{listing, "--source-id", strconv.FormatInt(src.ID, 10)}, args...))
@@ -56,9 +60,6 @@ func TestMarkMissingNamesTheMessages(t *testing.T) {
 		return out.String(), err
 	}
 	marked := func() (n int) {
-		st, err := store.Open(cfg.DatabaseDSN())
-		require.NoError(t, err)
-		defer func() { _ = st.Close() }()
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE deleted_from_source_at IS NOT NULL`).Scan(&n))
 		return n
 	}
@@ -93,7 +94,6 @@ func TestMarkMissingNamesTheMessages(t *testing.T) {
 func TestMarkMissingNotmuchSpecialMessageIDsCLI(t *testing.T) {
 	cfg := lifecycleTestConfig(t.TempDir())
 	ctx := withStoreResolverConfig(t, cfg)
-	markDaemonCLISubprocessForTest(t)
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	root := filepath.Join(t.TempDir(), "mail")
@@ -112,14 +112,13 @@ func TestMarkMissingNotmuchSpecialMessageIDsCLI(t *testing.T) {
 	require.NoError(t, err)
 	src, err := st.GetOrCreateSource("maildir", "alice@example.com")
 	require.NoError(t, err)
-	require.NoError(t, st.Close())
 
 	longHash := fmt.Sprintf("id:notmuch-sha1-%x", sha1.Sum(append([]byte(longID), 0))) //nolint:gosec // notmuch names long IDs by SHA-1
 	listing := filepath.Join(t.TempDir(), "present.txt")
 	require.NoError(t, os.WriteFile(listing, []byte("id:café@example.com\n"+longHash+"\n"), 0o600))
 
 	var out bytes.Buffer
-	cmd := newMarkMissingCmd()
+	cmd := newMarkMissingCmd(st, "")
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
 	cmd.SetArgs([]string{listing, "--source-id", strconv.FormatInt(src.ID, 10), "--max-fraction=1", "--dry-run", "--notmuch"})

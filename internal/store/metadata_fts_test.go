@@ -17,7 +17,7 @@ import (
 // and one recipient in the metadata indexes.
 func metadataTrigramStore(t *testing.T) *Store {
 	t.Helper()
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "metadata.db"))
+	st := sqliteTestStore(t)
 	seedMetadataTrigram(t, st)
 	return st
 }

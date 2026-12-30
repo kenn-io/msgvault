@@ -339,7 +339,8 @@ func TestLoopEmojiAcknowledgementsDoNotSettleQuestions(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := reuseArchive(t, st)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			question := f.PersistEmail(storetest.EmailSpec{
 				From: scenario.questioner, To: []string{scenario.responder},
 				Body: "Can you send the contract?", SentAt: loopAgo(5 * loopDay),
@@ -473,7 +474,8 @@ func TestLoopDirectChatStopsAtSubstantiveBoundaryAcrossPages(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := reuseArchive(t, st)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			messages := make([]loopChatMessage, 0, 24)
 			for i := range 12 {
 				messages = append(messages,
@@ -689,7 +691,8 @@ func TestMergeDuplicatesKeepsTheStrongestLoopMark(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := reuseArchive(t, st)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			drop := f.PersistEmail(storetest.EmailSpec{Thread: "first", From: loopAlex, To: []string{loopOwner}, Body: "Can you send it?", SentAt: loopAgo(5 * loopDay)})
 			keep := f.PersistEmail(storetest.EmailSpec{Thread: "second", From: loopAlex, To: []string{loopOwner}, Body: "Can you send it?", SentAt: loopAgo(5 * loopDay)})
 			putLoopMark(t, f.Store, drop, tt.drop)

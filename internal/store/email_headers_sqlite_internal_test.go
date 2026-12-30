@@ -124,7 +124,7 @@ func TestEmailHeaderSQLiteWriterReservation(t *testing.T) {
 func TestEmailHeaderSQLiteFenceRejectsBeforeCallback(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "header-fence.db"))
+	st := sqliteTestStore(t)
 	source, err := st.GetOrCreateSource("apple-mail", "fence@example.test")
 	requirements.NoError(err)
 	runID, err := st.StartSync(source.ID, "import-emlx")
