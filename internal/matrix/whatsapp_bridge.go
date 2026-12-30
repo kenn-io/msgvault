@@ -127,7 +127,7 @@ type bridgeMessage struct {
 	RoomID     id.RoomID
 	PortalName string
 	Timestamp  time.Time
-	EditCount  int
+	HasEdits   bool
 }
 
 // bridgeSnapshot is the bridge state one run needs, read up front.
@@ -210,8 +210,11 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, rooms []st
 	}
 	// One WhatsApp message can span several Matrix events (parts); the first
 	// part carries the message, the native importers store one row per ID.
+	// edit_count only counts edits sent from Matrix. The bridge lists the ones
+	// that came from WhatsApp in metadata.edits.
 	if err := b.each(ctx, `
-		SELECT m.id, m.mxid, m.room_id, m.room_receiver, m.timestamp, m.edit_count,
+		SELECT m.id, m.mxid, m.room_id, m.room_receiver, m.timestamp,
+		       m.edit_count > 0 OR COALESCE(json_array_length(m.metadata, '$.edits'), 0) > 0,
 		       COALESCE(p.mxid, ''), p.name
 		FROM message m
 		JOIN portal p ON p.bridge_id = m.bridge_id AND p.id = m.room_id AND p.receiver = m.room_receiver
@@ -222,8 +225,8 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, rooms []st
 		ORDER BY m.timestamp, m.rowid`, roomArgs, func(rows *sql.Rows) error {
 		var rawID, mxid, chat, receiver, roomID, portalName string
 		var ts int64
-		var edits int
-		if err := rows.Scan(&rawID, &mxid, &chat, &receiver, &ts, &edits, &roomID, &portalName); err != nil {
+		var hasEdits bool
+		if err := rows.Scan(&rawID, &mxid, &chat, &receiver, &ts, &hasEdits, &roomID, &portalName); err != nil {
 			return err
 		}
 		sender, waID, ok := splitBridgeMessageID(rawID)
@@ -241,7 +244,7 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, rooms []st
 		snap.messages = append(snap.messages, bridgeMessage{
 			RawID: rawID, WAID: waID, ChatJID: chat, SenderJID: sender, Receiver: receiver,
 			EventID: id.EventID(mxid), RoomID: id.RoomID(roomID), PortalName: portalName,
-			Timestamp: time.Unix(0, ts).UTC(), EditCount: edits,
+			Timestamp: time.Unix(0, ts).UTC(), HasEdits: hasEdits,
 		})
 		return nil
 	}); err != nil {
@@ -714,7 +717,8 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	content := evt.Content.AsMessage()
 	body := messageBody(content)
 	var edit *event.Event
-	if msg.EditCount > 0 {
+	edited := false
+	if msg.HasEdits {
 		previousErrors := imp.sum.ErrorsCount
 		edit, err = imp.latestEdit(ctx, evt)
 		if errors.Is(err, mautrix.MNotFound) || errors.Is(err, mautrix.MForbidden) {
@@ -728,7 +732,10 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 			return nil
 		}
 		if edit != nil {
+			original := body
 			body = editedBody(evt, edit.Content.AsMessage().NewContent)
+			// WhatsApp sends the HD copy of a photo or video as an edit.
+			edited = body != original || (content.MsgType != event.MsgImage && content.MsgType != event.MsgVideo)
 		}
 	}
 	if strings.TrimSpace(body) == "" {
@@ -771,7 +778,7 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	bodyText := sql.NullString{String: body, Valid: true}
 	data := &store.MessagePersistData{
 		Message: &message, BodyText: bodyText, RawMIME: raw, RawFormat: whatsAppBridgeRawFormat,
-		PreserveLabels: true, Edited: edit != nil,
+		PreserveLabels: true, Edited: edited,
 		IndexStoredFTS: true,
 	}
 	writeExtras, err := imp.prepareExtras(ctx, msg, convID, evt, edit)
@@ -905,6 +912,10 @@ func (imp *whatsAppBridgeImporter) latestEdit(ctx context.Context, evt *event.Ev
 			}
 			content := candidate.Content.AsMessage()
 			if content.NewContent == nil || content.RelatesTo.GetReplaceID() != evt.ID || !validReplacement(evt, candidate) {
+				continue
+			}
+			if content.NewContent.MsgType == event.MsgNotice && evt.Content.AsMessage().MsgType.IsMedia() {
+				// The bridge failed to fetch the HD copy and says so in a notice.
 				continue
 			}
 			if latest == nil || candidate.Timestamp > latest.Timestamp ||
