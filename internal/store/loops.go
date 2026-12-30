@@ -812,8 +812,9 @@ func (s *Store) putLoopDecision(ctx context.Context, d LoopDecision, questions [
 }
 
 // copyLoopDecisionTx copies reply-loop and promise decisions to a confirmed
-// duplicate survivor. Hidden messages retain their own decisions so undo can
-// restore them.
+// duplicate survivor, and the promises themselves when it has the same text and
+// was not read yet. Hidden messages retain their own rows so undo can restore
+// them.
 func (s *Store) copyLoopDecisionTx(ctx context.Context, tx *loggedTx, from, into int64) error {
 	if from == into {
 		return nil
@@ -828,7 +829,13 @@ func (s *Store) copyLoopDecisionTx(ctx context.Context, tx *loggedTx, from, into
 			return err
 		}
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, `INSERT INTO message_commitments(message_id,promises)
+  SELECT kept.message_id,mc.promises FROM message_commitments mc
+  JOIN message_bodies dropped ON dropped.message_id = mc.message_id
+  JOIN message_bodies kept ON kept.message_id = ? AND kept.body_text = dropped.body_text
+  WHERE mc.message_id = ?
+  ON CONFLICT (message_id) DO NOTHING`, into, from)
+	return err
 }
 
 // LoopMessageEvidence retains classification facts, never message text.

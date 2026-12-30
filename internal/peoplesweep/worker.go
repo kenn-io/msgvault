@@ -554,8 +554,10 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	}
 	// A request for one person's brief asks for nothing else. Losing a lease or
 	// one person's failure says nothing about messages still to be read.
+	unusable := false
 	if ctx.Err() == nil && !w.forcedSinglePersonBrief(request) {
-		usage, err := w.readCommitments(ctx, runID, request.PersonID, profile, now)
+		var usage Usage
+		usage, unusable, err = w.readCommitments(ctx, runID, request.PersonID, profile, now)
 		firstErr = errors.Join(firstErr, err)
 		if result.Usage, err = result.Usage.Add(usage); err != nil {
 			firstErr = errors.Join(firstErr, err)
@@ -564,7 +566,7 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	status := RunSucceeded
 	if firstErr != nil && result.PeopleSucceeded == 0 {
 		status = RunFailed
-	} else if firstErr != nil || (deferred > 0 && result.PeopleSucceeded > 0) ||
+	} else if firstErr != nil || unusable || (deferred > 0 && result.PeopleSucceeded > 0) ||
 		result.PeopleSucceeded+deferred != result.PeopleAttempted {
 		status = RunPartial
 	}

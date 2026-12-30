@@ -63,23 +63,27 @@ type commitmentPass struct {
 	usage   Usage
 	person  Usage
 	invalid int
+	// unusable is set when provider output that could not be used leaves
+	// messages unread.
+	unusable bool
 }
 
 // readCommitments looks for messages no sweep has read, person by person. It
 // keeps no position: a message that becomes eligible later, for any reason, is
-// simply still unread on the next run.
-func (w *Worker) readCommitments(ctx context.Context, runID string, personID int64, profile ProviderProfile, now time.Time) (Usage, error) {
+// simply still unread on the next run. It reports unusable when provider output
+// it could not use left messages unread.
+func (w *Worker) readCommitments(ctx context.Context, runID string, personID int64, profile ProviderProfile, now time.Time) (usage Usage, unusable bool, err error) {
 	if w.Commitments == nil || !w.Config.Commitments.Enabled || !profile.AllowSensitive ||
 		!slices.Contains(profile.AllowedSources, SourceConversationText) {
-		return Usage{}, nil
+		return Usage{}, false, nil
 	}
 	active, err := w.Commitments.HasActivePersonCommitmentConsent(ctx, profile.Fingerprint)
 	if err != nil || !active {
-		return Usage{}, err
+		return Usage{}, false, err
 	}
 	unread, err := w.Commitments.UnreadCommitments(ctx, now.Add(-w.Config.Commitments.Window))
 	if err != nil {
-		return Usage{}, err
+		return Usage{}, false, err
 	}
 	var people []int64
 	for _, id := range slices.Sorted(maps.Keys(unread)) {
@@ -99,13 +103,13 @@ func (w *Worker) readCommitments(ctx context.Context, runID string, personID int
 		}
 		if errors.Is(err, ErrBudgetExceeded) {
 			// The rest stays unread for the next run.
-			return pass.usage, nil
+			return pass.usage, pass.unusable, nil
 		}
 		if err != nil {
-			return pass.usage, fmt.Errorf("read promises for person %d: %w", id, err)
+			return pass.usage, pass.unusable, fmt.Errorf("read promises for person %d: %w", id, err)
 		}
 	}
-	return pass.usage, nil
+	return pass.usage, pass.unusable, nil
 }
 
 // readPerson goes through one person's unread messages once. A message whose
@@ -126,6 +130,7 @@ func (p *commitmentPass) readPerson(ctx context.Context, personID int64, ids []i
 		// Unusable output is retried in halves, widest first. However few calls
 		// the budget allows, one awkward message then still lets most of the
 		// others through each night.
+		split := false
 		for queue := [][]CommitmentSource{sources}; len(queue) > 0; queue = queue[1:] {
 			batch := queue[0]
 			if len(batch) == 0 {
@@ -133,10 +138,17 @@ func (p *commitmentPass) readPerson(ctx context.Context, personID int64, ids []i
 			}
 			usable, err := p.readBatch(ctx, personID, batch)
 			if err != nil {
+				p.unusable = p.unusable || split
 				return err
 			}
-			if half := len(batch) / 2; !usable && half > 0 {
+			if usable {
+				continue
+			}
+			split = true
+			if half := len(batch) / 2; half > 0 {
 				queue = append(queue, batch[:half], batch[half:])
+			} else {
+				p.unusable = true
 			}
 		}
 	}

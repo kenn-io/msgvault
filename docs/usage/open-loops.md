@@ -247,6 +247,10 @@ history are left out. As with reply loops, a sender's address is taken at face
 value, so a forged one can show a promise that person never made.
 
 - Every promise shows the exact words and links to its message.
+- Forwarded messages in Telegram hold someone else's words, so they never count.
+- If msgvault can't use the provider's answer, the message stays unread, the
+  sweep shows as `partial` in `msgvault person provider history`, and the next
+  sweep tries again.
 - One message is one entry. `msgvault loops done c4530` marks every promise in
   message 4530 done; `snooze` and `reopen` work the same way.
 - The choice belongs to the message, so it stays when you merge or split people

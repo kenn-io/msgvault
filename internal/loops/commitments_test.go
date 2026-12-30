@@ -429,6 +429,15 @@ func TestSweepIsolatesAMessageTheProviderCannotRead(t *testing.T) {
 
 	s.model.broken = ""
 	assert.Equal([]int64{bad}, s.run(), "it is tried again on the next run")
+
+	runs := map[peoplesweep.RunStatus]int{}
+	for _, status := range []peoplesweep.RunStatus{peoplesweep.RunPartial, peoplesweep.RunSucceeded} {
+		var count int
+		require.NoError(t, s.f.Store.DB().QueryRowContext(t.Context(), s.f.Store.Rebind(
+			`SELECT COUNT(*) FROM person_sweep_runs WHERE status = ?`), status).Scan(&count))
+		runs[status] = count
+	}
+	assert.Equal(map[peoplesweep.RunStatus]int{peoplesweep.RunPartial: 4, peoplesweep.RunSucceeded: 1}, runs)
 }
 
 func TestSweepStopsWhenAProviderNeverReturnsUsableOutput(t *testing.T) {
@@ -492,11 +501,18 @@ func TestDuplicateMessagesShareTheirDecision(t *testing.T) {
 	mail := func(thread string) int64 {
 		return s.f.PersistEmail(storetest.EmailSpec{Thread: thread, From: alex, To: []string{me}, Body: "I'll call you.", SentAt: ago(day)})
 	}
-	drop, keep := mail("first"), mail("second")
+	drop := mail("first")
 	s.run()
+	keep := mail("second")
+	other := mail("third")
+	_, err := s.f.Store.MergeDuplicates(t.Context(), keep, []int64{drop}, "unread")
+	require.NoError(err)
+	assert.Equal([]int64{keep}, s.listed(person), "the kept copy has the same text, so it needs no new reading")
+	assert.Equal([]int64{other}, s.run())
+	drop, keep = keep, other
 	assert.Equal([]int64{drop, keep}, s.listed(person))
 	require.NoError(loops.DecideCommitment(t.Context(), s.f.Store, drop, store.LoopStateDone, nil, now))
-	_, err := s.f.Store.MergeDuplicates(t.Context(), keep, []int64{drop}, "batch")
+	_, err = s.f.Store.MergeDuplicates(t.Context(), keep, []int64{drop}, "batch")
 	require.NoError(err)
 	assert.Empty(s.listed(person))
 }

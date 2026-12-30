@@ -53,7 +53,8 @@ func ParseCommitmentID(value string) (int64, error) {
 // rules that open a reply loop. Choosing what a sweep reads and listing what it
 // found both call it, so identity links are always the current ones.
 func commitmentParties(m store.CommitmentMessage) (direction string, other store.LoopParticipant, ok bool) {
-	if m.GroupChat {
+	// A forwarded message holds someone else's words, so it promises nothing.
+	if m.GroupChat || m.Forwarded {
 		return "", store.LoopParticipant{}, false
 	}
 	w := walker{email: m.ConversationType == "email_thread"}
