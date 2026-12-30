@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/meetingidentity"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const (
@@ -712,7 +713,7 @@ func (imp *Importer) archivedState(ctx context.Context, sourceID int64, id strin
 		}
 	}
 	raw, err := imp.store.GetMessageRawContext(ctx, messageID)
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrInvalidMessageRaw) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, rawmessage.ErrInvalid) {
 		return archived, nil
 	}
 	if err != nil {

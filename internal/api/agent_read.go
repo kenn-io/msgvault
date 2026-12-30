@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
@@ -320,7 +321,7 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 	if requested == nil {
 		requested = allowed
 	}
-	requested = normalizeSourceIDs(requested)
+	requested = queryapi.NormalizeSourceIDs(requested)
 	for _, id := range requested {
 		if !slices.Contains(allowed, id) {
 			return agentReadDenied(permission)

@@ -10,15 +10,15 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 const calendarEventDeletedStatus = "deleted"
 
 type calendarEventsClient interface {
-	ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (store.CalendarOccurrencePage, error)
+	ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (calendarwindow.CalendarOccurrencePage, error)
 }
 type calendarEventsOpen func(context.Context) (calendarEventsClient, func(), error)
 
@@ -74,7 +74,7 @@ func newCalendarEventsCommand(open calendarEventsOpen) *cobra.Command {
 		if err != nil {
 			var apiError *daemonclient.APIError
 			if errors.As(err, &apiError) && apiError.Code == "query_too_broad" {
-				return fmt.Errorf("%w%s", store.ErrQueryTooBroad, strings.TrimPrefix(apiError.Message, store.ErrQueryTooBroad.Error()))
+				return fmt.Errorf("%w%s", calendarwindow.ErrQueryTooBroad, strings.TrimPrefix(apiError.Message, calendarwindow.ErrQueryTooBroad.Error()))
 			}
 			return err
 		}
@@ -112,7 +112,7 @@ func newCalendarEventsCommand(open calendarEventsOpen) *cobra.Command {
 	return command
 }
 
-func writeCalendarExpansionWarnings(out io.Writer, events []store.CalendarUnexpandable) error {
+func writeCalendarExpansionWarnings(out io.Writer, events []calendarwindow.CalendarUnexpandable) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -160,7 +160,7 @@ func parseCalendarEventsBound(value string) (time.Time, error) {
 	return boundary.In(time.FixedZone("", int(parsed.Sub(boundary)/time.Second))), nil
 }
 
-func calendarOccurrenceStatus(o store.CalendarOccurrence) string {
+func calendarOccurrenceStatus(o calendarwindow.CalendarOccurrence) string {
 	if o.DeletedFromSource {
 		return calendarEventDeletedStatus
 	}

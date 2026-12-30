@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-27"
+last_edited: "2026-12-29"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -915,8 +915,13 @@ msgvault policy set 1 example-room cold
 msgvault policy reset 1 example-room
 ```
 
-If you merge two accounts, or an Outlook file import joins two mail threads, the
-result is `cold` if one of the two was set to `cold`.
+If you merge two accounts, an Outlook file import joins two mail threads, or
+an import moves messages to a new chat ID, the result stays `cold` if the
+previous conversation was set to `cold`. The same applies when you merge chats
+in Beeper or split a merged chat. Each Beeper account keeps its own part of a
+merged chat, so a `cold` Signal chat does not make the WhatsApp messages `cold`.
+To include the new chat, set it to `full`. In Beeper, do this after msgvault has
+synced the merge or split. A `full` that you set earlier does not stop it.
 
 `list` prints JSON with source IDs, provider room IDs, roster status, effective
 tiers and selected overrides. Use its source ID and provider ID with `set` or
@@ -1545,7 +1550,17 @@ synced archives. Restart the daemon for `[analytics]` changes to take effect.
 These settings control aggregate views (Senders, Domains, Labels, and Time) on
 SQLite and are ignored when `[data].database_url` points at PostgreSQL, because
 a PostgreSQL backend always uses live SQL for those views and `build-cache`
-refuses to run against it. In `auto` mode on SQLite, **Messages** serves live
+refuses to run against it.
+
+On SQLite, open or reload **Messages** without filters or a search, newest
+first, to see newly saved email before the cache updates. If more than 500
+emails have arrived since the last build, the whole batch waits for the next
+build. The batch also waits if it includes an email you purged and synced
+again while its old copy was still in the cache. Email dated earlier than the
+first page also waits. To select new email for bulk actions, reload after the
+cache updates.
+
+In `auto` mode on SQLite without a usable cache, **Messages** serves live
 archive rows while the cache rebuilds and after a failed build, showing a
 recovery notice if a build fails. Grouping, person filters, semantic search,
 per-row exact-match counts, bulk actions, **Files**, **People/domains**, and
@@ -1576,11 +1591,32 @@ tells you to upgrade the daemon. The same rule applies to the daemon named by
 
 | Key | Default | Description |
 |---|---|---|
-| `url` | — | Remote API base URL (e.g. `http://nas-ip:8080`) |
+| `url` | — | Remote API base URL, such as `https://mail.example.test` |
 | `api_key` | — | API key used by remote commands |
 | `api_key_file` | — | Owner-only file holding the remote API key |
 | `api_key_env` | — | Name of an environment variable holding the remote API key |
-| `allow_insecure` | `false` | Allow HTTP remote connections |
+| `credential_provider` | — | Trusted executable and arguments for a [renewable API token](guides/credential-providers.md#supply-a-remote-api-token). Excludes all three API key settings. |
+| `certificate` | — | One or more PEM-encoded X.509 certificates to trust for this HTTPS origin |
+| `allow_insecure` | `false` | Allow HTTP remote connections without a certificate pin |
+
+Use [`msgvault remote configure`](cli-reference.md#remote) to replace the
+default remote from JSON. You can also set `certificate` in a multiline
+TOML string. Include the complete `BEGIN CERTIFICATE` and `END CERTIFICATE`
+lines. Private keys, other PEM block types and extra text are rejected.
+
+With `certificate` set, msgvault trusts only the listed certificates for
+that origin. You can pin a self-signed server certificate or trust a CA
+that signs server certificates. TLS 1.2 or newer is required. The server
+certificate must cover the URL's hostname or IP address in its subject
+alternative names. A loopback URL such as `https://127.0.0.1:8443` needs
+an IP entry for `127.0.0.1`. To rotate a pin, include both certificates
+during the change, then remove the old one. Omit `certificate` to use
+system roots.
+
+The client refuses redirects. With a pin or a non-delegated helper,
+`MSGVAULT_REMOTE_URL` cannot switch the saved origin. Select a named
+remote for a different server. A helper takes precedence over runtime
+API key variables and never falls back to them.
 
 Commands that use `[remote]` include `search` (FTS mode), `query`,
 `show-message`, `stats`, `list-accounts`, `list-senders`, `list-domains`,
@@ -1623,10 +1659,13 @@ fails the command.
 
 #### Credential helper
 
-A hosted archive can issue short-lived bearer tokens instead of a static API
-key. Set `credential_provider` to a trusted local helper (as an executable and
-arguments) and describe the approved access in a `delegation` table. The
-hosting service's setup tool usually writes both blocks for you:
+Without a `delegation` table, the [remote token helper](guides/credential-providers.md#supply-a-remote-api-token)
+can supply credentials for all remote commands. The server determines what
+the token can do.
+
+For a hosted archive that grants scoped read access, set both
+`credential_provider` and `delegation`. The hosting service's setup tool
+usually writes both blocks for you.
 
 ```toml
 [remotes.hosted]
@@ -2992,7 +3031,7 @@ workflow, see [Vector Search](/docs/usage/vector-search/).
 
 | Key | Default | Description |
 |---|---|---|
-| `enabled` | `false` | Turn on vector and hybrid search. When `false`, `mode=vector` and `mode=hybrid` return `vector_not_enabled`. |
+| `enabled` | `false` | Turn on vector and hybrid search. When explicitly set to `false`, `mode=vector` and `mode=hybrid` return `vector_not_enabled` and msgvault does not auto-enable a shared embedding server or shared built-in choice at startup. |
 | `backend` | `sqlite-vec` | Backend marker. Supported values are `sqlite-vec` and `pgvector`; the concrete backend is selected from `[data].database_url`. |
 | `db_path` | `<data_dir>/vectors.db` | SQLite vector database path. Ignored by the PostgreSQL pgvector backend. |
 | `skip_extension_create` | `false` | PostgreSQL only. Skip `CREATE EXTENSION IF NOT EXISTS vector` when pgvector is already installed by an administrator. |
@@ -3002,13 +3041,14 @@ workflow, see [Vector Search](/docs/usage/vector-search/).
 Text embeddings use either a configured endpoint or the shared local
 `kennembed` server. To install the local server and download missing files
 without a prompt, run `msgvault setup providers --local-embeddings`. When msgvault
-has no text embedding provider of its own configured on a SQLite archive, it
-also follows a shared embedding server recorded for msgvault by another app:
-msgvault enables it on next start, rebuilds the message index when that server
-or its model changes, and displays the server in **Settings**. A configured
-provider takes precedence. Local requests ignore saved and environment API
-keys. Local and self-hosted endpoints keep text on your machine or network,
-whereas hosted endpoints receive the text being embedded.
+has no text embedding provider of its own configured on a SQLite archive and
+`[vector] enabled` is unset, it also follows a shared embedding server recorded
+for msgvault by another app: msgvault enables it on next start, rebuilds the
+message index when that server or its model changes, and displays the server in
+**Settings**. A configured provider or an explicit `[vector] enabled = false`
+takes precedence. Local requests ignore saved and environment API keys. Local
+and self-hosted endpoints keep text on your machine or network, whereas hosted
+endpoints receive the text being embedded.
 
 | Key | Default | Description |
 |---|---|---|

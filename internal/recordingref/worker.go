@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -97,7 +98,7 @@ func (w *Worker) readMessage(ctx context.Context, id int64) (store.RecordingMess
 		return m, exists, err
 	}
 	raw, err := w.st.GetMessageRawContext(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrInvalidMessageRaw) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, rawmessage.ErrInvalid) {
 		return m, exists, nil
 	}
 	if err != nil {

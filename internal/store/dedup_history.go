@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 // DuplicateMergePreservesHistoryContext checks content that deduplication does
@@ -101,7 +102,7 @@ func duplicateMergeHistory(ctx context.Context, q contextStatementQuerier, survi
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
-		if errors.Is(err, ErrInvalidMessageRaw) {
+		if errors.Is(err, rawmessage.ErrInvalid) {
 			return false, nil // Unreadable MIME cannot prove preservation.
 		}
 		if err != nil {
@@ -119,7 +120,7 @@ func duplicateMergeHistory(ctx context.Context, q contextStatementQuerier, survi
 					break
 				}
 			}
-			if errors.Is(err, ErrInvalidMessageRaw) {
+			if errors.Is(err, rawmessage.ErrInvalid) {
 				return false, nil
 			}
 			if err != nil {
@@ -167,13 +168,13 @@ func duplicateMIMEAttachments(ctx context.Context, q contextStatementQuerier, me
 	if format != "mime" {
 		return map[duplicateMIMEAttachment]int{}, nil
 	}
-	raw, err := decodeMessageRaw(compressed, compression)
+	raw, err := rawmessage.Decode(compressed, compression)
 	if err != nil {
 		return nil, err
 	}
 	parsed, err := msgmime.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%w: parse duplicate %d MIME: %w", ErrInvalidMessageRaw, messageID, err)
+		return nil, fmt.Errorf("%w: parse duplicate %d MIME: %w", rawmessage.ErrInvalid, messageID, err)
 	}
 	counts := make(map[duplicateMIMEAttachment]int)
 	for _, part := range parsed.Attachments {

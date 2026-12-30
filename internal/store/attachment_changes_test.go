@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -79,7 +80,7 @@ func TestAttachmentChangeJournalCapturesOnlyRelevantCommittedMutations(t *testin
 func TestAttachmentChangeJournalCapturesSourceMergeOwnershipChange(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
+	f := mediafixture.NewBeeperMedia(t)
 
 	conversationIdentity := "!media-merge:beeper.local"
 	historicalConversation, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, conversationIdentity, "Thread")

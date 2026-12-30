@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
@@ -67,7 +68,7 @@ func TestAnalyticsEngineSwapUpdatesHealthAndHandlers(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?view_type=senders", nil))
 	require.Equal(http.StatusOK, rec.Code, rec.Body.String())
-	var body AggregateResponse
+	var body queryapi.AggregateResponse
 	require.NoError(json.Unmarshal(rec.Body.Bytes(), &body))
 	require.Len(body.Rows, 1)
 	assert.Equal("new", body.Rows[0].Key)
@@ -135,7 +136,7 @@ func TestAnalyticsEngineSwapDoesNotBlockHealthWhileRequestRuns(t *testing.T) {
 	close(oldEngine.release)
 	oldResponse := <-aggregateDone
 	require.Equal(http.StatusOK, oldResponse.Code, oldResponse.Body.String())
-	var oldBody AggregateResponse
+	var oldBody queryapi.AggregateResponse
 	require.NoError(json.Unmarshal(oldResponse.Body.Bytes(), &oldBody))
 	require.Len(oldBody.Rows, 1)
 	assert.Equal("old", oldBody.Rows[0].Key,

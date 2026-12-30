@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 )
 
 // TestHelperProcess is a cross-platform subprocess used by the classify tests.
@@ -231,7 +232,7 @@ func TestDaemonCLIChildEnvStripsUnforwardedRemoteDeleteConsent(t *testing.T) {
 		"PATH=/usr/bin",
 		"msgvault_enable_remote_delete=1",
 		"MsgVault_Enable_Remote_Delete=true",
-		remoteDeleteEnvVar + "=1",
+		deletioncmd.RemoteDeleteEnvVar + "=1",
 	}
 	tests := []struct {
 		name  string
@@ -241,7 +242,7 @@ func TestDaemonCLIChildEnvStripsUnforwardedRemoteDeleteConsent(t *testing.T) {
 		{name: "no consent"},
 		{name: "lowercase extra ignored", extra: map[string]string{"msgvault_enable_remote_delete": "1"}},
 		{name: "mixed case extra ignored", extra: map[string]string{"MsgVault_Enable_Remote_Delete": "1"}},
-		{name: "canonical consent", extra: map[string]string{remoteDeleteEnvVar: "1"}, want: []string{remoteDeleteEnvVar + "=1"}},
+		{name: "canonical consent", extra: map[string]string{deletioncmd.RemoteDeleteEnvVar: "1"}, want: []string{deletioncmd.RemoteDeleteEnvVar + "=1"}},
 	}
 
 	for _, tt := range tests {
@@ -250,7 +251,7 @@ func TestDaemonCLIChildEnvStripsUnforwardedRemoteDeleteConsent(t *testing.T) {
 			var equivalents []string
 			for _, entry := range got {
 				key, ok := splitEnvEntry(entry)
-				if ok && strings.EqualFold(key, remoteDeleteEnvVar) {
+				if ok && strings.EqualFold(key, deletioncmd.RemoteDeleteEnvVar) {
 					equivalents = append(equivalents, entry)
 				}
 			}

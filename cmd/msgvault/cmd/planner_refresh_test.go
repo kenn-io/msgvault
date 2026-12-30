@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
@@ -48,7 +48,7 @@ func TestRunChildReloadsPlannerStatistics(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
 			// Keep the fixture above the sample limit so a sampled ANALYZE in
 			// this process could not reproduce the child's full statistics.
-			t.Cleanup(store.OverrideSampledAnalysisLimitForTest(50))
+			t.Cleanup(sqliteplanner.OverrideSampledAnalysisLimitForTest(50))
 			path := filepath.Join(t.TempDir(), "archive.db")
 			s := testutil.NewSQLiteTestStoreAt(t, path)
 			s.DB().SetMaxOpenConns(2)

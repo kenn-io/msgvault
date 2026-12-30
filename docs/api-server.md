@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-25"
+last_edited: "2026-12-29"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -242,7 +242,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **7.0.0**.
+it is separate from the binary release version. The current schema is **7.1.0**.
+
+Schema 7.1.0 answers `message_hidden` for the ID of a message that deduplication hid, so clients do not try that number as a provider ID.
 
 Schema 7.0.0 extends visual upload consent to photos in email bodies.
 Sending `{"consent":true}` on `POST /api/v1/multimodal/build` now covers them as well as attachments.
@@ -2292,6 +2294,8 @@ this feed invalidates them.
 
 Full message details including body and attachment metadata.
 
+Direct reads of a message, attachment, or inline part hidden by [deduplication](usage/deduplication.md) return `404`. An attachment stays available while any visible message uses it. For a hidden numeric `id`, the `GET /api/v1/cli/message` routes return `404` with code `message_hidden` and never try it as a provider message ID. An agent token that cannot read the hidden message is not told it exists.
+
 **Response:**
 
 ```json
@@ -3701,8 +3705,16 @@ the job holding the gate, such as `activity-projection` or `attachment-pack`.
 
 ### Messages during cache rebuilds
 
-In auto mode on SQLite, `POST /api/v1/explore` serves live archive rows while
-the analytical cache rebuilds and after a failed build. Date, source, account,
+On SQLite with a usable cache, the first page of `POST /api/v1/explore` can
+include newly saved email when sorted newest first without filters or search.
+Rows marked `not_in_cache: true` can be opened but don't count toward
+`total_count` or bulk selections. If more dated emails have arrived than the
+page limit (500 in the browser), the entire batch waits for the next cache
+build. The same applies if any new row has a key already in the cache, even on
+a later page. Email that sorts beyond the first page also waits.
+
+In auto mode on SQLite without a usable cache, `POST /api/v1/explore` serves
+live archive rows while the cache rebuilds and after a failed build. Date, source, account,
 identity, domain, mailing-list, kind, and full-text filters stay available, and
 responses include a warning about operations that need the cache along with
 recovery instructions after a failed build. An archive with no messages gets
@@ -4403,6 +4415,18 @@ msgvault commands that use this `config.toml` find the key themselves. The Web
 UI asks for it when you sign in, and your own scripts must
 [send it](#authentication).
 
+### CLI commands through a proxy
+
+Run [subset exports](cli-reference.md#create-subset) and
+[Inline setup with a custom executable](cli-reference.md#add-inline) directly
+on the daemon host. Both choose paths on that computer. Inline setup with
+the default executable still works through a proxy.
+
+`POST /api/v1/cli/run` returns HTTP 403 for these path choices when it sees
+`Forwarded`, `X-Forwarded-*`, `Via` or `X-Real-IP`, even with a valid API key.
+This check applies regardless of `trusted_proxies`. A proxy that sends none
+of these headers is indistinguishable from a direct connection.
+
 ### Restricted agent reads
 
 Agent requests authenticate with `X-Msgvault-Agent-Token` instead of the owner
@@ -4520,14 +4544,31 @@ packs. To add them, run `msgvault setup providers --local-embeddings` while no
 local embedding server is running; it shows the download size and proceeds without asking.
 Poll `GET` for completion; setup continues after the HTTP
 connection closes. If a saved, enabled provider failed at startup, `POST`
-retries the current saved settings and key. A disabled custom provider stays
-off; Turn on activates a disabled built-in provider and downloads its model when
-needed. If a provider is already running,
+retries the current saved settings and key. If the saved provider is off,
+`POST` turns it back on, including Ollama, a hosted provider, or your own
+server, and resumes an unfinished index for the same model and settings. It
+downloads a missing model only for the built-in provider. If a provider is already running,
 the setup retry uses its running settings; changes waiting for a restart stay
 pending. Document and people consent stay separate from message activation.
 
-Both routes require owner access. `POST` returns `202` for a new or
-already-running setup, or `503 unavailable` when setup cannot be admitted.
+Call `DELETE /api/v1/embeddings/local` with no body to turn off search by
+meaning without a restart. It stops a running setup, scheduled indexing, and
+`msgvault embeddings build`, then saves `[vector] enabled = false` so search
+stays off after a restart. The provider settings and the index stay saved for
+the next `POST`. While search is off, `mode=auto` returns full-text results with
+`fallback_reason` set to `vector_not_enabled`, and message searches with
+`mode=vector` or `mode=hybrid` and semantic person search return
+`503 vector_not_enabled`. Photo search keeps
+its own setting. If built-in photo search is on, `DELETE` also saves
+`enabled = true` and `provider = "builtin"` under `[vector.multimodal]` where
+they're missing, because photos are on by default only while search by meaning is.
+
+All three routes require owner access. `POST` returns `202` for a new or
+already-running setup, or `503 unavailable` when setup cannot be admitted,
+including while a `DELETE` is in progress. `DELETE` returns `204 No Content` on success,
+or `503 unavailable` when another `DELETE` is in progress, the
+settings cannot be saved, or local setup is unavailable. If the save fails,
+search stays on, but a setup it already stopped does not resume.
 `GET` returns `503 unavailable` when inspection fails or local setup is
 unavailable. Failures after admission appear in the polled `error` field. For
 index coverage and throughput, use

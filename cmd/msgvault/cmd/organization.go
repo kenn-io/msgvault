@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/profilecmd"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -64,7 +66,7 @@ var organizationListCmd = &cobra.Command{Use: cmdUseList, Short: "List curated o
 		if org.RetiredAt != nil {
 			status = "retired"
 		}
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%d\n", org.ID, org.Name, org.Kind, cliString(org.PrimaryDomain), status, org.Revision)
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%d\n", org.ID, org.Name, org.Kind, clioutput.StringOrDash(org.PrimaryDomain), status, org.Revision)
 	}
 	return w.Flush()
 }}
@@ -100,7 +102,7 @@ var organizationCreateCmd = &cobra.Command{Use: "create <name>", Short: "Create 
 }}
 
 var organizationShowCmd = &cobra.Command{Use: "show <id>", Short: "Show an organization", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -135,7 +137,7 @@ var organizationSetCmd = &cobra.Command{Use: "set <id>", Short: "Replace an orga
 	if !cmd.Flags().Changed("name") {
 		return usageErr(cmd, errors.New("--name is required"))
 	}
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -185,7 +187,7 @@ var organizationSetCmd = &cobra.Command{Use: "set <id>", Short: "Replace an orga
 
 func runOrganizationRetired(retired bool) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "organization")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 		if err != nil {
 			return err
 		}
@@ -222,7 +224,7 @@ var organizationRetireCmd = &cobra.Command{Use: "retire <id>", Short: "Retire an
 var organizationUnretireCmd = &cobra.Command{Use: "unretire <id>", Short: "Unretire an organization", Args: cobra.ExactArgs(1), RunE: runOrganizationRetired(false)}
 
 var organizationDeleteCmd = &cobra.Command{Use: "delete <id>", Short: "Permanently delete an organization", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -249,11 +251,11 @@ var organizationDeleteCmd = &cobra.Command{Use: "delete <id>", Short: "Permanent
 }}
 
 var organizationMergeCmd = &cobra.Command{Use: "merge <survivor-id> <losing-id>", Short: "Merge a losing organization into a survivor", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-	survivor, err := positivePersonCLIArg(cmd, args[0], "organization")
+	survivor, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
-	losing, err := positivePersonCLIArg(cmd, args[1], "organization")
+	losing, err := profileRuntime.PositiveID(cmd, args[1], "organization")
 	if err != nil {
 		return err
 	}
@@ -288,7 +290,7 @@ var organizationMergeCmd = &cobra.Command{Use: "merge <survivor-id> <losing-id>"
 
 var organizationAttributeCmd = &cobra.Command{Use: "attribute", Short: "Inspect and set organization attributes"}
 var organizationAttributeListCmd = &cobra.Command{Use: "list <id>", Short: "List organization attribute values", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -319,12 +321,12 @@ var organizationAttributeListCmd = &cobra.Command{Use: "list <id>", Short: "List
 	w := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "SLUG\tORDINAL\tVALUE\tSOURCE\tACTIVE FROM\tACTIVE UNTIL")
 	for _, value := range resp.JSON200.Values {
-		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", value.DefinitionSlug, value.Ordinal, formatCLIAttributeValue(value.Value), value.Source, value.ActiveFrom.Format("2006-01-02T15:04:05Z07:00"), formatCLIOptionalTime(value.ActiveUntil))
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", value.DefinitionSlug, value.Ordinal, profilecmd.FormatAttributeValue(value.Value), value.Source, value.ActiveFrom.Format("2006-01-02T15:04:05Z07:00"), profilecmd.FormatOptionalTime(value.ActiveUntil))
 	}
 	return w.Flush()
 }}
 var organizationAttributeSetCmd = &cobra.Command{Use: "set <id>", Short: "Set a text organization attribute", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -378,7 +380,7 @@ var organizationAttributeSetCmd = &cobra.Command{Use: "set <id>", Short: "Set a 
 }}
 
 var organizationAttributeClearCmd = &cobra.Command{Use: "clear <id> <slug>", Short: "Supersede an organization attribute value", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -416,6 +418,9 @@ var organizationAttributeClearCmd = &cobra.Command{Use: "clear <id> <slug>", Sho
 	if err != nil {
 		return err
 	}
+	if organizationJSON {
+		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
+	}
 	return writeCLIOrganizationAttribute(cmd, resp.JSON200)
 }}
 
@@ -426,12 +431,6 @@ func getCLIOrganization(cmd *cobra.Command, client *daemonclient.Client, id int6
 }
 func organizationETag(id, revision int64) string {
 	return fmt.Sprintf(`"organization-%d-r%d"`, id, revision)
-}
-func cliString(v *string) string {
-	if v == nil || *v == "" {
-		return "-"
-	}
-	return *v
 }
 func writeCLIOrganization(cmd *cobra.Command, org *generated.Organization) error {
 	if org == nil {
@@ -444,7 +443,7 @@ func writeCLIOrganization(cmd *cobra.Command, org *generated.Organization) error
 	if org.RetiredAt != nil {
 		status = "retired"
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Organization: %d\nName: %s\nKind: %s\nPrimary domain: %s\nDescription: %s\nStatus: %s\nRevision: %d\n", org.ID, org.Name, org.Kind, cliString(org.PrimaryDomain), cliString(org.Description), status, org.Revision)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Organization: %d\nName: %s\nKind: %s\nPrimary domain: %s\nDescription: %s\nStatus: %s\nRevision: %d\n", org.ID, org.Name, org.Kind, clioutput.StringOrDash(org.PrimaryDomain), clioutput.StringOrDash(org.Description), status, org.Revision)
 	return nil
 }
 func writeCLIOrganizationProfile(cmd *cobra.Command, profile *generated.OrganizationProfile) error {
@@ -467,32 +466,32 @@ func writeCLIOrganizationHistory(cmd *cobra.Command, profile *generated.Organiza
 	}
 	for _, name := range profile.Names {
 		if name.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Name: %s (active until %s)\n", name.Name, formatCLIOptionalTime(name.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Name: %s (active until %s)\n", name.Name, profilecmd.FormatOptionalTime(name.Envelope.ActiveUntil))
 		}
 	}
 	for _, identifier := range profile.Identifiers {
 		if identifier.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Identifier: %s (active until %s)\n", identifier.IdentifierValue, formatCLIOptionalTime(identifier.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Identifier: %s (active until %s)\n", identifier.IdentifierValue, profilecmd.FormatOptionalTime(identifier.Envelope.ActiveUntil))
 		}
 	}
 	for _, address := range profile.Addresses {
 		if address.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Address: %s (active until %s)\n", address.OriginalValue, formatCLIOptionalTime(address.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Address: %s (active until %s)\n", address.OriginalValue, profilecmd.FormatOptionalTime(address.Envelope.ActiveUntil))
 		}
 	}
 	for _, point := range profile.ContactPoints {
 		if point.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Contact point: %s (active until %s)\n", point.OriginalValue, formatCLIOptionalTime(point.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Contact point: %s (active until %s)\n", point.OriginalValue, profilecmd.FormatOptionalTime(point.Envelope.ActiveUntil))
 		}
 	}
 	for _, medium := range profile.Media {
 		if medium.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Media: %s (active until %s)\n", medium.OriginalValue, formatCLIOptionalTime(medium.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Media: %s (active until %s)\n", medium.OriginalValue, profilecmd.FormatOptionalTime(medium.Envelope.ActiveUntil))
 		}
 	}
 	for _, category := range profile.Categories {
 		if category.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Category: %s (active until %s)\n", category.Category, formatCLIOptionalTime(category.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Category: %s (active until %s)\n", category.Category, profilecmd.FormatOptionalTime(category.Envelope.ActiveUntil))
 		}
 	}
 	return nil
@@ -508,11 +507,11 @@ func writeCLIOrganizationAttribute(cmd *cobra.Command, write *generated.Organiza
 	if write.Superseded != nil {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%sSuperseded %s ordinal %d: %s (active until %s)\n",
 			prefix, write.Superseded.DefinitionSlug, write.Superseded.Ordinal,
-			formatCLIAttributeValue(write.Superseded.Value), formatCLIOptionalTime(write.Superseded.ActiveUntil))
+			profilecmd.FormatAttributeValue(write.Superseded.Value), profilecmd.FormatOptionalTime(write.Superseded.ActiveUntil))
 	}
 	if write.Value != nil {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%sSet %s: %s\n",
-			prefix, write.Value.DefinitionSlug, formatCLIAttributeValue(write.Value.Value))
+			prefix, write.Value.DefinitionSlug, profilecmd.FormatAttributeValue(write.Value.Value))
 	}
 	return nil
 }

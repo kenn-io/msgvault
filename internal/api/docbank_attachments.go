@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -24,15 +23,6 @@ type DocbankAttachmentBackfillResponse struct {
 }
 
 const DocbankAttachmentMirrorJob = "docbank-attachment-mirror"
-
-type DocbankAttachmentReader struct {
-	Client            *docbankmedia.Client
-	Store             *store.Store
-	Destination       string
-	Folder            string
-	SearchProfile     string
-	maxSearchVersions int
-}
 
 func registerDocbankAttachmentRoutes(api huma.API) {
 	statusOp := rawAPIV1Operation("getDocbankAttachmentStatus", http.MethodGet,

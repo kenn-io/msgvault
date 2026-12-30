@@ -282,7 +282,7 @@ func trackedPersonIDs(ctx context.Context, tx *loggedTx, ids []int64) (map[int64
 	result := make(map[int64]bool, len(ids))
 	rows, err := tx.QueryContext(ctx,
 		`SELECT person_id FROM person_tracking WHERE person_id IN (`+int64Placeholders(len(ids))+`)`,
-		personMergeSnapshotIDArgs(ids)...)
+		appendInt64Args(nil, ids)...)
 	if err != nil {
 		return nil, fmt.Errorf("read person tracking for tiers: %w", err)
 	}

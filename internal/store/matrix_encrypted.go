@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const MatrixEncryptedPlaceholder = "[encrypted message — keys unavailable]"
@@ -78,7 +80,7 @@ var ErrMatrixPlaceholderGone = errors.New("matrix placeholder is no longer pendi
 // PostgreSQL cannot index one of several kilobytes. An event with any other
 // session stays archived as a placeholder, but no key can ever recover it.
 func usableMatrixSession(sessionID string) bool {
-	return sessionID != "" && len(sessionID) <= 255 && cleanPostgresText(sessionID) == sessionID
+	return sessionID != "" && len(sessionID) <= 255 && dbcore.PostgresText(sessionID) == sessionID
 }
 
 // MatrixPersist adds recovery bookkeeping to a Matrix message write.
@@ -447,7 +449,7 @@ func (s *Store) registerLegacyMatrixPlaceholders(ctx context.Context) error {
 				return err
 			}
 			afterID = row.messageID
-			if row.raw, err = decodeMessageRaw(raw, compression); err != nil {
+			if row.raw, err = rawmessage.Decode(raw, compression); err != nil {
 				continue
 			}
 			var evt struct {

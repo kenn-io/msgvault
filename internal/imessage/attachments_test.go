@@ -858,3 +858,32 @@ func TestImportTapbackAttachments(t *testing.T) {
 		})
 	}
 }
+
+// A message is archived from chat 1 and is also in the bigger chat 2, which has
+// a tapback for it. The roster of chat 2 must not become that of chat 1.
+func TestImportSharedMessageKeepsMemberCount(t *testing.T) {
+	require := require.New(t)
+	f := newImportFixture(t, attachmentpolicy.Policy{})
+	_, err := f.db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+		ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+		UPDATE message SET guid = 'target' WHERE ROWID = 1`)
+	require.NoError(err)
+	first, err := f.c.Import(t.Context(), f.st, f.source)
+	require.NoError(err)
+	want := conversationMemberCount(t, f)
+	_, err = f.db.ExecContext(t.Context(), `INSERT INTO handle VALUES ('h2@example.test'),('h3@example.test');
+		INSERT INTO chat VALUES ('any;+;bigger','','bigger');
+		INSERT INTO chat_handle_join VALUES (2,1),(2,2),(2,3);
+		INSERT INTO message (guid,date,associated_message_guid,associated_message_type) VALUES ('reaction',700000002,'p:0/target',2000);
+		INSERT INTO chat_message_join VALUES (2,1),(2,3)`)
+	require.NoError(err)
+	for _, resumed := range []bool{true, false} {
+		f.c.ResumeAfter(t.Context(), 0, "")
+		if resumed {
+			f.c.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+		}
+		_, err = f.c.Import(t.Context(), f.st, f.source)
+		require.NoError(err)
+		assert.Equal(t, want, conversationMemberCount(t, f), "resumed: %t", resumed)
+	}
+}

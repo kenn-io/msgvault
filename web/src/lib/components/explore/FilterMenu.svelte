@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { autoReposition, Button, Checkbox, dismissable, overlayScrollbars } from '@kenn-io/kit-ui';
-  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+  import { Button, Checkbox, Popover } from '@kenn-io/kit-ui';
+  import { onDestroy, untrack, type Snippet } from 'svelte';
 
   import type { APIClient } from '../../api/client';
   import { boundaryDate, editedBoundary, isLocalBound } from '../../explore/date-bound';
@@ -11,7 +11,6 @@
   import AccountFilter from './AccountFilter.svelte';
   import MailboxStateFilter from './MailboxStateFilter.svelte';
   import IdentityFilter from './IdentityFilter.svelte';
-  import { popoverStyle } from './popover-position';
 
   interface KindOption {
     name: string;
@@ -41,9 +40,6 @@
   const accountInSidebar = useSidebarAccountPicker();
   const filterCount = $derived(filters.length + Number(extraActive));
   let open = $state(false);
-  let triggerElement = $state<HTMLSpanElement>();
-  let panelElement = $state<HTMLDivElement>();
-  let panelStyle = $state('');
   let kinds = $state<KindOption[]>([]);
   let kindsStatus = $state('');
   let controller: AbortController | undefined;
@@ -67,33 +63,6 @@
       kindsStatus = 'Could not load kinds';
     }
   }
-
-  function position(): void {
-    if (!triggerElement || !panelElement) return;
-    panelStyle = popoverStyle(triggerElement, panelElement);
-  }
-
-  async function toggle(): Promise<void> {
-    open = !open;
-    if (!open) return;
-    void loadKinds();
-    await tick();
-    position();
-  }
-
-  $effect(() => {
-    if (!open) return;
-    return dismissable({
-      owners: () => [panelElement, triggerElement],
-      dismiss: () => (open = false),
-      escapeFocus: () => triggerElement?.querySelector('button'),
-    });
-  });
-
-  $effect(() => {
-    if (!open) return;
-    return autoReposition(() => [panelElement, triggerElement], position);
-  });
 
   onDestroy(() => controller?.abort());
 
@@ -138,78 +107,72 @@
   }
 </script>
 
-<span class="filter-trigger" bind:this={triggerElement}>
-  <Button
-    surface={open || filterCount > 0 ? 'soft' : 'outline'}
-    label={filterCount > 0 ? `Filter · ${filterCount}` : 'Filter'}
-    ariaLabel="Filter"
-    ariaDescribedby={extraActive ? visualStatusId : undefined}
-    ariaExpanded={open}
-    onclick={() => void toggle()}
-  />
-</span>
 {#if extraActive}<span id={visualStatusId} class="kit-sr-only">Visual search active</span>{/if}
 
-{#if open}
-  <div class="filter-panel kit-popover-card" role="dialog" aria-label="Filter" data-form bind:this={panelElement} style={panelStyle} {@attach overlayScrollbars({ axis: 'y' })}>
-    {#if kinds.length > 0}
+<Popover bind:open ariaLabel="Filter" padding="none" width="340px" maxWidth="calc(100vw - 2 * var(--space-4))" class="filter-popover"
+  onopenchange={(next) => { if (next) void loadKinds(); }}>
+  {#snippet trigger({ toggle })}
+    <Button
+      surface={open || filterCount > 0 ? 'soft' : 'outline'}
+      label={filterCount > 0 ? `Filter · ${filterCount}` : 'Filter'}
+      ariaLabel="Filter"
+      ariaDescribedby={extraActive ? visualStatusId : undefined}
+      onclick={toggle}
+    />
+  {/snippet}
+    <div class="filter-panel" data-form>
+      {#if kinds.length > 0}
+        <fieldset class="field">
+          <legend>Kind</legend>
+          <div class="kinds">
+            {#each kinds as option (option.name)}
+              <Checkbox
+                label={option.name}
+                checked={kindChecked(option)}
+                onchange={(checked) => toggleKind(option, checked)}
+              />
+            {/each}
+          </div>
+        </fieldset>
+      {/if}
+      {#if kindsStatus}<p role="status">{kindsStatus}</p>{/if}
+      <MailboxStateFilter {filters} {onChange} />
+      {#if !accountInSidebar()}<AccountFilter {client} {filters} {onChange} showSingleMailbox />{/if}
+      {#if !lockedFilter}<IdentityFilter {client} {filters} {onChange} />{/if}
       <fieldset class="field">
-        <legend>Kind</legend>
-        <div class="kinds">
-          {#each kinds as option (option.name)}
-            <Checkbox
-              label={option.name}
-              checked={kindChecked(option)}
-              onchange={(checked) => toggleKind(option, checked)}
-            />
-          {/each}
+        <legend>{filters.some((filter) => (filter.dimension === 'after' || filter.dimension === 'before') && isLocalBound(filter.values[0])) ? 'Dates' : 'Dates (UTC)'}</legend>
+        <div class="dates">
+        <!-- kit-ui-check-ignore: independent optional boundaries; DateRangePicker commits complete ranges. -->
+        <label>From<input type="date" aria-label={isLocalBound(filters.find((filter) => filter.dimension === 'before')?.values[0]) && !isLocalBound(filters.find((filter) => filter.dimension === 'after')?.values[0]) && filters.some((filter) => filter.dimension === 'after') ? 'From (UTC)' : 'From'} value={dateValue('after')} onchange={(event) => changeDate('after', event.currentTarget)} /></label>
+        <!-- kit-ui-check-ignore: independent optional boundaries; DateRangePicker commits complete ranges. -->
+        <label>To<input type="date" aria-label={isLocalBound(filters.find((filter) => filter.dimension === 'after')?.values[0]) && !isLocalBound(filters.find((filter) => filter.dimension === 'before')?.values[0]) && filters.some((filter) => filter.dimension === 'before') ? 'To (UTC)' : 'To'} value={dateValue('before')} onchange={(event) => changeDate('before', event.currentTarget)} /></label>
         </div>
       </fieldset>
-    {/if}
-    {#if kindsStatus}<p role="status">{kindsStatus}</p>{/if}
-    <MailboxStateFilter {filters} {onChange} />
-    {#if !accountInSidebar()}<AccountFilter {client} {filters} {onChange} showSingleMailbox />{/if}
-    {#if !lockedFilter}<IdentityFilter {client} {filters} {onChange} />{/if}
-    <fieldset class="field">
-      <legend>{filters.some((filter) => (filter.dimension === 'after' || filter.dimension === 'before') && isLocalBound(filter.values[0])) ? 'Dates' : 'Dates (UTC)'}</legend>
-      <div class="dates">
-      <!-- kit-ui-check-ignore: independent optional boundaries; DateRangePicker commits complete ranges. -->
-      <label>From<input type="date" aria-label={isLocalBound(filters.find((filter) => filter.dimension === 'before')?.values[0]) && !isLocalBound(filters.find((filter) => filter.dimension === 'after')?.values[0]) && filters.some((filter) => filter.dimension === 'after') ? 'From (UTC)' : 'From'} value={dateValue('after')} onchange={(event) => changeDate('after', event.currentTarget)} /></label>
-      <!-- kit-ui-check-ignore: independent optional boundaries; DateRangePicker commits complete ranges. -->
-      <label>To<input type="date" aria-label={isLocalBound(filters.find((filter) => filter.dimension === 'after')?.values[0]) && !isLocalBound(filters.find((filter) => filter.dimension === 'before')?.values[0]) && filters.some((filter) => filter.dimension === 'before') ? 'To (UTC)' : 'To'} value={dateValue('before')} onchange={(event) => changeDate('before', event.currentTarget)} /></label>
-      </div>
-    </fieldset>
-    {#if dateError}<p role="alert">{dateError}</p>{/if}
-    {@render extra?.()}
-    {#if filters.length > 0 || extra}
-      <div class="panel-footer">
-        <Button surface="soft" label="Clear filters" onclick={clear} />
-      </div>
-    {/if}
-  </div>
-{/if}
+      {#if dateError}<p role="alert">{dateError}</p>{/if}
+      {@render extra?.()}
+      {#if filters.length > 0 || extra}
+        <div class="panel-footer">
+          <Button surface="soft" label="Clear filters" onclick={clear} />
+        </div>
+      {/if}
+    </div>
+</Popover>
 
 <style>
   /* A Meta label 4 above each field, the two dates a pair 12 apart. */
   .dates { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-box); }
   .dates label { display: grid; gap: var(--space-tight); color: var(--text-muted); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
   .dates input { min-width: 0; width: 100%; height: var(--field-h); box-sizing: border-box; padding: 0 var(--field-pad-x); color: var(--text-primary); background: var(--bg-canvas); border: 1px solid var(--border-default); border-radius: var(--radius-sm); font: inherit; font-size: var(--field-text-size); line-height: var(--type-body-line); }
-  .filter-trigger {
-    display: inline-flex;
+  :global(.kit-popover.kit-popover-card.filter-popover) {
+    max-height: min(520px, var(--kit-popover-max-height, 80vh));
+    overscroll-behavior: contain;
   }
 
   .filter-panel {
-    position: fixed;
-    z-index: var(--z-popover);
     display: grid;
-    width: 340px;
-    max-width: calc(100vw - 2 * var(--space-4));
-    max-height: min(520px, calc(100vh - 2 * var(--space-4)));
     --kit-control-height: var(--control-h);
     gap: var(--section-gap);
     padding: var(--pane-pad-x);
-    overflow-y: auto;
-    overscroll-behavior: contain;
   }
 
   .field {

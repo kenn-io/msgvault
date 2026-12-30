@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-26"
+last_edited: "2026-12-28"
 title: Vector Search
 description: Find messages by meaning and set up separate people and visual search indexes.
 ---
@@ -59,17 +59,19 @@ indexing progress in that row, or close the page and keep using keyword
 search while it runs.
 
 If you turned on built-in search in another app, the shared model files are
-installed, and no provider is configured, MsgVault starts indexing a SQLite
-archive at launch. It does not download missing files at startup, and a
-configured provider takes precedence. PostgreSQL archives require an explicit
-setup.
+installed, `[vector] enabled` is unset, and no provider is configured, MsgVault
+starts indexing a SQLite archive at launch. It does not download missing files
+at startup, and a configured provider or explicit `[vector] enabled = false`
+takes precedence. PostgreSQL archives require an explicit setup.
 
 If another app recorded an embedding server for MsgVault to use, MsgVault uses
 that server in place of the built-in one under the same conditions, and
 **Settings** shows the server's address. **Turn on** also uses that server when
 a SQLite archive has no provider configured, and leaves your saved settings
-unchanged. When the server or its model changes,
+unchanged apart from removing `[vector] enabled = false`. When the server or its model changes,
 MsgVault rebuilds the message index at its next start.
+Setting `[vector] enabled = false` in `config.toml` keeps search by meaning off
+even when a shared embedding server lists MsgVault.
 
 The built-in server uses Granite 30M. At startup, MsgVault switches the default Nomic settings to Granite, including Ollama on localhost or 127.0.0.1 at port 11434 unless you use an Intel Mac. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom recipes, other Ollama setups, hosted providers, and named servers keep their models.
 
@@ -85,6 +87,30 @@ the **Turn on** hint below full-text search results to open **Settings**.
 **Turn on** skips missing optional NVIDIA GPU packs. To add them, run
 `msgvault setup providers --local-embeddings` while no local embedding server
 is running. It shows the download size and proceeds without asking.
+
+## Turn off search by meaning
+
+Click **Turn off** in the same row while search by meaning is on, indexing, or
+failed to start. You don't need to restart MsgVault. It stops indexing messages
+and sending their text to the provider, and searches match words. If a tab is in
+Semantic or Hybrid mode, the Web UI switches it to **Full text** on its next
+search, and that tab stays on **Full text** until you pick another mode. Your
+saved default search mode doesn't change. Semantic people search uses the same
+provider, so it stops too. Photo search has its own setting and doesn't change.
+
+Search stays off after a restart, even if another app still shares its embedding
+server or built-in search with MsgVault. **Turn off** saves
+`[vector] enabled = false` in `config.toml` and keeps your provider settings and
+index.
+
+**Turn on** brings back the saved provider, whether it's the built-in one,
+Ollama, a hosted provider, or your own server. It picks up an unfinished index
+where it stopped if the model and settings haven't changed, then adds messages
+that arrived while search was off.
+
+While search is off, message searches that ask for `vector` or `hybrid` mode
+through the CLI, HTTP, or MCP fail with `vector_not_enabled`, and
+`msgvault embeddings build` won't run.
 
 ## Use Nemotron for message search
 
@@ -910,7 +936,7 @@ body keywords.
 
 | Error | Meaning | Recovery |
 |---|---|---|
-| `vector_not_enabled` | The server or MCP process did not wire a vector backend, usually because `[vector] enabled = false`. | Set `enabled = true`, configure `[vector.embeddings]`, and start with a build that includes the needed backend (`sqlite_vec` or `pgvector`). |
+| `vector_not_enabled` | The server or MCP process did not wire a vector backend, usually because `[vector] enabled = false`. | If you turned search off, choose **Turn on** in **Settings**. Otherwise set `enabled = true`, configure `[vector.embeddings]`, and start with a build that includes the needed backend (`sqlite_vec` or `pgvector`). |
 | `index_stale` | Fingerprint mismatch: model, dimension, task prefixes, preprocessing policy, `max_input_chars`, output policy, or scope. | If a rebuild activated settings changed since startup, run `msgvault daemon restart`. For a CLI account-scoped index, set matching `[vector.embed.scope].accounts` and restart. Otherwise run `msgvault embeddings build --full-rebuild --yes`. If the daemon can't finish checking restart versus rebuild, it says to retry in a moment and checks again a few seconds later. |
 | `index_building` | No active generation yet; one is being built. | Finish running `msgvault embeddings build`, wait for the scheduler, or use the appropriate non-vector fallback. |
 | `missing_free_text` | `mode=vector` or `mode=hybrid` used with a filter-only query (no free text to embed). | Add free-text terms to `q`, or use the appropriate non-vector fallback. |

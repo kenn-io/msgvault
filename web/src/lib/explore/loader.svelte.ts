@@ -276,6 +276,14 @@ export class ExploreLoader {
       .catch((cause: unknown) => {
         if (generation !== this.requestGeneration) return;
         if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        if (cause instanceof ExploreAPIError && cause.code === 'vector_not_enabled' && predicate.search_mode !== 'full_text') {
+          // Search by meaning is off, so the same search runs again by words. Retiring
+          // this request keeps its error, loading end, and restoration from applying.
+          this.requestGeneration += 1;
+          this.submitted = submitted;
+          this.state.applySearchMode('full_text');
+          return;
+        }
         this.rows = [];
         this.groupRows = [];
         this.result = undefined;

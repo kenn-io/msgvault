@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/applemail"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
@@ -447,7 +448,7 @@ func importAutoAccounts(
 		for _, e := range importErrors {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error: %v\n", e)
 		}
-		return fmt.Errorf("import completed with %d account %s", len(importErrors), plural(int64(len(importErrors)), "error", "errors"))
+		return fmt.Errorf("import completed with %d account %s", len(importErrors), clioutput.Plural(int64(len(importErrors)), "error", "errors"))
 	}
 
 	return importResultError(ctx, grandTotal)
@@ -458,7 +459,7 @@ func importResultError(ctx context.Context, summary importer.EmlxImportSummary) 
 		return context.Canceled
 	}
 	if summary.Errors > 0 {
-		return fmt.Errorf("import completed with %d %s", summary.Errors, plural(summary.Errors, "error", "errors"))
+		return fmt.Errorf("import completed with %d %s", summary.Errors, clioutput.Plural(summary.Errors, "error", "errors"))
 	}
 	return nil
 }

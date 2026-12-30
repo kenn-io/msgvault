@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -137,7 +138,7 @@ func writeBeeperReanchorReport(out io.Writer, report *beeper.ReanchorReport, anc
 					textutil.SanitizeTerminal(ch.Anchor.ArchivedSourceMessageID),
 					textutil.SanitizeTerminal(ch.Anchor.LiveMessageID),
 					ch.Anchor.Timestamp.UTC().Format(time.RFC3339),
-					ch.OverlapMatched, plural(int64(ch.OverlapMatched), "match", "matches"))
+					ch.OverlapMatched, clioutput.Plural(int64(ch.OverlapMatched), "match", "matches"))
 				if ch.Status == beeper.ReanchorChatResolved {
 					warning := ch.Reason
 					if warning == "" {

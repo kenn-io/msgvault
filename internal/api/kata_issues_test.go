@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -272,7 +273,7 @@ func TestKataIssueBackendOpenListsAndSearches(t *testing.T) {
 	server := httptest.NewServer(native.Service.Handler())
 	t.Cleanup(server.Close)
 	cfg := config.TaskIntegrationConfig{Enabled: true, Endpoint: server.URL, APIKey: katatest.Token, DefaultProject: katatest.Project}
-	client, err := connectKata(t.Context(), cfg)
+	client, err := directory.ConnectKata(t.Context(), cfg)
 	require.NoError(err)
 	older, err := client.CreateTask(t.Context(), katatest.Project, "older", taskclient.KataCreate{Title: "Review winter budget"})
 	require.NoError(err)

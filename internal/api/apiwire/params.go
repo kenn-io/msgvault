@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// MaxPageSize is the hard upper bound for any paginated endpoint.
+const MaxPageSize = 500
+
 // ParamError marks an invalid query-parameter value. Handlers translate it into
 // a uniform 400 that names the parameter and the expected format so a client
 // typo surfaces as a clear rejection instead of a silently ignored filter.

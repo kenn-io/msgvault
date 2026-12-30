@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-27"
+last_edited: "2026-12-29"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -33,7 +33,7 @@ explains their defaults. Flags a parent command defines, such as
 | Back up and manage attachment storage | [backup](#backup), [attachment pack](#pack-attachments), [attachment verify](#attachment-verify), [attachment purge-excluded](#purge-excluded-media) |
 | Compare Gmail presence | [diagnose gmail-inventory](#diagnose-gmail-inventory), [verify](#verify) |
 | Repair older records | [repair identity](#repair-identity), [repair senders](#repair-senders), [repair message](#repair-message), [repair derived](#repair-derived), [repair attachment-roles](#repair-attachment-roles), [repair labels](#repair-labels), [repair list-ids](#repair-list-ids), [repair dates](#repair-dates) |
-| Operate or integrate | [setup](#setup), [credentials](#credentials), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
+| Operate or integrate | [setup](#setup), [credentials](#credentials), [remote](#remote), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
 
 ## timeline
 
@@ -299,6 +299,40 @@ newer evidence.
 | `--agent-allow-insecure` | Allow a plain-HTTP `--agent-url`; rejected by default |
 
 ---
+
+## remote
+
+Manage the saved [default remote](configuration.md#remote) without starting
+a daemon or running a credential helper.
+
+```bash
+echo '{"version":1,"url":"https://mail.example.test","api_key_file":"remote.key"}' | msgvault remote configure --json
+msgvault remote show --json
+msgvault remote remove
+```
+
+`remote configure [--json]` reads one JSON object from stdin, up to 16 KiB
+including whitespace. Supply `version` (the number `1`) and `url` (an HTTPS
+base URL without user information, query or fragment). Set `allow_insecure`
+to `true` to permit HTTP without a pin. The default is `false`.
+
+- Choose at most one of `api_key`, `api_key_file`, or `credential_provider`.
+  A relative key file path resolves next to the config file when you connect.
+  The provider is an array of strings starting with a trusted executable.
+- Optional `certificate` holds PEM text. See the [deployment example](guides/remote-deployment.md#use-the-local-cli-against-a-remote-server).
+- Invalid input, including malformed PEM, unknown fields and duplicate keys,
+  exits with code 2 and leaves the file unchanged.
+
+The command atomically replaces the entire `[remote]` section. Omitted
+settings, including a previous delegation, are removed. `remote remove`
+deletes that section. Both preserve accounts and named remotes. Use
+`--config` or `--home` to choose the file. These commands reject `--remote`.
+
+`remote show [--json]` and a successful configure report the saved settings
+without environment overrides. JSON includes `version`, `configured`, and,
+when configured, `url`, `allow_insecure`, `api_key_set` and any other saved
+settings. The API key itself is never printed. Keep secrets out of helper
+arguments, which appear in this output.
 
 ## HTTP-Backed CLI Behavior
 
@@ -4434,7 +4468,8 @@ the provider-neutral `msgvault-message-export/1` JSONL schema. See the
 
 Export a message as a `.eml` file by passing an internal message ID or a
 provider message ID. When you pass a numeric ID, msgvault checks live internal
-IDs first and falls back to a provider ID if no internal ID matches. The same
+IDs first and falls back to a provider ID if no internal ID matches. If that ID
+belongs to a hidden duplicate, msgvault returns an error instead. The same
 lookup rule applies with `--thread`.
 
 If a provider ID matches more than one account, the command returns an error.
@@ -5014,7 +5049,8 @@ grant provider consent or enroll a person in briefs.
 | `person provider history [name] [--person <id>]` | Inspect redacted runs and attempts |
 | `person sweep run [--person <id>] [--limit 25] [--if-fingerprint <fingerprint>]` | Run a bounded maintenance pass for tracked people, or only the one named |
 | `person sweep status` | Read redacted progress and usage |
-| `person sweep history [--person <id>] [--limit 20]` | Read recent maintenance attempts |
+| `person sweep history [--person <id>] [--limit 20]` | List recent runs and attempts with their IDs, times, status, and counts. Leaves out profile values and message text |
+| `person sweep show <attempt-id> [--json]` | Show what one attempt decided and why, including profile values and message excerpts (owner only) |
 | `person facts catalog [--include-sensitive]` | List eligible fields, their keys, and revisions |
 | `person facts evidence <person-id>` | Inspect saved supporting evidence |
 | `person facts evidence-status <person-id>` | Inspect changes to evidence support |
@@ -7134,7 +7170,8 @@ selected daemon and returns an upgrade error against unsupported older daemons.
 
 A positive numeric argument checks internal message IDs first and falls back to
 a provider ID if no internal match exists; ambiguous provider IDs require an
-internal message ID from `search` output. An offset past the end of the thread
+internal message ID from `search` output. The ID of a hidden duplicate returns
+an error instead of falling back. An offset past the end of the thread
 returns an empty page. JSON output includes `conversation_id`, `total`,
 `offset`, `has_more`, and `messages` with cleaned `body_text`. Text and JSON
 share the same `--strip-quoted` behavior; pass `--strip-quoted=false` to keep
@@ -7671,9 +7708,12 @@ source also derives pending account attribution for email and calendar rows so
 `received:` and `account:` find them, and indexes pending `Message-ID`,
 `In-Reply-To`, `References`, and attached-original identifiers read by
 [`family show`](#family-show). Missing or unreadable payloads are marked incomplete and
-do not block later messages. Because source syncs and imports run this work
-first, use `repair-derived` for on-demand repairs, file imports you do not run
-again, or retrying an interrupted pass.
+do not block later messages.
+
+After an upgrade changes how msgvault extracts email text, the daemon rebuilds
+saved email in the background. You can sync new mail right away. Until each
+message is updated, reading and search use its previous text. The next sync
+or import retries failed saves. Run `repair-derived` to rebuild immediately.
 
 To restore missing nonempty MIME attachments for a single Gmail message from
 stored raw MIME without contacting Gmail, run:

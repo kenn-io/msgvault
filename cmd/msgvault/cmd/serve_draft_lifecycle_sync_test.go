@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	msgsync "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -167,7 +168,7 @@ func TestDelegatedDraftLifecycleConcurrentIMAPSync(t *testing.T) {
 				return factory(ctx, source)
 			}
 			var events []api.CLIRunEvent
-			err = fixture.adapter.runCLIDraftLifecycle(store.WithRequestID(t.Context(), "draft-sync-race"), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+			err = fixture.adapter.runCLIDraftLifecycle(sqltrace.WithRequestID(t.Context(), "draft-sync-race"), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
 				events = append(events, event)
 				return nil
 			})
@@ -240,7 +241,7 @@ func TestDelegatedGmailEditPreviewConcurrentArchiveRefresh(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(previous) })
 
 			var events []api.CLIRunEvent
-			err := f.adapter.runCLIDraftLifecycle(store.WithRequestID(t.Context(), "draft-sync-race"), api.CLIRunRequest{
+			err := f.adapter.runCLIDraftLifecycle(sqltrace.WithRequestID(t.Context(), "draft-sync-race"), api.CLIRunRequest{
 				Args:  []string{"draft-edit", draft.DraftID, "--revision", "1", "--body", "Thanks", "--validate-only", "--json"},
 				Grant: grant,
 			}, func(event api.CLIRunEvent) error {

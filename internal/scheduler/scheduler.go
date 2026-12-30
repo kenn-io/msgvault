@@ -178,11 +178,13 @@ type Scheduler struct {
 	visualPostRunning bool
 	visualPostPending bool
 
-	ctx     context.Context    // cancelled on Stop
-	cancel  context.CancelFunc // cancels ctx
-	wg      sync.WaitGroup     // tracks running sync goroutines
-	started bool               // true after Start(), false after Stop()
-	stopped bool               // true after Stop()
+	embedCtx    context.Context
+	cancelEmbed context.CancelCauseFunc
+	ctx         context.Context    // cancelled on Stop
+	cancel      context.CancelFunc // cancels ctx
+	wg          sync.WaitGroup     // tracks running sync goroutines
+	started     bool               // true after Start(), false after Stop()
+	stopped     bool               // true after Stop()
 }
 
 // SetVisualPostSyncJob installs the independently consented visual lane's
@@ -202,7 +204,10 @@ func (s *Scheduler) WithCompletion(completion func()) *Scheduler {
 // New creates a new Scheduler with the given sync callback.
 func New(syncFunc SyncFunc) *Scheduler {
 	ctx, cancel := context.WithCancel(context.Background())
+	embedCtx, cancelEmbed := context.WithCancelCause(ctx)
 	return &Scheduler{
+		embedCtx:           embedCtx,
+		cancelEmbed:        cancelEmbed,
 		cron:               cron.New(cron.WithParser(cronexpr.Parser)),
 		accounts:           make(map[string]*accountRegistration),
 		syncFunc:           syncFunc,
@@ -497,16 +502,51 @@ const embedJobName = jobctx.ScheduledEmbeddingLabel
 // continuation behind any waiting work.
 const indexingPassRuntime = 5 * time.Minute
 
+var errEmbeddingOff = errors.New("search by meaning is off; choose Turn on in Settings to build its index")
+
+// EmbeddingContext stops a manual build even if it is still waiting for the archive.
+func (s *Scheduler) EmbeddingContext(ctx context.Context) (context.Context, func()) {
+	s.mu.RLock()
+	lifetime := s.embedCtx
+	s.mu.RUnlock()
+	return embeddingContext(ctx, lifetime)
+}
+
+func embeddingContext(ctx, lifetime context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(lifetime, func() { cancel(context.Cause(lifetime)) })
+	if lifetime.Err() != nil {
+		cancel(context.Cause(lifetime))
+	}
+	return ctx, func() { stop(); cancel(nil) }
+}
+
 // SetEmbedJob registers the embed job on a cron schedule. If schedule
 // is empty, no cron entry is created (the job can still run after each
 // successful sync when runAfterSync is true). Replacing a previously-set
 // job removes the old cron entry. Passing nil clears any existing job.
 // A schedule rejected by ValidateCronExpr leaves the previous job in place.
 func (s *Scheduler) SetEmbedJob(job *EmbedJob, schedule string, runAfterSync bool) error {
+	s.mu.Lock()
+	if job == nil {
+		s.cancelEmbed(errEmbeddingOff)
+		s.embedCtx, s.cancelEmbed = context.WithCancelCause(s.ctx)
+	}
+	lifetime := s.embedCtx
+	s.mu.Unlock()
+
 	var run func(context.Context) error
 	maxRuntime := indexingPassRuntime
 	if job != nil {
-		run = job.Run
+		run = func(ctx context.Context) error {
+			ctx, finish := embeddingContext(ctx, lifetime)
+			defer finish()
+			err := job.Run(ctx)
+			if errors.Is(context.Cause(ctx), errEmbeddingOff) {
+				return ErrDeferUntilNextTrigger
+			}
+			return err
+		}
 		// Keep the usual pass limit for the default remote configuration.
 		// Other configurations need room for every request in a split batch.
 		if job.RequestTimeout > 0 && (job.RequestTimeout != 30*time.Second || job.BatchSize != 32) {

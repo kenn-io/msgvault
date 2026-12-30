@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"net/http"
@@ -10,9 +11,68 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 )
+
+func TestCLIRunForwardedHostPaths(t *testing.T) {
+	t.Parallel()
+	const key = "example-owner-key"
+	inline := []string{"add-inline", "--transport", "cli", "--cli-path", "example-program"}
+	subset := []string{"create-subset", "--rows=1", "--output", "example-directory"}
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		header string
+		value  string
+		denied string
+	}{
+		{"direct program", inline, "", "", ""},
+		{"direct output", subset, "", "", ""},
+		{"forwarded program", inline, "Forwarded", "for=192.0.2.1", "--cli-path"},
+		{"forwarded output", subset, "X-Forwarded-For", "192.0.2.1", "--output"},
+		{"default program", []string{"add-inline", "--transport=cli"}, "Via", "1.1 proxy.example.test", ""},
+		{"grouped command", []string{"source", "inline", "add", "--transport=cli", "--cli-path=example-program"}, "X-Real-IP", "192.0.2.1", "--cli-path"},
+		{"grouped export", []string{"export", "subset", "--rows=1", "--output=example-directory"}, "Via", "1.1 proxy.example.test", "--output"},
+		{"short output", []string{"create-subset", "--rows=1", "-o", "example-directory"}, "X-Forwarded-Proto", "https", "--output"},
+		{"joined output", []string{"create-subset", "--rows=1", "-voexample-directory"}, "X-Forwarded-Prefix", "", "--output"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &recordingCLIRunner{mockStore: &mockStore{}}
+			gate := &recordingOperationGate{allow: true}
+			srv := NewServerWithOptions(ServerOptions{
+				Config: &config.Config{Server: config.ServerConfig{APIKey: key}},
+				Store:  runner, Logger: testLogger(), OperationGate: gate,
+			})
+			body, err := json.Marshal(CLIRunRequest{Args: tc.args})
+			require.NoError(t, err)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", bytes.NewReader(body))
+			req.RemoteAddr = "127.0.0.1:8443"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Api-Key", key)
+			if tc.header != "" {
+				req.Header.Set(tc.header, tc.value)
+			}
+			resp := httptest.NewRecorder()
+			srv.Router().ServeHTTP(resp, req)
+			if tc.denied == "" {
+				require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+				assert.Equal(t, tc.args, runner.gotArgs)
+				return
+			}
+			require.Equal(t, http.StatusForbidden, resp.Code, resp.Body.String())
+			var problem apiwire.ErrorResponse
+			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &problem))
+			assert.Equal(t, "forwarded_path_forbidden", problem.Error)
+			assert.Contains(t, problem.Message, tc.denied)
+			assert.NotContains(t, problem.Message, "example-")
+			assert.Nil(t, runner.gotArgs)
+			begin, _ := gate.counts()
+			assert.Zero(t, begin)
+		})
+	}
+}
 
 func TestCLIRunOptionsOnlyTheDaemonMaySet(t *testing.T) {
 	t.Parallel()

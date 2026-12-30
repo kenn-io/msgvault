@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
+	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -41,6 +42,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/vector"
@@ -50,11 +52,6 @@ import (
 	"go.kenn.io/msgvault/internal/verification"
 	"golang.org/x/oauth2"
 )
-
-const textViewConversationsValue = "conversations"
-
-// maxPageSize is the hard upper bound for any paginated endpoint.
-const maxPageSize = 500
 
 // StatsResponse represents the archive statistics.
 //
@@ -372,19 +369,19 @@ type ConversationHit struct {
 }
 
 type DeepSearchResponse struct {
-	Conversations []ConversationHit   `json:"conversations,omitzero"`
-	Warnings      []string            `json:"warnings,omitempty"`
-	IndexState    string              `json:"index_state,omitempty"`
-	Query         string              `json:"query"`
-	Scope         string              `json:"scope,omitempty"`
-	Messages      []MessageSummary    `json:"messages"`
-	BodyContexts  []BodySearchContext `json:"body_contexts,omitempty"`
-	Count         int                 `json:"count"`
-	TotalCount    int64               `json:"total_count"`
-	Stats         *TotalStatsResponse `json:"stats,omitzero" nullable:"false"`
-	HasMore       bool                `json:"has_more"`
-	Offset        int                 `json:"offset"`
-	Limit         int                 `json:"limit"`
+	Conversations []ConversationHit            `json:"conversations,omitzero"`
+	Warnings      []string                     `json:"warnings,omitempty"`
+	IndexState    string                       `json:"index_state,omitempty"`
+	Query         string                       `json:"query"`
+	Scope         string                       `json:"scope,omitempty"`
+	Messages      []MessageSummary             `json:"messages"`
+	BodyContexts  []BodySearchContext          `json:"body_contexts,omitempty"`
+	Count         int                          `json:"count"`
+	TotalCount    int64                        `json:"total_count"`
+	Stats         *queryapi.TotalStatsResponse `json:"stats,omitzero" nullable:"false"`
+	HasMore       bool                         `json:"has_more"`
+	Offset        int                          `json:"offset"`
+	Limit         int                          `json:"limit"`
 }
 
 // BodySearchContext carries exact body-match excerpts separately from the
@@ -1054,7 +1051,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	parsedQuery.AccountIDs = slices.Clone(baseAccountIDs)
 
 	if mode == searchModeVector || mode == exploreSearchModeHybrid {
-		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
+		structuredFilter, err := queryapi.ParseMessageFilter(queryapi.WithoutParams(r, "message_type", "offset"))
 		if err != nil {
 			apiwire.RejectBadParam(w, err)
 			return
@@ -1291,7 +1288,7 @@ func (s *Server) handleAutoSearch(
 	var hybridFilter vector.Filter
 	var scopeErr error
 	if fallbackReason == "" {
-		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
+		structuredFilter, err := queryapi.ParseMessageFilter(queryapi.WithoutParams(r, "message_type", "offset"))
 		if err != nil {
 			apiwire.RejectBadParam(w, err)
 			return
@@ -2044,7 +2041,7 @@ func parseRequiredInt64Query(r *http.Request, name string) (int64, error) {
 
 func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiwire.HTTPError) {
 	var filter vector.Filter
-	scopes, err := parseAccountScopes(r)
+	scopes, err := queryapi.ParseAccountScopes(r)
 	if err != nil {
 		return filter, apiwire.HTTPErrorFromParam(err)
 	}
@@ -3071,694 +3068,18 @@ func (s *Server) writeIfAnalyticsInitializing(ctx context.Context, w http.Respon
 	return true
 }
 
-// ============================================================================
-// TUI Aggregate Endpoints
-// ============================================================================
-
-// AggregateResponse represents aggregate query results.
-type AggregateResponse struct {
-	IndexState       string             `json:"index_state,omitempty"`
-	ViewType         string             `json:"view_type"`
-	Rows             []AggregateRowJSON `json:"rows"`
-	AppliedSourceIDs []int64            `json:"applied_source_ids,omitempty"`
-}
-
-// AggregateRowJSON represents a single aggregate row in JSON format.
-type AggregateRowJSON struct {
-	Key             string `json:"key"`
-	Count           int64  `json:"count"`
-	TotalSize       int64  `json:"total_size"`
-	AttachmentSize  int64  `json:"attachment_size"`
-	AttachmentCount int64  `json:"attachment_count"`
-	TotalUnique     int64  `json:"total_unique"`
-}
-
-// TotalStatsResponse represents detailed stats with filters.
-//
-// MessageCount is the total over the filtered population; unless the request
-// sets hide_deleted=true it includes messages deleted from their source
-// account (the archive retains them). ActiveMessages and
-// SourceDeletedMessages break that total into its two populations so a client
-// can label it rather than guess which semantic the number carries.
-type TotalStatsResponse struct {
-	IndexState            string  `json:"index_state,omitempty"`
-	MessageCount          int64   `json:"message_count"`
-	ActiveMessages        int64   `json:"active_messages"`
-	SourceDeletedMessages int64   `json:"source_deleted_messages"`
-	TotalSize             int64   `json:"total_size"`
-	AttachmentCount       int64   `json:"attachment_count"`
-	AttachmentSize        int64   `json:"attachment_size"`
-	LabelCount            int64   `json:"label_count"`
-	AccountCount          int64   `json:"account_count"`
-	AppliedSearchScope    *bool   `json:"applied_search_scope,omitzero" nullable:"false"`
-	AppliedSourceIDs      []int64 `json:"applied_source_ids,omitempty"`
-}
-
 // SearchFastResponse represents fast search results with stats.
 type SearchFastResponse struct {
-	HasMore          bool                `json:"has_more,omitzero"`
-	Conversations    []ConversationHit   `json:"conversations,omitzero"`
-	Warnings         []string            `json:"warnings,omitempty"`
-	IndexState       string              `json:"index_state,omitempty"`
-	Query            string              `json:"query"`
-	Messages         []MessageSummary    `json:"messages"`
-	TotalCount       int64               `json:"total_count"`
-	Stats            *TotalStatsResponse `json:"stats,omitzero" nullable:"false"`
-	AppliedSourceIDs []int64             `json:"applied_source_ids,omitempty"`
-	Hints            []query.SearchHint  `json:"hints,omitempty"`
-}
-
-type TextConversationRow struct {
-	ConversationID   int64  `json:"conversation_id"`
-	Title            string `json:"title"`
-	SourceType       string `json:"source_type"`
-	MessageCount     int64  `json:"message_count"`
-	ParticipantCount int64  `json:"participant_count"`
-	LastMessageAt    string `json:"last_message_at,omitempty"`
-	LastPreview      string `json:"last_preview"`
-}
-
-type TextConversationsResponse struct {
-	CacheRevision string                `json:"cache_revision"`
-	Count         int                   `json:"count"`
-	HasMore       bool                  `json:"has_more"`
-	Offset        int                   `json:"offset"`
-	Limit         int                   `json:"limit"`
-	Conversations []TextConversationRow `json:"conversations"`
-}
-
-type TextMessagesResponse struct {
-	CacheRevision string                 `json:"cache_revision"`
-	Count         int                    `json:"count"`
-	HasMore       bool                   `json:"has_more"`
-	Offset        int                    `json:"offset"`
-	Limit         int                    `json:"limit"`
-	Messages      []query.MessageSummary `json:"messages"`
-}
-
-type TextSearchResponse struct {
-	AppliedSourceID *int64                 `json:"applied_source_id,omitzero" nullable:"false"`
-	Count           int                    `json:"count"`
-	HasMore         bool                   `json:"has_more"`
-	Offset          int                    `json:"offset"`
-	Limit           int                    `json:"limit"`
-	Messages        []query.MessageSummary `json:"messages"`
-}
-
-// aggregateViewTypes are the accepted view_type values, surfaced in 400 messages.
-var aggregateViewTypes = []string{
-	"senders", "sender_names", "recipients", "recipient_names",
-	"domains", aggregateViewLabels, aggregateViewLists, "time",
-}
-
-func invalidAggregateViewTypeMessage() string {
-	return "Invalid view_type. Must be one of: " + strings.Join(aggregateViewTypes, ", ")
-}
-
-const (
-	aggregateViewLabels = "labels"
-	aggregateViewLists  = "lists"
-)
-
-// parseViewType parses a view type string into query.ViewType.
-func parseViewType(s string) (query.ViewType, bool) {
-	switch strings.ToLower(s) {
-	case "senders":
-		return query.ViewSenders, true
-	case "sender_names":
-		return query.ViewSenderNames, true
-	case "recipients":
-		return query.ViewRecipients, true
-	case "recipient_names":
-		return query.ViewRecipientNames, true
-	case "domains":
-		return query.ViewDomains, true
-	case aggregateViewLabels:
-		return query.ViewLabels, true
-	case aggregateViewLists:
-		return query.ViewLists, true
-	case "time":
-		return query.ViewTime, true
-	default:
-		return query.ViewSenders, false
-	}
-}
-
-// viewTypeString converts a query.ViewType to its API string representation.
-func viewTypeString(v query.ViewType) string {
-	switch v {
-	case query.ViewSenders:
-		return "senders"
-	case query.ViewSenderNames:
-		return "sender_names"
-	case query.ViewRecipients:
-		return "recipients"
-	case query.ViewRecipientNames:
-		return "recipient_names"
-	case query.ViewDomains:
-		return "domains"
-	case query.ViewLabels:
-		return aggregateViewLabels
-	case query.ViewLists:
-		return aggregateViewLists
-	case query.ViewTime:
-		return "time"
-	default:
-		return "unknown"
-	}
-}
-
-// Accepted values for enum query parameters, surfaced in 400 messages.
-var (
-	aggregateSortFields = []string{"count", "size", "attachment_size", nameKey}
-	messageSortFields   = []string{activityDateField, "size", "subject"}
-	textSortFields      = []string{"last_message", "count", "name"}
-	sortDirections      = []string{"asc", apiSortDirectionDesc}
-	timeGranularities   = []string{"year", "month", "day"}
-)
-
-// parseSortField parses an aggregate sort field. ok is false for unknown values.
-func parseSortField(s string) (query.SortField, bool) {
-	switch strings.ToLower(s) {
-	case "count":
-		return query.SortByCount, true
-	case "size":
-		return query.SortBySize, true
-	case "attachment_size":
-		return query.SortByAttachmentSize, true
-	case "name":
-		return query.SortByName, true
-	default:
-		return query.SortByCount, false
-	}
-}
-
-// parseSortDirection parses a direction string. ok is false for unknown values.
-func parseSortDirection(s string) (query.SortDirection, bool) {
-	switch strings.ToLower(s) {
-	case "asc":
-		return query.SortAsc, true
-	case apiSortDirectionDesc:
-		return query.SortDesc, true
-	default:
-		return query.SortDesc, false
-	}
-}
-
-// parseTimeGranularity parses a granularity string. ok is false for unknown values.
-func parseTimeGranularity(s string) (query.TimeGranularity, bool) {
-	switch strings.ToLower(s) {
-	case "year":
-		return query.TimeYear, true
-	case "month":
-		return query.TimeMonth, true
-	case "day":
-		return query.TimeDay, true
-	default:
-		return query.TimeMonth, false
-	}
-}
-
-func parseTextViewType(s string) (query.TextViewType, bool) {
-	switch strings.ToLower(s) {
-	case textViewConversationsValue:
-		return query.TextViewConversations, true
-	case "contacts":
-		return query.TextViewContacts, true
-	case "contact_names":
-		return query.TextViewContactNames, true
-	case "sources":
-		return query.TextViewSources, true
-	case aggregateViewLabels:
-		return query.TextViewLabels, true
-	case "time":
-		return query.TextViewTime, true
-	default:
-		return query.TextViewContacts, false
-	}
-}
-
-func textViewTypeString(v query.TextViewType) string {
-	switch v {
-	case query.TextViewConversations:
-		return textViewConversationsValue
-	case query.TextViewContacts:
-		return "contacts"
-	case query.TextViewContactNames:
-		return "contact_names"
-	case query.TextViewSources:
-		return "sources"
-	case query.TextViewLabels:
-		return aggregateViewLabels
-	case query.TextViewTime:
-		return "time"
-	default:
-		return "unknown"
-	}
-}
-
-func parseTextSortField(s string) (query.TextSortField, bool) {
-	switch strings.ToLower(s) {
-	case "last_message":
-		return query.TextSortByLastMessage, true
-	case "count":
-		return query.TextSortByCount, true
-	case "name":
-		return query.TextSortByName, true
-	default:
-		return query.TextSortByLastMessage, false
-	}
-}
-
-// parseAggregateOptions extracts common aggregate options from query parameters.
-// Unparseable integers/dates and unknown enum values return a paramError so the
-// handler can reject them with a 400; out-of-range limits are clamped.
-func parseAggregateOptions(r *http.Request) (query.AggregateOptions, error) {
-	opts := query.DefaultAggregateOptions()
-	scopes, err := parseAccountScopes(r)
-	if err != nil {
-		return opts, err
-	}
-	opts.AccountScopes = scopes
-
-	if v := r.URL.Query().Get("sort"); v != "" {
-		field, ok := parseSortField(v)
-		if !ok {
-			return opts, apiwire.EnumParamError("sort", v, aggregateSortFields)
-		}
-		opts.SortField = field
-	}
-	if v := r.URL.Query().Get("direction"); v != "" {
-		dir, ok := parseSortDirection(v)
-		if !ok {
-			return opts, apiwire.EnumParamError("direction", v, sortDirections)
-		}
-		opts.SortDirection = dir
-	}
-	limit, ok, err := apiwire.QueryInt(r, "limit")
-	if err != nil {
-		return opts, err
-	}
-	if ok && limit > 0 {
-		opts.Limit = limit
-	}
-	if v := r.URL.Query().Get("time_granularity"); v != "" {
-		gran, ok := parseTimeGranularity(v)
-		if !ok {
-			return opts, apiwire.EnumParamError("time_granularity", v, timeGranularities)
-		}
-		opts.TimeGranularity = gran
-	}
-	if sourceID, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
-		return opts, err
-	} else if ok {
-		opts.SourceID = &sourceID
-	}
-	if sourceIDs, ok, err := apiwire.QueryInt64s(r, "source_ids"); err != nil {
-		return opts, err
-	} else if ok {
-		opts.SourceIDs = normalizeSourceIDs(sourceIDs)
-	}
-	if opts.WithAttachmentsOnly, _, err = apiwire.QueryBool(r, "attachments_only"); err != nil {
-		return opts, err
-	}
-	if opts.HideDeletedFromSource, _, err = apiwire.QueryBool(r, "hide_deleted"); err != nil {
-		return opts, err
-	}
-	if v := r.URL.Query().Get("search_query"); v != "" {
-		if parsed := search.ParseOR(v); parsed.Err() != nil {
-			return opts, apiwire.NewParamError("search_query", parsed.Err().Error())
-		}
-		opts.SearchQuery = v
-	}
-	if after, ok, err := apiwire.QueryDate(r, "after"); err != nil {
-		return opts, err
-	} else if ok {
-		opts.After = &after
-	}
-	if before, ok, err := apiwire.QueryDate(r, "before"); err != nil {
-		return opts, err
-	} else if ok {
-		opts.Before = &before
-	}
-
-	return opts, nil
-}
-
-// parseMessageFilter extracts filter parameters from query parameters.
-// Unparseable integers/dates and unknown enum values return a paramError so the
-// handler can reject them with a 400 instead of silently ignoring the filter.
-// requestWithoutParams returns a shallow copy of r whose URL query has the
-// named parameters removed. The original request is left untouched. Used to
-// hand a filter parser a request view that excludes params owned by another
-// parser on the same endpoint.
-func requestWithoutParams(r *http.Request, keys ...string) *http.Request {
-	q := r.URL.Query()
-	for _, k := range keys {
-		q.Del(k)
-	}
-	clone := *r
-	u := *r.URL
-	u.RawQuery = q.Encode()
-	clone.URL = &u
-	return &clone
-}
-
-func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
-	var filter query.MessageFilter
-	scopes, err := parseAccountScopes(r)
-	if err != nil {
-		return filter, err
-	}
-	filter.AccountScopes = scopes
-	filter.Pagination.Limit = -1 // sentinel: "not provided"
-
-	filter.Sender = r.URL.Query().Get("sender")
-	filter.SenderName = r.URL.Query().Get("sender_name")
-	filter.Recipient = r.URL.Query().Get(recipientParam)
-	filter.RecipientName = r.URL.Query().Get("recipient_name")
-	filter.Domain = r.URL.Query().Get("domain")
-	filter.Label = r.URL.Query().Get("label")
-	filter.ListID = r.URL.Query().Get("list_id")
-	filter.MessageType = r.URL.Query().Get("message_type")
-
-	period, err := queryTimePeriod(r)
-	if err != nil {
-		return filter, err
-	}
-	filter.TimeRange.Period = period
-	if v := r.URL.Query().Get("time_granularity"); v != "" {
-		gran, ok := parseTimeGranularity(v)
-		if !ok {
-			return filter, apiwire.EnumParamError("time_granularity", v, timeGranularities)
-		}
-		filter.TimeRange.Granularity = gran
-	}
-	if id, ok, err := apiwire.QueryInt64(r, "conversation_id"); err != nil {
-		return filter, err
-	} else if ok {
-		filter.ConversationID = &id
-	}
-	if id, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
-		return filter, err
-	} else if ok {
-		filter.SourceID = &id
-	}
-	if ids, ok, err := apiwire.QueryInt64s(r, "source_ids"); err != nil {
-		return filter, err
-	} else if ok {
-		filter.SourceIDs = normalizeSourceIDs(ids)
-	}
-	if filter.WithAttachmentsOnly, _, err = apiwire.QueryBool(r, "attachments_only"); err != nil {
-		return filter, err
-	}
-	if filter.HideDeletedFromSource, _, err = apiwire.QueryBool(r, "hide_deleted"); err != nil {
-		return filter, err
-	}
-
-	if after, ok, err := apiwire.QueryDate(r, "after"); err != nil {
-		return filter, err
-	} else if ok {
-		filter.After = &after
-	}
-	if before, ok, err := apiwire.QueryDate(r, "before"); err != nil {
-		return filter, err
-	} else if ok {
-		filter.Before = &before
-	}
-
-	// EmptyValueTargets — comma-separated view type names
-	if v := r.URL.Query().Get("empty_targets"); v != "" {
-		for name := range strings.SplitSeq(v, ",") {
-			name = strings.TrimSpace(name)
-			if name == "" {
-				continue
-			}
-			vt, ok := parseViewType(name)
-			if !ok {
-				return filter, apiwire.EnumParamError("empty_targets", name, aggregateViewTypes)
-			}
-			filter.SetEmptyTarget(vt)
-		}
-	}
-
-	// Pagination. A non-numeric value is rejected; a negative offset/limit is
-	// clamped (limit=0 has a count-only meaning on some endpoints). The -1
-	// limit sentinel means "not provided" — callers apply their own default.
-	if offset, ok, err := apiwire.QueryInt(r, "offset"); err != nil {
-		return filter, err
-	} else if ok && offset >= 0 {
-		filter.Pagination.Offset = offset
-	}
-	if limit, ok, err := apiwire.QueryInt(r, "limit"); err != nil {
-		return filter, err
-	} else if ok && limit >= 0 {
-		filter.Pagination.Limit = limit
-	}
-
-	// Sorting
-	if v := r.URL.Query().Get("sort"); v != "" {
-		switch strings.ToLower(v) {
-		case activityDateField:
-			filter.Sorting.Field = query.MessageSortByDate
-		case "size":
-			filter.Sorting.Field = query.MessageSortBySize
-		case "subject":
-			filter.Sorting.Field = query.MessageSortBySubject
-		default:
-			return filter, apiwire.EnumParamError("sort", v, messageSortFields)
-		}
-	}
-	if v := r.URL.Query().Get("direction"); v != "" {
-		dir, ok := parseSortDirection(v)
-		if !ok {
-			return filter, apiwire.EnumParamError("direction", v, sortDirections)
-		}
-		filter.Sorting.Direction = dir
-	}
-
-	return filter, nil
-}
-
-func parseTextFilter(r *http.Request) (query.TextFilter, error) {
-	drill, err := parseTextDrill(r)
-	if err != nil {
-		return query.TextFilter{}, err
-	}
-	filter := drill.Filter()
-
-	if id, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
-		return filter, err
-	} else if ok {
-		filter.SourceID = &id
-	}
-	if ids, ok, err := apiwire.QueryInt64s(r, "participant_id"); err != nil {
-		return filter, err
-	} else if ok {
-		for _, id := range ids {
-			if id <= 0 {
-				return filter, apiwire.NewParamError("participant_id", "query parameter \"participant_id\" must contain only positive integers")
-			}
-		}
-		filter.ParticipantIDs = ids
-	}
-	if v := r.URL.Query().Get("time_granularity"); v != "" {
-		gran, ok := parseTimeGranularity(v)
-		if !ok {
-			return filter, apiwire.EnumParamError("time_granularity", v, timeGranularities)
-		}
-		filter.TimeRange.Granularity = gran
-	}
-	if after, ok, err := apiwire.QueryDate(r, "after"); err != nil {
-		return filter, err
-	} else if ok {
-		filter.After = &after
-	}
-	if before, ok, err := apiwire.QueryDate(r, "before"); err != nil {
-		return filter, err
-	} else if ok {
-		filter.Before = &before
-	}
-	if offset, ok, err := apiwire.QueryInt(r, "offset"); err != nil {
-		return filter, err
-	} else if ok && offset >= 0 {
-		filter.Pagination.Offset = offset
-	}
-	if limit, ok, err := apiwire.QueryInt(r, "limit"); err != nil {
-		return filter, err
-	} else if ok && limit >= 0 {
-		filter.Pagination.Limit = limit
-	}
-	if v := r.URL.Query().Get("sort"); v != "" {
-		field, ok := parseTextSortField(v)
-		if !ok {
-			return filter, apiwire.EnumParamError("sort", v, textSortFields)
-		}
-		filter.SortField = field
-	}
-	if v := r.URL.Query().Get("direction"); v != "" {
-		dir, ok := parseSortDirection(v)
-		if !ok {
-			return filter, apiwire.EnumParamError("direction", v, sortDirections)
-		}
-		filter.SortDirection = dir
-	}
-
-	return filter, nil
-}
-
-func parseTextAggregateOptions(r *http.Request) (query.TextAggregateOptions, error) {
-	opts := query.TextAggregateOptions{
-		SortField:       query.TextSortByCount,
-		SortDirection:   query.SortDesc,
-		Limit:           100,
-		TimeGranularity: query.TimeMonth,
-	}
-
-	if id, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
-		return opts, err
-	} else if ok {
-		opts.SourceID = &id
-	}
-	if v := r.URL.Query().Get("sort"); v != "" {
-		field, ok := parseTextSortField(v)
-		if !ok {
-			return opts, apiwire.EnumParamError("sort", v, textSortFields)
-		}
-		opts.SortField = field
-	}
-	if v := r.URL.Query().Get("direction"); v != "" {
-		dir, ok := parseSortDirection(v)
-		if !ok {
-			return opts, apiwire.EnumParamError("direction", v, sortDirections)
-		}
-		opts.SortDirection = dir
-	}
-	if limit, ok, err := apiwire.QueryInt(r, "limit"); err != nil {
-		return opts, err
-	} else if ok && limit > 0 {
-		opts.Limit = limit
-	}
-	if v := r.URL.Query().Get("time_granularity"); v != "" {
-		gran, ok := parseTimeGranularity(v)
-		if !ok {
-			return opts, apiwire.EnumParamError("time_granularity", v, timeGranularities)
-		}
-		opts.TimeGranularity = gran
-		opts.TimeGranularitySet = true
-	}
-	if opts.SearchQuery = r.URL.Query().Get("search_query"); search.Parse(opts.SearchQuery).Err() != nil {
-		return opts, apiwire.NewParamError("search_query", "search_query: "+search.Parse(opts.SearchQuery).Err().Error())
-	}
-	if after, ok, err := apiwire.QueryDate(r, "after"); err != nil {
-		return opts, err
-	} else if ok {
-		opts.After = &after
-	}
-	if before, ok, err := apiwire.QueryDate(r, "before"); err != nil {
-		return opts, err
-	} else if ok {
-		opts.Before = &before
-	}
-	var err error
-	opts.Drill, err = parseTextDrill(r)
-	return opts, err
-}
-
-func queryTimePeriod(r *http.Request) (string, error) {
-	if v := r.URL.Query().Get("time_period"); v != "" {
-		if _, _, ok := query.ParseTimePeriodBounds(v); !ok {
-			return "", apiwire.NewParamError("time_period",
-				fmt.Sprintf("query parameter %q must be YYYY, YYYY-MM, or YYYY-MM-DD, got %q", "time_period", v))
-		}
-		return v, nil
-	}
-	return "", nil
-}
-
-func parseTextDrill(r *http.Request) (query.TextDrill, error) {
-	period, err := queryTimePeriod(r)
-	if err != nil {
-		return query.TextDrill{}, err
-	}
-	q := r.URL.Query()
-	return query.TextDrill{
-		ContactPhone: q.Get("contact_phone"),
-		ContactName:  q.Get("contact_name"),
-		SourceType:   q.Get("source_type"),
-		Label:        q.Get("label"),
-		TimePeriod:   period,
-	}, nil
-}
-
-// toAggregateRowJSON converts query.AggregateRow to JSON format.
-func toAggregateRowJSON(row query.AggregateRow) AggregateRowJSON {
-	return AggregateRowJSON{
-		Key:             row.Key,
-		Count:           row.Count,
-		TotalSize:       row.TotalSize,
-		AttachmentSize:  row.AttachmentSize,
-		AttachmentCount: row.AttachmentCount,
-		TotalUnique:     row.TotalUnique,
-	}
-}
-
-func toTextConversationRow(row query.ConversationRow) TextConversationRow {
-	var lastMessageAt string
-	if !row.LastMessageAt.IsZero() {
-		lastMessageAt = row.LastMessageAt.UTC().Format(time.RFC3339)
-	}
-	return TextConversationRow{
-		ConversationID:   row.ConversationID,
-		Title:            row.Title,
-		SourceType:       row.SourceType,
-		MessageCount:     row.MessageCount,
-		ParticipantCount: row.ParticipantCount,
-		LastMessageAt:    lastMessageAt,
-		LastPreview:      row.LastPreview,
-	}
-}
-
-func (s *Server) textEngine(ctx context.Context, w http.ResponseWriter) (query.TextEngine, bool) {
-	engine := s.queryEngineForContext(ctx)
-	if engine == nil {
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
-		return nil, false
-	}
-	textEngine, ok := engine.(query.TextEngine)
-	if !ok {
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "text_engine_unavailable", "Text query engine not available")
-		return nil, false
-	}
-	return textEngine, true
-}
-
-func (s *Server) textSnapshotReader(
-	textEngine query.TextEngine, w http.ResponseWriter,
-) (query.TextSnapshotReader, bool) {
-	reader, ok := textEngine.(query.TextSnapshotReader)
-	if !ok {
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "text_snapshot_unavailable", "Text snapshot revision is not available")
-		return nil, false
-	}
-	return reader, true
-}
-
-// toTotalStatsResponse converts query.TotalStats to JSON format.
-func toTotalStatsResponse(stats *query.TotalStats) *TotalStatsResponse {
-	if stats == nil {
-		return nil
-	}
-	return &TotalStatsResponse{
-		MessageCount:          stats.MessageCount,
-		ActiveMessages:        stats.ActiveMessageCount,
-		SourceDeletedMessages: stats.SourceDeletedMessageCount,
-		TotalSize:             stats.TotalSize,
-		AttachmentCount:       stats.AttachmentCount,
-		AttachmentSize:        stats.AttachmentSize,
-		LabelCount:            stats.LabelCount,
-		AccountCount:          stats.AccountCount,
-	}
+	HasMore          bool                         `json:"has_more,omitzero"`
+	Conversations    []ConversationHit            `json:"conversations,omitzero"`
+	Warnings         []string                     `json:"warnings,omitempty"`
+	IndexState       string                       `json:"index_state,omitempty"`
+	Query            string                       `json:"query"`
+	Messages         []MessageSummary             `json:"messages"`
+	TotalCount       int64                        `json:"total_count"`
+	Stats            *queryapi.TotalStatsResponse `json:"stats,omitzero" nullable:"false"`
+	AppliedSourceIDs []int64                      `json:"applied_source_ids,omitempty"`
+	Hints            []query.SearchHint           `json:"hints,omitempty"`
 }
 
 // toMessageSummaryFromQuery converts query.MessageSummary to API MessageSummary.
@@ -3840,120 +3161,22 @@ func formatDeletedAt(deletedAt *time.Time) string {
 	return deletedAt.UTC().Format(time.RFC3339)
 }
 
-// handleAggregates returns aggregate data for a view type.
-// GET /api/v1/aggregates?view_type=senders&sort=count&direction=desc&limit=100.
-func (s *Server) handleAggregates(w http.ResponseWriter, r *http.Request) {
-	if s.writeIfAnalyticsInitializing(r.Context(), w) {
-		return
-	}
-	engine := s.queryEngineForContext(r.Context())
-	if engine == nil {
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
-		return
-	}
-
-	viewTypeStr := r.URL.Query().Get("view_type")
-	if viewTypeStr == "" {
-		viewTypeStr = "senders" // Default
-	}
-	viewType, ok := parseViewType(viewTypeStr)
-	if !ok {
-		apiwire.WriteError(w, http.StatusBadRequest, "invalid_view_type",
-			invalidAggregateViewTypeMessage())
-		return
-	}
-
-	opts, err := parseAggregateOptions(r)
-	if err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	}
-
-	rows, err := engine.Aggregate(r.Context(), viewType, opts)
-	if err != nil {
-		if apiwire.WriteIfContextError(w, err) {
-			return
-		}
-		s.logger.Error("aggregate query failed", "view_type", viewTypeStr, "error", err)
-		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Aggregate query failed")
-		return
-	}
-
-	jsonRows := make([]AggregateRowJSON, len(rows))
-	for i, row := range rows {
-		jsonRows[i] = toAggregateRowJSON(row)
-	}
-
-	apiwire.WriteJSON(w, http.StatusOK, AggregateResponse{
-		IndexState:       agentIndexState(r),
-		ViewType:         viewTypeString(viewType),
-		Rows:             jsonRows,
-		AppliedSourceIDs: append([]int64(nil), opts.SourceIDs...),
-	})
+type TextMessagesResponse struct {
+	CacheRevision string                 `json:"cache_revision"`
+	Count         int                    `json:"count"`
+	HasMore       bool                   `json:"has_more"`
+	Offset        int                    `json:"offset"`
+	Limit         int                    `json:"limit"`
+	Messages      []query.MessageSummary `json:"messages"`
 }
 
-// handleSubAggregates returns sub-aggregate data after drill-down.
-// GET /api/v1/aggregates/sub?view_type=labels&sender=foo@example.com.
-func (s *Server) handleSubAggregates(w http.ResponseWriter, r *http.Request) {
-	if s.writeIfAnalyticsInitializing(r.Context(), w) {
-		return
-	}
-	engine := s.queryEngineForContext(r.Context())
-	if engine == nil {
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
-		return
-	}
-
-	viewTypeStr := r.URL.Query().Get("view_type")
-	if viewTypeStr == "" {
-		apiwire.WriteError(w, http.StatusBadRequest, "missing_view_type", "view_type parameter is required")
-		return
-	}
-	viewType, ok := parseViewType(viewTypeStr)
-	if !ok {
-		apiwire.WriteError(w, http.StatusBadRequest, "invalid_view_type",
-			invalidAggregateViewTypeMessage())
-		return
-	}
-
-	// The sub-aggregate endpoint reuses the message-filter parser for
-	// drill-down scope, but sort/direction/limit/offset are owned by
-	// parseAggregateOptions. Aggregate sort values (count, name,
-	// attachment_size) are not valid message sorts, so parse the filter from
-	// a request view with those aggregate-owned params removed to avoid a
-	// spurious 400 from parseMessageFilter's message-sort validation.
-	filter, err := parseMessageFilter(requestWithoutParams(r, "sort", "direction", "limit", "offset"))
-	if err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	}
-	opts, err := parseAggregateOptions(r)
-	if err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	}
-
-	rows, err := engine.SubAggregate(r.Context(), filter, viewType, opts)
-	if err != nil {
-		if apiwire.WriteIfContextError(w, err) {
-			return
-		}
-		s.logger.Error("sub-aggregate query failed", "view_type", viewTypeStr, "error", err)
-		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Sub-aggregate query failed")
-		return
-	}
-
-	jsonRows := make([]AggregateRowJSON, len(rows))
-	for i, row := range rows {
-		jsonRows[i] = toAggregateRowJSON(row)
-	}
-
-	apiwire.WriteJSON(w, http.StatusOK, AggregateResponse{
-		IndexState:       agentIndexState(r),
-		ViewType:         viewTypeString(viewType),
-		Rows:             jsonRows,
-		AppliedSourceIDs: append([]int64(nil), filter.SourceIDs...),
-	})
+type TextSearchResponse struct {
+	AppliedSourceID *int64                 `json:"applied_source_id,omitzero" nullable:"false"`
+	Count           int                    `json:"count"`
+	HasMore         bool                   `json:"has_more"`
+	Offset          int                    `json:"offset"`
+	Limit           int                    `json:"limit"`
+	Messages        []query.MessageSummary `json:"messages"`
 }
 
 // handleFilteredMessages returns a filtered list of messages.
@@ -3965,19 +3188,19 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := queryapi.ParseMessageFilter(r)
 	if err != nil {
 		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if filter.Pagination.Limit <= 0 {
-		filter.Pagination.Limit = maxPageSize
+		filter.Pagination.Limit = apiwire.MaxPageSize
 	}
 	// Thread fetches (conversation_id) are naturally bounded by thread
 	// size, so skip the page-size cap to avoid silent truncation.
 	if filter.ConversationID == nil &&
-		filter.Pagination.Limit > maxPageSize {
-		filter.Pagination.Limit = maxPageSize
+		filter.Pagination.Limit > apiwire.MaxPageSize {
+		filter.Pagination.Limit = apiwire.MaxPageSize
 	}
 
 	// Fetch one extra row to determine has_more accurately.
@@ -4019,7 +3242,7 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 }
 
 // defaultChangesPageSize is the feed's page size when the caller asks for none.
-// maxPageSize caps it.
+// apiwire.MaxPageSize caps it.
 const defaultChangesPageSize = 100
 
 // changesTimeLayout serialises every timestamp in the feed, the watermark
@@ -4030,7 +3253,7 @@ const changesTimeLayout = time.RFC3339Nano
 
 // ChangedMessageJSON is one row of the feed. Every field is an identity field,
 // the watermark, or a `messages` column the content_changed_at triggers cover
-// (see store.MessagesContentColumns); child-table data the watermark cannot see
+// (see dbschema.MessagesContentColumns); child-table data the watermark cannot see
 // — labels, recipients, per-attachment rows, raw MIME — is deliberately absent.
 // Rows are snapshots, never patches; `omitempty` is load-bearing because a field
 // without it is `required` in the schema, and the generated client rejects an
@@ -4106,8 +3329,8 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	if !ok || limit <= 0 {
 		limit = defaultChangesPageSize
 	}
-	if limit > maxPageSize {
-		limit = maxPageSize
+	if limit > apiwire.MaxPageSize {
+		limit = apiwire.MaxPageSize
 	}
 
 	if grant != nil {
@@ -4387,7 +3610,7 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := queryapi.ParseMessageFilter(r)
 	if err != nil {
 		apiwire.RejectBadParam(w, err)
 		return
@@ -4462,7 +3685,7 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 				r.Context(), parsed, filter, query.DeletionSearchMode(searchMode),
 			)
 		case string(query.DeletionSearchAggregate):
-			viewType, ok := parseViewType(r.URL.Query().Get("view_type"))
+			viewType, ok := queryapi.ParseViewType(r.URL.Query().Get("view_type"))
 			if !ok {
 				apiwire.WriteError(w, http.StatusBadRequest, "invalid_view_type", "aggregate search requires a valid view_type")
 				return
@@ -4714,16 +3937,16 @@ func (s *Server) handleSearchByDomains(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := queryapi.ParseMessageFilter(r)
 	if err != nil {
 		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if filter.Pagination.Limit <= 0 {
-		filter.Pagination.Limit = maxPageSize
+		filter.Pagination.Limit = apiwire.MaxPageSize
 	}
-	if filter.Pagination.Limit > maxPageSize {
-		filter.Pagination.Limit = maxPageSize
+	if filter.Pagination.Limit > apiwire.MaxPageSize {
+		filter.Pagination.Limit = apiwire.MaxPageSize
 	}
 
 	sourceIDs := filter.SourceIDs
@@ -4775,104 +3998,6 @@ func parseDomainValues(values []string) []string {
 		}
 	}
 	return domains
-}
-
-// handleTotalStats returns detailed stats with optional filters.
-// GET /api/v1/stats/total?source_id=1&attachments_only=true.
-func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
-	if s.writeIfAnalyticsInitializing(r.Context(), w) {
-		return
-	}
-	engine := s.queryEngineForContext(r.Context())
-	if engine == nil {
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
-		return
-	}
-
-	filter, err := parseMessageFilter(r)
-	if err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	}
-	var opts query.StatsOptions
-	for _, name := range []string{
-		"sender", "sender_name", recipientParam, "recipient_name", "domain", "label", "list_id",
-		"message_type", "time_period", "time_granularity", "conversation_id", "after", "before", "empty_targets",
-		"account_scopes",
-	} {
-		if _, present := r.URL.Query()[name]; present {
-			opts.Filter = &filter
-			break
-		}
-	}
-
-	if id, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.SourceID = &id
-	}
-	if ids, ok, err := apiwire.QueryInt64s(r, "source_ids"); err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.SourceIDs = normalizeSourceIDs(ids)
-	}
-	opts.WithAttachmentsOnly = filter.WithAttachmentsOnly
-	opts.HideDeletedFromSource = filter.HideDeletedFromSource
-	if v := r.URL.Query().Get("search_query"); v != "" {
-		q := search.ParseOR(v)
-		if err := q.Err(); err != nil {
-			apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
-			return
-		}
-		opts.SearchQuery = v
-	}
-	if enabled, ok, err := apiwire.QueryBool(r, "search_scope"); err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.SearchScope = enabled
-	}
-	if v := r.URL.Query().Get("group_by"); v != "" {
-		viewType, ok := parseViewType(v)
-		if !ok {
-			apiwire.RejectBadParam(w, apiwire.EnumParamError("group_by", v, aggregateViewTypes))
-			return
-		}
-		opts.GroupBy = viewType
-	}
-
-	stats, err := engine.GetTotalStats(r.Context(), opts)
-	if err != nil {
-		if apiwire.WriteIfContextError(w, err) {
-			return
-		}
-		s.logger.Error("total stats query failed", "error", err)
-		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Stats query failed")
-		return
-	}
-
-	response := toTotalStatsResponse(stats)
-	if response != nil {
-		response.IndexState = agentIndexState(r)
-		if opts.SearchScope {
-			response.AppliedSearchScope = &opts.SearchScope
-		}
-		if opts.SourceIDs != nil {
-			response.AppliedSourceIDs = append([]int64(nil), opts.SourceIDs...)
-		}
-	}
-	apiwire.WriteJSON(w, http.StatusOK, response)
-}
-
-func normalizeSourceIDs(ids []int64) []int64 {
-	if ids == nil {
-		return nil
-	}
-	normalized := append([]int64(nil), ids...)
-	slices.Sort(normalized)
-	return slices.Compact(normalized)
 }
 
 // conversationSearch validates the opt-in without changing ungrouped requests.
@@ -4936,7 +4061,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := queryapi.ParseMessageFilter(r)
 	if err != nil {
 		apiwire.RejectBadParam(w, err)
 		return
@@ -4951,10 +4076,10 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 	statsGroupBy := query.ViewNoStats
 	if v := r.URL.Query().Get("view_type"); v != "" {
 		var ok bool
-		statsGroupBy, ok = parseViewType(v)
+		statsGroupBy, ok = queryapi.ParseViewType(v)
 		if !ok {
 			apiwire.WriteError(w, http.StatusBadRequest, "invalid_view_type",
-				invalidAggregateViewTypeMessage())
+				queryapi.InvalidAggregateViewTypeMessage())
 			return
 		}
 	}
@@ -4964,8 +4089,8 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 	// Allow limit=0 for count-only requests (used by SearchFastCount).
 	if limit < 0 {
 		limit = 100
-	} else if limit > maxPageSize {
-		limit = maxPageSize
+	} else if limit > apiwire.MaxPageSize {
+		limit = apiwire.MaxPageSize
 	}
 
 	indexState := agentIndexState(r)
@@ -4975,7 +4100,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var result *query.SearchFastResult
 	if grouped != nil {
-		// parseMessageFilter maps both absent and negative limits to -1.
+		// queryapi.ParseMessageFilter maps both absent and negative limits to -1.
 		if statsGroupBy != query.ViewNoStats || (r.URL.Query().Has("limit") && filter.Pagination.Limit <= 0) {
 			apiwire.WriteError(w, http.StatusBadRequest, "invalid_group_by", "Conversation search requires a positive limit and no view_type")
 			return
@@ -5023,7 +4148,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		Query:            queryStr,
 		Messages:         summaries,
 		TotalCount:       result.TotalCount,
-		Stats:            toTotalStatsResponse(result.Stats),
+		Stats:            queryapi.StatsResponse(result.Stats),
 		AppliedSourceIDs: append([]int64(nil), filter.SourceIDs...),
 	})
 }
@@ -5050,7 +4175,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := queryapi.ParseMessageFilter(r)
 	if err != nil {
 		apiwire.RejectBadParam(w, err)
 		return
@@ -5087,7 +4212,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Deep search uses its own pagination defaults (100 rows) rather
-	// than parseMessageFilter's 500-row default for list endpoints.
+	// than queryapi.ParseMessageFilter's 500-row default for list endpoints.
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	if offset < 0 {
 		offset = 0
@@ -5227,118 +4352,19 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		BodyContexts:  bodyContexts,
 		Count:         len(messages),
 		TotalCount:    totalCount,
-		Stats:         toTotalStatsResponse(stats),
+		Stats:         queryapi.StatsResponse(stats),
 		HasMore:       hasMore,
 		Offset:        offset,
 		Limit:         limit,
 	})
 }
 
-func (s *Server) handleTextConversations(w http.ResponseWriter, r *http.Request) {
-	textEngine, ok := s.textEngine(r.Context(), w)
-	if !ok {
-		return
-	}
-	snapshotReader, ok := s.textSnapshotReader(textEngine, w)
-	if !ok {
-		return
-	}
-
-	filter, err := parseTextFilter(r)
-	if err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	}
-	if filter.Pagination.Limit <= 0 {
-		filter.Pagination.Limit = 100
-	}
-	if filter.Pagination.Limit > maxPageSize {
-		filter.Pagination.Limit = maxPageSize
-	}
-
-	requestLimit := filter.Pagination.Limit
-	filter.Pagination.Limit = requestLimit + 1
-	rows, cacheRevision, err := snapshotReader.ListConversationsSnapshot(
-		r.Context(), filter,
-	)
-	if err != nil {
-		if apiwire.WriteIfContextError(w, err) {
-			return
-		}
-		s.logger.Error("text conversations query failed", "error", err)
-		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Text conversations query failed")
-		return
-	}
-
-	hasMore := len(rows) > requestLimit
-	if hasMore {
-		rows = rows[:requestLimit]
-	}
-
-	conversations := make([]TextConversationRow, len(rows))
-	for i, row := range rows {
-		conversations[i] = toTextConversationRow(row)
-	}
-
-	apiwire.WriteJSON(w, http.StatusOK, TextConversationsResponse{
-		CacheRevision: cacheRevision,
-		Count:         len(conversations),
-		HasMore:       hasMore,
-		Offset:        filter.Pagination.Offset,
-		Limit:         requestLimit,
-		Conversations: conversations,
-	})
-}
-
-func (s *Server) handleTextAggregates(w http.ResponseWriter, r *http.Request) {
-	textEngine, ok := s.textEngine(r.Context(), w)
-	if !ok {
-		return
-	}
-
-	viewTypeStr := r.URL.Query().Get("view_type")
-	if viewTypeStr == "" {
-		viewTypeStr = "contacts"
-	}
-	viewType, ok := parseTextViewType(viewTypeStr)
-	if !ok || viewType == query.TextViewConversations {
-		apiwire.WriteError(w, http.StatusBadRequest, "invalid_view_type",
-			"Invalid view_type. Must be one of: contacts, contact_names, sources, labels, time")
-		return
-	}
-
-	opts, err := parseTextAggregateOptions(r)
-	if err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	}
-	rows, err := textEngine.TextAggregate(r.Context(), viewType, opts)
-	if err != nil {
-		if apiwire.WriteIfContextError(w, err) {
-			return
-		}
-		s.logger.Error("text aggregate query failed", "view_type", viewTypeStr, "error", err)
-		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Text aggregate query failed")
-		return
-	}
-
-	jsonRows := make([]AggregateRowJSON, len(rows))
-	for i, row := range rows {
-		jsonRows[i] = toAggregateRowJSON(row)
-	}
-
-	apiwire.WriteJSON(w, http.StatusOK, AggregateResponse{
-		ViewType: textViewTypeString(viewType),
-		Rows:     jsonRows,
-	})
-}
-
 func (s *Server) handleTextConversationMessages(w http.ResponseWriter, r *http.Request) {
-	textEngine, ok := s.textEngine(r.Context(), w)
+	textEngine, ok := queryapi.TextEngine(s.queryEngineForContext(r.Context()), w)
 	if !ok {
 		return
 	}
-	snapshotReader, ok := s.textSnapshotReader(textEngine, w)
+	snapshotReader, ok := queryapi.TextSnapshotReader(textEngine, w)
 	if !ok {
 		return
 	}
@@ -5350,17 +4376,17 @@ func (s *Server) handleTextConversationMessages(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	filter, err := parseTextFilter(r)
+	filter, err := queryapi.ParseTextFilter(r)
 	if err != nil {
 		apiwire.RejectBadParam(w, err)
 		return
 	}
 	filter.SearchQuery = r.URL.Query().Get("search_query")
 	if filter.Pagination.Limit <= 0 {
-		filter.Pagination.Limit = maxPageSize
+		filter.Pagination.Limit = apiwire.MaxPageSize
 	}
-	if filter.Pagination.Limit > maxPageSize {
-		filter.Pagination.Limit = maxPageSize
+	if filter.Pagination.Limit > apiwire.MaxPageSize {
+		filter.Pagination.Limit = apiwire.MaxPageSize
 	}
 
 	requestLimit := filter.Pagination.Limit
@@ -5399,7 +4425,7 @@ func (s *Server) handleTextConversationMessages(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleTextSearch(w http.ResponseWriter, r *http.Request) {
-	textEngine, ok := s.textEngine(r.Context(), w)
+	textEngine, ok := queryapi.TextEngine(s.queryEngineForContext(r.Context()), w)
 	if !ok {
 		return
 	}
@@ -5426,8 +4452,8 @@ func (s *Server) handleTextSearch(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > maxPageSize {
-		limit = maxPageSize
+	if limit > apiwire.MaxPageSize {
+		limit = apiwire.MaxPageSize
 	}
 
 	var sourceID *int64
@@ -5469,40 +4495,6 @@ func (s *Server) handleTextSearch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleTextStats(w http.ResponseWriter, r *http.Request) {
-	textEngine, ok := s.textEngine(r.Context(), w)
-	if !ok {
-		return
-	}
-
-	var opts query.TextStatsOptions
-	if id, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.SourceID = &id
-	}
-	opts.SearchQuery = r.URL.Query().Get("search_query")
-	var err error
-	opts.Drill, err = parseTextDrill(r)
-	if err != nil {
-		apiwire.RejectBadParam(w, err)
-		return
-	}
-
-	stats, err := textEngine.GetTextStats(r.Context(), opts)
-	if err != nil {
-		if apiwire.WriteIfContextError(w, err) {
-			return
-		}
-		s.logger.Error("text stats query failed", "error", err)
-		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Text stats query failed")
-		return
-	}
-
-	apiwire.WriteJSON(w, http.StatusOK, toTotalStatsResponse(stats))
-}
-
 // isEngineUnsupported reports whether err indicates the configured query
 // engine cannot satisfy the requested operation. Postgres and remote engines
 // both have methods that return sentinel errors instead of data; mapping
@@ -5533,6 +4525,15 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 	cidParam := r.URL.Query().Get("cid")
 	if cidParam == "" {
 		apiwire.WriteError(w, http.StatusBadRequest, "missing_cid", "Missing 'cid' query parameter")
+		return
+	}
+	if err := visibility.CheckMessage(r.Context(), s.store, id); err != nil {
+		if errors.Is(err, store.ErrMessageNotFound) {
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Message not found")
+		} else {
+			s.logger.Error("failed to check message visibility for inline part", "error", err, "id", id, "cid", cidParam)
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
+		}
 		return
 	}
 	if strings.HasPrefix(cidParam, "remote-image:") {

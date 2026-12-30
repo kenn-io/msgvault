@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonauth"
@@ -284,7 +285,7 @@ func TestOpenHTTPStoreDisabledAutoStartDoesNotStartDaemon(t *testing.T) {
 	assert.Contains(err.Error(), dataDir)
 	assert.Contains(err.Error(), "msgvault daemon start")
 
-	held, err := daemonOwnerLockHeld(dataDir)
+	held, err := cliarchive.DaemonOwnerLockHeld(dataDir)
 	require.NoError(err, "check daemon ownership")
 	assert.False(held, "disabled auto-start must leave daemon ownership free")
 	owner, err := claimServeOwnership(testCtx, c, 8123, "v-test")

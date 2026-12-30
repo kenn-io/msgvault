@@ -512,7 +512,7 @@ func validatePersonSweepApplyRequest(request peoplesweep.ApplyRequest) error {
 	coordinates := make([]personSweepBatchCoordinate, 0, len(request.Batches))
 	for _, batch := range request.Batches {
 		if batch.Ordinal < 0 || batch.ReservationID == "" || batch.InputHash == "" ||
-			!validPersonSweepCallCoordinate(batch.CallOrdinal, batch.Purpose) ||
+			!peoplesweep.ValidCallCoordinate(batch.CallOrdinal, batch.Purpose) ||
 			batch.Usage.InputTokens < 0 || batch.Usage.OutputTokens < 0 ||
 			batch.ActualCostMicroUSD < 0 || batch.Latency < 0 ||
 			batch.ProviderVersion != request.Generation.ProviderVersion ||
@@ -764,7 +764,7 @@ func (s *Store) reconcilePersonSweepSuccessBatchesTx(
 			batch.inputHash != completed.InputHash {
 			return 0, errors.New("apply person sweep completed batch is not the running reservation")
 		}
-		if batch.budgetFingerprint != personSweepBudgetFingerprint(request.Budget) {
+		if batch.budgetFingerprint != request.Budget.Fingerprint() {
 			return 0, errors.New("apply person sweep completed batch budget does not match its reservation")
 		}
 		actual := batch.reserved
@@ -798,10 +798,10 @@ func (s *Store) reconcilePersonSweepSuccessBatchesTx(
 			return 0, errors.New("apply person sweep batch lost running state")
 		}
 		if err := s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-			negatePersonSweepUsage(batch.reserved), actual); err != nil {
+			batch.reserved.Negate(), actual); err != nil {
 			return 0, err
 		}
-		actualTotal, err = addPersonSweepUsage(actualTotal, actual)
+		actualTotal, err = actualTotal.Add(actual)
 		if err != nil {
 			return 0, err
 		}
@@ -1136,7 +1136,7 @@ func (s *Store) failPersonSweepBriefBatchTx(
 	if !found {
 		return errors.New("apply person sweep brief batch is missing")
 	}
-	if batch.budgetFingerprint != personSweepBudgetFingerprint(request.Budget) {
+	if batch.budgetFingerprint != request.Budget.Fingerprint() {
 		return errors.New("apply person sweep brief batch budget does not match its reservation")
 	}
 	if batch.status != "reserved" && batch.status != personSweepBatchStatusRunning {
@@ -1164,5 +1164,5 @@ func (s *Store) failPersonSweepBriefBatchTx(
 		return errors.New("apply person sweep brief batch lost its reservation state")
 	}
 	return s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-		negatePersonSweepUsage(batch.reserved), actual)
+		batch.reserved.Negate(), actual)
 }

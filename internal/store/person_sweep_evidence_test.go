@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 func addSweepBody(t *testing.T, f personSweepJournalFixture, id int64, body string) {
@@ -836,8 +837,8 @@ func TestPersonSweepWindowReadsStoredEvidenceOnce(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true, MaxStmtChars: 10_000})
-	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true, MaxStmtChars: 10_000})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	var log bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))

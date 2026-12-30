@@ -4,6 +4,7 @@ package analytics
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync/atomic"
 
 	"go.kenn.io/msgvault/internal/query"
@@ -14,6 +15,7 @@ type Engine struct {
 	*query.DuckDBEngine
 
 	firstPage atomic.Pointer[explorePage]
+	live      *LiveExploreEngine
 
 	// exploreFastPathDisabled forces Explore and SearchFiles onto the
 	// single-pass legacy listing queries. Test hook only: the fast-path
@@ -33,5 +35,18 @@ func Open(ctx context.Context, analyticsDir, dbPath string, sqliteDB *sql.DB, op
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{DuckDBEngine: db}, nil
+	engine := &Engine{DuckDBEngine: db}
+	if dbPath != "" && sqliteDB != nil {
+		engine.live = NewLiveExploreEngine(sqliteDB, dbPath)
+	}
+	return engine, nil
+}
+
+// Close releases both the cache and the optional archive reader.
+func (e *Engine) Close() error {
+	var err error
+	if e.live != nil {
+		err = e.live.Close()
+	}
+	return errors.Join(err, e.DuckDBEngine.Close())
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 // CurrentFTSIndexingVersion identifies the PostgreSQL search format.
@@ -308,7 +309,7 @@ type Dialect interface {
 	// ValidateMessageWatermarks checks cheap, backend-specific invariants that
 	// must hold on every open even when the versioned trigger migration is
 	// already applied.
-	ValidateMessageWatermarks(q querier) error
+	ValidateMessageWatermarks(q dbschema.TriggerDB) error
 
 	// EnsureTriggers idempotently creates the database-maintained triggers on
 	// both message watermarks: last_modified, which bumps on any change to a
@@ -332,11 +333,11 @@ type Dialect interface {
 	// around it to a contextless handle: the maintenance transaction has no
 	// statement_timeout, so a DDL statement blocked on a table lock would
 	// otherwise ignore SIGINT and SIGTERM indefinitely.
-	EnsureTriggers(q querier) error
+	EnsureTriggers(q dbschema.TriggerDB) error
 
 	// EnsureActivityProjectionTriggers repairs the durable activity queue
 	// triggers independently of the message watermark trigger migration.
-	EnsureActivityProjectionTriggers(q querier) error
+	EnsureActivityProjectionTriggers(q dbschema.TriggerDB) error
 
 	// LegacyColumnMigrations returns ALTER TABLE ADD COLUMN statements to
 	// bring older databases up to date with schema columns added over time.

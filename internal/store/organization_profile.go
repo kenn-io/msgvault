@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const (
@@ -1268,7 +1270,7 @@ func organizationMediaRowFingerprint(row OrganizationMedia) string {
 // store's own database handle, so a listing can run inside a caller's
 // transaction or on its own.
 type contextRowsQuerier interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
 }
 
 func (s *Store) loadOrganizationProfileContext(

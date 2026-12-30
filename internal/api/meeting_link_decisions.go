@@ -6,11 +6,12 @@ import (
 	"net/http"
 
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 type MeetingDecisionStore interface {
-	DecideMeetingLinkContext(ctx context.Context, left, right store.MeetingLinkRef, decision string) (store.MeetingLinkDecisionResult, error)
+	DecideMeetingLinkContext(ctx context.Context, left, right meetinglink.Ref, decision string) (store.MeetingLinkDecisionResult, error)
 }
 
 type MeetingDecisionRequest struct {

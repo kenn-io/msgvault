@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -20,33 +19,6 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
-
-func TestParseAccountScopes(t *testing.T) {
-	assert := assert.New(t)
-	request := func(values url.Values) *http.Request {
-		return httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages?"+values.Encode(), nil)
-	}
-	source := int64(7)
-	scopes, err := parseAccountScopes(request(url.Values{
-		"account_scopes": {`[{"source_id":7,"unattributed":true},{"addresses":["work@example.org"]}]`},
-	}))
-	require.NoError(t, err)
-	assert.Equal([]search.AccountScope{
-		{SourceID: &source, Unattributed: true},
-		{Addresses: []string{"work@example.org"}},
-	}, scopes)
-
-	for name, tc := range map[string]struct {
-		scopes, want string
-	}{
-		"display name": {`[{"addresses":["Name <a@example.org>"]}]`, "invalid account address"},
-		// Otherwise valid, so only strict decoding can reject it.
-		"unknown member": {`[{"unattributed":true,"groups":["x"]}]`, "invalid account scopes"},
-	} {
-		_, err := parseAccountScopes(request(url.Values{"account_scopes": {tc.scopes}}))
-		require.ErrorContains(t, err, tc.want, name)
-	}
-}
 
 func TestExploreAccountFilterDimension(t *testing.T) {
 	require := require.New(t)

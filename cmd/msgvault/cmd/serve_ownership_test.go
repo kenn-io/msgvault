@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 )
@@ -25,25 +25,6 @@ func claimServeOwnership(ctx context.Context, cfg *config.Config, port int, vers
 		return nil, err
 	}
 	return owner, nil
-}
-
-func TestDaemonOwnerLockHeldDoesNotCreateMissingDataDir(t *testing.T) {
-	dataDir := filepath.Join(t.TempDir(), "missing")
-
-	held, err := daemonOwnerLockHeld(dataDir)
-	require.NoError(t, err, "probe missing lock")
-	assert.False(t, held, "missing lock cannot be held")
-	assert.NoDirExists(t, dataDir, "held-state probe must not create the data directory")
-}
-
-func TestDaemonOwnerLockHeldDoesNotCreateMissingLockFile(t *testing.T) {
-	dataDir := t.TempDir()
-	lockPath := daemonOwnerLockPath(dataDir)
-
-	held, err := daemonOwnerLockHeld(dataDir)
-	require.NoError(t, err, "probe missing lock")
-	assert.False(t, held, "missing lock cannot be held")
-	assert.NoFileExists(t, lockPath, "held-state probe must not create the lock file")
 }
 
 func TestServeOwnershipEnsureRuntimeRecordRepublishesMissingRecord(t *testing.T) {
@@ -180,9 +161,9 @@ func TestClaimServeOwnershipLocksAndPublishesRuntime(t *testing.T) {
 	require.NoError(
 		err, "claimServeOwnership")
 
-	second, err := tryAcquireWriteOwnerLock(dataDir)
+	second, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	assert.Nil(second, "second write lock")
-	require.ErrorAs(err, &writeOwnerLockHeldError{}, "second owner error")
+	require.ErrorAs(err, &cliarchive.WriteOwnerLockHeldError{}, "second owner error")
 
 	records, err := daemonRuntimeStore(dataDir).List()
 	require.NoError(
@@ -199,7 +180,7 @@ func TestClaimServeOwnershipLocksAndPublishesRuntime(t *testing.T) {
 
 	assert.Empty(records, "runtime records after close")
 
-	reacquired, err := tryAcquireWriteOwnerLock(dataDir)
+	reacquired, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "lock after ownership close")
 
@@ -277,13 +258,13 @@ func TestClaimServeOwnershipRejectsSecondOwner(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
 
-	first, err := tryAcquireWriteOwnerLock(dataDir)
+	first, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(t, err, "pre-held lock")
 	t.Cleanup(func() { require.NoError(t, first.Close(), "close pre-held lock") })
 
 	owner, err := claimServeOwnership(testCtx, cfg, 8123, "v-test")
 	assert.Nil(t, owner, "ownership")
-	require.ErrorAs(t, err, &writeOwnerLockHeldError{}, "error type")
+	require.ErrorAs(t, err, &cliarchive.WriteOwnerLockHeldError{}, "error type")
 }
 
 func TestClaimServeOwnershipSkipsSQLiteLockForPostgreSQL(t *testing.T) {
@@ -303,7 +284,7 @@ func TestClaimServeOwnershipSkipsSQLiteLockForPostgreSQL(t *testing.T) {
 
 	t.Cleanup(func() { require.NoError(owner.Close(), "close ownership") })
 
-	sqliteLock, err := tryAcquireWriteOwnerLock(dataDir)
+	sqliteLock, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "postgres daemon should not hold sqlite write lock")
 

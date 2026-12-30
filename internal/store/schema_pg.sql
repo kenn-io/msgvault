@@ -1407,7 +1407,7 @@ CREATE TABLE IF NOT EXISTS messages (
     -- rebuild in another generation does not hide a current active vector.
     embedding_revision BIGINT NOT NULL DEFAULT 0,
 
-    -- Content-change watermark; see content_columns.go and schema.sql for the
+    -- Content-change watermark; see dbschema/content_columns.go and schema.sql for the
     -- rationale. Stamped by the triggers EnsureTriggers creates, never by
     -- application writes.
     content_changed_at TIMESTAMPTZ,
@@ -3627,6 +3627,13 @@ CREATE TABLE IF NOT EXISTS activity_projection_conversation_queue (
 CREATE INDEX IF NOT EXISTS idx_activity_projection_queue_pending
     ON activity_projection_queue(message_id)
     WHERE revision > processed_revision;
+
+-- Participants who sent or received a message in a chat source, kept complete
+-- by triggers. Rows can outlive the messages behind them; see
+-- chat_message_participants.go.
+CREATE TABLE IF NOT EXISTS chat_message_participants (
+    participant_id BIGINT PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE
+);
 
 
 CREATE INDEX IF NOT EXISTS idx_sources_type ON sources(source_type);

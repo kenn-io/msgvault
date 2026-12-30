@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
 )
 
 func runCredentialsTestCommand(t *testing.T, cfg *config.Config, input string, args ...string) (string, error) {
@@ -122,7 +123,7 @@ func TestCredentialsNamedProviderAndMalformedStore(t *testing.T) {
 	cfg.People.Enrichment.Providers = []personenrichment.ProviderConfig{{Name: "research", Kind: personenrichment.ProviderExa, Endpoint: "https://research.example.test/search"}}
 	_, err := runCredentialsTestCommand(t, cfg, "named-provider-key", "set", providercredentials.PersonEnrichmentID("research"), "--stdin")
 	require.NoError(err)
-	key, configured, err := personEnrichmentProviderCredentialLookup(cfg)(personenrichment.ProviderProfile{Name: "research", Kind: personenrichment.ProviderExa, Endpoint: "https://research.example.test/search"})
+	key, configured, err := enrichmentjob.ProviderLookup(cfg)(personenrichment.ProviderProfile{Name: "research", Kind: personenrichment.ProviderExa, Endpoint: "https://research.example.test/search"})
 	require.NoError(err)
 	assert.True(configured)
 	assert.Equal("named-provider-key", key)
@@ -185,7 +186,7 @@ func TestCredentialsStdinSuppressionUsesStoredRuntimeValue(t *testing.T) { //nol
 	output, err := runCredentialsTestCommand(t, cfg, "stored-suppression-key-32bytes-123\n", "set", providercredentials.PersonEnrichmentSuppressionID, "--stdin")
 	require.NoError(err)
 	assert.NotContains(output, "stored-suppression-key")
-	key, ok := personEnrichmentEnvironmentLookup(cfg)(cfg.People.Enrichment.SuppressionKeyEnv)
+	key, ok := enrichmentjob.EnvironmentLookup(cfg)(cfg.People.Enrichment.SuppressionKeyEnv)
 	require.True(ok)
 	assert.Equal("stored-suppression-key-32bytes-123", key)
 }

@@ -92,8 +92,11 @@ func (a *App) FrozenView(s *backup.FrozenSession) backup.FrozenView {
 	return &frozenView{tx: s.Tx()}
 }
 
+// DatabaseFileName is the archive database published in the restore target.
+const DatabaseFileName = "msgvault.db"
+
 // DBFileName implements backup.App.
-func (a *App) DBFileName() string { return "msgvault.db" }
+func (a *App) DBFileName() string { return DatabaseFileName }
 
 // ContentDirName implements backup.App.
 func (a *App) ContentDirName() string { return "attachments" }

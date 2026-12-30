@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/loops"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 // RenderedEntry maps one entry in MarkdownWithEntries output to its zero-based
@@ -243,7 +243,7 @@ func writeEntry(b *strings.Builder, e Entry, loc *time.Location, showDate bool) 
 			extra = fmt.Sprintf(" [transcripts:%d]", len(m.LinkedTranscriptIDs))
 		}
 		label := "[meeting]"
-		if m.EventType == store.CalendarEventTypeFocusTime {
+		if m.EventType == calendarwindow.CalendarEventTypeFocusTime {
 			label = "[focus time]"
 		}
 		if strings.EqualFold(m.Status, "cancelled") {

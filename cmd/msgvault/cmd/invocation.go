@@ -2,19 +2,18 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"os"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.kenn.io/kit/lifecycle"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/logging"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/telemetry"
 )
 
@@ -51,6 +50,7 @@ type invocationOptions struct {
 }
 
 type invocation struct {
+	app       *lifecycle.App
 	command   *cobra.Command
 	rawArgs   []string
 	restart   *atomic.Bool
@@ -62,7 +62,7 @@ type invocation struct {
 
 	liveMailClients    bool
 	syncFailures       *telemetry.SyncFailures
-	syncAttempts       *syncAttempts
+	syncAttempts       *syncattempt.Tracker
 	imapFolderAccounts *sync.Once
 }
 
@@ -127,7 +127,7 @@ func recordSyncAttempt(ctx context.Context, sourceType, identifier string, err e
 // history complete for failing-source alerts.
 func (inv *invocation) recordSyncOutcome(ctx context.Context, sourceType, identifier string, err error) {
 	inv.syncFailures.Record(ctx, sourceType, identifier, err)
-	inv.syncAttempts.record(ctx, sourceType, identifier, err)
+	inv.syncAttempts.Record(ctx, sourceType, identifier, err)
 }
 
 func invocationFromCommand(cmd *cobra.Command) *invocation {
@@ -292,36 +292,4 @@ func clearInvocationFlags(root *cobra.Command) {
 			flag.Changed = false
 		}
 	}
-}
-
-// activateConversationPolicyWriter is only for authorized mutations. Read-only
-// and preview callers use openInitializedStoreForInvocation instead. The final
-// pass runs before closing the Store so standalone imports also attempt durable
-// cleanup without depending on a running daemon.
-func activateConversationPolicyWriter(ctx context.Context, state *invocation, st *store.Store, closeStore func()) (*store.Store, func(), error) {
-	ctx = withInvocation(ctx, state)
-	if state == nil || state.cfg == nil {
-		closeStore()
-		return nil, nil, errors.New("configuration is unavailable")
-	}
-	if err := initializeConversationPolicy(ctx, st, state.cfg, time.Now()); err != nil {
-		closeStore()
-		return nil, nil, err
-	}
-	return st, func() {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		defer cancel()
-		if err := cleanupConversationPolicyRuntime(cleanupCtx, st); err != nil {
-			loggerFromContext(ctx).Warn("conversation policy derived cleanup pending", "error", err)
-		}
-		closeStore()
-	}, nil
-}
-
-func openConversationPolicyWriterForInvocation(ctx context.Context, state *invocation) (*store.Store, func(), error) {
-	st, closeStore, err := openWritableStoreAndInitForInvocation(ctx, state)
-	if err != nil {
-		return nil, nil, err
-	}
-	return activateConversationPolicyWriter(ctx, state, st, closeStore)
 }

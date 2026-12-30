@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/subsetcopy"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -44,7 +45,7 @@ func TestConversationPolicyObservationMergeSubsetRoundTrip(t *testing.T) {
 		requirements.NoError(err)
 	}
 	dst := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), path, dst, 10, store.CopySubsetOptions{IncludeProfiles: true})
+	_, err = store.CopySubsetWithOptions(t.Context(), path, dst, 10, subsetcopy.Options{IncludeProfiles: true})
 	requirements.NoError(err)
 	copied, err := store.Open(filepath.Join(dst, "msgvault.db"))
 	requirements.NoError(err)

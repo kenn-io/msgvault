@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -848,6 +849,32 @@ func TestConfigEditTablesStillRefusesValueAssignedTable(t *testing.T) {
 			}})
 			require.ErrorIs(err, ErrAmbiguousConfigTarget)
 			assert.Equal(test.before, string(mustReadFile(t, path)))
+		})
+	}
+}
+
+func TestConfigEditTablesKeepsVectorOptOutOnFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, before string
+		edits        []TableEdit
+	}{
+		{"existing table", "[vector]\nEnabled = false\n", []TableEdit{{
+			Path: []string{"vector"}, Values: map[string]any{"enabled": true}, InsertOnly: true,
+		}}},
+		{"inline table", "Vector = { Enabled = false }\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.before), 0o600))
+			snapshot, err := ReadConfigFile(path)
+			require.NoError(t, err)
+			keys, err := toml.Decode(string(snapshot.Content), &map[string]any{})
+			require.NoError(t, err)
+
+			removes := CaseInsensitiveKeyRemovals(keys, "vector", "enabled", false)
+			_, err = EditConfigTablesAfter(path, snapshot.ETag, removes, tc.edits)
+			require.ErrorIs(t, err, ErrAmbiguousConfigTarget)
+			assert.Equal(t, tc.before, string(mustReadFile(t, path)))
 		})
 	}
 }

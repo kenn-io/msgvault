@@ -128,7 +128,7 @@ func senderSourceScope(sources []int64, excluded int64) (string, []any) {
 	}
 	if len(sources) > 0 {
 		predicate += " AND m.source_id IN (" + int64Placeholders(len(sources)) + ")"
-		args = append(args, personMergeSnapshotIDArgs(sources)...)
+		args = appendInt64Args(args, sources)
 	}
 	return predicate, args
 }
@@ -367,8 +367,8 @@ func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, ke
 
 func (s *Store) senderOutboundAddresses(ctx context.Context, tx *loggedTx, ids []int64) (map[int64][]string, error) {
 	marks := int64Placeholders(len(ids))
-	args := personMergeSnapshotIDArgs(ids)
-	args = append(args, personMergeSnapshotIDArgs(ids)...)
+	args := appendInt64Args(nil, ids)
+	args = appendInt64Args(args, ids)
 	// Count every envelope and membership before the projector loads the same
 	// metadata, so a huge audience cannot cause an unbounded allocation.
 	query := `SELECT m.id, COALESCE(` + senderRecipientAddress + `, ''),
