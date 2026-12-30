@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -256,27 +255,18 @@ func (r Runner) writeSlackErrors(sum *slack.ImportSummary) {
 
 // SlackRotation remembers where a preempted scheduled sync stopped, so one
 // long-running workspace cannot starve workspaces later in store order. The
-// daemon keeps one for its lifetime; manual syncs do not use it.
+// daemon keeps one for its lifetime; manual syncs do not use it. The scheduler
+// never runs the Slack job twice at once, so it needs no lock.
 type SlackRotation struct {
-	mu   sync.Mutex
 	next string
 }
 
 func (r *SlackRotation) order(sources []*store.Source) []*store.Source {
-	r.mu.Lock()
-	next := r.next
-	r.mu.Unlock()
-	start := slices.IndexFunc(sources, func(src *store.Source) bool { return src.Identifier == next })
+	start := slices.IndexFunc(sources, func(src *store.Source) bool { return src.Identifier == r.next })
 	if start <= 0 {
 		return slices.Clone(sources)
 	}
 	return append(slices.Clone(sources[start:]), sources[:start]...)
-}
-
-func (r *SlackRotation) resumeAt(identifier string) {
-	r.mu.Lock()
-	r.next = identifier
-	r.mu.Unlock()
 }
 
 // runScheduledSlackAttempts isolates workspace failures, rebuilds analytics
@@ -310,7 +300,7 @@ func (r Runner) runScheduledSlackAttempts(
 			break
 		}
 	}
-	rotation.resumeAt(resumeAt)
+	rotation.next = resumeAt
 	if attempted {
 		if err := rebuild(); err != nil {
 			errs = append(errs, err)
