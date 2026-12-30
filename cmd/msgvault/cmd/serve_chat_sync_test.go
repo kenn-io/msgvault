@@ -150,7 +150,7 @@ func runDaemonCommand(t *testing.T, st *store.Store, cfg *config.Config, args ..
 	return events.stdout.String(), events.stderr.String(), err
 }
 
-func (f *chatSyncFixture) server(t *testing.T, gate *api.SerialOperationGate) *httptest.Server {
+func (f *chatSyncFixture) server(t *testing.T, gate api.OperationGate) *httptest.Server {
 	t.Helper()
 	daemon := api.NewServerWithOptions(api.ServerOptions{
 		Config: f.cfg, Store: f.adapter, PeopleInferenceStore: f.adapter.store,
@@ -359,29 +359,44 @@ func TestManualChatSyncsKeepRequestsApart(t *testing.T) {
 	}
 }
 
+// A canceled provider handler can outlive its client. Observe the handoff
+// when the daemon admits the manual command.
+type chatSyncGate struct {
+	*api.SerialOperationGate
+	yielded, admittedAfterYield atomic.Bool
+}
+
+func (g *chatSyncGate) BeginRequestWorkContext(ctx context.Context, label string) (func(), bool) {
+	done, ok := g.SerialOperationGate.BeginRequestWorkContext(ctx, label)
+	if ok {
+		g.admittedAfterYield.Store(g.yielded.Load())
+	}
+	return done, ok
+}
+
 func TestManualChatSyncMakesScheduledSyncYield(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newChatSyncFixture(t, "archive")
 	f.cfg.Analytics.AutoBuildCache = false
-	gate := api.NewSerialOperationGate()
+	gate := &chatSyncGate{SerialOperationGate: api.NewSerialOperationGate()}
 	sched := scheduler.New(nil).WithWorkTracker(daemonjobs.Label(gate, "a scheduled sync")).WithLogger(testDiscardLogger()).WithYieldPollInterval(10 * time.Millisecond)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	state := testInvocationWithConfig(f.cfg)
 	require.NoError(sched.AddJob(scheduler.Job{
 		Name: api.MatrixJobName, Schedule: "0 0 1 1 *", Preemptible: true,
 		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
-			return runConfiguredMatrixSync(ctx, f.adapter.store, matrixMediaMutation(f.adapter.attachmentMaintenance))
+			err := runConfiguredMatrixSync(ctx, f.adapter.store, matrixMediaMutation(f.adapter.attachmentMaintenance))
+			if errors.Is(context.Cause(ctx), scheduler.ErrYieldedToWaiter) {
+				gate.yielded.Store(true)
+			}
+			return err
 		}),
 	}))
 
-	var active, overlaps, calls atomic.Int32
+	var calls atomic.Int32
 	entered := make(chan struct{})
 	f.setOnSync(func(_ string, r *http.Request) {
-		if active.Add(1) > 1 {
-			overlaps.Add(1)
-		}
-		defer active.Add(-1)
 		if calls.Add(1) == 1 {
 			close(entered)
 			<-r.Context().Done() // the scheduled sync ends only by yielding
@@ -395,7 +410,7 @@ func TestManualChatSyncMakesScheduledSyncYield(t *testing.T) {
 	stdout, stderr, err := runMatrixClient(t, server.URL)
 	require.NoError(err, stderr)
 	assert.Contains(stdout, "Matrix @archive:example.org: 1 rooms, 1 messages")
-	assert.Zero(overlaps.Load(), "manual and scheduled syncs never run together")
+	assert.True(gate.admittedAfterYield.Load(), "scheduled sync must yield before the manual sync acquires the gate")
 }
 
 func TestManualChatSyncTracesImporterQueries(t *testing.T) {
