@@ -712,6 +712,11 @@ func TestNemotronActivationConfigEditScope(t *testing.T) {
 		assert.Empty(t, marker)
 	})
 
+	f := newLocalActivationFixture(t, "previous")
+	f.start(t)
+	requestNemotron(t, f, f.endpoint.URL)
+	requested, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name string
 		edit config.TableEdit
@@ -721,9 +726,7 @@ func TestNemotronActivationConfigEditScope(t *testing.T) {
 		{name: "vector db_path edit conflicts", edit: config.TableEdit{Path: []string{"vector"}, Values: map[string]any{"db_path": filepath.Join(t.TempDir(), "other-vectors.db")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newLocalActivationFixture(t, "previous")
-			f.start(t)
-			requestNemotron(t, f, f.endpoint.URL)
+			require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), requested, 0o600))
 			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
 				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 				require.NoError(t, err)

@@ -108,9 +108,6 @@ func assertLoopRefusal(t *testing.T, result *mcpserver.OperationResult, code str
 }
 
 func TestMCPLoopsSDKDecisionsAndList(t *testing.T) {
-	if runInTimezoneProcess(t, "UTC") {
-		return
-	}
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	f, backend, anchor := loopOperationFixture(t)
@@ -180,7 +177,7 @@ func TestMCPLoopsSDKDecisionsAndList(t *testing.T) {
 	assertions.Contains(disclosures[len(disclosures)-1], until)
 	loopToolOutput[generated.LoopDecisionResponse](t, call("reopen_open_loop", args))
 	date := time.Now().AddDate(0, 0, 3).Format(time.DateOnly)
-	midnight, err := time.Parse(time.DateOnly, date)
+	midnight, err := time.ParseInLocation(time.DateOnly, date, time.Local)
 	requirements.NoError(err)
 	dated := loopToolOutput[generated.LoopDecisionResponse](t, call("snooze_open_loop", map[string]any{"message_id": anchor, "question_message_ids": []int64{anchor}, "until": date}))
 	requirements.NotNil(dated.SnoozedUntil)

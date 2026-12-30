@@ -105,17 +105,6 @@ func operationOutput[T any](t *testing.T, result *mcpserver.OperationResult) T {
 	return output
 }
 
-func mcpSQLiteStoreWithPath(t *testing.T) (*store.Store, string) {
-	t.Helper()
-	requirements := require.New(t)
-	st := testutil.NewSQLiteTestStore(t)
-	var sequence int
-	var name, path string
-	requirements.NoError(st.DB().QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&sequence, &name, &path))
-	requirements.NotEmpty(path)
-	return st, path
-}
-
 func TestMCPSourceStatusAndConfirmedIdentitiesUseRealStore(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -493,9 +482,7 @@ func TestMCPPromotionSDKPreservesNameDefaultsAndIdempotence(t *testing.T) {
 func TestMCPParticipantIdentityRetainsRealLinkedCluster(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	directory := t.TempDir()
-	analytics := filepath.Join(directory, "analytics")
-	st, dbPath := mcpSQLiteStoreWithPath(t)
+	st := testutil.NewSQLiteTestStore(t)
 	primary, err := st.EnsureParticipantByIdentifier("email", "primary@example.com", "Primary Example")
 	requirements.NoError(err)
 	const account = "example-account"
@@ -530,14 +517,12 @@ func TestMCPParticipantIdentityRetainsRealLinkedCluster(t *testing.T) {
 		_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: []string{"synthetic-primary", "synthetic-secondary"}[index], MessageType: "email", SenderID: sql.NullInt64{Int64: participant, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 9, index+1, 12, 0, 0, 0, time.UTC), Valid: true}, Subject: sql.NullString{String: "Synthetic subject", Valid: true}})
 		requirements.NoError(err)
 	}
-	_, err = cachebuild.Build(t.Context(), dbPath, analytics, true)
-	requirements.NoError(err)
-	engine, err := queryanalytics.Open(t.Context(), analytics, "", nil)
+	engine, err := queryanalytics.Open(t.Context(), "", "", st.DB())
 	requirements.NoError(err)
 	t.Cleanup(func() {
 		assertions.NoError(engine.Close())
 	})
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st, analyticsDir: analytics}, Engine: engine, Logger: slog.New(slog.DiscardHandler)}))
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Engine: engine, Logger: slog.New(slog.DiscardHandler)}))
 	session := operationMCPSession(t, backend, nil, nil)
 	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "get_participant_identity", Arguments: map[string]any{"participant_id": primary}})
 	requirements.NoError(err)

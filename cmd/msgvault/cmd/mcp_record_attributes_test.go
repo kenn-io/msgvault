@@ -29,13 +29,19 @@ import (
 func recordAttributesFixture(t *testing.T) (*daemonMCPOperations, *store.Store, int64) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
-	participant, err := st.EnsureParticipant("attribute@example.com", "Synthetic Person", "example.com")
+	person := addAttributePerson(t, st, "attribute@example.com")
+	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, Logger: slog.New(slog.DiscardHandler)}))
+	return backend, st, person
+}
+
+func addAttributePerson(t *testing.T, st *store.Store, address string) int64 {
+	t.Helper()
+	participant, err := st.EnsureParticipant(address, "Synthetic Person", "example.com")
 	require.NoError(t, err)
 	person, _, err := st.CreatePersonFromParticipant(participant)
 	require.NoError(t, err)
-	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, Logger: slog.New(slog.DiscardHandler)}))
-	return backend, st, person.ID
+	return person.ID
 }
 
 func TestMCPAttributeWritesRequireDefinitionRoute(t *testing.T) {
@@ -286,6 +292,7 @@ func (b *attributeRaceBackend) OperationDisclosure(ctx context.Context, name str
 }
 
 func TestMCPAttributeEditDuringApproval(t *testing.T) {
+	b, st, _ := recordAttributesFixture(t)
 	for _, modern := range []bool{false, true} {
 		for _, scenario := range []string{"empty", "existing", "multi", "clear", "large"} {
 			if modern && scenario != "empty" {
@@ -294,10 +301,10 @@ func TestMCPAttributeEditDuringApproval(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/modern=%t", scenario, modern), func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
-				b, st, person := recordAttributesFixture(t)
+				person := addAttributePerson(t, st, fmt.Sprintf("%s-%t@example.com", scenario, modern))
 				slug := store.AttributeSlugPrimaryChannel
 				if scenario == "multi" || scenario == "large" {
-					slug = "favorite_tea"
+					slug = "favorite_tea_" + scenario
 					definition := map[string]any{"slug": slug, "label": "Favorite tea", "value_type": "text", "field_type": "text"}
 					if scenario == "multi" {
 						definition["cardinality"] = "multi"
