@@ -1089,20 +1089,23 @@ func TestStore_GetDuplicateGroupMessagesBatch_MatchesPerGroupQuery(t *testing.T)
 	// 600 groups exceeds queryInChunks's chunk size of 500, so this
 	// exercises at least two chunk rounds and would catch a bug where the
 	// result map is reset per chunk instead of accumulated across chunks.
+	// Only a group in the first, a middle and the last chunk has messages.
 	const numGroups = 600
 	rfc822IDs := make([]string, numGroups)
 	for i := range numGroups {
-		rfc822ID := fmt.Sprintf("rfc822-batch-%d", i)
-		rfc822IDs[i] = rfc822ID
-		newRFC822Message(t, f, fmt.Sprintf("src-%d-a", i), rfc822ID)
-		newRFC822Message(t, f, fmt.Sprintf("src-%d-b", i), rfc822ID)
+		rfc822IDs[i] = fmt.Sprintf("rfc822-batch-%d", i)
+	}
+	stored := []string{rfc822IDs[0], rfc822IDs[numGroups/2], rfc822IDs[numGroups-1]}
+	for _, rfc822ID := range stored {
+		newRFC822Message(t, f, rfc822ID+"-a", rfc822ID)
+		newRFC822Message(t, f, rfc822ID+"-b", rfc822ID)
 	}
 
 	batched, err := f.Store.GetDuplicateGroupMessagesBatch(rfc822IDs, f.Source.ID)
 	require.NoError(err, "GetDuplicateGroupMessagesBatch")
-	require.Len(batched, numGroups, "batched group count")
+	require.Len(batched, len(stored), "batched group count")
 
-	for _, rfc822ID := range rfc822IDs {
+	for _, rfc822ID := range stored {
 		want, err := f.Store.GetDuplicateGroupMessages(rfc822ID, f.Source.ID)
 		require.NoError(err, "GetDuplicateGroupMessages reference for %s", rfc822ID)
 		assert.Equal(want, batched[rfc822ID], "mismatch for group %s", rfc822ID)

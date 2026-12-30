@@ -317,7 +317,7 @@ func (s *Store) ReservePersonSweepBudget(
 		if err := validatePersonSweepCallPredecessorTx(ctx, tx, input); err != nil {
 			return err
 		}
-		personUsage, err := personSweepBudgetUsageTx(ctx, tx,
+		personUsage, err := ledger.BudgetUsage(ctx, tx,
 			`SELECT b.status, b.reserved_requests, b.reserved_input_tokens, b.reserved_output_tokens,
 			        b.reserved_cost_micro_usd, b.actual_requests, b.actual_input_tokens,
 			        b.actual_output_tokens, b.actual_cost_micro_usd
@@ -327,7 +327,7 @@ func (s *Store) ReservePersonSweepBudget(
 		if err != nil {
 			return fmt.Errorf("sum person sweep run-person budget: %w", err)
 		}
-		runUsage, err := personSweepBudgetUsageTx(ctx, tx,
+		runUsage, err := ledger.BudgetUsage(ctx, tx,
 			`SELECT b.status, b.reserved_requests, b.reserved_input_tokens,
 			        b.reserved_output_tokens, b.reserved_cost_micro_usd,
 			        b.actual_requests, b.actual_input_tokens, b.actual_output_tokens,
@@ -374,35 +374,6 @@ func (s *Store) ReservePersonSweepBudget(
 		return peoplesweep.BudgetReservation{}, fmt.Errorf("reserve person sweep budget: %w", err)
 	}
 	return reservation, nil
-}
-
-func personSweepBudgetUsageTx(
-	ctx context.Context, tx dbcore.BoundTx, query string, args ...any,
-) (peoplesweep.Usage, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return peoplesweep.Usage{}, err
-	}
-	defer func() { _ = rows.Close() }()
-	var total peoplesweep.Usage
-	for rows.Next() {
-		var status string
-		var reserved, actual peoplesweep.Usage
-		if err := rows.Scan(&status, &reserved.Requests, &reserved.InputTokens,
-			&reserved.OutputTokens, &reserved.EstimatedCostMicroUSD, &actual.Requests,
-			&actual.InputTokens, &actual.OutputTokens, &actual.EstimatedCostMicroUSD); err != nil {
-			return peoplesweep.Usage{}, err
-		}
-		if status == "reserved" || status == ledger.BatchRunning {
-			actual = reserved
-		}
-		var addErr error
-		total, addErr = total.Add(actual)
-		if addErr != nil {
-			return peoplesweep.Usage{}, addErr
-		}
-	}
-	return total, rows.Err()
 }
 
 func validatePersonSweepCallPredecessorTx(

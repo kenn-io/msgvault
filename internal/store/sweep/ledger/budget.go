@@ -80,6 +80,35 @@ func RequireRunningRun(
 	return nil
 }
 
+func BudgetUsage(
+	ctx context.Context, tx dbcore.BoundTx, query string, args ...any,
+) (peoplesweep.Usage, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return peoplesweep.Usage{}, err
+	}
+	defer func() { _ = rows.Close() }()
+	var total peoplesweep.Usage
+	for rows.Next() {
+		var status string
+		var reserved, actual peoplesweep.Usage
+		if err := rows.Scan(&status, &reserved.Requests, &reserved.InputTokens,
+			&reserved.OutputTokens, &reserved.EstimatedCostMicroUSD, &actual.Requests,
+			&actual.InputTokens, &actual.OutputTokens, &actual.EstimatedCostMicroUSD); err != nil {
+			return peoplesweep.Usage{}, err
+		}
+		if status == "reserved" || status == BatchRunning {
+			actual = reserved
+		}
+		var addErr error
+		total, addErr = total.Add(actual)
+		if addErr != nil {
+			return peoplesweep.Usage{}, addErr
+		}
+	}
+	return total, rows.Err()
+}
+
 func LockDailyUsage(
 	ctx context.Context, tx dbcore.BoundTx, day string,
 ) (peoplesweep.DailyUsage, error) {

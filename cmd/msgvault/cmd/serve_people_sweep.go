@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -112,6 +113,7 @@ func newProductionPersonSweepWorker(
 		Tiers: &tiers, Config: sweepConfig, Store: sweep.New(st), Source: st,
 		Context: peoplesweep.NewContextRetriever(st), Sink: st,
 		Runner: runner, Catalog: st, Brief: st, Archive: st,
+		Commitments:    loops.CommitmentReader{Store: st},
 		SenderAuthPins: cfg.SenderAuth.Pins(),
 		Clock:          time.Now, NewID: uuid.NewString,
 		WorkerID: peopleSweepJobName + "-" + uuid.NewString(),

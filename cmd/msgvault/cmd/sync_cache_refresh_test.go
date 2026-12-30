@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,28 +11,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
-	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
 func TestManualSyncRefreshVerifiesConversationOnlyChangesInBackground(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := singleMessageArchive.open(t)
 	c.Analytics.AutoBuildCache = true
 	c.Analytics.MinRebuildInterval = 0
-	source, err := s.GetOrCreateSource("gmail", "user@example.test")
-	require.NoError(err)
-	conversationID, err := s.EnsureConversationWithType(source.ID, "thread-1", "email_thread", "Original title")
-	require.NoError(err)
-	_, err = s.UpsertMessage(&store.Message{
-		SourceID: source.ID, SourceMessageID: "message-1", ConversationID: conversationID,
-		MessageType: "email", SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true},
-	})
-	require.NoError(err)
-	_, err = cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
-	_, err = s.EnsureConversationWithType(source.ID, "thread-1", "email_thread", "Updated title")
+	_, err := s.EnsureConversationWithType(1, "thread-1", "email_thread", "Updated title")
 	require.NoError(err)
 	light, err := cachebuild.NeedsBuildForServing(t.Context(), c.DatabaseDSN(), c.AnalyticsDir())
 	require.NoError(err)
@@ -76,9 +62,7 @@ func TestManualSyncRefreshChecksFilesBeforeThrottling(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			c, s := cachetest.SingleMessageStore(t)
-			_, buildErr := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-			require.NoError(buildErr)
+			c, s := singleMessageArchive.open(t)
 			c.Analytics.AutoBuildCache = true
 			c.Analytics.MinRebuildInterval = 6 * time.Hour
 			_, err := s.DB().ExecContext(t.Context(), `INSERT INTO messages

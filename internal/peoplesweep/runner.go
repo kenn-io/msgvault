@@ -45,6 +45,7 @@ type ProviderAuthority interface {
 	HasSuccessfulPersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 	HasActivePersonInferenceConsent(ctx context.Context, fingerprint string) (bool, error)
 	RevokePersonInferenceConsent(ctx context.Context, fingerprint, actor string) (bool, error)
+	RevokePersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (bool, error)
 	InvalidatePersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 }
 
@@ -234,7 +235,7 @@ func (r *Runner) BeginStructuredExecution(
 	if err := r.validatePrepared(primary, profile, false); err != nil {
 		return nil, err
 	}
-	if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint); err != nil {
+	if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint, primary.Request().ProgramID); err != nil {
 		return nil, err
 	}
 	profileName, provider, err := r.config.ActiveProviderConfig()
@@ -424,7 +425,7 @@ func (s *runnerExecutionSession) claim(ctx context.Context, call *runnerPrepared
 		s.state = runnerSessionTerminal
 		return errors.New("structured execution session provider profile changed")
 	}
-	if err := s.runner.requireVerifiedAndConsented(ctx, s.profile.Fingerprint); err != nil {
+	if err := s.runner.requireVerifiedAndConsented(ctx, s.profile.Fingerprint, s.primary.Request().ProgramID); err != nil {
 		s.state = runnerSessionTerminal
 		return err
 	}
@@ -527,7 +528,7 @@ func (r *Runner) runPrepared(
 		return StructuredResponse{}, err
 	}
 	if !synthetic {
-		if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint); err != nil {
+		if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint, prepared.Request().ProgramID); err != nil {
 			return StructuredResponse{}, err
 		}
 	}
@@ -563,7 +564,7 @@ func (r *Runner) validatePrepared(
 	return nil
 }
 
-func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint string) error {
+func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint, program string) error {
 	verified, err := r.authority.HasSuccessfulPersonInferenceCheck(ctx, fingerprint)
 	if err != nil {
 		return fmt.Errorf("check exact people inference provider verification: %w", err)
@@ -579,6 +580,22 @@ func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint st
 
 	if !verified {
 		return errors.New("people inference requires a successful check for the exact provider profile; run msgvault person provider status")
+	}
+	if program == CommitmentProgramID {
+		authority, ok := r.authority.(interface {
+			HasActivePersonCommitmentConsent(ctx context.Context, fingerprint string) (bool, error)
+		})
+		if !ok {
+			return ErrPersonSweepConsentRevoked
+		}
+		commitActive, err := authority.HasActivePersonCommitmentConsent(ctx, fingerprint)
+		if err != nil {
+			return fmt.Errorf("check exact people commitment consent: %w", err)
+		}
+		if !commitActive {
+			return fmt.Errorf("%w: people commitment extraction requires active exact consent",
+				ErrPersonSweepConsentRevoked)
+		}
 	}
 	return nil
 }
@@ -889,13 +906,16 @@ func (config Config) RequireSharedOffer(ctx context.Context, profile ProviderPro
 	return ErrSharedOfferUnavailable
 }
 
-// RevokeProviderAuthority retires both consent and proof before a credential
+// RevokeProviderAuthority retires every consent and the proof before a credential
 // changes. A missing grant can still have a valid check. Keep earlier
 // revocations effective even if deleting a check or changing the key fails.
 func RevokeProviderAuthority(ctx context.Context, st ProviderAuthority, actor string, fingerprints ...string) error {
 	for _, fingerprint := range fingerprints {
 		if _, err := st.RevokePersonInferenceConsent(ctx, fingerprint, actor); err != nil {
 			return fmt.Errorf("revoke people provider consent: %w", err)
+		}
+		if _, err := st.RevokePersonCommitmentConsent(ctx, fingerprint, actor); err != nil {
+			return fmt.Errorf("revoke people commitment consent: %w", err)
 		}
 		if _, err := st.InvalidatePersonInferenceCheck(ctx, fingerprint); err != nil {
 			return fmt.Errorf("invalidate people provider check: %w", err)

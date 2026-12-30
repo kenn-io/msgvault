@@ -649,7 +649,10 @@ type ListLoopsQuery struct {
 	// PersonID Only loops with this person
 	PersonID *int64 `json:"person_id,omitempty"`
 
-	// Limit Maximum loops to return
+	// Cursor Continue from the next_cursor on the previous page
+	Cursor *string `json:"cursor,omitempty"`
+
+	// Limit Maximum loops and commitments to return per collection
 	Limit *int64 `json:"limit,omitempty" validate:"omitempty,gte=1,lte=200"`
 }
 

@@ -68,7 +68,7 @@ require (
 	github.com/yuin/goldmark/v2 v2.2.1
 	go.kenn.io/docbank v0.22.1-0.20261229191338-b660f68abfde
 	go.kenn.io/kata v0.28.0
-	go.kenn.io/kit v0.76.0
+	go.kenn.io/kit v0.77.1-0.20261230085150-c06a62eef0ae
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0

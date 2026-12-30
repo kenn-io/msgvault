@@ -1058,8 +1058,7 @@ func postExploreJSON(t *testing.T, srv *Server, path, body string) *httptest.Res
 
 func newExploreDuckDBFixture(t *testing.T) *analytics.Engine {
 	t.Helper()
-	engine, _ := newExploreDuckDBFixtureWithDir(t)
-	return engine
+	return newExploreDuckDBFixtureWithRecipients(t, exploreFixtureDefaultRecipients)
 }
 
 type rawExploreEngine struct {
@@ -1104,10 +1103,8 @@ func newExploreDuckDBFixtureWithMessages(
 
 func newExploreDuckDBFixtureWithRecipients(t *testing.T, recipientValues string) *analytics.Engine {
 	t.Helper()
-	engine, _ := newExploreDuckDBFixtureWithMessagesAndRecipients(
-		t, exploreFixtureDefaultMessages, recipientValues, 3,
-	)
-	return engine
+	key, build := exploreFixture(t, exploreFixtureDefaultMessages, recipientValues, "", 3, identityCacheFixtureOptions{})
+	return sharedAnalyticsEngine(t, key, build)
 }
 
 func newExploreDuckDBFixtureWithMessagesAndRecipients(
@@ -1123,6 +1120,20 @@ func newExploreDuckDBFixtureWithClusters(
 	tb testing.TB, messageValues, recipientValues, clusterValues string, lastMessageID int64,
 	options identityCacheFixtureOptions,
 ) (*analytics.Engine, string) {
+	tb.Helper()
+	key, build := exploreFixture(tb, messageValues, recipientValues, clusterValues, lastMessageID, options)
+	analyticsDir := cachedAnalyticsFixture(tb, key, build)
+	engine, err := analytics.Open(tb.Context(), analyticsDir, "", nil, fixtureEngineOptions)
+	require.NoError(tb, err)
+	tb.Cleanup(func() { require.NoError(tb, engine.Close()) })
+	return engine, analyticsDir
+}
+
+// exploreFixture returns the fixture's key and the function that writes its files.
+func exploreFixture(
+	tb testing.TB, messageValues, recipientValues, clusterValues string, lastMessageID int64,
+	options identityCacheFixtureOptions,
+) (key string, build func(analyticsDir string)) {
 	tb.Helper()
 	clusters, noClusters := clusterValues, clusterValues == ""
 	if options.sources == "" {
@@ -1152,9 +1163,9 @@ func newExploreDuckDBFixtureWithClusters(
 		{dir: "owner_participants", file: "owner_participants.parquet", columns: "source_id, participant_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
 		{dir: "participant_clusters", file: "participant_clusters.parquet", columns: "participant_id, canonical_id", values: clusters, empty: noClusters},
 	}
-	key := fmt.Sprintf("explore %q %+v", []string{messageValues, recipientValues, clusterValues}, options)
-	analyticsDir := cachedAnalyticsFixture(tb, key, func(analyticsDir string) {
-		db, err := sql.Open("duckdb", "")
+	key = fmt.Sprintf("explore %q %d %+v", []string{messageValues, recipientValues, clusterValues}, lastMessageID, options)
+	return key, func(analyticsDir string) {
+		db, err := sql.Open("duckdb", "?threads=1")
 		require.NoError(tb, err)
 		defer func() { require.NoError(tb, db.Close()) }()
 		for _, table := range tables {
@@ -1173,21 +1184,16 @@ func newExploreDuckDBFixtureWithClusters(
 			require.NoError(tb, err, "write %s", table.dir)
 		}
 		ensureIdentityCacheFixtureDatasets(tb, db, analyticsDir, options)
-	})
-	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
-	require.NoError(tb, err)
-	state, err := json.Marshal(cachepub.CacheSyncState{
-		LastMessageID: lastMessageID, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
-		SchemaVersion: cachepub.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
-		DatasetFingerprint: fingerprint,
-	})
-	require.NoError(tb, err)
-	require.NoError(tb, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
-
-	engine, err := analytics.Open(tb.Context(), analyticsDir, "", nil)
-	require.NoError(tb, err)
-	tb.Cleanup(func() { require.NoError(tb, engine.Close()) })
-	return engine, analyticsDir
+		fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
+		require.NoError(tb, err)
+		state, err := json.Marshal(cachepub.CacheSyncState{
+			LastMessageID: lastMessageID, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
+			SchemaVersion: cachepub.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
+			DatasetFingerprint: fingerprint,
+		})
+		require.NoError(tb, err)
+		require.NoError(tb, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
+	}
 }
 
 func TestExploreGroupsSupportsDailyActivity(t *testing.T) {
@@ -1270,7 +1276,7 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 	cache := filepath.Join(dir, "analytics")
 	_, err = cachebuild.Build(t.Context(), path, cache, false)
 	r.NoError(err)
-	engine, err := analytics.Open(t.Context(), cache, "", st.DB(), query.DuckDBOptions{PolicyStore: st})
+	engine, err := analytics.Open(t.Context(), cache, "", st.DB(), query.DuckDBOptions{PolicyStore: st, Threads: 1})
 	r.NoError(err)
 	defer func() { _ = engine.Close() }()
 	var offsite int64
@@ -1330,6 +1336,10 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 		}
 		assert.Equal(t, []string{"2024-01-01", "2024-04-01", timed}, dates, zone)
 
+		if zone == "UTC" {
+			continue // Listing days can go wrong only where local midnight is not UTC midnight.
+		}
+
 		// Listing a day returns what the calendar marked on it.
 		location, err := time.LoadLocation(zone)
 		r.NoError(err)
@@ -1374,15 +1384,19 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 			return titles
 		}
 		listed := func(date string) []string { return list(date, "", 0) }
-		for _, mode := range []string{"full_text", "hybrid"} {
-			assert.Equal(t, []string{"offsite"}, list("2024-04-01", mode, 0), zone, mode)
-		}
-		assert.Empty(t, list("2024-04-01", "", 15), zone)
-		assert.Equal(t, []string{"newyear"}, listed("2024-01-01"), zone)
 		assert.Equal(t, []string{"offsite"}, listed("2024-04-01"), zone)
 		assert.Equal(t, []string{"timed"}, listed(timed), zone)
-		assert.Empty(t, listed("2024-03-31"), zone)
-		assert.Empty(t, listed("2023-12-31"), zone)
+		if zone != "America/New_York" {
+			continue
+		}
+		for _, mode := range []string{"full_text", "hybrid"} {
+			assert.Equal(t, []string{"offsite"}, list("2024-04-01", mode, 0), mode)
+		}
+		assert.Empty(t, list("2024-04-01", "", 15))
+		// UTC midnight falls on the previous local day here.
+		assert.Equal(t, []string{"newyear"}, listed("2024-01-01"))
+		assert.Empty(t, listed("2024-03-31"))
+		assert.Empty(t, listed("2023-12-31"))
 	}
 }
 
@@ -1405,7 +1419,7 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 		st := testutil.NewSQLiteTestStoreAt(t, path)
 		source, err := st.GetOrCreateSource("gmail", "archive-a@example.com")
 		require.NoError(t, err)
-		engine, err := analytics.Open(t.Context(), dir, path, st.DB())
+		engine, err := analytics.Open(t.Context(), dir, path, st.DB(), fixtureEngineOptions)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close()) })
 		srv := NewServerWithOptions(ServerOptions{

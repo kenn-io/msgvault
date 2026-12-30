@@ -110,38 +110,7 @@ func TestRunScheduledIMessage(t *testing.T) {
 	var ids string
 	req.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(source_message_id, ',') FROM (SELECT source_message_id FROM messages ORDER BY source_message_id)`).Scan(&ids))
 	check.Equal("1,2,3,4", ids)
-	t.Run("retitling leaves the disabled cache stale", func(t *testing.T) {
-		req := require.New(t)
-		check := assert.New(t)
-		cfg := config.NewDefaultConfig()
-		cfg.Data.DataDir = t.TempDir()
-		cfg.Analytics.AutoBuildCache = false
-		path, chat := testutil.NewIMessageChatDB(t)
-		cfg.IMessage.DBPath = path
-		_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-	 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-	 INSERT INTO chat VALUES ('any;-;synthetic', NULL, 'peer@example.test');
-	 INSERT INTO message (date,text) VALUES (725760000,'hello');
-	 INSERT INTO chat_message_join VALUES (1,1)`)
-		req.NoError(err)
-		st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-		req.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
-		req.NoError(err)
-		_, err = st.DB().ExecContext(t.Context(), `UPDATE participants SET display_name = 'Renamed peer' WHERE email_address = 'peer@example.test'`)
-		req.NoError(err)
-		req.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		var title string
-		req.NoError(st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations`).Scan(&title))
-		check.Equal("Renamed peer", title)
-		stale := cachebuild.NeedsBuildForScheduledRefresh(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
-		check.True(stale.NeedsBuild)
-		check.True(stale.HasConversationTypeDrift)
-		check.False(stale.FullRebuild)
-	})
-
-	t.Run("scheduled import with automatic cache disabled", func(t *testing.T) {
+	t.Run("a disabled cache becomes stale", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		cfg := config.NewDefaultConfig()
@@ -164,39 +133,46 @@ func TestRunScheduledIMessage(t *testing.T) {
 		require.NoError(st.AddAccountIdentity(src.ID, cfg.IMessage.Me, "manual"))
 		_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 		require.NoError(err)
-		assert.False(cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild)
-		_, err = chat.ExecContext(t.Context(), `UPDATE message SET text = 'Edited message'`)
+		require.False(cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild)
+
+		// A new title alone repairs the conversations.
+		_, err = st.DB().ExecContext(t.Context(), `UPDATE participants SET display_name = 'Renamed peer' WHERE email_address = 'peer@example.test'`)
 		require.NoError(err)
-		src, err = st.GetSourceByID(src.ID)
-		require.NoError(err)
-		var cursor imessage.SyncCursor
-		require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
-		cursor.FullReadDay = "2000-01-01"
-		encoded, err := json.Marshal(cursor)
-		require.NoError(err)
-		require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
 		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		edited := cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
-		assert.True(edited.NeedsBuild)
-		assert.True(edited.FullRebuild)
-		_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
-		require.NoError(err)
-		_, err = chat.ExecContext(t.Context(), `UPDATE message SET date = ?`, int64(math.MaxInt64))
-		require.NoError(err)
-		src, err = st.GetSourceByID(src.ID)
-		require.NoError(err)
-		require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
-		cursor.FullReadDay = "2000-01-01"
-		encoded, err = json.Marshal(cursor)
-		require.NoError(err)
-		require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
-		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		run, err := st.GetLastSuccessfulSyncByType(t.Context(), src.ID, "imessage_import")
-		require.NoError(err)
-		assert.Equal(int64(1), run.MessagesUpdated)
-		stale := cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
-		assert.True(stale.NeedsBuild)
-		assert.True(stale.FullRebuild)
+		var title string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations`).Scan(&title))
+		assert.Equal("Renamed peer", title)
+		retitled := cachebuild.NeedsBuildForScheduledRefresh(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		assert.True(retitled.NeedsBuild)
+		assert.True(retitled.HasConversationTypeDrift)
+		assert.False(retitled.FullRebuild)
+
+		// Edited text and a cleared date each count as an update, which needs a full rebuild.
+		for _, edit := range []struct {
+			statement string
+			value     any
+		}{
+			{`UPDATE message SET text = ?`, "Edited message"},
+			{`UPDATE message SET date = ?`, int64(math.MaxInt64)},
+		} {
+			_, err = chat.ExecContext(t.Context(), edit.statement, edit.value)
+			require.NoError(err)
+			src, err = st.GetSourceByID(src.ID)
+			require.NoError(err)
+			var cursor imessage.SyncCursor
+			require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
+			cursor.FullReadDay = "2000-01-01"
+			encoded, err := json.Marshal(cursor)
+			require.NoError(err)
+			require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
+			require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+			run, err := st.GetLastSuccessfulSyncByType(t.Context(), src.ID, "imessage_import")
+			require.NoError(err)
+			assert.Equal(int64(1), run.MessagesUpdated, edit.statement)
+			stale := cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
+			assert.True(stale.NeedsBuild)
+			assert.True(stale.FullRebuild)
+		}
 	})
 }
 
@@ -241,7 +217,7 @@ func TestScheduledAppleImportFailingToOpenRecordsFailedRun(t *testing.T) {
 		t.Helper()
 		return filepath.Join(t.TempDir(), "missing.sqlite")
 	}
-	for _, tc := range []struct {
+	cases := []struct {
 		name       string
 		sourceType string
 		run        func(ctx context.Context, st *store.Store, path string) error
@@ -272,20 +248,23 @@ func TestScheduledAppleImportFailingToOpenRecordsFailedRun(t *testing.T) {
 				return createWhatsAppIdentityFixture(t, false, false)
 			},
 		},
-	} {
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Analytics.AutoBuildCache = false
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	paths := make(map[string]string, len(cases))
+	for _, tc := range cases {
+		paths[tc.name] = tc.fixture(t)
+		require.NoError(t, tc.run(ctx, st, paths[tc.name]))
+	}
+	_, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	require.NoError(t, err)
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			cfg := config.NewDefaultConfig()
-			cfg.Data.DataDir = t.TempDir()
-			cfg.Analytics.AutoBuildCache = false
-			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-			path := tc.fixture(t)
-			require.NoError(tc.run(ctx, st, path))
-			_, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
-			require.NoError(err)
-
 			runErr := tc.run(ctx, st, missing(t))
 			require.Error(runErr)
 
@@ -300,7 +279,7 @@ func TestScheduledAppleImportFailingToOpenRecordsFailedRun(t *testing.T) {
 			assert.False(cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild,
 				"an attempt that wrote nothing must not force a cache rebuild")
 
-			require.NoError(tc.run(ctx, st, path))
+			require.NoError(tc.run(ctx, st, paths[tc.name]))
 			run, err = st.GetLatestSyncContext(t.Context(), sources[0].ID, 0)
 			require.NoError(err)
 			assert.Equal(store.SyncStatusCompleted, run.Status)

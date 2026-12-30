@@ -26,10 +26,7 @@ func TestInitSchema_OneShotMigrationsGatedOnLedger(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "ledger.db")
-	st, err := Open(dbPath)
-	require.NoError(err, "Open")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "first InitSchema")
+	st := sqliteTestStoreAt(t, dbPath)
 
 	for _, name := range []string{
 		migrationAttachmentsContentHashUnique,

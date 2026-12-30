@@ -413,9 +413,11 @@ type Worker struct {
 	Brief          BriefStore
 	Archive        BriefArchive
 	SenderAuthPins map[int64][]string
-	Clock          func() time.Time
-	NewID          func() string
-	WorkerID       string
+	// Commitments reads promises after the people in a run. Nil turns it off.
+	Commitments CommitmentStore
+	Clock       func() time.Time
+	NewID       func() string
+	WorkerID    string
 }
 
 func personSweepAttemptEnvelopeHash(cursors []GenerationCursor) (string, error) {
@@ -554,10 +556,21 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 			break
 		}
 	}
+	// A request for one person's brief asks for nothing else. Losing a lease or
+	// one person's failure says nothing about messages still to be read.
+	unusable := false
+	if ctx.Err() == nil && !w.forcedSinglePersonBrief(request) {
+		var usage Usage
+		usage, unusable, err = w.readCommitments(ctx, runID, request.PersonID, profile, now)
+		firstErr = errors.Join(firstErr, err)
+		if result.Usage, err = result.Usage.Add(usage); err != nil {
+			firstErr = errors.Join(firstErr, err)
+		}
+	}
 	status := RunSucceeded
 	if firstErr != nil && result.PeopleSucceeded == 0 {
 		status = RunFailed
-	} else if firstErr != nil || (deferred > 0 && result.PeopleSucceeded > 0) ||
+	} else if firstErr != nil || unusable || (deferred > 0 && result.PeopleSucceeded > 0) ||
 		result.PeopleSucceeded+deferred != result.PeopleAttempted {
 		status = RunPartial
 	}

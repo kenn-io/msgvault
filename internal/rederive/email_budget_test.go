@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -31,7 +32,7 @@ func TestEmailRepairBudgetExpires(t *testing.T) {
 			conn, err := st.DB().Conn(t.Context())
 			require.NoError(t, err)
 			require.NoError(t, conn.Raw(func(raw any) error {
-				driver, ok := raw.(*sqlite3.SQLiteConn)
+				driver, ok := sqliteutil.SQLiteConnection(raw)
 				require.True(t, ok)
 				if phase != "save" {
 					driver.RegisterAuthorizer(func(action int, table, _, _ string) int {

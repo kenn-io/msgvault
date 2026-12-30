@@ -13,6 +13,7 @@ import (
 )
 
 func TestImportPstThenImportAnotherFile(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	for _, scenario := range []string{"abandoned", "canceled", "failure after cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			st := openTestStorePst(t)
