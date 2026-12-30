@@ -59,6 +59,22 @@ func TestRepeatedWritesCompileOnce(t *testing.T) {
 	assert.Equal(t, 1, *compiles, "a write that returns rows is reused too")
 }
 
+func TestRepeatedWithWriteCompilesOnce(t *testing.T) {
+	const upsert = `
+		WITH attribution AS (SELECT ? AS parent_id)
+		INSERT INTO child(id, parent_id)
+		SELECT 1, parent_id FROM attribution WHERE TRUE
+		ON CONFLICT(id) DO UPDATE SET parent_id = excluded.parent_id`
+	conn, compiles := openWriteCacheConn(t)
+	for range 3 {
+		_, err := conn.ExecContext(t.Context(), upsert, 1)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, *compiles)
+	_, err := conn.ExecContext(t.Context(), upsert, 99)
+	require.ErrorContains(t, err, "FOREIGN KEY constraint failed")
+}
+
 func TestReusedWriteChecksForeignKeys(t *testing.T) {
 	const insert = "INSERT INTO child(parent_id) VALUES (?)"
 	conn, _ := openWriteCacheConn(t)
