@@ -52,18 +52,17 @@ func runMeetingCLI(t *testing.T, a *storeAPIAdapter, args ...string) (string, st
 	return out.String(), stderr.String(), err
 }
 
-func TestCallSyncWithoutConfigFile(t *testing.T) {
+func blandSyncFixture(t *testing.T) *storeAPIAdapter {
+	t.Helper()
 	cfg := callSyncConfig(t)
 	cfg.Bland = []config.BlandSource{{Identifier: "work", APIKey: "synthetic-key", AccountEmail: "owner@example.com"}}
 	require.NoError(t, cfg.Save())
 	running, err := config.Load("", cfg.HomeDir)
 	require.NoError(t, err)
 	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("bland", "work")
+	_, err = st.GetOrCreateSource("bland", "work")
 	require.NoError(t, err)
 	a := &storeAPIAdapter{store: st, config: running}
-	// The file disappeared after startup. Bland's key is in the running config.
-	require.NoError(t, os.Remove(running.ConfigFilePath()))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "synthetic-key", r.Header.Get("Authorization"))
 		_, _ = w.Write([]byte(`{"count":0,"calls":[]}`))
@@ -72,17 +71,54 @@ func TestCallSyncWithoutConfigFile(t *testing.T) {
 	previous := newBlandClient
 	t.Cleanup(func() { newBlandClient = previous })
 	newBlandClient = func(_, key string) *bland.Client { return bland.NewClient(srv.URL+"/v1", key) }
+	return a
+}
+
+func TestCallSyncWithoutConfigFile(t *testing.T) {
+	a := blandSyncFixture(t)
+	// The file disappeared after startup. Bland's key is in the running config.
+	require.NoError(t, os.Remove(a.config.ConfigFilePath()))
 	var stderr strings.Builder
-	err = a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-bland", "work"}}, func(e api.CLIRunEvent) error {
+	err := a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-bland", "work"}}, func(e api.CLIRunEvent) error {
 		if e.Type == "stderr" {
 			stderr.WriteString(e.Data)
 		}
 		return nil
 	})
 	require.NoError(t, err, "%s", stderr.String())
-	_, err = st.GetLastSuccessfulSyncContext(t.Context(), src.ID)
+	src, err := a.store.GetSourceByTypeAndIdentifier(t.Context(), "bland", "work")
 	require.NoError(t, err)
-	assert.NoFileExists(t, running.ConfigFilePath())
+	_, err = a.store.GetLastSuccessfulSyncContext(t.Context(), src.ID)
+	require.NoError(t, err)
+	assert.NoFileExists(t, a.config.ConfigFilePath())
+}
+
+func TestCallSyncSQLPanicReleasesSource(t *testing.T) {
+	for _, name := range []string{"sync-bland", "sync-twilio"} {
+		t.Run(name, func(t *testing.T) {
+			var a *storeAPIAdapter
+			if name == "sync-bland" {
+				a = blandSyncFixture(t)
+			} else {
+				a = twilioSyncFixture(t, "processing", http.StatusOK)
+				require.NoError(t, a.config.Save())
+			}
+			hit := false
+			req := api.CLIRunRequest{Args: []string{name, "--log-sql"}}
+			err := a.RunCLICommand(t.Context(), req, func(e api.CLIRunEvent) error {
+				// The source lifecycle check runs after acquiring the execution lock.
+				if e.Type == "stderr" && strings.Contains(e.Data, "SELECT EXISTS (SELECT 1 FROM source_settings") {
+					hit = true
+					panic("sensitive payload")
+				}
+				return nil
+			})
+			require.True(t, hit)
+			require.EqualError(t, err, "unexpected internal failure")
+			_, stderr, err := runMeetingCLI(t, a, name)
+			require.NoError(t, err, "%s", stderr)
+		})
+	}
 }
 
 func TestCallSyncCancellationAndScheduledYield(t *testing.T) {
