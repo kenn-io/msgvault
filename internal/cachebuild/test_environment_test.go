@@ -10,10 +10,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestMain(m *testing.M) {
+	duckdbutil.SkipExtensionSignaturesForTest()
 	os.Exit(testutil.RunWithTempHome(m, func(_, home string) error {
 		return errors.Join(os.Setenv("MSGVAULT_HOME", home), os.Unsetenv(clirun.EnvBeeperToken))
 	}))

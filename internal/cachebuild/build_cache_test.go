@@ -21,6 +21,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/query"
@@ -662,6 +663,8 @@ func TestBuildCache_WaitsForCacheLockHolders(t *testing.T) {
 
 // TestBuildCache_BasicExport tests that buildCache creates all expected Parquet files.
 func TestBuildCache_BasicExport(t *testing.T) {
+	// Load the SQLite extension the way a released build does.
+	duckdbutil.CheckExtensionSignaturesForTest(t.Cleanup)
 	require := require.New(t)
 	assert := assert.New(t)
 	tmpDir := cachetest.SetupSQLite(t)

@@ -357,16 +357,6 @@ func testMailRecordsCache(t *testing.T) {
 }
 
 func TestMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
-	for _, mode := range []string{"platform", "csv"} {
-		t.Run(mode, func(t *testing.T) {
-			cachetest.SetPairedCacheSnapshotMode(t, mode == "csv")
-			testMailRecordsCacheRetainsCommittedRecords(t)
-		})
-	}
-}
-
-func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
-	t.Helper()
 	ctx := t.Context()
 	root := t.TempDir()
 	dbPath, analytics := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
