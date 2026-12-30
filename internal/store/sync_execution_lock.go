@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,89 @@ type syncExecutionLock interface {
 type syncRunExecutionLock struct {
 	lock            syncExecutionLock
 	releaseWhenDone bool
+	owner           *syncRunOwner
+}
+
+// syncRunOwner lists the runs one OwnSyncRuns call started. The lock state's
+// mutex guards it.
+type syncRunOwner struct {
+	oneImport bool
+	runs      []int64
+	completed []int64 // their older checkpoints are still there
+}
+
+type syncRunOwnerKey struct{}
+
+// OwnSyncRuns calls fn and ends the sync runs that fn started through its
+// context and left open. Each is recorded as failed and gives up its source,
+// however fn returns.
+//
+// The daemon keeps running after a request panics. A child process used to die
+// there, so these runs are recorded as those of an exited worker, and the next
+// import resumes from the last checkpoint. Call it inside the function that
+// recovers the panic.
+func (s *Store) OwnSyncRuns(ctx context.Context, fn func(context.Context) error) error {
+	return s.ownSyncRuns(ctx, false, fn)
+}
+
+// OwnImport is OwnSyncRuns for one importer call, which starts one run. If fn
+// does not return, the import did not finish, so its run is recorded as failed
+// even if it says completed: an importer that ends its run in a deferred
+// function sees no error while it panics.
+func (s *Store) OwnImport(ctx context.Context, fn func(context.Context) error) error {
+	return s.ownSyncRuns(ctx, true, fn)
+}
+
+func (s *Store) ownSyncRuns(ctx context.Context, oneImport bool, fn func(context.Context) error) (err error) {
+	owner := &syncRunOwner{oneImport: oneImport}
+	returned := false
+	defer func() {
+		// Callers compare some errors directly, so join only a real failure.
+		if endErr := s.endOwnedSyncRuns(ctx, owner, returned); endErr != nil {
+			err = errors.Join(err, endErr)
+		}
+	}()
+	err = fn(context.WithValue(ctx, syncRunOwnerKey{}, owner))
+	returned = true
+	return err
+}
+
+func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner, returned bool) error {
+	base := s.withoutSyncScope()
+	state := base.syncExecutionLocks
+	if state == nil {
+		return nil
+	}
+	state.mu.Lock()
+	runs := slices.Clone(owner.runs)
+	state.mu.Unlock()
+	var err error
+	for _, runID := range runs {
+		// Look at every run, also one whose source is already free: an importer
+		// can release it before the daemon recovers its panic. Finished runs
+		// keep their outcome. A canceled request must still end its runs.
+		runErr := base.recordExitedSyncRun(context.WithoutCancel(ctx), runID, owner.oneImport && !returned)
+		err = errors.Join(err, base.finalizeSyncExecution(runID, runErr))
+	}
+	if returned {
+		for _, runID := range owner.completed {
+			base.clearSupersededSyncCursors(context.WithoutCancel(ctx), runID, false)
+		}
+	}
+	return err
+}
+
+// recordExitedSyncRun fails a run that has no outcome yet, or, with completed,
+// one that was completed too early.
+func (s *Store) recordExitedSyncRun(ctx context.Context, runID int64, completed bool) error {
+	statuses := `'running'`
+	if completed {
+		statuses = `'running', 'completed'`
+	}
+	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
+		UPDATE sync_runs SET status = 'failed', completed_at = %s, error_message = ?
+		WHERE id = ? AND status IN (%s)`, s.dialect.Now(), statuses), syncWorkerExitedMessage, runID)
+	return err
 }
 
 type syncExecutionLockState struct {
@@ -254,7 +338,7 @@ func (s *Store) acquireBackendSyncExecutionLock(
 }
 
 func (s *Store) registerSyncExecutionLock(
-	sourceID, runID int64, lock syncExecutionLock, releaseWhenDone bool,
+	ctx context.Context, sourceID, runID int64, lock syncExecutionLock, releaseWhenDone bool,
 ) {
 	if lock == nil {
 		return
@@ -263,10 +347,15 @@ func (s *Store) registerSyncExecutionLock(
 	if state == nil {
 		return
 	}
+	owner, _ := ctx.Value(syncRunOwnerKey{}).(*syncRunOwner)
 	state.mu.Lock()
+	if owner != nil {
+		owner.runs = append(owner.runs, runID)
+	}
 	state.byRun[runID] = syncRunExecutionLock{
 		lock:            lock,
 		releaseWhenDone: releaseWhenDone,
+		owner:           owner,
 	}
 	if releaseWhenDone {
 		state.bySource[sourceID] = lock

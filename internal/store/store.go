@@ -52,6 +52,7 @@ const HNSWEfSearch = 1000
 // methods, existing store code that does s.db.Query(...) compiles
 // unchanged and automatically routes through the logger.
 type Store struct {
+	version              archiveVersion
 	db                   *loggedDB
 	dbPath               string
 	sqliteFilesystemPath string
@@ -375,6 +376,7 @@ func (s *Store) RenewForTest(ctx context.Context) (*Store, error) {
 	if err := s.releaseAllSyncExecutionLocks(); err != nil {
 		return nil, err
 	}
+	s.version.close()
 	setSQLitePoolSize(s.db.DB)
 	return newSQLiteStore(ctx, s.db.DB, s.dbPath, s.sqliteFilesystemPath)
 }
@@ -697,6 +699,7 @@ func (s *Store) CloseForTest() error {
 }
 
 func (s *Store) closeConnections() error {
+	s.version.close()
 	lockErr := s.releaseAllSyncExecutionLocks()
 	err := s.db.Close()
 	if s.closeCleanup != nil {

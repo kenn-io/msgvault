@@ -2450,7 +2450,9 @@ func (a *storeAPIAdapter) RunCLICommand(
 		return a.runMaintenance(ctx, command, args, emitStream)
 	}
 	if command := a.newDaemonChatSyncCmd(req.Args, req.Cwd); command != nil {
-		return a.runDaemonChatSync(ctx, command, req.Args, emitStream)
+		return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+			return a.runDaemonChatSync(ctx, command, req.Args, emitStream)
+		})
 	}
 	runCommand := func(ctx context.Context) error {
 		if importCommand(req.Args) {
@@ -2462,12 +2464,16 @@ func (a *storeAPIAdapter) RunCLICommand(
 			return a.runMaintenance(ctx, command, req.Args[1:], emitStream)
 		}
 		if command := newSourceCommand(req.Args); command != nil {
-			return a.runSourceCommand(ctx, command, req, emit)
+			return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+				return a.runSourceCommand(ctx, command, req, emit)
+			})
 		}
 		args := req.Args
 		if len(args) > 0 {
 			if command := a.meetingCommand(args[0], req.Env); command != nil {
-				return a.runMeetingCommand(ctx, command, args[1:], emitStream)
+				return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+					return a.runMeetingCommand(ctx, command, args[1:], emitStream)
+				})
 			}
 		}
 		if len(args) >= 2 && args[0] == "backup" && args[1] == "create" {

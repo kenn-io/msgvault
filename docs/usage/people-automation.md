@@ -9,21 +9,22 @@ for the people you choose to track. A people sweep reads a limited amount of
 archived text, asks your chosen model for supported facts, and updates eligible
 profile fields. Each update keeps its evidence and decision history.
 
-Sweeps and person briefs leave out drafts, unsent chats, and mailing list
-posts. This also applies to background context. To include mailing list posts,
-set `exclude_list_messages = false` in
-[`[people.tiers]`](../configuration.md). Email is skipped when the sender's
-local part (before `@`) contains `noreply`, `no-reply`, `donotreply`, or
-`do-not-reply`, or matches `exclude_address_patterns` in the same section. The
-default patterns include `notifications` and `newsletter`.
+Sweeps and person briefs skip drafts, unsent chats, and mailing list posts,
+including in background context. To include mailing list posts, set
+`exclude_list_messages = false` in [`[people.tiers]`](../configuration.md).
+msgvault also skips email whose sender local part (before `@`) contains
+`noreply`, `no-reply`, `donotreply`, or `do-not-reply`, or matches
+`exclude_address_patterns` in `[people.tiers]`, where the default patterns
+include `notifications` and `newsletter`.
 
-When a message is flagged for hidden text, only its visible text is read. The
-message is left out if no visible text remains.
+If a message is flagged for hidden text, msgvault reads only its visible text
+and leaves the message out if no visible text remains.
 
-Sweeps recheck messages cited by a person's facts and briefs. One is due after
-new activity, when a brief is due, or every `backstop_interval` (default 24
-hours). Excluded messages stop supporting facts. A brief citing one is retired
-and can be rebuilt. A draft can count again once sent.
+A sweep is due after new activity, when a brief is due, or every
+`backstop_interval` (default 24 hours). During a sweep, msgvault rechecks
+messages cited by a person's facts and briefs. Excluded messages stop supporting
+facts, and a brief citing an excluded message is retired and can be rebuilt.
+Once a draft is sent, it can count again.
 
 An owner assistant can inspect and run sweeps using the [MCP guide](chat.md#people-sweep).
 

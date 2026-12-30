@@ -28,7 +28,12 @@ func (r Runtime) RunWhatsApp(ctx context.Context, s *store.Store, src config.Wha
 	opts.DisplayName = src.DisplayName
 	existing, _ := s.GetSourceByTypeAndIdentifier(ctx, "whatsapp", src.Phone)
 	previousRunID := latestSyncRunID(ctx, s, existing)
-	summary, err := whatsapp.NewImporter(s, scheduledWhatsAppProgress{logger: r.Logger, source: src.Name}).Import(ctx, path, opts)
+	var summary *whatsapp.ImportSummary
+	err := s.OwnImport(ctx, func(ctx context.Context) error {
+		var err error
+		summary, err = whatsapp.NewImporter(s, scheduledWhatsAppProgress{logger: r.Logger, source: src.Name}).Import(ctx, path, opts)
+		return err
+	})
 	if err != nil {
 		err = fmt.Errorf("whatsapp apple source %q: %w", src.Name, err)
 		recordNotStartedAttempt(ctx, s, existing, previousRunID, err, r.Logger)

@@ -95,7 +95,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 	}
 
 	rederive.Heal(ctx, log, st, src)
-	syncID, err := st.StartSync(src.ID, SourceType)
+	syncID, err := st.StartSyncContext(ctx, src.ID, SourceType)
 	if err != nil {
 		return nil, err
 	}

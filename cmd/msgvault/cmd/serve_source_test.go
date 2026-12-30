@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -544,7 +546,45 @@ func testSourceContext(ctx context.Context, t *testing.T) context.Context {
 	return context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: cfg, env: env})
 }
 
+func TestDaemonGmailInventoryRevokedGrant(t *testing.T) {
+	// A foreground daemon can have a terminal even though its client cannot
+	// answer a sign-in prompt there.
+	if runtime.GOOS == "linux" {
+		terminal, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+		require.NoError(t, err)
+		defer func() { _ = terminal.Close() }()
+		require.True(t, isatty.IsTerminal(terminal.Fd()))
+		original := os.Stdin
+		os.Stdin = terminal
+		defer func() { os.Stdin = original }()
+	}
+
+	tokenPath, restore := seedTokenEnv(t, `{"access_token":"expired","refresh_token":"synthetic-refresh","expiry":"2000-01-01T00:00:00Z"}`)
+	defer restore()
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+	}))
+	t.Cleanup(provider.Close)
+	// A web client without the terminal callback rejects an accidental
+	// interactive retry before it can start a listener or wait for input.
+	cfg := testConfigValue()
+	cfg.OAuth.ClientSecrets = filepath.Join(filepath.Dir(filepath.Dir(tokenPath)), "client_secret.json")
+	secrets := fmt.Sprintf(`{"web":{"client_id":"test","client_secret":"test","auth_uri":"https://example.org/auth",
+		"token_uri":%q,"redirect_uris":["https://example.org/callback"]}}`, provider.URL)
+	require.NoError(t, os.WriteFile(cfg.OAuth.ClientSecrets, []byte(secrets), 0600))
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	source, err := a.store.GetOrCreateSource(sourceTypeGmail, scopeEscalationAccount)
+	require.NoError(t, err)
+	_, stderr, err := runDaemonSource(t.Context(), t, a, "diagnose-gmail-inventory", "--source-id", strconv.FormatInt(source.ID, 10))
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, stderr, "expired or revoked")
+	assert.Contains(t, stderr, "msgvault add-account "+scopeEscalationAccount+" --force")
+}
+
 func TestSourceRegistrationIsolatedRequests(t *testing.T) {
+	t.Setenv("MSGVAULT_IMAP_PASSWORD", "synthetic-daemon-password")
 	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
 	host, port, err := net.SplitHostPort(addr)
 	require.NoError(t, err)

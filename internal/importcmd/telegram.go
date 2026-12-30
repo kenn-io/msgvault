@@ -32,13 +32,15 @@ func (a Archive) Telegram(ctx context.Context, opts TelegramOptions) error {
 	a.printf("Importing Telegram export from %s\n", opts.Dir)
 	a.printf("Me: %s\n\n", cmp.Or(opts.Me, "from export"))
 
-	summary, err := telegram.Import(ctx, a.Store, telegram.ImportOptions{
-		Me:             opts.Me,
-		RootDir:        dir,
-		AttachmentsDir: a.Config.AttachmentsDir(),
-		Limit:          opts.Limit,
-		NoResume:       opts.NoResume,
-		Logger:         a.Logger,
+	summary, err := runImport(ctx, a, func(ctx context.Context) (*telegram.ImportSummary, error) {
+		return telegram.Import(ctx, a.Store, telegram.ImportOptions{
+			Me:             opts.Me,
+			RootDir:        dir,
+			AttachmentsDir: a.Config.AttachmentsDir(),
+			Limit:          opts.Limit,
+			NoResume:       opts.NoResume,
+			Logger:         a.Logger,
+		})
 	})
 	a.noteInterrupt(ctx, "Saving checkpoint...")
 	err = errors.Join(err, a.confirmSource(ctx, summary.SourceID, opts.NoDefaultIdentity))
