@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -70,6 +71,26 @@ func TestImportSlackdumpEndToEnd(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(f.cfg.AttachmentsDir(), filepath.FromSlash(storagePath)))
 	require.NoError(err)
 	assert.Equal([]byte("standard attachment bytes\n"), content)
+}
+
+// A panic used to end only the child process, which freed the source. The daemon
+// keeps running, so it must free the source itself.
+func TestImportSlackdumpCanRunAgainAfterPanic(t *testing.T) {
+	require := require.New(t)
+	f := newDaemonImportFixture(t)
+	args := []string{"import-slackdump", "--me=alice@example.com", slackdumpFixture}
+	err := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+		if event.Type == cliStreamStdout && f.count(t, "sync_runs WHERE status = 'running'") > 0 {
+			panic("synthetic failure")
+		}
+		return nil
+	})
+	require.ErrorContains(err, "import stopped by an internal error: synthetic failure")
+	require.Equal(1, f.count(t, "sync_runs WHERE status = 'failed'"))
+
+	stdout, stderr, err := f.run(t.Context(), args...)
+	require.NoError(err, stderr)
+	require.Contains(stdout, "Import complete!")
 }
 
 func TestImportSlackdumpSanitizesMissingFolderName(t *testing.T) {
