@@ -120,7 +120,7 @@ func TestConversationPolicyActivityQueryPlansStayRoomBounded(t *testing.T) {
 		FROM messages m JOIN participants p ON p.id = m.sender_id`)
 	requirements.NoError(err)
 	_, err = tx.ExecContext(ctx, st.Rebind(`INSERT INTO message_recipients(message_id, participant_id, recipient_type)
-		SELECT id, ?, 'mention' FROM messages WHERE message_type = 'slack' AND NOT source_is_from_me AND source_message_id LIKE '%5'`), ownerPID)
+		SELECT id, CAST(? AS BIGINT), 'mention' FROM messages WHERE message_type = 'slack' AND NOT source_is_from_me AND source_message_id LIKE '%5'`), ownerPID)
 	requirements.NoError(err)
 
 	// Target small Slack room with 20 messages, 1 owner message, 1 reply, and 1 owner mention.

@@ -1187,13 +1187,11 @@ func TestSplitPersonMerge_ReverseLaterMergeAfterManualLink(t *testing.T) {
 }
 
 func TestSplitPersonMerge_UnlinkedPairs(t *testing.T) {
-	shared := testutil.NewTestStore(t)
 	for _, name := range []string{"partial split", "reverse after manual link"} {
 		t.Run(name, func(t *testing.T) {
 			require := require.New(t)
 			ctx := t.Context()
-			store.EmptyArchiveForTest(t, shared)
-			st := shared
+			st := testutil.NewTestStore(t)
 			pair := func(first, second string) *store.Person {
 				person := storetest.MustPromotedPerson(ctx, t, st, first+"@example.com", first)
 				alias, err := st.EnsureParticipant(second+"@example.com", second, "example.com")
@@ -2240,7 +2238,6 @@ func TestSplitPersonMerge_IdempotencyReplaysCommittedResultAfterLaterChanges(t *
 }
 
 func TestSplitPersonMerge_ExactReversalRestoresTracking(t *testing.T) {
-	shared := testutil.NewTestStore(t)
 	for _, test := range []struct {
 		name            string
 		trackSurvivor   bool
@@ -2253,8 +2250,7 @@ func TestSplitPersonMerge_ExactReversalRestoresTracking(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			ctx := t.Context()
-			store.EmptyArchiveForTest(t, shared)
-			st := shared
+			st := testutil.NewTestStore(t)
 			survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 				"tracking-survivor-"+test.name+"@example.com", "Survivor")
 			absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
