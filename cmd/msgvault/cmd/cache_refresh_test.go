@@ -206,14 +206,14 @@ func TestBuildCacheInternalModesAreMutuallyExclusive(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	_, err := requestedBuildCacheMode(true, true, false, false)
+	_, err := requestedBuildCacheMode(true, true, false, false, false)
 	requirements.ErrorContains(err, "mutually exclusive")
-	_, err = requestedBuildCacheMode(false, true, true, false)
+	_, err = requestedBuildCacheMode(false, true, true, false, false)
 	requirements.ErrorContains(err, "mutually exclusive")
-	_, err = requestedBuildCacheMode(false, true, false, true)
+	_, err = requestedBuildCacheMode(false, true, false, true, false)
 	requirements.ErrorContains(err, "mutually exclusive")
 
-	mode, err := requestedBuildCacheMode(false, false, false, true)
+	mode, err := requestedBuildCacheMode(false, false, false, true, false)
 	requirements.NoError(err)
 	assertions.Equal(buildCacheModeScheduledAuto, mode)
 }

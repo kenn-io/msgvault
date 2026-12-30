@@ -15,7 +15,7 @@ type XOptions struct {
 
 // X imports the direct messages of an X account archive.
 func (a Archive) X(ctx context.Context, opts XOptions) error {
-	summary, importErr := xarchive.Import(ctx, a.Store, xarchive.ImportOptions{RootDir: a.path(opts.Dir), Me: opts.Me, AttachmentsDir: a.AttachmentsDir})
+	summary, importErr := xarchive.Import(ctx, a.Store, xarchive.ImportOptions{RootDir: a.path(opts.Dir), Me: opts.Me, AttachmentsDir: a.Config.AttachmentsDir()})
 	a.noteInterrupt(ctx, "Re-run to continue.")
 	identityErr := a.confirmSource(ctx, summary.SourceID, opts.NoDefaultIdentity)
 	var cacheErr error

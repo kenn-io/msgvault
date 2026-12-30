@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -57,8 +58,10 @@ func daemonImportCommand(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "import", "import-discord-package", "import-ics", "import-line", "import-linkedin",
-		"import-reddit", "import-telegram", "import-tiktok", "import-x":
+	case "import", "import-discord-package", "import-gvoice", "import-ics", "import-imazing-csv",
+		"import-imessage", "import-line", "import-linkedin", "import-messages", "import-messenger",
+		"import-reddit", "import-signal", "import-slackdump", "import-synctech-sms", "import-telegram",
+		"import-tiktok", "import-whatsapp", "import-x":
 		return true
 	default:
 		return false
@@ -67,7 +70,7 @@ func daemonImportCommand(args []string) bool {
 
 func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) (err error) {
 	defer func() {
-		// A panic must not skip the callers that release the attachment lease.
+		// Without this the caller would only see its connection close.
 		if recovered := recover(); recovered != nil {
 			repairLogger(a.logger).Error("import panicked", "panic", recovered, "stack", string(debug.Stack()))
 			err = fmt.Errorf("import stopped by an internal error: %v", recovered)
@@ -93,9 +96,11 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunReques
 		}}
 		group.AddCommand(newImportGoogleChatCmd(run), newImportInstagramCmd(run),
 			newImportSignalExportCmd(run), newImportWeechatCmd(run))
-		root.AddCommand(group, newImportDiscordPackageCmd(run), newImportICSCommand(run), newImportLineCmd(run),
-			newImportLinkedInCmd(run), newImportRedditCmd(run), newImportTelegramCmd(run),
-			newImportTikTokCmd(run), newImportXCmd(run))
+		root.AddCommand(group, newImportDiscordPackageCmd(run), newImportGvoiceCmd(run), newImportICSCommand(run),
+			newImportIMazingCSVCmd(run), newImportImessageCmd(run), newImportLineCmd(run), newImportLinkedInCmd(run),
+			newImportMessagesCmd(run), newImportMessengerCmd(run), newImportRedditCmd(run), newImportSignalCmd(run),
+			newImportSlackdumpCmd(run), newImportSynctechSMSCmd(run), newImportTelegramCmd(run),
+			newImportTikTokCmd(run), newImportWhatsAppCmd(run), newImportXCmd(run))
 	})
 	if err == nil || emit == nil || ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
 		return err
@@ -136,29 +141,42 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 	ctx = sqltrace.WithLogger(ctx, logger, trace)
 	state.logger = logger
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	build := func(ctx context.Context, mode buildCacheMode) error {
+		return buildCacheAfterDaemonImport(ctx, mode, func(event api.CLICacheBuildEvent) error {
+			w := out
+			if event.Type == cliStreamStderr {
+				w = errOut
+			}
+			// The build outlives a caller that disconnects.
+			_, _ = io.WriteString(w, event.Data)
+			return nil
+		})
+	}
 	return operation(ctx, importcmd.Archive{
-		Store: a.store, AttachmentsDir: cfg.AttachmentsDir(), Dir: dir,
+		Store: a.store, Config: cfg, Dir: dir,
 		Logger: logger, Out: out, Err: errOut,
 		RefreshCache: func(ctx context.Context) error {
-			build := func(ctx context.Context, _, _ string, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
-				// The child process reports its own progress.
-				return &cachebuild.Result{Skipped: true}, buildCacheAfterDaemonImport(ctx, func(event api.CLICacheBuildEvent) error {
-					w := out
-					if event.Type == cliStreamStderr {
-						w = errOut
-					}
-					// The build outlives a caller that disconnects.
-					_, _ = io.WriteString(w, event.Data)
-					return nil
+			return cachebuild.RefreshAfterWrite(ctx, cfg.DatabaseDSN(), cfg, logger,
+				func(ctx context.Context, _, _ string, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
+					// The child process reports its own progress.
+					return &cachebuild.Result{Skipped: true}, build(ctx, buildCacheModeAuto)
 				})
+		},
+		RebuildCache: func(ctx context.Context) error {
+			if store.IsPostgresURL(cfg.DatabaseDSN()) {
+				return nil
 			}
-			return cachebuild.RefreshAfterWrite(ctx, cfg.DatabaseDSN(), cfg, logger, build)
+			if err := build(context.WithoutCancel(ctx), buildCacheModeMessages); err != nil {
+				return fmt.Errorf("refresh analytics cache: %w", err)
+			}
+			return nil
+		},
+		SettlePolicy: func(ctx context.Context) error {
+			return initializeConversationPolicy(ctx, a.store, cfg, time.Now())
 		},
 	})
 }
 
 // buildCacheAfterDaemonImport keeps DuckDB's SQLite library out of the daemon.
 // Tests replace it, because the test binary has no build-cache command.
-var buildCacheAfterDaemonImport = func(ctx context.Context, emit func(api.CLICacheBuildEvent) error) error {
-	return buildCacheSubprocessStream(ctx, false, true, emit)
-}
+var buildCacheAfterDaemonImport = buildCacheSubprocessStream

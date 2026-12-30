@@ -32,13 +32,15 @@ func ResolveIMessageSource(ctx context.Context, s *store.Store) (*store.Source, 
 
 // ImportIMessage preserves partial progress even when an import fails.
 func ImportIMessage(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64) (summary *imessage.ImportSummary, retErr error) {
-	syncID, err := s.StartSync(sourceID, "imessage_import")
+	syncID, err := s.StartSyncContext(ctx, sourceID, "imessage_import")
 	if err != nil {
 		return nil, fmt.Errorf("start sync: %w", err)
 	}
 	scoped := s.ScopedToSync(sourceID, syncID)
+	// The run record stays complete after cancellation.
+	recordCtx := context.WithoutCancel(ctx)
 	record := func(sum imessage.ImportSummary) error {
-		return scoped.UpdateSyncCheckpoint(syncID, imessageCheckpoint(sum))
+		return scoped.UpdateSyncCheckpointContext(recordCtx, syncID, imessageCheckpoint(sum))
 	}
 	defer func() {
 		if summary != nil {
@@ -49,14 +51,13 @@ func ImportIMessage(ctx context.Context, s *store.Store, client *imessage.Client
 		}
 		if retErr != nil && !importer.OnlyErrorsOf(retErr, imessage.ErrAttachmentImport) {
 			if summary != nil {
-				retErr = errors.Join(retErr, scoped.FailSyncWithCheckpoint(syncID, retErr.Error(), imessageCheckpoint(*summary)))
+				retErr = errors.Join(retErr, scoped.FailSyncWithCheckpointContext(recordCtx, syncID, retErr.Error(), imessageCheckpoint(*summary)))
 			} else {
-				retErr = errors.Join(retErr, scoped.FailSync(syncID, retErr.Error()))
+				retErr = errors.Join(retErr, scoped.FailSyncContext(recordCtx, syncID, retErr.Error()))
 			}
 			return
 		}
-		// Finish the sync record even if cancellation arrived after the import.
-		if err := scoped.CompleteSyncAndPreserveSourceCursorContext(context.WithoutCancel(ctx), syncID, sourceID, ""); err != nil {
+		if err := scoped.CompleteSyncAndPreserveSourceCursorContext(recordCtx, syncID, sourceID, ""); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("complete sync: %w", err))
 		}
 	}()

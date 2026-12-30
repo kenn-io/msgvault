@@ -22,7 +22,7 @@ func (a Archive) SignalExport(ctx context.Context, opts SignalExportOptions) err
 	summary, err := signalexport.Import(ctx, a.Store, signalexport.ImportOptions{
 		RootDir:        a.path(opts.Dir),
 		Phone:          opts.Phone,
-		AttachmentsDir: a.AttachmentsDir,
+		AttachmentsDir: a.Config.AttachmentsDir(),
 	})
 	a.noteInterrupt(ctx, "Re-run to continue.")
 	if errors.Is(err, signalexport.ErrNewerFormat) {

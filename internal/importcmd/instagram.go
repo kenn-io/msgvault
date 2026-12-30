@@ -20,7 +20,7 @@ func (a Archive) Instagram(ctx context.Context, opts InstagramOptions) error {
 		Account:        opts.Account,
 		SelfName:       opts.SelfName,
 		Limit:          opts.Limit,
-		AttachmentsDir: a.AttachmentsDir,
+		AttachmentsDir: a.Config.AttachmentsDir(),
 		Logger:         a.Logger,
 	})
 	a.noteInterrupt(ctx, "Re-run the export to continue.")

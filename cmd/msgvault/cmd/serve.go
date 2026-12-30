@@ -2322,7 +2322,11 @@ func (a *storeAPIAdapter) BuildCLICache(
 	emit func(api.CLICacheBuildEvent) error,
 ) error {
 	ctx = a.invocationContext(ctx)
-	if err := buildCacheSubprocessStream(ctx, fullRebuild, false, emit); err != nil {
+	mode := buildCacheModeDefault
+	if fullRebuild {
+		mode = buildCacheModeFull
+	}
+	if err := buildCacheSubprocessStream(ctx, mode, emit); err != nil {
 		return err
 	}
 	if a.activateAnalyticsCache != nil {
