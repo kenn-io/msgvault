@@ -89,11 +89,15 @@ func TestRequestReadsSavedConfig(t *testing.T) {
 	saved.Identity.Addresses = []string{"new@example.com"}
 	saved.Data.DataDir = t.TempDir()
 	saved.Vector.DBPath = filepath.Join(saved.Data.DataDir, "vectors.db")
+	saved.Vector.SkipExtensionCreate = true
+	saved.Vector.Embeddings.Model = "new-model"
 	require.NoError(t, saved.Save())
 	require.NoError(t, f.request(t.Context(), read).err)
 	assert.Equal([]string{"new@example.com"}, got.Identity.Addresses)
 	assert.Equal(f.config.Data, got.Data, "the archive stays the one the daemon has open")
 	assert.Equal(f.config.Vector.DBPath, got.Vector.DBPath, "so does its vector index")
+	assert.False(got.Vector.SkipExtensionCreate)
+	assert.Equal("new-model", got.Vector.Embeddings.Model, "a consent must cover the saved provider")
 	assert.Empty(f.config.Identity.Addresses, "the daemon keeps its own settings")
 
 	require.NoError(t, os.WriteFile(f.config.ConfigFilePath(), []byte("[log]\nlevel = ]"), 0o600))
