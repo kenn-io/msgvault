@@ -22,7 +22,7 @@ import (
 
 func TestVisualColdPolicyRuntimeRetiresBeforeDeletingAbandonedPublication(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite native runtime fixture")
-	f := storetest.New(t)
+	f := storetest.NewOn(t, lendTestArchive(t))
 	ctx := t.Context()
 	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(t.TempDir(), "vectors.db"), MainDB: f.Store.DB(), PolicyStore: f.Store, Dimension: 4})
 	require.NoError(t, err)
@@ -79,7 +79,7 @@ func seedVisualCleanupPublication(t *testing.T, f *storetest.Fixture, backend *s
 // generation's cleanup and release its journal consumer.
 func TestVisualRuntimeFinishesRetiredGenerationCleanupForOldFingerprint(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite native runtime fixture")
-	f := storetest.New(t)
+	f := storetest.NewOn(t, lendTestArchive(t))
 	ctx := t.Context()
 	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(t.TempDir(), "vectors.db"), MainDB: f.Store.DB(), PolicyStore: f.Store, Dimension: 4})
 	require.NoError(t, err)

@@ -39,7 +39,7 @@ import (
 func TestNativeOperationRecoveryRunsBeforeDaemonServices(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "startup-recovery@example.test")
 	require.NoError(err)
 	_, err = st.StartSync(source.ID, "incremental")
@@ -1185,6 +1185,7 @@ func TestRunServeAutomaticDaemonExitsWhenIdle(t *testing.T) {
 	t.Setenv(servePersistentChildEnv, "false")
 	t.Setenv(daemonIdleTimeoutEnv, "1ms")
 	c := lifecycleTestConfig(t.TempDir())
+	testutil.WriteSQLiteTestArchive(t, c.DatabaseDSN())
 	c.Server.APIPort = 0
 	c.Vector.Enabled = false
 	c.Analytics.Engine = config.AnalyticsEngineSQL

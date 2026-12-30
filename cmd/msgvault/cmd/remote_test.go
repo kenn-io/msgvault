@@ -233,7 +233,7 @@ func TestRemoteProviderCLIAndMCP(t *testing.T) {
 	previous := remoteAPISchemaCheckEnabled
 	remoteAPISchemaCheckEnabled = true
 	t.Cleanup(func() { remoteAPISchemaCheckEnabled = previous })
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "message-1", "glacier", "synthetic body")
 	require.NoError(t, err)
 	cfg := &config.Config{Server: config.ServerConfig{APIKey: "synthetic-remote-token"}}

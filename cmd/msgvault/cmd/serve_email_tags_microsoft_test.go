@@ -18,13 +18,12 @@ import (
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/msmail"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestDaemonMessageTagsMicrosoftSharedPath(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource(sourceTypeMSMail, "owner@example.test")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Tags")
@@ -91,7 +90,7 @@ func TestDaemonMessageTagsMicrosoftSharedPath(t *testing.T) {
 }
 
 func TestDaemonMessageTagsSourceDeletedRead(t *testing.T) {
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource(sourceTypeMSMail, "owner@example.test")
 	require.NoError(t, err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Tags")

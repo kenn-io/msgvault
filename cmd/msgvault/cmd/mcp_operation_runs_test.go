@@ -19,7 +19,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -27,7 +26,7 @@ func operationRunFixture(t *testing.T) (*daemonMCPOperations, *store.Store, time
 	t.Helper()
 	cfg := &config.Config{}
 	cfg.Data.DataDir = t.TempDir()
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "reader@example.com")
 	require.NoError(t, err)
 	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -109,7 +108,7 @@ func TestMCPOperationReadsDiscoverNativeRoutes(t *testing.T) {
 func TestMCPOperationRunsWithoutHistoryReader(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Data.DataDir = t.TempDir()
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: testutil.NewSQLiteTestStore(t), Logger: slog.New(slog.DiscardHandler)}))
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: lendEmptyArchive(t), Logger: slog.New(slog.DiscardHandler)}))
 	result, err := backend.ExecuteOperation(t.Context(), "list_operation_runs", nil)
 	require.NoError(t, err)
 	require.True(t, result.IsError)
@@ -156,7 +155,7 @@ func TestMCPOperationRunsAcceptNewerDaemonFields(t *testing.T) {
 	require := require.New(t)
 	cfg := &config.Config{}
 	cfg.Data.DataDir = t.TempDir()
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	fixture := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, OperationHistoryReader: st, Logger: slog.New(slog.DiscardHandler)})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
