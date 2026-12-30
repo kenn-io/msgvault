@@ -325,6 +325,9 @@ func testMailRecordsCache(t *testing.T, firstBuild bool) {
 		SentAt: sql.NullTime{Time: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), Valid: true}})
 	require.NoError(t, err)
 	require.NoError(t, st.UpsertMessageBody(coded, sql.NullString{String: "Order 654321 shipped", Valid: true}, sql.NullString{String: order, Valid: true}))
+	// Only its conversation title may cause a later re-read of this message.
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET last_modified = '2026-10-01 12:00:00' WHERE id = ?`, coded)
+	require.NoError(t, err)
 	staleness := NeedsBuild(dbPath, analytics)
 	require.True(t, staleness.HasNew)
 	require.False(t, staleness.FullRebuild)

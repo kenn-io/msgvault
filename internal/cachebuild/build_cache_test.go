@@ -82,13 +82,14 @@ func TestBuildCacheMeetingGroupsUseSuppliedSnapshot(t *testing.T) {
 // build lock themselves (repair-dates, repair-encoding, remove-account) and
 // pass the configured DSN straight to buildCacheLocked.
 func TestBuildCacheLockedAcceptsSQLiteFileURI(t *testing.T) {
-	_, dbPath, analyticsDir := setupPublishedSQLite(t)
+	tmpDir := cachetest.SetupSQLite(t)
+	dbPath := filepath.Join(tmpDir, "test.db")
 	dbURI := (&url.URL{Scheme: "file", Path: filepath.ToSlash(dbPath)}).String()
 
-	result, err := BuildLocked(t.Context(), dbURI, analyticsDir, false, true)
+	result, err := BuildLocked(t.Context(), dbURI, filepath.Join(tmpDir, "analytics"), true, false)
 
 	require.NoError(t, err, "buildCacheLocked with file URI")
-	assert.True(t, result.Skipped, "the archive behind the URI matches its cache")
+	assert.Equal(t, int64(5), result.ExportedCount)
 }
 
 func enableSQLiteWAL(t *testing.T, dbPath string) {
