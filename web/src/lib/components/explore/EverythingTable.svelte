@@ -1070,6 +1070,9 @@
       padding: var(--pane-pad-y) var(--pane-pad-x);
     }
     .everything-table :global(tbody .data-row > td) { display: block; padding: 0; }
+    /* A state row fills the block too, or its message shrinks to the left edge. */
+    .everything-table :global(tbody tr.state-row),
+    .everything-table :global(tbody tr.state-row > td) { display: block; }
     .data-row:not(:has(.cell--size)) {
       grid-template-columns: 16px minmax(0, 1fr) auto auto;
       grid-template-areas: 'kind people att time' 'title title title title' 'excerpt excerpt excerpt excerpt';
