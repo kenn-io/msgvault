@@ -1401,7 +1401,7 @@ func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs, start
 		DaemonVersion:                 Version,
 		AnalyticsMode:                 in.Analytics.mode,
 		AnalyticsInitializationActive: in.Analytics.async,
-		AnalyticsRefreshPending:       in.Analytics.refresher.Outstanding,
+		AnalyticsRefreshPending:       func() bool { return in.Analytics.refresher.Outstanding() || cacheJobs.Outstanding() },
 		IdleTracker:                   idleTracker,
 		OperationGate:                 operationGate,
 		ArchiveUpgradePending:         in.Archive.upgradePending.Load,
@@ -2340,6 +2340,7 @@ func (a *storeAPIAdapter) RunCLISync(
 	req api.CLISyncRequest,
 	emit func(api.CLISyncEvent) error,
 ) error {
+	defer a.cacheJobs.Expect()()
 	defer queueActivityProjection(a.embeddingsScheduler, a.logger)
 	var err error
 	for {

@@ -337,11 +337,19 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	}
 	canonicalizeExploreRequest(&request)
 	engine := s.queryEngineForContext(r.Context())
+	vectorSearch := request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid
+	emptyCache := false
+	if cache, ok := engine.(*analytics.Engine); ok && scope == nil && len(request.Filters) == 0 && !vectorSearch {
+		if archive := cache.ArchiveWhileCacheEmpty(); archive != nil {
+			engine = archive
+			emptyCache = true
+		}
+	}
 	explorer, _ := engine.(query.Explorer)
 	var entries query.EntryExplorer = explorer
 	reader, live := engine.(*analytics.LiveExploreEngine)
 	upgradeRevision := s.archiveUpgradeExploreRevision(r.Context())
-	if live && (request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid) {
+	if live && vectorSearch {
 		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
@@ -467,7 +475,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	// An empty archive has nothing the analytical cache would add, so a
 	// rebuild or cache warning would only distract from adding a first source.
 	archiveEmpty := false
-	if live && result.TotalCount == 0 && !s.archiveUpgradePending() {
+	if live && !emptyCache && result.TotalCount == 0 && !s.archiveUpgradePending() {
 		// A failed check keeps the warning.
 		if empty, emptyErr := reader.ArchiveEmpty(r.Context()); emptyErr == nil {
 			archiveEmpty = empty
@@ -484,7 +492,11 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if prepared.request.SearchMode == exploreSearchModeFullText {
 		response.Warnings = search.LiteralORWarnings(prepared.request.Query)
 	}
-	if live && !archiveEmpty {
+	// A sync may have started after the middleware checked but before the snapshot.
+	if emptyCache && s.analyticsRefreshPending != nil && s.analyticsRefreshPending() {
+		w.Header().Set(analyticsRefreshHeaderName, "pending")
+	}
+	if live && !emptyCache && !archiveEmpty {
 		warning := ""
 		if s.archiveUpgradePending() {
 			warning = "Showing saved results while the archive upgrade finishes. Grouping, person filters, semantic search, and bulk actions are unavailable during the upgrade."

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
@@ -80,6 +81,46 @@ func TestSyncHTTPUsesOpenArchive(t *testing.T) {
 	assert.Contains(t, stderr.String(), "Error: --refresh-labels requires exactly one configured Gmail source")
 	assert.NotContains(t, stderr.String(), "msg=sql ")
 	require.NoFileExists(t, cfg.DatabaseDSN())
+}
+
+func TestRunCLISyncRefreshPending(t *testing.T) {
+	for _, mode := range []string{"success", "failure", "failure without build"} {
+		t.Run(mode, func(t *testing.T) {
+			addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1})
+			st, src, cfg, _ := scheduledIMAPSyncFixture(t, addr)
+			cfg.Analytics.AutoBuildCache = true
+			built := false
+			jobs := daemonanalytics.NewJobs(t.Context(), nil, nil, func(context.Context, daemonanalytics.RefreshMode) error {
+				built = true
+				return nil
+			})
+			resume, err := jobs.Pause(t.Context())
+			require.NoError(t, err)
+			adapter := &storeAPIAdapter{store: st, config: cfg, cacheJobs: jobs}
+			req := api.CLISyncRequest{Full: true, SourceIDSet: true, SourceID: src.ID, NoBuildCache: mode == "failure without build"}
+			outputErr := errors.New("stream closed")
+			observed := false
+			err = adapter.RunCLISync(t.Context(), req, func(event api.CLISyncEvent) error {
+				observed = true
+				assert.True(t, jobs.Outstanding())
+				if mode != "success" && event.Type == "stdout" {
+					return outputErr
+				}
+				return nil
+			})
+			assert.True(t, observed)
+			if mode == "success" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, outputErr)
+			}
+			assert.Equal(t, !req.NoBuildCache, jobs.Outstanding())
+			resume()
+			require.True(t, jobs.WaitContext(t.Context()))
+			assert.Equal(t, !req.NoBuildCache, built)
+			assert.False(t, jobs.Outstanding())
+		})
+	}
 }
 
 func TestSyncOperationCancellationAndOutput(t *testing.T) {

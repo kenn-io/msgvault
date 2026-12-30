@@ -54,6 +54,7 @@ func TestCacheBuildJobsCoalesceAndRetryAfterFailure(t *testing.T) {
 		status, ok := jobs.Status(retry.JobID)
 		return ok && status.Status == api.CacheBuildFailed
 	}, time.Second, 10*time.Millisecond)
+	assert.False(jobs.Outstanding())
 	assert.Equal(int32(2), calls.Load())
 }
 
@@ -79,6 +80,17 @@ func TestCacheBuildJobsVerifyWhenDue(t *testing.T) {
 	assert.Equal(RefreshScheduled, <-started)
 }
 
+func TestCacheBuildJobsOverlappingSyncs(t *testing.T) {
+	jobs := NewJobs(t.Context(), nil, nil, nil)
+	first, second := jobs.Expect(), jobs.Expect()
+	assert.True(t, jobs.Outstanding())
+	assert.False(t, jobs.Active())
+	first()
+	assert.True(t, jobs.Outstanding())
+	second()
+	assert.False(t, jobs.Outstanding())
+}
+
 func TestCacheBuildJobsSyncDuringBuildGetsFollowup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
@@ -93,10 +105,12 @@ func TestCacheBuildJobsSyncDuringBuildGetsFollowup(t *testing.T) {
 		first, err := jobs.Accept(RefreshAuto)
 		require.NoError(err)
 		synctest.Wait()
+		assert.True(jobs.Outstanding())
 		pending, err := jobs.AcceptAfterWrite(RefreshScheduled)
 		require.NoError(err)
 		assert.NotEqual(first.JobID, pending.JobID)
 		assert.Equal(api.CacheBuildQueued, pending.Status)
+		assert.True(jobs.Outstanding())
 		coalesced, err := jobs.AcceptAfterWrite(RefreshAuto)
 		require.NoError(err)
 		assert.Equal(pending.JobID, coalesced.JobID)
@@ -115,6 +129,7 @@ func TestCacheBuildJobsSyncDuringBuildGetsFollowup(t *testing.T) {
 		assert.NotEqual(pending.JobID, next.JobID)
 		close(release)
 		synctest.Wait()
+		assert.False(jobs.Outstanding())
 		for _, id := range []string{pending.JobID, next.JobID} {
 			status, ok := jobs.Status(id)
 			require.True(ok)
@@ -363,6 +378,9 @@ func TestCacheBuildJobsPauseRequeuesInterruptedBuild(t *testing.T) {
 	status, ok := jobs.Status(job.JobID)
 	require.True(ok)
 	assert.Equal(api.CacheBuildQueued, status.Status, "interrupted build keeps its job queued")
+
+	assert.True(jobs.Outstanding())
+	assert.False(jobs.Active())
 
 	// Requests during the pause join the queued job instead of starting.
 	again, err := jobs.Accept(RefreshAuto)
