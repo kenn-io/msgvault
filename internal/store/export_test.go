@@ -51,7 +51,11 @@ func SetSQLiteTestStoreForTest(f func(t *testing.T, dbPath string) *Store) {
 func EmptyArchiveForTest(t *testing.T, s *Store) {
 	t.Helper()
 	for _, table := range []string{
-		"source_merges", "sources", "identity_match_candidates", "persons", "participants",
+		// Merge records name a source without a cascade. PostgreSQL checks that
+		// as it deletes each source, so they must go first.
+		"source_merges", "source_merge_messages", "source_merge_conversations",
+		"source_merge_attachments", "source_settings",
+		"sources", "identity_match_candidates", "persons", "participants",
 	} {
 		_, err := s.db.ExecContext(t.Context(), `DELETE FROM `+table)
 		require.NoErrorf(t, err, "empty %s", table)
