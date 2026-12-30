@@ -344,11 +344,7 @@ func (s *Store) removeSourceSerialized(
 	}
 
 	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(ctx, "ROLLBACK")
-		}
-	}()
+	defer rollbackManualUnlessDone(ctx, conn, &committed)
 
 	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, postgres: s.IsPostgreSQL(), attribution: &attributionLockState{exclusive: true}}
 	policyState, err := s.captureSourceConversationPolicyTx(ctx, tx, sourceID)

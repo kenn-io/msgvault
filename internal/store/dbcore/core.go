@@ -28,6 +28,13 @@ type Tx interface {
 	LockIdentityMutation(ctx context.Context) error
 }
 
+// RollbackUnlessDone is deferred by the transaction owner immediately after
+// begin. Both sql.Tx and the store's manual transactions ignore rollback after
+// commit or an explicit rollback. A panic still propagates to the caller.
+func RollbackUnlessDone(tx interface{ Rollback() error }) {
+	_ = tx.Rollback()
+}
+
 // Core lets a repository package own transactions on the archive database
 // without importing the Store that opened it. The Store supplies the
 // implementation, so these transactions keep its statement logging, sync-run

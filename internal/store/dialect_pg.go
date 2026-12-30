@@ -1056,35 +1056,34 @@ func (d *PostgreSQLDialect) beginExclusive(ctx context.Context, conn *sql.Conn, 
 	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
 		return err
 	}
-	rollback := func(err error) error {
-		_, _ = conn.ExecContext(ctx, "ROLLBACK")
-		return err
-	}
+	handedOff := false
+	defer rollbackManualUnlessDone(ctx, conn, &handedOff)
 	// Disable the pool's statement timeout before the fence: waiting behind a
 	// long policy refresh must not time out source removal or channel purge.
 	if _, err := conn.ExecContext(ctx, "SET LOCAL statement_timeout = 0"); err != nil {
-		return rollback(err)
+		return err
 	}
 	if preFence != nil {
 		if err := preFence(); err != nil {
-			return rollback(err)
+			return err
 		}
 	}
 	if _, err := conn.ExecContext(ctx,
 		"INSERT INTO archive_metadata (key, value) VALUES ($1, '0') ON CONFLICT DO NOTHING",
 		identityRevisionKey); err != nil {
-		return rollback(err)
+		return err
 	}
 	if _, err := conn.ExecContext(ctx,
 		"UPDATE archive_metadata SET value = value WHERE key = $1",
 		identityRevisionKey); err != nil {
-		return rollback(err)
+		return err
 	}
 	if _, err := conn.ExecContext(ctx,
 		"LOCK TABLE "+strings.Join(exclusiveLockTables, ", ")+" IN EXCLUSIVE MODE",
 	); err != nil {
-		return rollback(err)
+		return err
 	}
+	handedOff = true
 	return nil
 }
 
