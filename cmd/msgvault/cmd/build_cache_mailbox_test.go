@@ -82,7 +82,7 @@ func TestBuildCacheProviderMailboxRepair(t *testing.T) {
 		return accounts
 	}
 	assertions.ElementsMatch([]string{"gmail@example.test", "imap@example.test", "msmail@example.test", "history@example.test"}, unreadInbox())
-	// One build picks up all three changes below, so each must ask for it itself.
+	// One build picks up both read-state changes, so each must ask for it itself.
 	var lastChange int64
 	recorded := func(change string) {
 		t.Helper()
@@ -102,6 +102,11 @@ func TestBuildCacheProviderMailboxRepair(t *testing.T) {
 	delta := []store.IMAPMailboxDelta{{Mailbox: "INBOX", State: store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 1, UIDNext: 2}, Memberships: []store.IMAPMembershipObservation{{UID: 1, CanonicalSourceMessageID: "mail-1", Flags: []string{"\\Seen"}}}}}
 	requirements.NoError(st.ApplyIMAPMailboxDeltas(imapSource, delta))
 	recorded("IMAP flag change")
+	// The merge below forces a full build, so refresh the read states first.
+	result, err := cachebuild.Build(t.Context(), path, analytics, false)
+	requirements.NoError(err)
+	assertions.True(result.IdentityOnly, "state-only changes repair child datasets")
+	assertions.ElementsMatch([]string{"msmail@example.test", "history@example.test"}, unreadInbox())
 	// Merged mail is archive-only, so its old account's state is unknown.
 	var liveMicrosoft int64
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM sources WHERE source_type='msmail'").Scan(&liveMicrosoft))
