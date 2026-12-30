@@ -58,7 +58,7 @@ func TestBuildCacheMeetingGroupsUseSuppliedSnapshot(t *testing.T) {
 			duckDB, err := sql.Open("duckdb", "")
 			requirements.NoError(err)
 			t.Cleanup(func() { _ = duckDB.Close() })
-			snapshot, err := openCacheSourceSnapshot(t.Context(), duckDB, dbPath)
+			snapshot, err := openCacheSourceSnapshot(t.Context(), duckDB, dbPath, t.TempDir())
 			requirements.NoError(err)
 			t.Cleanup(func() { _ = snapshot.Close() })
 			if mode == "scanner" && snapshot.sqliteTx != nil {
@@ -3033,7 +3033,7 @@ func TestOpenCacheSourceSnapshotPlatformPolicy(t *testing.T) {
 		var snapshot *cacheSourceSnapshot
 		var snapshotErr error
 		stderr := captureStderrDuring(t, func() {
-			snapshot, snapshotErr = openCacheSourceSnapshot(t.Context(), duckDB, dbPath)
+			snapshot, snapshotErr = openCacheSourceSnapshot(t.Context(), duckDB, dbPath, t.TempDir())
 		})
 		require.NoError(snapshotErr, "open cache source snapshot")
 		require.NotNil(snapshot)

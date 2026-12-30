@@ -109,7 +109,7 @@ func assertNoPendingCacheBuild(t *testing.T, wrapped *stubIdentityRebuildStore) 
 	}
 }
 
-func TestIdentityCacheRebuildPreventsIdleShutdown(t *testing.T) {
+func TestOnlyShutdownStopsIdentityCacheRebuild(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		wrapped := newStubIdentityRebuildStore(nil, make(chan bool, 1))
 		wrapped.stopped = make(chan error, 1)
@@ -125,26 +125,10 @@ func TestIdentityCacheRebuildPreventsIdleShutdown(t *testing.T) {
 		assert.Empty(t, fired, "a running rebuild must prevent idle shutdown")
 
 		require.NoError(t, srv.Shutdown(t.Context()))
+		require.ErrorIs(t, receive(t, wrapped.stopped, "cache rebuild cancellation"), context.Canceled)
 		synctest.Wait()
 		assert.NotEmpty(t, fired, "a finished rebuild must let the daemon idle out")
 	})
-}
-
-func TestShutdownCancelsIdentityCacheRebuild(t *testing.T) {
-	t.Parallel()
-	srv, wrapped, _ := newIdentityRebuildTestServer(t)
-	wrapped.stopped = make(chan error, 1)
-
-	w := doCLIIdentityRequest(t, srv, http.MethodPost, `{
-		"account": "alice@example.com",
-		"identifier": "extra@example.com",
-		"signal": "manual"
-	}`)
-	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-	requireCacheBuild(t, wrapped)
-
-	require.NoError(t, srv.Shutdown(t.Context()))
-	assert.ErrorIs(t, receive(t, wrapped.stopped, "cache rebuild cancellation"), context.Canceled)
 }
 
 func TestAddCLIIdentity_NewIdentifierSchedulesCacheRebuild(t *testing.T) {

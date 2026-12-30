@@ -200,7 +200,7 @@ func TestCSVIncrementalBuildExportsOnlyNewChildRows(t *testing.T) {
 			hookCalled := false
 			BuildCacheBeforeMessagesExportHook = func() error {
 				hookCalled = true
-				dirs, err := filepath.Glob(filepath.Join(tmp, ".cache-tmp-*"))
+				dirs, err := filepath.Glob(filepath.Join(tmp, cacheStagingPrefix(incDir)+"*", ".cache-tmp-*"))
 				require.NoError(err)
 				require.Len(dirs, 1)
 				for dataset, want := range expected {
