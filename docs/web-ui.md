@@ -40,11 +40,12 @@ restores its saved state when you leave. On
 windows narrower than 900 pixels, **Open navigation** opens a drawer instead.
 
 Across the top bar, you have global search and **Display**. **Display** sets
-the theme and density for the current tab, and on the ungrouped Messages table
-it also offers **Columns**. **Reader position** appears when the results area
-is at least 960 pixels wide. To clear temporary theme and density overrides and
-return to the saved defaults in [Settings](#settings-and-restart-behavior),
-select **Use Settings defaults**.
+the theme and density, and on the ungrouped Messages table it also offers
+**Columns**. **Reader position** appears when the results area is at least 960
+pixels wide. You can also change the theme and density under **Appearance** in
+[Settings](#settings-and-restart-behavior). Your browser remembers them for each
+web address. By default, the port changes if the daemon's saved port is missing or
+unavailable when it starts. To keep the same port, set a fixed `server.api_port`.
 
 Global search works from every workspace. Press `/` outside a text field to
 focus the search box. In Messages and Files, results update as you type, and
@@ -269,7 +270,7 @@ size. On windows 640 pixels wide or narrower, the reader fills the results
 area, and **Back to results** or Escape returns you to the list. Above 640
 pixels, the preview drops below the results whenever the results area is
 narrower than 960 pixels, then restores your right-side layout once there is
-room again. Escape closes the reader. Next/previous result shortcuts move
+room again. Escape clears any selected rows first, then closes the reader. Next/previous result shortcuts move
 between ordinary message previews and are inactive while a recording match is
 open.
 
@@ -878,7 +879,7 @@ Tab keeps its normal browser meaning. Outside inputs and content viewers:
 | `Home` / `End` | Move to the first or last row |
 | `PgUp` / `PgDn` | Move up or down one page |
 | `Enter` | Open or drill into the focused row |
-| `Esc` | Close the current layer or restore the prior context |
+| `Esc` | Clear the selection, then close the current layer or restore the prior context. A reader or person page that covers the list closes first |
 | `/` | Focus search |
 | `Space` | Toggle selection of the focused row |
 | `⇧ Space` | Extend the selection to the focused row |
@@ -980,12 +981,10 @@ Saving makes targeted edits to `config.toml` while preserving your comments. If
 another browser or a hand edit changes the configuration first, msgvault
 rejects the stale edit; reload before saving again.
 
-A theme or density saved under **Appearance** applies to the open tab at once
-unless a **Display** menu override is active in that tab, in which case the
-override still wins. To return to the saved values, choose **Use Settings
-defaults** in **Display**. A saved default search mode does not change the
-search you already have open, and tabs you open later in this browser without a
-mode in their link use it.
+Changes to the theme and density under **Appearance** apply at once, without
+**Save changes**. They affect only the browser you're using. A saved
+default search mode does not change the search you already have open, and tabs
+you open later in this browser without a mode in their link use it.
 
 Host-managed values, such as the listener address and the server API key
 (`server.api_key`), show their current value under **Set in config.toml**.

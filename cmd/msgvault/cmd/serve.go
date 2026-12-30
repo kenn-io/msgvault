@@ -231,7 +231,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 			func() context.Context { return ctx },
 			func() *idletrack.Tracker { return newDaemonIdleTracker(cfg, cancel, logger) },
 			api.NewSerialOperationGate, newServeReporter, openServeEndpoint, openServeArchive,
-			newServeAttachments, newServeAnalytics, newServeSchedule, newServeRuntime,
+			newServeAttachments, newServeAnalytics, oauthManagerCache,
+			newServeSchedule, newServeCardDAV, newServeEmailPush, newServeRuntime,
+		),
+		// Register jobs before binding email push to the completed schedule.
+		// The readiness hook still precedes all scheduled work.
+		fx.Invoke(
+			registerServeAccounts, registerServeMaintenance, registerServeChat,
+			registerServeIntegrations, registerServeMeetings, registerServeCRMAndCalendars,
 		),
 	)
 	// Cancellation during the listener readiness barrier is a normal stop.
@@ -477,18 +484,14 @@ func newServeAnalytics(ctx context.Context, lc fx.Lifecycle, state *invocation, 
 
 type serveSchedule struct {
 	primary, media   *scheduler.Scheduler
-	cardDAV          *api.CardDAVController
-	getOAuthMgr      func(context.Context, string) (*oauth.Manager, error)
 	count            int
 	beeperRegistered bool
-	startEmailPush   func() *pushsync.Runtime
 }
 
 func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, attachmentMaint *attachmentjobs.Maintenance,
-	idleTracker *idletrack.Tracker, operationGate *api.SerialOperationGate, telemetryReporter *posthog.Reporter) (*serveSchedule, error) {
+	idleTracker *idletrack.Tracker, operationGate *api.SerialOperationGate, telemetryReporter *posthog.Reporter,
+	getOAuthMgr func(context.Context, string) (*oauth.Manager, error)) *serveSchedule {
 	cfg, logger, s := state.cfg, state.logger, a.store
-	blobStore := attachmentMaint.Blob
-	getOAuthMgr := oauthManagerCache(state)
 	// Create sync function for the scheduler. Under scan-and-fill the
 	// Syncer no longer needs an enqueuer — newly-ingested messages get
 	// embed_gen = NULL by column default and the embed worker (registered
@@ -513,15 +516,30 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {
 		return scheduledSyncPreemptible(ctx, s, identifier, logger)
 	})
-	cardDAVController, err := api.NewCardDAVController(cfg, s, logger)
+	return &serveSchedule{primary: sched, media: mediaSched}
+}
+
+func newServeCardDAV(state *invocation, a *serveArchive, jobs *serveSchedule) (*api.CardDAVController, error) {
+	logger := state.logger
+	cardDAVController, err := api.NewCardDAVController(state.cfg, a.store, logger)
 	if err != nil {
 		return nil, fmt.Errorf("configure CardDAV: %w", err)
 	}
 	cardDAVController.SetConnectionScheduleReconciler(func(name string, cardDAVConfig config.CardDAVConfig, service api.CardDAVOperations) error {
-		return reconcileCardDAVSchedulerJob(sched, cardDAVConfig, service, logger, name, state, a.upgradePending.Load)
+		return reconcileCardDAVSchedulerJob(jobs.primary, cardDAVConfig, service, logger, name, state, a.upgradePending.Load)
 	})
 
-	// Add all scheduled accounts
+	return cardDAVController, nil
+}
+
+func (in serveInputs) scheduledSourceRun(run func(context.Context) error) func(context.Context) error {
+	return projectionAfterScheduledSource(in.Schedule.primary, invocationBoundJobRun(in.State, run))
+}
+
+func registerServeAccounts(in serveInputs) {
+	cfg, logger, s := in.State.cfg, in.State.logger, in.Archive.store
+	sched, attachmentMaint, scheduledSourceRun := in.Schedule.primary, in.Attachments, in.scheduledSourceRun
+
 	count, errs := sched.AddAccountsFromConfig(cfg)
 	if len(errs) > 0 {
 		for _, err := range errs {
@@ -532,9 +550,7 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 		logger.Warn("no accounts scheduled - upload tokens via API and add accounts to config.toml")
 	}
 
-	scheduledSourceRun := func(run func(context.Context) error) func(context.Context) error {
-		return projectionAfterScheduledSource(sched, invocationBoundJobRun(state, run))
-	}
+	in.Schedule.count = count
 
 	for _, src := range cfg.ScheduledSynctechSMSSources() {
 		source := src
@@ -633,24 +649,30 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 			logger.Info("scheduled gcal source", "source", source.Name, "schedule", source.Schedule)
 		}
 	}
+}
+
+func registerServeMaintenance(ctx context.Context, in serveInputs) error {
+	state, attachmentMaint, operationGate := in.State, in.Attachments, in.Gate
+	cfg, logger, s := state.cfg, state.logger, in.Archive.store
+	sched, mediaSched, blobStore := in.Schedule.primary, in.Schedule.media, attachmentMaint.Blob
 	if err := attachmentjobs.RegisterDaily(sched, attachmentMaint); err != nil {
-		return nil, fmt.Errorf("schedule attachment maintenance: %w", err)
+		return fmt.Errorf("schedule attachment maintenance: %w", err)
 	}
 	if err := attachmentjobs.RegisterPack(sched, attachmentMaint); err != nil {
-		return nil, fmt.Errorf("schedule attachment packing: %w", err)
+		return fmt.Errorf("schedule attachment packing: %w", err)
 	}
 	if err := registerSQLiteMaintenanceJob(sched, s); err != nil {
-		return nil, fmt.Errorf("schedule SQLite maintenance: %w", err)
+		return fmt.Errorf("schedule SQLite maintenance: %w", err)
 	}
 	if err := daemonjobs.RegisterFilenameDiscovery(sched, s); err != nil {
-		return nil, fmt.Errorf("schedule filename discovery: %w", err)
+		return fmt.Errorf("schedule filename discovery: %w", err)
 	}
 	if err := registerEmailTextRepairJob(sched, s, state); err != nil {
-		return nil, fmt.Errorf("schedule email text repair: %w", err)
+		return fmt.Errorf("schedule email text repair: %w", err)
 	}
 	if cfg.Server.AgentAccess {
 		if err := registerMessageCodeCheckJob(sched, s, messageCodeCheckBatchSize); err != nil {
-			return nil, fmt.Errorf("schedule sign-in code checks: %w", err)
+			return fmt.Errorf("schedule sign-in code checks: %w", err)
 		}
 	}
 	if err := daemonjobs.ConfigureStoredMedia(ctx, mediaSched, operationGate, s, blobStore,
@@ -662,17 +684,17 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 	}
 	if err := registerActivityProjectionJob(
 		sched, s, cfg.Activity, logger); err != nil {
-		return nil, fmt.Errorf("schedule activity projection: %w", err)
+		return fmt.Errorf("schedule activity projection: %w", err)
 	}
 	if cfg.People.Sweep.Enabled {
 		if err := cfg.People.Sweep.Validate(); err != nil {
-			return nil, fmt.Errorf("validate people sweep: %w", err)
+			return fmt.Errorf("validate people sweep: %w", err)
 		}
 	}
 	if err := addPeopleSweepJob(
 		sched, cfg.People.Sweep, newPeopleSweepScheduledRun(cfg, s),
 	); err != nil {
-		return nil, fmt.Errorf("schedule people sweep: %w", err)
+		return fmt.Errorf("schedule people sweep: %w", err)
 	}
 	if err := enrichmentjob.Register(
 		ctx, sched, s, cfg.People.Enrichment, enrichmentjob.CredentialsForConfig(cfg),
@@ -680,7 +702,12 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 		logger.Error("Person enrichment is off until its setup is fixed and msgvault restarts", "error", err)
 	}
 
-	beeperJobRegistered := false
+	return nil
+}
+
+func registerServeChat(in serveInputs) {
+	cfg, logger, s, state := in.State.cfg, in.State.logger, in.Archive.store, in.State
+	sched, attachmentMaint, scheduledSourceRun := in.Schedule.primary, in.Attachments, in.scheduledSourceRun
 	if cfg.Beeper.Enabled && cfg.Beeper.Schedule == "" {
 		logger.Warn("beeper is enabled but has no schedule — the daemon will not sync it; its freshness will eventually go stale",
 			"hint", `set a cron schedule (e.g. "*/30 * * * *") on the [beeper] entry`)
@@ -691,7 +718,7 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 		})); err != nil {
 			logger.Error("failed to schedule beeper sync", "error", err)
 		} else {
-			beeperJobRegistered = true
+			in.Schedule.beeperRegistered = true
 			logger.Info("scheduled beeper sync", "schedule", cfg.Beeper.Schedule)
 		}
 	}
@@ -807,7 +834,11 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 			logger.Error("failed to schedule Meta inbox sync", "error", err)
 		}
 	}
+}
 
+func registerServeIntegrations(in serveInputs) {
+	cfg, logger, s, state := in.State.cfg, in.State.logger, in.Archive.store, in.State
+	sched, attachmentMaint, scheduledSourceRun := in.Schedule.primary, in.Attachments, in.scheduledSourceRun
 	if err := registerScheduledParcelJob(sched, s, state); err != nil {
 		logger.Error("failed to schedule Parcel sync", "error", err)
 	}
@@ -874,7 +905,11 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 			logger.Info("scheduled pocket source", "source", source.Identifier, "schedule", source.Schedule)
 		}
 	}
+}
 
+func registerServeMeetings(in serveInputs) {
+	cfg, logger, s, state := in.State.cfg, in.State.logger, in.Archive.store, in.State
+	sched, attachmentMaint, scheduledSourceRun := in.Schedule.primary, in.Attachments, in.scheduledSourceRun
 	// Meeting sources mirror the gcal treatment: warn
 	// when enabled but unscheduled, then register the scheduled ones.
 	for _, src := range cfg.Omi {
@@ -1110,7 +1145,11 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 			logger.Info("scheduled hex source", "source", source.Identifier, "schedule", source.Schedule)
 		}
 	}
+}
 
+func registerServeCRMAndCalendars(in serveInputs) {
+	cfg, logger, s := in.State.cfg, in.State.logger, in.Archive.store
+	sched, scheduledSourceRun := in.Schedule.primary, in.scheduledSourceRun
 	for _, src := range cfg.Twenty {
 		if src.Enabled && src.Schedule == "" {
 			logger.Warn("Twenty source is enabled but has no schedule; the daemon will not sync it",
@@ -1154,15 +1193,14 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 			logger.Info("scheduled CalDAV account", "account", source.Name, "schedule", source.Schedule)
 		}
 	}
+}
 
-	startEmailPush, err := prepareEmailPush(ctx, cfg, s, sched, state, attachmentMaint, getOAuthMgr)
+func newServeEmailPush(ctx context.Context, in serveInputs) (func() *pushsync.Runtime, error) {
+	startEmailPush, err := prepareEmailPush(ctx, in.State.cfg, in.Archive.store, in.Schedule.primary, in.State, in.Attachments, in.GetOAuthMgr)
 	if err != nil {
 		return nil, fmt.Errorf("configure email push: %w", err)
 	}
-	return &serveSchedule{
-		primary: sched, media: mediaSched, cardDAV: cardDAVController, getOAuthMgr: getOAuthMgr,
-		count: count, beeperRegistered: beeperJobRegistered, startEmailPush: startEmailPush,
-	}, nil
+	return startEmailPush, nil
 }
 
 type serveInputs struct {
@@ -1175,13 +1213,15 @@ type serveInputs struct {
 	Attachments *attachmentjobs.Maintenance
 	Analytics   *serveAnalytics
 	Schedule    *serveSchedule
+	CardDAV     *api.CardDAVController
+	GetOAuthMgr func(context.Context, string) (*oauth.Manager, error)
 	Gate        *api.SerialOperationGate
 	Idle        *idletrack.Tracker
 	Reporter    *posthog.Reporter
 	Cancel      context.CancelFunc
 }
 
-func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs) *serveRuntime {
+func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs, startEmailPush func() *pushsync.Runtime) *serveRuntime {
 	cmd, state, ownership := in.Command, in.State, in.Endpoint
 	cfg, logger, s := state.cfg, state.logger, in.Archive.store
 	operationGate, idleTracker, telemetryReporter := in.Gate, in.Idle, in.Reporter
@@ -1306,7 +1346,7 @@ func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs) *serv
 			return recordRestart(ctx, state, fresh, ownership.port)
 		},
 		Scheduler:                     schedAdapter,
-		CardDAV:                       in.Schedule.cardDAV,
+		CardDAV:                       in.CardDAV,
 		Logger:                        logger,
 		DaemonVersion:                 Version,
 		AnalyticsMode:                 in.Analytics.mode,
@@ -1326,7 +1366,7 @@ func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs) *serv
 	}
 	apiOpts.GmailProfileAddress = func(ctx context.Context, source *store.Source) (string, error) {
 		client, serviceAccount, err := newDaemonGmailClient(
-			ctx, source.Identifier, source, in.Schedule.getOAuthMgr, state, oauth.Scopes,
+			ctx, source.Identifier, source, in.GetOAuthMgr, state, oauth.Scopes,
 		)
 		if err != nil {
 			return "", err
@@ -1368,7 +1408,8 @@ func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs) *serv
 	}
 
 	r := &serveRuntime{
-		in: in, server: apiServer, adapter: storeAdapter, events: eventsService,
+		startEmailPush: startEmailPush,
+		in:             in, server: apiServer, adapter: storeAdapter, events: eventsService,
 		workers: lifecycle.NewWorkers(),
 	}
 	r.workers.SetLogger(logger)

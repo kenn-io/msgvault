@@ -431,15 +431,7 @@ func (m Model) handlePeopleBriefKey(msg tea.KeyPressMsg) (Model, bool) {
 // reader has to dismiss.
 func (m Model) handlePeopleBriefCommandKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	form := &m.peopleState.form
-	switch msg.String() {
-	case keyNameEsc:
-		form.Close()
-		m.updatePeopleLoading()
-		return m, nil
-	case keyNameCtrlC:
-		m.quitting = true
-		return m, tea.Quit
-	case keyNameEnter:
+	if msg.String() == keyNameEnter {
 		return m.submitPeopleBriefCommand()
 	}
 	var cmd tea.Cmd

@@ -51,7 +51,7 @@ test "$(msgvault query --format csv 'SELECT COUNT(*) AS messages FROM messages')
 
 wget -q -O /dev/null http://127.0.0.1:8080/health
 wget -q -O "$scratch/index.html" http://127.0.0.1:8080/
-asset="$(sed -n 's/.*src="\(\/assets\/[^" ]*\.js\)".*/\1/p' "$scratch/index.html")"
+asset="$(sed -n 's/.*<script type="module"[^>]* src="\(\/assets\/[^" ]*\.js\)".*/\1/p' "$scratch/index.html")"
 test -n "$asset"
 wget -q -O "$scratch/asset.js" "http://127.0.0.1:8080$asset"
 test -s "$scratch/asset.js"
