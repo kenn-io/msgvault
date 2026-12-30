@@ -10,8 +10,10 @@ import (
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // Each attempt owns its credentials, logger and output. The stream can be
@@ -52,7 +54,7 @@ func (a *storeAPIAdapter) syncAttempt(ctx context.Context, req api.CLISyncReques
 		if err == nil {
 			return nil
 		}
-		if req.Full && errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		if req.Full && ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
 			if err := send("outcome", "interrupted"); err != nil {
 				return err
 			}
@@ -91,7 +93,7 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 		return err
 	}
 	if snapshot.Exists {
-		cfg, err := a.config.ReloadConfigFile(snapshot)
+		cfg, err := a.config.ReloadClientConfigFile(snapshot)
 		if err != nil {
 			return err
 		}
@@ -103,11 +105,15 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 	if level == "" {
 		level = state.cfg.Log.Level
 	}
+	if err := logging.ValidateLevel(level); err != nil {
+		return err
+	}
+	trace := state.options.logSQL || state.cfg.Log.SQLTrace
 	override := logging.ResolveConsoleLevel(level, state.options.verbose, true, false, true)
 	human := override != nil
 	if state.options.verbose {
 		override = new(slog.LevelDebug)
-	} else if state.options.logSQL || state.cfg.Log.SQLTrace {
+	} else if trace {
 		override = nil
 		human = false
 	}
@@ -117,6 +123,11 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 	}
 	defer logs.Close()
 	state.logger = slog.New(logs.Handler)
+	slow := state.options.logSQLSlow
+	if slow == 0 {
+		slow = state.cfg.Log.SQLSlowMs
+	}
+	ctx = sqltrace.WithLogger(ctx, state.logger, sqltrace.Options{FullTrace: trace, SlowMs: slow})
 	_, cleanup, err := activateConversationPolicyWriter(ctx, state, a.store, func() {})
 	if err != nil {
 		return err

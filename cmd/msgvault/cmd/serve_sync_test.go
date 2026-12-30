@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -53,23 +54,30 @@ func TestSyncHTTPUsesOpenArchive(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Contains(t, got, "Folder,With,Comma|1")
+	// A saved daemon-only error must not prevent the next manual sync.
+	// That attempt should still pick up the new SQL logging preference.
+	require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte("[integrations.kata]\nendpoint = '://invalid'\n[log]\nsql_trace = true\n"), 0o600))
 	stdout.Reset()
+	stderr.Reset()
 	err = client.RunCLISync(t.Context(), daemonclient.CLISyncRequest{Email: "-reader@example.org", SkipFolders: []string{"Trash", "Folder,With,Comma", `Path\To\File`}}, emit)
 	require.NoError(t, err, stderr.String())
 	assert.Contains(t, stdout.String(), "uses folder-based sync")
+	assert.Contains(t, stderr.String(), "msg=sql ")
 	got, err = st.MessageExistsWithRawBatchContext(t.Context(), src.ID, ids)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	assert.Contains(t, got, "INBOX|1")
+	require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), nil, 0o600))
 	stderr.Reset()
 	err = client.RunCLISync(t.Context(), daemonclient.CLISyncRequest{Full: true, SourceID: src.ID, SourceIDSet: true, RefreshLabels: true}, emit)
 	require.ErrorContains(t, err, cliSubprocessExitSentinel)
 	assert.Contains(t, stderr.String(), "Error: --refresh-labels requires exactly one configured Gmail source")
+	assert.NotContains(t, stderr.String(), "msg=sql ")
 	require.NoFileExists(t, cfg.DatabaseDSN())
 }
 
 func TestSyncOperationCancellationAndOutput(t *testing.T) {
-	for _, mode := range []string{"before", "interrupted", "outcome failure", "output", "panic", "success"} {
+	for _, mode := range []string{"before", "interrupted", "earlier failure", "outcome failure", "output", "panic", "success"} {
 		t.Run(mode, func(t *testing.T) {
 			addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1})
 			st, src, cfg, _ := scheduledIMAPSyncFixture(t, addr)
@@ -84,7 +92,15 @@ func TestSyncOperationCancellationAndOutput(t *testing.T) {
 			outputErr := errors.New("stream closed")
 			var outcome string
 			var complete bool
-			err = adapter.RunCLISync(ctx, api.CLISyncRequest{Full: true, SourceIDSet: true, SourceID: src.ID, OperationID: "operation-1"}, func(event api.CLISyncEvent) error {
+			req := api.CLISyncRequest{Full: true, SourceIDSet: true, SourceID: src.ID, OperationID: "operation-1"}
+			var stdout strings.Builder
+			if mode == "earlier failure" {
+				bad, err := st.GetOrCreateSource("imap", "bad@example.test")
+				require.NoError(t, err)
+				require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), bad.ID, `{"host":42}`))
+				req.SourceID, req.SourceIDSet = 0, false
+			}
+			err = adapter.RunCLISync(ctx, req, func(event api.CLISyncEvent) error {
 				if event.Type == "outcome" {
 					outcome = event.Data
 					if mode == "outcome failure" {
@@ -95,6 +111,9 @@ func TestSyncOperationCancellationAndOutput(t *testing.T) {
 					return nil
 				}
 				switch mode {
+				case "earlier failure":
+					stdout.WriteString(event.Data)
+					cancel()
 				case "interrupted", "outcome failure":
 					cancel()
 				case "output":
@@ -117,6 +136,11 @@ func TestSyncOperationCancellationAndOutput(t *testing.T) {
 			case "interrupted":
 				require.EqualError(t, err, cliSubprocessExitSentinel)
 				assert.Equal(t, "interrupted", outcome)
+			case "earlier failure":
+				require.EqualError(t, err, cliSubprocessExitSentinel)
+				require.NotErrorIs(t, err, errCLIInterrupted)
+				assert.Empty(t, outcome)
+				assert.Contains(t, stdout.String(), "bad@example.test")
 			case "outcome failure":
 				require.ErrorIs(t, err, outputErr)
 				assert.Equal(t, "interrupted", outcome)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -75,6 +76,18 @@ func TestLoggedDB_ExecLogsStatement(t *testing.T) {
 	assert.InDelta(float64(1), rec["nargs"], 1e-9, "nargs")
 }
 
+func TestLoggedDB_OperationTrace(t *testing.T) {
+	daemon := logtest.Capture(t)
+	var stream bytes.Buffer
+	ctx := sqltrace.WithLogger(t.Context(), slog.New(slog.NewTextHandler(&stream, nil)), sqltrace.Options{SlowMs: 5})
+	sqltrace.FromContext(ctx).Statement("exec", "SELECT 1", nil, nil, 10*time.Millisecond)
+	assert.Contains(t, stream.String(), "sql slow")
+	assert.Empty(t, daemon.String())
+	sqltrace.FromContext(t.Context()).Statement("exec", "SELECT 2", nil, nil, time.Second)
+	assert.Contains(t, daemon.String(), "SELECT 2")
+	assert.NotContains(t, stream.String(), "SELECT 2")
+}
+
 func TestLogStmt_SlowQueryLogsAtInfo(t *testing.T) {
 	assert := assert.New(t)
 	// Drive the emitter directly with a synthetic elapsed time
@@ -83,8 +96,8 @@ func TestLogStmt_SlowQueryLogsAtInfo(t *testing.T) {
 	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
 	buf := logtest.Capture(t)
-	sqltrace.Statement(
-		"exec", "msgvault-42", "INSERT INTO t VALUES (?)", []any{"v"},
+	sqltrace.FromContext(sqltrace.WithRequestID(t.Context(), "msgvault-42")).Statement(
+		"exec", "INSERT INTO t VALUES (?)", []any{"v"},
 		nil, 100*time.Millisecond,
 	)
 
@@ -103,8 +116,8 @@ func TestLogStmt_VerySlowQueryPromotedToWarn(t *testing.T) {
 	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
 	buf := logtest.Capture(t)
-	sqltrace.Statement(
-		"exec", "msgvault-42", "INSERT INTO t VALUES (?)", []any{"v"},
+	sqltrace.FromContext(sqltrace.WithRequestID(t.Context(), "msgvault-42")).Statement(
+		"exec", "INSERT INTO t VALUES (?)", []any{"v"},
 		nil, 500*time.Millisecond, // 10x the 50ms threshold
 	)
 
@@ -368,8 +381,8 @@ func TestLogStmt_SlowQueryIncludesArgsShape(t *testing.T) {
 	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
 	buf := logtest.Capture(t)
-	sqltrace.Statement(
-		"query", "", "SELECT * FROM t WHERE id = ? AND src = ?",
+	sqltrace.FromContext(t.Context()).Statement(
+		"query", "SELECT * FROM t WHERE id = ? AND src = ?",
 		[]any{int64(42), "gmail"},
 		nil, 100*time.Millisecond,
 	)
@@ -397,8 +410,8 @@ func TestLogStmt_FullTraceOmitsArgs(t *testing.T) {
 	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
 	buf := logtest.Capture(t)
-	sqltrace.Statement(
-		"query", "", "SELECT * FROM t WHERE id = ?",
+	sqltrace.FromContext(t.Context()).Statement(
+		"query", "SELECT * FROM t WHERE id = ?",
 		[]any{int64(42)},
 		nil, 1*time.Millisecond,
 	)

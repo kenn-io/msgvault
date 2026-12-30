@@ -154,7 +154,7 @@ func TestMCPImportRealWorker(t *testing.T) {
 			}
 			archive, source, cfg, _ := scheduledIMAPSyncFixture(t, addr)
 			if fail {
-				requirements.NoError(archive.UpdateSourceSyncConfig(t.Context(), source.ID, ""))
+				requirements.NoError(archive.UpdateSourceSyncConfig(t.Context(), source.ID, `{"host":42}`))
 			}
 			cfg.Analytics.AutoBuildCache = true
 			refreshes := make(chan struct{}, 2)
