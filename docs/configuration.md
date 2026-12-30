@@ -1588,8 +1588,8 @@ newly saved email in the list or in full-text search results before the cache
 updates. If more than 500 emails have arrived since the last build, the whole
 batch waits for the next build. For full-text searches, only matching new email
 counts toward that limit. The batch also waits if it includes an email you
-purged and synced again while its old copy was still in the cache. Email that
-sorts beyond the first page also waits. To select new email for bulk actions,
+purged and synced again while its old copy was still in the cache. Email dated
+earlier than the first page also waits. To select new email for bulk actions,
 reload after the cache updates.
 
 During a first sync, before the cache has any messages, **Messages** shows the
