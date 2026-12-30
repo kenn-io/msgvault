@@ -735,40 +735,20 @@ describe('SourcesWorkspace', () => {
     await waitFor(() => expect(screen.queryByText(notice)).toBeNull());
   });
 
-  it('clears the sync notice by itself once the archive upgrade ends on an unscheduled source', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const notice = 'msgvault is still upgrading your archive. Try syncing again when it finishes.';
-    let pending = true;
-    const fetchFn = api([], (url, request) => {
-      if (request.method === 'POST') return Response.json({ error: 'operation_in_progress', message: 'archive upgrade has been running for 12s' }, { status: 503 });
-      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [{ ...source(), scheduled: false }] }, {
-        headers: pending ? { 'X-Msgvault-Archive-Upgrade': 'pending' } : {}
-      });
-    });
-    const view = render(SourcesWorkspace, { client: createCaptureClient(fetchFn, []) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Sync now Archive' }));
-    await screen.findByText(notice);
-    pending = false;
-    await vi.advanceTimersByTimeAsync(30_000);
-    await waitFor(() => expect(screen.queryByText(notice)).toBeNull());
-    view.unmount();
-  });
-
-  it('keeps the empty page in place while it re-reads status', async () => {
+  it.each([
+    ['no sources', []],
+    ['only unscheduled sources', [source({ scheduled: false, can_sync: false, sync_unavailable_reason: 'sync_not_configured' })]]
+  ])('does not keep reading status on an idle page with %s', async (_name, sources) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let reads = 0;
     const fetchFn = api([], url => {
       if (!url.pathname.endsWith('/sources/status')) return undefined;
       reads += 1;
-      return Response.json({ sources: [] });
+      return Response.json({ sources });
     });
     const view = render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-    await waitFor(() => expect(view.container.querySelector('main')?.textContent).not.toContain('Loading…'));
-    await vi.advanceTimersByTimeAsync(0);
-    const chooser = view.container.querySelector('main')!.lastElementChild;
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(reads).toBe(2);
-    expect(view.container.querySelector('main')!.lastElementChild).toBe(chooser);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(reads).toBe(1);
     view.unmount();
   });
 
