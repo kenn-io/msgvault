@@ -9,6 +9,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 func TestConversationPolicyPeopleMovedBatch(t *testing.T) {
@@ -42,7 +43,7 @@ func TestConversationPolicyPeopleMovedBatch(t *testing.T) {
 	require.NoError(t, err)
 	var begins int
 	require.NoError(t, conn.Raw(func(raw any) error {
-		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(raw)
 		require.True(t, ok)
 		sqliteConn.RegisterAuthorizer(func(action int, op, _, _ string) int {
 			if action == sqlite3.SQLITE_TRANSACTION && op == "BEGIN" {

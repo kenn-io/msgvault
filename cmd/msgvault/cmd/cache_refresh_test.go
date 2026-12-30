@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/rederive"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
@@ -660,7 +661,7 @@ func observeCacheSQLiteReads(t *testing.T, st *store.Store, path string, observe
 	require := require.New(t)
 	info, err := os.Stat(path)
 	require.NoError(err)
-	driver, ok := st.DB().Driver().(*sqlite3.SQLiteDriver)
+	driver, ok := sqliteutil.SQLiteDriver(st.DB().Driver())
 	require.True(ok)
 	original := driver.ConnectHook
 	driver.ConnectHook = func(conn *sqlite3.SQLiteConn) error {
