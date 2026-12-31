@@ -145,20 +145,21 @@ func LockCacheAndInvalidateSyncState(ctx context.Context, s *store.Store, analyt
 			retErr = errors.Join(retErr, unlock())
 		}
 	}()
-	releasePolicy, err := s.AcquireSQLiteConversationPolicyFence(ctx, store.ConversationPolicyShared)
-	if err != nil {
-		return nil, err
-	}
-	err = func() error {
-		defer releasePolicy()
-		return InvalidateCacheWithPublicationLock(ctx, analyticsDir, func(*flock.Flock) error {
-			return invalidateSyncStateFile(cachepub.CacheStatePath(analyticsDir))
-		})
-	}()
-	if err != nil {
+	if err := invalidateSyncStateUnderPolicyFence(ctx, s, analyticsDir); err != nil {
 		return nil, err
 	}
 	return unlock, nil
+}
+
+func invalidateSyncStateUnderPolicyFence(ctx context.Context, s *store.Store, analyticsDir string) error {
+	releasePolicy, err := s.AcquireSQLiteConversationPolicyFence(ctx, store.ConversationPolicyShared)
+	if err != nil {
+		return err
+	}
+	defer releasePolicy()
+	return InvalidateCacheWithPublicationLock(ctx, analyticsDir, func(*flock.Flock) error {
+		return invalidateSyncStateFile(cachepub.CacheStatePath(analyticsDir))
+	})
 }
 
 // InvalidateCacheWithPublicationLock drains readers before invalidating the

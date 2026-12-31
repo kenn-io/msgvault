@@ -547,6 +547,11 @@ jobs:
             ../../../dist/pidns/cmd.test -test.v -test.timeout 2m "-test.run=$PID_NAMESPACE_TESTS"'
           docker rm --force pidns
 
+      # The lock checks download their checker on first use, without a retry.
+      - name: Fetch the lock checker
+        if: matrix.name == 'api'
+        run: kit-retry 3 5 go tool go2tla doctor
+
       - name: Test package in isolated shards
         env:
           TEST_SKIP: ${{ env.PID_NAMESPACE_TESTS }}
