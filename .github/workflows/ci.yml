@@ -1069,7 +1069,7 @@ jobs:
 
       - name: Install SQLite development headers
         shell: bash
-        run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed make mingw-w64-x86_64-sqlite3
+        run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed mingw-w64-x86_64-make mingw-w64-x86_64-sqlite3
 
       - uses: jdx/mise-action@v5.6.2
         with:
@@ -1078,6 +1078,8 @@ jobs:
       # Two runs lost their runner inside this work with no log. GitHub still
       # records when each step starts, so separate steps show whether the
       # runner went silent while building or while linting.
+      # Use the native Windows make. MSYS2's own make has a different runtime from
+      # Git Bash, and most environment variables are lost between the two.
       - name: Build custom linter
         shell: bash
         env: &windows-lint-env
@@ -1085,7 +1087,7 @@ jobs:
           CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
           GOFLAGS: "-buildvcs=false -trimpath"
-        run: kit-retry 3 5 C:/msys64/usr/bin/make.exe custom-gcl CI_TOOLS_BIN="$(cygpath -m "$RUNNER_TEMP")"
+        run: kit-retry 3 5 C:/msys64/mingw64/bin/mingw32-make.exe custom-gcl CI_TOOLS_BIN="$(cygpath -m "$RUNNER_TEMP")"
 
       - name: Lint
         shell: pwsh
