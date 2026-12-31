@@ -294,7 +294,7 @@ func TestIMAPPreferredAllMailAdoptionPreservesSnapshot(t *testing.T) {
 		To("Final Recipient <recipient@example.com>").
 		Subject("Preferred final").
 		Header("Message-ID", "<"+messageID+">").
-		Body("finalword").
+		Body("draftword finalword").
 		CRLF().Bytes()
 	addr, user := testutil.StartIMAPMemServerWithSpecialUse(
 		t,
@@ -745,7 +745,7 @@ func TestIMAPRelocationUntrustedDestinationSkipsRemoteImages(t *testing.T) {
 		"Final Sender <final-sender@example.com>",
 		"Final Recipient <final-recipient@example.com>",
 		"Final Copy <final-copy@example.com>",
-		"finalword",
+		"draftword finalword",
 		"<p>htmlfinal <img src=\"http://images.example/chart\"></p>",
 	)
 	testutil.AppendIMAPRawMessage(t, user, "Envoyes", finalRaw)

@@ -156,7 +156,7 @@ type Client struct {
 	trustedOutgoingMailboxes    map[string]bool      // explicit user-configured outgoing mailboxes
 	configuredSentMailboxes     map[string]bool      // explicit per-source Sent-folder configuration (never cleared)
 	msgIDToLabels               map[string][]string  // RFC822 Message-ID → mailbox memberships
-	seenRFC822IDs               map[string]bool      // dedup overlapping mailbox copies
+	seenRFC822IDs               map[string][32]byte  // hash of the first copy, zero if unknown; dedups overlapping mailbox copies
 	seenTrustedRFC822IDs        map[string]bool      // identities already carried by a trusted full raw this run
 	preferredRawSourceIDs       map[[32]byte]string  // raw digest → canonical \All source ID
 	sourceMessageAliases        map[string]string    // mailbox UID source ID → durable canonical source ID
@@ -1529,7 +1529,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 		if labelMapComplete {
 			// A complete membership map lets the first raw result carry every
 			// mailbox label before overlapping copies become dedup stubs.
-			c.seenRFC822IDs = make(map[string]bool)
+			c.seenRFC822IDs = make(map[string][32]byte)
 			c.seenTrustedRFC822IDs = make(map[string]bool)
 		}
 	}

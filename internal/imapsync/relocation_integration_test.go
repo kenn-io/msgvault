@@ -638,11 +638,30 @@ func TestIMAPRelocationSkipsSameCompositeForcedCandidate(t *testing.T) {
 	assert.NotContains(server.commandsFor(3), "BODY.PEEK[]")
 }
 
+// requireForgedArchivedApart checks that a forged email with the Message-ID of an
+// archived one became a message of its own at location.
+func requireForgedArchivedApart(t *testing.T, st *store.Store, sourceID, originalID int64, rfc822ID, location, wantRaw string) {
+	t.Helper()
+	ids, err := st.GetMessageIDsByRFC822ID(t.Context(), sourceID, "<"+rfc822ID+">")
+	require.NoError(t, err)
+	require.Len(t, ids, 2)
+	require.Equal(t, originalID, ids[0])
+	forged, err := st.GetMessage(ids[1])
+	require.NoError(t, err)
+	assert.Equal(t, location, forged.SourceMessageID)
+	raw, err := st.GetMessageRaw(ids[1])
+	require.NoError(t, err)
+	assert.Equal(t, wantRaw, string(raw))
+	var gone bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(),
+		st.Rebind("SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?"), originalID).Scan(&gone))
+	assert.True(t, gone, "the original is no longer on the server")
+}
+
 // A forged RFC822 Message-ID on an incoming message must not replace an
 // archived snapshot. Content refresh is authorized only by provider-controlled
 // placement evidence (server-advertised \Sent or \Drafts special use), which
-// external senders cannot produce; every other adoption keeps the canonical
-// snapshot and only rekeys the location, matching pre-relocation behavior.
+// external senders cannot produce. The forged email is archived on its own.
 func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -716,7 +735,7 @@ func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 
 	message, err := st.GetMessage(id)
 	require.NoError(err)
-	assert.Equal("INBOX|2", message.SourceMessageID, "the forged survivor still rekeys the location")
+	assert.Equal("INBOX|1", message.SourceMessageID, "a different email must not take the original's place")
 	assert.Contains(message.BodyText, victim.Body, "the archived body must survive a forged Message-ID")
 	assert.NotContains(message.BodyText, forger.Body)
 	assert.NotEqual("Forged replacement", message.Subject)
@@ -730,18 +749,7 @@ func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.Equal(victim.Raw, string(raw))
-	assert.ElementsMatch([]string{"INBOX"}, message.Labels)
-	var count int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID).Scan(&count))
-	assert.Equal(1, count)
-	results, total, err := st.SearchMessagesQuery(&search.Query{TextTerms: []string{victim.Body}}, 0, 10)
-	require.NoError(err)
-	assert.Equal(int64(1), total)
-	require.Len(results, 1)
-	assert.Equal(id, results[0].ID)
-	_, total, err = st.SearchMessagesQuery(&search.Query{TextTerms: []string{forger.Body}}, 0, 10)
-	require.NoError(err)
-	assert.Zero(total, "forged content must not reach the search index")
+	requireForgedArchivedApart(t, st, source.ID, id, victim.MessageID, "INBOX|2", forger.Raw)
 	refs, err := st.MessageRemoteImages(id)
 	require.NoError(err)
 	assert.Empty(refs, "rejected forged bytes must not trigger remote-image processing")
@@ -750,7 +758,8 @@ func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 	message, err = st.GetMessage(id)
 	require.NoError(err)
 	assert.Contains(message.BodyText, victim.Body)
-	assert.Equal("INBOX|2", message.SourceMessageID)
+	assert.Equal("INBOX|1", message.SourceMessageID)
+	requireForgedArchivedApart(t, st, source.ID, id, victim.MessageID, "INBOX|2", forger.Raw)
 	refs, err = st.MessageRemoteImages(id)
 	require.NoError(err)
 	assert.Empty(refs)
@@ -902,24 +911,15 @@ func testForgedMembership(t *testing.T, legacy bool) {
 
 	message, err := st.GetMessage(id)
 	require.NoError(err)
-	assert.Equal("INBOX|2", message.SourceMessageID, "forced recovery still rekeys to the surviving location")
+	assert.Equal("INBOX|1", message.SourceMessageID, "a different email must not take the original's place")
 	assert.Contains(message.BodyText, victim.Body, "forced recovery must not adopt forged content")
 	assert.NotContains(message.BodyText, forger.Body)
 	assert.NotEqual(forger.Subject, message.Subject)
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.Equal(scriptedRFC7162RawMessage(victim), string(raw))
-	var count int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID).Scan(&count))
-	assert.Equal(1, count)
-	results, total, err := st.SearchMessagesQuery(&search.Query{TextTerms: []string{victim.Body}}, 0, 10)
-	require.NoError(err)
-	assert.Equal(int64(1), total)
-	require.Len(results, 1)
-	assert.Equal(id, results[0].ID)
-	_, total, err = st.SearchMessagesQuery(&search.Query{TextTerms: []string{forger.Body}}, 0, 10)
-	require.NoError(err)
-	assert.Zero(total, "forged content must not reach the search index")
+	requireForgedArchivedApart(t, st, source.ID, id, victim.MessageID, "INBOX|2", scriptedRFC7162RawMessage(forger))
+	assert.Equal([]string{"INBOX|2|[\"\\\\Seen\"]"}, queryScriptedRFC7162Memberships(t, st, source.ID))
 }
 
 // Without advertised \Sent or \Drafts special use there is no defensible
@@ -2317,8 +2317,7 @@ func TestIMAPRelocationSentTrustIsSourceScoped(t *testing.T) {
 
 	messageB, err := stB.GetMessage(idB)
 	require.NoError(err)
-	assert.Equal("Gesendete Elemente|2", messageB.SourceMessageID,
-		"the surviving location in the same-named folder is still adopted")
+	assert.Equal("INBOX|1", messageB.SourceMessageID, "a different email must not take the original's place")
 	assert.Contains(messageB.BodyText, victimB.Body,
 		"the unconfigured source's same-named folder cannot replace the snapshot")
 	assert.NotContains(messageB.BodyText, "forgerbword")
@@ -2329,9 +2328,7 @@ func TestIMAPRelocationSentTrustIsSourceScoped(t *testing.T) {
 	rawB, err := stB.GetMessageRaw(idB)
 	require.NoError(err)
 	assert.Equal(victimB.Raw, string(rawB))
-	_, hitsB, err := stB.SearchMessagesQuery(&search.Query{TextTerms: []string{"forgerbword"}}, 0, 10)
-	require.NoError(err)
-	assert.Zero(hitsB, "forged content must not reach the search index")
+	requireForgedArchivedApart(t, stB, sourceB.ID, idB, victimB.MessageID, "Gesendete Elemente|2", forgerB.Raw)
 	refsB, err := stB.MessageRemoteImages(idB)
 	require.NoError(err)
 	assert.Empty(refsB,
