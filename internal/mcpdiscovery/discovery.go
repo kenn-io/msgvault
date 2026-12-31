@@ -1,9 +1,16 @@
 // Package mcpdiscovery publishes the local HTTP MCP listener for CLI clients.
 package mcpdiscovery
 
-import "go.kenn.io/kit/agentmcp"
+import (
+	"path/filepath"
+
+	"go.kenn.io/kit/agentmcp"
+)
 
 func store(directory string) agentmcp.ListenerStore {
+	if abs, err := filepath.Abs(directory); err == nil {
+		directory = abs
+	}
 	return agentmcp.ListenerStore{Dir: directory, Service: "msgvault-mcp"}
 }
 

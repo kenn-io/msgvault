@@ -36,6 +36,15 @@ func TestPublishedListenerStatusAndCleanup(t *testing.T) {
 	assert.Empty(rows)
 }
 
+func TestListMissingRelativeDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := filepath.Join("vault", "mcp")
+	rows, err := List(dir)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	assert.NoDirExists(t, dir)
+}
+
 func TestPublishAdvertisesLoopbackForWildcard(t *testing.T) {
 	for address, want := range map[string]string{
 		"0.0.0.0:8080":   "http://127.0.0.1:8080/mcp",
