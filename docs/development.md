@@ -382,8 +382,8 @@ is sufficient; the test role does not need superuser access.
 There are two PostgreSQL configurations to cover: the pgvector build
 (`make test-pg`) and the shipped build, which has no pgvector tag
 (`make test-pg-shipped`). Run `make test-pg-both` rather than both of those —
-the tag changes the test binary of only the packages listed in
-`PG_SHIPPED_ONLY_PKGS` in the Makefile, so the second full run would reprove
+the tag changes the test binary of only the packages that
+`scripts/pg-shipped-only-packages.sh` derives, so the second full run would reprove
 the first. Each test binary builds the schema once into a template — a
 SQLite file copied per test, or a PostgreSQL template database cloned per
 test with `CREATE DATABASE ... TEMPLATE` (`internal/testutil/sqlite_template.go`,

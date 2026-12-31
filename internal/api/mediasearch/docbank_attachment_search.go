@@ -11,12 +11,12 @@ import (
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/personscope"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
 )
 
 type DocbankAttachmentReader struct {
 	Client            *docbankmedia.Client
-	Store             *store.Store
+	Store             *docbank.Store
 	Destination       string
 	Folder            string
 	SearchProfile     string
@@ -248,7 +248,7 @@ func (reader *DocbankAttachmentReader) visible(ctx context.Context, response *Me
 	if err != nil {
 		return err
 	}
-	byVersion := make(map[string][]store.DocumentSearchOccurrence)
+	byVersion := make(map[string][]docbank.DocumentSearchOccurrence)
 	for _, o := range occurrences {
 		byVersion[o.VersionID] = append(byVersion[o.VersionID], o)
 	}

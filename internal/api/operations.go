@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 )
 
 const operationPersonEnrichmentJob = "person-enrichment"
@@ -109,12 +110,11 @@ func (s *Server) projectOperationLaneHistory(ctx context.Context, lane *Operatio
 		degradeOperationLaneHistory(lane)
 		return
 	}
-	keyring, ok := s.store.(operationhistory.Keyring)
-	if !ok {
+	if s.operationKeyring == nil {
 		degradeOperationLaneHistory(lane)
 		return
 	}
-	codec := operationhistory.NewCodec(keyring)
+	codec := operationhistory.NewCodec(s.operationKeyring)
 	lane.Active, err = operationRunSummaryPointer(ctx, codec, status.Active, archiveUID)
 	if err == nil {
 		lane.Latest, err = operationRunSummaryPointer(ctx, codec, status.Latest, archiveUID)
@@ -304,9 +304,9 @@ func (s *Server) handleOperationRunDetail(w http.ResponseWriter, r *http.Request
 	run, err := s.operationHistoryReader.GetRun(r.Context(), id)
 	if err != nil {
 		switch {
-		case errors.Is(err, store.ErrOperationRunNotFound):
+		case errors.Is(err, operationlog.ErrOperationRunNotFound):
 			apiwire.WriteError(w, http.StatusNotFound, "operation_run_not_found", "Operation run was not found")
-		case errors.Is(err, store.ErrOperationHistoryUnavailable):
+		case errors.Is(err, operationlog.ErrOperationHistoryUnavailable):
 			operationhistory.WriteUnavailable(w)
 		default:
 			operationhistory.WriteReaderError(w, err)
@@ -349,12 +349,25 @@ func (s *Server) handleOperationRunDetail(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) operationHistoryTokenCodec(w http.ResponseWriter) (operationhistory.Codec, bool) {
-	keyring, ok := s.store.(operationhistory.Keyring)
-	if !ok {
+	if s.operationKeyring == nil {
 		operationhistory.WriteUnavailable(w)
 		return operationhistory.Codec{}, false
 	}
-	return operationhistory.NewCodec(keyring), true
+	return operationhistory.NewCodec(s.operationKeyring), true
+}
+
+// operationKeyring returns the keys that sign history page tokens. An embedded
+// server passes the archive itself; the daemon passes an adapter that has them.
+func operationKeyring(archive MessageStore) operationhistory.Keyring {
+	switch archive := archive.(type) {
+	case operationhistory.Keyring:
+		return archive
+	case *store.Store:
+		if archive != nil {
+			return operationlog.New(archive)
+		}
+	}
+	return nil
 }
 
 func (s *Server) operationHistoryArchiveUID(w http.ResponseWriter, r *http.Request) (string, bool) {

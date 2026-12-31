@@ -25,6 +25,9 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 var errAttachmentSourceIO = errors.New("attachment source I/O failure")
@@ -38,6 +41,7 @@ var attachmentSourceFaults = []error{
 
 type AttachmentMirror struct {
 	store *store.Store
+	repo  *docbank.Store
 	blobs interface {
 		OpenStream(ctx context.Context, hash string) (io.ReadCloser, int64, error)
 	}
@@ -61,7 +65,7 @@ func NewAttachmentMirror(
 	st *store.Store, blobs *attachmentstore.Store, client *docbankmedia.Client,
 	destination string, options AttachmentMirrorOptions,
 ) *AttachmentMirror {
-	return &AttachmentMirror{store: st, blobs: blobs, client: client, destination: destination, options: options, replayBatchSize: 500}
+	return &AttachmentMirror{store: st, repo: docbank.New(st), blobs: blobs, client: client, destination: destination, options: options, replayBatchSize: 500}
 }
 
 func (w *AttachmentMirror) WithOperationGate(gate func(context.Context) (func(), bool)) *AttachmentMirror {
@@ -77,7 +81,7 @@ func (w *AttachmentMirror) RunBatch(ctx context.Context) (bool, error) {
 func (w *AttachmentMirror) runBatch(ctx context.Context, deadline time.Time) (bool, error) {
 	for {
 		more, err := w.runPass(ctx, deadline)
-		if !errors.Is(err, store.ErrDocbankAttachmentCursorChanged) {
+		if !errors.Is(err, docbank.ErrDocbankAttachmentCursorChanged) {
 			return more, err
 		}
 		if !time.Now().Before(deadline) {
@@ -114,9 +118,9 @@ func (w *AttachmentMirror) gated(ctx context.Context, step func() error) error {
 // discover queues files page by page until the scan finishes or the deadline passes.
 func (w *AttachmentMirror) discover(ctx context.Context, deadline time.Time) (bool, error) {
 	for {
-		var page store.DocbankAttachmentPage
+		var page docbank.DocbankAttachmentPage
 		err := w.gated(ctx, func() (err error) {
-			page, err = w.store.NextDocbankAttachmentPage(ctx, w.destination)
+			page, err = w.repo.NextDocbankAttachmentPage(ctx, w.destination)
 			return err
 		})
 		if err != nil {
@@ -126,10 +130,10 @@ func (w *AttachmentMirror) discover(ctx context.Context, deadline time.Time) (bo
 			page.Files[i] = attachmentUploadMetadata(page.Files[i])
 		}
 		err = w.gated(ctx, func() error {
-			if err := w.store.QueueDocbankAttachmentIntents(ctx, w.destination, page.Files...); err != nil {
+			if err := w.repo.QueueDocbankAttachmentIntents(ctx, w.destination, page.Files...); err != nil {
 				return err
 			}
-			return w.store.FinishDocbankAttachmentPage(ctx, w.destination, page)
+			return w.repo.FinishDocbankAttachmentPage(ctx, w.destination, page)
 		})
 		if err != nil {
 			return false, err
@@ -145,7 +149,7 @@ func (w *AttachmentMirror) discover(ctx context.Context, deadline time.Time) (bo
 
 // drain uploads due intents until none remain or the deadline passes.
 func (w *AttachmentMirror) drain(ctx context.Context, deadline time.Time) (bool, error) {
-	packed, err := attachmentstore.New(store.NewDocbankAttachmentPackResolver(w.store), w.options.AttachmentsDir)
+	packed, err := attachmentstore.New(newDocbankAttachmentPackResolver(w.store), w.options.AttachmentsDir)
 	if err != nil {
 		return false, attachmentSourceError(err)
 	}
@@ -173,15 +177,15 @@ type attachmentRetryStreak struct {
 func (u *attachmentUploader) drain(ctx context.Context, deadline time.Time) (bool, error) {
 	w := u.mirror
 	for {
-		var intents []store.DocbankAttachmentDelivery
+		var intents []docbank.DocbankAttachmentDelivery
 		err := w.gated(ctx, func() (err error) {
-			intents, err = w.store.SendingDocbankAttachments(ctx, w.destination)
+			intents, err = w.repo.SendingDocbankAttachments(ctx, w.destination)
 			return err
 		})
 		if err != nil {
 			return false, err
 		}
-		intents = slices.DeleteFunc(intents, func(d store.DocbankAttachmentDelivery) bool {
+		intents = slices.DeleteFunc(intents, func(d docbank.DocbankAttachmentDelivery) bool {
 			return u.handled[d.ContentHash]
 		})
 		if len(intents) == 0 {
@@ -199,7 +203,7 @@ func (u *attachmentUploader) drain(ctx context.Context, deadline time.Time) (boo
 }
 
 // send claims one intent, uploads it and records the outcome.
-func (u *attachmentUploader) send(ctx context.Context, d store.DocbankAttachmentDelivery) error {
+func (u *attachmentUploader) send(ctx context.Context, d docbank.DocbankAttachmentDelivery) error {
 	w := u.mirror
 	u.handled[d.ContentHash] = true
 	if u.parent == 0 {
@@ -210,7 +214,7 @@ func (u *attachmentUploader) send(ctx context.Context, d store.DocbankAttachment
 		u.parent = parent
 	}
 	err := w.gated(ctx, func() (err error) {
-		d, err = w.store.SaveDocbankAttachmentIntent(ctx, w.destination, d)
+		d, err = w.repo.SaveDocbankAttachmentIntent(ctx, w.destination, d)
 		return err
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -230,15 +234,15 @@ func (u *attachmentUploader) send(ctx context.Context, d store.DocbankAttachment
 	u.endStreak(nil)
 	ref.Endpoint, ref.Folder = strings.TrimRight(strings.TrimSpace(w.options.URL), "/"), w.options.Folder
 	return w.gated(ctx, func() error {
-		return w.store.RecordDocbankAttachment(ctx, w.destination, d, ref, reason)
+		return w.repo.RecordDocbankAttachment(ctx, w.destination, d, ref, reason)
 	})
 }
 
 // retryLater delays a temporary failure and ends the pass on a second destination failure in a row.
-func (u *attachmentUploader) retryLater(ctx context.Context, d store.DocbankAttachmentDelivery, uploadErr error) error {
+func (u *attachmentUploader) retryLater(ctx context.Context, d docbank.DocbankAttachmentDelivery, uploadErr error) error {
 	w := u.mirror
 	err := w.gated(ctx, func() error {
-		return w.store.RecordDocbankAttachmentRetry(ctx, w.destination, d, docbankmedia.ErrorCode(uploadErr))
+		return w.repo.RecordDocbankAttachmentRetry(ctx, w.destination, d, docbankmedia.ErrorCode(uploadErr))
 	})
 	if !isDestinationFault(uploadErr) {
 		u.endStreak(nil)
@@ -295,7 +299,7 @@ func attachmentOutcome(err error) string {
 	return ""
 }
 
-func attachmentUploadMetadata(d store.DocbankAttachmentDelivery) store.DocbankAttachmentDelivery {
+func attachmentUploadMetadata(d docbank.DocbankAttachmentDelivery) docbank.DocbankAttachmentDelivery {
 	mediaType, _, err := mime.ParseMediaType(d.MIMEType)
 	if err != nil {
 		mediaType = "application/octet-stream"
@@ -351,13 +355,13 @@ func (r *sourceReader) Read(p []byte) (int, error) {
 
 // upload sends the archive copy, falling back to other recorded loose copies when its bytes are bad.
 func (w *AttachmentMirror) upload(
-	ctx context.Context, parent int64, d store.DocbankAttachmentDelivery, packed *attachmentstore.Store,
-) (store.DocbankAttachmentRef, error) {
+	ctx context.Context, parent int64, d docbank.DocbankAttachmentDelivery, packed *attachmentstore.Store,
+) (ledger.DocbankAttachmentRef, error) {
 	reader, size, err := w.blobs.OpenStream(ctx, d.ContentHash)
 	if errors.Is(err, os.ErrNotExist) && ctx.Err() == nil {
 		reader, size, err = packed.OpenStream(ctx, d.ContentHash)
 	}
-	var ref store.DocbankAttachmentRef
+	var ref ledger.DocbankAttachmentRef
 	if err == nil {
 		ref, err = w.uploadSource(ctx, parent, d, reader, size, false)
 	} else {
@@ -369,7 +373,7 @@ func (w *AttachmentMirror) upload(
 	if attachmentOutcome(err) != "source_unavailable" {
 		return ref, err
 	}
-	entry, lookupErr := w.store.GetAttachmentPackEntry(ctx, d.ContentHash)
+	entry, lookupErr := packcatalog.New(w.store).GetAttachmentPackEntry(ctx, d.ContentHash)
 	if lookupErr != nil {
 		return ref, attachmentSourceError(lookupErr)
 	}
@@ -386,11 +390,11 @@ func (w *AttachmentMirror) upload(
 
 // uploadRecordedCopies tries each verified loose copy the archive records for the hash.
 func (w *AttachmentMirror) uploadRecordedCopies(
-	ctx context.Context, parent int64, d store.DocbankAttachmentDelivery, excluded []string,
-) (store.DocbankAttachmentRef, error) {
-	paths, err := w.store.DocbankAttachmentStoragePaths(ctx, d.ContentHash)
+	ctx context.Context, parent int64, d docbank.DocbankAttachmentDelivery, excluded []string,
+) (ledger.DocbankAttachmentRef, error) {
+	paths, err := w.repo.DocbankAttachmentStoragePaths(ctx, d.ContentHash)
 	if err != nil {
-		return store.DocbankAttachmentRef{}, attachmentSourceError(err)
+		return ledger.DocbankAttachmentRef{}, attachmentSourceError(err)
 	}
 	recorded := func() ([]string, error) { return paths, nil }
 	for {
@@ -398,9 +402,9 @@ func (w *AttachmentMirror) uploadRecordedCopies(
 			w.options.AttachmentsDir, d.ContentHash, recorded, excluded...)
 		if openErr != nil {
 			if ctx.Err() != nil {
-				return store.DocbankAttachmentRef{}, ctx.Err()
+				return ledger.DocbankAttachmentRef{}, ctx.Err()
 			}
-			return store.DocbankAttachmentRef{}, attachmentSourceError(openErr)
+			return ledger.DocbankAttachmentRef{}, attachmentSourceError(openErr)
 		}
 		excluded = append(excluded, selected)
 		// Each candidate needs a fresh request because verification may fail after bytes were sent.
@@ -415,9 +419,9 @@ func (w *AttachmentMirror) uploadRecordedCopies(
 }
 
 func (w *AttachmentMirror) uploadSource(
-	ctx context.Context, parent int64, d store.DocbankAttachmentDelivery,
+	ctx context.Context, parent int64, d docbank.DocbankAttachmentDelivery,
 	reader io.ReadCloser, size int64, loose bool,
-) (ref store.DocbankAttachmentRef, err error) {
+) (ref ledger.DocbankAttachmentRef, err error) {
 	defer func() {
 		closeErr := reader.Close()
 		// Early rejection can leave verification unfinished while the source is healthy.
@@ -440,7 +444,7 @@ func (w *AttachmentMirror) uploadSource(
 	if err != nil {
 		return ref, err
 	}
-	return store.DocbankAttachmentRef{
+	return ledger.DocbankAttachmentRef{
 		NodeID: receipt.Node.ID, VersionID: receipt.Node.VersionID, BlobHash: receipt.Node.BlobHash,
 	}, nil
 }
@@ -459,7 +463,7 @@ func attachmentSourceError(err error) error {
 
 // replayAttachmentChanges queues files from journal changes once reconciliation is complete.
 func (w *AttachmentMirror) replayAttachmentChanges(ctx context.Context, deadline time.Time) (bool, error) {
-	consumer := store.DocbankAttachmentConsumerKey(w.destination)
+	consumer := docbank.DocbankAttachmentConsumerKey(w.destination)
 	state, err := w.store.GetAttachmentChangeConsumer(ctx, consumer)
 	if err != nil || !state.ReconciliationComplete {
 		return false, err
@@ -506,14 +510,14 @@ func (w *AttachmentMirror) replayChange(ctx context.Context, change store.Attach
 		return nil
 	}
 	return w.gated(ctx, func() error {
-		d, err := w.store.DocbankAttachmentCandidate(ctx, *change.NewAttachmentID)
+		d, err := w.repo.DocbankAttachmentCandidate(ctx, *change.NewAttachmentID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		return w.store.QueueDocbankAttachmentIntents(ctx, w.destination, attachmentUploadMetadata(d))
+		return w.repo.QueueDocbankAttachmentIntents(ctx, w.destination, attachmentUploadMetadata(d))
 	})
 }
 
@@ -544,7 +548,7 @@ func (w *AttachmentMirror) processDocuments(ctx context.Context, deadline time.T
 		return false, fmt.Errorf("document_profile %q: %w", w.options.DocumentProfile, err)
 	}
 	if err := w.gated(ctx, func() error {
-		return w.store.SaveDocbankAttachmentProcessingFingerprint(ctx, w.destination, w.options.DocumentProfile, profile.Fingerprint)
+		return w.repo.SaveDocbankAttachmentProcessingFingerprint(ctx, w.destination, w.options.DocumentProfile, profile.Fingerprint)
 	}); err != nil {
 		return false, endMediaPass(err)
 	}
@@ -553,9 +557,9 @@ func (w *AttachmentMirror) processDocuments(ctx context.Context, deadline time.T
 		if !time.Now().Before(deadline) {
 			return true, errors.Join(failures.reported, failures.streak)
 		}
-		var files []store.DocbankAttachmentProcessing
+		var files []docbank.DocbankAttachmentProcessing
 		err := w.gated(ctx, func() (err error) {
-			files, err = w.store.DocbankAttachmentsToProcess(ctx, w.destination, profile.Fingerprint, 20)
+			files, err = w.repo.DocbankAttachmentsToProcess(ctx, w.destination, profile.Fingerprint, 20)
 			return err
 		})
 		if err != nil {
@@ -593,7 +597,7 @@ func (w *AttachmentMirror) processDocuments(ctx context.Context, deadline time.T
 				next = time.Now().UTC().Add(answer.delay)
 			}
 			if saveErr := w.gated(ctx, func() error {
-				return w.store.RecordDocbankAttachmentProcessing(ctx, w.destination, d, next)
+				return w.repo.RecordDocbankAttachmentProcessing(ctx, w.destination, d, next)
 			}); saveErr != nil {
 				return false, errors.Join(failures.reported, failures.streak, err, endMediaPass(saveErr))
 			}
@@ -613,7 +617,7 @@ func (w *AttachmentMirror) processDocuments(ctx context.Context, deadline time.T
 
 // askProcessing polls a saved job, or plans and starts one when there is none
 // or Docbank lost it, as restoring an older backup does.
-func (w *AttachmentMirror) askProcessing(ctx context.Context, d store.DocbankAttachmentProcessing, deadline time.Time) (docbankmedia.JobStatus, string, error) {
+func (w *AttachmentMirror) askProcessing(ctx context.Context, d docbank.DocbankAttachmentProcessing, deadline time.Time) (docbankmedia.JobStatus, string, error) {
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if d.JobID != "" {
@@ -626,7 +630,7 @@ func (w *AttachmentMirror) askProcessing(ctx context.Context, d store.DocbankAtt
 }
 
 // startProcessing plans the file's processing and starts a job.
-func (w *AttachmentMirror) startProcessing(ctx context.Context, d store.DocbankAttachmentProcessing) (docbankmedia.JobStatus, string, error) {
+func (w *AttachmentMirror) startProcessing(ctx context.Context, d docbank.DocbankAttachmentProcessing) (docbankmedia.JobStatus, string, error) {
 	selector := docbankmedia.ProcessingSelector{NodeID: d.NodeID, ContentVersionID: d.VersionID, Profile: w.options.DocumentProfile}
 	plan, err := w.client.PlanProcessing(ctx, selector)
 	if err != nil || plan.RenditionIneligibleReason != "" {
@@ -698,4 +702,27 @@ func processingCode(code, fallback string) string {
 		return code
 	}
 	return fallback
+}
+
+type docbankAttachmentPackResolver struct{ store *store.Store }
+
+// newDocbankAttachmentPackResolver admits trusted mirror aliases without changing archive membership.
+func newDocbankAttachmentPackResolver(s *store.Store) packstore.Resolver {
+	return docbankAttachmentPackResolver{store: s}
+}
+
+func (r docbankAttachmentPackResolver) Resolve(ctx context.Context, hash packstore.Hash) (packstore.Location, error) {
+	exists, err := docbank.New(r.store).HasAttachmentSource(ctx, hash.String())
+	if err != nil || !exists {
+		return packstore.Location{}, err
+	}
+	entry, err := packcatalog.New(r.store).GetAttachmentPackEntry(ctx, hash.String())
+	if err != nil || entry == nil {
+		return packstore.Location{}, err
+	}
+	indexed, err := entry.IndexEntry()
+	if err != nil {
+		return packstore.Location{}, err
+	}
+	return packstore.Location{Member: true, Pack: &indexed}, nil
 }

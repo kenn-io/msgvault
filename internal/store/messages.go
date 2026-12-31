@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -530,7 +531,7 @@ func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string) 
 	last := hash[len(hash)-1] + 1
 	upper := lower[:len(lower)-1] + string(last)
 	// Hex bounds require byte ordering, regardless of the database collation.
-	column := `source_message_id` + s.bytewiseTextCollation()
+	column := `source_message_id` + dbcore.BytewiseCollation(s.IsPostgreSQL())
 	var key string
 	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT source_message_id FROM messages
 		WHERE source_id = ? AND source_message_id LIKE 'mbox-%' AND `+column+` >= ? AND `+column+` < ? ORDER BY id LIMIT 1`), sourceID, lower, upper).Scan(&key)
@@ -9890,7 +9891,7 @@ func (s *Store) MessageSlackAttachmentsContext(ctx context.Context, messageID in
 	}
 	for sourceAttachmentID, ref := range refs {
 		if ref.ContentHash == "" {
-			if pathHash, ok := casPathHash(ref.StoragePath); ok {
+			if pathHash, ok := dbcore.CASPathHash(ref.StoragePath); ok {
 				ref.ContentHash = pathHash
 				refs[sourceAttachmentID] = ref
 			}
@@ -9948,7 +9949,7 @@ func (s *Store) MessagesWithSlackAttachmentsContext(ctx context.Context, message
 // records a durable pending/skipped/failed outcome, not a link attachment.
 func (s *Store) ReplaceMessageLinkAttachments(messageID int64, refs []AttachmentRef) error {
 	for _, ref := range refs {
-		if ref.StoragePath != "" && !IsURLStoragePath(ref.StoragePath) {
+		if ref.StoragePath != "" && !ledger.IsURLStoragePath(ref.StoragePath) {
 			return errors.New("link attachment must have an http or https URL")
 		}
 	}

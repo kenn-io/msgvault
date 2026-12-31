@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/mailrecords"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/verification"
 )
@@ -517,8 +518,8 @@ func (s *Store) batchPopulateAttachments(ctx context.Context, messages []APIMess
 			&attachment.Size, &attachment.ContentHash, &storagePath, &sourceAttachmentID); err != nil {
 			return fmt.Errorf("scan conversation attachment: %w", err)
 		}
-		receiptHash := AttachmentReceiptHash(attachment.ContentHash, storagePath.String, sourceAttachmentID)
-		if IsURLStoragePath(storagePath.String) {
+		receiptHash := ledger.AttachmentReceiptHash(attachment.ContentHash, storagePath.String, sourceAttachmentID)
+		if ledger.IsURLStoragePath(storagePath.String) {
 			attachment.ContentHash = ""
 			attachment.URL = storagePath.String
 		}
@@ -534,7 +535,7 @@ func (s *Store) batchPopulateAttachments(ctx context.Context, messages []APIMess
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	refs, err := LoadDocbankAttachmentRefs(ctx, ReadDBContext(ctx, s.db.DB), s.Rebind, "", hashes)
+	refs, err := ledger.LoadDocbankAttachmentRefs(ctx, ReadDBContext(ctx, s.db.DB), s.Rebind, "", hashes)
 	if err != nil {
 		return err
 	}

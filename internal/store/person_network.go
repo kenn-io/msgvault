@@ -4,11 +4,12 @@ import (
 	"database/sql"
 
 	"go.kenn.io/msgvault/internal/personnetwork"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // PersonNetwork binds the graph reader to this archive's SQL dialect and query log.
 func (s *Store) PersonNetwork() *personnetwork.Reader {
-	return personnetwork.New(s.db, s.bytewiseTextCollation(),
+	return personnetwork.New(s.db, dbcore.BytewiseCollation(s.IsPostgreSQL()),
 		s.dialect.BoolTrueExpr("employment.is_current"), personNetworkDateFromColumns, ErrPersonNotFound)
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
 )
 
 // retiredDocumentTables lists the retired pipeline's tables, children first
@@ -94,7 +96,7 @@ func (s *Store) dropDocumentIndex(ctx context.Context) error {
 				return fmt.Errorf("drop retired cursor column %s: %w", column, err)
 			}
 		}
-		return pruneAttachmentChanges(boundQuerier{ctx: ctx, q: tx})
+		return attachmentjournal.Prune(ctx, tx)
 	})
 	if err != nil {
 		return err

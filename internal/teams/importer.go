@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/textutil"
 	"golang.org/x/oauth2"
 )
@@ -1394,7 +1395,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	for _, att := range gm.Attachments {
 		// Senders choose this value. Anything but a web link would look like the
 		// path of an archived file.
-		if !store.IsURLStoragePath(att.ContentURL) {
+		if !ledger.IsURLStoragePath(att.ContentURL) {
 			continue
 		}
 		attachmentID := att.ID

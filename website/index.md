@@ -142,7 +142,7 @@ archive.
 - **MCP:** archive tools for AI assistants.
 - **Skills:** workflows for Claude Code and Codex.
 
-[Connect an agent](/docs/usage/chat/) or [inspect the API](/docs/api-server/).
+[Connect an agent](/docs/usage/ai-assistant/) or [inspect the API](/docs/api-server/).
 
 ## Review mail before deleting provider copies
 

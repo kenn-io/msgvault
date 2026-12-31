@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ContentBearingAttachmentPredicate selects attachment rows whose bytes live
@@ -151,7 +152,7 @@ func recoverAttachmentPathHashes(ctx context.Context, tx *loggedTx) error {
 			return fmt.Errorf("scan hashless content-addressed attachment: %w", err)
 		}
 		var ok bool
-		if c.hash, ok = casPathHash(storagePath); ok {
+		if c.hash, ok = dbcore.CASPathHash(storagePath); ok {
 			candidates = append(candidates, c)
 		}
 	}

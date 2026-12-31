@@ -47,8 +47,8 @@ func (a *storeAPIAdapter) messageTags(ctx context.Context, id int64, change *ema
 		}
 		change = &normalized
 	}
-	write := (change != nil && !change.DryRun) || (archive != nil && !archive.DryRun)
-	if write && acquireWrite != nil {
+	writes := (change != nil && !change.DryRun) || (archive != nil && !archive.DryRun)
+	if writes && acquireWrite != nil {
 		release, err := acquireWrite(ctx)
 		if err != nil {
 			return nil, err
@@ -59,15 +59,15 @@ func (a *storeAPIAdapter) messageTags(ctx context.Context, id int64, change *ema
 	if err != nil {
 		return nil, emailtags.Failure("local_failed", "Cannot resolve tag source", nil, err)
 	}
-	if !write {
+	if !writes {
 		// Reads and previews change nothing, so they run alongside sync.
-		result, err := a.providerMessageTags(ctx, source, target, change, archive, write)
+		result, err := a.providerMessageTags(ctx, source, target, change, archive, writes)
 		if result != nil {
 			result.MessageID, result.SourceID = id, target.SourceID
 		}
 		return result, err
 	}
-	execution, err := a.store.AcquireSyncExecutionContext(ctx, target.SourceID)
+	write, err := a.ownSource(ctx, source)
 	if err != nil {
 		code := "local_failed"
 		if errors.Is(err, store.ErrSyncAlreadyActive) {
@@ -75,11 +75,7 @@ func (a *storeAPIAdapter) messageTags(ctx context.Context, id int64, change *ema
 		}
 		return nil, emailtags.Failure(code, "Cannot acquire source ownership for tag editing", nil, err)
 	}
-	defer func() {
-		if err := execution.Release(); err != nil && a.logger != nil {
-			a.logger.Error("release source after tag editing", "source_id", source.ID, "error", err)
-		}
-	}()
+	defer write.release()
 	// Resolve again under source ownership; never substitute a newly mapped source.
 	locked, err := resolve()
 	if err != nil {
@@ -88,7 +84,7 @@ func (a *storeAPIAdapter) messageTags(ctx context.Context, id int64, change *ema
 	if locked != target {
 		return nil, emailtags.Failure("stale_identity", "Message identity changed; sync and retry", nil, nil)
 	}
-	result, err := a.providerMessageTags(ctx, source, target, change, archive, write)
+	result, err := a.providerMessageTags(ctx, source, target, change, archive, writes)
 	if result != nil {
 		result.MessageID, result.SourceID = id, target.SourceID
 	}
@@ -101,7 +97,7 @@ func (a *storeAPIAdapter) messageTags(ctx context.Context, id int64, change *ema
 		return result, emailtags.Failure("remote_accepted_local_failed", "Provider tags were verified but could not be saved locally; sync the account", result, err)
 	}
 	if target.Provider == "gmail" || target.Provider == sourceTypeMSMail {
-		a.releaseDraftSourceAndRefreshCache(ctx, source, execution)
+		write.releaseAndRefresh(ctx)
 	}
 	return result, nil
 }

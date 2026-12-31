@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 const (
@@ -366,7 +367,7 @@ func fetchAttachmentsShared(ctx context.Context, db store.SQLReader, rebind rebi
 			return err
 		}
 		var receiptHash string
-		att.ContentHash, receiptHash = store.AttachmentReadHashes(att.ContentHash, storagePath, sourceAttachmentID)
+		att.ContentHash, receiptHash = ledger.AttachmentReadHashes(att.ContentHash, storagePath, sourceAttachmentID)
 		if isURLStoragePath(storagePath) {
 			att.URL = storagePath
 			att.ContentHash = ""
@@ -381,7 +382,7 @@ func fetchAttachmentsShared(ctx context.Context, db store.SQLReader, rebind rebi
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	refs, err := store.LoadDocbankAttachmentRefs(ctx, db, rebind, "", hashes)
+	refs, err := ledger.LoadDocbankAttachmentRefs(ctx, db, rebind, "", hashes)
 	if err != nil {
 		return err
 	}

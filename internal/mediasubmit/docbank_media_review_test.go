@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	docbankstore "go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -47,7 +48,7 @@ func processDeliveryIdentities(t *testing.T, st *store.Store, destination string
 func nextPendingProcess(t *testing.T, worker *MediaSubmitter, destination string) mediadelivery.Operation {
 	t.Helper()
 	for range 8 {
-		operation, ok, err := worker.store.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+		operation, ok, err := worker.repo.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 		require.NoError(t, err)
 		if ok && operation.Kind == mediadelivery.OperationProcess {
 			return operation
@@ -101,7 +102,7 @@ func TestStoredMediaProfileChangeRecoversPreparedProcessReceipt(t *testing.T) {
 
 	archiveUID, err := world.st.ArchiveUIDContext(t.Context())
 	require.NoError(err)
-	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbankstore.New(world.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	updatedWorker := world.submitter(t, server, destination).WithASRProfile("new-asr")
@@ -114,7 +115,7 @@ func TestStoredMediaProfileChangeRecoversPreparedProcessReceipt(t *testing.T) {
 		time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), destination, oldKey)
 	require.NoError(err)
 
-	replay, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+	replay, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
 	assert.Equal(mediadelivery.OperationProcess, replay.Kind)
@@ -178,13 +179,13 @@ func TestStoredMediaPreparedProcessAfterRevocation(t *testing.T) {
 				_, err := world.st.DB().ExecContext(t.Context(), world.st.Rebind(`UPDATE attachments SET content_hash = ?`), strings.Repeat("f", 64))
 				require.NoError(err)
 			}
-			require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey))
+			require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey))
 			runPasses(t, NewMediaSubmitter(world.st, world.blobs, nil, destination, world.dir).WithASRProfile("asr"), 1)
 			_, err = world.st.DB().ExecContext(t.Context(), world.st.Rebind(`UPDATE beeper_media_deliveries
 				SET next_action_at = ? WHERE destination_key = ? AND processing_key = ?`),
 				time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), destination, operation.ProcessingKey)
 			require.NoError(err)
-			replay, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+			replay, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 			require.NoError(err)
 			require.True(ok)
 			require.True(replay.PreparedReplay)
@@ -226,7 +227,7 @@ func TestStoredMediaProfileChangeRetiresUnpreparedProcess(t *testing.T) {
 	require.Empty(operation.FrozenRequestJSON)
 	archiveUID, err := world.st.ArchiveUIDContext(t.Context())
 	require.NoError(err)
-	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbankstore.New(world.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	updatedWorker := world.submitter(t, server, destination).WithASRProfile("new-asr")
@@ -237,7 +238,7 @@ func TestStoredMediaProfileChangeRetiresUnpreparedProcess(t *testing.T) {
 	assert.Equal("blocked", findProcessDelivery(t, identities, operation.ProcessingKey).phase)
 	assert.Equal("processing_key_changed", findProcessDelivery(t, identities, operation.ProcessingKey).errorCode)
 	assert.Equal("pending-process", findProcessDelivery(t, identities, newKey).phase)
-	next, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+	next, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
 	assert.Equal(mediadelivery.OperationProcess, next.Kind)
@@ -267,18 +268,18 @@ func TestBeeperMediaDailyRescan(t *testing.T) {
 	assert.Zero(idle.Journaled)
 	assert.Equal(before, occurrenceRows(t, world.st, "daily"))
 
-	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 1)
+	candidates, err := docbankstore.New(world.st).ListBeeperMediaCandidates(t.Context(), 0, 1)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	raw, err := world.st.GetMessageRawContext(t.Context(), candidates[0].MessageID)
 	require.NoError(err)
 	require.NoError(world.st.UpsertMessageRawWithFormat(candidates[0].MessageID,
 		[]byte(strings.ReplaceAll(string(raw), "original", "arrived later")), "beeper_json"))
-	checkpoint, err := world.st.LoadBeeperMediaScan(t.Context(), "daily")
+	checkpoint, err := docbankstore.New(world.st).LoadBeeperMediaScan(t.Context(), "daily")
 	require.NoError(err)
 	due := checkpoint
 	due.NextFullScanAt = time.Now().Add(-time.Hour)
-	swapped, err := world.st.AdvanceBeeperMediaScan(t.Context(), "daily", checkpoint, due)
+	swapped, err := docbankstore.New(world.st).AdvanceBeeperMediaScan(t.Context(), "daily", checkpoint, due)
 	require.NoError(err)
 	require.True(swapped)
 	scanned, err := worker.RunBatch(t.Context())
@@ -321,7 +322,7 @@ func TestBeeperMediaRawReadFailure(t *testing.T) {
 	require, assert := require.New(t), assert.New(t)
 	world := importVoiceChat(t, voiceSpec{id: "voice1", asset: "mxc://beeper.local/voice1",
 		mime: "audio/wav", fileName: "voice.wav", data: syntheticWAV(800, 26)})
-	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 1)
+	candidates, err := docbankstore.New(world.st).ListBeeperMediaCandidates(t.Context(), 0, 1)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	worker := NewMediaSubmitter(world.st, world.blobs, nil, "read-error", world.dir)
@@ -360,7 +361,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		world := importVoiceChat(t, voiceSpec{id: "voice1", asset: "mxc://beeper.local/retain-gap",
 			mime: "audio/wav", fileName: "voice.wav", transcript: "retain gap", data: syntheticWAV(800, 32)})
 		runPasses(t, NewMediaSubmitter(world.st, world.blobs, nil, "retain-gap", world.dir), 1)
-		operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "retain-gap", time.Now().UTC())
+		operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "retain-gap", time.Now().UTC())
 		require.NoError(err)
 		require.True(ok)
 		require.Equal(mediadelivery.OperationRetain, operation.Kind)
@@ -393,11 +394,11 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		docbank.mu.Lock()
 		beforeRequests := docbank.requests
 		docbank.mu.Unlock()
-		operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "artifact-gap", time.Now().UTC())
+		operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "artifact-gap", time.Now().UTC())
 		require.NoError(err)
 		require.True(ok)
 		require.Equal(mediadelivery.OperationArtifact, operation.Kind)
-		mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "artifact-gap", operation.ProcessingKey, 100)
+		mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), "artifact-gap", operation.ProcessingKey, 100)
 		require.NoError(err)
 		require.Len(mappings, 1)
 		_, err = world.st.DB().ExecContext(t.Context(), world.st.Rebind(`DELETE FROM message_raw WHERE message_id = ?`), mappings[0].MessageID)
@@ -468,7 +469,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 					ok = true
 				}
 				if kind != "process" {
-					operation, ok, err = world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+					operation, ok, err = docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 					require.NoError(err)
 					require.True(ok)
 				}
@@ -534,7 +535,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 				assert.Equal(finalGate, calls)
 				assert.Equal(beforeOccurrences, occurrenceRows(t, world.st, destination))
 				assert.Equal(beforeDeliveries, deliveryRows(t, world.st, destination))
-				after, ok, nextErr := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+				after, ok, nextErr := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 				require.NoError(nextErr)
 				require.True(ok)
 				assert.Equal(operation.OperationID, after.OperationID)
@@ -566,11 +567,11 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		require.NoError(err)
 		_, err = world.st.DB().ExecContext(t.Context(), `UPDATE beeper_media_deliveries SET next_action_at = '2000-01-01 00:00:00.000'`)
 		require.NoError(err)
-		operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "stale-final-read", time.Now().UTC())
+		operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "stale-final-read", time.Now().UTC())
 		require.NoError(err)
 		require.True(ok)
 		require.Equal(mediadelivery.OperationArtifact, operation.Kind)
-		mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "stale-final-read", operation.ProcessingKey, 100)
+		mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), "stale-final-read", operation.ProcessingKey, 100)
 		require.NoError(err)
 		require.Len(mappings, 2)
 		stale, sibling := mappings[0], mappings[1]
@@ -611,7 +612,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		assert.Equal("revoked", staleRow.State, "the earlier authoritative stale check remains committed")
 		assert.Equal("retained", siblingRow.State)
 		assert.Equal(beforeDeliveries, deliveryRows(t, world.st, "stale-final-read"))
-		after, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "stale-final-read", time.Now().UTC())
+		after, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "stale-final-read", time.Now().UTC())
 		require.NoError(err)
 		require.True(ok)
 		assert.Equal(operation.OperationID, after.OperationID)
@@ -637,7 +638,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 					_, err := worker.RunBatch(t.Context())
 					require.NoError(err)
 				}
-				operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+				operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 				require.NoError(err)
 				require.True(ok)
 				messageID := operation.MessageID
@@ -646,7 +647,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 					require.Equal(mediadelivery.OperationRetain, operation.Kind)
 				} else {
 					require.Equal(mediadelivery.OperationArtifact, operation.Kind)
-					mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 100)
+					mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 100)
 					require.NoError(err)
 					require.Len(mappings, 1)
 					artifactMapping = mappings[0]
@@ -709,7 +710,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 			worker := world.submitter(t, server, destination)
 			operation := preparePendingProcess(t, worker, destination)
 			beforeOperationID, beforeInput, beforeFrozen := operation.OperationID, operation.SuppliedInputID, operation.FrozenRequestJSON
-			mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 1)
+			mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 1)
 			require.NoError(err)
 			require.Len(mappings, 1)
 			messageID := mappings[0].MessageID
@@ -751,7 +752,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 			require.NotNil(gap)
 			assert.Equal("revoked", revoked.State)
 			assert.Equal("blocked", gap.State)
-			replay, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+			replay, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 			require.NoError(err)
 			require.True(ok)
 			require.True(replay.PreparedReplay)
@@ -770,11 +771,11 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		worker := world.submitter(t, server, "source-changed")
 		_, err := worker.RunBatch(t.Context())
 		require.NoError(err)
-		operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "source-changed", time.Now().UTC())
+		operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "source-changed", time.Now().UTC())
 		require.NoError(err)
 		require.True(ok)
 		require.Equal(mediadelivery.OperationArtifact, operation.Kind)
-		mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "source-changed", operation.ProcessingKey, 100)
+		mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), "source-changed", operation.ProcessingKey, 100)
 		require.NoError(err)
 		require.Len(mappings, 1)
 		donor := mappings[0]
@@ -818,7 +819,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		assert.Equal(beforeRequests, docbank.requests)
 		assert.Empty(docbank.artifactOps)
 		docbank.mu.Unlock()
-		_, ready, err := world.st.NextBeeperMediaOperation(t.Context(), "source-changed", time.Now().UTC())
+		_, ready, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "source-changed", time.Now().UTC())
 		require.NoError(err)
 		assert.False(ready)
 	})
@@ -844,7 +845,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		require.NoError(err)
 		var operation mediadelivery.Operation
 		for range 4 {
-			operation, _, err = world.st.NextBeeperMediaOperation(t.Context(), "shared-gap", time.Now().UTC())
+			operation, _, err = docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "shared-gap", time.Now().UTC())
 			require.NoError(err)
 			if operation.Kind == mediadelivery.OperationArtifact {
 				break
@@ -853,7 +854,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 			require.NoError(err)
 		}
 		require.Equal(mediadelivery.OperationArtifact, operation.Kind)
-		mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "shared-gap", operation.ProcessingKey, 100)
+		mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), "shared-gap", operation.ProcessingKey, 100)
 		require.NoError(err)
 		require.Len(mappings, 2)
 		withdrawn, surviving := mappings[0], mappings[1]
@@ -906,11 +907,11 @@ func TestBeeperMediaArtifactReactionRefresh(t *testing.T) {
 	worker := world.submitter(t, server, "reaction-refresh")
 	_, err := worker.RunBatch(t.Context())
 	require.NoError(err)
-	operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "reaction-refresh", time.Now().UTC())
+	operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "reaction-refresh", time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
 	require.Equal(mediadelivery.OperationArtifact, operation.Kind)
-	before, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "reaction-refresh", operation.ProcessingKey, 100)
+	before, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), "reaction-refresh", operation.ProcessingKey, 100)
 	require.NoError(err)
 	require.Len(before, 1)
 
@@ -931,7 +932,7 @@ func TestBeeperMediaArtifactReactionRefresh(t *testing.T) {
 	assert.Equal(docbank.artifactOps[0], docbank.artifactReceipts[0].OperationID)
 	docbank.mu.Unlock()
 
-	after, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "reaction-refresh", operation.ProcessingKey, 100)
+	after, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), "reaction-refresh", operation.ProcessingKey, 100)
 	require.NoError(err)
 	require.Len(after, 1)
 	assert.Equal(before[0].OccurrenceRef, after[0].OccurrenceRef)
@@ -958,11 +959,11 @@ func TestBeeperMediaArtifactRevisionChangeDoesNotReuseReceipt(t *testing.T) {
 	worker := world.submitter(t, server, destination)
 	_, err := worker.RunBatch(t.Context())
 	require.NoError(err)
-	operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+	operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
 	require.Equal(mediadelivery.OperationArtifact, operation.Kind)
-	mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 100)
+	mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 100)
 	require.NoError(err)
 	require.Len(mappings, 1)
 	old := mappings[0]
@@ -995,11 +996,11 @@ func TestBeeperMediaArtifactRevisionChangeDoesNotReuseReceipt(t *testing.T) {
 	require.Len(deliveries, 1)
 	assert.Equal("pending-artifact", deliveries[0].Phase)
 
-	checkpoint, err := world.st.LoadBeeperMediaScan(t.Context(), destination)
+	checkpoint, err := docbankstore.New(world.st).LoadBeeperMediaScan(t.Context(), destination)
 	require.NoError(err)
 	due := checkpoint
 	due.NextFullScanAt = time.Now().UTC().Add(-time.Hour)
-	swapped, err := world.st.AdvanceBeeperMediaScan(t.Context(), destination, checkpoint, due)
+	swapped, err := docbankstore.New(world.st).AdvanceBeeperMediaScan(t.Context(), destination, checkpoint, due)
 	require.NoError(err)
 	require.True(swapped)
 	discovery := NewMediaSubmitter(world.st, world.blobs, nil, destination, world.dir)
@@ -1043,11 +1044,11 @@ func TestBeeperMediaArtifactFinalReadSourceChangeRetries(t *testing.T) {
 	worker := world.submitter(t, server, "final-read-change")
 	_, err := worker.RunBatch(t.Context())
 	require.NoError(err)
-	operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "final-read-change", time.Now().UTC())
+	operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "final-read-change", time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
 	require.Equal(mediadelivery.OperationArtifact, operation.Kind)
-	mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "final-read-change", operation.ProcessingKey, 100)
+	mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), "final-read-change", operation.ProcessingKey, 100)
 	require.NoError(err)
 	require.Len(mappings, 1)
 	raw, err := world.st.GetMessageRawContext(t.Context(), mappings[0].MessageID)
@@ -1093,7 +1094,7 @@ func TestBeeperMediaArtifactFinalReadSourceChangeRetries(t *testing.T) {
 	require.Len(docbank.artifactOps, 1)
 	assert.Equal(savedOperationID, docbank.artifactOps[0])
 	docbank.mu.Unlock()
-	after, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "final-read-change", operation.ProcessingKey, 100)
+	after, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), "final-read-change", operation.ProcessingKey, 100)
 	require.NoError(err)
 	require.Len(after, 1)
 	assert.Equal(newRawHash, after[0].RawHash)
@@ -1149,7 +1150,7 @@ func TestBeeperMediaProcessDescriptorRefresh(t *testing.T) {
 			worker := world.submitter(t, server, destination)
 			operation := preparePendingProcess(t, worker, destination)
 			beforeOperationID, beforeInput, beforeFrozen := operation.OperationID, operation.SuppliedInputID, operation.FrozenRequestJSON
-			mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 1)
+			mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 1)
 			require.NoError(err)
 			require.Len(mappings, 1)
 			beforeMapping := mappings[0]
@@ -1173,7 +1174,7 @@ func TestBeeperMediaProcessDescriptorRefresh(t *testing.T) {
 				assert.True(processSeen)
 				assert.Equal(beforeInput, processReceipt.SuppliedInputID)
 				assert.Equal("observing", deliveryRows(t, world.st, destination)[0].Phase)
-				after, err := world.st.ListLiveBeeperMediaMappings(t.Context(), destination, beforeMapping.ProcessingKey, 1)
+				after, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), destination, beforeMapping.ProcessingKey, 1)
 				require.NoError(err)
 				require.Len(after, 1)
 				assert.Equal(beforeMapping.Revision, after[0].Revision)
@@ -1215,7 +1216,7 @@ func TestBeeperMediaProcessDescriptorRefresh(t *testing.T) {
 				SET next_action_at = ? WHERE destination_key = ? AND processing_key = ?`),
 				time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), destination, beforeMapping.ProcessingKey)
 			require.NoError(err)
-			operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+			operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 			require.NoError(err)
 			require.True(ok)
 			require.Equal(mediadelivery.OperationProcess, operation.Kind)
@@ -1253,7 +1254,7 @@ func TestBeeperMediaProcessActionFence(t *testing.T) {
 	worker := world.submitter(t, server, destination)
 	operation := preparePendingProcess(t, worker, destination)
 	beforeOperationID, beforeInput, beforeFrozen := operation.OperationID, operation.SuppliedInputID, operation.FrozenRequestJSON
-	mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 1)
+	mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 1)
 	require.NoError(err)
 	require.Len(mappings, 1)
 	raw, err := world.st.GetMessageRawContext(t.Context(), mappings[0].MessageID)
@@ -1339,7 +1340,7 @@ func TestBeeperMediaFullRescanRevokesAfterReregistration(t *testing.T) {
 
 	source, err := world.st.GetOrCreateSource("beeper", "signal")
 	require.NoError(err)
-	require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey))
+	require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey))
 	require.NoError(world.st.MarkMessageDeleted(source.ID, "voice1"))
 	worker := NewMediaSubmitter(world.st, world.blobs, nil, destination, world.dir)
 	result, err := worker.RunBatch(t.Context())
@@ -1358,11 +1359,11 @@ func TestBeeperMediaFullRescanRevokesAfterReregistration(t *testing.T) {
 	deliveries = deliveryRows(t, world.st, destination)
 	require.Len(deliveries, 1)
 	assert.Equal("pending-artifact", deliveries[0].Phase)
-	changes, err := world.st.ListAttachmentChanges(t.Context(), store.BeeperMediaAttachmentConsumerKey, 100)
+	changes, err := world.st.ListAttachmentChanges(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey, 100)
 	require.NoError(err)
 	assert.Empty(changes)
 
-	require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey))
+	require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey))
 	require.NoError(world.st.MarkMessageDeleted(source.ID, "voice2"))
 	worker = NewMediaSubmitter(world.st, world.blobs, nil, destination, world.dir)
 	result, err = worker.RunBatch(t.Context())
@@ -1377,7 +1378,7 @@ func TestBeeperMediaFullRescanRevokesAfterReregistration(t *testing.T) {
 	require.Len(deliveries, 1)
 	assert.Equal("blocked", deliveries[0].Phase)
 	assert.Equal("no_live_occurrence", deliveries[0].ErrorCode)
-	changes, err = world.st.ListAttachmentChanges(t.Context(), store.BeeperMediaAttachmentConsumerKey, 100)
+	changes, err = world.st.ListAttachmentChanges(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey, 100)
 	require.NoError(err)
 	assert.Empty(changes)
 }
@@ -1419,7 +1420,7 @@ func TestBeeperMediaFullRescanRevokesAllNonRevokedStates(t *testing.T) {
 
 	source, err := world.st.GetOrCreateSource("beeper", "signal")
 	require.NoError(err)
-	require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey))
+	require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey))
 	for _, messageID := range []string{"pending", "source-gap", "blocked"} {
 		require.NoError(world.st.MarkMessageDeleted(source.ID, messageID))
 	}
@@ -1438,7 +1439,7 @@ func TestBeeperMediaFullRescanRevokesAllNonRevokedStates(t *testing.T) {
 	require.Len(deliveries, 1)
 	assert.Equal("pending-artifact", deliveries[0].Phase)
 
-	require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey))
+	require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey))
 	require.NoError(world.st.MarkMessageDeleted(source.ID, "live"))
 	result, err = NewMediaSubmitter(world.st, world.blobs, nil, destination, world.dir).RunBatch(t.Context())
 	require.NoError(err)
@@ -1510,7 +1511,7 @@ func TestBeeperMediaOperatorRequired(t *testing.T) {
 	assert.Equal("blocked", rows[0].Phase)
 	assert.Equal("operator_required", rows[0].OperationState)
 	assert.Empty(deliveryNextActions(t, world.st, "operator"))
-	_, ready, err := world.st.NextBeeperMediaOperation(t.Context(), "operator", time.Now().Add(24*time.Hour))
+	_, ready, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "operator", time.Now().Add(24*time.Hour))
 	require.NoError(err)
 	assert.False(ready)
 	runPasses(t, worker, 2)

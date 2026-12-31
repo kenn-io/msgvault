@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/export"
@@ -93,9 +94,9 @@ func TestArchivedRemoteImagesRenderOfflineAndAreMessageScoped(t *testing.T) {
 	// Compact the same bytes into a real pack, then remove only the test's
 	// loose copy: the reader must resolve through the configured blob store.
 	entry := buildTestPack(t, cfg.AttachmentsDir(), largeImage)
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	require.NoError(packcatalog.New(st).RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now(),
-	}, []store.PackIndexEntry{entry}))
+	}, []packcatalog.PackIndexEntry{entry}))
 	path, err := export.StoragePath(cfg.AttachmentsDir(), entry.BlobHash)
 	require.NoError(err)
 	require.NoError(os.Remove(path))
