@@ -28,7 +28,9 @@ import (
 func TestImportMboxCmd_EndToEnd_MboxFile(t *testing.T) {
 	require := require.New(t)
 	f := newDaemonImportFixture(t)
-	tmp := t.TempDir()
+	// Match the daemon's resolved working directory, including macOS's /var link.
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(err)
 	raw1 := email.NewMessage().
 		From("Alice <alice@example.com>").
 		To("Bob <bob@example.com>").
