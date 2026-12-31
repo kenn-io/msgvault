@@ -78,7 +78,8 @@ type personProviderCommandDeps struct {
 	openReadStore              func() (personProviderStore, func(), error)
 	newChecker                 func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error)
 	newCodexClient             func(peoplesweep.Config, personProviderSetupDeps) (personProviderCodexClient, error)
-	isDaemonSubprocess         func() bool
+	inDaemon                   func() bool
+	runningSweep               peoplesweep.Config
 	providerStoreOwnedByDaemon func(context.Context) (bool, error)
 	// daemonAliveForRestartNotice reports whether any daemon process in
 	// this machine's data dir is alive, regardless of API compatibility.
@@ -230,6 +231,14 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 			deps.openStore = func() (personProviderStore, func(), error) {
 				return openWritableStoreAndInitForInvocation(ctx, state)
 			}
+			if request := sourceRequestIn(ctx); request != nil {
+				deps.inDaemon = func() bool { return true }
+				deps.runningSweep = request.runningSweep
+				deps.lookupEnv = request.lookup
+				deps.setup.lookupEnv = request.lookup
+				deps.openStore = func() (personProviderStore, func(), error) { return requestStore(ctx) }
+				deps.openReadStore = deps.openStore
+			}
 			deps.setup.openCredentialStore = func() (peoplesweep.CredentialStore, error) {
 				if currentCfg == nil {
 					return nil, errors.New("configuration is unavailable")
@@ -300,7 +309,7 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 				config,
 				st,
 				registry,
-				peoplesweep.NewCredentialResolver(credentialStore, os.LookupEnv),
+				peoplesweep.NewCredentialResolver(credentialStore, setup.lookupEnv),
 				peoplesweep.WithSharedOffer(setup.sharedOffer),
 			)
 		},
@@ -331,7 +340,7 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 			}
 			return codex, nil
 		},
-		isDaemonSubprocess: isDaemonCLISubprocess,
+		inDaemon: func() bool { return false },
 		providerStoreOwnedByDaemon: func(ctx context.Context) (bool, error) {
 			state := invocationFromContext(ctx)
 			if IsRemoteMode(state) {
@@ -423,7 +432,7 @@ const structuredJSONUsage = "Output structured JSON"
 func forwardPersonProvider(deps personProviderCommandDeps) func(*cobra.Command, []string) (bool, error) {
 	return func(command *cobra.Command, args []string) (bool, error) {
 		deps := personProviderDepsForContext(command.Context(), deps)
-		if deps.isDaemonSubprocess() {
+		if deps.inDaemon() {
 			return false, nil
 		}
 		return true, deps.proxy(command, args, nil)
@@ -439,7 +448,7 @@ func newPersonProviderReverifyCommand(deps personProviderCommandDeps) *cobra.Com
 		Args:  optionalPersonProviderNameArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			deps := personProviderDepsForContext(command.Context(), deps)
-			if !deps.isDaemonSubprocess() {
+			if !deps.inDaemon() {
 				return deps.proxy(command, args, nil)
 			}
 			runDeps := deps
@@ -614,7 +623,7 @@ func personProviderMutationScope(
 	ctx context.Context,
 	deps personProviderCommandDeps,
 ) (directStore bool, daemonRunning bool, err error) {
-	if deps.isDaemonSubprocess != nil && deps.isDaemonSubprocess() {
+	if deps.inDaemon != nil && deps.inDaemon() {
 		return true, true, nil
 	}
 	if deps.providerStoreOwnedByDaemon == nil {
@@ -1067,7 +1076,7 @@ func newPersonProviderConsentCommand(deps personProviderCommandDeps) *cobra.Comm
 				return errors.New("--commitments and --semantic-embeddings select different grants")
 			}
 			deps := personProviderDepsForContext(command.Context(), deps)
-			if !deps.isDaemonSubprocess() {
+			if !deps.inDaemon() {
 				return deps.proxy(command, args, nil)
 			}
 			runDeps := deps
@@ -1300,7 +1309,7 @@ func newPersonProviderCheckCommand(deps personProviderCommandDeps) *cobra.Comman
 	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
 	clioutput.RunFirst(command, func(command *cobra.Command, args []string) (bool, error) {
 		deps := personProviderDepsForContext(command.Context(), deps)
-		if deps.isDaemonSubprocess() {
+		if deps.inDaemon() {
 			return false, nil
 		}
 		if deps.providerStoreOwnedByDaemon != nil {
@@ -1553,20 +1562,6 @@ func runPersonProviderRevoke(
 	return personProviderRevocation{json: output, jsonErr: err, text: text.String()}, nil
 }
 
-// runningPeopleProviderEnv carries the fingerprint and name of the people
-// provider the daemon is running, which can differ from the saved one.
-const runningPeopleProviderEnv = "MSGVAULT_DAEMON_PEOPLE_PROVIDER"
-
-// runningPeopleProviderFingerprint returns the fingerprint the daemon is using
-// for the named provider, or "" when it runs another provider or none.
-func runningPeopleProviderFingerprint(name string) string {
-	fingerprint, runningName, _ := strings.Cut(os.Getenv(runningPeopleProviderEnv), " ")
-	if runningName != name || validatePersonProviderFingerprint(fingerprint) != nil {
-		return ""
-	}
-	return fingerprint
-}
-
 func runPersonCommitmentRevoke(command *cobra.Command, deps personProviderCommandDeps) (personProviderRevocation, error) {
 	profile, st, cleanup, err := openPersonProviderProfile(deps)
 	if err != nil {
@@ -1591,8 +1586,10 @@ func runPersonCommitmentRevoke(command *cobra.Command, deps personProviderComman
 // differs from the saved one, so a revocation stops both.
 func savedAndRunningFingerprints(deps personProviderCommandDeps, profile peoplesweep.ProviderProfile) []string {
 	fingerprints := []string{profile.Fingerprint}
-	if running := runningPeopleProviderFingerprint(deps.config().Provider.Name); running != "" && running != profile.Fingerprint {
-		fingerprints = append(fingerprints, running)
+	if running := deps.runningSweep; running.Enabled && running.Provider.Name == deps.config().Provider.Name {
+		if active, err := running.Profile(); err == nil && active.Fingerprint != profile.Fingerprint {
+			fingerprints = append(fingerprints, active.Fingerprint)
+		}
 	}
 	return fingerprints
 }

@@ -169,7 +169,7 @@ func (r *serveRuntime) startIndexes(ctx context.Context) {
 	}, r.server, in.Schedule.primary, in.Attachments.Blob)
 	localController := &localEmbeddingsController{
 		state: state, store: s, dbPath: dbPath, handle: a.vectorInit, server: r.server, scheduler: in.Schedule.primary,
-		gate: in.Gate, runner: r.adapter, openers: []visual.StreamOpener{in.Attachments.Blob},
+		gate: in.Gate, policyReady: a.policyReady, runner: r.adapter, openers: []visual.StreamOpener{in.Attachments.Blob},
 		inspect: embedlocal.Inspect, install: embedlocal.Install, choice: embedlocal.ChoiceRecorded, serverFor: embedlocal.ServerFor,
 	}
 	r.server.SetLocalEmbeddings(localController)

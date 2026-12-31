@@ -193,9 +193,9 @@ func TestInvalidDaemonConfigFailsStrictCommandsAtLoad(t *testing.T) { //nolint:p
 	}
 }
 
-func TestDaemonCLIChildStaysQuietAboutInvalidDaemonConfig(t *testing.T) { //nolint:paralleltest // root startup changes the process logger and environment
+func TestBackupScannerStaysQuietAboutInvalidDaemonConfig(t *testing.T) { //nolint:paralleltest // root startup changes the process logger and environment
 	home := writeInvalidKataHome(t, "")
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	t.Setenv(backupScannerEnv, strconv.Itoa(os.Getppid()))
 	root := newRootCommand()
 	root.AddCommand(&cobra.Command{Use: "noop", Run: func(*cobra.Command, []string) {}})
 

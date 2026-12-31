@@ -42,7 +42,7 @@ func newPeopleSweepScheduledRun(
 	cfg *config.Config, st *store.Store,
 ) func(context.Context) error {
 	return func(ctx context.Context) error {
-		worker, err := newProductionPersonSweepWorker(cfg, st)
+		worker, err := newProductionPersonSweepWorker(cfg, st, os.LookupEnv)
 		if err != nil {
 			return err
 		}
@@ -62,7 +62,7 @@ func newPersonBriefManualRun(
 	cfg *config.Config, st *store.Store,
 ) func(context.Context, int64) (directory.PersonBriefRun, error) {
 	return func(ctx context.Context, personID int64) (directory.PersonBriefRun, error) {
-		worker, err := newProductionPersonSweepWorker(cfg, st)
+		worker, err := newProductionPersonSweepWorker(cfg, st, os.LookupEnv)
 		if err != nil {
 			return directory.PersonBriefRun{}, err
 		}
@@ -96,7 +96,7 @@ func personBriefRunResult(
 }
 
 func newProductionPersonSweepWorker(
-	cfg *config.Config, st *store.Store,
+	cfg *config.Config, st *store.Store, lookup peoplesweep.CredentialLookup,
 ) (*peoplesweep.Worker, error) {
 	if cfg == nil {
 		return nil, errors.New("people sweep production config is unavailable")
@@ -104,7 +104,7 @@ func newProductionPersonSweepWorker(
 	if err := cfg.People.Sweep.Validate(); err != nil {
 		return nil, err
 	}
-	runner, err := newProductionStructuredRunner(cfg, st)
+	runner, err := newProductionStructuredRunner(cfg, st, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +121,7 @@ func newProductionPersonSweepWorker(
 }
 
 func newProductionStructuredRunner(
-	cfg *config.Config, st *store.Store,
+	cfg *config.Config, st *store.Store, lookup peoplesweep.CredentialLookup,
 ) (*peoplesweep.Runner, error) {
 	registry, err := peoplesweep.NewDriverRegistryWithCodexAuthHome(
 		http.DefaultClient,
@@ -132,7 +132,7 @@ func newProductionStructuredRunner(
 		return nil, err
 	}
 	credentials := peoplesweep.NewCredentialResolver(
-		peoplesweep.NewStoredCredentials(cfg.TokensDir()), os.LookupEnv,
+		peoplesweep.NewStoredCredentials(cfg.TokensDir()), lookup,
 	)
 	return peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials, peoplesweep.WithSharedOffer(config.SharedOfferReader(cfg.ConfigFilePath())))
 }

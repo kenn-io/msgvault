@@ -77,6 +77,7 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	}
 	oldBuild := &cobra.Command{}
 	oldBuild.SetContext(testInvocationContext(ctx, cfg, invocationOptions{}))
+	invocationFromCommand(oldBuild).archive = st
 	oldBuild.SetOut(io.Discard)
 	oldBuild.SetErr(io.Discard)
 	require.NoError(t, runEmbedWithOptions(oldBuild, managedEmbedOptions{fullRebuild: true, yes: true}))
@@ -90,6 +91,7 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 		c := f.load(t)
 		cmd := &cobra.Command{}
 		cmd.SetContext(testInvocationContext(command.Context(), c, invocationOptions{}))
+		invocationFromCommand(cmd).archive = st
 		cmd.SetOut(io.Discard)
 		cmd.SetErr(io.Discard)
 		return runEmbedWithOptions(cmd, managedEmbedOptions{fullRebuild: true, setupIfNeeded: true, backstop: true, yes: true})

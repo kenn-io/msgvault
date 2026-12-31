@@ -16,44 +16,55 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
-var embeddingsStatusJSON, embeddingsStatusWatch bool
-var embeddingsStatusSource int64
-var embeddingsStatusInterval time.Duration
+type embeddingStatusOptions struct {
+	json, watch bool
+	source      int64
+	interval    time.Duration
+}
 
-var embeddingsStatusCmd = &cobra.Command{
-	Use: "status", Short: "Show embedding coverage, live progress, and batch timings", Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		if embeddingsStatusSource < 0 || cmd.Flags().Changed("source") && embeddingsStatusSource == 0 {
-			return usageErr(cmd, errors.New("--source must be positive"))
-		}
-		if embeddingsStatusWatch && embeddingsStatusInterval < time.Second {
-			return usageErr(cmd, errors.New("--interval must be at least 1s"))
-		}
-		client, info, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		current := client
-		defer func() { _ = current.Close() }()
-		var reconnect func(context.Context) (embeddingStatusReader, error)
-		if inv := invocationFromContext(cmd.Context()); info.Kind == HTTPStoreLocalDaemon && inv != nil && inv.cfg != nil {
-			endpoint := daemonclient.LocalDaemonEndpoint{URL: info.URL, APIKey: inv.cfg.Server.AuthenticationKey(), RuntimeToken: info.localToken}
-			reconnect = func(ctx context.Context) (embeddingStatusReader, error) {
-				next, moved, err := reconnectLocalDaemon(ctx, endpoint)
-				if err != nil {
-					return nil, err
-				}
-				if next == nil {
-					return current, nil
-				}
-				// The old connection's close result does not affect the watch.
-				_ = current.Close()
-				current, endpoint = next, moved
-				return next, nil
+func newEmbeddingsStatusCmd() *cobra.Command {
+	var opts embeddingStatusOptions
+	cmd := &cobra.Command{
+		Use: "status", Short: "Show embedding coverage, live progress, and batch timings", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.source < 0 || cmd.Flags().Changed("source") && opts.source == 0 {
+				return usageErr(cmd, errors.New("--source must be positive"))
 			}
-		}
-		return pollEmbeddingStatus(cmd, client, reconnect)
-	},
+			if opts.watch && opts.interval < time.Second {
+				return usageErr(cmd, errors.New("--interval must be at least 1s"))
+			}
+			client, info, err := OpenHTTPStore(cmd.Context())
+			if err != nil {
+				return err
+			}
+			current := client
+			defer func() { _ = current.Close() }()
+			var reconnect func(context.Context) (embeddingStatusReader, error)
+			if inv := invocationFromContext(cmd.Context()); info.Kind == HTTPStoreLocalDaemon && inv != nil && inv.cfg != nil {
+				endpoint := daemonclient.LocalDaemonEndpoint{URL: info.URL, APIKey: inv.cfg.Server.AuthenticationKey(), RuntimeToken: info.localToken}
+				reconnect = func(ctx context.Context) (embeddingStatusReader, error) {
+					next, moved, err := reconnectLocalDaemon(ctx, endpoint)
+					if err != nil {
+						return nil, err
+					}
+					if next == nil {
+						return current, nil
+					}
+					// The old connection's close result does not affect the watch.
+					_ = current.Close()
+					current, endpoint = next, moved
+					return next, nil
+				}
+			}
+			return opts.poll(cmd, client, reconnect)
+		},
+	}
+
+	cmd.Flags().BoolVar(&opts.json, "json", false, "Output JSON (one snapshot per line with --watch)")
+	cmd.Flags().BoolVar(&opts.watch, "watch", false, "Repeat status until interrupted")
+	cmd.Flags().DurationVar(&opts.interval, "interval", 5*time.Second, "Polling interval with --watch (minimum 1s)")
+	cmd.Flags().Int64Var(&opts.source, "source", 0, "Filter coverage by source ID; diagnostics remain generation-wide")
+	return cmd
 }
 
 // reconnectLocalDaemon connects to the running local daemon when its address
@@ -105,25 +116,25 @@ type embeddingStatusReader interface {
 // After a failed poll it reconnects when reconnect is set, because a restarted
 // local daemon can listen on a new port. reconnect returns the client to use,
 // which is the current one when the daemon has not moved.
-func pollEmbeddingStatus(cmd *cobra.Command, client embeddingStatusReader, reconnect func(context.Context) (embeddingStatusReader, error)) error {
+func (opts embeddingStatusOptions) poll(cmd *cobra.Command, client embeddingStatusReader, reconnect func(context.Context) (embeddingStatusReader, error)) error {
 	for {
-		status, err := client.EmbeddingStatus(cmd.Context(), embeddingsStatusSource)
+		status, err := client.EmbeddingStatus(cmd.Context(), opts.source)
 		switch {
 		case err == nil:
-			if err := writeEmbeddingStatus(cmd.OutOrStdout(), *status, embeddingsStatusJSON); err != nil {
+			if err := writeEmbeddingStatus(cmd.OutOrStdout(), *status, opts.json); err != nil {
 				return err
 			}
-		case !embeddingsStatusWatch || cmd.Context().Err() != nil || errors.Is(err, errEmbeddingStatusUnsupported):
+		case !opts.watch || cmd.Context().Err() != nil || errors.Is(err, errEmbeddingStatusUnsupported):
 			return err
 		default:
-			if _, writeErr := fmt.Fprintf(cmd.ErrOrStderr(), "embeddings status: %v; retrying in %s\n", err, embeddingsStatusInterval); writeErr != nil {
+			if _, writeErr := fmt.Fprintf(cmd.ErrOrStderr(), "embeddings status: %v; retrying in %s\n", err, opts.interval); writeErr != nil {
 				return fmt.Errorf("write embedding status error: %w", writeErr)
 			}
 		}
-		if !embeddingsStatusWatch {
+		if !opts.watch {
 			return nil
 		}
-		timer := time.NewTimer(embeddingsStatusInterval)
+		timer := time.NewTimer(opts.interval)
 		select {
 		case <-cmd.Context().Done():
 			timer.Stop()
@@ -248,12 +259,4 @@ func formatETA(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%ds", s)
 	}
-}
-
-func init() {
-	embeddingsStatusCmd.Flags().BoolVar(&embeddingsStatusJSON, "json", false, "Output JSON (one snapshot per line with --watch)")
-	embeddingsStatusCmd.Flags().BoolVar(&embeddingsStatusWatch, "watch", false, "Repeat status until interrupted")
-	embeddingsStatusCmd.Flags().DurationVar(&embeddingsStatusInterval, "interval", 5*time.Second, "Polling interval with --watch (minimum 1s)")
-	embeddingsStatusCmd.Flags().Int64Var(&embeddingsStatusSource, "source", 0, "Filter coverage by source ID; diagnostics remain generation-wide")
-	embeddingsCmd.AddCommand(embeddingsStatusCmd)
 }

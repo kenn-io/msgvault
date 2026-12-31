@@ -376,7 +376,10 @@ func TestGoogleSignInUsedByEntriesOfOneName(t *testing.T) {
 		{Name: "work", Email: signInTestAlias},
 		{Name: "work", Email: signInTestEmail},
 	}
-	out := f.remove(source)
+	stubLockedCache(t)
+	adapter := &storeAPIAdapter{store: f.store, config: f.cfg}
+	out, err := maintenanceOutput(t.Context(), adapter, "remove-account", source.Identifier, "--type", sourceTypeGmail, "--yes")
+	require.NoError(t, err, out)
 	assert.FileExists(t, f.tokens().TokenPath(signInTestEmail))
 	assert.Zero(t, f.revoked)
 	assert.Equal(t, 1, strings.Count(out, "[[gcal]] entry work"), out)

@@ -41,7 +41,7 @@ audit ledger under the data directory, and rebuild the analytics cache for
 SQLite archives. Original source files and remote servers are never modified.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !c.IsSubprocess() {
+			if c.Proxy != nil {
 				return c.Proxy(cmd, args)
 			}
 			return c.runDates(cmd, apply, c.Now().UTC())
@@ -96,12 +96,7 @@ func (c Commands) runDates(
 		return err
 	}
 	cfg := rt.Config
-	st, cleanup, err := rt.OpenWritable(ctx)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
+	st := rt.Store
 	plan, err := scanAndPlanDateRepairs(ctx, st, now)
 	if err != nil {
 		return err
@@ -134,23 +129,14 @@ func (c Commands) runDates(
 		return fmt.Errorf("write date repair ledger: %w", err)
 	}
 
-	usesAnalyticsCache := dateRepairUsesAnalyticsCache(cfg.DatabaseDSN())
-	unlockCache := func() error { return nil }
+	usesAnalyticsCache := !st.IsPostgreSQL()
 	if usesAnalyticsCache {
-		releaseCacheLocks, err := cachebuild.LockCacheAndInvalidateSyncState(st, cfg.AnalyticsDir())
+		releaseCacheLocks, err := cachebuild.LockCacheAndInvalidateSyncState(ctx, st, cfg.AnalyticsDir(), cmd.OutOrStdout())
 		if err != nil {
 			return fmt.Errorf("protect analytics cache for date repair: %w", err)
 		}
-		released := false
-		unlockCache = func() error {
-			if released {
-				return nil
-			}
-			released = true
-			return cachebuild.WrapError(releaseCacheLocks(), "release analytics cache lock")
-		}
 		defer func() {
-			runErr = errors.Join(runErr, unlockCache())
+			runErr = errors.Join(runErr, cachebuild.WrapError(releaseCacheLocks(), "release analytics cache lock"))
 		}()
 	}
 
@@ -191,14 +177,7 @@ func (c Commands) runDates(
 
 	cacheRebuilt := false
 	if usesAnalyticsCache {
-		if _, err := cachebuild.BuildLocked(
-			ctx,
-			cfg.DatabaseDSN(),
-			cfg.AnalyticsDir(),
-			true,
-			false,
-			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
-		); err != nil {
+		if err := rt.RebuildLocked(ctx); err != nil {
 			ledger.Status = "applied-cache-failed"
 			ledger.Error = err.Error()
 			_ = writeDateRepairLedger(ledgerPath, ledger)
@@ -232,10 +211,6 @@ func (c Commands) runDates(
 		return fmt.Errorf("write completed date repair summary: %w", err)
 	}
 	return nil
-}
-
-func dateRepairUsesAnalyticsCache(dsn string) bool {
-	return !store.IsPostgresURL(dsn)
 }
 
 func applyPlannedDateRepairs(

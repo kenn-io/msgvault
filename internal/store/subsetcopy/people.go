@@ -21,6 +21,7 @@ type Options struct {
 
 // Result holds the summary of a subset copy operation.
 type Result struct {
+	FTSError                  error // Nonfatal failure to index the copied messages.
 	Messages                  int64
 	Conversations             int64
 	Participants              int64

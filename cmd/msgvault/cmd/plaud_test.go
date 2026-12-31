@@ -139,7 +139,7 @@ func TestPlaudOwnerPreflightAllowsUnboundSource(t *testing.T) {
 func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	t.Setenv(daemonCLISubprocessEnv, "")
+
 	cfg := sourceTestConfig(t)
 	var oauthRequests atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

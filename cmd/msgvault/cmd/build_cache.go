@@ -30,6 +30,7 @@ var buildCacheAutoFlag bool
 var buildCacheDerivedOnlyFlag bool
 var buildCacheScheduledAutoFlag bool
 var buildCacheMessagesFlag bool
+var buildCacheLockedFlag bool
 var scheduledCacheBuildNow = time.Now
 
 const buildCacheDaemonSubprocessEnv = "MSGVAULT_DAEMON_BUILD_CACHE_PARENT_PID"
@@ -43,6 +44,7 @@ const (
 	buildCacheModeDerived
 	buildCacheModeScheduledAuto
 	buildCacheModeMessages
+	buildCacheModeLocked
 )
 
 var buildCacheCmd = &cobra.Command{
@@ -83,6 +85,12 @@ By default, this performs an incremental update (only adding new messages).
 		)
 		if err != nil {
 			return err
+		}
+		if buildCacheLockedFlag {
+			if !isDaemonBuildCacheChild() || mode != buildCacheModeDefault {
+				return errors.New("locked rebuild requires a daemon-held cache lock")
+			}
+			mode = buildCacheModeLocked
 		}
 		if isDaemonBuildCacheChild() {
 			return runBuildCacheLocalMode(cmd.Context(), mode, state)
@@ -221,6 +229,9 @@ func runBuildCacheLocalMode(ctx context.Context, mode buildCacheMode, state *inv
 
 	var result *cachebuild.Result
 	switch mode {
+	case buildCacheModeLocked:
+		_, err = cachebuild.BuildLocked(ctx, dbPath, analyticsDir, true, false, builderOverrides)
+		return err
 	case buildCacheModeAuto:
 		result, err = cachebuild.BuildAuto(ctx, dbPath, analyticsDir, builderOverrides)
 	case buildCacheModeDerived:
@@ -441,11 +452,6 @@ func rebuildCacheAfterManualSync(dbPath string, state *invocation) error {
 	}
 	cfg := state.cfg
 	logger := repairLogger(state.logger)
-	if isDaemonCLISubprocess() {
-		// The parent daemon inspects the durable result and owns any detached
-		// refresh. A CLI child must not keep its HTTP caller waiting on a build.
-		return nil
-	}
 	if store.IsPostgresURL(dbPath) {
 		return nil
 	}
@@ -554,10 +560,14 @@ func buildCacheSubprocessStream(
 	mode buildCacheMode,
 	emit func(api.CLICacheBuildEvent) error,
 ) error {
-	if err := cachebuild.BuildMu.LockContext(ctx); err != nil {
-		return err
+	// A normal builder may hold BuildMu while waiting for our file lock.
+	// The locked caller retains that lock until this child exits.
+	if mode != buildCacheModeLocked {
+		if err := cachebuild.BuildMu.LockContext(ctx); err != nil {
+			return err
+		}
+		defer cachebuild.BuildMu.Unlock()
 	}
-	defer cachebuild.BuildMu.Unlock()
 
 	cmd, err := newBuildCacheSubprocessCommand(ctx, mode)
 	if err != nil {
@@ -628,6 +638,8 @@ func newBuildCacheSubprocessCommand(ctx context.Context, mode buildCacheMode) (*
 		args = append(args, "--scheduled-auto")
 	case buildCacheModeMessages:
 		args = append(args, "--messages")
+	case buildCacheModeLocked:
+		args = append(args, "--locked")
 	default:
 		return nil, fmt.Errorf("construct build-cache subprocess: unknown mode %d", mode)
 	}
@@ -891,4 +903,6 @@ func init() {
 	buildCacheCmd.Flags().BoolVar(&buildCacheMessagesFlag, "messages", false,
 		"Internal: re-export every message and keep unchanged email records")
 	_ = buildCacheCmd.Flags().MarkHidden("messages")
+	buildCacheCmd.Flags().BoolVar(&buildCacheLockedFlag, "locked", false, "Internal: full rebuild under a lock held by the daemon")
+	_ = buildCacheCmd.Flags().MarkHidden("locked")
 }

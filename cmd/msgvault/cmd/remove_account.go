@@ -40,9 +40,6 @@ const (
 // before the cache rebuild.
 var removeAccountAfterCascadeHook func()
 
-// buildCacheAfterRemoval is replaced in tests that do not check the cache.
-var buildCacheAfterRemoval = cachebuild.BuildLocked
-
 // removeAccountBeforeDiscordLifecycleLockHook lets tests observe that store
 // initialization has finished before the Discord credential lifecycle lock is
 // acquired.
@@ -77,7 +74,7 @@ Examples:
   msgvault remove-account you@gmail.com --yes
   msgvault remove-account you@gmail.com --type mbox`,
 		Args: cobra.MaximumNArgs(1),
-		RunE: runRemoveAccount,
+		RunE: runRemoveAccountHTTP,
 	}
 	cmd.Flags().BoolP("yes", "y", false, "Skip confirmation prompt")
 	cmd.Flags().Bool("dry-run", false, "Check removal eligibility without deleting data")
@@ -91,13 +88,6 @@ Examples:
 	)
 	cmd.Flags().Int64("source-id", 0, "Exact source ID to remove")
 	return cmd
-}
-
-func runRemoveAccount(cmd *cobra.Command, args []string) error {
-	if !isDaemonCLISubprocess() {
-		return runRemoveAccountHTTP(cmd, args)
-	}
-	return runRemoveAccountLocal(cmd, args)
 }
 
 func runRemoveAccountHTTP(cmd *cobra.Command, args []string) error {
@@ -158,11 +148,16 @@ func confirmRemoveAccount(r io.Reader, w io.Writer) (bool, error) {
 	return true, nil
 }
 
-func runRemoveAccountLocal(cmd *cobra.Command, args []string) error {
-	return runRemoveAccountLocalWithCredentialLock(cmd, args, false)
+type removeAccountOperation struct {
+	store   *store.Store
+	rebuild func(context.Context) error
 }
 
-func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, credentialLockHeld bool) (retErr error) {
+func (op removeAccountOperation) run(cmd *cobra.Command, args []string) error {
+	return op.remove(cmd, args, false)
+}
+
+func (op removeAccountOperation) remove(cmd *cobra.Command, args []string, credentialLockHeld bool) (retErr error) {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -182,28 +177,20 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		return usageErr(cmd, err)
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
+	s := op.store
+	source, err := sourceops.ResolveExactOneContext(cmd.Context(), s, selector)
 	if err != nil {
-		return err
-	}
-
-	source, err := sourceops.ResolveExactOne(s, selector)
-	if err != nil {
-		cleanup()
 		return err
 	}
 	if err := s.CheckSourceRemovalAllowedContext(cmd.Context(), source.ID); err != nil {
-		cleanup()
 		return err
 	}
 	dryRun, err := cmd.Flags().GetBool("dry-run")
 	if err != nil {
-		cleanup()
 		return fmt.Errorf("read --dry-run flag: %w", err)
 	}
 	if dryRun {
-		defer cleanup()
-		active, err := s.GetActiveSync(source.ID)
+		active, err := s.GetActiveSyncContext(cmd.Context(), source.ID)
 		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 			return err
 		}
@@ -213,25 +200,22 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		return nil
 	}
 	if source.SourceType == sourceTypeMatrix && !credentialLockHeld {
-		cleanup()
 		return matrixsource.WithCredentialLifecycleLock(cmd.Context(), cfg.TokensDir(), func() error {
-			return runRemoveAccountLocalWithCredentialLock(cmd, args, true)
+			return op.remove(cmd, args, true)
 		})
 	}
 	if source.SourceType == telegramsync.SourceType && !credentialLockHeld {
 		userID, err := telegramsync.ParseIdentifier(source.Identifier)
-		cleanup()
 		if err != nil {
 			return err
 		}
 		return telegramsync.WithSessionLock(cmd.Context(), cfg.TokensDir(), userID, func() error {
-			return runRemoveAccountLocalWithCredentialLock(cmd, args, true)
+			return op.remove(cmd, args, true)
 		})
 	}
-	defer cleanup()
 	email := source.Identifier
 
-	activeSync, err := s.GetActiveSync(source.ID)
+	activeSync, err := s.GetActiveSyncContext(cmd.Context(), source.ID)
 	if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 		return fmt.Errorf("check active sync: %w", err)
 	}
@@ -241,28 +225,19 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 				"Use --yes to force removal", email,
 		)
 	}
-	msgCount, err := s.CountMessagesForSource(source.ID)
+	msgCount, err := s.CountMessagesForSourceContext(cmd.Context(), source.ID)
 	if err != nil {
 		return fmt.Errorf("count messages: %w", err)
 	}
 
-	fmt.Printf("Account:  %s\n", email)
-	fmt.Printf("Type:     %s\n", source.SourceType)
-	fmt.Printf("Messages: %s\n", formatCount(msgCount))
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Account:  %s\n", email)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Type:     %s\n", source.SourceType)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Messages: %s\n", formatCount(msgCount))
 
 	if !yes && !confirmed {
-		fmt.Print("\nRemove this account and all its data? [y/N] ")
-		scanner := bufio.NewScanner(os.Stdin)
-		if !scanner.Scan() {
-			if err := scanner.Err(); err != nil {
-				return fmt.Errorf("read confirmation: %w", err)
-			}
-			return errors.New("no confirmation input (stdin closed); use --yes")
-		}
-		answer := strings.TrimSpace(strings.ToLower(scanner.Text()))
-		if !isYesAnswer(answer) {
-			fmt.Println("Aborted.")
-			return nil
+		confirmed, err := confirmRemoveAccount(cmd.InOrStdin(), cmd.OutOrStdout())
+		if err != nil || !confirmed {
+			return err
 		}
 	}
 
@@ -297,18 +272,21 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	}
 
 	// Collect attachment paths unique to this source before the cascade deletes them.
-	attachmentPaths, err := s.AttachmentPathsUniqueToSource(source.ID)
+	attachmentPaths, err := s.AttachmentPathsUniqueToSourceContext(cmd.Context(), source.ID)
 	if err != nil {
 		return fmt.Errorf("collect attachment paths: %w", err)
 	}
 
-	isSQLite := !store.IsPostgresURL(cfg.DatabaseDSN())
+	isSQLite := !s.IsPostgreSQL()
 	var unlockCache func() error
 	if isSQLite {
-		unlockCache, err = cachebuild.LockCacheAndInvalidateSyncState(s, cfg.AnalyticsDir())
+		unlockCache, err = cachebuild.LockCacheAndInvalidateSyncState(cmd.Context(), s, cfg.AnalyticsDir(), cmd.OutOrStdout())
 		if err != nil {
 			return fmt.Errorf("protect analytics cache for account removal: %w", err)
 		}
+		defer func() {
+			retErr = errors.Join(retErr, cachebuild.WrapError(unlockCache(), "release analytics cache lock"))
+		}()
 	}
 
 	// RemoveSourceSerialized runs the active-sync check and the cascade
@@ -327,14 +305,14 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			removeAccountBeforeDiscordLifecycleLockHook()
 		}
 		removeErr = discordTokens.WithLifecycleLock(cmd.Context(), func() error {
-			lockedSource, lookupErr := s.GetSourceByID(source.ID)
+			lockedSource, lookupErr := s.GetSourceByIDContext(cmd.Context(), source.ID)
 			if lookupErr != nil {
 				return fmt.Errorf("reload Discord source under credential lifecycle lock: %w", lookupErr)
 			}
 			var discordCredential *discord.TokenRecord
 			record, resolveErr := discordTokens.Resolve(sourceOAuthApp(lockedSource))
 			if resolveErr != nil {
-				fmt.Fprintf(os.Stderr,
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 					"Warning: could not resolve Discord credential before source removal; token files will be preserved: %v\n",
 					resolveErr,
 				)
@@ -361,19 +339,8 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		if removeAccountAfterCascadeHook != nil {
 			removeAccountAfterCascadeHook()
 		}
-		fmt.Println("\nRebuilding analytics cache...")
-		_, refreshErr := buildCacheAfterRemoval(
-			cmd.Context(),
-			cfg.DatabaseDSN(),
-			cfg.AnalyticsDir(),
-			true,
-			false,
-			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
-		)
-		return errors.Join(
-			refreshErr,
-			cachebuild.WrapError(unlockCache(), "release analytics cache lock"),
-		)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nRebuilding analytics cache...")
+		return op.rebuild(cmd.Context())
 	}
 	if removeErr != nil {
 		cacheRefreshErr := refreshCache()
@@ -387,7 +354,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	switch {
 	case hadActiveSync:
 		if len(attachmentPaths) > 0 {
-			fmt.Fprintf(os.Stderr,
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 				"Warning: a sync is in progress; "+
 					"attachment files were not deleted.\n"+
 					"Orphaned files may remain in %s\n",
@@ -395,9 +362,13 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			)
 		}
 	default:
-		deletedFiles, preservedFiles = mediapurge.AfterAccountRemoval(
+		var warning string
+		deletedFiles, preservedFiles, warning = mediapurge.AfterAccountRemoval(
 			cmd.Context(), s, attachmentPaths, cfg.AttachmentsDir(),
 		)
+		if warning != "" {
+			_, _ = fmt.Fprint(cmd.ErrOrStderr(), warning)
+		}
 	}
 
 	// Remove credentials for the source type.
@@ -415,13 +386,13 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			logger,
 		)
 		if err := graphMgr.DeleteToken(source.Identifier); err != nil {
-			fmt.Fprintf(os.Stderr,
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 				"Warning: could not remove Microsoft Graph token: %v\n", err,
 			)
 		}
 	case sourceTypeMSMail:
 		if err := removeMicrosoftMailTokens(cmd, s, cfg, logger, source, source.Identifier, true); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove Microsoft Graph mail token: %v\n", err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Microsoft Graph mail token: %v\n", err)
 		}
 	case mscalendar.SourceType:
 		removeMicrosoftCalendarSignIn(cmd, s, state, calendarSourceAccount(source))
@@ -436,7 +407,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	case sourceTypeSlack:
 		if teamID, userID, ok := slack.SplitIdentifier(source.Identifier); ok {
 			if err := slack.DeleteToken(cfg.TokensDir(), teamID, userID); err != nil {
-				fmt.Fprintf(os.Stderr,
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 					"Warning: could not remove Slack token: %v\n", err,
 				)
 			}
@@ -444,18 +415,18 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	case sourceTypePlaud:
 		mgr := plaud.NewManager("", cfg.TokensDir(), logger)
 		if err := mgr.DeleteToken(source.Identifier); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove Plaud token: %v\n", err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Plaud token: %v\n", err)
 		}
 	case sourceTypeCircleback:
 		circlebackMgr := circleback.NewManager("", cfg.TokensDir(), logger)
 		if err := circlebackMgr.DeleteToken(source.Identifier); err != nil {
-			fmt.Fprintf(os.Stderr,
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 				"Warning: could not remove Circleback token: %v\n", err,
 			)
 		}
 	case sourceTypeInline:
 		if err := inline.NewOAuthManager("", cfg.TokensDir(), logger).DeleteToken(source.Identifier); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove Inline OAuth credentials: %v\n", err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Inline OAuth credentials: %v\n", err)
 		}
 	case sourceTypeIMAP:
 		if source.SyncConfig.Valid && source.SyncConfig.String != "" {
@@ -464,14 +435,14 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 				switch imapCfg.EffectiveAuthMethod() {
 				case imaplib.AuthXOAuth2:
 					if err := removeMicrosoftMailTokens(cmd, s, cfg, logger, source, imapCfg.Username, false); err != nil {
-						fmt.Fprintf(os.Stderr, "Warning: could not remove Microsoft token: %v\n", err)
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Microsoft token: %v\n", err)
 					}
 				default:
 					credPath := imaplib.CredentialsPath(
 						cfg.TokensDir(), source.Identifier,
 					)
 					if err := os.Remove(credPath); err != nil && !os.IsNotExist(err) {
-						fmt.Fprintf(os.Stderr,
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"Warning: could not remove credentials file %s: %v\n",
 							credPath, err,
 						)
@@ -484,7 +455,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 				cfg.TokensDir(), source.Identifier,
 			)
 			if err := os.Remove(credPath); err != nil && !os.IsNotExist(err) {
-				fmt.Fprintf(os.Stderr,
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 					"Warning: could not remove credentials file %s: %v\n",
 					credPath, err,
 				)
@@ -492,11 +463,6 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		}
 	}
 
-	// DuckDB's sqlite_scanner embeds a separate SQLite library. On macOS,
-	// loading it while this Store remains open can leave the Store with a stale
-	// WAL view. Finish every cleanup that queries the Store before rebuilding
-	// the analytics cache. The command runs in a short-lived subprocess, so it
-	// performs no further database work after the rebuild.
 	cacheRefreshErr := refreshCache()
 	if cacheRefreshErr != nil {
 		return fmt.Errorf(
@@ -505,18 +471,18 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		)
 	}
 
-	fmt.Printf("\nAccount %s removed.\n", email)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nAccount %s removed.\n", email)
 	if deletedFiles > 0 {
-		fmt.Printf("Deleted %d attachment file(s) from disk.\n", deletedFiles)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted %d attachment file(s) from disk.\n", deletedFiles)
 	}
 	if preservedFiles > 0 {
-		fmt.Printf(
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 			"Preserved %d attachment file(s) shared with other accounts.\n",
 			preservedFiles,
 		)
 	}
 	if packedMappingsRemoved > 0 {
-		fmt.Printf(
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 			"Removed %d packed blob mapping(s); physical pack bytes will be reclaimed by repack.\n",
 			packedMappingsRemoved,
 		)
@@ -534,7 +500,7 @@ func removeDiscordCredentialAfterCascade(
 		return
 	}
 	if hadActiveSync {
-		fmt.Fprintln(os.Stderr,
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
 			"Warning: Discord credential was preserved because the removed source had an active sync")
 		return
 	}
@@ -553,7 +519,7 @@ func removeDiscordCredentialAfterCascade(
 		return
 	}
 	if err := manager.Delete(cmd.Context(), removedCredential.BotUserID); err != nil {
-		fmt.Fprintf(os.Stderr,
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 			"Warning: could not remove Discord credential: %v\n", err)
 	}
 }

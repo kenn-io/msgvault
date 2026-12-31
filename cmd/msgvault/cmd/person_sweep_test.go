@@ -109,7 +109,7 @@ func TestPersonSweepRunRejectsExplicitZeroPersonBeforeGlobalWork(t *testing.T) {
 		config := personProviderTestConfig()
 		credentialLookups, proxies := 0, 0
 		deps := personSweepCommandDeps{
-			config: configCopy(config), isDaemonSubprocess: func() bool { return false },
+			config: configCopy(config), inDaemon: func() bool { return false },
 			lookupEnv: func(string) (string, bool) {
 				credentialLookups++
 				return "credential-value", true
@@ -269,7 +269,7 @@ func TestPersonSweepCommandsUseDaemonWriter(t *testing.T) {
 	config := personProviderTestConfig()
 	var got [][]string
 	deps := personSweepCommandDeps{
-		config: configCopy(config), isDaemonSubprocess: func() bool { return false },
+		config: configCopy(config), inDaemon: func() bool { return false },
 		lookupEnv: func(string) (string, bool) { return "key", true },
 		proxy: func(command *cobra.Command, args []string, env map[string]string) error {
 			if command.Name() == "show" {
@@ -318,7 +318,7 @@ func TestPersonSweepDaemonForwardsOnlyConfiguredOpenAIKey(t *testing.T) {
 			})
 			var got map[string]string
 			deps := personSweepCommandDeps{
-				config: configCopy(config), isDaemonSubprocess: func() bool { return false },
+				config: configCopy(config), inDaemon: func() bool { return false },
 				lookupEnv: func(name string) (string, bool) {
 					checks.Equal(test.key, name)
 					return "credential-value", true
@@ -337,9 +337,9 @@ func TestPersonSweepDaemonForwardsOnlyConfiguredOpenAIKey(t *testing.T) {
 
 func localPersonSweepCommandDeps(config peoplesweep.Config, st *store.Store) personSweepCommandDeps {
 	return personSweepCommandDeps{
-		config:             configCopy(config),
-		openStore:          func() (personSweepCommandStore, func(), error) { return st, func() {}, nil },
-		isDaemonSubprocess: func() bool { return true },
+		config:    configCopy(config),
+		openStore: func() (personSweepCommandStore, func(), error) { return st, func() {}, nil },
+		inDaemon:  func() bool { return true },
 	}
 }
 

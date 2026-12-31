@@ -3,7 +3,6 @@ package cmd
 import (
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -53,25 +52,16 @@ func TestDaemonChildCommandsPreserveEffectiveServeConfig(t *testing.T) {
 	requirements.Equal(cached.DatabaseDSN(), cfg.DatabaseDSN())
 	for _, tc := range []struct {
 		name, bind string
-		cache      bool
 	}{
-		{"cache flags", "127.0.0.1", true},
-		{"cache default bind", "", true},
-		{"cli flags", "127.0.0.1", false},
-		{"cli default bind", "", false},
+		{"cache flags", "127.0.0.1"},
+		{"cache default bind", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			childConfig := *cfg
 			childConfig.Server.BindAddr = tc.bind
 			ctx := testInvocationContext(t.Context(), &childConfig, invocationOptions{homeDir: home})
-			var command *exec.Cmd
-			var err error
-			if !tc.cache {
-				command, err = newDaemonCLISubprocessCommand(ctx, []string{"repair-encoding"}, nil, "")
-			} else {
-				command, err = newBuildCacheSubprocessCommand(ctx, buildCacheModeScheduledAuto)
-			}
+			command, err := newBuildCacheSubprocessCommand(ctx, buildCacheModeScheduledAuto)
 			require.NoError(err)
 			stdout, stderr, err := runChildCommandForTest(t.Context(), command)
 			require.NoError(err, "%s%s", stdout, stderr)

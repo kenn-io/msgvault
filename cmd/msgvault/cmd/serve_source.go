@@ -12,8 +12,10 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/enrichmentcmd"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/synccmd"
@@ -28,6 +30,26 @@ func newSourceCommand(args []string) *cobra.Command {
 		return nil
 	}
 	switch args[0] {
+	case embeddingsCommandName:
+		return newEmbeddingsManagementCmd()
+	case "person":
+		person := &cobra.Command{Use: "person"}
+		person.AddCommand(newPersonCreateCommand(), newPersonSweepCommand(defaultPersonSweepCommandDeps()), personTierRuntime().Tiers(), enrichmentcmd.NewCommand(personEnrichmentRuntime()), newPersonProviderCommand(defaultPersonProviderCommandDeps()))
+		return person
+	case "activity":
+		return newActivityCommand()
+	case "logs":
+		return newLogsCmd()
+	case "doctor":
+		doctor := &cobra.Command{Use: "doctor"}
+		doctor.AddCommand(newDoctorFTSCmd())
+		return doctor
+	case "archive-remote-images":
+		return newArchiveRemoteImagesCmd()
+	case "create-subset":
+		return newCreateSubsetCmd()
+	case "export-messages":
+		return newExportMessagesLocalCmd(exportMessagesDeps{openStore: requestStore})
 	case "add-account":
 		return newAddAccountCmd()
 	case "add-imap":
@@ -118,6 +140,7 @@ type sourceRequest struct {
 	cfg          *config.Config
 	cwd          string
 	credentials  map[string]string
+	runningSweep peoplesweep.Config
 	grantDecided bool
 	env          synccmd.SourceEnv
 }
@@ -140,10 +163,29 @@ func sourceRequestIn(ctx context.Context) *sourceRequest {
 // The caller can override only credentials allowed by the CLI endpoint.
 // An explicitly empty value must mask the daemon environment.
 func (r *sourceRequest) credential(name string) string {
-	if value, ok := r.credentials[name]; ok {
-		return value
+	v, _ := r.lookup(name)
+	return v
+}
+
+func (r *sourceRequest) lookup(name string) (string, bool) {
+	if r != nil {
+		if value, ok := r.credentials[name]; ok {
+			return value, true
+		}
 	}
-	return os.Getenv(name)
+	return os.LookupEnv(name)
+}
+
+func inDaemon(ctx context.Context) bool {
+	return sourceRequestIn(ctx) != nil
+}
+
+func requestStore(ctx context.Context) (*store.Store, func(), error) {
+	request := sourceRequestIn(ctx)
+	if request == nil || request.env.Store == nil {
+		return nil, nil, errors.New("archive unavailable")
+	}
+	return request.env.Store, func() {}, nil
 }
 
 func registrationStore(ctx context.Context) (*store.Store, func(), error) {
@@ -205,9 +247,16 @@ func (a *storeAPIAdapter) runSourceCommand(ctx context.Context, command *cobra.C
 	}
 	defer a.store.ReloadSQLitePlannerStatistics(ctx)
 	var root *cobra.Command
+	var streamErr error
+	send := func(event api.CLIRunEvent) error {
+		if emit != nil {
+			streamErr = emit(event)
+		}
+		return streamErr
+	}
 	err := func() (err error) {
 		defer func() { syncerr.Recovered(recover(), &err) }()
-		return runManagedCLI(ctx, req, emit, func(tree *cobra.Command) {
+		return runManagedCLI(ctx, req, send, func(tree *cobra.Command) {
 			root = tree
 			root.AddCommand(command)
 			root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
@@ -219,11 +268,19 @@ func (a *storeAPIAdapter) runSourceCommand(ctx context.Context, command *cobra.C
 			silenceUsageInRunE(root)
 		})
 	}()
+	if streamErr != nil {
+		return streamErr
+	}
 	if err == nil || emit == nil {
 		return err
 	}
-	if found, _, findErr := root.Find(req.Args); findErr == nil {
-		command = found
+	if root != nil {
+		if found, _, findErr := root.Find(req.Args); findErr == nil {
+			command = found
+		}
+	}
+	if command.SilenceErrors {
+		return errors.New(cliSubprocessExitSentinel)
 	}
 	diagnostic := classifyCommandError(command, err, true)
 	if ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
@@ -248,11 +305,20 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, req api.CLIRu
 	if err != nil {
 		return err
 	}
-	// The vector index belongs to the archive the daemon has open.
 	cfg := *saved
-	cfg.Vector = a.publishedConfig(cmd.Context()).Vector
+	running := a.publishedConfig(cmd.Context()).Vector
+	if parent := cmd.Parent(); parent != nil && parent.Name() == personProviderCommandName {
+		// Consent and status describe the saved policy on the open archive.
+		cfg.Vector.DBPath = running.DBPath
+		cfg.Vector.Backend = running.Backend
+		cfg.Vector.SkipExtensionCreate = running.SkipExtensionCreate
+	} else {
+		// Activation must use the same recipe as PlanCLIEmbeddings.
+		cfg.Vector = running
+	}
 	state := newInvocationWithLogger(a.logger)
 	state.cfg, state.options, state.command = &cfg, a.options, cmd
+	state.archive = a.store
 	// The caller's logging flags replace the daemon's.
 	flags := cmd.Flags()
 	if flags.Changed("log-level") {
@@ -282,6 +348,6 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, req api.CLIRu
 	if err != nil {
 		return err
 	}
-	cmd.SetContext(context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: &cfg, cwd: req.Cwd, env: env, credentials: req.Env, grantDecided: req.GrantDecided}))
+	cmd.SetContext(context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: &cfg, cwd: req.Cwd, env: env, credentials: req.Env, runningSweep: a.config.People.Sweep, grantDecided: req.GrantDecided}))
 	return nil
 }

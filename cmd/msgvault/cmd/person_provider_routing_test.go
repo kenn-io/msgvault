@@ -76,8 +76,8 @@ func TestPersonProviderFrontendRoutesExactCommandsAndCredential(t *testing.T) {
 			var gotEnv map[string]string
 			lookups := 0
 			deps := personProviderCommandDeps{
-				config:             personProviderTestConfig,
-				isDaemonSubprocess: func() bool { return false },
+				config:   personProviderTestConfig,
+				inDaemon: func() bool { return false },
 				lookupEnv: func(name string) (string, bool) {
 					lookups++
 					assert.Equal("TEST_PROVIDER_KEY", name)
@@ -114,8 +114,8 @@ func TestPersonProviderFrontendNamedCheckSendsOnlyProfileName(t *testing.T) {
 	var gotEnv map[string]string
 	var lookups []string
 	deps := personProviderCommandDeps{
-		config:             func() peoplesweep.Config { return config },
-		isDaemonSubprocess: func() bool { return false },
+		config:   func() peoplesweep.Config { return config },
+		inDaemon: func() bool { return false },
 		lookupEnv: func(name string) (string, bool) {
 			lookups = append(lookups, name)
 			return map[string]string{
@@ -143,8 +143,8 @@ func TestPersonProviderLoginAndModelsNeverProxy(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			proxied := false
 			deps := personProviderCommandDeps{
-				config:             personProviderTestConfig,
-				isDaemonSubprocess: func() bool { return false },
+				config:   personProviderTestConfig,
+				inDaemon: func() bool { return false },
 				proxy: func(*cobra.Command, []string, map[string]string) error {
 					proxied = true
 					return nil
@@ -258,7 +258,7 @@ func TestPersonProviderRemoveCompletesLocalPreflightBeforeRevoke(t *testing.T) {
 			deps := personProviderCommandDeps{
 				config:                     func() peoplesweep.Config { return test.configured },
 				openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
-				isDaemonSubprocess:         func() bool { return false },
+				inDaemon:                   func() bool { return false },
 				providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 				readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
 			}
@@ -293,7 +293,7 @@ func TestPersonProviderLocalRemovePreflightsStoredCredentialBeforeRevoke(t *test
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
 		openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
-		isDaemonSubprocess:         func() bool { return false },
+		inDaemon:                   func() bool { return false },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 		readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
 		setup:                      personProviderSetupDeps{credentials: credentials},
@@ -336,7 +336,7 @@ func TestPersonProviderLocalRemoveSucceedsWithoutStoredKey(t *testing.T) {
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
 		openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
-		isDaemonSubprocess:         func() bool { return false },
+		inDaemon:                   func() bool { return false },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 		readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
 		setup:                      personProviderSetupDeps{credentials: credentials},
@@ -388,7 +388,7 @@ func TestPersonProviderLocalRemoveValidReplacementRaceRollsBackExactConfig(t *te
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
 		openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
-		isDaemonSubprocess:         func() bool { return false },
+		inDaemon:                   func() bool { return false },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 		readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
 		setup:                      personProviderSetupDeps{credentials: credentials},
@@ -423,8 +423,8 @@ func TestPersonProviderAnonymousCheckForwardsNoCredential(t *testing.T) {
 	})
 	var gotEnv map[string]string
 	deps := personProviderCommandDeps{
-		config:             func() peoplesweep.Config { return config },
-		isDaemonSubprocess: func() bool { return false },
+		config:   func() peoplesweep.Config { return config },
+		inDaemon: func() bool { return false },
 		lookupEnv: func(string) (string, bool) {
 			require.FailNow(t, "anonymous check must not resolve a credential")
 			return "", false
@@ -451,7 +451,7 @@ func TestPersonProviderFrontendCheckUsesDirectStoreWithoutDaemon(t *testing.T) {
 	}}
 	st := testutil.NewSQLiteTestStore(t)
 	deps := localPersonProviderDeps(configured, st, checker)
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	deps.proxy = func(*cobra.Command, []string, map[string]string) error {
 		require.FailNow(t, "no-daemon check must not proxy or auto-start a daemon")
@@ -488,7 +488,7 @@ func TestPersonProviderCommandsRejectUnsafeNamesBeforeRoutingOrState(t *testing.
 					stateCalls++
 					return personProviderTestConfig()
 				},
-				isDaemonSubprocess: func() bool { return false },
+				inDaemon: func() bool { return false },
 				proxy: func(*cobra.Command, []string, map[string]string) error {
 					proxyCalls++
 					return nil

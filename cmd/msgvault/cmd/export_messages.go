@@ -26,19 +26,9 @@ type exportMessagesOptions struct {
 	Sources      []string
 }
 
-func defaultExportMessagesDeps() exportMessagesDeps {
-	return exportMessagesDeps{openStore: func(ctx context.Context) (*store.Store, func(), error) {
-		return openReadOnlyStoreForInvocation(ctx, invocationFromContext(ctx))
-	}}
-}
-
-func newExportMessagesCmd(deps exportMessagesDeps) *cobra.Command {
-	cmd := newExportMessagesLocalCmd(deps)
-	runLocal := cmd.RunE
+func newExportMessagesCmd() *cobra.Command {
+	cmd := newExportMessagesLocalCmd(exportMessagesDeps{openStore: requestStore})
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if isDaemonCLISubprocess() {
-			return runLocal(cmd, args)
-		}
 		request, err := exportMessagesRequestFromFlags(cmd)
 		if err != nil {
 			return err
@@ -195,5 +185,5 @@ func (l *lastLineWriter) Write(p []byte) (int, error) {
 }
 
 func init() {
-	rootCmd.AddCommand(newExportMessagesCmd(defaultExportMessagesDeps()))
+	rootCmd.AddCommand(newExportMessagesCmd())
 }

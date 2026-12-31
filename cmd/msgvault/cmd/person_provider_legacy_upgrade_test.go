@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -130,8 +128,9 @@ func TestPersonProviderUpgradeImportsLegacyKeyAndConsent(t *testing.T) {
 	}
 	cfg.People.Enrichment.ApplyDefaults()
 	t.Setenv("TEST_SUPPRESSION_KEY", strings.Repeat("s", 32))
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	runtime := personEnrichmentRuntime()
+	runtime.InDaemon = func(context.Context) bool { return true }
 	runtime.OpenStore = func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil }
 	enrichmentCmd := enrichmentcmd.NewCommand(runtime)
 	var enrichmentJSON bytes.Buffer

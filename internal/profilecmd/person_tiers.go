@@ -23,11 +23,11 @@ type TierStore interface {
 type TierRuntime struct {
 	Runtime
 
-	Options            func(context.Context) (store.PersonTierOptions, error)
-	OpenStore          func(context.Context) (TierStore, func(), error)
-	IsDaemonSubprocess func() bool
-	CommandArgs        func(*cobra.Command, []string) ([]string, error)
-	Proxy              func(*cobra.Command, []string) error
+	Options     func(context.Context) (store.PersonTierOptions, error)
+	OpenStore   func(context.Context) (TierStore, func(), error)
+	InDaemon    func(context.Context) bool
+	CommandArgs func(*cobra.Command, []string) ([]string, error)
+	Proxy       func(*cobra.Command, []string) error
 }
 
 func (r TierRuntime) Tiers() *cobra.Command {
@@ -104,7 +104,7 @@ func (r TierRuntime) tiersExplain() *cobra.Command {
 // forwardToDaemon sends the command to the daemon from the CLI. In the daemon
 // it does nothing, so the command runs there.
 func (r TierRuntime) forwardToDaemon(command *cobra.Command, args []string) (bool, error) {
-	if r.IsDaemonSubprocess() {
+	if r.InDaemon(command.Context()) {
 		return false, nil
 	}
 	runArgs, err := r.CommandArgs(command, args)

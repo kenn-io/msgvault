@@ -4,6 +4,7 @@ package repaircmd
 
 import (
 	"database/sql"
+	"io"
 	"path/filepath"
 	"testing"
 
@@ -117,7 +118,7 @@ VALUES (1, 1, 1, 'm1', 'email'), (2, 1, 1, 'm2', 'email');
 	cfg.Vector.Embeddings.Dimension = 4
 	require.NoError(
 
-		repairResetEmbeddings(t.Context(), s, []int64{1}, cfg),
+		repairResetEmbeddings(t.Context(), s, []int64{1}, cfg, io.Discard),
 		"repairResetEmbeddings")
 
 	// FIX A assertion: the repaired message must end embed_gen IS NULL — the
@@ -159,7 +160,7 @@ VALUES (1, 1, 1, 'm1', 'email', 7);
 	cfg.Data.DataDir = dir
 	cfg.Vector.Enabled = false
 	require.NoError(
-		repairResetEmbeddings(t.Context(), s, []int64{1}, cfg),
+		repairResetEmbeddings(t.Context(), s, []int64{1}, cfg, io.Discard),
 		"repairResetEmbeddings (vector disabled)")
 
 	_, isNull := readEmbedGen(t, s.DB(), 1)

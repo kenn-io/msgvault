@@ -41,6 +41,7 @@ type localEmbeddingsController struct {
 	// guarded by handle.mu. Settings report it until restart, even after the
 	// shared choice changes.
 	followed, followedURL string
+	policyReady           <-chan struct{}
 }
 
 // sharedServerApp is msgvault's name in the shared choice's app list.
@@ -273,6 +274,15 @@ func (c *localEmbeddingsController) Enable(ctx context.Context, report func(api.
 func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.LocalEmbeddingsStatus)) error {
 	if _, unavailable := setupVectorBackend(c.state.cfg); unavailable != "" {
 		return nil
+	}
+	// Without an enabled vector lane, vector init completes before the first
+	// policy pass. Startup adoption runs only once, so wait before it builds.
+	if c.policyReady != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.policyReady:
+		}
 	}
 	snapshot, loaded, err := c.settledSettings(ctx)
 	if err != nil {

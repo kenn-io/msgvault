@@ -910,7 +910,7 @@ func TestPersonProviderSetClosesStoreBeforeChecking(t *testing.T) {
 	path, loaded := providerSetupConfigFile(t)
 	st := lendEmptyArchive(t)
 	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	deps.daemonAliveForRestartNotice = func(context.Context) (bool, error) { return false, nil }
 	active := false
@@ -1132,7 +1132,7 @@ func TestPersonProviderSetDaemon(t *testing.T) {
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
 	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return true, nil }
 	var proxied []string
 	var checkFingerprint string
@@ -1336,7 +1336,7 @@ func TestPersonProviderDefaultDependenciesResolveCredentialsAfterConfigLoad(t *t
 	deps.newChecker = func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error) {
 		return checker, nil
 	}
-	deps.isDaemonSubprocess = func() bool { return true }
+	deps.inDaemon = func() bool { return true }
 	deps.setup.catalog = nil
 	deps.setup.negotiate = func(
 		_ context.Context,
@@ -1375,7 +1375,7 @@ func TestPersonProviderDefaultDependenciesResolveCredentialsAfterConfigLoad(t *t
 	assert.Contains(string(configData), `credential = "env"`)
 	assert.Contains(string(configData), `credential_env = "LIVE_PROVIDER_KEY"`)
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	removeRoot := newPersonProviderInvocationTestRoot()
 	removePerson := &cobra.Command{Use: "person"}
@@ -1408,7 +1408,7 @@ func TestPersonProviderDefaultDependenciesResolveStoredCredentialsAfterConfigLoa
 	deps.newChecker = func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error) {
 		return checker, nil
 	}
-	deps.isDaemonSubprocess = func() bool { return true }
+	deps.inDaemon = func() bool { return true }
 	deps.setup.catalog = nil
 	deps.setup.negotiate = func(
 		_ context.Context,
@@ -1459,7 +1459,7 @@ func TestPersonProviderDefaultDependenciesResolveStoredCredentialsAfterConfigLoa
 	assert.NotContains(string(configData), providerSetupSecretCanary)
 	assert.Contains(string(configData), `credential = "stored"`)
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	removeRoot := newPersonProviderInvocationTestRoot()
 	removePerson := &cobra.Command{Use: "person"}
@@ -1719,7 +1719,7 @@ func TestPersonProviderLifecycleJSONOutput(t *testing.T) {
 		DaemonRestartRequired: true,
 	}, used)
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	removeRaw, err := executePersonProviderCommand(t, deps, "remove", "default", "--json")
 	require.NoError(err)
@@ -1938,7 +1938,7 @@ func TestPersonProviderRemoveRevokesAndDeletesOnlyExactCredential(t *testing.T) 
 	}
 	deps.setup.credentials = credentialStore
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	output, err := executePersonProviderCommand(t, deps, "remove", "old")
 	require.NoError(err)
@@ -1976,7 +1976,7 @@ func TestPersonProviderRemoveRevokesAndDeletesOnlyExactCredential(t *testing.T) 
 	activeDeps.restoreConfigFile = func(published, before config.ConfigFile) (config.ConfigFile, error) {
 		return config.RestoreConfigFile(activePath, published, before)
 	}
-	activeDeps.isDaemonSubprocess = func() bool { return false }
+	activeDeps.inDaemon = func() bool { return false }
 	activeDeps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	_, err = executePersonProviderCommand(t, activeDeps, "remove", "default")
 	require.ErrorContains(err, "active")
@@ -2037,7 +2037,7 @@ func TestPersonProviderRemoveUsesOneFreshConfigSnapshotForAllSideEffects(t *test
 	}
 	deps.setup.credentials = credentialStore
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	_, err = executePersonProviderCommand(t, deps, "remove", "old")
 	require.NoError(err)
@@ -2097,7 +2097,7 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 	}
 	deps.setup.credentials = credentialStore
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	_, err = executePersonProviderCommand(t, deps, "remove", "old")
 	require.ErrorIs(err, config.ErrConfigConflict)

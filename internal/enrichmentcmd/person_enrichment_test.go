@@ -52,7 +52,7 @@ func TestPersonEnrichmentSuppressHashesStdinBeforeDaemonRequest(t *testing.T) {
 			assert.Equal(t, "TEST_PERSON_ENRICHMENT_SUPPRESSION_KEY", name)
 			return key, true
 		},
-		isDaemonSubprocess: func() bool { return false },
+		inDaemon: func() bool { return false },
 		proxyDigest: func(_ *cobra.Command, args []string) error {
 			proxied = append([]string(nil), args...)
 			return nil
@@ -95,9 +95,9 @@ func TestPersonEnrichmentDaemonProxyForwardsOnlyRequiredConfiguredCredentials(t 
 	}
 	var proxiedEnv map[string]string
 	deps := personEnrichmentCommandDeps{
-		config:             func() personenrichment.Config { return config },
-		lookupEnv:          func(name string) (string, bool) { value, found := values[name]; return value, found },
-		isDaemonSubprocess: func() bool { return false },
+		config:    func() personenrichment.Config { return config },
+		lookupEnv: func(name string) (string, bool) { value, found := values[name]; return value, found },
+		inDaemon:  func() bool { return false },
 		proxyCommand: func(_ *cobra.Command, _ []string, env map[string]string) error {
 			proxiedEnv = env
 			return nil
@@ -152,8 +152,8 @@ func TestPersonEnrichmentSuppressInputModesAndReasons(t *testing.T) {
 				config: func() personenrichment.Config {
 					return enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY")
 				},
-				lookupEnv:          func(string) (string, bool) { return strings.Repeat("s", 32), true },
-				isDaemonSubprocess: func() bool { return false },
+				lookupEnv: func(string) (string, bool) { return strings.Repeat("s", 32), true },
+				inDaemon:  func() bool { return false },
 				proxyDigest: func(_ *cobra.Command, args []string) error {
 					proxied = append([]string(nil), args...)
 					return nil
@@ -188,9 +188,9 @@ func TestPersonEnrichmentSuppressSanitizesMalformedRawInputErrors(t *testing.T) 
 		t.Run(test.name, func(t *testing.T) {
 			var daemonArgs []string
 			deps := personEnrichmentCommandDeps{
-				config:             func() personenrichment.Config { return enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY") },
-				lookupEnv:          func(string) (string, bool) { return strings.Repeat("s", 32), true },
-				isDaemonSubprocess: func() bool { return false },
+				config:    func() personenrichment.Config { return enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY") },
+				lookupEnv: func(string) (string, bool) { return strings.Repeat("s", 32), true },
+				inDaemon:  func() bool { return false },
 				proxyDigest: func(_ *cobra.Command, args []string) error {
 					daemonArgs = append([]string(nil), args...)
 					return nil
@@ -233,7 +233,7 @@ func TestPersonEnrichmentSuppressPersonModeRejectsProviderMetadataSmuggling(t *t
 		t.Run(field.name, func(t *testing.T) {
 			var daemonArgs []string
 			deps := personEnrichmentCommandDeps{
-				isDaemonSubprocess: func() bool { return false },
+				inDaemon: func() bool { return false },
 				proxyDigest: func(_ *cobra.Command, args []string) error {
 					daemonArgs = append([]string(nil), args...)
 					return nil
@@ -333,10 +333,10 @@ func TestPersonEnrichmentSuppressDaemonPersistsOnlyDigestMetadata(t *testing.T) 
 	digest := hasher.Digest(namespace, personenrichment.SuppressionProviderPersonID,
 		personenrichment.ProviderPersonIDNormalizationV1, "Opaque-ID")
 	deps := personEnrichmentCommandDeps{
-		config:             func() personenrichment.Config { return config },
-		openStore:          func() (*store.Store, func(), error) { return f.Store, func() {}, nil },
-		lookupEnv:          func(string) (string, bool) { return strings.Repeat("z", 32), true },
-		isDaemonSubprocess: func() bool { return true },
+		config:    func() personenrichment.Config { return config },
+		openStore: func() (*store.Store, func(), error) { return f.Store, func() {}, nil },
+		lookupEnv: func(string) (string, bool) { return strings.Repeat("z", 32), true },
+		inDaemon:  func() bool { return true },
 	}
 	stdout, stderr, err := executePersonEnrichmentCommand(t, deps, "",
 		"suppress", "--provider-namespace", namespace,
@@ -745,9 +745,9 @@ func testPersonEnrichmentCommandDeps(
 		t.Setenv("TEST_SUPPRESSION_KEY", strings.Repeat("s", 32))
 	}
 	deps := Runtime{
-		Config:             func(context.Context) *config.Config { return cfg },
-		OpenStore:          func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil },
-		IsDaemonSubprocess: func() bool { return true },
+		Config:    func(context.Context) *config.Config { return cfg },
+		OpenStore: func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil },
+		InDaemon:  func(context.Context) bool { return true },
 	}.dependencies(t.Context())
 	return deps
 }
@@ -944,7 +944,7 @@ func TestPersonEnrichmentManualRunDailyLimit(t *testing.T) {
 
 func TestPersonEnrichmentHistoryRejectsInvalidFiltersBeforeProxy(t *testing.T) {
 	for _, flag := range []string{"--person=0", "--person=-1", "--limit=0", "--limit=201"} {
-		deps := personEnrichmentCommandDeps{isDaemonSubprocess: func() bool { return false }, proxyCommand: func(*cobra.Command, []string, map[string]string) error {
+		deps := personEnrichmentCommandDeps{inDaemon: func() bool { return false }, proxyCommand: func(*cobra.Command, []string, map[string]string) error {
 			require.FailNow(t, "unexpected proxy")
 			return nil
 		}}

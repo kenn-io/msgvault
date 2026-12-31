@@ -159,14 +159,19 @@ func TestSourceSyncUsesSavedSettingsAndRunningArchive(t *testing.T) {
 
 func TestSourceRequestKeepsRunningVectorIndex(t *testing.T) {
 	cfg := sourceTestConfig(t)
+	cfg.Vector = semanticPersonProviderTestConfig()
 	saved := *cfg
 	saved.Vector.DBPath = filepath.Join(t.TempDir(), "vectors.db")
+	saved.Vector.Embeddings.Model = "replacement-model"
 	require.NoError(t, saved.Save())
 	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
-	cmd := newSourceCommand([]string{"source", "feeds", "list"})
-	cmd.SetContext(t.Context())
-	require.NoError(t, adapter.prepareSourceRequest(cmd, api.CLIRunRequest{}))
-	assert.Equal(t, cfg.Vector.DBPath, sourceRequestFrom(cmd).cfg.Vector.DBPath)
+	for _, args := range [][]string{{"source", "feeds", "list"}, {"embeddings", "activate"}} {
+		cmd, _, err := newSourceCommand(args).Find(args[1:])
+		require.NoError(t, err)
+		cmd.SetContext(t.Context())
+		require.NoError(t, adapter.prepareSourceRequest(cmd, api.CLIRunRequest{Args: args}))
+		assert.Equal(t, cfg.Vector, sourceRequestFrom(cmd).cfg.Vector, args)
+	}
 }
 
 func TestSourceCommandsNeedNoConfigFile(t *testing.T) {
@@ -643,7 +648,11 @@ func TestSourceRegistrationInterruptedBeforeSave(t *testing.T) {
 			return nil
 		})
 		require.True(t, connected)
-		require.Error(t, err)
+		if failOutput {
+			require.ErrorIs(t, err, failure)
+		} else {
+			require.EqualError(t, err, cliSubprocessExitSentinel)
+		}
 		sources, err := a.store.ListSourcesContext(t.Context(), sourceTypeIMAP)
 		require.NoError(t, err)
 		assert.Empty(t, sources)

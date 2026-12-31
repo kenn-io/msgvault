@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -86,19 +87,14 @@ func TestRunEmbeddingsRetire_PG_DeletesEmbeddings(t *testing.T) {
 	require.Equal(3, countEmbeddingRowsPG(t, db, gen), "precondition: vectors present before retire")
 
 	savedCfg := cfg
-	savedYes, savedForce := embeddingsRetireYes, embeddingsRetireForceActive
-	defer func() {
-		cfg = savedCfg
-		embeddingsRetireYes, embeddingsRetireForceActive = savedYes, savedForce
-	}()
+	defer func() { cfg = savedCfg }()
 	cfg = &config.Config{}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	cfg.Data.DatabaseURL = dsn
+	testCtx := embeddingTestContext(t, cfg)
 	cfg.Vector.Embeddings.Dimension = 4
-	embeddingsRetireYes = true
-	embeddingsRetireForceActive = true
-
-	cmd := &cobra.Command{}
+	cmd := newEmbeddingsRetireCmd()
+	require.NoError(cmd.Flags().Set("yes", "true"))
+	require.NoError(cmd.Flags().Set("force-active", "true"))
 	cmd.SetContext(testCtx)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
@@ -137,20 +133,15 @@ func TestRunEmbeddingsActivate_PG_AutoRetireDeletesPrevious(t *testing.T) {
 	genB := seedGenWithEmbeddingsPG(t, pgb, dsn, 3, 4)
 
 	savedCfg := cfg
-	savedYes, savedForce := embeddingsActivateYes, embeddingsActivateForce
-	defer func() {
-		cfg = savedCfg
-		embeddingsActivateYes, embeddingsActivateForce = savedYes, savedForce
-	}()
+	defer func() { cfg = savedCfg }()
 	cfg = &config.Config{}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	cfg.Data.DatabaseURL = dsn
+	testCtx := embeddingTestContext(t, cfg)
 	cfg.Vector.Embeddings.Dimension = 4
 	cfg.Vector.Embeddings.Model = "test-model"
-	embeddingsActivateYes = true
-	embeddingsActivateForce = true // skip fingerprint/seeded gating in the run func
-
-	cmd := &cobra.Command{}
+	cmd := newEmbeddingsActivateCmd()
+	require.NoError(cmd.Flags().Set("yes", "true"))
+	require.NoError(cmd.Flags().Set("force", "true"))
 	cmd.SetContext(testCtx)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
@@ -183,8 +174,7 @@ func openEmbedManagePGDB(t *testing.T) (*pgvector.Backend, func(string) string, 
 	require.NoError(t, err, "store.Open")
 	t.Cleanup(func() { _ = st.Close() })
 
-	// Mirror production: the CLI embeddings commands (runEmbed,
-	// runEmbeddingsRetire/Activate/List) all run store.InitSchema BEFORE
+	// The daemon initializes the main archive before
 	// opening the pgvector backend. InitSchema creates the full messages table
 	// (with embed_gen) and applied_migrations, so the backend's open-time reset/
 	// backfill have the columns they touch. A minimal hand-rolled messages
@@ -309,8 +299,8 @@ func TestOpenEmbeddingsMetadataDB_PG(t *testing.T) {
 	savedCfg := cfg
 	defer func() { cfg = savedCfg }()
 	cfg = &config.Config{}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	cfg.Data.DatabaseURL = dsn
+	testCtx := embeddingTestContext(t, cfg)
 
 	mdb, rebind, closeDB, err := openEmbeddingsMetadataDB(testCtx)
 	require.NoError(
@@ -347,8 +337,8 @@ func TestOpenEmbeddingsMetadataDB_PG_FriendlyErrorWhenUnmigrated(t *testing.T) {
 	savedCfg := cfg
 	defer func() { cfg = savedCfg }()
 	cfg = &config.Config{}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	cfg.Data.DatabaseURL = dsn
+	testCtx := embeddingTestContext(t, cfg)
 
 	_, _, closeDB, err := openEmbeddingsMetadataDB(testCtx)
 	if closeDB != nil {
@@ -409,7 +399,7 @@ func TestEmbeddingsListUsesQueryOnlyPostgresHandles(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DatabaseURL = dsn
 	cfg.Vector.Embeddings.Dimension = 4
-	ctx = testInvocationContext(ctx, cfg, invocationOptions{})
+	ctx = embeddingTestContext(t, cfg)
 	metadata, _, closeMetadata, err := openEmbeddingsMetadataDBWithMode(ctx, true)
 	require.NoError(err)
 	defer closeMetadata()
@@ -431,4 +421,31 @@ func TestEmbeddingsListUsesQueryOnlyPostgresHandles(t *testing.T) {
 	cmd.SetOut(&output)
 	require.NoError(runEmbeddingsList(cmd, nil))
 	assert.Contains(output.String(), "example-model")
+}
+
+func TestDaemonEmbeddingsListRetryAfterPanic(t *testing.T) {
+	pgb, _, dsn := openEmbedManagePGDB(t)
+	_, err := pgb.CreateGeneration(t.Context(), "example-model", 4, "example-fingerprint")
+	require.NoError(t, err)
+	cfg := sourceTestConfig(t)
+	cfg.Data.DatabaseURL = dsn
+	cfg.Vector.Embeddings.Dimension = 4
+	st, err := store.OpenContext(t.Context(), dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	a := &storeAPIAdapter{store: st, config: cfg}
+	args := []string{"embeddings", "list"}
+	started := false
+	err = a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(e api.CLIRunEvent) error {
+		if !started && strings.Contains(e.Data, "example-model") {
+			started = true
+			panic("output interrupted during embedding listing")
+		}
+		return nil
+	})
+	require.True(t, started)
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	out, stderr, err := runDaemonSource(t.Context(), t, a, args...)
+	require.NoError(t, err, stderr)
+	assert.Contains(t, out, "example-model")
 }

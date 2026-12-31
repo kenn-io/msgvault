@@ -40,24 +40,25 @@ func (f personEnrichmentManualWorkerFunc) RunOnce(ctx context.Context, runID int
 type bindCommand func(context.Context) personEnrichmentCommandDeps
 
 type personEnrichmentCommandDeps struct {
-	lookupProvider     personenrichment.ProviderCredentialLookup
-	config             func() personenrichment.Config
-	openStore          func() (*store.Store, func(), error)
-	lookupEnv          personenrichment.CredentialLookup
-	proxyLookupEnv     personenrichment.CredentialLookup
-	isDaemonSubprocess func() bool
-	proxyCommand       func(*cobra.Command, []string, map[string]string) error
-	proxyDigest        func(*cobra.Command, []string) error
-	newManualWorker    func(*store.Store, manualEnrichmentWorker) (enrichmentjob.Worker, error)
-	clock              func() time.Time
+	lookupProvider  personenrichment.ProviderCredentialLookup
+	config          func() personenrichment.Config
+	openStore       func() (*store.Store, func(), error)
+	lookupEnv       personenrichment.CredentialLookup
+	proxyLookupEnv  personenrichment.CredentialLookup
+	inDaemon        func() bool
+	proxyCommand    func(*cobra.Command, []string, map[string]string) error
+	proxyDigest     func(*cobra.Command, []string) error
+	newManualWorker func(*store.Store, manualEnrichmentWorker) (enrichmentjob.Worker, error)
+	clock           func() time.Time
 }
 
 // Runtime connects the commands to the current invocation and daemon.
 type Runtime struct {
-	Config             func(context.Context) *config.Config
-	OpenStore          func(context.Context) (*store.Store, func(), error)
-	IsDaemonSubprocess func() bool
-	ProxyCommand       func(*cobra.Command, []string, map[string]string) error
+	Config       func(context.Context) *config.Config
+	OpenStore    func(context.Context) (*store.Store, func(), error)
+	InDaemon     func(context.Context) bool
+	LookupEnv    func(context.Context) personenrichment.CredentialLookup
+	ProxyCommand func(*cobra.Command, []string, map[string]string) error
 	// ProxyDigest sends only the precomputed digest arguments, bypassing the original flags.
 	ProxyDigest func(*cobra.Command, []string) error
 }
@@ -69,6 +70,11 @@ func NewCommand(runtime Runtime) *cobra.Command {
 
 func (r Runtime) dependencies(ctx context.Context) personEnrichmentCommandDeps {
 	cfg := r.Config(ctx)
+	lookup := personenrichment.CredentialLookup(os.LookupEnv)
+	if r.LookupEnv != nil {
+		lookup = r.LookupEnv(ctx)
+	}
+	credentials := enrichmentjob.CredentialsForRequest(cfg, lookup)
 	return personEnrichmentCommandDeps{
 		config: func() personenrichment.Config {
 			if cfg == nil {
@@ -76,15 +82,15 @@ func (r Runtime) dependencies(ctx context.Context) personEnrichmentCommandDeps {
 			}
 			return cfg.People.Enrichment
 		},
-		openStore:          func() (*store.Store, func(), error) { return r.OpenStore(ctx) },
-		lookupProvider:     enrichmentjob.ProviderLookup(cfg),
-		lookupEnv:          enrichmentjob.EnvironmentLookup(cfg),
-		proxyLookupEnv:     os.LookupEnv,
-		isDaemonSubprocess: r.IsDaemonSubprocess,
-		proxyCommand:       r.ProxyCommand,
-		proxyDigest:        r.ProxyDigest,
-		newManualWorker:    newPersonEnrichmentCLIWorker,
-		clock:              time.Now,
+		openStore:       func() (*store.Store, func(), error) { return r.OpenStore(ctx) },
+		lookupProvider:  credentials.Provider,
+		lookupEnv:       credentials.Suppression,
+		proxyLookupEnv:  os.LookupEnv,
+		inDaemon:        func() bool { return r.InDaemon(ctx) },
+		proxyCommand:    r.ProxyCommand,
+		proxyDigest:     r.ProxyDigest,
+		newManualWorker: newPersonEnrichmentCLIWorker,
+		clock:           time.Now,
 	}
 }
 
@@ -137,7 +143,7 @@ type personEnrichmentStatusOutput struct {
 func forwardPersonEnrichment(bind bindCommand) func(*cobra.Command, []string) (bool, error) {
 	return func(command *cobra.Command, args []string) (bool, error) {
 		deps := bind(command.Context())
-		if deps.isDaemonSubprocess() {
+		if deps.inDaemon() {
 			return false, nil
 		}
 		return true, deps.proxyCommand(command, args, nil)
@@ -349,7 +355,7 @@ func newPersonEnrichmentRunCommand(bind bindCommand) *cobra.Command {
 		if !config.Enabled {
 			return false, errors.New("person enrichment is disabled")
 		}
-		if deps.isDaemonSubprocess() {
+		if deps.inDaemon() {
 			return false, nil
 		}
 		provider, ok := personEnrichmentProviderConfig(config, providerName)
@@ -494,7 +500,7 @@ func newPersonEnrichmentSuppressCommand(bind bindCommand) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !deps.isDaemonSubprocess() {
+			if !deps.inDaemon() {
 				if personMode {
 					return proxyPersonEnrichmentCommandWithEnv(command, nil, deps,
 						deps.config().SuppressionKeyEnv)
