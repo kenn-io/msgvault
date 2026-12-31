@@ -529,7 +529,7 @@ jobs:
         if: env.PID_NAMESPACE_TESTS != ''
         env:
           # renovate: datasource=docker
-          UBUNTU_IMAGE: ubuntu:24.04
+          UBUNTU_IMAGE: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
         run: |
           mkdir -p dist/pidns
           go test -c -tags "fts5 sqlite_vec" -o dist/pidns/cmd.test ./cmd/msgvault/cmd
