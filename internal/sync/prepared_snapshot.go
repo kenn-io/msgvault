@@ -63,18 +63,24 @@ func buildPreparedSnapshot(
 		}
 	}
 
+	snapshot := prepared.snapshot(&message, participantMap)
+	snapshot.Conversation = &store.ConversationPersistData{
+		SourceConversationID: prepared.threadID,
+		ConversationType:     prepared.conversationType,
+		Title:                prepared.conversationTitle,
+	}
+	snapshot.MIMEAttachmentReplacement = &attachmentWrites
+	return snapshot
+}
+
+func (prepared *messageData) snapshot(message *store.Message, participantMap map[string]int64) *store.MessagePersistData {
 	from := buildRecipientSet("from", prepared.from, participantMap)
 	if prepared.relayType != "" {
 		from = store.RelayedFromRecipient(prepared.from[0], message.SenderID.Int64)
 	}
 	return &store.MessagePersistData{
-		Message:  &message,
+		Message:  message,
 		Metadata: prepared.metadata,
-		Conversation: &store.ConversationPersistData{
-			SourceConversationID: prepared.threadID,
-			ConversationType:     prepared.conversationType,
-			Title:                prepared.conversationTitle,
-		},
 		BodyText: sql.NullString{
 			String: prepared.bodyText, Valid: prepared.bodyText != "",
 		},
@@ -88,7 +94,6 @@ func buildPreparedSnapshot(
 			buildRecipientSet("cc", prepared.cc, participantMap),
 			buildRecipientSet("bcc", prepared.bcc, participantMap),
 		},
-		MIMEAttachmentReplacement: &attachmentWrites,
 		FTS: &store.FTSDoc{
 			Subject:  message.Subject.String,
 			Body:     prepared.bodyText,

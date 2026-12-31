@@ -136,7 +136,8 @@ type Syncer struct {
 	failedRelocationGuards *failedRelocationGuards
 
 	// Cache only raw fingerprints for this run. Membership and source IDs can change after moves.
-	imapRawHashes map[int64]imapRawHash
+	imapRawHashes  map[int64]imapRawHash
+	imapBatchBytes int
 
 	// Required label observations must complete before advancing the page.
 	requireLabelRefresh bool
@@ -1096,7 +1097,62 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 			return 1
 		})
-		groups := rawMessageGroups{syncer: s, messageIDs: fetchIDs, validationIDs: inconclusiveRefreshes}
+		record := func(sourceMessageID string, raw []byte, updated bool, err error) error {
+			if err != nil {
+				if errors.Is(err, errDeferredIMAPIdentity) || errors.Is(err, errDuplicateRFC822) {
+					if updated {
+						result.updated++
+					} else {
+						result.skipped++
+					}
+					if errors.Is(err, errDuplicateRFC822) {
+						result.acknowledged = append(result.acknowledged, sourceMessageID)
+					}
+					return nil
+				}
+				s.logger.Warn("failed to ingest message", "id", sourceMessageID, "error", err)
+			}
+			_, acquired, recErr := s.recordIngestOutcome(syncID, sourceMessageID, err, checkpoint)
+			if recErr != nil || !acquired || (err != nil && s.opts.SourceType != "" && s.opts.SourceType != sourceTypeGmail) {
+				return recErr
+			}
+
+			result.added++
+			// Committed messages survive a retry even when the page cursor cannot advance.
+			checkpoint.MessagesAdded++
+			result.acknowledged = append(result.acknowledged, sourceMessageID)
+			summary.BytesDownloaded += int64(len(raw))
+			return nil
+		}
+
+		var batch []*store.MessagePersistData
+		var batchBytes int
+		flush := func() error {
+			if len(batch) == 0 {
+				return nil
+			}
+			ids, err := s.store.PersistMessagesContext(ctx, batch)
+			if err != nil && ctx.Err() == nil {
+				s.logger.Warn("failed to save IMAP group, retrying messages individually", "count", len(batch), "error", err)
+			}
+			for i, snapshot := range batch {
+				var saveErr error
+				if err == nil {
+					// Count the entire commit even if cancellation raced with it.
+					s.rememberIMAPRaw(ids[i], snapshot.RawMIME)
+				} else if ctx.Err() != nil {
+					return ctx.Err()
+				} else {
+					saveErr = s.retryIMAPMessage(ctx, snapshot)
+				}
+				if err := record(snapshot.Message.SourceMessageID, snapshot.RawMIME, false, saveErr); err != nil {
+					return err
+				}
+			}
+			batch, batchBytes = nil, 0
+			return nil
+		}
+		groups := rawMessageGroups{syncer: s, messageIDs: fetchIDs, validationIDs: inconclusiveRefreshes, afterGroup: flush}
 		for i, fetch := range groups.all(ctx) {
 			// A canceled page will be retried. Don't write a failure for
 			// every message still buffered or waiting to be fetched.
@@ -1292,6 +1348,34 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 
 			threadID := threadIDs[sourceMessageID]
+			// Remote image downloads must follow each commit because IMAP won't retry them.
+			if s.opts.SourceType == sourceTypeIMAP && s.opts.RemoteImages == nil {
+				data, err := s.prepareMessage(sourceID, raw, threadID, false)
+				var updated bool
+				if err == nil {
+					// Deduplication only sees committed copies of this Message-ID.
+					id := data.message.RFC822MessageID
+					if batchBytes+len(raw.Raw) > cmp.Or(s.imapBatchBytes, store.MailBatchBytes) || id.Valid && slices.ContainsFunc(batch, func(p *store.MessagePersistData) bool {
+						return p.Message.RFC822MessageID == id
+					}) {
+						if err := flush(); err != nil {
+							return nil, err
+						}
+					}
+					updated, err = s.resolveNewMessage(ctx, data, raw, threadID, labelMap)
+				}
+				if err != nil {
+					if err := record(sourceMessageID, raw.Raw, updated, err); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				snapshot := data.resolvedSnapshot(labelMap)
+				snapshot.MIMEAttachmentReplacement = s.saveIMAPAttachments(data)
+				batch = append(batch, snapshot)
+				batchBytes += len(raw.Raw)
+				continue
+			}
 			updated, err := s.ingestMessage(
 				ctx, sourceID, raw, threadID, labelMap)
 			_, committed := errors.AsType[*committedMessageError](err)
@@ -1302,41 +1386,14 @@ func (s *Syncer) processBatchWithArchivedRows(
 					}
 				}
 			}
-			if err != nil {
-				if errors.Is(err, errDeferredIMAPIdentity) {
-					if updated {
-						result.updated++
-					} else {
-						result.skipped++
-					}
-					continue
-				}
-				if errors.Is(err, errDuplicateRFC822) {
-					if updated {
-						result.updated++
-					} else {
-						result.skipped++
-					}
-					result.acknowledged = append(result.acknowledged, sourceMessageID)
-					continue
-				}
-				s.logger.Warn("failed to ingest message", "id", raw.ID, "error", err)
+			if err := record(sourceMessageID, raw.Raw, updated, err); err != nil {
+				return nil, err
 			}
-			_, acquired, recErr := s.recordIngestOutcome(syncID, sourceMessageID, err, checkpoint)
-			if recErr != nil {
-				return nil, recErr
-			}
-			if !acquired || (err != nil && s.opts.SourceType != "" && s.opts.SourceType != sourceTypeGmail) {
-				continue
-			}
-
-			result.added++
-			// Committed messages survive a retry even when the page cursor cannot advance.
-			checkpoint.MessagesAdded++
-			result.acknowledged = append(result.acknowledged, sourceMessageID)
-			summary.BytesDownloaded += int64(len(raw.Raw))
 		}
 		if groups.err != nil {
+			if len(groups.missing) == 0 {
+				return nil, groups.err
+			}
 			if ctx.Err() == nil {
 				s.recordMissingGroups(syncID, &groups, checkpoint)
 			}
@@ -2264,38 +2321,17 @@ func (s *Syncer) isGmailChat(labelIDs []string) bool {
 	return slices.Contains(labelIDs, labelIDChat)
 }
 
+func (data *messageData) resolvedSnapshot(labelMap map[string]int64) *store.MessagePersistData {
+	snapshot := data.snapshot(data.message, data.participantMap)
+	snapshot.LabelIDs = labelIDsFor(data.gmailLabelIDs, labelMap)
+	return snapshot
+}
+
 // persistMessage stores a parsed message and all related data, returning
 // the internal message ID to callers. No vector-search enqueue happens
 // here: persisted rows leave embed_gen NULL (column default) and the
 // scan-and-fill worker discovers them later.
 func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap map[string]int64) (int64, error) {
-	// Map Gmail label IDs to internal IDs
-	var labelIDs []int64
-	for _, gmailLabelID := range data.gmailLabelIDs {
-		if internalID, ok := labelMap[gmailLabelID]; ok {
-			labelIDs = append(labelIDs, internalID)
-		}
-	}
-
-	// Build recipient sets
-	recipients := []struct {
-		typ   string
-		addrs []mime.Address
-	}{
-		{"from", data.from},
-		{"to", data.to},
-		{"cc", data.cc},
-		{"bcc", data.bcc},
-	}
-	var recipientSets []store.RecipientSet
-	for _, r := range recipients {
-		rs := buildRecipientSet(r.typ, r.addrs, data.participantMap)
-		recipientSets = append(recipientSets, rs)
-	}
-	if data.relayType != "" {
-		recipientSets[0] = store.RelayedFromRecipient(data.from[0], data.message.SenderID.Int64)
-	}
-
 	// Retain the original even if later file publication fails. A pending
 	// acquisition is settled only after its required files have been stored.
 	resolution := s.acquisitionResolution(data.message.SourceMessageID)
@@ -2312,23 +2348,9 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 			Phase: syncItemPhaseIngest, Status: store.SyncRunItemStatusError, ErrorKind: materializationKind(work), ErrorMessage: store.SyncRunItemFilesPendingMessage}
 	}
 	// Publish the search document with RAW before interruptible file I/O.
-	messageID, err := s.store.PersistMessageContext(ctx, &store.MessagePersistData{
-		Message:     data.message,
-		Metadata:    data.metadata,
-		BodyText:    sql.NullString{String: data.bodyText, Valid: data.bodyText != ""},
-		BodyHTML:    sql.NullString{String: data.bodyHTML, Valid: data.bodyHTML != ""},
-		RawMIME:     data.rawMIME,
-		Recipients:  recipientSets,
-		LabelIDs:    labelIDs,
-		SyncRunItem: resolution,
-		FTS: &store.FTSDoc{
-			Subject:  data.message.Subject.String,
-			Body:     data.bodyText,
-			FromAddr: joinEmails(data.from),
-			ToAddrs:  joinEmails(data.to),
-			CcAddrs:  joinEmails(data.cc),
-		},
-	})
+	snapshot := data.resolvedSnapshot(labelMap)
+	snapshot.SyncRunItem = resolution
+	messageID, err := s.store.PersistMessageContext(ctx, snapshot)
 	if err != nil {
 		return 0, err
 	}
@@ -2356,23 +2378,16 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 	if work&materializeMIME != 0 && s.opts.AttachmentsDir == "" {
 		attachmentErr = errors.Join(attachmentErr, errors.New("set an attachments directory to finish saving files"))
 	}
-	if materialize {
+	if materialize && s.opts.SourceType == sourceTypeIMAP {
+		s.recordIMAPAttachments(postCommit, messageID, s.saveIMAPAttachments(data))
+	} else if materialize {
 		for _, att := range data.attachments {
 			if err := s.storeAttachment(postCommit, messageID, &att); err != nil {
-				if s.opts.SourceType == sourceTypeIMAP {
-					s.logger.Warn("failed to store attachment", "message", messageID, "attachment", att.Filename, "error", err)
-					continue
-				}
 				attachmentErr = errors.Join(attachmentErr, fmt.Errorf("store attachment %q: %w", att.Filename, err))
 			}
 		}
-
 		if attachmentErr == nil && !mimeIncomplete {
 			attachmentErr = s.store.RecomputeMessageAttachmentStatsContext(postCommit, messageID)
-			if attachmentErr != nil && s.opts.SourceType == sourceTypeIMAP {
-				s.logger.Warn("failed to recompute attachment stats", "message", messageID, "error", attachmentErr)
-				attachmentErr = nil
-			}
 		}
 	}
 	if attachmentErr == nil && (s.opts.SourceType == "" || s.opts.SourceType == sourceTypeGmail) && (work&materializeMIME != 0 || !data.mimeIncomplete) {
@@ -2523,6 +2538,16 @@ func (s *Syncer) ingestMessage(
 		return false, err
 	}
 
+	updated, err := s.resolveNewMessage(ctx, data, raw, threadID, labelMap)
+	if err != nil {
+		return updated, err
+	}
+	_, err = s.persistMessage(ctx, data, labelMap)
+	return false, err
+}
+
+func (s *Syncer) resolveNewMessage(ctx context.Context, data *messageData, raw *gmail.RawMessage, threadID string, labelMap map[string]int64) (bool, error) {
+	sourceID := data.message.SourceID
 	// For IMAP sources, check if a message with the same RFC822
 	// Message-ID already exists under a different composite ID.
 	// This handles messages that moved between mailboxes across
@@ -2708,11 +2733,7 @@ func (s *Syncer) ingestMessage(
 		}
 	}
 
-	data, err = s.resolvePreparedMessage(ctx, data)
-	if err != nil {
-		return false, err
-	}
-	_, err = s.persistMessage(ctx, data, labelMap)
+	_, err := s.resolvePreparedMessage(ctx, data)
 	return false, err
 }
 
@@ -2879,6 +2900,52 @@ func mimeAttachmentWrite(att *mime.Attachment, storagePath string) store.Attachm
 		RoleSource:    roleSource,
 		SourcePartKey: att.PartKey,
 		ContentID:     att.ContentID,
+	}
+}
+
+// Retry the prepared email without publishing its files a second time. A
+// rejected attachment row must not keep the original email out of the archive.
+func (s *Syncer) retryIMAPMessage(ctx context.Context, snapshot *store.MessagePersistData) error {
+	writes := snapshot.MIMEAttachmentReplacement
+	snapshot.MIMEAttachmentReplacement = nil
+	id, err := s.store.PersistMessageContext(ctx, snapshot)
+	if err != nil {
+		return err
+	}
+	s.rememberIMAPRaw(id, snapshot.RawMIME)
+	// Finish recording local files even if cancellation raced with the commit.
+	s.recordIMAPAttachments(context.WithoutCancel(ctx), id, writes)
+	return nil
+}
+
+func (s *Syncer) saveIMAPAttachments(data *messageData) *[]store.AttachmentWrite {
+	if s.opts.AttachmentsDir == "" || len(data.attachments) == 0 {
+		return nil
+	}
+	var writes []store.AttachmentWrite
+	for i := range data.attachments {
+		att := &data.attachments[i]
+		write, err := StoreMIMEAttachment(s.opts.AttachmentsDir, att)
+		if err != nil {
+			s.logger.Warn("failed to store attachment", "message", data.message.SourceMessageID, "attachment", att.Filename, "error", err)
+		} else if write.StoragePath != "" {
+			writes = append(writes, write)
+		}
+	}
+	return &writes
+}
+
+func (s *Syncer) recordIMAPAttachments(ctx context.Context, messageID int64, writes *[]store.AttachmentWrite) {
+	if writes == nil {
+		return
+	}
+	for _, write := range *writes {
+		if err := s.store.UpsertAttachmentRecord(ctx, messageID, write); err != nil {
+			s.logger.Warn("failed to store attachment", "message", messageID, "attachment", write.Filename, "error", err)
+		}
+	}
+	if err := s.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
+		s.logger.Warn("failed to recompute attachment stats", "message", messageID, "error", err)
 	}
 }
 

@@ -572,7 +572,7 @@ func prepareAttachment(attachmentsDir string, att *mime.Attachment, includeEmpty
 
 const (
 	mailBatchSize  = 50
-	mailBatchBytes = 32 << 20
+	mailBatchBytes = store.MailBatchBytes
 )
 
 // prepareMailSnapshot stages the files and includes all local completion

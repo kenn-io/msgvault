@@ -6776,7 +6776,7 @@ func scanMessage(day string) []byte {
 func assertScan(t *testing.T, db *store.Store, key, day string) {
 	t.Helper()
 	var id int64
-	require.NoError(t, db.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = ?", key).Scan(&id))
+	require.NoError(t, db.DB().QueryRowContext(t.Context(), db.Rebind("SELECT id FROM messages WHERE source_message_id = ?"), key).Scan(&id))
 	raw, err := db.GetMessageRawContext(t.Context(), id)
 	require.NoError(t, err)
 	assert.Equal(t, scanMessage(day), raw)
@@ -6787,17 +6787,26 @@ func TestIMAPReusedMessageID(t *testing.T) {
 	for folder, attrs := range map[string][]imapv2.MailboxAttr{"INBOX": nil, "All Mail": {imapv2.MailboxAttrAll}} {
 		t.Run(folder, func(t *testing.T) {
 			t.Parallel()
-			env := newTestEnv(t)
+			env := &TestEnv{Store: testutil.NewTestStore(t), Context: t.Context()}
 			opts := DefaultOptions()
 			opts.SourceType = sourceTypeIMAP
 			addr, user := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 0, folder: 0}, map[string][]imapv2.MailboxAttr{folder: attrs})
-			for _, day := range []string{"Monday", "Tuesday"} {
+			for _, day := range []string{"Monday", "Tuesday", "Tuesday"} {
 				testutil.AppendIMAPRawMessage(t, user, folder, scanMessage(day))
 			}
 			env.Syncer = New(newSyncTestIMAPClient(t, addr), env.Store, opts)
 			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(2))})
 			assertScan(t, env.Store, folder+"|1", "Monday")
-			assertScan(t, env.Store, folder+"|2", "Tuesday")
+			// Either identical Tuesday copy can be the one the server lists first.
+			keys := []string{folder + "|2", folder + "|3"}
+			source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+			require.NoError(t, err)
+			stored, err := env.Store.MessageExistsBatchContext(t.Context(), source.ID, keys)
+			require.NoError(t, err)
+			require.Len(t, stored, 1)
+			for key := range stored {
+				assertScan(t, env.Store, key, "Tuesday")
+			}
 			testutil.AppendIMAPRawMessage(t, user, folder, scanMessage("Tuesday"))
 			env.Syncer = New(newSyncTestIMAPClient(t, addr, imapclient.WithForceFullEnumeration()), env.Store, opts)
 			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(0))})

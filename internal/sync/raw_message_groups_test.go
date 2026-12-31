@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	imapv2 "github.com/emersion/go-imap/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -32,19 +37,32 @@ type groupRecorder struct {
 var errGroupFetch = errors.New("synthetic fetch failure")
 
 func (g *groupRecorder) GetMessagesRawBatchWithErrors(ctx context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
-	stored, err := g.store.CountMessagesForSource(g.sourceID)
-	if err != nil {
+	if err := g.record(len(ids)); err != nil {
 		return nil, err
-	}
-	g.sizes, g.stored = append(g.sizes, len(ids)), append(g.stored, stored)
-	if len(g.sizes) == g.failAt {
-		return nil, errGroupFetch
 	}
 	return g.MockAPI.GetMessagesRawBatchWithErrors(ctx, ids)
 }
 
+func (g *groupRecorder) record(size int) error {
+	stored, err := g.store.CountMessagesForSource(g.sourceID)
+	if err != nil {
+		return err
+	}
+	g.sizes, g.stored = append(g.sizes, size), append(g.stored, stored)
+	if len(g.sizes) == g.failAt {
+		return errGroupFetch
+	}
+	return nil
+}
+
 func TestSyncStoresMessagesBeforeItFetchesMore(t *testing.T) {
 	const total = 2*maxHeldMessages + 10
+	t.Run("IMAP", func(t *testing.T) {
+		st, client, opts := imapGroup(t, total, false)
+		_, err := New(client, st, opts).Full(t.Context(), testEmail)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{0, maxHeldMessages, 2 * maxHeldMessages}, client.recorder.stored)
+	})
 	for _, incremental := range []bool{false, true} {
 		for _, failAt := range []int{0, 2} {
 			t.Run(fmt.Sprintf("incremental %t, failure %d", incremental, failAt), func(t *testing.T) {
@@ -182,4 +200,192 @@ func TestIMAPRelocationFetchesMessagesInGroups(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, total, inFolder(to))
 	assert.EqualValues(t, total, summary.MessagesUpdated)
+}
+
+type imapGroupRecorder struct {
+	*immediateLabelIMAPClient
+
+	recorder groupRecorder
+}
+
+func (g *imapGroupRecorder) GetMessagesRawBatchWithErrors(ctx context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
+	if err := g.recorder.record(len(ids)); err != nil {
+		return nil, err
+	}
+	return g.immediateLabelIMAPClient.GetMessagesRawBatchWithErrors(ctx, ids)
+}
+
+func imapGroup(t *testing.T, total int, withAttachment bool) (*store.Store, *imapGroupRecorder, *Options) {
+	t.Helper()
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(sourceTypeIMAP, testEmail)
+	require.NoError(t, err)
+	addr, user := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 0}, nil)
+	for i := range total {
+		msg := testemail.NewMessage().Subject("batchneedle").Header("Message-ID", fmt.Sprintf("<group-%d@example.test>", i)).Body("text").CRLF()
+		if withAttachment && i == 0 {
+			msg.WithAttachment("report.bin", "application/octet-stream", []byte("report"))
+		}
+		testutil.AppendIMAPRawMessage(t, user, "INBOX", msg.Bytes())
+	}
+	opts := DefaultOptions()
+	opts.SourceType, opts.AttachmentsDir = sourceTypeIMAP, t.TempDir()
+	return st, &imapGroupRecorder{newSyncTestIMAPClient(t, addr), groupRecorder{store: st, sourceID: source.ID}}, opts
+}
+
+func TestIMAPCancelAfterGroupCommit(t *testing.T) {
+	st, client, opts := imapGroup(t, maxHeldMessages, true)
+	count := func(query string) (n int) {
+		t.Helper()
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&n))
+		return n
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled := testutil.CancelAfterCommit(t, cancel, func() bool { return count("SELECT COUNT(*) FROM messages") > 0 })
+	_, err := New(client, st, opts).Full(ctx, testEmail)
+	require.True(t, canceled())
+	require.ErrorIs(t, err, context.Canceled)
+	run, err := st.GetLatestSync(client.recorder.sourceID)
+	require.NoError(t, err)
+	require.EqualValues(t, maxHeldMessages, run.MessagesAdded)
+	assert.Equal(t, 1, count("SELECT COUNT(*) FROM attachments a JOIN messages m ON a.message_id = m.id WHERE a.filename = 'report.bin' AND m.has_attachments AND m.attachment_count = 1"))
+	search := "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'batchneedle'"
+	if st.IsPostgreSQL() {
+		search = "SELECT COUNT(*) FROM messages WHERE search_fts @@ to_tsquery('simple', 'batchneedle')"
+	}
+	assert.Equal(t, maxHeldMessages, count(search))
+	client.recorder.sizes = nil
+	_, err = New(client, st, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assert.Empty(t, client.recorder.sizes)
+}
+
+func TestIMAPRetryFailedGroup(t *testing.T) {
+	st, client, opts := imapGroup(t, maxHeldMessages, true)
+	exec := func(query string) {
+		t.Helper()
+		_, err := st.DB().ExecContext(t.Context(), query)
+		require.NoError(t, err)
+	}
+	drop := "DROP TRIGGER reject_mail"
+	if st.IsPostgreSQL() {
+		exec("CREATE FUNCTION reject_mail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'rejected'; END $$")
+		exec("CREATE TRIGGER reject_mail BEFORE INSERT ON messages FOR EACH ROW WHEN (NEW.source_message_id = 'INBOX|12') EXECUTE FUNCTION reject_mail()")
+		drop += " ON messages"
+	} else {
+		exec("CREATE TRIGGER reject_mail BEFORE INSERT ON messages WHEN NEW.source_message_id = 'INBOX|12' BEGIN SELECT RAISE(ABORT, 'rejected'); END")
+	}
+	opts.AttachmentsDir = filepath.Join(t.TempDir(), "blocked")
+	require.NoError(t, os.WriteFile(opts.AttachmentsDir, nil, 0600))
+	logs := newSyncLogCapture(nil)
+	first, err := New(client, st, opts).WithLogger(logs.logger()).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(logs.String(), "attachment=report.bin"))
+	assert.Contains(t, logs.String(), "retrying messages individually")
+	assert.Contains(t, logs.String(), "rejected")
+	assertSummary(t, first, WantSummary{Added: new(int64(maxHeldMessages - 1)), Errors: new(int64(1))})
+	run, err := st.GetLatestSync(client.recorder.sourceID)
+	require.NoError(t, err)
+	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 2)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "INBOX|12", items[0].SourceMessageID)
+	exec(drop)
+	second, err := New(client, st, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, second.MessagesAdded)
+	stored, err := st.CountMessagesForSource(client.recorder.sourceID)
+	require.NoError(t, err)
+	assert.EqualValues(t, maxHeldMessages, stored)
+}
+
+func TestIMAPRemoteImagesBeforeNextCommit(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	for i := range 2 {
+		testutil.AppendIMAPRawMessage(t, user, "INBOX", fmt.Appendf(nil, "Message-ID: <image-%d@example.test>\r\n%s", i, revisionHTMLMIME()))
+	}
+	fetcher, requests := revisionImageServer(t)
+	opts := &Options{SourceType: sourceTypeIMAP, AttachmentsDir: t.TempDir(), RemoteImages: fetcher}
+	var firstDownloadAt int
+	dial := fetcher.DialContext
+	fetcher.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if requests.Load() == 0 {
+			if err := st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM messages").Scan(&firstDownloadAt); err != nil {
+				return nil, err
+			}
+		}
+		return dial(ctx, network, addr)
+	}
+	summary, err := New(newSyncTestIMAPClient(t, addr), st, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, summary.MessagesAdded)
+	assert.Equal(t, 1, firstDownloadAt)
+	assert.Positive(t, requests.Load())
+}
+
+func TestIMAPGroupByteLimit(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	syncer := New(newSyncTestIMAPClient(t, addr), st, &Options{SourceType: sourceTypeIMAP})
+	for i := range 3 {
+		raw := testemail.NewMessage().Header("Message-ID", fmt.Sprintf("<mail-%d@example.test>", i)).Body("mail").CRLF().Bytes()
+		testutil.AppendIMAPRawMessage(t, user, "INBOX", raw)
+		syncer.imapBatchBytes = 2 * len(raw)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var saved int
+	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&saved))
+		return saved > 0
+	})
+	_, err := syncer.Full(ctx, testEmail)
+	require.True(t, canceled())
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 2, saved, "commit at the limit before adding the next message")
+}
+
+func TestIMAPReplyWhilePublishingCache(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	client := newSyncTestIMAPClient(t, addr)
+	opts := &Options{SourceType: sourceTypeIMAP}
+	testutil.AppendIMAPRawMessage(t, user, "INBOX", testemail.NewMessage().Subject("First subject").Header("Message-ID", "<root@example.test>").Body("First").CRLF().Bytes())
+	_, err := New(client, st, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+
+	testutil.AppendIMAPRawMessage(t, user, "INBOX", testemail.NewMessage().Subject("Re: First subject").Header("Message-ID", "<reply@example.test>").Header("In-Reply-To", "<root@example.test>").Body("Reply").CRLF().Bytes())
+	testutil.HoldConversationPolicyFence(t, st, store.ConversationPolicyShared)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	summary, err := New(client, st, opts).Full(ctx, testEmail)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.MessagesAdded)
+	var messages int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages m JOIN conversations c ON c.id = m.conversation_id
+		WHERE c.source_conversation_id = 'root@example.test' AND c.title = 'First subject'`).Scan(&messages))
+	assert.Equal(t, 2, messages)
+}
+
+func TestIMAPNewThreadPolicyOverride(t *testing.T) {
+	for _, account := range []string{testEmail, "other@example.test"} {
+		t.Run(account, func(t *testing.T) {
+			st, client, opts := imapGroup(t, 1, false)
+			settings := conversationpolicy.RecommendedSettings()
+			settings.Overrides = []conversationpolicy.Override{{
+				SourceType: sourceTypeIMAP, SourceIdentifier: account, ConversationID: "group-0@example.test", Tier: conversationpolicy.Cold,
+			}}
+			_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+			require.NoError(t, err)
+			summary, err := New(client, st, opts).Full(t.Context(), testEmail)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, summary.MessagesAdded)
+			var cold bool
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM conversation_policy p
+				JOIN conversations c ON c.id = p.conversation_id WHERE c.source_conversation_id = 'group-0@example.test' AND p.effective_tier = 'cold')`).Scan(&cold))
+			assert.Equal(t, account == testEmail, cold)
+		})
+	}
 }

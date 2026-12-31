@@ -2852,6 +2852,10 @@ func (s *Store) persistMessageSnapshotAfter(ctx context.Context, tx *loggedTx, d
 	return nil
 }
 
+// MailBatchBytes limits raw mail per transaction to keep other writers moving.
+// A single larger message is saved on its own.
+const MailBatchBytes = 32 << 20
+
 // PersistMessagesContext stores each snapshot as PersistMessageContext does,
 // all in one transaction: cancellation or any failure rolls the whole batch
 // back.
