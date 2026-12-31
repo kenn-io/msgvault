@@ -64,7 +64,7 @@ func newSyncParcelCmd() *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			defer request.noteInterrupt(cmd, "\nInterrupted. Saving Parcel progress...")()
+			defer noteInterrupt(cmd, "\nInterrupted. Saving Parcel progress...")()
 			summary, err := env.Parcel(cmd.Context())
 			if errors.Is(err, store.ErrSyncAlreadyActive) {
 				return sourceops.StateError(err, parcelsync.SourceType)

@@ -47,8 +47,7 @@ func newArchiveRemoteImagesCmd() *cobra.Command {
 			}
 			defer cleanup()
 			ctx := cmd.Context()
-			stop := sourceRequestFrom(cmd).noteInterrupt(cmd, "\nInterrupted.")
-			defer stop()
+			defer noteInterrupt(cmd, "\nInterrupted.")()
 			result, err := remoteimage.NewFetcher().Backfill(ctx, st, cfg.AttachmentsDir(), sourceID, limit, logger)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Messages: %d\nDownloaded: %d images\nAlready archived: %d images\nErrors: %d\n", result.Messages, result.Downloaded, result.Reused, result.Errors)
 			if result.Errors > 0 {
@@ -56,12 +55,12 @@ func newArchiveRemoteImagesCmd() *cobra.Command {
 			}
 			// Attachment-only changes do not advance message or sync watermarks.
 			if result.Downloaded > 0 || result.Reused > 0 {
-				revisionCtx, cancel := withCancelGrace(ctx, canceledRefreshGrace)
+				revisionCtx, cancel := withCancelGrace(ctx)
 				err = errors.Join(err, st.AdvanceDerivedDataRevisionContext(revisionCtx))
 				cancel()
 			}
 			// Partial success and cancellation can still leave new attachments.
-			return errors.Join(err, refreshCacheAfterDaemonWrite(ctx, cfg))
+			return errors.Join(err, refreshCacheAfterDaemonWrite(ctx, cfg, cmd.ErrOrStderr()))
 		},
 	}
 	command.Flags().BoolVar(&allowTracking, "allow-tracking", false, "Consent to sender-controlled image requests and tracking pixels")

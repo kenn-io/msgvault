@@ -1085,10 +1085,11 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 			adapter := &storeAPIAdapter{store: s, config: c, cacheJobs: jobs}
 			// A sync runs in the daemon. It fails here without an account, and a
 			// failed sync still refreshes the cache for what it stored.
-			reported := false
+			reported, output := false, ""
 			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: test.args},
-				func(api.CLIRunEvent) error {
+				func(event api.CLIRunEvent) error {
 					reported = true
+					output += event.Data
 					assert.False(jobs.Active(), "cache work starts after the sync returns")
 					if test.shutdown {
 						cancel()
@@ -1096,7 +1097,8 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 					return nil
 				},
 			)
-			require.ErrorContains(err, "no Inline accounts configured")
+			require.EqualError(err, cliSubprocessExitSentinel)
+			assert.Contains(output, "no Inline accounts configured")
 			assert.True(reported)
 			assert.Equal(test.wantQueued, jobs.Active())
 			if test.wantQueued {

@@ -546,12 +546,13 @@ func TestExportMessagesCommandConcurrentParticipantMerge(t *testing.T) {
 	}})
 	var output bytes.Buffer
 	merged := false
-	cmd.SetOut(optimizeStreamWriter(func(p []byte) (int, error) {
+	cmd.SetOut(archiveOutput(func(data string) error {
 		if !merged {
 			merged = true
 			require.NoError(st.MergeParticipants(oldID, newID))
 		}
-		return output.Write(p)
+		_, _ = output.WriteString(data)
+		return nil
 	}))
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"--start", start.Format(time.RFC3339), "--end", start.Add(time.Hour).Format(time.RFC3339), "--source", "text:archive", "--person-id", strconv.FormatInt(person.ID, 10)})

@@ -10,12 +10,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/clioutput"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
@@ -24,7 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-func (a *storeAPIAdapter) gmailArchive(ctx context.Context) syncer.GmailArchive {
+func (a *storeAPIAdapter) gmailArchive(ctx context.Context, stderr io.Writer) syncer.GmailArchive {
 	state := invocationFromContext(ctx)
 	cfg := state.cfg
 	return syncer.GmailArchive{
@@ -38,43 +35,8 @@ func (a *storeAPIAdapter) gmailArchive(ctx context.Context) syncer.GmailArchive 
 			client, _, err := newDaemonGmailClient(ctx, email, src, oauthManagerCache(state), state, oauth.Scopes)
 			return client, err
 		},
-		RefreshCache: func(ctx context.Context) error { return refreshCacheAfterDaemonWrite(ctx, cfg) },
+		RefreshCache: func(ctx context.Context) error { return refreshCacheAfterDaemonWrite(ctx, cfg, stderr) },
 	}
-}
-
-// refreshCacheAfterDaemonWrite publishes committed changes before a command
-// finishes, even if its caller disconnected. A canceled command gets
-// canceledRefreshGrace, because it holds the archive meanwhile; a later refresh
-// then finishes the work. The build runs in a separate process to keep DuckDB's
-// SQLite out of the daemon.
-func refreshCacheAfterDaemonWrite(ctx context.Context, cfg *config.Config) error {
-	ctx, cancel := withCancelGrace(ctx, canceledRefreshGrace)
-	defer cancel()
-	if !cachebuild.NeedsBuildContext(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild {
-		return nil
-	}
-	if err := buildCacheSubprocessForRun(ctx, false); err != nil {
-		return fmt.Errorf("refresh analytics cache: %w", err)
-	}
-	return nil
-}
-
-// canceledRefreshGrace matches the time a canceled child process gets to stop.
-const canceledRefreshGrace = 30 * time.Second
-
-// withCancelGrace returns a context that ends grace after ctx is canceled.
-func withCancelGrace(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
-	graced, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() {
-		timer := time.NewTimer(grace)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			cancel()
-		case <-graced.Done():
-		}
-	})
-	return graced, func() { stop(); cancel() }
 }
 
 type archiveOutput func(data string) error
@@ -87,12 +49,15 @@ func (out archiveOutput) Write(p []byte) (int, error) {
 }
 
 func (a *storeAPIAdapter) RunCLIRepairMessage(ctx context.Context, req api.CLIRepairMessageRequest, emit func(api.CLIRepairMessageEvent) error) error {
-	out := archiveOutput(func(data string) error {
-		if emit == nil {
-			return nil
+	stream := func(name string) archiveOutput {
+		return func(data string) error {
+			if emit == nil {
+				return nil
+			}
+			return emit(api.CLIRepairMessageEvent{Type: name, Data: data})
 		}
-		return emit(api.CLIRepairMessageEvent{Type: cliStreamStdout, Data: data})
-	})
+	}
+	out := stream(cliStreamStdout)
 	if req.Audit {
 		encoder := jsontext.NewEncoder(out, jsontext.EscapeForHTML(false))
 		return syncer.New(nil, a.store, nil).AuditGmailMessages(ctx, req.SourceID, func(result syncer.RepairAuditResult) error {
@@ -106,7 +71,7 @@ func (a *storeAPIAdapter) RunCLIRepairMessage(ctx context.Context, req api.CLIRe
 	if invocationFromContext(ctx).cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	return a.repairGmailMessage(ctx, a.gmailArchive(ctx), req, out)
+	return a.repairGmailMessage(ctx, a.gmailArchive(ctx, stream(cliStreamStderr)), req, out)
 }
 
 func (a *storeAPIAdapter) repairGmailMessage(ctx context.Context, archive syncer.GmailArchive, req api.CLIRepairMessageRequest, out io.Writer) error {
@@ -139,7 +104,7 @@ func (a *storeAPIAdapter) RunCLIVerify(ctx context.Context, req api.CLIVerifyReq
 	if req.JSON {
 		progress.out = func(string) error { return nil }
 	}
-	result, err := a.gmailArchive(ctx).Verify(ctx, req.Email, req.SampleSize, req.SkipDBCheck, progress)
+	result, err := a.gmailArchive(ctx, io.Discard).Verify(ctx, req.Email, req.SampleSize, req.SkipDBCheck, progress)
 	if result == nil {
 		return err
 	}

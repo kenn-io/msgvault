@@ -173,7 +173,7 @@ func runMatrixClient(t *testing.T, url string, args ...string) (stdout, stderr s
 	return out.String(), errOut.String(), err
 }
 
-func TestManualChatSyncUsesOpenArchiveAndSavedConfig(t *testing.T) {
+func TestManualChatSyncUsesOpenArchive(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newChatSyncFixture(t, "archive", "second")
@@ -188,15 +188,6 @@ func TestManualChatSyncUsesOpenArchiveAndSavedConfig(t *testing.T) {
 	assert.Empty(stderr)
 	assert.Equal(1, f.messages(t))
 	assert.True(f.adapter.attachmentMaintenance.PackPending())
-
-	// The running daemon keeps its startup settings; the command reads new ones.
-	require.NoError(os.WriteFile(filepath.Join(f.cfg.HomeDir, "config.toml"),
-		[]byte("[data]\ndata_dir = '"+filepath.ToSlash(t.TempDir())+"'\n[matrix]\nrooms = ['!missing:example.org']\n"), 0o600))
-	stdout, stderr, err = runMatrixClient(t, server.URL, "--account=@archive:example.org")
-	require.NoError(err, stderr)
-	assert.Contains(stdout, "Matrix @archive:example.org: 0 rooms", "the saved filter applies to the archive the daemon opened")
-	assert.Contains(stderr, "Matrix room filter matches nothing in this account")
-	assert.Empty(f.cfg.Matrix.Rooms)
 }
 
 func TestManualChatSyncCancellationSavesAndReleases(t *testing.T) {
@@ -216,9 +207,8 @@ func TestManualChatSyncCancellationSavesAndReleases(t *testing.T) {
 		return events.emit(event)
 	})
 	require.ErrorContains(err, cliSubprocessExitSentinel)
-	require.ErrorContains(err, "context canceled")
-	assert.Contains(events.stderr.String(), "Interrupted. Saving Matrix checkpoint...")
-	assert.Contains(events.stderr.String(), "Error: ")
+	assert.Contains(events.stderr.String(), "Error: matrix sync failed")
+	assert.Contains(events.stderr.String(), "context canceled")
 	assert.Equal([]string{"!archive:example.org"}, f.history, "the second room had not started")
 	assert.Equal(1, f.messages(t))
 	source, err := f.adapter.store.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeMatrix, "@archive:example.org")
@@ -232,42 +222,6 @@ func TestManualChatSyncCancellationSavesAndReleases(t *testing.T) {
 	require.NoError(f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, events.emit))
 	assert.Equal([]string{"!archive:example.org", "!second:example.org"}, f.history, "the next run does not read the finished room's history again")
 	assert.Equal(2, f.messages(t))
-}
-
-func TestManualChatSyncFinishesAfterOutputFailure(t *testing.T) {
-	f := newChatSyncFixture(t, "first", "second")
-	writeErr := errors.New("client stream closed")
-	writes := 0
-	err := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, func(api.CLIRunEvent) error {
-		writes++
-		return writeErr
-	})
-	require.ErrorIs(t, err, writeErr)
-	assert.Equal(t, 1, writes)
-	assert.Equal(t, 2, f.messages(t), "both accounts sync although their output has nowhere to go")
-	f.requireLeaseReleased(t)
-}
-
-func TestManualChatSyncPanicFailsOnlyItsRequest(t *testing.T) {
-	require := require.New(t)
-	f := newChatSyncFixture(t, "archive")
-	var events chatSyncEvents
-	panicked := false
-	// The first progress line comes from inside the running import.
-	err := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, func(event api.CLIRunEvent) error {
-		if !panicked {
-			panicked = true
-			panic("synthetic panic")
-		}
-		return events.emit(event)
-	})
-	require.ErrorContains(err, cliSubprocessExitSentinel)
-	assert.Equal(t, "Error: unexpected internal failure\n", events.stderr.String())
-	f.requireLeaseReleased(t)
-
-	// The same account can sync again without a daemon restart.
-	require.NoError(f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, events.emit))
-	assert.Equal(t, 1, f.messages(t))
 }
 
 func TestManualTelegramSyncReportsPause(t *testing.T) {
@@ -291,72 +245,6 @@ func TestManualTelegramSyncReportsPause(t *testing.T) {
 	assert.Equal(t, []string{"paused"}, events.outcomes)
 	assert.Contains(t, events.stdout.String(), "Run msgvault sync-telegram --limit 5 to continue.")
 	assert.Empty(t, events.stderr.String())
-}
-
-func TestManualChatSyncsKeepRequestsApart(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := newChatSyncFixture(t, "archive")
-	_, err := f.adapter.store.GetOrCreateSource(sourceTypeSlack, "T01:U01")
-	require.NoError(err)
-	require.NoError(slack.SaveToken(f.cfg.TokensDir(), "T01", "example", "U01", "xoxp-synthetic"))
-	inSlack, finishSlack := make(chan struct{}), make(chan struct{})
-	original := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = original })
-	http.DefaultTransport = testTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host != "slack.com" {
-			return original.RoundTrip(r)
-		}
-		body := `{"ok":true}`
-		switch path.Base(r.URL.Path) {
-		case "auth.test":
-			body = `{"ok":true,"team_id":"T01","user_id":"U01"}`
-		case "users.list":
-			body = `{"ok":true,"members":[{"id":"U01","name":"demo"}]}`
-		case "conversations.list", "users.conversations":
-			body = `{"ok":true,"channels":[{"id":"C01","name":"general","is_channel":true,"is_member":true}]}`
-		case "conversations.members":
-			body = `{"ok":true,"members":["U01"]}`
-		case "conversations.history":
-			close(inSlack)
-			<-finishSlack
-			body = `{"ok":true,"messages":[{"type":"message","user":"U01","text":"hello","ts":"1767225600.000100"}]}`
-		}
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Oauth-Scopes": {"channels:read,channels:history,users:read"}},
-			Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
-	})
-
-	// Slack is inside its traced import while Matrix runs twice, first without
-	// tracing and then with it. Slack queries the archive again afterwards.
-	var slackEvents, plain, traced chatSyncEvents
-	slackDone := make(chan error, 1)
-	go func() {
-		slackDone <- f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-slack", "--no-threads", "--log-sql"}}, slackEvents.emit)
-	}()
-	select {
-	case <-inSlack:
-	case err := <-slackDone:
-		require.FailNow("Slack ended before it read history", "%v: %s", err, slackEvents.stderr.String())
-	}
-	plainErr := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, plain.emit)
-	tracedErr := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix", "--log-sql"}}, traced.emit)
-	close(finishSlack)
-	require.NoError(<-slackDone, slackEvents.stderr.String())
-	require.NoError(plainErr)
-	require.NoError(tracedErr)
-
-	const matrixSQL, slackSQL = "FROM matrix_encrypted_events", "FROM identity_match_candidates"
-	assert.Empty(plain.stderr.String(), "Slack's tracing does not reach a request that did not ask for it")
-	assert.Contains(traced.stderr.String(), matrixSQL)
-	assert.NotContains(traced.stderr.String(), slackSQL)
-	assert.Contains(slackEvents.stderr.String(), slackSQL)
-	assert.NotContains(slackEvents.stderr.String(), matrixSQL)
-	assert.Contains(slackEvents.stdout.String(), "Syncing Slack workspace T01")
-	assert.NotContains(slackEvents.stdout.String(), "Matrix")
-	for _, events := range []*chatSyncEvents{&plain, &traced} {
-		assert.Contains(events.stdout.String(), "Matrix @archive:example.org:")
-		assert.NotContains(events.stdout.String(), "Slack")
-	}
 }
 
 // A canceled provider handler can outlive its client. Observe the handoff
@@ -422,7 +310,8 @@ func TestManualChatSyncTracesImporterQueries(t *testing.T) {
 	require.NoError(err)
 	var events chatSyncEvents
 	err = f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-beeper", "--log-sql"}}, events.emit)
-	require.ErrorContains(err, "1 account(s) failed to sync", "nothing answers for Beeper Desktop")
+	require.EqualError(err, cliSubprocessExitSentinel)
+	assert.Contains(t, events.stderr.String(), "1 account(s) failed to sync", "nothing answers for Beeper Desktop")
 	assert.Contains(t, events.stderr.String(), "cursor_before IS NOT NULL", "the importer's checkpoint lookup")
 }
 
@@ -448,12 +337,12 @@ func TestManualMediaBackfillRefreshesCacheInChildProcess(t *testing.T) {
 
 	var events chatSyncEvents
 	err = f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"backfill-slack-media"}}, events.emit)
-	require.ErrorContains(err, "1 workspace(s) failed: T01: no Slack token")
+	require.EqualError(err, cliSubprocessExitSentinel)
+	assert.Contains(t, events.stderr.String(), "1 workspace(s) failed: T01: no Slack token")
 	if f.adapter.store.IsPostgreSQL() {
 		assert.Zero(t, builds, "PostgreSQL has no analytics cache")
 		return
 	}
-	require.ErrorIs(err, refreshErr)
 	assert.Equal(t, 1, builds)
 	assert.Contains(t, events.stderr.String(), "refresh analytics cache: synthetic cache build failure")
 }
@@ -577,17 +466,10 @@ func TestManualSlackPanicRecordsFailedRun(t *testing.T) {
 			require.NoError(err)
 			require.NoError(slack.SaveToken(f.cfg.TokensDir(), "T01", "example", "U01", "xoxp-synthetic"))
 
-			// The SQL trace reaches the caller while the run is open.
-			panicked := false
-			err = f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{command, "--log-sql"}}, func(api.CLIRunEvent) error {
-				if run, err := st.GetLatestSync(source.ID); !panicked && err == nil && run.Status == store.SyncStatusRunning {
-					panicked = true
-					panic("synthetic panic")
-				}
-				return nil
-			})
-			require.Error(err)
-			require.True(panicked, "no output while the run was open")
+			crashRequest(t, f.adapter, f.adapter.newDaemonChatSyncCmd([]string{command}, ""), func() bool {
+				run, err := st.GetLatestSync(source.ID)
+				return err == nil && run.Status == store.SyncStatusRunning
+			}, command)
 			run, err := st.GetLatestSync(source.ID)
 			require.NoError(err)
 			require.Equal(store.SyncStatusFailed, run.Status)

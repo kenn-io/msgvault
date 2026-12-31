@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -79,13 +78,9 @@ func TestImportSlackdumpCanRunAgainAfterPanic(t *testing.T) {
 	require := require.New(t)
 	f := newDaemonImportFixture(t)
 	args := []string{"import-slackdump", "--me=alice@example.com", slackdumpFixture}
-	err := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
-		if event.Type == cliStreamStdout && f.count(t, "sync_runs WHERE status = 'running'") > 0 {
-			panic("synthetic failure")
-		}
-		return nil
-	})
-	require.ErrorContains(err, "import stopped by an internal error: synthetic failure")
+	crashRequest(t, f.adapter, newImportSlackdumpCmd(f.adapter.importRunner("")), func() bool {
+		return f.count(t, "sync_runs WHERE status = 'running'") > 0
+	}, args...)
 	require.Equal(1, f.count(t, "sync_runs WHERE status = 'failed'"))
 
 	stdout, stderr, err := f.run(t.Context(), args...)

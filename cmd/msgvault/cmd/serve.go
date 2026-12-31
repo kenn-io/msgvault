@@ -2350,7 +2350,14 @@ func (a *storeAPIAdapter) BuildCLICache(
 	if fullRebuild {
 		mode = buildCacheModeFull
 	}
-	if err := buildCacheSubprocessStream(ctx, mode, emit); err != nil {
+	out := &commandOutput{cancel: func() {}, emit: func(stream, data string) error {
+		if emit == nil {
+			return nil
+		}
+		return emit(api.CLICacheBuildEvent{Type: stream, Data: data})
+	}}
+	// A caller that disconnects ends ctx. A failed write alone lets the build finish.
+	if err := buildCacheSubprocessStream(ctx, mode, func(event api.CLICacheBuildEvent) error { return out.write(event.Type, event.Data) }); err != nil {
 		return err
 	}
 	if a.activateAnalyticsCache != nil {
@@ -2413,12 +2420,14 @@ func (a *storeAPIAdapter) RunCLIRepairEncoding(
 		rt := repaircmd.Runtime{Store: a.store, Config: state.cfg, Logger: state.logger, RebuildLocked: rebuildLockedCache}
 		return rt.RepairEncoding(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 	}}
-	return a.runMaintenance(ctx, command, []string{}, func(stream, data string) error {
+	emitStream := func(stream, data string) error {
 		if emit == nil {
 			return nil
 		}
 		return emit(api.CLIRepairEncodingEvent{Type: stream, Data: data})
-	})
+	}
+	request := commandRequest{Args: []string{command.Use}, emit: emitStream}
+	return a.runRequest(a.invocationContext(ctx), request, command)
 }
 
 func (a *storeAPIAdapter) RunCLICommand(
@@ -2427,8 +2436,14 @@ func (a *storeAPIAdapter) RunCLICommand(
 	emit func(api.CLIRunEvent) error,
 ) (runErr error) {
 	ctx = a.invocationContext(ctx)
+	emitStream := func(stream, data string) error {
+		if emit == nil {
+			return nil
+		}
+		return emit(api.CLIRunEvent{Type: stream, Data: data})
+	}
 	if api.IsCLIRunEmbeddingsBuild(req.Args) {
-		return a.runCLIEmbeddingsBuild(ctx, req, emit)
+		return a.runCLIEmbeddingsBuild(ctx, req, emitStream)
 	}
 	req.Args = cligrammar.Legacy(req.Args)
 	defer a.queueProjectionAfterCLI(req.Args)
@@ -2440,7 +2455,7 @@ func (a *storeAPIAdapter) RunCLICommand(
 		return nil
 	}
 	if api.IsCLIRunEmbeddingsOptimize(req.Args) {
-		return a.runCLIEmbeddingsOptimize(ctx, req, emit)
+		return a.runCLIEmbeddingsOptimize(ctx, req, emitStream)
 	}
 	if len(req.Args) >= 2 && req.Args[0] == "policy" && (req.Args[1] == "set" || req.Args[1] == "reset") {
 		defer func() { runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(false, false)) }()
@@ -2455,48 +2470,25 @@ func (a *storeAPIAdapter) RunCLICommand(
 			runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(force, skip))
 		}()
 	}
-	emitStream := func(stream, data string) error {
-		if emit == nil {
-			return nil
-		}
-		return emit(api.CLIRunEvent{Type: stream, Data: data})
-	}
 	if api.IsCLIRunMessageSend(req.Args) {
 		return a.runCLIMessageSend(ctx, req, emit)
 	}
-	if command, args := a.maintenanceCommand(req); command != nil {
-		return a.runMaintenance(ctx, command, args, emitStream)
-	}
-	if command := a.newDaemonChatSyncCmd(req.Args, req.Cwd); command != nil {
-		return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
-			return a.runDaemonChatSync(ctx, command, req.Args, emitStream)
-		})
+	request := commandRequest{CLIRunRequest: req, emit: emitStream}
+	// Maintenance commands take the leases they need after reading their flags.
+	if command := a.maintenanceCommand(req, emitStream); command != nil {
+		return a.runRequest(ctx, request, command)
 	}
 	runCommand := func(ctx context.Context) error {
 		if importCommand(req.Args) {
-			return a.runCLIImport(ctx, req, emit)
+			return a.runCLIImport(ctx, request)
 		}
-		if len(req.Args) > 0 && req.Args[0] == removeAccountCommandName {
-			command := newRemoveAccountCmd()
-			command.RunE = removeAccountOperation{store: a.store, rebuild: rebuildLockedCache}.run
-			return a.runMaintenance(ctx, command, req.Args[1:], emitStream)
+		if command := cmp.Or(a.newDaemonChatSyncCmd(req.Args, req.Cwd), newSourceCommand(req.Args), a.meetingCommand(req)); command != nil {
+			return a.runRequest(ctx, request, command)
 		}
-		if command := newSourceCommand(req.Args); command != nil {
-			return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
-				return a.runSourceCommand(ctx, command, req, emit)
-			})
-		}
-		args := req.Args
-		if len(args) > 0 {
-			if command := a.meetingCommand(args[0], req.Env); command != nil {
-				return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
-					return a.runMeetingCommand(ctx, command, args[1:], emitStream)
-				})
-			}
-		}
-		if len(args) >= 2 && args[0] == "backup" && args[1] == "create" {
+		if len(req.Args) >= 2 && req.Args[0] == "backup" && req.Args[1] == "create" {
 			defer a.store.ReloadSQLitePlannerStatistics(ctx)
-			return runBackupScanner(ctx, args[2:], req.Cwd, emitStream)
+			out := &commandOutput{cancel: func() {}, emit: emitStream}
+			return runBackupScanner(ctx, req.Args[2:], req.Cwd, out.write)
 		}
 		return errors.New("unsupported daemon command")
 	}
@@ -2521,18 +2513,7 @@ func (a *storeAPIAdapter) RunCLICommand(
 		return nil
 	}
 	if !attachmentProducingCommand(req.Args) {
-		if len(req.Args) == 0 || req.Args[0] != removeAccountCommandName {
-			return runCommand(ctx)
-		}
-		emitWarning := func(message string) error {
-			if emit == nil {
-				return nil
-			}
-			return emit(api.CLIRunEvent{Type: cliStreamStderr, Data: message})
-		}
-		return attachmentjobs.Remove(
-			ctx, a.attachmentMaintenance, runCommand, emitWarning,
-		)
+		return runCommand(ctx)
 	}
 	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, runCommand)
 }

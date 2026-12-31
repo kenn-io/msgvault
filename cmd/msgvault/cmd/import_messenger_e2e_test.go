@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -114,15 +113,9 @@ func TestImportMessengerResumesAfterPanic(t *testing.T) {
 	require := require.New(t)
 	f := newDaemonImportFixture(t)
 	args := []string{"import-messenger", "--me=test.user@facebook.messenger", messengerJSONFixture}
-	err := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{
-		Args: append([]string{args[0], "--log-level=debug"}, args[1:]...),
-	}, func(event api.CLIRunEvent) error {
-		if f.count(t, "sync_runs WHERE status = 'running' AND cursor_before <> ''") > 0 {
-			panic("synthetic failure")
-		}
-		return nil
-	})
-	require.ErrorContains(err, "import stopped by an internal error: synthetic failure")
+	crashRequest(t, f.adapter, newImportMessengerCmd(f.adapter.importRunner("")), func() bool {
+		return f.count(t, "sync_runs WHERE status = 'running' AND cursor_before <> ''") > 0
+	}, args...)
 	require.Equal(1, f.count(t, "sync_runs WHERE status = 'failed'"))
 	require.Zero(f.count(t, "sync_runs WHERE status = 'completed'"))
 

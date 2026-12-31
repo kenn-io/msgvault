@@ -107,7 +107,10 @@ func runAddAccountForTestContext(ctx context.Context, t *testing.T, grantDecided
 	}
 
 	ctx = testSourceContext(ctx, t)
-	sourceRequestIn(ctx).grantDecided = grantDecided
+	archive, ok := ctx.Value(openArchiveKey{}).(openArchive)
+	require.True(t, ok)
+	archive.GrantDecided = grantDecided
+	ctx = context.WithValue(ctx, openArchiveKey{}, archive)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var captured bytes.Buffer

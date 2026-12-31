@@ -7,14 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vcard"
@@ -160,18 +158,13 @@ func TestDaemonSubsetRetryAfterPanic(t *testing.T) {
 	marker := filepath.Join(dst, "keep")
 	require.NoError(t, os.WriteFile(marker, nil, 0600))
 	args := []string{"create-subset", "--rows=1", "--output", dst}
-	started := false
-	err = a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: append(args, "--log-sql")}, func(e api.CLIRunEvent) error {
-		if !started && strings.Contains(e.Data, "CREATE TABLE IF NOT EXISTS archive_metadata") {
-			started = true
-			panic("output interrupted during subset schema creation")
-		}
-		return nil
-	})
-	require.True(t, started)
-	require.EqualError(t, err, cliSubprocessExitSentinel)
+	created := filepath.Join(dst, "msgvault.db")
+	crashRequest(t, a, newCreateSubsetCmd(), func() bool {
+		_, err := os.Stat(created)
+		return err == nil
+	}, args...)
 	require.FileExists(t, marker)
-	require.NoFileExists(t, filepath.Join(dst, "msgvault.db"))
+	require.NoFileExists(t, created)
 	out, stderr, err := runDaemonSource(t.Context(), t, a, args...)
 	require.NoError(t, err, stderr)
 	assert.Contains(t, out, "Messages:      1")

@@ -2,6 +2,7 @@ package repaircmd
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"testing"
 	"time"
@@ -40,6 +41,44 @@ func TestRepairDerivedTargetsRejectsUnknownSourceType(t *testing.T) {
 	targets, err := opts.targets(t.Context(), st)
 	require.NoError(err)
 	require.Len(targets, 1)
+}
+
+// The caller must not read a stopped repair as a finished one.
+func TestRepairDerivedReportsInterruption(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("outlook", "repair@example.net")
+	require.NoError(err)
+	conv, err := st.EnsureConversation(t.Context(), src.ID, "old", "")
+	require.NoError(err)
+	id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "old", MessageType: "email"})
+	require.NoError(err)
+	require.NoError(st.UpsertMessageRaw(id, []byte("Content-Type: text/plain\r\n\r\nRebuilt archive")))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	refreshed := false
+	rt := Runtime{Store: st, Refresh: func(context.Context) error {
+		refreshed = true
+		return nil
+	}}
+	var out bytes.Buffer
+	err = rt.RepairDerived(ctx, cancelingWriter{&out, cancel}, DerivedOptions{})
+	require.ErrorIs(err, context.Canceled)
+	require.Contains(out.String(), "Interrupted")
+	require.True(refreshed, "finished work still reaches the cache")
+}
+
+// cancelingWriter stops the run at its first output.
+type cancelingWriter struct {
+	*bytes.Buffer
+
+	cancel context.CancelFunc
+}
+
+func (w cancelingWriter) Write(p []byte) (int, error) {
+	w.cancel()
+	_, _ = w.Buffer.Write(p)
+	return len(p), nil
 }
 
 func TestRepairDerivedSourceRebuildsEmail(t *testing.T) {

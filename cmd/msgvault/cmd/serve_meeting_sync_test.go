@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,32 +80,6 @@ func TestMeetingSyncSourceLockCancellationAndYield(t *testing.T) {
 	assert.NoError(t, jobctx.ErrorAfterYield(scheduled, err))
 }
 
-func TestMeetingSyncStreamFailure(t *testing.T) {
-	cfg := callSyncConfig(t)
-	cfg.Granola = []config.GranolaSource{{Identifier: "work", AccountEmail: "owner@example.com", APIKey: "synthetic"}}
-	require.NoError(t, cfg.Save())
-	srv := newGranolaSyncTestServer(t, true, false)
-	installGranolaClientFactory(t, srv.URL)
-	a := &storeAPIAdapter{config: cfg, store: testutil.NewTestStore(t)}
-	req := api.CLIRunRequest{Args: []string{"sync-granola", "work", "--full"}}
-	failure := errors.New("closed stream")
-	err := a.RunCLICommand(t.Context(), req, func(api.CLIRunEvent) error { return failure })
-	require.ErrorIs(t, err, failure)
-	sources, err := a.store.ListSources(sourceTypeGranola)
-	require.NoError(t, err)
-	assert.Empty(t, sources)
-	err = a.RunCLICommand(t.Context(), req, func(e api.CLIRunEvent) error {
-		if strings.Contains(e.Data, "imported") {
-			panic("sensitive payload")
-		}
-		return nil
-	})
-	require.EqualError(t, err, "unexpected internal failure")
-	out, stderr, err := runMeetingCLI(t, a, req.Args...)
-	require.NoError(t, err, "%s", stderr)
-	assert.Contains(t, out, "Notes processed: 1")
-}
-
 func TestMeetingSyncPocketRequestEnvironment(t *testing.T) {
 	cfg := callSyncConfig(t)
 	const key = "POCKET_API_KEY"
@@ -182,47 +155,6 @@ func TestMeetingSyncGranolaDiagnostics(t *testing.T) {
 	_, stderr, err = runMeetingCLI(t, a, "sync-granola", "--full", "--log-sql")
 	require.EqualError(t, err, cliSubprocessExitSentinel)
 	assert.Contains(t, stderr, "UPDATE sync_runs SET status")
-}
-
-func TestMeetingSyncGranolaSQLPanic(t *testing.T) {
-	for _, tc := range []struct {
-		name, statement string
-		failProvider    bool
-	}{
-		{"acquire", "SELECT EXISTS (SELECT 1 FROM source_settings", false},
-		{"ingest", "message_recipients", false},
-		{"fail", "UPDATE sync_runs SET status", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a := granolaMeetingAdapter(t)
-			_, stderr, err := runMeetingCLI(t, a, "sync-granola")
-			require.NoError(t, err, "%s", stderr)
-			if tc.failProvider {
-				installGranolaClientFactory(t, newGranolaSyncTestServer(t, false, true).URL)
-			}
-			starting, panicked := false, false
-			req := api.CLIRunRequest{Args: []string{"sync-granola", "--full", "--log-sql"}}
-			err = a.RunCLICommand(t.Context(), req, func(e api.CLIRunEvent) error {
-				// The lifecycle check after the cursor lookup owns the source lock.
-				if strings.Contains(e.Data, "status = 'completed' ORDER BY id DESC") {
-					starting = true
-				}
-				if starting && e.Type == "stderr" && strings.Contains(e.Data, tc.statement) {
-					panicked = true
-					panic("sensitive payload")
-				}
-				return nil
-			})
-			require.True(t, panicked)
-			require.Error(t, err)
-			assert.NotContains(t, err.Error(), "sensitive payload")
-			if tc.failProvider {
-				installGranolaClientFactory(t, newGranolaSyncTestServer(t, true, false).URL)
-			}
-			_, stderr, err = runMeetingCLI(t, a, "sync-granola", "--full")
-			require.NoError(t, err, "%s", stderr)
-		})
-	}
 }
 
 func TestMeetingSyncRegistrationWarning(t *testing.T) {

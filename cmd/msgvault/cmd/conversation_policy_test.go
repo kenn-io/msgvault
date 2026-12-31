@@ -23,6 +23,7 @@ func TestPolicyListReportsEnforcedState(t *testing.T) {
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
 	cfg.ConversationPolicy.Overrides = []conversationpolicy.Override{{SourceType: "beeper", SourceIdentifier: "policy-cli-account", ConversationID: "room", Tier: conversationpolicy.Full}}
+	requirements.NoError(cfg.Save())
 	run := func(args ...string) (string, error) {
 		cmd := newPolicyCmd(st)
 		var out bytes.Buffer

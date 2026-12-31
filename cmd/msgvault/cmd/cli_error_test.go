@@ -175,7 +175,8 @@ func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 			}
 			return nil
 		})
-	require.ErrorContains(t, err, "2 account(s) failed to sync")
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, stderr.String(), "2 account(s) failed to sync")
 	assert.Contains(t, stderr.String(), "\ntelegram:")
 	assert.Contains(t, stderr.String(), "open Beeper Desktop")
 	assert.NotContains(t, stderr.String(), "daemon status")

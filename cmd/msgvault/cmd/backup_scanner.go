@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
-	"sync"
 	"time"
 
 	"go.kenn.io/kit/consolewindow"
@@ -26,6 +25,8 @@ func isDaemonConsoleSubprocess() bool {
 	return isBackupScanner() || isDaemonBuildCacheChild()
 }
 
+// runBackupScanner reads the scanner's two output streams at the same time, so
+// emit must allow concurrent calls, as commandOutput does.
 func runBackupScanner(
 	ctx context.Context,
 	args []string,
@@ -48,22 +49,12 @@ func runBackupScanner(
 		return fmt.Errorf("start backup scanner: %w", err)
 	}
 
-	var emitMu sync.Mutex
-	emitLocked := func(stream, data string) error {
-		if emit == nil {
-			return nil
-		}
-		emitMu.Lock()
-		defer emitMu.Unlock()
-		return emit(stream, data)
-	}
-
 	streamErrCh := make(chan error, 2)
 	go func() {
-		streamErrCh <- streamBackupPipe(stdout, cliStreamStdout, emitLocked)
+		streamErrCh <- streamBackupPipe(stdout, cliStreamStdout, emit)
 	}()
 	go func() {
-		streamErrCh <- streamBackupPipe(stderr, cliStreamStderr, emitLocked)
+		streamErrCh <- streamBackupPipe(stderr, cliStreamStderr, emit)
 	}()
 
 	firstStreamErr := <-streamErrCh

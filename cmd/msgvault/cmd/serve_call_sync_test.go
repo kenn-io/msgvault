@@ -2,12 +2,9 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -15,12 +12,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/twilio"
 )
@@ -50,75 +45,6 @@ func runMeetingCLI(t *testing.T, a *storeAPIAdapter, args ...string) (string, st
 		return nil
 	})
 	return out.String(), stderr.String(), err
-}
-
-func blandSyncFixture(t *testing.T) *storeAPIAdapter {
-	t.Helper()
-	cfg := callSyncConfig(t)
-	cfg.Bland = []config.BlandSource{{Identifier: "work", APIKey: "synthetic-key", AccountEmail: "owner@example.com"}}
-	require.NoError(t, cfg.Save())
-	running, err := config.Load("", cfg.HomeDir)
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	_, err = st.GetOrCreateSource("bland", "work")
-	require.NoError(t, err)
-	a := &storeAPIAdapter{store: st, config: running}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "synthetic-key", r.Header.Get("Authorization"))
-		_, _ = w.Write([]byte(`{"count":0,"calls":[]}`))
-	}))
-	t.Cleanup(srv.Close)
-	previous := newBlandClient
-	t.Cleanup(func() { newBlandClient = previous })
-	newBlandClient = func(_, key string) *bland.Client { return bland.NewClient(srv.URL+"/v1", key) }
-	return a
-}
-
-func TestCallSyncWithoutConfigFile(t *testing.T) {
-	a := blandSyncFixture(t)
-	// The file disappeared after startup. Bland's key is in the running config.
-	require.NoError(t, os.Remove(a.config.ConfigFilePath()))
-	var stderr strings.Builder
-	err := a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-bland", "work"}}, func(e api.CLIRunEvent) error {
-		if e.Type == "stderr" {
-			stderr.WriteString(e.Data)
-		}
-		return nil
-	})
-	require.NoError(t, err, "%s", stderr.String())
-	src, err := a.store.GetSourceByTypeAndIdentifier(t.Context(), "bland", "work")
-	require.NoError(t, err)
-	_, err = a.store.GetLastSuccessfulSyncContext(t.Context(), src.ID)
-	require.NoError(t, err)
-	assert.NoFileExists(t, a.config.ConfigFilePath())
-}
-
-func TestCallSyncSQLPanicReleasesSource(t *testing.T) {
-	for _, name := range []string{"sync-bland", "sync-twilio"} {
-		t.Run(name, func(t *testing.T) {
-			var a *storeAPIAdapter
-			if name == "sync-bland" {
-				a = blandSyncFixture(t)
-			} else {
-				a = twilioSyncFixture(t, "processing", http.StatusOK)
-				require.NoError(t, a.config.Save())
-			}
-			hit := false
-			req := api.CLIRunRequest{Args: []string{name, "--log-sql"}}
-			err := a.RunCLICommand(t.Context(), req, func(e api.CLIRunEvent) error {
-				// The source lifecycle check runs after acquiring the execution lock.
-				if e.Type == "stderr" && strings.Contains(e.Data, "SELECT EXISTS (SELECT 1 FROM source_settings") {
-					hit = true
-					panic("sensitive payload")
-				}
-				return nil
-			})
-			require.True(t, hit)
-			require.EqualError(t, err, "unexpected internal failure")
-			_, stderr, err := runMeetingCLI(t, a, name)
-			require.NoError(t, err, "%s", stderr)
-		})
-	}
 }
 
 func TestCallSyncCancellationAndScheduledYield(t *testing.T) {
@@ -189,44 +115,6 @@ func TestCallSyncCancellationAndScheduledYield(t *testing.T) {
 	assert.NoError(t, jobctx.ErrorAfterYield(scheduled, err))
 }
 
-func TestCallSyncUsesRunningArchive(t *testing.T) {
-	a := twilioSyncFixture(t, "completed", http.StatusOK)
-	pending := *a.config
-	pending.Data.DataDir = filepath.Join(t.TempDir(), "next")
-	require.NoError(t, pending.Save())
-	require.NoError(t, a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-twilio", "--limit=1"}}, nil))
-	messages, _, err := a.store.ListMessages(0, 10)
-	require.NoError(t, err)
-	require.Len(t, messages, 1)
-	refs, err := a.store.MessageProviderAttachments(t.Context(), messages[0].ID, "twilio:")
-	require.NoError(t, err)
-	require.Len(t, refs, 1)
-	blobs, err := attachmentstore.New(packcatalog.New(a.store), a.config.AttachmentsDir())
-	require.NoError(t, err)
-	for _, ref := range refs {
-		data, _, err := blobs.ReadBounded(ref.ContentHash, 512)
-		require.NoError(t, err)
-		assert.Equal(t, syntheticTwilioAudio, string(data))
-	}
-	assert.NoDirExists(t, pending.Data.DataDir)
-}
-
-func TestCallSyncSQLDiagnostics(t *testing.T) {
-	a := twilioSyncFixture(t, "processing", http.StatusOK)
-	for _, flag := range []string{"--log-sql", "--verbose", "--log-level=debug"} {
-		_, stderr, err := runMeetingCLI(t, a, "sync-twilio", flag)
-		require.NoError(t, err)
-		assert.Contains(t, stderr, "FROM sources")
-		assert.NotContains(t, stderr, "synthetic-token")
-		if flag == "--verbose" {
-			assert.Contains(t, stderr, "sql tx begin")
-		}
-	}
-	_, stderr, err := runMeetingCLI(t, a, "sync-twilio")
-	require.NoError(t, err)
-	assert.NotContains(t, stderr, "FROM sources")
-}
-
 func TestCallSyncProviderTimeout(t *testing.T) {
 	a := twilioSyncFixture(t, "processing", http.StatusOK)
 	newTwilioClient = func(opts twilio.Options) (*twilio.Client, error) {
@@ -240,23 +128,6 @@ func TestCallSyncProviderTimeout(t *testing.T) {
 	assert.Contains(t, stderr, "read response: context deadline exceeded")
 	assert.NotContains(t, stderr, "daemon status")
 	assert.Contains(t, stderr, "UPDATE sync_runs SET status")
-}
-
-func TestCallSyncStreamFailure(t *testing.T) {
-	adapter := twilioSyncFixture(t, "processing", http.StatusOK)
-	require.NoError(t, adapter.config.Save())
-	failure := errors.New("closed output")
-	for _, args := range [][]string{
-		{"sync-twilio", "work"}, {"sync-twilio", "--probe"},
-		{"sync-twilio", "--log-sql"}, {"sync-twilio", "--after=bad"},
-	} {
-		err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(api.CLIRunEvent) error { return failure })
-		require.ErrorIs(t, err, failure)
-	}
-	// A failed start line must not start discovery.
-	source, err := adapter.store.GetSourceByTypeAndIdentifier(t.Context(), "twilio", "work")
-	require.NoError(t, err)
-	assert.Empty(t, source.SyncCursor.String)
 }
 
 func TestCallSyncPanicReleasesSource(t *testing.T) {

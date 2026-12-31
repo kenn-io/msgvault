@@ -12,12 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -428,23 +428,21 @@ func TestDaemonEmbeddingsListRetryAfterPanic(t *testing.T) {
 	_, err := pgb.CreateGeneration(t.Context(), "example-model", 4, "example-fingerprint")
 	require.NoError(t, err)
 	cfg := sourceTestConfig(t)
-	cfg.Data.DatabaseURL = dsn
+	app := rand.Text()
+	cfg.Data.DatabaseURL = dsn + "&application_name=" + app
 	cfg.Vector.Embeddings.Dimension = 4
 	st, err := store.OpenContext(t.Context(), dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	a := &storeAPIAdapter{store: st, config: cfg}
 	args := []string{"embeddings", "list"}
-	started := false
-	err = a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(e api.CLIRunEvent) error {
-		if !started && strings.Contains(e.Data, "example-model") {
-			started = true
-			panic("output interrupted during embedding listing")
-		}
-		return nil
-	})
-	require.True(t, started)
-	require.EqualError(t, err, cliSubprocessExitSentinel)
+	connections := func() (n int) {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM pg_stat_activity WHERE application_name = $1`, app).Scan(&n))
+		return n
+	}
+	// The listing holds one connection while it opens the vector backend's.
+	crashRequest(t, a, newSourceCommand(args), func() bool { return connections() == 2 }, args...)
+	require.Eventually(t, func() bool { return connections() == 0 }, 5*time.Second, 10*time.Millisecond, "the panic left connections open")
 	out, stderr, err := runDaemonSource(t.Context(), t, a, args...)
 	require.NoError(t, err, stderr)
 	assert.Contains(t, out, "example-model")

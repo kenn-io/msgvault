@@ -54,7 +54,7 @@ func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 	}, newClient: factory}
 	for _, jsonOut := range []bool{false, true} {
 		command := newDiagnoseGmailInventoryCmd(deps)
-		command.SetContext(context.WithValue(t.Context(), sourceRequestKey{}, &sourceRequest{}))
+		command.SetContext(context.WithValue(testInvocationContext(t.Context(), sourceTestConfig(t), invocationOptions{}), openArchiveKey{}, openArchive{}))
 		var output bytes.Buffer
 		command.SetOut(&output)
 		command.SetErr(io.Discard)
@@ -76,7 +76,7 @@ func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 	}
 	partial = true
 	command := newDiagnoseGmailInventoryCmd(deps)
-	command.SetContext(context.WithValue(t.Context(), sourceRequestKey{}, &sourceRequest{}))
+	command.SetContext(context.WithValue(testInvocationContext(t.Context(), sourceTestConfig(t), invocationOptions{}), openArchiveKey{}, openArchive{}))
 	var incomplete bytes.Buffer
 	command.SetOut(&incomplete)
 	command.SetErr(io.Discard)

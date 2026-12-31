@@ -68,9 +68,8 @@ Examples:
 				return err
 			}
 			defer finish()
-			rt := repaircmd.Runtime{Store: a.store, Config: state.cfg, Refresh: refreshMaintenanceCache}
-			run := func(ctx context.Context) (err error) {
-				defer a.recoverMaintenance(&err)
+			rt := repaircmd.Runtime{Store: a.store, Config: state.cfg, Refresh: refreshRequestCache}
+			run := func(ctx context.Context) error {
 				return rt.RepairDerived(ctx, cmd.OutOrStdout(), opts)
 			}
 			if opts.AttachmentMessage != "" {

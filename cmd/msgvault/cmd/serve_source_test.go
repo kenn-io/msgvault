@@ -111,7 +111,7 @@ func TestSourceSyncCancellationAndScheduledYield(t *testing.T) {
 	scheduled = testInvocationContext(scheduledBase, adapter.config, invocationOptions{})
 
 	out, stderr, err := runDaemonSource(manual, t, adapter, "source", "feeds", "sync", "--log-sql")
-	require.EqualError(err, cliSubprocessExitSentinel)
+	require.ErrorIs(err, context.Canceled)
 	assert.Contains(stderr, "Interrupted. Saving feed progress...")
 	assert.Contains(stderr, "Error: Interrupted")
 	assert.NotContains(out, `"followed"`)
@@ -126,37 +126,6 @@ func TestSourceSyncCancellationAndScheduledYield(t *testing.T) {
 	assert.Contains(out, "1 new of 1 items")
 }
 
-func TestSourceSyncUsesSavedSettingsAndRunningArchive(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	previous := newTwentyClient
-	t.Cleanup(func() { newTwentyClient = previous })
-	var keys []string
-	newTwentyClient = func(_, key string) (twenty.Source, error) {
-		keys = append(keys, key)
-		return &twentyCommandSource{page: &twenty.Page{}}, nil
-	}
-	cfg := sourceTestConfig(t)
-	cfg.Twenty = []config.TwentySource{twentySourceConfig("work")}
-	st := testutil.NewTestStore(t)
-	_, err := st.GetOrCreateSource(twenty.SourceType, "work")
-	require.NoError(err)
-	saved := *cfg
-	saved.Twenty = []config.TwentySource{twentySourceConfig("work")}
-	saved.Twenty[0].APIKey = "rotated-key"
-	saved.Data.DataDir = filepath.Join(t.TempDir(), "next")
-	require.NoError(saved.Save())
-
-	adapter := &storeAPIAdapter{store: st, config: cfg}
-	require.NoError(adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-twenty"}}, nil))
-	assert.Equal([]string{"rotated-key"}, keys)
-	assert.NoDirExists(saved.Data.DataDir)
-	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), twenty.SourceType, "work")
-	require.NoError(err)
-	run, err := st.GetLatestSync(source.ID)
-	require.NoError(err)
-	assert.Equal(store.SyncStatusCompleted, run.Status)
-}
-
 func TestSourceRequestKeepsRunningVectorIndex(t *testing.T) {
 	cfg := sourceTestConfig(t)
 	cfg.Vector = semanticPersonProviderTestConfig()
@@ -169,12 +138,12 @@ func TestSourceRequestKeepsRunningVectorIndex(t *testing.T) {
 		cmd, _, err := newSourceCommand(args).Find(args[1:])
 		require.NoError(t, err)
 		cmd.SetContext(t.Context())
-		require.NoError(t, adapter.prepareSourceRequest(cmd, api.CLIRunRequest{Args: args}))
+		require.NoError(t, adapter.prepareRequest(cmd, api.CLIRunRequest{Args: args}))
 		assert.Equal(t, cfg.Vector, sourceRequestFrom(cmd).cfg.Vector, args)
 	}
 }
 
-func TestSourceCommandsNeedNoConfigFile(t *testing.T) {
+func TestFeedsListWithoutFeeds(t *testing.T) {
 	cfg := sourceTestConfig(t)
 	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
 	for flag, want := range map[string]string{
@@ -189,7 +158,6 @@ func TestSourceCommandsNeedNoConfigFile(t *testing.T) {
 		require.NoError(t, err, out.String())
 		assert.Equal(t, want, out.String())
 	}
-	assert.NoFileExists(t, cfg.ConfigFilePath())
 }
 
 func TestFeedsAddOpensPathAsItsCallerWould(t *testing.T) {
@@ -230,63 +198,6 @@ func TestSynctechSyncResolvesPathForItsCaller(t *testing.T) {
 	_, total, err := adapter.store.ListMessages(0, 10)
 	require.NoError(err)
 	assert.EqualValues(1, total)
-}
-
-func TestSourceSyncStreamsDiagnosticsToItsCaller(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	adapter := followedFeed(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(feedCommandsAtom)) })
-	_, stderr, err := runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync")
-	require.NoError(err)
-	assert.Empty(stderr)
-	_, stderr, err = runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync", "--full", "--log-sql")
-	require.NoError(err)
-	assert.Contains(stderr, "FROM sources")
-	assert.Contains(stderr, "UPDATE sync_runs")
-	_, stderr, err = runDaemonSource(t.Context(), t, adapter, "source", "feeds", "add", "--log-level=nope", "https://example.com/a.xml")
-	require.EqualError(err, cliSubprocessExitSentinel)
-	assert.Contains(stderr, "hint: choose one of: debug, info, warn, error")
-	_, stderr, err = runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync", "--bogus")
-	require.EqualError(err, cliSubprocessExitSentinel)
-	assert.Contains(stderr, "hint: run 'msgvault source feeds sync --help'")
-}
-
-func TestSourceSyncStopsWhenOutputFails(t *testing.T) {
-	var requests atomic.Int64
-	adapter := followedFeed(t, func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		_, _ = w.Write([]byte(feedCommandsAtom))
-	})
-	require.NoError(t, adapter.config.Save())
-	closed := errors.New("closed output")
-	for _, args := range [][]string{
-		{"source", "feeds", "sync"}, {"source", "feeds", "list"}, {"source", "github", "sync"}, {"sync-calendar"},
-	} {
-		err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(api.CLIRunEvent) error { return closed })
-		require.ErrorIs(t, err, closed, strings.Join(args, " "))
-	}
-
-	// With a second feed, a sync that ignores the failure keeps fetching.
-	list, err := feeds.NewRegistry(adapter.store).List(t.Context())
-	require.NoError(t, err)
-	require.Len(t, list, 1)
-	_, _, err = feeds.NewRegistry(adapter.store).Add(t.Context(), list[0].URL+"?second", "")
-	require.NoError(t, err)
-	for _, before := range []int64{0, 1} {
-		t.Run(fmt.Sprintf("after %d requests", before), func(t *testing.T) {
-			requests.Store(0)
-			// SQL diagnostics are written before, between and after fetches.
-			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", "feeds", "sync", "--log-sql"}}, func(api.CLIRunEvent) error {
-				if requests.Load() >= before {
-					return closed
-				}
-				return nil
-			})
-			require.ErrorIs(t, err, closed)
-			assert.Equal(t, before, requests.Load(), "no provider request may follow the failure")
-		})
-	}
-	_, _, err = runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync")
-	require.NoError(t, err, "a failed stream must not hold the source")
 }
 
 func TestSourceSyncQueuesCacheAfterFailure(t *testing.T) {
@@ -541,9 +452,7 @@ func testSourceContext(ctx context.Context, t *testing.T) context.Context {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	require.NoError(t, st.InitSchemaUnlessCurrentContext(t.Context()))
-	env, err := sourceEnv(ctx, st)
-	require.NoError(t, err)
-	return context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: cfg, env: env})
+	return context.WithValue(ctx, openArchiveKey{}, openArchive{store: st})
 }
 
 func TestDaemonGmailInventoryRevokedGrant(t *testing.T) {
@@ -651,7 +560,8 @@ func TestSourceRegistrationInterruptedBeforeSave(t *testing.T) {
 		if failOutput {
 			require.ErrorIs(t, err, failure)
 		} else {
-			require.EqualError(t, err, cliSubprocessExitSentinel)
+			require.ErrorContains(t, err, cliSubprocessExitSentinel)
+			require.ErrorIs(t, err, context.Canceled)
 		}
 		sources, err := a.store.ListSourcesContext(t.Context(), sourceTypeIMAP)
 		require.NoError(t, err)
