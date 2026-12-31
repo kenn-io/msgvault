@@ -174,7 +174,6 @@ type Store struct {
 	filenameProvenanceLimitOverride       int
 	sourceMergeBatchSizeOverride          int
 	activityContactLockChunkOverride      int
-	docbankAttachmentPageSizeOverride     int
 	directoryInitialChunkOverride         int
 	personTierPageSizeOverride            int
 	employmentPageSizeOverride            int

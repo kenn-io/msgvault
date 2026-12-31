@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/kataissues"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/mediasubmit"
+	docbankstore "go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/testutil/katatest"
 	"go.kenn.io/msgvault/internal/testutil/mediafixture"
@@ -236,10 +237,10 @@ func TestKataDocbankThroughDaemonAdapter(t *testing.T) {
 		SourceAttachmentID: "beeper:mxc://beeper.local/voice1", SourcePartKey: "beeper:mxc://beeper.local/voice1", MessageID: messageID, AttachmentID: attachmentID,
 		SourceSHA256: hash, ByteLength: 1, RawHash: strings.Repeat("e", 64), OccurrenceJSON: `{}`, Filename: "voice.wav", MIMEType: "audio/wav",
 		ProcessingKey: "processing", ProcessingProvider: "beeper", ProcessingProfile: "audio-transcript"}
-	require.NoError(st.ReconcileBeeperMediaMapping(t.Context(), mapping))
-	prepared, err := st.PrepareBeeperMediaOperation(t.Context(), mediadelivery.Operation{Kind: mediadelivery.OperationRetain, DestinationKey: mapping.DestinationKey, OccurrenceRef: mapping.OccurrenceRef, Revision: mapping.Revision})
+	require.NoError(docbankstore.New(st).ReconcileBeeperMediaMapping(t.Context(), mapping))
+	prepared, err := docbankstore.New(st).PrepareBeeperMediaOperation(t.Context(), mediadelivery.Operation{Kind: mediadelivery.OperationRetain, DestinationKey: mapping.DestinationKey, OccurrenceRef: mapping.OccurrenceRef, Revision: mapping.Revision})
 	require.NoError(err)
-	applied, err := st.FinishBeeperMediaOperation(t.Context(), prepared, mediadelivery.Result{VaultUID: vault, DocbankSourceID: "source", SourceVersionID: "source-version",
+	applied, err := docbankstore.New(st).FinishBeeperMediaOperation(t.Context(), prepared, mediadelivery.Result{VaultUID: vault, DocbankSourceID: "source", SourceVersionID: "source-version",
 		ContentVersionID: version, DocbankOccurrenceID: "occurrence", CoverageState: "transcribed"})
 	require.NoError(err)
 	require.True(applied)

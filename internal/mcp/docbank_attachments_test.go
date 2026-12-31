@@ -17,6 +17,8 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -35,7 +37,7 @@ func TestAttachmentDocbankViewsThroughDaemon(t *testing.T) {
 		} `json:"attachments"`
 	}
 	f := storetest.New(t)
-	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), store.DocbankAttachmentConsumerKey("destination"))
+	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), docbank.DocbankAttachmentConsumerKey("destination"))
 	require.NoError(err)
 	mid := f.CreateMessage("mirror-message")
 	data := []byte("synthetic document")
@@ -46,7 +48,7 @@ func TestAttachmentDocbankViewsThroughDaemon(t *testing.T) {
 	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{Filename: "report.pdf", MIMEType: "application/pdf", ContentHash: hash, StoragePath: hash[:2] + "/" + hash, Size: int64(len(data))}))
 	var id int64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind("SELECT id FROM attachments WHERE message_id=?"), mid).Scan(&id))
-	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "destination", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{NodeID: 8, VersionID: "version"}, ""))
+	require.NoError(docbank.New(f.Store).RecordDocbankAttachment(t.Context(), "destination", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{NodeID: 8, VersionID: "version"}, ""))
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
 		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})

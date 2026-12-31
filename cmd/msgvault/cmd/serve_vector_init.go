@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
 	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embeddingstatus"
@@ -509,7 +510,7 @@ func cleanupRetiredVisualGenerations(ctx context.Context, vf *visualFeatures) er
 		}
 		consumerKey := "visual/" + generation.Fingerprint
 		if _, err := vf.Archive.GetAttachmentChangeConsumer(ctx, consumerKey); err != nil {
-			if errors.Is(err, store.ErrAttachmentChangeConsumerMissing) {
+			if errors.Is(err, attachmentjournal.ErrConsumerMissing) {
 				continue
 			}
 			return err

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -36,7 +37,7 @@ func TestFilenameDiscoveryBootstrapCancellation(t *testing.T) {
 	require.NoError(err)
 	assert.Zero(status.Generation)
 	_, err = f.Store.GetAttachmentChangeConsumer(t.Context(), "filename-discovery/v1")
-	require.ErrorIs(err, store.ErrAttachmentChangeConsumerMissing)
+	require.ErrorIs(err, attachmentjournal.ErrConsumerMissing)
 	ready := storetest.FilenameReady(t, f.Store)
 	assert.Equal("synthetic.pdf", filenameEntryName(t, f.Store, ready.Generation, id))
 	require.ErrorIs(f.Store.ResetFilenameDiscoveryContext(ctx), context.Canceled)

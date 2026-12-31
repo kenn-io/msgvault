@@ -18,6 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
+	"go.kenn.io/msgvault/internal/store/messagefilter"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -178,7 +180,7 @@ type MessageRecipient struct {
 
 // APIAttachment represents attachment metadata for API responses.
 type APIAttachment struct {
-	Docbank     []DocbankAttachmentRef
+	Docbank     []ledger.DocbankAttachmentRef
 	ID          int64
 	Filename    string
 	MimeType    string
@@ -212,15 +214,15 @@ func listMessagesCountSQL(ctx context.Context, sourceIDs []int64) (string, []any
 	scope, args := listMessagesSourceFilter(ctx, sourceIDs, "s.id")
 	query := `WITH scoped AS (SELECT s.id, s.source_type FROM sources s WHERE 1=1` + scope + `)
 		SELECT (SELECT COALESCE(SUM(smc.live_count), 0) FROM source_message_counts smc
-		JOIN scoped s ON s.id = smc.source_id WHERE s.source_type NOT IN (` + chatSourceTypes + `))
+		JOIN scoped s ON s.id = smc.source_id WHERE s.source_type NOT IN (` + messagefilter.ChatSourceTypes + `))
 		- (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
 		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
 		CROSS JOIN conversations c JOIN scoped s ON s.id = c.source_id
-		WHERE c.id = cp.conversation_id AND cp.effective_tier <> 'full' AND s.source_type NOT IN (` + chatSourceTypes + `)))
+		WHERE c.id = cp.conversation_id AND cp.effective_tier <> 'full' AND s.source_type NOT IN (` + messagefilter.ChatSourceTypes + `)))
 		+ (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
 		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
 		CROSS JOIN conversations c JOIN scoped s ON s.id = c.source_id
-		WHERE c.id = cp.conversation_id AND cp.effective_tier = 'full' AND s.source_type IN (` + chatSourceTypes + `)))`
+		WHERE c.id = cp.conversation_id AND cp.effective_tier = 'full' AND s.source_type IN (` + messagefilter.ChatSourceTypes + `)))`
 	return query, args
 }
 
@@ -476,9 +478,9 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		); err != nil {
 			return nil, fmt.Errorf("scan attachment: %w", err)
 		}
-		receiptHash := AttachmentReceiptHash(att.ContentHash, storagePath, sourceAttachmentID)
+		receiptHash := ledger.AttachmentReceiptHash(att.ContentHash, storagePath, sourceAttachmentID)
 		att.ContentHash = receiptHash
-		if IsURLStoragePath(storagePath) {
+		if ledger.IsURLStoragePath(storagePath) {
 			att.URL = storagePath
 		}
 		m.Attachments = append(m.Attachments, att)
@@ -491,7 +493,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	if err := attRows.Close(); err != nil {
 		return nil, err
 	}
-	refs, err := LoadDocbankAttachmentRefs(ctx, ReadDBContext(ctx, s.db.DB), s.Rebind, "", hashes)
+	refs, err := ledger.LoadDocbankAttachmentRefs(ctx, ReadDBContext(ctx, s.db.DB), s.Rebind, "", hashes)
 	if err != nil {
 		return nil, err
 	}

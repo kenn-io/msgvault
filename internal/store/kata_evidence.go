@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 // LoadKataEvidenceSource reads a named representation of one live occurrence.
@@ -84,7 +85,7 @@ func (s *Store) KataCitationSource(ctx context.Context, messageID, attachmentID 
 	}
 	// Historical deliveries follow the source tuple regardless of current bytes or eligibility.
 	rows, err := s.db.QueryContext(ctx, s.Rebind(`
-		SELECT o.occurrence_ref FROM beeper_media_occurrences o`+beeperMediaTupleJoin+`
+		SELECT o.occurrence_ref FROM beeper_media_occurrences o`+ledger.TupleJoin+`
 		  AND a.id=? AND m.id=? ORDER BY o.occurrence_ref`), attachmentID, messageID)
 	if err != nil {
 		return nil, fmt.Errorf("read Kata Docbank occurrences: %w", err)
@@ -141,7 +142,7 @@ func (s *Store) KataDocbankBinding(ctx context.Context, destination string, atta
 		       COALESCE(a.filename,''), COALESCE(m.subject,''), COALESCE(m.sent_at,m.received_at,m.internal_date)
 		FROM beeper_media_occurrences o
 		LEFT JOIN beeper_media_deliveries d ON d.destination_key=o.destination_key AND d.processing_key=o.processing_key
-		`+beeperMediaCurrentJoin+`
+		`+ledger.CurrentJoin+`
 		  AND o.destination_key=? AND a.id=? AND o.retention_state='retained'
 		`), destination, attachmentID).Scan(&result.VaultUID, &result.ContentVersionID, &result.ContentSHA256,
 		&result.Revision, &result.SourceID, &result.SourceVersionID, &result.SuppliedInputID, &result.Profile,

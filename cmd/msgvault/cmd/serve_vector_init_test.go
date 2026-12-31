@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -890,7 +891,7 @@ func TestRegisterVisualJobSkipsUnconsentedScheduledPassWithoutRow(t *testing.T) 
 	assert.Empty(visualOperationRuns(t, st),
 		"the outer consent gate skips before runVisualPass owns a row")
 	_, err = st.GetAttachmentChangeConsumer(testCtx, "visual-test/scheduled-unconsented")
-	assert.ErrorIs(err, store.ErrAttachmentChangeConsumerMissing,
+	assert.ErrorIs(err, attachmentjournal.ErrConsumerMissing,
 		"the skipped callback must not enter reconciliation")
 }
 
@@ -952,7 +953,7 @@ func TestRegisterVisualJobGenerationStateGateSkipsBeforePass(t *testing.T) {
 			assert.Empty(visualOperationRuns(t, st),
 				"an unavailable generation must return before runVisualPass owns a row")
 			_, err = st.GetAttachmentChangeConsumer(t.Context(), consumerKey)
-			require.ErrorIs(err, store.ErrAttachmentChangeConsumerMissing,
+			require.ErrorIs(err, attachmentjournal.ErrConsumerMissing,
 				"the generation state gate must not enter reconciliation")
 			if test.wantMissing {
 				_, err = st.GetVisualGeneration(t.Context(), generationID)
