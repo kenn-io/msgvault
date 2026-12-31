@@ -919,6 +919,11 @@ func testForgedMembership(t *testing.T, legacy bool) {
 	require.NoError(err)
 	assert.Equal(scriptedRFC7162RawMessage(victim), string(raw))
 	requireForgedArchivedApart(t, st, source.ID, id, victim.MessageID, "INBOX|2", scriptedRFC7162RawMessage(forger))
+	downloads := 0
+	for connection := range server.connectionCount() {
+		downloads += strings.Count(server.commandsFor(connection+1), "BODY.PEEK[]")
+	}
+	assert.Equal(2, downloads, "a second download of an email could miss it if it is deleted in between")
 	assert.Equal([]string{"INBOX|2|[\"\\\\Seen\"]"}, queryScriptedRFC7162Memberships(t, st, source.ID))
 }
 

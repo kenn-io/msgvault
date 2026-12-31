@@ -89,6 +89,13 @@ func rawMIMEMessageID(rawMIME []byte) string {
 	return msgID
 }
 
+// firstCopy is the first email with a Message-ID that this run met. The hash is
+// zero if the run validated that email without fetching it.
+type firstCopy struct {
+	hash            [32]byte
+	sourceMessageID string
+}
+
 func normalizeRFC822MessageID(value string) string {
 	value = strings.TrimSpace(value)
 	if strings.HasPrefix(value, "<") && strings.HasSuffix(value, ">") {
@@ -230,9 +237,9 @@ func (c *Client) applyFetchResults(
 		sharedMessageID := ""
 		if !forced && c.seenRFC822IDs != nil && rfc822MessageID != "" {
 			copyHash := sha256.Sum256(rawMIME)
-			firstHash, seen := c.seenRFC822IDs[rfc822MessageID]
-			if !seen || firstHash == ([32]byte{}) {
-				c.seenRFC822IDs[rfc822MessageID] = copyHash
+			first, seen := c.seenRFC822IDs[rfc822MessageID]
+			if !seen || first.hash == ([32]byte{}) {
+				c.seenRFC822IDs[rfc822MessageID] = firstCopy{hash: copyHash, sourceMessageID: msgID}
 			}
 			if forceFullRaw || mailbox == c.allMailFolder || repeated {
 				// This copy must reach sync for raw-byte identity proof. Its
@@ -255,7 +262,13 @@ func (c *Client) applyFetchResults(
 					c.seenTrustedRFC822IDs[rfc822MessageID] {
 					folders, known := c.repeatedIDs[rfc822MessageID]
 					legacySpelling := known && folders == nil // the archive cannot be searched for this ID
-					if firstHash == copyHash || legacySpelling {
+					if first.hash == copyHash {
+						if c.copyOf == nil {
+							c.copyOf = make(map[string]string)
+						}
+						c.copyOf[msgID] = first.sourceMessageID
+					}
+					if first.hash == copyHash || legacySpelling {
 						results[idx].Message = &gmailapi.RawMessage{ID: msgID}
 						results[idx].Err = nil
 						continue
@@ -986,7 +999,7 @@ func (c *Client) SeedValidatedMessageDedup(
 		c.seenRFC822IDs != nil &&
 		rfc822MessageID != "" {
 		if _, seen := c.seenRFC822IDs[rfc822MessageID]; !seen {
-			c.seenRFC822IDs[rfc822MessageID] = [32]byte{}
+			c.seenRFC822IDs[rfc822MessageID] = firstCopy{}
 		}
 	}
 	return nil

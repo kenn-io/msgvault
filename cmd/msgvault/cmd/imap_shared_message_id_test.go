@@ -116,6 +116,58 @@ func TestScheduledIMAPSyncEmailsSharingMessageID(t *testing.T) {
 	}
 }
 
+// A copy belongs to the email that it repeats, not to another one with its
+// Message-ID. Otherwise deleting one place of an email marks it as deleted.
+func TestScheduledIMAPSyncLinksCopiesToTheirEmail(t *testing.T) {
+	const forwarded = "Received: from relay.example.test\r\n" + tuesdayScan
+	copies := map[string]string{"Backup": tuesdayScan, "Projects": tuesdayScan, "Shared": forwarded, "Travel": mondayScan}
+	for _, later := range []bool{false, true} {
+		t.Run(map[bool]string{false: "same sync", true: "later sync"}[later], func(t *testing.T) {
+			addr, user := testutil.StartIMAPMemServer(t, map[string]int{
+				"Archive": 0, "Backup": 0, "INBOX": 0, "Projects": 0, "Shared": 0, "Travel": 0,
+			})
+			st, src, _, ctx := scheduledIMAPSyncFixture(t, addr)
+			sync := func() {
+				t.Helper()
+				summary, err := runScheduledIMAPSync(ctx, src, st, invocationFromContext(ctx))
+				require.NoError(t, err)
+				require.Zero(t, summary.Errors)
+			}
+			deliver := func(folder, raw string) { testutil.AppendIMAPRawMessage(t, user, folder, []byte(raw)) }
+			deliver("INBOX", mondayScan)
+			if later {
+				sync()
+			}
+			deliver("Archive", tuesdayScan)
+			if later {
+				sync()
+			}
+			for folder, raw := range copies {
+				deliver(folder, raw)
+			}
+			sync()
+
+			locations := func() map[string]string {
+				return originalsByLocation(t, st, `SELECT mailbox || '|' || uid, message_id FROM imap_message_memberships`)
+			}
+			want := map[string]string{
+				"INBOX|1": mondayScan, "Travel|1": mondayScan,
+				"Archive|1": tuesdayScan, "Backup|1": tuesdayScan, "Projects|1": tuesdayScan, "Shared|1": tuesdayScan,
+			}
+			assert.Equal(t, want, locations())
+
+			testutil.ExpungeIMAPMessage(t, addr, "Archive", 1)
+			testutil.ExpungeIMAPMessage(t, addr, "INBOX", 1)
+			sync()
+			delete(want, "Archive|1")
+			delete(want, "INBOX|1")
+			assert.Equal(t, want, locations())
+			assert.Len(t, originalsByLocation(t, st, `SELECT source_message_id, id FROM messages`), 2)
+			assert.Zero(t, imaptest.TombstonedMessageCount(t, st, src.ID))
+		})
+	}
+}
+
 func TestScheduledIMAPSyncMalformedMessageID(t *testing.T) {
 	for _, id := range []string{
 		"<<scan@example.test>>", "<scan@example.test", "<a@example.test> <b@example.test>", "<scan@example.test>x",

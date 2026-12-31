@@ -181,6 +181,12 @@ type messageRelocationTargetProvider interface {
 	MessageRelocationTarget(sourceMessageID string) (gmail.MessageRelocationTarget, bool)
 }
 
+// archivedCopyRecorder is implemented by clients that save the folders of each
+// message. Without the match, they can only go by the Message-ID.
+type archivedCopyRecorder interface {
+	RecordArchivedCopy(sourceMessageID string, archivedMessageID int64)
+}
+
 type sourceMessageAliaser interface {
 	CanonicalSourceMessageID(sourceMessageID string) (string, bool)
 }
@@ -725,12 +731,43 @@ func (s *Syncer) processBatchWithArchivedRows(
 
 	result.processed = int64(len(messageIDs))
 
+	finishIngest := func(raw *gmail.RawMessage, updated bool, err error) error {
+		deferred, duplicate := errors.Is(err, errDeferredIMAPIdentity), errors.Is(err, errDuplicateRFC822)
+		if deferred || duplicate {
+			if updated {
+				result.updated++
+			} else {
+				result.skipped++
+			}
+			if duplicate {
+				result.acknowledged = append(result.acknowledged, raw.ID)
+			}
+			return nil
+		}
+		if err != nil {
+			s.logger.Warn("failed to ingest message", "id", raw.ID, "error", err)
+		}
+		_, acquired, recErr := s.recordIngestOutcome(syncID, raw.ID, err, checkpoint)
+		if recErr != nil {
+			return recErr
+		}
+		if !acquired || (err != nil && s.opts.SourceType != "" && s.opts.SourceType != sourceTypeGmail) {
+			return nil
+		}
+
+		result.added++
+		// Committed messages survive a retry even when the page cursor cannot advance.
+		checkpoint.MessagesAdded++
+		result.acknowledged = append(result.acknowledged, raw.ID)
+		summary.BytesDownloaded += int64(len(raw.Raw))
+		return nil
+	}
+
 	// Relocate exact targets before ordinary routing can invalidate a reused
 	// composite ID. A failing target stays a retryable per-item failure whose
 	// old composite key and guarded row survive the run untouched, so ordinary
 	// messages (and later pages) keep flowing while the next attempt
 	// rediscovers the candidate through the retained key.
-	misattributed := make(map[string]bool) // recorded as a place of an archived message, but a different email
 	if s.opts.SourceType == sourceTypeIMAP {
 		if provider, ok := s.client.(messageRelocationTargetProvider); ok {
 			var forcedIDs, ordinaryIDs []string
@@ -760,8 +797,10 @@ func (s *Syncer) processBatchWithArchivedRows(
 					if errors.Is(err, errDifferentIMAPEmail) {
 						// The archived message is gone from the server. This
 						// one needs a place of its own in the archive.
-						ordinaryIDs = append(ordinaryIDs, id)
-						misattributed[id] = true
+						updated, err := s.ingestMessage(ctx, sourceID, fetch.Message, threadIDs[id], labelMap)
+						if err := finishIngest(fetch.Message, updated, err); err != nil {
+							return nil, err
+						}
 						continue
 					}
 					if err != nil {
@@ -809,7 +848,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 		if aliaser, ok := s.client.(sourceMessageAliaser); ok {
 			for _, sourceMessageID := range messageIDs {
 				canonicalSourceMessageID, exists := aliaser.CanonicalSourceMessageID(sourceMessageID)
-				if !exists || canonicalSourceMessageID == sourceMessageID || misattributed[sourceMessageID] {
+				if !exists || canonicalSourceMessageID == sourceMessageID {
 					continue
 				}
 				aliases[sourceMessageID] = canonicalSourceMessageID
@@ -1171,7 +1210,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 			// Distinct from []byte{} which is a genuine empty body.
 			duplicate := raw.Raw == nil || raw.SharedMessageID != "" && alreadyExists && !needsRawComparison
 			if raw.SharedMessageID != "" && !alreadyExists {
-				duplicate, err = s.isArchivedIMAPCopy(ctx, sourceID, raw)
+				duplicate, err = s.matchArchivedIMAPCopy(ctx, sourceID, raw)
 				if err != nil {
 					s.logger.Warn("failed to compare emails that share a Message-ID",
 						"id", sourceMessageID, "error", err)
@@ -1322,39 +1361,9 @@ func (s *Syncer) processBatchWithArchivedRows(
 					}
 				}
 			}
-			if err != nil {
-				if errors.Is(err, errDeferredIMAPIdentity) {
-					if updated {
-						result.updated++
-					} else {
-						result.skipped++
-					}
-					continue
-				}
-				if errors.Is(err, errDuplicateRFC822) {
-					if updated {
-						result.updated++
-					} else {
-						result.skipped++
-					}
-					result.acknowledged = append(result.acknowledged, sourceMessageID)
-					continue
-				}
-				s.logger.Warn("failed to ingest message", "id", raw.ID, "error", err)
+			if err := finishIngest(raw, updated, err); err != nil {
+				return nil, err
 			}
-			_, acquired, recErr := s.recordIngestOutcome(syncID, sourceMessageID, err, checkpoint)
-			if recErr != nil {
-				return nil, recErr
-			}
-			if !acquired || (err != nil && s.opts.SourceType != "" && s.opts.SourceType != sourceTypeGmail) {
-				continue
-			}
-
-			result.added++
-			// Committed messages survive a retry even when the page cursor cannot advance.
-			checkpoint.MessagesAdded++
-			result.acknowledged = append(result.acknowledged, sourceMessageID)
-			summary.BytesDownloaded += int64(len(raw.Raw))
 		}
 		if groups.err != nil {
 			if ctx.Err() == nil {
@@ -2564,13 +2573,14 @@ func (s *Syncer) sameIMAPEmail(ctx context.Context, ids []int64, raw *gmail.RawM
 	return 0, nil
 }
 
-// isArchivedIMAPCopy reports whether the archive already has the email of a
+// matchArchivedIMAPCopy reports whether the archive already has the email of a
 // message that shares its Message-ID with another one.
-func (s *Syncer) isArchivedIMAPCopy(ctx context.Context, sourceID int64, raw *gmail.RawMessage) (bool, error) {
+func (s *Syncer) matchArchivedIMAPCopy(ctx context.Context, sourceID int64, raw *gmail.RawMessage) (bool, error) {
 	ids, err := s.store.GetMessageIDsByRFC822ID(ctx, sourceID, "<"+raw.SharedMessageID+">")
 	if err != nil {
 		return false, err
 	}
+	match := int64(0)
 	for _, id := range ids {
 		hash, err := s.imapRawHash(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, rawmessage.ErrInvalid) {
@@ -2580,11 +2590,23 @@ func (s *Syncer) isArchivedIMAPCopy(ctx context.Context, sourceID int64, raw *gm
 			return false, err
 		}
 		if hash == sha256.Sum256(raw.Raw) {
-			return true, nil
+			match = id
+			break
 		}
 	}
-	id, err := s.sameIMAPEmail(ctx, ids, raw)
-	return id > 0, err
+	if match == 0 {
+		if match, err = s.sameIMAPEmail(ctx, ids, raw); err != nil || match == 0 {
+			return false, err
+		}
+	}
+	s.recordArchivedIMAPCopy(raw.ID, match)
+	return true, nil
+}
+
+func (s *Syncer) recordArchivedIMAPCopy(sourceMessageID string, archivedID int64) {
+	if recorder, ok := s.client.(archivedCopyRecorder); ok {
+		recorder.RecordArchivedCopy(sourceMessageID, archivedID)
+	}
 }
 
 // ingestMessage parses and stores a single message. The boolean reports
@@ -2616,6 +2638,7 @@ func (s *Syncer) ingestMessage(
 			return false, fmt.Errorf("check rfc822 dedup: %w", err)
 		}
 		if existingID > 0 {
+			s.recordArchivedIMAPCopy(raw.ID, existingID)
 			labelIDs := labelIDsFor(data.gmailLabelIDs, labelMap)
 			matcher, ok := s.client.(sourceMessageMatcher)
 			if !ok {

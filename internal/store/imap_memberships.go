@@ -29,7 +29,8 @@ type IMAPMembershipObservation struct {
 	RawSize                  int64
 	Flags                    []string
 	// ArchivedMessageID is the internal ID of the message a flag-only
-	// observation's stored membership points at. It takes precedence over
+	// observation's stored membership points at, or that sync matched a copy
+	// with. It takes precedence over
 	// CanonicalSourceMessageID, which relocation can move to another copy
 	// within the same run. Zero means unknown.
 	ArchivedMessageID int64
