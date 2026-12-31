@@ -99,7 +99,7 @@ In Claude Desktop, add the flag to the entry (for example, `"args": ["mcp", "--a
 
 ## Limit what it can do
 
-- **Read only.** To let an assistant only read, connect it to the address on msgvault's own server that ends in `/mcp` (by default `http://127.0.0.1:8080/mcp`). That address never allows changes. Your assistant app must be able to connect to a web address and needs your msgvault API key; see [daemon connections](chat.md#native-daemon-endpoints) for details.
+- **Read only.** To let an assistant only read, connect it to the `/mcp` path on msgvault's own server. By default the daemon picks a free port on `127.0.0.1` (reusing its last automatic port when available); run `msgvault daemon status` to see its current address, or set `[server]` `api_port` in `config.toml` to keep a fixed port. That address never allows changes. Your assistant app must be able to connect to a web address and needs your msgvault API key; see [daemon connections](chat.md#native-daemon-endpoints) for details.
 - **Scoped access.** To limit an assistant to certain accounts, actions, or a limited time, give it a restricted [agent token](../cli-reference.md#agent-token).
 
 ## Fix common problems

@@ -70,11 +70,20 @@ Starting in v0.20.0, remote deletion remains permanently opt-in. The invoking CL
 
 | Variable | Used by |
 |---|---|
-| `MSGVAULT_IMAP_PASSWORD` | `add-imap` |
-| `MSGVAULT_BEEPER_TOKEN` | `add-beeper` |
-| `MSGVAULT_SLACK_TOKEN` | `add-slack` |
-| `MSGVAULT_ENABLE_REMOTE_DELETE` | One-command `delete-staged` consent; durable consent uses invoking-CLI config |
-| The variable named by `[vector.embeddings].api_key_env` | `embeddings build` / `embed` |
+| `MSGVAULT_IMAP_PASSWORD` | `add-imap` (`source imap add`) |
+| `MSGVAULT_BEEPER_TOKEN` | `add-beeper` (`source beeper add`) |
+| `MSGVAULT_MATRIX_LOGIN_SECRET` | `add-matrix` (`source matrix add`; forwarded from prompt, stdin, or `--password-file` / `--login-token-file`) |
+| `MSGVAULT_MATRIX_RECOVERY_SECRET` | `add-matrix` (`source matrix add`; forwarded from prompt or `--recovery-file`) |
+| `MSGVAULT_DISCORD_TOKEN` | `add-discord` (`source discord add`; forwarded from prompt or stdin) |
+| `MSGVAULT_SLACK_TOKEN` | `add-slack` (`source slack add`) |
+| `MSGVAULT_SLACK_COOKIE` | `add-slack` (`source slack add`; browser session `d` cookie) |
+| `MSGVAULT_INLINE_OAUTH` | `add-inline` (`source inline add`; local OAuth handoff payload, allowed for `add-inline` only) |
+| `MSGVAULT_TELEGRAM_LOGIN` | `add-telegram` (`source telegram add`; local login handoff payload, allowed for `add-telegram` only) |
+| `MSGVAULT_ENABLE_REMOTE_DELETE` | One-command `delete-staged` (`deletion execute`) consent; durable consent uses invoking-CLI config |
+| The variable named by `[vector.embeddings].api_key_env` | `embeddings build`, `embeddings resume`, and deprecated `build-embeddings` |
+| The variable named by `[people.sweep.providers.<name>].credential_env` | `person sweep run` (active profile) and `person provider check --if-fingerprint` (matching saved profile) |
+| The variable named by `[people.enrichment].suppression_key_env` | `person enrichment run` and `person enrichment suppress --person` |
+| The variable named by an enabled `[[people.enrichment.providers]].api_key_env` | `person enrichment run` |
 
 If an operation needs any other environment variable, such as a proxy setting, export it before starting the daemon (in the shell that runs `msgvault daemon start`, in your systemd unit, or in your Docker environment), and run `msgvault daemon restart` if you change it later.
 
