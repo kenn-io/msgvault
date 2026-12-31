@@ -55,7 +55,7 @@ func TestPublishAdvertisesLoopbackForWildcard(t *testing.T) {
 	}
 }
 
-func TestListOmitsUnverifiedProcessRecords(t *testing.T) {
+func TestListProcessIdentity(t *testing.T) {
 	for _, kind := range []string{"mismatched", "missing", "malformed"} {
 		t.Run(kind, func(t *testing.T) {
 			assert := assert.New(t)
@@ -91,7 +91,13 @@ func TestListOmitsUnverifiedProcessRecords(t *testing.T) {
 			require.NoError(err)
 			rows, err := List(dir)
 			require.NoError(err)
-			assert.Empty(rows)
+			if kind == "mismatched" {
+				assert.Empty(rows)
+			} else {
+				require.Len(rows, 1)
+				assert.Equal(rec.PID, rows[0].PID)
+				assert.Equal(kind == "malformed", rows[0].PIDUnchecked)
+			}
 			// Status observes records; it must not prune them or their tokens.
 			assert.FileExists(recordPath)
 			assert.FileExists(rec.Metadata["token_path"])
