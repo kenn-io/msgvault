@@ -10,14 +10,16 @@
   }
   let { client }: Props = $props();
 
-  let notice = $state<{ text: string; url: string }>();
+  let notice = $state<{ text: string; url: string; address: string }>();
 
   async function claim() {
     try {
       // The daemon answers with the notice once per archive, then with nothing.
       const response = await client.fetch('/api/v1/promo/claim', { method: 'POST' });
       if (response.status !== 200) return;
-      notice = (await response.json()) as { text: string; url: string };
+      const { text, url } = (await response.json()) as { text: string; url: string };
+      // The visible address leaves out the source tag.
+      notice = { text, url, address: url.replace(/\?[^#]*/, '') };
       reportPromo(client, 'beta_notice_shown');
     } catch {
       // The notice is optional.
@@ -48,7 +50,7 @@
         if (event.button === 1) reportPromo(client, 'beta_notice_clicked');
       }}
     >
-      {notice.url.replace(/\?[^#]*/, '')}
+      {notice.address}
     </a>
   </Notice>
 {/if}
