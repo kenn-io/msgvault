@@ -5,7 +5,7 @@ lockfile_version = 5
 [[tools."github:charmbracelet/freeze"]]
 version = "0.2.2"
 backend = "github:charmbracelet/freeze"
-specifiers = ["latest"]
+specifiers = ["0.2.2"]
 
 [tools."github:charmbracelet/freeze"."platforms.linux-arm64"]
 checksum = "sha256:ba1164c2e6d573af32df13ddc5868f7cdfc8b9992f26f53695787ca5f4274023"

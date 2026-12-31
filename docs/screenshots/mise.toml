@@ -8,4 +8,4 @@ lockfile = true
 lockfile_platforms = ["linux-x64", "linux-arm64"]
 
 [tools]
-"github:charmbracelet/freeze" = "latest"
+"github:charmbracelet/freeze" = "0.2.2"
