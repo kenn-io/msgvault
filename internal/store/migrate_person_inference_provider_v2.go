@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // migratePersonInferenceProviderV2 brings person_inference_profiles up to the
@@ -16,7 +18,7 @@ import (
 // over to the reworked disclosure. Those rows and their consents are removed
 // so every remaining profile decodes as a canonical ProviderProfile.
 func (s *Store) migratePersonInferenceProviderV2(ctx context.Context) error {
-	legacyConsents, err := s.tableExistsContext(ctx, "person_inference_consents")
+	legacyConsents, err := dbcore.TableExists(ctx, s.Core(), "person_inference_consents")
 	if err != nil {
 		return fmt.Errorf("check person_inference_consents: %w", err)
 	}

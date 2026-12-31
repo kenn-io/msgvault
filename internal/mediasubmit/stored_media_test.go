@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	docbankstore "go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
@@ -56,10 +57,10 @@ func TestStoredMediaNonAudioProbe(t *testing.T) {
 				runPasses(t, worker, 1)
 				assert.Empty(occurrenceRows(t, world.st, "non-audio"))
 				assert.Empty(deliveryRows(t, world.st, "non-audio"))
-				_, ready, err := world.st.NextBeeperMediaOperation(t.Context(), "non-audio", time.Now().Add(time.Hour))
+				_, ready, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "non-audio", time.Now().Add(time.Hour))
 				require.NoError(err)
 				assert.False(ready)
-				require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey))
+				require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey))
 			}
 		})
 	}
@@ -86,11 +87,11 @@ func TestStoredMediaUnhintedAudioHeaderRecovery(t *testing.T) {
 	assert.Empty(deliveryRows(t, world.st, destination))
 
 	require.NoError(os.WriteFile(path, wav, 0o600))
-	scan, err := world.st.LoadBeeperMediaScan(t.Context(), destination)
+	scan, err := docbankstore.New(world.st).LoadBeeperMediaScan(t.Context(), destination)
 	require.NoError(err)
 	due := scan
 	due.NextFullScanAt = time.Now().UTC().Add(-time.Hour)
-	changed, err := world.st.AdvanceBeeperMediaScan(t.Context(), destination, scan, due)
+	changed, err := docbankstore.New(world.st).AdvanceBeeperMediaScan(t.Context(), destination, scan, due)
 	require.NoError(err)
 	require.True(changed)
 	runPasses(t, worker, 4)
@@ -273,7 +274,7 @@ func TestBeeperMediaProcessesStoredAudioAfterSourceMerge(t *testing.T) {
 		SELECT source_message_id FROM messages WHERE source_id = ? AND message_type = 'beeper'
 	`), into.ID).Scan(&archivedMessageID))
 	assert.Contains(archivedMessageID, "msgvault-archive:")
-	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbankstore.New(world.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	assert.Equal("merged-voice", candidates[0].OriginalSourceMessageID)
@@ -317,7 +318,7 @@ func TestBeeperMediaPreservesOriginalMessageIDAcrossChainedSourceMerges(t *testi
 	})
 	require.NoError(err)
 
-	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbankstore.New(world.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	assert.Equal("chained-merged-voice", candidates[0].OriginalSourceMessageID)
@@ -368,7 +369,7 @@ func TestBeeperMediaProcessesMergedAudioAfterSubsetExport(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(subset.Close()) })
 
-	candidates, err := subset.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbankstore.New(subset).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	assert.Equal("subset-merged-voice", candidates[0].OriginalSourceMessageID)
@@ -378,6 +379,7 @@ func TestBeeperMediaProcessesMergedAudioAfterSubsetExport(t *testing.T) {
 	defer server.Close()
 	worker := world.submitter(t, server, "subset-merged-beeper-audio")
 	worker.store = subset
+	worker.repo = docbankstore.New(subset)
 	runPasses(t, worker, 12)
 
 	rows := occurrenceRows(t, subset, "subset-merged-beeper-audio")
@@ -401,7 +403,7 @@ func TestBeeperMediaJournalReconcilesSourceMergeOwnershipChange(t *testing.T) {
 	initial, err := worker.RunBatch(t.Context())
 	require.NoError(err)
 	assert.Equal(1, initial.Examined)
-	consumer, err := world.st.GetAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey)
+	consumer, err := world.st.GetAttachmentChangeConsumer(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey)
 	require.NoError(err)
 	assert.True(consumer.ReconciliationComplete)
 
@@ -414,14 +416,14 @@ func TestBeeperMediaJournalReconcilesSourceMergeOwnershipChange(t *testing.T) {
 	})
 	require.NoError(err)
 
-	changes, err := world.st.ListAttachmentChanges(t.Context(), store.BeeperMediaAttachmentConsumerKey, 10)
+	changes, err := world.st.ListAttachmentChanges(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey, 10)
 	require.NoError(err)
 	require.Len(changes, 1, "merge ownership must be journaled after the completed scan baseline")
 	assert.Equal("attachment_update", changes[0].EventKind)
 	result, err := worker.RunBatch(t.Context())
 	require.NoError(err)
 	assert.Equal(1, result.Journaled)
-	changes, err = world.st.ListAttachmentChanges(t.Context(), store.BeeperMediaAttachmentConsumerKey, 10)
+	changes, err = world.st.ListAttachmentChanges(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey, 10)
 	require.NoError(err)
 	assert.Empty(changes, "the media worker must acknowledge the ownership event after reconciling it")
 
@@ -555,7 +557,7 @@ func TestStoredMediaRealWhatsAppImportWithoutRemoteRoute(t *testing.T) {
 	})
 	require.NoError(err)
 	assert.Equal(int64(1), summary.MediaCopied)
-	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbankstore.New(world.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	assert.Equal("whatsapp", candidates[0].SourceType)
@@ -713,7 +715,7 @@ func TestStoredMediaProfileChangeStartedJob(t *testing.T) {
 	oldKey := processingKeyForDestination(t, world.st, destination, "old-asr")
 	archiveUID, err := world.st.ArchiveUIDContext(t.Context())
 	require.NoError(err)
-	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbankstore.New(world.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	var current mediadelivery.Candidate
 	for _, candidate := range candidates {
@@ -734,7 +736,7 @@ func TestStoredMediaProfileChangeStartedJob(t *testing.T) {
 	docbank.mu.Lock()
 	docbank.coverage = "transcribed"
 	docbank.mu.Unlock()
-	operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+	operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
 	assert.Equal(mediadelivery.OperationStatus, operation.Kind)
@@ -743,10 +745,10 @@ func TestStoredMediaProfileChangeStartedJob(t *testing.T) {
 	deliveries := processDeliveryIdentities(t, world.st, destination)
 	assert.Equal("done", findProcessDelivery(t, deliveries, oldKey).phase)
 	assert.Equal("pending-process", findProcessDelivery(t, deliveries, newKey).phase)
-	oldMappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), destination, oldKey, 10)
+	oldMappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), destination, oldKey, 10)
 	require.NoError(err)
 	assert.Empty(oldMappings)
-	newMappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), destination, newKey, 10)
+	newMappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), destination, newKey, 10)
 	require.NoError(err)
 	require.Len(newMappings, 1)
 	assert.Equal(newKey, newMappings[0].ProcessingKey)
@@ -782,7 +784,7 @@ func TestStoredMediaNewerSourceVersionUsesOwnReceipt(t *testing.T) {
 		_, err := world.st.DB().ExecContext(t.Context(), world.st.Rebind("UPDATE beeper_media_deliveries SET "+mismatch.column+" = ?, next_action_at = '2000-01-01 00:00:00.000' WHERE destination_key = ?"),
 			mismatch.value, destination)
 		require.NoError(err)
-		_, ready, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
+		_, ready, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 		require.NoError(err)
 		assert.False(ready, mismatch.column)
 		_, err = world.st.DB().ExecContext(t.Context(), world.st.Rebind(`UPDATE beeper_media_deliveries
@@ -906,7 +908,7 @@ func TestMediaRevisionMatchesWorker(t *testing.T) {
 	requireParent.NoError(err)
 	assertParent.Equal(expected, revisions)
 	assertParent.ElementsMatch([]string{"beeper", "beeper", "beeper", "beeper", "gmail"}, sourceTypes)
-	candidate, err := world.st.GetBeeperMediaCandidate(t.Context(), beeperID)
+	candidate, err := docbankstore.New(world.st).GetBeeperMediaCandidate(t.Context(), beeperID)
 	requireParent.NoError(err)
 	raw, err := world.st.GetMessageRawContext(t.Context(), candidate.MessageID)
 	requireParent.NoError(err)
@@ -1049,21 +1051,21 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 
 	// 1. Existing retained destination stays linked and searchable with zero
 	// local gaps and zero re-uploads on a fresh scan.
-	gaps, err := st.MediaSearchLocalGaps(ctx, "beeper-reanchor-dest", nil)
+	gaps, err := docbankstore.New(st).MediaSearchLocalGaps(ctx, "beeper-reanchor-dest", nil)
 	require.NoError(err)
 	assert.Equal(0, gaps, "re-anchor must keep retained audio linked to search")
 
-	liveOccs, err := st.ListMediaSearchOccurrences(ctx, "beeper-reanchor-dest", nil)
+	liveOccs, err := docbankstore.New(st).ListMediaSearchOccurrences(ctx, "beeper-reanchor-dest", nil)
 	require.NoError(err)
 	assert.Len(liveOccs, 2, "both retired and rekeyed audio remain linked in search")
 
 	// Force the existing destination's full rescan to be due so discover()
 	// actually re-examines both retired and rekeyed attachments.
-	scanBefore, err := st.LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
+	scanBefore, err := docbankstore.New(st).LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
 	require.NoError(err)
 	scanDue := scanBefore
 	scanDue.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
-	advanced, err := st.AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore, scanDue)
+	advanced, err := docbankstore.New(st).AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore, scanDue)
 	require.NoError(err)
 	require.True(advanced)
 
@@ -1139,11 +1141,11 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 	require.NoError(err)
 	assert.True(applied2.Applied)
 
-	scanBefore2, err := st.LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
+	scanBefore2, err := docbankstore.New(st).LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
 	require.NoError(err)
 	scanDue2 := scanBefore2
 	scanDue2.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
-	advanced2, err := st.AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore2, scanDue2)
+	advanced2, err := docbankstore.New(st).AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore2, scanDue2)
 	require.NoError(err)
 	require.True(advanced2)
 	rescanRes2, err := submitter.RunBatch(ctx)
@@ -1190,11 +1192,11 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 	require.NoError(err)
 	assert.True(applied3.Applied)
 
-	scanBefore3, err := st.LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
+	scanBefore3, err := docbankstore.New(st).LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
 	require.NoError(err)
 	scanDue3 := scanBefore3
 	scanDue3.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
-	advanced3, err := st.AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore3, scanDue3)
+	advanced3, err := docbankstore.New(st).AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore3, scanDue3)
 	require.NoError(err)
 	require.True(advanced3)
 	rescanRes3, err := submitter.RunBatch(ctx)
@@ -1235,11 +1237,11 @@ func TestBeeperMediaDiscoverRetriesWhenReanchorChangesCandidateBeforeWriteGate(t
 	require.Equal("orig-voice-1", beforeRows[0].MessageID)
 
 	// Make a full scan due again.
-	scanBefore, err := world.st.LoadBeeperMediaScan(ctx, "race-dest")
+	scanBefore, err := docbankstore.New(world.st).LoadBeeperMediaScan(ctx, "race-dest")
 	require.NoError(err)
 	scanDue := scanBefore
 	scanDue.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
-	advanced, err := world.st.AdvanceBeeperMediaScan(ctx, "race-dest", scanBefore, scanDue)
+	advanced, err := docbankstore.New(world.st).AdvanceBeeperMediaScan(ctx, "race-dest", scanBefore, scanDue)
 	require.NoError(err)
 	require.True(advanced)
 

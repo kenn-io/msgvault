@@ -6,7 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 // TestImportedMeetingReachesExistingPerson proves the end-to-end contract a
@@ -33,7 +34,7 @@ func TestImportedMeetingReachesExistingPerson(t *testing.T) {
 	_, err = f.run(t, ImportOptions{})
 	require.NoError(err)
 
-	projector, err := activity.NewProjector(f.st, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.st), activity.Options{
 		Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25,
 	})
 	require.NoError(err)
@@ -48,6 +49,6 @@ func TestImportedMeetingReachesExistingPerson(t *testing.T) {
 		JOIN messages m ON m.id = aep.message_id
 		WHERE m.source_id = ? AND aep.person_id = ?`),
 		f.source.ID, person.ID).Scan(&role, &refKind))
-	assert.Equal(string(store.RoleAttendee), role)
-	assert.Equal(string(store.RefKindMeeting), refKind)
+	assert.Equal(string(activityrecord.RoleAttendee), role)
+	assert.Equal(string(activityrecord.RefKindMeeting), refKind)
 }

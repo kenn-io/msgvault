@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 )
 
 // Store provides msgvault's archive storage operations.
@@ -28,6 +29,10 @@ type Operation = api.Operation
 
 // QueryEngine provides archive queries and aggregates.
 type QueryEngine = query.Engine
+
+// OperationHistory returns the archive's run history for
+// ServerOptions.OperationHistoryReader.
+func OperationHistory(st *Store) *operationlog.Log { return operationlog.New(st) }
 
 // WithSourceScope restricts Handler reads to the supplied archive source IDs.
 // It copies the IDs; nil and empty both authorize no sources. Requests without

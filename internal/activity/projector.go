@@ -9,12 +9,13 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/jobctx"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 const (
 	DefaultBatchSize             = 500
-	DefaultMaxDirectCounterparts = store.DefaultMaxDirectActivityCounterparts
+	DefaultMaxDirectCounterparts = activityrecord.DefaultMaxDirectCounterparts
 	MaxProjectionBatchSize       = 10_000
 	projectorStaleRetries        = 3
 	projectorPassRetries         = 8
@@ -38,25 +39,25 @@ type projectorStore interface {
 	ActivityProjectionCursorContext(ctx context.Context, pass, target string) (int64, error)
 	SetActivityProjectionCursorContext(ctx context.Context, pass, target string, afterID int64) error
 	ExpandActivityConversationQueueContext(ctx context.Context, checkpoint func() error) (bool, error)
-	LoadQueuedActivityCandidatesContext(ctx context.Context, limit int) ([]store.ActivityCandidate, error)
-	ScanForActivityProjectionContext(ctx context.Context, afterID int64, limit int) ([]store.ActivityCandidate, error)
-	ScanAllActivityCandidatesContext(ctx context.Context, afterID int64, limit int) ([]store.ActivityCandidate, error)
-	LoadActivityCandidatesByIDContext(ctx context.Context, messageIDs []int64) ([]store.ActivityCandidate, error)
-	ProjectActivityBatchContext(ctx context.Context, items []store.ActivityProjection) (store.ActivityProjectionResult, error)
-	ContactRevisionsContext(ctx context.Context) (store.ContactRevisions, error)
-	ActivityReconciledRevisionsContext(ctx context.Context) (store.ContactRevisions, bool, error)
-	CompareAndSetActivityReconciledRevisionsContext(ctx context.Context, expected store.ContactRevisions) error
+	LoadQueuedActivityCandidatesContext(ctx context.Context, limit int) ([]activityrecord.Candidate, error)
+	ScanForActivityProjectionContext(ctx context.Context, afterID int64, limit int) ([]activityrecord.Candidate, error)
+	ScanAllActivityCandidatesContext(ctx context.Context, afterID int64, limit int) ([]activityrecord.Candidate, error)
+	LoadActivityCandidatesByIDContext(ctx context.Context, messageIDs []int64) ([]activityrecord.Candidate, error)
+	ProjectActivityBatchContext(ctx context.Context, items []activityrepo.Projection) (activityrepo.ProjectionResult, error)
+	ContactRevisionsContext(ctx context.Context) (activityrecord.Revisions, error)
+	ActivityReconciledRevisionsContext(ctx context.Context) (activityrecord.Revisions, bool, error)
+	CompareAndSetActivityReconciledRevisionsContext(ctx context.Context, expected activityrecord.Revisions) error
 	StaleContactStatePersonsContext(ctx context.Context, limit int) ([]int64, error)
 	MarkAllContactStateDirtyContext(ctx context.Context) error
-	RecomputeContactStateContext(ctx context.Context, personIDs []int64, revisions store.ContactRevisions) error
+	RecomputeContactStateContext(ctx context.Context, personIDs []int64, revisions activityrecord.Revisions) error
 	ActivityWatermarkContext(ctx context.Context) (int64, error)
 	SetActivityWatermarkContext(ctx context.Context, messageID int64) error
-	ActivityTimezoneTransitionContext(ctx context.Context) (store.ActivityTimezoneTransition, error)
-	ClaimActivityTimezoneTransitionContext(ctx context.Context, target string) (store.ActivityTimezoneTransition, error)
-	CompleteActivityTimezoneTransitionContext(ctx context.Context, observed store.ActivityTimezoneTransition) error
-	ActivityDirectLimitTransitionContext(ctx context.Context) (store.ActivityDirectLimitTransition, error)
-	ClaimActivityDirectLimitTransitionContext(ctx context.Context, target int) (store.ActivityDirectLimitTransition, error)
-	CompleteActivityDirectLimitTransitionContext(ctx context.Context, observed store.ActivityDirectLimitTransition) error
+	ActivityTimezoneTransitionContext(ctx context.Context) (activityrecord.TimezoneTransition, error)
+	ClaimActivityTimezoneTransitionContext(ctx context.Context, target string) (activityrecord.TimezoneTransition, error)
+	CompleteActivityTimezoneTransitionContext(ctx context.Context, observed activityrecord.TimezoneTransition) error
+	ActivityDirectLimitTransitionContext(ctx context.Context) (activityrecord.DirectLimitTransition, error)
+	ClaimActivityDirectLimitTransitionContext(ctx context.Context, target int) (activityrecord.DirectLimitTransition, error)
+	CompleteActivityDirectLimitTransitionContext(ctx context.Context, observed activityrecord.DirectLimitTransition) error
 }
 type Options struct {
 	Timezone              string
@@ -80,7 +81,7 @@ type RunResult struct {
 	ContactPersons  int
 }
 
-func (result *RunResult) add(batch store.ActivityProjectionResult) {
+func (result *RunResult) add(batch activityrepo.ProjectionResult) {
 	if batch.Processed > 0 {
 		result.Batches++
 	}
@@ -370,7 +371,7 @@ func (p *Projector) RecomputeStale(ctx context.Context) (RunResult, error) {
 		}
 		if err := p.store.RecomputeContactStateContext(
 			ctx, personIDs, current); err != nil {
-			if _, ok := errors.AsType[*store.ErrActivityProjectionStale](err); ok {
+			if _, ok := errors.AsType[*activityrepo.ErrProjectionStale](err); ok {
 				return result, errProjectionEpochChanged
 			}
 			return result, err
@@ -444,7 +445,7 @@ func (p *Projector) convergeTimezone(
 		}
 		if err := p.store.CompleteActivityTimezoneTransitionContext(
 			ctx, current); err != nil {
-			if _, ok := errors.AsType[*store.ErrActivityProjectionStale](err); ok {
+			if _, ok := errors.AsType[*activityrepo.ErrProjectionStale](err); ok {
 				continue
 			}
 			return err
@@ -452,7 +453,7 @@ func (p *Projector) convergeTimezone(
 		if direct.Active {
 			if err := p.store.CompleteActivityDirectLimitTransitionContext(
 				ctx, direct); err != nil {
-				if _, ok := errors.AsType[*store.ErrActivityProjectionStale](err); ok {
+				if _, ok := errors.AsType[*activityrepo.ErrProjectionStale](err); ok {
 					continue
 				}
 				return err
@@ -509,7 +510,7 @@ func (p *Projector) convergeDirectLimit(
 		}
 		if err := p.store.CompleteActivityDirectLimitTransitionContext(
 			ctx, current); err != nil {
-			if _, ok := errors.AsType[*store.ErrActivityProjectionStale](err); ok {
+			if _, ok := errors.AsType[*activityrepo.ErrProjectionStale](err); ok {
 				continue
 			}
 			return err
@@ -522,8 +523,8 @@ func (p *Projector) convergeDirectLimit(
 
 func (p *Projector) reconcileRevisions(
 	ctx context.Context,
-	timezoneTransition store.ActivityTimezoneTransition,
-	directTransition store.ActivityDirectLimitTransition,
+	timezoneTransition activityrecord.TimezoneTransition,
+	directTransition activityrecord.DirectLimitTransition,
 	result *RunResult,
 ) error {
 	for attempt := 0; attempt < projectorPassRetries; attempt++ {
@@ -620,7 +621,7 @@ func (p *Projector) reconcileRevisions(
 		}
 		if err := p.store.CompareAndSetActivityReconciledRevisionsContext(
 			ctx, target); err != nil {
-			if _, ok := errors.AsType[*store.ErrActivityProjectionStale](err); ok {
+			if _, ok := errors.AsType[*activityrepo.ErrProjectionStale](err); ok {
 				continue
 			}
 			return err
@@ -641,9 +642,9 @@ func (p *Projector) reconcileRevisions(
 
 func (p *Projector) forceScan(
 	ctx context.Context,
-	expected *store.ContactRevisions,
-	expectedTimezone *store.ActivityTimezoneTransition,
-	expectedDirectLimit *store.ActivityDirectLimitTransition,
+	expected *activityrecord.Revisions,
+	expectedTimezone *activityrecord.TimezoneTransition,
+	expectedDirectLimit *activityrecord.DirectLimitTransition,
 	location *time.Location,
 	maxDirectCounterparts int,
 	result *RunResult,
@@ -660,11 +661,11 @@ func (p *Projector) forceScan(
 		// before an identity change keep their old revision stamp, and
 		// reconcileRevisions re-projects them afterward, so an identity change
 		// must not restart this full-archive scan.
-		var timezone store.ActivityTimezoneTransition
+		var timezone activityrecord.TimezoneTransition
 		if expectedTimezone != nil {
 			timezone = *expectedTimezone
 		}
-		var directLimit store.ActivityDirectLimitTransition
+		var directLimit activityrecord.DirectLimitTransition
 		if expectedDirectLimit != nil {
 			directLimit = *expectedDirectLimit
 		}
@@ -701,9 +702,9 @@ func (p *Projector) forceScan(
 
 func (p *Projector) drainQueue(
 	ctx context.Context,
-	expected *store.ContactRevisions,
-	expectedTimezone *store.ActivityTimezoneTransition,
-	expectedDirectLimit *store.ActivityDirectLimitTransition,
+	expected *activityrecord.Revisions,
+	expectedTimezone *activityrecord.TimezoneTransition,
+	expectedDirectLimit *activityrecord.DirectLimitTransition,
 	location *time.Location,
 	maxDirectCounterparts int,
 	result *RunResult,
@@ -737,10 +738,10 @@ func (p *Projector) drainQueue(
 
 func (p *Projector) projectCandidates(
 	ctx context.Context,
-	candidates []store.ActivityCandidate,
-	expected *store.ContactRevisions,
-	expectedTimezone *store.ActivityTimezoneTransition,
-	expectedDirectLimit *store.ActivityDirectLimitTransition,
+	candidates []activityrecord.Candidate,
+	expected *activityrecord.Revisions,
+	expectedTimezone *activityrecord.TimezoneTransition,
+	expectedDirectLimit *activityrecord.DirectLimitTransition,
 	location *time.Location,
 	maxDirectCounterparts int,
 	result *RunResult,
@@ -776,7 +777,7 @@ func (p *Projector) projectCandidates(
 			p.advanceWatermark(ctx, current, result)
 			return nil
 		}
-		if _, ok := errors.AsType[*store.ErrActivityProjectionStale](err); !ok {
+		if _, ok := errors.AsType[*activityrepo.ErrProjectionStale](err); !ok {
 			return err
 		}
 		if attempt+1 == projectorStaleRetries {
@@ -797,8 +798,8 @@ func (p *Projector) projectCandidates(
 }
 
 func candidatesAtRevision(
-	candidates []store.ActivityCandidate,
-	expected store.ContactRevisions,
+	candidates []activityrecord.Candidate,
+	expected activityrecord.Revisions,
 ) bool {
 	for _, candidate := range candidates {
 		if candidate.IdentityRevision != expected.IdentityRevision ||
@@ -810,8 +811,8 @@ func candidatesAtRevision(
 }
 
 func candidatesAtTimezone(
-	candidates []store.ActivityCandidate,
-	expected store.ActivityTimezoneTransition,
+	candidates []activityrecord.Candidate,
+	expected activityrecord.TimezoneTransition,
 ) bool {
 	for _, candidate := range candidates {
 		if candidate.TimezoneTransition != expected {
@@ -822,8 +823,8 @@ func candidatesAtTimezone(
 }
 
 func candidatesAtDirectLimit(
-	candidates []store.ActivityCandidate,
-	expected store.ActivityDirectLimitTransition,
+	candidates []activityrecord.Candidate,
+	expected activityrecord.DirectLimitTransition,
 ) bool {
 	for _, candidate := range candidates {
 		if candidate.DirectLimitTransition != expected {
@@ -835,15 +836,15 @@ func candidatesAtDirectLimit(
 
 func (p *Projector) configuredTransition(
 	ctx context.Context,
-) (store.ActivityTimezoneTransition, error) {
+) (activityrecord.TimezoneTransition, error) {
 	transition, err := p.store.ActivityTimezoneTransitionContext(ctx)
 	if err != nil {
-		return store.ActivityTimezoneTransition{}, err
+		return activityrecord.TimezoneTransition{}, err
 	}
 	if transition.Active ||
 		transition.Target != p.timezone ||
 		transition.Generation <= 0 {
-		return store.ActivityTimezoneTransition{},
+		return activityrecord.TimezoneTransition{},
 			fmt.Errorf("%w: expected completed timezone %q",
 				errProjectionTimezoneChanged, p.timezone)
 	}
@@ -852,14 +853,14 @@ func (p *Projector) configuredTransition(
 
 func (p *Projector) configuredDirectLimitTransition(
 	ctx context.Context,
-) (store.ActivityDirectLimitTransition, error) {
+) (activityrecord.DirectLimitTransition, error) {
 	transition, err := p.store.ActivityDirectLimitTransitionContext(ctx)
 	if err != nil {
-		return store.ActivityDirectLimitTransition{}, err
+		return activityrecord.DirectLimitTransition{}, err
 	}
 	if transition.Active || transition.Target != p.maxDirectCounterparts ||
 		transition.Generation <= 0 {
-		return store.ActivityDirectLimitTransition{}, fmt.Errorf(
+		return activityrecord.DirectLimitTransition{}, fmt.Errorf(
 			"%w: expected completed max direct counterparts %d",
 			errProjectionDirectLimitChanged, p.maxDirectCounterparts)
 	}
@@ -868,7 +869,7 @@ func (p *Projector) configuredDirectLimitTransition(
 
 func (p *Projector) advanceWatermark(
 	ctx context.Context,
-	candidates []store.ActivityCandidate,
+	candidates []activityrecord.Candidate,
 	result *RunResult,
 ) {
 	if len(candidates) == 0 {
@@ -901,13 +902,13 @@ func (result *RunResult) merge(other RunResult) {
 }
 
 func (p *Projector) projections(
-	candidates []store.ActivityCandidate,
+	candidates []activityrecord.Candidate,
 	location *time.Location,
 	maxDirectCounterparts int,
-) ([]store.ActivityProjection, error) {
-	result := make([]store.ActivityProjection, 0, len(candidates))
+) ([]activityrepo.Projection, error) {
+	result := make([]activityrepo.Projection, 0, len(candidates))
 	for _, candidate := range candidates {
-		token := store.ActivityProjectionToken{
+		token := activityrepo.ProjectionToken{
 			MessageID:               candidate.MessageID,
 			Unsent:                  candidate.Unsent,
 			SourceID:                candidate.SourceID,
@@ -921,7 +922,7 @@ func (p *Projector) projections(
 			ConversationType:        candidate.ConversationType,
 			MessageType:             candidate.MessageType,
 		}
-		projection := store.ActivityProjection{Token: token}
+		projection := activityrepo.Projection{Token: token}
 		if !candidate.Eligible {
 			result = append(result, projection)
 			continue
@@ -936,8 +937,8 @@ func (p *Projector) projections(
 			return nil, fmt.Errorf(
 				"activity: date message %d: %w", candidate.MessageID, err)
 		}
-		classification := store.ClassifyActivityCandidate(candidate, maxDirectCounterparts)
-		projection.Event = &store.ActivityEvent{
+		classification := activityrecord.Classify(candidate, maxDirectCounterparts)
+		projection.Event = &activityrecord.Event{
 			MessageID:                        candidate.MessageID,
 			RefKind:                          classification.RefKind,
 			SourceID:                         candidate.SourceID,

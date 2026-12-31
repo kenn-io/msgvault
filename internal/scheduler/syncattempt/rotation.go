@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -15,12 +14,12 @@ import (
 // account after the previous run's last attempt. While follow-ups resume runs
 // that yielded to queued work, it also holds the accounts the current pass has
 // visited. Like the rotation, this lives only in the daemon; a restart begins
-// a new pass.
+// a new pass. The scheduler never runs a job twice at once, and each Rotation
+// belongs to one job, so it needs no lock.
 type Rotation struct {
 	// Record reports completed and failed attempts to the daemon when set.
 	Record func(context.Context, string, string, error) error
 
-	mu      sync.Mutex
 	next    string
 	visited map[string]bool
 	// passOpen reports that a pass has started and not yet completed.
@@ -28,20 +27,11 @@ type Rotation struct {
 }
 
 func (r *Rotation) order(accountIDs []string) []string {
-	r.mu.Lock()
-	next := r.next
-	r.mu.Unlock()
-	start := slices.Index(accountIDs, next)
+	start := slices.Index(accountIDs, r.next)
 	if start <= 0 {
 		return slices.Clone(accountIDs)
 	}
 	return append(slices.Clone(accountIDs[start:]), accountIDs[:start]...)
-}
-
-func (r *Rotation) resumeAt(accountID string) {
-	r.mu.Lock()
-	r.next = accountID
-	r.mu.Unlock()
 }
 
 // remaining returns the accounts in rotation order that the current pass has
@@ -49,8 +39,6 @@ func (r *Rotation) resumeAt(accountID string) {
 // and a pass is unfinished. A continuation after a completed pass has no work.
 func (r *Rotation) remaining(accountIDs []string, continuation, preserveOpen bool) []string {
 	ordered := r.order(accountIDs)
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if continuation && !r.passOpen {
 		return nil
 	}
@@ -67,8 +55,6 @@ func (r *Rotation) remaining(accountIDs []string, continuation, preserveOpen boo
 }
 
 func (r *Rotation) visit(accountID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.visited == nil {
 		r.visited = make(map[string]bool)
 	}
@@ -78,8 +64,6 @@ func (r *Rotation) visit(accountID string) {
 // completePass reports whether every account has had its turn in the current
 // pass, and if so clears the progress so the next run starts a new pass.
 func (r *Rotation) completePass(accountIDs []string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if slices.ContainsFunc(accountIDs, func(id string) bool { return !r.visited[id] }) {
 		return false
 	}
@@ -157,7 +141,7 @@ func (r *Rotation) Run(
 			break
 		}
 	}
-	r.resumeAt(resumeAt)
+	r.next = resumeAt
 	if attempted > 0 {
 		if err := rebuild(); err != nil {
 			errs = append(errs, err)

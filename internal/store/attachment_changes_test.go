@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -96,7 +97,7 @@ func TestAttachmentChangeJournalCapturesSourceMergeOwnershipChange(t *testing.T)
 	require.NoError(err)
 	attachmentID := storetest.CreateJournalAttachment(t, f, messageID, "beeper:audio", "a")
 
-	consumer, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey)
+	consumer, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), docbank.BeeperMediaAttachmentConsumerKey)
 	require.NoError(err)
 	require.NoError(f.Store.CompleteAttachmentChangeReconciliation(
 		t.Context(), consumer.ConsumerKey, consumer.BaselineSequence,
@@ -106,7 +107,7 @@ func TestAttachmentChangeJournalCapturesSourceMergeOwnershipChange(t *testing.T)
 	})
 	require.NoError(err)
 
-	changes, err := f.Store.ListAttachmentChanges(t.Context(), store.BeeperMediaAttachmentConsumerKey, 10)
+	changes, err := f.Store.ListAttachmentChanges(t.Context(), docbank.BeeperMediaAttachmentConsumerKey, 10)
 	require.NoError(err)
 	require.Len(changes, 1, "changing a live message's source tuple must invalidate media after the scan baseline")
 	assert.Equal("attachment_update", changes[0].EventKind)

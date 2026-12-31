@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 const textMediaLimit = 100 << 20
@@ -195,5 +196,5 @@ func restoreTextMedia(ctx context.Context, st *store.Store, dir string, f *os.Fi
 		return false, err
 	}
 	// An index entry for a lost pack would hide the restored loose file.
-	return true, st.DeletePackIndexEntryContext(ctx, hash)
+	return true, packcatalog.New(st).DeletePackIndexEntryContext(ctx, hash)
 }

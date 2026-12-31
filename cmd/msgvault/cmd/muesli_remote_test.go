@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"go.kenn.io/msgvault/internal/activity"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +13,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"go.kenn.io/msgvault/internal/activity"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -207,7 +209,7 @@ func TestMuesliDuplicateContactsRemoteReview(t *testing.T) {
 	members, err = st.ClusterMembers(phoneID)
 	must.NoError(err)
 	check.Contains(members, emailID)
-	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25})
+	projector, err := activity.NewProjector(activityrepo.New(st), activity.Options{Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25})
 	must.NoError(err)
 	_, err = projector.RunOnce(t.Context())
 	must.NoError(err)

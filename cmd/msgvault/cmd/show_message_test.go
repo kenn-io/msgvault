@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 func TestOutputMessageTextMissingDate(t *testing.T) {
@@ -442,8 +443,8 @@ func TestMessageAttachmentDocbankTextView(t *testing.T) {
 	require := require.New(t)
 	done := captureStdout(t)
 	msg := &query.MessageDetail{Attachments: []query.AttachmentInfo{
-		{ID: 1, Filename: "report.pdf", Docbank: []store.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault\x1b[31m", NodeID: 8, BlobHash: "hash"}}},
-		{ID: 2, Filename: "photo.png", Docbank: []store.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 9, BlobHash: "other"}}},
+		{ID: 1, Filename: "report.pdf", Docbank: []ledger.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault\x1b[31m", NodeID: 8, BlobHash: "hash"}}},
+		{ID: 2, Filename: "photo.png", Docbank: []ledger.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 9, BlobHash: "other"}}},
 	}}
 	require.NoError(outputMessageText(os.Stdout, msg))
 	output := done()

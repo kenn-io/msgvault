@@ -1,4 +1,4 @@
-// Package packcatalog adapts the live archive to Kit’s packed attachment store.
+// Package packcatalog stores live attachment pack metadata for Kit.
 package packcatalog
 
 import (
@@ -10,25 +10,27 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/packstore"
-
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
-// Catalog adapts msgvault's attachment schema to Kit's physical packed-CAS
-// engine. It contains conversions only; SQL and transaction authority remain
-// on Store.
+// Database supplies the archive's logged queries and single-attempt writes.
+type Database interface {
+	Core() dbcore.Core
+	WriteOnce(ctx context.Context, fn func(dbcore.BoundTx) error) error
+}
+
+// Catalog owns the live attachment pack index, verification cursor and repack transactions.
 type Catalog struct {
-	store          *store.Store
+	db             dbcore.Core
+	owner          Database
 	attachmentsDir string
 }
 
-// New constructs a Kit catalog adapter over st.
-func New(st *store.Store) *Catalog { return &Catalog{store: st} }
+func New(st Database) *Catalog { return NewMaintenance(st, "") }
 
-// NewMaintenance constructs a catalog that can resolve missing
-// logical sizes from msgvault's canonical loose attachment tree.
-func NewMaintenance(st *store.Store, attachmentsDir string) *Catalog {
-	return &Catalog{store: st, attachmentsDir: attachmentsDir}
+// NewMaintenance can also resolve missing sizes from the loose attachment tree.
+func NewMaintenance(st Database, attachmentsDir string) *Catalog {
+	return &Catalog{db: st.Core(), owner: st, attachmentsDir: attachmentsDir}
 }
 
 var _ packstore.Catalog = (*Catalog)(nil)
@@ -37,7 +39,7 @@ func (c *Catalog) Resolve(ctx context.Context, hash packstore.Hash) (packstore.L
 	if err := ctx.Err(); err != nil {
 		return packstore.Location{}, err
 	}
-	location, err := c.store.ResolveAttachmentBlobContext(ctx, hash.String())
+	location, err := c.ResolveAttachmentBlobContext(ctx, hash.String())
 	if err != nil {
 		return packstore.Location{}, err
 	}
@@ -56,7 +58,7 @@ func (c *Catalog) ListReferences(ctx context.Context) (packstore.ReferenceInvent
 	if err := ctx.Err(); err != nil {
 		return packstore.ReferenceInventory{}, err
 	}
-	raw, err := c.store.ListReferencedBlobHashesContext(ctx)
+	raw, err := c.ListReferencedBlobHashesContext(ctx)
 	if err != nil {
 		return packstore.ReferenceInventory{}, err
 	}
@@ -88,10 +90,10 @@ func (c *Catalog) ListUnpacked(ctx context.Context) ([]packstore.Candidate, erro
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if store.PackVerificationSkipsLooseEnumeration(ctx) {
+	if PackVerificationSkipsLooseEnumeration(ctx) {
 		return nil, nil
 	}
-	raw, err := c.store.ListUnpackedBlobsContext(ctx)
+	raw, err := c.ListUnpackedBlobsContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -131,14 +133,14 @@ func (c *Catalog) ListIndexed(ctx context.Context) ([]packstore.IndexEntry, erro
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if pass, ok := store.PackVerificationFromContext(ctx); ok {
-		entries, err := c.store.ListPackVerificationWindow(ctx, pass, c.attachmentsDir)
+	if pass, ok := packVerificationFromContext(ctx); ok {
+		entries, err := c.listPackVerificationWindow(ctx, pass, c.attachmentsDir)
 		if err != nil {
 			return nil, err
 		}
 		return fromStorePackEntries(entries)
 	}
-	raw, err := c.store.ListIndexedBlobEntriesContext(ctx)
+	raw, err := c.ListIndexedBlobEntriesContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -157,123 +159,56 @@ func (c *Catalog) ListIndexed(ctx context.Context) ([]packstore.IndexEntry, erro
 	return result, nil
 }
 
-func (c *Catalog) ListPackRecords(ctx context.Context) ([]packstore.PackRecord, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	raw, err := c.store.ListPackRecordsContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]packstore.PackRecord, len(raw))
-	for i, record := range raw {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		result[i] = fromStorePackRecord(record)
-	}
-	return result, nil
-}
-
 func (c *Catalog) ListPackEntries(ctx context.Context, packID string) ([]packstore.IndexEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := c.store.ListAttachmentPackEntriesContext(ctx, packID)
+	raw, err := c.ListAttachmentPackEntriesContext(ctx, packID)
 	if err != nil {
 		return nil, err
 	}
 	return fromStorePackEntries(raw)
 }
 
-func (c *Catalog) HasPackRecord(ctx context.Context, packID string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	return c.store.HasPackRecordContext(ctx, packID)
-}
-
-func (c *Catalog) PruneUnreferenced(ctx context.Context) (int64, error) {
-	return c.store.PruneUnreferencedPackIndex(ctx)
-}
-
+// RecordPack preserves an existing mapping when a concurrent writer won.
 func (c *Catalog) RecordPack(ctx context.Context, record packstore.PackRecord, adoptions []packstore.Adoption) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return c.store.RecordPackedBlobsWithAliasesContext(
-		ctx, toStorePackRecord(record), toStoreAdoptions(adoptions))
+	return c.publish(ctx, record, adoptions, false)
 }
 
+// AdoptPack replaces missing or corrupt mappings after orphan verification.
 func (c *Catalog) AdoptPack(ctx context.Context, record packstore.PackRecord, adoptions []packstore.Adoption) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return c.store.AdoptPackedBlobsWithAliasesContext(
-		ctx, toStorePackRecord(record), toStoreAdoptions(adoptions))
+	return c.publish(ctx, record, adoptions, true)
 }
 
-func (c *Catalog) DeletePackRecord(ctx context.Context, packID string) error {
+func (c *Catalog) publish(ctx context.Context, record packstore.PackRecord, adoptions []packstore.Adoption, replace bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return c.store.DeletePackRecordContext(ctx, packID)
+	entries := make([]PackIndexEntry, len(adoptions))
+	aliases := make([][]string, len(adoptions))
+	for i, adoption := range adoptions {
+		entries[i] = toStorePackEntry(adoption.Entry)
+		aliases[i] = adoption.OriginalHashes
+	}
+	return c.recordPackedBlobs(ctx, record, entries, replace, aliases)
 }
 
 func (c *Catalog) DeleteIndexEntry(ctx context.Context, hash packstore.Hash) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return c.store.DeletePackIndexEntryContext(ctx, hash.String())
-}
-
-func (c *Catalog) ListPackUsage(ctx context.Context) ([]packstore.PackUsage, error) {
-	raw, err := c.store.ListPackUsage(ctx)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]packstore.PackUsage, len(raw))
-	for i, usage := range raw {
-		result[i] = packstore.PackUsage{PackRecord: fromStorePackRecord(usage.PackRecord),
-			LiveEntries: usage.LiveEntries, LiveStoredBytes: usage.LiveStoredBytes,
-			LiveRawBytes: usage.LiveRawBytes, MaxLiveStoredLen: usage.MaxLiveStoredLen,
-			MaxLiveRawLen: usage.MaxLiveRawLen}
-	}
-	return result, nil
+	return c.DeletePackIndexEntryContext(ctx, hash.String())
 }
 
 func (c *Catalog) ListLivePackEntries(ctx context.Context, packID string) ([]packstore.IndexEntry, error) {
-	raw, err := c.store.ListReferencedPackEntries(ctx, packID)
+	raw, err := c.ListReferencedPackEntries(ctx, packID)
 	if err != nil {
 		return nil, err
 	}
 	return fromStorePackEntries(raw)
 }
 
-func (c *Catalog) CommitRepack(ctx context.Context, sourceIDs []string, records []packstore.PackRecord, moves []packstore.RepackMove) error {
-	storeRecords := make([]store.PackRecord, len(records))
-	for i, record := range records {
-		storeRecords[i] = toStorePackRecord(record)
-	}
-	storeMoves := make([]store.RepackMove, len(moves))
-	for i, move := range moves {
-		storeMoves[i] = store.RepackMove{OldPackID: move.OldPackID, NewEntry: toStorePackEntry(move.NewEntry)}
-	}
-	return c.store.CommitRepack(ctx, sourceIDs, storeRecords, storeMoves)
-}
-
-func (c *Catalog) DeleteEmptyPackRecord(ctx context.Context, packID string) (bool, error) {
-	return c.store.DeleteEmptyPackRecord(ctx, packID)
-}
-
-func (c *Catalog) ClearPackMetadata(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return c.store.ClearAttachmentPackMetadataContext(ctx)
-}
-
-func fromStorePackEntries(entries []store.PackIndexEntry) ([]packstore.IndexEntry, error) {
+func fromStorePackEntries(entries []PackIndexEntry) ([]packstore.IndexEntry, error) {
 	result := make([]packstore.IndexEntry, len(entries))
 	for i, entry := range entries {
 		converted, err := entry.IndexEntry()
@@ -285,27 +220,8 @@ func fromStorePackEntries(entries []store.PackIndexEntry) ([]packstore.IndexEntr
 	return result, nil
 }
 
-func toStorePackEntry(entry packstore.IndexEntry) store.PackIndexEntry {
-	return store.PackIndexEntry{BlobHash: entry.Hash.String(), PackID: entry.PackID,
+func toStorePackEntry(entry packstore.IndexEntry) PackIndexEntry {
+	return PackIndexEntry{BlobHash: entry.Hash.String(), PackID: entry.PackID,
 		Offset: entry.Offset, StoredLen: entry.StoredLen, RawLen: entry.RawLen,
 		Flags: entry.Flags, CRC32C: entry.CRC32C}
-}
-
-func toStoreAdoptions(adoptions []packstore.Adoption) []store.PackIndexAdoption {
-	result := make([]store.PackIndexAdoption, len(adoptions))
-	for i, adoption := range adoptions {
-		result[i] = store.PackIndexAdoption{Entry: toStorePackEntry(adoption.Entry),
-			OriginalHashes: adoption.OriginalHashes}
-	}
-	return result
-}
-
-func fromStorePackRecord(record store.PackRecord) packstore.PackRecord {
-	return packstore.PackRecord{PackID: record.PackID, EntryCount: record.EntryCount,
-		StoredBytes: record.StoredBytes, CreatedAt: record.CreatedAt}
-}
-
-func toStorePackRecord(record packstore.PackRecord) store.PackRecord {
-	return store.PackRecord{PackID: record.PackID, EntryCount: record.EntryCount,
-		StoredBytes: record.StoredBytes, CreatedAt: record.CreatedAt}
 }

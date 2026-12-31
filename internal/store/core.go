@@ -29,6 +29,7 @@ func (c storeCore) DB() *sql.DB                    { return c.store.DB() }
 func (c storeCore) Rebind(query string) string     { return c.store.Rebind(query) }
 func (c storeCore) IsPostgreSQL() bool             { return c.store.IsPostgreSQL() }
 func (c storeCore) IsConflictError(err error) bool { return c.store.dialect.IsConflictError(err) }
+func (c storeCore) IsBusyError(err error) bool     { return c.store.dialect.IsBusyError(err) }
 func (c storeCore) Now() string                    { return c.store.dialect.Now() }
 func (c storeCore) SelectForUpdate() string        { return c.store.dialect.SelectForUpdate() }
 
@@ -37,6 +38,12 @@ func (c storeCore) Write(ctx context.Context, operation string, fn func(dbcore.T
 		return c.store.withTxContext(ctx, func(tx *loggedTx) error {
 			return fn(storeCoreTx{loggedTx: tx, store: c.store})
 		})
+	})
+}
+
+func (c storeCore) Maintenance(ctx context.Context, fn func(dbcore.Tx) error) error {
+	return c.store.runMaintenance(ctx, func(_ context.Context, tx *loggedTx) error {
+		return fn(storeCoreTx{loggedTx: tx, store: c.store})
 	})
 }
 

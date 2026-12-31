@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/personcard"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -508,7 +509,7 @@ func TestPersonCardLastInteractionDirectionUsesSelectedRefOnTimestampTie(t *test
 	require.NoError(t, f.Store.ReplaceMessageRecipients(outboundID, "from", []int64{owner}, []string{"Owner"}))
 	require.NoError(t, f.Store.ReplaceMessageRecipients(outboundID, "to", []int64{counterpart}, []string{"Tie Contact"}))
 
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25,
 	})
 	require.NoError(t, err)

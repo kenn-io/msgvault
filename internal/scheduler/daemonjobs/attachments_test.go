@@ -23,6 +23,8 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
+	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/docbanktest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -111,7 +113,7 @@ func TestDocbankAttachmentJobReportsUploadFailure(t *testing.T) {
 				require.NoError(err)
 			}
 			assert.Empty(sched.JobStatus()[0].LastError)
-			status, err := f.Store.DocbankAttachmentStatus(t.Context(), mustDocbankAttachmentDestination(t, f.Store, cfg))
+			status, err := docbank.New(f.Store).DocbankAttachmentStatus(t.Context(), mustDocbankAttachmentDestination(t, f.Store, cfg))
 			require.NoError(err)
 			assert.Equal(int64(2), status.Delivered)
 		})
@@ -146,10 +148,10 @@ func TestDocbankAttachmentConsumerLifecycle(t *testing.T) {
 			}
 			destination, err := AttachmentDestination(t.Context(), st, cfg)
 			require.NoError(err)
-			key := store.DocbankAttachmentConsumerKey(destination)
-			page, err := st.NextDocbankAttachmentPage(t.Context(), destination)
+			key := docbank.DocbankAttachmentConsumerKey(destination)
+			page, err := docbank.New(st).NextDocbankAttachmentPage(t.Context(), destination)
 			require.NoError(err)
-			require.NoError(st.FinishDocbankAttachmentPage(t.Context(), destination, page))
+			require.NoError(docbank.New(st).FinishDocbankAttachmentPage(t.Context(), destination, page))
 			require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, nil, t.TempDir(), t.TempDir(), cfg, nil))
 			_, err = st.GetAttachmentChangeConsumer(t.Context(), key)
 			require.NoError(err)
@@ -177,7 +179,7 @@ func TestDocbankAttachmentConsumerLifecycle(t *testing.T) {
 				assert.True(sched.IsJobScheduled(api.DocbankAttachmentMirrorJob))
 			}
 			_, err = st.GetAttachmentChangeConsumer(t.Context(), key)
-			require.ErrorIs(err, store.ErrAttachmentChangeConsumerMissing)
+			require.ErrorIs(err, attachmentjournal.ErrConsumerMissing)
 			_, err = st.GetAttachmentChangeConsumer(t.Context(), consumer.ConsumerKey)
 			assert.NoError(err)
 		})

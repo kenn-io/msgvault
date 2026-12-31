@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -91,7 +92,7 @@ func TestImportDYI_DirectChat(t *testing.T) {
 	).Scan(&ct)
 	require.NoError(t, err)
 	assert.Equal(t, "direct_chat", ct, "conv type")
-	assert.Equal(t, store.DirectionInbound, testutil.MessageDirection(t, st, "café time?%"))
+	assert.Equal(t, activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "café time?%"))
 }
 
 func TestImportDYI_GroupChat(t *testing.T) {

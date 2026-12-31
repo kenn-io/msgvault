@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/verification"
 )
@@ -34,10 +35,10 @@ func TestVoiceTranscriptReplacementWithReusedAttachmentID(t *testing.T) {
 		require.Equal(first.AttachmentID, second.AttachmentID)
 	}
 	replacement := second.Mapping("destination", "second", "")
-	require.NoError(st.ReconcileBeeperMediaMapping(t.Context(), replacement))
-	operation, err := st.PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(replacement))
+	require.NoError(docbank.New(st).ReconcileBeeperMediaMapping(t.Context(), replacement))
+	operation, err := docbank.New(st).PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(replacement))
 	require.NoError(err)
-	applied, err := st.FinishBeeperMediaOperation(t.Context(), operation, mediadelivery.Result{
+	applied, err := docbank.New(st).FinishBeeperMediaOperation(t.Context(), operation, mediadelivery.Result{
 		VaultUID: "vault", DocbankSourceID: "new-source", SourceVersionID: "new-version",
 		ContentVersionID: "new-content", DocbankOccurrenceID: "second-occurrence", CoverageState: "unprocessed",
 	})

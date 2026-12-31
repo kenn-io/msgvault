@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 type DateOrigin string
@@ -109,5 +109,5 @@ func pickInstant(ts Timestamps) (time.Time, DateOrigin, bool) {
 }
 
 func usable(value *time.Time) bool {
-	return store.ActivityUsableTime(value)
+	return activityrecord.UsableTime(value)
 }

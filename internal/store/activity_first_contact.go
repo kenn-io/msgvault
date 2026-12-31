@@ -6,62 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
-
-const maxIntroCounterparts = 4
-
-// FirstContactKind describes the evidence for a person's first appearance.
-type FirstContactKind string
-
-const (
-	FirstContactEmailIntro FirstContactKind = "email_intro"
-	FirstContactObserved   FirstContactKind = "observed"
-)
-
-// FirstContactIntroducer identifies the sender of an introduction email.
-type FirstContactIntroducer struct {
-	ParticipantID int64  `json:"participant_id"`
-	DisplayName   string `json:"display_name"`
-	PersonID      *int64 `json:"person_id,omitzero" nullable:"false"`
-}
-
-// ClassifyFirstContact describes a person's earliest linked event using current identities.
-func ClassifyFirstContact(candidate ActivityCandidate, personID, envelopeSenderID int64) (FirstContactKind, *FirstContactIntroducer) {
-	direction, _ := activityDirection(candidate.SourceIsFromMe, candidate.Counterparts)
-	if IsMeetingMessageType(candidate.MessageType) || candidate.ConversationType != "email_thread" || direction != DirectionInbound || envelopeSenderID == 0 {
-		return FirstContactObserved, nil
-	}
-	ownerLinked := activityOwnerLinked(candidate.Counterparts)
-	var sender *ActivityCounterpart
-	addressed := false
-	others := map[audienceKey]struct{}{}
-	for i := range candidate.Counterparts {
-		c := &candidate.Counterparts[i]
-		isTarget := c.PersonID != nil && *c.PersonID == personID
-		if c.RecipientType == recipientTypeFrom {
-			if envelopeSenderID == c.ParticipantID {
-				sender = c
-			}
-			continue
-		}
-		if isTarget && (c.RecipientType == "to" || c.RecipientType == "cc") {
-			addressed = true
-		}
-		if (c.RecipientType == "to" || c.RecipientType == "cc" || c.RecipientType == "bcc") && !isTarget && !ownerLinked(*c) {
-			others[activityAudienceKey(*c)] = struct{}{}
-		}
-	}
-	if sender != nil && !ownerLinked(*sender) && (sender.PersonID == nil || *sender.PersonID != personID) && addressed && len(others) <= maxIntroCounterparts {
-		return FirstContactEmailIntro, &FirstContactIntroducer{ParticipantID: sender.ParticipantID, PersonID: sender.PersonID}
-	}
-	return FirstContactObserved, nil
-}
 
 // earliestFirstContactTx reads the earliest linked event in the current snapshot.
-func earliestFirstContactTx(ctx context.Context, tx *loggedTx, personID int64) (ActivityEvent, string, error) {
+func earliestFirstContactTx(ctx context.Context, tx *loggedTx, personID int64) (activityrecord.Event, string, error) {
 	const eligible = ` FROM activity_event_persons aep JOIN activity_events ae ON ae.message_id = aep.message_id
  WHERE aep.person_id = ? AND aep.role <> 'member'`
-	var event ActivityEvent
+	var event activityrecord.Event
 	var refKind, firstDate string
 	err := tx.QueryRowContext(ctx, `SELECT aep.local_date`+eligible+` ORDER BY aep.local_date LIMIT 1`, personID).Scan(&firstDate)
 	if err != nil {
@@ -89,11 +42,11 @@ func (s *Store) populateFirstContactTx(ctx context.Context, tx *loggedTx, state 
 	occurredAt := sql.NullTime{Time: event.OccurredAt, Valid: true}
 	state.FirstSeenAt = utcNullTimePointer(occurredAt)
 	state.FirstSeenRef = activityStoredRef(sql.NullString{String: refKind, Valid: true}, sql.NullInt64{Int64: messageID, Valid: true})
-	if event.Channel != ChannelEmail {
-		state.FirstContactKind = FirstContactObserved
+	if event.Channel != activityrecord.ChannelEmail {
+		state.FirstContactKind = activityrecord.FirstContactObserved
 		return nil
 	}
-	candidates, err := s.loadActivityCandidatesByIDQueryerContext(ctx, tx, []int64{messageID})
+	candidates, err := activityrecord.LoadCandidates(ctx, tx, s.ActivityRules(), []int64{messageID})
 	if err != nil {
 		return fmt.Errorf("load first-contact candidate: %w", err)
 	}
@@ -112,7 +65,7 @@ func (s *Store) populateFirstContactTx(ctx context.Context, tx *loggedTx, state 
 	if count != 1 || participants != 1 || relayed != 0 || (recordedSenderID.Valid && recordedSenderID.Int64 != senderID.Int64) {
 		senderID = sql.NullInt64{}
 	}
-	state.FirstContactKind, state.Introducer = ClassifyFirstContact(candidate, state.PersonID, senderID.Int64)
+	state.FirstContactKind, state.Introducer = activityrecord.ClassifyFirstContact(candidate, state.PersonID, senderID.Int64)
 	if state.Introducer != nil {
 		err = tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(TRIM(person.display_name), ''), NULLIF(TRIM(`+participantSenderNameSQL+`), ''), NULLIF(TRIM(p.email_address), ''), NULLIF(TRIM(p.phone_number), ''), '') FROM participants p
   LEFT JOIN persons person ON person.id = ?

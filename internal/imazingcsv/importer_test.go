@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -35,7 +36,7 @@ func TestImporterMessagesConversationsAndIdentity(t *testing.T) {
 	}).ImportPath(t.Context(), exportDir)
 	require.NoError(err)
 	assert.Equal(Summary{Files: 1, Conversations: 1, Messages: 3, Participants: 3}, summary)
-	assert.Equal(store.DirectionInbound, testutil.MessageDirection(t, st, "hello from Alice"))
+	assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "hello from Alice"))
 	before, after := testutil.SearchAroundFTSRebuild(t, st, "Alice +15550000002")
 	assert.NotEmpty(before["Alice +15550000002"])
 	assert.Equal(before, after)

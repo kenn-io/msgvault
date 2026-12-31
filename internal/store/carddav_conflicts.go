@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -576,7 +577,7 @@ func (s *Store) recordCardDAVConflictTx(
 		existing.LocalHash == capture.LocalHash && existing.BaseRemoteHash == capture.BaseRemoteHash &&
 		existing.BaseRemoteETag == capture.BaseRemoteETag && existing.RemoteETag == capture.RemoteETag &&
 		existing.LocalTombstone == capture.LocalTombstone && existing.RemoteTombstone == capture.RemoteTombstone &&
-		sameOptionalInt64(existing.LocalInferenceRevision, localInferenceRevision) &&
+		dbcore.EqualOptionalInt64(existing.LocalInferenceRevision, localInferenceRevision) &&
 		(capture.LocalTombstone || bytes.Equal(existing.LocalBody, capture.LocalBody)) &&
 		(capture.RemoteTombstone || bytes.Equal(existing.RemoteBody, capture.RemoteBody)) {
 		return existing, nil

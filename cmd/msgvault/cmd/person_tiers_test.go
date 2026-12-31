@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/profilecmd"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -88,7 +89,7 @@ func TestPersonTiersUseTheLoadedConfig(t *testing.T) {
 		require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{from}, []string{""}))
 		require.NoError(st.ReplaceMessageRecipients(id, "to", []int64{to}, []string{""}))
 	}
-	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC", BatchSize: 100, MaxDirectCounterparts: 25})
+	projector, err := activity.NewProjector(activityrepo.New(st), activity.Options{Timezone: "UTC", BatchSize: 100, MaxDirectCounterparts: 25})
 	require.NoError(err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)

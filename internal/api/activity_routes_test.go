@@ -21,6 +21,8 @@ import (
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -62,7 +64,7 @@ func newActivityRouteFixture(t *testing.T) activityRouteFixture {
 		messageID, "from", []int64{counterpart}, []string{"Counterpart"}))
 	require.NoError(t, f.Store.ReplaceMessageRecipients(
 		messageID, "to", []int64{owner}, []string{"Owner"}))
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone: "America/New_York", BatchSize: 2, MaxDirectCounterparts: 25,
 	})
 	require.NoError(t, err)
@@ -132,7 +134,7 @@ func TestActivityHTTPRealProjectionAndIntersectionContract(t *testing.T) {
 	var state store.ContactState
 	require.NoError(json.Unmarshal(stateResponse.Body.Bytes(), &state))
 	assert.True(strings.HasPrefix(state.LastContactRef, "message:"))
-	assert.Equal(store.ChannelEmail, state.InferredChannel)
+	assert.Equal(activityrecord.ChannelEmail, state.InferredChannel)
 	assert.Equal(store.CadenceOverdue, state.CadenceStatus)
 	assert.NotContains(stateResponse.Body.String(), "primary_channel")
 
@@ -260,7 +262,7 @@ func TestActivityHTTPIndependentPagingPreviewAndNoteOnlyTargets(t *testing.T) {
 		secondID, "from", []int64{f.targetID}, []string{"Counterpart"}))
 	require.NoError(f.store.ReplaceMessageRecipients(
 		secondID, "to", []int64{f.ownerID}, []string{"Owner"}))
-	projector, err := activity.NewProjector(f.store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.store), activity.Options{
 		Timezone: "America/New_York", BatchSize: 1, MaxDirectCounterparts: 25,
 	})
 	require.NoError(err)
@@ -384,7 +386,7 @@ func TestActivityHTTPMissingContactStateAndBeyondTailPages(t *testing.T) {
 	assert.True(state.Stale)
 	assert.Equal(int64(1), state.InteractionCount,
 		"a missing contact summary is recalculated from current Full activity")
-	assert.Equal(store.ChannelEmail, state.InferredChannel)
+	assert.Equal(activityrecord.ChannelEmail, state.InferredChannel)
 	assert.Equal(store.CadenceOverdue, state.CadenceStatus)
 
 	daysResponse := activityRequest(t, f.server, http.MethodGet,
