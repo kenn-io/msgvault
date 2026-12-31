@@ -3496,6 +3496,7 @@ The file `kenn-app-notice-seen` in the data directory records that it was shown.
 If you turned on [usage reporting](#usage-reporting), msgvault reports that the
 banner was shown and that its link was clicked, with no other details about the
 notice. Otherwise it reports nothing. The terminal line never reports anything.
+The signup link itself tells kenn.io that the visitor came from msgvault.
 
 To never show it, set `disable_promo = true` at the top of `config.toml` or
 `KENN_NO_PROMO=1` in the environment of the daemon and your shell.
