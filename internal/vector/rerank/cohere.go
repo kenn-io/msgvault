@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"go.kenn.io/msgvault/internal/vector/internal/searchhttp"
 )
 
 const (
@@ -98,6 +100,8 @@ func NewCohereClient(opts CohereOptions) (*CohereClient, error) {
 	base := http.Client{}
 	if opts.HTTPClient != nil {
 		base = *opts.HTTPClient
+	} else {
+		base.Transport = searchhttp.NewTransport()
 	}
 	base.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
