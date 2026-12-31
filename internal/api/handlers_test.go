@@ -2680,28 +2680,22 @@ func (s *recordingBackfillStore) BackfillFTSContext(ctx context.Context, _ func(
 }
 
 func TestStartupSearchRepair(t *testing.T) {
-	for _, postgres := range []bool{false, true} {
-		t.Run(strconv.FormatBool(postgres), func(t *testing.T) {
-			require := require.New(t)
-			st := &recordingBackfillStore{recordingBackfillStoreBackend: testutil.NewTestStore(t), started: make(chan struct{}, 1), postgres: postgres}
-			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()})
-			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-			require.NoError(err)
-			done := make(chan error, 1)
-			go func() { done <- srv.StartOnListener(listener) }()
-			t.Cleanup(func() {
-				_ = srv.Shutdown(context.WithoutCancel(t.Context()))
-				<-done
-			})
-			require.NoError(srv.WaitStarted(t.Context()))
-			if postgres {
-				require.Eventually(func() bool { return len(st.started) == 1 }, 5*time.Second, time.Millisecond)
-			}
-			require.NoError(srv.Shutdown(context.WithoutCancel(t.Context())))
-			if !postgres {
-				assert.Empty(t, st.started)
-			}
-		})
+	require := require.New(t)
+	st := &recordingBackfillStore{recordingBackfillStoreBackend: testutil.NewTestStore(t), started: make(chan struct{}, 1)}
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()})
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(err)
+	done := make(chan error, 1)
+	go func() { done <- srv.StartOnListener(listener) }()
+	t.Cleanup(func() {
+		_ = srv.Shutdown(context.WithoutCancel(t.Context()))
+		<-done
+	})
+	require.NoError(srv.WaitStarted(t.Context()))
+	select {
+	case <-st.started:
+	case <-time.After(10 * time.Second):
+		require.FailNow("missing index entries were not filled at startup")
 	}
 }
 

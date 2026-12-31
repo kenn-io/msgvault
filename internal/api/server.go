@@ -1067,16 +1067,16 @@ func (s *Server) StartOnListener(ln net.Listener) error {
 	s.listenerBound = true
 	s.server = server
 	s.serverMu.Unlock()
-	if backend, ok := s.store.(interface{ IsPostgreSQL() bool }); ok && backend.IsPostgreSQL() {
-		if cliStore, ok := s.store.(CLIStore); ok {
-			s.importMu.Lock()
-			if !s.importsClosed {
-				s.importWG.Go(func() {
-					s.ensureCLISearchIndexAsync(bindCLIStoreContext(s.importContext, cliStore), true)
-				})
-			}
-			s.importMu.Unlock()
+	// Only a CLI search looks for missing index entries. Without this check,
+	// searches from the web UI and API would miss those messages silently.
+	if cliStore, ok := s.store.(CLIStore); ok {
+		s.importMu.Lock()
+		if !s.importsClosed {
+			s.importWG.Go(func() {
+				s.ensureCLISearchIndexAsync(bindCLIStoreContext(s.importContext, cliStore), true)
+			})
 		}
+		s.importMu.Unlock()
 	}
 	s.signalStarted(nil)
 
