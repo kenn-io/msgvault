@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/emailattribution"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
@@ -952,7 +953,7 @@ func (s *Store) requeueActivityProjectionTx(ctx context.Context, tx *loggedTx, m
 	if err := s.lockMeetingEvidenceWith(ctx, tx, messageID); err != nil {
 		return fmt.Errorf("lock draft activity for message %d: %w", messageID, err)
 	}
-	candidates, err := s.loadActivityCandidateRowsByIDQueryerContext(ctx, tx, []int64{messageID})
+	candidates, err := activityrecord.LoadCandidateRows(ctx, tx, s.ActivityRules(), []int64{messageID})
 	if err != nil {
 		return fmt.Errorf("load draft activity for message %d: %w", messageID, err)
 	}
@@ -966,7 +967,7 @@ func (s *Store) requeueActivityProjectionTx(ctx context.Context, tx *loggedTx, m
 		return fmt.Errorf("read draft activity event for message %d: %w", messageID, err)
 	}
 	if candidate.Queue.Revision > candidate.Queue.ProcessedRevision || (candidate.Eligible && !hasEvent) || (candidate.Unsent && hasEvent) {
-		_, err = tx.ExecContext(ctx, requeueActivityProjectionSQL(`
+		_, err = tx.ExecContext(ctx, activityrecord.RequeueSQL(`
 			SELECT ?, 1, CURRENT_TIMESTAMP`), messageID)
 		if err != nil {
 			return fmt.Errorf("requeue draft activity for message %d: %w", messageID, err)

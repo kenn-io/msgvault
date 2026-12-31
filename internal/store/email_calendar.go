@@ -191,7 +191,7 @@ func (s *Store) RefreshArchivedEmailCalendarContext(ctx context.Context, sourceI
 				return err
 			}
 			if summary.Changed > 0 {
-				if err := dbcore.SetArchiveMetadataValue(ctx, tx, pendingDerivedEmailRevisionKey, "1"); err != nil {
+				if err := dbcore.SetMetadataValue(ctx, tx, pendingDerivedEmailRevisionKey, "1"); err != nil {
 					return err
 				}
 			}

@@ -29,7 +29,7 @@ func (s *Store) SetVoiceTranscriptSearch(ctx context.Context, enabled bool) erro
 		if enabled {
 			value = "1"
 		}
-		if err := dbcore.SetArchiveMetadataValue(ctx, tx, voiceSearchSetting, value); err != nil {
+		if err := dbcore.SetMetadataValue(ctx, tx, voiceSearchSetting, value); err != nil {
 			return err
 		}
 		if enabled {

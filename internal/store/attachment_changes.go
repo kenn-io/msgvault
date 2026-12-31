@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"go.kenn.io/msgvault/internal/store/attachmentjournal"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 type AttachmentChange struct {
@@ -190,10 +191,10 @@ func (s *Store) ListAttachmentChanges(
 		); err != nil {
 			return nil, fmt.Errorf("scan attachment change: %w", err)
 		}
-		change.OldMessageID = nullInt64Pointer(oldMessageID)
-		change.NewMessageID = nullInt64Pointer(newMessageID)
-		change.OldAttachmentID = nullInt64Pointer(oldAttachmentID)
-		change.NewAttachmentID = nullInt64Pointer(newAttachmentID)
+		change.OldMessageID = dbcore.NullInt64(oldMessageID)
+		change.NewMessageID = dbcore.NullInt64(newMessageID)
+		change.OldAttachmentID = dbcore.NullInt64(oldAttachmentID)
+		change.NewAttachmentID = dbcore.NullInt64(newAttachmentID)
 		change.OldContentHash = nullStringPointer(oldHash)
 		change.NewContentHash = nullStringPointer(newHash)
 		change.OldSourcePartKey = nullStringPointer(oldPart)

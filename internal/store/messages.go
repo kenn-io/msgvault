@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/emailattribution"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
@@ -1826,7 +1827,7 @@ func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *M
 		if err != nil {
 			return err
 		}
-		if (!inserted && IsMeetingMessageType(priorType)) || IsMeetingMessageType(msg.MessageType) {
+		if (!inserted && activityrecord.IsMeetingMessageType(priorType)) || activityrecord.IsMeetingMessageType(msg.MessageType) {
 			if err := s.refreshMeetingProjectionWith(ctx, tx, id); err != nil {
 				return err
 			}
@@ -2149,14 +2150,6 @@ func canonicalMessageTime(values ...sql.NullTime) sql.NullTime {
 
 func nullTimeEqual(left, right sql.NullTime) bool {
 	return left.Valid == right.Valid && (!left.Valid || left.Time.Equal(right.Time))
-}
-
-func requeueActivityProjectionSQL(selectIDs string) string {
-	return `INSERT INTO activity_projection_queue (message_id, revision, queued_at)
-		` + selectIDs + `
-		ON CONFLICT(message_id) DO UPDATE SET
-			revision = activity_projection_queue.revision + 1,
-			queued_at = CURRENT_TIMESTAMP`
 }
 
 func enqueueActivityProjectionMessage(q querier, d Dialect, messageID int64) error {
@@ -3329,7 +3322,7 @@ func (s *Store) persistMessageWith(
 		}
 	}
 
-	if (!inserted && IsMeetingMessageType(priorType)) || IsMeetingMessageType(message.MessageType) {
+	if (!inserted && activityrecord.IsMeetingMessageType(priorType)) || activityrecord.IsMeetingMessageType(message.MessageType) {
 		if err := s.refreshMeetingProjectionWith(ctx, tx, messageID); err != nil {
 			return 0, err
 		}
@@ -9322,7 +9315,7 @@ func (s *Store) writeDerivedEmailTextPendingRevision(ctx context.Context, tx *lo
 	if err != nil || !changed {
 		return changed, err
 	}
-	return changed, dbcore.SetArchiveMetadataValue(ctx, tx, pendingDerivedEmailRevisionKey, "1")
+	return changed, dbcore.SetMetadataValue(ctx, tx, pendingDerivedEmailRevisionKey, "1")
 }
 
 // backfillPostgresFTS locks and indexes bounded pages inside the batch transaction.

@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/store/sqliteplanner"
@@ -173,7 +174,6 @@ type Store struct {
 	filenamePostingPageOverride           int
 	filenameProvenanceLimitOverride       int
 	sourceMergeBatchSizeOverride          int
-	activityContactLockChunkOverride      int
 	directoryInitialChunkOverride         int
 	personTierPageSizeOverride            int
 	employmentPageSizeOverride            int
@@ -778,6 +778,13 @@ func (s *Store) optimizeAfterSync(ctx context.Context) {
 // without retrying the callback on contention.
 func (s *Store) WriteOnce(ctx context.Context, fn func(dbcore.BoundTx) error) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error { return fn(s.coreTx(tx)) })
+}
+
+// WriteWithSharedIdentity runs a single transaction that takes the shared
+// identity lock before the sync fence. It serializes with source removal and
+// identity changes, and does not block other shared holders.
+func (s *Store) WriteWithSharedIdentity(ctx context.Context, fn func(dbcore.BoundTx) error) error {
+	return s.withAttributionTxContext(ctx, attributionLock{}, func(tx *loggedTx) error { return fn(s.coreTx(tx)) })
 }
 
 func (s *Store) TimestampParam(t time.Time) any { return s.dialect.TimestampParam(t) }
@@ -2302,7 +2309,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 							return err
 						}
 					}
-					_, err := tx.ExecContext(ctx, requeueActivityProjectionSQL(`
+					_, err := tx.ExecContext(ctx, activityrecord.RequeueSQL(`
 						SELECT ae.message_id, 1, CURRENT_TIMESTAMP
 						FROM activity_events ae JOIN messages m ON m.id = ae.message_id
 						LEFT JOIN sources src ON src.id = m.source_id
@@ -2323,7 +2330,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := runOrDefer(func(ctx context.Context) error {
 		return s.runOnceMigration(ctx, migrationAppleDirectActivity, 1, false, func(ctx context.Context) error {
 			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				_, err := tx.ExecContext(ctx, requeueActivityProjectionSQL(`
+				_, err := tx.ExecContext(ctx, activityrecord.RequeueSQL(`
 					SELECT ae.message_id, 1, CURRENT_TIMESTAMP
 					FROM activity_events ae
 					JOIN sources src ON src.id = ae.source_id

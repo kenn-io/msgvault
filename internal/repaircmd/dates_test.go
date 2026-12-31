@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -149,12 +150,12 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 
 	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(err)
-	pending, err := st.ListActivityProjectionQueueContext(t.Context(), 10)
+	pending, err := activityrepo.New(st).ListActivityProjectionQueueContext(t.Context(), 10)
 	require.NoError(err)
 	assert.Len(pending, 2,
 		"date repair must leave both changed messages queued for real projection")
 	projectDateRepairActivity(t, st)
-	pending, err = st.ListActivityProjectionQueueContext(t.Context(), 10)
+	pending, err = activityrepo.New(st).ListActivityProjectionQueueContext(t.Context(), 10)
 	require.NoError(err)
 	assert.Empty(pending)
 	require.NoError(st.Close())
@@ -553,7 +554,7 @@ func TestRunRepairDatesLocalReportsCommittedRepairWhenContactInvalidationFails(t
 		"the repair committed before invalidation failed")
 	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(err)
-	pending, err := st.ListActivityProjectionQueueContext(t.Context(), 10)
+	pending, err := activityrepo.New(st).ListActivityProjectionQueueContext(t.Context(), 10)
 	require.NoError(err)
 	require.Len(pending, 1)
 	assert.Equal(messageID, pending[0].MessageID,
@@ -581,15 +582,15 @@ func prepareDateRepairContactState(
 ) {
 	t.Helper()
 	projectDateRepairActivity(t, st)
-	revisions, err := st.ContactRevisionsContext(t.Context())
+	revisions, err := activityrepo.New(st).ContactRevisionsContext(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, st.RecomputeContactStateContext(
+	require.NoError(t, activityrepo.New(st).RecomputeContactStateContext(
 		t.Context(), []int64{personID}, revisions))
 }
 
 func projectDateRepairActivity(t *testing.T, st *store.Store) {
 	t.Helper()
-	projector, err := activitypkg.NewProjector(st, activitypkg.Options{
+	projector, err := activitypkg.NewProjector(activityrepo.New(st), activitypkg.Options{
 		Timezone: "UTC", BatchSize: 10,
 	})
 	require.NoError(t, err)

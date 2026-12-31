@@ -49,6 +49,7 @@ type Core interface {
 	Rebind(query string) string
 	IsPostgreSQL() bool
 	IsConflictError(err error) bool
+	IsBusyError(err error) bool
 	// SQL fragments for this database.
 	JSONBindExpr() string
 	Now() string

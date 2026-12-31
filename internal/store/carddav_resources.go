@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/vcard"
 )
@@ -1133,7 +1134,7 @@ func (s *Store) acceptCardDAVIdentityMatchCandidateReviewedContext(
 	if err != nil {
 		return nil, 0, err
 	}
-	revision, err := readIdentityRevisionContext(ctx, s.db)
+	revision, err := dbcore.IdentityRevision(ctx, s.db)
 	if err != nil {
 		return nil, 0, err
 	}

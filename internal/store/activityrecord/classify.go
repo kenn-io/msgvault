@@ -1,57 +1,55 @@
-package store
+package activityrecord
 
 import "slices"
 
-const DefaultMaxDirectActivityCounterparts = 25
+const DefaultMaxDirectCounterparts = 25
 
-// ActivityClassification is the owner-relative interpretation of one native
-// activity candidate. It lives in store so identity mutations can rebuild
-// affected rows inside their authoritative transaction.
-type ActivityClassification struct {
-	RefKind       ActivityRefKind
-	Channel       ActivityChannel
-	Direction     ActivityDirection
+// Classification is the owner-relative interpretation of one candidate.
+type Classification struct {
+	RefKind       RefKind
+	Channel       Channel
+	Direction     Direction
 	OwnerSourceID *int64
 	OwnerAddress  string
 	// Broadcast reports that the people on the message, counting each resolved
 	// person once and leaving out the owner, outnumber the direct limit.
 	Broadcast bool
-	Persons   []ActivityEventPerson
+	Persons   []EventPerson
 }
 
-// ClassifyActivityCandidate applies the same pure rules used by the external
-// activity projector. Keeping one implementation prevents inline identity
-// repairs from drifting from incremental and backstop projection.
-func ClassifyActivityCandidate(
-	candidate ActivityCandidate, maxDirectCounterparts int,
-) ActivityClassification {
+// Classify interprets a candidate from the owner's point of view. The projector
+// and the merge and split repairs share it, so a repair inside an identity
+// transaction cannot drift from ordinary projection.
+func Classify(
+	candidate Candidate, maxDirectCounterparts int,
+) Classification {
 	if maxDirectCounterparts <= 0 {
-		maxDirectCounterparts = DefaultMaxDirectActivityCounterparts
+		maxDirectCounterparts = DefaultMaxDirectCounterparts
 	}
-	counterparts := collapseActivityCounterparts(candidate.Counterparts)
+	counterparts := collapseCounterparts(candidate.Counterparts)
 	meeting := IsMeetingMessageType(candidate.MessageType)
-	result := ActivityClassification{
+	result := Classification{
 		RefKind: RefKindMessage,
-		Channel: activityChannelFor(candidate.ConversationType, meeting),
+		Channel: channelFor(candidate.ConversationType, meeting),
 	}
 	if meeting {
 		result.RefKind = RefKindMeeting
 	}
 
-	result.Direction, result.OwnerAddress = activityDirection(candidate.SourceIsFromMe, counterparts)
+	result.Direction, result.OwnerAddress = direction(candidate.SourceIsFromMe, counterparts)
 	if result.Direction != DirectionObserved && candidate.SourceID > 0 {
 		sourceID := candidate.SourceID
 		result.OwnerSourceID = &sourceID
 	}
 
-	ownerLinked := activityOwnerLinked(counterparts)
+	ownerLinked := OwnerLinked(counterparts)
 
 	nonOwnerIDs := make(map[audienceKey]struct{}, len(counterparts))
 	for _, counterpart := range counterparts {
 		if ownerLinked(counterpart) {
 			continue
 		}
-		nonOwnerIDs[activityAudienceKey(counterpart)] = struct{}{}
+		nonOwnerIDs[audienceKeyOf(counterpart)] = struct{}{}
 	}
 	broadcast := len(nonOwnerIDs) > maxDirectCounterparts
 	result.Broadcast = broadcast
@@ -59,22 +57,22 @@ func ClassifyActivityCandidate(
 		if ownerLinked(counterpart) || counterpart.PersonID == nil {
 			continue
 		}
-		isSender := counterpart.RecipientType == recipientTypeFrom
-		result.Persons = append(result.Persons, ActivityEventPerson{
+		isSender := counterpart.RecipientType == "from"
+		result.Persons = append(result.Persons, EventPerson{
 			PersonID: *counterpart.PersonID,
-			Role:     classifiedActivityRole(counterpart.RecipientType, isSender, meeting),
-			Evidence: classifiedActivityEvidence(result.Direction, isSender, broadcast),
+			Role:     classifiedRole(counterpart.RecipientType, isSender, meeting),
+			Evidence: classifiedEvidence(result.Direction, isSender, broadcast),
 		})
 	}
-	result.Persons = strongestClassifiedActivityLinks(result.Persons)
+	result.Persons = strongestLinks(result.Persons)
 	return result
 }
 
-// activityDirection applies owner-relative direction to counterpart evidence.
-func activityDirection(sourceIsFromMe bool, counterparts []ActivityCounterpart) (direction ActivityDirection, ownerAddress string) {
+// direction applies owner-relative direction to counterpart evidence.
+func direction(sourceIsFromMe bool, counterparts []Counterpart) (direction Direction, ownerAddress string) {
 	owningSenderIndex := -1
 	for index, counterpart := range counterparts {
-		if counterpart.RecipientType == recipientTypeFrom && counterpart.IsOwner {
+		if counterpart.RecipientType == "from" && counterpart.IsOwner {
 			owningSenderIndex = index
 			break
 		}
@@ -85,9 +83,9 @@ func activityDirection(sourceIsFromMe bool, counterparts []ActivityCounterpart) 
 		if owningSenderIndex >= 0 {
 			ownerAddress = counterparts[owningSenderIndex].OwnerAddress
 		}
-	case activityOwnerAmongNonSenders(counterparts):
+	case ownerAmongNonSenders(counterparts):
 		direction = DirectionInbound
-		ownerAddress = firstActivityNonSenderOwnerAddress(counterparts)
+		ownerAddress = firstNonSenderOwnerAddress(counterparts)
 	default:
 		direction = DirectionObserved
 	}
@@ -99,17 +97,17 @@ type audienceKey struct {
 	id     int64
 }
 
-func activityAudienceKey(counterpart ActivityCounterpart) audienceKey {
+func audienceKeyOf(counterpart Counterpart) audienceKey {
 	if counterpart.PersonID != nil {
 		return audienceKey{person: true, id: *counterpart.PersonID}
 	}
 	return audienceKey{id: counterpart.ParticipantID}
 }
 
-// activityOwnerLinked reports whether a counterpart of the message is the
+// OwnerLinked reports whether a counterpart of the message is the
 // owner, or shares a participant or person with one of its owner
 // counterparts, such as an alias linked to the owner's person.
-func activityOwnerLinked(counterparts []ActivityCounterpart) func(ActivityCounterpart) bool {
+func OwnerLinked(counterparts []Counterpart) func(Counterpart) bool {
 	ownerParticipants := make(map[int64]struct{}, len(counterparts))
 	ownerPersons := make(map[int64]struct{}, len(counterparts))
 	for _, counterpart := range counterparts {
@@ -121,7 +119,7 @@ func activityOwnerLinked(counterparts []ActivityCounterpart) func(ActivityCounte
 			ownerPersons[*counterpart.PersonID] = struct{}{}
 		}
 	}
-	return func(counterpart ActivityCounterpart) bool {
+	return func(counterpart Counterpart) bool {
 		if counterpart.IsOwner {
 			return true
 		}
@@ -136,7 +134,7 @@ func activityOwnerLinked(counterparts []ActivityCounterpart) func(ActivityCounte
 	}
 }
 
-func collapseActivityCounterparts(counterparts []ActivityCounterpart) []ActivityCounterpart {
+func collapseCounterparts(counterparts []Counterpart) []Counterpart {
 	if len(counterparts) < 2 {
 		return counterparts
 	}
@@ -145,7 +143,7 @@ func collapseActivityCounterparts(counterparts []ActivityCounterpart) []Activity
 		recipientType string
 	}
 	seen := make(map[key]int, len(counterparts))
-	result := make([]ActivityCounterpart, 0, len(counterparts))
+	result := make([]Counterpart, 0, len(counterparts))
 	for _, counterpart := range counterparts {
 		k := key{participantID: counterpart.ParticipantID, recipientType: counterpart.RecipientType}
 		index, found := seen[k]
@@ -170,7 +168,7 @@ func collapseActivityCounterparts(counterparts []ActivityCounterpart) []Activity
 	return result
 }
 
-func activityChannelFor(conversationType string, meeting bool) ActivityChannel {
+func channelFor(conversationType string, meeting bool) Channel {
 	if meeting {
 		return ChannelMeeting
 	}
@@ -184,25 +182,25 @@ func activityChannelFor(conversationType string, meeting bool) ActivityChannel {
 	}
 }
 
-func activityOwnerAmongNonSenders(counterparts []ActivityCounterpart) bool {
+func ownerAmongNonSenders(counterparts []Counterpart) bool {
 	for _, counterpart := range counterparts {
-		if counterpart.RecipientType != recipientTypeFrom && counterpart.IsOwner {
+		if counterpart.RecipientType != "from" && counterpart.IsOwner {
 			return true
 		}
 	}
 	return false
 }
 
-func firstActivityNonSenderOwnerAddress(counterparts []ActivityCounterpart) string {
+func firstNonSenderOwnerAddress(counterparts []Counterpart) string {
 	for _, counterpart := range counterparts {
-		if counterpart.RecipientType != recipientTypeFrom && counterpart.IsOwner {
+		if counterpart.RecipientType != "from" && counterpart.IsOwner {
 			return counterpart.OwnerAddress
 		}
 	}
 	return ""
 }
 
-func classifiedActivityRole(recipientType string, sender, meeting bool) ActivityRole {
+func classifiedRole(recipientType string, sender, meeting bool) Role {
 	switch {
 	case sender && meeting:
 		return RoleOrganizer
@@ -217,9 +215,9 @@ func classifiedActivityRole(recipientType string, sender, meeting bool) Activity
 	}
 }
 
-func classifiedActivityEvidence(
-	direction ActivityDirection, sender, broadcast bool,
-) ActivityEvidence {
+func classifiedEvidence(
+	direction Direction, sender, broadcast bool,
+) Evidence {
 	switch direction {
 	case DirectionOutbound:
 		if !broadcast {
@@ -234,19 +232,19 @@ func classifiedActivityEvidence(
 	return EvidenceCoPresence
 }
 
-func strongestClassifiedActivityLinks(links []ActivityEventPerson) []ActivityEventPerson {
-	strongest := make(map[int64]ActivityEventPerson, len(links))
+func strongestLinks(links []EventPerson) []EventPerson {
+	strongest := make(map[int64]EventPerson, len(links))
 	for _, link := range links {
 		current, found := strongest[link.PersonID]
-		if !found || strongerClassifiedActivityLink(link, current) {
+		if !found || strongerLink(link, current) {
 			strongest[link.PersonID] = link
 		}
 	}
-	result := make([]ActivityEventPerson, 0, len(strongest))
+	result := make([]EventPerson, 0, len(strongest))
 	for _, link := range strongest {
 		result = append(result, link)
 	}
-	slices.SortFunc(result, func(left, right ActivityEventPerson) int {
+	slices.SortFunc(result, func(left, right EventPerson) int {
 		switch {
 		case left.PersonID < right.PersonID:
 			return -1
@@ -259,15 +257,15 @@ func strongestClassifiedActivityLinks(links []ActivityEventPerson) []ActivityEve
 	return result
 }
 
-func strongerClassifiedActivityLink(candidate, current ActivityEventPerson) bool {
+func strongerLink(candidate, current EventPerson) bool {
 	if candidate.Evidence != current.Evidence {
 		return candidate.Evidence == EvidenceDirect
 	}
-	return classifiedActivityRolePriority(candidate.Role) <
-		classifiedActivityRolePriority(current.Role)
+	return rolePriority(candidate.Role) <
+		rolePriority(current.Role)
 }
 
-func classifiedActivityRolePriority(role ActivityRole) int {
+func rolePriority(role Role) int {
 	switch role {
 	case RoleSender:
 		return 0

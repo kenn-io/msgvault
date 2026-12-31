@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // Capture before moving or hiding rows, while their old provenance is still
@@ -141,7 +142,7 @@ func (s *Store) captureDefinitionInferenceExportTx(
 	if err := s.lockAttributeDefinitionCatalogTx(ctx, tx, true); err != nil {
 		return nil, err
 	}
-	if err := s.lockRowsTx(ctx, tx, `SELECT id FROM persons ORDER BY id`,
+	if err := dbcore.LockRows(ctx, s.coreTx(tx), `SELECT id FROM persons ORDER BY id`,
 		"definition exposure people", 1, nil); err != nil {
 		return nil, err
 	}

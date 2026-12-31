@@ -87,7 +87,7 @@ func (s *Store) CheckMessageCodesContext(ctx context.Context, limit int) (checke
 // messageCodeCursor returns how far the change feed was checked. It starts over
 // when the rules changed.
 func (s *Store) messageCodeCursor(ctx context.Context) (ChangedMessagesCursor, error) {
-	value, err := archiveMetadataValue(ctx, s.db, messageCodeCheckKey)
+	value, err := dbcore.MetadataValue(ctx, s.db, messageCodeCheckKey)
 	if err != nil {
 		return ChangedMessagesCursor{}, err
 	}
@@ -172,7 +172,7 @@ func (s *Store) checkMessageCodes(ctx context.Context, ids []int64, next Changed
 		if !ok {
 			return nil // nothing of the feed was read yet
 		}
-		return dbcore.SetArchiveMetadataValue(ctx, tx, messageCodeCheckKey,
+		return dbcore.SetMetadataValue(ctx, tx, messageCodeCheckKey,
 			messageCodeCheckVersion+"|"+next.At().UTC().Format(time.RFC3339Nano)+"|"+strconv.FormatInt(id, 10))
 	})
 }

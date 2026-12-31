@@ -230,7 +230,7 @@ func (c *Catalog) FinishPackVerification(ctx context.Context, pass *PackVerifica
 		after = pass.hashes[len(pass.hashes)-1]
 	}
 	err := c.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
-		return dbcore.SetArchiveMetadataValue(ctx, tx, packVerificationCursorKey, after)
+		return dbcore.SetMetadataValue(ctx, tx, packVerificationCursorKey, after)
 	})
 	if err != nil {
 		return false, fmt.Errorf("checkpoint pack verification: %w", err)
