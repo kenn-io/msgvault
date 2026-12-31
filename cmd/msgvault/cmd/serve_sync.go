@@ -27,7 +27,7 @@ func (a *storeAPIAdapter) syncAttempt(ctx context.Context, req api.CLISyncReques
 			return cmp.Or(out.write("outcome", "interrupted"), errCLIInterrupted)
 		}
 	}
-	request.args = []string{command.Use}
+	request.Args = []string{command.Use}
 	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, func(ctx context.Context) error {
 		return a.runRequest(ctx, request, command)
 	})

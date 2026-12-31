@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
@@ -143,19 +144,19 @@ type FileGroupsHTTPResponse struct {
 }
 
 type FileMetadataResponse struct {
-	Docbank          []store.DocbankAttachmentRef `json:"docbank,omitempty"`
-	ID               int64                        `json:"id"`
-	MessageID        int64                        `json:"message_id"`
-	MessageType      string                       `json:"message_type"`
-	ConversationID   int64                        `json:"conversation_id"`
-	EntryKey         string                       `json:"entry_key"`
-	Filename         string                       `json:"filename"`
-	MimeType         string                       `json:"mime_type"`
-	Size             int64                        `json:"size_bytes"`
-	ContentHash      string                       `json:"content_hash,omitempty"`
-	URL              string                       `json:"url,omitempty"`
-	ContentState     FileContentState             `json:"content_state" enum:"metadata_only,url_only,missing_blob,local_content" doc:"File details check whether content can be opened; read or integrity errors can still occur."`
-	ContentAvailable bool                         `json:"content_available"`
+	Docbank          []ledger.DocbankAttachmentRef `json:"docbank,omitempty"`
+	ID               int64                         `json:"id"`
+	MessageID        int64                         `json:"message_id"`
+	MessageType      string                        `json:"message_type"`
+	ConversationID   int64                         `json:"conversation_id"`
+	EntryKey         string                        `json:"entry_key"`
+	Filename         string                        `json:"filename"`
+	MimeType         string                        `json:"mime_type"`
+	Size             int64                         `json:"size_bytes"`
+	ContentHash      string                        `json:"content_hash,omitempty"`
+	URL              string                        `json:"url,omitempty"`
+	ContentState     FileContentState              `json:"content_state" enum:"metadata_only,url_only,missing_blob,local_content" doc:"File details check whether content can be opened; read or integrity errors can still occur."`
+	ContentAvailable bool                          `json:"content_available"`
 }
 
 type visualRevisionSource interface {

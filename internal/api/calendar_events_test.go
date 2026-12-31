@@ -111,9 +111,9 @@ func TestCalendarEventsAgentSourceScopeRealStore(t *testing.T) {
 		{ID: other.ID, Type: "gcal", Identifier: other.Identifier},
 	}, time.Time{})
 	requirements.NoError(err)
-	_, err = st.CreateCollection("selected-calendar", "", []int64{allowed.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "selected-calendar", "", []int64{allowed.ID})
 	requirements.NoError(err)
-	_, err = st.CreateCollection("mixed-calendars", "", []int64{allowed.ID, other.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "mixed-calendars", "", []int64{allowed.ID, other.ID})
 	requirements.NoError(err)
 	// Bare verification codes identified only in the description are masked while
 	// unrelated and edited titles stay visible.

@@ -200,19 +200,25 @@ func (m *Manager) oauthConfigWithTenant(tenantID string, scopes []string) *oauth
 }
 
 func (m *Manager) Authorize(ctx context.Context, email string) error {
+	return m.AuthorizeWithOutput(ctx, email, os.Stdout, os.Stderr)
+}
+
+func (m *Manager) AuthorizeWithOutput(ctx context.Context, email string, out, stderr io.Writer) error {
+	current := *m
+	current.authOutput, current.authError = out, stderr
 	scopes := scopesForEmail(email)
 	hint := email
-	if m.signInName != "" {
-		hint = m.signInName
+	if current.signInName != "" {
+		hint = current.signInName
 	}
-	flow := m.doBrowserFlow
+	flow := current.doBrowserFlow
 	token, nonce, err := flow(ctx, hint, scopes)
 	if err != nil {
 		return err
 	}
-	_, claims, err := m.resolveTokenEmail(ctx, email, token, nonce)
+	_, claims, err := current.resolveTokenEmail(ctx, email, token, nonce)
 	if err != nil {
-		return m.signInHint(email, claims, err)
+		return current.signInHint(email, claims, err)
 	}
 
 	// Correct IMAP scope if the domain-based guess was wrong.
@@ -222,7 +228,7 @@ func (m *Manager) Authorize(ctx context.Context, email string) error {
 	if claims.TenantID != "" {
 		correctIMAPScope := imapScopeForTenant(claims.TenantID)
 		if scopes[0] != correctIMAPScope {
-			m.logger.Info("correcting IMAP scope based on tenant ID, re-authorizing",
+			current.logger.Info("correcting IMAP scope based on tenant ID, re-authorizing",
 				logKeyEmail, email,
 				"tid", claims.TenantID,
 				"from", scopes[0],
@@ -233,9 +239,9 @@ func (m *Manager) Authorize(ctx context.Context, email string) error {
 			if err != nil {
 				return fmt.Errorf("re-authorize with correct IMAP scope: %w", err)
 			}
-			_, claims, err = m.resolveTokenEmail(ctx, email, token, nonce)
+			_, claims, err = current.resolveTokenEmail(ctx, email, token, nonce)
 			if err != nil {
-				return m.signInHint(email, claims, err)
+				return current.signInHint(email, claims, err)
 			}
 		}
 	}
@@ -244,12 +250,12 @@ func (m *Manager) Authorize(ctx context.Context, email string) error {
 	if claims != nil {
 		tenantID = claims.TenantID
 	}
-	if m.beforeTokenSave != nil {
-		if err := m.beforeTokenSave(); err != nil {
+	if current.beforeTokenSave != nil {
+		if err := current.beforeTokenSave(); err != nil {
 			return err
 		}
 	}
-	return m.saveToken(email, token, scopes, tenantID)
+	return current.saveToken(email, token, scopes, tenantID)
 }
 
 // signInHint explains a mismatch that came from the sign-in name, since that

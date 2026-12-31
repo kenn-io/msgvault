@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // CardDAVDiscoveryInput is one complete, successfully enumerated discovery
@@ -89,7 +90,7 @@ func (e *CardDAVRoleError) Unwrap() error { return e.cause }
 // absence. Only the first complete discovery may choose a write target.
 func (s *Store) ReplaceCardDAVDiscoveryContext(
 	ctx context.Context, input CardDAVDiscoveryInput,
-) (_ *carddavrecord.Account, _ []carddavrecord.AddressBook, retErr error) {
+) (*carddavrecord.Account, []carddavrecord.AddressBook, error) {
 	if err := validateCardDAVDiscoveryInput(input); err != nil {
 		return nil, nil, err
 	}
@@ -102,11 +103,7 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin CardDAV discovery replacement: %w", err)
 	}
-	defer func() {
-		if retErr != nil {
-			_ = tx.Rollback()
-		}
-	}()
+	defer dbcore.RollbackUnlessDone(tx)
 	logged := &loggedTx{Tx: tx, rebind: s.Rebind, postgres: s.IsPostgreSQL()}
 	if err := lockCardDAVDiscoveryReplacement(ctx, tx, s.Rebind, s.IsPostgreSQL()); err != nil {
 		return nil, nil, err

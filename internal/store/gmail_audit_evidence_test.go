@@ -2,9 +2,10 @@ package store_test
 
 import (
 	"database/sql"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"strings"
 	"testing"
+
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

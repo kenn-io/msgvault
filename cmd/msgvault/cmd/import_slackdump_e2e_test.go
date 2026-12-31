@@ -72,6 +72,22 @@ func TestImportSlackdumpEndToEnd(t *testing.T) {
 	assert.Equal([]byte("standard attachment bytes\n"), content)
 }
 
+// A panic used to end only the child process, which freed the source. The daemon
+// keeps running, so it must free the source itself.
+func TestImportSlackdumpCanRunAgainAfterPanic(t *testing.T) {
+	require := require.New(t)
+	f := newDaemonImportFixture(t)
+	args := []string{"import-slackdump", "--me=alice@example.com", slackdumpFixture}
+	crashRequest(t, f.adapter, newImportSlackdumpCmd(f.adapter.importRunner("")), func() bool {
+		return f.count(t, "sync_runs WHERE status = 'running'") > 0
+	}, args...)
+	require.Equal(1, f.count(t, "sync_runs WHERE status = 'failed'"))
+
+	stdout, stderr, err := f.run(t.Context(), args...)
+	require.NoError(err, stderr)
+	require.Contains(stdout, "Import complete!")
+}
+
 func TestImportSlackdumpSanitizesMissingFolderName(t *testing.T) {
 	f := newDaemonImportFixture(t)
 	fixture := t.TempDir()

@@ -816,3 +816,5 @@ func localDaemonAPIClient(httpClient *http.Client, baseURL, apiKey, runtimeToken
 	}
 	return client.GeneratedClient()
 }
+
+var daemonCLIExecutableResolver = os.Executable

@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/dedupcmd"
 	"go.kenn.io/msgvault/internal/mediapurge"
+	"go.kenn.io/msgvault/internal/repaircmd"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
@@ -36,6 +37,7 @@ import (
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
@@ -82,6 +84,9 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/sync"
@@ -1304,6 +1309,7 @@ func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs, start
 		store:                  s,
 		operationGate:          operationGate,
 		embeddingsScheduler:    sched,
+		policyReady:            in.Archive.policyReady,
 		config:                 cfg,
 		options:                state.options,
 		logger:                 logger,
@@ -1568,14 +1574,14 @@ func recoverNativeOperationRunsAtStartup(ctx context.Context, st *store.Store, l
 	if err := recoverCardDAVSyncRunsAtStartup(ctx, st, logger); err != nil {
 		return err
 	}
-	if err := st.RecoverOperationInvocations(ctx, recoveredAt); err != nil {
+	if err := operationlog.New(st).RecoverOperationInvocations(ctx, recoveredAt); err != nil {
 		return fmt.Errorf("recover operation invocations at daemon startup: %w", err)
 	}
 	sweepRuns, err := sweep.New(st).RecoverPersonSweepRunsContext(ctx)
 	if err != nil {
 		return fmt.Errorf("recover person sweep runs at daemon startup: %w", err)
 	}
-	enrichmentRuns, err := st.RecoverPersonEnrichmentRunsContext(ctx, recoveredAt)
+	enrichmentRuns, err := enrichment.New(st).RecoverPersonEnrichmentRunsContext(ctx, recoveredAt)
 	if err != nil {
 		return fmt.Errorf("recover person enrichment runs at daemon startup: %w", err)
 	}
@@ -1709,6 +1715,7 @@ type storeAPIAdapter struct {
 	embeddingsOptimizeMu      stdsync.Mutex
 	embeddingsBuildRunning    atomic.Bool
 	embeddingsScheduler       *scheduler.Scheduler
+	policyReady               <-chan struct{}
 	store                     *store.Store
 	config                    *config.Config
 	options                   invocationOptions
@@ -1756,6 +1763,7 @@ func (a *storeAPIAdapter) invocationContext(ctx context.Context) context.Context
 	}
 	state := newInvocationWithLogger(a.logger)
 	state.cfg = a.publishedConfig(ctx)
+	state.archive = a.store
 	state.options = a.options
 	return withInvocation(ctx, state)
 }
@@ -1883,7 +1891,11 @@ var _ api.ClusterLookupStore = (*storeAPIAdapter)(nil)
 var _ api.ConversationWindowStore = (*storeAPIAdapter)(nil)
 var _ api.ChangedMessageLister = (*storeAPIAdapter)(nil)
 var _ api.ArchiveIdentifier = (*storeAPIAdapter)(nil)
-var _ operations.HistoryReader = (*storeAPIAdapter)(nil)
+var (
+	_ operations.HistoryReader = (*storeAPIAdapter)(nil)
+	// The API looks for this at run time and hides run history without it.
+	_ operationhistory.Keyring = (*storeAPIAdapter)(nil)
+)
 var _ directory.ActivityStore = (*storeAPIAdapter)(nil)
 var _ api.ParticipantIdentityContextStore = (*storeAPIAdapter)(nil)
 var _ interface {
@@ -2013,36 +2025,48 @@ func (a *storeAPIAdapter) ArchiveUIDContext(ctx context.Context) (string, error)
 	return a.store.ArchiveUIDContext(ctx)
 }
 
-func (a *storeAPIAdapter) ActiveOperationTokenKey(ctx context.Context) (store.OperationTokenKey, error) {
-	return a.store.ActiveOperationTokenKey(ctx)
+func (a *storeAPIAdapter) ActiveOperationTokenKey(ctx context.Context) (operationlog.OperationTokenKey, error) {
+	return operationlog.New(a.store).ActiveOperationTokenKey(ctx)
 }
 
 func (a *storeAPIAdapter) OperationTokenKey(
 	ctx context.Context, keyID string,
-) (store.OperationTokenKey, error) {
-	return a.store.OperationTokenKey(ctx, keyID)
+) (operationlog.OperationTokenKey, error) {
+	return operationlog.New(a.store).OperationTokenKey(ctx, keyID)
 }
 
 func (a *storeAPIAdapter) Kinds() []operations.Kind {
-	return a.store.Kinds()
+	return operationlog.New(a.store).Kinds()
 }
 
 func (a *storeAPIAdapter) ListRuns(ctx context.Context, query operations.Query) (operations.HistorySnapshot, error) {
-	return a.store.ListRuns(ctx, query)
+	return operationlog.New(a.store).ListRuns(ctx, query)
 }
 
 func (a *storeAPIAdapter) GetRun(ctx context.Context, id operations.StableID) (operations.Run, error) {
-	return a.store.GetRun(ctx, id)
+	return operationlog.New(a.store).GetRun(ctx, id)
 }
 
 func (a *storeAPIAdapter) LaneStatus(
 	ctx context.Context, kind operations.Kind,
 ) (operations.LaneHistoryStatus, error) {
-	return a.store.LaneStatus(ctx, kind)
+	return operationlog.New(a.store).LaneStatus(ctx, kind)
 }
 
 func (a *storeAPIAdapter) GetStats() (*api.StoreStats, error) {
 	return a.store.GetStats()
+}
+
+// ownPushedImport runs one import request. The API server recovers a panic and
+// keeps running, so the request's sync run must end here.
+func ownPushedImport[Req, Res any](
+	ctx context.Context, st *store.Store, req Req, run func(context.Context, Req) (Res, error),
+) (result Res, err error) {
+	err = st.OwnSyncRuns(ctx, func(ctx context.Context) error {
+		result, err = run(ctx, req)
+		return err
+	})
+	return result, err
 }
 
 func (a *storeAPIAdapter) ImportMeeting(
@@ -2052,7 +2076,7 @@ func (a *storeAPIAdapter) ImportMeeting(
 	if a == nil || a.meetingImporter == nil {
 		return meetingimport.Result{}, meetingimport.ErrUnavailable
 	}
-	return a.meetingImporter.Import(ctx, req)
+	return ownPushedImport(ctx, a.store, req, a.meetingImporter.Import)
 }
 
 func (a *storeAPIAdapter) ImportMessage(
@@ -2062,7 +2086,7 @@ func (a *storeAPIAdapter) ImportMessage(
 	if a == nil || a.messageImporter == nil {
 		return messageimport.Result{}, messageimport.ErrUnavailable
 	}
-	return a.messageImporter.Import(ctx, req)
+	return ownPushedImport(ctx, a.store, req, a.messageImporter.Import)
 }
 
 // ImportMuesliRecording uses the shared attachment writer; Docbank discovers it
@@ -2089,9 +2113,9 @@ func (a *storeAPIAdapter) ImportMuesli(ctx context.Context, req muesli.RemoteReq
 	if a == nil || a.store == nil {
 		return muesli.RemoteResult{}, errors.New("muesli import unavailable")
 	}
-	result, err := muesli.NewImporter(a.store).
-		WithLocation(dayLocation(invocationFromContext(a.invocationContext(ctx)))).
-		ImportRemote(ctx, req)
+	importer := muesli.NewImporter(a.store).
+		WithLocation(dayLocation(invocationFromContext(a.invocationContext(ctx))))
+	result, err := ownPushedImport(ctx, a.store, req, importer.ImportRemote)
 	if result.Changed {
 		queueActivityProjection(a.embeddingsScheduler, a.logger)
 	}
@@ -2131,7 +2155,7 @@ func (a *storeAPIAdapter) ImportHex(ctx context.Context, req hex.RemoteRequest) 
 	if a == nil || a.store == nil {
 		return hex.RemoteResult{}, errors.New("hex import unavailable")
 	}
-	result, err := hex.NewImporter(a.store).ImportRemote(ctx, req)
+	result, err := ownPushedImport(ctx, a.store, req, hex.NewImporter(a.store).ImportRemote)
 	if result.Changed {
 		queueActivityProjection(a.embeddingsScheduler, a.logger)
 	}
@@ -2391,72 +2415,35 @@ func (a *storeAPIAdapter) RunCLIRepairEncoding(
 	ctx context.Context,
 	emit func(api.CLIRepairEncodingEvent) error,
 ) error {
-	ctx = a.invocationContext(ctx)
-	return a.runChild(ctx, []string{"repair-encoding"}, nil, "", func(stream, data string) error {
+	command := &cobra.Command{Use: "repair-encoding", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		state := invocationFromCommand(cmd)
+		rt := repaircmd.Runtime{Store: a.store, Config: state.cfg, Logger: state.logger, RebuildLocked: rebuildLockedCache}
+		return rt.RepairEncoding(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+	}}
+	emitStream := func(stream, data string) error {
 		if emit == nil {
 			return nil
 		}
 		return emit(api.CLIRepairEncodingEvent{Type: stream, Data: data})
-	})
+	}
+	request := commandRequest{Args: []string{command.Use}, emit: emitStream}
+	return a.runRequest(a.invocationContext(ctx), request, command)
 }
 
 func (a *storeAPIAdapter) RunCLICommand(
 	ctx context.Context,
 	req api.CLIRunRequest,
 	emit func(api.CLIRunEvent) error,
-) error {
-	ctx = a.invocationContext(ctx)
-	return a.runCLICommandWithRunner(ctx, req, emit, a.runChild)
-}
-
-func (a *storeAPIAdapter) runChild(ctx context.Context, args []string, env map[string]string, cwd string, emit func(string, string) error) error {
-	defer a.store.ReloadSQLitePlannerStatistics(ctx)
-	return runDaemonCLISubprocessStreamWithEnv(ctx, args, env, cwd, emit)
-}
-
-// cliChildEnv adds what a command needs to know about the running daemon. The
-// daemon keeps the people provider it started with, while the command reads the
-// saved configuration, so revoking consent has to cover both.
-func (a *storeAPIAdapter) cliChildEnv(req api.CLIRunRequest) map[string]string {
-	env := maps.Clone(req.Env)
-	delete(env, runningPeopleProviderEnv)
-	if a.config == nil || !a.config.People.Sweep.Enabled ||
-		len(req.Args) < 3 || req.Args[0] != "person" || req.Args[1] != "provider" || req.Args[2] != "revoke" {
-		return env
-	}
-	profile, err := a.config.People.Sweep.Profile()
-	if err != nil {
-		return env // an invalid profile cannot run, so there is nothing to revoke
-	}
-	if env == nil {
-		env = make(map[string]string, 1)
-	}
-	env[runningPeopleProviderEnv] = profile.Fingerprint + " " + a.config.People.Sweep.Provider.Name
-	return env
-}
-
-type cliCommandSubprocessRunner func(
-	context.Context,
-	[]string,
-	map[string]string,
-	string,
-	func(stream, data string) error,
-) error
-
-func (a *storeAPIAdapter) runCLICommandWithRunner(
-	ctx context.Context,
-	req api.CLIRunRequest,
-	emit func(api.CLIRunEvent) error,
-	run cliCommandSubprocessRunner,
 ) (runErr error) {
-	emitSubprocess := func(stream, data string) error {
+	ctx = a.invocationContext(ctx)
+	emitStream := func(stream, data string) error {
 		if emit == nil {
 			return nil
 		}
 		return emit(api.CLIRunEvent{Type: stream, Data: data})
 	}
 	if api.IsCLIRunEmbeddingsBuild(req.Args) {
-		return a.runCLIEmbeddingsBuild(ctx, req, emitSubprocess)
+		return a.runCLIEmbeddingsBuild(ctx, req, emitStream)
 	}
 	req.Args = cligrammar.Legacy(req.Args)
 	defer a.queueProjectionAfterCLI(req.Args)
@@ -2468,7 +2455,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return nil
 	}
 	if api.IsCLIRunEmbeddingsOptimize(req.Args) {
-		return a.runCLIEmbeddingsOptimize(ctx, req, emitSubprocess)
+		return a.runCLIEmbeddingsOptimize(ctx, req, emitStream)
 	}
 	if len(req.Args) >= 2 && req.Args[0] == "policy" && (req.Args[1] == "set" || req.Args[1] == "reset") {
 		defer func() { runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(false, false)) }()
@@ -2486,9 +2473,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if api.IsCLIRunMessageSend(req.Args) {
 		return a.runCLIMessageSend(ctx, req, emit)
 	}
-	request := commandRequest{args: req.Args, cwd: req.Cwd, emit: emitSubprocess}
+	request := commandRequest{CLIRunRequest: req, emit: emitStream}
 	// Maintenance commands take the leases they need after reading their flags.
-	if command := a.maintenanceCommand(req, emitSubprocess); command != nil {
+	if command := a.maintenanceCommand(req, emitStream); command != nil {
 		return a.runRequest(ctx, request, command)
 	}
 	runCommand := func(ctx context.Context) error {
@@ -2498,11 +2485,12 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		if command := cmp.Or(a.newDaemonChatSyncCmd(req.Args, req.Cwd), newSourceCommand(req.Args), a.meetingCommand(req)); command != nil {
 			return a.runRequest(ctx, request, command)
 		}
-		args := req.Args
-		if req.GrantDecided {
-			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
+		if len(req.Args) >= 2 && req.Args[0] == "backup" && req.Args[1] == "create" {
+			defer a.store.ReloadSQLitePlannerStatistics(ctx)
+			out := &commandOutput{cancel: func() {}, emit: emitStream}
+			return runBackupScanner(ctx, req.Args[2:], req.Cwd, out.write)
 		}
-		return run(ctx, args, a.cliChildEnv(req), req.Cwd, emitSubprocess)
+		return errors.New("unsupported daemon command")
 	}
 	if len(req.Args) > 0 && req.Args[0] == "repack-attachments" {
 		if !repackAttachmentsParentArgsAllowed(req.Args[1:]) {
@@ -2525,18 +2513,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return nil
 	}
 	if !attachmentProducingCommand(req.Args) {
-		if len(req.Args) == 0 || req.Args[0] != removeAccountCommandName {
-			return runCommand(ctx)
-		}
-		emitWarning := func(message string) error {
-			if emit == nil {
-				return nil
-			}
-			return emit(api.CLIRunEvent{Type: cliStreamStderr, Data: message})
-		}
-		return attachmentjobs.Remove(
-			ctx, a.attachmentMaintenance, runCommand, emitWarning,
-		)
+		return runCommand(ctx)
 	}
 	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, runCommand)
 }
@@ -2841,10 +2818,6 @@ func (a *storeAPIAdapter) GetSourcesByTypeAndAccountContext(
 	return a.store.GetSourcesByTypeAndAccountContext(ctx, sourceType, accountEmail)
 }
 
-func (a *storeAPIAdapter) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
-	return a.store.GetCollectionByName(name)
-}
-
 func (a *storeAPIAdapter) GetCollectionByNameContext(
 	ctx context.Context,
 	name string,
@@ -2852,29 +2825,14 @@ func (a *storeAPIAdapter) GetCollectionByNameContext(
 	return a.store.GetCollectionByNameContext(ctx, name)
 }
 
-func (a *storeAPIAdapter) GetCollectionSourceIDs(name string) ([]int64, error) {
-	return a.store.GetCollectionSourceIDs(name)
-}
-
 func (a *storeAPIAdapter) GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error) {
 	return a.store.GetCollectionSourceIDsContext(ctx, name)
-}
-
-func (a *storeAPIAdapter) ListCollections() ([]*store.CollectionWithSources, error) {
-	return a.store.ListCollections()
 }
 
 func (a *storeAPIAdapter) ListCollectionsContext(
 	ctx context.Context,
 ) ([]*store.CollectionWithSources, error) {
 	return a.store.ListCollectionsContext(ctx)
-}
-
-func (a *storeAPIAdapter) CreateCollection(
-	name, description string,
-	sourceIDs []int64,
-) (*store.Collection, error) {
-	return a.store.CreateCollection(name, description, sourceIDs)
 }
 
 func (a *storeAPIAdapter) CreateCollectionContext(
@@ -2885,20 +2843,12 @@ func (a *storeAPIAdapter) CreateCollectionContext(
 	return a.store.CreateCollectionContext(ctx, name, description, sourceIDs)
 }
 
-func (a *storeAPIAdapter) AddSourcesToCollection(name string, sourceIDs []int64) error {
-	return a.store.AddSourcesToCollection(name, sourceIDs)
-}
-
 func (a *storeAPIAdapter) AddSourcesToCollectionContext(
 	ctx context.Context,
 	name string,
 	sourceIDs []int64,
 ) error {
 	return a.store.AddSourcesToCollectionContext(ctx, name, sourceIDs)
-}
-
-func (a *storeAPIAdapter) RemoveSourcesFromCollection(name string, sourceIDs []int64) error {
-	return a.store.RemoveSourcesFromCollection(name, sourceIDs)
 }
 
 func (a *storeAPIAdapter) RemoveSourcesFromCollectionContext(
@@ -2911,10 +2861,6 @@ func (a *storeAPIAdapter) RemoveSourcesFromCollectionContext(
 
 func (a *storeAPIAdapter) RenameCollectionContext(ctx context.Context, name, newName string) error {
 	return a.store.RenameCollectionContext(ctx, name, newName)
-}
-
-func (a *storeAPIAdapter) DeleteCollection(name string) error {
-	return a.store.DeleteCollection(name)
 }
 
 func (a *storeAPIAdapter) DeleteCollectionContext(ctx context.Context, name string) error {
@@ -3184,7 +3130,7 @@ func (a *storeAPIAdapter) SetPersonBriefEnrollmentContext(
 }
 
 func (a *storeAPIAdapter) ResolveEnabledEnrichmentProfiles(ctx context.Context, providers []personenrichment.ProviderConfig, catalog personfacts.Catalog, updated *personenrichment.ProviderConfig) (map[string]personenrichment.ProviderProfile, error) {
-	return a.store.ResolveEnabledEnrichmentProfiles(ctx, providers, catalog, updated)
+	return enrichment.New(a.store).ResolveEnabledEnrichmentProfiles(ctx, providers, catalog, updated)
 }
 
 func (a *storeAPIAdapter) BuildPersonFactCatalogContext(
@@ -3256,7 +3202,7 @@ func (a *storeAPIAdapter) UpdatePersonDisplayNameContext(
 
 func (a *storeAPIAdapter) DeletePersonContext(ctx context.Context, id, expectedRevision int64) error {
 	if !a.personEnrichmentConfig.Enabled {
-		hasHistory, err := a.store.HasPersonEnrichmentAttemptsContext(ctx, id)
+		hasHistory, err := enrichment.New(a.store).HasPersonEnrichmentAttemptsContext(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -3268,7 +3214,7 @@ func (a *storeAPIAdapter) DeletePersonContext(ctx context.Context, id, expectedR
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	hasher, err := enrichmentjob.LoadSuppressionHasher(ctx, a.store, a.personEnrichmentConfig, lookup)
+	hasher, err := enrichmentjob.LoadSuppressionHasher(ctx, enrichment.New(a.store), a.personEnrichmentConfig, lookup)
 	if err != nil {
 		return err
 	}
@@ -3283,7 +3229,7 @@ func (a *storeAPIAdapter) DeletePersonContext(ctx context.Context, id, expectedR
 	return a.store.DeletePersonWithEnrichmentSuppressionsContext(ctx,
 		store.DeletePersonEnrichmentInput{
 			PersonID: id, ExpectedRevision: expectedRevision, Actor: "api",
-			Reason: store.PersonEnrichmentSuppressionDeletion, ConfiguredKeyID: configuredKeyID,
+			Reason: ledger.SuppressionDeletion, ConfiguredKeyID: configuredKeyID,
 			CurrentIdentifiers: current,
 		})
 }
@@ -3721,7 +3667,7 @@ func (a *storeAPIAdapter) HasMailImportsContext(ctx context.Context, sourceID in
 	return a.store.HasMailImportsContext(ctx, sourceID)
 }
 
-func (a *storeAPIAdapter) PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]store.PersonEnrichmentProviderState, error) {
+func (a *storeAPIAdapter) PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]enrichment.PersonEnrichmentProviderState, error) {
 	states, _, err := enrichmentjob.States(ctx, a.store, cfg, a.lookupEnv, a.lookupProvider)
 	return states, err
 }

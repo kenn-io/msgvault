@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-func (a *storeAPIAdapter) gmailArchive(ctx context.Context) syncer.GmailArchive {
+func (a *storeAPIAdapter) gmailArchive(ctx context.Context, stderr io.Writer) syncer.GmailArchive {
 	state := invocationFromContext(ctx)
 	cfg := state.cfg
 	return syncer.GmailArchive{
@@ -35,7 +35,7 @@ func (a *storeAPIAdapter) gmailArchive(ctx context.Context) syncer.GmailArchive 
 			client, _, err := newDaemonGmailClient(ctx, email, src, oauthManagerCache(state), state, oauth.Scopes)
 			return client, err
 		},
-		RefreshCache: func(ctx context.Context) error { return refreshCacheAfterDaemonWrite(ctx, cfg) },
+		RefreshCache: func(ctx context.Context) error { return refreshCacheAfterDaemonWrite(ctx, cfg, stderr) },
 	}
 }
 
@@ -49,12 +49,15 @@ func (out archiveOutput) Write(p []byte) (int, error) {
 }
 
 func (a *storeAPIAdapter) RunCLIRepairMessage(ctx context.Context, req api.CLIRepairMessageRequest, emit func(api.CLIRepairMessageEvent) error) error {
-	out := archiveOutput(func(data string) error {
-		if emit == nil {
-			return nil
+	stream := func(name string) archiveOutput {
+		return func(data string) error {
+			if emit == nil {
+				return nil
+			}
+			return emit(api.CLIRepairMessageEvent{Type: name, Data: data})
 		}
-		return emit(api.CLIRepairMessageEvent{Type: cliStreamStdout, Data: data})
-	})
+	}
+	out := stream(cliStreamStdout)
 	if req.Audit {
 		encoder := jsontext.NewEncoder(out, jsontext.EscapeForHTML(false))
 		return syncer.New(nil, a.store, nil).AuditGmailMessages(ctx, req.SourceID, func(result syncer.RepairAuditResult) error {
@@ -68,7 +71,7 @@ func (a *storeAPIAdapter) RunCLIRepairMessage(ctx context.Context, req api.CLIRe
 	if invocationFromContext(ctx).cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	return a.repairGmailMessage(ctx, a.gmailArchive(ctx), req, out)
+	return a.repairGmailMessage(ctx, a.gmailArchive(ctx, stream(cliStreamStderr)), req, out)
 }
 
 func (a *storeAPIAdapter) repairGmailMessage(ctx context.Context, archive syncer.GmailArchive, req api.CLIRepairMessageRequest, out io.Writer) error {
@@ -101,7 +104,7 @@ func (a *storeAPIAdapter) RunCLIVerify(ctx context.Context, req api.CLIVerifyReq
 	if req.JSON {
 		progress.out = func(string) error { return nil }
 	}
-	result, err := a.gmailArchive(ctx).Verify(ctx, req.Email, req.SampleSize, req.SkipDBCheck, progress)
+	result, err := a.gmailArchive(ctx, io.Discard).Verify(ctx, req.Email, req.SampleSize, req.SkipDBCheck, progress)
 	if result == nil {
 		return err
 	}

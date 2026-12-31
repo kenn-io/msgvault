@@ -26,6 +26,15 @@ type Tx interface {
 	// LockIdentityMutation serializes this transaction with changes to
 	// participant links and people. Take it after CardDAV account and book locks.
 	LockIdentityMutation(ctx context.Context) error
+	// LockProfileIdentityKey serializes access even when the key has no row yet.
+	LockProfileIdentityKey(ctx context.Context, namespace string, parts ...any) error
+}
+
+// RollbackUnlessDone is deferred by the transaction owner immediately after
+// begin. Both sql.Tx and the store's manual transactions ignore rollback after
+// commit or an explicit rollback. A panic still propagates to the caller.
+func RollbackUnlessDone(tx interface{ Rollback() error }) {
+	_ = tx.Rollback()
 }
 
 // Core lets a repository package own transactions on the archive database
@@ -40,7 +49,9 @@ type Core interface {
 	Rebind(query string) string
 	IsPostgreSQL() bool
 	IsConflictError(err error) bool
-	// Now and SelectForUpdate return SQL fragments for this database.
+	IsBusyError(err error) bool
+	// SQL fragments for this database.
+	JSONBindExpr() string
 	Now() string
 	SelectForUpdate() string
 
@@ -48,11 +59,22 @@ type Core interface {
 	// when the database reports lock contention, so fn must not have effects
 	// outside it.
 	Write(ctx context.Context, operation string, fn func(Tx) error) error
+	// Maintenance runs once, with the statement timeout lifted for this transaction.
+	Maintenance(ctx context.Context, fn func(Tx) error) error
 	// ReadSnapshot gives fn one stable read-only view, joining ctx's snapshot
 	// if it already has one.
 	ReadSnapshot(ctx context.Context, fn func(Querier) error) error
 	// RetryBusy repeats a single statement under the same contention policy.
 	RetryBusy(ctx context.Context, operation string, attempt func() error) error
+}
+
+// BytewiseCollation orders text by its bytes on both databases, whatever the
+// archive's own collation is.
+func BytewiseCollation(postgres bool) string {
+	if postgres {
+		return ` COLLATE "C"`
+	}
+	return ` COLLATE BINARY`
 }
 
 // QueryIDs appends the single integer column of each result row to ids.

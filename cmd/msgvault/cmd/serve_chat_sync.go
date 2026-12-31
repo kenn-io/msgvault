@@ -26,7 +26,9 @@ func newChatRunner(state *invocation, s *store.Store, out io.Writer) chatsync.Ru
 			return refreshConversationPolicyForSync(ctx, s, currentConversationPolicySettingsSource(state), time.Now())
 		},
 		RecordAttempt: recordSyncAttempt,
-		RefreshCache:  func(ctx context.Context) error { return refreshCacheAfterDaemonWrite(ctx, state.cfg) },
+		RefreshCache: func(ctx context.Context) error {
+			return refreshCacheAfterDaemonWrite(ctx, state.cfg, callerStderr(state))
+		},
 	}
 }
 

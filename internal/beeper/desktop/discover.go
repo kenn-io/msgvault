@@ -2,9 +2,9 @@ package desktop
 
 import (
 	"context"
-	"log/slog"
 
 	"go.kenn.io/msgvault/internal/beeper/wire"
+	"go.kenn.io/msgvault/internal/logging"
 )
 
 const (
@@ -88,7 +88,7 @@ func (c *Client) sweepChatAccounts(ctx context.Context, known map[string]bool) [
 	for range discoverChatPages {
 		page, err := c.SearchChats(ctx, p)
 		if err != nil {
-			slog.Warn("beeper account discovery: chat sweep failed; an account missing from the accounts endpoint may go unregistered",
+			logging.FromContext(ctx).Warn("beeper account discovery: chat sweep failed; an account missing from the accounts endpoint may go unregistered",
 				"error", err)
 			return out
 		}
@@ -114,7 +114,7 @@ func (c *Client) sweepChatAccounts(ctx context.Context, known map[string]bool) [
 		}
 		p.Cursor = page.OldestCursor
 	}
-	slog.Warn("beeper account discovery: chat sweep reached its page bound; an account whose chats are all older than the scanned window may go unregistered",
+	logging.FromContext(ctx).Warn("beeper account discovery: chat sweep reached its page bound; an account whose chats are all older than the scanned window may go unregistered",
 		"pages", discoverChatPages)
 	return out
 }

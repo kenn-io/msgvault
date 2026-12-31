@@ -22,6 +22,9 @@ import (
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 )
 
 const flagJSON = "json"
@@ -37,24 +40,25 @@ func (f personEnrichmentManualWorkerFunc) RunOnce(ctx context.Context, runID int
 type bindCommand func(context.Context) personEnrichmentCommandDeps
 
 type personEnrichmentCommandDeps struct {
-	lookupProvider     personenrichment.ProviderCredentialLookup
-	config             func() personenrichment.Config
-	openStore          func() (*store.Store, func(), error)
-	lookupEnv          personenrichment.CredentialLookup
-	proxyLookupEnv     personenrichment.CredentialLookup
-	isDaemonSubprocess func() bool
-	proxyCommand       func(*cobra.Command, []string, map[string]string) error
-	proxyDigest        func(*cobra.Command, []string) error
-	newManualWorker    func(*store.Store, manualEnrichmentWorker) (enrichmentjob.Worker, error)
-	clock              func() time.Time
+	lookupProvider  personenrichment.ProviderCredentialLookup
+	config          func() personenrichment.Config
+	openStore       func() (*store.Store, func(), error)
+	lookupEnv       personenrichment.CredentialLookup
+	proxyLookupEnv  personenrichment.CredentialLookup
+	inDaemon        func() bool
+	proxyCommand    func(*cobra.Command, []string, map[string]string) error
+	proxyDigest     func(*cobra.Command, []string) error
+	newManualWorker func(*store.Store, manualEnrichmentWorker) (enrichmentjob.Worker, error)
+	clock           func() time.Time
 }
 
 // Runtime connects the commands to the current invocation and daemon.
 type Runtime struct {
-	Config             func(context.Context) *config.Config
-	OpenStore          func(context.Context) (*store.Store, func(), error)
-	IsDaemonSubprocess func() bool
-	ProxyCommand       func(*cobra.Command, []string, map[string]string) error
+	Config       func(context.Context) *config.Config
+	OpenStore    func(context.Context) (*store.Store, func(), error)
+	InDaemon     func(context.Context) bool
+	LookupEnv    func(context.Context) personenrichment.CredentialLookup
+	ProxyCommand func(*cobra.Command, []string, map[string]string) error
 	// ProxyDigest sends only the precomputed digest arguments, bypassing the original flags.
 	ProxyDigest func(*cobra.Command, []string) error
 }
@@ -66,6 +70,11 @@ func NewCommand(runtime Runtime) *cobra.Command {
 
 func (r Runtime) dependencies(ctx context.Context) personEnrichmentCommandDeps {
 	cfg := r.Config(ctx)
+	lookup := personenrichment.CredentialLookup(os.LookupEnv)
+	if r.LookupEnv != nil {
+		lookup = r.LookupEnv(ctx)
+	}
+	credentials := enrichmentjob.CredentialsForRequest(cfg, lookup)
 	return personEnrichmentCommandDeps{
 		config: func() personenrichment.Config {
 			if cfg == nil {
@@ -73,15 +82,15 @@ func (r Runtime) dependencies(ctx context.Context) personEnrichmentCommandDeps {
 			}
 			return cfg.People.Enrichment
 		},
-		openStore:          func() (*store.Store, func(), error) { return r.OpenStore(ctx) },
-		lookupProvider:     enrichmentjob.ProviderLookup(cfg),
-		lookupEnv:          enrichmentjob.EnvironmentLookup(cfg),
-		proxyLookupEnv:     os.LookupEnv,
-		isDaemonSubprocess: r.IsDaemonSubprocess,
-		proxyCommand:       r.ProxyCommand,
-		proxyDigest:        r.ProxyDigest,
-		newManualWorker:    newPersonEnrichmentCLIWorker,
-		clock:              time.Now,
+		openStore:       func() (*store.Store, func(), error) { return r.OpenStore(ctx) },
+		lookupProvider:  credentials.Provider,
+		lookupEnv:       credentials.Suppression,
+		proxyLookupEnv:  os.LookupEnv,
+		inDaemon:        func() bool { return r.InDaemon(ctx) },
+		proxyCommand:    r.ProxyCommand,
+		proxyDigest:     r.ProxyDigest,
+		newManualWorker: newPersonEnrichmentCLIWorker,
+		clock:           time.Now,
 	}
 }
 
@@ -122,11 +131,11 @@ func proxyPersonEnrichmentCommandWithEnv(
 }
 
 type personEnrichmentStatusOutput struct {
-	Providers    []store.PersonEnrichmentProviderState `json:"providers"`
-	SetupError   string                                `json:"setup_error,omitempty"`
-	Profiles     []personenrichment.ProviderProfile    `json:"profiles"`
-	Consents     []store.ProviderConsentStatus         `json:"consents"`
-	Suppressions []store.PersonEnrichmentSuppression   `json:"suppressions"`
+	Providers    []enrichment.PersonEnrichmentProviderState `json:"providers"`
+	SetupError   string                                     `json:"setup_error,omitempty"`
+	Profiles     []personenrichment.ProviderProfile         `json:"profiles"`
+	Consents     []providerconsent.Status                   `json:"consents"`
+	Suppressions []enrichment.PersonEnrichmentSuppression   `json:"suppressions"`
 }
 
 // forwardPersonEnrichment sends a command to the daemon unless this process is
@@ -134,7 +143,7 @@ type personEnrichmentStatusOutput struct {
 func forwardPersonEnrichment(bind bindCommand) func(*cobra.Command, []string) (bool, error) {
 	return func(command *cobra.Command, args []string) (bool, error) {
 		deps := bind(command.Context())
-		if deps.isDaemonSubprocess() {
+		if deps.inDaemon() {
 			return false, nil
 		}
 		return true, deps.proxyCommand(command, args, nil)
@@ -176,8 +185,8 @@ func writePersonEnrichmentProfiles(w io.Writer, profiles []personenrichment.Prov
 }
 
 type personEnrichmentConsentOutput struct {
-	Consent *store.ProviderConsent `json:"consent"`
-	Created bool                   `json:"created"`
+	Consent *providerconsent.Record `json:"consent"`
+	Created bool                    `json:"created"`
 }
 
 func writePersonEnrichmentConsent(w io.Writer, output personEnrichmentConsentOutput) error {
@@ -215,7 +224,8 @@ func newPersonEnrichmentStatusCommand(bind bindCommand) *cobra.Command {
 			return personEnrichmentStatusOutput{}, err
 		}
 		defer cleanup()
-		profiles, err := st.ListPersonEnrichmentProfilesContext(command.Context())
+		repo := enrichment.New(st)
+		profiles, err := repo.ListPersonEnrichmentProfilesContext(command.Context())
 		if err != nil {
 			return personEnrichmentStatusOutput{}, err
 		}
@@ -225,14 +235,14 @@ func newPersonEnrichmentStatusCommand(bind bindCommand) *cobra.Command {
 			return personEnrichmentStatusOutput{}, err
 		}
 		for _, profile := range profiles {
-			status, statusErr := st.PersonEnrichmentConsentStatus(command.Context(), profile.Fingerprint)
+			status, statusErr := repo.PersonEnrichmentConsentStatus(command.Context(), profile.Fingerprint)
 			if statusErr != nil {
 				return personEnrichmentStatusOutput{}, statusErr
 			}
 			output.Consents = append(output.Consents, *status)
 		}
-		output.Suppressions, err = st.ListPersonEnrichmentSuppressionsContext(command.Context(),
-			store.PersonEnrichmentSuppressionFilter{Limit: limit})
+		output.Suppressions, err = repo.ListPersonEnrichmentSuppressionsContext(command.Context(),
+			enrichment.PersonEnrichmentSuppressionFilter{Limit: limit})
 		if err != nil {
 			return personEnrichmentStatusOutput{}, err
 		}
@@ -255,7 +265,7 @@ func newPersonEnrichmentProfilesCommand(bind bindCommand) *cobra.Command {
 			return nil, err
 		}
 		defer cleanup()
-		return st.ListPersonEnrichmentProfilesContext(command.Context())
+		return enrichment.New(st).ListPersonEnrichmentProfilesContext(command.Context())
 	}, clioutput.WriteCompactJSON, writePersonEnrichmentProfiles)
 	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
 	clioutput.RunFirst(command, forwardPersonEnrichment(bind))
@@ -273,7 +283,7 @@ func newPersonEnrichmentConsentCommand(bind bindCommand) *cobra.Command {
 			return personEnrichmentConsentOutput{}, err
 		}
 		defer cleanup()
-		consent, created, err := st.GrantPersonEnrichmentConsent(
+		consent, created, err := enrichment.New(st).GrantPersonEnrichmentConsent(
 			command.Context(), args[0], personEnrichmentConsentActor)
 		if err != nil {
 			return personEnrichmentConsentOutput{}, err
@@ -299,10 +309,10 @@ func newPersonEnrichmentRevokeCommand(bind bindCommand) *cobra.Command {
 		defer cleanup()
 		var revoked int64
 		if all {
-			revoked, err = st.RevokeAllPersonEnrichmentConsents(command.Context(), personEnrichmentConsentActor)
+			revoked, err = enrichment.New(st).RevokeAllPersonEnrichmentConsents(command.Context(), personEnrichmentConsentActor)
 		} else {
 			var changed bool
-			changed, err = st.RevokePersonEnrichmentConsent(command.Context(), args[0], personEnrichmentConsentActor)
+			changed, err = enrichment.New(st).RevokePersonEnrichmentConsent(command.Context(), args[0], personEnrichmentConsentActor)
 			if changed {
 				revoked = 1
 			}
@@ -345,7 +355,7 @@ func newPersonEnrichmentRunCommand(bind bindCommand) *cobra.Command {
 		if !config.Enabled {
 			return false, errors.New("person enrichment is disabled")
 		}
-		if deps.isDaemonSubprocess() {
+		if deps.inDaemon() {
 			return false, nil
 		}
 		provider, ok := personEnrichmentProviderConfig(config, providerName)
@@ -379,7 +389,8 @@ func runPersonEnrichmentManual(
 		return personEnrichmentRunOutput{}, err
 	}
 	profile := profiles[provider.Name]
-	if _, err := st.EnsurePersonEnrichmentProfile(command.Context(), profile); err != nil {
+	repo := enrichment.New(st)
+	if _, err := repo.EnsurePersonEnrichmentProfile(command.Context(), profile); err != nil {
 		return personEnrichmentRunOutput{}, err
 	}
 	clockNow := func() time.Time {
@@ -389,7 +400,7 @@ func runPersonEnrichmentManual(
 		return time.Now().UTC()
 	}
 	now := clockNow()
-	run, _, err := st.StartManualPersonEnrichmentRunContext(
+	run, _, err := repo.StartManualPersonEnrichmentRunContext(
 		command.Context(), personID, profile.Fingerprint, idempotencyKey, now)
 	if err != nil {
 		return personEnrichmentRunOutput{}, err
@@ -408,18 +419,18 @@ func runPersonEnrichmentManual(
 				break
 			}
 		}
-		err = st.CompleteRun(command.Context(), run.ID, personenrichment.RunCompletion{
+		err = repo.CompleteRun(command.Context(), run.ID, personenrichment.RunCompletion{
 			State: "", CompletedAt: clockNow(),
 		})
-		if err != nil && !errors.Is(err, store.ErrRunNotTerminal) {
+		if err != nil && !errors.Is(err, enrichment.ErrRunNotTerminal) {
 			return personEnrichmentRunOutput{}, err
 		}
 	}
-	stored, err := st.GetPersonEnrichmentRunContext(command.Context(), run.ID)
+	stored, err := repo.GetPersonEnrichmentRunContext(command.Context(), run.ID)
 	if err != nil {
 		return personEnrichmentRunOutput{}, err
 	}
-	attempts, err := st.ListPersonEnrichmentAttemptsContext(command.Context(), store.PersonEnrichmentAttemptFilter{
+	attempts, err := repo.ListPersonEnrichmentAttemptsContext(command.Context(), enrichment.PersonEnrichmentAttemptFilter{
 		RunID: stored.ID, PersonID: personID, ProfileFingerprint: profile.Fingerprint, Limit: 1,
 	})
 	if err != nil {
@@ -431,7 +442,7 @@ func runPersonEnrichmentManual(
 		output.Lookup = &row
 		output.Outcome = row.Outcome
 	} else {
-		state, err := enrichmentjob.State(command.Context(), st, profile, deps.lookupProvider)
+		state, err := enrichmentjob.State(command.Context(), repo, profile, deps.lookupProvider)
 		if err != nil {
 			return personEnrichmentRunOutput{}, err
 		}
@@ -444,7 +455,7 @@ func runPersonEnrichmentManual(
 }
 
 type personEnrichmentRunOutput struct {
-	*store.PersonEnrichmentRun
+	*enrichment.PersonEnrichmentRun
 
 	Outcome string                `json:"outcome"`
 	Lookup  *enrichmentHistoryRow `json:"lookup,omitempty"`
@@ -489,7 +500,7 @@ func newPersonEnrichmentSuppressCommand(bind bindCommand) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !deps.isDaemonSubprocess() {
+			if !deps.inDaemon() {
 				if personMode {
 					return proxyPersonEnrichmentCommandWithEnv(command, nil, deps,
 						deps.config().SuppressionKeyEnv)
@@ -505,7 +516,7 @@ func newPersonEnrichmentSuppressCommand(bind bindCommand) *cobra.Command {
 			if personMode {
 				return suppressPersonEnrichmentPerson(command, deps, st, personID, suppressionReason)
 			}
-			return persistPersonEnrichmentDigest(command, deps, st, providerNamespace,
+			return persistPersonEnrichmentDigest(command, deps, enrichment.New(st), providerNamespace,
 				personenrichment.SuppressionIdentifierClass(class), version, keyID,
 				digestHex, suppressionReason, actor)
 		},
@@ -528,7 +539,7 @@ func newPersonEnrichmentSuppressCommand(bind bindCommand) *cobra.Command {
 func proxyPersonEnrichmentDigest(
 	command *cobra.Command, deps personEnrichmentCommandDeps, providerName string,
 	class personenrichment.SuppressionIdentifierClass,
-	reason store.PersonEnrichmentSuppressionReason,
+	reason ledger.SuppressionReason,
 ) error {
 	provider, ok := personEnrichmentProviderConfig(deps.config(), providerName)
 	if !ok {
@@ -619,9 +630,9 @@ func readPersonEnrichmentSuppressionInput(
 }
 
 func persistPersonEnrichmentDigest(
-	command *cobra.Command, deps personEnrichmentCommandDeps, st *store.Store, namespace string,
+	command *cobra.Command, deps personEnrichmentCommandDeps, st *enrichment.Store, namespace string,
 	class personenrichment.SuppressionIdentifierClass, version, keyID, digestHex string,
-	reason store.PersonEnrichmentSuppressionReason, actor string,
+	reason ledger.SuppressionReason, actor string,
 ) error {
 	digest, err := hex.DecodeString(digestHex)
 	if err != nil {
@@ -642,16 +653,16 @@ func persistPersonEnrichmentDigest(
 	if keyID != configuredKeyID {
 		return personenrichment.ErrSuppressionKeyMismatch
 	}
-	input := store.PersonEnrichmentSuppressionInput{
+	input := ledger.SuppressionInput{
 		ProviderNamespace: namespace, IdentifierClass: class, NormalizationVersion: version,
 		KeyID: keyID, Digest: digest, Reason: reason, Actor: actor,
 	}
 	if err := st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(command.Context(), configuredKeyID,
-		[]store.PersonEnrichmentSuppressionInput{input}); err != nil {
+		[]ledger.SuppressionInput{input}); err != nil {
 		return err
 	}
 	rows, err := st.ListPersonEnrichmentSuppressionsContext(command.Context(),
-		store.PersonEnrichmentSuppressionFilter{
+		enrichment.PersonEnrichmentSuppressionFilter{
 			ProviderNamespace: namespace, IdentifierClass: class,
 			NormalizationVersion: version, KeyID: keyID, Limit: 1,
 		})
@@ -670,9 +681,9 @@ func persistPersonEnrichmentDigest(
 
 func suppressPersonEnrichmentPerson(
 	command *cobra.Command, deps personEnrichmentCommandDeps, st *store.Store,
-	personID int64, reason store.PersonEnrichmentSuppressionReason,
+	personID int64, reason ledger.SuppressionReason,
 ) error {
-	hasher, err := enrichmentjob.LoadSuppressionHasher(command.Context(), st, deps.config(), deps.lookupEnv)
+	hasher, err := enrichmentjob.LoadSuppressionHasher(command.Context(), enrichment.New(st), deps.config(), deps.lookupEnv)
 	if err != nil {
 		return err
 	}
@@ -692,7 +703,7 @@ func suppressPersonEnrichmentPerson(
 			digests[i].Reason = reason
 			digests[i].Actor = personEnrichmentConsentActor
 		}
-		err = st.InsertPersonEnrichmentSuppressionsForPersonRevisionContext(
+		err = enrichment.New(st).InsertPersonEnrichmentSuppressionsForPersonRevisionContext(
 			command.Context(), personID, revision, configuredKeyID, digests)
 		if !errors.Is(err, store.ErrPersonRevisionConflict) {
 			if err != nil {
@@ -712,9 +723,9 @@ func suppressPersonEnrichmentPerson(
 	return nil
 }
 
-func personEnrichmentCLIReason(value string) (store.PersonEnrichmentSuppressionReason, error) {
-	reason := store.PersonEnrichmentSuppressionReason(strings.TrimSpace(value))
-	if reason != store.PersonEnrichmentSuppressionOptOut && reason != store.PersonEnrichmentSuppressionDataSubjectRequest {
+func personEnrichmentCLIReason(value string) (ledger.SuppressionReason, error) {
+	reason := ledger.SuppressionReason(strings.TrimSpace(value))
+	if reason != ledger.SuppressionOptOut && reason != ledger.SuppressionDataSubjectRequest {
 		return "", errors.New("suppression reason must be opt_out or data_subject_request")
 	}
 	return reason, nil
@@ -753,11 +764,12 @@ func newPersonEnrichmentCLIWorker(st *store.Store, setup manualEnrichmentWorker)
 			return personenrichment.NewSixtyfourProvider(config, credential, http.DefaultClient)
 		}
 	}
-	gate, err := personenrichment.NewProviderBoundEgressGate(st, st, setup.hasher, setup.lookup)
+	repo := enrichment.New(st)
+	gate, err := personenrichment.NewProviderBoundEgressGate(repo, repo, setup.hasher, setup.lookup)
 	if err != nil {
 		return nil, err
 	}
-	return personenrichment.NewWorker(st, st, *gate, factories, personenrichment.WorkerOptions{
+	return personenrichment.NewWorker(repo, st, *gate, factories, personenrichment.WorkerOptions{
 		PauseSince: setup.since, Owner: "daemon-person-enrichment-manual", LeaseDuration: setup.lease,
 		RenewEvery: setup.lease / 4, Clock: time.Now,
 		Jitter:               func(delay time.Duration) time.Duration { return delay },
@@ -779,7 +791,7 @@ type enrichmentHistoryRow struct {
 	Outcome      string    `json:"outcome"`
 }
 
-func enrichmentRow(a store.PersonEnrichmentAttempt, p personenrichment.ProviderProfile) enrichmentHistoryRow {
+func enrichmentRow(a enrichment.PersonEnrichmentAttempt, p personenrichment.ProviderProfile) enrichmentHistoryRow {
 	return enrichmentHistoryRow{
 		AttemptID: a.ID, RunID: a.RunID, PersonID: a.PersonID, Provider: p.Name,
 		CreatedAt: a.CreatedAt, State: a.State, FailureClass: a.FailureClass,
@@ -804,7 +816,7 @@ func (row enrichmentHistoryRow) write(w io.Writer) error {
 	return nil
 }
 
-func enrichmentOutcome(a store.PersonEnrichmentAttempt, p personenrichment.ProviderProfile) string {
+func enrichmentOutcome(a enrichment.PersonEnrichmentAttempt, p personenrichment.ProviderProfile) string {
 	if a.FailureClass != nil {
 		switch personenrichment.FailureClass(*a.FailureClass) {
 		case "missing_identity":
@@ -864,7 +876,7 @@ var enrichmentStateOutcomes = map[string]string{
 }
 
 func newPersonEnrichmentHistoryCommand(bind bindCommand) *cobra.Command {
-	var filter store.PersonEnrichmentAttemptFilter
+	var filter enrichment.PersonEnrichmentAttemptFilter
 	command := &cobra.Command{Use: "history", Short: "List past lookups with their outcomes and costs", Args: cobra.NoArgs}
 	clioutput.BindResult(command, func(cmd *cobra.Command, _ []string) ([]enrichmentHistoryRow, error) {
 		ctx := cmd.Context()
@@ -873,7 +885,8 @@ func newPersonEnrichmentHistoryCommand(bind bindCommand) *cobra.Command {
 			return nil, err
 		}
 		defer cleanup()
-		attempts, err := st.ListPersonEnrichmentAttemptsContext(ctx, filter)
+		repo := enrichment.New(st)
+		attempts, err := repo.ListPersonEnrichmentAttemptsContext(ctx, filter)
 		if err != nil {
 			return nil, err
 		}
@@ -882,7 +895,7 @@ func newPersonEnrichmentHistoryCommand(bind bindCommand) *cobra.Command {
 		for _, a := range attempts {
 			p, ok := profiles[a.ProfileFingerprint]
 			if !ok {
-				p, err = st.LoadProviderProfile(ctx, a.ProfileFingerprint)
+				p, err = repo.LoadProviderProfile(ctx, a.ProfileFingerprint)
 				if err != nil {
 					return nil, err
 				}

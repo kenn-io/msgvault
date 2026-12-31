@@ -1,19 +1,20 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func updateSourceDisplayNameForRegistration(
+func updateSourceDisplayNameForRegistration(ctx context.Context,
 	st *store.Store,
 	sourceID int64,
 	displayName string,
 	logger *slog.Logger,
 ) error {
-	return sourceDisplayNameResult(st.UpdateSourceDisplayName(sourceID, displayName), sourceID, logger)
+	return sourceDisplayNameResult(st.UpdateSourceDisplayNameContext(ctx, sourceID, displayName), sourceID, logger)
 }
 
 func sourceDisplayNameResult(err error, sourceID int64, logger *slog.Logger) error {

@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -88,7 +89,7 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 
 	now := time.Date(2026, 7, 23, 12, 0, 0, 123, time.UTC)
 	var dryRunOut bytes.Buffer
-	dryRunCmd := localDates(cfg, now)
+	dryRunCmd := localDates(t, cfg, now)
 	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
 	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
@@ -114,7 +115,7 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 		"dry run must not dirty contact state")
 
 	var applyOut bytes.Buffer
-	applyCmd := localDates(cfg, now)
+	applyCmd := localDates(t, cfg, now)
 	applyCmd.SetArgs([]string{"--apply"})
 	applyCmd.SetOut(&applyOut)
 	require.NoError(applyCmd.ExecuteContext(t.Context()))
@@ -149,19 +150,19 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 
 	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(err)
-	pending, err := st.ListActivityProjectionQueueContext(t.Context(), 10)
+	pending, err := activityrepo.New(st).ListActivityProjectionQueueContext(t.Context(), 10)
 	require.NoError(err)
 	assert.Len(pending, 2,
 		"date repair must leave both changed messages queued for real projection")
 	projectDateRepairActivity(t, st)
-	pending, err = st.ListActivityProjectionQueueContext(t.Context(), 10)
+	pending, err = activityrepo.New(st).ListActivityProjectionQueueContext(t.Context(), 10)
 	require.NoError(err)
 	assert.Empty(pending)
 	require.NoError(st.Close())
 	assert.False(readContactDirtyAt(t, cfg.DatabaseDSN(), person.ID).Valid)
 
 	var secondApplyOut bytes.Buffer
-	secondApplyCmd := localDates(cfg, now)
+	secondApplyCmd := localDates(t, cfg, now)
 	secondApplyCmd.SetArgs([]string{"--apply"})
 	secondApplyCmd.SetOut(&secondApplyOut)
 	require.NoError(secondApplyCmd.ExecuteContext(t.Context()))
@@ -233,7 +234,7 @@ func TestRunRepairDatesLocalReportsUnresolvedReasons(t *testing.T) {
 
 	now := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
 	var dryRunOut bytes.Buffer
-	dryRunCmd := localDates(cfg, now)
+	dryRunCmd := localDates(t, cfg, now)
 	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
 	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
@@ -290,7 +291,7 @@ func TestRunRepairDatesLocalRecoversPstDates(t *testing.T) {
 	require.NoError(st.Close())
 
 	var out bytes.Buffer
-	cmd := localDates(cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
+	cmd := localDates(t, cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
 	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&out)
 	require.NoError(cmd.ExecuteContext(t.Context()))
@@ -427,12 +428,6 @@ func TestDateRepairPostApplyLedgerErrorProvidesRecoveryCommand(t *testing.T) {
 	require.ErrorContains(t, err, "msgvault build-cache --full-rebuild")
 }
 
-func TestDateRepairUsesAnalyticsCacheOnlyForSQLite(t *testing.T) {
-	assert.True(t, dateRepairUsesAnalyticsCache("/tmp/msgvault.db"))
-	assert.False(t, dateRepairUsesAnalyticsCache("postgres://db.example.com/msgvault"))
-	assert.False(t, dateRepairUsesAnalyticsCache("postgresql://db.example.com/msgvault"))
-}
-
 func TestRunRepairDatesLocalInvalidatesAndUnlocksCacheWhenApplyFails(t *testing.T) {
 	require := require.New(t)
 	dataDir := t.TempDir()
@@ -480,7 +475,7 @@ func TestRunRepairDatesLocalInvalidatesAndUnlocksCacheWhenApplyFails(t *testing.
 	statePath := cachepub.CacheStatePath(cfg.AnalyticsDir())
 	require.NoError(os.WriteFile(statePath, []byte("{}\n"), 0o600))
 
-	cmd := localDates(cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
+	cmd := localDates(t, cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
 	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&bytes.Buffer{})
 	err = cmd.ExecuteContext(t.Context())
@@ -542,7 +537,7 @@ func TestRunRepairDatesLocalReportsCommittedRepairWhenContactInvalidationFails(t
 	require.NoError(err)
 	require.NoError(st.Close())
 
-	cmd := localDates(cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
+	cmd := localDates(t, cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
 	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&bytes.Buffer{})
 	err = cmd.ExecuteContext(t.Context())
@@ -553,7 +548,7 @@ func TestRunRepairDatesLocalReportsCommittedRepairWhenContactInvalidationFails(t
 		"the repair committed before invalidation failed")
 	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(err)
-	pending, err := st.ListActivityProjectionQueueContext(t.Context(), 10)
+	pending, err := activityrepo.New(st).ListActivityProjectionQueueContext(t.Context(), 10)
 	require.NoError(err)
 	require.Len(pending, 1)
 	assert.Equal(messageID, pending[0].MessageID,
@@ -581,15 +576,15 @@ func prepareDateRepairContactState(
 ) {
 	t.Helper()
 	projectDateRepairActivity(t, st)
-	revisions, err := st.ContactRevisionsContext(t.Context())
+	revisions, err := activityrepo.New(st).ContactRevisionsContext(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, st.RecomputeContactStateContext(
+	require.NoError(t, activityrepo.New(st).RecomputeContactStateContext(
 		t.Context(), []int64{personID}, revisions))
 }
 
 func projectDateRepairActivity(t *testing.T, st *store.Store) {
 	t.Helper()
-	projector, err := activitypkg.NewProjector(st, activitypkg.Options{
+	projector, err := activitypkg.NewProjector(activityrepo.New(st), activitypkg.Options{
 		Timezone: "UTC", BatchSize: 10,
 	})
 	require.NoError(t, err)

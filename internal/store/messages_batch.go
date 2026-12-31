@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
@@ -106,7 +107,7 @@ func canBatchPersistMessagesPG(batch []*MessagePersistData) bool {
 			d.SyncRunItem != nil || d.MIMEAttachmentReplacement != nil || d.ClearRawHistory ||
 			len(d.Attachments) > 0 || !d.PreserveLabels || d.IndexStoredFTS ||
 			m.DeletedAt.Valid || m.IdentityDerivedIsFromMe ||
-			IsEmailMessageType(m.MessageType) || IsMeetingMessageType(m.MessageType) ||
+			IsEmailMessageType(m.MessageType) || activityrecord.IsMeetingMessageType(m.MessageType) ||
 			m.MessageType == messageTypeCalendarEvent ||
 			hasUsableFromEnvelope(d.Recipients) ||
 			(d.FTS != nil && ftsDocMayOverflowPG(*d.FTS)) {
@@ -212,7 +213,7 @@ func (s *Store) persistMessagesBatchPG(
 	}
 	for _, prior := range priors {
 		pt := nullStringValue(prior.messageType)
-		if IsEmailMessageType(pt) || IsMeetingMessageType(pt) || pt == messageTypeCalendarEvent || prior.hasStoredFromEnvelope {
+		if IsEmailMessageType(pt) || activityrecord.IsMeetingMessageType(pt) || pt == messageTypeCalendarEvent || prior.hasStoredFromEnvelope {
 			return nil, false, nil
 		}
 	}

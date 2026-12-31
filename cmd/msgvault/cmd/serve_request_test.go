@@ -17,7 +17,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -59,7 +62,7 @@ func (f requestFixture) requestTo(ctx context.Context, emit func(stream, data st
 	command := &cobra.Command{Use: "example", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return run(cmd) }}
 	command.Flags().Bool(flagJSON, false, "")
 	command.Flags().String("name", "", "")
-	return f.runRequest(ctx, commandRequest{args: append([]string{"example"}, args...), emit: emit}, command)
+	return f.runRequest(ctx, commandRequest{Args: append([]string{"example"}, args...), emit: emit}, command)
 }
 
 func decodeRequestError(t *testing.T, stderr string) cliErrorRecord {
@@ -99,7 +102,7 @@ func TestRequestReadsSavedConfig(t *testing.T) {
 	consent := &cobra.Command{Use: "consent", RunE: func(cmd *cobra.Command, _ []string) error { return read(cmd) }}
 	provider := &cobra.Command{Use: personProviderCommandName}
 	provider.AddCommand(consent)
-	request := commandRequest{args: []string{personProviderCommandName, "consent"}, emit: func(string, string) error { return nil }}
+	request := commandRequest{Args: []string{personProviderCommandName, "consent"}, emit: func(string, string) error { return nil }}
 	require.NoError(t, f.runRequest(t.Context(), request, provider))
 	assert.Equal("new-model", got.Vector.Embeddings.Model, "a consent covers the saved provider and policy")
 	assert.Equal(f.config.Vector.DBPath, got.Vector.DBPath)
@@ -232,6 +235,23 @@ func TestRequestStopsWhenOutputFails(t *testing.T) {
 			assert.Equal(t, 1, writes)
 		})
 	}
+	t.Run("panic in the SQL trace", func(t *testing.T) {
+		f := newRequestFixture(t)
+		writes := 0
+		err := f.requestTo(t.Context(), func(string, string) error {
+			writes++
+			panic("sensitive payload")
+		}, func(cmd *cobra.Command) error {
+			// The store writes its trace while it holds the policy lock.
+			require.ErrorIs(t, f.store.ReconcileConversationPolicyMediaProgress(cmd.Context()), context.Canceled)
+			return nil
+		}, "--log-sql")
+		require.EqualError(t, err, "unexpected internal failure")
+		assert.Equal(t, 1, writes)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, f.store.ReconcileConversationPolicyMediaProgress(ctx), "the lock must be free again")
+	})
 	t.Run("after the end", func(t *testing.T) {
 		f := newRequestFixture(t)
 		var late io.Writer
@@ -257,6 +277,37 @@ func TestRequestPanicFailsOnlyItself(t *testing.T) {
 	result = f.request(t.Context(), fail, "--json")
 	assert.Equal(t, "unexpected internal failure", decodeRequestError(t, result.stderr).Message)
 	require.NoError(t, f.request(t.Context(), func(*cobra.Command) error { return nil }).err)
+}
+
+// crashRequest runs command as the daemon does and panics in its next query once
+// ready is true. A panic in the caller's output would only be a failed write.
+func crashRequest(t *testing.T, a *storeAPIAdapter, command *cobra.Command, ready func() bool, args ...string) {
+	t.Helper()
+	leaf, _, err := command.Find(args[1:])
+	require.NoError(t, err)
+	crashed := false
+	trace := slog.New(slog.NewTextHandler(archiveOutput(func(string) error {
+		if !crashed && ready() {
+			crashed = true
+			panic("synthetic failure")
+		}
+		return nil
+	}), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	run := leaf.RunE
+	leaf.RunE = func(cmd *cobra.Command, args []string) error {
+		cmd.SetContext(sqltrace.WithLogger(cmd.Context(), trace, sqltrace.Options{FullTrace: true}))
+		return run(cmd, args)
+	}
+	var stderr strings.Builder
+	err = a.runRequest(t.Context(), commandRequest{Args: args, emit: func(stream, data string) error {
+		if stream == cliStreamStderr {
+			stderr.WriteString(data)
+		}
+		return nil
+	}}, command)
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	require.True(t, crashed, "the command never got that far")
+	require.Contains(t, stderr.String(), "Error: unexpected internal failure\n")
 }
 
 func TestOverlappingRequestsStayApart(t *testing.T) {
@@ -355,12 +406,70 @@ func TestRequestDiagnosticsReachCallerAndDaemonLog(t *testing.T) {
 	assert.Empty(result.stderr)
 }
 
+// Another msgvault process can hold the cache for minutes. The caller must see
+// why its command does not end, and a caller that is gone must not turn a
+// current cache into a full rebuild.
+func TestRequestSaysThatItWaitsForAnotherCacheBuild(t *testing.T) {
+	const notice = "Waiting for another msgvault process to finish a cache build...\n"
+	f := newRequestFixture(t)
+	st := testutil.NewSQLiteTestStoreAt(t, f.config.DatabaseDSN())
+	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "one", "Subject", "body")
+	require.NoError(t, err)
+	_, err = cachebuild.BuildAuto(t.Context(), f.config.DatabaseDSN(), f.config.AnalyticsDir())
+	require.NoError(t, err)
+	builds := 0
+	previous := streamCacheBuild
+	t.Cleanup(func() { streamCacheBuild = previous })
+	streamCacheBuild = func(context.Context, buildCacheMode, func(api.CLICacheBuildEvent) error) error {
+		builds++
+		return nil
+	}
+	stubBuildCacheSubprocess(t, func(context.Context, bool) error {
+		builds++
+		return nil
+	})
+	// refresh runs while another build owns the cache. That build ends only once
+	// the caller was told about it. repair-message has an endpoint of its own.
+	refresh := func(repairMessage bool, fail error) (string, error) {
+		t.Helper()
+		lock, err := cachebuild.CacheBuilderFileLock(f.config.AnalyticsDir())
+		require.NoError(t, err)
+		locked, err := lock.TryLock()
+		require.NoError(t, err)
+		require.True(t, locked)
+		var events strings.Builder
+		emit := func(stream, data string) error {
+			events.WriteString(stream + ":" + data)
+			if data == notice {
+				require.NoError(t, lock.Unlock())
+			}
+			return fail
+		}
+		if repairMessage {
+			stderr := archiveOutput(func(data string) error { return emit(cliStreamStderr, data) })
+			err = f.gmailArchive(f.invocationContext(t.Context()), stderr).RefreshCache(t.Context())
+		} else {
+			err = f.requestTo(t.Context(), emit, func(cmd *cobra.Command) error { return refreshRequestCache(cmd.Context()) })
+		}
+		return events.String(), err
+	}
+	for _, repairMessage := range []bool{false, true} {
+		events, err := refresh(repairMessage, nil)
+		require.NoError(t, err)
+		assert.Equal(t, cliStreamStderr+":"+notice, events, "a JSON result on stdout must stay readable")
+	}
+	closed := errors.New("closed output")
+	_, err = refresh(false, closed)
+	require.ErrorIs(t, err, closed)
+	assert.Zero(t, builds, "the cache is current")
+}
+
 // A canceled command holds the archive while it publishes its last changes, so
 // that work gets a time limit. An uncanceled one has none.
 func TestCacheRefreshStopsAfterCancelGrace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		parent, cancelParent := context.WithCancel(t.Context())
-		ctx, stop := withCancelGrace(parent, canceledRefreshGrace)
+		ctx, stop := withCancelGrace(parent)
 		defer stop()
 		time.Sleep(time.Hour)
 		require.NoError(t, ctx.Err(), "a running command has no limit")

@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/syncerr"
@@ -25,8 +26,8 @@ import (
 
 // commandRequest is one caller's command line for the daemon to run.
 type commandRequest struct {
-	args []string
-	cwd  string
+	api.CLIRunRequest
+
 	emit func(stream, data string) error
 	// interrupted reports a run that only its cancellation stopped. Without it
 	// the caller sees "Interrupted".
@@ -36,8 +37,12 @@ type commandRequest struct {
 // openArchive is what a command running in the daemon has besides its
 // invocation. A command in the CLI has none and forwards itself instead.
 type openArchive struct {
+	api.CLIRunRequest
+
 	store *store.Store
-	cwd   string
+	// runningSweep is the people provider the daemon uses, which can differ from
+	// the saved one.
+	runningSweep peoplesweep.Config
 }
 
 type openArchiveKey struct{}
@@ -56,11 +61,15 @@ func (a *storeAPIAdapter) runRequest(ctx context.Context, req commandRequest, co
 	var tree *cobra.Command
 	err := func() (err error) {
 		defer func() { syncerr.Recovered(recover(), &err) }()
-		return runManagedCLI(ctx, req.args, out, func(root *cobra.Command) {
-			tree = root
-			root.AddCommand(commands...)
-			root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error { return a.prepareRequest(cmd, req.cwd) }
-			silenceUsageInRunE(root)
+		// A panic used to end the child process and with it the sync runs it had
+		// open. End them here, before the panic is recovered.
+		return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+			return runManagedCLI(ctx, req.Args, out, func(root *cobra.Command) {
+				tree = root
+				root.AddCommand(commands...)
+				root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error { return a.prepareRequest(cmd, req.CLIRunRequest) }
+				silenceUsageInRunE(root)
+			})
 		})
 	}()
 	if failure := out.failure(); failure != nil {
@@ -73,7 +82,7 @@ func (a *storeAPIAdapter) runRequest(ctx context.Context, req commandRequest, co
 		return out.write("outcome", "paused")
 	}
 	// After an unknown command or a panic, Cobra does not return the command.
-	executed, _, _ := tree.Find(req.args)
+	executed, _, _ := tree.Find(req.Args)
 	diagnostic := classifyCommandError(executed, err, true)
 	reported := errors.New(cliSubprocessExitSentinel)
 	if ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
@@ -85,7 +94,10 @@ func (a *storeAPIAdapter) runRequest(ctx context.Context, req commandRequest, co
 	} else {
 		repairLogger(a.logger).Warn("command failed", "command", executed.CommandPath(), "error", err)
 	}
-	renderCLIError(executed.ErrOrStderr(), diagnostic, cliJSONRequested(executed, req.args))
+	// Some commands print their own result for a failure.
+	if executed == tree || !executed.SilenceErrors {
+		renderCLIError(executed.ErrOrStderr(), diagnostic, cliJSONRequested(executed, req.Args))
+	}
 	if failure := out.failure(); failure != nil {
 		return failure
 	}
@@ -159,7 +171,7 @@ func (o *commandOutput) close() {
 // prepareRequest gives cmd the saved configuration, which can be newer than the
 // daemon's, and a logger that writes to its caller. Nothing changes for the
 // daemon or other requests.
-func (a *storeAPIAdapter) prepareRequest(cmd *cobra.Command, cwd string) error {
+func (a *storeAPIAdapter) prepareRequest(cmd *cobra.Command, req api.CLIRunRequest) error {
 	if err := cmd.ValidateFlagGroups(); err != nil {
 		return usageErr(cmd, err)
 	}
@@ -182,7 +194,7 @@ func (a *storeAPIAdapter) prepareRequest(cmd *cobra.Command, cwd string) error {
 		cfg.Vector = running
 	}
 	state := newInvocationWithLogger(a.logger)
-	state.cfg, state.options, state.command = &cfg, a.options, cmd
+	state.cfg, state.options, state.command, state.archive = &cfg, a.options, cmd, a.store
 	// The caller and the saved settings choose the logging, not the flags that
 	// the daemon was started with.
 	flags := cmd.Flags()
@@ -199,7 +211,7 @@ func (a *storeAPIAdapter) prepareRequest(cmd *cobra.Command, cwd string) error {
 	}
 	ctx := logging.WithLogger(withInvocation(cmd.Context(), state), state.logger)
 	ctx = sqltrace.WithLogger(ctx, state.logger, trace)
-	cmd.SetContext(context.WithValue(ctx, openArchiveKey{}, openArchive{store: a.store, cwd: cwd}))
+	cmd.SetContext(context.WithValue(ctx, openArchiveKey{}, openArchive{CLIRunRequest: req, store: a.store, runningSweep: a.config.People.Sweep}))
 	return nil
 }
 
@@ -310,11 +322,19 @@ func preparePolicyWrite(ctx context.Context, st *store.Store) (func(), error) {
 // it, because the test binary has no build-cache command.
 var streamCacheBuild = buildCacheSubprocessStream
 
+// callerStderr discards what a scheduled job writes, because it has no caller.
+func callerStderr(state *invocation) io.Writer {
+	if state.command == nil {
+		return io.Discard
+	}
+	return state.command.ErrOrStderr()
+}
+
 // refreshRequestCache is refreshCacheAfterDaemonWrite for a command that shows
 // the build's progress to its caller.
 func refreshRequestCache(ctx context.Context) error {
 	state := invocationFromContext(ctx)
-	return refreshCache(ctx, state.cfg, func(ctx context.Context) error {
+	return refreshCache(ctx, state.cfg, callerStderr(state), func(ctx context.Context) error {
 		return buildRequestCache(ctx, state.command, buildCacheModeAuto)
 	})
 }
@@ -322,20 +342,40 @@ func refreshRequestCache(ctx context.Context) error {
 // refreshCacheAfterDaemonWrite publishes committed changes before a command
 // finishes. The build runs in a separate process to keep DuckDB's SQLite out of
 // the daemon.
-func refreshCacheAfterDaemonWrite(ctx context.Context, cfg *config.Config) error {
-	return refreshCache(ctx, cfg, func(ctx context.Context) error { return buildCacheSubprocessForRun(ctx, false) })
+func refreshCacheAfterDaemonWrite(ctx context.Context, cfg *config.Config, stderr io.Writer) error {
+	return refreshCache(ctx, cfg, stderr, func(ctx context.Context) error { return buildCacheSubprocessForRun(ctx, false) })
 }
 
 // refreshCache runs build if the cache is stale, even if the caller
 // disconnected. A canceled command gets canceledRefreshGrace, because it holds
 // the archive meanwhile; a later refresh then finishes the work.
-func refreshCache(ctx context.Context, cfg *config.Config, build func(context.Context) error) error {
-	ctx, cancel := withCancelGrace(ctx, canceledRefreshGrace)
+// stderr gets a line when another build has to end first.
+func refreshCache(ctx context.Context, cfg *config.Config, stderr io.Writer, build func(context.Context) error) error {
+	ctx, cancel := withCancelGrace(ctx)
 	defer cancel()
-	if !cachebuild.NeedsBuildContext(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild {
+	// A failed write would count as a failed check and force a full rebuild.
+	notice := archiveOutput(func(data string) error {
+		_, _ = io.WriteString(stderr, data)
+		return nil
+	})
+	if !cachebuild.NeedsBuildWithNotice(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), notice).NeedsBuild {
 		return nil
 	}
 	if err := build(ctx); err != nil {
+		return fmt.Errorf("refresh analytics cache: %w", err)
+	}
+	return nil
+}
+
+// rebuildLockedCache rebuilds the cache for a command that holds its lock.
+func rebuildLockedCache(ctx context.Context) error {
+	return rebuildRequestCache(ctx, buildCacheModeLocked)
+}
+
+func rebuildRequestCache(ctx context.Context, mode buildCacheMode) error {
+	ctx, cancel := withCancelGrace(ctx)
+	defer cancel()
+	if err := buildRequestCache(ctx, invocationFromContext(ctx).command, mode); err != nil {
 		return fmt.Errorf("refresh analytics cache: %w", err)
 	}
 	return nil
@@ -355,9 +395,10 @@ func buildRequestCache(ctx context.Context, cmd *cobra.Command, mode buildCacheM
 // canceledRefreshGrace matches the time a canceled child process gets to stop.
 const canceledRefreshGrace = 30 * time.Second
 
-// withCancelGrace returns a context that ends grace after ctx is canceled.
-func withCancelGrace(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+// withCancelGrace returns a context that ends canceledRefreshGrace after ctx is
+// canceled.
+func withCancelGrace(ctx context.Context) (context.Context, context.CancelFunc) {
 	graced, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() { time.AfterFunc(grace, cancel) })
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(canceledRefreshGrace, cancel) })
 	return graced, func() { stop(); cancel() }
 }

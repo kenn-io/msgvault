@@ -47,15 +47,8 @@ func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
 		t, st, source.ID, conversationID, "message", start, "Complete body <safe>&",
 	)
 
-	ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
-	deps := defaultExportMessagesDeps()
-	reader, cleanup, err := deps.openStore(ctx)
-	require.NoError(err)
-	t.Cleanup(cleanup)
-	_, err = reader.DB().ExecContext(ctx, `INSERT INTO sources (source_type, identifier) VALUES ('text', 'unexpected-write')`)
-	require.ErrorContains(err, "readonly")
-
-	cmd := newExportMessagesLocalCmd(deps)
+	ctx := t.Context()
+	cmd := newExportMessagesLocalCmd(exportMessagesDeps{openStore: func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil }})
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(io.Discard)
@@ -301,7 +294,7 @@ func TestExportMessagesStreamsFromRemoteServer(t *testing.T) {
 	}))
 	t.Cleanup(httpServer.Close)
 	t.Cleanup(func() { require.NoError(server.Shutdown(context.WithoutCancel(t.Context()))) })
-	t.Setenv(daemonCLISubprocessEnv, "")
+
 	window := []string{"--start", "2026-07-20T00:00:00Z", "--end", "2026-07-21T00:00:00Z"}
 
 	run := func(cmd *cobra.Command, ctx context.Context, args ...string) (string, error) {
@@ -317,7 +310,7 @@ func TestExportMessagesStreamsFromRemoteServer(t *testing.T) {
 			HomeDir: t.TempDir(),
 			Remote:  config.RemoteConfig{APIKey: "synthetic-reader-key"},
 		})
-		return run(newExportMessagesCmd(exportMessagesDeps{}), ctx, args...)
+		return run(newExportMessagesCmd(), ctx, args...)
 	}
 
 	selected := append(append([]string(nil), window...), "--source", "text:archive")
@@ -500,7 +493,7 @@ func TestExportMessagesRequiredBoundsBeforeDaemonAccess(t *testing.T) {
 			configPath := filepath.Join(home, "config.toml")
 			require.NoError(os.WriteFile(configPath, []byte("[remote]\nurl = \""+server.URL+"\"\nallow_insecure = true\n"), 0o600))
 			root := newRootCommand()
-			root.AddCommand(newExportMessagesCmd(defaultExportMessagesDeps()))
+			root.AddCommand(newExportMessagesCmd())
 			var output bytes.Buffer
 			root.SetOut(&output)
 			root.SetErr(&output)
@@ -571,19 +564,6 @@ func TestExportMessagesCommandConcurrentParticipantMerge(t *testing.T) {
 	assert.Equal("complete", records[4]["record_type"])
 }
 
-// exportPipeRunner connects real export bytes to the API's event writer.
-type exportPipeRunner struct {
-	*storeAPIAdapter
-
-	reader io.Reader
-}
-
-func (s *exportPipeRunner) RunCLICommand(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
-	return s.runCLICommandWithRunner(ctx, req, emit, func(_ context.Context, _ []string, _ map[string]string, _ string, emitPipe func(string, string) error) error {
-		return streamDaemonCLIPipe(s.reader, cliStreamStdout, emitPipe)
-	})
-}
-
 func TestExportMessagesUnicodeThroughDaemonCLI(t *testing.T) {
 	cfg := testConfigValue()
 	cfg.Data.DataDir = t.TempDir()
@@ -601,26 +581,14 @@ func TestExportMessagesUnicodeThroughDaemonCLI(t *testing.T) {
 	command.SetArgs([]string{"--start", start.Format(time.RFC3339), "--end", start.Add(time.Hour).Format(time.RFC3339)})
 	require.NoError(t, command.ExecuteContext(t.Context()))
 
-	// Split inside each Unicode character in the native JSONL, deterministically.
-	raw := native.Bytes()
-	var fragments []io.Reader
-	offset := 0
-	for _, char := range []string{"é", "界", "😀"} {
-		index := bytes.Index(raw[offset:], []byte(char))
-		require.GreaterOrEqual(t, index, 0)
-		end := offset + index + 1
-		fragments = append(fragments, bytes.NewReader(raw[offset:end]))
-		offset = end
-	}
-	fragments = append(fragments, bytes.NewReader(raw[offset:]))
-	runner := &exportPipeRunner{storeAPIAdapter: &storeAPIAdapter{store: st}, reader: io.MultiReader(fragments...)}
+	runner := &storeAPIAdapter{store: st, config: cfg}
 	daemon := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: runner, Logger: slog.New(slog.DiscardHandler)})
 	server := httptest.NewServer(daemon.Router())
 	t.Cleanup(server.Close)
 	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true, HTTPClient: server.Client()})
 	require.NoError(t, err)
 	var received bytes.Buffer
-	err = client.RunCLICommand(t.Context(), daemonclient.CLIRunRequest{Args: []string{"export-messages"}}, func(stream, data string) error {
+	err = client.RunCLICommand(t.Context(), daemonclient.CLIRunRequest{Args: []string{"export-messages", "--start", start.Format(time.RFC3339), "--end", start.Add(time.Hour).Format(time.RFC3339)}}, func(stream, data string) error {
 		assert.Equal(t, cliStreamStdout, stream)
 		_, _ = received.WriteString(data)
 		return nil

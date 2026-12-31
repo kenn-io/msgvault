@@ -50,7 +50,7 @@ func importCommand(args []string) bool {
 }
 
 func (a *storeAPIAdapter) runCLIImport(ctx context.Context, request commandRequest) error {
-	dir := request.cwd
+	dir := request.Cwd
 	if dir != "" && filepath.Separator != '\\' {
 		// Checkpoints record the directory as a process running in it sees it:
 		// without symbolic links, except on Windows.
@@ -59,9 +59,7 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, request commandReque
 			return fmt.Errorf("open the import's working directory: %w", err)
 		}
 	}
-	run := func(cmd *cobra.Command, _ []string, operation func(context.Context, importcmd.Archive) error) error {
-		return a.runImport(cmd, dir, operation)
-	}
+	run := a.importRunner(dir)
 	group := &cobra.Command{Use: "import", RunE: func(*cobra.Command, []string) error {
 		return errors.New("choose an import format")
 	}}
@@ -76,6 +74,13 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, request commandReque
 		newImportPstCmd(run), newImportRedditCmd(run), newImportSignalCmd(run),
 		newImportSlackdumpCmd(run), newImportSynctechSMSCmd(run), newImportTelegramCmd(run),
 		newImportTikTokCmd(run), newImportWhatsAppCmd(run), newImportXCmd(run))
+}
+
+// importRunner runs import operations on the open archive for a caller in dir.
+func (a *storeAPIAdapter) importRunner(dir string) importRunner {
+	return func(cmd *cobra.Command, _ []string, operation func(context.Context, importcmd.Archive) error) error {
+		return a.runImport(cmd, dir, operation)
+	}
 }
 
 func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation func(context.Context, importcmd.Archive) error) error {
@@ -98,12 +103,7 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 			if store.IsPostgresURL(cfg.DatabaseDSN()) {
 				return nil
 			}
-			build, cancel := withCancelGrace(ctx, canceledRefreshGrace)
-			defer cancel()
-			if err := buildRequestCache(build, cmd, buildCacheModeMessages); err != nil {
-				return fmt.Errorf("refresh analytics cache: %w", err)
-			}
-			return nil
+			return rebuildRequestCache(ctx, buildCacheModeMessages)
 		},
 		SettlePolicy: settlePolicy,
 	})

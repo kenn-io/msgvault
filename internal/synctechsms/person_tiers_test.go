@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -57,7 +58,7 @@ func importedTierSignals(t *testing.T, files map[string]string) persontiers.Sign
 	require.NoError(t, err)
 	person, _, err := f.Store.CreatePersonFromParticipant(participant)
 	require.NoError(t, err)
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC", BatchSize: 500, MaxDirectCounterparts: 25})
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC", BatchSize: 500, MaxDirectCounterparts: 25})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)

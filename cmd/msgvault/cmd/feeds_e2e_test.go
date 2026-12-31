@@ -56,7 +56,7 @@ func runChildCommandForTest(ctx context.Context, child *exec.Cmd) (stdout, stder
 		return "", "", err
 	}
 	// The child checks that these name its parent process.
-	for _, name := range []string{daemonCLISubprocessEnv, buildCacheDaemonSubprocessEnv} {
+	for _, name := range []string{backupScannerEnv, buildCacheDaemonSubprocessEnv} {
 		if os.Getenv(name) == strconv.Itoa(os.Getpid()) {
 			if err := os.Setenv(name, strconv.Itoa(os.Getppid())); err != nil {
 				return "", "", err
@@ -84,6 +84,8 @@ func replaceEnvironment(environment []string) error {
 // executeRootForTest runs one command line on the shared root command and
 // restores the root afterward.
 func executeRootForTest(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
+	// Find needs the canonical command paths before executeRootContext runs.
+	ensureCommandGrammar(rootCmd)
 	command, _, err := rootCmd.Find(args)
 	if err != nil {
 		return fmt.Errorf("find command: %w", err)

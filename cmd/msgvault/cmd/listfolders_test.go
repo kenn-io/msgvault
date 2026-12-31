@@ -4,7 +4,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,7 +18,6 @@ func TestListFoldersCmd_NoIMAPAccounts(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
 	tmpDir := t.TempDir()
 	dbPath := tmpDir + "/msgvault.db"
@@ -47,7 +45,7 @@ func TestListFoldersCmd_NoIMAPAccounts(t *testing.T) {
 	logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	root := newTestRootCmd()
-	root.SetContext(testCtx)
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(newListFoldersCmd())
 	root.SetArgs([]string{"list-folders"})
 
@@ -62,7 +60,6 @@ func TestListFoldersCmd_GmailIdentifier(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
 	tmpDir := t.TempDir()
 	dbPath := tmpDir + "/msgvault.db"
@@ -89,7 +86,7 @@ func TestListFoldersCmd_GmailIdentifier(t *testing.T) {
 	logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	root := newTestRootCmd()
-	root.SetContext(testCtx)
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(newListFoldersCmd())
 	root.SetArgs([]string{"list-folders", "g@example.com"})
 
@@ -104,7 +101,6 @@ func TestListFoldersCmd_IMAPNoCredentials(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
 	tmpDir := t.TempDir()
 	dbPath := tmpDir + "/msgvault.db"
@@ -139,7 +135,7 @@ func TestListFoldersCmd_IMAPNoCredentials(t *testing.T) {
 	getOutput := captureStdout(t)
 
 	root := newTestRootCmd()
-	root.SetContext(testCtx)
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(newListFoldersCmd())
 	root.SetArgs([]string{"list-folders", "i@example.com"})
 
@@ -157,7 +153,6 @@ func TestListFoldersCmd_ListAllPrintsEachSource(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
 	tmpDir := t.TempDir()
 	dbPath := tmpDir + "/msgvault.db"
@@ -194,7 +189,7 @@ func TestListFoldersCmd_ListAllPrintsEachSource(t *testing.T) {
 	getOutput := captureStdout(t)
 
 	root := newTestRootCmd()
-	root.SetContext(testCtx)
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(newListFoldersCmd())
 	root.SetArgs([]string{"list-folders"})
 
@@ -213,7 +208,6 @@ func TestListFoldersCmd_BrokenOAuthDoesNotBlockIMAP(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
 	tmpDir := t.TempDir()
 	dbPath := tmpDir + "/msgvault.db"
@@ -249,7 +243,7 @@ func TestListFoldersCmd_BrokenOAuthDoesNotBlockIMAP(t *testing.T) {
 	getOutput := captureStdout(t)
 
 	root := newTestRootCmd()
-	root.SetContext(testCtx)
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(newListFoldersCmd())
 	root.SetArgs([]string{"list-folders"})
 

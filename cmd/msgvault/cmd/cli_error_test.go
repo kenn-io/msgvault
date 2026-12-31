@@ -182,9 +182,9 @@ func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 	assert.NotContains(t, stderr.String(), "daemon status")
 }
 
-func TestClassifyCLIErrorNetworkHintInDaemonSubprocess(t *testing.T) {
+func TestClassifyCLIErrorNetworkHintInBackupScanner(t *testing.T) {
 	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	t.Setenv(backupScannerEnv, strconv.Itoa(os.Getppid()))
 
 	got := classifyCLIError(&cobra.Command{Use: "list-folders"},
 		&net.DNSError{Err: "no such host", Name: "mail.example"})

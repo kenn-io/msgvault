@@ -22,7 +22,9 @@ func (a Archive) GoogleChat(ctx context.Context, opts GoogleChatOptions) error {
 	for i, dir := range opts.Dirs {
 		roots[i] = a.path(dir)
 	}
-	summary, err := googlechat.Import(ctx, a.Store, googlechat.ImportOptions{Me: opts.Me, Roots: roots, AttachmentsDir: a.Config.AttachmentsDir()})
+	summary, err := runImport(ctx, a, func(ctx context.Context) (*googlechat.ImportSummary, error) {
+		return googlechat.Import(ctx, a.Store, googlechat.ImportOptions{Me: opts.Me, Roots: roots, AttachmentsDir: a.Config.AttachmentsDir()})
+	})
 	a.noteInterrupt(ctx, "Re-run all supplied parts to continue.")
 	// Always print committed partial results before returning any importer error.
 	a.printf("Google Chat supplied input (coverage is not completeness):\n  Conversations: %d\n  Messages: %d supplied, %d added, %d duplicates, %d unsupported\n  Reactions: %d supplied\n  Unknown senders: %d; unparsed dates: %d; unsupported roster members: %d\n  Attachments: %d stored, %d missing (%d unsupported, %d oversized)\n  Memberships without supplied messages: %d\n  Duration: %s\n", summary.Conversations, summary.MessagesSupplied, summary.MessagesAdded, summary.Duplicates, summary.Unsupported, summary.ReactionsSupplied, summary.UnknownSenders, summary.DatesUnparsed, summary.UnknownMembers, summary.AttachmentsStored, summary.AttachmentsMissing, summary.AttachmentsUnsupported, summary.AttachmentsOversized, summary.MembershipWithoutMessages, summary.Duration.Round(time.Millisecond))

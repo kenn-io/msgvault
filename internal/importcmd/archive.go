@@ -43,6 +43,17 @@ type Archive struct {
 	SettlePolicy func(context.Context) error
 }
 
+// runImport calls one importer that starts one sync run. If the importer
+// panics, its run is recorded as failed.
+func runImport[T any](ctx context.Context, a Archive, run func(context.Context) (T, error)) (summary T, err error) {
+	err = a.Store.OwnImport(ctx, func(ctx context.Context) error {
+		var err error
+		summary, err = run(ctx)
+		return err
+	})
+	return summary, err
+}
+
 func (a Archive) path(name string) string { return CallerPath(a.Dir, name) }
 
 // CallerPath resolves name as a shell in dir would. It does not clean the result,

@@ -1,41 +1,19 @@
 package cmd
 
 import (
-	"context"
-	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/repaircmd"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 func archiveRepairs() repaircmd.Commands {
 	return repaircmd.Commands{
-		IsSubprocess:    isDaemonCLISubprocess,
 		Proxy:           runDaemonCLICommandHTTPFromCobra,
 		CheckIdentifier: refuseBlankSelector("identifier"),
-		Local:           localRepair,
 		Now:             time.Now,
 	}
-}
-
-func localRepair(cmd *cobra.Command) (repaircmd.Runtime, error) {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return repaircmd.Runtime{}, errors.New("configuration is unavailable")
-	}
-	return repaircmd.Runtime{
-		Config: state.cfg,
-		Logger: repairLogger(state.logger),
-		OpenWritable: func(ctx context.Context) (*store.Store, func(), error) {
-			return openWritableStoreAndInitForInvocation(ctx, state)
-		},
-		Refresh: func(ctx context.Context) error {
-			return rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
-		},
-	}, nil
 }
 
 func repairLogger(logger *slog.Logger) *slog.Logger {
@@ -72,19 +50,8 @@ exports invalid Message-IDs as NULL.
 This is useful after a sync that may have produced invalid UTF-8 due to
 charset detection issues in the MIME parser.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if isDaemonCLISubprocess() {
-			return runRepairEncodingLocal(cmd)
-		}
 		return runRepairEncodingHTTP(cmd)
 	},
-}
-
-func runRepairEncodingLocal(cmd *cobra.Command) error {
-	rt, err := localRepair(cmd)
-	if err != nil {
-		return err
-	}
-	return rt.RepairEncoding(cmd.Context())
 }
 
 func init() {

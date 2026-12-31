@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
+	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegramsync"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -149,7 +150,7 @@ func runDaemonCommand(t *testing.T, st *store.Store, cfg *config.Config, args ..
 	return events.stdout.String(), events.stderr.String(), err
 }
 
-func (f *chatSyncFixture) server(t *testing.T, gate *api.SerialOperationGate) *httptest.Server {
+func (f *chatSyncFixture) server(t *testing.T, gate api.OperationGate) *httptest.Server {
 	t.Helper()
 	daemon := api.NewServerWithOptions(api.ServerOptions{
 		Config: f.cfg, Store: f.adapter, PeopleInferenceStore: f.adapter.store,
@@ -246,29 +247,45 @@ func TestManualTelegramSyncReportsPause(t *testing.T) {
 	assert.Empty(t, events.stderr.String())
 }
 
+// A canceled provider handler can outlive its client. Observe the handoff
+// when the daemon admits the manual command.
+type chatSyncGate struct {
+	*api.SerialOperationGate
+
+	yielded, admittedAfterYield atomic.Bool
+}
+
+func (g *chatSyncGate) BeginRequestWorkContext(ctx context.Context, label string) (func(), bool) {
+	done, ok := g.SerialOperationGate.BeginRequestWorkContext(ctx, label)
+	if ok {
+		g.admittedAfterYield.Store(g.yielded.Load())
+	}
+	return done, ok
+}
+
 func TestManualChatSyncMakesScheduledSyncYield(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newChatSyncFixture(t, "archive")
 	f.cfg.Analytics.AutoBuildCache = false
-	gate := api.NewSerialOperationGate()
+	gate := &chatSyncGate{SerialOperationGate: api.NewSerialOperationGate()}
 	sched := scheduler.New(nil).WithWorkTracker(daemonjobs.Label(gate, "a scheduled sync")).WithLogger(testDiscardLogger()).WithYieldPollInterval(10 * time.Millisecond)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	state := testInvocationWithConfig(f.cfg)
 	require.NoError(sched.AddJob(scheduler.Job{
 		Name: api.MatrixJobName, Schedule: "0 0 1 1 *", Preemptible: true,
 		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
-			return runConfiguredMatrixSync(ctx, f.adapter.store, matrixMediaMutation(f.adapter.attachmentMaintenance))
+			err := runConfiguredMatrixSync(ctx, f.adapter.store, matrixMediaMutation(f.adapter.attachmentMaintenance))
+			if errors.Is(context.Cause(ctx), scheduler.ErrYieldedToWaiter) {
+				gate.yielded.Store(true)
+			}
+			return err
 		}),
 	}))
 
-	var active, overlaps, calls atomic.Int32
+	var calls atomic.Int32
 	entered := make(chan struct{})
 	f.setOnSync(func(_ string, r *http.Request) {
-		if active.Add(1) > 1 {
-			overlaps.Add(1)
-		}
-		defer active.Add(-1)
 		if calls.Add(1) == 1 {
 			close(entered)
 			<-r.Context().Done() // the scheduled sync ends only by yielding
@@ -282,7 +299,7 @@ func TestManualChatSyncMakesScheduledSyncYield(t *testing.T) {
 	stdout, stderr, err := runMatrixClient(t, server.URL)
 	require.NoError(err, stderr)
 	assert.Contains(stdout, "Matrix @archive:example.org: 1 rooms, 1 messages")
-	assert.Zero(overlaps.Load(), "manual and scheduled syncs never run together")
+	assert.True(gate.admittedAfterYield.Load(), "scheduled sync must yield before the manual sync acquires the gate")
 }
 
 func TestManualChatSyncTracesImporterQueries(t *testing.T) {
@@ -417,6 +434,96 @@ func TestManualMetaSyncPanicRecordsFailedRun(t *testing.T) {
 			assert.Equal(t, store.SyncStatusFailed, run.Status, "a panic is not a paused or finished sync")
 			_, err = st.StartSync(source.ID, tt.sourceType)
 			require.NoError(err, "the source is free to sync again")
+		})
+	}
+}
+
+// Slack gives up its source before the daemon recovers a panic, so its run has
+// no lock left. The run must still end, or the source looks busy and the user
+// cannot start it again.
+func TestManualSlackPanicRecordsFailedRun(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = testTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"ok":true}`
+		switch path.Base(r.URL.Path) {
+		case "auth.test":
+			body = `{"ok":true,"team_id":"T01","user_id":"U01"}`
+		case "users.list":
+			body = `{"ok":true,"members":[{"id":"U01","name":"demo"}]}`
+		case "conversations.list", "users.conversations":
+			body = `{"ok":true,"channels":[]}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Oauth-Scopes": {"channels:read,channels:history,users:read"}},
+			Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	for _, command := range []string{"sync-slack", "backfill-slack-media"} {
+		t.Run(command, func(t *testing.T) {
+			require := require.New(t)
+			f := newChatSyncFixture(t)
+			st := f.adapter.store
+			source, err := st.GetOrCreateSource(sourceTypeSlack, "T01:U01")
+			require.NoError(err)
+			require.NoError(slack.SaveToken(f.cfg.TokensDir(), "T01", "example", "U01", "xoxp-synthetic"))
+
+			crashRequest(t, f.adapter, f.adapter.newDaemonChatSyncCmd([]string{command}, ""), func() bool {
+				run, err := st.GetLatestSync(source.ID)
+				return err == nil && run.Status == store.SyncStatusRunning
+			}, command)
+			run, err := st.GetLatestSync(source.ID)
+			require.NoError(err)
+			require.Equal(store.SyncStatusFailed, run.Status)
+			_, err = st.StartSync(source.ID, sourceTypeSlack)
+			require.NoError(err, "the source is free to sync again")
+		})
+	}
+}
+
+func TestMetaRegistrationRetryAfterOutputPanic(t *testing.T) {
+	t.Setenv("EXAMPLE_META_TOKEN", "synthetic-page-token")
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = testTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"data":[]}`
+		switch path.Base(r.URL.Path) {
+		case "me":
+			body = `{"id":"100","name":"Example Page","category":"Community"}`
+		case "100":
+			body = `{"id":"100","instagram_business_account":{"id":"200","username":"example"}}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	for _, tt := range []struct{ provider, sourceType, identifier string }{
+		{"facebook-comments", meta.SourceType, meta.SourceIdentifier("9", "100")},
+		{"instagram-comments", meta.InstagramSourceType, meta.InstagramSourceIdentifier("9", "100", "200")},
+	} {
+		t.Run(tt.provider, func(t *testing.T) {
+			cfg := sourceTestConfig(t)
+			cfg.FacebookComments = []config.FacebookCommentsSource{{Identifier: "page", AppID: "9", PageID: "100", TokenEnv: "EXAMPLE_META_TOKEN"}}
+			cfg.InstagramComments = []config.InstagramCommentsSource{{Identifier: "account", AppID: "9", PageID: "100", InstagramAccountID: "200", TokenEnv: "EXAMPLE_META_TOKEN"}}
+			st := testutil.NewTestStore(t)
+			adapter := &storeAPIAdapter{store: st, config: cfg, logger: testDiscardLogger()}
+			fired := false
+			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", tt.provider, "add", "--log-sql"}}, func(event api.CLIRunEvent) error {
+				// The importer reloads the source under its execution lock.
+				if !fired && strings.Contains(event.Data, "display_name") && strings.Contains(event.Data, "FROM sources WHERE id =") {
+					fired = true
+					panic("source lookup log failed")
+				}
+				return nil
+			})
+			require.True(t, fired, "did not reach the source lookup")
+			require.Error(t, err)
+			for _, action := range []string{"add", "sync"} {
+				var events chatSyncEvents
+				err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", tt.provider, action}}, events.emit)
+				require.NoError(t, err, "%s after panic: %s", action, events.stderr.String())
+			}
+			source, err := st.GetSourceByTypeAndIdentifier(t.Context(), tt.sourceType, tt.identifier)
+			require.NoError(t, err)
+			run, err := st.GetLatestSync(source.ID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusCompleted, run.Status)
 		})
 	}
 }

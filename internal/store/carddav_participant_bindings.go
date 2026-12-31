@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 // CardDAVParticipantBindingOptions selects a snapshot preview or an ownership-only undo.
@@ -274,7 +276,7 @@ func (s *Store) finishAutomaticMemberChangesTx(ctx context.Context, tx *loggedTx
 			return err
 		}
 
-		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
+		if err := activityrecord.MarkContactsDirty(ctx, s.coreTx(tx), personID); err != nil {
 			return err
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {

@@ -18,6 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -43,14 +45,14 @@ func TestMCPDocumentMirrorStatusProjection(t *testing.T) {
 	cfg.Integrations.Docbank.DocumentProfile = "documents"
 	hash := strings.Repeat("a", 64)
 	requirements.NoError(f.Store.UpsertAttachmentRecord(t.Context(), f.CreateMessage("mirror"), store.AttachmentWrite{ContentHash: hash, Size: 20, StoragePath: "aa/" + hash, State: "stored"}))
-	requirements.NoError(f.Store.RecordDocbankAttachment(t.Context(), "destination", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{}, "source_unavailable"))
+	requirements.NoError(docbank.New(f.Store).RecordDocbankAttachment(t.Context(), "destination", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{}, "source_unavailable"))
 
 	server := api.NewServerWithOptions(api.ServerOptions{
 		Config:             cfg,
 		Store:              f.Store,
 		Scheduler:          &documentScheduler{},
 		Logger:             slog.New(slog.DiscardHandler),
-		DocbankAttachments: &mediasearch.DocbankAttachmentReader{Store: f.Store, Destination: "destination", Folder: "/private/path"},
+		DocbankAttachments: &mediasearch.DocbankAttachmentReader{Store: docbank.New(f.Store), Destination: "destination", Folder: "/private/path"},
 	})
 	backend := sourceOperationFixture(t, server)
 	session := loopOperationMCPSession(t, backend, nil, nil)

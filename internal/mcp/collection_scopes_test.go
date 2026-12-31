@@ -190,12 +190,12 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET sent_at = ? WHERE id IN (?, ?)"), "2025-01-01T00:00:00Z", firstID, secondID)
 	require.NoError(err)
-	_, err = st.CreateCollection("selected", "", []int64{first.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "selected", "", []int64{first.ID})
 	require.NoError(err)
-	_, err = st.CreateCollection("empty", "", []int64{second.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "empty", "", []int64{second.ID})
 	require.NoError(err)
-	require.NoError(st.RemoveSourcesFromCollection("empty", []int64{second.ID}))
-	_, err = st.CreateCollection("both", "", []int64{first.ID, second.ID})
+	require.NoError(st.RemoveSourcesFromCollectionContext(t.Context(), "empty", []int64{second.ID}))
+	_, err = st.CreateCollectionContext(t.Context(), "both", "", []int64{first.ID, second.ID})
 	require.NoError(err)
 
 	cfg := &config.Config{Server: config.ServerConfig{APIKey: "owner"}}

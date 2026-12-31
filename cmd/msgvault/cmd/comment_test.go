@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"os"
 	"strconv"
 	"testing"
 
@@ -19,7 +18,7 @@ import (
 // returns a runner for comment commands as the daemon runs them.
 func commentCommandFixture(t *testing.T) (*config.Config, *store.Store, int64, func(*cobra.Command, ...string) (string, error)) {
 	t.Helper()
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	t.Setenv("EXAMPLE_FACEBOOK_PAGE_TOKEN", "synthetic-page-token")
 	facebookHTTPFixture(t, false)
 	cfg := lifecycleTestConfig(t.TempDir())
@@ -38,7 +37,7 @@ func commentCommandFixture(t *testing.T) (*config.Config, *store.Store, int64, f
 		cmd.SetOut(&output)
 		cmd.SetErr(&output)
 		cmd.SetArgs(args)
-		cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+		cmd.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 		err := cmd.Execute()
 		return output.String(), err
 	}

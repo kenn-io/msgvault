@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
@@ -69,11 +70,11 @@ func (s *Store) CommitmentMessagesContext(ctx context.Context, q CommitmentQuery
 
 func (s *Store) commitmentRows(ctx context.Context, q CommitmentQuery) ([]CommitmentMessage, error) {
 	live := `(m.list_id IS NULL OR m.list_id = '') AND ` + FullMessageWhere("m") + ` AND ` + s.loopLiveMessageSQL()
-	sent := s.loopTimeKey("m.sent_at")
+	sent := dbcore.TimeKey(s.IsPostgreSQL(), "m.sent_at")
 	var query string
 	var args []any
 	if unread := len(q.MessageIDs) > 0 || !q.Since.IsZero(); unread {
-		selected := sent + ` >= ` + s.loopTimeKey("?")
+		selected := sent + ` >= ` + dbcore.TimeKey(s.IsPostgreSQL(), "?")
 		if len(q.MessageIDs) > 0 {
 			var marks string
 			marks, args = sortedIDPlaceholders(q.MessageIDs)
@@ -94,7 +95,7 @@ func (s *Store) commitmentRows(ctx context.Context, q CommitmentQuery) ([]Commit
 			JOIN sources src ON src.id = m.source_id
 			LEFT JOIN commitment_decisions d ON d.message_id = m.id
 			WHERE mc.promises <> '[]' AND c.conversation_type IN ('email_thread', 'direct_chat')
-				AND (d.message_id IS NULL OR (d.state = 'snoozed' AND ` + s.loopTimeKey("d.snoozed_until") + ` <= ` + s.loopTimeKey("?") + `))
+				AND (d.message_id IS NULL OR (d.state = 'snoozed' AND ` + dbcore.TimeKey(s.IsPostgreSQL(), "d.snoozed_until") + ` <= ` + dbcore.TimeKey(s.IsPostgreSQL(), "?") + `))
 				AND ` + live + `
 			ORDER BY ` + sent + `, m.id`
 		args = append(args, s.dialect.TimestampParam(q.Now))
@@ -124,7 +125,7 @@ func (s *Store) hydrateCommitments(ctx context.Context, rows []CommitmentMessage
 	var direct []int64
 	for i, m := range rows {
 		ids[i] = m.ID
-		if m.ConversationType == string(MessageExportConversationDirectChat) {
+		if m.ConversationType == conversationDirectChat {
 			direct = append(direct, m.ConversationID)
 		}
 	}
@@ -285,5 +286,34 @@ func (s *Store) ReserveCommitmentBudget(ctx context.Context, r peoplesweep.Commi
 func (s *Store) SettleCommitmentBudget(ctx context.Context, utcDate string, reserved, actual peoplesweep.Usage) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		return ledger.AdjustDailyUsage(ctx, s.coreTx(tx), utcDate, reserved.Negate(), actual)
+	})
+}
+
+// SettleCommitmentRunBudget settles the daily budget before reporting usage
+// on the run. Takeover can update both rows in either order across attempts.
+// A failure after settlement can leave history short by this call, but the
+// budget is correct. Even a run finished by takeover owns its calls.
+func (s *Store) SettleCommitmentRunBudget(ctx context.Context, r peoplesweep.CommitmentReservation, actual peoplesweep.Usage) error {
+	if err := s.SettleCommitmentBudget(ctx, r.UTCDate, r.Estimate, actual); err != nil {
+		return err
+	}
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE person_sweep_runs SET
+			actual_requests = actual_requests + ?,
+			actual_input_tokens = actual_input_tokens + ?,
+			actual_output_tokens = actual_output_tokens + ?,
+			actual_cost_micro_usd = actual_cost_micro_usd + ?
+			WHERE id = ?`, actual.Requests, actual.InputTokens, actual.OutputTokens, actual.EstimatedCostMicroUSD, r.RunID)
+		if err != nil {
+			return fmt.Errorf("record commitment run usage: %w", err)
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("count updated commitment runs: %w", err)
+		}
+		if changed != 1 {
+			return errors.New("record commitment run usage: sweep run is missing")
+		}
+		return nil
 	})
 }

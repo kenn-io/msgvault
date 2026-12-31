@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 // AggregateRow represents a single row in an aggregate view.
@@ -135,8 +136,8 @@ type Address struct {
 
 // AttachmentInfo represents attachment metadata.
 type AttachmentInfo struct {
-	MessageID   int64                        `json:"-"`
-	Docbank     []store.DocbankAttachmentRef `json:"docbank,omitempty"`
+	MessageID   int64                         `json:"-"`
+	Docbank     []ledger.DocbankAttachmentRef `json:"docbank,omitempty"`
 	ID          int64
 	SourceID    int64 `json:"-"`
 	Filename    string

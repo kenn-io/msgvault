@@ -109,22 +109,28 @@ msgvault person create --name "Alex Example" --email alex@example.test --if-exis
 Name-only calls create a new person each time. Direct HTTP requests to older
 daemons reject the unknown `if_exists` field.
 
-When all matching contacts identify one saved person, the command returns that
-person without changing its saved profile. Supplied `name`, `org`, `title`,
-`note`, and `address` are ignored on a match. The JSON `ensure` field reports
-`status: matched_existing`; `unapplied_contacts` lists only supplied contacts
-that did not match and were not added, not other ignored fields. A new person
-reports `status: created`. With `--publish`, only a newly created person is
+With `--if-exists return`, if all matching contacts identify one saved person,
+msgvault returns that person without changing their saved profile and ignores
+any supplied `name`, `org`, `title`, `note`, and `address`. In JSON output, the
+`ensure` field reports `status: matched_existing`, and `unapplied_contacts`
+lists only supplied contacts that did not match and were not added, not other
+ignored fields. When msgvault creates a new person instead, `ensure` reports
+`status: created`. If you also pass `--publish`, only a newly created person is
 published.
-Current curated contacts take precedence over unbound observations of that
-same value. A match bound to another saved person or an unbound cluster on an
-uncurated contact still counts toward ambiguity.
 
-An unbound participant cluster returns `person_matches_participant` with a
-CLI argv array and an MCP tool-and-arguments call in `details.next`. Multiple
-saved people or separate clusters return `person_ambiguous` with `details.candidates`; resolve them explicitly.
-Both conflicts exit with an error. Text-mode ambiguity errors give a summary;
-`--json` includes candidate IDs and other structured resolution details. See
+Current curated contacts take precedence over unbound observations of that same
+value. A match bound to another saved person, or an unbound cluster on an
+uncurated contact, still counts toward ambiguity.
+
+Two conflict cases exit with an error:
+
+- **`person_matches_participant`.** Returned for an unbound participant cluster,
+  with a CLI argv array and an MCP tool-and-arguments call in `details.next`.
+- **`person_ambiguous`.** Returned for multiple saved people or separate
+  clusters, with `details.candidates`; resolve them explicitly.
+
+Text-mode ambiguity errors print a summary, while `--json` includes candidate
+IDs and other structured resolution details. See
 [person creation conflict details](../api-server.md#person-creation-conflicts)
 for both response shapes.
 
@@ -495,28 +501,30 @@ msgvault person directory --organization-id 3 --category colleague --json
 msgvault person directory --organization-id 3 --query "Alex Example" --json
 ```
 
-The organization list matches canonical names and current saved names (aliases,
-former names, legal names, and abbreviations) by prefix, including searches in
-the browser. Multiple organizations can share a saved name; select the intended ID
-rather than the first result. `--organization-id` selects only saved people
-with current curated employment at that active organization. An unknown,
-retired, or merged organization ID returns no members. Ended employment is
-excluded. Resolve the active organization again after an organization merge.
+Both `organization list` and searches in the browser match canonical names and
+current saved names (aliases, former names, legal names, and abbreviations) by
+prefix. Multiple organizations can share a saved name; choose the intended ID
+rather than the first result. Passing `--organization-id` selects only saved
+people with current curated employment at that active organization, excluding
+ended employment. An unknown, retired, or merged organization ID returns no
+members; after an organization merge, resolve the active organization again.
 
-`--organization` matches the current canonical organization name instead of its
-ID. `--category`, `--contact-state active|inactive`, and the other directory
-filters intersect. Contact state describes archived contact activity, not
-employment status. Use `--limit` to set the page size, up to 100. Follow every `next_cursor` with the
-same filters to enumerate matching saved people. This is not a census of all
-employees: unpromoted identities and missing employment records are outside
-this directory. People with the same name keep separate IDs and vCard UIDs.
+To match by current canonical organization name instead of ID, use
+`--organization`. `--category`, `--contact-state active|inactive`, and the
+other directory filters intersect, and contact state describes archived contact
+activity rather than employment status. Set the page size with `--limit` (up to
+100), and follow every `next_cursor` with the same filters to enumerate matching
+saved people. This directory is not a census of all employees: unpromoted
+identities and missing employment records stay outside it, and people who share
+a name keep separate IDs and vCard UIDs.
 
-In MCP, call `list_organizations` with `query`, then `list_directory_people`
-with the chosen `organization_id`. Follow organization `has_more`/`offset`
-and directory `next_cursor`; pages reflect live data between requests. Read a
-selected person's current fields with `get_person_profile`. Attribute values
-retain their `source` and `active_from` provenance. Private Notes remain in the
-separate `get_person_notes` tool.
+In MCP, call `list_organizations` with `query`, then pass the chosen
+`organization_id` to `list_directory_people`. Page through organizations using
+`has_more` and `offset`, and through the directory using `next_cursor`; pages
+reflect live data between requests. To read a selected person's current fields,
+call `get_person_profile`, where attribute values retain their `source` and
+`active_from` provenance. Private Notes remain in the separate
+`get_person_notes` tool.
 
 ## Keep private notes
 

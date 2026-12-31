@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -432,7 +433,7 @@ func TestWorkerDiagnosticsKeepRecoveredBodyReadFailure(t *testing.T) {
 		return nil
 	}))
 	require.NoError(conn.Close())
-	w := NewWorker(WorkerDeps{Store: f.store, MainDB: f.store.DB(), Backend: f.backend, VectorsDB: f.backend.DB(), Client: &fakeEmbeddingClient{dim: 4}, Recorder: f.store, Diagnostics: f.store, MaxConsecutiveFailures: 2})
+	w := NewWorker(WorkerDeps{Store: f.store, MainDB: f.store.DB(), Backend: f.backend, VectorsDB: f.backend.DB(), Client: &fakeEmbeddingClient{dim: 4}, Recorder: operationlog.New(f.store), Diagnostics: f.store, MaxConsecutiveFailures: 2})
 	result, err := w.RunOnce(t.Context(), f.gen, testEmbeddingPassScope())
 	require.NoError(err)
 	assert.Equal(1, result.Succeeded)

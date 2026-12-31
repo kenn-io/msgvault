@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -27,10 +28,10 @@ func TestRetiredGenerationInvocationReplaysCancellation(t *testing.T) {
 				f := newWorkerFixture(t, 3)
 				require.NoError(f.Backend.RetireGeneration(t.Context(), f.BuildingGen, false))
 				worker := newTestWorker(f, 3)
-				worker.deps.Recorder = recorder
+				worker.deps.Recorder = operationlog.New(recorder)
 				run = func() (RunResult, error) { return worker.RunOnce(t.Context(), f.BuildingGen, scope) }
 			case "context":
-				f := newContextWorkerFixture(t, func(deps *ContextWorkerDeps) { deps.Recorder = recorder })
+				f := newContextWorkerFixture(t, func(deps *ContextWorkerDeps) { deps.Recorder = operationlog.New(recorder) })
 				f.seed("email", f.chatID, time.Now().UTC(), "synthetic message")
 				f.client.before = func() {
 					require.NoError(f.backend.RetireGeneration(t.Context(), f.gen, false))
@@ -42,12 +43,12 @@ func TestRetiredGenerationInvocationReplaysCancellation(t *testing.T) {
 				backend.upsertErr = vector.ErrGenerationRetired
 				worker := newTestPersonWorker(newPersonWorkerSource(personDocument(1, "revision", "Synthetic Person")),
 					backend, &personWorkerClient{}, 1)
-				worker.deps.Recorder = recorder
+				worker.deps.Recorder = operationlog.New(recorder)
 				run = func() (RunResult, error) { return worker.RunOnce(t.Context(), 9, scope) }
 			}
 			_, firstErr := run()
 			require.ErrorIs(firstErr, context.Canceled)
-			snapshot, err := recorder.ListRuns(t.Context(), operations.Query{Kinds: []operations.Kind{kind}, Limit: 10})
+			snapshot, err := operationlog.New(recorder).ListRuns(t.Context(), operations.Query{Kinds: []operations.Kind{kind}, Limit: 10})
 			require.NoError(err)
 			require.Len(snapshot.Runs, 1)
 			stored := snapshot.Runs[0]

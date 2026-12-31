@@ -17,6 +17,8 @@ import (
 	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
+	"go.kenn.io/msgvault/internal/store/docbank"
 )
 
 const (
@@ -102,7 +104,7 @@ func configureDocbankAttachmentJob(
 		}
 		sched.RemoveJob(api.DocbankAttachmentMirrorJob)
 		if err := withBeeperMediaGate(ctx, gate, docbankAttachmentGateLabel, func() error {
-			return st.RemoveInactiveDocbankAttachmentConsumers(ctx, destination)
+			return docbank.New(st).RemoveInactiveDocbankAttachmentConsumers(ctx, destination)
 		}); err != nil {
 			return err
 		}
@@ -149,9 +151,9 @@ func docbankAttachmentJobError(more bool, err error) error {
 func removeBeeperMediaRoute(ctx context.Context, sched *scheduler.Scheduler, gate api.LabeledOperationGate, st *store.Store) error {
 	sched.RemoveJob(MediaSubmitJob)
 	err := withBeeperMediaGate(ctx, gate, beeperMediaGateLabel, func() error {
-		return st.UnregisterAttachmentChangeConsumer(ctx, store.BeeperMediaAttachmentConsumerKey)
+		return st.UnregisterAttachmentChangeConsumer(ctx, docbank.BeeperMediaAttachmentConsumerKey)
 	})
-	if errors.Is(err, store.ErrAttachmentChangeConsumerMissing) {
+	if errors.Is(err, attachmentjournal.ErrConsumerMissing) {
 		return nil
 	}
 	return err
@@ -176,7 +178,7 @@ func addBeeperMediaRoute(
 	if cfg.AllSourcesUploadConsent {
 		submitClient = client
 		if err := withBeeperMediaGate(ctx, gate, beeperMediaGateLabel, func() error {
-			return st.ReconsiderBlockedBeeperMediaOperations(ctx, destination)
+			return docbank.New(st).ReconsiderBlockedBeeperMediaOperations(ctx, destination)
 		}); err != nil {
 			return err
 		}
@@ -252,7 +254,7 @@ func NewDocbankAttachmentReader(ctx context.Context, st *store.Store, cfg config
 	if err != nil {
 		return nil, err
 	}
-	return &mediasearch.DocbankAttachmentReader{Store: st, Client: client, Destination: destination, Folder: cfg.MirrorFolder(), SearchProfile: cfg.AttachmentSearchProfile}, nil
+	return &mediasearch.DocbankAttachmentReader{Store: docbank.New(st), Client: client, Destination: destination, Folder: cfg.MirrorFolder(), SearchProfile: cfg.AttachmentSearchProfile}, nil
 }
 
 func AttachmentDestination(ctx context.Context, st *store.Store, cfg config.DocbankIntegrationConfig) (string, error) {

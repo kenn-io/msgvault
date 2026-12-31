@@ -38,9 +38,9 @@ func TestStatsCommand_EmptyCollectionRejected(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("gmail", "alice@example.com")
 	require.NoError(err, "create source")
-	_, err = st.CreateCollection("empty", "test", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "empty", "test", []int64{src.ID})
 	require.NoError(err, "create collection")
-	require.NoError(st.RemoveSourcesFromCollection("empty", []int64{src.ID}), "remove source from collection")
+	require.NoError(st.RemoveSourcesFromCollectionContext(t.Context(), "empty", []int64{src.ID}), "remove source from collection")
 	startStoreAPIDaemon(t, dataDir, st, nil)
 
 	savedCfg := cfg

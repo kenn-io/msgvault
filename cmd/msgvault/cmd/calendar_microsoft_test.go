@@ -26,7 +26,7 @@ func TestMicrosoftCalendarSyncRejectsGoogleOnlyFlags(t *testing.T) {
 
 func TestMicrosoftCalendarAddRejectsGoogleOnlyFlags(t *testing.T) {
 	requirements := require.New(t)
-	t.Cleanup(saveCalendarCommandGlobals())
+
 	cmd := newAddCalendarLocalCmd()
 	requirements.NoError(rejectMSCalendarAddFlags(cmd))
 	requirements.NoError(cmd.Flags().Set("calendars", "primary"))

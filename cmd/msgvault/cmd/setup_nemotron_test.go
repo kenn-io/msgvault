@@ -28,8 +28,9 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
+	docbankstore "go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 )
@@ -510,12 +511,12 @@ func TestNemotronDocbankFileHit(t *testing.T) {
 	require.NoError(t, err)
 	_, id, err := testutil.CreateIndexedSourceMessage(f.ctx, f.store, "archive@example.test", "report", "report", "Synthetic")
 	require.NoError(t, err)
-	report = storetest.MirroredPDF(t, f.store, destination, id)
+	report = mediafixture.MirroredPDF(t, f.store, destination, id)
 	report.RequestedMode, report.ActualMode = "semantic", "semantic"
 	report.Coverage = docbankmedia.SearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1}
 	report.Results[0].Evidence = []docbankmedia.SearchEvidence{{Kind: "embedding"}}
 	report.Results[0].Excerpt = ""
-	require.NoError(t, f.store.SaveDocbankAttachmentProcessingFingerprint(f.ctx, destination, before.DocumentProfile, "document-fingerprint"))
+	require.NoError(t, docbankstore.New(f.store).SaveDocbankAttachmentProcessingFingerprint(f.ctx, destination, before.DocumentProfile, "document-fingerprint"))
 
 	target := httptest.NewServer(embedserver.Handler(&testutil.KitBackend{}, []string{embedlocal.Nemotron35Embed8BModel}))
 	t.Cleanup(target.Close)

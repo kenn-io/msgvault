@@ -13,7 +13,10 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
 )
 
 var activityNow = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
@@ -338,7 +341,7 @@ func TestColdPolicyHidesProjectedActivityBeforeRetractionCompletes(t *testing.T)
 	f := newActivityFixture(t)
 	requirements.NoError(f.s.SetConversationPolicyOverride(t.Context(), f.source, "room", conversationpolicy.Full))
 	// The projector expands the tier change's room marker before projecting.
-	_, err := f.s.ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
+	_, err := activityrepo.New(f.s).ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
 	requirements.NoError(err)
 	person, _, err := f.s.CreatePersonFromParticipant(f.other)
 	requirements.NoError(err)
@@ -349,9 +352,9 @@ func TestColdPolicyHidesProjectedActivityBeforeRetractionCompletes(t *testing.T)
 		SenderID: sql.NullInt64{Int64: f.other, Valid: true},
 	})
 	requirements.NoError(err)
-	candidates, err := f.s.LoadQueuedActivityCandidatesContext(t.Context(), 10)
+	candidates, err := activityrepo.New(f.s).LoadQueuedActivityCandidatesContext(t.Context(), 10)
 	requirements.NoError(err)
-	var candidate *store.ActivityCandidate
+	var candidate *activityrecord.Candidate
 	for i := range candidates {
 		if candidates[i].MessageID == messageID {
 			candidate = &candidates[i]
@@ -359,14 +362,14 @@ func TestColdPolicyHidesProjectedActivityBeforeRetractionCompletes(t *testing.T)
 		}
 	}
 	requirements.NotNil(candidate)
-	_, err = f.s.ProjectActivityBatchContext(t.Context(), []store.ActivityProjection{
-		activityProjectionFromCandidate(t, *candidate, person.ID, occurredAt),
+	_, err = activityrepo.New(f.s).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{
+		activityfixture.FromCandidate(t, *candidate, person.ID, occurredAt),
 	})
 	requirements.NoError(err)
-	revisions, err := f.s.ContactRevisionsContext(t.Context())
+	revisions, err := activityrepo.New(f.s).ContactRevisionsContext(t.Context())
 	requirements.NoError(err)
-	seedActivityReconciledEpoch(t, f.s, revisions)
-	requirements.NoError(f.s.RecomputeContactStateContext(t.Context(), []int64{person.ID}, revisions))
+	activityfixture.SeedReconciledEpoch(t, f.s, revisions)
+	requirements.NoError(activityrepo.New(f.s).RecomputeContactStateContext(t.Context(), []int64{person.ID}, revisions))
 	state, err := f.s.ContactStateContext(t.Context(), person.ID, activityNow)
 	requirements.NoError(err)
 	assertions.False(state.Stale)

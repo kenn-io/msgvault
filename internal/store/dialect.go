@@ -17,6 +17,17 @@ const (
 	postgresDriverName        = "pgx"
 )
 
+// A raw BEGIN has no sql.Tx to track completion. Roll it back unless the
+// caller committed it or handed it off, even if the request was canceled.
+func rollbackManualUnlessDone(ctx context.Context, conn *sql.Conn, done *bool) {
+	if *done {
+		return
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), manualTransactionCleanupTimeout)
+	defer cancel()
+	_, _ = conn.ExecContext(cleanup, "ROLLBACK")
+}
+
 // FTSDoc is the set of fields the dialect needs to upsert a message into
 // the full-text search index.
 type FTSDoc struct {

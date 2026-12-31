@@ -76,7 +76,7 @@ func refreshConversationPolicyRuntime(ctx context.Context, st *store.Store, sett
 	return errors.Join(configureErr, expireErr, reconfigureErr, cleanupConversationPolicyRuntime(ctx, st))
 }
 
-func cleanupConversationPolicyRuntime(ctx context.Context, st *store.Store) error {
+func cleanupConversationPolicyRuntime(ctx context.Context, st *store.Store) (err error) {
 	_, pending, err := st.ConversationPolicyCleanupPending(ctx)
 	if err != nil || !pending {
 		return err
@@ -85,7 +85,8 @@ func cleanupConversationPolicyRuntime(ctx context.Context, st *store.Store) erro
 	if err != nil {
 		return err
 	}
-	return errors.Join(reconcileConversationPolicyCleanup(ctx, st, lanes), closeLanes())
+	defer func() { err = errors.Join(err, closeLanes()) }()
+	return reconcileConversationPolicyCleanup(ctx, st, lanes)
 }
 
 func refreshConversationPolicyFromSource(ctx context.Context, st *store.Store, source func() (conversationpolicy.Settings, error), now time.Time) error {

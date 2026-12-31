@@ -974,7 +974,7 @@ func executeSavedPersonProviderCheck(
 	if err := peoplesweep.ValidateProviderProfileName(name); err != nil {
 		return err
 	}
-	directStore := deps.isDaemonSubprocess != nil && deps.isDaemonSubprocess()
+	directStore := deps.inDaemon != nil && deps.inDaemon()
 	if !directStore && deps.providerStoreOwnedByDaemon != nil {
 		owned, err := deps.providerStoreOwnedByDaemon(command.Context())
 		if err != nil {

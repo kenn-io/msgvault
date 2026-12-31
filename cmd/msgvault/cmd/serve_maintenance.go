@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
@@ -23,15 +24,22 @@ func (a *storeAPIAdapter) maintenanceCommand(req api.CLIRunRequest, emit func(st
 		return nil
 	}
 	repairs := repaircmd.Commands{
+		Now:             time.Now,
 		CheckIdentifier: refuseBlankSelector("identifier"),
 		Local: func(cmd *cobra.Command) (repaircmd.Runtime, error) {
-			return repaircmd.Runtime{Store: a.store, Logger: loggerFromContext(cmd.Context()), Refresh: refreshRequestCache}, nil
+			return repaircmd.Runtime{Store: a.store, Config: invocationFromCommand(cmd).cfg, Logger: loggerFromContext(cmd.Context()), Refresh: refreshRequestCache, RebuildLocked: rebuildLockedCache}, nil
 		},
 	}
 	manifests := deletioncmd.Runtime{ManifestConfig: deletionRuntime.ManifestConfig, UsageError: usageErr}
 	switch req.Args[0] {
+	case "repair-dates":
+		return repairs.Dates()
 	case "gc":
 		return a.wrapRemoval(newGCCmd(a.store), emit)
+	case removeAccountCommandName:
+		cmd := newRemoveAccountCmd()
+		cmd.RunE = removeAccountOperation{store: a.store, rebuild: rebuildLockedCache}.run
+		return a.wrapRemoval(cmd, emit)
 	case "deduplicate":
 		var opts dedupcmd.Options
 		cmd := newDeduplicateCmd(&opts)

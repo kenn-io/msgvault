@@ -98,233 +98,7 @@ export GOFLAGS
 # Omitting sqlite_vec compiles those out and the target gives false confidence.
 PG_TEST_TAGS := fts5 sqlite_vec pgvector
 
-# The only packages that build a different test binary under BUILD_TAGS than
-# under PG_TEST_TAGS. That is not just the packages carrying pgvector-gated
-# files: a package whose own sources are identical still links different code
-# when something in its dependency closure changed, so this is the reverse
-# dependency closure of the tag-sensitive packages, not the tag-sensitive
-# packages themselves. Every package outside this set compiles byte-identically
-# in both configurations, so test-pg-both runs just these in the shipped-build
-# configuration. Verified by `make pg-shipped-only-check`, which re-derives the
-# closure from `go list`.
 NOCGO_LINT_PKGS := ./pkg/archive/... ./pkg/mcp/... ./internal/postgresprofile/... ./internal/sqliteutil/... ./internal/duckdbutil/... ./internal/muesli/...
-PG_SHIPPED_ONLY_PKGS := \
-	./cmd/msgvault \
-	./cmd/msgvault/cmd \
-	./internal/accountops \
-	./internal/activity \
-	./internal/agentguide/gen \
-	./internal/api \
-	./internal/api/apitest \
-	./internal/api/directory \
-	./internal/api/mediasearch \
-	./internal/api/openapitest \
-	./internal/api/operationhistory \
-	./internal/api/queryapi \
-	./internal/api/taskbackend \
-	./internal/apiimport \
-	./internal/attachmentstore \
-	./internal/attachmentverify \
-	./internal/backupapp \
-	./internal/backupcmd \
-	./internal/beeper \
-	./internal/beeper/bridge \
-	./internal/beepercmd \
-	./internal/bland \
-	./internal/cachebuild \
-	./internal/calcontrol \
-	./internal/caldav \
-	./internal/callsync \
-	./internal/calsync \
-	./internal/carddav \
-	./internal/chatresume \
-	./internal/chatsync \
-	./internal/chatwoot \
-	./internal/circleback \
-	./internal/cliarchive \
-	./internal/cliauth \
-	./internal/cliscope \
-	./internal/collectionops \
-	./internal/config \
-	./internal/daemonanalytics \
-	./internal/daemonclient \
-	./internal/dedup \
-	./internal/dedupcmd \
-	./internal/deletion \
-	./internal/deletioncmd \
-	./internal/discord \
-	./internal/discordexport \
-	./internal/emailpush \
-	./internal/enrichmentcmd \
-	./internal/evalcmd \
-	./internal/evalcmd/evaltest \
-	./internal/export \
-	./internal/fakevault \
-	./internal/fbmessenger \
-	./internal/feeds \
-	./internal/filemeta \
-	./internal/gcal \
-	./internal/githubsync \
-	./internal/gmail \
-	./internal/gmail/inventory \
-	./internal/googlechat \
-	./internal/granola \
-	./internal/gvoice \
-	./internal/hex \
-	./internal/identitycmd \
-	./internal/identitycmd/identitytest \
-	./internal/identityops \
-	./internal/imap \
-	./internal/imapsync \
-	./internal/imazingcsv \
-	./internal/imessage \
-	./internal/importcmd \
-	./internal/importer \
-	./internal/importer/mboxzip \
-	./internal/inline \
-	./internal/kataevidence \
-	./internal/kataissues \
-	./internal/line \
-	./internal/linkedin \
-	./internal/loops \
-	./internal/loops/freshness \
-	./internal/matrix \
-	./internal/mcp \
-	./internal/mcp/download \
-	./internal/mcp/mcptest \
-	./internal/mcp/messages \
-	./internal/mcp/readermarks \
-	./internal/mcp/searchapi \
-	./internal/mcpevents \
-	./internal/mediadelivery \
-	./internal/mediapurge \
-	./internal/mediasubmit \
-	./internal/meetingarchive \
-	./internal/meetingidentity \
-	./internal/meetingimport \
-	./internal/meetingsync \
-	./internal/messageimport \
-	./internal/meta \
-	./internal/mscalendar \
-	./internal/mscontacts \
-	./internal/msmail \
-	./internal/muesli \
-	./internal/notionmeetings \
-	./internal/oauth \
-	./internal/omi \
-	./internal/packcompat \
-	./internal/parcelsync \
-	./internal/peoplebrowser \
-	./internal/peoplesweep \
-	./internal/personenrichment \
-	./internal/personenrollment \
-	./internal/personmatchworker \
-	./internal/personnetwork \
-	./internal/personscope \
-	./internal/personscope/resolver \
-	./internal/plaud \
-	./internal/pocket \
-	./internal/postgresprofile \
-	./internal/profilecmd \
-	./internal/provideridentity \
-	./internal/query \
-	./internal/query/analytics \
-	./internal/query/bodycontext \
-	./internal/query/querytest \
-	./internal/query/querydialect \
-	./internal/recordingref \
-	./internal/reddit \
-	./internal/rederive \
-	./internal/remoteimage \
-	./internal/repaircmd \
-	./internal/roomretention \
-	./internal/savedview \
-	./internal/scheduler \
-	./internal/scheduler/applejob \
-	./internal/scheduler/attachmentjobs \
-	./internal/scheduler/daemonjobs \
-	./internal/scheduler/enrichmentjob \
-	./internal/scheduler/pushsync \
-	./internal/scheduler/syncattempt \
-	./internal/signalandroid \
-	./internal/signalexport \
-	./internal/slack \
-	./internal/sourceops \
-	./internal/store \
-	./internal/store/carddavrepo \
-	./internal/store/carddavtest \
-	./internal/store/chatdedup \
-	./internal/store/conversationtest \
-	./internal/store/directorytest \
-	./internal/store/icalendartest \
-	./internal/store/identitytest \
-	./internal/store/indextest \
-	./internal/store/messagetest \
-	./internal/store/rawmessage \
-	./internal/store/sourcetest \
-	./internal/store/packcatalog \
-	./internal/store/savedcontact \
-	./internal/store/searchoperators \
-	./internal/store/storerecords \
-	./internal/store/subsetcopy \
-	./internal/store/sweep \
-	./internal/store/syncstatus \
-	./internal/store/valuetest \
-	./internal/store/visibility \
-	./internal/timeline \
-	./internal/sync \
-	./internal/synccmd \
-	./internal/synctechsms \
-	./internal/teams \
-	./internal/telegram \
-	./internal/telegramsync \
-	./internal/telemetry \
-	./internal/testutil \
-	./internal/testutil/brieftest \
-	./internal/testutil/cachetest \
-	./internal/testutil/carddavfixture \
-	./internal/testutil/clitest \
-	./internal/testutil/enrichmenttest \
-	./internal/testutil/gmailtest \
-	./internal/testutil/imaptest \
-	./internal/testutil/mediafixture \
-	./internal/testutil/packfixture \
-	./internal/testutil/storetest \
-	./internal/testutil/msginspect \
-	./internal/textimport \
-	./internal/textutil \
-	./internal/tiktokexport \
-	./internal/tui \
-	./internal/tui/actions \
-	./internal/tui/contactform \
-	./internal/tui/daemonsettings \
-	./internal/tui/directory \
-	./internal/tui/relationship \
-	./internal/tui/render \
-	./internal/tui/settings \
-	./internal/tui/tuitest \
-	./internal/twenty \
-	./internal/twilio \
-	./internal/update \
-	./internal/vcardmap \
-	./internal/vector/chunkmatch \
-	./internal/vector/embed \
-	./internal/vector/embeddingstatus \
-	./internal/vector/hybrid \
-	./internal/vector/internal/vectortest \
-	./internal/vector/personsearch \
-	./internal/vector/pgvector \
-	./internal/vector/sqlitevec \
-	./internal/vector/visual \
-	./internal/weechat \
-	./internal/whatsapp \
-	./internal/xarchive \
-	./pkg/archive \
-	./pkg/mcp \
-	./scripts \
-	./scripts/contextual-retrieval-eval \
-	./scripts/meeting-fixture \
-	./scripts/smoke-fixture
 
 OPENAPI_ARTIFACTS := api/openapi.yaml pkg/client/openapi.yaml pkg/client/generated
 WEB_INSTALL_STAMP := web/node_modules/.msgvault-install-stamp
@@ -341,7 +115,7 @@ export GOLANGCI_LINT_CACHE
 # serialize one another while duplicate runners in one worktree can wait.
 GOLANGCI_LINT_TMP ?= $(GOLANGCI_LINT_CACHE)/tmp
 
-.PHONY: build build-release homebrew install clean test test-unsharded test-shards test-v test-pg test-pg-shipped test-pg-shipped-unsharded test-pg-packages test-pg-both pg-shipped-only-check require-test-db fmt lint-tools custom-gcl lint lint-ci lint-ci-golangci vuln-tools vulncheck tidy openapi api-generate openapi-check api-check web-install web-generate web-check web-test web-browser-install web-test-browser web-e2e web-build web-embed web-assets-check smoke-web-release shootout run-shootout install-hooks bench vcard-registry-check vcard-registry-update docs-install docs-build docs-serve docs-check docs-fixture-test docs-fixture-check docs-fixture-smoke docs-web-screenshots docs-screenshots docs-assets-branch docs-generated-assets-branch help
+.PHONY: build build-release homebrew install clean test test-unsharded test-shards test-v test-pg test-pg-shipped test-pg-shipped-unsharded test-pg-packages test-pg-both store-imports-check pg-shipped-only-check require-test-db fmt lint-tools custom-gcl lint lint-ci lint-ci-golangci vuln-tools vulncheck tidy openapi api-generate openapi-check api-check web-install web-generate web-check web-test web-browser-install web-test-browser web-e2e web-build web-embed web-assets-check smoke-web-release shootout run-shootout install-hooks bench vcard-registry-check vcard-registry-update docs-install docs-build docs-serve docs-check docs-fixture-test docs-fixture-check docs-fixture-smoke docs-web-screenshots docs-screenshots docs-assets-branch docs-generated-assets-branch help
 
 .PHONY: agent-guide agent-guide-check
 
@@ -532,8 +306,9 @@ test-pg-packages: require-test-db
 # Both PostgreSQL lanes' coverage in one pass.
 #
 # test-pg and test-pg-shipped differ only in the pgvector build tag, and that
-# tag changes the test binary of just the packages in PG_SHIPPED_ONLY_PKGS. For
-# every other package the two lanes compile a byte-identical test binary and run
+# tag changes the test binary of just the packages that
+# scripts/pg-shipped-only-packages.sh derives. For every other package the two
+# lanes compile a byte-identical test binary and run
 # it against the same server with the same environment, so running both in full
 # repeats roughly 1000s of work per round. This target runs test-pg in full and
 # then only the packages the tag actually changes.
@@ -541,49 +316,21 @@ test-pg-packages: require-test-db
 # Use this instead of running the two lanes back to back. Do NOT run
 # test-pg-shipped's narrow half on its own and call PostgreSQL covered — the
 # equivalence argument depends on the full pgvector lane having run on the same
-# tree. pg-shipped-only-check re-derives the package set and fails if it drifts.
-test-pg-both: require-test-db pg-shipped-only-check
-	go test -timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(PG_TEST_TAGS)" ./...
-	go test -timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)" $(PG_SHIPPED_ONLY_PKGS)
+# tree.
+test-pg-both: require-test-db
+	@packages=$$(scripts/pg-shipped-only-packages.sh "$(BUILD_TAGS)" "$(PG_TEST_TAGS)") || exit 1; \
+	set -ex; \
+	go test -timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(PG_TEST_TAGS)" ./...; \
+	go test -timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)" $$packages
 
-# Fail if the set of packages whose test binary changes when the pgvector tag is
-# dropped no longer matches PG_SHIPPED_ONLY_PKGS. This is the assumption
-# test-pg-both rests on, so it is checked rather than trusted: a new
-# pgvector-gated file, or a new import of a package that has one, would
-# otherwise silently stop being covered in the shipped-build configuration.
-#
-# Two steps, because a package's own source list is not enough. The first finds
-# the packages the tag changes directly. The second walks the test dependency
-# graph and adds every package that links one of them, since its test binary
-# differs even though its own files do not.
-pg-shipped-only-check:
-	@set -e; \
-	module="$$(go list -m)"; \
-	tmp="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	fmt='{{.ImportPath}}|{{.GoFiles}}|{{.TestGoFiles}}|{{.XTestGoFiles}}|{{.CgoFiles}}'; \
-	go list -deps -test -tags "$(BUILD_TAGS)" -f "$$fmt" ./... | sort > "$$tmp/shipped"; \
-	go list -deps -test -tags "$(PG_TEST_TAGS)" -f "$$fmt" ./... | sort > "$$tmp/pgvector"; \
-	diff "$$tmp/shipped" "$$tmp/pgvector" \
-		| sed -n 's/^[<>] \([^|]*\)|.*/\1/p' \
-		| sed 's/ \[.*//; s/\.test$$//' \
-		| sort -u > "$$tmp/sensitive"; \
-	go list -test -tags "$(BUILD_TAGS)" -f '{{.ImportPath}}|{{join .Deps " "}}' ./... > "$$tmp/deps"; \
-	awk -v mod="$$module" -F'|' 'NR==FNR { sensitive[$$0]=1; next } { \
-		name = $$1; \
-		sub(/ \[.*/, "", name); sub(/\.test$$/, "", name); sub(/_test$$/, "", name); \
-		if (index(name, mod) != 1) next; \
-		hit = (name in sensitive); \
-		if (!hit) { n = split($$2, d, " "); for (i = 1; i <= n && !hit; i++) if (d[i] in sensitive) hit = 1 } \
-		if (hit) print name \
-	}' "$$tmp/sensitive" "$$tmp/deps" \
-		| sed "s|^$$module/|./|; s|^$$module$$|.|" \
-		| sort -u > "$$tmp/actual"; \
-	printf '%s\n' $(PG_SHIPPED_ONLY_PKGS) | sort -u > "$$tmp/expected"; \
-	if ! diff -u "$$tmp/expected" "$$tmp/actual"; then \
-		echo "PG_SHIPPED_ONLY_PKGS is stale ('-' expected, '+' actual). Update it in the Makefile; test-pg-both's coverage argument depends on it." >&2; \
-		exit 1; \
-	fi
+# Fail if internal/store links a storage package that was split out of it.
+store-imports-check:
+	@scripts/store-imports-check.sh "$(BUILD_TAGS)"
+
+# Pull requests run main's workflow, which calls this name until the change that
+# derives the packages is on main. Remove it once no workflow calls it.
+pg-shipped-only-check: store-imports-check
+	@scripts/pg-shipped-only-packages.sh "$(BUILD_TAGS)" "$(PG_TEST_TAGS)" > /dev/null
 
 require-test-db:
 	@if [ -z "$$MSGVAULT_TEST_DB" ]; then \

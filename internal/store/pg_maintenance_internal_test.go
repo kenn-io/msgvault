@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 // skipUnlessPostgresInternal skips the calling internal (package store) test
@@ -534,19 +535,19 @@ func TestRepackMetadataMaintenanceLiftsStatementTimeout(t *testing.T) {
 	require.Error(err, "negative control must hit the session timeout")
 	assert.True(is57014(err), "expected SQLSTATE 57014 from negative control, got %v", err)
 
-	pruned, err := st.PruneUnreferencedPackIndex(ctx)
+	pruned, err := packcatalog.New(st).PruneUnreferenced(ctx)
 	require.NoError(err, "slow prune must run with maintenance timeout disabled")
 	assert.Equal(int64(1), pruned)
-	usage, err := st.ListPackUsage(ctx)
+	usage, err := packcatalog.New(st).ListPackUsage(ctx)
 	require.NoError(err, "usage accounting shares the context-aware maintenance path")
 	require.Len(usage, 1)
 	assert.Zero(usage[0].LiveEntries)
 	assert.Zero(usage[0].MaxLiveStoredLen)
 	assert.Zero(usage[0].MaxLiveRawLen)
-	entries, err := st.ListReferencedPackEntries(ctx, packID)
+	entries, err := packcatalog.New(st).ListReferencedPackEntries(ctx, packID)
 	require.NoError(err, "referenced enumeration shares the maintenance path")
 	assert.Empty(entries)
-	deleted, err := st.DeleteEmptyPackRecord(ctx, packID)
+	deleted, err := packcatalog.New(st).DeleteEmptyPackRecord(ctx, packID)
 	require.NoError(err, "slow cleanup must run with maintenance timeout disabled")
 	assert.True(deleted)
 }

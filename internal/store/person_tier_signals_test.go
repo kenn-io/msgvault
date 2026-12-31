@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -110,7 +111,7 @@ func tierReadiness(t *testing.T, f *storetest.Fixture) store.PersonTierReadiness
 func projectTierSignals(t *testing.T, f *storetest.Fixture, zone string, maxDirect int) {
 	t.Helper()
 	require := require.New(t)
-	p, err := activity.NewProjector(f.Store, activity.Options{Timezone: zone, BatchSize: 500, MaxDirectCounterparts: maxDirect})
+	p, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: zone, BatchSize: 500, MaxDirectCounterparts: maxDirect})
 	require.NoError(err)
 	_, err = p.RunOnce(t.Context())
 	require.NoError(err)

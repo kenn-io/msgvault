@@ -20,6 +20,15 @@ func (a *storeAPIAdapter) EmbeddingsBuildRunning() bool {
 }
 
 func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLIRunRequest, emit func(stream, data string) error) error {
+	// HTTP starts before the first policy pass. Persisted tiers can still
+	// admit text excluded by the current configuration until it succeeds.
+	if a.policyReady != nil {
+		select {
+		case <-a.policyReady:
+		default:
+			return errors.New("conversation policy is still initializing, retry the embedding build when ready")
+		}
+	}
 	if !a.embeddingsBuildRunning.CompareAndSwap(false, true) {
 		return errors.New("embeddings build is already running")
 	}

@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
@@ -59,12 +60,12 @@ func commitmentParties(m store.CommitmentMessage) (direction string, other store
 	}
 	w := walker{email: m.ConversationType == "email_thread"}
 	switch m.Direction {
-	case store.DirectionInbound:
+	case activityrecord.DirectionInbound:
 		direction, other, ok = OwedTo, m.Sender, w.addressedToOwner(m.LoopMessage)
-	case store.DirectionOutbound:
+	case activityrecord.DirectionOutbound:
 		direction = OwedBy
 		other, ok = w.awaitedParticipant(m.LoopMessage)
-	case store.DirectionObserved:
+	case activityrecord.DirectionObserved:
 		return "", store.LoopParticipant{}, false
 	}
 	ok = ok && !other.IsOwner && participantIdentity(other) != (loopParticipantIdentity{})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 
@@ -47,12 +48,12 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 			if opts.GoogleAccount == "" {
 				return errors.New("--google-account is required")
 			}
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				// Sign in here, where the browser is, before proxying. Other
 				// numbers go to the daemon first, which refuses them unless
 				// already archived and then signs in itself.
 				if !opts.SkipAuthForTest && !IsRemoteMode(state) && textimport.IsE164(opts.OwnerPhone) {
-					if err := ensureSynctechSMSDriveToken(cmd.Context(), opts.GoogleAccount, opts.OAuthApp); err != nil {
+					if err := ensureSynctechSMSDriveToken(cmd.Context(), cmd.OutOrStdout(), opts.GoogleAccount, opts.OAuthApp); err != nil {
 						return err
 					}
 				}
@@ -66,7 +67,7 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 			// cancelled browser flow does not leave a half-configured
 			// source in the config that blocks a retry.
 			if !opts.SkipAuthForTest {
-				if err := ensureSynctechSMSDriveToken(cmd.Context(), opts.GoogleAccount, opts.OAuthApp); err != nil {
+				if err := ensureSynctechSMSDriveToken(cmd.Context(), cmd.OutOrStdout(), opts.GoogleAccount, opts.OAuthApp); err != nil {
 					return err
 				}
 			}
@@ -177,7 +178,7 @@ func newSynctechSMSDriveClient(ctx context.Context, src config.SynctechSMSSource
 	return synctechsms.NewGoogleDriveClient(service), nil
 }
 
-func ensureSynctechSMSDriveToken(ctx context.Context, googleAccount, oauthApp string) error {
+func ensureSynctechSMSDriveToken(ctx context.Context, out io.Writer, googleAccount, oauthApp string) error {
 	state := invocationFromContext(ctx)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -198,7 +199,7 @@ func ensureSynctechSMSDriveToken(ctx context.Context, googleAccount, oauthApp st
 	if info.Exists {
 		return nil
 	}
-	return mgr.Authorize(ctx, googleAccount)
+	return mgr.WithAuthorizationOutput(out).Authorize(ctx, googleAccount)
 }
 
 func newSynctechSMSDriveOAuthManager(ctx context.Context, cfg *config.Config, logger *slog.Logger, clientSecrets config.OAuthApp) (*oauth.Manager, error) {

@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -358,10 +359,10 @@ func TestConversationPolicyFirstFullOverrideReplaysExcludedActivity(t *testing.T
 	requirements.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "new-room", conversationpolicy.Full))
 	// The tier change marks the room; the projection worker expands the
 	// marker into its messages outside the policy lock.
-	expanded, err := st.ExpandActivityConversationQueueContext(ctx, func() error { return nil })
+	expanded, err := activityrepo.New(st).ExpandActivityConversationQueueContext(ctx, func() error { return nil })
 	requirements.NoError(err)
 	requirements.True(expanded)
-	queued, err := st.ListActivityProjectionQueueContext(ctx, 10)
+	queued, err := activityrepo.New(st).ListActivityProjectionQueueContext(ctx, 10)
 	requirements.NoError(err)
 	ids := make([]int64, 0, len(queued))
 	for _, item := range queued {

@@ -11,24 +11,26 @@ import (
 	"go.kenn.io/msgvault/internal/filenamediscovery"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func BenchmarkAttachmentProcessingBacklog(b *testing.B) {
 	st, _, _ := seedDocumentSearchBenchStore(b, 1000)
+	repo := docbank.New(st)
 	ctx := b.Context()
 	for i := 1; i <= 50; i++ {
 		hash := fmt.Sprintf("%064x", i)
-		row := store.DocbankAttachmentProcessing{ContentHash: hash, Fingerprint: "fp", Outcome: "extracted", JobID: hash}
+		row := docbank.DocbankAttachmentProcessing{ContentHash: hash, Fingerprint: "fp", Outcome: "extracted", JobID: hash}
 		var due time.Time
 		if i <= 25 {
 			row.Outcome = "requested"
 			due = time.Now().Add(-time.Minute)
 		}
-		require.NoError(b, st.RecordDocbankAttachmentProcessing(ctx, "attachments", row, due))
+		require.NoError(b, repo.RecordDocbankAttachmentProcessing(ctx, "attachments", row, due))
 	}
 	for b.Loop() {
-		files, err := st.DocbankAttachmentsToProcess(ctx, "attachments", "fp", 20)
+		files, err := repo.DocbankAttachmentsToProcess(ctx, "attachments", "fp", 20)
 		require.NoError(b, err)
 		require.Len(b, files, 20)
 	}
