@@ -16,15 +16,30 @@ case "$(docker info --format '{{.SecurityOptions}}')" in
 *name=rootless*) container_user=0:0 ;;
 esac
 
+# The containers write into $generated, and later steps write below it from the
+# host. Stop at a link, which could send those writes to another directory.
+require_no_links() {
+    local link
+    link="$(find "$generated" -type l -print -quit)"
+    if [[ -n "$link" ]]; then
+        printf 'Generated assets contain a symbolic link: %s\n' "$link" >&2
+        exit 1
+    fi
+}
+
 rm -rf "$generated"
 bash "$script_dir/generate-all.sh"
+require_no_links
 
 echo "==> Rendering concept diagrams..."
 docker build -t msgvault-diagrams "$docs_root/diagrams"
+mkdir -p "$generated/concepts"
 docker run --rm --user "$container_user" -e HOME=/tmp \
     -e CHROME=/usr/bin/chromium -e CHROME_ARGS=--no-sandbox \
-    -v "$docs_root:/docs" -w /docs/diagrams \
+    -v "$docs_root/diagrams:/docs/diagrams:ro" \
+    -v "$generated/concepts:/docs/assets/generated/concepts" -w /docs/diagrams \
     msgvault-diagrams bash build.sh
+require_no_links
 
 echo "==> Capturing Web UI screenshots..."
 # The capture builds the web client and daemon, which rewrites generated

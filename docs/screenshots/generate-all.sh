@@ -54,11 +54,13 @@ UV_IMAGE="ghcr.io/astral-sh/uv:0.9.5-python3.12-trixie-slim"
 # --- Step 1: Generate demo data ---
 if [[ "$SKIP_DATA" == false ]]; then
     echo "==> Generating demo data..."
+    # Docker needs this mount point to exist inside the read-only script folder.
+    mkdir -p "$DEMO_DATA_DIR"
     docker run --rm --user "$DOCKER_USER" \
         -e HOME=/tmp -e UV_CACHE_DIR=/tmp/uv-cache \
         -e MSGVAULT_REPO=/repo \
         -v "$REPO:/repo:ro" \
-        -v "$SCRIPT_DIR:/work" -w /work \
+        -v "$SCRIPT_DIR:/work:ro" -v "$DEMO_DATA_DIR:/work/demo-data" -w /work \
         "$UV_IMAGE" uv run generate_demo_data.py
     echo ""
 fi
@@ -88,7 +90,7 @@ mkdir -p "$OUTPUT_DIR"
 echo "==> Generating SVG screenshots..."
 # No network: the TUI's update check would otherwise put a release banner in every image.
 docker run --rm --network none --user "$DOCKER_USER" -e HOME=/tmp \
-    -v "$SCRIPT_DIR:/tapes" \
+    -v "$SCRIPT_DIR:/tapes:ro" \
     -v "$DEMO_DATA_DIR:/data" \
     -v "$OUTPUT_DIR:/output" \
     -e "MSGVAULT_HOME=/data" \
