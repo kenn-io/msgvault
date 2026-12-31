@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -965,7 +965,7 @@ func (s *Server) buildSettingsResponse(
 	}
 	if len(providers) > 0 {
 		if reader, ok := s.store.(interface {
-			PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]store.PersonEnrichmentProviderState, error)
+			PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]enrichment.PersonEnrichmentProviderState, error)
 		}); ok {
 			states, err := reader.PersonEnrichmentProviderStatesContext(ctx, cfg.People.Enrichment)
 			if err != nil {

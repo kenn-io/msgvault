@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/assert"
@@ -110,7 +110,7 @@ func TestTokenManagerSaveUsesSecureNamedFile(t *testing.T) {
 	manager := NewTokenManager(dir)
 	record := newTestTokenRecord(testBotID1, "archive-bot", "secret.discord.token", "work")
 
-	requireCredentialSuccess(t, manager.Save(record))
+	requireCredentialSuccess(t, manager.Save(t.Context(), record))
 	path := filepath.Join(dir, "discord_"+testBotID1+".json")
 	assert.Equal(path, manager.TokenPath(testBotID1))
 
@@ -136,8 +136,8 @@ func TestTokenManagerResolveNamedBinding(t *testing.T) {
 	manager := NewTokenManager(t.TempDir())
 	work := newTestTokenRecord(testBotID1, "work-bot", "token-one", "work")
 	personal := newTestTokenRecord(testBotID2, "personal-bot", "token-two", "personal")
-	requireCredentialSuccess(t, manager.Save(work))
-	requireCredentialSuccess(t, manager.Save(personal))
+	requireCredentialSuccess(t, manager.Save(t.Context(), work))
+	requireCredentialSuccess(t, manager.Save(t.Context(), personal))
 
 	got, err := manager.Resolve("personal")
 	requireCredentialSuccess(t, err)
@@ -151,7 +151,7 @@ func TestTokenManagerResolveNamedBinding(t *testing.T) {
 func TestTokenManagerResolveSoleTokenWithoutBinding(t *testing.T) {
 	manager := NewTokenManager(t.TempDir())
 	want := newTestTokenRecord(testBotID1, "archive-bot", "token-one", "")
-	requireCredentialSuccess(t, manager.Save(want))
+	requireCredentialSuccess(t, manager.Save(t.Context(), want))
 
 	got, err := manager.Resolve("")
 	requireCredentialSuccess(t, err)
@@ -162,9 +162,9 @@ func TestTokenManagerPromotesUnnamedToken(t *testing.T) {
 	assert := assert.New(t)
 	manager := NewTokenManager(t.TempDir())
 	unnamed := newTestTokenRecord(testBotID1, "archive-bot", "token-one", "")
-	requireCredentialSuccess(t, manager.Save(unnamed))
+	requireCredentialSuccess(t, manager.Save(t.Context(), unnamed))
 
-	promoted, err := manager.Promote(testBotID1, "work")
+	promoted, err := manager.Promote(t.Context(), testBotID1, "work")
 	requireCredentialSuccess(t, err)
 	assert.Equal("work", promoted.Binding)
 	assert.Equal(sha256.Sum256([]byte(unnamed.AccessToken())), sha256.Sum256([]byte(promoted.AccessToken())))
@@ -174,13 +174,13 @@ func TestTokenManagerPromotesUnnamedToken(t *testing.T) {
 	assertTokenRecord(t, promoted, got)
 
 	second := newTestTokenRecord(testBotID2, "second-bot", "token-two", "personal")
-	requireCredentialSuccess(t, manager.Save(second))
+	requireCredentialSuccess(t, manager.Save(t.Context(), second))
 }
 
 func TestTokenManagerResolveUnnamedRejectsAmbiguity(t *testing.T) {
 	manager := NewTokenManager(t.TempDir())
-	requireCredentialSuccess(t, manager.Save(newTestTokenRecord(testBotID1, "work-bot", "token-one", "work")))
-	requireCredentialSuccess(t, manager.Save(newTestTokenRecord(testBotID2, "personal-bot", "token-two", "personal")))
+	requireCredentialSuccess(t, manager.Save(t.Context(), newTestTokenRecord(testBotID1, "work-bot", "token-one", "work")))
+	requireCredentialSuccess(t, manager.Save(t.Context(), newTestTokenRecord(testBotID2, "personal-bot", "token-two", "personal")))
 
 	_, err := manager.Resolve("")
 	requireCredentialFailure(t, err)
@@ -192,9 +192,9 @@ func TestTokenManagerResolveUnnamedRejectsAmbiguity(t *testing.T) {
 func TestTokenManagerRejectsDuplicateBinding(t *testing.T) {
 	assert := assert.New(t)
 	manager := NewTokenManager(t.TempDir())
-	requireCredentialSuccess(t, manager.Save(newTestTokenRecord(testBotID1, "first-bot", "token-one", "work")))
+	requireCredentialSuccess(t, manager.Save(t.Context(), newTestTokenRecord(testBotID1, "first-bot", "token-one", "work")))
 
-	err := manager.Save(newTestTokenRecord(testBotID2, "second-bot", "token-two", "work"))
+	err := manager.Save(t.Context(), newTestTokenRecord(testBotID2, "second-bot", "token-two", "work"))
 	requireCredentialFailure(t, err)
 	requireCredentialErrorIs(t, err, ErrDuplicateBinding)
 	assertNoCredentialLeak(t, err.Error(), "token-one")
@@ -215,9 +215,9 @@ func TestTokenManagerRejectsSecondBotWhileDefaultIsUnnamed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			manager := NewTokenManager(t.TempDir())
-			requireCredentialSuccess(t, manager.Save(newTestTokenRecord(testBotID1, "first-bot", "token-one", "")))
+			requireCredentialSuccess(t, manager.Save(t.Context(), newTestTokenRecord(testBotID1, "first-bot", "token-one", "")))
 
-			err := manager.Save(newTestTokenRecord(testBotID2, "second-bot", "token-two", tt.binding))
+			err := manager.Save(t.Context(), newTestTokenRecord(testBotID2, "second-bot", "token-two", tt.binding))
 			requireCredentialFailure(t, err)
 			requireCredentialErrorIs(t, err, ErrAmbiguousBinding)
 		})
@@ -237,35 +237,36 @@ func TestTokenManagerConcurrentSavePreservesBindingInvariants(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			const workers = 32
 			dir := t.TempDir()
-			start := make(chan struct{})
+			var saves sync.WaitGroup
+			t.Cleanup(saves.Wait)
+			lock := flock.New(filepath.Join(dir, ".discord-token.lock"), flock.SetPermissions(0600))
+			require.NoError(t, lock.Lock())
+			t.Cleanup(func() { require.NoError(t, lock.Unlock()) })
+			waiting := make(chan struct{}, workers)
 			results := make(chan error, workers)
-			var ready sync.WaitGroup
-			var done sync.WaitGroup
-			ready.Add(workers)
-			done.Add(workers)
-
 			for i := range workers {
-				go func() {
-					defer done.Done()
+				saves.Go(func() {
 					manager := NewTokenManager(dir)
 					record := newTestTokenRecord(
 						strconv.FormatUint(333456789012345678+uint64(i), 10),
 						"concurrent-bot", "concurrent-secret-"+strconv.Itoa(i), tt.binding,
 					)
-					ready.Done()
-					<-start
-					results <- manager.Save(record)
-				}()
+					notify := sync.OnceFunc(func() { waiting <- struct{}{} })
+					results <- manager.Save(onLockWait{t.Context(), notify}, record)
+				})
 			}
-
-			ready.Wait()
-			close(start)
-			done.Wait()
-			close(results)
+			for range workers {
+				select {
+				case <-waiting:
+				case err := <-results:
+					require.FailNow(t, "save returned before waiting for the lock", "%v", err)
+				}
+			}
+			require.NoError(t, lock.Unlock())
 
 			successes := 0
-			for err := range results {
-				if err == nil {
+			for range workers {
+				if <-results == nil {
 					successes++
 				}
 			}
@@ -288,7 +289,7 @@ func TestTokenManagerListValidatesStoredRecords(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	manager := NewTokenManager(t.TempDir())
-	requireCredentialSuccess(t, manager.Save(newTestTokenRecord(testBotID1, "archive-bot", "token-one", "work")))
+	requireCredentialSuccess(t, manager.Save(t.Context(), newTestTokenRecord(testBotID1, "archive-bot", "token-one", "work")))
 
 	badPath := manager.TokenPath(testBotID2)
 	require.NoError(os.WriteFile(badPath, []byte(`{"bot_user_id":"not-the-filename","bot_username":"bad","access_token":"do-not-leak"}`), 0600))
@@ -315,7 +316,7 @@ func TestTokenManagerValidatesRecordsBeforeWriting(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			manager := NewTokenManager(t.TempDir())
-			err := manager.Save(tt.record)
+			err := manager.Save(t.Context(), tt.record)
 			requireCredentialFailure(t, err)
 			if errors.Is(err, ErrDuplicateBinding) {
 				require.FailNow(t, "validation error unexpectedly reported a duplicate binding")
@@ -333,17 +334,17 @@ func TestTokenManagerDeleteRemovesOnlyValidatedBotCredential(t *testing.T) {
 	manager := NewTokenManager(t.TempDir())
 	first := newTestTokenRecord(testBotID1, "first-bot", "token-one", "work")
 	second := newTestTokenRecord(testBotID2, "second-bot", "token-two", "personal")
-	requireCredentialSuccess(t, manager.Save(first))
-	requireCredentialSuccess(t, manager.Save(second))
+	requireCredentialSuccess(t, manager.Save(t.Context(), first))
+	requireCredentialSuccess(t, manager.Save(t.Context(), second))
 
-	require.NoError(manager.Delete(first.BotUserID))
+	require.NoError(manager.Delete(t.Context(), first.BotUserID))
 	_, err := os.Stat(manager.TokenPath(first.BotUserID))
 	assert.True(os.IsNotExist(err))
 	got, err := manager.Resolve(second.Binding)
 	require.NoError(err)
 	assertTokenRecord(t, second, got)
 
-	err = manager.Delete("../escape")
+	err = manager.Delete(t.Context(), "../escape")
 	require.Error(err)
 	_, statErr := os.Stat(manager.TokenPath(second.BotUserID))
 	assert.NoError(statErr, "invalid deletion must preserve other credentials")
@@ -352,39 +353,37 @@ func TestTokenManagerDeleteRemovesOnlyValidatedBotCredential(t *testing.T) {
 func TestTokenManagerDeleteMissingCredentialRootIsIdempotent(t *testing.T) {
 	manager := NewTokenManager(filepath.Join(t.TempDir(), "missing", "tokens"))
 
-	require.NoError(t, manager.Delete(testBotID1))
+	require.NoError(t, manager.Delete(t.Context(), testBotID1))
 }
 
 func TestTokenManagerDeleteUsesCredentialStoreLock(t *testing.T) {
 	require := require.New(t)
 	dir := t.TempDir()
 	manager := NewTokenManager(dir)
-	requireCredentialSuccess(t, manager.Save(newTestTokenRecord(testBotID1, "archive-bot", "token-one", "")))
+	requireCredentialSuccess(t, manager.Save(t.Context(), newTestTokenRecord(testBotID1, "archive-bot", "token-one", "")))
 
 	lock := flock.New(filepath.Join(dir, ".discord-token.lock"), flock.SetPermissions(0600))
 	require.NoError(lock.Lock())
-	done := make(chan error, 1)
-	go func() { done <- manager.Delete(testBotID1) }()
-
-	select {
-	case err := <-done:
-		require.FailNow("credential deletion bypassed store lock", "error: %v", err)
-	case <-time.After(50 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the held store lock keeps deletion waiting
-	}
-	require.NoError(lock.Unlock())
-	require.NoError(<-done)
+	t.Cleanup(func() { require.NoError(lock.Unlock()) })
+	waited := false
+	ctx := onLockWait{t.Context(), sync.OnceFunc(func() {
+		waited = true
+		require.NoError(lock.Unlock())
+	})}
+	require.NoError(manager.Delete(ctx, testBotID1))
+	require.True(waited, "credential deletion bypassed store lock")
 }
 
 func TestTokenManagerDeleteRejectsSymlinkedTokenRoot(t *testing.T) {
 	realDir := t.TempDir()
 	realManager := NewTokenManager(realDir)
-	requireCredentialSuccess(t, realManager.Save(newTestTokenRecord(testBotID1, "archive-bot", "token-one", "")))
+	requireCredentialSuccess(t, realManager.Save(t.Context(), newTestTokenRecord(testBotID1, "archive-bot", "token-one", "")))
 	link := filepath.Join(t.TempDir(), "tokens-link")
 	if err := os.Symlink(realDir, link); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 
-	err := NewTokenManager(link).Delete(testBotID1)
+	err := NewTokenManager(link).Delete(t.Context(), testBotID1)
 	require.Error(t, err)
 	_, statErr := os.Stat(realManager.TokenPath(testBotID1))
 	assert.NoError(t, statErr, "symlinked token root must preserve credential")
@@ -400,7 +399,7 @@ func TestTokenManagerDeleteRejectsSymlinkCredentialFile(t *testing.T) {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 
-	err := manager.Delete(testBotID1)
+	err := manager.Delete(t.Context(), testBotID1)
 	require.Error(err)
 	_, statErr := os.Lstat(manager.TokenPath(testBotID1))
 	require.NoError(statErr, "symlink credential entry must be preserved")
@@ -412,10 +411,10 @@ func TestTokenManagerDeletePreservesTargetWhenSiblingRecordIsMalformed(t *testin
 	require := require.New(t)
 	dir := t.TempDir()
 	manager := NewTokenManager(dir)
-	requireCredentialSuccess(t, manager.Save(newTestTokenRecord(testBotID1, "first-bot", "token-one", "work")))
+	requireCredentialSuccess(t, manager.Save(t.Context(), newTestTokenRecord(testBotID1, "first-bot", "token-one", "work")))
 	require.NoError(os.WriteFile(manager.TokenPath(testBotID2), []byte(`{"malformed":`), 0o600))
 
-	err := manager.Delete(testBotID1)
+	err := manager.Delete(t.Context(), testBotID1)
 	require.Error(err)
 	_, statErr := os.Stat(manager.TokenPath(testBotID1))
 	assert.NoError(t, statErr, "invalid sibling store entry must preserve target credential")
@@ -426,9 +425,50 @@ func TestTokenManagerDeleteRejectsNonDirectoryTokenRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "tokens")
 	require.NoError(os.WriteFile(root, []byte("not a directory"), 0o600))
 
-	err := NewTokenManager(root).Delete(testBotID1)
+	err := NewTokenManager(root).Delete(t.Context(), testBotID1)
 	require.Error(err)
 	data, readErr := os.ReadFile(root)
 	require.NoError(readErr)
 	assert.Equal(t, "not a directory", string(data))
+}
+
+// TryLockContext checks Done only after it fails to acquire the lock.
+type onLockWait struct {
+	context.Context
+
+	notify func()
+}
+
+func (c onLockWait) Done() <-chan struct{} {
+	c.notify()
+	return c.Context.Done()
+}
+
+func TestTokenManagerCanceledLockWait(t *testing.T) {
+	dir := t.TempDir()
+	manager := NewTokenManager(dir)
+	first := newTestTokenRecord(testBotID1, "archive-bot", "original", "work")
+	requireCredentialSuccess(t, manager.Save(t.Context(), first))
+	for _, name := range []string{".discord-token.lock", ".discord-lifecycle.lock"} {
+		lock := flock.New(filepath.Join(dir, name), flock.SetPermissions(0600))
+		require.NoError(t, lock.Lock())
+		t.Cleanup(func() { require.NoError(t, lock.Unlock()) })
+	}
+	for _, operation := range []func(context.Context) error{
+		func(ctx context.Context) error {
+			return manager.Save(ctx, newTestTokenRecord(testBotID1, "archive-bot", "replacement", "work"))
+		},
+		func(ctx context.Context) error { return manager.Delete(ctx, testBotID1) },
+		func(ctx context.Context) error {
+			return manager.WithLifecycleLock(ctx, func() error { require.FailNow(t, "lifecycle callback ran"); return nil })
+		},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		err := operation(onLockWait{ctx, cancel})
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		got, err := manager.Resolve(first.Binding)
+		require.NoError(t, err)
+		assertTokenRecord(t, first, got)
+	}
 }

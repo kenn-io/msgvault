@@ -447,11 +447,11 @@ func TestAgentSearchInputAndScopeMetadata(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("test", "reader@example.test")
 	requirements.NoError(err)
-	_, err = st.CreateCollection("Selected", "", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Selected", "", []int64{src.ID})
 	requirements.NoError(err)
-	_, err = st.CreateCollection("Empty", "", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Empty", "", []int64{src.ID})
 	requirements.NoError(err)
-	requirements.NoError(st.RemoveSourcesFromCollection("Empty", []int64{src.ID}))
+	requirements.NoError(st.RemoveSourcesFromCollectionContext(t.Context(), "Empty", []int64{src.ID}))
 	gate := NewSerialOperationGate()
 	release, ok := gate.BeginLabeledWorkContext(t.Context(), "owner sync")
 	requirements.True(ok)
@@ -1098,13 +1098,13 @@ func testAgentPackingSnapshot(t *testing.T) {
 				} else {
 					requirements.NoError(st.UpsertAttachment(t.Context(), id, "allowed.bin", "application/octet-stream", loose, hash, len(content)))
 				}
-				record := func(entry store.PackIndexEntry) store.PackRecord {
-					return store.PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
+				record := func(entry packcatalog.PackIndexEntry) packstore.PackRecord {
+					return packstore.PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
 				}
-				var old store.PackIndexEntry
+				var old packcatalog.PackIndexEntry
 				if strings.HasPrefix(transition, "repack") {
 					old = buildTestPack(t, cfg.AttachmentsDir(), content)
-					requirements.NoError(st.RecordPackedBlobs(t.Context(), record(old), []store.PackIndexEntry{old}))
+					requirements.NoError(packcatalog.New(st).RecordPackedBlobs(t.Context(), record(old), []packcatalog.PackIndexEntry{old}))
 					requirements.NoError(os.Remove(loose))
 				}
 				protected := newAgentReadGateStore(st)
@@ -1133,10 +1133,12 @@ func testAgentPackingSnapshot(t *testing.T) {
 					}
 					next := buildTestPack(t, cfg.AttachmentsDir(), content)
 					if old.PackID == "" {
-						requirements.NoError(st.RecordPackedBlobs(readCtx, record(next), []store.PackIndexEntry{next}))
+						requirements.NoError(packcatalog.New(st).RecordPackedBlobs(readCtx, record(next), []packcatalog.PackIndexEntry{next}))
 						requirements.NoError(os.Remove(loose))
 					} else {
-						requirements.NoError(st.CommitRepack(t.Context(), []string{old.PackID}, []store.PackRecord{record(next)}, []store.RepackMove{{OldPackID: old.PackID, NewEntry: next}}))
+						indexed, err := next.IndexEntry()
+						requirements.NoError(err)
+						requirements.NoError(packcatalog.New(st).CommitRepack(t.Context(), []string{old.PackID}, []packstore.PackRecord{record(next)}, []packstore.RepackMove{{OldPackID: old.PackID, NewEntry: indexed}}))
 						requirements.NoError(physical.RetirePack(old.PackID))
 						oldPath := filepath.Join(cfg.AttachmentsDir(), "packs", old.PackID[:2], old.PackID+packstore.PackExt)
 						assertions.NoFileExists(oldPath)

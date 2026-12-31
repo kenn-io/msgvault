@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -126,7 +127,7 @@ func TestWorkerOperationPassOwnsOneInvocationAcrossProviderBatches(t *testing.T)
 	recorder := testutil.NewTestStore(t)
 	w := NewWorker(WorkerDeps{
 		Backend: f.Backend, VectorsDB: f.VectorsDB, MainDB: f.MainDB,
-		Store: f.Store, Client: f.FakeClient, BatchSize: 2, Recorder: recorder,
+		Store: f.Store, Client: f.FakeClient, BatchSize: 2, Recorder: operationlog.New(recorder),
 	})
 	scope := operations.PassScope{
 		Key: "manual:message:provider-batches", Trigger: operations.TriggerManual,
@@ -228,7 +229,7 @@ func TestWorkerOperationPassRecordsBackstopAsFreshInvocation(t *testing.T) {
 	recorder := testutil.NewTestStore(t)
 	w := NewWorker(WorkerDeps{
 		Backend: f.Backend, VectorsDB: f.VectorsDB, MainDB: f.MainDB,
-		Store: f.Store, Client: f.FakeClient, BatchSize: 1, Recorder: recorder,
+		Store: f.Store, Client: f.FakeClient, BatchSize: 1, Recorder: operationlog.New(recorder),
 	})
 	started := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
 
@@ -256,7 +257,7 @@ func TestWorkerOperationPassRecordsCancellation(t *testing.T) {
 	recorder := testutil.NewTestStore(t)
 	w := NewWorker(WorkerDeps{
 		Backend: f.Backend, VectorsDB: f.VectorsDB, MainDB: f.MainDB,
-		Store: f.Store, Client: f.FakeClient, BatchSize: 1, Recorder: recorder,
+		Store: f.Store, Client: f.FakeClient, BatchSize: 1, Recorder: operationlog.New(recorder),
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	f.FakeClient.preReturn = cancel
@@ -282,7 +283,7 @@ func TestWorkerOperationPassDoesNotCountRecoveredRetryAsFinalFailure(t *testing.
 	recorder := testutil.NewTestStore(t)
 	w := NewWorker(WorkerDeps{
 		Backend: f.Backend, VectorsDB: f.VectorsDB, MainDB: f.MainDB,
-		Store: f.Store, Client: f.FakeClient, BatchSize: 3, Recorder: recorder,
+		Store: f.Store, Client: f.FakeClient, BatchSize: 3, Recorder: operationlog.New(recorder),
 	})
 
 	_, err := w.RunOnce(t.Context(), f.BuildingGen, operations.PassScope{
@@ -300,7 +301,7 @@ func TestWorkerOperationPassDoesNotCountRecoveredRetryAsFinalFailure(t *testing.
 
 func messageEmbeddingOperationRuns(t *testing.T, recorder *store.Store) []operations.Run {
 	t.Helper()
-	snapshot, err := recorder.ListRuns(t.Context(), operations.Query{
+	snapshot, err := operationlog.New(recorder).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindMessageEmbedding}, Limit: 100,
 	})
 	require.NoError(t, err)

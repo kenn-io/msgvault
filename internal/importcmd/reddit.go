@@ -16,7 +16,9 @@ type RedditOptions struct {
 
 // Reddit imports a Reddit account-data export.
 func (a Archive) Reddit(ctx context.Context, opts RedditOptions) error {
-	summary, err := reddit.Import(ctx, a.Store, reddit.ImportOptions{RootDir: a.path(opts.Dir), Me: opts.Me})
+	summary, err := runImport(ctx, a, func(ctx context.Context) (*reddit.ImportSummary, error) {
+		return reddit.Import(ctx, a.Store, reddit.ImportOptions{RootDir: a.path(opts.Dir), Me: opts.Me})
+	})
 	a.noteInterrupt(ctx, "Re-run the export directory to finish.")
 	for _, f := range summary.Files {
 		a.printf("%s: %d rows, %d added, %d already archived (original retained), %d malformed, %d missing IDs; %d unknown dates, %d unknown senders; %d missing media references\n", f.Filename, f.Rows, f.Added, f.Unchanged, f.Malformed, f.MissingIDs, f.UnknownDates, f.UnknownSenders, f.MissingMedia)

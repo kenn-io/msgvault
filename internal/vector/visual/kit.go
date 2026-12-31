@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
 	"go.kenn.io/msgvault/internal/vector"
+	"go.kenn.io/msgvault/internal/vector/internal/searchhttp"
 )
 
 // KitProvider sends visual inputs through Kit's embedding client.
@@ -39,7 +40,7 @@ func newKitProvider(api, endpoint, model string, dimension int, key string, clie
 	}
 	base := httpClient.Transport
 	if base == nil {
-		base = http.DefaultTransport
+		base = searchhttp.NewTransport()
 	}
 	// Kit retries inside EmbedInputs, so the room policy is checked before
 	// every upload, as the Voyage provider does.

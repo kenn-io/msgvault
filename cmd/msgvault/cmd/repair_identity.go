@@ -53,7 +53,7 @@ Examples:
 				only = strings.TrimSpace(args[0])
 			}
 			repaired, rerr := repaircmd.RepairIdentities(cmd.Context(), st, repairIdentityType, only, cmd.OutOrStdout())
-			cacheErr := refreshMaintenanceCache(cmd.Context())
+			cacheErr := refreshRequestCache(cmd.Context())
 			if rerr != nil {
 				return errors.Join(rerr, cacheErr)
 			}

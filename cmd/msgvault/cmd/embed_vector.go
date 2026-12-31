@@ -27,10 +27,6 @@ import (
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
 
-func runEmbed(cmd *cobra.Command) error {
-	return runEmbedWithOptions(cmd, managedEmbedOptions{fullRebuild: embedFullRebuild, yes: embedYes, backstop: embedBackstop, accounts: embedAccounts, collections: embedCollections})
-}
-
 func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
@@ -44,27 +40,12 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	ctx := cmd.Context()
 	out := cmd.OutOrStdout()
 	errOut := cmd.ErrOrStderr()
-	if opts.yield == nil {
-		release, err := acquireDirectSQLiteWriteLock(ctx, cfg, state)
-		if err != nil {
-			return err
-		}
-		defer release()
-	}
-
-	s, err := store.OpenContext(ctx, cfg.DatabaseDSN())
-	if err != nil {
-		return fmt.Errorf("open main db: %w", err)
-	}
-	defer func() { _ = s.Close() }()
-
-	// Older archives need the full upgrade to add embed_gen before vector access.
-	if err := s.InitSchemaUnlessCurrentContext(ctx); err != nil {
-		return fmt.Errorf("init schema: %w", err)
-	}
-
-	if err := initializeConversationPolicy(ctx, s, cfg, time.Now()); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
+	}
+	s := state.archive
+	if s == nil {
+		return errors.New("archive unavailable")
 	}
 	// Resolve the account dimension of the build scope before anything
 	// derives a fingerprint or coverage predicate from the config: the
@@ -89,6 +70,7 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 		}
 	}
 
+	var err error
 	cfg.Vector, err = resolveLocalVectorConfig(ctx, cfg.Vector)
 	if err != nil {
 		return err

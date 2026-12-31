@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -17,19 +16,31 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-var (
-	o365Headless             bool
-	o365TenantID             string
-	noDefaultIdentityAddO365 bool
-	o365Graph                bool
-	o365SignIn               string
-	o365OAuthApp             string
-)
+type addO365Options struct {
+	headless          bool
+	tenantID          string
+	noDefaultIdentity bool
+	graph             bool
+	signIn            string
+	oauthApp          string
+}
+
+func addO365OptionsFrom(cmd *cobra.Command) addO365Options {
+	flags := cmd.Flags()
+	return addO365Options{
+		oauthApp:          invocationStringFlag(flags, "oauth-app"),
+		tenantID:          invocationStringFlag(flags, "tenant"),
+		noDefaultIdentity: invocationBoolFlag(flags, "no-default-identity"),
+		headless:          invocationBoolFlag(flags, "headless"),
+		graph:             invocationBoolFlag(flags, "graph"),
+		signIn:            invocationStringFlag(flags, "sign-in"),
+	}
+}
 
 func newAddO365Cmd() *cobra.Command {
 	cmd := newAddO365LocalCmd()
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
+		if sourceRequestFrom(cmd) == nil {
 			email, err := preflightAddO365Authorize(cmd, args[0])
 			if err != nil {
 				return err
@@ -43,9 +54,10 @@ func newAddO365Cmd() *cobra.Command {
 }
 
 // preflightAddO365Authorize runs the Microsoft browser flow in this process
-// before proxying, so the daemon subprocess never opens a browser or waits
+// before proxying, so the daemon never opens a browser or waits
 // on human consent while holding the operation gate.
 func preflightAddO365Authorize(cmd *cobra.Command, email string) (string, error) {
+	opts := addO365OptionsFrom(cmd)
 	mailWrite, err := o365MailWrite(cmd)
 	if err != nil {
 		return "", err
@@ -67,7 +79,7 @@ func preflightAddO365Authorize(cmd *cobra.Command, email string) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("look up existing source: %w", err)
 	}
-	account, undetermined, err := selectO365AccountForCommand(cmd, accounts, email, o365Graph)
+	account, undetermined, err := selectO365AccountForCommand(cmd, accounts, email, opts.graph)
 	if err != nil {
 		return "", err
 	}
@@ -79,7 +91,7 @@ func preflightAddO365Authorize(cmd *cobra.Command, email string) (string, error)
 	exists := account != nil
 	if exists {
 		stored = sql.NullString{String: account.OAuthApp, Valid: account.OAuthApp != ""}
-		if o365Graph {
+		if opts.graph {
 			email = account.Identifier
 		} else {
 			parsed, err := imapclient.ParseIdentifier(account.Identifier)
@@ -89,7 +101,7 @@ func preflightAddO365Authorize(cmd *cobra.Command, email string) (string, error)
 			email = parsed.Username
 		}
 	}
-	binding := resolveAddAccountBinding(o365OAuthApp, explicit, stored, exists)
+	binding := resolveAddAccountBinding(opts.oauthApp, explicit, stored, exists)
 	app, dir, err := microsoftMailApp(cfg, binding.resolvedApp)
 	if err != nil {
 		return "", err
@@ -259,14 +271,14 @@ Examples:
 		Args: cobra.ExactArgs(1),
 		RunE: runAddO365Local,
 	}
-	cmd.Flags().StringVar(&o365OAuthApp, "oauth-app", "", "Microsoft OAuth app name")
-	cmd.Flags().StringVar(&o365TenantID, "tenant", "",
+	cmd.Flags().String("oauth-app", "", "Microsoft OAuth app name")
+	cmd.Flags().String("tenant", "",
 		"Azure AD tenant ID (default: \"common\" for multi-tenant)")
-	cmd.Flags().BoolVar(&noDefaultIdentityAddO365, "no-default-identity", false, savedDefaultIdentityHelp)
-	cmd.Flags().BoolVar(&o365Headless, "headless", false,
+	cmd.Flags().Bool("no-default-identity", false, savedDefaultIdentityHelp)
+	cmd.Flags().Bool("headless", false,
 		"Sign in with a device code instead of a local browser")
-	cmd.Flags().BoolVar(&o365Graph, "graph", false, "sync through the Microsoft Graph mail API instead of IMAP")
-	cmd.Flags().StringVar(&o365SignIn, "sign-in", "",
+	cmd.Flags().Bool("graph", false, "sync through the Microsoft Graph mail API instead of IMAP")
+	cmd.Flags().String("sign-in", "",
 		"Microsoft sign-in name and browser login hint when it differs from the mailbox address (IMAP only)")
 	cmd.MarkFlagsMutuallyExclusive("graph", "sign-in")
 	cmd.Flags().Bool("mail-write", false, "With --graph, authorize category editing and remote deletion")
@@ -281,6 +293,7 @@ func registerO365Flags(cmd *cobra.Command) {
 }
 
 func runAddO365Local(cmd *cobra.Command, args []string) error {
+	opts := addO365OptionsFrom(cmd)
 	mailWrite, err := o365MailWrite(cmd)
 	if err != nil {
 		return err
@@ -293,16 +306,16 @@ func runAddO365Local(cmd *cobra.Command, args []string) error {
 	logger := state.logger
 	email := args[0]
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+	s, cleanup, err := registrationStore(cmd.Context())
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 	typ := sourceTypeIMAP
-	if o365Graph {
+	if opts.graph {
 		typ = sourceTypeMSMail
 	}
-	existing, err := s.ListSources(typ)
+	existing, err := s.ListSourcesContext(cmd.Context(), typ)
 	if err != nil {
 		return fmt.Errorf("look up existing source: %w", err)
 	}
@@ -316,7 +329,7 @@ func runAddO365Local(cmd *cobra.Command, args []string) error {
 		}
 		accounts = append(accounts, account)
 	}
-	account, unknown, err := selectO365AccountForCommand(cmd, accounts, email, o365Graph)
+	account, unknown, err := selectO365AccountForCommand(cmd, accounts, email, opts.graph)
 	if err != nil {
 		return err
 	}
@@ -336,9 +349,9 @@ func runAddO365Local(cmd *cobra.Command, args []string) error {
 	if source != nil {
 		stored = source.OAuthApp
 	}
-	binding := resolveAddAccountBinding(o365OAuthApp, cmd.Flags().Changed("oauth-app"), stored, source != nil)
+	binding := resolveAddAccountBinding(opts.oauthApp, cmd.Flags().Changed("oauth-app"), stored, source != nil)
 	if source != nil {
-		if o365Graph {
+		if opts.graph {
 			email = source.Identifier
 		} else {
 			parsed, err := imapclient.ParseIdentifier(source.Identifier)
@@ -356,12 +369,12 @@ func runAddO365Local(cmd *cobra.Command, args []string) error {
 		return requireMicrosoftOAuthConfig(cfg)
 	}
 	if binding.bindingChanged {
-		fmt.Println("Switching OAuth app...")
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Switching OAuth app...")
 	}
-	if o365Graph {
+	if opts.graph {
 		return runAddO365GraphLocal(cmd, email, mailWrite, s, source, binding, app, dir)
 	}
-	msMgr := microsoft.NewManager(app.ClientID, o365AppTenant(app), app.EffectiveRedirectURI(), dir, logger)
+	msMgr := microsoft.NewManager(app.ClientID, opts.o365AppTenant(app), app.EffectiveRedirectURI(), dir, logger)
 
 	preflighted, err := oauthPreflighted(cmd)
 	if err != nil {
@@ -389,16 +402,16 @@ func runAddO365Local(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("store OAuth app: %w", err)
 	}
-	if err := updateSourceDisplayNameForRegistration(s, source.ID, email, state.logger); err != nil {
+	if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, email, state.logger); err != nil {
 		return fmt.Errorf("set display name: %w", err)
 	}
 
 	// Auto-default-identity must run BEFORE the legacy migration
 	// retry — see comment in account_identity.go.
-	if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, noDefaultIdentityAddO365); err != nil {
+	if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, opts.noDefaultIdentity); err != nil {
 		return err
 	}
-	if !noDefaultIdentityAddO365 {
+	if !opts.noDefaultIdentity {
 		identityops.ConfirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
@@ -408,30 +421,31 @@ func runAddO365Local(cmd *cobra.Command, args []string) error {
 	if err := printMailAccountResult(cmd, source.ID, identifier); err != nil {
 		return err
 	}
-	fmt.Printf("\nMicrosoft 365 account added successfully!\n")
-	fmt.Printf("  Email:      %s\n", email)
-	fmt.Printf("  Identifier: %s\n", identifier)
-	fmt.Println()
-	fmt.Println("You can now run:")
-	oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nMicrosoft 365 account added successfully!\n")
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Email:      %s\n", email)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n", identifier)
+	_, _ = fmt.Fprintln(cmd.OutOrStdout())
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
+	oauth.PrintHeadlessCommand(cmd.OutOrStdout(), oauth.HeadlessSyncArgs("sync-full", email)...)
 
 	return nil
 }
 
 func o365MailWrite(cmd *cobra.Command) (bool, error) {
+	opts := addO365OptionsFrom(cmd)
 	write, err := cmd.Flags().GetBool("mail-write")
 	if err != nil {
 		return false, fmt.Errorf("read --mail-write flag: %w", err)
 	}
-	if write && !o365Graph {
+	if write && !opts.graph {
 		return false, errors.New("--mail-write requires --graph")
 	}
 	return write, nil
 }
 
-func o365AppTenant(app config.MicrosoftConfig) string {
-	if o365TenantID != "" {
-		return o365TenantID
+func (opts addO365Options) o365AppTenant(app config.MicrosoftConfig) string {
+	if opts.tenantID != "" {
+		return opts.tenantID
 	}
 	return app.EffectiveTenantID()
 }
@@ -439,33 +453,34 @@ func o365AppTenant(app config.MicrosoftConfig) string {
 // authorizeO365 runs the Microsoft sign-in for the account kind: Graph mail
 // with --graph, IMAP otherwise.
 func authorizeO365(cmd *cobra.Command, email string, mailWrite bool, app config.MicrosoftConfig, dir string) error {
+	opts := addO365OptionsFrom(cmd)
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
 	logger := state.logger
-	tenant := o365AppTenant(app)
+	tenant := opts.o365AppTenant(app)
 	redirect := app.EffectiveRedirectURI()
-	fmt.Printf("Authorizing %s with Microsoft...\n", email)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Authorizing %s with Microsoft...\n", email)
 	var err error
-	if o365Graph {
+	if opts.graph {
 		mgr := microsoft.NewGraphMailManager(app.ClientID, tenant, redirect, dir, logger)
 		if mailWrite {
 			mgr = microsoft.NewGraphMailWriteManager(app.ClientID, tenant, redirect, dir, logger)
 		}
-		if o365Headless {
+		if opts.headless {
 			mgr.UseDeviceCode()
 		}
-		err = mgr.Authorize(cmd.Context(), email)
+		err = mgr.AuthorizeWithOutput(cmd.Context(), email, cmd.OutOrStdout(), cmd.ErrOrStderr())
 	} else {
 		mgr := microsoft.NewManager(app.ClientID, tenant, redirect, dir, logger)
-		if o365Headless {
+		if opts.headless {
 			mgr.UseDeviceCode()
 		}
-		if o365SignIn != "" {
-			mgr.UseSignInName(o365SignIn)
+		if opts.signIn != "" {
+			mgr.UseSignInName(opts.signIn)
 		}
-		err = mgr.Authorize(cmd.Context(), email)
+		err = mgr.AuthorizeWithOutput(cmd.Context(), email, cmd.OutOrStdout(), cmd.ErrOrStderr())
 	}
 	if err != nil {
 		return fmt.Errorf("authorization failed: %w", err)
@@ -476,6 +491,7 @@ func authorizeO365(cmd *cobra.Command, email string, mailWrite bool, app config.
 // runAddO365GraphLocal creates an msmail source, the Graph mail counterpart of
 // the IMAP source that add-o365 makes by default.
 func runAddO365GraphLocal(cmd *cobra.Command, email string, mailWrite bool, s *store.Store, source *store.Source, binding addAccountBinding, app config.MicrosoftConfig, dir string) error {
+	opts := addO365OptionsFrom(cmd)
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -494,24 +510,24 @@ func runAddO365GraphLocal(cmd *cobra.Command, email string, mailWrite bool, s *s
 	if err != nil {
 		return fmt.Errorf("store OAuth app: %w", err)
 	}
-	if err := updateSourceDisplayNameForRegistration(s, source.ID, email, state.logger); err != nil {
+	if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, email, state.logger); err != nil {
 		return fmt.Errorf("set display name: %w", err)
 	}
-	if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, noDefaultIdentityAddO365); err != nil {
+	if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, opts.noDefaultIdentity); err != nil {
 		return err
 	}
-	if !noDefaultIdentityAddO365 {
+	if !opts.noDefaultIdentity {
 		identityops.ConfirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
 
-	fmt.Printf("\nMicrosoft 365 account added for Graph mail sync!\n")
-	fmt.Printf("  Email: %s\n", email)
-	fmt.Println()
-	fmt.Println("You can now run:")
-	oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync", email)...)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nMicrosoft 365 account added for Graph mail sync!\n")
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Email: %s\n", email)
+	_, _ = fmt.Fprintln(cmd.OutOrStdout())
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
+	oauth.PrintHeadlessCommand(cmd.OutOrStdout(), oauth.HeadlessSyncArgs("sync", email)...)
 	return nil
 }
 

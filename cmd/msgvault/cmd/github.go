@@ -46,7 +46,7 @@ func newSyncGitHubCmd() *cobra.Command {
 			return err
 		}
 		defer cleanup()
-		defer request.noteInterrupt(cmd, "\nInterrupted. Saving GitHub progress...")()
+		defer noteInterrupt(cmd, "\nInterrupted. Saving GitHub progress...")()
 		summary, err := env.GitHub(cmd.Context())
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Archived %d new GitHub messages. Failed: %d; Skipped: %d.\n", summary.Added, summary.Failed, summary.Skipped)
 		return err

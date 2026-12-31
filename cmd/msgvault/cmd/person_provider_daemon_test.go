@@ -486,7 +486,7 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 		_, err = executePersonProviderCommand(t, localPersonProviderDeps(saved.People.Sweep, st, nil), argv[2:]...)
 		return err
 	}
-	runner, err := newProductionStructuredRunner(startup, st)
+	runner, err := newProductionStructuredRunner(startup, st, os.LookupEnv)
 	require.NoError(err)
 	request := peoplesweep.StructuredRequest{
 		ProgramID: "removal-test", ProgramVersion: "1", InputText: "synthetic input", SchemaName: "removal_test",

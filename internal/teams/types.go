@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 // ---- Chats & channels ----
@@ -92,7 +92,7 @@ func (m *ChatMessage) callRecording() (url, name string, ok bool) {
 	if err := json.Unmarshal(m.EventDetail, &d); err != nil {
 		return "", "", false
 	}
-	if !store.IsURLStoragePath(d.CallRecordingURL) {
+	if !ledger.IsURLStoragePath(d.CallRecordingURL) {
 		return "", "", false
 	}
 	return d.CallRecordingURL, d.CallRecordingDisplayName, true

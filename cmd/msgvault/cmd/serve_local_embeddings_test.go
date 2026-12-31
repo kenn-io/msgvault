@@ -880,6 +880,32 @@ func startupTestFingerprint(t *testing.T, f *localActivationFixture, named *embe
 	return next.Vector.GenerationFingerprint()
 }
 
+func TestLocalEmbeddingsStartWaitsForPolicy(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.start(t)
+	f.controller.choice = func() (bool, error) { return true, nil }
+	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		return embedlocal.Status{Installed: true}, nil
+	}
+	ready := make(chan struct{})
+	f.controller.policyReady = ready
+	report := func(api.LocalEmbeddingsStatus) {}
+	ctx, cancel := context.WithCancel(f.ctx)
+	cancel()
+	require.ErrorIs(t, f.controller.Start(ctx, report), context.Canceled)
+	require.Empty(t, f.runner.calls)
+
+	done := make(chan error, 1)
+	go func() { done <- f.controller.Start(f.ctx, report) }()
+	select {
+	case ready <- struct{}{}:
+	case err := <-done:
+		require.FailNowf(t, "startup returned before policy was ready", "%v", err)
+	}
+	require.NoError(t, <-done)
+	assert.Positive(t, f.inputs.Load())
+}
+
 func TestLocalEmbeddingsStart(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                        string

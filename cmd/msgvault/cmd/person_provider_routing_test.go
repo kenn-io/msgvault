@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -74,8 +76,8 @@ func TestPersonProviderFrontendRoutesExactCommandsAndCredential(t *testing.T) {
 			var gotEnv map[string]string
 			lookups := 0
 			deps := personProviderCommandDeps{
-				config:             personProviderTestConfig,
-				isDaemonSubprocess: func() bool { return false },
+				config:   personProviderTestConfig,
+				inDaemon: func() bool { return false },
 				lookupEnv: func(name string) (string, bool) {
 					lookups++
 					assert.Equal("TEST_PROVIDER_KEY", name)
@@ -112,8 +114,8 @@ func TestPersonProviderFrontendNamedCheckSendsOnlyProfileName(t *testing.T) {
 	var gotEnv map[string]string
 	var lookups []string
 	deps := personProviderCommandDeps{
-		config:             func() peoplesweep.Config { return config },
-		isDaemonSubprocess: func() bool { return false },
+		config:   func() peoplesweep.Config { return config },
+		inDaemon: func() bool { return false },
 		lookupEnv: func(name string) (string, bool) {
 			lookups = append(lookups, name)
 			return map[string]string{
@@ -141,8 +143,8 @@ func TestPersonProviderLoginAndModelsNeverProxy(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			proxied := false
 			deps := personProviderCommandDeps{
-				config:             personProviderTestConfig,
-				isDaemonSubprocess: func() bool { return false },
+				config:   personProviderTestConfig,
+				inDaemon: func() bool { return false },
 				proxy: func(*cobra.Command, []string, map[string]string) error {
 					proxied = true
 					return nil
@@ -156,6 +158,37 @@ func TestPersonProviderLoginAndModelsNeverProxy(t *testing.T) {
 			require.Error(t, err)
 			assert.False(t, proxied)
 		})
+	}
+}
+
+// approvedPersonProviderStore holds a check and both consents for name. The
+// returned function fails the test when any of them is gone.
+func approvedPersonProviderStore(t *testing.T, configured peoplesweep.Config, name string) (*store.Store, func()) {
+	t.Helper()
+	st := testutil.NewSQLiteTestStore(t)
+	configured.Enabled = true
+	configured.Provider = peoplesweep.ProviderSelection{Name: name}
+	profile, err := configured.Profile()
+	require.NoError(t, err)
+	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
+	require.NoError(t, err)
+	require.NoError(t, st.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{
+		ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now(),
+		DriverVersion: profile.DriverVersion, OutputMode: profile.OutputMode, ModelVersion: profile.Model,
+	}))
+	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
+	require.NoError(t, err)
+	_, _, err = st.GrantPersonCommitmentConsent(t.Context(), profile.Fingerprint, "cli")
+	require.NoError(t, err)
+	return st, func() {
+		t.Helper()
+		for _, has := range []func(context.Context, string) (bool, error){
+			st.HasSuccessfulPersonInferenceCheck, st.HasActivePersonInferenceConsent, st.HasActivePersonCommitmentConsent,
+		} {
+			kept, err := has(t.Context(), profile.Fingerprint)
+			require.NoError(t, err)
+			assert.True(t, kept, "a refused removal must not revoke anything")
+		}
 	}
 }
 
@@ -219,24 +252,23 @@ func TestPersonProviderRemoveCompletesLocalPreflightBeforeRevoke(t *testing.T) {
 			if test.mutateFile != nil {
 				test.mutateFile(t, path)
 			}
-			edits := 0
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			st, assertApproved := approvedPersonProviderStore(t, test.configured, test.configured.Provider.Name)
 			deps := personProviderCommandDeps{
 				config:                     func() peoplesweep.Config { return test.configured },
-				isDaemonSubprocess:         func() bool { return false },
+				openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
+				inDaemon:                   func() bool { return false },
 				providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 				readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
-				editConfigTables: func(etag string, planned []config.TableEdit) (config.ConfigFile, error) {
-					edits++
-					return config.EditConfigTables(path, etag, planned)
-				},
-				restoreConfigFile: func(published, before config.ConfigFile) (config.ConfigFile, error) {
-					return config.RestoreConfigFile(path, published, before)
-				},
 			}
 
-			_, err := executePersonProviderCommand(t, deps, "remove", test.configured.Provider.Name)
+			_, err = executePersonProviderCommand(t, deps, "remove", test.configured.Provider.Name)
 			require.ErrorContains(t, err, test.wantError)
-			assert.Zero(t, edits)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+			assertApproved()
 		})
 	}
 }
@@ -257,25 +289,18 @@ func TestPersonProviderLocalRemovePreflightsStoredCredentialBeforeRevoke(t *test
 	credentialPath := filepath.Join(tokensDir, "provider-credentials.json")
 	unreadable := []byte(`{"version":1,"credentials":` + providerSetupSecretCanary)
 	require.NoError(os.WriteFile(credentialPath, unreadable, 0o600))
-	edits := 0
+	st, assertApproved := approvedPersonProviderStore(t, configured, "beta")
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
-		isDaemonSubprocess:         func() bool { return false },
+		openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
+		inDaemon:                   func() bool { return false },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 		readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
-		editConfigTables: func(etag string, planned []config.TableEdit) (config.ConfigFile, error) {
-			edits++
-			return config.EditConfigTables(path, etag, planned)
-		},
-		restoreConfigFile: func(published, before config.ConfigFile) (config.ConfigFile, error) {
-			return config.RestoreConfigFile(path, published, before)
-		},
-		setup: personProviderSetupDeps{credentials: credentials},
+		setup:                      personProviderSetupDeps{credentials: credentials},
 	}
 
 	output, err := executePersonProviderCommand(t, deps, "remove", "beta")
 	require.Error(err)
-	assert.Zero(edits)
 	assert.NotContains(output, providerSetupSecretCanary)
 	assert.NotContains(err.Error(), providerSetupSecretCanary)
 	retained, readErr := os.ReadFile(credentialPath)
@@ -284,9 +309,10 @@ func TestPersonProviderLocalRemovePreflightsStoredCredentialBeforeRevoke(t *test
 	finalConfig, loadErr := config.Load(path, "")
 	require.NoError(loadErr)
 	assert.Contains(finalConfig.People.Sweep.Providers, "beta")
+	assertApproved()
 }
 
-func TestPersonProviderLocalRemoveMissingCredentialRootHasZeroSideEffects(t *testing.T) {
+func TestPersonProviderLocalRemoveSucceedsWithoutStoredKey(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	configured := personProviderTestConfig()
@@ -306,28 +332,20 @@ func TestPersonProviderLocalRemoveMissingCredentialRootHasZeroSideEffects(t *tes
 	require.NoError(statErr)
 	beforeEntries, readErr := os.ReadDir(tokensParent)
 	require.NoError(readErr)
-	edits := 0
+	st := testutil.NewSQLiteTestStore(t)
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
-		isDaemonSubprocess:         func() bool { return false },
+		openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
+		inDaemon:                   func() bool { return false },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 		readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
-		editConfigTables: func(etag string, planned []config.TableEdit) (config.ConfigFile, error) {
-			edits++
-			return config.EditConfigTables(path, etag, planned)
-		},
-		restoreConfigFile: func(published, before config.ConfigFile) (config.ConfigFile, error) {
-			return config.RestoreConfigFile(path, published, before)
-		},
-		setup: personProviderSetupDeps{credentials: credentials},
+		setup:                      personProviderSetupDeps{credentials: credentials},
 	}
 
 	output, err := executePersonProviderCommand(t, deps, "remove", "beta")
-	require.ErrorContains(err, "preflight stored people provider credential deletion")
-	assert.Zero(edits)
+	require.NoError(err)
+	assert.Contains(output, `Removed people provider profile "beta"`)
 	assert.Zero(credentials.deletes)
-	assert.NotContains(output, providerSetupSecretCanary)
-	assert.NotContains(err.Error(), providerSetupSecretCanary)
 	assert.NoDirExists(tokensDir)
 	afterTokensParent, statErr := os.Stat(tokensParent)
 	require.NoError(statErr)
@@ -338,7 +356,7 @@ func TestPersonProviderLocalRemoveMissingCredentialRootHasZeroSideEffects(t *tes
 	assert.Equal(beforeEntries, afterEntries)
 	finalConfig, loadErr := config.Load(path, "")
 	require.NoError(loadErr)
-	assert.Contains(finalConfig.People.Sweep.Providers, "beta")
+	assert.NotContains(finalConfig.People.Sweep.Providers, "beta")
 }
 
 func TestPersonProviderLocalRemoveValidReplacementRaceRollsBackExactConfig(t *testing.T) {
@@ -366,31 +384,19 @@ func TestPersonProviderLocalRemoveValidReplacementRaceRollsBackExactConfig(t *te
 			return err
 		},
 	}
-	edits := 0
-	restores := 0
 	st := testutil.NewSQLiteTestStore(t)
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
 		openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
-		isDaemonSubprocess:         func() bool { return false },
+		inDaemon:                   func() bool { return false },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 		readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
-		editConfigTables: func(etag string, planned []config.TableEdit) (config.ConfigFile, error) {
-			edits++
-			return config.EditConfigTables(path, etag, planned)
-		},
-		restoreConfigFile: func(published, before config.ConfigFile) (config.ConfigFile, error) {
-			restores++
-			return config.RestoreConfigFile(path, published, before)
-		},
-		setup: personProviderSetupDeps{credentials: credentials},
+		setup:                      personProviderSetupDeps{credentials: credentials},
 	}
 
 	output, err := executePersonProviderCommand(t, deps, "remove", "beta")
 	require.ErrorIs(err, peoplesweep.ErrCredentialRevisionConflict)
 	require.ErrorContains(err, "exact people provider consent remains revoked")
-	assert.Equal(1, edits)
-	assert.Equal(1, restores)
 	assert.NotContains(output, providerSetupSecretCanary)
 	if err != nil {
 		assert.NotContains(err.Error(), providerSetupSecretCanary)
@@ -417,8 +423,8 @@ func TestPersonProviderAnonymousCheckForwardsNoCredential(t *testing.T) {
 	})
 	var gotEnv map[string]string
 	deps := personProviderCommandDeps{
-		config:             func() peoplesweep.Config { return config },
-		isDaemonSubprocess: func() bool { return false },
+		config:   func() peoplesweep.Config { return config },
+		inDaemon: func() bool { return false },
 		lookupEnv: func(string) (string, bool) {
 			require.FailNow(t, "anonymous check must not resolve a credential")
 			return "", false
@@ -445,7 +451,7 @@ func TestPersonProviderFrontendCheckUsesDirectStoreWithoutDaemon(t *testing.T) {
 	}}
 	st := testutil.NewSQLiteTestStore(t)
 	deps := localPersonProviderDeps(configured, st, checker)
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	deps.proxy = func(*cobra.Command, []string, map[string]string) error {
 		require.FailNow(t, "no-daemon check must not proxy or auto-start a daemon")
@@ -482,7 +488,7 @@ func TestPersonProviderCommandsRejectUnsafeNamesBeforeRoutingOrState(t *testing.
 					stateCalls++
 					return personProviderTestConfig()
 				},
-				isDaemonSubprocess: func() bool { return false },
+				inDaemon: func() bool { return false },
 				proxy: func(*cobra.Command, []string, map[string]string) error {
 					proxyCalls++
 					return nil

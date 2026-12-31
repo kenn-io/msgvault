@@ -46,7 +46,7 @@ func (rt Runtime) RepairDerived(ctx context.Context, out io.Writer, opts Derived
 		rerr := repairDerivedSource(ctx, out, s, src)
 		if ctx.Err() != nil {
 			_, _ = fmt.Fprintln(out, "\nInterrupted — re-run repair-derived to finish (idempotent).")
-			return rt.Refresh(ctx)
+			return errors.Join(ctx.Err(), rt.Refresh(ctx))
 		}
 		if rerr != nil {
 			return errors.Join(

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // sourceScopeClause is independent of user-selected query filters: those
@@ -17,7 +18,7 @@ func sourceScopeClause(ctx context.Context, column string) (string, []any) {
 	if len(ids) == 0 {
 		return " AND 1=0", nil
 	}
-	predicate, args := messageExportInClause(column, ids)
+	predicate, args := dbcore.InClause(column, ids)
 	return " AND " + predicate, args
 }
 

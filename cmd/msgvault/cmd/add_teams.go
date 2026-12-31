@@ -9,16 +9,25 @@ import (
 	"go.kenn.io/msgvault/internal/microsoft"
 )
 
-var (
-	teamsHeadless             bool
-	teamsTenantID             string
-	noDefaultIdentityAddTeams bool
-)
+type addTeamsOptions struct {
+	headless          bool
+	tenantID          string
+	noDefaultIdentity bool
+}
+
+func addTeamsOptionsFrom(cmd *cobra.Command) addTeamsOptions {
+	flags := cmd.Flags()
+	return addTeamsOptions{
+		tenantID:          invocationStringFlag(flags, "tenant"),
+		noDefaultIdentity: invocationBoolFlag(flags, "no-default-identity"),
+		headless:          invocationBoolFlag(flags, "headless"),
+	}
+}
 
 func newAddTeamsCmd() *cobra.Command {
 	cmd := newAddTeamsLocalCmd()
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
+		if sourceRequestFrom(cmd) == nil {
 			if err := preflightAddTeamsAuthorize(cmd, args[0]); err != nil {
 				return err
 			}
@@ -30,9 +39,10 @@ func newAddTeamsCmd() *cobra.Command {
 }
 
 // preflightAddTeamsAuthorize runs the Microsoft browser flow in this
-// process before proxying, so the daemon subprocess never opens a browser
+// process before proxying, so the daemon never opens a browser
 // or waits on human consent while holding the operation gate.
 func preflightAddTeamsAuthorize(cmd *cobra.Command, email string) error {
+	opts := addTeamsOptionsFrom(cmd)
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -48,16 +58,16 @@ func preflightAddTeamsAuthorize(cmd *cobra.Command, email string) error {
 	}
 	mgr := microsoft.NewGraphManager(
 		cfg.Microsoft.ClientID,
-		microsoftTenantID(teamsTenantID, cfg),
+		microsoftTenantID(opts.tenantID, cfg),
 		cfg.Microsoft.EffectiveRedirectURI(),
 		cfg.TokensDir(),
 		logger,
 	)
-	if teamsHeadless {
+	if opts.headless {
 		mgr.UseDeviceCode()
 	}
-	fmt.Printf("Authorizing %s with Microsoft Teams...\n", email)
-	if err := mgr.Authorize(cmd.Context(), email); err != nil {
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Authorizing %s with Microsoft Teams...\n", email)
+	if err := mgr.AuthorizeWithOutput(cmd.Context(), email, cmd.OutOrStdout(), cmd.ErrOrStderr()); err != nil {
 		return fmt.Errorf("authorize Teams: %w", err)
 	}
 	if err := cmd.Flags().Set(oauthPreflightedFlag, "true"); err != nil {
@@ -86,16 +96,17 @@ Examples:
 		Args: cobra.ExactArgs(1),
 		RunE: runAddTeamsLocal,
 	}
-	cmd.Flags().StringVar(&teamsTenantID, "tenant", "",
+	cmd.Flags().String("tenant", "",
 		"Azure AD tenant ID (default: \"common\" for multi-tenant)")
-	cmd.Flags().BoolVar(&noDefaultIdentityAddTeams, "no-default-identity", false, savedDefaultIdentityHelp)
-	cmd.Flags().BoolVar(&teamsHeadless, "headless", false,
+	cmd.Flags().Bool("no-default-identity", false, savedDefaultIdentityHelp)
+	cmd.Flags().Bool("headless", false,
 		"Sign in with a device code instead of a local browser")
 	registerOAuthPreflightedFlag(cmd)
 	return cmd
 }
 
 func runAddTeamsLocal(cmd *cobra.Command, args []string) error {
+	opts := addTeamsOptionsFrom(cmd)
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -115,49 +126,49 @@ func runAddTeamsLocal(cmd *cobra.Command, args []string) error {
 	if !preflighted {
 		mgr := microsoft.NewGraphManager(
 			cfg.Microsoft.ClientID,
-			microsoftTenantID(teamsTenantID, cfg),
+			microsoftTenantID(opts.tenantID, cfg),
 			cfg.Microsoft.EffectiveRedirectURI(),
 			cfg.TokensDir(),
 			logger,
 		)
-		if teamsHeadless {
+		if opts.headless {
 			mgr.UseDeviceCode()
 		}
-		fmt.Printf("Authorizing %s with Microsoft Teams...\n", email)
-		if err := mgr.Authorize(cmd.Context(), email); err != nil {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Authorizing %s with Microsoft Teams...\n", email)
+		if err := mgr.AuthorizeWithOutput(cmd.Context(), email, cmd.OutOrStdout(), cmd.ErrOrStderr()); err != nil {
 			return fmt.Errorf("authorize Teams: %w", err)
 		}
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+	s, cleanup, err := registrationStore(cmd.Context())
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
-	source, err := s.GetOrCreateSource(sourceTypeTeams, email)
+	source, err := s.GetOrCreateSourceContext(cmd.Context(), sourceTypeTeams, email)
 	if err != nil {
 		return fmt.Errorf("create source: %w", err)
 	}
-	if err := updateSourceDisplayNameForRegistration(s, source.ID, email, state.logger); err != nil {
+	if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, email, state.logger); err != nil {
 		return fmt.Errorf("set display name: %w", err)
 	}
 
-	if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, noDefaultIdentityAddTeams); err != nil {
+	if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, opts.noDefaultIdentity); err != nil {
 		return err
 	}
-	if !noDefaultIdentityAddTeams {
+	if !opts.noDefaultIdentity {
 		identityops.ConfirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
 
-	fmt.Printf("\nMicrosoft Teams account authorized successfully!\n")
-	fmt.Printf("  Email: %s\n", email)
-	fmt.Println()
-	fmt.Println("You can now run:")
-	fmt.Printf("  msgvault sync-teams %s\n", email)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nMicrosoft Teams account authorized successfully!\n")
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Email: %s\n", email)
+	_, _ = fmt.Fprintln(cmd.OutOrStdout())
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-teams %s\n", email)
 
 	return nil
 }

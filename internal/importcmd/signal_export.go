@@ -19,10 +19,12 @@ type SignalExportOptions struct {
 
 // SignalExport imports a native Signal readable export.
 func (a Archive) SignalExport(ctx context.Context, opts SignalExportOptions) error {
-	summary, err := signalexport.Import(ctx, a.Store, signalexport.ImportOptions{
-		RootDir:        a.path(opts.Dir),
-		Phone:          opts.Phone,
-		AttachmentsDir: a.Config.AttachmentsDir(),
+	summary, err := runImport(ctx, a, func(ctx context.Context) (*signalexport.ImportSummary, error) {
+		return signalexport.Import(ctx, a.Store, signalexport.ImportOptions{
+			RootDir:        a.path(opts.Dir),
+			Phone:          opts.Phone,
+			AttachmentsDir: a.Config.AttachmentsDir(),
+		})
 	})
 	a.noteInterrupt(ctx, "Re-run to continue.")
 	if errors.Is(err, signalexport.ErrNewerFormat) {

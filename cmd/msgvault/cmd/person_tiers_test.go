@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/profilecmd"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -39,7 +40,7 @@ func TestPersonTiersForwardTheCommandFromTheCLI(t *testing.T) {
 	require := require.New(t)
 	var forwarded [][]string
 	runtime := personTierRuntime()
-	runtime.IsDaemonSubprocess = func() bool { return false }
+
 	runtime.Proxy = func(command *cobra.Command, runArgs []string) error {
 		forwarded = append(forwarded, runArgs)
 		_, _ = fmt.Fprintln(command.OutOrStdout(), "forwarded")
@@ -62,7 +63,7 @@ func TestPersonTiersForwardTheCommandFromTheCLI(t *testing.T) {
 func TestPersonTiersUseTheLoadedConfig(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	markDaemonCLISubprocessForTest(t)
+
 	home := t.TempDir()
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(home, "msgvault.db"))
 	source, err := st.GetOrCreateSource("gmail", "owner@example.com")
@@ -88,7 +89,7 @@ func TestPersonTiersUseTheLoadedConfig(t *testing.T) {
 		require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{from}, []string{""}))
 		require.NoError(st.ReplaceMessageRecipients(id, "to", []int64{to}, []string{""}))
 	}
-	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC", BatchSize: 100, MaxDirectCounterparts: 25})
+	projector, err := activity.NewProjector(activityrepo.New(st), activity.Options{Timezone: "UTC", BatchSize: 100, MaxDirectCounterparts: 25})
 	require.NoError(err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
@@ -99,7 +100,7 @@ func TestPersonTiersUseTheLoadedConfig(t *testing.T) {
 		cfg, err := config.Load(path, home)
 		require.NoError(err)
 		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-		stdout, stderr, err := executePersonTiersCommandContext(ctx, personTierRuntime(), "preview", "--json")
+		stdout, stderr, err := executePersonTiersCommandContext(testSourceContext(ctx, t), personTierRuntime(), "preview", "--json")
 		require.NoError(err)
 		var out store.PersonTierPreview
 		require.NoError(json.Unmarshal([]byte(stdout), &out))
@@ -123,7 +124,7 @@ func TestPersonTiersUseTheLoadedConfig(t *testing.T) {
 	lenient, err := config.LoadClientConfigFile(snapshot, home)
 	require.NoError(err)
 	ctx := testInvocationContext(t.Context(), lenient, invocationOptions{})
-	_, _, err = executePersonTiersCommandContext(ctx, personTierRuntime(), "preview", "--json")
+	_, _, err = executePersonTiersCommandContext(testSourceContext(ctx, t), personTierRuntime(), "preview", "--json")
 	require.ErrorIs(err, persontiers.ErrInvalidConfig)
 	assert.ErrorContains(err, "min_active_days_lng")
 }

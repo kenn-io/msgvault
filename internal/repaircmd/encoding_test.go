@@ -4,8 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"log/slog"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,7 +35,7 @@ func TestRepairDisplayNamesBumpsParticipantRevisionWithTheRepair(t *testing.T) {
 	before, err := st.ParticipantDisplayNameRevision()
 	require.NoError(err)
 
-	stats := &repairStats{}
+	stats := &repairStats{out: io.Discard}
 	require.NoError(repairDisplayNames(t.Context(), st, stats, slog.New(slog.DiscardHandler)))
 	after, err := st.ParticipantDisplayNameRevision()
 	require.NoError(err)
@@ -56,7 +56,7 @@ func TestRepairEncoding_NoScanErrors(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 
-	stats := &repairStats{}
+	stats := &repairStats{out: io.Discard}
 
 	_, err := repairMessageFields(t.Context(), st, stats, slog.New(slog.DiscardHandler))
 	require.NoError(err, "repairMessageFields")
@@ -92,17 +92,9 @@ func TestRepairEncodingPreservesAndReportsInvalidMessageIDs(t *testing.T) {
 		require.NoError(err, "insert message")
 	}
 
-	warnings, err := os.CreateTemp(t.TempDir(), "stderr")
-	require.NoError(err)
-	old := os.Stderr
-	t.Cleanup(func() { os.Stderr = old })
-	os.Stderr = warnings
-	reembedNeededIDs, err := repairEncoding(t.Context(), st, slog.New(slog.DiscardHandler))
-	os.Stderr = old
-	require.NoError(warnings.Close())
-	data, readErr := os.ReadFile(warnings.Name())
-	require.NoError(readErr)
-	stderr := string(data)
+	var warnings strings.Builder
+	reembedNeededIDs, err := repairEncoding(t.Context(), st, slog.New(slog.DiscardHandler), io.Discard, &warnings)
+	stderr := warnings.String()
 	require.NoError(err, "repair encoding")
 	for i, messageID := range messageIDs {
 		var got string
@@ -127,6 +119,13 @@ func TestRepairMessageFields_ReembedNeededIDsAndHiddenTextFlag(t *testing.T) {
 	testutil.SkipIfPostgres(t, "inserts invalid UTF-8 bytes into TEXT columns; SQLite stores them permissively, PG rejects with invalid_text_representation")
 	st := testutil.NewTestStore(t)
 	db := st.DB()
+
+	// Force multiple pages on a single connection. Neither the raw lookup
+	// nor the write can borrow a second connection while the scan is open.
+	db.SetMaxOpenConns(1)
+	oldBatchSize := repairEncodingBatchSize
+	repairEncodingBatchSize = 2
+	t.Cleanup(func() { repairEncodingBatchSize = oldBatchSize })
 
 	// Insert a source and conversation so FKs are satisfied.
 	_, err := db.ExecContext(
@@ -175,7 +174,7 @@ func TestRepairMessageFields_ReembedNeededIDsAndHiddenTextFlag(t *testing.T) {
 		require.NoError(execErr, "insert body %d", ins.id)
 	}
 
-	stats := &repairStats{}
+	stats := &repairStats{out: io.Discard}
 	ids, err := repairMessageFields(t.Context(), st, stats, slog.New(slog.DiscardHandler))
 	require.NoError(err, "repairMessageFields")
 	var hidden bool
@@ -191,6 +190,53 @@ func TestRepairMessageFields_ReembedNeededIDsAndHiddenTextFlag(t *testing.T) {
 	}
 	assert.False(gotSet[40], "msg 40 (snippet-only repair) must NOT be in reembedNeededIDs, got: %v", ids)
 	assert.False(gotSet[50], "msg 50 (no repair) must NOT be in reembedNeededIDs, got: %v", ids)
+}
+
+func TestRepairMessageFieldsByteLimit(t *testing.T) {
+	oldLimit := repairEncodingMaxBatchBytes
+	repairEncodingMaxBatchBytes = 10
+	t.Cleanup(func() { repairEncodingMaxBatchBytes = oldLimit })
+
+	for _, tc := range []struct {
+		name              string
+		damaged, original []string
+	}{
+		// The last two fields exceed the budget together only on the
+		// indicated side of MIME recovery. The first message is oversized.
+		{"scan", []string{"longer than limit\xff", "damaged\xff", "bad\xff"}, []string{"A", "B", "C"}},
+		{"write", []string{"\xff", "\xff", "\xff"}, []string{"Longer than the limit", "Recovered", "Last"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewSQLiteTestStore(t)
+			src, err := st.GetOrCreateSourceContext(ctx, "gmail", "repair@example.com")
+			require.NoError(t, err)
+			convID, err := st.EnsureConversation(ctx, src.ID, "thread", "Thread")
+			require.NoError(t, err)
+
+			for i, subject := range tc.original {
+				id := i + 1
+				_, err := st.DB().ExecContext(ctx, `INSERT INTO messages
+					(id, conversation_id, source_id, source_message_id, message_type, subject)
+					VALUES (?, ?, ?, ?, 'email', ?)`, id, convID, src.ID, strconv.Itoa(id), tc.damaged[i])
+				require.NoError(t, err)
+				raw := []byte("Subject: " + subject + "\r\n\r\nBody")
+				require.NoError(t, st.UpsertMessageRawWithFormatContext(ctx, int64(id), raw, "mime"))
+			}
+			_, err = st.DB().ExecContext(ctx, `CREATE TRIGGER fail_last BEFORE UPDATE OF subject ON messages
+				WHEN OLD.id = 3 BEGIN SELECT RAISE(ABORT, 'last write failed'); END`)
+			require.NoError(t, err)
+
+			ids, err := repairMessageFields(ctx, st, &repairStats{out: io.Discard}, slog.New(slog.DiscardHandler))
+			require.ErrorContains(t, err, "last write failed")
+			assert.Equal(t, []int64{1, 2}, ids)
+			for i, want := range []string{tc.original[0], tc.original[1], tc.damaged[2]} {
+				var subject string
+				require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT subject FROM messages WHERE id = ?", i+1).Scan(&subject))
+				assert.Equal(t, want, subject)
+			}
+		})
+	}
 }
 
 // TestRepairOtherStrings_FixesNewColumns verifies that repairOtherStrings
@@ -228,7 +274,7 @@ func TestRepairOtherStrings_FixesNewColumns(t *testing.T) {
 	)
 	require.NoError(err, "insert participant")
 
-	stats := &repairStats{}
+	stats := &repairStats{out: io.Discard}
 	require.NoError(repairOtherStrings(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repairOtherStrings")
 
 	assert.Equal(1, stats.convSourceIDs, "convSourceIDs")
@@ -260,7 +306,7 @@ func TestRepairConversationPreviews_RestoresPreviewStrandedByEarlierRepair(t *te
 		gcal.MessageTypeCalendarEvent, want)
 	require.NoError(err, "insert previously repaired message")
 
-	stats := &repairStats{}
+	stats := &repairStats{out: io.Discard}
 	require.NoError(repairConversationPreviews(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repair stranded conversation preview")
 	var got string
 	require.NoError(db.QueryRowContext(t.Context(), `SELECT last_message_preview FROM conversations WHERE id = 1`).Scan(&got),
@@ -300,7 +346,7 @@ func TestRepairConversationPreviews_UsesLatestMessageAfterCollidingRepairs(t *te
 		VALUES (10, 'generic body'), (20, ?)`, calendarBody)
 	require.NoError(err, "insert message bodies")
 
-	stats := &repairStats{}
+	stats := &repairStats{out: io.Discard}
 	_, err = repairMessageFields(t.Context(), st, stats, slog.New(slog.DiscardHandler))
 	require.NoError(err, "repair colliding message snippets")
 	require.NoError(repairConversationPreviews(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repair conversation preview")
@@ -369,7 +415,7 @@ func TestRepairMessageFields_RegeneratesOnlyInvalidCalendarSnippetFromCanonicalB
 	_, err = db.ExecContext(t.Context(), `UPDATE conversations SET last_message_preview = 'sibling sentinel' WHERE id = 2`)
 	require.NoError(err, "store unrelated conversation preview")
 
-	stats := &repairStats{}
+	stats := &repairStats{out: io.Discard}
 	reembedNeededIDs, err := repairMessageFields(t.Context(), st, stats, slog.New(slog.DiscardHandler))
 	require.NoError(err, "repair message fields")
 	require.NoError(repairConversationPreviews(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repair copied conversation preview")
@@ -436,7 +482,7 @@ func TestRepairOtherStrings_RefreshesOwnershipAtomicallyPerBatch(t *testing.T) {
 
 	revisionBefore, err := st.AccountIdentityRevision()
 	require.NoError(err)
-	stats := &repairStats{}
+	stats := &repairStats{out: io.Discard}
 	require.NoError(repairOtherStrings(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repairOtherStrings")
 	assert.Equal(broken, stats.emailAddrs)
 
@@ -505,7 +551,7 @@ func TestRepairEncodingCancelledAfterCommittedBatchResetsEmbeddings(t *testing.T
 			message_type, subject, sent_at, size_estimate, embed_gen)
 		VALUES (6, 1, 1, 'src-6', 'email', 'clean subject', datetime('now'), 1000, 1)`)
 	require.NoError(err)
-	require.NoError(st.Close())
+	defer func() { assert.NoError(st.Close()) }()
 
 	probe, err := store.Open(dbPath)
 	require.NoError(err)
@@ -514,11 +560,9 @@ func TestRepairEncodingCancelledAfterCommittedBatchResetsEmbeddings(t *testing.T
 	defer cancel()
 	ctx := cancelAfterRepairCommit{Context: runCtx, cancel: cancel, probe: probe.DB(), bad: "subj\x80bad"}
 	rt := localRuntime(cfg)
-	require.ErrorIs(rt.RepairEncoding(ctx), context.Canceled)
+	rt.Store = st
+	require.ErrorIs(rt.RepairEncoding(ctx, io.Discard, io.Discard), context.Canceled)
 
-	st, err = store.Open(dbPath)
-	require.NoError(err)
-	defer func() { assert.NoError(st.Close()) }()
 	var unrepaired int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages
 		WHERE id <= 5 AND subject = ?`, "subj\x80bad").Scan(&unrepaired))

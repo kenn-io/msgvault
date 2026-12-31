@@ -30,6 +30,7 @@ func TestPackCatalogMalformedReferenceDoesNotBlockValidPackingOrPermitOrphanSwee
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 	root := t.TempDir()
 	writeLoose := func(content []byte) string {
@@ -45,7 +46,7 @@ func TestPackCatalogMalformedReferenceDoesNotBlockValidPackingOrPermitOrphanSwee
 	orphanHash := writeLoose([]byte("incomplete reachability must preserve this loose object"))
 	layout, err := packstore.NewLayout(root, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(err)
-	maintainer, err := packstore.NewMaintainer(packcatalog.New(st), layout, packstore.MaintainerOptions{})
+	maintainer, err := packstore.NewMaintainer(packs, layout, packstore.MaintainerOptions{})
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(maintainer.Close()) })
 
@@ -55,7 +56,7 @@ func TestPackCatalogMalformedReferenceDoesNotBlockValidPackingOrPermitOrphanSwee
 	assert.True(stats.LooseOrphanSweepSuppressed)
 	assert.NoFileExists(filepath.Join(root, validHash[:2], validHash))
 	assert.FileExists(filepath.Join(root, orphanHash[:2], orphanHash))
-	entry, err := st.GetAttachmentPackEntry(t.Context(), validHash)
+	entry, err := packs.GetAttachmentPackEntry(t.Context(), validHash)
 	require.NoError(err)
 	assert.NotNil(entry)
 }
@@ -117,7 +118,7 @@ func TestMaintenancePacksThumbnailFromRecordedNoncanonicalPath(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, stats.BlobsPacked)
 	assert.NoFileExists(absThumbnailPath)
-	entry, err := st.GetAttachmentPackEntry(t.Context(), thumbnailHash)
+	entry, err := packcatalog.New(st).GetAttachmentPackEntry(t.Context(), thumbnailHash)
 	require.NoError(err)
 	assert.NotNil(entry)
 }
@@ -125,6 +126,7 @@ func TestMaintenancePacksThumbnailFromRecordedNoncanonicalPath(t *testing.T) {
 type msgvaultPackHarness struct {
 	t       *testing.T
 	store   *store.Store
+	catalog *packcatalog.Catalog
 	fixture *packAttachmentFixture
 	members map[packstore.Hash]bool
 }
@@ -132,12 +134,12 @@ type msgvaultPackHarness struct {
 func newMsgvaultPackHarness(t *testing.T) packstoretest.CatalogHarness {
 	t.Helper()
 	st := testutil.NewTestStore(t)
-	return &msgvaultPackHarness{t: t, store: st, fixture: newPackAttachmentFixture(t, st),
+	return &msgvaultPackHarness{t: t, store: st, catalog: packcatalog.New(st), fixture: newPackAttachmentFixture(t, st),
 		members: make(map[packstore.Hash]bool)}
 }
 
 func (h *msgvaultPackHarness) Catalog() packstore.Catalog {
-	return packcatalog.New(h.store)
+	return h.catalog
 }
 
 func (h *msgvaultPackHarness) SetMember(hash packstore.Hash, member bool) {
@@ -165,7 +167,7 @@ func (h *msgvaultPackHarness) SetCandidate(candidate packstore.Candidate) {
 
 func (h *msgvaultPackHarness) PutPack(record packstore.PackRecord, entries []packstore.IndexEntry) {
 	h.t.Helper()
-	require.NoError(h.t, h.store.RecordPackedBlobs(h.t.Context(), toStoreRecordTest(record), toStoreEntriesTest(entries)))
+	require.NoError(h.t, h.catalog.RecordPackedBlobs(h.t.Context(), record, toStoreEntriesTest(entries)))
 }
 
 func (h *msgvaultPackHarness) Snapshot() packstoretest.CatalogState {
@@ -174,50 +176,39 @@ func (h *msgvaultPackHarness) Snapshot() packstoretest.CatalogState {
 		Members: make(map[packstore.Hash]bool), Entries: make(map[packstore.Hash]packstore.IndexEntry),
 		Packs: make(map[string]packstore.PackRecord),
 	}
-	references, err := h.store.ListReferencedBlobHashesContext(h.t.Context())
+	references, err := h.catalog.ListReferencedBlobHashesContext(h.t.Context())
 	require.NoError(h.t, err)
 	for raw := range references {
 		hash, parseErr := packstore.ParseHash(raw)
 		require.NoError(h.t, parseErr)
 		state.Members[hash] = true
 	}
-	entries, err := h.store.ListIndexedBlobEntriesContext(h.t.Context())
+	entries, err := h.catalog.ListIndexedBlobEntriesContext(h.t.Context())
 	require.NoError(h.t, err)
 	for _, entry := range entries {
 		converted, convertErr := fromStoreEntryTest(entry)
 		require.NoError(h.t, convertErr)
 		state.Entries[converted.Hash] = converted
 	}
-	records, err := h.store.ListPackRecordsContext(h.t.Context())
+	records, err := h.catalog.ListPackRecords(h.t.Context())
 	require.NoError(h.t, err)
 	for _, record := range records {
-		converted := fromStoreRecordTest(record)
-		state.Packs[converted.PackID] = converted
+		state.Packs[record.PackID] = record
 	}
 	return state
 }
 
-func toStoreRecordTest(record packstore.PackRecord) store.PackRecord {
-	return store.PackRecord{PackID: record.PackID, EntryCount: record.EntryCount,
-		StoredBytes: record.StoredBytes, CreatedAt: record.CreatedAt}
-}
-
-func fromStoreRecordTest(record store.PackRecord) packstore.PackRecord {
-	return packstore.PackRecord{PackID: record.PackID, EntryCount: record.EntryCount,
-		StoredBytes: record.StoredBytes, CreatedAt: record.CreatedAt}
-}
-
-func toStoreEntriesTest(entries []packstore.IndexEntry) []store.PackIndexEntry {
-	result := make([]store.PackIndexEntry, len(entries))
+func toStoreEntriesTest(entries []packstore.IndexEntry) []packcatalog.PackIndexEntry {
+	result := make([]packcatalog.PackIndexEntry, len(entries))
 	for i, entry := range entries {
-		result[i] = store.PackIndexEntry{BlobHash: entry.Hash.String(), PackID: entry.PackID,
+		result[i] = packcatalog.PackIndexEntry{BlobHash: entry.Hash.String(), PackID: entry.PackID,
 			Offset: entry.Offset, StoredLen: entry.StoredLen, RawLen: entry.RawLen,
 			Flags: entry.Flags, CRC32C: entry.CRC32C}
 	}
 	return result
 }
 
-func fromStoreEntryTest(entry store.PackIndexEntry) (packstore.IndexEntry, error) {
+func fromStoreEntryTest(entry packcatalog.PackIndexEntry) (packstore.IndexEntry, error) {
 	hash, err := packstore.ParseHash(entry.BlobHash)
 	if err != nil {
 		return packstore.IndexEntry{}, fmt.Errorf("parse test pack index hash %q: %w", entry.BlobHash, err)
@@ -299,23 +290,24 @@ func TestPackVerificationWindowListsRowsAsKitReadsThem(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	hash := "aa11223344556677889900aabbccddeeff00112233445566778899aabbccddee"
 	oldPack, newPack := pack.NewPackID(), pack.NewPackID()
 	created := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{PackID: oldPack, EntryCount: 1, StoredBytes: 64, CreatedAt: created},
-		[]store.PackIndexEntry{{BlobHash: hash, PackID: oldPack, Offset: 6, StoredLen: 64, RawLen: 64}}))
-	ctx, pass, err := st.BeginPackVerification(t.Context(), 128, 32<<20)
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{PackID: oldPack, EntryCount: 1, StoredBytes: 64, CreatedAt: created},
+		[]packcatalog.PackIndexEntry{{BlobHash: hash, PackID: oldPack, Offset: 6, StoredLen: 64, RawLen: 64}}))
+	ctx, pass, err := packs.BeginPackVerification(t.Context(), 128, 32<<20)
 	require.NoError(err)
 	// A repack that commits before Pack takes the maintenance lease moves the
 	// row; repair must see the new location, or it deletes a live mapping.
-	require.NoError(st.AdoptPackedBlobs(store.PackRecord{PackID: newPack, EntryCount: 1, StoredBytes: 64, CreatedAt: created},
-		[]store.PackIndexEntry{{BlobHash: hash, PackID: newPack, Offset: 6, StoredLen: 64, RawLen: 64}}))
+	require.NoError(packs.AdoptPackedBlobs(t.Context(), packstore.PackRecord{PackID: newPack, EntryCount: 1, StoredBytes: 64, CreatedAt: created},
+		[]packcatalog.PackIndexEntry{{BlobHash: hash, PackID: newPack, Offset: 6, StoredLen: 64, RawLen: 64}}))
 	// The missing physical pack makes this mapping a verification candidate.
 	indexed, err := packcatalog.NewMaintenance(st, t.TempDir()).ListIndexed(ctx)
 	require.NoError(err)
 	require.Len(indexed, 1)
 	assert.Equal(newPack, indexed[0].PackID)
-	more, err := st.FinishPackVerification(t.Context(), pass)
+	more, err := packs.FinishPackVerification(t.Context(), pass)
 	require.NoError(err)
 	assert.False(more)
 }
@@ -324,15 +316,16 @@ func TestPackVerificationWindowKeepsItsRangeAcrossListings(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	created := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
 	record := func(hash string) {
 		packID := pack.NewPackID()
-		require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{PackID: packID, EntryCount: 1, StoredBytes: 64, CreatedAt: created},
-			[]store.PackIndexEntry{{BlobHash: hash, PackID: packID, Offset: 6, StoredLen: 64, RawLen: 64}}))
+		require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{PackID: packID, EntryCount: 1, StoredBytes: 64, CreatedAt: created},
+			[]packcatalog.PackIndexEntry{{BlobHash: hash, PackID: packID, Offset: 6, StoredLen: 64, RawLen: 64}}))
 	}
 	inWindow := "aa11223344556677889900aabbccddeeff00112233445566778899aabbccddee"
 	record(inWindow)
-	ctx, pass, err := st.BeginPackVerification(t.Context(), 128, 32<<20)
+	ctx, pass, err := packs.BeginPackVerification(t.Context(), 128, 32<<20)
 	require.NoError(err)
 	// Missing physical packs make these mappings verification candidates.
 	catalog := packcatalog.NewMaintenance(st, t.TempDir())
@@ -342,14 +335,14 @@ func TestPackVerificationWindowKeepsItsRangeAcrossListings(t *testing.T) {
 	// Pack can add a row and move a selected mapping between listings.
 	record("bb11223344556677889900aabbccddeeff00112233445566778899aabbccddee")
 	movedPack := pack.NewPackID()
-	require.NoError(st.AdoptPackedBlobs(store.PackRecord{PackID: movedPack, EntryCount: 1, StoredBytes: 64, CreatedAt: created},
-		[]store.PackIndexEntry{{BlobHash: inWindow, PackID: movedPack, Offset: 6, StoredLen: 64, RawLen: 64}}))
+	require.NoError(packs.AdoptPackedBlobs(t.Context(), packstore.PackRecord{PackID: movedPack, EntryCount: 1, StoredBytes: 64, CreatedAt: created},
+		[]packcatalog.PackIndexEntry{{BlobHash: inWindow, PackID: movedPack, Offset: 6, StoredLen: 64, RawLen: 64}}))
 	sweep, err := catalog.ListIndexed(ctx)
 	require.NoError(err)
 	require.Len(sweep, 1, "the sweep covers the window repair verified, not rows added after it")
 	assert.Equal(inWindow, sweep[0].Hash.String())
 	assert.Equal(movedPack, sweep[0].PackID, "the selected mapping is reread")
-	more, err := st.FinishPackVerification(t.Context(), pass)
+	more, err := packs.FinishPackVerification(t.Context(), pass)
 	require.NoError(err)
 	assert.False(more)
 }
@@ -374,7 +367,7 @@ func TestSkipLooseEnumerationReportsNoCandidates(t *testing.T) {
 	require.NoError(err)
 	require.Len(candidates, 1, "the loose blob is a candidate without the flag")
 
-	ctx, pass, err := st.BeginPackVerification(t.Context(), 128, 32<<20)
+	ctx, pass, err := packcatalog.New(st).BeginPackVerification(t.Context(), 128, 32<<20)
 	require.NoError(err)
 	pass.SkipLooseEnumeration()
 	skipped, err := catalog.ListUnpacked(ctx)
@@ -386,6 +379,7 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	root := t.TempDir()
 	layout, err := packstore.NewLayout(root, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(err)
@@ -407,11 +401,11 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 		require.NoError(os.WriteFile(path, []byte("synthetic"), 0o600))
 	}
 	record := func(id string, hashes ...string) {
-		entries := make([]store.PackIndexEntry, 0, len(hashes))
+		entries := make([]packcatalog.PackIndexEntry, 0, len(hashes))
 		for _, hash := range hashes {
-			entries = append(entries, store.PackIndexEntry{BlobHash: hash, PackID: id, Offset: 6, StoredLen: 1, RawLen: 1})
+			entries = append(entries, packcatalog.PackIndexEntry{BlobHash: hash, PackID: id, Offset: 6, StoredLen: 1, RawLen: 1})
 		}
-		require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{PackID: id, EntryCount: int64(len(entries)), StoredBytes: int64(len(entries)), CreatedAt: created}, entries))
+		require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{PackID: id, EntryCount: int64(len(entries)), StoredBytes: int64(len(entries)), CreatedAt: created}, entries))
 	}
 	record(present, healthy, loose)
 	record(missing, append([]string{absent}, tail...)...)
@@ -425,7 +419,7 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 	require.NoError(os.MkdirAll(filepath.Dir(layout.CompressedLoosePath(hash)), 0o700))
 	require.NoError(os.WriteFile(layout.CompressedLoosePath(hash), []byte("synthetic"), 0o600))
 	catalog := packcatalog.NewMaintenance(st, root)
-	ctx, pass, err := st.BeginPackVerification(t.Context(), 2, 100)
+	ctx, pass, err := packs.BeginPackVerification(t.Context(), 2, 100)
 	require.NoError(err)
 	pass.LookupBatchSize = lookupBatchSize
 	first, err := catalog.ListIndexed(ctx)
@@ -434,15 +428,15 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 	assert.Equal([]string{loose, absent}, []string{first[0].Hash.String(), first[1].Hash.String()})
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = st.FinishPackVerification(canceled, pass)
+	_, err = packs.FinishPackVerification(canceled, pass)
 	require.Error(err)
 	// Replaying with the default batch size must yield the same window.
-	ctx, pass, err = st.BeginPackVerification(t.Context(), 2, 100)
+	ctx, pass, err = packs.BeginPackVerification(t.Context(), 2, 100)
 	require.NoError(err)
 	replayed, err := catalog.ListIndexed(ctx)
 	require.NoError(err)
 	assert.Equal(first, replayed)
-	more, err := st.FinishPackVerification(t.Context(), pass)
+	more, err := packs.FinishPackVerification(t.Context(), pass)
 	require.NoError(err)
 	require.True(more)
 	for _, window := range []struct {
@@ -452,7 +446,7 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 		{want: []string{dangling, tail[0]}, more: true},
 		{want: tail[1:], more: false},
 	} {
-		windowCtx, windowPass, err := st.BeginPackVerification(t.Context(), 2, 100)
+		windowCtx, windowPass, err := packs.BeginPackVerification(t.Context(), 2, 100)
 		require.NoError(err)
 		listed, err := catalog.ListIndexed(windowCtx)
 		require.NoError(err)
@@ -461,7 +455,7 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 			got = append(got, entry.Hash.String())
 		}
 		assert.Equal(window.want, got)
-		more, err := st.FinishPackVerification(t.Context(), windowPass)
+		more, err := packs.FinishPackVerification(t.Context(), windowPass)
 		require.NoError(err)
 		assert.Equal(window.more, more)
 	}

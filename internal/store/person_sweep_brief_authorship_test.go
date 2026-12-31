@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil/brieftest"
 	"go.kenn.io/msgvault/internal/testutil/email"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -39,7 +40,7 @@ func TestPersonSweepWorkerBriefExcludesOwnerAuthoredLastContact(t *testing.T) {
 
 	// Let the production activity projection select the latest outbound
 	// message, then prove hydration makes it available without authorship.
-	projector, err := activity.NewProjector(st, activity.Options{})
+	projector, err := activity.NewProjector(activityrepo.New(st), activity.Options{})
 	require.NoError(err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)

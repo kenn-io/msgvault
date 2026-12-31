@@ -1,8 +1,9 @@
 package store_test
 
 import (
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
+
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -228,21 +229,21 @@ func absentAPIResource(err error) bool {
 }
 
 func contactStateFromGenerated(state generated.ContactState) *store.ContactState {
-	var introducer *store.FirstContactIntroducer
+	var introducer *activityrecord.FirstContactIntroducer
 	if state.Introducer != nil {
-		introducer = &store.FirstContactIntroducer{ParticipantID: state.Introducer.ParticipantID, DisplayName: state.Introducer.DisplayName, PersonID: copyInt64(state.Introducer.PersonID)}
+		introducer = &activityrecord.FirstContactIntroducer{ParticipantID: state.Introducer.ParticipantID, DisplayName: state.Introducer.DisplayName, PersonID: copyInt64(state.Introducer.PersonID)}
 	}
 	return &store.ContactState{
 		FirstSeenAt:         copyTime(state.FirstSeenAt),
 		FirstSeenRef:        stringValue(state.FirstSeenRef),
-		FirstContactKind:    store.FirstContactKind(stringValue(state.FirstContactKind)),
+		FirstContactKind:    activityrecord.FirstContactKind(stringValue(state.FirstContactKind)),
 		Introducer:          introducer,
 		PersonID:            state.PersonID,
 		FirstContactAt:      copyTime(state.FirstContactAt),
 		FirstContactRef:     stringValue(state.FirstContactRef),
 		LastContactAt:       copyTime(state.LastContactAt),
 		LastContactRef:      stringValue(state.LastContactRef),
-		LastContactChannel:  store.ActivityChannel(stringValue(state.LastContactChannel)),
+		LastContactChannel:  activityrecord.Channel(stringValue(state.LastContactChannel)),
 		LastContactSourceID: copyInt64(state.LastContactSourceID),
 		LastContactOwner:    stringValue(state.LastContactOwner),
 		LastInboundAt:       copyTime(state.LastInboundAt),
@@ -250,7 +251,7 @@ func contactStateFromGenerated(state generated.ContactState) *store.ContactState
 		LastOutboundAt:      copyTime(state.LastOutboundAt),
 		LastOutboundRef:     stringValue(state.LastOutboundRef),
 		InteractionCount:    state.InteractionCount,
-		InferredChannel:     store.ActivityChannel(stringValue(state.InferredChannel)),
+		InferredChannel:     activityrecord.Channel(stringValue(state.InferredChannel)),
 		CadenceDueAt:        copyTime(state.CadenceDueAt),
 		CadenceStatus:       state.CadenceStatus,
 		Stale:               state.Stale,

@@ -97,7 +97,7 @@ func (f *fixture) packed(data []byte) (hash, path string) {
 	require.NoError(err)
 	hash = pack.ComputeBlobID(data).String()
 	f.row(hash, hash[:2]+"/"+hash, len(data))
-	require.NoError(f.st.RecordPackedBlobs(f.t.Context(), store.PackRecord{PackID: id, EntryCount: 1, StoredBytes: int64(entry.StoredLen), CreatedAt: time.Now().UTC()}, []store.PackIndexEntry{{BlobHash: hash, PackID: id, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}}))
+	require.NoError(packcatalog.New(f.st).RecordPackedBlobs(f.t.Context(), packstore.PackRecord{PackID: id, EntryCount: 1, StoredBytes: int64(entry.StoredLen), CreatedAt: time.Now().UTC()}, []packcatalog.PackIndexEntry{{BlobHash: hash, PackID: id, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}}))
 	return
 }
 

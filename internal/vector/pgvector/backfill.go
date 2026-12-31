@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -119,18 +120,12 @@ func (b *Backend) BackfillEmbedGenForUpgrade(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("backfill: begin tx: %w", err)
 	}
+	defer dbcore.RollbackUnlessDone(tx)
 	if b.policyStore != nil {
 		if err := b.policyStore.LockPostgresConversationPolicyTx(ctx, tx, store.ConversationPolicyShared); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
 
 	// Disable the pool-wide 30s statement_timeout for this tx: on a real corpus
 	// the stamp UPDATE below is a ≈28s nested-loop EXISTS-correlated semi-join
@@ -215,7 +210,6 @@ func (b *Backend) BackfillEmbedGenForUpgrade(ctx context.Context) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("backfill: commit tx: %w", err)
 	}
-	committed = true
 	return nil
 }
 

@@ -9,35 +9,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/beepercmd"
-	"go.kenn.io/msgvault/internal/discord"
-	"go.kenn.io/msgvault/internal/slack"
-	"go.kenn.io/msgvault/internal/teams"
 )
 
 func TestProviderSyncSummariesReportPolicySkips(t *testing.T) {
 	tests := []struct {
 		name  string
 		print func(*cobra.Command)
-		empty func(*cobra.Command)
-		want  string
 	}{
 		{
 			name: "beeper",
 			print: func(cmd *cobra.Command) {
 				beepercmd.WriteSummary(cmd.OutOrStdout(), "account", &beeper.ImportSummary{AttachmentsSkipped: 2})
 			},
-		},
-		{
-			name: "slack",
-			print: func(cmd *cobra.Command) {
-				printSlackSummary(cmd, "workspace", &slack.ImportSummary{
-					AttachmentsSkipped: 2, Errors: 2, FirstMediaError: "F123: \x1b[31mslack file GET: status 503\x1b[0m\n",
-				})
-			},
-			empty: func(cmd *cobra.Command) {
-				printSlackSummary(cmd, "workspace", &slack.ImportSummary{})
-			},
-			want: ", 2 errors, first media error: F123: slack file GET: status 503 \n",
 		},
 	}
 	for _, tt := range tests {
@@ -48,13 +31,6 @@ func TestProviderSyncSummariesReportPolicySkips(t *testing.T) {
 			cmd.SetOut(&output)
 			tt.print(cmd)
 			assert.Contains(output.String(), "2 media skipped by policy")
-			if tt.empty != nil {
-				assert.Contains(output.String(), tt.want)
-				output.Reset()
-				tt.empty(cmd)
-				assert.NotContains(output.String(), "errors")
-				assert.NotContains(output.String(), "first media error")
-			}
 		})
 	}
 }
@@ -63,43 +39,11 @@ func TestRemainingProviderSummariesReportPolicySkips(t *testing.T) {
 	tests := []struct {
 		name  string
 		print func(*bytes.Buffer)
-		empty func(*bytes.Buffer)
-		want  string
 	}{
-		{
-			name: "discord sync",
-			print: func(out *bytes.Buffer) {
-				writeDiscordSyncSummary(out, "guild", &discord.ImportSummary{MediaSkipped: 2})
-			},
-		},
-		{
-			name: "teams sync",
-			print: func(out *bytes.Buffer) {
-				writeTeamsSyncSummary(out, &teams.ImportSummary{InlineImagesSkipped: 2})
-			},
-		},
 		{
 			name: "beeper backfill",
 			print: func(out *bytes.Buffer) {
 				beepercmd.WriteBackfillSummary(out, "account", &beeper.ImportSummary{AttachmentsSkipped: 2})
-			},
-		},
-		{
-			name: "slack backfill",
-			print: func(out *bytes.Buffer) {
-				writeSlackMediaBackfillSummary(out, "workspace", &slack.ImportSummary{
-					AttachmentsSkipped: 2, Errors: 2, FirstMediaError: "F123: \x1b[31mslack file GET: status 503\x1b[0m\n",
-				})
-			},
-			empty: func(out *bytes.Buffer) {
-				writeSlackMediaBackfillSummary(out, "workspace", &slack.ImportSummary{})
-			},
-			want: ", 2 errors, first media error: F123: slack file GET: status 503 \n",
-		},
-		{
-			name: "teams backfill",
-			print: func(out *bytes.Buffer) {
-				writeTeamsMediaBackfillSummary(out, &teams.ImportSummary{InlineImagesSkipped: 2})
 			},
 		},
 	}
@@ -110,44 +54,6 @@ func TestRemainingProviderSummariesReportPolicySkips(t *testing.T) {
 			tt.print(&output)
 			assert.Contains(output.String(), "2")
 			assert.Contains(strings.ToLower(output.String()), "skipped by policy")
-			if tt.empty != nil {
-				assert.Contains(output.String(), tt.want)
-				output.Reset()
-				tt.empty(&output)
-				assert.NotContains(output.String(), "errors")
-				assert.NotContains(output.String(), "first media error")
-			}
 		})
 	}
-}
-
-func TestDiscordSyncSummaryReportsAutomaticMetadataRepair(t *testing.T) {
-	assert := assert.New(t)
-	var output bytes.Buffer
-	writeDiscordSyncSummary(&output, "guild", &discord.ImportSummary{
-		RepairRan:               true,
-		MessageMetadataRepaired: 2,
-		AttachmentsRetagged:     3,
-		RepairUndecodable:       1,
-		RepairErrors:            4,
-	})
-	assert.Contains(output.String(), "Message metadata repaired: 2")
-	assert.Contains(output.String(), "Attachments retagged from archive: 3")
-	assert.Contains(output.String(), "Archived payloads not decoded: 1")
-	assert.Contains(output.String(), "Derived metadata repair errors: 4")
-
-	output.Reset()
-	writeDiscordSyncSummary(&output, "guild", &discord.ImportSummary{})
-	assert.NotContains(output.String(), "Message metadata repaired:")
-	assert.NotContains(output.String(), "Attachments retagged from archive:")
-	assert.NotContains(output.String(), "Archived payloads not decoded:")
-	assert.NotContains(output.String(), "Derived metadata repair errors:")
-}
-
-func TestDiscordSyncRequestsCacheRefreshAfterPreSyncRepair(t *testing.T) {
-	assert := assert.New(t)
-	assert.True(discordSummaryNeedsCacheRefresh(&discord.ImportSummary{RepairRan: true}))
-	assert.True(discordSummaryNeedsCacheRefresh(&discord.ImportSummary{SyncRunID: 1}))
-	assert.False(discordSummaryNeedsCacheRefresh(&discord.ImportSummary{}))
-	assert.False(discordSummaryNeedsCacheRefresh(nil))
 }

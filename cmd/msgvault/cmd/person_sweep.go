@@ -49,13 +49,13 @@ type personSweepCommandStore interface {
 }
 
 type personSweepCommandDeps struct {
-	bind               func(context.Context) personSweepCommandDeps
-	config             func() peoplesweep.Config
-	openStore          func() (personSweepCommandStore, func(), error)
-	newRunner          func(peoplesweep.Config, personSweepCommandStore) (personSweepRunner, error)
-	isDaemonSubprocess func() bool
-	lookupEnv          peoplesweep.CredentialLookup
-	proxy              func(*cobra.Command, []string, map[string]string) error
+	bind      func(context.Context) personSweepCommandDeps
+	config    func() peoplesweep.Config
+	openStore func() (personSweepCommandStore, func(), error)
+	newRunner func(peoplesweep.Config, personSweepCommandStore) (personSweepRunner, error)
+	inDaemon  func() bool
+	lookupEnv peoplesweep.CredentialLookup
+	proxy     func(*cobra.Command, []string, map[string]string) error
 }
 
 type personSweepRunOutput = mcpserver.SweepRun
@@ -74,6 +74,10 @@ func defaultPersonSweepCommandDeps() personSweepCommandDeps {
 			if state != nil && state.cfg != nil {
 				currentCfg = state.cfg
 			}
+			if request := sourceRequestIn(ctx); request != nil {
+				deps.inDaemon = func() bool { return true }
+				deps.lookupEnv = request.lookup
+			}
 			deps.config = func() peoplesweep.Config {
 				if currentCfg == nil {
 					return peoplesweep.Config{}
@@ -90,10 +94,10 @@ func defaultPersonSweepCommandDeps() personSweepCommandDeps {
 				}
 				productionConfig := *currentCfg
 				productionConfig.People.Sweep = sweepConfig
-				return newProductionPersonSweepWorker(&productionConfig, st)
+				return newProductionPersonSweepWorker(&productionConfig, st, deps.lookupEnv)
 			}
 			deps.openStore = func() (personSweepCommandStore, func(), error) {
-				return openWritableStoreAndInitForInvocation(ctx, state)
+				return requestStore(ctx)
 			}
 			return deps
 		},
@@ -107,8 +111,8 @@ func defaultPersonSweepCommandDeps() personSweepCommandDeps {
 			}
 			return nil, errors.New("configuration is unavailable")
 		},
-		isDaemonSubprocess: isDaemonCLISubprocess,
-		lookupEnv:          os.LookupEnv,
+		inDaemon:  func() bool { return false },
+		lookupEnv: os.LookupEnv,
 		proxy: func(command *cobra.Command, args []string, env map[string]string) error {
 			if len(env) == 0 {
 				return runDaemonCLICommandHTTPFromCobra(command, args)
@@ -137,7 +141,7 @@ func personSweepDepsForContext(ctx context.Context, deps personSweepCommandDeps)
 func forwardPersonSweep(deps personSweepCommandDeps) func(*cobra.Command, []string) (bool, error) {
 	return func(command *cobra.Command, args []string) (bool, error) {
 		deps := personSweepDepsForContext(command.Context(), deps)
-		if deps.isDaemonSubprocess() {
+		if deps.inDaemon() {
 			return false, nil
 		}
 		return true, deps.proxy(command, args, nil)
@@ -215,7 +219,7 @@ func newPersonSweepRunCommand(deps personSweepCommandDeps) *cobra.Command {
 		if command.Flags().Changed("person") && personID <= 0 {
 			return false, usageErr(command, errors.New("person ID must be a positive integer"))
 		}
-		if deps.isDaemonSubprocess() {
+		if deps.inDaemon() {
 			return false, nil
 		}
 		return true, deps.proxy(command, args, personSweepForwardEnv(deps.config(), deps.lookupEnv))

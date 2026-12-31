@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
 )
 
 type ProviderUsage struct {
@@ -81,7 +82,7 @@ func (r *Reconciler) Status(
 	}
 	status.Generation = generation
 	consumer, err := r.archive.GetAttachmentChangeConsumer(ctx, r.config.ConsumerKey)
-	if err != nil && !errors.Is(err, store.ErrAttachmentChangeConsumerMissing) {
+	if err != nil && !errors.Is(err, attachmentjournal.ErrConsumerMissing) {
 		return Status{}, err
 	}
 	// A generation that has never run a build pass (or was just retired) has

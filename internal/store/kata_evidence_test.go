@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/mediasubmit"
+	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -161,11 +162,11 @@ func TestKataDocbankBindingDeliverySelection(t *testing.T) {
 			}
 			destination := mapping.DestinationKey
 			if name == "pending" || name == "revoked" {
-				require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), mapping))
-				prepared, err := f.Store.PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(mapping))
+				require.NoError(docbank.New(f.Store).ReconcileBeeperMediaMapping(t.Context(), mapping))
+				prepared, err := docbank.New(f.Store).PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(mapping))
 				require.NoError(err)
 				if name == "revoked" {
-					applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), prepared, mediadelivery.Result{ErrorCode: "revoked", Revoked: true})
+					applied, err := docbank.New(f.Store).FinishBeeperMediaOperation(t.Context(), prepared, mediadelivery.Result{ErrorCode: "revoked", Revoked: true})
 					require.NoError(err)
 					require.True(applied)
 				}

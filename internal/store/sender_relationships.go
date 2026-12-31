@@ -8,6 +8,9 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // rawEmailImportSQL is true when an importer read message m from an email file.
@@ -127,7 +130,7 @@ func senderSourceScope(sources []int64, excluded int64) (string, []any) {
 		args = append(args, excluded)
 	}
 	if len(sources) > 0 {
-		predicate += " AND m.source_id IN (" + int64Placeholders(len(sources)) + ")"
+		predicate += " AND m.source_id IN (" + dbcore.Placeholders(len(sources)) + ")"
 		args = appendInt64Args(args, sources)
 	}
 	return predicate, args
@@ -297,7 +300,7 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 		if err != nil {
 			return err
 		}
-		candidates, err := s.loadActivityCandidatesByIDQueryerContext(ctx, tx, ids)
+		candidates, err := activityrecord.LoadCandidates(ctx, tx, s.ActivityRules(), ids)
 		if err != nil {
 			return err
 		}
@@ -307,8 +310,8 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 			if !candidate.Eligible || candidate.Unsent {
 				continue
 			}
-			classification := ClassifyActivityCandidate(candidate, DefaultMaxDirectActivityCounterparts)
-			if classification.Broadcast || (classification.Channel != ChannelEmail && classification.Channel != ChannelChat) {
+			classification := activityrecord.Classify(candidate, activityrecord.DefaultMaxDirectCounterparts)
+			if classification.Broadcast || (classification.Channel != activityrecord.ChannelEmail && classification.Channel != activityrecord.ChannelChat) {
 				continue
 			}
 			for _, address := range addresses[candidate.MessageID] {
@@ -366,7 +369,7 @@ func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, ke
 }
 
 func (s *Store) senderOutboundAddresses(ctx context.Context, tx *loggedTx, ids []int64) (map[int64][]string, error) {
-	marks := int64Placeholders(len(ids))
+	marks := dbcore.Placeholders(len(ids))
 	args := appendInt64Args(nil, ids)
 	args = appendInt64Args(args, ids)
 	// Count every envelope and membership before the projector loads the same

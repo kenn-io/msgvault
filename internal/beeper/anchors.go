@@ -80,7 +80,7 @@ func (imp *Importer) verifyAnchors(ctx context.Context, syncID, sourceID int64, 
 			}
 			kept = append(kept, a)
 		case errors.Is(err, desktop.ErrNotFound):
-			imp.recordItem(syncID, a.MessageID, "anchor", store.SyncRunItemStatusSkipped, "beeper_anchor_lost", err)
+			imp.recordItem(ctx, syncID, a.MessageID, "anchor", store.SyncRunItemStatusSkipped, "beeper_anchor_lost", err)
 		default:
 			// Transient probe failure: neither evidence of a reinstall nor of
 			// ordinary churn — retry next run instead of alarming the user.

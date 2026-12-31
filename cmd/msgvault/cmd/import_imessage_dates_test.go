@@ -77,8 +77,8 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	f := newDaemonImportFixture(t)
 	f.runCacheChildren(t)
-	runChild := buildCacheAfterDaemonImport
-	buildCacheAfterDaemonImport = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
+	runChild := streamCacheBuild
+	streamCacheBuild = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
 		f.modes = append(f.modes, mode)
 		return runChild(ctx, mode, emit)
 	}

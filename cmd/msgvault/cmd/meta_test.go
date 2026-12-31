@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -17,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/opserr"
@@ -92,23 +92,23 @@ func TestFacebookRegistrationRejectsIdentityBeforeWriting(t *testing.T) {
 func TestFacebookConfiguredCredentialsSelectionDelegationFlagsAndHelp(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	t.Setenv("EXAMPLE_FACEBOOK_PAGE_TOKEN", "")
-	_, err := configuredFacebookCommentsClient(facebookProfile())
+	_, err := chatsync.FacebookCommentsClient(facebookProfile())
 	require.ErrorContains(err, "daemon environment")
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
 	cfg.FacebookComments = []config.FacebookCommentsSource{facebookProfile()}
-	_, err = resolveFacebookCommentsProfiles([]string{"missing"}, cfg)
+	_, err = chatsync.FacebookCommentsProfiles([]string{"missing"}, cfg)
 	require.Error(err)
 	for _, action := range []string{"add", "sync"} {
 		leaf, _, err := rootCmd.Find([]string{"source", "facebook-comments", action})
 		require.NoError(err)
 		assert.False(agentDelegatedCapable(leaf))
 	}
-	cmd := newSyncFacebookCommentsCmd()
+	cmd := newSyncFacebookCommentsCmd(nil)
 	cmd.SetArgs([]string{"--max-requests", "0"})
 	require.ErrorContains(cmd.Execute(), "positive")
 	var output bytes.Buffer
-	cmd = newSyncFacebookCommentsCmd()
+	cmd = newSyncFacebookCommentsCmd(nil)
 	cmd.SetOut(&output)
 	cmd.SetArgs([]string{"--help"})
 	require.NoError(cmd.Execute())
@@ -118,7 +118,6 @@ func TestFacebookConfiguredCredentialsSelectionDelegationFlagsAndHelp(t *testing
 
 func TestFacebookManualPartialWritesContinueAcrossProfiles(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	t.Setenv("EXAMPLE_FACEBOOK_PAGE_TOKEN", "synthetic-page-token")
 	facebookHTTPFixture(t, false)
 	cfg := lifecycleTestConfig(t.TempDir())
@@ -133,15 +132,11 @@ func TestFacebookManualPartialWritesContinueAcrossProfiles(t *testing.T) {
 		_, err := registerFacebookCommentsProfile(t.Context(), st, profile)
 		require.NoError(err)
 	}
-	cmd := newSyncFacebookCommentsCmd()
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	err := cmd.RunE(cmd, nil)
+	stdout, stderr, err := runDaemonCommand(t, st, cfg, "source", "facebook-comments", "sync")
 	require.Error(err)
-	assert.Contains(err.Error(), "facebook profile first")
-	assert.Contains(err.Error(), "facebook profile second")
-	assert.Contains(output.String(), "Some comments weren't synced")
+	assert.Contains(stderr, "facebook profile first")
+	assert.Contains(stderr, "facebook profile second")
+	assert.Contains(stdout, "Some comments weren't synced")
 	for _, profile := range cfg.FacebookComments {
 		source, err := st.GetSourceByTypeAndIdentifier(t.Context(), meta.SourceType, meta.SourceIdentifier(profile.AppID, profile.PageID))
 		require.NoError(err)
@@ -259,7 +254,7 @@ func TestFacebookSourceErrorShapes(t *testing.T) {
 		facebookHTTPFixture(t, false)
 		t.Setenv("EXAMPLE_FACEBOOK_PAGE_TOKEN", "synthetic-page-token")
 		st := testutil.NewSQLiteTestStore(t)
-		_, err := importFacebookCommentsProfile(t.Context(), st, facebookProfile(), meta.ImportOptions{})
+		_, err := testChatRunner(t, st).ImportFacebookComments(t.Context(), facebookProfile(), meta.ImportOptions{})
 		require.ErrorIs(t, err, store.ErrSourceNotFound)
 		assert.Equal(t, opserr.KindNotFound, opserr.KindOf(err))
 	})
@@ -267,12 +262,12 @@ func TestFacebookSourceErrorShapes(t *testing.T) {
 		cfg := config.NewDefaultConfig()
 		cfg.Data.DataDir = t.TempDir()
 		cfg.FacebookComments = []config.FacebookCommentsSource{facebookProfile()}
-		_, err := resolveFacebookCommentsProfiles([]string{"missing"}, cfg)
+		_, err := chatsync.FacebookCommentsProfiles([]string{"missing"}, cfg)
 		require.Error(t, err)
 		assert.Equal(t, opserr.KindNotFound, opserr.KindOf(err))
 	})
 	t.Run("invalid budget", func(t *testing.T) {
-		cmd := newSyncFacebookCommentsCmd()
+		cmd := newSyncFacebookCommentsCmd(nil)
 		cmd.SetArgs([]string{"--max-requests", "0"})
 		err := cmd.Execute()
 		require.Error(t, err)
@@ -287,13 +282,13 @@ func TestFacebookSourceErrorShapes(t *testing.T) {
 			t.Helper()
 			cfg := config.NewDefaultConfig()
 			cfg.Data.DataDir = t.TempDir()
-			_, err := resolveFacebookCommentsProfiles(nil, cfg)
+			_, err := chatsync.FacebookCommentsProfiles(nil, cfg)
 			return err
 		}},
 		{"missing credential", 7, func(t *testing.T) error {
 			t.Helper()
 			t.Setenv("EXAMPLE_FACEBOOK_PAGE_TOKEN", "")
-			_, err := configuredFacebookCommentsClient(facebookProfile())
+			_, err := chatsync.FacebookCommentsClient(facebookProfile())
 			return err
 		}},
 	} {
@@ -317,7 +312,7 @@ func TestFacebookProviderErrorShape(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	t.Setenv("EXAMPLE_FACEBOOK_PAGE_TOKEN", "synthetic-page-token")
 	facebookHTTPFixture(t, false)
-	client, err := configuredFacebookCommentsClient(facebookProfile())
+	client, err := chatsync.FacebookCommentsClient(facebookProfile())
 	require.NoError(err)
 	_, err = client.Posts(t.Context(), "100", meta.AdsPosts, "")
 	require.Error(err)
@@ -353,7 +348,7 @@ func TestFacebookSourceStateConflictShapes(t *testing.T) {
 				require.NoError(err)
 				t.Cleanup(func() { require.NoError(execution.Release()) })
 			}
-			_, err = importFacebookCommentsProfile(t.Context(), st, facebookProfile(), meta.ImportOptions{})
+			_, err = testChatRunner(t, st).ImportFacebookComments(t.Context(), facebookProfile(), meta.ImportOptions{})
 			require.ErrorIs(err, want)
 			var classified interface {
 				error

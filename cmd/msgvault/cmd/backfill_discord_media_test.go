@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -71,8 +72,8 @@ func discordAttachmentOutcome(t *testing.T, st *store.Store, messageID int64) (s
 func TestBackfillDiscordMediaReportsSizePolicySkipWithoutSignedURL(t *testing.T) {
 	req := require.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	req.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	req.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	req.NoError(err)
 	req.NoError(st.UpdateSourceDisplayName(source.ID, "Alpha Guild"))
@@ -110,8 +111,7 @@ func TestBackfillDiscordMediaReportsSizePolicySkipWithoutSignedURL(t *testing.T)
 			URL: signedURL,
 		}},
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
-	deps.providerConfig = func() config.DiscordConfig { return config.DiscordConfig{MaxMediaBytes: 1} }
+	runner := testDiscordRunner(t, st, tokensDir, api.server.URL, config.DiscordConfig{MaxMediaBytes: 1})
 	for _, tt := range []struct {
 		name          string
 		args          []string
@@ -123,7 +123,7 @@ func TestBackfillDiscordMediaReportsSizePolicySkipWithoutSignedURL(t *testing.T)
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			cmd := newBackfillDiscordMediaLocalCmd(deps)
+			cmd := testBackfillDiscordMediaCmd(runner)
 			var output bytes.Buffer
 			cmd.SetArgs(tt.args)
 			cmd.SetOut(&output)
@@ -160,8 +160,8 @@ func TestBackfillDiscordMediaReportsSanitizedRefreshAndUnrecoverableWarnings(t *
 			require := require.New(t)
 			assert := assert.New(t)
 			st := newDiscordCLIStore(t)
-			tokensDir := t.TempDir()
-			require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+			tokensDir := filepath.Join(t.TempDir(), "tokens")
+			require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 			source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 			require.NoError(err)
 			conversationID, err := st.EnsureConversationWithType(source.ID, testDiscordChannel, "channel", "general")
@@ -179,7 +179,7 @@ func TestBackfillDiscordMediaReportsSanitizedRefreshAndUnrecoverableWarnings(t *
 			path := "/channels/" + testDiscordChannel + "/messages/400000000000000001"
 			api.fail[path] = tt.status
 			api.failCode[path] = tt.discordCode
-			cmd := newBackfillDiscordMediaLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+			cmd := testBackfillDiscordMediaCmd(testDiscordRunner(t, st, tokensDir, api.server.URL))
 			var output bytes.Buffer
 			cmd.SetArgs([]string{testDiscordGuildA, "--only-incomplete"})
 			cmd.SetOut(&output)
@@ -199,8 +199,8 @@ func TestBackfillDiscordMediaUsesArchivedParticipantCount(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	conversationID, err := st.EnsureConversationWithType(source.ID, testDiscordChannel, "channel", "general")
@@ -222,14 +222,10 @@ func TestBackfillDiscordMediaUsesArchivedParticipantCount(t *testing.T) {
 		ID: "400000000000000001", ChannelID: testDiscordChannel,
 		Attachments: []discord.Attachment{{ID: "500000000000000001", Filename: "file.bin", Size: 5}},
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
-	deps.providerConfig = func() config.DiscordConfig {
-		return config.DiscordConfig{MediaMaxParticipants: 8}
-	}
+	runner := testDiscordRunner(t, st, tokensDir, api.server.URL, config.DiscordConfig{MediaMaxParticipants: 8})
 
-	summary, err := backfillDiscordSourceMedia(t.Context(), st, source, deps, false)
-	require.NoError(err)
-	assert.Equal(int64(1), summary.Skipped)
+	output := runDiscordMediaBackfill(t, runner, false)
+	assert.Contains(output, "  Skipped: 1\n")
 	var state, reason string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT attachment_state, attachment_skip_reason FROM attachments WHERE message_id = ?
@@ -242,8 +238,8 @@ func TestBackfillDiscordMediaUsesGuildMemberCountWhenArchivedCountIsUnderIt(t *t
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	messageID := newDiscordPendingMediaMessage(t, st, source.ID)
@@ -255,15 +251,11 @@ func TestBackfillDiscordMediaUsesGuildMemberCountWhenArchivedCountIsUnderIt(t *t
 		ID: "400000000000000001", ChannelID: testDiscordChannel,
 		Attachments: []discord.Attachment{{ID: "500000000000000001", Filename: "file.bin", Size: 5}},
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
-	deps.providerConfig = func() config.DiscordConfig {
-		return config.DiscordConfig{MediaMaxParticipants: 8}
-	}
+	runner := testDiscordRunner(t, st, tokensDir, api.server.URL, config.DiscordConfig{MediaMaxParticipants: 8})
 
-	summary, err := backfillDiscordSourceMedia(t.Context(), st, source, deps, false)
-	require.NoError(err)
-	assert.Equal(int64(1), summary.Skipped)
-	assert.False(summary.MembershipUnavailable)
+	output := runDiscordMediaBackfill(t, runner, false)
+	assert.Contains(output, "  Skipped: 1\n")
+	assert.NotContains(output, "Guild membership unavailable")
 	state, reason := discordAttachmentOutcome(t, st, messageID)
 	assert.Equal(string(attachmentpolicy.StateSkipped), state)
 	assert.Equal(string(attachmentpolicy.SkipParticipantThreshold), reason)
@@ -273,8 +265,8 @@ func TestBackfillDiscordMediaFailsClosedWhenGuildMembershipIsUnreadable(t *testi
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	messageID := newDiscordPendingMediaMessage(t, st, source.ID)
@@ -285,11 +277,8 @@ func TestBackfillDiscordMediaFailsClosedWhenGuildMembershipIsUnreadable(t *testi
 		ID: "400000000000000001", ChannelID: testDiscordChannel,
 		Attachments: []discord.Attachment{{ID: "500000000000000001", Filename: "file.bin", Size: 5}},
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
-	deps.providerConfig = func() config.DiscordConfig {
-		return config.DiscordConfig{MediaMaxParticipants: 8}
-	}
-	cmd := newBackfillDiscordMediaLocalCmd(deps)
+	runner := testDiscordRunner(t, st, tokensDir, api.server.URL, config.DiscordConfig{MediaMaxParticipants: 8})
+	cmd := testBackfillDiscordMediaCmd(runner)
 	var output bytes.Buffer
 	cmd.SetArgs([]string{testDiscordGuildA})
 	cmd.SetOut(&output)
@@ -312,8 +301,8 @@ func TestBackfillDiscordMediaArchivesGuildMembershipOutcome(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	messageID := newDiscordPendingMediaMessage(t, st, source.ID)
@@ -330,20 +319,16 @@ func TestBackfillDiscordMediaArchivesGuildMembershipOutcome(t *testing.T) {
 		ID: "400000000000000001", ChannelID: testDiscordChannel,
 		Attachments: []discord.Attachment{{ID: "500000000000000001", Filename: "file.bin", Size: 5}},
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
-	deps.providerConfig = func() config.DiscordConfig {
-		return config.DiscordConfig{MediaMaxParticipants: 8}
-	}
+	runner := testDiscordRunner(t, st, tokensDir, api.server.URL, config.DiscordConfig{MediaMaxParticipants: 8})
 	metadataOf := func() string {
 		metadata, err := st.GetConversationMetadata(conversationID)
 		require.NoError(err)
 		return metadata.String
 	}
 
-	summary, err := backfillDiscordSourceMedia(t.Context(), st, source, deps, false)
-	require.NoError(err)
-	assert.True(summary.MembershipUnavailable)
-	assert.Equal(int64(1), summary.Skipped)
+	output := runDiscordMediaBackfill(t, runner, false)
+	assert.Contains(output, "Guild membership unavailable")
+	assert.Contains(output, "  Skipped: 1\n")
 	state, reason := discordAttachmentOutcome(t, st, messageID)
 	assert.Equal(string(attachmentpolicy.StateSkipped), state)
 	assert.Equal(string(attachmentpolicy.SkipParticipantThreshold), reason)
@@ -356,12 +341,11 @@ func TestBackfillDiscordMediaArchivesGuildMembershipOutcome(t *testing.T) {
 	delete(api.fail, "/guilds/"+testDiscordGuildA)
 	delete(api.failCode, "/guilds/"+testDiscordGuildA)
 	api.guildMemberCount = 5
-	summary, err = backfillDiscordSourceMedia(t.Context(), st, source, deps, true)
-	require.NoError(err)
-	assert.False(summary.MembershipUnavailable)
-	assert.Equal(int64(1), summary.MessagesProcessed,
+	output = runDiscordMediaBackfill(t, runner, true)
+	assert.NotContains(output, "Guild membership unavailable")
+	assert.Contains(output, "  Messages processed: 1\n",
 		"the readable lookup is archived before retry selection, so the shrunken guild's skip is revisited")
-	assert.Zero(summary.Skipped)
+	assert.Contains(output, "  Skipped: 0\n")
 	assert.JSONEq(`{"guild_id":"`+testDiscordGuildA+`","discord_channel_type":0,"member_count":5}`,
 		metadataOf(), "a readable lookup clears the marker and lowers the archived floor")
 }
@@ -370,8 +354,8 @@ func TestBackfillDiscordMediaReturnsCancellationAfterFinalMessage(t *testing.T) 
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	conversationID, err := st.EnsureConversationWithType(source.ID, testDiscordChannel, "channel", "general")
@@ -389,11 +373,13 @@ func TestBackfillDiscordMediaReturnsCancellationAfterFinalMessage(t *testing.T) 
 	}}))
 	baseContext, cancel := context.WithCancel(t.Context())
 	ctx := &cancelAfterFirstErrContext{Context: baseContext, cancel: cancel}
-	deps := testDiscordCommandDeps(t, st, tokensDir, newDiscordCLIServer(t).server.URL)
+	runner := testDiscordRunner(t, st, tokensDir, newDiscordCLIServer(t).server.URL)
 
-	summary, err := backfillDiscordSourceMedia(ctx, st, source, deps, false)
+	var out strings.Builder
+	runner.Out = &out
+	err = runner.BackfillDiscordMedia(ctx, testDiscordGuildA, false)
 	require.ErrorIs(err, context.Canceled)
-	assert.Equal(int64(1), summary.MessagesProcessed)
+	assert.Contains(out.String(), "  Messages processed: 1\n")
 	assert.GreaterOrEqual(ctx.checks, 2, "cancellation must be checked after the final message")
 }
 
@@ -444,8 +430,8 @@ func TestBackfillDiscordMediaAppliesChannelFilters(t *testing.T) {
 				require := require.New(t)
 				assert := assert.New(t)
 				st := newDiscordCLIStore(t)
-				tokensDir := t.TempDir()
-				require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+				tokensDir := filepath.Join(t.TempDir(), "tokens")
+				require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 				source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 				require.NoError(err)
 				api := newDiscordCLIServer(t)
@@ -492,15 +478,11 @@ func TestBackfillDiscordMediaAppliesChannelFilters(t *testing.T) {
 						Body: io.NopCloser(strings.NewReader("hello")), ContentLength: 5, Request: req,
 					}, nil
 				})
-				deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
-				deps.providerConfig = func() config.DiscordConfig {
-					return config.DiscordConfig{Guilds: map[string]config.DiscordGuildConfig{testDiscordGuildA: tt.guild}}
-				}
+				runner := testDiscordRunner(t, st, tokensDir, api.server.URL, config.DiscordConfig{Guilds: map[string]config.DiscordGuildConfig{testDiscordGuildA: tt.guild}})
 
-				summary, err := backfillDiscordSourceMedia(t.Context(), st, source, deps, onlyIncomplete)
-				require.NoError(err)
-				assert.Equal(int64(len(tt.want)), summary.MessagesProcessed)
-				assert.Equal(int64(len(tt.want)), summary.Downloaded)
+				output := runDiscordMediaBackfill(t, runner, onlyIncomplete)
+				assert.Contains(output, fmt.Sprintf("  Messages processed: %d\n", len(tt.want)))
+				assert.Contains(output, fmt.Sprintf("  Downloaded: %d\n", len(tt.want)))
 				assert.ElementsMatch(tt.want, downloaded)
 				requests := strings.Join(api.requestURIs(), "\n")
 				for _, container := range containers {

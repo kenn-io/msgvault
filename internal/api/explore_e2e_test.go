@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -1129,7 +1130,7 @@ func exploreFixture(
 		{
 			dir: "messages/year=2026", file: "messages.parquet",
 			columns: "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, list_id, is_from_me, year, month",
-			values:  messageValues,
+			values:  cmp.Or(messageValues, exploreFixtureDefaultMessages), empty: messageValues == "",
 		},
 		{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: options.sources},
 		{dir: "participants", file: "participants.parquet", columns: "id, email_address, domain, display_name, phone_number", values: `(1::BIGINT, 'alice@example.com', 'example.com', 'Alice', ''), (2::BIGINT, 'bob@members.example', 'members.example', 'Bob', '')`},
@@ -1373,6 +1374,65 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 		assert.Empty(t, list("2024-04-01", "", 15))
 		assert.Empty(t, listed("2024-03-31"))
 	}
+}
+
+func TestExploreFirstSyncWithEmptyCache(t *testing.T) {
+	t.Parallel()
+	_, dir := newExploreDuckDBFixtureWithMessages(t, "", 0)
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	source, err := st.GetOrCreateSource("gmail", "archive-a@example.com")
+	require.NoError(t, err)
+	room, err := st.EnsureConversationWithType(source.ID, "thread", "email", "Thread")
+	require.NoError(t, err)
+	engine, err := analytics.Open(t.Context(), dir, path, st.DB(), fixtureEngineOptions)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{}, Engine: engine, Logger: testLogger(),
+		Store: &liveExploreSearchStore{mockStore: &mockStore{stats: &StoreStats{}}, archive: st},
+	})
+	save := func(i int, subject string) {
+		t.Helper()
+		id, err := st.UpsertMessage(&store.Message{
+			SourceID: source.ID, SourceMessageID: fmt.Sprintf("m%d", i+1), MessageType: "email", ConversationID: room,
+			Subject: sql.NullString{String: subject, Valid: true},
+			SentAt:  sql.NullTime{Time: time.Date(2026, 7, 18, 10+i, 0, 0, 0, time.UTC), Valid: true},
+		})
+		require.NoError(t, err)
+		require.NoError(t, st.UpsertFTS(id, subject, "", "", "", ""))
+	}
+	save(0, "Older")
+	save(1, "Invoice")
+	save(2, "Newest")
+	page := func(body string, want ...int64) ExploreHTTPResponse {
+		t.Helper()
+		response := postExploreJSON(t, srv, "/api/v1/explore", body)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var result ExploreHTTPResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		assert.Empty(t, result.Warnings)
+		require.Len(t, result.Rows, len(want))
+		for i, id := range want {
+			assert.Equal(t, &id, result.Rows[i].AnchorMessageID)
+			assert.True(t, result.Rows[i].NotInCache)
+		}
+		return result
+	}
+	page(fmt.Sprintf(`{"filters":[{"dimension":"account","values":[%q]}]}`, store.VirtualUnattributedKey(source.ID)), 3, 2, 1)
+	first := page(`{"limit":2}`, 3, 2)
+	require.NotNil(t, first.TotalCount)
+	assert.Equal(t, int64(3), *first.TotalCount)
+	assert.True(t, strings.HasPrefix(first.CacheRevision, "live-"))
+	require.NotEmpty(t, first.NextCursor)
+	next := fmt.Sprintf(`{"limit":2,"cursor":%q}`, first.NextCursor)
+	last := page(next, 1)
+	assert.Equal(t, first.CacheRevision, last.CacheRevision)
+	assert.Empty(t, last.NextCursor)
+	page(`{"query":"Invoice","search_mode":"full_text"}`, 2)
+
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"participant","values":["1"]}]}`)
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
 
 func TestExploreNewMailBeforeCachePublish(t *testing.T) {

@@ -7,7 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 // TestImportedMeetingReachesExistingPerson pins the contract that matters to
@@ -27,7 +28,7 @@ func TestImportedMeetingReachesExistingPerson(t *testing.T) {
 
 	_, err = imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com", AccountEmail: "alice@example.com"})
 	require.NoError(err)
-	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25})
+	projector, err := activity.NewProjector(activityrepo.New(st), activity.Options{Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25})
 	require.NoError(err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
@@ -38,5 +39,5 @@ func TestImportedMeetingReachesExistingPerson(t *testing.T) {
 		JOIN messages m ON m.id = aep.message_id
 		WHERE m.source_message_id = ? AND aep.person_id = ?`),
 		"meeting:42", person.ID).Scan(&role))
-	assert.Equal(string(store.RoleAttendee), role)
+	assert.Equal(string(activityrecord.RoleAttendee), role)
 }

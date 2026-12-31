@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
-// resolveEmbedScopeSourceIDs folds the account dimension of the embedding
+// resolveEmbedScopeSourceIDsFor folds the account dimension of the embedding
 // build scope into cfg.Vector.Embed.Scope.SourceIDs, so that every consumer
 // of the resolved config — generation fingerprints, coverage counts, the
 // embed worker's scan, and the vector backends' activation gates — sees the
@@ -26,10 +26,6 @@ import (
 // them. Unknown identifiers are a hard error: a silently skipped account
 // would quietly widen the embedded corpus beyond what the operator asked
 // for.
-func resolveEmbedScopeSourceIDs(ctx context.Context, s *store.Store, state *invocation) error {
-	return resolveEmbedScopeSourceIDsFor(ctx, s, state, embedAccounts, embedCollections)
-}
-
 func resolveEmbedScopeSourceIDsFor(ctx context.Context, s *store.Store, state *invocation, accounts, collections []string) error {
 	state = invocationState(ctx, state)
 	if state == nil || state.cfg == nil {
@@ -75,7 +71,7 @@ func resolveEmbedScopeFlags(ctx context.Context, s *store.Store, accounts, colle
 		if name == "" {
 			return nil, errors.New("--collection: collection name is required")
 		}
-		scope, err := cliscope.ResolveCollectionFlag(s, name)
+		scope, err := cliscope.ResolveCollectionFlag(ctx, s, name)
 		if err != nil {
 			return nil, fmt.Errorf("--collection: %w", err)
 		}
@@ -179,12 +175,7 @@ func ensureEmbedScopeResolved(ctx context.Context, state *invocation) error {
 	if len(cfg.Vector.Embed.Scope.Accounts) == 0 {
 		return nil
 	}
-	s, err := store.OpenReadOnlyContext(ctx, cfg.DatabaseDSN())
-	if err != nil {
-		return fmt.Errorf("open main db for embed scope resolution: %w", err)
-	}
-	defer func() { _ = s.Close() }()
-	return resolveEmbedScopeSourceIDs(ctx, s, state)
+	return resolveEmbedScopeSourceIDsFor(ctx, state.archive, state, nil, nil)
 }
 
 // resolvedVectorConfig returns a copy of the vector config with the
@@ -209,25 +200,6 @@ func resolvedVectorConfig(ctx context.Context, s *store.Store, vecCfg vector.Con
 		vecCfg.Multimodal.Scope.SourceIDs = vector.NewBuildScope(nil, ids).SourceIDs
 	}
 	return vecCfg, nil
-}
-
-// openResolvedVectorConfig is resolvedVectorConfig for callers without an
-// open store, such as the daemon's CLI-plan HTTP handlers.
-func openResolvedVectorConfig(ctx context.Context, state *invocation) (vector.Config, error) {
-	state = invocationState(ctx, state)
-	if state == nil || state.cfg == nil {
-		return vector.Config{}, errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	if len(cfg.Vector.Embed.Scope.Accounts) == 0 && len(cfg.Vector.Multimodal.Scope.Accounts) == 0 {
-		return cfg.Vector, nil
-	}
-	s, err := store.OpenContext(ctx, cfg.DatabaseDSN())
-	if err != nil {
-		return vector.Config{}, fmt.Errorf("open main db for embed scope resolution: %w", err)
-	}
-	defer func() { _ = s.Close() }()
-	return resolvedVectorConfig(ctx, s, cfg.Vector)
 }
 
 var localEmbeddingsDir = embedlocal.DefaultDir

@@ -391,7 +391,7 @@ func TestResolveDeduplicateScopeNonEmailCollectionReturnsInvalidError(t *testing
 
 	calendarSource, err := f.Store.GetOrCreateSource("gcal", "calendar@example.com")
 	require.NoError(err, "GetOrCreateSource calendar")
-	_, err = f.Store.CreateCollection("calendars", "", []int64{calendarSource.ID})
+	_, err = f.Store.CreateCollectionContext(t.Context(), "calendars", "", []int64{calendarSource.ID})
 	require.NoError(err, "CreateCollection")
 
 	_, err = resolveDeduplicateScope(t.Context(), f.Store, deduplicateScopeRequest{

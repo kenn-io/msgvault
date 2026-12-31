@@ -5,9 +5,11 @@ package cmd
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -106,6 +109,37 @@ func TestConversationPolicyCleanupMissingFileDoesNotCreateNativeStore(t *testing
 	assert.NotEqual(t, oldToken, token)
 	_, err = os.Stat(cfg.Vector.DBPath)
 	assert.ErrorIs(t, err, os.ErrNotExist, "main repair and reclaim cannot create native storage")
+}
+
+func TestConversationPolicyCleanupPanicClosesVectors(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite native cleanup fixture")
+	f, ctx := policyCleanupCommandFixture(t)
+	cfg := invocationFromContext(ctx).cfg
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&cfg.Data.DatabaseURL))
+	cfg.Vector.DBPath = filepath.Join(t.TempDir(), "vectors.db")
+	f.CreateMessage("crashed-cleanup")
+	native, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainDB: f.Store.DB(), PolicyStore: f.Store, Dimension: 3})
+	require.NoError(t, err)
+	require.NoError(t, native.Close())
+	require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
+
+	// Cleanup runs this statement after it opens vectors.db.
+	trace := slog.New(slog.NewTextHandler(archiveOutput(func(line string) error {
+		if strings.Contains(line, "DELETE FROM conversation_policy_people_refresh") {
+			panic("synthetic failure")
+		}
+		return nil
+	}), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	crashing := sqltrace.WithLogger(ctx, trace, sqltrace.Options{FullTrace: true})
+	require.PanicsWithValue(t, "synthetic failure", func() { _ = cleanupConversationPolicyRuntime(crashing, f.Store) })
+
+	// SQLite leaves WAL mode only when no other connection has the file open.
+	db, err := sql.Open(sqlitevec.DriverName(), cfg.Vector.DBPath)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	var mode string
+	require.NoError(t, db.QueryRowContext(ctx, `PRAGMA journal_mode=DELETE`).Scan(&mode), "vectors.db is still open")
+	assert.Equal(t, "delete", mode)
 }
 
 type cleanupEmbeddingHook struct {

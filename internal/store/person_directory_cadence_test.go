@@ -9,7 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -20,9 +22,9 @@ func TestDirectoryCadenceFiltersAndCoverage(t *testing.T) {
 	f, personID := newActivityQueryFixture(t)
 	last := time.Now().UTC().AddDate(0, 0, -30).Truncate(time.Second)
 	seedProjectedActivity(t, f, personID, []time.Time{last})
-	revisions, err := f.Store.ContactRevisionsContext(t.Context())
+	revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 	require.NoError(err)
-	seedActivityReconciledEpoch(t, f.Store, revisions)
+	activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 	days := int64(21)
 	_, err = f.Store.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
 		PersonID: personID, DefinitionSlug: store.AttributeSlugContactFrequency,
@@ -196,9 +198,9 @@ func TestDirectoryCadenceCursorRetainsEvaluationInstant(t *testing.T) {
 		_, err = f.Store.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{PersonID: id, DefinitionSlug: store.AttributeSlugContactFrequency, Value: store.AttributeValue{Type: store.AttributeValueInteger, Integer: &days}, Source: store.ProvenanceUser})
 		require.NoError(err)
 	}
-	revisions, err := f.Store.ContactRevisionsContext(t.Context())
+	revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 	require.NoError(err)
-	seedActivityReconciledEpoch(t, f.Store, revisions)
+	activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 	q := store.DirectoryPeopleQuery{Sort: "next_due", Limit: 1}
 	first, err := f.Store.DirectoryPeoplePageContext(t.Context(), q)
 	require.NoError(err)
@@ -256,9 +258,9 @@ func TestDirectoryCadenceDueIncludesWholeUTCHorizonDate(t *testing.T) {
 				})
 				require.NoError(err)
 			}
-			revisions, err := f.Store.ContactRevisionsContext(t.Context())
+			revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 			require.NoError(err)
-			seedActivityReconciledEpoch(t, f.Store, revisions)
+			activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 
 			days := tc.dueWithinDays
 			query := store.DirectoryPeopleQuery{Cadence: "due", DueWithinDays: &days, Sort: "next_due", Limit: 1}

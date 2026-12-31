@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gofrs/flock"
 	"go.kenn.io/msgvault/internal/fileutil"
@@ -114,7 +116,7 @@ func (m *TokenManager) TokenPath(botUserID string) string {
 // Save validates and atomically stores a Discord bot credential. Re-saving the
 // same bot rotates its token, and changing its empty binding to a named binding
 // performs the supported unnamed-to-named promotion.
-func (m *TokenManager) Save(record TokenRecord) (retErr error) {
+func (m *TokenManager) Save(ctx context.Context, record TokenRecord) (retErr error) {
 	if err := validateTokenRecord(record); err != nil {
 		return err
 	}
@@ -128,7 +130,7 @@ func (m *TokenManager) Save(record TokenRecord) (retErr error) {
 		return err
 	}
 	saveLock := flock.New(lockPath, flock.SetPermissions(0600))
-	if err := saveLock.Lock(); err != nil {
+	if _, err := saveLock.TryLockContext(ctx, 50*time.Millisecond); err != nil {
 		return fmt.Errorf("lock Discord token store: %w", err)
 	}
 	defer func() {
@@ -257,7 +259,7 @@ func (m *TokenManager) Resolve(binding string) (TokenRecord, error) {
 // cross-process lock used by Save. Invalid IDs and malformed token stores fail
 // closed so account removal cannot delete an unintended path or guess through
 // ambiguous credential state.
-func (m *TokenManager) Delete(botUserID string) (retErr error) {
+func (m *TokenManager) Delete(ctx context.Context, botUserID string) (retErr error) {
 	value, err := ParseSnowflake(botUserID)
 	if err != nil || value == 0 {
 		return errors.New("discord bot credential has an invalid bot user ID")
@@ -275,7 +277,7 @@ func (m *TokenManager) Delete(botUserID string) (retErr error) {
 		return err
 	}
 	storeLock := flock.New(lockPath, flock.SetPermissions(0600))
-	if err := storeLock.Lock(); err != nil {
+	if _, err := storeLock.TryLockContext(ctx, 50*time.Millisecond); err != nil {
 		return fmt.Errorf("lock Discord token store: %w", err)
 	}
 	defer func() {
@@ -317,7 +319,7 @@ func (m *TokenManager) Delete(botUserID string) (retErr error) {
 // WithLifecycleLock serializes source registration/removal decisions that
 // span both the Discord credential store and source rows. Callers must acquire
 // this outer lock before TokenManager methods, which take the inner store lock.
-func (m *TokenManager) WithLifecycleLock(fn func() error) (retErr error) {
+func (m *TokenManager) WithLifecycleLock(ctx context.Context, fn func() error) (retErr error) {
 	if fn == nil {
 		return errors.New("discord credential lifecycle operation is missing")
 	}
@@ -330,7 +332,7 @@ func (m *TokenManager) WithLifecycleLock(fn func() error) (retErr error) {
 		return err
 	}
 	lifecycleLock := flock.New(lockPath, flock.SetPermissions(0600))
-	if err := lifecycleLock.Lock(); err != nil {
+	if _, err := lifecycleLock.TryLockContext(ctx, 50*time.Millisecond); err != nil {
 		return fmt.Errorf("lock Discord credential lifecycle: %w", err)
 	}
 	defer func() {
@@ -390,7 +392,7 @@ func validateTokenLockPath(path string) error {
 
 // Promote assigns a label to an unnamed credential. Promotion is idempotent
 // when the same bot already has the requested label.
-func (m *TokenManager) Promote(botUserID, binding string) (TokenRecord, error) {
+func (m *TokenManager) Promote(ctx context.Context, botUserID, binding string) (TokenRecord, error) {
 	if binding == "" {
 		return TokenRecord{}, errors.New("discord bot token promotion requires a binding")
 	}
@@ -409,7 +411,7 @@ func (m *TokenManager) Promote(botUserID, binding string) (TokenRecord, error) {
 			return TokenRecord{}, errors.New("discord bot credential already has a named binding")
 		}
 		record.Binding = binding
-		if err := m.Save(record); err != nil {
+		if err := m.Save(ctx, record); err != nil {
 			return TokenRecord{}, err
 		}
 		return record, nil

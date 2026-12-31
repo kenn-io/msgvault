@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/store/personmerge"
@@ -3081,7 +3082,7 @@ func TestSplitPersonMerge_RecomputesActivityAndContactState(t *testing.T) {
 		require.NoError(f.Store.ReplaceMessageRecipients(
 			messageID, "to", []int64{ownerParticipant}, []string{"Owner"}))
 	}
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 1,
 	})
 	require.NoError(err)
@@ -3172,7 +3173,7 @@ func TestSplitPersonMerge_RecomputesAbsorbedActivityRemovedByOwnerMerge(t *testi
 		messageID, "from", []int64{absorbedParticipant}, []string{"Absorbed"}))
 	require.NoError(f.Store.ReplaceMessageRecipients(
 		messageID, "to", []int64{ownerParticipant}, []string{"Owner"}))
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 1,
 	})
 	require.NoError(err)

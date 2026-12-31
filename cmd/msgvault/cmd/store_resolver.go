@@ -95,6 +95,9 @@ func runPostSourceCreateMigrationsForInvocation(ctx context.Context, s *store.St
 	if state == nil {
 		return errors.New("invocation state is required")
 	}
+	if state.command != nil {
+		return runStartupMigrationsWithNotice(ctx, s, state, state.command.ErrOrStderr())
+	}
 	return runStartupMigrationsContext(ctx, s, state)
 }
 

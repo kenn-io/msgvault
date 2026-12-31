@@ -31,11 +31,13 @@ import (
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/api/mediasearch"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
+	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/mcpevents"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -345,11 +347,13 @@ type Server struct {
 	archiveUpgradePendingFunc func() bool
 	archiveUpgradeFailedFunc  func() bool
 	operationHistoryReader    operations.HistoryReader
+	operationKeyring          operationhistory.Keyring
 	accountRepairs            map[int64]*accountAttributionRepairJob
 	importContext             context.Context
 	cancelImports             context.CancelFunc
 	importMu                  sync.Mutex
 	importsClosed             bool
+	loopCache                 loops.Cache
 	loopEvidenceRunning       bool
 	loopEvidencePending       []int64
 	importWG                  sync.WaitGroup
@@ -755,6 +759,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		archiveUpgradePendingFunc: opts.ArchiveUpgradePending,
 		archiveUpgradeFailedFunc:  opts.ArchiveUpgradeFailed,
 		operationHistoryReader:    opts.OperationHistoryReader,
+		operationKeyring:          operationKeyring(opts.Store),
 		importContext:             importContext,
 		cancelImports:             cancelImports,
 		statsSnapshots:            readgate.SnapshotCache[*StoreStats]{Logger: opts.Logger},

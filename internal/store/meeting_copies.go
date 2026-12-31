@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 
+	"slices"
+
 	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/meetinglink"
-	"slices"
 )
 
 // meetingSuccessorSQL follows dedup history and the current visible calendar copy.

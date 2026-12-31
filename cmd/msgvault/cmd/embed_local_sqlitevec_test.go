@@ -46,7 +46,7 @@ func TestLocalEmbeddingsKeepsIncrementalMessageGeneration(t *testing.T) {
 	})
 	embedFullRebuild, embedYes, embedBackstop = true, true, false
 	command := &cobra.Command{}
-	command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	command.SetContext(embeddingTestContext(t, cfg))
 	command.SetOut(io.Discard)
 	command.SetErr(io.Discard)
 	require.NoError(runEmbeddingsBuildLocal(command))

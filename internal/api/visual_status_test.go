@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
@@ -26,7 +27,7 @@ func TestVisualBuildAndResumeRejectOverlappingRequests(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	srv := newOperationTestServer(st, newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
+	srv := newOperationTestServer(operationlog.New(st), newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -231,14 +232,14 @@ func TestVisualRetryInvocationIncludesCanonicalTarget(t *testing.T) {
 	var executed []visualRetryRequest
 	srv.SetVisualOperations(nil, nil,
 		func(ctx context.Context, scope operations.PassScope, messageID int64, blobHash string) error {
-			invocation, err := archive.BeginOperationInvocation(ctx, scope.InvocationSpec(operations.KindVisualEmbedding))
+			invocation, err := operationlog.New(archive).Begin(ctx, scope.InvocationSpec(operations.KindVisualEmbedding))
 			require.NoError(err)
 			if invocation.Disposition == operations.BeginTerminal {
 				return operations.TerminalReplayOutcome(invocation.Terminal)
 			}
 			require.Equal(operations.BeginCreated, invocation.Disposition)
 			executed = append(executed, visualRetryRequest{MessageID: messageID, BlobHash: blobHash})
-			return archive.FinishOperationInvocation(ctx, invocation.ID,
+			return operationlog.New(archive).Finish(ctx, invocation.ID,
 				operations.InvocationCounters{}, operations.StateSucceeded, nil)
 		},
 		func(context.Context, bool) (visual.Status, error) { return visual.Status{}, nil }, nil,
@@ -288,11 +289,11 @@ func TestVisualInvocationIsFreshAfterProcessRestart(t *testing.T) {
 		key, err := os.ReadFile(outputPath)
 		require.NoError(err)
 		scope := operations.PassScope{Key: string(key), Trigger: operations.TriggerManual, StartedAt: time.Now().UTC()}
-		invocation, err := archive.BeginOperationInvocation(t.Context(), scope.InvocationSpec(operations.KindVisualEmbedding))
+		invocation, err := operationlog.New(archive).Begin(t.Context(), scope.InvocationSpec(operations.KindVisualEmbedding))
 		require.NoError(err)
 		require.Equal(operations.BeginCreated, invocation.Disposition,
 			"a new process must execute its first request instead of replaying a previous process's result")
-		require.NoError(archive.FinishOperationInvocation(t.Context(), invocation.ID,
+		require.NoError(operationlog.New(archive).Finish(t.Context(), invocation.ID,
 			operations.InvocationCounters{}, operations.StateSucceeded, nil))
 	}
 }

@@ -113,7 +113,7 @@ in the archive, marked deleted. The server is only read.`,
 				return err
 			}
 			defer cleanup()
-			defer request.noteInterrupt(cmd, "\nInterrupted. Stopping CalDAV sync...")()
+			defer noteInterrupt(cmd, "\nInterrupted. Stopping CalDAV sync...")()
 			ctx, out := cmd.Context(), cmd.OutOrStdout()
 			var errs []error
 			for _, src := range sources {

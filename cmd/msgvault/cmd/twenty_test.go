@@ -291,7 +291,7 @@ func TestSyncTwentyStopsAfterCanceledSource(t *testing.T) {
 	}
 	_, stderr, err := runDaemonSource(ctx, t, &storeAPIAdapter{store: st, config: cfg}, "sync-twenty")
 
-	require.EqualError(err, cliSubprocessExitSentinel)
+	require.ErrorContains(err, cliSubprocessExitSentinel)
 	assert.Contains(stderr, "Error: Interrupted")
 	assert.Equal(2, firstClient.listCalls)
 	assert.Zero(secondClient.listCalls)

@@ -11,13 +11,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 )
 
 // latestMessagePassCounters reads the counters status reports for the latest
 // message-embedding pass.
 func latestMessagePassCounters(t *testing.T, f *contextWorkerFixture) map[string]int64 {
 	t.Helper()
-	lane, err := f.store.LaneStatus(t.Context(), operations.KindMessageEmbedding)
+	lane, err := operationlog.New(f.store).LaneStatus(t.Context(), operations.KindMessageEmbedding)
 	require.NoError(t, err)
 	require.NotNil(t, lane.Latest)
 	counters := make(map[string]int64)
@@ -29,7 +30,7 @@ func latestMessagePassCounters(t *testing.T, f *contextWorkerFixture) map[string
 
 func latestMessagePassState(t *testing.T, f *contextWorkerFixture) operations.State {
 	t.Helper()
-	lane, err := f.store.LaneStatus(t.Context(), operations.KindMessageEmbedding)
+	lane, err := operationlog.New(f.store).LaneStatus(t.Context(), operations.KindMessageEmbedding)
 	require.NoError(t, err)
 	require.NotNil(t, lane.Latest)
 	return lane.Latest.State
@@ -45,7 +46,7 @@ func failEmbedGenStamp(t *testing.T, f *contextWorkerFixture, id int64) {
 func newStoreBackedWorker(f *contextWorkerFixture) *Worker {
 	return NewWorker(WorkerDeps{
 		Store: f.store, MainDB: f.store.DB(), Backend: f.backend, VectorsDB: f.backend.DB(),
-		Client: &fakeEmbeddingClient{dim: 4}, Recorder: f.store, BatchSize: 10, MaxConsecutiveFailures: 1,
+		Client: &fakeEmbeddingClient{dim: 4}, Recorder: operationlog.New(f.store), BatchSize: 10, MaxConsecutiveFailures: 1,
 	})
 }
 
@@ -95,7 +96,7 @@ func TestContextWorkerBudgetDeferralIsNotAFailure(t *testing.T) {
 	require := require.New(t)
 	f := newContextWorkerFixture(t, nil)
 	f.deps.MaxRunUTF8Bytes = 1
-	f.deps.Recorder = f.store
+	f.deps.Recorder = operationlog.New(f.store)
 	f.restartWorker()
 	f.seed("email", f.chatID, time.Now().UTC(), "First synthetic body")
 	f.seed("email", f.chatID, time.Now().UTC().Add(time.Minute), "Second synthetic body")
@@ -134,7 +135,7 @@ func TestContextWorkerProviderFailureDoesNotFailDeferredScopes(t *testing.T) {
 	require := require.New(t)
 	f := newContextWorkerFixture(t, nil)
 	f.deps.MaxRunUTF8Bytes = 1
-	f.deps.Recorder = f.store
+	f.deps.Recorder = operationlog.New(f.store)
 	f.restartWorker()
 	f.seed("email", f.chatID, time.Now().UTC(), "First synthetic body")
 	f.seed("email", f.chatID, time.Now().UTC().Add(time.Minute), "Second synthetic body")
@@ -162,7 +163,7 @@ func TestContextWorkerResumedPassCountsOnlyItsOwnScopes(t *testing.T) {
 	f := newContextWorkerFixture(t, nil)
 	f.deps.ChangeBatchSize = 4
 	f.deps.MaxRunUTF8Bytes = 1
-	f.deps.Recorder = f.store
+	f.deps.Recorder = operationlog.New(f.store)
 	f.restartWorker()
 	conversationID, err := f.store.EnsureConversation(t.Context(), f.sourceID, "ordinary", "Ordinary")
 	require.NoError(err)

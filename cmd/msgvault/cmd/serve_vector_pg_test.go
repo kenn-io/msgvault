@@ -56,8 +56,9 @@ func TestGraniteMigrationPostgres(t *testing.T) {
 	f.controller.dbPath = dsn
 	f.server = api.NewServerWithOptions(api.ServerOptions{OperationGate: f.controller.gate, Config: f.cfg, Store: &storeAPIAdapter{store: f.store, config: f.cfg}, Logger: f.state.logger, VectorCfg: f.cfg.Vector})
 	f.controller.server = f.server
+	f.runner.adapter.config, f.runner.adapter.store = f.cfg, f.store
 	f.start(t)
-	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	f.controller.runner = f.runner.adapter
 	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
 	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)

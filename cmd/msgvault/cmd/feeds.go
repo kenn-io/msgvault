@@ -59,7 +59,7 @@ removed feed again resumes it.`,
 			if opml != "" {
 				return followOPML(cmd.Context(), env.Store, importcmd.CallerPath(request.cwd, opml), cmd.OutOrStdout())
 			}
-			defer request.noteInterrupt(cmd, "\nInterrupted. Saving feed progress...")()
+			defer noteInterrupt(cmd, "\nInterrupted. Saving feed progress...")()
 			summary, err := feeds.NewSyncer(env.Store, newFeedFetcher(), env.Logger).Follow(cmd.Context(), args)
 			printFeedSummary(cmd.OutOrStdout(), summary)
 			return errors.Join(err, feedFailures(summary))
@@ -252,7 +252,7 @@ that fails is reported and the others still sync.`,
 				return err
 			}
 			defer cleanup()
-			defer request.noteInterrupt(cmd, "\nInterrupted. Saving feed progress...")()
+			defer noteInterrupt(cmd, "\nInterrupted. Saving feed progress...")()
 			summary, err := env.Feeds(cmd.Context(), newFeedFetcher(), feeds.SyncOptions{URLs: args, Full: full})
 			printFeedSummary(cmd.OutOrStdout(), summary)
 			if !errors.Is(err, feeds.ErrEveryFeedFailed) {

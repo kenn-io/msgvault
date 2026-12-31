@@ -3,6 +3,7 @@ package cachebuild
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -606,7 +607,7 @@ func TestCachePolicyMaintenanceInvalidatesBeforeExclusiveMutation(t *testing.T) 
 	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
-	release, err := LockCacheAndInvalidateSyncState(s, c.AnalyticsDir())
+	release, err := LockCacheAndInvalidateSyncState(t.Context(), s, c.AnalyticsDir(), io.Discard)
 	requirements.NoError(err)
 	defer func() { require.NoError(t, release()) }()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)

@@ -8,15 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -35,20 +32,6 @@ func TestAddIMAPUsesDaemonRunnerAndForwardsPasswordEnv(t *testing.T) {
 		assert.Equal(map[string]string{"MSGVAULT_IMAP_PASSWORD": "secret"}, req.Env, "env")
 	}, `{"type":"stdout","data":"IMAP account added successfully!\n"}`, `{"type":"complete"}`)
 
-	savedHost := imapHost
-	savedPort := imapPort
-	savedUsername := imapUsername
-	savedNoTLS := imapNoTLS
-	savedStartTLS := imapSTARTTLS
-	savedNoDefaultIdentity := noDefaultIdentityAddImap
-	t.Cleanup(func() {
-		imapHost = savedHost
-		imapPort = savedPort
-		imapUsername = savedUsername
-		imapNoTLS = savedNoTLS
-		imapSTARTTLS = savedStartTLS
-		noDefaultIdentityAddImap = savedNoDefaultIdentity
-	})
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
 	t.Setenv("MSGVAULT_IMAP_PASSWORD", "secret")
@@ -78,26 +61,20 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 	host, port, err := net.SplitHostPort(addr)
 	require.NoError(t, err)
 
-	savedHost, savedPort, savedUsername, savedNoTLS, savedSTARTTLS := imapHost, imapPort, imapUsername, imapNoTLS, imapSTARTTLS
-	t.Cleanup(func() {
-		imapHost, imapPort, imapUsername, imapNoTLS, imapSTARTTLS = savedHost, savedPort, savedUsername, savedNoTLS, savedSTARTTLS
-	})
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-
 	run := func(t *testing.T, host, port, password string, security ...string) *cliError {
 		t.Helper()
 		t.Setenv("MSGVAULT_IMAP_PASSWORD", password)
 		cmd := newAddIMAPCmd()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		cmd.SetContext(testInvocationContext(ctx, config.NewDefaultConfig(), invocationOptions{}))
+		cmd.SetContext(testSourceContext(testInvocationContext(ctx, sourceTestConfig(t), invocationOptions{}), t))
 		if security == nil {
 			security = []string{"--no-tls"}
 		}
 		cmd.SetArgs(append([]string{"--host", host, "--port", port, "--username", testutil.IMAPTestUsername}, security...))
 		err := cmd.Execute()
 		require.Error(t, err)
-		return classifyCLIError(cmd, err)
+		return classifyCommandError(cmd, err, true)
 	}
 
 	t.Run("unreachable server", func(t *testing.T) {

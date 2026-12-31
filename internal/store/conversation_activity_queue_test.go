@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -177,7 +178,7 @@ func insertFillerMessages(t *testing.T, f *storetest.Fixture, count int) []int64
 func expandActivityConversations(t *testing.T, st *store.Store) {
 	t.Helper()
 	for {
-		expanded, err := st.ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
+		expanded, err := activityrepo.New(st).ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
 		require.NoError(t, err)
 		if !expanded {
 			return
@@ -204,7 +205,7 @@ func TestConversationActivityExpansionBoundsAndRestarts(t *testing.T) {
 	assert.Equal(firstBefore, activityQueueRevision(t, f.Store, ids[0]))
 	assert.Equal(lastBefore, activityQueueRevision(t, f.Store, ids[1000]))
 
-	expanded, err := f.Store.ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
+	expanded, err := activityrepo.New(f.Store).ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
 	require.NoError(err)
 	assert.True(expanded)
 	assert.Equal(firstBefore+1, activityQueueRevision(t, f.Store, ids[0]))
@@ -264,7 +265,7 @@ func TestConversationActivityExpansionSkipsSnapshotPersistencePG(t *testing.T) {
 		done <- err
 	})
 	waitForLockWait(t, f.Store, "WITH attribution", "snapshot must reach the message queue while holding its membership marker")
-	expanded, err := f.Store.ExpandActivityConversationQueueContext(ctx, func() error { return nil })
+	expanded, err := activityrepo.New(f.Store).ExpandActivityConversationQueueContext(ctx, func() error { return nil })
 	require.NoError(err)
 	assert.False(expanded, "a locked marker is skipped before touching message queue rows")
 	require.NoError(blocker.Rollback())
@@ -308,7 +309,7 @@ func TestConversationActivityExpansionWithSourceRemoval(t *testing.T) {
 	waitForLockWait(t, f.Store, "archive_metadata", "source removal must reach the identity lock")
 	expandDone := make(chan error, 1)
 	wg.Go(func() {
-		_, err := f.Store.ExpandActivityConversationQueueContext(ctx, func() error { return nil })
+		_, err := activityrepo.New(f.Store).ExpandActivityConversationQueueContext(ctx, func() error { return nil })
 		expandDone <- err
 	})
 	// Both operations must wait before touching the queues. Without this
