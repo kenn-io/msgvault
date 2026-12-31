@@ -32,6 +32,7 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/clock"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/lifecycle"
 	"go.kenn.io/kit/telemetry/posthog"
@@ -1276,7 +1277,7 @@ type serveInputs struct {
 	Cancel      context.CancelFunc
 }
 
-func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs, startEmailPush func() *pushsync.Runtime) *serveRuntime {
+func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs, startEmailPush func() *pushsync.Runtime) (*serveRuntime, error) {
 	cmd, state, ownership := in.Command, in.State, in.Endpoint
 	cfg, logger, s := state.cfg, state.logger, in.Archive.store
 	operationGate, idleTracker, telemetryReporter := in.Gate, in.Idle, in.Reporter
@@ -1452,6 +1453,12 @@ func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs, start
 			apiOpts.MCPEvents = eventsService
 		}
 	}
+	// Only builds with the screenshots tag read this variable.
+	apiClock, err := clock.FromScreenshotsEnv("MSGVAULT_SCREENSHOT_CLOCK")
+	if err != nil {
+		return nil, fmt.Errorf("read screenshot clock: %w", err)
+	}
+	apiOpts.Clock = apiClock.Now
 	apiServer = api.NewServerWithOptions(apiOpts)
 	in.Analytics.server = apiServer
 
@@ -1471,7 +1478,7 @@ func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs, start
 	r.workers.SetLogger(logger)
 	lc.Append(fx.Hook{OnStart: r.listen, OnStop: r.stop})
 	lc.Append(fx.StartHook(r.startServices))
-	return r
+	return r, nil
 }
 
 func snapshotIMAPDraftPolicy(cfg *config.Config) []config.IMAPDraftSource {

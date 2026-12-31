@@ -9,9 +9,6 @@ const config = {
   use: {
     baseURL,
     viewport: { width: 1920, height: 1080 },
-    locale: 'en-US',
-    timezoneId: 'UTC',
-    contextOptions: { reducedMotion: 'reduce' },
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure'
