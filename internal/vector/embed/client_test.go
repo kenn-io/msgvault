@@ -2,9 +2,7 @@ package embed
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -472,58 +470,6 @@ func TestClient_Embed_GivesUpAfterMaxRetries(t *testing.T) {
 	require.Error(t, err, "expected error after exhausting retries")
 	assert.Equal(t, int32(2), attempts.Load())
 	assert.NotErrorIs(t, err, ErrPermanent4xx)
-}
-
-type silentConn struct {
-	*tls.Conn
-	drop *atomic.Bool
-}
-
-func (c *silentConn) Write(p []byte) (int, error) {
-	if c.drop.Load() {
-		return len(p), nil
-	}
-	return c.Conn.Write(p)
-}
-
-func TestClient_Embed_ReconnectsAfterSleep(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, 2, r.ProtoMajor)
-			writeEmbeddings(t, w, [][]float32{{1}})
-		}))
-		server.EnableHTTP2 = true
-		tr := server.Client().Transport.(*http.Transport)
-		dial := tr.DialTLSContext
-		var dials atomic.Int32
-		var drop atomic.Bool
-		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dial(ctx, network, addr)
-			if err != nil || dials.Add(1) != 1 {
-				return conn, err
-			}
-			tc := conn.(*tls.Conn)
-			if err := tc.HandshakeContext(ctx); err != nil {
-				tc.Close()
-				return nil, err
-			}
-			return &silentConn{Conn: tc, drop: &drop}, nil
-		}
-		original := http.DefaultTransport
-		http.DefaultTransport = tr
-		defer func() { http.DefaultTransport = original }()
-		client := NewClient(Config{Endpoint: "https://example.com", Model: "test-model", Dimension: 1, MaxRetries: 1})
-		_, err := client.Embed(t.Context(), []string{"before"})
-		require.NoError(t, err)
-		require.Equal(t, int32(1), dials.Load())
-
-		drop.Store(true)
-		time.Sleep(30 * time.Second)
-		vectors, err := client.Embed(t.Context(), []string{"after"})
-		require.NoError(t, err)
-		assert.Equal(t, [][]float32{{1}}, vectors)
-		assert.Equal(t, int32(2), dials.Load())
-	})
 }
 
 func TestClient_Embed_ContextCanceledDuringBackoff(t *testing.T) {

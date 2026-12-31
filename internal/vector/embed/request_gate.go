@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"go.kenn.io/kit/httptransport"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/vector/internal/searchhttp"
 )
 
 // ErrEmbeddingProviderRedirect classifies redirects rejected by a gated
@@ -38,12 +38,7 @@ func (t beforeRequestTransport) RoundTrip(request *http.Request) (*http.Response
 }
 
 func newHTTPClient(timeout time.Duration, before BeforeRequestFunc, rejectRedirects bool) *http.Client {
-	base := http.DefaultTransport
-	if transport, ok := base.(*http.Transport); ok {
-		clone := transport.Clone()
-		httptransport.ConfigureHTTP2HealthCheck(clone)
-		base = clone
-	}
+	base := searchhttp.NewTransport()
 	client := &http.Client{Timeout: timeout, Transport: beforeRequestTransport{base: embeddingMeasuredTransport{base: base}, before: store.CheckConversationPolicyAdmission}}
 	if before != nil {
 		client.Transport = beforeRequestTransport{

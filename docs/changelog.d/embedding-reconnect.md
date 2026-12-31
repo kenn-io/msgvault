@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Text indexing and search reconnect to online embedding services after a laptop wakes instead of repeatedly timing out.
+- Indexing and search reconnect to online text, image, video, and reranking services after a laptop wakes instead of repeatedly timing out.
