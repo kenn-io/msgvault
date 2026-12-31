@@ -590,9 +590,13 @@ though an abrupt exit can leave them behind.
 
 Run `msgvault mcp status` on the same machine and with the same msgvault home
 as the MCP process. It reads existing listener records without starting a
-daemon or checking backend health. Stdio sessions and stopped processes do not
-appear, and an empty list means no running HTTP listener was found in that
-home.
+daemon or checking backend health. Stdio sessions do not appear.
+
+A Linux container running as the same user can list host listeners by mounting
+the msgvault home. When the container can't check a host PID, status marks it
+`unchecked` (`"pid_unchecked": true` in JSON). The server may have stopped.
+To connect over loopback and read the token file, share the host network and
+mount the home at the same path.
 
 ## Check context before asking again
 

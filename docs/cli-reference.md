@@ -6712,9 +6712,10 @@ it.
 
 Each listener publishes its actual bound port after startup (including when
 started on port zero) and removes its record on orderly shutdown. `status` skips
-records whose process has exited or whose process-start identity cannot be
-verified, including when another process reuses the PID. Stdio sessions do not
-listen on a port and do not appear. An empty JSON list means no HTTP listeners
+records when it can tell the process exited or another process reused its PID.
+When a Linux sandbox shares the host's msgvault home but can't check the host
+PID, the listener appears as `unchecked` (`"pid_unchecked": true` in JSON).
+Stdio sessions do not listen on a port and do not appear. An empty JSON list means no HTTP listeners
 were found in this application's configured data directory.
 
 Start the Model Context Protocol server to connect AI assistants to your
