@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { createCaptureClient } from '../../telemetry/capture.test-support';
 import PromoNotice from './PromoNotice.svelte';
 
-const claimed = () => Promise.resolve(Response.json({ text: 'Join the beta:', url: 'https://example.com/beta' }));
+const claimed = () => Promise.resolve(Response.json({ text: 'Join the beta:', url: 'https://example.com/?utm_source=app#beta' }));
 
 function setup(respond: () => Promise<Response>) {
   const events: { event: string }[] = [];
@@ -15,7 +15,8 @@ function setup(respond: () => Promise<Response>) {
 it('shows the claimed notice until it is dismissed', async () => {
   const { count } = setup(claimed);
   const link = await screen.findByRole('link');
-  expect(link.getAttribute('href')).toBe('https://example.com/beta');
+  expect(link.getAttribute('href')).toBe('https://example.com/?utm_source=app#beta');
+  expect(link.textContent?.trim()).toBe('https://example.com/#beta');
   await waitFor(() => expect(count('beta_notice_shown')).toBe(1));
 
   await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
@@ -33,6 +34,7 @@ it('counts clicks and middle clicks but not right clicks', async () => {
 
 it.each([
   ['it was already seen', () => Promise.resolve(new Response(null, { status: 204 }))],
+  ['the reply has no link', () => Promise.resolve(Response.json({ text: 'Join the beta:' }))],
   ['the request fails', () => Promise.reject(new TypeError('offline'))]
 ])('shows nothing when %s', async (_name, respond) => {
   const { fetch, count } = setup(respond);
