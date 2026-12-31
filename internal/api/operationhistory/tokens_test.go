@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 )
 
 func TestOperationTokenRunReferenceIsPrivatePersistentAndArchiveBound(t *testing.T) {
@@ -24,7 +25,7 @@ func TestOperationTokenRunReferenceIsPrivatePersistentAndArchiveBound(t *testing
 	require.NoError(st.InitSchema())
 
 	id := mustOperationTextID(t, operations.KindPersonSweep, "private-stable-run-id")
-	codec := NewCodec(st)
+	codec := NewCodec(operationlog.New(st))
 	token, err := codec.EncodeRunReference(t.Context(), id, operationTestArchive)
 	require.NoError(err)
 	assert.True(strings.HasPrefix(token, "op2."))
@@ -39,12 +40,12 @@ func TestOperationTokenRunReferenceIsPrivatePersistentAndArchiveBound(t *testing
 	require.NoError(err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	require.NoError(reopened.InitSchema())
-	decoded, err := NewCodec(reopened).DecodeRunReference(
+	decoded, err := NewCodec(operationlog.New(reopened)).DecodeRunReference(
 		t.Context(), token, operationTestArchive)
 	require.NoError(err)
 	assert.Equal(id, decoded)
 
-	_, err = NewCodec(reopened).DecodeRunReference(
+	_, err = NewCodec(operationlog.New(reopened)).DecodeRunReference(
 		t.Context(), token, "different-archive")
 	assert.ErrorIs(err, errInvalidOperationRunReference)
 }
@@ -54,7 +55,7 @@ func TestOperationTokenRunReferenceRejectsTamperingLegacyAndMalformedInput(t *te
 	assert := assert.New(t)
 	require := require.New(t)
 	st := operationTokenTestStore(t)
-	codec := NewCodec(st)
+	codec := NewCodec(operationlog.New(st))
 	id := apitest.MustOperationIntID(t, operations.KindSourceSync, 42)
 	token, err := codec.EncodeRunReference(t.Context(), id, operationTestArchive)
 	require.NoError(err)
@@ -95,7 +96,7 @@ func TestOperationTokenRunReferenceUsesRetainedKeyUntilExplicitPurge(t *testing.
 	assert := assert.New(t)
 	require := require.New(t)
 	st := operationTokenTestStore(t)
-	codec := NewCodec(st)
+	codec := NewCodec(operationlog.New(st))
 	id := apitest.MustOperationIntID(t, operations.KindCardDAVSync, 9)
 	token, err := codec.EncodeRunReference(t.Context(), id, operationTestArchive)
 	require.NoError(err)
@@ -103,13 +104,13 @@ func TestOperationTokenRunReferenceUsesRetainedKeyUntilExplicitPurge(t *testing.
 	require.Len(parts, 3)
 	retiredKeyID := parts[1]
 
-	_, err = st.RotateOperationTokenKey(t.Context(), time.Date(2026, 8, 30, 15, 0, 0, 0, time.UTC))
+	_, err = operationlog.New(st).RotateOperationTokenKey(t.Context(), time.Date(2026, 8, 30, 15, 0, 0, 0, time.UTC))
 	require.NoError(err)
 	decoded, err := codec.DecodeRunReference(t.Context(), token, operationTestArchive)
 	require.NoError(err)
 	assert.Equal(id, decoded)
 
-	require.NoError(st.DeleteOperationTokenKey(t.Context(), retiredKeyID))
+	require.NoError(operationlog.New(st).DeleteOperationTokenKey(t.Context(), retiredKeyID))
 	_, err = codec.DecodeRunReference(t.Context(), token, operationTestArchive)
 	assert.ErrorIs(err, errInvalidOperationRunReference)
 }
@@ -119,7 +120,7 @@ func TestOperationTokenCursorHidesAndRestoresCompleteSnapshotBinding(t *testing.
 	assert := assert.New(t)
 	require := require.New(t)
 	st := operationTokenTestStore(t)
-	codec := NewCodec(st)
+	codec := NewCodec(operationlog.New(st))
 	startedFrom := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	startedBefore := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	filter := Filter{
@@ -168,7 +169,7 @@ func TestOperationTokenCursorHidesAndRestoresCompleteSnapshotBinding(t *testing.
 
 func TestOperationCursorRejectsAuthenticatedNoncanonicalTimestamp(t *testing.T) {
 	t.Parallel()
-	codec := NewCodec(operationTokenTestStore(t))
+	codec := NewCodec(operationlog.New(operationTokenTestStore(t)))
 	filter := Filter{}
 	intID := int64(42)
 	token, err := codec.seal(t.Context(), operationTestArchive, operationCursorPayload{

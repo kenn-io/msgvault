@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/synccmd"
 
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
+	docbankstore "go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
@@ -172,7 +173,7 @@ func TestChatwootRecordingDocbankConsent(t *testing.T) {
 	opts := synccmd.ChatwootImportOptions(src, 7, cfg)
 	_, err = importer.Import(t.Context(), opts)
 	require.NoError(err)
-	candidates, err := st.ListBeeperMediaCandidates(t.Context(), 0, 100)
+	candidates, err := docbankstore.New(st).ListBeeperMediaCandidates(t.Context(), 0, 100)
 	require.NoError(err)
 	assert.Empty(candidates, "call metadata alone is not stored audio")
 
@@ -182,7 +183,7 @@ func TestChatwootRecordingDocbankConsent(t *testing.T) {
 	api.Mu.Unlock()
 	_, err = importer.Import(t.Context(), opts)
 	require.NoError(err)
-	candidates, err = st.ListBeeperMediaCandidates(t.Context(), 0, 100)
+	candidates, err = docbankstore.New(st).ListBeeperMediaCandidates(t.Context(), 0, 100)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	assert.Equal("chatwoot", candidates[0].SourceType)
@@ -256,7 +257,7 @@ func TestChatwootRecordingDocbankConsent(t *testing.T) {
 	api.Mu.Unlock()
 	_, err = importer.Import(t.Context(), opts)
 	require.NoError(err)
-	candidates, err = st.ListBeeperMediaCandidates(t.Context(), 0, 100)
+	candidates, err = docbankstore.New(st).ListBeeperMediaCandidates(t.Context(), 0, 100)
 	require.NoError(err)
 	require.Len(candidates, 2)
 	assert.Equal("call:902", candidates[1].SourceMessageID)

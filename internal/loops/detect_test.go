@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 var (
@@ -62,7 +63,7 @@ func (s script) conversation() (store.LoopConversation, *fakeReader) {
 	var messages []store.LoopMessage
 	r := &fakeReader{chat: s.chat, whatsapp: s.whatsapp, bodies: map[int64]string{}, signals: map[int64]mime.AutomationSignals{}, files: map[int64]bool{}, rawFails: map[int64]bool{}}
 	for i, in := range s.msgs {
-		m := store.LoopMessage{ID: int64(i + 1), OccurredAt: now.Add(-in.ago), Direction: store.DirectionInbound,
+		m := store.LoopMessage{ID: int64(i + 1), OccurredAt: now.Add(-in.ago), Direction: activityrecord.DirectionInbound,
 			Subject: in.subject, ListID: in.listID, HasFileAttachment: in.file}
 		recipientType := "to"
 		if in.ccOnly {
@@ -73,10 +74,10 @@ func (s script) conversation() (store.LoopConversation, *fakeReader) {
 		}
 		switch {
 		case in.observe:
-			m.Direction = store.DirectionObserved
+			m.Direction = activityrecord.DirectionObserved
 			m.Sender, m.Recipients = alex, []store.LoopRecipient{{LoopParticipant: sam, Type: recipientType}}
 		case in.out:
-			m.Direction = store.DirectionOutbound
+			m.Direction = activityrecord.DirectionOutbound
 			m.Sender = owner
 			for _, p := range in.mentions {
 				m.Recipients = append(m.Recipients, store.LoopRecipient{LoopParticipant: p, Type: "mention"})

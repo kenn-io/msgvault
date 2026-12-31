@@ -9,18 +9,20 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestDocbankAttachmentQueryReceipts(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
-	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), store.DocbankAttachmentConsumerKey("dest"))
+	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), docbank.DocbankAttachmentConsumerKey("dest"))
 	require.NoError(t, err)
 	hash := strings.Repeat("a", 64)
 	mid := f.CreateMessage("stored")
 	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Size: 20, StoragePath: "aa/" + hash}))
-	require.NoError(t, f.Store.RecordDocbankAttachment(t.Context(), "dest", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1"}, ""))
+	require.NoError(t, docbank.New(f.Store).RecordDocbankAttachment(t.Context(), "dest", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1"}, ""))
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
 		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
@@ -29,7 +31,7 @@ func TestDocbankAttachmentQueryReceipts(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, msg.Attachments, 1)
 	assert.Equal(t, hash, msg.Attachments[0].ContentHash)
-	assert.Equal(t, []store.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1", BlobHash: hash}}, msg.Attachments[0].Docbank)
+	assert.Equal(t, []ledger.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1", BlobHash: hash}}, msg.Attachments[0].Docbank)
 }
 
 func TestDocbankAttachmentQueryAliasReceipts(t *testing.T) {
@@ -37,10 +39,10 @@ func TestDocbankAttachmentQueryAliasReceipts(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), store.DocbankAttachmentConsumerKey("dest"))
+	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), docbank.DocbankAttachmentConsumerKey("dest"))
 	require.NoError(err)
 	hash := strings.Repeat("a", 64)
-	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "dest", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{NodeID: 8, VersionID: "v1"}, ""))
+	require.NoError(docbank.New(f.Store).RecordDocbankAttachment(t.Context(), "dest", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{NodeID: 8, VersionID: "v1"}, ""))
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
 		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})

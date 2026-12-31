@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/store"
+	docbankstore "go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -247,7 +248,7 @@ func (rf *recordingFixture) audio(
 		OccurrenceJSON: `{"ref":"` + ref + `","revision":"` + revision + `"}`, Filename: "voice.wav", MIMEType: "audio/wav",
 		ProcessingKey: processingKey, ProcessingProvider: "beeper", ProcessingProfile: "supplied-transcript",
 	}
-	require.NoError(t, st.ReconcileBeeperMediaMapping(t.Context(), mapping))
+	require.NoError(t, docbankstore.New(st).ReconcileBeeperMediaMapping(t.Context(), mapping))
 	seed := recordingSeed{messageID: messageID, attachmentID: attachmentID}
 	if processingKey != "" {
 		inputDigest := sha256.Sum256([]byte("input-" + processingKey))
@@ -259,7 +260,7 @@ func (rf *recordingFixture) audio(
 	if result == nil {
 		return seed
 	}
-	prepared, err := st.PrepareBeeperMediaOperation(t.Context(), mediadelivery.Operation{
+	prepared, err := docbankstore.New(st).PrepareBeeperMediaOperation(t.Context(), mediadelivery.Operation{
 		Kind: mediadelivery.OperationRetain, DestinationKey: recordingsTestDestination,
 		OccurrenceRef: ref, Revision: revision,
 	})
@@ -274,7 +275,7 @@ func (rf *recordingFixture) audio(
 		finished.CoverageState = "unprocessed"
 		seed.sourceID, seed.contentVersionID = finished.DocbankSourceID, finished.ContentVersionID
 	}
-	applied, err := st.FinishBeeperMediaOperation(t.Context(), prepared, finished)
+	applied, err := docbankstore.New(st).FinishBeeperMediaOperation(t.Context(), prepared, finished)
 	require.NoError(t, err)
 	require.True(t, applied)
 	return seed

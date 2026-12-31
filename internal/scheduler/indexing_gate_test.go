@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -70,7 +71,7 @@ func TestAutomaticEmbeddingPassRetriesTimeoutAndSavesProgress(t *testing.T) {
 			HTTP:       httpClient, Retry: embedclient.Retry{MaxAttempts: 1},
 		})
 		require.NoError(t, err)
-		worker := embed.NewWorker(embed.WorkerDeps{Backend: backend, VectorsDB: backend.DB(), MainDB: st.DB(), Store: st, Client: kitEmbeddingClient{client}, BatchSize: 8, Recorder: st})
+		worker := embed.NewWorker(embed.WorkerDeps{Backend: backend, VectorsDB: backend.DB(), MainDB: st.DB(), Store: st, Client: kitEmbeddingClient{client}, BatchSize: 8, Recorder: operationlog.New(st)})
 		job := &scheduler.EmbedJob{Worker: worker, Backend: backend, Store: st, Fingerprint: "synthetic:4", BackstopInterval: -1, RequestTimeout: 5 * time.Minute, BatchSize: 8}
 		s := scheduler.New(nil)
 		defer func() { <-s.Stop().Done() }()
@@ -150,7 +151,7 @@ func TestPostSyncIndexingYieldsToWaitingSyncsAndResumes(t *testing.T) {
 	newWorker := func() scheduler.EmbedRunner {
 		// Each message spans three requests in a two-message batch.
 		return embed.NewWorker(embed.WorkerDeps{Backend: backend, VectorsDB: backend.DB(), MainDB: st.DB(), Store: st,
-			Client: client, BatchSize: 2, MaxInputChars: 50, Recorder: st})
+			Client: client, BatchSize: 2, MaxInputChars: 50, Recorder: operationlog.New(st)})
 	}
 	embedJob := &scheduler.EmbedJob{
 		Worker: newWorker(), Backend: backend, Store: st,

@@ -49,6 +49,7 @@ type Core interface {
 	Rebind(query string) string
 	IsPostgreSQL() bool
 	IsConflictError(err error) bool
+	IsBusyError(err error) bool
 	// SQL fragments for this database.
 	JSONBindExpr() string
 	Now() string
@@ -58,11 +59,22 @@ type Core interface {
 	// when the database reports lock contention, so fn must not have effects
 	// outside it.
 	Write(ctx context.Context, operation string, fn func(Tx) error) error
+	// Maintenance runs once, with the statement timeout lifted for this transaction.
+	Maintenance(ctx context.Context, fn func(Tx) error) error
 	// ReadSnapshot gives fn one stable read-only view, joining ctx's snapshot
 	// if it already has one.
 	ReadSnapshot(ctx context.Context, fn func(Querier) error) error
 	// RetryBusy repeats a single statement under the same contention policy.
 	RetryBusy(ctx context.Context, operation string, attempt func() error) error
+}
+
+// BytewiseCollation orders text by its bytes on both databases, whatever the
+// archive's own collation is.
+func BytewiseCollation(postgres bool) string {
+	if postgres {
+		return ` COLLATE "C"`
+	}
+	return ` COLLATE BINARY`
 }
 
 // QueryIDs appends the single integer column of each result row to ids.

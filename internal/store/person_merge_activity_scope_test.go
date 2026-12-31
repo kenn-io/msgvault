@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 func TestMergePersons_DefersMemberOnlyActivity(t *testing.T) {
@@ -53,7 +54,7 @@ func TestMergePersons_DefersMemberOnlyActivity(t *testing.T) {
 					require.NoError(f.Store.ReplaceMessageRecipients(id, "from", []int64{owner}, []string{"Owner"}))
 					roomIDs = append(roomIDs, id)
 				}
-				initial, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC", BatchSize: 2, MaxDirectCounterparts: limit})
+				initial, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC", BatchSize: 2, MaxDirectCounterparts: limit})
 				require.NoError(err)
 				_, err = initial.RunOnce(ctx)
 				require.NoError(err)
@@ -105,7 +106,7 @@ func TestMergePersons_DefersMemberOnlyActivity(t *testing.T) {
 					require.NoError(splitErr)
 					splitID = split.NewPerson.ID
 				}
-				bounded, err := activity.NewProjector(f.Store, activity.Options{
+				bounded, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 					Timezone: "UTC", BatchSize: 2, MaxBatches: 1, MaxDirectCounterparts: limit,
 				})
 				require.NoError(err)
@@ -139,7 +140,7 @@ func TestMergePersons_DefersMemberOnlyActivity(t *testing.T) {
 				var finalEpoch int64
 				require.NoError(f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(
 					`SELECT projected_identity_revision FROM activity_events WHERE message_id = ?`), roomIDs[0]).Scan(&finalEpoch))
-				revisions, err := f.Store.ContactRevisionsContext(ctx)
+				revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(ctx)
 				require.NoError(err)
 				assert.Equal(revisions.IdentityRevision, finalEpoch)
 				if scenario.owner {

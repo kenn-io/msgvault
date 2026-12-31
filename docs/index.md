@@ -36,7 +36,7 @@ first, read the [archive lifecycle](/guide/) or the
 | How do I search inside attachments? | [Docbank document search](https://msgvault.io/docs/configuration/#search-document-text-through-docbank) |
 | Which model settings should I use? | [Recommended configuration](usage/recommended-configuration.md) |
 | What does my archive contain? | [Analytics](usage/analytics.md) and [SQL queries](usage/querying.md) |
-| How can an AI assistant use it? | [MCP](usage/chat.md) and [agent skills](guides/agent-skills.md) |
+| How can an AI assistant use it? | [Use an AI assistant](usage/ai-assistant.md) and [agent skills](guides/agent-skills.md) |
 
 ## Keep track of people
 

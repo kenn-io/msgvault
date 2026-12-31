@@ -36,6 +36,7 @@ import (
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
@@ -84,6 +85,7 @@ import (
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/store/enrichment"
 	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/sync"
@@ -1570,7 +1572,7 @@ func recoverNativeOperationRunsAtStartup(ctx context.Context, st *store.Store, l
 	if err := recoverCardDAVSyncRunsAtStartup(ctx, st, logger); err != nil {
 		return err
 	}
-	if err := st.RecoverOperationInvocations(ctx, recoveredAt); err != nil {
+	if err := operationlog.New(st).RecoverOperationInvocations(ctx, recoveredAt); err != nil {
 		return fmt.Errorf("recover operation invocations at daemon startup: %w", err)
 	}
 	sweepRuns, err := sweep.New(st).RecoverPersonSweepRunsContext(ctx)
@@ -1885,7 +1887,11 @@ var _ api.ClusterLookupStore = (*storeAPIAdapter)(nil)
 var _ api.ConversationWindowStore = (*storeAPIAdapter)(nil)
 var _ api.ChangedMessageLister = (*storeAPIAdapter)(nil)
 var _ api.ArchiveIdentifier = (*storeAPIAdapter)(nil)
-var _ operations.HistoryReader = (*storeAPIAdapter)(nil)
+var (
+	_ operations.HistoryReader = (*storeAPIAdapter)(nil)
+	// The API looks for this at run time and hides run history without it.
+	_ operationhistory.Keyring = (*storeAPIAdapter)(nil)
+)
 var _ directory.ActivityStore = (*storeAPIAdapter)(nil)
 var _ api.ParticipantIdentityContextStore = (*storeAPIAdapter)(nil)
 var _ interface {
@@ -2015,36 +2021,48 @@ func (a *storeAPIAdapter) ArchiveUIDContext(ctx context.Context) (string, error)
 	return a.store.ArchiveUIDContext(ctx)
 }
 
-func (a *storeAPIAdapter) ActiveOperationTokenKey(ctx context.Context) (store.OperationTokenKey, error) {
-	return a.store.ActiveOperationTokenKey(ctx)
+func (a *storeAPIAdapter) ActiveOperationTokenKey(ctx context.Context) (operationlog.OperationTokenKey, error) {
+	return operationlog.New(a.store).ActiveOperationTokenKey(ctx)
 }
 
 func (a *storeAPIAdapter) OperationTokenKey(
 	ctx context.Context, keyID string,
-) (store.OperationTokenKey, error) {
-	return a.store.OperationTokenKey(ctx, keyID)
+) (operationlog.OperationTokenKey, error) {
+	return operationlog.New(a.store).OperationTokenKey(ctx, keyID)
 }
 
 func (a *storeAPIAdapter) Kinds() []operations.Kind {
-	return a.store.Kinds()
+	return operationlog.New(a.store).Kinds()
 }
 
 func (a *storeAPIAdapter) ListRuns(ctx context.Context, query operations.Query) (operations.HistorySnapshot, error) {
-	return a.store.ListRuns(ctx, query)
+	return operationlog.New(a.store).ListRuns(ctx, query)
 }
 
 func (a *storeAPIAdapter) GetRun(ctx context.Context, id operations.StableID) (operations.Run, error) {
-	return a.store.GetRun(ctx, id)
+	return operationlog.New(a.store).GetRun(ctx, id)
 }
 
 func (a *storeAPIAdapter) LaneStatus(
 	ctx context.Context, kind operations.Kind,
 ) (operations.LaneHistoryStatus, error) {
-	return a.store.LaneStatus(ctx, kind)
+	return operationlog.New(a.store).LaneStatus(ctx, kind)
 }
 
 func (a *storeAPIAdapter) GetStats() (*api.StoreStats, error) {
 	return a.store.GetStats()
+}
+
+// ownPushedImport runs one import request. The API server recovers a panic and
+// keeps running, so the request's sync run must end here.
+func ownPushedImport[Req, Res any](
+	ctx context.Context, st *store.Store, req Req, run func(context.Context, Req) (Res, error),
+) (result Res, err error) {
+	err = st.OwnSyncRuns(ctx, func(ctx context.Context) error {
+		result, err = run(ctx, req)
+		return err
+	})
+	return result, err
 }
 
 func (a *storeAPIAdapter) ImportMeeting(
@@ -2054,7 +2072,7 @@ func (a *storeAPIAdapter) ImportMeeting(
 	if a == nil || a.meetingImporter == nil {
 		return meetingimport.Result{}, meetingimport.ErrUnavailable
 	}
-	return a.meetingImporter.Import(ctx, req)
+	return ownPushedImport(ctx, a.store, req, a.meetingImporter.Import)
 }
 
 func (a *storeAPIAdapter) ImportMessage(
@@ -2064,7 +2082,7 @@ func (a *storeAPIAdapter) ImportMessage(
 	if a == nil || a.messageImporter == nil {
 		return messageimport.Result{}, messageimport.ErrUnavailable
 	}
-	return a.messageImporter.Import(ctx, req)
+	return ownPushedImport(ctx, a.store, req, a.messageImporter.Import)
 }
 
 // ImportMuesliRecording uses the shared attachment writer; Docbank discovers it
@@ -2091,9 +2109,9 @@ func (a *storeAPIAdapter) ImportMuesli(ctx context.Context, req muesli.RemoteReq
 	if a == nil || a.store == nil {
 		return muesli.RemoteResult{}, errors.New("muesli import unavailable")
 	}
-	result, err := muesli.NewImporter(a.store).
-		WithLocation(dayLocation(invocationFromContext(a.invocationContext(ctx)))).
-		ImportRemote(ctx, req)
+	importer := muesli.NewImporter(a.store).
+		WithLocation(dayLocation(invocationFromContext(a.invocationContext(ctx))))
+	result, err := ownPushedImport(ctx, a.store, req, importer.ImportRemote)
 	if result.Changed {
 		queueActivityProjection(a.embeddingsScheduler, a.logger)
 	}
@@ -2133,7 +2151,7 @@ func (a *storeAPIAdapter) ImportHex(ctx context.Context, req hex.RemoteRequest) 
 	if a == nil || a.store == nil {
 		return hex.RemoteResult{}, errors.New("hex import unavailable")
 	}
-	result, err := hex.NewImporter(a.store).ImportRemote(ctx, req)
+	result, err := ownPushedImport(ctx, a.store, req, hex.NewImporter(a.store).ImportRemote)
 	if result.Changed {
 		queueActivityProjection(a.embeddingsScheduler, a.logger)
 	}

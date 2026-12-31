@@ -35,6 +35,7 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
+	docbankstore "go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -221,7 +222,7 @@ func TestBeeperMediaSubmission(t *testing.T) {
 	assert.Equal("succeeded", deliveries[0].OperationState)
 	assert.Equal("transcribed", deliveries[0].Coverage)
 
-	mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "destination-a", "", 10)
+	mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), "destination-a", "", 10)
 	require.NoError(err)
 	require.Len(mappings, 1)
 	assert.Equal("occurrence-1", mappings[0].DocbankOccurrenceID)
@@ -495,7 +496,7 @@ func TestBeeperMediaStatusRejection(t *testing.T) {
 	assert.Equal(requests, docbank.requests, "a blocked poll waits for restart")
 	docbank.mu.Unlock()
 
-	require.NoError(world.st.ReconsiderBlockedBeeperMediaOperations(t.Context(), "destination-status"))
+	require.NoError(docbankstore.New(world.st).ReconsiderBlockedBeeperMediaOperations(t.Context(), "destination-status"))
 	runPasses(t, submitter, 1)
 	deliveries = deliveryRows(t, world.st, "destination-status")
 	require.Len(deliveries, 1)
@@ -768,7 +769,7 @@ func TestBeeperMediaRetainActionFence(t *testing.T) {
 				voiceSpec{id: "survivor", asset: "mxc://beeper.local/survivor", mime: "audio/wav",
 					fileName: "survivor.wav", transcript: "survivor words", data: syntheticWAV(800, 29)})
 			runPasses(t, NewMediaSubmitter(world.st, world.blobs, nil, "retain-fence", world.dir), 1)
-			operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "retain-fence", time.Now().UTC())
+			operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "retain-fence", time.Now().UTC())
 			require.NoError(err)
 			require.True(ok)
 			require.Equal(mediadelivery.OperationRetain, operation.Kind)
@@ -870,7 +871,7 @@ func TestBeeperMediaArtifactActionFence(t *testing.T) {
 					require.NoError(err)
 				}
 				for range 4 {
-					op, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "artifact-fence", time.Now().UTC())
+					op, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "artifact-fence", time.Now().UTC())
 					require.NoError(err)
 					if ok && op.Kind == mediadelivery.OperationArtifact {
 						break
@@ -878,11 +879,11 @@ func TestBeeperMediaArtifactActionFence(t *testing.T) {
 					_, err = worker.RunBatch(t.Context())
 					require.NoError(err)
 				}
-				operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "artifact-fence", time.Now().UTC())
+				operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "artifact-fence", time.Now().UTC())
 				require.NoError(err)
 				require.True(ok)
 				require.Equal(mediadelivery.OperationArtifact, operation.Kind)
-				mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "artifact-fence", operation.ProcessingKey, 100)
+				mappings, err := docbankstore.New(world.st).ListLiveBeeperMediaMappings(t.Context(), "artifact-fence", operation.ProcessingKey, 100)
 				require.NoError(err)
 				require.NotEmpty(mappings)
 				donor := mappings[0]
@@ -958,7 +959,7 @@ func TestBeeperMediaProcessSupplierRace(t *testing.T) {
 	defer server.Close()
 	submitter := world.submitter(t, server, "destination-race")
 	runPasses(t, submitter, 2)
-	operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "destination-race", time.Now().UTC())
+	operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "destination-race", time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
 	assert.Equal(mediadelivery.OperationProcess, operation.Kind)
@@ -1041,7 +1042,7 @@ func TestBeeperMediaProcessRaceKeepsPendingSupplier(t *testing.T) {
 			require.Len(deliveries, 1)
 			require.Equal("pending-process", deliveries[0].Phase)
 
-			operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "destination-race-shared", time.Now().UTC())
+			operation, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "destination-race-shared", time.Now().UTC())
 			require.NoError(err)
 			require.True(ok)
 			require.Equal(mediadelivery.OperationProcess, operation.Kind)
@@ -1084,7 +1085,7 @@ func TestBeeperMediaProcessRaceKeepsPendingSupplier(t *testing.T) {
 					assert.Equal("retained", row.State)
 				}
 			}
-			resumed, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "destination-race-shared", time.Now().UTC())
+			resumed, ok, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "destination-race-shared", time.Now().UTC())
 			require.NoError(err)
 			require.True(ok)
 			assert.Equal(mediadelivery.OperationProcess, resumed.Kind)
@@ -1123,7 +1124,7 @@ func TestBeeperMediaStartedJobAfterRevocation(t *testing.T) {
 	var sourceID int64
 	require.NoError(world.st.DB().QueryRowContext(t.Context(), `SELECT source_id FROM messages WHERE source_message_id = 'voice1'`).Scan(&sourceID))
 	require.NoError(world.st.MarkMessageDeleted(sourceID, "voice1"))
-	require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey))
+	require.NoError(world.st.UnregisterAttachmentChangeConsumer(t.Context(), docbankstore.BeeperMediaAttachmentConsumerKey))
 	result, err := NewMediaSubmitter(world.st, world.blobs, nil, "destination-revoked-job", world.dir).RunBatch(t.Context())
 	require.NoError(err)
 	assert.Zero(result.Examined)
@@ -1407,7 +1408,7 @@ func TestStoredMediaSharedLifecycle(t *testing.T) {
 			"gmail": "rod@example.com", "whatsapp": "+15555550101",
 		}[donorType])
 	require.NoError(err)
-	require.NoError(world.st.RevokeStaleBeeperMediaMappings(t.Context(), "destination-shared"))
+	require.NoError(docbankstore.New(world.st).RevokeStaleBeeperMediaMappings(t.Context(), "destination-shared"))
 	states := make(map[string]string, len(rows))
 	for _, row := range occurrenceRows(t, world.st, "destination-shared") {
 		states[row.SourceType] = row.State
@@ -1543,8 +1544,8 @@ func TestBeeperMediaAdmissionGaps(t *testing.T) {
 	docbank.mu.Unlock()
 
 	// A daemon restart retries remote blocks only; local source gaps stay blocked.
-	require.NoError(world.st.ReconsiderBlockedBeeperMediaOperations(t.Context(), "destination-gaps"))
-	_, ready, err := world.st.NextBeeperMediaOperation(t.Context(), "destination-gaps", time.Now().UTC())
+	require.NoError(docbankstore.New(world.st).ReconsiderBlockedBeeperMediaOperations(t.Context(), "destination-gaps"))
+	_, ready, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "destination-gaps", time.Now().UTC())
 	require.NoError(err)
 	assert.False(ready, "unsupported audio is not queued again")
 	runPasses(t, world.submitter(t, server, "destination-gaps"), 3)
@@ -1567,11 +1568,11 @@ func TestBeeperMediaAdmissionGaps(t *testing.T) {
 	raw, err = json.Marshal(envelope)
 	require.NoError(err)
 	require.NoError(world.st.UpsertMessageRawWithFormat(opusMessage, raw, "beeper_json"))
-	checkpoint, err := world.st.LoadBeeperMediaScan(t.Context(), "destination-gaps")
+	checkpoint, err := docbankstore.New(world.st).LoadBeeperMediaScan(t.Context(), "destination-gaps")
 	require.NoError(err)
 	due := checkpoint
 	due.NextFullScanAt = time.Now().Add(-time.Hour)
-	swapped, err := world.st.AdvanceBeeperMediaScan(t.Context(), "destination-gaps", checkpoint, due)
+	swapped, err := docbankstore.New(world.st).AdvanceBeeperMediaScan(t.Context(), "destination-gaps", checkpoint, due)
 	require.NoError(err)
 	require.True(swapped)
 	runPasses(t, NewMediaSubmitter(world.st, world.blobs, nil, "destination-gaps", world.dir), 1)
@@ -1662,11 +1663,11 @@ func TestBeeperMediaSpoolUnavailable(t *testing.T) {
 	docbank.mu.Unlock()
 
 	// A restart leaves the gap waiting for its retry, which succeeds once the spool recovers.
-	require.NoError(world.st.ReconsiderBlockedBeeperMediaOperations(t.Context(), "destination-spool"))
-	_, ready, err := world.st.NextBeeperMediaOperation(t.Context(), "destination-spool", before.Add(4*time.Minute))
+	require.NoError(docbankstore.New(world.st).ReconsiderBlockedBeeperMediaOperations(t.Context(), "destination-spool"))
+	_, ready, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "destination-spool", before.Add(4*time.Minute))
 	require.NoError(err)
 	assert.False(ready, "the gap waits five minutes")
-	operation, ready, err := world.st.NextBeeperMediaOperation(t.Context(), "destination-spool", before.Add(6*time.Minute))
+	operation, ready, err := docbankstore.New(world.st).NextBeeperMediaOperation(t.Context(), "destination-spool", before.Add(6*time.Minute))
 	require.NoError(err)
 	require.True(ready)
 	assert.Equal(rows[0].OperationID, operation.OperationID)

@@ -13,7 +13,7 @@ import (
 	"io"
 	"strings"
 
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 )
 
 const (
@@ -22,8 +22,8 @@ const (
 )
 
 type Keyring interface {
-	ActiveOperationTokenKey(ctx context.Context) (store.OperationTokenKey, error)
-	OperationTokenKey(ctx context.Context, keyID string) (store.OperationTokenKey, error)
+	ActiveOperationTokenKey(ctx context.Context) (operationlog.OperationTokenKey, error)
+	OperationTokenKey(ctx context.Context, keyID string) (operationlog.OperationTokenKey, error)
 }
 
 type Codec struct {
@@ -134,17 +134,17 @@ func operationTokenAAD(archiveUID string) []byte {
 	return []byte(operationTokenVersion + "\x00" + archiveUID)
 }
 
-func validateOperationTokenKey(key store.OperationTokenKey, requireActive bool) error {
+func validateOperationTokenKey(key operationlog.OperationTokenKey, requireActive bool) error {
 	if !validOperationTokenKeyID(key.KeyID) || len(key.KeyBytes) != 32 {
 		return errors.New("operation token key is invalid")
 	}
 	if requireActive {
-		if key.State != store.OperationTokenKeyActive {
+		if key.State != operationlog.OperationTokenKeyActive {
 			return errors.New("operation token key is not active")
 		}
 		return nil
 	}
-	if key.State != store.OperationTokenKeyActive && key.State != store.OperationTokenKeyDecryptOnly {
+	if key.State != operationlog.OperationTokenKeyActive && key.State != operationlog.OperationTokenKeyDecryptOnly {
 		return errors.New("operation token key cannot decrypt tokens")
 	}
 	return nil

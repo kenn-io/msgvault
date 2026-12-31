@@ -5,16 +5,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-)
 
-const chatSourceTypes = "'beeper','slack','slackdump','discord','teams'"
+	"go.kenn.io/msgvault/internal/store/messagefilter"
+)
 
 // FullConversationWhere rejects absent policy state for supported chat sources.
 func FullConversationWhere(alias string) string {
-	return `(EXISTS (SELECT 1 FROM conversation_policy policy_full WHERE policy_full.conversation_id=` + alias + `.id AND policy_full.effective_tier='full') OR (NOT EXISTS (SELECT 1 FROM conversation_policy policy_missing WHERE policy_missing.conversation_id=` + alias + `.id) AND NOT EXISTS (SELECT 1 FROM sources policy_source WHERE policy_source.id=` + alias + `.source_id AND policy_source.source_type IN (` + chatSourceTypes + `))))`
+	return messagefilter.FullConversationWhere(alias)
 }
 func FullMessageWhere(alias string) string {
-	return `(EXISTS (SELECT 1 FROM conversations policy_conversation WHERE policy_conversation.id=` + alias + `.conversation_id AND ` + FullConversationWhere("policy_conversation") + `) OR (` + alias + `.conversation_id IS NULL AND NOT EXISTS (SELECT 1 FROM sources policy_message_source WHERE policy_message_source.id=` + alias + `.source_id AND policy_message_source.source_type IN (` + chatSourceTypes + `))))`
+	return messagefilter.FullMessageWhere(alias)
 }
 
 // FullActivityEventWhere hides a projected event as soon as its message's
@@ -43,7 +43,7 @@ func sqliteLexicalMessageWhere(alias string, includeCold bool) string {
 	}
 	return alias + `.conversation_id NOT IN (` + excluded + `
 		SELECT excluded_conversation.id FROM conversations excluded_conversation JOIN sources excluded_source ON excluded_source.id=excluded_conversation.source_id
-		WHERE excluded_source.source_type IN (` + chatSourceTypes + `)
+		WHERE excluded_source.source_type IN (` + messagefilter.ChatSourceTypes + `)
 		AND NOT EXISTS (SELECT 1 FROM conversation_policy excluded_policy WHERE excluded_policy.conversation_id=excluded_conversation.id)
 	)`
 }

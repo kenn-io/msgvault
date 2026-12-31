@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -340,7 +341,7 @@ func TestGetAttachmentChunksSurviveHashCanonicalization(t *testing.T) {
 	hash := strings.ToUpper(hex.EncodeToString(sum[:]))
 	args := map[string]any{"attachment_id": float64(x.addAttachment(t, hash)), "length": float64(10)}
 	first := mcptest.RunTool[exportChunkResp](t, ToolGetAttachment, x.h.getAttachment, args)
-	require.NoError(t, x.f.Store.CanonicalizeAttachmentBlobPaths(hash))
+	require.NoError(t, packcatalog.New(x.f.Store).CanonicalizeAttachmentBlobPaths(t.Context(), hash))
 	args["offset"], args["sha256"] = float64(first.Length), first.SHA256
 	next := mcptest.RunTool[exportChunkResp](t, ToolGetAttachment, x.h.getAttachment, args)
 	assert.Equal(t, base64.StdEncoding.EncodeToString(exportMIME[10:20]), next.DataBase64)

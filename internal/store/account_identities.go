@@ -8,12 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
-const accountIdentityRevisionKey = "account_identity_revision"
+const accountIdentityRevisionKey = dbcore.AccountIdentityRevisionKey
 
 // AccountIdentityRevision returns the current account-identity revision (0
 // if never bumped). Unlike IdentityRevision (which also bumps on plain
@@ -27,34 +28,13 @@ const accountIdentityRevisionKey = "account_identity_revision"
 // this revision to detect when a full cache rebuild (not the lightweight
 // identity-only refresh) is required.
 func (s *Store) AccountIdentityRevision() (int64, error) {
-	return readAccountIdentityRevision(s.db)
+	return dbcore.AccountIdentityRevision(context.Background(), s.db)
 }
 
 // AccountIdentityRevisionContext is the request-aware form of
 // AccountIdentityRevision.
 func (s *Store) AccountIdentityRevisionContext(ctx context.Context) (int64, error) {
 	return readArchiveMetadataRevisionContext(ctx, s.db, accountIdentityRevisionKey, "account identity")
-}
-
-// readAccountIdentityRevision reads the archive_metadata account-identity
-// revision through q (0 if the row does not exist yet), mirroring
-// readIdentityRevision in participant_links.go.
-func readAccountIdentityRevision(q rowQuerier) (int64, error) {
-	var value string
-	err := q.QueryRow(
-		`SELECT value FROM archive_metadata WHERE key = ?`, accountIdentityRevisionKey,
-	).Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("read account identity revision: %w", err)
-	}
-	revision, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse account identity revision %q: %w", value, err)
-	}
-	return revision, nil
 }
 
 // bumpAccountIdentityRevisionContext increments the account-identity revision

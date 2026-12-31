@@ -11,7 +11,7 @@ your contact directory, and check whether sync and indexing jobs have finished.
 It comes embedded in the release binary and runs under `msgvault serve`, and
 you do not need a separate web application process.
 
-AI assistants reach the same archive through the [MCP server](usage/chat.md),
+[AI assistants](usage/ai-assistant.md) reach the same archive through MCP,
 and scripts use the [HTTP API](api-server.md). Any saved views, staged
 deletions, or people edits you make in one place show up in the others.
 

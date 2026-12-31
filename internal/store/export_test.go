@@ -156,21 +156,9 @@ func (s *Store) SetContentChangedBackfillBatchHookForTest(fn func(fromID, toID i
 	return func() { s.contentChangedBackfillBatchHook = nil }
 }
 
-// SetActivityContactLockChunkForTest overrides the per-query person lock chunk
-// size for RecomputeContactStateContext in tests.
-func (s *Store) SetActivityContactLockChunkForTest(size int) {
-	s.activityContactLockChunkOverride = size
-}
-
 // SetLoopChunkConversationsForTest changes how many conversations load together.
 func (s *Store) SetLoopChunkConversationsForTest(size int) {
 	s.loopChunkConversationsOverride = max(0, size)
-}
-
-// SetDocbankAttachmentPageSizeForTest overrides the page size for
-// SendingDocbankAttachments in tests.
-func (s *Store) SetDocbankAttachmentPageSizeForTest(size int) {
-	s.docbankAttachmentPageSizeOverride = size
 }
 
 // SetDirectoryInitialChunkForTest changes the first batch of raw directory candidates.

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -41,7 +42,7 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 		if len(ids) == 0 {
 			return "1=0", nil
 		}
-		return messageExportInClause("id", ids)
+		return dbcore.InClause("id", ids)
 	}
 	granted, args := in(scope)
 	// A caller may only read mail from certain senders of a source. Then only that

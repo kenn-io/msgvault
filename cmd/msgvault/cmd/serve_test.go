@@ -41,6 +41,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/enrichment"
 	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
@@ -1291,7 +1292,7 @@ func TestStoreAPIAdapterInterceptsExplicitRepackInDaemonParent(t *testing.T) {
 	)
 
 	require.NoError(err)
-	has, err := f.Store.HasPackRecordContext(t.Context(), oldPackID)
+	has, err := packcatalog.New(f.Store).HasPackRecord(t.Context(), oldPackID)
 	require.NoError(err)
 	assert.False(has)
 	require.Len(events, 1)
@@ -1335,7 +1336,7 @@ func TestStoreAPIAdapterExplicitRepackAcceptsLoggingPassthroughFlags(t *testing.
 	)
 
 	require.NoError(err)
-	has, err := f.Store.HasPackRecordContext(t.Context(), oldPackID)
+	has, err := packcatalog.New(f.Store).HasPackRecord(t.Context(), oldPackID)
 	require.NoError(err)
 	assert.False(has)
 }
@@ -1396,7 +1397,7 @@ func TestStoreAPIAdapterRepackAfterSuccessfulRemovalOnly(t *testing.T) {
 				require.NoError(err)
 			}
 			assert.Equal(1, runnerCalls)
-			has, hasErr := f.Store.HasPackRecordContext(t.Context(), oldPackID)
+			has, hasErr := packcatalog.New(f.Store).HasPackRecord(t.Context(), oldPackID)
 			require.NoError(hasErr)
 			assert.Equal(!tt.wantRemoved, has)
 		})
@@ -1450,7 +1451,7 @@ func TestStoreAPIAdapterPostRemovalRepackCancellationPreservesSuccess(t *testing
 
 	require.NoError(err, "maintenance cancellation cannot erase committed removal success")
 	assert.Empty(events, "cancellation is informational, not a streamed warning")
-	has, err := f.Store.HasPackRecordContext(t.Context(), oldPackID)
+	has, err := packcatalog.New(f.Store).HasPackRecord(t.Context(), oldPackID)
 	require.NoError(err)
 	assert.True(has, "canceled cleanup remains inventoried for retry")
 	assert.Contains(f.Logs.String(), "automatic attachment repack canceled")
@@ -1474,7 +1475,7 @@ func TestStoreAPIAdapterExplicitRepackCancellationFailsFast(t *testing.T) {
 	)
 
 	require.ErrorIs(err, context.Canceled)
-	has, getErr := f.Store.HasPackRecordContext(t.Context(), oldPackID)
+	has, getErr := packcatalog.New(f.Store).HasPackRecord(t.Context(), oldPackID)
 	require.NoError(getErr)
 	assert.True(has, "fail-fast cancellation leaves physical inventory untouched")
 }

@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -417,7 +418,7 @@ func TestCardDAVMultipleConnectionsOperationAttribution(t *testing.T) {
 	run, err := carddavrepo.New(controller.store.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: account.ID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
 	server := NewServerWithOptions(ServerOptions{Config: controller.cfg, Store: controller.store, CardDAV: controller,
-		OperationHistoryReader: controller.store, Logger: testLogger()})
+		OperationHistoryReader: operationlog.New(controller.store), Logger: testLogger()})
 	response := getCardDAVRead(t, server, "/api/v1/operations/status")
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	var status OperationStatusResponse

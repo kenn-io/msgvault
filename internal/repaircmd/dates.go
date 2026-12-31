@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 const dateRepairSampleLimit = 10
@@ -167,7 +168,7 @@ func (c Commands) runDates(
 
 	appliedAt := time.Now().UTC()
 	ledger.AppliedAt = &appliedAt
-	if err := st.MarkAllContactStateDirtyContext(ctx); err != nil {
+	if err := activityrepo.New(st).MarkAllContactStateDirtyContext(ctx); err != nil {
 		ledger.Status = "applied-invalidation-failed"
 		ledger.Error = err.Error()
 		if ledgerErr := writeDateRepairLedger(ledgerPath, ledger); ledgerErr != nil {

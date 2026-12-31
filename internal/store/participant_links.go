@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ErrAlreadyLinked is returned by LinkParticipants when the requested edge
@@ -27,7 +28,7 @@ var ErrParticipantNotFound = errors.New("participant not found")
 // ErrParticipantNotFound.
 var ErrInvalidParticipantID = errors.New("invalid participant id")
 
-const identityRevisionKey = "identity_revision"
+const identityRevisionKey = dbcore.IdentityRevisionKey
 
 // linkEdge is one row of participant_links, always normalized so a < b.
 type linkEdge struct{ a, b int64 }
@@ -183,31 +184,9 @@ type contextRowQuerier interface {
 // readIdentityRevision reads the archive_metadata identity revision
 // through q (0 if the row does not exist yet).
 func readIdentityRevision(q rowQuerier) (int64, error) {
-	return scanIdentityRevision(q.QueryRow(
+	return dbcore.ScanIdentityRevision(q.QueryRow(
 		`SELECT value FROM archive_metadata WHERE key = ?`, identityRevisionKey,
 	))
-}
-
-func readIdentityRevisionContext(ctx context.Context, q contextRowQuerier) (int64, error) {
-	return scanIdentityRevision(q.QueryRowContext(ctx,
-		`SELECT value FROM archive_metadata WHERE key = ?`, identityRevisionKey,
-	))
-}
-
-func scanIdentityRevision(row scanner) (int64, error) {
-	var value string
-	err := row.Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("read identity revision: %w", err)
-	}
-	revision, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse identity revision %q: %w", value, err)
-	}
-	return revision, nil
 }
 
 // IdentityRevision returns the current identity revision (0 if never
@@ -231,7 +210,7 @@ func (s *Store) currentIdentityRevisionTx(tx *loggedTx) (int64, error) {
 func (s *Store) currentIdentityRevisionTxContext(
 	ctx context.Context, tx *loggedTx,
 ) (int64, error) {
-	return readIdentityRevisionContext(ctx, tx)
+	return dbcore.IdentityRevision(ctx, tx)
 }
 
 // bumpIdentityRevision increments the revision inside tx and returns the

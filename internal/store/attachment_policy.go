@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // AttachmentPolicyCandidate is one stored provider occurrence that current
@@ -103,7 +104,7 @@ func (s *Store) ListAttachmentPolicyCandidates(ctx context.Context) ([]Attachmen
 		record := decodeMembershipRecord(conversationMetadata)
 		candidate.RosterUnresolved = !record.counted || record.unknown || record.repairPending
 		if state == "" && candidate.ContentHash == "" {
-			contentHash, ok := casPathHash(candidate.StoragePath)
+			contentHash, ok := dbcore.CASPathHash(candidate.StoragePath)
 			if !ok {
 				continue
 			}

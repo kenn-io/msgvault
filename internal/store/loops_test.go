@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
@@ -192,9 +193,9 @@ func TestLoopConversationWalksNewestFirstAcrossPages(t *testing.T) {
 		ids = append(ids, m.ID)
 	}
 	assertions.Equal(append([]int64{more, between, tie, out, in}, older...), ids, "newest first across the page boundary, ties by ID")
-	assertions.Equal(store.DirectionObserved, got[1].Direction, "mail between two other people")
-	assertions.Equal(store.DirectionOutbound, got[3].Direction)
-	assertions.Equal(store.DirectionInbound, got[4].Direction)
+	assertions.Equal(activityrecord.DirectionObserved, got[1].Direction, "mail between two other people")
+	assertions.Equal(activityrecord.DirectionOutbound, got[3].Direction)
+	assertions.Equal(activityrecord.DirectionInbound, got[4].Direction)
 	assertions.Equal(loopAlex, got[4].Sender.Address)
 	assertions.True(got[4].Recipients[0].IsOwner)
 	assertions.Equal("Contract", got[4].Subject)
@@ -502,7 +503,7 @@ func TestLoopDirectChatStopsAtSubstantiveBoundaryAcrossPages(t *testing.T) {
 			if mode != "answer" {
 				require.Len(result.Loops, 1)
 				assert.Equal(ids[len(ids)-1], result.Loops[0].Anchor.ID)
-				assert.Equal(store.ChannelChat, result.Loops[0].Channel)
+				assert.Equal(activityrecord.ChannelChat, result.Loops[0].Channel)
 				assert.Equal(loops.AwaitingReply, result.Loops[0].Kind)
 			} else {
 				assert.Empty(result.Loops)
