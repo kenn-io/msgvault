@@ -1600,14 +1600,14 @@ func TestRemoveAccountCmd_DiscordPreservesTokenWhenRemainingBindingCannotResolve
 	assert.NoError(err, "unresolved remaining source must conservatively preserve token")
 }
 
-type cancelDiscordLockWait struct {
+type onFileLockWait struct {
 	context.Context
 
-	cancel context.CancelFunc
+	notify func()
 }
 
-func (c cancelDiscordLockWait) Done() <-chan struct{} {
-	c.cancel()
+func (c onFileLockWait) Done() <-chan struct{} {
+	c.notify()
 	return c.Context.Done()
 }
 
@@ -1640,7 +1640,7 @@ func TestDiscordAddLifecycleBlocksFinalCredentialRemovalUntilGuildRegistration(t
 			ctx, cancel := context.WithCancel(root.Context())
 			defer cancel()
 			removeAccountBeforeDiscordLifecycleLockHook = func() {
-				cmd.SetContext(cancelDiscordLockWait{ctx, cancel})
+				cmd.SetContext(onFileLockWait{ctx, cancel})
 			}
 			defer func() { removeAccountBeforeDiscordLifecycleLockHook = nil }()
 		}

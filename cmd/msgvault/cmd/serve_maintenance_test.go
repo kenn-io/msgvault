@@ -16,13 +16,16 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gofrs/flock"
 	"github.com/mattn/go-sqlite3"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/deletioncmd"
+	"go.kenn.io/msgvault/internal/repaircmd"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
@@ -575,4 +578,57 @@ func TestDaemonAccountRemovalWarning(t *testing.T) {
 	assert.FileExists(t, kept)
 	_, err = st.GetSourceByIdentifier(t.Context(), email)
 	assert.ErrorIs(t, err, store.ErrSourceNotFound)
+}
+
+func TestDaemonRepairAfterCacheLockPanic(t *testing.T) {
+	for _, site := range []string{"policy fence", "invalidation"} {
+		t.Run(site, func(t *testing.T) {
+			cfg := sourceTestConfig(t)
+			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+			a := &storeAPIAdapter{store: st, config: cfg}
+			stubLockedCache(t)
+			dir := cfg.AnalyticsDir()
+			newProbe := cachebuild.CacheBuilderFileLock
+			if site == "invalidation" {
+				newProbe = cachebuild.CacheBuildFileLock
+			}
+			probe, err := newProbe(dir)
+			require.NoError(t, err)
+			available := func() bool {
+				ok, err := probe.TryLock()
+				require.NoError(t, err)
+				if ok {
+					require.NoError(t, probe.Unlock())
+				}
+				return ok
+			}
+			// Panic only after observing that the command owns the lock.
+			held := false
+			fail := func() {
+				held = !available()
+				panic(site)
+			}
+			cmd := &cobra.Command{Use: "repair-encoding", RunE: func(cmd *cobra.Command, _ []string) error {
+				if site == "invalidation" {
+					return cachebuild.InvalidateCacheWithPublicationLock(cmd.Context(), dir, func(*flock.Flock) error {
+						fail()
+						return nil
+					})
+				}
+				release, err := st.AcquireSQLiteConversationPolicyFence(cmd.Context(), store.ConversationPolicyExclusive)
+				if err != nil {
+					return err
+				}
+				defer release()
+				ctx := onFileLockWait{cmd.Context(), fail}
+				rt := repaircmd.Runtime{Store: st, Config: cfg}
+				return rt.RepairEncoding(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			}}
+			err = a.runMaintenance(t.Context(), cmd, []string{}, nil)
+			require.EqualError(t, err, "archive maintenance failed unexpectedly")
+			require.True(t, held)
+			require.True(t, available(), "panic left the cache lock held")
+			require.NoError(t, a.RunCLIRepairEncoding(t.Context(), nil))
+		})
+	}
 }

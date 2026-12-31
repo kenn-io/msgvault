@@ -133,31 +133,37 @@ func invalidateSyncStateFile(stateFile string) error {
 // and rebuild; no policy or cache lock spans a Store mutation, which may itself
 // require the exclusive policy fence. A destructive mutation must not proceed
 // when invalidation or unlocking fails.
-func LockCacheAndInvalidateSyncState(ctx context.Context, s *store.Store, analyticsDir string, out io.Writer) (func() error, error) {
+func LockCacheAndInvalidateSyncState(ctx context.Context, s *store.Store, analyticsDir string, out io.Writer) (release func() error, retErr error) {
 	builderLock, err := acquireCacheBuildLock(ctx, analyticsDir, out)
 	if err != nil {
 		return nil, fmt.Errorf("serialize against cache builders: %w", err)
 	}
+	unlock := func() error { return WrapError(builderLock.Unlock(), "unlock cache builder lock") }
+	// The daemon can recover a panic before the caller owns the lock.
+	defer func() {
+		if release == nil {
+			retErr = errors.Join(retErr, unlock())
+		}
+	}()
 	releasePolicy, err := s.AcquireSQLiteConversationPolicyFence(ctx, store.ConversationPolicyShared)
 	if err != nil {
-		_ = builderLock.Unlock()
 		return nil, err
 	}
-	defer releasePolicy()
-	if err := InvalidateCacheWithPublicationLock(ctx, analyticsDir, func(*flock.Flock) error {
-		return invalidateSyncStateFile(cachepub.CacheStatePath(analyticsDir))
-	}); err != nil {
-		return nil, errors.Join(err, WrapError(builderLock.Unlock(), "unlock cache builder lock"))
+	err = func() error {
+		defer releasePolicy()
+		return InvalidateCacheWithPublicationLock(ctx, analyticsDir, func(*flock.Flock) error {
+			return invalidateSyncStateFile(cachepub.CacheStatePath(analyticsDir))
+		})
+	}()
+	if err != nil {
+		return nil, err
 	}
-
-	release := func() error { return WrapError(builderLock.Unlock(), "unlock cache builder lock") }
-
-	return release, nil
+	return unlock, nil
 }
 
 // InvalidateCacheWithPublicationLock drains readers before invalidating the
 // commit marker. The caller holds the builder lock and any policy fence.
-func InvalidateCacheWithPublicationLock(ctx context.Context, analyticsDir string, invalidate func(*flock.Flock) error) error {
+func InvalidateCacheWithPublicationLock(ctx context.Context, analyticsDir string, invalidate func(*flock.Flock) error) (retErr error) {
 	lock, err := CacheBuildFileLock(analyticsDir)
 	if err != nil {
 		return err
@@ -165,8 +171,10 @@ func InvalidateCacheWithPublicationLock(ctx context.Context, analyticsDir string
 	if _, err := lock.TryLockContext(ctx, BuilderLockPollInterval); err != nil {
 		return fmt.Errorf("acquire cache publication lock: %w", err)
 	}
-	return errors.Join(WrapError(invalidate(lock), "invalidate analytics cache before mutation"),
-		WrapError(lock.Unlock(), "unlock analytics cache"))
+	defer func() {
+		retErr = errors.Join(retErr, WrapError(lock.Unlock(), "unlock analytics cache"))
+	}()
+	return WrapError(invalidate(lock), "invalidate analytics cache before mutation")
 }
 
 func WrapError(err error, message string) error {
