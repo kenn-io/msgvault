@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -540,7 +541,7 @@ func TestWorkerColdPolicyInterruptionIsNotAProviderFailure(t *testing.T) {
 		require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "room", conversationpolicy.Cold))
 	}}
 	recorder := testutil.NewTestStore(t)
-	w := NewWorker(WorkerDeps{Store: st, MainDB: st.DB(), Backend: b, VectorsDB: b.DB(), Client: client, BatchSize: 1, Recorder: recorder})
+	w := NewWorker(WorkerDeps{Store: st, MainDB: st.DB(), Backend: b, VectorsDB: b.DB(), Client: client, BatchSize: 1, Recorder: operationlog.New(recorder)})
 	_, err = w.RunOnce(t.Context(), gen, testEmbeddingPassScope())
 	require.ErrorIs(t, err, store.ErrConversationPolicyStale)
 	runs := messageEmbeddingOperationRuns(t, recorder)
@@ -581,7 +582,7 @@ func TestWorkerColdPolicyInterruptionAfterCheckpointFinishes(t *testing.T) {
 		return [][]float32{{1, 0, 0, 0}}, nil
 	}}
 	recorder := testutil.NewTestStore(t)
-	w := NewWorker(WorkerDeps{Store: st, MainDB: st.DB(), Backend: b, VectorsDB: b.DB(), Client: client, BatchSize: 2, Recorder: recorder})
+	w := NewWorker(WorkerDeps{Store: st, MainDB: st.DB(), Backend: b, VectorsDB: b.DB(), Client: client, BatchSize: 2, Recorder: operationlog.New(recorder)})
 	_, err = w.RunOnce(t.Context(), gen, testEmbeddingPassScope())
 	require.ErrorIs(t, err, store.ErrConversationPolicyStale)
 	runs := messageEmbeddingOperationRuns(t, recorder)

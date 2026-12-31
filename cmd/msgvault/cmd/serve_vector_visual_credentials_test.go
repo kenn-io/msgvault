@@ -40,6 +40,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -465,7 +466,7 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 			require.NoError(t, err)
 			assert.Len(t, response.Results, 2)
 
-			srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, OperationHistoryReader: st, Store: &storeAPIAdapter{store: st}, Logger: testDiscardLogger()})
+			srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, OperationHistoryReader: operationlog.New(st), Store: &storeAPIAdapter{store: st}, Logger: testDiscardLogger()})
 			sched := scheduler.New(nil)
 			t.Cleanup(func() {
 				assert.NoError(t, srv.Shutdown(context.WithoutCancel(ctx)))

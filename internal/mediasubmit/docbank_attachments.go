@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/store/docbank/ledger"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 var errAttachmentSourceIO = errors.New("attachment source I/O failure")
@@ -372,7 +373,7 @@ func (w *AttachmentMirror) upload(
 	if attachmentOutcome(err) != "source_unavailable" {
 		return ref, err
 	}
-	entry, lookupErr := w.store.GetAttachmentPackEntry(ctx, d.ContentHash)
+	entry, lookupErr := packcatalog.New(w.store).GetAttachmentPackEntry(ctx, d.ContentHash)
 	if lookupErr != nil {
 		return ref, attachmentSourceError(lookupErr)
 	}
@@ -715,7 +716,7 @@ func (r docbankAttachmentPackResolver) Resolve(ctx context.Context, hash packsto
 	if err != nil || !exists {
 		return packstore.Location{}, err
 	}
-	entry, err := r.store.GetAttachmentPackEntry(ctx, hash.String())
+	entry, err := packcatalog.New(r.store).GetAttachmentPackEntry(ctx, hash.String())
 	if err != nil || entry == nil {
 		return packstore.Location{}, err
 	}

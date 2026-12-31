@@ -530,7 +530,7 @@ func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string) 
 	last := hash[len(hash)-1] + 1
 	upper := lower[:len(lower)-1] + string(last)
 	// Hex bounds require byte ordering, regardless of the database collation.
-	column := `source_message_id` + s.bytewiseTextCollation()
+	column := `source_message_id` + dbcore.BytewiseCollation(s.IsPostgreSQL())
 	var key string
 	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT source_message_id FROM messages
 		WHERE source_id = ? AND source_message_id LIKE 'mbox-%' AND `+column+` >= ? AND `+column+` < ? ORDER BY id LIMIT 1`), sourceID, lower, upper).Scan(&key)
@@ -9322,7 +9322,7 @@ func (s *Store) writeDerivedEmailTextPendingRevision(ctx context.Context, tx *lo
 	if err != nil || !changed {
 		return changed, err
 	}
-	return changed, setArchiveMetadataValueTx(ctx, tx, pendingDerivedEmailRevisionKey, "1")
+	return changed, dbcore.SetArchiveMetadataValue(ctx, tx, pendingDerivedEmailRevisionKey, "1")
 }
 
 // backfillPostgresFTS locks and indexes bounded pages inside the batch transaction.

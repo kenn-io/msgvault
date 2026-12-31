@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"go.kenn.io/kit/packstore"
-
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/export"
@@ -1004,6 +1003,7 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 	if err := i.store.DB().QueryRowContext(ctx, i.store.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`), sourceID, sourceMessageID).Scan(&messageID); err != nil {
 		return 0, fmt.Errorf("lookup MMS message for attachments: %w", err)
 	}
+	catalog := packcatalog.New(i.store)
 	refs, err := i.store.MessageMIMEAttachmentsContext(ctx, messageID)
 	if err != nil {
 		return 0, err
@@ -1070,12 +1070,12 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 		}
 		// A missing pack can leave a stale index entry even after the loose
 		// content has been restored and verified by StoreAttachmentFile.
-		entry, err := i.store.GetAttachmentPackEntry(ctx, att.ContentHash)
+		entry, err := catalog.GetAttachmentPackEntry(ctx, att.ContentHash)
 		if err != nil {
 			return count, err
 		}
 		if entry != nil {
-			blobs, err := attachmentstore.New(packcatalog.New(i.store), i.opts.AttachmentsDir)
+			blobs, err := attachmentstore.New(catalog, i.opts.AttachmentsDir)
 			if err != nil {
 				return count, err
 			}
@@ -1085,7 +1085,7 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 			}
 			closeErr := blobs.Close()
 			if errors.Is(readErr, os.ErrNotExist) || errors.Is(readErr, packstore.ErrPhysicalMissing) {
-				readErr = i.store.DeletePackIndexEntryContext(ctx, att.ContentHash)
+				readErr = catalog.DeletePackIndexEntryContext(ctx, att.ContentHash)
 			}
 			if err := errors.Join(readErr, closeErr); err != nil {
 				return count, err

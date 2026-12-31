@@ -11,7 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 )
 
 type OperationPublicCounter struct {
@@ -167,7 +167,7 @@ func operationCursorMatchesSnapshot(cursor CursorBinding, snapshot operations.Hi
 
 func WriteReaderError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, store.ErrOperationHistoryUnavailable):
+	case errors.Is(err, operationlog.ErrOperationHistoryUnavailable):
 		WriteUnavailable(w)
 	default:
 		apiwire.WriteError(w, http.StatusInternalServerError, "operation_history_failed",

@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/mediadelivery"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
@@ -28,7 +29,7 @@ func (s *Store) SetVoiceTranscriptSearch(ctx context.Context, enabled bool) erro
 		if enabled {
 			value = "1"
 		}
-		if err := setArchiveMetadataValueTx(ctx, tx, voiceSearchSetting, value); err != nil {
+		if err := dbcore.SetArchiveMetadataValue(ctx, tx, voiceSearchSetting, value); err != nil {
 			return err
 		}
 		if enabled {

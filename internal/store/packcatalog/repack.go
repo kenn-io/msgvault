@@ -1,4 +1,4 @@
-package store
+package packcatalog
 
 import (
 	"context"
@@ -7,27 +7,10 @@ import (
 	"time"
 
 	"go.kenn.io/kit/pack"
+	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/packdb"
 )
-
-// PackUsage combines a sealed pack's immutable footer totals with the subset
-// of its index rows that still have an attachment reference.
-type PackUsage struct {
-	PackRecord
-
-	LiveEntries      int64
-	LiveStoredBytes  int64
-	LiveRawBytes     int64
-	MaxLiveStoredLen int64
-	MaxLiveRawLen    int64
-}
-
-// RepackMove describes one compare-and-swap from an expected old pack to an
-// entry in a newly sealed pack.
-type RepackMove struct {
-	OldPackID string
-	NewEntry  PackIndexEntry
-}
 
 const listPackUsageSQL = `
 	WITH referenced AS (
@@ -48,9 +31,9 @@ const listPackUsageSQL = `
 
 // ListPackUsage returns every recorded pack in deterministic creation order.
 // Attachment references, not index rows alone, define the live aggregates.
-func (s *Store) ListPackUsage(ctx context.Context) ([]PackUsage, error) {
-	var usage []PackUsage
-	err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+func (c *Catalog) ListPackUsage(ctx context.Context) ([]packstore.PackUsage, error) {
+	usage := make([]packstore.PackUsage, 0)
+	err := c.db.Maintenance(ctx, func(tx dbcore.Tx) error {
 		rows, err := tx.QueryContext(ctx, listPackUsageSQL)
 		if err != nil {
 			return fmt.Errorf("list attachment pack usage: %w", err)
@@ -58,7 +41,7 @@ func (s *Store) ListPackUsage(ctx context.Context) ([]PackUsage, error) {
 		defer rows.Close() //nolint:errcheck // read-only cursor
 
 		for rows.Next() {
-			var u PackUsage
+			var u packstore.PackUsage
 			var createdAt string
 			if err := rows.Scan(&u.PackID, &u.EntryCount, &u.StoredBytes, &createdAt,
 				&u.LiveEntries, &u.LiveStoredBytes, &u.LiveRawBytes,
@@ -79,10 +62,13 @@ func (s *Store) ListPackUsage(ctx context.Context) ([]PackUsage, error) {
 		}
 		return nil
 	})
-	return usage, err
+	if err != nil {
+		return nil, err
+	}
+	return usage, nil
 }
 
-func validatePackUsage(u PackUsage) error {
+func validatePackUsage(u packstore.PackUsage) error {
 	if !pack.IsValidPackID(u.PackID) {
 		return fmt.Errorf("attachment pack usage has malformed pack id %q", u.PackID)
 	}
@@ -104,12 +90,12 @@ func validatePackUsage(u PackUsage) error {
 
 // ListReferencedPackEntries returns only index rows that still have an
 // attachment reference, ordered by their physical position.
-func (s *Store) ListReferencedPackEntries(ctx context.Context, packID string) ([]PackIndexEntry, error) {
+func (c *Catalog) ListReferencedPackEntries(ctx context.Context, packID string) ([]PackIndexEntry, error) {
 	if !pack.IsValidPackID(packID) {
 		return nil, fmt.Errorf("list referenced pack entries: malformed pack id %q", packID)
 	}
 	var entries []PackIndexEntry
-	err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+	err := c.db.Maintenance(ctx, func(tx dbcore.Tx) error {
 		// Keep noncanonical case rows in the result so scan validation reports
 		// legacy-corrupt index metadata instead of silently hiding it behind the
 		// canonical liveness predicate.
@@ -137,18 +123,18 @@ func (s *Store) ListReferencedPackEntries(ctx context.Context, packID string) ([
 // referenced mapping in the complete selected source-pack set. Exact-set
 // validation prevents an omitted or concurrently changed mapping from being
 // stranded when old pack files are retired.
-func (s *Store) CommitRepack(
+func (c *Catalog) CommitRepack(
 	ctx context.Context,
 	sourcePackIDs []string,
-	records []PackRecord,
-	moves []RepackMove,
+	records []packstore.PackRecord,
+	moves []packstore.RepackMove,
 ) error {
 	selected, moveByHash, err := validateRepackInput(sourcePackIDs, records, moves)
 	if err != nil {
 		return err
 	}
 
-	return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+	return c.db.Maintenance(ctx, func(tx dbcore.Tx) error {
 		expected := make(map[string]string)
 		for sourcePackID := range selected {
 			var exists int
@@ -212,16 +198,16 @@ func (s *Store) CommitRepack(
 				SET pack_id = ?, pack_offset = ?, stored_len = ?, raw_len = ?, flags = ?, crc32c = ?
 				WHERE blob_hash = ? AND pack_id = ?`,
 				e.PackID, e.Offset, e.StoredLen, e.RawLen, int64(e.Flags),
-				int64(e.CRC32C), e.BlobHash, move.OldPackID)
+				int64(e.CRC32C), e.Hash.String(), move.OldPackID)
 			if err != nil {
-				return fmt.Errorf("CAS repacked blob %s from %s: %w", e.BlobHash, move.OldPackID, err)
+				return fmt.Errorf("CAS repacked blob %s from %s: %w", e.Hash.String(), move.OldPackID, err)
 			}
 			changed, err := res.RowsAffected()
 			if err != nil {
-				return fmt.Errorf("count CAS result for repacked blob %s: %w", e.BlobHash, err)
+				return fmt.Errorf("count CAS result for repacked blob %s: %w", e.Hash.String(), err)
 			}
 			if changed != 1 {
-				return fmt.Errorf("CAS repacked blob %s from %s changed %d rows, want exactly 1", e.BlobHash, move.OldPackID, changed)
+				return fmt.Errorf("CAS repacked blob %s from %s changed %d rows, want exactly 1", e.Hash.String(), move.OldPackID, changed)
 			}
 		}
 
@@ -243,9 +229,9 @@ func (s *Store) CommitRepack(
 
 func validateRepackInput(
 	sourcePackIDs []string,
-	records []PackRecord,
-	moves []RepackMove,
-) (map[string]struct{}, map[string]RepackMove, error) {
+	records []packstore.PackRecord,
+	moves []packstore.RepackMove,
+) (map[string]struct{}, map[string]packstore.RepackMove, error) {
 	selected := make(map[string]struct{}, len(sourcePackIDs))
 	for _, id := range sourcePackIDs {
 		if !pack.IsValidPackID(id) {
@@ -257,7 +243,7 @@ func validateRepackInput(
 		selected[id] = struct{}{}
 	}
 
-	newRecords := make(map[string]PackRecord, len(records))
+	newRecords := make(map[string]packstore.PackRecord, len(records))
 	for _, rec := range records {
 		if !pack.IsValidPackID(rec.PackID) {
 			return nil, nil, fmt.Errorf("repack record has malformed pack id %q", rec.PackID)
@@ -279,22 +265,22 @@ func validateRepackInput(
 		stored  int64
 	}
 	byNewPack := make(map[string]totals, len(records))
-	moveByHash := make(map[string]RepackMove, len(moves))
+	moveByHash := make(map[string]packstore.RepackMove, len(moves))
 	for _, move := range moves {
 		if _, ok := selected[move.OldPackID]; !ok {
-			return nil, nil, fmt.Errorf("repack move for %s names unselected source pack %q", move.NewEntry.BlobHash, move.OldPackID)
+			return nil, nil, fmt.Errorf("repack move for %s names unselected source pack %q", move.NewEntry.Hash.String(), move.OldPackID)
 		}
 		e := move.NewEntry
 		if _, ok := newRecords[e.PackID]; !ok {
-			return nil, nil, fmt.Errorf("repack move for %s names unknown output pack %q", e.BlobHash, e.PackID)
+			return nil, nil, fmt.Errorf("repack move for %s names unknown output pack %q", e.Hash.String(), e.PackID)
 		}
-		if len(e.BlobHash) != 64 || e.Offset < 0 || e.StoredLen < 0 || e.RawLen < 0 {
-			return nil, nil, fmt.Errorf("repack move has malformed entry for blob %q", e.BlobHash)
+		if len(e.Hash) != 64 || e.Offset < 0 || e.StoredLen < 0 || e.RawLen < 0 {
+			return nil, nil, fmt.Errorf("repack move has malformed entry for blob %q", e.Hash.String())
 		}
-		if _, duplicate := moveByHash[e.BlobHash]; duplicate {
-			return nil, nil, fmt.Errorf("repack move for blob %s is duplicated", e.BlobHash)
+		if _, duplicate := moveByHash[e.Hash.String()]; duplicate {
+			return nil, nil, fmt.Errorf("repack move for blob %s is duplicated", e.Hash.String())
 		}
-		moveByHash[e.BlobHash] = move
+		moveByHash[e.Hash.String()] = move
 		t := byNewPack[e.PackID]
 		t.entries++
 		t.stored += e.StoredLen
@@ -315,12 +301,12 @@ func validateRepackInput(
 // DeleteEmptyPackRecord removes a pack record only when no referenced mapping
 // names it. Stale unreferenced index rows are deleted explicitly in the same
 // transaction because the schema deliberately has no foreign-key cascade.
-func (s *Store) DeleteEmptyPackRecord(ctx context.Context, packID string) (bool, error) {
+func (c *Catalog) DeleteEmptyPackRecord(ctx context.Context, packID string) (bool, error) {
 	if !pack.IsValidPackID(packID) {
 		return false, fmt.Errorf("delete empty pack record: malformed pack id %q", packID)
 	}
 	var deleted bool
-	err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+	err := c.db.Maintenance(ctx, func(tx dbcore.Tx) error {
 		var live int64
 		if err := tx.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM attachment_pack_index i

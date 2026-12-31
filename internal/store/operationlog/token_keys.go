@@ -1,4 +1,4 @@
-package store
+package operationlog
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 type OperationTokenKeyState string
@@ -33,8 +34,8 @@ type OperationTokenKey struct {
 	RetiredAt *time.Time
 }
 
-func (s *Store) ActiveOperationTokenKey(ctx context.Context) (OperationTokenKey, error) {
-	key, err := s.readActiveOperationTokenKey(ctx, s.db)
+func (l *Log) ActiveOperationTokenKey(ctx context.Context) (OperationTokenKey, error) {
+	key, err := readActiveOperationTokenKey(ctx, l.db)
 	if err == nil {
 		return key, nil
 	}
@@ -46,28 +47,28 @@ func (s *Store) ActiveOperationTokenKey(ctx context.Context) (OperationTokenKey,
 		return OperationTokenKey{}, err
 	}
 	var active OperationTokenKey
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	err = l.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		_, insertErr := tx.ExecContext(ctx, `INSERT INTO operation_token_keys
 			(key_id, key_bytes, state, created_at) VALUES (?, ?, 'active', ?)
 			ON CONFLICT DO NOTHING`, candidate.KeyID, candidate.KeyBytes,
-			s.dialect.TimestampParam(candidate.CreatedAt))
+			l.owner.TimestampParam(candidate.CreatedAt))
 		if insertErr != nil {
 			return fmt.Errorf("create active operation token key: %w", insertErr)
 		}
 		var readErr error
-		active, readErr = s.readActiveOperationTokenKey(ctx, tx)
+		active, readErr = readActiveOperationTokenKey(ctx, tx)
 		return readErr
 	})
 	return cloneOperationTokenKey(active), err
 }
 
-func (s *Store) OperationTokenKey(ctx context.Context, keyID string) (OperationTokenKey, error) {
+func (l *Log) OperationTokenKey(ctx context.Context, keyID string) (OperationTokenKey, error) {
 	if !operationTokenKeyIDPattern.MatchString(keyID) {
 		return OperationTokenKey{}, ErrOperationTokenKeyNotFound
 	}
-	key, err := scanOperationTokenKey(s.db.QueryRowContext(ctx, s.dialect.Rebind(`
+	key, err := scanOperationTokenKey(l.db.QueryRowContext(ctx, `
 		SELECT key_id, key_bytes, state, created_at, retired_at
-		FROM operation_token_keys WHERE key_id = ?`), keyID))
+		FROM operation_token_keys WHERE key_id = ?`, keyID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return OperationTokenKey{}, ErrOperationTokenKeyNotFound
 	}
@@ -77,7 +78,7 @@ func (s *Store) OperationTokenKey(ctx context.Context, keyID string) (OperationT
 	return cloneOperationTokenKey(key), nil
 }
 
-func (s *Store) RotateOperationTokenKey(ctx context.Context, rotatedAt time.Time) (OperationTokenKey, error) {
+func (l *Log) RotateOperationTokenKey(ctx context.Context, rotatedAt time.Time) (OperationTokenKey, error) {
 	if rotatedAt.IsZero() {
 		return OperationTokenKey{}, errors.New("operation token key rotation time is required")
 	}
@@ -87,29 +88,29 @@ func (s *Store) RotateOperationTokenKey(ctx context.Context, rotatedAt time.Time
 		return OperationTokenKey{}, err
 	}
 	var active OperationTokenKey
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	err = l.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE operation_token_keys
 			SET state = 'decrypt_only', retired_at = ? WHERE state = 'active'`,
-			s.dialect.TimestampParam(rotatedAt)); err != nil {
+			l.owner.TimestampParam(rotatedAt)); err != nil {
 			return fmt.Errorf("retire active operation token key: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO operation_token_keys
 			(key_id, key_bytes, state, created_at) VALUES (?, ?, 'active', ?)`,
-			candidate.KeyID, candidate.KeyBytes, s.dialect.TimestampParam(candidate.CreatedAt)); err != nil {
+			candidate.KeyID, candidate.KeyBytes, l.owner.TimestampParam(candidate.CreatedAt)); err != nil {
 			return fmt.Errorf("create rotated operation token key: %w", err)
 		}
 		var readErr error
-		active, readErr = s.readActiveOperationTokenKey(ctx, tx)
+		active, readErr = readActiveOperationTokenKey(ctx, tx)
 		return readErr
 	})
 	return cloneOperationTokenKey(active), err
 }
 
-func (s *Store) DeleteOperationTokenKey(ctx context.Context, keyID string) error {
+func (l *Log) DeleteOperationTokenKey(ctx context.Context, keyID string) error {
 	if !operationTokenKeyIDPattern.MatchString(keyID) {
 		return ErrOperationTokenKeyNotFound
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return l.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		result, err := tx.ExecContext(ctx,
 			`DELETE FROM operation_token_keys WHERE key_id = ? AND state = 'decrypt_only'`, keyID)
 		if err != nil {
@@ -134,16 +135,12 @@ func (s *Store) DeleteOperationTokenKey(ctx context.Context, keyID string) error
 	})
 }
 
-func (s *Store) readActiveOperationTokenKey(ctx context.Context, queryer contextRowQuerier) (OperationTokenKey, error) {
-	query := `SELECT key_id, key_bytes, state, created_at, retired_at
-		FROM operation_token_keys WHERE state = 'active'`
-	if queryer == s.db {
-		query = s.dialect.Rebind(query)
-	}
-	return scanOperationTokenKey(queryer.QueryRowContext(ctx, query))
+func readActiveOperationTokenKey(ctx context.Context, queryer dbcore.Querier) (OperationTokenKey, error) {
+	return scanOperationTokenKey(queryer.QueryRowContext(ctx, `SELECT key_id, key_bytes, state, created_at, retired_at
+		FROM operation_token_keys WHERE state = 'active'`))
 }
 
-func scanOperationTokenKey(sc scanner) (OperationTokenKey, error) {
+func scanOperationTokenKey(sc dbcore.Scanner) (OperationTokenKey, error) {
 	var key OperationTokenKey
 	var created sqliteutil.RequiredTimestamp
 	var retired strictOperationNullableTimestamp

@@ -750,7 +750,7 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, summary.MessageIDs)
 		assert.Zero(t, summary.AttachmentsImported)
-		entry, err := f.Store.GetAttachmentPackEntry(t.Context(), hash)
+		entry, err := packcatalog.New(f.Store).GetAttachmentPackEntry(t.Context(), hash)
 		require.NoError(t, err)
 		require.NotNil(t, entry)
 		require.NoError(t, os.Remove(filepath.Join(attachmentsDir, "packs", entry.PackID[:2], entry.PackID+packstore.PackExt)))

@@ -1,4 +1,4 @@
-package store_test
+package operationlog_test
 
 import (
 	"strconv"
@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -19,7 +20,7 @@ func TestOperationHistoryReaderWalksExactMergedOrder(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	instant := time.Date(2026, 8, 29, 2, 0, 0, 0, time.UTC)
 	seedMergedOperationRuns(t, st, instant)
-	assert.Equal(allOperationHistoryKinds, st.Kinds())
+	assert.Equal(allOperationHistoryKinds, operationlog.New(st).Kinds())
 
 	want := []string{
 		"carddav_sync:10", "carddav_sync:9",
@@ -29,7 +30,7 @@ func TestOperationHistoryReaderWalksExactMergedOrder(t *testing.T) {
 	var got []string
 	var position *operations.Position
 	for len(got) < len(want) {
-		snapshot, err := st.ListRuns(t.Context(), operations.Query{Position: position, Limit: 1})
+		snapshot, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{Position: position, Limit: 1})
 		require.NoError(err)
 		require.NotEmpty(snapshot.Runs)
 		assert.LessOrEqual(len(snapshot.Runs), 2, "reader returns at most limit+1")
@@ -49,7 +50,7 @@ func TestOperationHistoryReaderWalksExactMergedOrder(t *testing.T) {
 		}
 	}
 	assert.Equal(want, got)
-	after, err := st.ListRuns(t.Context(), operations.Query{Position: position, Limit: 1})
+	after, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{Position: position, Limit: 1})
 	require.NoError(err)
 	assert.Empty(after.Runs)
 	assert.Nil(after.Position)
@@ -62,13 +63,13 @@ func TestOperationHistoryReaderFiltersAndRejectsInvalidQueries(t *testing.T) {
 	instant := time.Date(2026, 8, 29, 3, 0, 0, 0, time.UTC)
 	seedMergedOperationRuns(t, st, instant)
 
-	people, err := st.ListRuns(t.Context(), operations.Query{
+	people, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindPersonSweep}, Limit: 100,
 	})
 	require.NoError(err)
 	assert.Equal([]string{"person_sweep:run-b", "person_sweep:run-a"}, operationRunKeys(t, people.Runs))
 
-	succeeded, err := st.ListRuns(t.Context(), operations.Query{
+	succeeded, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		States: []operations.State{operations.StateSucceeded}, Limit: 100,
 	})
 	require.NoError(err)
@@ -80,7 +81,7 @@ func TestOperationHistoryReaderFiltersAndRejectsInvalidQueries(t *testing.T) {
 	for _, query := range []operations.Query{{Limit: 0}, {Limit: 101}, {
 		Kinds: []operations.Kind{operations.KindSourceSync, operations.KindCardDAVSync}, Limit: 10,
 	}} {
-		runs, queryErr := st.ListRuns(t.Context(), query)
+		runs, queryErr := operationlog.New(st).ListRuns(t.Context(), query)
 		require.Error(queryErr)
 		assert.Empty(runs.Runs)
 	}
@@ -103,7 +104,7 @@ func TestOperationHistoryReaderOrdersNeighboringTimestamps(t *testing.T) {
 		startedAt: base.Add(time.Second), state: "running", processed: 1,
 	})
 
-	runs, err := st.ListRuns(t.Context(), operations.Query{Limit: 10})
+	runs, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{Limit: 10})
 	require.NoError(err)
 	assert.Equal([]string{
 		"source_sync:" + fmtInt64(sourceID),
@@ -111,7 +112,7 @@ func TestOperationHistoryReaderOrdersNeighboringTimestamps(t *testing.T) {
 		"carddav_sync:" + fmtInt64(cardDAVID),
 	}, operationRunKeys(t, runs.Runs))
 
-	running, err := st.ListRuns(t.Context(), operations.Query{
+	running, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		States: []operations.State{operations.StateRunning}, Limit: 10,
 	})
 	require.NoError(err)
@@ -131,7 +132,7 @@ func TestOperationHistoryReaderPreservesMixedTimestampPrecision(t *testing.T) {
 	personCursor, err := operations.NewTextID(operations.KindPersonSweep, "fractional-cursor")
 	require.NoError(t, err)
 
-	runs, err := st.ListRuns(t.Context(), operations.Query{
+	runs, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		Position: &operations.Position{StartedAt: second.Add(500 * time.Millisecond), ID: personCursor},
 		Limit:    10,
 	})
@@ -154,7 +155,7 @@ func TestOperationHistoryReaderDoesNotApplyIDTieAtFinerSourceCursor(t *testing.T
 	})
 	cursorID := mustSourceOperationID(t, lowerID)
 
-	runs, err := st.ListRuns(t.Context(), operations.Query{
+	runs, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindSourceSync},
 		Position: &operations.Position{
 			StartedAt: second.Add(500 * time.Millisecond), ID: cursorID,
@@ -177,7 +178,7 @@ func TestOperationHistoryReaderDoesNotApplyIDTieAtSubMillisecondPeopleCursor(t *
 		})
 	}
 	cursorID := mustPersonSweepOperationID(t, "run-a")
-	runs, err := st.ListRuns(t.Context(), operations.Query{
+	runs, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindPersonSweep},
 		Position: &operations.Position{
 			StartedAt: stored.Add(500 * time.Microsecond), ID: cursorID,
@@ -193,38 +194,38 @@ func TestOperationHistoryReaderBoundsEveryAdapterToLimitPlusOne(t *testing.T) {
 	query := operations.Query{Limit: 1}
 	for _, list := range []func(int) error{
 		func(fetchLimit int) error {
-			_, err := store.ListSourceOperationRunsWithFetchLimitForTest(
-				st, t.Context(), query, fetchLimit)
+			_, err := operationlog.ListSourceOperationRunsWithFetchLimitForTest(
+				operationlog.New(st), t.Context(), query, fetchLimit)
 			return err
 		},
 		func(fetchLimit int) error {
-			_, err := store.ListPersonSweepOperationRunsWithFetchLimitForTest(
-				st, t.Context(), query, fetchLimit)
+			_, err := operationlog.ListPersonSweepOperationRunsWithFetchLimitForTest(
+				operationlog.New(st), t.Context(), query, fetchLimit)
 			return err
 		},
 		func(fetchLimit int) error {
-			_, err := store.ListCardDAVOperationRunsWithFetchLimitForTest(
-				st, t.Context(), query, fetchLimit)
+			_, err := operationlog.ListCardDAVOperationRunsWithFetchLimitForTest(
+				operationlog.New(st), t.Context(), query, fetchLimit)
 			return err
 		},
 		func(fetchLimit int) error {
-			_, err := store.ListInvocationOperationRunsWithFetchLimitForTest(
-				st, t.Context(), operations.KindMessageEmbedding, query, fetchLimit)
+			_, err := operationlog.ListInvocationOperationRunsWithFetchLimitForTest(
+				operationlog.New(st), t.Context(), operations.KindMessageEmbedding, query, fetchLimit)
 			return err
 		},
 		func(fetchLimit int) error {
-			_, err := store.ListInvocationOperationRunsWithFetchLimitForTest(
-				st, t.Context(), operations.KindPersonEmbedding, query, fetchLimit)
+			_, err := operationlog.ListInvocationOperationRunsWithFetchLimitForTest(
+				operationlog.New(st), t.Context(), operations.KindPersonEmbedding, query, fetchLimit)
 			return err
 		},
 		func(fetchLimit int) error {
-			_, err := store.ListInvocationOperationRunsWithFetchLimitForTest(
-				st, t.Context(), operations.KindVisualEmbedding, query, fetchLimit)
+			_, err := operationlog.ListInvocationOperationRunsWithFetchLimitForTest(
+				operationlog.New(st), t.Context(), operations.KindVisualEmbedding, query, fetchLimit)
 			return err
 		},
 		func(fetchLimit int) error {
-			_, err := store.ListPersonEnrichmentOperationRunsWithFetchLimitForTest(
-				st, t.Context(), query, fetchLimit)
+			_, err := operationlog.ListPersonEnrichmentOperationRunsWithFetchLimitForTest(
+				operationlog.New(st), t.Context(), query, fetchLimit)
 			return err
 		},
 	} {
@@ -243,17 +244,17 @@ func TestOperationHistoryReaderReturnsPartialRowsOnAdapterFailure(t *testing.T) 
 		`ALTER TABLE person_sweep_runs RENAME TO person_sweep_runs_unavailable`)
 	require.NoError(err)
 
-	snapshot, err := st.ListRuns(t.Context(), operations.Query{Limit: 100})
+	snapshot, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{Limit: 100})
 	require.NoError(err)
 	assert.Equal([]operations.Kind{operations.KindPersonSweep}, snapshot.UnavailableKinds)
 	assert.Equal([]string{
 		"carddav_sync:10", "carddav_sync:9", "source_sync:10", "source_sync:9",
 	}, operationRunKeys(t, snapshot.Runs))
 
-	cardDAVStatus, err := st.LaneStatus(t.Context(), operations.KindCardDAVSync)
+	cardDAVStatus, err := operationlog.New(st).LaneStatus(t.Context(), operations.KindCardDAVSync)
 	require.NoError(err)
 	assert.Equal(operations.KindCardDAVSync, cardDAVStatus.Kind)
-	_, err = st.LaneStatus(t.Context(), operations.KindPersonSweep)
+	_, err = operationlog.New(st).LaneStatus(t.Context(), operations.KindPersonSweep)
 	require.Error(err)
 }
 
@@ -264,10 +265,10 @@ func TestOperationHistoryReaderGetDispatchesByTypedKind(t *testing.T) {
 	instant := time.Date(2026, 8, 29, 5, 0, 0, 0, time.UTC)
 	seedMergedOperationRuns(t, st, instant)
 
-	runs, err := st.ListRuns(t.Context(), operations.Query{Limit: 100})
+	runs, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{Limit: 100})
 	require.NoError(err)
 	for _, listed := range runs.Runs {
-		detail, detailErr := st.GetRun(t.Context(), listed.ID)
+		detail, detailErr := operationlog.New(st).GetRun(t.Context(), listed.ID)
 		require.NoError(detailErr)
 		assert.Equal(listed, detail)
 	}
@@ -276,9 +277,9 @@ func TestOperationHistoryReaderGetDispatchesByTypedKind(t *testing.T) {
 	require.NoError(err)
 	sourceID, err := operations.NewInt64ID(operations.KindSourceSync, 9)
 	require.NoError(err)
-	cardDAV, err := st.GetRun(t.Context(), cardDAVID)
+	cardDAV, err := operationlog.New(st).GetRun(t.Context(), cardDAVID)
 	require.NoError(err)
-	source, err := st.GetRun(t.Context(), sourceID)
+	source, err := operationlog.New(st).GetRun(t.Context(), sourceID)
 	require.NoError(err)
 	assert.Equal(operations.KindCardDAVSync, cardDAV.ID.Kind())
 	assert.Equal(operations.KindSourceSync, source.ID.Kind())
@@ -286,8 +287,8 @@ func TestOperationHistoryReaderGetDispatchesByTypedKind(t *testing.T) {
 
 	missing, err := operations.NewTextID(operations.KindPersonSweep, "missing")
 	require.NoError(err)
-	_, err = st.GetRun(t.Context(), missing)
-	require.ErrorIs(err, store.ErrOperationRunNotFound)
+	_, err = operationlog.New(st).GetRun(t.Context(), missing)
+	require.ErrorIs(err, operationlog.ErrOperationRunNotFound)
 }
 
 func TestOperationHistoryReaderUsesOneCoherentSnapshot(t *testing.T) {
@@ -303,8 +304,9 @@ func TestOperationHistoryReaderUsesOneCoherentSnapshot(t *testing.T) {
 		id: "snapshot-person", trigger: "manual", state: "succeeded", startedAt: before,
 	})
 
+	log := operationlog.New(st)
 	var once sync.Once
-	store.SetOperationHistoryAfterAdapterReadHookForTest(st, func(kind operations.Kind) {
+	operationlog.SetOperationHistoryAfterAdapterReadHookForTest(log, func(kind operations.Kind) {
 		if kind != operations.KindCardDAVSync {
 			return
 		}
@@ -317,9 +319,9 @@ func TestOperationHistoryReaderUsesOneCoherentSnapshot(t *testing.T) {
 			require.NoError(err)
 		})
 	})
-	t.Cleanup(func() { store.SetOperationHistoryAfterAdapterReadHookForTest(st, nil) })
+	t.Cleanup(func() { operationlog.SetOperationHistoryAfterAdapterReadHookForTest(log, nil) })
 
-	runs, err := st.ListRuns(t.Context(), operations.Query{Limit: 10})
+	runs, err := log.ListRuns(t.Context(), operations.Query{Limit: 10})
 	require.NoError(err)
 	require.Len(runs.Runs, 2)
 	for _, run := range runs.Runs {
@@ -331,8 +333,8 @@ func TestOperationHistoryReaderUsesOneCoherentSnapshot(t *testing.T) {
 			"all adapters must observe the snapshot established by the first adapter")
 	}
 
-	store.SetOperationHistoryAfterAdapterReadHookForTest(st, nil)
-	person, err := st.GetRun(t.Context(), mustPersonSweepOperationID(t, "snapshot-person"))
+	operationlog.SetOperationHistoryAfterAdapterReadHookForTest(log, nil)
+	person, err := log.GetRun(t.Context(), mustPersonSweepOperationID(t, "snapshot-person"))
 	require.NoError(err)
 	assert.Equal(after, person.StartedAt,
 		"the concurrent transition committed after the snapshot")
@@ -348,8 +350,9 @@ func TestOperationHistoryReaderLaneStatusUsesOneCoherentSnapshot(t *testing.T) {
 		startedAt: startedAt, state: "running", processed: 1,
 	})
 
+	log := operationlog.New(st)
 	var once sync.Once
-	store.SetOperationHistoryStatusAfterActiveHookForTest(st, func(kind operations.Kind) {
+	operationlog.SetOperationHistoryStatusAfterActiveHookForTest(log, func(kind operations.Kind) {
 		if kind != operations.KindSourceSync {
 			return
 		}
@@ -360,9 +363,9 @@ func TestOperationHistoryReaderLaneStatusUsesOneCoherentSnapshot(t *testing.T) {
 			require.NoError(err)
 		})
 	})
-	t.Cleanup(func() { store.SetOperationHistoryStatusAfterActiveHookForTest(st, nil) })
+	t.Cleanup(func() { operationlog.SetOperationHistoryStatusAfterActiveHookForTest(log, nil) })
 
-	status, err := st.LaneStatus(t.Context(), operations.KindSourceSync)
+	status, err := log.LaneStatus(t.Context(), operations.KindSourceSync)
 	require.NoError(err)
 	require.NotNil(status.Active)
 	require.NotNil(status.Latest)
@@ -371,8 +374,8 @@ func TestOperationHistoryReaderLaneStatusUsesOneCoherentSnapshot(t *testing.T) {
 		"latest must share the active query's snapshot")
 	assert.Nil(status.LatestSuccessful)
 
-	store.SetOperationHistoryStatusAfterActiveHookForTest(st, nil)
-	finished, err := st.GetRun(t.Context(), mustSourceOperationID(t, runID))
+	operationlog.SetOperationHistoryStatusAfterActiveHookForTest(log, nil)
+	finished, err := log.GetRun(t.Context(), mustSourceOperationID(t, runID))
 	require.NoError(err)
 	assert.Equal(operations.StateFailed, finished.State,
 		"the terminal transition committed after the status snapshot")

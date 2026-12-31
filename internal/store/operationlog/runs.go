@@ -1,4 +1,4 @@
-package store
+package operationlog
 
 import (
 	"cmp"
@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ErrOperationRunNotFound reports that a valid operation run ID has no row in
@@ -21,8 +22,6 @@ var (
 	ErrOperationRunNotFound        = errors.New("operation run not found")
 	ErrOperationHistoryUnavailable = errors.New("operation history unavailable")
 )
-
-var _ operations.HistoryReader = (*Store)(nil)
 
 var durableOperationKinds = []operations.Kind{
 	operations.KindCardDAVSync,
@@ -83,14 +82,14 @@ func (n *strictOperationNullableTimestamp) Scan(src any) error {
 
 // listSourceOperationRuns projects source sync rows using only the durable
 // columns allowed by the normalized operations contract.
-func (s *Store) listSourceOperationRuns(
+func (l *Log) listSourceOperationRuns(
 	ctx context.Context, query operations.Query, fetchLimit int,
 ) ([]operations.Run, error) {
-	return s.listSourceOperationRunsFrom(ctx, s.db, query, fetchLimit)
+	return l.listSourceOperationRunsFrom(ctx, l.db, query, fetchLimit)
 }
 
-func (s *Store) listSourceOperationRunsFrom(
-	ctx context.Context, queryer contextRowsQuerier, query operations.Query, fetchLimit int,
+func (l *Log) listSourceOperationRunsFrom(
+	ctx context.Context, queryer dbcore.Querier, query operations.Query, fetchLimit int,
 ) ([]operations.Run, error) {
 	if err := query.Validate(); err != nil {
 		return nil, fmt.Errorf("list operation runs: %w", err)
@@ -106,14 +105,14 @@ func (s *Store) listSourceOperationRunsFrom(
 	}
 	if query.StartedFrom != nil {
 		conditions = append(conditions, `started_at >= ?`)
-		args = append(args, s.operationTimestampParam(*query.StartedFrom))
+		args = append(args, l.operationTimestampParam(*query.StartedFrom))
 	}
 	if query.StartedBefore != nil {
 		conditions = append(conditions, `started_at < ?`)
-		args = append(args, s.operationTimestampParam(*query.StartedBefore))
+		args = append(args, l.operationTimestampParam(*query.StartedBefore))
 	}
 	if query.Position != nil {
-		condition, positionArgs, err := s.sourceOperationPositionCondition(*query.Position)
+		condition, positionArgs, err := l.sourceOperationPositionCondition(*query.Position)
 		if err != nil {
 			return nil, fmt.Errorf("list operation runs: %w", err)
 		}
@@ -150,7 +149,7 @@ func (s *Store) listSourceOperationRunsFrom(
 
 // getSourceOperationRun returns one safe source operation projection. The
 // typed stable ID is validated before it can select a durable table.
-func (s *Store) getSourceOperationRun(
+func (l *Log) getSourceOperationRun(
 	ctx context.Context, id operations.StableID,
 ) (operations.Run, error) {
 	if err := id.Validate(); err != nil {
@@ -164,7 +163,7 @@ func (s *Store) getSourceOperationRun(
 		return operations.Run{}, fmt.Errorf("get operation run: %w", ErrOperationRunNotFound)
 	}
 
-	run, err := scanSourceOperationRun(s.db.QueryRowContext(ctx,
+	run, err := scanSourceOperationRun(l.db.QueryRowContext(ctx,
 		`SELECT `+sourceOperationRunColumns+` FROM sync_runs WHERE id = ?`, runID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return operations.Run{}, fmt.Errorf("get operation run: %w", ErrOperationRunNotFound)
@@ -178,7 +177,7 @@ func (s *Store) getSourceOperationRun(
 // sourceOperationLaneStatus returns a consistent source-lane snapshot. Each
 // query reads only the safe run columns and all three roles share one database
 // snapshot.
-func (s *Store) sourceOperationLaneStatus(
+func (l *Log) sourceOperationLaneStatus(
 	ctx context.Context,
 ) (operations.LaneHistoryStatus, error) {
 	status := operations.LaneHistoryStatus{
@@ -186,15 +185,15 @@ func (s *Store) sourceOperationLaneStatus(
 		Lane:                operations.LaneMessages,
 		HistoryAvailability: operations.HistoryAvailable,
 	}
-	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+	err := l.db.ReadSnapshot(ctx, func(tx dbcore.Querier) error {
 		var err error
 		status.Active, err = sourceOperationStatusRun(
 			ctx, tx, `status = 'running'`)
 		if err != nil {
 			return fmt.Errorf("read active source operation run: %w", err)
 		}
-		if s.operationHistoryStatusAfterActiveHook != nil {
-			s.operationHistoryStatusAfterActiveHook(string(operations.KindSourceSync))
+		if l.afterActiveReadHook != nil {
+			l.afterActiveReadHook(string(operations.KindSourceSync))
 		}
 		status.Latest, err = sourceOperationStatusRun(ctx, tx, `TRUE`)
 		if err != nil {
@@ -243,11 +242,11 @@ func sourceOperationStateCondition(states []operations.State) string {
 	return `(` + strings.Join(conditions, ` OR `) + `)`
 }
 
-func (s *Store) sourceOperationPositionCondition(
+func (l *Log) sourceOperationPositionCondition(
 	position operations.Position,
 ) (string, []any, error) {
-	timestamp := s.operationTimestampParam(position.StartedAt)
-	if s.sqliteOperationPositionFinerThan(position.StartedAt, time.Second) {
+	timestamp := l.operationTimestampParam(position.StartedAt)
+	if l.sqliteOperationPositionFinerThan(position.StartedAt, time.Second) {
 		return `started_at <= ?`, []any{timestamp}, nil
 	}
 	switch cmp.Compare(operations.KindSourceSync, position.ID.Kind()) {
@@ -267,9 +266,9 @@ func (s *Store) sourceOperationPositionCondition(
 
 // operationTimestampParam renders a run position timestamp the way the
 // source and CardDAV run tables store started_at on each backend.
-func (s *Store) operationTimestampParam(value time.Time) any {
-	if s.IsPostgreSQL() {
-		return s.dialect.TimestampParam(value)
+func (l *Log) operationTimestampParam(value time.Time) any {
+	if l.db.IsPostgreSQL() {
+		return l.owner.TimestampParam(value)
 	}
 	return value.UTC().Format(operationSQLiteTimestampLayout)
 }
@@ -280,7 +279,7 @@ func sourceOperationStatusQuery(condition string) string {
 }
 
 func sourceOperationStatusRun(
-	ctx context.Context, queryer *loggedTx, condition string,
+	ctx context.Context, queryer dbcore.Querier, condition string,
 ) (*operations.Run, error) {
 	run, err := scanSourceOperationRun(queryer.QueryRowContext(ctx, sourceOperationStatusQuery(condition)))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -292,7 +291,7 @@ func sourceOperationStatusRun(
 	return &run, nil
 }
 
-func scanSourceOperationRun(sc scanner) (operations.Run, error) {
+func scanSourceOperationRun(sc dbcore.Scanner) (operations.Run, error) {
 	var (
 		runID        int64
 		startedAt    sqliteutil.RequiredTimestamp
@@ -345,14 +344,14 @@ func scanSourceOperationRun(sc scanner) (operations.Run, error) {
 // listPersonSweepOperationRuns projects only safe run-level sweep metadata and
 // one allow-listed aggregate failure class. It never hydrates person, attempt,
 // evidence, fingerprint, provider, model, or usage fields.
-func (s *Store) listPersonSweepOperationRuns(
+func (l *Log) listPersonSweepOperationRuns(
 	ctx context.Context, query operations.Query, fetchLimit int,
 ) ([]operations.Run, error) {
-	return s.listPersonSweepOperationRunsFrom(ctx, s.db, query, fetchLimit)
+	return l.listPersonSweepOperationRunsFrom(ctx, l.db, query, fetchLimit)
 }
 
-func (s *Store) listPersonSweepOperationRunsFrom(
-	ctx context.Context, queryer contextRowsQuerier, query operations.Query, fetchLimit int,
+func (l *Log) listPersonSweepOperationRunsFrom(
+	ctx context.Context, queryer dbcore.Querier, query operations.Query, fetchLimit int,
 ) ([]operations.Run, error) {
 	if err := query.Validate(); err != nil {
 		return nil, fmt.Errorf("list operation runs: %w", err)
@@ -368,14 +367,14 @@ func (s *Store) listPersonSweepOperationRunsFrom(
 	}
 	if query.StartedFrom != nil {
 		conditions = append(conditions, `r.started_at >= ?`)
-		args = append(args, s.millisecondOperationDateBound(*query.StartedFrom))
+		args = append(args, l.millisecondOperationDateBound(*query.StartedFrom))
 	}
 	if query.StartedBefore != nil {
 		conditions = append(conditions, `r.started_at < ?`)
-		args = append(args, s.millisecondOperationDateBound(*query.StartedBefore))
+		args = append(args, l.millisecondOperationDateBound(*query.StartedBefore))
 	}
 	if query.Position != nil {
-		condition, positionArgs, err := s.personSweepOperationPositionCondition(*query.Position)
+		condition, positionArgs, err := l.personSweepOperationPositionCondition(*query.Position)
 		if err != nil {
 			return nil, fmt.Errorf("list operation runs: %w", err)
 		}
@@ -383,7 +382,7 @@ func (s *Store) listPersonSweepOperationRunsFrom(
 		args = append(args, positionArgs...)
 	}
 
-	textCollation := s.bytewiseTextCollation()
+	textCollation := dbcore.BytewiseCollation(l.db.IsPostgreSQL())
 	statement := `SELECT ` + personSweepOperationRunColumns(textCollation) + ` FROM person_sweep_runs r`
 	if len(conditions) > 0 {
 		statement += ` WHERE ` + strings.Join(conditions, ` AND `)
@@ -411,7 +410,7 @@ func (s *Store) listPersonSweepOperationRunsFrom(
 	return runs, nil
 }
 
-func (s *Store) getPersonSweepOperationRun(
+func (l *Log) getPersonSweepOperationRun(
 	ctx context.Context, id operations.StableID,
 ) (operations.Run, error) {
 	if err := id.Validate(); err != nil {
@@ -424,8 +423,8 @@ func (s *Store) getPersonSweepOperationRun(
 	if !ok {
 		return operations.Run{}, fmt.Errorf("get operation run: %w", ErrOperationRunNotFound)
 	}
-	run, err := scanPersonSweepOperationRun(s.db.QueryRowContext(ctx,
-		`SELECT `+personSweepOperationRunColumns(s.bytewiseTextCollation())+
+	run, err := scanPersonSweepOperationRun(l.db.QueryRowContext(ctx,
+		`SELECT `+personSweepOperationRunColumns(dbcore.BytewiseCollation(l.db.IsPostgreSQL()))+
 			` FROM person_sweep_runs r WHERE r.id = ?`, runID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return operations.Run{}, fmt.Errorf("get operation run: %w", ErrOperationRunNotFound)
@@ -436,7 +435,7 @@ func (s *Store) getPersonSweepOperationRun(
 	return run, nil
 }
 
-func (s *Store) personSweepOperationLaneStatus(
+func (l *Log) personSweepOperationLaneStatus(
 	ctx context.Context,
 ) (operations.LaneHistoryStatus, error) {
 	status := operations.LaneHistoryStatus{
@@ -444,24 +443,24 @@ func (s *Store) personSweepOperationLaneStatus(
 		Lane:                operations.LanePersonFacts,
 		HistoryAvailability: operations.HistoryAvailable,
 	}
-	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+	err := l.db.ReadSnapshot(ctx, func(tx dbcore.Querier) error {
 		var err error
-		columns := personSweepOperationRunColumns(s.bytewiseTextCollation())
+		columns := personSweepOperationRunColumns(dbcore.BytewiseCollation(l.db.IsPostgreSQL()))
 		status.Active, err = personSweepOperationStatusRun(
-			ctx, tx, columns, s.bytewiseTextCollation(), `r.status = 'running'`)
+			ctx, tx, columns, dbcore.BytewiseCollation(l.db.IsPostgreSQL()), `r.status = 'running'`)
 		if err != nil {
 			return fmt.Errorf("read active person sweep operation run: %w", err)
 		}
-		if s.operationHistoryStatusAfterActiveHook != nil {
-			s.operationHistoryStatusAfterActiveHook(string(operations.KindPersonSweep))
+		if l.afterActiveReadHook != nil {
+			l.afterActiveReadHook(string(operations.KindPersonSweep))
 		}
 		status.Latest, err = personSweepOperationStatusRun(
-			ctx, tx, columns, s.bytewiseTextCollation(), `TRUE`)
+			ctx, tx, columns, dbcore.BytewiseCollation(l.db.IsPostgreSQL()), `TRUE`)
 		if err != nil {
 			return fmt.Errorf("read latest person sweep operation run: %w", err)
 		}
 		status.LatestSuccessful, err = personSweepOperationStatusRun(
-			ctx, tx, columns, s.bytewiseTextCollation(), `r.status = 'succeeded'`)
+			ctx, tx, columns, dbcore.BytewiseCollation(l.db.IsPostgreSQL()), `r.status = 'succeeded'`)
 		if err != nil {
 			return fmt.Errorf("read latest successful person sweep operation run: %w", err)
 		}
@@ -498,11 +497,11 @@ func personSweepOperationStateCondition(states []operations.State) string {
 	return `(` + strings.Join(conditions, ` OR `) + `)`
 }
 
-func (s *Store) personSweepOperationPositionCondition(
+func (l *Log) personSweepOperationPositionCondition(
 	position operations.Position,
 ) (string, []any, error) {
-	timestamp := s.dialect.TimestampParam(position.StartedAt)
-	if s.sqliteOperationPositionFinerThan(position.StartedAt, time.Millisecond) {
+	timestamp := l.owner.TimestampParam(position.StartedAt)
+	if l.sqliteOperationPositionFinerThan(position.StartedAt, time.Millisecond) {
 		return `r.started_at <= ?`, []any{timestamp}, nil
 	}
 	switch cmp.Compare(operations.KindPersonSweep, position.ID.Kind()) {
@@ -516,7 +515,7 @@ func (s *Store) personSweepOperationPositionCondition(
 			return "", nil, errors.New("person sweep operation position requires a text sweep run ID")
 		}
 		return `(r.started_at < ? OR (r.started_at = ? AND r.id` +
-				s.bytewiseTextCollation() + ` < ?))`,
+				dbcore.BytewiseCollation(l.db.IsPostgreSQL()) + ` < ?))`,
 			[]any{timestamp, timestamp, positionID}, nil
 	}
 }
@@ -527,7 +526,7 @@ func personSweepOperationStatusQuery(columns, textCollation, condition string) s
 }
 
 func personSweepOperationStatusRun(
-	ctx context.Context, queryer *loggedTx, columns, textCollation, condition string,
+	ctx context.Context, queryer dbcore.Querier, columns, textCollation, condition string,
 ) (*operations.Run, error) {
 	run, err := scanPersonSweepOperationRun(queryer.QueryRowContext(ctx,
 		personSweepOperationStatusQuery(columns, textCollation, condition)))
@@ -540,14 +539,7 @@ func personSweepOperationStatusRun(
 	return &run, nil
 }
 
-func (s *Store) bytewiseTextCollation() string {
-	if s.dialect.DriverName() == postgresDriverName {
-		return ` COLLATE "C"`
-	}
-	return ` COLLATE BINARY`
-}
-
-func scanPersonSweepOperationRun(sc scanner) (operations.Run, error) {
+func scanPersonSweepOperationRun(sc dbcore.Scanner) (operations.Run, error) {
 	var (
 		runID          string
 		durableTrigger string
@@ -609,14 +601,14 @@ func scanPersonSweepOperationRun(sc scanner) (operations.Run, error) {
 
 // listCardDAVOperationRuns projects CardDAV sync rows using only the durable
 // columns allowed by the normalized operations contract.
-func (s *Store) listCardDAVOperationRuns(
+func (l *Log) listCardDAVOperationRuns(
 	ctx context.Context, query operations.Query, fetchLimit int,
 ) ([]operations.Run, error) {
-	return s.listCardDAVOperationRunsFrom(ctx, s.db, query, fetchLimit)
+	return l.listCardDAVOperationRunsFrom(ctx, l.db, query, fetchLimit)
 }
 
-func (s *Store) listCardDAVOperationRunsFrom(
-	ctx context.Context, queryer contextRowsQuerier, query operations.Query, fetchLimit int,
+func (l *Log) listCardDAVOperationRunsFrom(
+	ctx context.Context, queryer dbcore.Querier, query operations.Query, fetchLimit int,
 ) ([]operations.Run, error) {
 	if err := query.Validate(); err != nil {
 		return nil, fmt.Errorf("list operation runs: %w", err)
@@ -632,14 +624,14 @@ func (s *Store) listCardDAVOperationRunsFrom(
 	}
 	if query.StartedFrom != nil {
 		conditions = append(conditions, `started_at >= ?`)
-		args = append(args, s.operationTimestampParam(*query.StartedFrom))
+		args = append(args, l.operationTimestampParam(*query.StartedFrom))
 	}
 	if query.StartedBefore != nil {
 		conditions = append(conditions, `started_at < ?`)
-		args = append(args, s.operationTimestampParam(*query.StartedBefore))
+		args = append(args, l.operationTimestampParam(*query.StartedBefore))
 	}
 	if query.Position != nil {
-		condition, positionArgs, err := s.cardDAVOperationPositionCondition(*query.Position)
+		condition, positionArgs, err := l.cardDAVOperationPositionCondition(*query.Position)
 		if err != nil {
 			return nil, fmt.Errorf("list operation runs: %w", err)
 		}
@@ -674,7 +666,7 @@ func (s *Store) listCardDAVOperationRunsFrom(
 	return runs, nil
 }
 
-func (s *Store) getCardDAVOperationRun(
+func (l *Log) getCardDAVOperationRun(
 	ctx context.Context, id operations.StableID,
 ) (operations.Run, error) {
 	if err := id.Validate(); err != nil {
@@ -688,7 +680,7 @@ func (s *Store) getCardDAVOperationRun(
 		return operations.Run{}, fmt.Errorf("get operation run: %w", ErrOperationRunNotFound)
 	}
 
-	run, err := scanCardDAVOperationRun(s.db.QueryRowContext(ctx,
+	run, err := scanCardDAVOperationRun(l.db.QueryRowContext(ctx,
 		`SELECT `+cardDAVOperationRunColumns+` FROM carddav_sync_runs WHERE id = ?`, runID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return operations.Run{}, fmt.Errorf("get operation run: %w", ErrOperationRunNotFound)
@@ -699,7 +691,7 @@ func (s *Store) getCardDAVOperationRun(
 	return run, nil
 }
 
-func (s *Store) cardDAVOperationLaneStatus(
+func (l *Log) cardDAVOperationLaneStatus(
 	ctx context.Context,
 ) (operations.LaneHistoryStatus, error) {
 	status := operations.LaneHistoryStatus{
@@ -707,14 +699,14 @@ func (s *Store) cardDAVOperationLaneStatus(
 		Lane:                operations.LaneContacts,
 		HistoryAvailability: operations.HistoryAvailable,
 	}
-	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+	err := l.db.ReadSnapshot(ctx, func(tx dbcore.Querier) error {
 		var err error
 		status.Active, err = cardDAVOperationStatusRun(ctx, tx, `state = 'running'`)
 		if err != nil {
 			return fmt.Errorf("read active CardDAV operation run: %w", err)
 		}
-		if s.operationHistoryStatusAfterActiveHook != nil {
-			s.operationHistoryStatusAfterActiveHook(string(operations.KindCardDAVSync))
+		if l.afterActiveReadHook != nil {
+			l.afterActiveReadHook(string(operations.KindCardDAVSync))
 		}
 		status.Latest, err = cardDAVOperationStatusRun(ctx, tx, `TRUE`)
 		if err != nil {
@@ -759,15 +751,15 @@ func cardDAVOperationStateCondition(states []operations.State) string {
 	return `(` + strings.Join(conditions, ` OR `) + `)`
 }
 
-func (s *Store) cardDAVOperationPositionCondition(
+func (l *Log) cardDAVOperationPositionCondition(
 	position operations.Position,
 ) (string, []any, error) {
-	timestamp := s.operationTimestampParam(position.StartedAt)
+	timestamp := l.operationTimestampParam(position.StartedAt)
 	// SQLite stores CardDAV run times at whole-second precision. When a cursor
 	// falls later within that second, every row at the stored second is older
 	// than the cursor regardless of kind or ID. Apply kind/ID tie-breaking only
 	// when the cursor itself is exactly representable by the CardDAV ledger.
-	if s.sqliteOperationPositionFinerThan(position.StartedAt, time.Second) {
+	if l.sqliteOperationPositionFinerThan(position.StartedAt, time.Second) {
 		return `started_at <= ?`, []any{timestamp}, nil
 	}
 	switch cmp.Compare(operations.KindCardDAVSync, position.ID.Kind()) {
@@ -785,10 +777,10 @@ func (s *Store) cardDAVOperationPositionCondition(
 	}
 }
 
-func (s *Store) sqliteOperationPositionFinerThan(
+func (l *Log) sqliteOperationPositionFinerThan(
 	value time.Time, precision time.Duration,
 ) bool {
-	return !s.IsPostgreSQL() && value.Nanosecond()%int(precision) != 0
+	return !l.db.IsPostgreSQL() && value.Nanosecond()%int(precision) != 0
 }
 
 func cardDAVOperationStatusQuery(condition string) string {
@@ -797,7 +789,7 @@ func cardDAVOperationStatusQuery(condition string) string {
 }
 
 func cardDAVOperationStatusRun(
-	ctx context.Context, queryer *loggedTx, condition string,
+	ctx context.Context, queryer dbcore.Querier, condition string,
 ) (*operations.Run, error) {
 	run, err := scanCardDAVOperationRun(queryer.QueryRowContext(ctx, cardDAVOperationStatusQuery(condition)))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -809,7 +801,7 @@ func cardDAVOperationStatusRun(
 	return &run, nil
 }
 
-func scanCardDAVOperationRun(sc scanner) (operations.Run, error) {
+func scanCardDAVOperationRun(sc dbcore.Scanner) (operations.Run, error) {
 	var (
 		runID          int64
 		accountID      int64
@@ -872,7 +864,7 @@ func scanCardDAVOperationRun(sc scanner) (operations.Run, error) {
 
 // Kinds returns the closed set of operation histories backed by durable
 // ledgers in this store. The slice is ordered and detached from package state.
-func (s *Store) Kinds() []operations.Kind {
+func (l *Log) Kinds() []operations.Kind {
 	return slices.Clone(durableOperationKinds)
 }
 
@@ -880,10 +872,10 @@ func (s *Store) Kinds() []operations.Kind {
 // snapshot, then applies the normalized cross-kind comparator. It returns at
 // most limit+1 rows so the HTTP layer can detect continuation without another
 // count query.
-func (s *Store) ListRuns(
+func (l *Log) ListRuns(
 	ctx context.Context, query operations.Query,
 ) (operations.HistorySnapshot, error) {
-	return s.listOperationHistorySnapshot(ctx, query)
+	return l.listOperationHistorySnapshot(ctx, query)
 }
 
 func selectedDurableOperationKinds(requested []operations.Kind) ([]operations.Kind, error) {
@@ -900,22 +892,22 @@ func selectedDurableOperationKinds(requested []operations.Kind) ([]operations.Ki
 
 // GetRun dispatches exclusively through the stable ID's validated kind/type
 // pair; equal numeric values in different ledgers cannot cross-select.
-func (s *Store) GetRun(ctx context.Context, id operations.StableID) (operations.Run, error) {
+func (l *Log) GetRun(ctx context.Context, id operations.StableID) (operations.Run, error) {
 	if err := id.Validate(); err != nil {
 		return operations.Run{}, fmt.Errorf("get operation run: %w", err)
 	}
 	switch id.Kind() {
 	case operations.KindCardDAVSync:
-		return s.getCardDAVOperationRun(ctx, id)
+		return l.getCardDAVOperationRun(ctx, id)
 	case operations.KindMessageEmbedding, operations.KindPersonEmbedding,
 		operations.KindVisualEmbedding:
-		return s.getInvocationOperationRun(ctx, id)
+		return l.getInvocationOperationRun(ctx, id)
 	case operations.KindPersonEnrichment:
-		return s.getPersonEnrichmentOperationRun(ctx, id)
+		return l.getPersonEnrichmentOperationRun(ctx, id)
 	case operations.KindPersonSweep:
-		return s.getPersonSweepOperationRun(ctx, id)
+		return l.getPersonSweepOperationRun(ctx, id)
 	case operations.KindSourceSync:
-		return s.getSourceOperationRun(ctx, id)
+		return l.getSourceOperationRun(ctx, id)
 	default:
 		return operations.Run{}, fmt.Errorf("get operation run for %q: %w",
 			id.Kind(), ErrOperationHistoryUnavailable)
@@ -924,7 +916,7 @@ func (s *Store) GetRun(ctx context.Context, id operations.StableID) (operations.
 
 // LaneStatus reads only the requested durable ledger. Unavailable kinds are
 // rejected explicitly; the API layer owns their stable unavailable metadata.
-func (s *Store) LaneStatus(
+func (l *Log) LaneStatus(
 	ctx context.Context, kind operations.Kind,
 ) (operations.LaneHistoryStatus, error) {
 	if err := kind.Validate(); err != nil {
@@ -932,14 +924,14 @@ func (s *Store) LaneStatus(
 	}
 	switch kind {
 	case operations.KindCardDAVSync:
-		return s.cardDAVOperationLaneStatus(ctx)
+		return l.cardDAVOperationLaneStatus(ctx)
 	case operations.KindMessageEmbedding, operations.KindPersonEmbedding,
 		operations.KindPersonEnrichment, operations.KindVisualEmbedding:
-		return s.genericOperationLaneStatus(ctx, kind)
+		return l.genericOperationLaneStatus(ctx, kind)
 	case operations.KindPersonSweep:
-		return s.personSweepOperationLaneStatus(ctx)
+		return l.personSweepOperationLaneStatus(ctx)
 	case operations.KindSourceSync:
-		return s.sourceOperationLaneStatus(ctx)
+		return l.sourceOperationLaneStatus(ctx)
 	default:
 		return operations.LaneHistoryStatus{}, fmt.Errorf("read operation lane status for %q: %w",
 			kind, ErrOperationHistoryUnavailable)

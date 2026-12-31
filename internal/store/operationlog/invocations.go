@@ -1,4 +1,4 @@
-package store
+package operationlog
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 var (
@@ -16,26 +17,10 @@ var (
 	ErrOperationInvocationTerminal = errors.New("operation invocation is already terminal")
 )
 
-var _ operations.Recorder = (*Store)(nil)
-
 type operationInvocationLedger struct {
 	table     string
 	truncated bool
 	skipped   bool
-}
-
-func (s *Store) Begin(ctx context.Context, spec operations.InvocationSpec) (operations.BeginResult, error) {
-	return s.BeginOperationInvocation(ctx, spec)
-}
-
-func (s *Store) Checkpoint(ctx context.Context, id operations.StableID, counters operations.InvocationCounters) error {
-	return s.CheckpointOperationInvocation(ctx, id, counters)
-}
-
-func (s *Store) Finish(ctx context.Context, id operations.StableID, counters operations.InvocationCounters,
-	state operations.State, publicError *operations.PublicError,
-) error {
-	return s.FinishOperationInvocation(ctx, id, counters, state, publicError)
 }
 
 var operationInvocationLedgers = map[operations.Kind]operationInvocationLedger{
@@ -44,7 +29,7 @@ var operationInvocationLedgers = map[operations.Kind]operationInvocationLedger{
 	operations.KindVisualEmbedding:  {table: "visual_embedding_runs", skipped: true},
 }
 
-func (s *Store) BeginOperationInvocation(
+func (l *Log) Begin(
 	ctx context.Context, spec operations.InvocationSpec,
 ) (operations.BeginResult, error) {
 	if err := spec.Validate(); err != nil {
@@ -57,14 +42,14 @@ func (s *Store) BeginOperationInvocation(
 	}
 
 	var result operations.BeginResult
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := l.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		var id int64
 		err := tx.QueryRowContext(ctx, fmt.Sprintf(`
 			INSERT INTO %s (invocation_key, trigger, state, started_at)
 			VALUES (?, ?, 'running', ?)
 			ON CONFLICT(invocation_key) DO NOTHING
 			RETURNING id`, ledger.table), spec.Key, string(spec.Trigger),
-			s.dialect.TimestampParam(spec.StartedAt)).Scan(&id)
+			l.owner.TimestampParam(spec.StartedAt)).Scan(&id)
 		switch {
 		case err == nil:
 			stableID, idErr := operations.NewInt64ID(spec.Kind, id)
@@ -94,51 +79,49 @@ func (s *Store) BeginOperationInvocation(
 	return result, err
 }
 
-func (s *Store) CheckpointOperationInvocation(
+func (l *Log) Checkpoint(
 	ctx context.Context, id operations.StableID, counters operations.InvocationCounters,
 ) error {
 	ledger, err := operationInvocationLedgerForID(id)
 	if err != nil {
 		return err
 	}
-	return retryBusyWriteErr(ctx, s, "checkpoint operation invocation", func() error {
-		return s.withTxContext(ctx, func(tx *loggedTx) error {
-			run, readErr := scanOperationInvocation(id.Kind(), tx.QueryRowContext(ctx,
-				operationInvocationSelect(ledger)+" WHERE id = ?"+s.dialect.SelectForUpdate(), mustOperationInt64ID(id)))
-			if errors.Is(readErr, sql.ErrNoRows) {
-				return ErrOperationInvocationNotFound
-			}
-			if readErr != nil {
-				return fmt.Errorf("read operation invocation checkpoint: %w", readErr)
-			}
-			if run.State != operations.StateRunning {
-				return ErrOperationInvocationTerminal
-			}
-			previous, convertErr := operations.InvocationCountersFromPublic(id.Kind(), run.Counters)
-			if convertErr != nil {
-				return convertErr
-			}
-			if validateErr := counters.ValidateCheckpoint(id.Kind(), previous); validateErr != nil {
-				return validateErr
-			}
-			result, updateErr := tx.ExecContext(ctx, operationInvocationCounterUpdate(ledger),
-				operationInvocationCounterArgs(ledger, counters, mustOperationInt64ID(id))...)
-			if updateErr != nil {
-				return fmt.Errorf("checkpoint operation invocation: %w", updateErr)
-			}
-			rows, rowsErr := result.RowsAffected()
-			if rowsErr != nil {
-				return fmt.Errorf("checkpoint operation invocation rows: %w", rowsErr)
-			}
-			if rows != 1 {
-				return ErrOperationInvocationTerminal
-			}
-			return nil
-		})
+	return l.db.Write(ctx, "checkpoint operation invocation", func(tx dbcore.Tx) error {
+		run, readErr := scanOperationInvocation(id.Kind(), tx.QueryRowContext(ctx,
+			operationInvocationSelect(ledger)+" WHERE id = ?"+l.db.SelectForUpdate(), mustOperationInt64ID(id)))
+		if errors.Is(readErr, sql.ErrNoRows) {
+			return ErrOperationInvocationNotFound
+		}
+		if readErr != nil {
+			return fmt.Errorf("read operation invocation checkpoint: %w", readErr)
+		}
+		if run.State != operations.StateRunning {
+			return ErrOperationInvocationTerminal
+		}
+		previous, convertErr := operations.InvocationCountersFromPublic(id.Kind(), run.Counters)
+		if convertErr != nil {
+			return convertErr
+		}
+		if validateErr := counters.ValidateCheckpoint(id.Kind(), previous); validateErr != nil {
+			return validateErr
+		}
+		result, updateErr := tx.ExecContext(ctx, operationInvocationCounterUpdate(ledger),
+			operationInvocationCounterArgs(ledger, counters, mustOperationInt64ID(id))...)
+		if updateErr != nil {
+			return fmt.Errorf("checkpoint operation invocation: %w", updateErr)
+		}
+		rows, rowsErr := result.RowsAffected()
+		if rowsErr != nil {
+			return fmt.Errorf("checkpoint operation invocation rows: %w", rowsErr)
+		}
+		if rows != 1 {
+			return ErrOperationInvocationTerminal
+		}
+		return nil
 	})
 }
 
-func (s *Store) FinishOperationInvocation(
+func (l *Log) Finish(
 	ctx context.Context,
 	id operations.StableID,
 	counters operations.InvocationCounters,
@@ -168,68 +151,66 @@ func (s *Store) FinishOperationInvocation(
 		return fmt.Errorf("operation invocation state %q does not match derived state %q", state, derivedState)
 	}
 
-	return retryBusyWriteErr(ctx, s, "finish operation invocation", func() error {
-		return s.withTxContext(ctx, func(tx *loggedTx) error {
-			run, readErr := scanOperationInvocation(id.Kind(), tx.QueryRowContext(ctx,
-				operationInvocationSelect(ledger)+" WHERE id = ?"+s.dialect.SelectForUpdate(), mustOperationInt64ID(id)))
-			if errors.Is(readErr, sql.ErrNoRows) {
-				return ErrOperationInvocationNotFound
+	return l.db.Write(ctx, "finish operation invocation", func(tx dbcore.Tx) error {
+		run, readErr := scanOperationInvocation(id.Kind(), tx.QueryRowContext(ctx,
+			operationInvocationSelect(ledger)+" WHERE id = ?"+l.db.SelectForUpdate(), mustOperationInt64ID(id)))
+		if errors.Is(readErr, sql.ErrNoRows) {
+			return ErrOperationInvocationNotFound
+		}
+		if readErr != nil {
+			return fmt.Errorf("read operation invocation finish: %w", readErr)
+		}
+		if run.State != operations.StateRunning {
+			if sameOperationInvocationFinish(run, counters, state, publicError) {
+				return nil
 			}
-			if readErr != nil {
-				return fmt.Errorf("read operation invocation finish: %w", readErr)
-			}
-			if run.State != operations.StateRunning {
-				if sameOperationInvocationFinish(run, counters, state, publicError) {
-					return nil
-				}
-				return ErrOperationInvocationTerminal
-			}
-			previous, convertErr := operations.InvocationCountersFromPublic(id.Kind(), run.Counters)
-			if convertErr != nil {
-				return convertErr
-			}
-			if err := counters.ValidateCheckpoint(id.Kind(), previous); err != nil {
-				return err
-			}
-			finishedAt := time.Now().UTC()
-			if finishedAt.Before(run.StartedAt) {
-				finishedAt = run.StartedAt
-			}
-			candidate := operations.Run{
-				ID: id, Lane: operationLane(id.Kind()), State: state,
-				Trigger: run.Trigger, StartedAt: run.StartedAt, FinishedAt: &finishedAt,
-				Counters: counters.PublicCounters(id.Kind()), Error: publicError,
-			}
-			if err := candidate.Validate(); err != nil {
-				return err
-			}
-			errorCode := any(nil)
-			if publicError != nil {
-				errorCode = string(publicError.Code)
-			}
-			args := operationInvocationFinishArgs(ledger, state, finishedAt, errorCode, counters, mustOperationInt64ID(id))
-			result, updateErr := tx.ExecContext(ctx, operationInvocationFinishUpdate(ledger), args...)
-			if updateErr != nil {
-				return fmt.Errorf("finish operation invocation: %w", updateErr)
-			}
-			rows, rowsErr := result.RowsAffected()
-			if rowsErr != nil {
-				return fmt.Errorf("finish operation invocation rows: %w", rowsErr)
-			}
-			if rows != 1 {
-				return ErrOperationInvocationTerminal
-			}
-			return nil
-		})
+			return ErrOperationInvocationTerminal
+		}
+		previous, convertErr := operations.InvocationCountersFromPublic(id.Kind(), run.Counters)
+		if convertErr != nil {
+			return convertErr
+		}
+		if err := counters.ValidateCheckpoint(id.Kind(), previous); err != nil {
+			return err
+		}
+		finishedAt := time.Now().UTC()
+		if finishedAt.Before(run.StartedAt) {
+			finishedAt = run.StartedAt
+		}
+		candidate := operations.Run{
+			ID: id, Lane: operationLane(id.Kind()), State: state,
+			Trigger: run.Trigger, StartedAt: run.StartedAt, FinishedAt: &finishedAt,
+			Counters: counters.PublicCounters(id.Kind()), Error: publicError,
+		}
+		if err := candidate.Validate(); err != nil {
+			return err
+		}
+		errorCode := any(nil)
+		if publicError != nil {
+			errorCode = string(publicError.Code)
+		}
+		args := operationInvocationFinishArgs(ledger, state, finishedAt, errorCode, counters, mustOperationInt64ID(id))
+		result, updateErr := tx.ExecContext(ctx, operationInvocationFinishUpdate(ledger), args...)
+		if updateErr != nil {
+			return fmt.Errorf("finish operation invocation: %w", updateErr)
+		}
+		rows, rowsErr := result.RowsAffected()
+		if rowsErr != nil {
+			return fmt.Errorf("finish operation invocation rows: %w", rowsErr)
+		}
+		if rows != 1 {
+			return ErrOperationInvocationTerminal
+		}
+		return nil
 	})
 }
 
-func (s *Store) RecoverOperationInvocations(ctx context.Context, recoveredAt time.Time) error {
+func (l *Log) RecoverOperationInvocations(ctx context.Context, recoveredAt time.Time) error {
 	if recoveredAt.IsZero() {
 		return errors.New("operation invocation recovery time is required")
 	}
 	recoveredAt = recoveredAt.UTC()
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return l.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		for kind, ledger := range operationInvocationLedgers {
 			rows, err := tx.QueryContext(ctx, operationInvocationSelect(ledger)+" WHERE state = 'running' ORDER BY id")
 			if err != nil {
@@ -310,7 +291,7 @@ func operationInvocationSelect(ledger operationInvocationLedger) string {
 		attempted, succeeded, failed, %s, %s FROM %s`, truncated, skipped, ledger.table)
 }
 
-func scanOperationInvocation(kind operations.Kind, sc scanner) (operations.Run, error) {
+func scanOperationInvocation(kind operations.Kind, sc dbcore.Scanner) (operations.Run, error) {
 	var (
 		id        int64
 		trigger   operations.Trigger
