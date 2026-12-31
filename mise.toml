@@ -1,0 +1,56 @@
+# Oldest mise release tested that reads this lockfile format.
+min_version = "2026.11.16"
+
+[tool_config]
+locked = true
+
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64", "windows-arm64"]
+
+[tools]
+# scripts/build.ps1 compiles CGO code for Windows ARM64 with this.
+"github:mstorsjo/llvm-mingw" = { version = "20260602", asset_pattern = "llvm-mingw-*-ucrt-aarch64.zip", os = ["windows/arm64"] }
+
+# Task tools install when the task runs, so `mise install` skips them.
+
+[tasks.custom-gcl]
+description = "Build golangci-lint with the plugins in .custom-gcl.yml. Pass the output directory."
+# Each fastgcl release supports exactly one golangci-lint version, so update
+# this and .custom-gcl.yml together.
+tools = { "go:go.kenn.io/fastgcl" = "0.0.6" }
+run = "fastgcl -name custom-gcl -destination"
+
+[tasks.lint-workflow-retries]
+description = "Check that workflow downloads retry"
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.47.3" }
+run = "kennlint workflow-retries"
+
+[tasks.lint-actions]
+description = "Lint the GitHub Actions workflows"
+tools = { "github:jdx/jactionlint" = "2.3.0" }
+run = "jactionlint --profile=correctness --no-online --shellcheck= --pyflakes="
+
+[tasks.huma-check]
+description = "Check the Huma API contract"
+tools = { "go:go.kenn.io/kit/cmd/huma-check" = "0.48.4" }
+run = "huma-check ./..."
+
+[tasks.govulncheck]
+description = "Scan for known vulnerabilities. Pass govulncheck arguments."
+tools = { "go:golang.org/x/vuln/cmd/govulncheck" = "1.7.0" }
+run = "govulncheck"
+
+[tasks.copy-codex]
+description = "Copy the Codex release that the isolation tests accept. Pass the destination file."
+# internal/peoplesweep/codex_enrollment_gate_linux.go checks its SHA-256.
+tools = { "github:openai/codex" = { version = "0.156.0", version_prefix = "rust-v", asset_pattern = "codex-x86_64-unknown-linux-musl.tar.gz", os = ["linux/x64"] } }
+run = 'cp "$(command -v codex)"'
+
+[tasks.test-unsupported-cpu]
+description = "Check msgvault.exe's unsupported-CPU message under Intel SDE"
+# Intel numbers each download, so change that number with the version. The raw
+# block delays {{ version }} until mise reads the tool. The script extracts the
+# archive, because mise reports it as a corrupt xz stream.
+tools = { "http:intel-sde" = { version = "10.17.0-2026-12-02", url = "https://downloadmirror.intel.com/934942/sde-external-{% raw %}{{ version }}{% endraw %}-win.tar.xz", format = "raw", rename_exe = "sde.tar.xz", os = ["windows/x64"] } }
+run = "bash scripts/test-unsupported-cpu.sh"

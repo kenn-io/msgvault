@@ -14,7 +14,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -ldflags="-X go.kenn.io/msgvault/cmd/msgvault/cmd.Version=${MSGVAULT_VERSION}" \
       -o msgvault ./cmd/msgvault
 
-# Stage 2: Screenshot runtime with freeze + tmux
+# Stage 2: Screenshot tools from mise.lock
+FROM golang:1.27.5-bookworm AS tools
+COPY --from=jdxcode/mise:2026.12.16 /usr/local/bin/mise /usr/local/bin/mise
+WORKDIR /tools
+COPY docs/screenshots/mise.toml docs/screenshots/mise.lock ./
+RUN mise trust && mise install && cp "$(mise which freeze)" /usr/local/bin/freeze
+
+# Stage 3: Screenshot runtime with freeze + tmux
 FROM debian:bookworm-slim
 
 # fonts-liberation renders the screenshots (mobile-compatible fallback chain).
@@ -26,23 +33,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fontconfig \
     fonts-liberation \
     ca-certificates \
-    curl \
     && rm -rf /var/lib/apt/lists/* && \
     fc-cache -f
 
-# Install freeze (arch-aware)
-# renovate: datasource=github-releases depName=charmbracelet/freeze extractVersion=^v(?<version>.+)$
-RUN FREEZE_VERSION="0.2.2" && \
-    DPKG_ARCH="$(dpkg --print-architecture)" && \
-    case "${DPKG_ARCH}" in \
-      arm64) FREEZE_ARCH="arm64" ;; \
-      *)     FREEZE_ARCH="x86_64" ;; \
-    esac && \
-    curl -fsSL "https://github.com/charmbracelet/freeze/releases/download/v${FREEZE_VERSION}/freeze_${FREEZE_VERSION}_Linux_${FREEZE_ARCH}.tar.gz" \
-      | tar -xz -C /tmp && \
-    mv /tmp/freeze_*/freeze /usr/local/bin/freeze && \
-    rm -rf /tmp/freeze_* && \
-    freeze --version
+COPY --from=tools /usr/local/bin/freeze /usr/local/bin/freeze
+RUN freeze --version
 
 # Copy msgvault binary from builder
 COPY --from=builder /src/msgvault /usr/local/bin/msgvault

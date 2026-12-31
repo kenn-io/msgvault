@@ -13,15 +13,16 @@ workflows:
         - 'actions/setup-go@v7.0.0'
         - 'actions/setup-node@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
+        - 'jdx/mise-action@v5.2.6'
         - 'kenn-io/actions@c239e3d074628aec8bf7396f82ca4e09c175270e'
         - 'kenn-io/actions@e7ba4b0b573de976989328726cdcc83f8a463367'
         - 'kenn-io/kit@v0.82.0'
         - 'step-security/setup-bun@v2.1.3'
     '.github/workflows/codex-isolation-pr.yml': []
     '.github/workflows/codex-isolation.yml':
-        - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
+        - 'jdx/mise-action@v5.2.6'
         - 'kenn-io/kit@v0.82.0'
     '.github/workflows/docker-pr.yml': []
     '.github/workflows/docker.yml':
@@ -53,7 +54,7 @@ workflows:
     '.github/workflows/workflow-validation-pr.yml': []
     '.github/workflows/workflow-validation.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/jactionlint@v2.2.0'
+        - 'jdx/mise-action@v5.2.6'
 dependencies:
     'actions/cache@v6.1.0':
         ref: 'v6.1.0'
@@ -90,11 +91,11 @@ dependencies:
         commit: 'sha1-68559e99cc807c1eb7e9238fd43a15bba460eec2'
         owner_id: 115962839
         repo_id: 846733598
-    'github/codeql-action@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee':
-        ref: 'v4.39.0'
-        commit: 'sha1-6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee'
-        owner_id: 9919
-        repo_id: 259445878
+    'jdx/mise-action@v5.2.6':
+        ref: 'v5.2.6'
+        commit: 'sha1-f5be966e4a917d54244728e6a5fdcd1d93a35e6c'
+        owner_id: 216188
+        repo_id: 738284564
     'kenn-io/actions@c239e3d074628aec8bf7396f82ca4e09c175270e':
         ref: 'main'
         commit: 'sha1-c239e3d074628aec8bf7396f82ca4e09c175270e'
@@ -128,13 +129,6 @@ dependencies:
         commit: 'sha1-b736dc8a921e02a288f956d3dd9111e276a4cfec'
         owner_id: 88700172
         repo_id: 1128109766
-    'step-security/jactionlint@v2.2.0':
-        ref: 'v2.2.0'
-        commit: 'sha1-30b636b51bcfb8cd8404be70a661f28e5564466d'
-        owner_id: 88700172
-        repo_id: 1425176711
-        uses:
-            - 'github/codeql-action@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee'
     'step-security/paths-filter@5f3d1a83daa17363d18b529d60375e1e36566799':
         ref: 'v4.0.3'
         commit: 'sha1-5f3d1a83daa17363d18b529d60375e1e36566799'

@@ -307,11 +307,17 @@ jobs:
       - name: Check store imports
         run: make store-imports-check
 
-      - name: Fetch Go checkers
-        run: GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make huma-check lint-workflow-retries
+      - uses: jdx/mise-action@v5.2.6
+        with:
+          install: false
+
+      - name: Check mise lockfiles
+        run: |
+          mise lock --check
+          mise -C docs/screenshots lock --check
 
       - name: Check Huma API contracts
-        run: make huma-check
+        run: kit-retry 3 5 make huma-check lint-workflow-retries
 
       - name: Install lint tools
         run: |
@@ -333,7 +339,7 @@ jobs:
           make lint-ci-golangci
 
       - name: Vulnerability check
-        run: make vulncheck
+        run: kit-retry 3 5 make vulncheck
 
       - name: Log cache sizes
         if: github.event_name != 'pull_request'
@@ -1019,6 +1025,10 @@ jobs:
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: go build -tags "fts5 sqlite_vec" -o msgvault.exe ./cmd/msgvault
 
+      - uses: jdx/mise-action@v5.2.6
+        with:
+          install: false
+
       # The bundled Windows DuckDB library runs x86-64-v3 instructions from
       # C++ constructors, before Go starts. internal/cpucheck must name the
       # missing features and exit instead of crashing. Intel SDE emulates a
@@ -1026,30 +1036,7 @@ jobs:
       - name: Check the unsupported-CPU message under emulation
         shell: bash
         timeout-minutes: 5
-        run: |
-          sde_dir="$(cygpath -u "$RUNNER_TEMP")/sde"
-          mkdir -p "$sde_dir"
-          # workflowretry: allow Cap each attempt so a slow transfer leaves time to retry.
-          kit-retry 6 1 curl -fsSL --connect-timeout 30 --max-time 300 -o "$sde_dir/sde.tar.xz" \
-            https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-win.tar.xz
-          echo "3d1e79e3c3506664eedcddd7d7c107a6806beb25ed5d21ec10a389af19f25c487cabd1d722dfeafac0741578b28a94dd7af178fe5bc837363cf4ada29b17104f  $sde_dir/sde.tar.xz" | sha512sum -c -
-          /c/msys64/usr/bin/xz.exe -dc "$sde_dir/sde.tar.xz" | tar -xf - -C "$sde_dir"
-          sde="$sde_dir/sde-external-10.17.0-2026-12-02-win/sde.exe"
-          check() {
-            chip="$1"
-            want="$2"
-            code=0
-            "$sde" "-$chip" -- ./msgvault.exe --help > "$sde_dir/$chip.out" 2> "$sde_dir/$chip.err" || code=$?
-            got="$(tr -d '\r' < "$sde_dir/$chip.err")"
-            if [ "$code" -ne 1 ] || [ "$got" != "$want" ]; then
-              echo "::error::sde -$chip: exit $code, stderr: $got"
-              cat "$sde_dir/$chip.out"
-              exit 1
-            fi
-            echo "sde -$chip: $got"
-          }
-          check pnr "msgvault: this CPU is not supported. Missing: AVX, AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE."
-          check snb "msgvault: this CPU is not supported. Missing: AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE."
+        run: kit-retry 3 5 mise run test-unsupported-cpu
 
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -1089,6 +1076,10 @@ jobs:
         shell: bash
         run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed mingw-w64-x86_64-sqlite3
 
+      - uses: jdx/mise-action@v5.2.6
+        with:
+          install: false
+
       # Build the same custom linter as `make custom-gcl` from PowerShell.
       # Two runs lost their runner inside this work with no log. GitHub still
       # records when each step starts, so separate steps show whether the
@@ -1101,8 +1092,7 @@ jobs:
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
           GOFLAGS: "-buildvcs=false -trimpath"
         run: |
-          $version = (Select-String -Path Makefile -Pattern '^FASTGCL_VERSION := (\S+)').Matches[0].Groups[1].Value
-          bash -c 'kit-retry 3 5 go run "go.kenn.io/fastgcl@$1" -destination "$2" -name custom-gcl' -- "$version" "$env:RUNNER_TEMP"
+          bash -c 'kit-retry 3 5 mise run custom-gcl -- "$1"' -- "$env:RUNNER_TEMP"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Lint

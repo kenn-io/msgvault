@@ -102,7 +102,8 @@ Install the compiler for your Windows architecture:
 C:\msys64\usr\bin\pacman.exe -S --needed mingw-w64-x86_64-toolchain
 ```
 
-For Windows ARM64, install CMake and Ninja from an MSYS2 CLANGARM64 shell:
+For Windows ARM64, install [mise](https://mise.jdx.dev/), which provides the
+compiler, and install CMake and Ninja from an MSYS2 CLANGARM64 shell:
 
 ```bash
 pacman -S --needed mingw-w64-clang-aarch64-cmake \
@@ -541,11 +542,16 @@ explains the format and how to audit it.
 
 ## Lint & Format
 
+[mise](https://mise.jdx.dev/) installs the tools that these checks need.
+`mise.toml` lists the tools for each task and `mise.lock` holds their versions
+and checksums. After editing the tools in `mise.toml`, run `mise lock` and
+commit both files.
+
 ```bash
 # Format code
 make fmt
 
-# Run linter (builds the pinned golangci-lint with Kit's plugin; needs git)
+# Run linter (builds the pinned golangci-lint with Kit's plugin; needs git and mise)
 make lint
 
 # Check for issues

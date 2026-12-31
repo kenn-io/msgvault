@@ -3,7 +3,7 @@
   "addLabels": ["dependencies"],
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
-  "enabledManagers": ["bun", "custom.regex", "dockerfile", "github-actions", "gomod", "pep621"],
+  "enabledManagers": ["bun", "custom.regex", "dockerfile", "github-actions", "gomod", "mise", "pep621"],
   "osvVulnerabilityAlerts": true,
   "prCreation": "not-pending",
   "constraints": {
@@ -49,10 +49,29 @@
       "groupSlug": "docs-dependencies"
     },
     {
+      "matchManagers": ["mise"],
+      "groupName": "Developer tools",
+      "groupSlug": "dev-tools"
+    },
+    {
+      "description": ["CI fails until someone finishes the branch: test the new release, then add its version and SHA-256 to internal/peoplesweep/codex_enrollment_gate_linux.go."],
+      "matchManagers": ["mise"],
+      "matchDepNames": ["github:openai/codex"],
+      "groupName": "Codex isolation release",
+      "groupSlug": "codex-isolation"
+    },
+    {
       "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],
       "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
       "groupName": "kenn-io dependencies",
       "groupSlug": "kenn-io-dependencies"
+    },
+    {
+      "description": ["Each fastgcl release supports one golangci-lint version, set in .custom-gcl.yml. Update both together."],
+      "matchManagers": ["mise"],
+      "matchDepNames": ["go:go.kenn.io/fastgcl"],
+      "groupName": "golangci-lint",
+      "groupSlug": "golangci-lint"
     },
     {
       "description": ["gotd/td takes a reconnect policy of this version's type, so a new major version cannot replace it here."],
