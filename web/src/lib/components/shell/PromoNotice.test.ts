@@ -34,6 +34,7 @@ it('counts clicks and middle clicks but not right clicks', async () => {
 
 it.each([
   ['it was already seen', () => Promise.resolve(new Response(null, { status: 204 }))],
+  ['the reply has no link', () => Promise.resolve(Response.json({ text: 'Join the beta:' }))],
   ['the request fails', () => Promise.reject(new TypeError('offline'))]
 ])('shows nothing when %s', async (_name, respond) => {
   const { fetch, count } = setup(respond);
