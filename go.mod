@@ -66,7 +66,7 @@ require (
 	github.com/teambition/rrule-go v1.8.2
 	github.com/yuin/goldmark/v2 v2.2.1
 	go.kenn.io/docbank v0.22.1-0.20261231084112-9fc3e81afd5c
-	go.kenn.io/go2tla v0.1.3-0.20261231145917-062cb98e5f5a
+	go.kenn.io/go2tla v0.1.3-0.20261231150933-971d1abbaaaf
 	go.kenn.io/kata v0.28.0
 	go.kenn.io/kennembed v0.6.0
 	go.kenn.io/kit v0.82.0
