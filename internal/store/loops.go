@@ -25,6 +25,8 @@ import (
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
+const conversationDirectChat = "direct_chat"
+
 const (
 	LoopStateOpen    = "open"
 	LoopStateDone    = "done"
@@ -239,7 +241,7 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners loopOwners) ([]LoopConversation, error) {
 	var emailIDs, directIDs []int64
 	for _, c := range chunk {
-		if c.ConversationType == string(MessageExportConversationDirectChat) {
+		if c.ConversationType == conversationDirectChat {
 			directIDs = append(directIDs, c.ConversationID)
 		} else {
 			emailIDs = append(emailIDs, c.ConversationID)
@@ -306,7 +308,7 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 		}
 		c.Messages = byConversation[c.ConversationID]
 		limit := loopPageMessages
-		if c.ConversationType == string(MessageExportConversationDirectChat) {
+		if c.ConversationType == conversationDirectChat {
 			limit = loopFirstChatMessages
 		}
 		if count[c.ConversationID] == limit {

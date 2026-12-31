@@ -1590,7 +1590,7 @@ jobs:
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
         run: |
           packages=$(scripts/pg-test-packages.sh "fts5 sqlite_vec" internal/store/)
-          make test-pg-packages PKGS="./internal/mediadelivery ./internal/personnetwork ${packages//$'\n'/ }" TEST_TIMEOUT=24m
+          make test-pg-packages PKGS="./internal/export ./internal/mediadelivery ./internal/personnetwork ${packages//$'\n'/ }" TEST_TIMEOUT=24m
 
       - name: Test store integration with providers and API (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
