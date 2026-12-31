@@ -345,8 +345,21 @@ api_port = 9090
 
 ### HTTP 429 Too Many Requests
 
-The general API limit allows 10 requests per second per client IP with a burst
-of 20. Trusted loopback requests and local daemon discovery are exempt; see
+The API enforces two general rate limits by default:
+
+- **Signed-in callers** (owner API key, remote client key, agent grant, or
+  browser session): 100 requests per second with a burst of 200 per credential
+  (`auth_rate_limit_rps` / `auth_rate_limit_burst`; set
+  `auth_rate_limit_rps = 0` to disable).
+- **Callers without a valid key** (unauthenticated, failed-auth, non-loopback
+  keyless, and session-login requests): 10 requests per second with a burst of
+  20 per client IP (`rate_limit_rps` / `rate_limit_burst`).
+
+Trusted loopback requests (keyless loopback, or loopback with a valid owner
+key, remote client key, or browser session cookie) and credential-free loopback
+daemon discovery (`GET /api/ping`, `GET /api/daemon/identity`) skip the general
+limiter; loopback requests with a missing or wrong credential and session
+logins still hit the per-IP limit. See
 [Web UI & API Server: Rate Limiting](/docs/api-server/#rate-limiting). Some
 expensive endpoints have tighter limits. If you receive 429, space out requests
 and follow the `Retry-After` header.

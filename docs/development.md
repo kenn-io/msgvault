@@ -923,8 +923,8 @@ WHERE EXISTS (
 | `svelte` | Embedded analytical Web UI |
 | `orval` | Typed browser API client generation |
 | `cobra` | CLI framework |
-| `charmbracelet/bubbletea` | TUI framework |
-| `charmbracelet/lipgloss` | TUI styling |
+| `charm.land/bubbletea/v2` | TUI framework |
+| `charm.land/lipgloss/v2` | TUI styling |
 | `mattn/go-sqlite3` | SQLite with CGO (FTS5) |
 | `duckdb/duckdb-go/v2` | DuckDB driver for Parquet |
 | `hegel.dev/go/hegel` | Property generation and shrinking for Go tests |
