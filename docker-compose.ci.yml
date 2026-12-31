@@ -1,0 +1,11 @@
+# Images that .github/workflows/ci.yml starts with `docker run`. The jobs read
+# them with `docker compose config --images`; do not start this file.
+services:
+  debian:
+    image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+  ubuntu:
+    image: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+  pgvector:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+  postgres:
+    image: postgres:18

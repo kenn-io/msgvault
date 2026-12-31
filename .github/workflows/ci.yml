@@ -81,10 +81,8 @@ jobs:
         goarch: &linux-smoke-architectures ${{ fromJSON(github.event_name == 'merge_group' && '["amd64"]' || '["amd64", "arm64"]') }}
     runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ matrix.goarch == 'arm64' && 13 || 27 }}
-    env:
-      # Build against the oldest runtime exercised below, matching the Dockerfile.
-      # renovate: datasource=docker
-      DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+    outputs:
+      debian_image: ${{ steps.build-container.outputs.debian_image }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -92,16 +90,20 @@ jobs:
 
       - uses: $/.github/actions/docker-hub-mirror
 
+      # Build against the oldest runtime exercised below, matching the Dockerfile.
       - name: Start build container
+        id: build-container
         run: |
-          kit-retry 3 5 docker pull "$DEBIAN_IMAGE"
+          image="$(docker compose -f docker-compose.ci.yml config --images debian)"
+          echo "debian_image=$image" >> "$GITHUB_OUTPUT"
+          kit-retry 3 5 docker pull "$image"
           docker run -d --name release-build \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE" \
             -v "$(command -v kit-retry):/usr/local/bin/kit-retry:ro" \
             -e GITHUB_WORKSPACE -e GITHUB_SHA -e GOPROXY -e GOTRACEBACK -e GOFLAGS \
             -e HOME=/tmp -e GOOS=linux -e GOARCH="${{ matrix.goarch }}" -e CGO_ENABLED=1 \
             -e POSTHOG_PROJECT_KEY=phc_AzHd9YvuHR7M5poKzC6eW654d3SgKyBdoQPuwkWhimUf \
-            -e DISTRIBUTION= "$DEBIAN_IMAGE" sleep infinity
+            -e DISTRIBUTION= "$image" sleep infinity
 
       # Only the package and Go installs run as root. The rest runs as the runner.
       - name: Install build tools
@@ -186,8 +188,7 @@ jobs:
     runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
-      # renovate: datasource=docker
-      DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+      DEBIAN_IMAGE: ${{ needs.release-linux-smoke.outputs.debian_image }}
     steps:
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
 
@@ -228,7 +229,7 @@ jobs:
     runs-on: ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     container:
-      image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+      image: ${{ needs.release-linux-smoke.outputs.debian_image }}
       # Installing QEMU and registering a binfmt_misc handler need root in a
       # privileged container. msgvault itself runs as an ordinary user.
       options: --privileged
@@ -528,18 +529,16 @@ jobs:
 
       - name: Test PID namespaces in a container
         if: env.PID_NAMESPACE_TESTS != ''
-        env:
-          # renovate: datasource=docker
-          UBUNTU_IMAGE: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
         run: |
+          image="$(docker compose -f docker-compose.ci.yml config --images ubuntu)"
           mkdir -p dist/pidns
           go test -c -tags "fts5 sqlite_vec" -o dist/pidns/cmd.test ./cmd/msgvault/cmd
-          kit-retry 3 5 docker pull "$UBUNTU_IMAGE"
+          kit-retry 3 5 docker pull "$image"
           docker run -d --name pidns \
             --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE/cmd/msgvault/cmd" \
             -v "$(go env GOROOT):/usr/local/go:ro" -v "$(command -v kit-retry):/usr/local/bin/kit-retry:ro" \
-            -e CI -e PID_NAMESPACE_TESTS "$UBUNTU_IMAGE" sleep infinity
+            -e CI -e PID_NAMESPACE_TESTS "$image" sleep infinity
           docker exec -e DEBIAN_FRONTEND=noninteractive pidns bash -e -c '
             kit-retry 3 5 apt-get -o APT::Update::Error-Mode=any update
             kit-retry 3 5 apt-get install -y --no-install-recommends bubblewrap libstdc++6'
@@ -1316,8 +1315,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 109
     env:
-      # renovate: datasource=docker
-      PG_IMAGE: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+      PG_SERVICE: pgvector
       PG_PASSWORD: testpw
       PG_TMPFS: "/var/lib/postgresql/data:rw,size=4g,uid=999,gid=999,mode=0700"
       MSGVAULT_TEST_DB: postgres://msgvault_test:testpw@localhost:5432/msgvault_test
@@ -1341,7 +1339,8 @@ jobs:
       - name: Start PostgreSQL
         id: postgres
         run: &start-postgres |
-          kit-retry 3 5 docker pull "$PG_IMAGE"
+          image="$(docker compose -f docker-compose.ci.yml config --images "$PG_SERVICE")"
+          kit-retry 3 5 docker pull "$image"
           tmpfs=()
           if [ -n "$PG_TMPFS" ]; then
             tmpfs=(--tmpfs "$PG_TMPFS")
@@ -1354,7 +1353,7 @@ jobs:
             "${tmpfs[@]}" \
             --health-cmd "pg_isready -h 127.0.0.1 -U msgvault_test -d msgvault_test" \
             --health-interval 5s --health-timeout 5s --health-retries 10 \
-            "$PG_IMAGE"
+            "$image"
           for ((i = 0; i <= 24; i++)); do
             if [ "$(docker inspect -f '{{.State.Running}}' postgres)" != true ]; then
               break
@@ -1436,8 +1435,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
-      # renovate: datasource=docker
-      PG_IMAGE: postgres:18
+      PG_SERVICE: postgres
       TEST_PART: ${{ matrix.part }}/${{ matrix.parts }}
       PG_PASSWORD: msgvault_test
       PG_TMPFS: "/var/lib/postgresql:rw,size=4g,uid=999,gid=999,mode=0700"
@@ -1516,8 +1514,7 @@ jobs:
     runs-on: *linux-runner
     timeout-minutes: ${{ startsWith(matrix.name, 'store') && 40 || 36 }}
     env:
-      # renovate: datasource=docker
-      PG_IMAGE: postgres:18
+      PG_SERVICE: postgres
       PG_PASSWORD: msgvault_test
       # Store stays on disk: tmpfs slowed its tests in paired CI runs.
       PG_TMPFS: "${{ !startsWith(matrix.name, 'store') && '/var/lib/postgresql:rw,size=4g,uid=999,gid=999,mode=0700' || '' }}"

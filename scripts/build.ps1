@@ -178,9 +178,8 @@ function Initialize-Arm64Toolchain {
         throw 'Windows ARM64 needs mise to install the compiler in mise.lock. Install it from https://mise.jdx.dev and retry.'
     }
     # mise verifies the checksum in mise.lock.
-    $tool = 'github:mstorsjo/llvm-mingw'
-    Invoke-Checked mise install $tool | Out-Host
-    $compilerDirectory = Join-Path (Invoke-Checked mise where $tool | Out-String).Trim() 'bin'
+    Invoke-Checked mise install | Out-Host
+    $compilerDirectory = Split-Path -Parent (Invoke-Checked mise which aarch64-w64-mingw32-clang | Out-String).Trim()
     $compilerTools = @(
         (Join-Path $compilerDirectory 'aarch64-w64-mingw32-clang.exe'),
         (Join-Path $compilerDirectory 'aarch64-w64-mingw32-clang++.exe'),

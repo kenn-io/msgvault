@@ -4,8 +4,6 @@ import './pdf-viewer.css';
 import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PreviewLoadError } from './preview-bytes';
 
-// renovate: datasource=npm depName=pdfjs-dist
-export const PDFJS_PINNED_VERSION = '5.4.296';
 export const MAX_PDF_BYTES = 25 * 1024 * 1024;
 export const MAX_PDF_PAGES = 40;
 const MAX_CANVAS_PIXELS = 16_000_000;
@@ -83,9 +81,6 @@ export async function renderPDF(
   host: HTMLElement,
   signal: AbortSignal
 ): Promise<PDFRenderHandle> {
-  if (version !== PDFJS_PINNED_VERSION) {
-    throw new Error(`PDF renderer version mismatch: expected ${PDFJS_PINNED_VERSION}, got ${version}`);
-  }
   if (bytes.byteLength > MAX_PDF_BYTES) throw new Error('This file is too large to preview.');
   if (signal.aborted) throw new DOMException('Preview cancelled', 'AbortError');
 
