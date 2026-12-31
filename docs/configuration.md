@@ -3483,6 +3483,23 @@ Any of these environment variables turns telemetry off, even after you opt in:
 Set the variable in the environment where `msgvault serve` runs, then restart
 any running daemon. Development builds never send telemetry.
 
+## Kenn app notice
+
+msgvault mentions the Kenn app private beta once per data directory. The notice
+appears as a line on stderr after `msgvault serve`, `msgvault daemon start`, or
+`msgvault daemon restart` succeeds in a terminal, or as a banner in the Web UI,
+whichever comes first. The banner appears only in your own browser on the
+archive's computer. People who already have the Kenn app never see it: msgvault
+checks for the `Kenn` folder that the app creates in your user config directory.
+The file `kenn-app-notice-seen` in the data directory records that it was shown.
+
+If you turned on [usage reporting](#usage-reporting), msgvault reports that the
+banner was shown and that its link was clicked, with no other details about the
+notice. Otherwise it reports nothing. The terminal line never reports anything.
+
+To never show it, set `disable_promo = true` at the top of `config.toml` or
+`KENN_NO_PROMO=1` in the environment of the daemon and your shell.
+
 ## File locations
 
 The default home directory is `~/.msgvault` on macOS and Linux or

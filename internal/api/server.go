@@ -870,6 +870,8 @@ func (s *Server) setupRouter() http.Handler {
 	router := sharedRouter(sharedRouterKey{daemonVersion: s.daemonVersion})
 	mux := http.NewServeMux()
 	s.registerPprofHandlers(mux)
+	// Only the bundled Web UI claims the notice, so the API contract omits it.
+	mux.HandleFunc("POST "+promoClaimPath, s.handlePromoClaim)
 	s.mountNativeMCP(mux)
 
 	// Registered API, debug, OpenAPI, and docs routes retain priority over the

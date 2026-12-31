@@ -27,6 +27,7 @@ const createAPIClient = (fetchFn: typeof fetch, localFetch: typeof fetch = async
   if (path === '/api/v1/deletions') return Response.json({ manifests: [] });
   if (path === '/api/v1/embeddings/local') return localFetch(input, init);
   if (path === '/api/v1/saved-views') return Response.json({ saved_views: [] });
+  if (path === '/api/v1/promo/claim') return new Response(null, { status: 204 });
   // A source keeps Messages on its results instead of first-run setup.
   if (path === '/api/v1/sources/status') return Response.json({ sources: [sourceStatus({ id: 900 })] });
   if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });

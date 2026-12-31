@@ -84,6 +84,7 @@
   import { inHostTab, provideSidebarAccountPicker } from '../../hosted';
   import DisplayMenu from './DisplayMenu.svelte';
   import NavigationDrawer from './NavigationDrawer.svelte';
+  import PromoNotice from './PromoNotice.svelte';
   import SearchBar from '../search/SearchBar.svelte';
   import { NAVIGATION_ITEMS, SETTINGS_ITEM, DELETIONS_ITEM, SIDEBAR_COLLAPSED_KEY, workspaceLabel } from './navigation';
   import Menu from '@lucide/svelte/icons/menu';
@@ -1705,6 +1706,7 @@
         />
       {/if}
     </div>
+    {#if !hostTab}<PromoNotice {client} />{/if}
   </div>
   {#if saveViewOpen}
     <SaveViewDialog
