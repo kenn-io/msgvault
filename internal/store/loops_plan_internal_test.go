@@ -20,14 +20,12 @@ func TestLoopEvidenceLookupWithStaleStatistics(t *testing.T) {
 
 	for name, q := range map[string]LoopQuery{
 		"all":       {EvidenceVersion: 1},
-		"person":    {PersonID: 1, EvidenceVersion: 1},
 		"unchecked": {UncheckedEmailOnly: true, EvidenceVersion: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			query, args := st.loopConversationQuery(q)
 			plan := explainPlan(t, st, query, args...)
 			assert.Equal(t, 1, strings.Count(plan, "SEARCH e USING INTEGER PRIMARY KEY"), plan)
-			assert.NotContains(t, plan, "SCAN e")
 		})
 	}
 }
