@@ -31,6 +31,7 @@ type AgendaSource interface {
 type Sources struct {
 	Store                   *store.Store
 	Loops                   loops.Store
+	LoopCache               *loops.Cache
 	Agenda                  AgendaSource
 	Location                *time.Location
 	ZoneDefault             bool
@@ -440,7 +441,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 
 	notesByDay := make(map[string][]Entry, len(dates))
 	if req.Scope.Owner {
-		loopRes, err := loops.List(ctx, src.loopStore(), loops.Options{Limit: maxOpenLoops}, now)
+		loopRes, err := loops.List(ctx, src.loopStore(), loops.Options{Limit: maxOpenLoops, Cache: src.LoopCache}, now)
 		if err != nil {
 			return err
 		}

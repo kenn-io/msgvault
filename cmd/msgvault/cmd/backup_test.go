@@ -444,9 +444,9 @@ func assertRestoredCLIBlob(t *testing.T, target, hash string, want []byte, packe
 	restored, err := store.OpenForTest(t.Context(), filepath.Join(target, "msgvault.db"))
 	require.NoError(err)
 	defer func() { require.NoError(restored.Close()) }()
-	records, err := restored.ListPackRecordsContext(t.Context())
+	records, err := packcatalog.New(restored).ListPackRecords(t.Context())
 	require.NoError(err)
-	indexed, err := restored.ListIndexedBlobHashes()
+	indexed, err := packcatalog.New(restored).ListIndexedBlobHashes(t.Context())
 	require.NoError(err)
 	if packed {
 		assert.NotEmpty(records)

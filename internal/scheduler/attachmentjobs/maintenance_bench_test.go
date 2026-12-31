@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 type attachmentMaintenanceBenchmark struct {
@@ -102,7 +103,7 @@ func BenchmarkAttachmentMaintenanceRepack(b *testing.B) {
 		deadSmallHash := fixture.addLoose(maintenanceBenchmarkBytes(4<<10, uint64(i*1000+403)))
 		_, err := fixture.maintenance.Pack(b.Context(), 0)
 		require.NoError(b, err)
-		entry, err := fixture.store.GetAttachmentPackEntry(b.Context(), liveHash)
+		entry, err := packcatalog.New(fixture.store).GetAttachmentPackEntry(b.Context(), liveHash)
 		require.NoError(b, err)
 		require.NotNil(b, entry)
 		_, err = fixture.store.DB().ExecContext(b.Context(), fixture.store.Rebind(

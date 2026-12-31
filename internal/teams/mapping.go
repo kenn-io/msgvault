@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 // Teams stores the displayed character in the emoji tag's alt attribute.
@@ -273,7 +274,7 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 	lines := attachmentLines(gm.Attachments)
 	attCount := 0
 	for _, att := range gm.Attachments {
-		if store.IsURLStoragePath(att.ContentURL) {
+		if ledger.IsURLStoragePath(att.ContentURL) {
 			attCount++
 		}
 	}

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 const VisualOriginalMediaInputKey = "original"
@@ -291,7 +293,7 @@ func (s *Store) GetVisualMessageContext(ctx context.Context, messageID int64) (V
 func canonicalVisualBlobHash(contentHash, storagePath string) (string, bool) {
 	contentHash = strings.ToLower(strings.TrimSpace(contentHash))
 	if contentHash == "" {
-		return casPathHash(storagePath)
+		return dbcore.CASPathHash(storagePath)
 	}
 	if len(contentHash) != 64 {
 		return "", false

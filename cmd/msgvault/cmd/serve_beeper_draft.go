@@ -90,19 +90,6 @@ func (a *storeAPIAdapter) beeperDraftFailure(ctx context.Context, emit func(api.
 	return draftReplyError(code, cause)
 }
 
-// lockBeeperSource serializes draft writes on a source, so one command's
-// read, claim, write and finish never interleave with another's.
-func (a *storeAPIAdapter) lockBeeperSource(ctx context.Context, sourceID int64) (*store.SyncExecution, error) {
-	execution, err := a.store.AcquireSyncExecutionContext(ctx, sourceID)
-	if errors.Is(err, store.ErrSyncAlreadyActive) {
-		return nil, draftReplyError("sync_active", err)
-	}
-	if err != nil {
-		return nil, draftReplyError("sync_lock_failed", err)
-	}
-	return execution, nil
-}
-
 func (a *storeAPIAdapter) beeperDraftClient() (*desktop.Client, error) {
 	token, err := desktop.LoadToken(a.config.TokensDir())
 	if err != nil {
@@ -199,11 +186,11 @@ func (a *storeAPIAdapter) runBeeperDraftCreate(ctx context.Context, grant *agent
 	if err != nil {
 		return err
 	}
-	execution, err := a.lockBeeperSource(ctx, source.ID)
+	write, err := a.ownSource(ctx, source)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = execution.Release() }()
+	defer write.release()
 	// Recheck after acquiring the source lock to preserve the create backstop.
 	if err := a.checkLiveBeeperDraft(ctx, grant, source.ID, chatID, intent.JSON, emit); err != nil {
 		return err
@@ -291,11 +278,11 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 	if err != nil {
 		return err
 	}
-	execution, err := a.lockBeeperSource(ctx, source.ID)
+	write, err := a.ownSource(ctx, source)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = execution.Release() }()
+	defer write.release()
 	if draft, err = a.store.GetBeeperDraftContext(ctx, draft.DraftID); err != nil {
 		return draftReplyError("draft_read_failed", err)
 	}

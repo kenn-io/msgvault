@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 )
 
 func testOperationPassScope(key string) operations.PassScope {
@@ -18,7 +19,7 @@ func testOperationPassScope(key string) operations.PassScope {
 
 func visualOperationRuns(t *testing.T, st *store.Store) []operations.Run {
 	t.Helper()
-	snapshot, err := st.ListRuns(t.Context(), operations.Query{
+	snapshot, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindVisualEmbedding}, Limit: 100,
 	})
 	require.NoError(t, err)

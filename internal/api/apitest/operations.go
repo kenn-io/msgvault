@@ -8,23 +8,23 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 )
 
 const OperationArchiveUID = "1234567890abcdef1234567890abcdef"
 
 type OperationKeyring struct{}
 
-var operationTestTokenKey = store.OperationTokenKey{
+var operationTestTokenKey = operationlog.OperationTokenKey{
 	KeyID: strings.Repeat("1", 32), KeyBytes: bytes.Repeat([]byte{0x42}, 32),
-	State: store.OperationTokenKeyActive,
+	State: operationlog.OperationTokenKeyActive,
 }
 
-func (OperationKeyring) ActiveOperationTokenKey(context.Context) (store.OperationTokenKey, error) {
+func (OperationKeyring) ActiveOperationTokenKey(context.Context) (operationlog.OperationTokenKey, error) {
 	return operationTestTokenKey, nil
 }
 
-func (OperationKeyring) OperationTokenKey(context.Context, string) (store.OperationTokenKey, error) {
+func (OperationKeyring) OperationTokenKey(context.Context, string) (operationlog.OperationTokenKey, error) {
 	return operationTestTokenKey, nil
 }
 

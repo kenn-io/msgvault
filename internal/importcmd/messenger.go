@@ -31,17 +31,19 @@ func (a Archive) Messenger(ctx context.Context, opts MessengerOptions) error {
 	a.printf("Importing Facebook Messenger DYI from %s\n", opts.Dir)
 	a.printf("Me: %q\n\n", opts.Me)
 
-	summary, err := fbmessenger.ImportDYI(ctx, a.Store, fbmessenger.ImportOptions{
-		Me:              opts.Me,
-		RootDir:         dir,
-		Format:          opts.Format,
-		AttachmentsDir:  a.Config.AttachmentsDir(),
-		Limit:           opts.Limit,
-		NoResume:        opts.NoResume,
-		CheckpointEvery: opts.CheckpointEvery,
-		Logger:          a.Logger,
+	summary, err := runImport(ctx, a, func(ctx context.Context) (*fbmessenger.ImportSummary, error) {
+		return fbmessenger.ImportDYI(ctx, a.Store, fbmessenger.ImportOptions{
+			Me:              opts.Me,
+			RootDir:         dir,
+			Format:          opts.Format,
+			AttachmentsDir:  a.Config.AttachmentsDir(),
+			Limit:           opts.Limit,
+			NoResume:        opts.NoResume,
+			CheckpointEvery: opts.CheckpointEvery,
+			Logger:          a.Logger,
 
-		NoDefaultIdentity: opts.NoDefaultIdentity,
+			NoDefaultIdentity: opts.NoDefaultIdentity,
+		})
 	})
 	a.noteInterrupt(ctx, "Saving checkpoint...")
 	if err != nil {

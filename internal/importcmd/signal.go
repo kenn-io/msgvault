@@ -67,7 +67,9 @@ func (a Archive) Signal(ctx context.Context, opts SignalOptions) error {
 	}
 	a.printf("\n")
 
-	summary, err := signalandroid.NewImporter(a.Store, &signalProgress{chatProgress{archive: a}}).Import(ctx, dbPath, importOpts)
+	summary, err := runImport(ctx, a, func(ctx context.Context) (*signalandroid.ImportSummary, error) {
+		return signalandroid.NewImporter(a.Store, &signalProgress{chatProgress{archive: a}}).Import(ctx, dbPath, importOpts)
+	})
 	if ctx.Err() != nil {
 		a.printf("\nInterrupted. Stopping...\n")
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -126,4 +127,53 @@ func TestLibraryHandlerCallerPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An embedded server gets the archive itself, so the keys that sign history
+// page tokens must come from it without further configuration.
+func TestEmbeddedServerPagesOperationHistory(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("mbox", "history@example.test")
+	require.NoError(err)
+	for processed := range int64(2) {
+		run, err := st.StartSync(source.ID, "import-mbox")
+		require.NoError(err)
+		require.NoError(st.UpdateSyncCheckpoint(run, &store.Checkpoint{MessagesProcessed: processed + 1}))
+		require.NoError(st.CompleteSync(run, ""))
+	}
+	srv := archive.NewServer(archive.ServerOptions{Store: st, OperationHistoryReader: archive.OperationHistory(st)})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	handler := srv.Handler(func(http.ResponseWriter, *http.Request, archive.Operation) bool { return true })
+
+	// Each run ID holds random bytes, so tell the runs apart by their counts.
+	read := func(cursor string) (processed int64, next string) {
+		target := "https://archive.example/api/v1/operations/runs?limit=1"
+		if cursor != "" {
+			target += "&cursor=" + url.QueryEscape(cursor)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil))
+		require.Equal(http.StatusOK, w.Code, w.Body.String())
+		var page struct {
+			Runs []struct {
+				Counters []struct {
+					Name  string `json:"name"`
+					Value int64  `json:"value"`
+				} `json:"counters"`
+			} `json:"runs"`
+			NextCursor string `json:"next_cursor"`
+		}
+		require.NoError(json.Unmarshal(w.Body.Bytes(), &page))
+		require.Len(page.Runs, 1)
+		require.Equal("processed", page.Runs[0].Counters[0].Name)
+		return page.Runs[0].Counters[0].Value, page.NextCursor
+	}
+	newest, cursor := read("")
+	require.Equal(int64(2), newest)
+	require.NotEmpty(cursor)
+	oldest, cursor := read(cursor)
+	require.Equal(int64(1), oldest)
+	require.Empty(cursor)
 }

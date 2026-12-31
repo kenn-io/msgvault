@@ -53,6 +53,23 @@ func archiveInstagramComment(t *testing.T, st *store.Store) *store.Source {
 	return src
 }
 
+func TestModerateCommentRetryAfterSourceLookupPanic(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src := archiveFacebookComment(t, st)
+	ids, err := st.MessageExistsBatchContext(t.Context(), src.ID, []string{"100_201"})
+	require.NoError(t, err)
+	target, err := ResolveCommentTarget(t.Context(), st, ids["100_201"])
+	require.NoError(t, err)
+	client, writes := writeFixture(t)
+	require.PanicsWithValue(t, "source lookup log failed", func() {
+		_ = ModerateComment(panicOnSourceLookup(t.Context()), st, client, target, ActionHide)
+	})
+	assert.Empty(t, *writes)
+	assert.Zero(t, st.DB().Stats().InUse)
+	require.NoError(t, ModerateComment(t.Context(), st, client, target, ActionHide))
+	assert.Len(t, *writes, 1)
+}
+
 func TestModerateComment(t *testing.T) {
 	for _, tt := range []struct {
 		name, comment, hideParam string

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
 )
 
 type VisualPublicationFilter struct {
@@ -293,7 +295,7 @@ func (s *Store) reopenVisualReconciliationTx(q boundQuerier, consumerKey string)
 			return fmt.Errorf("lock visual rebaseline boundary: %w", err)
 		}
 	}
-	baseline, err := attachmentChangeBaseline(q)
+	baseline, err := attachmentjournal.Baseline(q.ctx, q.q)
 	if err != nil {
 		return err
 	}

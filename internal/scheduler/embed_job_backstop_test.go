@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -212,7 +213,7 @@ END;`)
 		Backend: backend, VectorsDB: vecDB, MainDB: mainDB,
 		Store: ws, Client: &e2eClient{dim: 4}, BatchSize: 8,
 		LastModifiedExpr: "CAST(m.last_modified AS TEXT)",
-		Recorder:         testutil.NewTestStore(t),
+		Recorder:         operationlog.New(testutil.NewTestStore(t)),
 	})
 
 	// Drain the corpus fully via the worker so every message is embedded +

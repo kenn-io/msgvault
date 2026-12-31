@@ -25,6 +25,8 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
 	"go.kenn.io/msgvault/internal/testutil/docbanktest"
@@ -102,10 +104,10 @@ func (r *mirrorRig) runBatch(ctx context.Context) error {
 
 func (r *mirrorRig) blobPath(hash string) string { return filepath.Join(r.dir, hash[:2], hash) }
 
-func (r *mirrorRig) status() store.DocbankAttachmentSummary {
+func (r *mirrorRig) status() docbank.DocbankAttachmentSummary {
 	r.t.Helper()
 	require := require.New(r.t)
-	status, err := r.f.Store.DocbankAttachmentStatus(r.t.Context(), "dest")
+	status, err := r.worker.repo.DocbankAttachmentStatus(r.t.Context(), "dest")
 	require.NoError(err)
 	return status
 }
@@ -177,10 +179,10 @@ func TestAttachmentMirrorUploadNamesAndInvalidUTF8(t *testing.T) {
 	}
 	// Invalid UTF-8 cannot be stored in PostgreSQL text, so exercise the upload step directly.
 	hash := r.add(t.Context(), "placeholder", "application/pdf", []byte("invalid name"))
-	packed, err := attachmentstore.New(store.NewDocbankAttachmentPackResolver(r.f.Store), r.dir)
+	packed, err := attachmentstore.New(newDocbankAttachmentPackResolver(r.f.Store), r.dir)
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(packed.Close()) })
-	_, err = r.worker.upload(t.Context(), 7, attachmentUploadMetadata(store.DocbankAttachmentDelivery{ContentHash: hash, Name: "\xff"}), packed)
+	_, err = r.worker.upload(t.Context(), 7, attachmentUploadMetadata(docbank.DocbankAttachmentDelivery{ContentHash: hash, Name: "\xff"}), packed)
 	require.NoError(err)
 	got, _ := r.Uploaded.Load(hash)
 	assert.Equal([2]string{hash[:12] + "-attachment", "application/octet-stream"}, got)
@@ -240,7 +242,7 @@ func TestAttachmentMirrorDestinationFaults(t *testing.T) {
 			assert.Zero(status.Failed)
 			assert.Zero(status.Remaining, "discovery queues files during a Docbank outage")
 			assert.Equal(int64(1), status.Sending)
-			intents, err := r.f.Store.SendingDocbankAttachments(t.Context(), "dest")
+			intents, err := r.worker.repo.SendingDocbankAttachments(t.Context(), "dest")
 			require.NoError(err)
 			if r.folderStatus.Load() != 0 {
 				require.Len(intents, 1, "a folder failure leaves the queued intent due")
@@ -250,7 +252,7 @@ func TestAttachmentMirrorDestinationFaults(t *testing.T) {
 				assert.Empty(intents)
 				assert.Equal(map[string]int64{tc.reason: 1}, status.Reasons)
 			}
-			scan, err := r.f.Store.LoadDocbankAttachmentScan(t.Context(), "dest")
+			scan, err := r.worker.repo.LoadDocbankAttachmentScan(t.Context(), "dest")
 			require.NoError(err)
 			assert.Equal(expectedFiles, scan.AfterAttachmentID)
 			r.folderStatus.Store(0)
@@ -279,10 +281,10 @@ func TestAttachmentMirrorFileFailuresAndBackfill(t *testing.T) {
 			original, accepted := r.Nodes.Load([3]string{"7", bad[:12] + "-bad.pdf", bad})
 			assert.Equal(fault == docbanktest.FaultInvalidReceipt, accepted)
 			r.UploadFaults.Clear()
-			require.NoError(r.f.Store.RetryDocbankAttachments(t.Context(), "dest"))
+			require.NoError(r.worker.repo.RetryDocbankAttachments(t.Context(), "dest"))
 			require.NoError(r.runBatch(t.Context()))
 			if accepted {
-				refs, err := store.LoadDocbankAttachmentRefs(t.Context(), r.f.Store.DB(), r.f.Store.Rebind, "", []string{bad})
+				refs, err := ledger.LoadDocbankAttachmentRefs(t.Context(), r.f.Store.DB(), r.f.Store.Rebind, "", []string{bad})
 				require.NoError(err)
 				require.Len(refs[bad], 1)
 				assert.Equal(original, refs[bad][0].NodeID)
@@ -341,7 +343,7 @@ func TestAttachmentMirrorSourceFaults(t *testing.T) {
 		_, delivered := r.Uploaded.Load(alias)
 		assert.True(delivered)
 		assert.Equal(int64(3), status.Reasons["source_unavailable"])
-		intents, err := r.f.Store.SendingDocbankAttachments(t.Context(), "dest")
+		intents, err := r.worker.repo.SendingDocbankAttachments(t.Context(), "dest")
 		require.NoError(err)
 		assert.Empty(intents, "source failures wait for backfill")
 		require.NoError(os.WriteFile(r.blobPath(missing), []byte("missing document"), 0600))
@@ -371,7 +373,7 @@ func TestAttachmentMirrorSourceFaults(t *testing.T) {
 		assert.Equal(int64(1), r.status().Reasons["source_unavailable"])
 		assert.Zero(r.status().Delivered)
 		require.NoError(os.WriteFile(file, data, 0600))
-		require.NoError(r.f.Store.RetryDocbankAttachments(t.Context(), "dest"))
+		require.NoError(r.worker.repo.RetryDocbankAttachments(t.Context(), "dest"))
 		// Corrupt bodies can abort before buffered request headers reach the server.
 		var attempts atomic.Int32
 		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
@@ -406,7 +408,7 @@ func TestAttachmentMirrorSourceFaults(t *testing.T) {
 			packID := writer.ID()
 			_, err = writer.Seal(layout.PackPath(packID))
 			require.NoError(err)
-			require.NoError(r.f.Store.RecordPackedBlobs(t.Context(), store.PackRecord{PackID: packID, EntryCount: 1, StoredBytes: int64(entry.StoredLen), CreatedAt: time.Now().UTC()}, []store.PackIndexEntry{{BlobHash: hash, PackID: packID, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}}))
+			require.NoError(packcatalog.New(r.f.Store).RecordPackedBlobs(t.Context(), packstore.PackRecord{PackID: packID, EntryCount: 1, StoredBytes: int64(entry.StoredLen), CreatedAt: time.Now().UTC()}, []packcatalog.PackIndexEntry{{BlobHash: hash, PackID: packID, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}}))
 			require.NoError(os.Remove(r.blobPath(hash)))
 			if healthyCopy {
 				storagePath := "legacy/" + hash
@@ -511,7 +513,7 @@ func TestAttachmentMirrorSourceIOErrors(t *testing.T) {
 			assert.Equal(int64(2), r.status().Delivered)
 			assert.Equal(int64(1), r.status().Sending)
 			assert.Zero(r.status().Failed)
-			intents, err := r.f.Store.SendingDocbankAttachments(t.Context(), "dest")
+			intents, err := r.worker.repo.SendingDocbankAttachments(t.Context(), "dest")
 			require.NoError(err)
 			assert.Empty(intents)
 			assert.Equal(int64(1), r.status().Reasons["transport"])
@@ -562,7 +564,7 @@ func TestAttachmentMirrorLostResponse(t *testing.T) {
 			require.NoError(r.runBatch(t.Context()))
 			assert.Equal(int32(2), r.Uploads.Load())
 			assert.Equal(int64(1), r.status().Delivered)
-			refs, err := store.LoadDocbankAttachmentRefs(t.Context(), r.f.Store.DB(), r.f.Store.Rebind, "", []string{hash})
+			refs, err := ledger.LoadDocbankAttachmentRefs(t.Context(), r.f.Store.DB(), r.f.Store.Rebind, "", []string{hash})
 			require.NoError(err)
 			require.Len(refs[hash], 1)
 			node, ok := r.Nodes.Load([3]string{"7", hash[:12] + "-report.pdf", hash})
@@ -621,7 +623,7 @@ func TestAttachmentMirrorOutageRecovery(t *testing.T) {
 				runOutageBatch()
 			}
 			r.makeRetriesDue()
-			intents, err := r.f.Store.SendingDocbankAttachments(t.Context(), "dest")
+			intents, err := r.worker.repo.SendingDocbankAttachments(t.Context(), "dest")
 			require.NoError(err)
 			require.Len(intents, 3)
 			for _, intent := range intents {
@@ -660,7 +662,7 @@ func TestAttachmentMirrorPersistentRetriesWait(t *testing.T) {
 	var attempts int
 	require.NoError(r.f.Store.DB().QueryRowContext(t.Context(), `SELECT SUM(attempts) FROM docbank_attachment_deliveries`).Scan(&attempts))
 	assert.Equal(500, attempts)
-	intents, err := r.f.Store.SendingDocbankAttachments(t.Context(), "dest")
+	intents, err := r.worker.repo.SendingDocbankAttachments(t.Context(), "dest")
 	require.NoError(err)
 	assert.Empty(intents)
 }
@@ -684,7 +686,7 @@ func TestAttachmentMirrorPackedAliasAfterDonorReplacement(t *testing.T) {
 	packID := writer.ID()
 	_, err = writer.Seal(layout.PackPath(packID))
 	require.NoError(err)
-	require.NoError(r.f.Store.RecordPackedBlobs(t.Context(), store.PackRecord{PackID: packID, EntryCount: 1, StoredBytes: int64(entry.StoredLen), CreatedAt: time.Now().UTC()}, []store.PackIndexEntry{{BlobHash: hash, PackID: packID, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}}))
+	require.NoError(packcatalog.New(r.f.Store).RecordPackedBlobs(t.Context(), packstore.PackRecord{PackID: packID, EntryCount: 1, StoredBytes: int64(entry.StoredLen), CreatedAt: time.Now().UTC()}, []packcatalog.PackIndexEntry{{BlobHash: hash, PackID: packID, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}}))
 	require.NoError(os.Remove(r.blobPath(hash)))
 	_, err = r.f.Store.DB().ExecContext(t.Context(), r.f.Store.Rebind(`UPDATE attachments SET content_hash=?,storage_path='' WHERE content_hash=?`), strings.Repeat("b", 64), hash)
 	require.NoError(err)
@@ -703,7 +705,7 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 		assert := assert.New(t)
 		r := newMirrorRig(t)
 		retry := r.add(t.Context(), "retry.pdf", "application/pdf", []byte("saved retry"))
-		_, err := r.f.Store.SaveDocbankAttachmentIntent(t.Context(), "dest", attachmentUploadMetadata(store.DocbankAttachmentDelivery{ContentHash: retry, Name: "retry.pdf", MIMEType: "application/pdf"}))
+		_, err := r.worker.repo.SaveDocbankAttachmentIntent(t.Context(), "dest", attachmentUploadMetadata(docbank.DocbankAttachmentDelivery{ContentHash: retry, Name: "retry.pdf", MIMEType: "application/pdf"}))
 		must.NoError(err)
 		fresh := r.add(t.Context(), "fresh.pdf", "application/pdf", []byte("fresh file"))
 		later := r.add(t.Context(), "later.pdf", "application/pdf", []byte("later file"))
@@ -725,7 +727,7 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 		http.DefaultTransport = transport
 		_, delivered := r.Uploaded.Load(retry)
 		assert.False(delivered, "the saved retry, queued after new files, waits for another pass")
-		scan, err := r.f.Store.LoadDocbankAttachmentScan(t.Context(), "dest")
+		scan, err := r.worker.repo.LoadDocbankAttachmentScan(t.Context(), "dest")
 		must.NoError(err)
 		var laterID int64
 		must.NoError(r.f.Store.DB().QueryRowContext(t.Context(), r.f.Store.Rebind(`SELECT id FROM attachments WHERE content_hash=?`), later).Scan(&laterID))
@@ -746,7 +748,7 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 		require.NoError(r.f.Store.DB().QueryRowContext(t.Context(), `SELECT id FROM attachments`).Scan(&id))
 		require.NoError(r.f.Store.UpsertAttachmentRecord(t.Context(), r.f.CreateMessage("later metadata"), store.AttachmentWrite{Filename: "metadata"}))
 		require.NoError(r.runBatch(t.Context()))
-		scan, err := r.f.Store.LoadDocbankAttachmentScan(t.Context(), "dest")
+		scan, err := r.worker.repo.LoadDocbankAttachmentScan(t.Context(), "dest")
 		require.NoError(err)
 		require.Greater(scan.AfterAttachmentID, id)
 		assert.Zero(r.status().Remaining)
@@ -767,17 +769,17 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 			return func() {}, true
 		})
 		require.ErrorIs(r.runBatch(ctx), context.Canceled)
-		intents, err := r.f.Store.SendingDocbankAttachments(t.Context(), "dest")
+		intents, err := r.worker.repo.SendingDocbankAttachments(t.Context(), "dest")
 		require.NoError(err)
 		require.Len(intents, 1)
 		assert.Zero(intents[0].Attempts)
-		changes, err := r.f.Store.ListAttachmentChanges(t.Context(), store.DocbankAttachmentConsumerKey("dest"), 500)
+		changes, err := r.f.Store.ListAttachmentChanges(t.Context(), docbank.DocbankAttachmentConsumerKey("dest"), 500)
 		require.NoError(err)
 		assert.NotEmpty(changes, "persisted work survives an interrupted acknowledgement")
 		r.worker.WithOperationGate(nil)
 		r.folderStatus.Store(http.StatusServiceUnavailable)
 		require.Error(r.runBatch(t.Context()))
-		changes, err = r.f.Store.ListAttachmentChanges(t.Context(), store.DocbankAttachmentConsumerKey("dest"), 500)
+		changes, err = r.f.Store.ListAttachmentChanges(t.Context(), docbank.DocbankAttachmentConsumerKey("dest"), 500)
 		require.NoError(err)
 		assert.Empty(changes, "journal replay progresses during a folder outage")
 		r.folderStatus.Store(0)
@@ -806,13 +808,13 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 				must.NoError(err)
 			}
 			retry := r.add(t.Context(), "retry.pdf", "application/pdf", []byte("saved retry"))
-			_, err := r.f.Store.SaveDocbankAttachmentIntent(t.Context(), "dest", attachmentUploadMetadata(store.DocbankAttachmentDelivery{ContentHash: retry, Name: "retry.pdf", MIMEType: "application/pdf"}))
+			_, err := r.worker.repo.SaveDocbankAttachmentIntent(t.Context(), "dest", attachmentUploadMetadata(docbank.DocbankAttachmentDelivery{ContentHash: retry, Name: "retry.pdf", MIMEType: "application/pdf"}))
 			must.NoError(err)
-			scan, err := r.f.Store.LoadDocbankAttachmentScan(t.Context(), "dest")
+			scan, err := r.worker.repo.LoadDocbankAttachmentScan(t.Context(), "dest")
 			must.NoError(err)
 			after := scan
 			after.AfterAttachmentID++
-			swapped, err := r.f.Store.AdvanceDocbankAttachmentScan(t.Context(), "dest", scan, after)
+			swapped, err := r.worker.repo.AdvanceDocbankAttachmentScan(t.Context(), "dest", scan, after)
 			must.NoError(err)
 			must.True(swapped)
 			if driver == "deadline" {
@@ -849,7 +851,7 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 					require.True(more)
 				}
 			})
-			remaining, err := r.f.Store.ListAttachmentChanges(t.Context(), store.DocbankAttachmentConsumerKey("dest"), 1)
+			remaining, err := r.f.Store.ListAttachmentChanges(t.Context(), docbank.DocbankAttachmentConsumerKey("dest"), 1)
 			must.NoError(err)
 			must.NotEmpty(remaining, "delivery must progress while replay is still pending")
 			for _, hash := range []string{fresh, retry} {
@@ -872,7 +874,7 @@ func TestAttachmentMirrorReplayDeadline(t *testing.T) {
 	require.NoError(r.runBatch(t.Context()))
 	first := r.add(t.Context(), "first.pdf", "application/pdf", []byte("first replay file"))
 	second := r.add(t.Context(), "second.pdf", "application/pdf", []byte("second replay file"))
-	consumer := store.DocbankAttachmentConsumerKey("dest")
+	consumer := docbank.DocbankAttachmentConsumerKey("dest")
 	changes, err := r.f.Store.ListAttachmentChanges(t.Context(), consumer, 500)
 	require.NoError(err)
 	require.Len(changes, 2)
@@ -930,7 +932,7 @@ func TestAttachmentMirrorRestoredAfterDedup(t *testing.T) {
 			r := newMirrorRig(t)
 			hash := r.add(t.Context(), "restored.pdf", "application/pdf", []byte("restored document"))
 			if !tc.sourceDeleted {
-				_, err := r.f.Store.SaveDocbankAttachmentIntent(t.Context(), "dest", store.DocbankAttachmentDelivery{ContentHash: hash, Name: "restored.pdf", MIMEType: "application/pdf"})
+				_, err := r.worker.repo.SaveDocbankAttachmentIntent(t.Context(), "dest", docbank.DocbankAttachmentDelivery{ContentHash: hash, Name: "restored.pdf", MIMEType: "application/pdf"})
 				require.NoError(err)
 			}
 			var hiddenID int64
@@ -958,7 +960,7 @@ func TestAttachmentMirrorRestoredAfterDedup(t *testing.T) {
 				require.NoError(r.f.Store.DB().QueryRowContext(t.Context(), `SELECT MAX(id) FROM attachments`).Scan(&lastID))
 				restored := false
 				r.worker.WithOperationGate(func(context.Context) (func(), bool) {
-					scan, err := r.f.Store.LoadDocbankAttachmentScan(t.Context(), "dest")
+					scan, err := r.worker.repo.LoadDocbankAttachmentScan(t.Context(), "dest")
 					require.NoError(err)
 					if !restored && scan.AfterAttachmentID == lastID && scan.PassHighWater == lastID {
 						count, err := r.f.Store.UndoDedup(t.Context(), "mirror-hidden")
@@ -970,10 +972,10 @@ func TestAttachmentMirrorRestoredAfterDedup(t *testing.T) {
 				})
 				require.NoError(r.runBatch(t.Context()))
 				require.True(restored)
-				scan, err := r.f.Store.LoadDocbankAttachmentScan(t.Context(), "dest")
+				scan, err := r.worker.repo.LoadDocbankAttachmentScan(t.Context(), "dest")
 				require.NoError(err)
 				assert.Equal(lastID, scan.AfterAttachmentID)
-				intents, err := r.f.Store.SendingDocbankAttachments(t.Context(), "dest")
+				intents, err := r.worker.repo.SendingDocbankAttachments(t.Context(), "dest")
 				require.NoError(err)
 				assert.Empty(intents)
 				r.worker.WithOperationGate(nil)
@@ -1002,7 +1004,7 @@ func TestAttachmentMirrorMalformedAliasReplay(t *testing.T) {
 	_, delivered := r.Uploaded.Load(valid)
 	assert.True(delivered)
 	assert.Equal(int32(1), r.Uploads.Load())
-	changes, err := r.f.Store.ListAttachmentChanges(t.Context(), store.DocbankAttachmentConsumerKey("dest"), 500)
+	changes, err := r.f.Store.ListAttachmentChanges(t.Context(), docbank.DocbankAttachmentConsumerKey("dest"), 500)
 	require.NoError(err)
 	assert.Empty(changes)
 }
@@ -1019,7 +1021,7 @@ func TestAttachmentMirrorBackfillDuringPass(t *testing.T) {
 	r.worker.WithOperationGate(func(context.Context) (func(), bool) {
 		if !reset && r.Uploads.Load() == 2 {
 			reset = true
-			require.NoError(r.f.Store.RetryDocbankAttachments(t.Context(), "dest"))
+			require.NoError(r.worker.repo.RetryDocbankAttachments(t.Context(), "dest"))
 		}
 		return func() {}, true
 	})
@@ -1029,7 +1031,7 @@ func TestAttachmentMirrorBackfillDuringPass(t *testing.T) {
 	require.NoError(r.runBatch(t.Context()))
 	assert.Equal(int32(2), r.Uploads.Load())
 	assert.Equal(int64(2), r.status().Delivered)
-	scan, err := r.f.Store.LoadDocbankAttachmentScan(t.Context(), "dest")
+	scan, err := r.worker.repo.LoadDocbankAttachmentScan(t.Context(), "dest")
 	require.NoError(err)
 	assert.Positive(scan.AfterAttachmentID)
 	assert.True(scan.NextFullScanAt.After(time.Now()))
@@ -1041,7 +1043,7 @@ func (r *mirrorRig) delivered(versions ...string) []string {
 	for _, version := range versions {
 		hash := r.add(r.t.Context(), version+".pdf", "application/pdf", []byte(version))
 		hashes = append(hashes, hash)
-		require.NoError(r.t, r.f.Store.RecordDocbankAttachment(r.t.Context(), "dest", store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: int64(1000 + r.count), VersionID: version}, ""))
+		require.NoError(r.t, r.worker.repo.RecordDocbankAttachment(r.t.Context(), "dest", docbank.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: int64(1000 + r.count), VersionID: version}, ""))
 	}
 	r.worker.options.DocumentProfile = "documents"
 	return hashes
@@ -1053,9 +1055,9 @@ func (r *mirrorRig) processingDue() {
 	require.NoError(r.t, err)
 }
 
-func (r *mirrorRig) processingCounts() store.DocbankAttachmentProcessingSummary {
+func (r *mirrorRig) processingCounts() docbank.DocbankAttachmentProcessingSummary {
 	r.t.Helper()
-	counts, err := r.f.Store.DocbankAttachmentProcessingCounts(r.t.Context(), "dest", r.worker.options.DocumentProfile)
+	counts, err := r.worker.repo.DocbankAttachmentProcessingCounts(r.t.Context(), "dest", r.worker.options.DocumentProfile)
 	require.NoError(r.t, err)
 	return counts
 }
@@ -1328,7 +1330,7 @@ func TestAttachmentMirrorProcessingDestinationFaults(t *testing.T) {
 			require.Error(err)
 			assert.Equal([]string{"c", "b"}, r.processing.Plans)
 			assert.Empty(r.processing.Jobs)
-			due, err := r.f.Store.DocbankAttachmentsToProcess(t.Context(), "dest", r.processing.Fingerprint, 20)
+			due, err := r.worker.repo.DocbankAttachmentsToProcess(t.Context(), "dest", r.processing.Fingerprint, 20)
 			require.NoError(err)
 			require.Len(due, 1)
 			assert.Equal(hashes[2], due[0].ContentHash)

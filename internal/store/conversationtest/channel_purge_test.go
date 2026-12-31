@@ -8,8 +8,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -95,20 +97,20 @@ func TestPurgeChannelRemovesOnlyUnsharedPackedMappings(t *testing.T) {
 	require.NoError(st.UpsertAttachment(t.Context(), removedMsg, "shared.pdf", "application/pdf", shared[:2]+"/"+shared, shared, 10))
 	require.NoError(st.UpsertAttachment(t.Context(), retainedMsg, "shared.pdf", "application/pdf", shared[:2]+"/"+shared, shared, 10))
 	const packID = "01hzy3v7q8r9s0t1a2v3w4x5p1"
-	require.NoError(st.RecordPackedBlobs(
+	require.NoError(packcatalog.New(st).RecordPackedBlobs(
 		t.Context(),
-		store.PackRecord{PackID: packID, EntryCount: 2, StoredBytes: 20, CreatedAt: time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)},
-		[]store.PackIndexEntry{
+		packstore.PackRecord{PackID: packID, EntryCount: 2, StoredBytes: 20, CreatedAt: time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)},
+		[]packcatalog.PackIndexEntry{
 			{BlobHash: unique, PackID: packID, StoredLen: 10, RawLen: 10},
 			{BlobHash: shared, PackID: packID, Offset: 10, StoredLen: 10, RawLen: 10},
 		}))
 
 	require.NoError(st.PurgeChannelContext(t.Context(), source.ID, "C01"))
 
-	entry, err := st.GetAttachmentPackEntry(t.Context(), unique)
+	entry, err := packcatalog.New(st).GetAttachmentPackEntry(t.Context(), unique)
 	require.NoError(err)
 	assert.Nil(entry, "the purged channel's only reference removes its packed mapping")
-	entry, err = st.GetAttachmentPackEntry(t.Context(), shared)
+	entry, err = packcatalog.New(st).GetAttachmentPackEntry(t.Context(), shared)
 	require.NoError(err)
 	assert.NotNil(entry, "a blob still referenced by a retained channel keeps its mapping")
 }

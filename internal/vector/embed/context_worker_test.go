@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -302,7 +303,7 @@ func TestContextWorker_NewChatTailRepublishesOnlyOpenWindow(t *testing.T) {
 
 func TestContextWorkerOperationPassRecordsOneTerminalMessageRun(t *testing.T) {
 	f := newContextWorkerFixture(t, nil)
-	f.deps.Recorder = f.store
+	f.deps.Recorder = operationlog.New(f.store)
 	f.restartWorker()
 	f.seed("beeper", f.chatID, time.Date(2026, 8, 30, 9, 0, 0, 0, time.UTC), "record me")
 	scope := operations.PassScope{
