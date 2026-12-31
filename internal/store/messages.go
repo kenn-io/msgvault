@@ -9321,7 +9321,7 @@ func (s *Store) writeDerivedEmailTextPendingRevision(ctx context.Context, tx *lo
 	if err != nil || !changed {
 		return changed, err
 	}
-	return changed, setArchiveMetadataValueTx(ctx, tx, pendingDerivedEmailRevisionKey, "1")
+	return changed, dbcore.SetArchiveMetadataValue(ctx, tx, pendingDerivedEmailRevisionKey, "1")
 }
 
 // backfillPostgresFTS locks and indexes bounded pages inside the batch transaction.

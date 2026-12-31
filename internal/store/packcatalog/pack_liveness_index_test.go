@@ -1,17 +1,18 @@
-package store
+//go:build cgo
+
+package packcatalog
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
 func TestAttachmentPackLivenessQueriesUseExpressionIndexes(t *testing.T) {
 	assert := assert.New(t)
-	dir := t.TempDir()
-	st := sqliteTestStoreAt(t, filepath.Join(dir, "liveness.db"))
+	db := dbtest.NewTestDB(t, "../schema.sql").DB
 
 	hash := strings.Repeat("a", 64)
 	tests := map[string]struct {
@@ -19,15 +20,15 @@ func TestAttachmentPackLivenessQueriesUseExpressionIndexes(t *testing.T) {
 		indexPrefix string
 	}{
 		"resolve": {
-			plan:        explainPlan(t, st, resolveAttachmentBlobSQL, hash, hash, hash),
+			plan:        dbtest.ExplainQueryPlan(t, db, resolveAttachmentBlobSQL, hash, hash, hash),
 			indexPrefix: "SEARCH a USING COVERING INDEX ",
 		},
 		"prune": {
-			plan:        explainPlan(t, st, pruneUnreferencedPackIndexSQL),
+			plan:        dbtest.ExplainQueryPlan(t, db, pruneUnreferencedPackIndexSQL),
 			indexPrefix: "SCAN attachments USING INDEX ",
 		},
 		"usage": {
-			plan:        explainPlan(t, st, listPackUsageSQL),
+			plan:        dbtest.ExplainQueryPlan(t, db, listPackUsageSQL),
 			indexPrefix: "SCAN attachments USING INDEX ",
 		},
 	}

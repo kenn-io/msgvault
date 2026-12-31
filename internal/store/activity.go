@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 const (
@@ -330,7 +332,7 @@ func (s *Store) SetActivityWatermarkContext(ctx context.Context, messageID int64
 				return nil
 			}
 		}
-		return setArchiveMetadataValueTx(ctx, tx,
+		return dbcore.SetArchiveMetadataValue(ctx, tx,
 			activityWatermarkKey, strconv.FormatInt(messageID, 10))
 	})
 }
@@ -389,11 +391,11 @@ func (s *Store) ClaimActivityDirectLimitTransitionContext(
 		current.Active = true
 		current.Target = target
 		current.Generation++
-		if err := setArchiveMetadataValueTx(ctx, tx,
+		if err := dbcore.SetArchiveMetadataValue(ctx, tx,
 			activityDirectLimitActiveKey, strconv.Itoa(target)); err != nil {
 			return err
 		}
-		if err := setArchiveMetadataValueTx(ctx, tx,
+		if err := dbcore.SetArchiveMetadataValue(ctx, tx,
 			activityDirectLimitGenKey,
 			strconv.FormatInt(current.Generation, 10)); err != nil {
 			return err
@@ -436,7 +438,7 @@ func (s *Store) CompleteActivityDirectLimitTransitionContext(
 				Reason: "activity queue changed during direct-counterpart transition",
 			}
 		}
-		if err := setArchiveMetadataValueTx(ctx, tx,
+		if err := dbcore.SetArchiveMetadataValue(ctx, tx,
 			activityDirectLimitKey, strconv.Itoa(observed.Target)); err != nil {
 			return err
 		}
@@ -550,11 +552,11 @@ func (s *Store) ClaimActivityTimezoneTransitionContext(
 		current.Active = true
 		current.Target = target
 		current.Generation++
-		if err := setArchiveMetadataValueTx(
+		if err := dbcore.SetArchiveMetadataValue(
 			ctx, tx, activityTimezoneActiveKey, target); err != nil {
 			return err
 		}
-		if err := setArchiveMetadataValueTx(
+		if err := dbcore.SetArchiveMetadataValue(
 			ctx, tx, activityTimezoneGenerationKey,
 			strconv.FormatInt(current.Generation, 10)); err != nil {
 			return err
@@ -599,7 +601,7 @@ func (s *Store) CompleteActivityTimezoneTransitionContext(
 				Reason: "activity queue changed during timezone transition",
 			}
 		}
-		if err := setArchiveMetadataValueTx(
+		if err := dbcore.SetArchiveMetadataValue(
 			ctx, tx, activityTimezoneKey, observed.Target); err != nil {
 			return err
 		}
@@ -671,21 +673,6 @@ func (s *Store) activityTimezoneTransitionQueryContext(
 	return ActivityTimezoneTransition{
 		Target: completed.String, Generation: generation,
 	}, nil
-}
-
-func setArchiveMetadataValueTx(
-	ctx context.Context,
-	tx *loggedTx,
-	key, value string,
-) error {
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO archive_metadata (key, value) VALUES (?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value
-	`, key, value)
-	if err != nil {
-		return fmt.Errorf("write archive metadata %q: %w", key, err)
-	}
-	return nil
 }
 
 func archiveMetadataValue(ctx context.Context, queryer contextRowQuerier, key string) (string, error) {
@@ -831,12 +818,12 @@ func (s *Store) CompareAndSetActivityReconciledRevisionsContext(
 				Reason: "identity epoch changed before reconciliation",
 			}
 		}
-		if err := setArchiveMetadataValueTx(ctx, tx,
+		if err := dbcore.SetArchiveMetadataValue(ctx, tx,
 			activityReconciledIdentityRevisionKey,
 			strconv.FormatInt(identity, 10)); err != nil {
 			return err
 		}
-		return setArchiveMetadataValueTx(ctx, tx,
+		return dbcore.SetArchiveMetadataValue(ctx, tx,
 			activityReconciledAccountRevisionKey,
 			strconv.FormatInt(account, 10))
 	})

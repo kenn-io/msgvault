@@ -11,7 +11,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -1185,10 +1187,10 @@ func TestStore_RemoveSourceSerialized_PreservesPackedCaseAliasReferences(t *test
 				"application/octet-stream", tc.path(uppercase), uppercase, 10))
 
 			const packID = "01hzy3v7q8r9s0t1a2v3w4x5r3"
-			require.NoError(f.Store.RecordPackedBlobs(t.Context(), store.PackRecord{
+			require.NoError(packcatalog.New(f.Store).RecordPackedBlobs(t.Context(), packstore.PackRecord{
 				PackID: packID, EntryCount: 1, StoredBytes: 10,
 				CreatedAt: time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC),
-			}, []store.PackIndexEntry{{
+			}, []packcatalog.PackIndexEntry{{
 				BlobHash: hash, PackID: packID, StoredLen: 10, RawLen: 10,
 			}}))
 
@@ -1197,12 +1199,12 @@ func TestStore_RemoveSourceSerialized_PreservesPackedCaseAliasReferences(t *test
 			require.NoError(err)
 			assert.False(had)
 			assert.Zero(removed, "the surviving uppercase alias keeps the canonical mapping live")
-			entry, err := f.Store.GetAttachmentPackEntry(t.Context(), hash)
+			entry, err := packcatalog.New(f.Store).GetAttachmentPackEntry(t.Context(), hash)
 			require.NoError(err)
 			require.NotNil(entry)
 			assert.Equal(packID, entry.PackID)
 			for _, requested := range []string{hash, uppercase} {
-				loc, err := f.Store.ResolveAttachmentBlobContext(t.Context(), requested)
+				loc, err := packcatalog.New(f.Store).ResolveAttachmentBlobContext(t.Context(), requested)
 				require.NoError(err)
 				assert.True(loc.Referenced)
 				require.NotNil(loc.Pack)
@@ -1221,10 +1223,10 @@ func TestStore_RemoveSourceSerialized_PackedRollbackOnSourceDeleteFailure(t *tes
 	require.NoError(f.Store.UpsertAttachment(t.Context(), msgID, "a.pdf", "application/pdf",
 		hash[:2]+"/"+hash, hash, 10))
 	const packID = "01hzy3v7q8r9s0t1a2v3w4x5r2"
-	require.NoError(f.Store.RecordPackedBlobs(t.Context(), store.PackRecord{
+	require.NoError(packcatalog.New(f.Store).RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: packID, EntryCount: 1, StoredBytes: 10,
 		CreatedAt: time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC),
-	}, []store.PackIndexEntry{{BlobHash: hash, PackID: packID, StoredLen: 10, RawLen: 10}}))
+	}, []packcatalog.PackIndexEntry{{BlobHash: hash, PackID: packID, StoredLen: 10, RawLen: 10}}))
 
 	if f.Store.IsPostgreSQL() {
 		_, err := f.Store.DB().ExecContext(t.Context(), `
@@ -1254,7 +1256,7 @@ func TestStore_RemoveSourceSerialized_PackedRollbackOnSourceDeleteFailure(t *tes
 	src, err := f.Store.GetSourceByIdentifier(t.Context(), f.Source.Identifier)
 	require.NoError(err, "failed transaction retains source")
 	assert.NotNil(src)
-	entry, err := f.Store.GetAttachmentPackEntry(t.Context(), hash)
+	entry, err := packcatalog.New(f.Store).GetAttachmentPackEntry(t.Context(), hash)
 	require.NoError(err)
 	assert.NotNil(entry, "failed transaction retains every packed mapping")
 }

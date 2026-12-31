@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // SchemaVersion identifies a completed InitSchemaContext. Increment it for any
@@ -283,7 +285,7 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (finish func(
 		return nil, s.InitSchemaContext(ctx)
 	}
 	if version == 0 {
-		exists, err := s.tableExistsContext(ctx, "messages")
+		exists, err := dbcore.TableExists(ctx, s.Core(), "messages")
 		if err != nil {
 			return nil, err
 		}

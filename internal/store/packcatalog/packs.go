@@ -1,4 +1,4 @@
-package store
+package packcatalog
 
 import (
 	"context"
@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"go.kenn.io/kit/pack"
+	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/packdb"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
@@ -24,15 +26,7 @@ type PackIndexEntry struct {
 	CRC32C    uint32
 }
 
-// PackIndexAdoption couples one canonical orphan-pack entry with every
-// original attachment hash spelling that made the entry live. Each original
-// hash must normalize exactly to Entry.BlobHash.
-type PackIndexAdoption struct {
-	Entry          PackIndexEntry
-	OriginalHashes []string
-}
-
-func scanPackIndexEntry(row scanner) (PackIndexEntry, error) {
+func scanPackIndexEntry(row dbcore.Scanner) (PackIndexEntry, error) {
 	var entry PackIndexEntry
 	var flags, crc int64
 	if err := row.Scan(&entry.BlobHash, &entry.PackID, &entry.Offset,
@@ -124,15 +118,6 @@ type AttachmentBlobLocation struct {
 	Pack       *PackIndexEntry
 }
 
-// PackRecord holds a sealed pack's immutable totals, captured at seal or
-// crash-reconciliation adoption.
-type PackRecord struct {
-	PackID      string
-	EntryCount  int64
-	StoredBytes int64
-	CreatedAt   time.Time
-}
-
 // RecordPackedBlobs inserts a sealed pack's record and its blob index rows,
 // and canonicalizes any noncanonical local storage_path/thumbnail_path
 // recording a packed hash to `hash[:2]/hash`, all in one transaction (the
@@ -142,25 +127,8 @@ type PackRecord struct {
 // so crash reconciliation can re-run adoption safely. The record must carry a
 // canonical pack ID, and every entry must belong to that pack and carry a
 // canonical lowercase SHA-256 blob hash; any violation fails the whole call.
-func (s *Store) RecordPackedBlobs(ctx context.Context, rec PackRecord, entries []PackIndexEntry) error {
-	return s.recordPackedBlobs(ctx, rec, entries, false, nil)
-}
-
-// RecordPackedBlobsWithAliasesContext inserts a newly sealed pack while
-// transactionally canonicalizing every local attachment hash spelling that
-// produced each entry. Unlike orphan adoption, existing index rows are not
-// replaced: ordinary packing must not overwrite a concurrently published
-// mapping.
-func (s *Store) RecordPackedBlobsWithAliasesContext(
-	ctx context.Context, rec PackRecord, packed []PackIndexAdoption,
-) error {
-	entries := make([]PackIndexEntry, len(packed))
-	originalHashes := make([][]string, len(packed))
-	for i, blob := range packed {
-		entries[i] = blob.Entry
-		originalHashes[i] = blob.OriginalHashes
-	}
-	return s.recordPackedBlobs(ctx, rec, entries, false, originalHashes)
+func (c *Catalog) RecordPackedBlobs(ctx context.Context, rec packstore.PackRecord, entries []PackIndexEntry) error {
+	return c.recordPackedBlobs(ctx, rec, entries, false, nil)
 }
 
 // AdoptPackedBlobs records a reconciled orphan pack and transactionally
@@ -168,32 +136,13 @@ func (s *Store) RecordPackedBlobsWithAliasesContext(
 // entries that were absent from the index or whose previously indexed packed
 // copy failed verification. Repointing instead of deleting stale rows before
 // adoption avoids a crash window with no readable packed index.
-func (s *Store) AdoptPackedBlobs(rec PackRecord, entries []PackIndexEntry) error {
-	return s.recordPackedBlobs(context.Background(), rec, entries, true, nil)
+func (c *Catalog) AdoptPackedBlobs(ctx context.Context, rec packstore.PackRecord, entries []PackIndexEntry) error {
+	return c.recordPackedBlobs(ctx, rec, entries, true, nil)
 }
 
-// AdoptPackedBlobsWithAliasesContext records a reconciled orphan pack and repoints
-// each canonical index entry while transactionally canonicalizing the local
-// attachment rows that reference it through the supplied original spellings.
-// URL-backed and empty paths remain unchanged; their case-equivalent hash
-// spelling may be exchanged with a local alias so the local hash and path stay
-// canonical. Validation of any entry or alias fails the entire call before
-// the transaction begins.
-func (s *Store) AdoptPackedBlobsWithAliasesContext(
-	ctx context.Context, rec PackRecord, adoptions []PackIndexAdoption,
-) error {
-	entries := make([]PackIndexEntry, len(adoptions))
-	originalHashes := make([][]string, len(adoptions))
-	for i, adoption := range adoptions {
-		entries[i] = adoption.Entry
-		originalHashes[i] = adoption.OriginalHashes
-	}
-	return s.recordPackedBlobs(ctx, rec, entries, true, originalHashes)
-}
-
-func (s *Store) recordPackedBlobs(
+func (c *Catalog) recordPackedBlobs(
 	ctx context.Context,
-	rec PackRecord,
+	rec packstore.PackRecord,
 	entries []PackIndexEntry,
 	replaceExisting bool,
 	originalHashes [][]string,
@@ -248,8 +197,8 @@ func (s *Store) recordPackedBlobs(
 		}
 		aliasesByEntry[i] = aliases
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		if _, err := tx.ExecContext(ctx, s.dialect.InsertOrIgnore(`
+	return c.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		if _, err := tx.ExecContext(ctx, tx.InsertOrIgnore(`
 			INSERT OR IGNORE INTO attachment_packs (pack_id, entry_count, stored_bytes, created_at)
 			VALUES (?, ?, ?, ?)`),
 			rec.PackID, rec.EntryCount, rec.StoredBytes,
@@ -263,7 +212,7 @@ func (s *Store) recordPackedBlobs(
 					return fmt.Errorf("replace pack index row for %s: %w", e.BlobHash, err)
 				}
 			}
-			if _, err := tx.ExecContext(ctx, s.dialect.InsertOrIgnore(`
+			if _, err := tx.ExecContext(ctx, tx.InsertOrIgnore(`
 				INSERT OR IGNORE INTO attachment_pack_index
 				    (blob_hash, pack_id, pack_offset, stored_len, raw_len, flags, crc32c)
 				VALUES (?, ?, ?, ?, ?, ?, ?)`),
@@ -286,8 +235,8 @@ func (s *Store) recordPackedBlobs(
 // CanonicalizeAttachmentBlobPaths transactionally rewrites every nonempty
 // local content and thumbnail path for blobHash to its content-addressed path.
 // URL-backed and empty paths are left unchanged.
-func (s *Store) CanonicalizeAttachmentBlobPaths(blobHash string) error {
-	return s.CanonicalizeAttachmentBlobAliases(blobHash, []string{blobHash})
+func (c *Catalog) CanonicalizeAttachmentBlobPaths(ctx context.Context, blobHash string) error {
+	return c.CanonicalizeAttachmentBlobAliases(ctx, blobHash, []string{blobHash})
 }
 
 // CanonicalizeAttachmentBlobAliases transactionally rewrites every nonempty
@@ -296,8 +245,7 @@ func (s *Store) CanonicalizeAttachmentBlobPaths(blobHash string) error {
 // blobHash. URL-backed and empty paths remain unchanged; when one owns the
 // canonical per-message unique key, its hash spelling is exchanged with the
 // local row's alias so loose reads remain consistent with the local path.
-func (s *Store) CanonicalizeAttachmentBlobAliases(blobHash string, originalHashes []string) error {
-	ctx := context.Background()
+func (c *Catalog) CanonicalizeAttachmentBlobAliases(ctx context.Context, blobHash string, originalHashes []string) error {
 	normalized, err := packdb.NormalizeBlobHash(blobHash)
 	if err != nil {
 		return err
@@ -315,7 +263,7 @@ func (s *Store) CanonicalizeAttachmentBlobAliases(blobHash string, originalHashe
 				normalized, original, alias)
 		}
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return c.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		for _, original := range originalHashes {
 			if err := canonicalizeAttachmentBlobPathsTx(ctx, tx, normalized, original); err != nil {
 				return err
@@ -325,7 +273,7 @@ func (s *Store) CanonicalizeAttachmentBlobAliases(blobHash string, originalHashe
 	})
 }
 
-func canonicalizeAttachmentBlobPathsTx(ctx context.Context, tx *loggedTx, blobHash, lookupHash string) error {
+func canonicalizeAttachmentBlobPathsTx(ctx context.Context, tx dbcore.Tx, blobHash, lookupHash string) error {
 	canonical := blobHash[:2] + "/" + blobHash
 	// The legacy unique attachment key is case-sensitive, so unkeyed local rows
 	// for one message can contain case-equivalent hashes. Collapse only those
@@ -387,7 +335,7 @@ type attachmentHashOwnerSwap struct {
 // each local row without changing a URL/empty row's path. A temporary NULL,
 // excluded from the partial unique index, prevents immediate unique-index
 // checks from rejecting the two-row hash exchange.
-func swapPreservedCanonicalHashOwnersTx(ctx context.Context, tx *loggedTx, blobHash, lookupHash string) error {
+func swapPreservedCanonicalHashOwnersTx(ctx context.Context, tx dbcore.Tx, blobHash, lookupHash string) error {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT local.id, local.content_hash, canonical_owner.id
 		FROM attachments AS local
@@ -452,8 +400,8 @@ func swapPreservedCanonicalHashOwnersTx(ctx context.Context, tx *loggedTx, blobH
 
 // GetAttachmentPackEntry returns the pack location of a blob, or (nil, nil)
 // when the blob is not packed (loose or unknown).
-func (s *Store) GetAttachmentPackEntry(ctx context.Context, blobHash string) (*PackIndexEntry, error) {
-	entry, err := scanPackIndexEntry(s.db.QueryRowContext(ctx, `
+func (c *Catalog) GetAttachmentPackEntry(ctx context.Context, blobHash string) (*PackIndexEntry, error) {
+	entry, err := scanPackIndexEntry(c.db.QueryRowContext(ctx, `
 		SELECT blob_hash, pack_id, pack_offset, stored_len, raw_len, flags, crc32c
 		FROM attachment_pack_index WHERE blob_hash = ?`, blobHash))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -482,14 +430,14 @@ const resolveAttachmentBlobSQL = `
 // location in one query. Attachment rows, rather than storage metadata, are
 // the liveness authority, so stale unreferenced index rows are never exposed
 // to the production read path.
-func (s *Store) ResolveAttachmentBlobContext(ctx context.Context, blobHash string) (AttachmentBlobLocation, error) {
+func (c *Catalog) ResolveAttachmentBlobContext(ctx context.Context, blobHash string) (AttachmentBlobLocation, error) {
 	canonicalHash, err := packdb.NormalizeBlobHash(blobHash)
 	if err != nil {
 		return AttachmentBlobLocation{}, err
 	}
 	if canonicalHash != blobHash {
 		var legacyIndexRows int
-		err = s.db.QueryRowContext(ctx, s.dialect.Rebind(`
+		err = c.db.QueryRowContext(ctx, c.db.Rebind(`
 			SELECT COUNT(*) FROM attachment_pack_index WHERE blob_hash = ?`), blobHash).
 			Scan(&legacyIndexRows)
 		if err != nil {
@@ -505,7 +453,7 @@ func (s *Store) ResolveAttachmentBlobContext(ctx context.Context, blobHash strin
 	var referenced int
 	var hash, packID sql.NullString
 	var offset, storedLen, rawLen, flags, crc sql.NullInt64
-	err = s.db.QueryRowContext(ctx, s.dialect.Rebind(resolveAttachmentBlobSQL),
+	err = c.db.QueryRowContext(ctx, c.db.Rebind(resolveAttachmentBlobSQL),
 		canonicalHash, canonicalHash, canonicalHash).
 		Scan(&referenced, &hash, &packID, &offset, &storedLen, &rawLen, &flags, &crc)
 	if err != nil {
@@ -536,8 +484,8 @@ func (s *Store) ResolveAttachmentBlobContext(ctx context.Context, blobHash strin
 
 // ListReferencedBlobHashesContext returns every non-empty content or thumbnail hash
 // named by an attachment row. A hash shared across columns appears once.
-func (s *Store) ListReferencedBlobHashesContext(ctx context.Context) (map[string]struct{}, error) {
-	rows, err := s.db.QueryContext(ctx, `
+func (c *Catalog) ListReferencedBlobHashesContext(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := c.db.QueryContext(ctx, `
 		SELECT content_hash FROM attachments
 		WHERE content_hash IS NOT NULL AND content_hash != ''
 		UNION
@@ -561,14 +509,14 @@ func (s *Store) ListReferencedBlobHashesContext(ctx context.Context) (map[string
 	return hashes, nil
 }
 
-// PruneUnreferencedPackIndex removes stale storage mappings whose hash no
+// PruneUnreferenced removes stale storage mappings whose hash no
 // longer appears in either attachment hash column. References are compared
 // case-insensitively because legacy rows may contain uppercase SHA-256 text;
 // pruning must not destroy their otherwise-readable canonical mapping before
 // alias-aware maintenance can normalize the row.
-func (s *Store) PruneUnreferencedPackIndex(ctx context.Context) (int64, error) {
+func (c *Catalog) PruneUnreferenced(ctx context.Context) (int64, error) {
 	var pruned int64
-	err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+	err := c.db.Maintenance(ctx, func(tx dbcore.Tx) error {
 		res, err := tx.ExecContext(ctx, pruneUnreferencedPackIndexSQL)
 		if err != nil {
 			return fmt.Errorf("prune unreferenced pack index: %w", err)
@@ -590,8 +538,8 @@ const pruneUnreferencedPackIndexSQL = `
 // ListAttachmentPackEntriesContext returns the live blob index rows owned by one
 // pack, ordered by their position in the pack. Footer entries without a live
 // index row are dead and must not be served or restored by unpack.
-func (s *Store) ListAttachmentPackEntriesContext(ctx context.Context, packID string) ([]PackIndexEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `
+func (c *Catalog) ListAttachmentPackEntriesContext(ctx context.Context, packID string) ([]PackIndexEntry, error) {
+	rows, err := c.db.QueryContext(ctx, `
 		SELECT blob_hash, pack_id, pack_offset, stored_len, raw_len, flags, crc32c
 		FROM attachment_pack_index
 		WHERE pack_id = ?
@@ -622,14 +570,14 @@ type UnpackedBlob struct {
 // DB-recorded relative candidate paths. Content blobs come first, then blobs
 // seen only as thumbnails (Size -1); a hash appearing as both is listed once
 // with content and thumbnail paths combined.
-func (s *Store) ListUnpackedBlobsContext(ctx context.Context) ([]UnpackedBlob, error) {
+func (c *Catalog) ListUnpackedBlobsContext(ctx context.Context) ([]UnpackedBlob, error) {
 	var blobs []UnpackedBlob
 	byHash := make(map[string]int)
 	seenPaths := make(map[string]map[string]struct{})
 	seenAliases := make(map[string]map[string]struct{})
 
 	collect := func(query string, scanSize bool) error {
-		rows, err := s.db.QueryContext(ctx, query)
+		rows, err := c.db.QueryContext(ctx, query)
 		if err != nil {
 			return fmt.Errorf("list unpacked blobs: %w", err)
 		}
@@ -709,8 +657,8 @@ func (s *Store) ListUnpackedBlobsContext(ctx context.Context) ([]UnpackedBlob, e
 }
 
 // ListIndexedBlobHashes returns the set of all packed blob hashes.
-func (s *Store) ListIndexedBlobHashes() (map[string]struct{}, error) {
-	rows, err := s.db.Query(`SELECT blob_hash FROM attachment_pack_index`)
+func (c *Catalog) ListIndexedBlobHashes(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT blob_hash FROM attachment_pack_index`)
 	if err != nil {
 		return nil, fmt.Errorf("list indexed blob hashes: %w", err)
 	}
@@ -732,8 +680,8 @@ func (s *Store) ListIndexedBlobHashes() (map[string]struct{}, error) {
 // ListIndexedBlobEntriesContext returns every packed blob mapping keyed by blob hash.
 // It includes stale mappings so filesystem sweep can account for every index
 // row before reference pruning.
-func (s *Store) ListIndexedBlobEntriesContext(ctx context.Context) (map[string]PackIndexEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `
+func (c *Catalog) ListIndexedBlobEntriesContext(ctx context.Context) (map[string]PackIndexEntry, error) {
+	rows, err := c.db.QueryContext(ctx, `
 		SELECT blob_hash, pack_id, pack_offset, stored_len, raw_len, flags, crc32c
 		FROM attachment_pack_index`)
 	if err != nil {
@@ -754,18 +702,21 @@ func (s *Store) ListIndexedBlobEntriesContext(ctx context.Context) (map[string]P
 	return byHash, nil
 }
 
-// ListPackRecordsContext returns all attachment pack records ordered by pack_id.
-func (s *Store) ListPackRecordsContext(ctx context.Context) ([]PackRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+// ListPackRecords returns all attachment pack records ordered by pack_id.
+func (c *Catalog) ListPackRecords(ctx context.Context) ([]packstore.PackRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := c.db.QueryContext(ctx, `
 		SELECT pack_id, entry_count, stored_bytes, created_at
 		FROM attachment_packs ORDER BY pack_id`)
 	if err != nil {
 		return nil, fmt.Errorf("list pack records: %w", err)
 	}
 	defer rows.Close() //nolint:errcheck // read-only cursor
-	var recs []PackRecord
+	recs := make([]packstore.PackRecord, 0)
 	for rows.Next() {
-		var r PackRecord
+		var r packstore.PackRecord
 		var createdAt string
 		if err := rows.Scan(&r.PackID, &r.EntryCount, &r.StoredBytes, &createdAt); err != nil {
 			return nil, fmt.Errorf("scan pack record: %w", err)
@@ -779,13 +730,19 @@ func (s *Store) ListPackRecordsContext(ctx context.Context) ([]PackRecord, error
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list pack records: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return recs, nil
 }
 
-// HasPackRecordContext reports whether the pack has an attachment_packs row.
-func (s *Store) HasPackRecordContext(ctx context.Context, packID string) (bool, error) {
+// HasPackRecord reports whether the pack has an attachment_packs row.
+func (c *Catalog) HasPackRecord(ctx context.Context, packID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	var one int
-	err := s.db.QueryRowContext(ctx, `
+	err := c.db.QueryRowContext(ctx, `
 		SELECT 1 FROM attachment_packs WHERE pack_id = ?`, packID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -797,9 +754,9 @@ func (s *Store) HasPackRecordContext(ctx context.Context, packID string) (bool, 
 }
 
 // CountPackIndexEntries returns the number of live index rows in a pack.
-func (s *Store) CountPackIndexEntries(packID string) (int64, error) {
+func (c *Catalog) CountPackIndexEntries(ctx context.Context, packID string) (int64, error) {
 	var n int64
-	err := s.db.QueryRow(`
+	err := c.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM attachment_pack_index WHERE pack_id = ?`, packID).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("count pack index entries for %s: %w", packID, err)
@@ -807,7 +764,7 @@ func (s *Store) CountPackIndexEntries(packID string) (int64, error) {
 	return n, nil
 }
 
-// ClearAttachmentPackMetadataContext deletes every attachment_pack_index and
+// ClearPackMetadata deletes every attachment_pack_index and
 // attachment_packs row in one transaction. Missing tables are a no-op so
 // restoring a snapshot from before packed storage does not have to initialize
 // or migrate the rest of the database merely to perform this cleanup.
@@ -816,19 +773,22 @@ func (s *Store) CountPackIndexEntries(packID string) (int64, error) {
 // attachment files only — never production pack files — so any pack metadata
 // carried in the restored database points at packs that do not exist and must
 // be dropped before the vault is used.
-func (s *Store) ClearAttachmentPackMetadataContext(ctx context.Context) error {
-	indexExists, err := s.tableExistsContext(ctx, "attachment_pack_index")
+func (c *Catalog) ClearPackMetadata(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	indexExists, err := dbcore.TableExists(ctx, c.db, "attachment_pack_index")
 	if err != nil {
 		return fmt.Errorf("check attachment_pack_index table: %w", err)
 	}
-	packsExists, err := s.tableExistsContext(ctx, "attachment_packs")
+	packsExists, err := dbcore.TableExists(ctx, c.db, "attachment_packs")
 	if err != nil {
 		return fmt.Errorf("check attachment_packs table: %w", err)
 	}
 	if !indexExists && !packsExists {
 		return nil
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return c.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		if indexExists {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM attachment_pack_index`); err != nil {
 				return fmt.Errorf("clear attachment_pack_index: %w", err)
@@ -843,23 +803,13 @@ func (s *Store) ClearAttachmentPackMetadataContext(ctx context.Context) error {
 	})
 }
 
-func (s *Store) tableExistsContext(ctx context.Context, name string) (bool, error) {
-	query := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`
-	if s.dialect.DriverName() == postgresDriverName {
-		query = `SELECT COUNT(*) FROM information_schema.tables
-		         WHERE table_schema = current_schema() AND table_name = ?`
-	}
-	var count int
-	if err := s.db.QueryRowContext(ctx, query, name).Scan(&count); err != nil {
-		return false, err
-	}
-	return count > 0, nil
-}
-
-// DeletePackRecordContext removes a pack's index rows and its attachment_packs
+// DeletePackRecord removes a pack's index rows and its attachment_packs
 // row in one transaction (used by unpack).
-func (s *Store) DeletePackRecordContext(ctx context.Context, packID string) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+func (c *Catalog) DeletePackRecord(ctx context.Context, packID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM attachment_pack_index WHERE pack_id = ?`, packID); err != nil {
 			return fmt.Errorf("delete pack index rows for %s: %w", packID, err)
@@ -876,8 +826,8 @@ func (s *Store) DeletePackRecordContext(ctx context.Context, packID string) erro
 // retaining the pack record and all other live entries. The packer calls this
 // only after a loose copy has been hash-verified and materialized canonically;
 // the old pack entry then becomes dead bytes for GC/repack accounting.
-func (s *Store) DeletePackIndexEntryContext(ctx context.Context, blobHash string) error {
-	if _, err := s.db.ExecContext(ctx, `
+func (c *Catalog) DeletePackIndexEntryContext(ctx context.Context, blobHash string) error {
+	if _, err := c.db.ExecContext(ctx, `
 		DELETE FROM attachment_pack_index WHERE blob_hash = ?`, blobHash); err != nil {
 		return fmt.Errorf("delete pack index entry for %s: %w", blobHash, err)
 	}

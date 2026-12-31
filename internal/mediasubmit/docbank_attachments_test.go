@@ -177,7 +177,7 @@ func TestAttachmentMirrorUploadNamesAndInvalidUTF8(t *testing.T) {
 	}
 	// Invalid UTF-8 cannot be stored in PostgreSQL text, so exercise the upload step directly.
 	hash := r.add(t.Context(), "placeholder", "application/pdf", []byte("invalid name"))
-	packed, err := attachmentstore.New(store.NewDocbankAttachmentPackResolver(r.f.Store), r.dir)
+	packed, err := attachmentstore.New(docbankAttachmentPackResolver{store: r.f.Store}, r.dir)
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(packed.Close()) })
 	_, err = r.worker.upload(t.Context(), 7, attachmentUploadMetadata(store.DocbankAttachmentDelivery{ContentHash: hash, Name: "\xff"}), packed)
@@ -406,7 +406,7 @@ func TestAttachmentMirrorSourceFaults(t *testing.T) {
 			packID := writer.ID()
 			_, err = writer.Seal(layout.PackPath(packID))
 			require.NoError(err)
-			require.NoError(r.f.Store.RecordPackedBlobs(t.Context(), store.PackRecord{PackID: packID, EntryCount: 1, StoredBytes: int64(entry.StoredLen), CreatedAt: time.Now().UTC()}, []store.PackIndexEntry{{BlobHash: hash, PackID: packID, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}}))
+			require.NoError(packcatalog.New(r.f.Store).RecordPackedBlobs(t.Context(), packstore.PackRecord{PackID: packID, EntryCount: 1, StoredBytes: int64(entry.StoredLen), CreatedAt: time.Now().UTC()}, []packcatalog.PackIndexEntry{{BlobHash: hash, PackID: packID, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}}))
 			require.NoError(os.Remove(r.blobPath(hash)))
 			if healthyCopy {
 				storagePath := "legacy/" + hash
@@ -684,7 +684,7 @@ func TestAttachmentMirrorPackedAliasAfterDonorReplacement(t *testing.T) {
 	packID := writer.ID()
 	_, err = writer.Seal(layout.PackPath(packID))
 	require.NoError(err)
-	require.NoError(r.f.Store.RecordPackedBlobs(t.Context(), store.PackRecord{PackID: packID, EntryCount: 1, StoredBytes: int64(entry.StoredLen), CreatedAt: time.Now().UTC()}, []store.PackIndexEntry{{BlobHash: hash, PackID: packID, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}}))
+	require.NoError(packcatalog.New(r.f.Store).RecordPackedBlobs(t.Context(), packstore.PackRecord{PackID: packID, EntryCount: 1, StoredBytes: int64(entry.StoredLen), CreatedAt: time.Now().UTC()}, []packcatalog.PackIndexEntry{{BlobHash: hash, PackID: packID, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}}))
 	require.NoError(os.Remove(r.blobPath(hash)))
 	_, err = r.f.Store.DB().ExecContext(t.Context(), r.f.Store.Rebind(`UPDATE attachments SET content_hash=?,storage_path='' WHERE content_hash=?`), strings.Repeat("b", 64), hash)
 	require.NoError(err)
