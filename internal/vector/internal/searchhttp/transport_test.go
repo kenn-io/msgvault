@@ -46,7 +46,9 @@ func TestReconnectAfterSleep(t *testing.T) {
 			client, err := visual.NewKitProvider("kit", endpoint+"/v1", "gemini-embedding-2", 2, "", nil, "generation")
 			require.NoError(t, err)
 			return func() error {
-				_, _, err := client.EmbedQuery(t.Context(), visual.QueryInput{Text: "beach"})
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				_, _, err := client.EmbedQuery(ctx, visual.QueryInput{Text: "beach"})
 				return err
 			}
 		})
