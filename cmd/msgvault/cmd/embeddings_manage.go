@@ -653,7 +653,7 @@ func remainingCoverageHint(gen vector.GenerationID, remaining int64) string {
 func openEmbeddingsMetadataDB(ctx context.Context) (*sql.DB, func(string) string, func(), error) {
 	return openEmbeddingsMetadataDBWithMode(ctx, false)
 }
-func openEmbeddingsMetadataDBWithMode(ctx context.Context, readOnly bool) (*sql.DB, func(string) string, func(), error) {
+func openEmbeddingsMetadataDBWithMode(ctx context.Context, readOnly bool) (metadata *sql.DB, bind func(string) string, cleanup func(), retErr error) {
 	state := invocationFromContext(ctx)
 	if state == nil || state.cfg == nil {
 		return nil, nil, nil, errors.New("configuration is unavailable")
@@ -665,6 +665,11 @@ func openEmbeddingsMetadataDBWithMode(ctx context.Context, readOnly bool) (*sql.
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		defer func() {
+			if cleanup == nil {
+				closeDB()
+			}
+		}()
 		db := main.DB()
 		// Pre-check that the embedding metadata tables exist. They are created
 		// only by pgvector.Migrate (on an embed/serve run), not by the core PG
@@ -675,11 +680,9 @@ func openEmbeddingsMetadataDBWithMode(ctx context.Context, readOnly bool) (*sql.
 		// UX and pointing at `msgvault embeddings build`.
 		var reg sql.NullString
 		if err := db.QueryRowContext(ctx, `SELECT to_regclass('index_generations')`).Scan(&reg); err != nil {
-			closeDB()
 			return nil, nil, nil, fmt.Errorf("check embeddings metadata: %w", err)
 		}
 		if !reg.Valid {
-			closeDB()
 			return nil, nil, nil, errors.New(
 				"no embedding metadata found in PostgreSQL; run \"msgvault embeddings build\" first")
 		}
@@ -765,7 +768,7 @@ func embeddingPostgresStore(ctx context.Context, state *invocation, readOnly boo
 func openEmbeddingsBackend(ctx context.Context) (vector.Backend, func(), error) {
 	return openEmbeddingsBackendWithMode(ctx, false)
 }
-func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.Backend, func(), error) {
+func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (backend vector.Backend, cleanup func(), retErr error) {
 	state := invocationFromContext(ctx)
 	if state == nil || state.cfg == nil {
 		return nil, nil, errors.New("configuration is unavailable")
@@ -777,6 +780,11 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 		if err != nil {
 			return nil, nil, err
 		}
+		defer func() {
+			if cleanup == nil {
+				release()
+			}
+		}()
 		// Writable management opens still apply extension-less upgrades. Listing
 		// sets both ReadOnly and SkipMigrate to avoid schema work and backfills.
 		b, err := pgvector.Open(ctx, pgvector.Options{
@@ -788,10 +796,12 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 			BuildScope:  cfg.Vector.Embed.Scope.BuildScope(),
 		})
 		if err != nil {
-			release()
 			return nil, nil, fmt.Errorf("open pgvector backend: %w", err)
 		}
-		return b, func() { _ = b.Close(); release() }, nil
+		return b, func() {
+			defer release()
+			_ = b.Close()
+		}, nil
 	}
 
 	if err := sqlitevec.RegisterExtension(); err != nil {

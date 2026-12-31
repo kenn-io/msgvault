@@ -261,25 +261,30 @@ func PrintTail(
 		ring = append(ring, line)
 	}
 
-	for _, path := range files {
+	scan := func(path string) error {
 		f, err := os.Open(path)
 		if err != nil {
 			return fmt.Errorf("open %s: %w", path, err)
 		}
+		defer func() { _ = f.Close() }()
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 1024*1024), 4*1024*1024)
 		for scanner.Scan() {
 			if err := ctx.Err(); err != nil {
-				_ = f.Close()
 				return err
 			}
 			if line, ok := renderLogLine(scanner.Bytes(), filter); ok {
 				push(line)
 			}
 		}
-		_ = f.Close()
 		if err := scanner.Err(); err != nil {
 			return fmt.Errorf("scan %s: %w", path, err)
+		}
+		return nil
+	}
+	for _, path := range files {
+		if err := scan(path); err != nil {
+			return err
 		}
 	}
 	for _, line := range ring {

@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -420,4 +421,31 @@ func TestEmbeddingsListUsesQueryOnlyPostgresHandles(t *testing.T) {
 	cmd.SetOut(&output)
 	require.NoError(runEmbeddingsList(cmd, nil))
 	assert.Contains(output.String(), "example-model")
+}
+
+func TestDaemonEmbeddingsListRetryAfterPanic(t *testing.T) {
+	pgb, _, dsn := openEmbedManagePGDB(t)
+	_, err := pgb.CreateGeneration(t.Context(), "example-model", 4, "example-fingerprint")
+	require.NoError(t, err)
+	cfg := sourceTestConfig(t)
+	cfg.Data.DatabaseURL = dsn
+	cfg.Vector.Embeddings.Dimension = 4
+	st, err := store.OpenContext(t.Context(), dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	a := &storeAPIAdapter{store: st, config: cfg}
+	args := []string{"embeddings", "list"}
+	started := false
+	err = a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(e api.CLIRunEvent) error {
+		if !started && strings.Contains(e.Data, "example-model") {
+			started = true
+			panic("output interrupted during embedding listing")
+		}
+		return nil
+	})
+	require.True(t, started)
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	out, stderr, err := runDaemonSource(t.Context(), t, a, args...)
+	require.NoError(t, err, stderr)
+	assert.Contains(t, out, "example-model")
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,7 +120,14 @@ func CopySubsetWithOptions(
 		return nil, fmt.Errorf("create destination directory: %w", err)
 	}
 
-	cleanup := func() {
+	// Remove an unfinished copy only after the database handles and any
+	// transaction have been released, including when the daemon recovers.
+	// Each phase closes its handle before the next opens the same file.
+	complete := false
+	defer func() {
+		if complete {
+			return
+		}
 		if createdDir {
 			_ = os.RemoveAll(dstDir)
 		} else {
@@ -127,21 +135,29 @@ func CopySubsetWithOptions(
 			_ = os.Remove(dstDBPath + "-wal")
 			_ = os.Remove(dstDBPath + "-shm")
 		}
+	}()
+
+	var current io.Closer
+	closeCurrent := func() error {
+		if current == nil {
+			return nil
+		}
+		handle := current
+		current = nil
+		return handle.Close()
 	}
+	defer func() { _ = closeCurrent() }()
 
 	// Phase 1: create destination DB with schema
 	st, err := OpenContext(ctx, dstDBPath)
 	if err != nil {
-		cleanup()
 		return nil, fmt.Errorf("create destination database: %w", err)
 	}
+	current = st
 	if err := st.InitSchemaContext(ctx); err != nil {
-		_ = st.Close()
-		cleanup()
 		return nil, fmt.Errorf("initialize schema: %w", err)
 	}
-	if err := st.Close(); err != nil {
-		cleanup()
+	if err := closeCurrent(); err != nil {
 		return nil, fmt.Errorf("close schema database: %w", err)
 	}
 
@@ -149,19 +165,16 @@ func CopySubsetWithOptions(
 	// ATTACH doesn't silently create an empty file for a bad path.
 	srcDBPath, err = filepath.Abs(filepath.Clean(srcDBPath))
 	if err != nil {
-		cleanup()
 		return nil, fmt.Errorf("canonicalize source path: %w", err)
 	}
 	for _, r := range srcDBPath {
 		if r < 0x20 || r == 0x7F {
-			cleanup()
 			return nil, fmt.Errorf(
 				"source database path contains control character (0x%02X)", r,
 			)
 		}
 	}
 	if _, err := os.Stat(srcDBPath); err != nil {
-		cleanup()
 		return nil, fmt.Errorf("source database not found: %w", err)
 	}
 
@@ -170,29 +183,20 @@ func CopySubsetWithOptions(
 		"?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=OFF"
 	db, err := sql.Open(sqliteutil.DriverName(), dsn)
 	if err != nil {
-		cleanup()
 		return nil, fmt.Errorf("reopen database: %w", err)
 	}
-
-	// closeAndCleanup closes db before cleanup to ensure WAL/SHM
-	// files are released before removal.
-	closeAndCleanup := func() {
-		_ = db.Close()
-		cleanup()
-	}
+	current = db
 
 	escapedSrcPath := strings.ReplaceAll(srcDBPath, "'", "''")
 	attachSQL := fmt.Sprintf(
 		"ATTACH DATABASE '%s' AS src", escapedSrcPath,
 	)
 	if _, err := db.ExecContext(ctx, attachSQL); err != nil {
-		closeAndCleanup()
 		return nil, fmt.Errorf("attach source database: %w", err)
 	}
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		closeAndCleanup()
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer dbcore.RollbackUnlessDone(tx)
@@ -204,7 +208,6 @@ func CopySubsetWithOptions(
 		if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+name); err != nil {
 			_ = tx.Rollback()
 			_, _ = db.ExecContext(ctx, "DETACH DATABASE src")
-			closeAndCleanup()
 			return nil, fmt.Errorf("drop attachment hash guard for copy: %w", err)
 		}
 	}
@@ -212,7 +215,6 @@ func CopySubsetWithOptions(
 	if err != nil {
 		_ = tx.Rollback()
 		_, _ = db.ExecContext(ctx, "DETACH DATABASE src")
-		closeAndCleanup()
 		return nil, err
 	}
 
@@ -220,66 +222,50 @@ func CopySubsetWithOptions(
 	// migrations. Rebuild derived meetings and hidden text flags from copied
 	// data, including old sources without them, through the upgrade below.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM applied_migrations WHERE name IN (?, ?)`, migrationMeetingProjectionV1, migrationMessagesHiddenTextBackfill); err != nil {
-		_ = tx.Rollback()
-		closeAndCleanup()
 		return nil, fmt.Errorf("reset copied derived data migrations: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = ?`, migrationAttachmentBytesHash); err != nil {
-		_ = tx.Rollback()
-		closeAndCleanup()
 		return nil, fmt.Errorf("reset attachment hash migration: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = ?`, migrationCalendarEventProjectionV1); err != nil {
-		_ = tx.Rollback()
-		closeAndCleanup()
 		return nil, fmt.Errorf("reset copied calendar projection migration: %w", err)
 	}
 
 	// A source from before room policy copies chats without policy rows. Bootstrap
 	// them after the copy, so copied overrides keep their tiers.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = ?`, migrationConversationPolicyBootstrap); err != nil {
-		_ = tx.Rollback()
-		closeAndCleanup()
 		return nil, fmt.Errorf("reset copied conversation policy bootstrap: %w", err)
 	}
 	// Copied rooms arrive without the source's future-activity times, so the
 	// empty destination's finished backfill must run again over them.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key = ?`, conversationPolicyFutureActivityBackfillKey); err != nil {
-		_ = tx.Rollback()
-		closeAndCleanup()
 		return nil, fmt.Errorf("reset copied conversation policy activity backfill: %w", err)
 	}
 
 	// A source that predates matrix_encrypted_events copies placeholders the
 	// empty destination never registered.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = ?`, migrationMatrixEncryptedEventsV1); err != nil {
-		_ = tx.Rollback()
-		closeAndCleanup()
 		return nil, fmt.Errorf("reset copied Matrix placeholder migration: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
 		_, _ = db.ExecContext(ctx, "DETACH DATABASE src")
-		closeAndCleanup()
 		return nil, fmt.Errorf("commit transaction: %w", err)
 	}
 
 	// Detach source before post-copy operations so PRAGMA
 	// foreign_key_check only scans the destination database.
 	if _, err := db.ExecContext(ctx, "DETACH DATABASE src"); err != nil {
-		closeAndCleanup()
 		return nil, fmt.Errorf("detach source database: %w", err)
 	}
 
 	if err := verifyForeignKeys(ctx, db); err != nil {
-		closeAndCleanup()
 		return nil, err
 	}
 
 	if err := updateConversationCounts(ctx, db); err != nil {
-		closeAndCleanup()
 		return nil, fmt.Errorf("update conversation counts: %w", err)
 	}
 
@@ -293,18 +279,16 @@ func CopySubsetWithOptions(
 		}
 	}
 
-	if err := db.Close(); err != nil {
-		cleanup()
+	if err := closeCurrent(); err != nil {
 		return nil, fmt.Errorf("close copied subset database: %w", err)
 	}
+
 	normalized, err := OpenContext(ctx, dstDBPath)
 	if err != nil {
-		cleanup()
 		return nil, fmt.Errorf("open copied subset for derived reconciliation: %w", err)
 	}
+	current = normalized
 	if err := normalized.InitSchemaContext(ctx); err != nil {
-		_ = normalized.Close()
-		cleanup()
 		return nil, fmt.Errorf("reconcile copied subset derived data: %w", err)
 	}
 	// InitSchemaContext runs the attachment migration that restores hashes for
@@ -313,15 +297,11 @@ func CopySubsetWithOptions(
 	if result.OmittedAttachmentFiles, err = countOmittedAttachmentFiles(
 		ctx, normalized.DB(),
 	); err != nil {
-		_ = normalized.Close()
-		cleanup()
 		return nil, fmt.Errorf("count omitted attachment files: %w", err)
 	}
 	// The copy bypassed UpsertMessage, which queues chats for the member
 	// projection, and schema creation ledgered the rebuild while empty.
 	if err := normalized.rebuildChatMembersContext(ctx); err != nil {
-		_ = normalized.Close()
-		cleanup()
 		return nil, fmt.Errorf("rebuild copied subset chat members: %w", err)
 	}
 	// Initial schema creation ledgered the inference migration before any
@@ -329,13 +309,10 @@ func CopySubsetWithOptions(
 	// rows without state, preserving every copied positive revision.
 	if options.IncludeAttributes || options.IncludeProfiles {
 		if err := normalized.backfillCardDAVInferenceExportState(ctx); err != nil {
-			_ = normalized.Close()
-			cleanup()
 			return nil, fmt.Errorf("initialize copied subset inference review: %w", err)
 		}
 	}
-	if err := normalized.Close(); err != nil {
-		cleanup()
+	if err := closeCurrent(); err != nil {
 		return nil, fmt.Errorf("close reconciled subset database: %w", err)
 	}
 
@@ -344,6 +321,7 @@ func CopySubsetWithOptions(
 	}
 
 	result.Elapsed = time.Since(start)
+	complete = true
 	return result, nil
 }
 
@@ -1145,11 +1123,12 @@ func copySubsetMeetingDecisions(ctx context.Context, db *sql.DB, tx *sql.Tx) err
 	if err != nil {
 		return err
 	}
+	defer func() { _ = rows.Close() }()
 	var edges []meetinglink.Edge
 	for rows.Next() {
 		var edge meetinglink.Edge
 		if err := rows.Scan(&edge.ID, &edge.Left.ID, &edge.Left.Kind, &edge.Left.Key, &edge.Right.ID, &edge.Right.Kind, &edge.Right.Key, &edge.Decision); err != nil {
-			return errors.Join(err, rows.Close()) //nolint:sqlclosecheck // Close before returning the scan error.
+			return errors.Join(err, rows.Close())
 		}
 		edges = append(edges, edge)
 	}
