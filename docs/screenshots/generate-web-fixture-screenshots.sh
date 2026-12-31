@@ -83,7 +83,7 @@ done
 
 # --bun: kit-ui ships its Playwright helpers as TypeScript, which Node refuses to
 # load from node_modules.
-(cd "$repo_root/web" && MSGVAULT_DOCS_BASE_URL="$base_url" MSGVAULT_DOCS_SCREENSHOT_OUTPUT="$scratch/output" bunx --bun playwright test tests/docs-fixture-screenshots.spec.ts --config "$repo_root/docs/screenshots/playwright-fixture.config.ts")
+(cd "$repo_root/web" && MSGVAULT_DOCS_BASE_URL="$base_url" MSGVAULT_DOCS_SCREENSHOT_OUTPUT="$scratch/output" bun run --bun capture:docs)
 
 expected=(
   messages-dark-comfortable.png

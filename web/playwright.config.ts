@@ -52,7 +52,7 @@ export default defineConfig({
     video: 'retain-on-failure'
   },
   webServer: {
-    command: `bun run build && bunx vite preview --host 127.0.0.1 --port ${previewPort}`,
+    command: `bun run build && bun run preview --host 127.0.0.1 --port ${previewPort}`,
     url: previewURL,
     reuseExistingServer: false
   }

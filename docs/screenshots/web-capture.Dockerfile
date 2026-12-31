@@ -23,7 +23,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=go /usr/local/go /usr/local/go
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
-RUN ln -s /usr/local/bin/bun /usr/local/bin/bunx
 
 ENV PATH=/usr/local/go/bin:$PATH \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
