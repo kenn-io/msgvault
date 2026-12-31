@@ -3,6 +3,7 @@ package searchhttp_test
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 
 type silentConn struct {
 	*tls.Conn
+
 	drop *atomic.Bool
 }
 
@@ -27,13 +29,18 @@ func (c *silentConn) Write(p []byte) (int, error) {
 	if c.drop.Load() {
 		return len(p), nil
 	}
-	return c.Conn.Write(p)
+	n, err := c.Conn.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write to test server: %w", err)
+	}
+	return n, nil
 }
 
 func TestReconnectAfterSleep(t *testing.T) {
 	const endpoint = "https://example.com"
 	t.Run("text", func(t *testing.T) {
 		checkReconnect(t, func(t *testing.T) func() error {
+			t.Helper()
 			client := embed.NewClient(embed.Config{Endpoint: endpoint, Model: "test-model", Dimension: 2, MaxRetries: 1})
 			return func() error {
 				_, err := client.Embed(t.Context(), []string{"beach"})
@@ -43,6 +50,7 @@ func TestReconnectAfterSleep(t *testing.T) {
 	})
 	t.Run("visual", func(t *testing.T) {
 		checkReconnect(t, func(t *testing.T) func() error {
+			t.Helper()
 			client, err := visual.NewKitProvider("kit", endpoint+"/v1", "gemini-embedding-2", 2, "", nil, "generation")
 			require.NoError(t, err)
 			return func() error {
@@ -55,6 +63,7 @@ func TestReconnectAfterSleep(t *testing.T) {
 	})
 	t.Run("rerank", func(t *testing.T) {
 		checkReconnect(t, func(t *testing.T) func() error {
+			t.Helper()
 			client, err := rerank.NewCohereClient(rerank.CohereOptions{Endpoint: endpoint, Model: "test-model", Timeout: 10 * time.Second})
 			require.NoError(t, err)
 			return func() error {
@@ -78,7 +87,8 @@ func checkReconnect(t *testing.T, newRequest func(*testing.T) func() error) {
 			_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[3,4]}]}`))
 		}))
 		server.EnableHTTP2 = true
-		tr := server.Client().Transport.(*http.Transport)
+		tr, ok := server.Client().Transport.(*http.Transport)
+		require.True(t, ok, "unexpected test transport %T", server.Client().Transport)
 		dial := tr.DialTLSContext
 		var dials atomic.Int32
 		var drop atomic.Bool
@@ -87,10 +97,14 @@ func checkReconnect(t *testing.T, newRequest func(*testing.T) func() error) {
 			if err != nil || dials.Add(1) != 1 {
 				return conn, err
 			}
-			tc := conn.(*tls.Conn)
+			tc, ok := conn.(*tls.Conn)
+			if !ok {
+				_ = conn.Close()
+				return nil, fmt.Errorf("expected TLS connection, got %T", conn)
+			}
 			if err := tc.HandshakeContext(ctx); err != nil {
-				tc.Close()
-				return nil, err
+				_ = tc.Close()
+				return nil, fmt.Errorf("handshake with test server: %w", err)
 			}
 			return &silentConn{Conn: tc, drop: &drop}, nil
 		}
