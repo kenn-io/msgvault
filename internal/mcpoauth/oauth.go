@@ -335,6 +335,8 @@ func (m *Manager) browserFlow(ctx context.Context, conf *oauth2.Config) (*oauth2
 	if err != nil {
 		return nil, fmt.Errorf("port %s is already in use — ensure no other process is using it and retry: %w", m.redirectPort, err)
 	}
+	// Cover callback setup before Serve takes ownership of the listener.
+	defer func() { _ = ln.Close() }()
 
 	verifier := oauth2.GenerateVerifier()
 	stateBytes := make([]byte, 16)

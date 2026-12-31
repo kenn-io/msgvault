@@ -10,6 +10,7 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/identityops"
 	imapclient "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/oauth"
@@ -89,9 +90,11 @@ Examples:
 
 			// Test connection
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Testing connection to %s...\n", imapCfg.Addr())
-			imapClient := imapclient.NewClient(imapCfg, password, imapclient.WithLogger(logger))
-			profile, err := imapClient.GetProfile(cmd.Context())
-			_ = imapClient.Close()
+			profile, err := func() (*gmail.Profile, error) {
+				imapClient := imapclient.NewClient(imapCfg, password, imapclient.WithLogger(logger))
+				defer func() { _ = imapClient.Close() }()
+				return imapClient.GetProfile(cmd.Context())
+			}()
 			if err != nil {
 				if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
 					return withHint(fmt.Errorf("couldn't reach mail server %s: %w", imapCfg.Addr(), err),
