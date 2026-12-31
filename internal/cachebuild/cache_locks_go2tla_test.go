@@ -32,15 +32,24 @@ import (
 //   - BuildScheduled and the build itself are not covered: go2tla cannot read
 //     the DuckDB code they reach.
 
-type lockTaken struct{ yes bool }
+type lockTaken struct{ name string }
 
-type lockReleased struct{ yes bool }
+type lockReleased struct{ name string }
 
 type lockCheckPanic struct{ yes bool }
 
 type cacheLockCaller struct{ succeeded bool }
 
-var lockCheckFile = flock.New("lock")
+var builderCheckFile = flock.New("builder")
+
+// lockCheckName tells the two file locks apart. go2tla compares a library
+// object only with nil, so the stubs give the publication lock as nil.
+func lockCheckName(l *flock.Flock) string {
+	if l == nil {
+		return "publication"
+	}
+	return "builder"
+}
 
 // lockCheckEither gives a result that go2tla explores both ways.
 func lockCheckEither() bool { return rand.IntN(2) == 0 }
@@ -53,34 +62,34 @@ func lockCheckPanics() {
 }
 
 var cacheLockStubs = map[string]any{
-	"CacheBuilderFileLock": func(string) (*flock.Flock, error) { return lockCheckFile, nil },
-	"CacheBuildFileLock":   func(string) (*flock.Flock, error) { return lockCheckFile, nil },
-	"flock.Flock.TryLock": func(*flock.Flock) (bool, error) {
+	"CacheBuilderFileLock": func(string) (*flock.Flock, error) { return builderCheckFile, nil },
+	"CacheBuildFileLock":   func(string) (*flock.Flock, error) { return nil, nil },
+	"flock.Flock.TryLock": func(l *flock.Flock) (bool, error) {
 		if lockCheckEither() {
 			return false, errors.New("lock")
 		}
 		if lockCheckEither() {
 			return false, nil
 		}
-		_ = &lockTaken{yes: true}
+		_ = &lockTaken{name: lockCheckName(l)}
 		return true, nil
 	},
-	"flock.Flock.TryLockContext": func(*flock.Flock, context.Context, time.Duration) (bool, error) {
+	"flock.Flock.TryLockContext": func(l *flock.Flock, _ context.Context, _ time.Duration) (bool, error) {
 		if lockCheckEither() {
 			return false, errors.New("canceled")
 		}
-		_ = &lockTaken{yes: true}
+		_ = &lockTaken{name: lockCheckName(l)}
 		return true, nil
 	},
-	"flock.Flock.Lock": func(*flock.Flock) error {
+	"flock.Flock.Lock": func(l *flock.Flock) error {
 		if lockCheckEither() {
 			return errors.New("lock")
 		}
-		_ = &lockTaken{yes: true}
+		_ = &lockTaken{name: lockCheckName(l)}
 		return nil
 	},
-	"flock.Flock.Unlock": func(*flock.Flock) error {
-		_ = &lockReleased{yes: true}
+	"flock.Flock.Unlock": func(l *flock.Flock) error {
+		_ = &lockReleased{name: lockCheckName(l)}
 		if lockCheckEither() {
 			return errors.New("unlock")
 		}
@@ -93,8 +102,8 @@ var cacheLockStubs = map[string]any{
 		if lockCheckEither() {
 			return nil, errors.New("canceled")
 		}
-		_ = &lockTaken{yes: true}
-		return func() { _ = &lockReleased{yes: true} }, nil
+		_ = &lockTaken{name: "policy"}
+		return func() { _ = &lockReleased{name: "policy"} }, nil
 	},
 	"invalidateSyncStateFile": func(string) error {
 		lockCheckPanics()
@@ -150,6 +159,19 @@ func lockForMutationLeaking(c *cacheLockCaller) {
 	_ = builderLock.Unlock()
 }
 
+// lockKeepingPublication gives the builder lock back twice and keeps the
+// publication lock, so the totals agree and one lock is still held.
+func lockKeepingPublication(*cacheLockCaller) {
+	builderLock, err := acquireCacheBuildLock(context.Background(), "", nil)
+	if err != nil {
+		return
+	}
+	publicationLock, _ := CacheBuildFileLock("")
+	_, _ = publicationLock.TryLockContext(context.Background(), BuilderLockPollInterval)
+	_ = builderLock.Unlock()
+	_ = builderLock.Unlock()
+}
+
 func inspectUnderLock(c *cacheLockCaller) {
 	defer func() { _ = recover() }()
 	_ = inspectCacheWithBuildLock(context.Background(), "", "", true, nil)
@@ -185,6 +207,9 @@ func TestGo2tlaCacheLocksReleasedControl(t *testing.T) {
 	check := cacheLockScenario(t, lockForMutationLeaking)
 	found := check.ExpectViolation(t, "CacheLocks.tla", "EveryLockReleased")
 	assert.Contains(t, found.State["goHeap"], "lockCheckPanic@", "the leak must come from the panic")
+
+	check = cacheLockScenario(t, lockKeepingPublication)
+	check.ExpectViolation(t, "CacheLocks.tla", "EveryLockReleased")
 }
 
 func cacheLockScenario(t *testing.T, caller func(*cacheLockCaller)) go2tla.Scenario[*cacheLockCaller] {
