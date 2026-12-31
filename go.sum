@@ -558,12 +558,16 @@ go.kenn.io/docbank v0.22.1-0.20261230161858-44444887ce14 h1:u0f0MNllWnP/TX1MTela
 go.kenn.io/docbank v0.22.1-0.20261230161858-44444887ce14/go.mod h1:/dU682w4GDfiyWKT6pJmswzd1h+JNfx8mVQxwdoQSdU=
 go.kenn.io/docbank v0.22.1-0.20261230175228-0883c3b448a4 h1:o5nEPpwffXY4dN99RbxVm2ESsEalb7gnMT/UgWHURCs=
 go.kenn.io/docbank v0.22.1-0.20261230175228-0883c3b448a4/go.mod h1:/dU682w4GDfiyWKT6pJmswzd1h+JNfx8mVQxwdoQSdU=
+go.kenn.io/docbank v0.22.1-0.20261230221519-c462d8f703d4 h1:84YCY7h1Th+YM7ghPo/pdRTG7dog3/3+10czaZ4VS1M=
+go.kenn.io/docbank v0.22.1-0.20261230221519-c462d8f703d4/go.mod h1:8mnVfACv0FWysN8kdovRS7GTlNF+2bSk6kpEr4biX/M=
 go.kenn.io/kata v0.28.0 h1:NlxV0zGX3XlWHrELEKelA/PLLRzPfOYVFGXnWDKbOt0=
 go.kenn.io/kata v0.28.0/go.mod h1:Ir7u2yEj3waNBu40dbbcnxHw/BsnTLWh7m6Vfp6TPZo=
 go.kenn.io/kennembed v0.6.0 h1:3Qp7/XmnmKq1FNE1DoCPGnvfeRtQVThvBfA2FX39fmg=
 go.kenn.io/kennembed v0.6.0/go.mod h1:lO7PAntFvMo5pQNiaVNwBiKUAFlQGqyeTppU+sFxz8A=
 go.kenn.io/kit v0.77.1-0.20261230085150-c06a62eef0ae h1:HqRZjRfXjV0g5PTRJZ6GsUjiCdF3piMlXz6suJJnLt8=
 go.kenn.io/kit v0.77.1-0.20261230085150-c06a62eef0ae/go.mod h1:MVFLR5YWX3cwJXITay94pfXHEHDM76fmpwhhTQmGziU=
+go.kenn.io/kit v0.78.0 h1:MxFCpXNzz/d3PM7ouo7J/NRVkwmX0JBrQayz38wHnto=
+go.kenn.io/kit v0.78.0/go.mod h1:MVFLR5YWX3cwJXITay94pfXHEHDM76fmpwhhTQmGziU=
 go.mau.fi/util v0.11.0 h1:JNEpkVRxfTdJUC0DIGKiRlLKzl4G/qLX/eVzoP7QuwY=
 go.mau.fi/util v0.11.0/go.mod h1:04AEFVsc4zNdIkDC1gkdqbg/nZFolHY50pyXh2DSy7s=
 go.mongodb.org/mongo-driver/v2 v2.10.0 h1:BYJLuVSu3/xDvToG+VQyoTPS+jxq9tuQDf+1nAlFKSE=
