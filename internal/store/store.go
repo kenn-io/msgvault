@@ -272,7 +272,7 @@ func OpenForTest(ctx context.Context, dbPath string) (*Store, error) {
 
 // openSQLiteContext opens a SQLite database at the given file path with the
 // supplied DSN parameters appended.
-func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, error) {
+func openSQLiteContext(ctx context.Context, dbPath, params string) (opened *Store, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -298,8 +298,14 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 
+	// A request's SQL logger can panic during the initial probes.
+	defer func() {
+		if opened == nil {
+			_ = db.Close()
+		}
+	}()
+
 	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 
@@ -314,12 +320,7 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 		setSQLitePoolSize(db)
 	}
 
-	s, err := newSQLiteStore(ctx, db, dbPath, filesystemPath)
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return s, nil
+	return newSQLiteStore(ctx, db, dbPath, filesystemPath)
 }
 
 // newSQLiteStore wraps an open SQLite pool. The caller closes db on error.
@@ -554,15 +555,21 @@ func OpenReadOnlyContext(ctx context.Context, dbPath string) (*Store, error) {
 // `db.Exec("SET ...")` on a pooled *sql.DB only affects whichever connection
 // happened to serve the Exec — subsequent operations on a different pooled
 // connection would run as writable.
-func openPostgresReadOnly(ctx context.Context, dbURL string) (*Store, error) {
+func openPostgresReadOnly(ctx context.Context, dbURL string) (opened *Store, err error) {
 	db, cleanup, err := openPostgresDB(dbURL, true)
 	if err != nil {
 		return nil, err
 	}
 
+	// The reader owns the pool and its registered configuration only on success.
+	defer func() {
+		if opened == nil {
+			defer cleanup()
+			_ = db.Close()
+		}
+	}()
+
 	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		cleanup()
 		return nil, fmt.Errorf("ping PostgreSQL: %w", err)
 	}
 
@@ -572,8 +579,6 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (*Store, error) {
 
 	dialect := &PostgreSQLDialect{}
 	if err := dialect.InitConn(db); err != nil {
-		_ = db.Close()
-		cleanup()
 		return nil, fmt.Errorf("init PostgreSQL connection: %w", err)
 	}
 
@@ -588,14 +593,10 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (*Store, error) {
 
 	available, err := dialect.FTSAvailable(ctx, db)
 	if err != nil {
-		_ = db.Close()
-		cleanup()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
 	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
-		_ = db.Close()
-		cleanup()
 		return nil, err
 	}
 
