@@ -307,7 +307,7 @@ jobs:
       - name: Check store imports
         run: make store-imports-check
 
-      - uses: jdx/mise-action@v5.2.6
+      - uses: jdx/mise-action@v5.6.2
         with:
           install: false
 
@@ -1090,7 +1090,7 @@ jobs:
         shell: bash
         run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed make mingw-w64-x86_64-sqlite3
 
-      - uses: jdx/mise-action@v5.2.6
+      - uses: jdx/mise-action@v5.6.2
         with:
           install: false
 
