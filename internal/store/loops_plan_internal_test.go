@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,7 +26,7 @@ func TestLoopEvidenceLookupWithStaleStatistics(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			query, args := st.loopConversationQuery(q)
 			plan := explainPlan(t, st, query, args...)
-			assert.Contains(t, plan, "SEARCH e USING INTEGER PRIMARY KEY")
+			assert.Equal(t, 1, strings.Count(plan, "SEARCH e USING INTEGER PRIMARY KEY"), plan)
 			assert.NotContains(t, plan, "SCAN e")
 		})
 	}
