@@ -1280,10 +1280,6 @@ func TestMediaSearchDocumentsEmptyScope(t *testing.T) {
 }
 
 func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
-	f := newMediaSearchFixture(t)
-	f.match(t, "audio")
-	f.document(t, f.server(false))
-	report := f.report
 	for _, test := range []struct {
 		name            string
 		recordingStatus int
@@ -1300,9 +1296,12 @@ func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f.report, f.duringSearch = report, nil
+			// A canceled request can leave its remote handler running after the API returns.
+			// Give each case its own server so that handler cannot read the next case's settings.
+			f := newMediaSearchFixture(t)
+			f.match(t, "audio")
 			server := f.server(false)
-			server.docbankAttachments = f.attachmentReader()
+			f.document(t, server)
 			f.remoteStatus, f.documentStatus = test.recordingStatus, test.documentStatus
 			f.waitForCancel = test.timeout
 			if test.name == "late store failure" {
@@ -1311,11 +1310,6 @@ func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
 					_, err := f.f.Store.DB().ExecContext(t.Context(), `ALTER TABLE beeper_media_occurrences RENAME TO unavailable_media_occurrences`)
 					assert.NoError(err)
 				}
-				t.Cleanup(func() {
-					// Cleanup runs after the test context is canceled.
-					_, err := f.f.Store.DB().ExecContext(context.WithoutCancel(t.Context()), `ALTER TABLE unavailable_media_occurrences RENAME TO beeper_media_occurrences`)
-					require.NoError(err)
-				})
 			}
 			ctx := t.Context()
 			if test.timeout {
