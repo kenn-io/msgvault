@@ -58,7 +58,7 @@ func plaudManager(src *config.PlaudSource, state *invocation) *plaud.Manager {
 func newAddPlaudCmd() *cobra.Command {
 	cmd := newAddPlaudLocalCmd()
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
+		if sourceRequestFrom(cmd) == nil {
 			checkOnly, err := cmd.Flags().GetBool(plaudCheckOwnerOnlyFlag)
 			if err != nil {
 				return fmt.Errorf("read Plaud owner-check flag: %w", err)
@@ -139,7 +139,7 @@ func runAddPlaudLocal(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := validatePlaudOwnerBeforeAuthorization(cmd.Context(), state, src.Identifier, email); err != nil {
+	if err := validatePlaudOwnerBeforeAuthorization(cmd.Context(), src.Identifier, email); err != nil {
 		return err
 	}
 	checkOnly, err := cmd.Flags().GetBool(plaudCheckOwnerOnlyFlag)
@@ -156,7 +156,7 @@ func runAddPlaudLocal(cmd *cobra.Command, args []string) error {
 	mgr := plaudManager(src, state)
 	var live string
 	if !done {
-		live, err = authorizePlaudAccount(cmd.Context(), mgr, src.Identifier, email)
+		live, err = authorizePlaudAccount(cmd.Context(), mgr.WithAuthorizationOutput(cmd.OutOrStdout()), src.Identifier, email)
 		if err != nil {
 			return fmt.Errorf("authorize Plaud: %w", err)
 		}
@@ -175,7 +175,7 @@ func runAddPlaudLocal(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+	st, cleanup, err := registrationStore(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -229,8 +229,8 @@ func registerPlaudAccount(ctx context.Context, st *store.Store, identifier, emai
 	return plaud.RegisterSource(ctx, st, identifier, email)
 }
 
-func validatePlaudOwnerBeforeAuthorization(ctx context.Context, state *invocation, identifier, email string) error {
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
+func validatePlaudOwnerBeforeAuthorization(ctx context.Context, identifier, email string) error {
+	st, cleanup, err := registrationStore(ctx)
 	if err != nil {
 		return fmt.Errorf("open archive before Plaud authorization: %w", err)
 	}

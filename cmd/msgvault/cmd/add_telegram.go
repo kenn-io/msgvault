@@ -91,8 +91,8 @@ Example:
 			if apiID <= 0 {
 				return errors.New("--api-id is required")
 			}
-			if isDaemonCLISubprocess() {
-				return addTelegramAccount(cmd, os.Getenv(clirun.EnvTelegramLogin), noDefaultIdentity, deps)
+			if sourceRequestFrom(cmd) != nil {
+				return addTelegramAccount(cmd, sourceRequestFrom(cmd).credential(clirun.EnvTelegramLogin), noDefaultIdentity, deps)
 			}
 			if err := deps.checkDaemon(cmd.Context()); err != nil {
 				return err
@@ -163,17 +163,17 @@ func addTelegramAccount(cmd *cobra.Command, payload string, noDefaultIdentity bo
 			_ = deps.logOut(cleanupCtx, creds, Version)
 		}()
 
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
+		s, cleanup, err := registrationStore(ctx)
 		if err != nil {
 			return err
 		}
 		defer cleanup()
 		identifier := telegramsync.Identifier(creds.UserID)
-		source, err := s.GetOrCreateSource(telegramsync.SourceType, identifier)
+		source, err := s.GetOrCreateSourceContext(cmd.Context(), telegramsync.SourceType, identifier)
 		if err != nil {
 			return fmt.Errorf("create Telegram source: %w", err)
 		}
-		if err := updateSourceDisplayNameForRegistration(s, source.ID, "Telegram "+login.DisplayName, state.logger); err != nil {
+		if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, "Telegram "+login.DisplayName, state.logger); err != nil {
 			return fmt.Errorf("set Telegram source name: %w", err)
 		}
 		if !noDefaultIdentity {

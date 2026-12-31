@@ -56,14 +56,14 @@ func newAddFacebookCommentsCmd() *cobra.Command {
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			profiles, err := chatsync.FacebookCommentsProfiles(args, state.cfg)
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			st, cleanup, err := registrationStore(cmd.Context())
 			if err != nil {
 				return err
 			}

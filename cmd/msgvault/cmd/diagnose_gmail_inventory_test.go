@@ -24,7 +24,7 @@ import (
 // serial: daemon subprocess marker and synthetic DefaultTransport are global.
 func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	markDaemonCLISubprocessForTest(t)
+
 	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource(sourceTypeGmail, "inventory@example.test")
 	require.NoError(err)
@@ -54,7 +54,7 @@ func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 	}, newClient: factory}
 	for _, jsonOut := range []bool{false, true} {
 		command := newDiagnoseGmailInventoryCmd(deps)
-		command.SetContext(t.Context())
+		command.SetContext(context.WithValue(t.Context(), sourceRequestKey{}, &sourceRequest{}))
 		var output bytes.Buffer
 		command.SetOut(&output)
 		command.SetErr(io.Discard)
@@ -76,7 +76,7 @@ func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 	}
 	partial = true
 	command := newDiagnoseGmailInventoryCmd(deps)
-	command.SetContext(t.Context())
+	command.SetContext(context.WithValue(t.Context(), sourceRequestKey{}, &sourceRequest{}))
 	var incomplete bytes.Buffer
 	command.SetOut(&incomplete)
 	command.SetErr(io.Discard)
@@ -89,9 +89,7 @@ func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 	assert.Equal(1, incompleteResult.LocalUnassessed)
 }
 
-// serial: the daemon subprocess marker is global.
 func TestDiagnoseGmailInventoryRejectsInvalidArguments(t *testing.T) {
-	markDaemonCLISubprocessForTest(t)
 	for _, tc := range []struct {
 		name string
 		args []string

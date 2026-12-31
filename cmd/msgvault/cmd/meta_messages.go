@@ -51,14 +51,14 @@ func newAddInboxCmd(p chatsync.InboxProvider, short, long string) *cobra.Command
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			profiles, err := p.Resolve(args, state.cfg)
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			st, cleanup, err := registrationStore(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -111,13 +111,21 @@ func newSyncInstagramInboxCmd(run func(*cobra.Command, chatsync.MetaOptions) err
 		"Archive the linked account's Instagram conversations as chats, with up to the 20 most recent messages of each. Progress resumes on the next sync. Tokens come from the daemon environment.", run)
 }
 
+func newAddFacebookInboxCmd() *cobra.Command {
+	return newAddInboxCmd(chatsync.FacebookInbox, "Register a Facebook Page inbox",
+		"Verify the Page token, then register [[facebook_messages]] profiles. With no identifier, register every profile. The Page token is read only from the named daemon environment variable.")
+}
+
+func newAddInstagramInboxCmd() *cobra.Command {
+	return newAddInboxCmd(chatsync.InstagramInbox, "Register an Instagram account inbox",
+		"Verify the Page and its linked professional account, then register [[instagram_messages]] profiles. With no identifier, register every profile. The Page token is read only from the named daemon environment variable.")
+}
+
 func init() {
 	registerMetaSourceProvider(chatsync.FacebookInbox.Name, "Archive a Facebook Page's Messenger inbox",
-		newAddInboxCmd(chatsync.FacebookInbox, "Register a Facebook Page inbox",
-			"Verify the Page token, then register [[facebook_messages]] profiles. With no identifier, register every profile. The Page token is read only from the named daemon environment variable."),
+		newAddFacebookInboxCmd(),
 		newSyncFacebookInboxCmd(nil))
 	registerMetaSourceProvider(chatsync.InstagramInbox.Name, "Archive a linked Instagram account's inbox",
-		newAddInboxCmd(chatsync.InstagramInbox, "Register an Instagram account inbox",
-			"Verify the Page and its linked professional account, then register [[instagram_messages]] profiles. With no identifier, register every profile. The Page token is read only from the named daemon environment variable."),
+		newAddInstagramInboxCmd(),
 		newSyncInstagramInboxCmd(nil))
 }

@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,7 +20,7 @@ import (
 func TestAddBeeperKeepsCustomDisplayNamesOnReregistration(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	t.Setenv(clirun.EnvBeeperToken, "synthetic-beeper-token")
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,9 +62,8 @@ func TestAddBeeperKeepsCustomDisplayNamesOnReregistration(t *testing.T) {
 	}
 	require.NoError(st.Close())
 
-	t.Cleanup(func() { noDefaultIdentityAddBeeper = false })
 	cmd := newAddBeeperCmd()
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)

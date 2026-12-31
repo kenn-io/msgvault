@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/gotd/td/tg"
@@ -64,12 +63,12 @@ func makeTelegramHandoff(t *testing.T, fake *fakeTelegram) string {
 
 func runAddTelegramWithPayload(t *testing.T, cfg *config.Config, deps addTelegramDeps, payload string, stderr io.Writer, args ...string) error {
 	t.Helper()
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	t.Setenv(clirun.EnvTelegramLogin, payload)
 	root := newTestRootCmd()
 	root.AddCommand(newAddTelegramCmdWithDeps(deps))
 	root.SetArgs(append([]string{"add-telegram"}, args...))
-	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	root.SetOut(io.Discard)
 	if stderr == nil {
 		stderr = io.Discard

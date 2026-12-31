@@ -458,7 +458,7 @@ func TestSharedSignInOfOtherProviders(t *testing.T) {
 			return f.source(sourceTypeDiscord, "113456789012345678"), f.source(sourceTypeDiscord, "223456789012345678")
 		}, func(f *signInFixture) string {
 			manager := discord.NewTokenManager(f.cfg.TokensDir())
-			require.NoError(f.t, manager.Save(discord.NewTokenRecord(bot, "archive-bot", "synthetic", "")))
+			require.NoError(f.t, manager.Save(f.t.Context(), discord.NewTokenRecord(bot, "archive-bot", "synthetic", "")))
 			return manager.TokenPath(bot)
 		}},
 	} {
@@ -497,7 +497,7 @@ func TestSignInKeptWhenAccountsCannotBeRead(t *testing.T) {
 	}
 	require.NoError(t, desktop.SaveToken(tokensDir, "synthetic"))
 	manager := discord.NewTokenManager(tokensDir)
-	require.NoError(t, manager.Save(discord.NewTokenRecord("333456789012345678", "archive-bot", "synthetic", "")))
+	require.NoError(t, manager.Save(t.Context(), discord.NewTokenRecord("333456789012345678", "archive-bot", "synthetic", "")))
 	paths = append(paths, manager.TokenPath("333456789012345678"))
 	require.NoError(t, f.store.Close())
 

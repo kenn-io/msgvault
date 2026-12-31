@@ -17,13 +17,11 @@ import (
 	"go.kenn.io/msgvault/internal/identityops"
 )
 
-var (
-	newBeeperClient            = desktop.NewClient
-	addBeeperTokenFile         string
-	noDefaultIdentityAddBeeper bool
-)
+var newBeeperClient = desktop.NewClient
 
 func newAddBeeperCmd() *cobra.Command {
+	var addBeeperTokenFile string
+	var noDefaultIdentityAddBeeper bool
 	cmd := &cobra.Command{
 		Use:   "add-beeper",
 		Short: "Add Beeper Desktop as an archive source",
@@ -57,8 +55,8 @@ Examples:
 				return errors.New("configuration is unavailable")
 			}
 			cfg := state.cfg
-			if !isDaemonCLISubprocess() {
-				token, err := readAddBeeperToken(cmd)
+			if sourceRequestFrom(cmd) == nil {
+				token, err := readAddBeeperToken(cmd, addBeeperTokenFile)
 				if err != nil {
 					return err
 				}
@@ -69,7 +67,7 @@ Examples:
 				if IsRemoteMode(state) {
 					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Remote daemon configured: it must run beside its own Beeper Desktop, which will validate the token.")
 				} else {
-					// A token check, not discovery: the daemon subprocess below
+					// A token check, not discovery: the daemon below
 					// does the real enumeration, so this stays the single
 					// cheapest authenticated request.
 					accounts, err := beeperClient(cfg, token).ListAccounts(cmd.Context())
@@ -83,9 +81,9 @@ Examples:
 				})
 			}
 
-			token := os.Getenv(clirun.EnvBeeperToken)
+			token := sourceRequestFrom(cmd).credential(clirun.EnvBeeperToken)
 			if token == "" {
-				return errors.New("missing Beeper token in daemon subprocess (set MSGVAULT_BEEPER_TOKEN)")
+				return errors.New("missing Beeper token in daemon (set MSGVAULT_BEEPER_TOKEN)")
 			}
 			accounts, err := beeperClient(cfg, token).DiscoverAccounts(cmd.Context())
 			if err != nil {
@@ -95,7 +93,7 @@ Examples:
 				return fmt.Errorf("save beeper token: %w", err)
 			}
 
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			s, cleanup, err := registrationStore(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -107,13 +105,13 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Skipping %s (filtered by [beeper] config)\n", acct.AccountID)
 					continue
 				}
-				source, err := s.GetOrCreateSource(sourceTypeBeeper, acct.AccountID)
+				source, err := s.GetOrCreateSourceContext(cmd.Context(), sourceTypeBeeper, acct.AccountID)
 				if err != nil {
 					return fmt.Errorf("create source for %s: %w", acct.AccountID, err)
 				}
 				displayName, keepName := beeperRegistrationDisplayName(source.DisplayName, acct)
 				if !keepName {
-					if err := updateSourceDisplayNameForRegistration(s, source.ID, displayName, state.logger); err != nil {
+					if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, displayName, state.logger); err != nil {
 						return fmt.Errorf("set display name for %s: %w", acct.AccountID, err)
 					}
 				}
@@ -199,7 +197,7 @@ func beeperSelfIdentity(acct wire.Account) string {
 
 // readAddBeeperToken resolves the access token: env var, then --token-file,
 // then interactive masked prompt / piped stdin.
-func readAddBeeperToken(cmd *cobra.Command) (string, error) {
+func readAddBeeperToken(cmd *cobra.Command, addBeeperTokenFile string) (string, error) {
 	if envToken := os.Getenv(clirun.EnvBeeperToken); envToken != "" {
 		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Using token from %s environment variable\n", clirun.EnvBeeperToken); err != nil {
 			return "", fmt.Errorf("write token source notice: %w", err)

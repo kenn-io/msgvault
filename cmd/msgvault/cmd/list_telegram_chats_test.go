@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -35,12 +33,11 @@ func TestListTelegramChatsPrintsOneTable(t *testing.T) {
 		}, nil
 	}
 
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	var out bytes.Buffer
 	root := newTestRootCmd()
 	root.AddCommand(newListTelegramChatsCmdWithDeps(lister))
 	root.SetArgs([]string{"list-telegram-chats"})
-	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	root.SetOut(&out)
 	root.SetErr(io.Discard)
 	require.NoError(t, root.Execute())
@@ -66,12 +63,11 @@ func TestListTelegramChatsKeepsHealthyAccountsWhenOneFails(t *testing.T) {
 		return []telegramsync.Dialog{{Key: "user11", Type: telegramsync.DialogPrivate, Title: "Ada Example"}}, nil
 	}
 
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	var out bytes.Buffer
 	root := newTestRootCmd()
 	root.AddCommand(newListTelegramChatsCmdWithDeps(lister))
 	root.SetArgs([]string{"list-telegram-chats"})
-	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	root.SilenceUsage = true
 	root.SetOut(&out)
 	root.SetErr(io.Discard)
@@ -86,11 +82,11 @@ func TestListTelegramChatsKeepsHealthyAccountsWhenOneFails(t *testing.T) {
 
 func TestListTelegramChatsWithoutAccounts(t *testing.T) {
 	cfg, _ := newAddTelegramTestConfig(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	root := newTestRootCmd()
 	root.AddCommand(newListTelegramChatsCmd())
 	root.SetArgs([]string{"list-telegram-chats"})
-	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	root.SetOut(io.Discard)
 	root.SetErr(io.Discard)
 	err := root.Execute()

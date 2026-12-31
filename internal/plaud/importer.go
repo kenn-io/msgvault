@@ -5,12 +5,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/mail"
 	"sort"
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -123,7 +123,7 @@ func RegisterSource(ctx context.Context, st *store.Store, identifier, email stri
 		if !errors.Is(err, store.ErrSourceSettingsInvalid) {
 			return nil, err
 		}
-		slog.Warn("Plaud source display name conflicts with another source selector; keeping current name",
+		logging.FromContext(ctx).Warn("Plaud source display name conflicts with another source selector; keeping current name",
 			"source_id", src.ID,
 		)
 	}

@@ -5,13 +5,11 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"sync/atomic"
@@ -114,14 +112,10 @@ func TestPlaudOwnerMismatchStopsBeforeAuthorization(t *testing.T) {
 		AccountEmail: "replacement@example.com",
 		Endpoint:     server.URL,
 	}}
-	rawSource, err := json.Marshal(cfg.Plaud[0])
-	require.NoError(err)
-	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPlaudOwnerCheckProcess$", "--", "add-plaud", "work") //nolint:gosec // Re-executes this test binary with fixed arguments.
-	child.Env = append(daemonCLIChildEnv(os.Environ(), os.Getpid(), nil),
-		"MSGVAULT_TEST_PLAUD_SOURCE="+string(rawSource), "MSGVAULT_TEST_PLAUD_HOME="+cfg.HomeDir)
-	output, err := child.CombinedOutput()
-	require.Error(err)
-	assert.Contains(string(output), "plaud source owner differs or is unconfirmed")
+	cmd := newAddPlaudCmd()
+	cmd.SetArgs([]string{"work"})
+	err := cmd.ExecuteContext(testSourceContext(withInvocation(t.Context(), state), t))
+	require.ErrorContains(err, "plaud source owner differs or is unconfirmed")
 	assert.Zero(requests.Load())
 }
 func TestPlaudOwnerPreflightAllowsUnboundSource(t *testing.T) {
@@ -139,14 +133,14 @@ func TestPlaudOwnerPreflightAllowsUnboundSource(t *testing.T) {
 		require.NoError(err)
 	}()
 
-	require.NoError(validatePlaudOwnerBeforeAuthorization(t.Context(), state, "work", "owner@example.com"))
+	require.NoError(validatePlaudOwnerBeforeAuthorization(testSourceContext(withInvocation(t.Context(), state), t), "work", "owner@example.com"))
 }
 
 func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	t.Setenv(daemonCLISubprocessEnv, "")
-	cfg := lifecycleTestConfig(t.TempDir())
+	cfg := sourceTestConfig(t)
 	var oauthRequests atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		oauthRequests.Add(1)
@@ -157,7 +151,8 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	_, err := plaud.RegisterSource(t.Context(), st, "work", "owner@example.com")
 	require.NoError(err)
-	require.NoError(st.Close())
+	require.NoError(cfg.Save())
+	adapter := &storeAPIAdapter{store: st, config: cfg}
 	owner, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	require.NoError(err)
 	t.Cleanup(func() { _ = owner.Close() })
@@ -174,21 +169,19 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 			return
 		}
 		requests <- req.Args
-		rawSource, err := json.Marshal(cfg.Plaud[0])
-		if !assert.NoError(err) {
-			return
-		}
-		child := exec.CommandContext(r.Context(), os.Args[0], "-test.run=^TestPlaudOwnerCheckProcess$", "--") //nolint:gosec // Re-executes this test binary; request arguments come from the fixture CLI.
-		child.Args = append(child.Args, req.Args...)
-		child.Env = append(daemonCLIChildEnv(os.Environ(), os.Getpid(), nil),
-			"MSGVAULT_TEST_PLAUD_SOURCE="+string(rawSource), "MSGVAULT_TEST_PLAUD_HOME="+cfg.HomeDir)
-		output, runErr := child.CombinedOutput()
 		w.Header().Set("Content-Type", "application/x-ndjson")
-		assert.NoError(json.MarshalWrite(w, api.CLIRunEvent{Type: "stderr", Data: string(output)}))
-		_, _ = fmt.Fprintln(w)
+		runErr := adapter.RunCLICommand(r.Context(), api.CLIRunRequest{Args: req.Args}, func(e api.CLIRunEvent) error {
+			if err := json.MarshalWrite(w, e); err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintln(w); err != nil {
+				return fmt.Errorf("end CLI event: %w", err)
+			}
+			return nil
+		})
 		event := api.CLIRunEvent{Type: "complete"}
 		if runErr != nil {
-			event = api.CLIRunEvent{Type: "error", Error: classifyDaemonCLIWaitErr(runErr, req.Args, nil).Error()}
+			event = api.CLIRunEvent{Type: "error", Error: runErr.Error()}
 		}
 		assert.NoError(json.MarshalWrite(w, event))
 		_, _ = fmt.Fprintln(w)
@@ -219,6 +212,7 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 
 	// An explicit check-only frontend invocation must also stop before OAuth.
 	cfg.Plaud[0].AccountEmail = "owner@example.com"
+	require.NoError(cfg.Save())
 	cmd = newAddPlaudCmd()
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	cmd.SetArgs([]string{"work", "--check-owner-only"})
@@ -232,29 +226,6 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 	assert.Equal("existing token", string(token))
 }
 
-// TestPlaudOwnerCheckProcess runs the production command in its own process so
-// the daemon-child marker does not bypass the frontend's archive-owner check.
-func TestPlaudOwnerCheckProcess(t *testing.T) {
-	rawSource := os.Getenv("MSGVAULT_TEST_PLAUD_SOURCE")
-	if rawSource == "" {
-		return
-	}
-	require := require.New(t)
-	dataDir := os.Getenv("MSGVAULT_TEST_PLAUD_HOME")
-	require.NotEmpty(dataDir)
-	cfg := lifecycleTestConfig(dataDir)
-	cfg.Plaud = []config.PlaudSource{{}}
-	require.NoError(json.Unmarshal([]byte(rawSource), &cfg.Plaud[0]))
-	args := flag.Args()
-	require.NotEmpty(args)
-	cmd := newAddPlaudCmd()
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	cmd.SetArgs(args[1:])
-	if err := cmd.Execute(); err != nil {
-		os.Exit(1)
-	}
-	os.Exit(0)
-}
 func TestPlaudScheduledMissingSourceStopsBeforeAuth(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), config.NewDefaultConfig(), invocationOptions{}))

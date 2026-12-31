@@ -225,9 +225,6 @@ func cobraCommandArgs(cmd *cobra.Command, args []string, includeRoot bool) ([]st
 		if !flag.Changed {
 			return
 		}
-		if flag.Name == addAccountGrantDecidedFlag {
-			return
-		}
 		if includeRoot && isRootPersistentFlag(cmd, flag) {
 			return
 		}

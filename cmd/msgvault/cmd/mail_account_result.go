@@ -4,7 +4,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 )
@@ -22,7 +21,7 @@ func printMailAccountResult(cmd *cobra.Command, sourceID int64, identifier strin
 	if !selected {
 		return nil
 	}
-	return json.MarshalEncode(jsontext.NewEncoder(os.Stdout), struct {
+	return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), struct {
 		SourceID   int64  `json:"source_id"`
 		Identifier string `json:"identifier"`
 	}{SourceID: sourceID, Identifier: identifier})

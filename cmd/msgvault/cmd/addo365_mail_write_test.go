@@ -24,10 +24,7 @@ import (
 func TestAddO365GraphMailWriteAuthorization(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	previousGraph, previousHeadless, previousTenant, previousIdentity := o365Graph, o365Headless, o365TenantID, noDefaultIdentityAddO365
-	t.Cleanup(func() {
-		o365Graph, o365Headless, o365TenantID, noDefaultIdentityAddO365 = previousGraph, previousHeadless, previousTenant, previousIdentity
-	})
+
 	cmd := newAddO365LocalCmd()
 	require.NoError(cmd.Flags().Parse([]string{"--graph", "--headless", "--mail-write"}))
 	dir := t.TempDir()
@@ -63,10 +60,7 @@ func TestAddO365GraphMailWriteAuthorization(t *testing.T) {
 
 func TestAddO365MailWriteRequiresGraph(t *testing.T) {
 	require := require.New(t)
-	previousGraph, previousHeadless, previousTenant, previousIdentity := o365Graph, o365Headless, o365TenantID, noDefaultIdentityAddO365
-	t.Cleanup(func() {
-		o365Graph, o365Headless, o365TenantID, noDefaultIdentityAddO365 = previousGraph, previousHeadless, previousTenant, previousIdentity
-	})
+
 	cmd := newAddO365LocalCmd()
 	require.NoError(cmd.Flags().Set("mail-write", "true"))
 	cmd.SetContext(withStoreResolverConfig(t, lifecycleTestConfig(t.TempDir())))
@@ -75,8 +69,6 @@ func TestAddO365MailWriteRequiresGraph(t *testing.T) {
 }
 
 func TestAddO365RejectsOutlookPasswordSourceBeforeConsent(t *testing.T) {
-	previousGraph, previousHeadless, previousApp := o365Graph, o365Headless, o365OAuthApp
-	t.Cleanup(func() { o365Graph, o365Headless, o365OAuthApp = previousGraph, previousHeadless, previousApp })
 	dir := t.TempDir()
 	cfg := lifecycleTestConfig(dir)
 	cfg.Microsoft.ClientID = "client"
@@ -92,7 +84,7 @@ func TestAddO365RejectsOutlookPasswordSourceBeforeConsent(t *testing.T) {
 		return nil, errors.New("unexpected authorization")
 	})})
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(ctx)
+	cmd.SetContext(testSourceContext(ctx, t))
 	require.NoError(t, cmd.Flags().Set("headless", "true"))
 	_, err = preflightAddO365Authorize(cmd, "user@example.com")
 	require.ErrorContains(t, err, "already uses password authentication")
@@ -103,8 +95,6 @@ func TestAddO365RejectsOutlookPasswordSourceBeforeConsent(t *testing.T) {
 }
 
 func TestAddO365IgnoresMergedSourceBeforeConsent(t *testing.T) {
-	previousGraph, previousHeadless, previousApp := o365Graph, o365Headless, o365OAuthApp
-	t.Cleanup(func() { o365Graph, o365Headless, o365OAuthApp = previousGraph, previousHeadless, previousApp })
 	dir := t.TempDir()
 	cfg := lifecycleTestConfig(dir)
 	cfg.Microsoft.ClientID = "client"
@@ -122,7 +112,7 @@ func TestAddO365IgnoresMergedSourceBeforeConsent(t *testing.T) {
 	consentErr := errors.New("consent reached")
 	ctx := context.WithValue(withStoreResolverConfig(t, cfg), oauth2.HTTPClient, &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) { return nil, consentErr })})
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(ctx)
+	cmd.SetContext(testSourceContext(ctx, t))
 	require.NoError(t, cmd.Flags().Set("headless", "true"))
 	_, err = preflightAddO365Authorize(cmd, "user@example.com")
 	require.ErrorIs(t, err, consentErr)
@@ -145,8 +135,6 @@ func TestAddO365IgnoresMergedSourceBeforeConsent(t *testing.T) {
 func TestAddO365ConsentUsesStoredAndExplicitApp(t *testing.T) {
 	for _, graph := range []bool{false, true} {
 		t.Run(fmt.Sprintf("graph=%t", graph), func(t *testing.T) {
-			oldGraph, oldHeadless, oldApp := o365Graph, o365Headless, o365OAuthApp
-			t.Cleanup(func() { o365Graph, o365Headless, o365OAuthApp = oldGraph, oldHeadless, oldApp })
 			dir := t.TempDir()
 			cfg := lifecycleTestConfig(dir)
 			cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"orgb": {ClientID: "client-b"}, "other": {ClientID: "client-c"}}
@@ -171,7 +159,7 @@ func TestAddO365ConsentUsesStoredAndExplicitApp(t *testing.T) {
 				return nil, requestErr
 			})})
 			cmd := newAddO365LocalCmd()
-			cmd.SetContext(ctx)
+			cmd.SetContext(testSourceContext(ctx, t))
 			require.NoError(t, cmd.Flags().Set("headless", "true"))
 			if graph {
 				require.NoError(t, cmd.Flags().Set("graph", "true"))
@@ -188,10 +176,6 @@ func TestAddO365ConsentUsesStoredAndExplicitApp(t *testing.T) {
 	}
 }
 func TestAddO365PreflightUndeterminedIMAPBinding(t *testing.T) {
-	previousGraph, previousHeadless, previousTenant, previousApp := o365Graph, o365Headless, o365TenantID, o365OAuthApp
-	t.Cleanup(func() {
-		o365Graph, o365Headless, o365TenantID, o365OAuthApp = previousGraph, previousHeadless, previousTenant, previousApp
-	})
 	dir := t.TempDir()
 	cfg := lifecycleTestConfig(dir)
 	cfg.Microsoft.ClientID = "default"
@@ -208,7 +192,7 @@ func TestAddO365PreflightUndeterminedIMAPBinding(t *testing.T) {
 		return nil, requestErr
 	})})
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(ctx)
+	cmd.SetContext(testSourceContext(ctx, t))
 	require.NoError(t, cmd.Flags().Set("headless", "true"))
 	_, err = preflightAddO365Authorize(cmd, "owner@example.test")
 	require.ErrorContains(t, err, "does not report the IMAP authentication method")
@@ -232,8 +216,6 @@ func TestAddO365PreflightUndeterminedIMAPBinding(t *testing.T) {
 func TestAddO365RejectsAmbiguousSourcesBeforeConsent(t *testing.T) {
 	for _, graph := range []bool{false, true} {
 		t.Run(fmt.Sprintf("graph=%t", graph), func(t *testing.T) {
-			oldGraph, oldHeadless, oldApp := o365Graph, o365Headless, o365OAuthApp
-			t.Cleanup(func() { o365Graph, o365Headless, o365OAuthApp = oldGraph, oldHeadless, oldApp })
 			dir := t.TempDir()
 			cfg := lifecycleTestConfig(dir)
 			cfg.Microsoft.ClientID = "client"
@@ -256,7 +238,7 @@ func TestAddO365RejectsAmbiguousSourcesBeforeConsent(t *testing.T) {
 				return nil, errors.New("unexpected authorization")
 			})})
 			cmd := newAddO365LocalCmd()
-			cmd.SetContext(ctx)
+			cmd.SetContext(testSourceContext(ctx, t))
 			require.NoError(t, cmd.Flags().Set("headless", "true"))
 			if graph {
 				require.NoError(t, cmd.Flags().Set("graph", "true"))
@@ -273,10 +255,6 @@ func TestAddO365RejectsAmbiguousSourcesBeforeConsent(t *testing.T) {
 func TestAddO365ReauthorizesSelectedSource(t *testing.T) {
 	for _, graph := range []bool{false, true} {
 		t.Run(fmt.Sprintf("graph=%t", graph), func(t *testing.T) {
-			oldGraph, oldHeadless, oldApp, oldIdentity := o365Graph, o365Headless, o365OAuthApp, noDefaultIdentityAddO365
-			t.Cleanup(func() {
-				o365Graph, o365Headless, o365OAuthApp, noDefaultIdentityAddO365 = oldGraph, oldHeadless, oldApp, oldIdentity
-			})
 			dir := t.TempDir()
 			cfg := lifecycleTestConfig(dir)
 			cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"first": {ClientID: "client-a"}, "second": {ClientID: "client-b"}, "new": {ClientID: "client-new"}}
@@ -308,7 +286,7 @@ func TestAddO365ReauthorizesSelectedSource(t *testing.T) {
 				return nil, consentErr
 			})})
 			cmd := newAddO365LocalCmd()
-			cmd.SetContext(ctx)
+			cmd.SetContext(testSourceContext(ctx, t))
 			require.NoError(t, cmd.Flags().Set("headless", "true"))
 			if graph {
 				require.NoError(t, cmd.Flags().Set("graph", "true"))

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,9 +58,15 @@ func TestInlineCommandsFindConfiguredExecutable(t *testing.T) {
 			_, err := st.GetOrCreateSource(sourceTypeInline, account)
 			require.NoError(t, err)
 			adapter := &storeAPIAdapter{store: st, config: cfg, logger: testDiscardLogger()}
-			for _, args := range [][]string{{"sync-inline", "--probe"}, {"sync-inline"}, {"backfill-inline-media"}} {
+			for _, args := range [][]string{{"add-inline", "--transport=cli", "--cli-path=" + tt.path}, {"sync-inline", "--probe"}, {"sync-inline"}, {"backfill-inline-media"}} {
 				var events chatSyncEvents
 				require.NoError(t, adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args, Cwd: dir}, events.emit), events.stderr.String())
+				if args[0] == "add-inline" {
+					saved, err := savedRequestConfig(cfg)
+					require.NoError(t, err)
+					require.Len(t, saved.Inline.Accounts, 1)
+					assert.Equal(t, tt.path, saved.Inline.Accounts[0].CLIPath)
+				}
 				err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args, Cwd: t.TempDir()}, nil)
 				assert.Equal(t, tt.anyDirectory, err == nil, "from another directory: %v", err)
 			}
@@ -80,7 +85,7 @@ func TestAddInlineContinuesWhenDisplayNameConflictsWithSelector(t *testing.T) {
 		t.Run(selectorKind, func(t *testing.T) {
 			assertions := assert.New(t)
 			requires := require.New(t)
-			t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 			cfg := config.NewDefaultConfig()
 			cfg.HomeDir = t.TempDir()
 			cfg.Data.DataDir = cfg.HomeDir
@@ -100,7 +105,7 @@ func TestAddInlineContinuesWhenDisplayNameConflictsWithSelector(t *testing.T) {
 
 			for range 2 {
 				cmd := newAddInlineCmd()
-				cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+				cmd.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 				var output bytes.Buffer
 				cmd.SetOut(&output)
 				cmd.SetErr(&output)

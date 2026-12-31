@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,7 +17,7 @@ import (
 func TestAddSlackContinuesWhenDisplayNameConflictsWithAlias(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	t.Setenv("MSGVAULT_SLACK_TOKEN", "xoxp-synthetic-token")
 
 	cfg := config.NewDefaultConfig()
@@ -46,7 +44,7 @@ func TestAddSlackContinuesWhenDisplayNameConflictsWithAlias(t *testing.T) {
 		return slack.NewClientWithCredentials(server.URL, credentials)
 	})
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	cmd.SetContext(ctx)
+	cmd.SetContext(testSourceContext(ctx, t))
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)

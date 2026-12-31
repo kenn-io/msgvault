@@ -2524,9 +2524,6 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 				})
 			}
 		}
-		if req.GrantDecided {
-			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
-		}
 		return run(ctx, args, a.cliChildEnv(req), req.Cwd, emitSubprocess)
 	}
 	if len(req.Args) > 0 && req.Args[0] == "repack-attachments" {
