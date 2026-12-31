@@ -31,6 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fc-cache -f
 
 # Install freeze (arch-aware)
+# renovate: datasource=github-releases depName=charmbracelet/freeze extractVersion=^v(?<version>.+)$
 RUN FREEZE_VERSION="0.2.2" && \
     DPKG_ARCH="$(dpkg --print-architecture)" && \
     case "${DPKG_ARCH}" in \
