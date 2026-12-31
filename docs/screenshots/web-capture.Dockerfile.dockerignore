@@ -6,6 +6,8 @@
 .gocache
 .gopath
 .mcp.json
+**/.env
+**/.env.*
 docs/.venv
 docs/.vercel
 docs/site
@@ -19,5 +21,6 @@ docs/.zensical-build.*
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
-node_modules
+**/node_modules
 dist
+web/dist

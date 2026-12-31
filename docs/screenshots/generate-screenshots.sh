@@ -68,6 +68,15 @@ wait_until() {
     done
 }
 
+# --- Bring the demo schema and search index current, then build the analytics cache ---
+echo "==> Building analytics cache..."
+(
+    trap "msgvault --local daemon stop >/dev/null" EXIT
+    msgvault --local database init >/dev/null
+    msgvault --local fts rebuild >/dev/null
+    msgvault --local cache build --full-rebuild
+)
+
 # --- Start tmux session ---
 # Set terminal options before creating the session so the pane inherits them
 tmux -f /dev/null set-option -g default-terminal "tmux-256color" \; \

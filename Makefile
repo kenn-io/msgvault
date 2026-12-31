@@ -115,7 +115,7 @@ export GOLANGCI_LINT_CACHE
 # serialize one another while duplicate runners in one worktree can wait.
 GOLANGCI_LINT_TMP ?= $(GOLANGCI_LINT_CACHE)/tmp
 
-.PHONY: build build-release homebrew install clean test test-unsharded test-shards test-v test-pg test-pg-shipped test-pg-shipped-unsharded test-pg-packages test-pg-both store-imports-check pg-shipped-only-check require-test-db fmt lint-tools custom-gcl lint lint-ci lint-ci-golangci vuln-tools vulncheck tidy openapi api-generate openapi-check api-check web-install web-generate web-check web-test web-browser-install web-test-browser web-e2e web-build web-embed web-assets-check smoke-web-release shootout run-shootout install-hooks bench vcard-registry-check vcard-registry-update docs-install docs-build docs-serve docs-check docs-fixture-test docs-fixture-check docs-fixture-smoke docs-web-screenshots docs-screenshots docs-assets-branch docs-generated-assets-branch help
+.PHONY: build build-release homebrew install clean test test-unsharded test-shards test-v test-pg test-pg-shipped test-pg-shipped-unsharded test-pg-packages test-pg-both store-imports-check pg-shipped-only-check require-test-db fmt lint-tools custom-gcl lint lint-ci lint-ci-golangci vuln-tools vulncheck tidy openapi api-generate openapi-check api-check web-install web-generate web-check web-test web-browser-install web-test-browser web-e2e web-build web-embed web-assets-check smoke-web-release shootout run-shootout install-hooks bench vcard-registry-check vcard-registry-update docs-install docs-build docs-serve docs-check docs-fixture-test docs-fixture-check docs-fixture-smoke docs-web-capture-binary docs-web-screenshots docs-screenshots docs-screenshots-images docs-assets-branch docs-generated-assets-branch help
 
 .PHONY: agent-guide agent-guide-check
 
@@ -553,19 +553,25 @@ docs-fixture-smoke:
 	bash docs/fixtures/hydrate-fixture.sh --output-dir "$$fixture_tmp/fixture"; \
 	bash docs/fixtures/run-smoke.sh "$$fixture_tmp/fixture"
 
+# Build the binary the Web UI captures run. The screenshots tag lets it read a
+# fixed time from the environment. Shipped builds leave the tag out and always
+# use the real clock.
+docs-web-capture-binary: web-embed
+	CGO_ENABLED=1 go build -buildvcs=false -tags "fts5 sqlite_vec screenshots" -trimpath -o "$(DOCS_WEB_CAPTURE_BINARY)" ./cmd/msgvault
+
 # Generate docs screenshots from the isolated real-daemon fixture pipeline.
 docs-web-screenshots:
 	bash docs/screenshots/generate-web-fixture-screenshots.sh
 
-# Regenerate docs screenshots. With DOCS_SCREENSHOTS_OUTPUT set, build the
-# complete docs-generated-assets tree into $(DOCS_SCREENSHOTS_OUTPUT)/assets
-# using only Docker on the host.
+# Regenerate the complete docs-generated-assets tree in docs/assets/generated
+# using only Docker on the host. With DOCS_SCREENSHOTS_OUTPUT set, also copy it
+# into $(DOCS_SCREENSHOTS_OUTPUT)/assets.
 docs-screenshots:
-ifdef DOCS_SCREENSHOTS_OUTPUT
-	bash docs/screenshots/build-generated-assets.sh "$(DOCS_SCREENSHOTS_OUTPUT)"
-else
-	bash docs/screenshots/generate-all.sh
-endif
+	bash docs/screenshots/build-generated-assets.sh $(if $(DOCS_SCREENSHOTS_OUTPUT),"$(DOCS_SCREENSHOTS_OUTPUT)")
+
+# Build the docs-screenshots/msgvault-* images without rendering them.
+docs-screenshots-images:
+	bash docs/screenshots/build-images.sh
 
 # Publish curated static docs assets to local asset branch
 docs-assets-branch:
@@ -626,6 +632,7 @@ help:
 	@echo "  docs-serve     - Build and serve the complete site locally"
 	@echo "  docs-check     - Run docs validation"
 	@echo "  docs-screenshots - Regenerate docs screenshots"
+	@echo "  docs-screenshots-images - Build the images that render docs screenshots"
 	@echo "  docs-assets-branch - Publish static docs assets branch"
 	@echo "  docs-generated-assets-branch - Publish generated docs assets branch"
 	@echo ""

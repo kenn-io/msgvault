@@ -6,7 +6,7 @@ repo_root="$(cd "$script_dir/../.." && pwd -P)"
 fixture_lock="$repo_root/docs/fixtures/fixture.lock.json"
 output_dir="${MSGVAULT_DOCS_SCREENSHOT_OUTPUT_DIR:-$repo_root/docs/assets/generated/web}"
 
-for command in bun go gzip python3; do
+for command in bun gzip python3; do
   command -v "$command" >/dev/null || { printf 'required command unavailable: %s\n' "$command" >&2; exit 1; }
 done
 [[ -f "$fixture_lock" ]] || { printf 'fixture lock is missing: %s\n' "$fixture_lock" >&2; exit 1; }
@@ -54,11 +54,11 @@ auto_build_cache = false
 enabled = false
 EOF
 
-(cd "$repo_root" && make web-embed >/dev/null)
-binary="$scratch/msgvault"
-# The screenshots tag lets this binary read a fixed time from the environment.
-# Shipped builds leave the tag out and always use the real clock.
-CGO_ENABLED=1 go build -buildvcs=false -tags "fts5 sqlite_vec screenshots" -trimpath -o "$binary" "$repo_root/cmd/msgvault"
+binary="${MSGVAULT_DOCS_CAPTURE_BINARY:-}"
+if [[ -z "$binary" ]]; then
+  binary="$scratch/msgvault"
+  make -C "$repo_root" docs-web-capture-binary DOCS_WEB_CAPTURE_BINARY="$binary" >/dev/null
+fi
 plain_mbox="$scratch/enron-web-fixture.mbox"
 gzip -dc "$fixture_dir/enron-web-fixture.mbox.gz" > "$plain_mbox"
 owner_identifier="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["fixture"]["owner_identifier"])' "$fixture_dir/manifest.json")"

@@ -154,8 +154,12 @@ diagrams. `docs-generated-assets` holds everything a script produces: the TUI
 and CLI SVGs, the concept images, and the Web UI captures under `web/`.
 
 `make docs-screenshots DOCS_SCREENSHOTS_OUTPUT=DIR` builds the complete
-`docs-generated-assets` tree with only Bash, Git, and Docker on the host; the
-automated screenshot runner uses this entry point. Its Web UI step imports the
+`docs-generated-assets` tree with only Bash and Docker on the host; the
+automated screenshot runner uses this entry point. It first builds one image
+each for the TUI, the concept images, and the Web UI
+(`make docs-screenshots-images`), then renders each image without a network
+connection. Each image writes its files to `/output`, so anything a capture
+needs must be in its image. The Web UI step imports the
 pinned fixture into a temporary archive, builds and starts its own daemon, and
 captures Messages and People at 1920 × 1080 with Playwright's Linux Chromium.
 `make docs-web-screenshots` runs that step alone with the host toolchain; set

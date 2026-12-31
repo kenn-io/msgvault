@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Build every file on the docs-generated-assets branch into OUTPUT_DIR/assets.
-# The host needs only Bash, Git and Docker, so automated screenshot runners can
-# call this through `make docs-screenshots` with DOCS_SCREENSHOTS_OUTPUT set.
+# Build every file on the docs-generated-assets branch into docs/assets/generated
+# and, when OUTPUT_DIR is given, OUTPUT_DIR/assets. The host needs only Bash and
+# Docker, so automated screenshot runners can call this through
+# `make docs-screenshots` with DOCS_SCREENSHOTS_OUTPUT set.
 set -euo pipefail
 
-output="${1:?usage: build-generated-assets.sh OUTPUT_DIR}"
+output="${1:-}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 docs_root="$(cd "$script_dir/.." && pwd)"
 generated="$docs_root/assets/generated"
@@ -16,62 +17,41 @@ case "$(docker info --format '{{.SecurityOptions}}')" in
 *name=rootless*) container_user=0:0 ;;
 esac
 
-rm -rf "$generated"
-bash "$script_dir/generate-all.sh"
+bash "$script_dir/build-images.sh"
 
-echo "==> Rendering concept diagrams..."
-docker build -t msgvault-diagrams "$docs_root/diagrams"
-docker run --rm --user "$container_user" -e HOME=/tmp \
-    -e TZ=UTC -e LC_ALL=C.UTF-8 \
-    -e CHROME=/usr/bin/chromium -e CHROME_ARGS=--no-sandbox \
-    -v "$docs_root:/docs" -w /docs/diagrams \
-    msgvault-diagrams bash build.sh
-
-echo "==> Capturing Web UI screenshots..."
-# The capture builds the web client and daemon, which rewrites generated
-# sources. Run it on a copy of the source files so the checkout stays as it
-# was, and so host-platform web/node_modules never reaches the container.
-repo_root="$(cd "$docs_root/.." && pwd)"
-# Use the Playwright image whose Chromium matches the pinned test package.
-playwright_version="$(sed -n 's/.*"@playwright\/test": *"\([0-9][^"]*\)".*/\1/p' "$repo_root/web/package.json")"
-[[ -n "$playwright_version" ]] || { echo "cannot read @playwright/test version from web/package.json" >&2; exit 1; }
-# Build before creating the capture directory, which sits in this build context.
-docker build -t msgvault-web-capture --build-arg PLAYWRIGHT_VERSION="$playwright_version" \
-    -f "$script_dir/web-capture.Dockerfile" "$script_dir"
-# Keep the mounted directories inside the checkout, like the other Docker
-# steps. A runner's Docker daemon may not see the runner's private /tmp, and
-# then mounts an empty directory instead.
-capture_root="$(mktemp -d "$script_dir/web-capture.XXXXXX")"
-trap 'rm -rf "$capture_root"' EXIT
-web_source="$capture_root/source"
-capture_output="$capture_root/output"
-mkdir "$web_source" "$capture_output"
-git -C "$repo_root" ls-files -z --cached --others --exclude-standard |
-    while IFS= read -r -d '' path; do
-        # Skip tracked files deleted from the working tree.
-        if [[ -e "$repo_root/$path" || -L "$repo_root/$path" ]]; then
-            printf '%s\0' "$path"
-        fi
-    done |
-    (cd "$repo_root" && tar --null -T - -cf -) | tar -xf - -C "$web_source"
-docker run --rm --user "$container_user" -e HOME=/tmp \
-    -e TZ=UTC -e LC_ALL=C.UTF-8 \
-    -e GOPATH=/tmp/go -e GOCACHE=/tmp/go-build -e BUN_INSTALL_CACHE_DIR=/tmp/bun-cache \
-    -e MSGVAULT_DOCS_SCREENSHOT_OUTPUT_DIR=/capture \
-    -v "$web_source:/src" -v "$capture_output:/capture" -w /src \
-    msgvault-web-capture bash docs/screenshots/generate-web-fixture-screenshots.sh
-# The publisher pushes these files to a public branch. Copy only regular PNG
-# files, so a link the container left behind cannot pull in a host file.
-mkdir -p "$generated/web"
-for capture in "$capture_output"/*; do
-    if [[ -L "$capture" || ! -f "$capture" ]] ||
-        [[ "$(head -c 8 "$capture" | od -An -tx1 | tr -d ' \n')" != 89504e470d0a1a0a ]]; then
-        printf 'Web UI capture is not a regular PNG file: %s\n' "${capture##*/}" >&2
-        exit 1
-    fi
-    cp "$capture" "$generated/web/"
+# Keep the mounted directory inside the checkout. A runner's Docker daemon may
+# not see the runner's private /tmp, and then mounts an empty directory instead.
+rendered="$(mktemp -d "$script_dir/rendered.XXXXXX")"
+trap 'rm -rf "$rendered"' EXIT
+for image in tui diagrams web; do
+    echo "==> Rendering $image..."
+    # No network: every input is in the image, so the result cannot depend on
+    # what a server returns. The TUI's update check would otherwise put a release
+    # banner in every image.
+    docker run --rm --network none --user "$container_user" \
+        -v "$rendered:/output" "docs-screenshots/msgvault-$image"
 done
 
-mkdir -p "$output/assets"
-cp -R "$generated/." "$output/assets/"
-echo "Wrote $(find "$output/assets" -type f | wc -l) files to $output/assets"
+# The publisher pushes these files to a public branch. Accept only regular
+# files, so a link a container left behind cannot pull in a host file.
+unexpected="$(find "$rendered" ! -type d ! -type f)"
+if [[ -n "$unexpected" ]]; then
+    printf 'Rendered output is not a regular file: %s\n' "$unexpected" >&2
+    exit 1
+fi
+
+while IFS= read -r -d '' image; do
+    if [[ "$(head -c 8 "$image" | od -An -tx1 | tr -d ' \n')" != 89504e470d0a1a0a ]]; then
+        printf 'Rendered output is not a PNG file: %s\n' "$image" >&2
+        exit 1
+    fi
+done < <(find "$rendered" -type f -name '*.png' -print0)
+
+rm -rf "$generated"
+mkdir -p "$generated"
+cp -R "$rendered/." "$generated/"
+if [[ -n "$output" ]]; then
+    mkdir -p "$output/assets"
+    cp -R "$rendered/." "$output/assets/"
+    echo "Wrote $(find "$output/assets" -type f | wc -l) files to $output/assets"
+fi

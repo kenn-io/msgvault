@@ -10,6 +10,7 @@
 # Requirements: Google Chrome (or Chromium) and ImageMagick (`magick`).
 # Usage:        ./build.sh            # build all diagrams
 #               CHROME=/path ./build.sh
+#               OUT=/path ./build.sh  # write the PNGs somewhere else
 #               CHROME_ARGS=--no-sandbox ./build.sh  # extra Chrome flags
 #
 set -euo pipefail
@@ -28,7 +29,7 @@ fi
 [ -n "$CHROME" ] || { echo "set CHROME to your Chrome/Chromium binary"; exit 1; }
 command -v magick >/dev/null 2>&1 || { echo "ImageMagick (magick) is required"; exit 1; }
 
-OUT="../assets/generated/concepts"
+OUT="${OUT:-../assets/generated/concepts}"
 mkdir -p "$OUT"
 
 tmpdir="$(mktemp -d)"
