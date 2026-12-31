@@ -976,7 +976,7 @@ func TestLoopConversationPagingReadsHeadsOnce(t *testing.T) {
 			Stmt string `json:"stmt"`
 		}
 		require.NoError(json.Unmarshal([]byte(line), &record))
-		if strings.Contains(record.Stmt, "GROUP BY m.conversation_id, c.source_id, src.source_type, c.conversation_type") {
+		if strings.Contains(record.Stmt, "GROUP BY m.conversation_id, m.source_id, m.source_type, m.conversation_type") {
 			aggregates++
 		}
 		if strings.Contains(record.Stmt, "ROW_NUMBER() OVER (PARTITION BY m.conversation_id") {
