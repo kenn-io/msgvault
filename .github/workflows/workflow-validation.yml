@@ -20,6 +20,10 @@ jobs:
       - uses: jdx/mise-action@v5.2.6
         with:
           install: false
+      - name: Check mise lockfiles
+        run: |
+          mise lock --check
+          mise -C docs/screenshots lock --check
       - name: Lint workflows
         run: mise run lint-actions
 

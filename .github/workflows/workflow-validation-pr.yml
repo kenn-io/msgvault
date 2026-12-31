@@ -6,6 +6,7 @@ on:
       - ".github/workflows/**"
       - "mise.toml"
       - "mise.lock"
+      - "docs/screenshots/mise.*"
 
 permissions:
   contents: read
