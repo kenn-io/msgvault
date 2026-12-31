@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: jdx/mise-action@v5.2.6
+      - uses: jdx/mise-action@v5.6.2
         with:
           install: false
       - name: Check mise lockfiles
