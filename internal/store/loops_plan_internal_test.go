@@ -5,7 +5,31 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestLoopEvidenceLookupWithStaleStatistics(t *testing.T) {
+	st := openTestStore(t)
+	st.db.SetMaxOpenConns(1)
+	_, err := st.db.ExecContext(t.Context(), `ANALYZE;
+		DELETE FROM sqlite_stat1 WHERE tbl = 'loop_message_evidence';
+		INSERT INTO sqlite_stat1(tbl, idx, stat) VALUES('loop_message_evidence', NULL, '1');
+		ANALYZE sqlite_schema`)
+	require.NoError(t, err)
+
+	for name, q := range map[string]LoopQuery{
+		"all":       {EvidenceVersion: 1},
+		"person":    {PersonID: 1, EvidenceVersion: 1},
+		"unchecked": {UncheckedEmailOnly: true, EvidenceVersion: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			query, args := st.loopConversationQuery(q)
+			plan := explainPlan(t, st, query, args...)
+			assert.Contains(t, plan, "SEARCH e USING INTEGER PRIMARY KEY")
+			assert.NotContains(t, plan, "SCAN e")
+		})
+	}
+}
 
 func TestLoopLookupPlans(t *testing.T) {
 	st := openTestStore(t)

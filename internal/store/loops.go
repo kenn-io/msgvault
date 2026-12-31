@@ -198,13 +198,22 @@ func (s *Store) loopConversationHeads(ctx context.Context, q LoopQuery) ([]LoopC
 }
 
 func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
-	args := []any{q.EvidenceVersion}
+	var args []any
+	var facts, evidenceJoin string
+	if s.IsPostgreSQL() {
+		facts = "e.facts"
+		evidenceJoin = " LEFT JOIN loop_message_evidence e ON e.message_id = m.id AND e.rule_version = ?"
+		args = append(args, q.EvidenceVersion)
+	} else {
+		// With stale statistics, SQLite can scan the entire joined table for each message.
+		facts = "(SELECT e.facts FROM loop_message_evidence e WHERE e.message_id = m.id AND e.rule_version = " + strconv.Itoa(q.EvidenceVersion) + ")"
+	}
+	unchecked := "COUNT(" + facts + ") < COUNT(*)"
 	query := `SELECT m.conversation_id, c.source_id, src.source_type, c.conversation_type,
-			c.conversation_type = 'email_thread' AND COUNT(e.facts) < COUNT(*)
+			c.conversation_type = 'email_thread' AND ` + unchecked + `
 		FROM messages m
 		JOIN conversations c ON c.id = m.conversation_id
-		JOIN sources src ON src.id = m.source_id
-		LEFT JOIN loop_message_evidence e ON e.message_id = m.id AND e.rule_version = ?
+		JOIN sources src ON src.id = m.source_id` + evidenceJoin + `
 		WHERE c.conversation_type IN ('email_thread', 'direct_chat')
 			AND (m.list_id IS NULL OR m.list_id = '') AND ` + s.loopLiveMessageSQL()
 
@@ -223,16 +232,16 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		args = append(args, q.PersonID)
 	}
 	query += ` GROUP BY m.conversation_id, c.source_id, src.source_type, c.conversation_type`
-	query += ` HAVING c.conversation_type = 'direct_chat' OR COUNT(e.facts) < COUNT(*)`
+	query += ` HAVING c.conversation_type = 'direct_chat' OR ` + unchecked
 	if q.UncheckedEmailOnly {
 		return query, args
 	}
 	// Keep the entire group for activity ordering, including replies that don't ask.
-	candidate := `e.facts ->> 'unreadable' OR (e.facts ->> 'asks' AND NOT e.facts ->> 'automated')`
+	candidate := `%[1]s ->> 'unreadable' OR (%[1]s ->> 'asks' AND NOT %[1]s ->> 'automated')`
 	if s.IsPostgreSQL() {
-		candidate = `e.facts::jsonb ->> 'unreadable' = 'true' OR (e.facts::jsonb ->> 'asks' = 'true' AND e.facts::jsonb ->> 'automated' = 'false')`
+		candidate = `%[1]s::jsonb ->> 'unreadable' = 'true' OR (%[1]s::jsonb ->> 'asks' = 'true' AND %[1]s::jsonb ->> 'automated' = 'false')`
 	}
-	query += ` OR MAX(CASE WHEN ` + candidate + ` THEN 1 ELSE 0 END) = 1`
+	query += ` OR MAX(CASE WHEN ` + fmt.Sprintf(candidate, facts) + ` THEN 1 ELSE 0 END) = 1`
 	return query, args
 }
 
