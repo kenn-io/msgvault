@@ -256,7 +256,9 @@ func (s *Server) startLoopEvidence(st loops.Store, personID int64) {
 func (s *Server) fillLoopEvidence(st loops.Store, personID int64) {
 	for {
 		ctx, cancel := context.WithTimeout(s.importContext, 2*time.Minute)
-		err := loops.Warm(ctx, &gatedLoopEvidence{Store: st, gate: s.operationGate, background: true}, personID)
+		evidence := &gatedLoopEvidence{Store: st, gate: s.operationGate, background: true}
+		err := loops.Warm(ctx, evidence, personID)
+		evidence.endTurn()
 		if err != nil && ctx.Err() == nil && !errors.Is(err, errMutationGateBusy) {
 			s.logger.Error("fill loop evidence", "error", err)
 		}
@@ -378,11 +380,17 @@ func loopCounterparty(p store.LoopParticipant) LoopCounterparty {
 // evidence writes and chat membership refreshes).
 const optionalGateWait = 50 * time.Millisecond
 
+// loopEvidenceTurn is how long a background fill keeps the operation gate.
+// Background email repair also holds it for one second at a time. A fill that
+// gave the gate back after every write would wait that long for each message.
+const loopEvidenceTurn = time.Second
+
 // gatedLoopEvidence lets a list read the archive without holding the operation
 // gate for the whole scan. Evidence is a rebuildable cache, so each write takes
 // the gate briefly. Once the gate is busy, as during a sync or import, or when
 // readOnly is set, the request keeps reading saved evidence but saves no more,
-// and missed reports whether any message lacked saved evidence.
+// and missed reports whether any message lacked saved evidence. A background
+// fill keeps the gate for a turn instead, and must call endTurn when it stops.
 type gatedLoopEvidence struct {
 	loops.Store
 
@@ -390,6 +398,9 @@ type gatedLoopEvidence struct {
 	readOnly   bool
 	background bool
 	missed     bool
+
+	release  func()
+	turnEnds time.Time
 }
 
 // begin takes the gate for one write, or marks the request read-only.
@@ -401,7 +412,14 @@ func (g *gatedLoopEvidence) begin(ctx context.Context) (func(), bool) {
 		return func() {}, true
 	}
 	if g.background {
-		return g.gate.BeginWorkContext(ctx)
+		if g.release == nil {
+			release, ok := g.gate.BeginWorkContext(ctx)
+			if !ok {
+				return nil, false
+			}
+			g.release, g.turnEnds = release, time.Now().Add(loopEvidenceTurn)
+		}
+		return g.endTurnIfDue, true
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, optionalGateWait)
 	defer cancel()
@@ -410,6 +428,22 @@ func (g *gatedLoopEvidence) begin(ctx context.Context) (func(), bool) {
 		g.readOnly = true
 	}
 	return release, ok
+}
+
+// endTurnIfDue gives the gate back once the turn is over, a request waits for
+// it, or the daemon stops.
+func (g *gatedLoopEvidence) endTurnIfDue() {
+	gate, ok := g.gate.(LabeledOperationGate)
+	if !time.Now().Before(g.turnEnds) || ok && (gate.HasRequestWaiters() || gate.Draining()) {
+		g.endTurn()
+	}
+}
+
+func (g *gatedLoopEvidence) endTurn() {
+	if g.release != nil {
+		g.release()
+		g.release = nil
+	}
 }
 
 func (g *gatedLoopEvidence) LoopMessageEvidenceContext(ctx context.Context, id int64, version int) (store.LoopMessageEvidence, string, bool, error) {
