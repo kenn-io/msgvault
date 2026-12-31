@@ -89,6 +89,13 @@ func rawMIMEMessageID(rawMIME []byte) string {
 	return msgID
 }
 
+// firstCopy is the first email with a Message-ID that this run met. The hash is
+// zero if the run validated that email without fetching it.
+type firstCopy struct {
+	hash            [32]byte
+	sourceMessageID string
+}
+
 func normalizeRFC822MessageID(value string) string {
 	value = strings.TrimSpace(value)
 	if strings.HasPrefix(value, "<") && strings.HasSuffix(value, ">") {
@@ -227,16 +234,21 @@ func (c *Client) applyFetchResults(
 			results[idx].Err = nil
 			continue
 		}
+		sharedMessageID := ""
 		if !forced && c.seenRFC822IDs != nil && rfc822MessageID != "" {
+			copyHash := sha256.Sum256(rawMIME)
+			first, seen := c.seenRFC822IDs[rfc822MessageID]
+			if !seen || first.hash == ([32]byte{}) {
+				c.seenRFC822IDs[rfc822MessageID] = firstCopy{hash: copyHash, sourceMessageID: msgID}
+			}
 			if forceFullRaw || mailbox == c.allMailFolder || repeated {
-				// This copy must reach sync for raw-byte identity proof. Record
-				// its Message-ID first so ordinary copies in the following batch
-				// can still become dedup stubs.
-				c.seenRFC822IDs[rfc822MessageID] = true
+				// This copy must reach sync for raw-byte identity proof. Its
+				// Message-ID is recorded so ordinary copies in the following
+				// batch can still become dedup stubs.
 				if c.isSentPlacementMailboxLocked(mailbox) {
 					c.seenTrustedRFC822IDs[rfc822MessageID] = true
 				}
-			} else if c.seenRFC822IDs[rfc822MessageID] {
+			} else if seen {
 				// A duplicate copy in Sent placement still gets its full
 				// raw — once per identity per run — because that copy may
 				// be the one that must refresh a stale archived snapshot;
@@ -248,16 +260,27 @@ func (c *Client) applyFetchResults(
 				// preserved.
 				if !c.isSentPlacementMailboxLocked(mailbox) ||
 					c.seenTrustedRFC822IDs[rfc822MessageID] {
-					results[idx].Message = &gmailapi.RawMessage{ID: msgID}
-					results[idx].Err = nil
-					continue
-				}
-				c.seenTrustedRFC822IDs[rfc822MessageID] = true
-			} else {
-				c.seenRFC822IDs[rfc822MessageID] = true
-				if c.isSentPlacementMailboxLocked(mailbox) {
+					folders, known := c.repeatedIDs[rfc822MessageID]
+					legacySpelling := known && folders == nil // the archive cannot be searched for this ID
+					if first.hash == copyHash {
+						if c.copyOf == nil {
+							c.copyOf = make(map[string]string)
+						}
+						c.copyOf[msgID] = first.sourceMessageID
+					}
+					if first.hash == copyHash || legacySpelling {
+						results[idx].Message = &gmailapi.RawMessage{ID: msgID}
+						results[idx].Err = nil
+						continue
+					}
+					// The sender chooses the Message-ID, so this can be a
+					// different email. Sync compares it with the archive.
+					sharedMessageID = rfc822MessageID
+				} else {
 					c.seenTrustedRFC822IDs[rfc822MessageID] = true
 				}
+			} else if c.isSentPlacementMailboxLocked(mailbox) {
+				c.seenTrustedRFC822IDs[rfc822MessageID] = true
 			}
 		}
 
@@ -268,12 +291,13 @@ func (c *Client) applyFetchResults(
 		labels := c.labelsForMessage(mailbox, rfc822MessageID)
 
 		results[idx].Message = &gmailapi.RawMessage{
-			ID:           msgID,
-			ThreadID:     msgID,
-			LabelIDs:     labels,
-			InternalDate: msgBuf.InternalDate.UnixMilli(),
-			SizeEstimate: msgBuf.RFC822Size,
-			Raw:          rawMIME,
+			ID:              msgID,
+			ThreadID:        msgID,
+			LabelIDs:        labels,
+			InternalDate:    msgBuf.InternalDate.UnixMilli(),
+			SizeEstimate:    msgBuf.RFC822Size,
+			Raw:             rawMIME,
+			SharedMessageID: sharedMessageID,
 		}
 		results[idx].Err = nil
 	}
@@ -974,7 +998,9 @@ func (c *Client) SeedValidatedMessageDedup(
 	if seedDedup &&
 		c.seenRFC822IDs != nil &&
 		rfc822MessageID != "" {
-		c.seenRFC822IDs[rfc822MessageID] = true
+		if _, seen := c.seenRFC822IDs[rfc822MessageID]; !seen {
+			c.seenRFC822IDs[rfc822MessageID] = firstCopy{}
+		}
 	}
 	return nil
 }

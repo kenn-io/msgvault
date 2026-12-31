@@ -156,7 +156,7 @@ type Client struct {
 	trustedOutgoingMailboxes    map[string]bool      // explicit user-configured outgoing mailboxes
 	configuredSentMailboxes     map[string]bool      // explicit per-source Sent-folder configuration (never cleared)
 	msgIDToLabels               map[string][]string  // RFC822 Message-ID → mailbox memberships
-	seenRFC822IDs               map[string]bool      // dedup overlapping mailbox copies
+	seenRFC822IDs               map[string]firstCopy // dedup overlapping mailbox copies
 	seenTrustedRFC822IDs        map[string]bool      // identities already carried by a trusted full raw this run
 	preferredRawSourceIDs       map[[32]byte]string  // raw digest → canonical \All source ID
 	sourceMessageAliases        map[string]string    // mailbox UID source ID → durable canonical source ID
@@ -200,6 +200,8 @@ type Client struct {
 	completedFolders      map[string]bool
 	observedMailboxDeltas []MailboxDelta
 	observedMemberships   []MembershipObservation
+	copyOf                map[string]string // source ID of a skipped copy → source ID of the first one with its bytes
+	archivedCopies        map[string]int64  // source ID of a copy → internal ID of the archived message it matches
 	qresyncEnabled        bool
 	qresyncCaptureMu      sync.Mutex
 	qresyncCapture        *protocolDeltaCapture
@@ -1360,6 +1362,8 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 	c.activeSourceAliases = nil
 	c.observedMailboxDeltas = nil
 	c.observedMemberships = nil
+	c.copyOf = nil
+	c.archivedCopies = nil
 
 	var allMailboxes, listMailboxes []string
 	var isGmailAllMail bool
@@ -1529,7 +1533,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 		if labelMapComplete {
 			// A complete membership map lets the first raw result carry every
 			// mailbox label before overlapping copies become dedup stubs.
-			c.seenRFC822IDs = make(map[string]bool)
+			c.seenRFC822IDs = make(map[string]firstCopy)
 			c.seenTrustedRFC822IDs = make(map[string]bool)
 		}
 	}

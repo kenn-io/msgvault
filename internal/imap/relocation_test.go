@@ -146,7 +146,7 @@ func TestRelocationRawFetchRejectsEpochChangeAndBypassesDedup(t *testing.T) {
 				selectedUIDValidity:  epoch,
 				observedFolderStates: map[string]FolderState{"Sent": {UIDValidity: 88, KnownUIDs: []uint32{1}}},
 				relocationTargets:    map[string]gmail.MessageRelocationTarget{"Sent|1": {InternalID: 12, SourceID: 3, SourceMessageID: "Drafts|1", RFC822MessageID: "same@example.test", NewSourceMessageID: "Sent|1"}},
-				seenRFC822IDs:        map[string]bool{"same@example.test": true},
+				seenRFC822IDs:        map[string]firstCopy{"same@example.test": {}},
 				activeSourceAliases:  map[string]string{"Sent|1": "Drafts|1"},
 			}
 			raw := []byte("Message-ID: <same@example.test>\r\n\r\nfinalword\r\n")
