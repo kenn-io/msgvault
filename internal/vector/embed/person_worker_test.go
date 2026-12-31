@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
@@ -565,7 +566,7 @@ func TestPersonWorkerFailureOperationUsesFinalCounters(t *testing.T) {
 	worker := NewPersonWorker(PersonWorkerDeps{
 		Store:   newPersonWorkerSource(personDocument(1, "rev-reject", "Synthetic Reject")),
 		Backend: newPersonWorkerBackend(), Client: &poisonPersonWorkerClient{},
-		BatchSize: 1, Gate: allowSemanticPersonGate(), Recorder: recorder,
+		BatchSize: 1, Gate: allowSemanticPersonGate(), Recorder: operationlog.New(recorder),
 	})
 
 	result, err := worker.RunOnce(t.Context(), 8, operations.PassScope{
@@ -593,7 +594,7 @@ func TestPersonWorkerFailureOperationRecordsMixedOutcomeAsPartial(t *testing.T) 
 			personDocument(2, "rev-reject", "Synthetic Reject"),
 		),
 		Backend: newPersonWorkerBackend(), Client: &poisonPersonWorkerClient{},
-		BatchSize: 2, Gate: allowSemanticPersonGate(), Recorder: recorder,
+		BatchSize: 2, Gate: allowSemanticPersonGate(), Recorder: operationlog.New(recorder),
 	})
 
 	result, err := worker.RunOnce(t.Context(), 8, operations.PassScope{
@@ -611,7 +612,7 @@ func TestPersonWorkerFailureOperationRecordsMixedOutcomeAsPartial(t *testing.T) 
 
 func personOperationRuns(t *testing.T, recorder *store.Store) []operations.Run {
 	t.Helper()
-	snapshot, err := recorder.ListRuns(t.Context(), operations.Query{
+	snapshot, err := operationlog.New(recorder).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindPersonEmbedding}, Limit: 100,
 	})
 	require.NoError(t, err)
@@ -1119,7 +1120,7 @@ func TestGenerationWorkerPersonPassOwnershipRecordsOnlyExecutedScans(t *testing.
 	}}
 	persons := NewPersonWorker(PersonWorkerDeps{
 		Store: source, Backend: backend, Client: &personWorkerClient{}, BatchSize: 8,
-		Gate: allowSemanticPersonGate(), Recorder: recorder,
+		Gate: allowSemanticPersonGate(), Recorder: operationlog.New(recorder),
 	})
 	worker := NewGenerationWorker(messages, persons)
 	started := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)

@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embeddingstatus"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -354,9 +355,11 @@ func runVisualOperation(
 	scope operations.PassScope,
 	execute func(context.Context) (visual.WorkerResult, error),
 ) (runErr error) {
-	pass, terminal, err := beginCommandOperationPass(
-		ctx, vf.Archive, operations.KindVisualEmbedding, scope,
-	)
+	var recorder operations.Recorder
+	if vf.Archive != nil {
+		recorder = operationlog.New(vf.Archive)
+	}
+	pass, terminal, err := beginCommandOperationPass(ctx, recorder, operations.KindVisualEmbedding, scope)
 	if err != nil {
 		return err
 	}

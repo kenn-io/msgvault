@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -58,7 +59,7 @@ func TestNativeOperationRecoveryRunsBeforeDaemonServices(t *testing.T) {
 		{operations.KindVisualEmbedding, "visual_embedding_runs"},
 	}
 	for index, ledger := range ledgers {
-		_, err := st.BeginOperationInvocation(t.Context(), operations.InvocationSpec{
+		_, err := operationlog.New(st).Begin(t.Context(), operations.InvocationSpec{
 			Kind: ledger.kind, Key: "startup:" + strconv.Itoa(index),
 			Trigger: operations.TriggerScheduled, StartedAt: time.Now().UTC(),
 		})

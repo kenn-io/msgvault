@@ -1,4 +1,4 @@
-package store_test
+package operationlog_test
 
 import (
 	"slices"
@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -33,9 +34,9 @@ func TestOperationHistorySnapshotReadsAllKindsInExactOrderAndDateBounds(t *testi
 	wantKeys := seedAllOperationHistoryKindsAt(t, st, startedAt.Add(time.Second), "bounded")
 	newKeys := seedAllOperationHistoryKindsAt(t, st, startedAt.Add(2*time.Second), "new")
 
-	snapshot, err := st.ListRuns(t.Context(), operations.Query{Limit: 100})
+	snapshot, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{Limit: 100})
 	require.NoError(err)
-	assert.Equal(allOperationHistoryKinds, st.Kinds())
+	assert.Equal(allOperationHistoryKinds, operationlog.New(st).Kinds())
 	assert.Equal(allOperationHistoryKinds, snapshot.AvailableKinds)
 	assert.Empty(snapshot.UnavailableKinds)
 	assert.Equal(append(append(newKeys, wantKeys...), oldKeys...), operationRunKeys(t, snapshot.Runs),
@@ -45,14 +46,14 @@ func TestOperationHistorySnapshotReadsAllKindsInExactOrderAndDateBounds(t *testi
 
 	startedFrom := startedAt.Add(500 * time.Millisecond)
 	startedBefore := startedAt.Add(1500 * time.Millisecond)
-	bounded, err := st.ListRuns(t.Context(), operations.Query{
+	bounded, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		StartedFrom: &startedFrom, StartedBefore: &startedBefore, Limit: 100,
 	})
 	require.NoError(err)
 	assert.Equal(wantKeys, operationRunKeys(t, bounded.Runs),
 		"sub-second half-open bounds agree across all adapter timestamp representations")
 
-	limited, err := st.ListRuns(t.Context(), operations.Query{Limit: 3})
+	limited, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{Limit: 3})
 	require.NoError(err)
 	assert.Len(limited.Runs, 4, "mixed history returns at most limit plus one")
 }
@@ -94,12 +95,12 @@ func TestOperationMillisecondHistoryDateBounds(t *testing.T) {
 			} {
 				t.Run(bound.name, func(t *testing.T) {
 					instant := startedAt.Add(bound.offset)
-					from, err := st.ListRuns(t.Context(), operations.Query{
+					from, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 						Kinds: []operations.Kind{kind}, StartedFrom: &instant, Limit: 10,
 					})
 					require.NoError(t, err)
 					assert.Equal(t, bound.wantFrom, operationRunKeys(t, from.Runs))
-					before, err := st.ListRuns(t.Context(), operations.Query{
+					before, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 						Kinds: []operations.Kind{kind}, StartedBefore: &instant, Limit: 10,
 					})
 					require.NoError(t, err)
@@ -120,7 +121,7 @@ func TestOperationAdapterPersonEnrichmentStartsAtFirstClaimAndKeepsOriginalOrder
 		state:       "queued",
 	})
 
-	beforeClaim, err := st.ListRuns(t.Context(), operations.Query{
+	beforeClaim, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindPersonEnrichment}, Limit: 10,
 	})
 	require.NoError(err)
@@ -130,7 +131,7 @@ func TestOperationAdapterPersonEnrichmentStartsAtFirstClaimAndKeepsOriginalOrder
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE person_enrichment_runs SET started_at = ? WHERE id = ?`), originalStart, queuedID)
 	require.NoError(err)
-	claimed, err := st.ListRuns(t.Context(), operations.Query{
+	claimed, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindPersonEnrichment}, Limit: 10,
 	})
 	require.NoError(err)
@@ -141,7 +142,7 @@ func TestOperationAdapterPersonEnrichmentStartsAtFirstClaimAndKeepsOriginalOrder
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE person_enrichment_runs SET state = 'running' WHERE id = ?`), queuedID)
 	require.NoError(err)
-	recovered, err := st.ListRuns(t.Context(), operations.Query{
+	recovered, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindPersonEnrichment}, Limit: 10,
 	})
 	require.NoError(err)
@@ -162,7 +163,7 @@ func TestOperationAdapterFailureRollsBackToSavepointAndReturnsPartialSnapshot(t 
 		`ALTER TABLE person_sweep_runs RENAME TO person_sweep_runs_unavailable`)
 	require.NoError(err)
 
-	snapshot, err := st.ListRuns(t.Context(), operations.Query{Limit: 100})
+	snapshot, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{Limit: 100})
 	require.NoError(err)
 	assert.Equal([]operations.Kind{operations.KindPersonSweep}, snapshot.UnavailableKinds)
 	wantAvailable := slices.DeleteFunc(slices.Clone(allOperationHistoryKinds), func(kind operations.Kind) bool {
@@ -185,7 +186,7 @@ func TestOperationAdapterValidationFailureReturnsPartialSnapshot(t *testing.T) {
 	_, err := st.DB().ExecContext(t.Context(), `UPDATE sync_runs SET status = 'corrupt'`)
 	require.NoError(err)
 
-	snapshot, err := st.ListRuns(t.Context(), operations.Query{Limit: 100})
+	snapshot, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{Limit: 100})
 	require.NoError(err)
 	assert.Equal([]operations.Kind{operations.KindSourceSync}, snapshot.UnavailableKinds)
 	wantAvailable := slices.DeleteFunc(slices.Clone(allOperationHistoryKinds), func(kind operations.Kind) bool {
@@ -203,15 +204,15 @@ func TestOperationAdapterDispatchesListGetAndStatusForAllKinds(t *testing.T) {
 	startedAt := time.Date(2026, 8, 29, 11, 30, 0, 0, time.UTC)
 	seedAllOperationHistoryKinds(t, st, startedAt)
 
-	snapshot, err := st.ListRuns(t.Context(), operations.Query{Limit: 100})
+	snapshot, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{Limit: 100})
 	require.NoError(err)
 	require.Len(snapshot.Runs, len(allOperationHistoryKinds))
 	for _, listed := range snapshot.Runs {
-		detail, detailErr := st.GetRun(t.Context(), listed.ID)
+		detail, detailErr := operationlog.New(st).GetRun(t.Context(), listed.ID)
 		require.NoError(detailErr, listed.ID.Kind())
 		assert.Equal(listed, detail)
 
-		status, statusErr := st.LaneStatus(t.Context(), listed.ID.Kind())
+		status, statusErr := operationlog.New(st).LaneStatus(t.Context(), listed.ID.Kind())
 		require.NoError(statusErr, listed.ID.Kind())
 		assert.Equal(listed.ID.Kind(), status.Kind)
 		require.NotNil(status.Latest)
@@ -239,7 +240,7 @@ func TestOperationAdapterStatusReturnsActiveLatestAndLatestSuccessfulRoles(t *te
 		"failed", 1, 0, 1, string(operations.PublicErrorInvocationInternal))
 	running := beginOperationHistoryInvocation(t, st, operations.KindMessageEmbedding, "status:running", base.Add(2*time.Hour))
 
-	status, err := st.LaneStatus(t.Context(), operations.KindMessageEmbedding)
+	status, err := operationlog.New(st).LaneStatus(t.Context(), operations.KindMessageEmbedding)
 	require.NoError(err)
 	require.NotNil(status.Active)
 	require.NotNil(status.Latest)
@@ -258,7 +259,7 @@ func TestOperationMembershipRevisionTracksMembershipButNotCounterCheckpoints(t *
 
 	id := beginOperationHistoryInvocation(t, st, operations.KindMessageEmbedding, "revision:invocation", startedAt)
 	assert.Equal(int64(1), operationMembershipRevision(t, st), "visible insert advances revision")
-	require.NoError(st.CheckpointOperationInvocation(t.Context(), id,
+	require.NoError(operationlog.New(st).Checkpoint(t.Context(), id,
 		operations.InvocationCounters{Attempted: 1}))
 	assert.Equal(int64(1), operationMembershipRevision(t, st), "counter checkpoints do not change membership")
 
@@ -348,7 +349,7 @@ func beginOperationHistoryInvocation(
 	t *testing.T, st *store.Store, kind operations.Kind, key string, startedAt time.Time,
 ) operations.StableID {
 	t.Helper()
-	result, err := st.BeginOperationInvocation(t.Context(), operations.InvocationSpec{
+	result, err := operationlog.New(st).Begin(t.Context(), operations.InvocationSpec{
 		Kind: kind, Key: key, Trigger: operations.TriggerManual, StartedAt: startedAt,
 	})
 	require.NoError(t, err)
