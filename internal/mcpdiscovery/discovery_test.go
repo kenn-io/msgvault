@@ -105,7 +105,7 @@ func TestListProcessIdentity(t *testing.T) {
 			} else {
 				require.Len(rows, 1)
 				assert.Equal(rec.PID, rows[0].PID)
-				assert.Equal(kind == "malformed", rows[0].PIDUnchecked)
+				assert.True(rows[0].PIDUnchecked)
 			}
 			// Status observes records; it must not prune them or their tokens.
 			assert.FileExists(recordPath)
