@@ -16,36 +16,28 @@ const (
 	tuesdayScan = "Message-ID: <scan@example.test>\r\nDate: Tue, 08 Dec 2026 09:00:00 +0000\r\nFrom: scanner@example.test\r\nTo: user@example.com\r\nSubject: Scan\r\n\r\nContract of Tuesday\r\n"
 )
 
-// archivedIMAPMail returns the original of every archived email by its folder
-// and UID, and which archived email each saved folder entry belongs to.
-func archivedIMAPMail(t *testing.T, st *store.Store) (originals, locations map[string]string) {
+// originalsByLocation returns the original email for each location and message ID
+// that query selects.
+func originalsByLocation(t *testing.T, st *store.Store, query string) map[string]string {
 	t.Helper()
-	originals, locations = map[string]string{}, map[string]string{}
-	for _, query := range []struct {
-		sql string
-		to  map[string]string
-	}{
-		{`SELECT source_message_id, id FROM messages`, originals},
-		{`SELECT mailbox || '|' || uid, message_id FROM imap_message_memberships`, locations},
-	} {
-		rows, err := st.DB().QueryContext(t.Context(), query.sql)
-		require.NoError(t, err)
-		ids := map[string]int64{}
-		for rows.Next() {
-			var key string
-			var id int64
-			require.NoError(t, rows.Scan(&key, &id))
-			ids[key] = id
-		}
-		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
-		for key, id := range ids {
-			raw, err := st.GetMessageRawContext(t.Context(), id)
-			require.NoError(t, err)
-			query.to[key] = string(raw)
-		}
+	rows, err := st.DB().QueryContext(t.Context(), query)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	ids := map[string]int64{}
+	for rows.Next() {
+		var location string
+		var id int64
+		require.NoError(t, rows.Scan(&location, &id))
+		ids[location] = id
 	}
-	return originals, locations
+	require.NoError(t, rows.Err())
+	originals := map[string]string{}
+	for location, id := range ids {
+		raw, err := st.GetMessageRawContext(t.Context(), id)
+		require.NoError(t, err)
+		originals[location] = string(raw)
+	}
+	return originals
 }
 
 func TestScheduledIMAPSyncEmailsSharingMessageID(t *testing.T) {
@@ -111,8 +103,8 @@ func TestScheduledIMAPSyncEmailsSharingMessageID(t *testing.T) {
 			sync()
 			sync()
 
-			originals, locations := archivedIMAPMail(t, st)
-			assert.Equal(t, tc.want, originals)
+			assert.Equal(t, tc.want, originalsByLocation(t, st, `SELECT source_message_id, id FROM messages`))
+			locations := originalsByLocation(t, st, `SELECT mailbox || '|' || uid, message_id FROM imap_message_memberships`)
 			for folder := range tc.want {
 				if folder == "INBOX|1" && tc.expungeFirst {
 					assert.NotContains(t, locations, folder)
