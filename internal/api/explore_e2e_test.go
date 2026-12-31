@@ -1573,13 +1573,14 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 		return page(fmt.Sprintf(`{"query":"Older","search_mode":"full_text","limit":%d,"cursor":%q}`, limit, cursor))
 	}
 
-	mock := f.srv.store.(*mockStore)
+	mock, ok := f.srv.store.(*mockStore)
+	require.True(t, ok)
 	matches := mock.messages
 	mock.messages = []APIMessage{}
 	mock.total = 0
 	check(searchPage(4, ""), 0)
 
-	mock.messages = append(matches, APIMessage{ID: chatID}, APIMessage{ID: backdated})
+	mock.messages = []APIMessage{{ID: 1}, {ID: 3}, {ID: 4}, {ID: chatID}, {ID: backdated}}
 	mock.total = 5
 	check(searchPage(2, ""), 2, 4, 1) // The chat doesn't count toward the limit.
 

@@ -3,7 +3,7 @@ package analytics
 import (
 	"cmp"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"slices"
 
 	"go.kenn.io/msgvault/internal/query"
