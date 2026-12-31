@@ -207,9 +207,8 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		// With stale statistics, SQLite can scan the entire joined table for each message.
 		facts = "(SELECT e.facts FROM loop_message_evidence e WHERE e.message_id = m.id AND e.rule_version = ?)"
 	}
-	const unchecked = "COUNT(m.facts) < COUNT(*)"
 	query := `SELECT m.conversation_id, m.source_id, m.source_type, m.conversation_type,
-			m.conversation_type = 'email_thread' AND ` + unchecked + `
+			m.conversation_type = 'email_thread' AND COUNT(m.facts) < COUNT(*)
 		FROM (
 		SELECT m.conversation_id, c.source_id, src.source_type, c.conversation_type, m.sent_at, ` + facts + ` AS facts
 		FROM messages m
@@ -237,7 +236,7 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		query += ` LIMIT -1`
 	}
 	query += `) m GROUP BY m.conversation_id, m.source_id, m.source_type, m.conversation_type`
-	query += ` HAVING m.conversation_type = 'direct_chat' OR ` + unchecked
+	query += ` HAVING m.conversation_type = 'direct_chat' OR COUNT(m.facts) < COUNT(*)`
 	if q.UncheckedEmailOnly {
 		return query, args
 	}
