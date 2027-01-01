@@ -251,55 +251,27 @@ func looksLikeEmailToken(token string) bool {
 	return dot > 0 && dot < len(domain)-1 && !strings.HasSuffix(domain, ".")
 }
 
-var (
-	isoDatePattern    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}`)
-	spacedDashPattern = regexp.MustCompile(`\s+-\s+`)
-)
+var spacedDashPattern = regexp.MustCompile(`\s+-\s+`)
 
-// stripISODates blanks valid YYYY-MM-DD calendar dates (1900..2100) that are
-// not adjacent to ASCII letters/digits and do not continue a numeric phone
-// prefix (such as "+44 20 2026-01-23"), so date ranges like
-// "2026-05-01 - 2026-05-02" or "2026-05-01 - 12:30" are never misclassified as
-// phone numbers.
-func stripISODates(s string) string {
-	matches := isoDatePattern.FindAllStringIndex(s, -1)
-	if len(matches) == 0 {
-		return s
-	}
-	out := []byte(s)
-	isWord := func(b byte) bool {
-		return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
-	}
-	for _, m := range matches {
-		if (m[0] > 0 && isWord(s[m[0]-1])) || (m[1] < len(s) && isWord(s[m[1]])) {
-			continue
-		}
-		// Skip if preceded (ignoring spaces) by digits or ')' (e.g. "+44 20 2026-01-23").
-		prevIdx := m[0] - 1
-		for prevIdx >= 0 && out[prevIdx] == ' ' {
-			prevIdx--
-		}
-		if prevIdx >= 0 && ((out[prevIdx] >= '0' && out[prevIdx] <= '9') || out[prevIdx] == ')' || out[prevIdx] == '+') {
-			continue
-		}
-		parsed, err := time.Parse(time.DateOnly, s[m[0]:m[1]])
-		if err != nil || parsed.Year() < 1900 || parsed.Year() > 2100 {
-			continue
-		}
-		for i := m[0]; i < m[1]; i++ {
-			out[i] = ' '
-		}
-	}
-	return string(out)
+func isPhoneDashRune(r rune) bool {
+	return r == '-' || r == '\u2212' || unicode.Is(unicode.Dash, r)
 }
 
-func foldAndScrubPhones(s string) string {
-	return stripISODates(strings.Map(func(r rune) rune {
-		if r == '-' || r == '\u2212' || unicode.Is(unicode.Dash, r) {
+func foldPhoneDashes(s string) string {
+	return strings.Map(func(r rune) rune {
+		if isPhoneDashRune(r) {
 			return '-'
 		}
 		return r
-	}, s))
+	}, s)
+}
+
+func looksLikeISODate(value string) bool {
+	if len(value) != len(time.DateOnly) || value[4] != '-' || value[7] != '-' {
+		return false
+	}
+	parsed, err := time.Parse(time.DateOnly, value)
+	return err == nil && parsed.Year() >= 1900 && parsed.Year() <= 2100
 }
 
 // ExtractEmbeddedPhones finds phone numbers contained in a display name after
@@ -309,12 +281,15 @@ func ExtractEmbeddedPhones(raw string) []string {
 	if nfkc == "" {
 		return nil
 	}
-	normalized := foldAndScrubPhones(nfkc)
 
 	seen := make(map[string]struct{})
 	var found []string
 	add := func(candidate string) bool {
-		phone, err := textimport.NormalizePhone(strings.TrimSpace(candidate))
+		trimmed := strings.TrimSpace(candidate)
+		if looksLikeISODate(trimmed) {
+			return false
+		}
+		phone, err := textimport.NormalizePhone(trimmed)
 		if err != nil {
 			return false
 		}
@@ -325,75 +300,131 @@ func ExtractEmbeddedPhones(raw string) []string {
 		return true
 	}
 
+	whole := foldPhoneDashes(nfkc)
 	for _, prefix := range []string{"tel:", "sms:"} {
-		if len(normalized) >= len(prefix) && strings.EqualFold(normalized[:len(prefix)], prefix) {
-			add(normalized[len(prefix):])
+		if len(whole) >= len(prefix) && strings.EqualFold(whole[:len(prefix)], prefix) {
+			add(whole[len(prefix):])
 		}
 	}
-	add(normalized)
+	add(whole)
 
-	scanSpans := func(text string) {
-		for i := 0; i < len(text); {
-			r, size := utf8.DecodeRuneInString(text[i:])
-			if !isPhoneSpanRune(r) {
-				i += size
+	for i := 0; i < len(nfkc); {
+		r, size := utf8.DecodeRuneInString(nfkc[i:])
+		if !isPhoneSpanRune(r) {
+			i += size
+			continue
+		}
+		start := i
+		for i < len(nfkc) {
+			next, nextSize := utf8.DecodeRuneInString(nfkc[i:])
+			if !isPhoneSpanRune(next) {
+				break
+			}
+			i += nextSize
+		}
+		rawSpan := nfkc[start:i]
+		trimmedRaw := trimPhoneSpan(rawSpan)
+		if trimmedRaw == "" {
+			continue
+		}
+		spanStart := start + strings.Index(rawSpan, trimmedRaw)
+		spanEnd := spanStart + len(trimmedRaw)
+		if spanStart > 0 {
+			if prev, _ := utf8.DecodeLastRuneInString(nfkc[:spanStart]); unicode.IsLetter(prev) {
 				continue
 			}
-			start := i
-			for i < len(text) {
-				next, nextSize := utf8.DecodeRuneInString(text[i:])
-				if !isPhoneSpanRune(next) {
+		}
+		if spanEnd < len(nfkc) {
+			if next, _ := utf8.DecodeRuneInString(nfkc[spanEnd:]); unicode.IsLetter(next) {
+				continue
+			}
+		}
+
+		trimmed := foldPhoneDashes(trimmedRaw)
+		if looksLikeISODate(trimmed) {
+			continue
+		}
+		segments := spacedDashPattern.Split(trimmed, -1)
+		hasSpacedDate := false
+		if len(segments) > 1 {
+			for _, seg := range segments {
+				if looksLikeISODate(trimPhoneSpan(seg)) {
+					hasSpacedDate = true
 					break
 				}
-				i += nextSize
-			}
-			span := text[start:i]
-			trimmed := trimPhoneSpan(span)
-			if trimmed == "" {
-				continue
-			}
-			spanStart := start + strings.Index(span, trimmed)
-			spanEnd := spanStart + len(trimmed)
-			if spanStart > 0 {
-				if prev, _ := utf8.DecodeLastRuneInString(text[:spanStart]); unicode.IsLetter(prev) {
-					continue
-				}
-			}
-			if spanEnd < len(text) {
-				if next, _ := utf8.DecodeRuneInString(text[spanEnd:]); unicode.IsLetter(next) {
-					continue
-				}
-			}
-			if add(trimmed) {
-				continue
-			}
-			// Multiple numbers can appear inside one span separated by spaces,
-			// spaced dashes, or chained dashes (e.g. "202-555-0100 - 202-555-0101"
-			// or "202—555—0100—202—555—0101").
-			for _, segment := range spacedDashPattern.Split(trimmed, -1) {
-				seg := trimPhoneSpan(segment)
-				if seg == "" || add(seg) {
-					continue
-				}
-				for field := range strings.FieldsSeq(seg) {
-					f := trimPhoneSpan(field)
-					if f == "" || add(f) {
-						continue
-					}
-					extractChainedDashPhones(f, add)
-				}
 			}
 		}
-	}
-	scanSpans(normalized)
-	if strings.ContainsAny(nfkc, "\u2014\u2015") {
-		for part := range strings.FieldsFuncSeq(nfkc, func(r rune) bool {
-			return r == '\u2014' || r == '\u2015'
-		}) {
-			scanSpans(foldAndScrubPhones(part))
+		if !hasSpacedDate && add(trimmed) {
+			continue
+		}
+
+		// When a multi-number span uses en-dash, em-dash, or horizontal bar as
+		// a separator (e.g. "2025550100–202-555-0101" or
+		// "+44 20 7946 0958–+44 20 7946 0959"), split on those dashes first.
+		if strings.ContainsAny(trimmedRaw, "\u2013\u2014\u2015") {
+			var dashPhones []string
+			allMatched := true
+			for part := range strings.FieldsFuncSeq(trimmedRaw, func(r rune) bool {
+				return r == '\u2013' || r == '\u2014' || r == '\u2015'
+			}) {
+				p := trimPhoneSpan(foldPhoneDashes(part))
+				if p == "" || looksLikeISODate(p) {
+					continue
+				}
+				if _, err := textimport.NormalizePhone(p); err == nil {
+					dashPhones = append(dashPhones, p)
+					continue
+				}
+				allMatched = false
+				break
+			}
+			if allMatched {
+				for _, p := range dashPhones {
+					add(p)
+				}
+				continue
+			}
+		}
+
+		for _, segment := range segments {
+			extractPhonesFromSegment(trimPhoneSpan(segment), add)
 		}
 	}
 	return found
+}
+
+func extractPhonesFromSegment(seg string, add func(string) bool) {
+	if seg == "" || looksLikeISODate(seg) || add(seg) {
+		return
+	}
+	// Group contiguous non-ISO-date whitespace fields so inputs like
+	// "+44 20 7946 0958 2026-05-01" resolve "+44 20 7946 0958" intact.
+	var run []string
+	flush := func() {
+		if len(run) == 0 {
+			return
+		}
+		joined := trimPhoneSpan(strings.Join(run, " "))
+		run = run[:0]
+		if joined == "" || looksLikeISODate(joined) || add(joined) {
+			return
+		}
+		for _, field := range strings.Fields(joined) {
+			f := trimPhoneSpan(field)
+			if f == "" || looksLikeISODate(f) || add(f) {
+				continue
+			}
+			extractChainedDashPhones(f, add)
+		}
+	}
+	for field := range strings.FieldsSeq(seg) {
+		if looksLikeISODate(trimPhoneSpan(field)) {
+			flush()
+			continue
+		}
+		run = append(run, field)
+	}
+	flush()
 }
 
 func extractChainedDashPhones(field string, add func(string) bool) {
@@ -402,9 +433,17 @@ func extractChainedDashPhones(field string, add func(string) bool) {
 		return
 	}
 	for idx := 0; idx < len(parts); {
-		widths := []int{3, 2, 1}
+		if idx+3 <= len(parts) && looksLikeISODate(parts[idx]+"-"+parts[idx+1]+"-"+parts[idx+2]) {
+			idx += 3
+			continue
+		}
+		if single := trimPhoneSpan(parts[idx]); single != "" && add(single) {
+			idx++
+			continue
+		}
+		widths := []int{3, 2}
 		if strings.HasPrefix(parts[idx], "+") || len(parts[idx]) <= 2 {
-			widths = []int{4, 3, 2, 1}
+			widths = []int{4, 3, 2}
 		}
 		matched := false
 		for _, width := range widths {
@@ -425,12 +464,12 @@ func extractChainedDashPhones(field string, add func(string) bool) {
 
 func trimPhoneSpan(span string) string {
 	return strings.TrimFunc(span, func(r rune) bool {
-		return unicode.IsSpace(r) || r == '-' || r == '.' || r == '(' || r == ')'
+		return unicode.IsSpace(r) || isPhoneDashRune(r) || r == '.' || r == '(' || r == ')'
 	})
 }
 
 func isPhoneSpanRune(r rune) bool {
-	return (r >= '0' && r <= '9') || r == '+' || r == '-' || r == '.' ||
+	return (r >= '0' && r <= '9') || r == '+' || isPhoneDashRune(r) || r == '.' ||
 		r == '(' || r == ')' || unicode.IsSpace(r)
 }
 
