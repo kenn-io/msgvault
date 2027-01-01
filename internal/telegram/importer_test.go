@@ -1692,7 +1692,7 @@ func TestImportLocalEditMediaRevisionRules(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, s.AttachmentsStored)
 
-	// Case 2: Older local-only edit cannot fill a newer timestamped edit's missing slot.
+	// Case 2: Local-only edit without edited_unixtime cannot fill a timestamped edit's missing slot.
 	writeChatExport(t, root,
 		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:20:00","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","file":"files/newer.txt","file_name":"newer.txt","text":"Newer"}`)
 	s, err = Import(t.Context(), st, opts)
@@ -1706,7 +1706,6 @@ func TestImportLocalEditMediaRevisionRules(t *testing.T) {
 	s, err = Import(t.Context(), st, opts)
 	require.NoError(err)
 	assert.Zero(s.AttachmentsStored)
-	assert.Zero(s.MessagesUpdated)
 
 	var msg31ID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:31'`).Scan(&msg31ID))

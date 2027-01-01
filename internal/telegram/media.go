@@ -53,8 +53,8 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 		}
 	}
 	isNewerEdit := m.newerThan(priorRaw)
-	incomingET := m.effectiveEditTime()
-	priorET := prior.effectiveEditTime()
+	incomingET := editTime(m.EditedUnixtime)
+	priorET := editTime(prior.EditedUnixtime)
 	sameLocalEdit := m.Edited != "" && m.Edited == prior.Edited && (incomingET == 0 || priorET == 0 || incomingET == priorET)
 	var writes []store.AttachmentWrite
 	for _, slot := range []struct{ key, path string }{{"photo", m.Photo}, {"file", m.File}, {"thumbnail", m.Thumbnail}, {"contact_vcard", m.ContactVCard}} {

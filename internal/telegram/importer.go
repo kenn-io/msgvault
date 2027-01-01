@@ -514,14 +514,16 @@ func parseReactionTime(rec ExportReactionRecent, m *Message) time.Time {
 	return m.SentAt
 }
 
-// Keep even empty conversations, and load raw payloads for already-archived
-// export messages so replays can compare revisions and validate media slots.
+// Keep even empty conversations, and load raw payloads only for already-archived
+// export messages that need revision comparison, media slot inspection, or
+// structured checklist/invoice backfill — skipping raw reads for ordinary
+// unedited text messages.
 func prepareChat(ctx context.Context, st *store.Store, sourceID int64, peer string, chat *Chat, edits map[int64]*Message) (map[string]int64, map[string]store.StoredMessage, error) {
 	if _, err := st.EnsureConversationWithTypeContext(ctx, sourceID, peer, chat.ConvType(), chat.Name); err != nil {
 		return nil, nil, fmt.Errorf("telegram: ensure conversation %s: %w", peer, err)
 	}
 	ids := make([]string, 0, len(chat.Messages))
-	exportKeys := make(map[string]bool, len(chat.Messages))
+	needRaw := make(map[string]bool)
 	for i := range chat.Messages {
 		m := &chat.Messages[i]
 		if !m.supported() {
@@ -532,24 +534,24 @@ func prepareChat(ctx context.Context, st *store.Store, sourceID int64, peer stri
 		}
 		key := fmt.Sprintf("%s:%d", peer, m.ID)
 		ids = append(ids, key)
-		if m.RawFormat == exportRawFormat {
-			exportKeys[key] = true
+		if m.RawFormat == exportRawFormat && (m.edited() || m.hasMedia() || m.hasStructuredText()) {
+			needRaw[key] = true
 		}
 	}
 	existing, err := st.MessageExistsBatchContext(ctx, sourceID, ids)
 	if err != nil {
 		return nil, nil, err
 	}
-	var existingExport []string
+	var existingNeedRaw []string
 	for key := range existing {
-		if exportKeys[key] {
-			existingExport = append(existingExport, key)
+		if needRaw[key] {
+			existingNeedRaw = append(existingNeedRaw, key)
 		}
 	}
-	if len(existingExport) == 0 {
+	if len(existingNeedRaw) == 0 {
 		return existing, nil, nil
 	}
-	prior, err := st.StoredMessagesContext(ctx, sourceID, exportRawFormat, existingExport)
+	prior, err := st.StoredMessagesContext(ctx, sourceID, exportRawFormat, existingNeedRaw)
 	return existing, prior, err
 }
 

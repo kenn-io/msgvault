@@ -154,8 +154,6 @@ func editTime(value string) int64 {
 }
 
 type priorMessageMeta struct {
-	Date           string `json:"date"`
-	DateUnixtime   string `json:"date_unixtime"`
 	Edited         string `json:"edited"`
 	EditedUnixtime string `json:"edited_unixtime"`
 	Photo          string `json:"photo"`
@@ -166,43 +164,6 @@ type priorMessageMeta struct {
 
 func (p priorMessageMeta) edited() bool {
 	return p.Edited != "" || editTime(p.EditedUnixtime) > 0
-}
-
-func (p priorMessageMeta) effectiveEditTime() int64 {
-	return resolveEditTime(p.Date, p.DateUnixtime, p.Edited, p.EditedUnixtime)
-}
-
-func (m *Message) effectiveEditTime() int64 {
-	return resolveEditTime(m.Date, m.DateUnixtime, m.Edited, m.EditedUnixtime)
-}
-
-// resolveEditTime returns a comparable UTC Unix edit timestamp when available:
-// explicit edited_unixtime first, otherwise local "edited" shifted by the
-// message's own local "date" vs UTC "date_unixtime" offset.
-func resolveEditTime(date, dateUnix, edited, editedUnix string) int64 {
-	if unix := editTime(editedUnix); unix > 0 {
-		return unix
-	}
-	if edited == "" || date == "" {
-		return 0
-	}
-	sentUnix := editTime(dateUnix)
-	if sentUnix <= 0 {
-		return 0
-	}
-	localDate, err := time.ParseInLocation("2006-01-02T15:04:05", date, time.UTC)
-	if err != nil {
-		return 0
-	}
-	localEdited, err := time.ParseInLocation("2006-01-02T15:04:05", edited, time.UTC)
-	if err != nil {
-		return 0
-	}
-	offset := localDate.Sub(time.Unix(sentUnix, 0).UTC())
-	if unix := localEdited.Add(-offset).Unix(); unix > 0 {
-		return unix
-	}
-	return 0
 }
 
 func (p priorMessageMeta) slotPath(slot string) string {
@@ -222,7 +183,7 @@ func (p priorMessageMeta) slotPath(slot string) string {
 
 // olderThan reports whether m is strictly older than the archived raw JSON:
 // an unedited message is older than an archived edit, and a smaller positive
-// effective edit timestamp is older than a larger archived edit timestamp.
+// edited_unixtime is older than a larger archived edited_unixtime.
 func (m *Message) olderThan(raw []byte) bool {
 	if len(raw) == 0 || bytes.Equal(raw, m.RawPayload) {
 		return false
@@ -234,8 +195,8 @@ func (m *Message) olderThan(raw []byte) bool {
 	if prior.edited() && !m.edited() {
 		return true
 	}
-	incoming := m.effectiveEditTime()
-	return incoming > 0 && prior.effectiveEditTime() > incoming
+	incoming := editTime(m.EditedUnixtime)
+	return incoming > 0 && editTime(prior.EditedUnixtime) > incoming
 }
 
 // newerThan reports whether m is strictly newer than the archived raw JSON.
@@ -250,9 +211,19 @@ func (m *Message) newerThan(raw []byte) bool {
 	if !prior.edited() {
 		return true
 	}
-	incoming := m.effectiveEditTime()
-	priorTime := prior.effectiveEditTime()
+	incoming := editTime(m.EditedUnixtime)
+	priorTime := editTime(prior.EditedUnixtime)
 	return incoming > 0 && priorTime > 0 && incoming > priorTime
+}
+
+func (m *Message) hasMedia() bool {
+	return m.Photo != "" || m.File != "" || m.Thumbnail != "" || m.ContactVCard != ""
+}
+
+func (m *Message) hasStructuredText() bool {
+	hasValue := func(v jsontext.Value) bool { return v.Kind() != 0 && v.Kind() != 'n' }
+	return hasValue(m.TodoList) || hasValue(m.InvoiceInformation) ||
+		m.GameMessageID != 0 || strings.TrimSpace(m.GameTitle) != "" || strings.TrimSpace(m.GameDescription) != ""
 }
 
 type textEntity struct {

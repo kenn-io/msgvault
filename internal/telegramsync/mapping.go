@@ -3,6 +3,7 @@ package telegramsync
 import (
 	"cmp"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -395,6 +396,7 @@ func renderPageBlock(block tg.PageBlockClass) string {
 		}
 		return strings.Join(labels, " | ")
 	default:
+		slog.Warn("telegramsync: skipping unknown rich-message page block", "type", fmt.Sprintf("%T", block))
 		return ""
 	}
 }
@@ -489,6 +491,7 @@ func renderRichText(rt tg.RichTextClass) string {
 		}
 		return b.String()
 	default:
+		slog.Warn("telegramsync: skipping unknown rich-text node", "type", fmt.Sprintf("%T", rt))
 		return ""
 	}
 }
