@@ -98,7 +98,7 @@ func hasURLScheme(s string) (string, bool) {
 	if !ok || scheme == "" {
 		return "", false
 	}
-	for i := 0; i < len(scheme); i++ {
+	for i := range len(scheme) {
 		ch := scheme[i]
 		isLetter := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
 		isDigit := ch >= '0' && ch <= '9'

@@ -16,7 +16,7 @@ func EscapeGlobPrefix(dir string) string {
 	slash := filepath.ToSlash(dir)
 	var b strings.Builder
 	b.Grow(len(slash))
-	for i := 0; i < len(slash); i++ {
+	for i := range len(slash) {
 		switch slash[i] {
 		case '[', '*', '?':
 			b.WriteByte('[')
