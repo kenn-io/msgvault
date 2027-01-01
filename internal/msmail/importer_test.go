@@ -2020,6 +2020,113 @@ func TestImportMBOXInboxLabelNotRenamedToDeletedOnMicrosoftSync(t *testing.T) {
 	assert.Zero(deletedLabelCount, "MBOX Inbox label must not be renamed to Inbox (deleted)")
 }
 
+// When an MBOX import overwrites a Graph folder's source_label_id, deleting
+// that Graph folder and renaming another existing folder to its name still
+// walks the renamed folder so deleted Outlook mail is marked deleted.
+func TestImportSharedMBOXLabelAndRenamedFolderRetiresDeletedMail(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox", "clients-old", "other-id"}
+	f.names = map[string]string{
+		"clients-old": "Clients",
+		"other-id":    "Other",
+	}
+	f.put("m1", "clients-old")
+	f.put("m2", "other-id")
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+
+	// MBOX import with --label Clients overwrites clients-old's source_label_id.
+	_, err = st.EnsureLabel(t.Context(), sum.SourceID, "Clients", "Clients", "user")
+	require.NoError(err)
+
+	// Delete clients-old (and m1) and rename other-id from Other -> Clients.
+	f.mu.Lock()
+	f.folders = []string{"inbox", "other-id"}
+	f.names["other-id"] = "Clients"
+	delete(f.folder, "m1")
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{
+		"m1": "deleted",
+		"m2": "Clients",
+	}, state(t, st))
+}
+
+// A crash during retryMessages after setFolder moves a legacy draft out of
+// Drafts (when the prior retry marker did not yet carry retryDraftPrefix) must
+// still preserve draft delivery evidence for the next sync.
+func TestImportExistingRetryPreservesDraftEvidenceBeforeSetFolder(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail message body write during retry")
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"drafts", "sentitems"}
+	f.draftByID = map[string]bool{"m1": true}
+	f.rawByID = map[string]string{
+		"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"draft body\r\n",
+	}
+	f.put("m1", "drafts")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Legacy draft: is_sent=TRUE, Drafts label is the only draft evidence.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET is_sent = TRUE WHERE source_message_id = ?`), "m1")
+	require.NoError(err)
+
+	// Queue a non-draft retry marker (as from an earlier failed draft edit download).
+	f.mu.Lock()
+	f.badValue = map[string]bool{"m1": true}
+	f.mu.Unlock()
+	f.put("m1", "drafts")
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	// Deliver m1, clear badValue, and fail message_bodies update during retryMessages.
+	f.mu.Lock()
+	delete(f.badValue, "m1")
+	f.draftByID["m1"] = false
+	f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+		"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+		"delivered from retry\r\n"
+	f.folder["m1"] = "sentitems"
+	f.log = append(f.log, change{"m1", "drafts"}, change{"m1", "sentitems"})
+	f.mu.Unlock()
+
+	_, err = st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER fail_retry_body
+		BEFORE UPDATE ON message_bodies
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated retry crash');
+		END`)
+	require.NoError(err)
+
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "simulated retry crash")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_retry_body`)
+	require.NoError(err)
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	var rfcID, body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+		FROM messages m JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`), "m1").Scan(&rfcID, &body))
+	assert.Equal("delivery@example.org", rfcID)
+	assert.Contains(body, "delivered from retry")
+}
+
 // A storage failure during MIME download after setFolder moves a legacy draft
 // out of Drafts must still preserve the draft retry marker so the next sync
 // refreshes its delivered body and RFC Message-ID.

@@ -155,7 +155,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
 	}
-	if s.labels, err = s.ensureLabels(ctx, folders); err != nil {
+	if s.labels, s.mergedFolders, err = s.ensureLabels(ctx, folders); err != nil {
 		return sum, err
 	}
 	if err = s.retryMessages(ctx); err != nil {
@@ -197,6 +197,9 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		case link == "":
 			link, seen = DeltaStartURL(f.ID), map[string]bool{}
 		case strings.HasPrefix(link, walkPrefix):
+			link, seen = DeltaStartURL(f.ID), map[string]bool{}
+		case s.mergedFolders[f.ID]:
+			oldCursor = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(link, categoryDeltaPrefix), "categories-v1:"), "mailbox-state-v1:")
 			link, seen = DeltaStartURL(f.ID), map[string]bool{}
 		case strings.HasPrefix(link, categoryDeltaPrefix):
 			link = strings.TrimPrefix(link, categoryDeltaPrefix)
@@ -329,9 +332,10 @@ type syncer struct {
 	sourceID int64
 	syncID   int64
 	// unresolved holds message IDs with failures from earlier runs.
-	unresolved map[string]bool
-	sum        *Summary
-	labels     map[string]int64 // Graph folder ID -> label ID
+	unresolved    map[string]bool
+	sum           *Summary
+	labels        map[string]int64 // Graph folder ID -> label ID
+	mergedFolders map[string]bool  // Graph folder IDs that merged a conflicting label on rename
 
 	// drafts and sent are the Drafts and Sent Items folders. A draft keeps its
 	// ID while it is edited, so a known draft is downloaded again when delta
@@ -369,7 +373,7 @@ func (s *syncer) progressf(format string, args ...any) {
 
 // ensureLabels makes one label per folder. The label's source ID is the Graph
 // folder ID, so a folder rename changes only the label name.
-func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string]int64, error) {
+func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string]int64, map[string]bool, error) {
 	system := map[string]string{} // folder ID -> system role
 	for name, role := range systemFolders {
 		id, err := s.c.WellKnownFolderID(ctx, name)
@@ -377,7 +381,7 @@ func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("look up folder %s: %w", name, err)
+			return nil, nil, fmt.Errorf("look up folder %s: %w", name, err)
 		}
 		system[id] = role
 		switch name {
@@ -393,7 +397,7 @@ func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string
 	}
 	id, err := s.c.WellKnownFolderID(ctx, "recoverableitemsdeletions")
 	if err != nil && !errors.Is(err, msgraph.ErrNotFound) {
-		return nil, fmt.Errorf("look up folder recoverableitemsdeletions: %w", err)
+		return nil, nil, fmt.Errorf("look up folder recoverableitemsdeletions: %w", err)
 	}
 	s.deletions = id
 	infos := make(map[string]store.LabelInfo, len(folders))
@@ -410,7 +414,15 @@ func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string
 			knownFolders[id] = true
 		}
 	}
-	return s.st.EnsureMicrosoftMailFoldersContext(ctx, s.sourceID, infos, knownFolders)
+	labels, mergedList, err := s.st.EnsureMicrosoftMailFoldersContext(ctx, s.sourceID, infos, knownFolders)
+	if err != nil {
+		return nil, nil, err
+	}
+	merged := make(map[string]bool, len(mergedList))
+	for _, id := range mergedList {
+		merged[id] = true
+	}
+	return labels, merged, nil
 }
 
 // applyPage stores one delta page for a folder. New messages are downloaded.
@@ -682,6 +694,14 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 			continue
 		}
 		if messageID := known[id]; messageID != 0 {
+			if wasDraft && !strings.HasPrefix(s.cursors[key], retryDraftPrefix) && (s.drafts == "" || parent != s.drafts) {
+				// Persist draft delivery evidence before setFolder removes the
+				// Drafts label so a crash before download cannot lose it.
+				s.setRetry(id, parent, true)
+				if err := s.saveCheckpoint(); err != nil {
+					return err
+				}
+			}
 			if err := s.setFolder(ctx, messageID, s.labels[parent], info.Categories); err != nil {
 				return err
 			}

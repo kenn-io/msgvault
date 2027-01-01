@@ -16,18 +16,23 @@ const microsoftCategoryPrefix = "msmail-category:"
 // A non-live label whose source_label_id appears in knownFolderIDs (previously
 // synced Microsoft folders) is renamed to "<name> (deleted)" so a new folder
 // reusing that display name never absorbs the removed folder's messages, while
-// unrelated file-import labels on a shared source keep their name.
-func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID int64, labels map[string]LabelInfo, knownFolderIDs map[string]bool) (map[string]int64, error) {
+// unrelated file-import labels on a shared source keep their name. It also
+// returns the provider IDs of live folders whose rename merged an existing
+// non-live label row so the caller can reconcile them with a folder walk.
+func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID int64, labels map[string]LabelInfo, knownFolderIDs map[string]bool) (map[string]int64, []string, error) {
 	var result map[string]int64
+	var merged []string
 	err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
 		folderNames := make(map[string]bool, len(labels))
+		byName := make(map[string]string, len(labels))
 		names := make([]string, 0, len(labels))
 		for providerID, info := range labels {
 			if strings.HasPrefix(providerID, microsoftCategoryPrefix) {
 				return errors.New("microsoft folder identity uses the category namespace")
 			}
 			folderNames[info.Name] = true
+			byName[info.Name] = providerID
 			names = append(names, info.Name)
 		}
 		slices.Sort(names)
@@ -59,6 +64,18 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 				continue
 			}
 			if !knownFolderIDs[providerID.String] {
+				// If a different existing Microsoft folder is being renamed onto
+				// wantName, ensureLabelsBatchWith will merge this row into it;
+				// record that folder so the caller reconciles absorbed messages.
+				if targetID := byName[wantName]; targetID != "" {
+					var targetRowID int64
+					terr := q.QueryRow(`SELECT id FROM labels WHERE source_id=? AND source_label_id=?`, sourceID, targetID).Scan(&targetRowID)
+					if terr == nil && targetRowID != id {
+						merged = append(merged, targetID)
+					} else if terr != nil && !errors.Is(terr, sql.ErrNoRows) {
+						return fmt.Errorf("check Microsoft folder rename target: %w", terr)
+					}
+				}
 				continue
 			}
 			var preserved bool
@@ -80,7 +97,8 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 		result, err = ensureLabelsBatchWith(q, sourceID, labels, labelFlipsTx(ctx, tx, sourceID))
 		return err
 	})
-	return result, err
+	slices.Sort(merged)
+	return result, slices.Compact(merged), err
 }
 
 // microsoftRemovedFolderLabelName returns "<name> (deleted)", or the first
