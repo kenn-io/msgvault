@@ -100,9 +100,6 @@ func DeletionDigests(
 		for _, embeddedEmail := range personenrichment.ExtractEmbeddedEmails(input.Names[i].Value) {
 			appendEligible(global, personenrichment.SuppressionEmail, embeddedEmail)
 		}
-		for _, embeddedPhone := range personenrichment.ExtractEmbeddedPhones(input.Names[i].Value) {
-			appendEligible(global, personenrichment.SuppressionPhone, embeddedPhone)
-		}
 		for j := range input.CurrentCompanies {
 			appendEligible(global, personenrichment.SuppressionNameCompany,
 				input.Names[i].Value, input.CurrentCompanies[j].Value)

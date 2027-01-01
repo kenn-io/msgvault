@@ -624,7 +624,8 @@ func (w *Worker) pollAttempt(
 		ProgramFingerprint:  active.ProgramFingerprint, Targets: cloneDurableAttemptTargets(active.Targets),
 	}
 	pollAuthErr := w.work.AuthorizeAttemptPoll(
-		lease.held, lease.Token, authorization.LegacyDeletionCheckedIdentifiers...,
+		lease.held, lease.Token, authorization.CheckedIdentifiers,
+		authorization.LegacyDeletionCheckedIdentifiers...,
 	)
 	if pollAuthErr != nil {
 		switch {

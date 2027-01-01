@@ -232,7 +232,7 @@ func TestPersonEnrichmentDispatchAuthorizationIsFencedByConsentRevocation(t *tes
 		}),
 		personenrichment.ErrConsentRequired)
 	requirements.ErrorIs(
-		f.repo.AuthorizeAttemptPoll(t.Context(), attempt.Token),
+		f.repo.AuthorizeAttemptPoll(t.Context(), attempt.Token, nil),
 		personenrichment.ErrConsentRequired)
 }
 
@@ -742,11 +742,11 @@ func TestPersonEnrichmentReclaimClearsInterruptedPollAuthorization(t *testing.T)
 
 	f.setNow(f.now.Add(time.Minute))
 	polling := f.claim(t, run.ID, "worker-a")
-	require.NoError(f.repo.AuthorizeAttemptPoll(t.Context(), polling.Token))
+	require.NoError(f.repo.AuthorizeAttemptPoll(t.Context(), polling.Token, nil))
 
 	f.setNow(polling.LeaseUntil.Add(time.Nanosecond))
 	reclaimed := f.claim(t, run.ID, "worker-b")
-	require.NoError(f.repo.AuthorizeAttemptPoll(t.Context(), reclaimed.Token))
+	require.NoError(f.repo.AuthorizeAttemptPoll(t.Context(), reclaimed.Token, nil))
 }
 
 func TestSixtyfourReclaimUsesProviderStartTimeForMaximumJobAge(t *testing.T) {

@@ -479,28 +479,6 @@ func TestEgressGateBlocksSuppressedEmailOrPhoneEmbeddedInName(t *testing.T) {
 			version:    personenrichment.EmailNormalizationV1,
 			normalized: "o'connor@example.test",
 		},
-		{
-			name: "embedded phone in display name",
-			identity: personenrichment.Identity{
-				Name:           "Alex (+1 202-555-0100)",
-				CurrentCompany: "Example Labs",
-				Phone:          "+14155550123",
-			},
-			class:      personenrichment.SuppressionPhone,
-			version:    personenrichment.PhoneNormalizationV1,
-			normalized: "+12025550100",
-		},
-		{
-			name: "embedded nonbreaking-hyphen phone in display name",
-			identity: personenrichment.Identity{
-				Name:           "Alex +1\u2011202\u2011555\u20110100",
-				CurrentCompany: "Example Labs",
-				Phone:          "+14155550123",
-			},
-			class:      personenrichment.SuppressionPhone,
-			version:    personenrichment.PhoneNormalizationV1,
-			normalized: "+12025550100",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := []string{}
@@ -522,6 +500,43 @@ func TestEgressGateBlocksSuppressedEmailOrPhoneEmbeddedInName(t *testing.T) {
 				Profile: profile,
 			})
 			requirements.ErrorIs(authErr, personenrichment.ErrSuppressed)
+			assert.NotContains(t, events, "credential")
+		})
+	}
+
+	for _, digitHeavy := range []string{
+		"Alex (+1 202-555-0100)",
+		"Alex +1\u2011202\u2011555\u20110100",
+		"Alex +49 30/123456",
+		"Alex +12025550100x123",
+		"Alex 202_555_0100",
+		"Alex ２０２５５５０１００",
+	} {
+		t.Run("rejects 7+ digit display name/"+digitHeavy, func(t *testing.T) {
+			events := []string{}
+			probe := hasher.Digest(personenrichment.GlobalSuppressionNamespace,
+				personenrichment.SuppressionPhone, personenrichment.PhoneNormalizationV1, "+14155550123")
+			suppressions := &recordingSuppressionChecker{
+				events: &events, keyIDs: []string{probe.KeyID},
+				suppressed: map[string]bool{},
+			}
+			gate, gateErr := personenrichment.NewEgressGate(
+				recordingConsentChecker{events: &events, active: true}, suppressions, hasher,
+				func(string) (string, bool) {
+					events = append(events, "credential")
+					return "secret", true
+				},
+			)
+			requirements.NoError(gateErr)
+			_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+				Request: personenrichment.Request{Identity: personenrichment.Identity{
+					Name:           digitHeavy,
+					CurrentCompany: "Example Labs",
+					Phone:          "+14155550123",
+				}},
+				Profile: profile,
+			})
+			requirements.ErrorContains(authErr, "7 or more digits")
 			assert.NotContains(t, events, "credential")
 		})
 	}

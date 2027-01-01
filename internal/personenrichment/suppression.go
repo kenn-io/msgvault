@@ -692,6 +692,9 @@ func (g EgressGate) suppressionDigests(input EgressInput, legacy LegacySuppressi
 		if _, ok := allowed[IdentifierName]; !ok {
 			return nil, nil, nil, errors.New("request discloses an identifier outside the provider profile")
 		}
+		if displayNameHasPhoneDigits(name) {
+			return nil, nil, nil, errors.New("request display name must not contain 7 or more digits")
+		}
 	}
 	if company != "" {
 		if _, ok := allowed[IdentifierCurrentCompany]; !ok {
@@ -703,15 +706,12 @@ func (g EgressGate) suppressionDigests(input EgressInput, legacy LegacySuppressi
 			class: SuppressionNameCompany, values: []string{name, company}, disclosed: true,
 		})
 	}
-	// If a display name carries an embedded email or phone (possible when
-	// that identifier class is allowed), check it against suppressions too so
-	// a suppressed address cannot ride out inside the name field.
+	// If a display name carries an embedded email (possible when email is
+	// allowed), check it against suppressions too so a suppressed address
+	// cannot ride out inside the name field.
 	if name != "" {
 		for _, embeddedEmail := range ExtractEmbeddedEmails(name) {
 			raw = append(raw, rawIdentifier{class: SuppressionEmail, values: []string{embeddedEmail}, disclosed: true})
-		}
-		for _, embeddedPhone := range ExtractEmbeddedPhones(name) {
-			raw = append(raw, rawIdentifier{class: SuppressionPhone, values: []string{embeddedPhone}, disclosed: true})
 		}
 	}
 	for _, providerPersonID := range input.KnownProviderPersonIDs {
@@ -740,9 +740,6 @@ func (g EgressGate) suppressionDigests(input EgressInput, legacy LegacySuppressi
 	for _, candidateName := range input.Person.Names {
 		for _, embeddedEmail := range ExtractEmbeddedEmails(candidateName.Value) {
 			appendKnown(SuppressionEmail, embeddedEmail)
-		}
-		for _, embeddedPhone := range ExtractEmbeddedPhones(candidateName.Value) {
-			appendKnown(SuppressionPhone, embeddedPhone)
 		}
 		for _, company := range input.Person.CurrentCompanies {
 			appendKnown(SuppressionNameCompany, candidateName.Value, company.Value)

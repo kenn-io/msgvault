@@ -991,10 +991,17 @@ func (s *Store) RecordProviderStarted(
 }
 
 func (s *Store) AuthorizeAttemptPoll(
-	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests ...personenrichment.SuppressionDigest,
+	ctx context.Context, token personenrichment.LeaseToken,
+	checkedIdentifiers []personenrichment.SuppressionDigest,
+	legacyDeletionDigests ...personenrichment.SuppressionDigest,
 ) error {
 	if token.AttemptID <= 0 {
 		return errors.New("person enrichment poll authorization requires an active attempt")
+	}
+	for i, digest := range checkedIdentifiers {
+		if err := ledger.ValidateSuppressionLookup(digest); err != nil {
+			return fmt.Errorf("validate checked poll identifier %d: %w", i, err)
+		}
 	}
 	for i, digest := range legacyDeletionDigests {
 		if err := ledger.ValidateSuppressionLookup(digest); err != nil {
@@ -1051,7 +1058,13 @@ func (s *Store) AuthorizeAttemptPoll(
 		if err := ledger.RecheckSuppressions(ctx, tx, digests); err != nil {
 			return err
 		}
+		if err := ledger.RecheckSuppressions(ctx, tx, checkedIdentifiers); err != nil {
+			return err
+		}
 		if err := ledger.RecheckDeletionSuppressions(ctx, tx, legacyDeletionDigests); err != nil {
+			return err
+		}
+		if err := bindPersonEnrichmentAttemptIdentifiersTx(ctx, tx, token.AttemptID, checkedIdentifiers); err != nil {
 			return err
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE person_enrichment_attempts

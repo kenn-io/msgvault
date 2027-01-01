@@ -47,7 +47,7 @@ type WorkStore interface {
 	// day of the store's clock.
 	BeginAttempt(ctx context.Context, token LeaseToken, start AttemptStart) (*DurableAttempt, bool, error)
 	AuthorizeAttemptDispatch(ctx context.Context, token LeaseToken, legacyDeletionDigests ...SuppressionDigest) error
-	AuthorizeAttemptPoll(ctx context.Context, token LeaseToken, legacyDeletionDigests ...SuppressionDigest) error
+	AuthorizeAttemptPoll(ctx context.Context, token LeaseToken, checkedIdentifiers []SuppressionDigest, legacyDeletionDigests ...SuppressionDigest) error
 	RecordProviderStarted(ctx context.Context, token LeaseToken, attempt Attempt) error
 	SchedulePoll(ctx context.Context, token LeaseToken, result Result) error
 	ScheduleRetry(ctx context.Context, token LeaseToken, retry RetryUpdate) error

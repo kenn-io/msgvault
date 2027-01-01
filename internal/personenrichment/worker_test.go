@@ -3829,3 +3829,201 @@ func TestWorkerPreAttemptRevocationEdges(t *testing.T) {
 		checks.Zero(starts.Load(), "upgraded deletion suppression must block dispatch on a different provider")
 	})
 }
+
+func TestWorkerPreUpgradePendingPollGlobalOptOut(t *testing.T) {
+	t.Run("global opt-out during poll credential lookup blocks pre-upgrade pending attempt", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "pre-upgrade-poll-cred-global-optout", nil)
+
+		normEmail, err := personenrichment.NormalizeSuppressionIdentifier(
+			personenrichment.SuppressionEmail, []string{"worker-person@example.test"})
+		requirements.NoError(err)
+		globalDigest := f.hasher.Digest(
+			personenrichment.GlobalSuppressionNamespace,
+			normEmail.Class, normEmail.NormalizationVersion, normEmail.Value,
+		)
+
+		f.enqueue(t)
+		var credCalls atomic.Int64
+		var polls atomic.Int64
+		clockNow := time.Now().UTC()
+		gate := f.gate(t, func(string) (string, bool) {
+			if credCalls.Add(1) == 2 {
+				requirements.NoError(f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+					t.Context(), globalDigest.KeyID, []ledger.SuppressionInput{{
+						ProviderNamespace:    globalDigest.ProviderNamespace,
+						IdentifierClass:      globalDigest.IdentifierClass,
+						NormalizationVersion: globalDigest.NormalizationVersion,
+						KeyID:                globalDigest.KeyID,
+						Digest:               globalDigest.Digest,
+						Reason:               ledger.SuppressionOptOut,
+						Actor:                "poll-cred-global-optout",
+					}},
+				))
+			}
+			return "test-key", true
+		})
+		provider := &functionProvider{
+			start: func(_ context.Context, _ personenrichment.Request) (personenrichment.Attempt, error) {
+				return personenrichment.Attempt{
+					State: personenrichment.AttemptPending, RequestID: "preup-req-1", JobID: "preup-job-1",
+					PollAfter: time.Millisecond, StartedAt: f.now,
+					AdapterVersion: "test-adapter-v1", SchemaVersion: "test-wire-v1",
+					ProgramFingerprint: workerProgramFingerprint(t, false, ""),
+				}, nil
+			},
+			poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
+				polls.Add(1)
+				return personenrichment.Result{}, errors.New("provider must not poll after global opt-out")
+			},
+		}
+		opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+		opts.Clock = func() time.Time { return clockNow }
+		worker, err := personenrichment.NewWorker(
+			f.repo, f.store, gate,
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return provider, nil
+				},
+			},
+			opts,
+		)
+		requirements.NoError(err)
+
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+
+		// Simulate a pre-upgrade pending attempt that only bound provider-scoped
+		// identifiers and has no global ("all") rows in person_enrichment_attempt_identifiers.
+		delRes, err := f.store.DB().ExecContext(t.Context(),
+			`DELETE FROM person_enrichment_attempt_identifiers WHERE provider_namespace = ?`,
+			personenrichment.GlobalSuppressionNamespace)
+		requirements.NoError(err)
+		deletedRows, err := delRes.RowsAffected()
+		requirements.NoError(err)
+		requirements.Positive(deletedRows)
+
+		clockNow = clockNow.Add(time.Minute)
+		processed, err = worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+		checks.Equal(int64(2), credCalls.Load())
+		checks.Zero(polls.Load(), "global opt-out during poll credential lookup must block provider.Poll for pre-upgrade pending attempts")
+
+		var state, failureClass string
+		requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+			`SELECT state, COALESCE(failure_class, '') FROM person_enrichment_attempts ORDER BY id DESC LIMIT 1`).Scan(&state, &failureClass))
+		checks.Equal("suppressed", state)
+		checks.Equal(string(personenrichment.FailureSuppressed), failureClass)
+	})
+
+	t.Run("AuthorizeAttemptPoll persists global digests for pre-upgrade pending attempt", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "pre-upgrade-during-poll-global-optout", nil)
+
+		normEmail, err := personenrichment.NormalizeSuppressionIdentifier(
+			personenrichment.SuppressionEmail, []string{"worker-person@example.test"})
+		requirements.NoError(err)
+		globalDigest := f.hasher.Digest(
+			personenrichment.GlobalSuppressionNamespace,
+			normEmail.Class, normEmail.NormalizationVersion, normEmail.Value,
+		)
+		insertGlobalOptOut := func() error {
+			return f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+				t.Context(), globalDigest.KeyID, []ledger.SuppressionInput{{
+					ProviderNamespace:    globalDigest.ProviderNamespace,
+					IdentifierClass:      globalDigest.IdentifierClass,
+					NormalizationVersion: globalDigest.NormalizationVersion,
+					KeyID:                globalDigest.KeyID,
+					Digest:               globalDigest.Digest,
+					Reason:               ledger.SuppressionOptOut,
+					Actor:                "during-poll-global-optout",
+				}},
+			)
+		}
+
+		f.enqueue(t)
+		var polls atomic.Int64
+		var duringPollErr error
+		clockNow := time.Now().UTC()
+		provider := &functionProvider{
+			start: func(_ context.Context, _ personenrichment.Request) (personenrichment.Attempt, error) {
+				return personenrichment.Attempt{
+					State: personenrichment.AttemptPending, RequestID: "preup-req-2", JobID: "preup-job-2",
+					PollAfter: time.Millisecond, StartedAt: f.now,
+					AdapterVersion: "test-adapter-v1", SchemaVersion: "test-wire-v1",
+					ProgramFingerprint: workerProgramFingerprint(t, false, ""),
+				}, nil
+			},
+			poll: func(_ context.Context, _ personenrichment.Attempt) (personenrichment.Result, error) {
+				polls.Add(1)
+				// Because AuthorizeAttemptPoll persisted the global ("all")
+				// digests onto this pre-upgrade attempt, an opt-out while poll
+				// is in flight must see the active dispatch fence.
+				duringPollErr = insertGlobalOptOut()
+				return personenrichment.Result{
+					State: personenrichment.ResultPending, RequestID: "preup-req-2", JobID: "preup-job-2",
+					PollAfter: time.Millisecond, AdapterVersion: "test-adapter-v1", SchemaVersion: "test-wire-v1",
+				}, nil
+			},
+		}
+		opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+		opts.Clock = func() time.Time { return clockNow }
+		worker, err := personenrichment.NewWorker(
+			f.repo, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return provider, nil
+				},
+			},
+			opts,
+		)
+		requirements.NoError(err)
+
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+
+		// Simulate a pre-upgrade pending attempt lacking global ("all") rows.
+		delRes, err := f.store.DB().ExecContext(t.Context(),
+			`DELETE FROM person_enrichment_attempt_identifiers WHERE provider_namespace = ?`,
+			personenrichment.GlobalSuppressionNamespace)
+		requirements.NoError(err)
+		deletedRows, err := delRes.RowsAffected()
+		requirements.NoError(err)
+		requirements.Positive(deletedRows)
+
+		clockNow = clockNow.Add(time.Minute)
+		processed, err = worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+		checks.Equal(int64(1), polls.Load())
+		requirements.ErrorIs(duringPollErr, ledger.ErrDispatchInProgress,
+			"persisted global digests must fence an in-flight poll on pre-upgrade pending attempts")
+
+		// Once SchedulePoll releases the in-flight dispatch fence, inserting
+		// the global opt-out succeeds and invalidates the pre-upgrade attempt
+		// immediately via the newly bound global rows.
+		requirements.NoError(insertGlobalOptOut())
+
+		clockNow = clockNow.Add(time.Minute)
+		processed, err = worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.False(processed, "invalidated pre-upgrade pending attempt must have no remaining work")
+		checks.Equal(int64(1), polls.Load(), "suppressed pre-upgrade pending attempt must not poll again")
+
+		var boundGlobalRows int64
+		requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM person_enrichment_attempt_identifiers WHERE provider_namespace = ?`,
+			personenrichment.GlobalSuppressionNamespace).Scan(&boundGlobalRows))
+		checks.Positive(boundGlobalRows, "AuthorizeAttemptPoll must persist global suppression identifiers onto pre-upgrade pending attempts")
+
+		var remainingWork int64
+		requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM person_enrichment_work`).Scan(&remainingWork))
+		checks.Zero(remainingWork)
+	})
+}

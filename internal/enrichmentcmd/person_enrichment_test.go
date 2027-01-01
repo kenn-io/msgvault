@@ -1350,8 +1350,8 @@ func TestPersonEnrichmentOptOutSuppressesContactDetailsEmbeddedInDisplayName(t *
 	f := storetest.New(t)
 	ctx := t.Context()
 
-	// Person A stores an email and phone ONLY inside display names (not as
-	// structured email/phone contact points).
+	// Person A stores an email only inside a display name (not as a structured
+	// email contact point) plus a 7+-digit display name.
 	pidA, err := f.Store.EnsureParticipantByIdentifierContext(ctx, "beeper", "beeper:acct:@a:example.test", "Alex o'connor@example.test")
 	requirements.NoError(err)
 	personA, _, err := f.Store.CreatePersonFromParticipantContext(ctx, pidA)
@@ -1384,8 +1384,8 @@ func TestPersonEnrichmentOptOutSuppressesContactDetailsEmbeddedInDisplayName(t *
 	gate, err := personenrichment.NewEgressGate(repo, repo, hasher, func(string) (string, bool) { return "secret", true })
 	requirements.NoError(err)
 
-	// A separate person record sharing either the embedded email or phone must
-	// be blocked from enrichment.
+	// A separate person record sharing the embedded email must be blocked from
+	// enrichment, and any 7+-digit display name must be rejected outright.
 	_, err = gate.Authorize(ctx, personenrichment.EgressInput{
 		Request: personenrichment.Request{Identity: personenrichment.Identity{Email: "o'connor@example.test"}},
 		Profile: profile,
@@ -1393,11 +1393,12 @@ func TestPersonEnrichmentOptOutSuppressesContactDetailsEmbeddedInDisplayName(t *
 	requirements.ErrorIs(err, personenrichment.ErrSuppressed)
 
 	_, err = gate.Authorize(ctx, personenrichment.EgressInput{
-		Request: personenrichment.Request{Identity: personenrichment.Identity{Email: "different@example.test"}},
+		Request: personenrichment.Request{Identity: personenrichment.Identity{
+			Name:           "Alex +1\u2011202\u2011555\u20110100",
+			CurrentCompany: "Example Labs",
+			Email:          "different@example.test",
+		}},
 		Profile: profile,
-		Person: personenrichment.RequestInput{
-			Phones: []personenrichment.IdentityCandidate{{StableID: 1, Value: "+12025550100"}},
-		},
 	})
-	requirements.ErrorIs(err, personenrichment.ErrSuppressed)
+	requirements.ErrorContains(err, "7 or more digits")
 }

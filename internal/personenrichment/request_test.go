@@ -646,6 +646,11 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		"Alex +44 20 7946 0958—+44 20 7946 0959",
 		"Alex +44 20 7946 0958–+44 20 7946 0959",
 		"2025550100–202-555-0101",
+		"Alex +49 30/123456",
+		"Alex +12025550100x123",
+		"Alex 202_555_0100",
+		"Alex 555-0100 - 555-0101",
+		"Alex ２０２５５５０１００",
 	} {
 		t.Run("disallowed/"+disallowed, func(t *testing.T) {
 			_, _, err := personenrichment.BuildRequest(
@@ -672,15 +677,8 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 	for _, allowedName := range []string{
 		"Alex-Marie O'Connor",
 		"Alex 2026",
-		"Alex 2026-05-01",
-		"Alex 2026-05-01 — 2026-05-02",
-		"Alex 2026-05-01–2026-05-02",
-		"Alex 2026-05-01 — 12:30",
-		"Alex 2026-05-01 - 2026-05-02",
-		"Alex 2026-05-01 12:30",
-		"Alex 2026-05-01 (12:30)",
-		"Alex (work) 2026-05-01",
-		"X5551234567",
+		"Alex #123456",
+		"Alex 12:30",
 	} {
 		t.Run("ordinary/"+allowedName, func(t *testing.T) {
 			request, _, err := personenrichment.BuildRequest(
@@ -692,13 +690,36 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		})
 	}
 
-	t.Run("phone name allowed when phone identifier is allowed", func(t *testing.T) {
-		request, _, err := personenrichment.BuildRequest(
-			baseInput(personenrichment.IdentityCandidate{StableID: 1, Value: "+1 202-555-0100", Primary: true}),
-			baseProfile(personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany, personenrichment.IdentifierPhone),
+	t.Run("display name with 7 or more digits omitted even when phone identifier is allowed", func(t *testing.T) {
+		withPhone := baseProfile(
+			personenrichment.IdentifierName,
+			personenrichment.IdentifierCurrentCompany,
+			personenrichment.IdentifierPhone,
 		)
-		require.NoError(t, err)
-		assert.Equal(t, "+1 202-555-0100", request.Identity.Name)
+		for _, digitHeavy := range []string{
+			"+1 202-555-0100",
+			"Alex +49 30/123456",
+			"Alex +12025550100x123",
+			"Alex 202_555_0100",
+			"Alex 555-0100 - 555-0101",
+			"Alex ２０２５５５０１００",
+		} {
+			_, _, err := personenrichment.BuildRequest(
+				baseInput(personenrichment.IdentityCandidate{StableID: 1, Value: digitHeavy, Primary: true}),
+				withPhone,
+			)
+			require.ErrorContains(t, err, "eligible identity", "display name %q must be omitted even when phone is allowed", digitHeavy)
+
+			request, _, err := personenrichment.BuildRequest(
+				baseInput(
+					personenrichment.IdentityCandidate{StableID: 1, Value: digitHeavy, Primary: true},
+					personenrichment.IdentityCandidate{StableID: 2, Value: "Alex Example"},
+				),
+				withPhone,
+			)
+			require.NoError(t, err)
+			assert.Equal(t, "alex example", request.Identity.Name)
+		}
 	})
 
 	t.Run("email name allowed when email identifier is allowed", func(t *testing.T) {
@@ -710,59 +731,8 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		assert.Equal(t, "alex@example.com", request.Identity.Name)
 	})
 
-	t.Run("extracts apostrophe email and nonbreaking hyphen phone intact", func(t *testing.T) {
+	t.Run("extracts apostrophe email intact", func(t *testing.T) {
 		assert.Equal(t, []string{"o'connor@example.test"},
 			personenrichment.ExtractEmbeddedEmails("Alex 'o'connor@example.test'"))
-		assert.Equal(t, []string{"+12025550100"},
-			personenrichment.ExtractEmbeddedPhones("Alex +1\u2011202\u2011555\u20110100"))
-		assert.Equal(t, []string{"+12025550100", "+12025550101"},
-			personenrichment.ExtractEmbeddedPhones("Alex 202-555-0100 — 202-555-0101"))
-		assert.Equal(t, []string{"+12025550100", "+12025550101"},
-			personenrichment.ExtractEmbeddedPhones("Alex 202-555-0100—202-555-0101"))
-		assert.Equal(t, []string{"+12025550100"},
-			personenrichment.ExtractEmbeddedPhones("Alex 202—555—0100"))
-		assert.Equal(t, []string{"+12025550100", "+12025550101"},
-			personenrichment.ExtractEmbeddedPhones("Alex 202—555—0100—202—555—0101"))
-		assert.Equal(t, []string{"+12025550100", "+12025550101"},
-			personenrichment.ExtractEmbeddedPhones("Alex 202—555—0100—202-555-0101"))
-		assert.Empty(t, personenrichment.ExtractEmbeddedPhones("Alex 2026-05-01 — 12:30"))
-		assert.Empty(t, personenrichment.ExtractEmbeddedPhones("Alex 2026-05-01–2026-05-02"))
-		assert.Equal(t, []string{"+12025550100", "+12025550101"},
-			personenrichment.ExtractEmbeddedPhones("Alex 202-555-0100 - 202-555-0101"))
-		assert.Equal(t, []string{"+12025550100", "+12025550101"},
-			personenrichment.ExtractEmbeddedPhones("Alex 2025550100—2025550101"))
-		assert.Equal(t, []string{"+442079460123"},
-			personenrichment.ExtractEmbeddedPhones("Alex +44 20 7946-01-23"))
-		assert.Equal(t, []string{"+442020260123"},
-			personenrichment.ExtractEmbeddedPhones("Alex +44 20 2026-01-23"))
-		assert.Equal(t, []string{"+442020260123"},
-			personenrichment.ExtractEmbeddedPhones("Alex +44-20-2026-01-23"))
-		assert.Equal(t, []string{"+442079460958"},
-			personenrichment.ExtractEmbeddedPhones("Alex +44 20 7946 0958 2026-05-01"))
-		assert.Equal(t, []string{"+442079460958", "+442079460959"},
-			personenrichment.ExtractEmbeddedPhones("Alex 2026-05-01 +44 20 7946 0958—+44 20 7946 0959"))
-		assert.Equal(t, []string{"+442020260123"},
-			personenrichment.ExtractEmbeddedPhones("Alex 2026-05-01 +44 20 2026-01-23"))
-		assert.Equal(t, []string{"+12025550100"},
-			personenrichment.ExtractEmbeddedPhones("Alex 202-555-0100 — 12:30"))
-		assert.Equal(t, []string{"+12025550100"},
-			personenrichment.ExtractEmbeddedPhones("Alex 202-555-0100 (12:30)"))
-		assert.Empty(t, personenrichment.ExtractEmbeddedPhones("Alex 2026-05-01 (12:30)"))
-		assert.Equal(t, []string{"+12025550100"},
-			personenrichment.ExtractEmbeddedPhones("Alex 202-555-0100: mobile"))
-		assert.Equal(t, []string{"+12025550100"},
-			personenrichment.ExtractEmbeddedPhones("Alex +12025550100: work"))
-		assert.Equal(t, []string{"+442079460958"},
-			personenrichment.ExtractEmbeddedPhones("Alex +44 20 7946 0958: work"))
-		assert.Empty(t, personenrichment.ExtractEmbeddedPhones("Alex 2026-05-01 12:30"))
-		assert.Equal(t, []string{"+442079460958", "+442079460959"},
-			personenrichment.ExtractEmbeddedPhones("Alex +44 20 7946 0958—+44 20 7946 0959"))
-		assert.Equal(t, []string{"+442079460958", "+442079460959"},
-			personenrichment.ExtractEmbeddedPhones("Alex +44 20 7946 0958–+44 20 7946 0959"))
-		assert.Equal(t, []string{"+12025550100", "+12025550101"},
-			personenrichment.ExtractEmbeddedPhones("2025550100–202-555-0101"))
-		assert.Equal(t, []string{"+442025550100"},
-			personenrichment.ExtractEmbeddedPhones("Alex +44—2025550100"))
-		assert.Empty(t, personenrichment.ExtractEmbeddedPhones("Alex (work) 2026-05-01"))
 	})
 }
