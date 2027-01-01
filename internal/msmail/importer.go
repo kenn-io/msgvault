@@ -143,7 +143,14 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 			unresolved[item.SourceMessageID] = true
 		}
 	}
-	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, retried: map[string]bool{}, movedFromDrafts: map[string]bool{}, refreshed: map[string]bool{}, unresolved: unresolved}
+	saveCheckpoint := func() error {
+		cp, cpErr := checkpoint()
+		if cpErr != nil {
+			return cpErr
+		}
+		return st.UpdateSyncCheckpoint(syncID, cp)
+	}
+	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, saveCheckpoint: saveCheckpoint, retried: map[string]bool{}, movedFromDrafts: map[string]bool{}, refreshed: map[string]bool{}, unresolved: unresolved}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -312,7 +319,8 @@ func mergeCursors(dst map[string]string, blob string) {
 type syncer struct {
 	// cursors is the saved state: folder ID -> delta link, and
 	// retryPrefix + message ID -> folder ID for messages to download again.
-	cursors map[string]string
+	cursors        map[string]string
+	saveCheckpoint func() error
 
 	st       *store.Store
 	c        *Client
@@ -396,7 +404,13 @@ func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string
 		}
 		infos[f.ID] = info
 	}
-	return s.st.EnsureMicrosoftMailFoldersContext(ctx, s.sourceID, infos)
+	knownFolders := make(map[string]bool, len(s.cursors))
+	for id := range s.cursors {
+		if !strings.HasPrefix(id, retryPrefix) {
+			knownFolders[id] = true
+		}
+	}
+	return s.st.EnsureMicrosoftMailFoldersContext(ctx, s.sourceID, infos, knownFolders)
 }
 
 // applyPage stores one delta page for a folder. New messages are downloaded.
@@ -466,10 +480,18 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 				m.IsDraft = info.IsDraft
 			}
 		}
+		delivered := (m.IsDraft != nil && !*m.IsDraft) || (m.IsDraft == nil && s.sent != "" && folderID == s.sent)
+		if wasDraft && delivered && (s.drafts == "" || folderID != s.drafts) {
+			// Persist the draft-delivery retry before setFolder removes the
+			// Drafts label so a storage failure or crash cannot lose draft state.
+			s.setRetry(m.ID, folderID, true)
+			if err := s.saveCheckpoint(); err != nil {
+				return err
+			}
+		}
 		if err := s.setFolder(ctx, id, folderLabel, m.Categories); err != nil {
 			return err
 		}
-		delivered := (m.IsDraft != nil && !*m.IsDraft) || (m.IsDraft == nil && s.sent != "" && folderID == s.sent)
 		if seen == nil || (wasDraft && delivered) || (s.drafts != "" && folderID == s.drafts) {
 			m.archiveID = id
 			m.wasDraft = wasDraft
@@ -724,17 +746,22 @@ func (s *syncer) relocateWithRetry(ctx context.Context, msgs map[string]int64, r
 		}
 		parent := info.ParentFolderID
 		s.observe(id, parent, info.IsRead)
+		if fromDrafts && !s.refreshed[id] {
+			delivered := (info.IsDraft != nil && !*info.IsDraft) || (info.IsDraft == nil && s.sent != "" && parent == s.sent)
+			if delivered {
+				// Persist the draft-delivery retry before setFolder removes the
+				// Drafts label so a failure or crash cannot lose draft state.
+				s.movedFromDrafts[id] = true
+				s.setRetry(id, parent, true)
+				if err := s.saveCheckpoint(); err != nil {
+					return err
+				}
+			}
+		}
 		// A folder this run did not list is picked up on the next sync.
 		if label, ok := s.labels[parent]; ok {
 			if err := s.setFolder(ctx, msgID, label, info.Categories); err != nil {
 				return err
-			}
-		}
-		if fromDrafts && !s.refreshed[id] {
-			delivered := (info.IsDraft != nil && !*info.IsDraft) || (info.IsDraft == nil && s.sent != "" && parent == s.sent)
-			if delivered {
-				s.movedFromDrafts[id] = true
-				s.setRetry(id, parent, true)
 			}
 		}
 		if retryDrafts != nil {

@@ -275,7 +275,7 @@ func TestMicrosoftMailLabelsRefreshReceivedSearch(t *testing.T) {
 		"inbox": {Name: "Inbox", Type: "system"},
 		"sent":  {Name: "Sent", Type: "system", SystemRole: store.LabelSystemRoleSent},
 	}
-	labels, err := f.st.EnsureMicrosoftMailFoldersContext(t.Context(), f.source.ID, folders)
+	labels, err := f.st.EnsureMicrosoftMailFoldersContext(t.Context(), f.source.ID, folders, nil)
 	require.NoError(err)
 	id := f.persist(attrMail{raw: "Delivered-To: " + attrSink + "\r\n\r\nbody", labels: []int64{labels["inbox"]}})
 	assert.Contains(searchIDs(t, f.st, "received:"+attrSink), id)
@@ -289,7 +289,7 @@ func TestMicrosoftMailLabelsRefreshReceivedSearch(t *testing.T) {
 	assert.Equal("sent", path.String)
 
 	folders["sent"] = store.LabelInfo{Name: "Archive", Type: "user"}
-	_, err = f.st.EnsureMicrosoftMailFoldersContext(t.Context(), f.source.ID, folders)
+	_, err = f.st.EnsureMicrosoftMailFoldersContext(t.Context(), f.source.ID, folders, nil)
 	require.NoError(err)
 	assert.Contains(searchIDs(t, f.st, "received:"+attrSink), id)
 }
@@ -321,7 +321,7 @@ func TestMicrosoftMailLabelNoOpPreservesMessageTimestamp(t *testing.T) {
 	st, source, id := tagFixture(t, "msmail", "message-1")
 	labels, err := st.EnsureMicrosoftMailFoldersContext(t.Context(), source.ID, map[string]store.LabelInfo{
 		"inbox": {Name: "Inbox", Type: "system"},
-	})
+	}, nil)
 	require.NoError(err)
 	folder := labels["inbox"]
 	categories := []string{"Work"}

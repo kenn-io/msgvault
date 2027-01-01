@@ -26,7 +26,7 @@ func TestMicrosoftMailFoldersStopAtFailedNameLookup(t *testing.T) {
 
 	_, err = st.EnsureMicrosoftMailFoldersContext(ctx, source.ID, map[string]LabelInfo{
 		"inbox": {Name: "Inbox", Type: "system"},
-	})
+	}, nil)
 
 	require.True(trigger.fired)
 	require.ErrorIs(err, context.Canceled)

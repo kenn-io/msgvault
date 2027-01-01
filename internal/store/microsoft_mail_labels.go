@@ -13,7 +13,11 @@ const microsoftCategoryPrefix = "msmail-category:"
 
 // EnsureMicrosoftMailFoldersContext updates folder labels. A category label
 // holding a folder's display name moves to a distinct name so the two never merge.
-func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID int64, labels map[string]LabelInfo) (map[string]int64, error) {
+// A non-live label whose source_label_id appears in knownFolderIDs (previously
+// synced Microsoft folders) is renamed to "<name> (deleted)" so a new folder
+// reusing that display name never absorbs the removed folder's messages, while
+// unrelated file-import labels on a shared source keep their name.
+func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID int64, labels map[string]LabelInfo, knownFolderIDs map[string]bool) (map[string]int64, error) {
 	var result map[string]int64
 	err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
@@ -52,6 +56,9 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 				continue
 			}
 			if _, live := labels[providerID.String]; live {
+				continue
+			}
+			if !knownFolderIDs[providerID.String] {
 				continue
 			}
 			var preserved bool
