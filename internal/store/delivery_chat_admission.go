@@ -66,11 +66,15 @@ func (s *Store) deliveryApprovalCoversChatTx(ctx context.Context, tx *loggedTx, 
 
 func (s *Store) hasUncoveredDeliveryChatsTx(ctx context.Context, tx *loggedTx, personID int64) (bool, error) {
 	var uncovered bool
+	// CROSS JOIN keeps SQLite starting from the person's bound participants
+	// without ANALYZE statistics; PostgreSQL plans it as an ordinary inner join.
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM person_participants pp
-		JOIN conversation_participants cp ON cp.participant_id = pp.participant_id
-		JOIN conversations c ON c.id = cp.conversation_id
-		WHERE pp.person_id=? AND cp.left_at IS NULL AND c.conversation_type = 'direct_chat'
+		CROSS JOIN conversation_participants cp
+		CROSS JOIN conversations c
+		WHERE pp.person_id=? AND cp.participant_id = pp.participant_id
+		  AND cp.left_at IS NULL AND c.id = cp.conversation_id
+		  AND c.conversation_type = 'direct_chat'
 		  AND NOT EXISTS (
 			SELECT 1 FROM delivery_policy_approved_chats dpac
 			WHERE dpac.person_id=? AND dpac.conversation_id=c.id
@@ -91,9 +95,11 @@ func (s *Store) replaceDeliveryApprovedChatsTx(ctx context.Context, tx *loggedTx
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO delivery_policy_approved_chats (person_id, conversation_id)
 		SELECT ?, c.id FROM person_participants pp
-		JOIN conversation_participants cp ON cp.participant_id = pp.participant_id
-		JOIN conversations c ON c.id = cp.conversation_id
-		WHERE pp.person_id=? AND cp.left_at IS NULL AND c.conversation_type = 'direct_chat'
+		CROSS JOIN conversation_participants cp
+		CROSS JOIN conversations c
+		WHERE pp.person_id=? AND cp.participant_id = pp.participant_id
+		  AND cp.left_at IS NULL AND c.id = cp.conversation_id
+		  AND c.conversation_type = 'direct_chat'
 		GROUP BY c.id`, personID, personID)
 	if err != nil {
 		return fmt.Errorf("snapshot approved chats for delivery policy: %w", err)
@@ -122,10 +128,12 @@ func (s *Store) backfillDeliveryPolicyApprovedChats(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `WITH candidate_chats AS (
 		SELECT dp.person_id, cp.conversation_id
 		FROM delivery_policies dp
-		JOIN person_participants pp ON pp.person_id = dp.person_id
-		JOIN conversation_participants cp ON cp.participant_id = pp.participant_id
+		CROSS JOIN person_participants pp
+		CROSS JOIN conversation_participants cp
 		WHERE dp.mailbox = ''
 		  AND dp.policy = ?
+		  AND pp.person_id = dp.person_id
+		  AND cp.participant_id = pp.participant_id
 		  AND cp.left_at IS NULL
 		GROUP BY dp.person_id, cp.conversation_id
 	)
