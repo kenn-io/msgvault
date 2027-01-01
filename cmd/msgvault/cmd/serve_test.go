@@ -232,7 +232,7 @@ func TestStoreAPIAdapterDeletePersonRollsBackSuppressionsWhileReferenced(t *test
 	f := storetest.New(t)
 	person := storetest.MustPromotedPerson(ctx, t, f.Store, "target@example.com", "Target")
 	source := storetest.MustPromotedPerson(ctx, t, f.Store, "source@example.com", "Source")
-	_, _, _ = enrichmenttest.WorkerProfile(t, f, "rollback-provider", "TEST_ROLLBACK_PROVIDER_KEY")
+	enrichmenttest.WorkerProfile(t, f, "rollback-provider", "TEST_ROLLBACK_PROVIDER_KEY")
 	key := strings.Repeat("r", 32)
 	t.Setenv("TEST_ROLLBACK_SUPPRESSION_KEY", key)
 	adapter := &storeAPIAdapter{

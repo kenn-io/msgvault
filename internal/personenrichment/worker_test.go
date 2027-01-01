@@ -716,7 +716,7 @@ func (s *workerHookStore) AuthorizeAttemptPollWithLegacyDeletions(
 	if ext, ok := s.WorkStore.(personenrichment.LegacyDeletionDispatchAuthorizer); ok {
 		return ext.AuthorizeAttemptPollWithLegacyDeletions(ctx, token, legacyDeletionDigests)
 	}
-	return s.WorkStore.AuthorizeAttemptPoll(ctx, token)
+	return s.AuthorizeAttemptPoll(ctx, token)
 }
 
 func (s *workerHookStore) BeginAttempt(
@@ -3301,6 +3301,7 @@ func TestWorkerLegacyDeletionNamespaceBlocksReturnedURLWithoutLeakingProviderOpt
 
 type hookArchive struct {
 	personenrichment.Archive
+
 	beforeCommit func() error
 }
 
