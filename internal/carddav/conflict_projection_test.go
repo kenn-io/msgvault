@@ -157,4 +157,12 @@ func TestProjectConflictDifferencesDistinguishesGroupAndExplicitValueType(t *tes
 	require.Len(wsDiffs, 1)
 	assert.Equal("NOTE", wsDiffs[0].Property)
 	assert.NotEqual(wsDiffs[0].Local, wsDiffs[0].Remote)
+
+	// Implicit value-type differences across vCard 3 and 4 must remain visible.
+	localV3 := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:1234\r\nFN:Alice\r\nN:;Alice;;;\r\nEND:VCARD\r\n")
+	remoteV4 := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:1234\r\nFN:Alice\r\nN:;Alice;;;\r\nEND:VCARD\r\n")
+	versionDiffs := projectConflictDifferences(localV3, false, remoteV4, false)
+	for _, diff := range versionDiffs {
+		assert.NotEqual(diff.Local, diff.Remote, "effective value-type diff for %s must show distinct sides", diff.Property)
+	}
 }

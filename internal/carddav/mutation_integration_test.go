@@ -2369,3 +2369,181 @@ func TestCardDAVKeepRemoteDoesNotReplayRejectedTypedNames(t *testing.T) {
 	assert.Contains(body, "NICKNAME:RemoteNick")
 	assert.NotContains(body, "LocalNick")
 }
+
+func TestCardDAVKeepRemotePreservesParticipantEmailWhenSavedEmailSuppressed(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	pid, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+	require.NoError(err)
+	require.NoError(service.PublishPerson(ctx, person.ID))
+	require.Contains(string(fixture.body), "EMAIL:alex@example.test")
+
+	// Add a saved contact point with the same email and TYPE=work, while the
+	// server receives an unrelated remote edit to trigger a conflict.
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind:   store.ContactAddressEmail,
+		OriginalValue: "alex@example.test",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
+	})
+	require.NoError(err)
+	fixture.mu.Lock()
+	fixture.body = []byte(strings.Replace(string(fixture.body), "END:VCARD", "NOTE:Remote note\r\nEND:VCARD", 1))
+	fixture.etag = `"etag-remote-note"`
+	fixture.mu.Unlock()
+
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+	conflicts, err := service.ListConflicts(ctx)
+	require.NoError(err)
+	require.Len(conflicts, 1)
+
+	require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+
+	fixture.mu.Lock()
+	body := string(fixture.body)
+	fixture.mu.Unlock()
+	assert.Contains(body, "EMAIL:alex@example.test", "suppressed saved email must not delete bound participant email")
+}
+
+func TestCardDAVKeepRemoteDoesNotSuppressUnreviewedPostConflictEdit(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Pat Edit"})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(ctx, person.ID))
+
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Reviewed conflict note")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	fixture.mu.Lock()
+	fixture.body = []byte(strings.Replace(string(fixture.body), "END:VCARD", "NOTE:Server note\r\nEND:VCARD", 1))
+	fixture.etag = `"etag-server-note"`
+	fixture.mu.Unlock()
+
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+	conflicts, err := service.ListConflicts(ctx)
+	require.NoError(err)
+	require.Len(conflicts, 1)
+
+	// Add a brand-new local email AFTER the conflict was recorded, then accept
+	// the remote side of the reviewed conflict.
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "after-review@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+
+	require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+	require.NoError(service.ReconcilePublications(ctx))
+
+	fixture.mu.Lock()
+	body := string(fixture.body)
+	fixture.mu.Unlock()
+	assert.Contains(body, "NOTE:Server note")
+	assert.NotContains(body, "Reviewed conflict note", "reviewed conflict note must remain suppressed")
+	assert.Contains(body, "EMAIL:after-review@example.test", "local edit made after conflict capture must not be suppressed")
+}
+
+func TestCardDAVKeepRemoteCustomAttributeDoesNotStealNoteReleasedIdentity(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Nora Note"})
+	require.NoError(err)
+	hobbyDef, err := st.CreateAttributeDefinitionContext(ctx, store.AttributeDefinitionInput{
+		UniversalID: "test:person:hobby",
+		ObjectType:  store.AttributeObjectPerson, Slug: "hobby", Label: "Hobby",
+		ValueType: store.AttributeValueText, FieldType: store.AttributeFieldText,
+		VCardProperty: new("X-HOBBY"), APIMutable: true, UIEditable: true,
+	})
+	require.NoError(err)
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Local v1")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: hobbyDef.Slug,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Chess")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(ctx, person.ID))
+
+	// Replace both locally and remotely so both enter keep_remote suppression,
+	// with an unrelated second NOTE on the server.
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Local v2")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: hobbyDef.Slug,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Go")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+
+	fixture.mu.Lock()
+	fixture.body = []byte(strings.Replace(string(fixture.body), "END:VCARD", "NOTE:Unrelated server note\r\nEND:VCARD", 1))
+	fixture.etag = `"etag-both-conflict"`
+	fixture.mu.Unlock()
+
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+	conflicts, err := service.ListConflicts(ctx)
+	require.NoError(err)
+	require.Len(conflicts, 1)
+	require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+
+	// Editing the local NOTE again must reclaim NOTE:Local v1 cleanly without
+	// colliding with X-HOBBY or overwriting NOTE:Unrelated server note.
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Local v3")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	require.NoError(service.ReconcilePublications(ctx))
+
+	fixture.mu.Lock()
+	body := string(fixture.body)
+	fixture.mu.Unlock()
+	assert.Contains(body, "NOTE:Local v3")
+	assert.Contains(body, "NOTE:Unrelated server note")
+	assert.NotContains(body, "NOTE:Local v1", "lifted NOTE suppression must reclaim its own released NOTE line")
+	assert.Equal(2, strings.Count(body, "NOTE:"))
+}

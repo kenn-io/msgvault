@@ -190,8 +190,13 @@ func bindProjectedProperties(
 		if !bindings[index].appended() {
 			continue
 		}
-		fieldKey := bindings[index].property.Owner.Table + "\x1f" + bindings[index].property.Owner.Field
+		propName := strings.ToUpper(bindings[index].property.Property.Name)
+		fieldKey := bindings[index].property.Owner.Table + "\x1f" + bindings[index].property.Owner.Field + "\x1f" + propName
 		candidates := releasedByField[fieldKey]
+		if len(candidates) == 0 {
+			legacyKey := bindings[index].property.Owner.Table + "\x1f" + bindings[index].property.Owner.Field
+			candidates = releasedByField[legacyKey]
+		}
 		for _, candidate := range candidates {
 			key := candidate.Key()
 			if _, taken := claimed[key]; taken {
@@ -278,6 +283,9 @@ func filterSuppressedOwners(
 				releasedByField = make(map[string][]vcard.PropertyIdentity)
 			}
 			fieldKey := entry.Table + "\x1f" + entry.Field
+			if propName := strings.ToUpper(strings.TrimSpace(entry.PropertyName)); propName != "" {
+				fieldKey += "\x1f" + propName
+			}
 			releasedByField[fieldKey] = append(releasedByField[fieldKey], *entry.ReleasedIdentity)
 		}
 	}
@@ -363,39 +371,49 @@ func staleUnclaimedStructuredNames(
 			return nil
 		}
 	}
-	newFN := ""
+	newFNs := make([]string, 0, 1)
+	boundFNValues := make(map[string]string)
 	for _, binding := range bindings {
 		if !strings.EqualFold(binding.property.Property.Name, "FN") {
 			continue
 		}
 		if decoded, err := vcard.UnescapeText(binding.property.Property.RawValue); err == nil && strings.TrimSpace(decoded) != "" {
-			newFN = strings.TrimSpace(decoded)
-			break
+			trimmed := strings.TrimSpace(decoded)
+			newFNs = append(newFNs, trimmed)
+			if !binding.appended() {
+				boundFNValues[binding.identity.Key()] = trimmed
+			}
 		}
 	}
-	if newFN == "" {
+	if len(newFNs) == 0 {
 		return nil
 	}
 	taken := claimedKeys(bindings)
+	staleKeys := make(map[string]struct{}, len(existingStale))
 	for _, identity := range existingStale {
 		taken[identity.Key()] = struct{}{}
+		staleKeys[identity.Key()] = struct{}{}
 	}
-	oldFN := ""
 	oldFNChanged := false
 	for _, occurrence := range envelope.PropertyTree {
 		if !strings.EqualFold(occurrence.Property.Name, "FN") || occurrence.GeneratedFullName {
 			continue
 		}
-		if decoded, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property); err == nil && strings.TrimSpace(decoded) != "" {
-			if oldFN == "" {
-				oldFN = strings.TrimSpace(decoded)
-			}
-			if _, modified := taken[occurrence.Identity.Key()]; modified {
-				oldFNChanged = true
-			}
+		decoded, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		if err != nil || strings.TrimSpace(decoded) == "" {
+			continue
+		}
+		oldVal := strings.TrimSpace(decoded)
+		key := occurrence.Identity.Key()
+		if _, retired := staleKeys[key]; retired {
+			oldFNChanged = true
+			continue
+		}
+		if boundVal, bound := boundFNValues[key]; bound && !strings.EqualFold(boundVal, oldVal) {
+			oldFNChanged = true
 		}
 	}
-	if oldFN == "" || !oldFNChanged || strings.EqualFold(oldFN, newFN) {
+	if !oldFNChanged {
 		return nil
 	}
 	var retired []vcard.PropertyIdentity
@@ -407,7 +425,14 @@ func staleUnclaimedStructuredNames(
 		if _, used := taken[occurrence.Identity.Key()]; used {
 			continue
 		}
-		if !structuredNameMatchesFullName(occurrence.Property, newFN) {
+		matchesAny := false
+		for _, fn := range newFNs {
+			if structuredNameMatchesFullName(occurrence.Property, fn) {
+				matchesAny = true
+				break
+			}
+		}
+		if !matchesAny {
 			retired = append(retired, occurrence.Identity)
 		}
 	}
@@ -424,7 +449,7 @@ func structuredNameMatchesFullName(property vcard.Property, fn string) bool {
 		return false
 	}
 	parts, err := vcard.SplitStructuredText(raw)
-	if err != nil {
+	if err != nil || len(parts) > 5 {
 		return false
 	}
 	fnTokens := normalizedNameTokens(fn)
@@ -436,7 +461,7 @@ func structuredNameMatchesFullName(property vcard.Property, fn string) bool {
 		nTokens = append(nTokens, normalizedNameTokens(part)...)
 	}
 	if len(nTokens) == 0 {
-		return true
+		return false
 	}
 	slices.Sort(fnTokens)
 	slices.Sort(nTokens)

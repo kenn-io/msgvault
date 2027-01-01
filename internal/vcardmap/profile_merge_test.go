@@ -965,3 +965,44 @@ func TestProjectPersonEnvelopeRetiresPreviouslyPublishedManagedCustomAttribute(t
 	assert.Contains(body, "19900514")
 	assert.Equal(1, strings.Count(body, "BDAY"))
 }
+
+func TestProjectPersonEnvelopeAddingPreferredTranslatedFNPreservesStructuredName(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	envelope := parseProjectEnvelope(t, []byte(
+		"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:u-1\r\nFN:Alice Smith\r\nN:Smith;Alice;;;\r\nEND:VCARD\r\n",
+	))
+	fnOcc := projectOccurrence(t, envelope, "FN", 0)
+	envelope.NativeMappings = []vcard.NativeMapping{{
+		Identity: fnOcc.Identity, SourceRef: envelope.SourceRef,
+		Table: "person_names", RowID: 1, Field: "formatted", Kind: vcard.HandlingNative,
+	}}
+	pref1 := 1
+	snapshot := store.PersonVCardSnapshot{
+		Profile: store.PersonProfile{
+			Person: store.Person{ID: 1, DisplayName: new("Alice Smith")},
+			Names: []store.PersonName{
+				{
+					Envelope:      store.ValueEnvelope{ID: 2, Source: store.ProvenanceUser, Pref: &pref1},
+					NameKind:      store.PersonNameFormatted,
+					Formatted:     new("Alicia Smith"),
+					OriginalValue: "Alicia Smith",
+				},
+				{
+					Envelope:      store.ValueEnvelope{ID: 1, Source: store.ProvenanceUser},
+					NameKind:      store.PersonNameFormatted,
+					Formatted:     new("Alice Smith"),
+					OriginalValue: "Alice Smith",
+				},
+			},
+		},
+	}
+	projected, err := ProjectPersonEnvelope(snapshot, envelope)
+	require.NoError(err)
+	body := string(projected.StoredBody)
+	assert.Contains(body, "FN;PREF=1:Alicia Smith\r\n")
+	assert.Contains(body, "FN:Alice Smith\r\n")
+	assert.Contains(body, "N:Smith;Alice;;;\r\n", "unchanged bound FN must not retire matching unmapped N")
+}

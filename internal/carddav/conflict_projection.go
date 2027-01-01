@@ -224,7 +224,7 @@ func projectConflictDifferences(localBody []byte, localTombstone bool, remoteBod
 		if len(diffs) == maxPublicConflictFieldDiffs {
 			break
 		}
-		localVals, remoteVals := conflictDiffDisplayValues(left.full, right.full, left.raw, right.raw)
+		localVals, remoteVals := conflictDiffDisplayValues(left.full, right.full, left.raw, right.raw, left.typed, right.typed)
 		diffs = append(diffs, ConflictFieldDiff{
 			Property: name,
 			Local:    localVals,
@@ -238,6 +238,7 @@ type propertyDiffBucket struct {
 	semantic []vcard.SemanticProperty
 	full     []string
 	raw      []string
+	typed    []string
 }
 
 func semanticPropertiesByName(body []byte) map[string]propertyDiffBucket {
@@ -256,14 +257,17 @@ func semanticPropertiesByName(body []byte) map[string]propertyDiffBucket {
 		bucket.semantic = append(bucket.semantic, sem)
 		explicitValueType := len(occurrence.Property.ParametersNamed("VALUE")) > 0
 		formatted := formatConflictPropertyValue(sem, explicitValueType)
+		typedFormatted := formatConflictPropertyValue(sem, true)
 		bucket.full = append(bucket.full, normalizePublicCardDAVText(formatted))
 		bucket.raw = append(bucket.raw, sanitizePublicWhitespaceText(formatted))
+		bucket.typed = append(bucket.typed, normalizePublicCardDAVText(typedFormatted))
 		buckets[name] = bucket
 	}
 	for name, bucket := range buckets {
 		slices.SortFunc(bucket.semantic, vcard.CompareSemanticProperties)
 		slices.Sort(bucket.full)
 		slices.Sort(bucket.raw)
+		slices.Sort(bucket.typed)
 		buckets[name] = bucket
 	}
 	return buckets
@@ -289,13 +293,12 @@ func sanitizePublicWhitespaceText(raw string) string {
 
 // conflictDiffDisplayValues focuses on the entries that actually differ so
 // changes after the 8th occurrence, past the 256-byte cap, or only in
-// whitespace still produce distinct, bounded local and remote sides.
-func conflictDiffDisplayValues(leftFull, rightFull, leftRaw, rightRaw []string) ([]string, []string) {
+// whitespace or implicit value type still produce distinct local and remote sides.
+func conflictDiffDisplayValues(leftFull, rightFull, leftRaw, rightRaw, leftTyped, rightTyped []string) ([]string, []string) {
 	onlyLeft, onlyRight := multisetDifference(leftFull, rightFull)
 	if len(onlyLeft) == 0 && len(onlyRight) == 0 {
-		// Normalized text matched identically, so the semantic difference is
-		// in whitespace (e.g. repeated or trailing spaces). Quote the differing
-		// raw values so the difference is explicit and preserved.
+		// Normalized text matched identically, so check whitespace differences
+		// first, then effective value-type differences (e.g. vCard 3 vs 4).
 		rawLeft, rawRight := multisetDifference(leftRaw, rightRaw)
 		if len(rawLeft) > 0 || len(rawRight) > 0 {
 			quotedLeft := quoteDiffValues(rawLeft)
@@ -304,6 +307,15 @@ func conflictDiffDisplayValues(leftFull, rightFull, leftRaw, rightRaw []string) 
 			rightCapped := capBoundedDiffValues(quotedRight)
 			if slices.Equal(leftCapped, rightCapped) && !slices.Equal(quotedLeft, quotedRight) {
 				return focusedExcerptPair(quotedLeft, quotedRight)
+			}
+			return leftCapped, rightCapped
+		}
+		typedLeft, typedRight := multisetDifference(leftTyped, rightTyped)
+		if len(typedLeft) > 0 || len(typedRight) > 0 {
+			leftCapped := capBoundedDiffValues(typedLeft)
+			rightCapped := capBoundedDiffValues(typedRight)
+			if slices.Equal(leftCapped, rightCapped) && !slices.Equal(typedLeft, typedRight) {
+				return focusedExcerptPair(typedLeft, typedRight)
 			}
 			return leftCapped, rightCapped
 		}

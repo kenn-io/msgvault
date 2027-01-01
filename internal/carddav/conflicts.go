@@ -366,7 +366,15 @@ func (s *Service) prepareMappingConflict(
 	}
 	var localEnvelope vcard.ResourceEnvelope
 	var localBody []byte
-	if unresolved && !localTombstone && existingConflict.LocalHash == localHash && len(existingConflict.LocalBody) > 0 {
+	reuseExisting := unresolved && !localTombstone && existingConflict.LocalHash == localHash && len(existingConflict.LocalBody) > 0
+	if reuseExisting {
+		if existingEnv, envErr := s.store.GetVCardResourceEnvelopeContext(ctx, fmt.Sprintf("carddav:%d", book.ID), mapping.Href); envErr == nil && existingEnv != nil && existingEnv.CreateCollision {
+			// Initial participant contact eligibility can change independently
+			// of the person's own profile fingerprint during a create collision.
+			reuseExisting = false
+		}
+	}
+	if reuseExisting {
 		localBody = append([]byte(nil), existingConflict.LocalBody...)
 	} else if snapshot != nil {
 		var err error
@@ -515,7 +523,7 @@ func (s *Service) resolveConflictKeepLocal(
 	if err != nil {
 		return err
 	}
-	metadata, err := s.conflictLocalEnvelopeMetadata(operationCtx, conflict)
+	metadata, err := s.conflictLocalEnvelopeMetadata(operationCtx, conflict, &remote, tombstone)
 	if err != nil {
 		return err
 	}
@@ -537,7 +545,13 @@ func (s *Service) resolveConflictKeepLocal(
 
 // conflictLocalEnvelopeMetadata renders the publication envelope again so an
 // unreviewed keep_local records which card lines it owns, as a publish does.
-func (s *Service) conflictLocalEnvelopeMetadata(ctx context.Context, conflict *carddavrecord.Conflict) ([]byte, error) {
+// On a create collision, if initial participant contact eligibility changed
+// after the conflict snapshot was captured, it refreshes the conflict instead
+// of publishing stale participant contacts.
+func (s *Service) conflictLocalEnvelopeMetadata(
+	ctx context.Context, conflict *carddavrecord.Conflict,
+	remote *carddavrecord.RemoteResource, remoteTombstone bool,
+) ([]byte, error) {
 	if len(conflict.LocalEnvelopeMetadata) > 0 {
 		return nil, nil
 	}
@@ -550,6 +564,26 @@ func (s *Service) conflictLocalEnvelopeMetadata(ctx context.Context, conflict *c
 		return nil, err
 	}
 	if !bytes.Equal(envelope.StoredBody, conflict.LocalBody) {
+		if source.Envelope != nil && source.Envelope.CreateCollision && source.Resource != nil {
+			capture := carddavrecord.ConflictCapture{
+				AddressBookID: conflict.AddressBookID, Href: conflict.Href,
+				ExpectedMappingRevision: conflict.MappingRevision, ExpectedPersonID: conflictGuardPersonID(ctx),
+				BaseLocalHash: conflict.BaseLocalHash, LocalHash: source.Snapshot.Fingerprint,
+				BaseRemoteHash: conflict.BaseRemoteHash, BaseRemoteETag: conflict.BaseRemoteETag,
+				LocalBody: envelope.StoredBody, RemoteTombstone: remoteTombstone,
+			}
+			if remote != nil {
+				capture.RemoteETag = remote.RemoteETag
+				capture.RemoteBody = append([]byte(nil), remote.RemoteBody...)
+			}
+			if _, recordErr := s.store.RecordCardDAVConflictContext(ctx, capture); recordErr != nil {
+				return nil, recordErr
+			}
+			if conflict.ApprovedConflictRevision != nil {
+				return nil, store.ErrCardDAVReviewStale
+			}
+			return nil, carddavrecord.ErrConflictStale
+		}
 		return nil, nil
 	}
 	return vcard.MarshalResourceMetadata(envelope)

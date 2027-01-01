@@ -119,6 +119,7 @@ type SuppressedOwner struct {
 	Table            string            `json:"table"`
 	RowID            int64             `json:"row_id"`
 	Field            string            `json:"field"`
+	PropertyName     string            `json:"property_name,omitempty"`
 	RawValue         string            `json:"raw_value,omitempty"`
 	ReleasedIdentity *PropertyIdentity `json:"released_identity,omitempty"`
 }

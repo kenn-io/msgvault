@@ -68,8 +68,17 @@ func redundantParticipantContacts(envelope vcard.ResourceEnvelope, points []stor
 		kind  store.ContactAddressKind
 		value string
 	}
+	suppressedContactIDs := make(map[int64]bool)
+	for _, entry := range envelope.SuppressedOwners {
+		if entry.Table == "person_contact_points" && entry.Field == "original_value" {
+			suppressedContactIDs[entry.RowID] = true
+		}
+	}
 	saved := make(map[address]bool)
 	for _, point := range points {
+		if suppressedContactIDs[point.Envelope.ID] {
+			continue
+		}
 		if normalized, ok := point.NormalizedVCardAddress(); ok {
 			saved[address{point.AddressKind, normalized}] = true
 		}
