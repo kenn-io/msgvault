@@ -38,8 +38,8 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 			if err != nil {
 				return fmt.Errorf("check Microsoft folder name: %w", err)
 			}
-			if strings.HasPrefix(providerID.String, microsoftCategoryPrefix) {
-				name, err := microsoftCategoryLabelName(q, sourceID, id, strings.TrimPrefix(providerID.String, microsoftCategoryPrefix), folderNames)
+			if category, ok := strings.CutPrefix(providerID.String, microsoftCategoryPrefix); ok {
+				name, err := microsoftCategoryLabelName(q, sourceID, id, category, folderNames)
 				if err != nil {
 					return err
 				}
@@ -96,42 +96,6 @@ func microsoftRemovedFolderLabelName(q boundQuerier, sourceID, labelID int64, fo
 			return "", fmt.Errorf("check removed Microsoft folder name: %w", err)
 		}
 	}
-}
-
-// MicrosoftActiveFolderIDsContext returns the provider folder IDs of native
-// Microsoft mail folders that still have archived messages not marked deleted.
-func (s *Store) MicrosoftActiveFolderIDsContext(ctx context.Context, sourceID int64) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
-		SELECT l.source_label_id
-		FROM labels l
-		WHERE l.source_id = ?
-		  AND l.source_label_id IS NOT NULL
-		  AND l.source_label_id <> ''
-		  AND l.source_label_id NOT LIKE ?
-		  AND EXISTS (
-		      SELECT 1
-		      FROM message_labels ml
-		      JOIN messages m ON m.id = ml.message_id
-		      WHERE ml.label_id = l.id
-		        AND m.source_id = ?
-		        AND m.deleted_from_source_at IS NULL
-		        AND m.deleted_at IS NULL
-		  )
-		ORDER BY l.source_label_id`),
-		sourceID, microsoftCategoryPrefix+"%", sourceID)
-	if err != nil {
-		return nil, fmt.Errorf("list active Microsoft folders: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 // microsoftCategoryLabelName returns "Category: <name>", or the first

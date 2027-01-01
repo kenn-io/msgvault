@@ -1783,12 +1783,12 @@ func TestImportDraftSentDuringFirstSyncRefreshesContentAndMessageID(t *testing.T
 	var attNames []string
 	attRows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT filename FROM attachments WHERE message_id = ? ORDER BY filename`), id)
 	require.NoError(err)
+	defer func() { _ = attRows.Close() }()
 	for attRows.Next() {
 		var name string
 		require.NoError(attRows.Scan(&name))
 		attNames = append(attNames, name)
 	}
-	require.NoError(attRows.Close())
 	require.NoError(attRows.Err())
 	assert.Equal([]string{"final.pdf"}, attNames)
 	rfcMap, err := st.RFC822MessageIDsContext(t.Context(), []int64{id})
@@ -1902,10 +1902,11 @@ func TestImportRemovedFolderReplacedByRenamedFolderMarksDeletedMail(t *testing.T
 	assert.Equal("clients-2026", liveProviderID)
 }
 
-// A removed folder with active messages saved before any cursor was persisted
-// (for example after an interrupted first walk) is still retired when deleted
-// and replaced by a new folder with the same name.
+// A removed folder after an interrupted first walk (where page 1 stored
+// messages but observation storage failed before a delta cursor was saved)
+// is still retired when deleted and replaced by a new folder with the same name.
 func TestImportRemovedUncursoredFolderIsRetired(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail observation storage mid-walk")
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
@@ -1913,12 +1914,19 @@ func TestImportRemovedUncursoredFolderIsRetired(t *testing.T) {
 	f.names = map[string]string{"proj-old": "Project", "proj-new": "Project"}
 	f.folders = []string{"inbox", "proj-old"}
 	f.put("m1", "proj-old")
-	_, err := f.sync(t, st)
+
+	_, err := st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER fail_first_observation
+		BEFORE INSERT ON provider_mailbox_observations
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated observation write failure');
+		END`)
 	require.NoError(err)
 
-	// Simulate an interrupted first walk where m1 was persisted before any
-	// cursor for proj-old was saved.
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE sync_runs SET cursor_after = '{}', cursor_before = '{}'`)
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "simulated observation write failure")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_first_observation`)
 	require.NoError(err)
 
 	f.mu.Lock()
@@ -1929,6 +1937,148 @@ func TestImportRemovedUncursoredFolderIsRetired(t *testing.T) {
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal(map[string]string{"m1": "deleted"}, state(t, st))
+}
+
+// File-import labels sharing an msmail source (such as an MBOX import with
+// --label LocalExport) must not be treated as removed Graph folders.
+func TestImportFileImportLabelNotRetiredByMicrosoftSync(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox"}
+	f.put("m1", "inbox")
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+
+	localLabel, err := st.EnsureLabel(t.Context(), sum.SourceID, "LocalExport", "LocalExport", "user")
+	require.NoError(err)
+	convID, err := st.EnsureConversation(t.Context(), sum.SourceID, "mbox-conv", "Imported")
+	require.NoError(err)
+	msgID, err := st.UpsertMessage(&store.Message{
+		ConversationID:  convID,
+		SourceID:        sum.SourceID,
+		SourceMessageID: `mbox:"/exports/local.mbox"#1`,
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Imported", Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageLabels(msgID, []int64{localLabel}))
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{
+		"m1":                           "Inbox",
+		`mbox:"/exports/local.mbox"#1`: "LocalExport",
+	}, state(t, st))
+}
+
+// Legacy drafts delivered between Sent Items and Drafts in sync 1 retain a
+// persistent delivery retry so sync 2 refreshes content and RFC Message-ID
+// whether sync 2 runs incrementally or after an expired Sent Items cursor.
+func TestImportLegacyDraftSentBetweenSentItemsAndDraftsAcrossSyncs(t *testing.T) {
+	for _, expireCursor := range []bool{false, true} {
+		name := "incremental"
+		if expireCursor {
+			name = "expired_cursor"
+		}
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.folders = []string{"sentitems", "drafts"}
+			f.draftByID = map[string]bool{"m1": true}
+			f.rawByID = map[string]string{
+				"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+					"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+					"draft body\r\n",
+			}
+			f.put("m1", "drafts")
+			_, err := f.sync(t, st)
+			require.NoError(err)
+
+			// Simulate a legacy archive row where is_sent defaulted to TRUE.
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET is_sent = TRUE WHERE source_message_id = ?`), "m1")
+			require.NoError(err)
+
+			// Deliver m1 after Sent Items runs but before Drafts runs in sync 1.
+			delivered := false
+			f.beforeDelta = func(folder string) {
+				if folder == "drafts" && !delivered {
+					delivered = true
+					f.draftByID["m1"] = false
+					f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+						"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+						"delivered body\r\n"
+					f.folder["m1"] = "sentitems"
+					f.log = append(f.log, change{"m1", "drafts"}, change{"m1", "sentitems"})
+				}
+			}
+			_, err = f.sync(t, st)
+			require.NoError(err)
+
+			f.mu.Lock()
+			f.beforeDelta = nil
+			if expireCursor {
+				f.expired["sentitems"] = true
+			}
+			f.mu.Unlock()
+
+			_, err = f.sync(t, st)
+			require.NoError(err)
+
+			var rfcID, body string
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+				FROM messages m JOIN message_bodies b ON b.message_id = m.id
+				WHERE m.source_message_id = ?`), "m1").Scan(&rfcID, &body))
+			assert.Equal("delivery@example.org", rfcID)
+			assert.Contains(body, "delivered body")
+		})
+	}
+}
+
+// Moving an unsent draft invitation to Deleted Items or Archive without an
+// isDraft field from Graph must not flip is_sent to true or extract a calendar event.
+func TestImportDiscardedDraftWithoutIsDraftDoesNotCreateCalendarEvent(t *testing.T) {
+	inviteRaw := "From: me@example.com\r\nTo: guest@example.org\r\nSubject: Unsent Invite\r\n" +
+		"Message-ID: <draft-invite@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n" +
+		"MIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST; charset=UTF-8\r\n\r\n" +
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//Test//EN\r\nMETHOD:REQUEST\r\n" +
+		"BEGIN:VEVENT\r\nUID:unsent-invite-1@example.org\r\nDTSTAMP:20240101T100000Z\r\n" +
+		"DTSTART:20240102T150000Z\r\nDTEND:20240102T160000Z\r\nSUMMARY:Unsent Invite\r\n" +
+		"ORGANIZER:mailto:me@example.com\r\nATTENDEE:mailto:guest@example.org\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+
+	for _, dest := range []string{"deleteditems", "archive"} {
+		t.Run(dest, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.folders = []string{"drafts", dest}
+			f.omitIsDraft = true
+			f.rawByID = map[string]string{"m1": inviteRaw}
+			f.put("m1", "drafts")
+			_, err := f.sync(t, st)
+			require.NoError(err)
+
+			f.put("m1", dest)
+			_, err = f.sync(t, st)
+			require.NoError(err)
+
+			var isSent bool
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT is_sent FROM messages WHERE source_message_id = ?`), "m1").Scan(&isSent))
+			assert.False(isSent, "discarding a draft without isDraft must not mark it sent")
+
+			var calCount int
+			require.NoError(st.DB().QueryRowContext(t.Context(), `
+				SELECT COUNT(*) FROM messages WHERE message_type = 'calendar_event'`).Scan(&calCount))
+			assert.Zero(calCount, "discarded unsent invitation must not create a calendar event")
+		})
+	}
 }
 
 // Legacy drafts (archived before is_sent existed) and walks where Graph omits
