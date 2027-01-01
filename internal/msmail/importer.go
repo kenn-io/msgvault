@@ -155,24 +155,8 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
 	}
-	var mergedFolders []string
-	if s.labels, mergedFolders, err = s.ensureLabels(ctx, folders); err != nil {
+	if s.labels, err = s.ensureLabels(ctx, folders); err != nil {
 		return sum, err
-	}
-	// Persist a required replacement walk for any folder whose rename absorbed
-	// a label row from an orphaned removed folder, while keeping its old delta
-	// cursor intact so interrupted reconciliation still completes on retry.
-	mergedDirty := false
-	for _, id := range mergedFolders {
-		if cur, ok := cursors[id]; ok && strings.HasPrefix(cur, categoryDeltaPrefix) {
-			cursors[id] = strings.TrimPrefix(cur, categoryDeltaPrefix)
-			mergedDirty = true
-		}
-	}
-	if mergedDirty {
-		if err = saveCheckpoint(); err != nil {
-			return sum, err
-		}
 	}
 	if err = s.retryMessages(ctx); err != nil {
 		return sum, err
@@ -385,7 +369,7 @@ func (s *syncer) progressf(format string, args ...any) {
 
 // ensureLabels makes one label per folder. The label's source ID is the Graph
 // folder ID, so a folder rename changes only the label name.
-func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string]int64, []string, error) {
+func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string]int64, error) {
 	system := map[string]string{} // folder ID -> system role
 	for name, role := range systemFolders {
 		id, err := s.c.WellKnownFolderID(ctx, name)
@@ -393,7 +377,7 @@ func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string
 			continue
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("look up folder %s: %w", name, err)
+			return nil, fmt.Errorf("look up folder %s: %w", name, err)
 		}
 		system[id] = role
 		switch name {
@@ -409,7 +393,7 @@ func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string
 	}
 	id, err := s.c.WellKnownFolderID(ctx, "recoverableitemsdeletions")
 	if err != nil && !errors.Is(err, msgraph.ErrNotFound) {
-		return nil, nil, fmt.Errorf("look up folder recoverableitemsdeletions: %w", err)
+		return nil, fmt.Errorf("look up folder recoverableitemsdeletions: %w", err)
 	}
 	s.deletions = id
 	infos := make(map[string]store.LabelInfo, len(folders))
@@ -424,6 +408,25 @@ func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string
 	for id := range s.cursors {
 		if !strings.HasPrefix(id, retryPrefix) {
 			knownFolders[id] = true
+		}
+	}
+	rewalks, err := s.st.PlanMicrosoftMailFolderRewalksContext(ctx, s.sourceID, infos, knownFolders)
+	if err != nil {
+		return nil, err
+	}
+	rewalkDirty := false
+	for _, id := range rewalks {
+		if cur, ok := s.cursors[id]; ok && strings.HasPrefix(cur, categoryDeltaPrefix) {
+			s.cursors[id] = strings.TrimPrefix(cur, categoryDeltaPrefix)
+			rewalkDirty = true
+		}
+	}
+	if rewalkDirty {
+		// Persist the required replacement walk before committing the label
+		// merge so a checkpoint failure leaves the unmerged labels intact and
+		// never loses the scan.
+		if err := s.saveCheckpoint(); err != nil {
+			return nil, err
 		}
 	}
 	return s.st.EnsureMicrosoftMailFoldersContext(ctx, s.sourceID, infos, knownFolders)
@@ -734,6 +737,56 @@ func (s *syncer) retireFolder(ctx context.Context, folderID string) error {
 	return s.reconcileWalk(ctx, labelID, nil)
 }
 
+// isFileImportMessageID reports whether a source_message_id belongs to a local
+// file import (mbox, eml, maildir, emlx, or pst) sharing an msmail source.
+// Those messages do not exist in Microsoft Graph and must be excluded from
+// folder reconciliation so Graph 404s do not mark them deleted.
+func isFileImportMessageID(id string) bool {
+	if strings.HasPrefix(id, "mbox:") {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(id, "mbox-"); ok {
+		rest = strings.TrimSuffix(rest, store.MboxKeySuffix)
+		hash, seq, ok := strings.Cut(rest, "-")
+		return ok && len(hash) == 64 && isLowerHex(hash) && isASCIIUint(seq)
+	}
+	for _, prefix := range []string{"eml-", "maildir-", "emlx-"} {
+		if hash, ok := strings.CutPrefix(id, prefix); ok {
+			return len(hash) == 64 && isLowerHex(hash)
+		}
+	}
+	if rest, ok := strings.CutPrefix(id, "pst-"); ok {
+		fp, entryID, ok := strings.Cut(rest, "-")
+		return ok && len(fp) == 12 && isLowerHex(fp) && entryID != ""
+	}
+	return false
+}
+
+func isLowerHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIUint(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // reconcileWalk looks up the archived messages of a folder that a complete
 // walk did not return. They left the folder while no delta cursor covered it,
 // for example after the cursor expired.
@@ -743,7 +796,7 @@ func (s *syncer) reconcileWalk(ctx context.Context, folderLabel int64, seen map[
 		return err
 	}
 	for sourceMsgID := range missing {
-		if seen[sourceMsgID] {
+		if seen[sourceMsgID] || isFileImportMessageID(sourceMsgID) {
 			delete(missing, sourceMsgID)
 		}
 	}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -2022,7 +2023,8 @@ func TestImportMBOXInboxLabelNotRenamedToDeletedOnMicrosoftSync(t *testing.T) {
 
 // When an MBOX import overwrites a Graph folder's source_label_id, deleting
 // that Graph folder and renaming another existing folder to its name still
-// walks the renamed folder so deleted Outlook mail is marked deleted.
+// walks the renamed folder so deleted Outlook mail is marked deleted while
+// the imported MBOX message remains live.
 func TestImportSharedMBOXLabelAndRenamedFolderRetiresDeletedMail(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -2036,12 +2038,29 @@ func TestImportSharedMBOXLabelAndRenamedFolderRetiresDeletedMail(t *testing.T) {
 	}
 	f.put("m1", "clients-old")
 	f.put("m2", "other-id")
-	sum, err := f.sync(t, st)
+	_, err := f.sync(t, st)
 	require.NoError(err)
 
-	// MBOX import with --label Clients overwrites clients-old's source_label_id.
-	_, err = st.EnsureLabel(t.Context(), sum.SourceID, "Clients", "Clients", "user")
+	// Import a real MBOX file into the same msmail source with --label Clients,
+	// which overwrites clients-old's source_label_id with "Clients".
+	mboxPath := filepath.Join(t.TempDir(), "clients.mbox")
+	rawMbox := "From sender@example.org Mon Jan  1 12:00:00 2024\r\n" +
+		"From: sender@example.org\r\nTo: me@example.com\r\nSubject: Archived Client Mail\r\n" +
+		"Message-ID: <mbox-client-1@example.org>\r\nDate: Mon, 1 Jan 2024 12:00:00 +0000\r\n\r\n" +
+		"Imported from local mbox.\r\n"
+	require.NoError(os.WriteFile(mboxPath, []byte(rawMbox), 0o600))
+	_, err = importer.ImportMbox(t.Context(), st, mboxPath, importer.MboxImportOptions{
+		SourceType: SourceType,
+		Identifier: "me@example.com",
+		Labels:     []string{"Clients"},
+		NoResume:   true,
+	})
 	require.NoError(err)
+
+	var mboxMsgID string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT source_message_id FROM messages WHERE rfc822_message_id = ?`), "mbox-client-1@example.org").Scan(&mboxMsgID))
+	require.NotEmpty(mboxMsgID)
 
 	// Delete clients-old (and m1) and rename other-id from Other -> Clients.
 	// Fail LookupMessage on m1 during the first attempt to confirm the required
@@ -2063,9 +2082,97 @@ func TestImportSharedMBOXLabelAndRenamedFolderRetiresDeletedMail(t *testing.T) {
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal(map[string]string{
-		"m1": "deleted",
-		"m2": "Clients",
+		"m1":      "deleted",
+		"m2":      "Clients",
+		mboxMsgID: "Clients",
 	}, state(t, st))
+}
+
+// If saving the rewalk checkpoint fails (even when FailSyncWithCheckpoint also
+// fails), the label merge must not have committed yet so the next sync still
+// performs the replacement walk and marks deleted Outlook mail deleted.
+func TestImportMergedFolderCheckpointFailurePreservesRewalk(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to reject sync_runs updates")
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox", "clients-old", "other-id"}
+	f.names = map[string]string{
+		"clients-old": "Clients",
+		"other-id":    "Other",
+	}
+	f.put("m1", "clients-old")
+	f.put("m2", "other-id")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	mboxPath := filepath.Join(t.TempDir(), "clients.mbox")
+	rawMbox := "From sender@example.org Mon Jan  1 12:00:00 2024\r\n" +
+		"From: sender@example.org\r\nTo: me@example.com\r\nSubject: Archived Client Mail\r\n" +
+		"Message-ID: <mbox-client-cp@example.org>\r\nDate: Mon, 1 Jan 2024 12:00:00 +0000\r\n\r\n" +
+		"Imported from local mbox.\r\n"
+	require.NoError(os.WriteFile(mboxPath, []byte(rawMbox), 0o600))
+	_, err = importer.ImportMbox(t.Context(), st, mboxPath, importer.MboxImportOptions{
+		SourceType: SourceType,
+		Identifier: "me@example.com",
+		Labels:     []string{"Clients"},
+		NoResume:   true,
+	})
+	require.NoError(err)
+
+	var mboxMsgID string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT source_message_id FROM messages WHERE rfc822_message_id = ?`), "mbox-client-cp@example.org").Scan(&mboxMsgID))
+
+	f.mu.Lock()
+	f.folders = []string{"inbox", "other-id"}
+	f.names["other-id"] = "Clients"
+	delete(f.folder, "m1")
+	f.mu.Unlock()
+
+	// Reject every sync_runs update so both UpdateSyncCheckpoint and
+	// FailSyncWithCheckpoint fail during the sync.
+	_, err = st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER fail_sync_runs_checkpoint
+		BEFORE UPDATE ON sync_runs
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated checkpoint failure');
+		END`)
+	require.NoError(err)
+
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "simulated checkpoint failure")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_sync_runs_checkpoint`)
+	require.NoError(err)
+
+	// Next sync must still see the unmerged label, run the replacement walk,
+	// mark m1 deleted, and keep both m2 and the MBOX message live under Clients.
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{
+		"m1":      "deleted",
+		"m2":      "Clients",
+		mboxMsgID: "Clients",
+	}, state(t, st))
+}
+
+func TestIsFileImportMessageID(t *testing.T) {
+	hash64 := strings.Repeat("a1", 32)
+	assert.True(t, isFileImportMessageID(store.MboxMessageKey(hash64, 1)))
+	assert.True(t, isFileImportMessageID("mbox-"+hash64+"-42"))
+	assert.True(t, isFileImportMessageID(`mbox:"/exports/local.mbox"#1`))
+	assert.True(t, isFileImportMessageID("eml-"+hash64))
+	assert.True(t, isFileImportMessageID("maildir-"+hash64))
+	assert.True(t, isFileImportMessageID("emlx-"+hash64))
+	assert.True(t, isFileImportMessageID("pst-0123456789ab-2097540"))
+
+	assert.False(t, isFileImportMessageID("m1"))
+	assert.False(t, isFileImportMessageID("AAMkAGI2TG93AAA-1_2"))
+	assert.False(t, isFileImportMessageID("eml-not-a-sha256"))
+	assert.False(t, isFileImportMessageID("pst-short-123"))
 }
 
 // Renaming an existing Outlook folder onto a label created by an MBOX import

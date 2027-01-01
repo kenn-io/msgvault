@@ -11,46 +11,108 @@ import (
 
 const microsoftCategoryPrefix = "msmail-category:"
 
+// PlanMicrosoftMailFolderRewalksContext returns the provider IDs of live
+// folders whose rename will merge an existing non-live label row after a
+// cursor-tracked Microsoft folder lost its own label row (for example because
+// a file import overwrote its source_label_id). Callers should persist the
+// replacement-walk checkpoint before calling EnsureMicrosoftMailFoldersContext
+// so a checkpoint failure leaves the unmerged labels intact and never loses
+// the required scan.
+func (s *Store) PlanMicrosoftMailFolderRewalksContext(ctx context.Context, sourceID int64, labels map[string]LabelInfo, knownFolderIDs map[string]bool) ([]string, error) {
+	q := boundQuerier{ctx: ctx, q: s.db}
+	hasOrphanedRemovedFolder := false
+	for knownID := range knownFolderIDs {
+		if _, live := labels[knownID]; live {
+			continue
+		}
+		var exists bool
+		if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM labels WHERE source_id=? AND source_label_id=?)`, sourceID, knownID).Scan(&exists); err != nil {
+			return nil, fmt.Errorf("check removed Microsoft folder label: %w", err)
+		}
+		if !exists {
+			hasOrphanedRemovedFolder = true
+			break
+		}
+	}
+	if !hasOrphanedRemovedFolder {
+		return nil, nil
+	}
+	byName := make(map[string]string, len(labels))
+	names := make([]string, 0, len(labels))
+	for providerID, info := range labels {
+		if strings.HasPrefix(providerID, microsoftCategoryPrefix) {
+			return nil, errors.New("microsoft folder identity uses the category namespace")
+		}
+		byName[info.Name] = providerID
+		names = append(names, info.Name)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	var rewalks []string
+	for _, wantName := range names {
+		var id int64
+		var providerID sql.NullString
+		err := q.QueryRow(`SELECT id,source_label_id FROM labels WHERE source_id=? AND name=?`, sourceID, wantName).Scan(&id, &providerID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("check Microsoft folder name: %w", err)
+		}
+		if strings.HasPrefix(providerID.String, microsoftCategoryPrefix) {
+			continue
+		}
+		if providerID.String != "" {
+			if _, live := labels[providerID.String]; live {
+				continue
+			}
+			if knownFolderIDs[providerID.String] {
+				// EnsureMicrosoftMailFoldersContext renames non-preserved known
+				// removed folders to "<name> (deleted)" instead of merging them.
+				var preserved bool
+				if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM source_merge_preserved_labels WHERE label_id = ?)`, id).Scan(&preserved); err != nil {
+					return nil, fmt.Errorf("check preserved Microsoft folder label: %w", err)
+				}
+				if !preserved {
+					continue
+				}
+			}
+		}
+		if targetID := byName[wantName]; targetID != "" {
+			var targetRowID int64
+			terr := q.QueryRow(`SELECT id FROM labels WHERE source_id=? AND source_label_id=?`, sourceID, targetID).Scan(&targetRowID)
+			if terr == nil && targetRowID != id {
+				rewalks = append(rewalks, targetID)
+			} else if terr != nil && !errors.Is(terr, sql.ErrNoRows) {
+				return nil, fmt.Errorf("check Microsoft folder rename target: %w", terr)
+			}
+		}
+	}
+	slices.Sort(rewalks)
+	return slices.Compact(rewalks), nil
+}
+
 // EnsureMicrosoftMailFoldersContext updates folder labels. A category label
 // holding a folder's display name moves to a distinct name so the two never merge.
 // A non-live label whose source_label_id appears in knownFolderIDs (previously
 // synced Microsoft folders) is renamed to "<name> (deleted)" so a new folder
 // reusing that display name never absorbs the removed folder's messages, while
-// unrelated file-import labels on a shared source keep their name. It also
-// returns the provider IDs of live folders whose rename merged an existing
-// non-live label row so the caller can reconcile them with a folder walk.
-func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID int64, labels map[string]LabelInfo, knownFolderIDs map[string]bool) (map[string]int64, []string, error) {
+// unrelated file-import labels on a shared source keep their name.
+func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID int64, labels map[string]LabelInfo, knownFolderIDs map[string]bool) (map[string]int64, error) {
 	var result map[string]int64
-	var merged []string
 	err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
 		folderNames := make(map[string]bool, len(labels))
-		byName := make(map[string]string, len(labels))
 		names := make([]string, 0, len(labels))
 		for providerID, info := range labels {
 			if strings.HasPrefix(providerID, microsoftCategoryPrefix) {
 				return errors.New("microsoft folder identity uses the category namespace")
 			}
 			folderNames[info.Name] = true
-			byName[info.Name] = providerID
 			names = append(names, info.Name)
 		}
 		slices.Sort(names)
 		names = slices.Compact(names)
-		hasOrphanedRemovedFolder := false
-		for knownID := range knownFolderIDs {
-			if _, live := labels[knownID]; live {
-				continue
-			}
-			var exists bool
-			if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM labels WHERE source_id=? AND source_label_id=?)`, sourceID, knownID).Scan(&exists); err != nil {
-				return fmt.Errorf("check removed Microsoft folder label: %w", err)
-			}
-			if !exists {
-				hasOrphanedRemovedFolder = true
-				break
-			}
-		}
 		for _, wantName := range names {
 			var id int64
 			var providerID sql.NullString
@@ -78,21 +140,6 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 				continue
 			}
 			if !knownFolderIDs[providerID.String] {
-				// Only request a reconciliation walk when a removed Microsoft
-				// folder lost its label row (for example because a file import
-				// overwrote its source_label_id) and another existing folder
-				// is being renamed onto wantName and absorbing this row.
-				if hasOrphanedRemovedFolder {
-					if targetID := byName[wantName]; targetID != "" {
-						var targetRowID int64
-						terr := q.QueryRow(`SELECT id FROM labels WHERE source_id=? AND source_label_id=?`, sourceID, targetID).Scan(&targetRowID)
-						if terr == nil && targetRowID != id {
-							merged = append(merged, targetID)
-						} else if terr != nil && !errors.Is(terr, sql.ErrNoRows) {
-							return fmt.Errorf("check Microsoft folder rename target: %w", terr)
-						}
-					}
-				}
 				continue
 			}
 			var preserved bool
@@ -114,8 +161,7 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 		result, err = ensureLabelsBatchWith(q, sourceID, labels, labelFlipsTx(ctx, tx, sourceID))
 		return err
 	})
-	slices.Sort(merged)
-	return result, slices.Compact(merged), err
+	return result, err
 }
 
 // microsoftRemovedFolderLabelName returns "<name> (deleted)", or the first

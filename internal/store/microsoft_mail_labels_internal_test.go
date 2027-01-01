@@ -24,7 +24,7 @@ func TestMicrosoftMailFoldersStopAtFailedNameLookup(t *testing.T) {
 	trigger := cancelAtStatement{stop: "SELECT id,source_label_id FROM labels", cancel: cancel}
 	trigger.install(st.db)
 
-	_, _, err = st.EnsureMicrosoftMailFoldersContext(ctx, source.ID, map[string]LabelInfo{
+	_, err = st.EnsureMicrosoftMailFoldersContext(ctx, source.ID, map[string]LabelInfo{
 		"inbox": {Name: "Inbox", Type: "system"},
 	}, nil)
 
