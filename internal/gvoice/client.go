@@ -448,13 +448,18 @@ func (c *Client) importTextEntry(
 			_ = s.LinkMessageLabel(ctx, msgID, lid)
 		}
 	}
-	// Add mms label if has attachments
+	// Add mms label if has attachments; remove any stale mms label on plain SMS
+	// rows upgraded from an earlier colliding SMS+MMS import.
 	if hasAttachments {
 		if lid, ok := labelIDs["mms"]; ok {
 			_ = s.LinkMessageLabel(ctx, msgID, lid)
 		}
 		if err := c.storeTextAttachments(ctx, s, msgID, entry, msg, msgID <= maxMessageID); err != nil {
 			c.logger.Warn("failed to associate MMS attachments", "id", entry.ID, "error", err)
+		}
+	} else if msgID <= maxMessageID {
+		if lid, ok := labelIDs["mms"]; ok {
+			_ = s.RemoveMessageLabels(ctx, msgID, []int64{lid})
 		}
 	}
 

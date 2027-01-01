@@ -303,14 +303,22 @@ func TestImportPlainTextAndMMSWithSameSenderTimeBodyDoNotCollapse(t *testing.T) 
 	require.NoError(err)
 	require.NoError(stUpgrade.UpsertMessageBodyContext(t.Context(), oldRowID, nullStr("See attached"), nullStr("")))
 	require.NoError(stUpgrade.UpsertMessageRawWithFormatContext(t.Context(), oldRowID, chatHTML, "gvoice_html"))
+	legacyMMSLabel, err := stUpgrade.EnsureLabel(t.Context(), srcUp.ID, "mms", "mms", "user")
+	require.NoError(err)
+	require.NoError(stUpgrade.LinkMessageLabel(t.Context(), oldRowID, legacyMMSLabel))
 
 	cUp, err := NewClient(voice, WithAttachmentsDir(attUp))
 	require.NoError(err)
 	_, err = cUp.Import(t.Context(), stUpgrade, srcUp.ID)
 	require.NoError(err)
-	var upCount int
+	var upCount, mmsLabelCount int
 	require.NoError(stUpgrade.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&upCount))
+	require.NoError(stUpgrade.DB().QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM message_labels ml
+		JOIN labels l ON l.id = ml.label_id
+		WHERE l.name = 'mms'`).Scan(&mmsLabelCount))
 	assert.Equal(2, upCount, "upgrade import must separate matching SMS and MMS on the first run")
+	assert.Equal(1, mmsLabelCount, "plain SMS row must drop stale legacy mms label after upgrade")
 
 	// Upgrade check 2: a vCard-only message archived by an older importer with
 	// has_attachments=false must rekey in place instead of duplicating.
