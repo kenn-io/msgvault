@@ -416,4 +416,83 @@ func TestParseHTMLThread_GreetingBoundaryReactionsAndFallback(t *testing.T) {
 		assert.Equal("❤Bob", th.Messages[0].Body)
 		assert.Empty(th.Messages[0].Reactions)
 	})
+
+	t.Run("outer _a6-g wrapping two flat messages preserves both", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "outer_flat")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Alice, Bob</div>
+			<div class="_a6-g">
+				<div>Alice</div><div>First message</div><div>Jun 10, 2025, 10:15 PM</div>
+				<div>Bob</div><div>Second message</div><div>Jun 10, 2025, 10:16 PM</div>
+			</div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 2)
+		assert.Equal("Alice", th.Messages[0].SenderName)
+		assert.Equal("First message", th.Messages[0].Body)
+		assert.Equal("Bob", th.Messages[1].SenderName)
+		assert.Equal("Second message", th.Messages[1].Body)
+	})
+
+	t.Run("later page participant header is merged", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "later_part")
+		require.NoError(os.MkdirAll(chat, 0755))
+		p1 := `<!DOCTYPE html><html><body>
+			<div>Participants: Alice, Bob</div>
+			<div class="_a6-g"><div class="_a6-h">Alice</div><div class="_a6-p"><div>Page 1</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+		</body></html>`
+		p2 := `<!DOCTYPE html><html><body>
+			<div>Participants: Alice, Bob, Carol</div>
+			<div class="_a6-g"><div class="_a6-h">Carol</div><div class="_a6-p"><div>Page 2</div></div><div class="_a6-o">Jun 10, 2025, 10:16 PM</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(p1), 0600))
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_2.html"), []byte(p2), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Participants, 3)
+		require.Len(th.Messages, 2)
+		assert.Equal("Carol", th.Messages[1].SenderName)
+		assert.Zero(th.UnknownSenderMessages)
+	})
+
+	t.Run("wrapped reaction item and ordinary bullet list are handled accurately", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "list_react")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Alice, Bob</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Alice</div>
+				<div class="_a6-p">
+					<div>Shopping list</div>
+					<ul><li>- bread</li><li>- apples</li></ul>
+					<ul class="_a6-q"><li><div>❤Bob Jun 10, 2025 10:16:00 pm</div></li></ul>
+				</div>
+				<div class="_a6-o">Jun 10, 2025 10:15:00 pm</div>
+			</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Ghost User</div>
+				<div class="_a6-p"><div>Unknown with bad date</div></div>
+				<div class="_a6-o">6. Januar 2025 um 10:00</div>
+			</div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 1)
+		assert.Equal("Shopping list\n- bread\n- apples", th.Messages[0].Body)
+		assert.Equal([]Reaction{{Actor: "Bob", Reaction: "❤"}}, th.Messages[0].Reactions)
+		assert.Equal(1, th.UnknownSenderMessages)
+	})
 }

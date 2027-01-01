@@ -92,7 +92,7 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 		media      []htmlMediaRef
 	}
 	pages := make([]parsedPage, 0, len(files))
-	participantsHeader := ""
+	var participantsHeaders []string
 	candidateSenders := make(map[string]bool)
 
 	// Pass 1: parse all pages and collect sender evidence across the whole
@@ -112,8 +112,8 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 			thread.Title = title
 		}
 		body := findHTMLBody(doc)
-		if participantsHeader == "" {
-			participantsHeader = findHTMLParticipantsHeader(body)
+		if h := findHTMLParticipantsHeader(body); h != "" {
+			participantsHeaders = append(participantsHeaders, h)
 		}
 		if blocks, ok := extractStructuredPageBlocks(body); ok {
 			for _, blk := range blocks {
@@ -130,7 +130,17 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 		}
 	}
 
-	participants, participantNames := parseHTMLParticipants(participantsHeader, candidateSenders)
+	participantNames := make(map[string]bool)
+	var participants []Participant
+	for _, h := range participantsHeaders {
+		ps, _ := parseHTMLParticipants(h, candidateSenders)
+		for _, p := range ps {
+			if !participantNames[p.Name] {
+				participantNames[p.Name] = true
+				participants = append(participants, p)
+			}
+		}
+	}
 	thread.Participants = participants
 
 	// Pass 2: parse messages from each page using thread-wide participants.
@@ -413,8 +423,17 @@ func isHTMLMessageContainer(n *html.Node) bool {
 		return false
 	}
 	// Explicit Meta message wrappers and header/footer boundaries are trusted
-	// directly so emoji-only senders and date-only bodies are never dropped.
+	// directly so emoji-only senders and date-only bodies are never dropped,
+	// unless an outer wrapper has >3 direct children containing an intermediate
+	// timestamp (e.g. multiple flat messages wrapped in one container).
 	if hasExplicitMessageBoundary(n, children) {
+		if len(children) > 3 {
+			for _, mid := range children[1 : len(children)-1] {
+				if isStandaloneTimestampNode(mid) || containsNonReactionTimestamp(mid) {
+					return false
+				}
+			}
+		}
 		return true
 	}
 	// For unclassed wrapper divs, avoid misreading a symbol-only reaction row
@@ -624,12 +643,14 @@ func parseHTMLMessageBlocks(blocks []*html.Node, participantNames map[string]boo
 		tsText, _ := singleLeafText(children[len(children)-1])
 		ts, ok := parseHTMLTimestamp(tsText)
 		if !ok {
-			if len(participantNames) == 0 || participantNames[sender] {
-				if thread.UnreadDates == 0 {
-					thread.UnreadDateExample = tsText
-				}
-				thread.UnreadDates++
+			if len(participantNames) > 0 && !participantNames[sender] {
+				thread.UnknownSenderMessages++
+				continue
 			}
+			if thread.UnreadDates == 0 {
+				thread.UnreadDateExample = tsText
+			}
+			thread.UnreadDates++
 			continue
 		}
 		if len(participantNames) > 0 && !participantNames[sender] {
@@ -671,8 +692,10 @@ func collectReactionItemText(li *html.Node) string {
 				parts = append(parts, t)
 			}
 		case html.ElementNode:
-			if leaf, ok := singleLeafText(n); ok && isTimestampLeafText(leaf) {
-				return
+			if leaf, ok := singleLeafText(n); ok {
+				if _, isTS := parseHTMLTimestamp(leaf); isTS {
+					return
+				}
 			}
 			for c := n.FirstChild; c != nil; c = c.NextSibling {
 				walk(c)
@@ -803,16 +826,16 @@ func parseHTMLReactionItem(text string, participantNames map[string]bool) (React
 }
 
 func isReactionPrefix(s string) bool {
-	hasSymbol := false
+	hasNonASCIISymbol := false
 	for _, r := range s {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			return false
 		}
-		if !unicode.IsSpace(r) {
-			hasSymbol = true
+		if r > 0x7F && !unicode.IsSpace(r) {
+			hasNonASCIISymbol = true
 		}
 	}
-	return hasSymbol
+	return hasNonASCIISymbol
 }
 
 func collectBlockBody(
