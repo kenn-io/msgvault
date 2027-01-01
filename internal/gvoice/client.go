@@ -7,8 +7,12 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	stdmime "mime"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -46,6 +50,11 @@ type Client struct {
 	lastMessages []textMessage
 	lastGroupPar []string
 	archived     archivedPages
+
+	// Populated during buildIndex for summary reporting and local MMS media lookup.
+	skippedFiles  []string
+	callsDirFiles map[string]string   // exact filename -> full path
+	callsDirStems map[string][]string // filename without extension -> full paths
 }
 
 // ClientOption configures a Client.
@@ -146,7 +155,10 @@ func (c *Client) Import(
 		return nil, fmt.Errorf("build index: %w", err)
 	}
 
-	summary := &ImportSummary{}
+	summary := &ImportSummary{
+		Skipped:      len(c.skippedFiles),
+		SkippedFiles: slices.Clone(c.skippedFiles),
+	}
 
 	var maxMessageID int64
 	if err := s.DB().QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM messages`).Scan(&maxMessageID); err != nil {
@@ -187,6 +199,7 @@ func (c *Client) Import(
 			n, err := c.importTextEntry(
 				ctx, s, sourceID, &entry, ownerID,
 				labelIDs, phoneCache, nameEvidenceCache, convCache, summary,
+				maxMessageID,
 			)
 			if err != nil {
 				c.logger.Warn(
@@ -232,7 +245,7 @@ func (c *Client) ensureLabels(
 	labels := map[string]int64{}
 	for _, name := range []string{
 		"sms", "mms", "call_received",
-		"call_placed", "call_missed", "voicemail",
+		"call_placed", "call_missed", "call_recorded", "voicemail",
 	} {
 		id, err := s.EnsureLabel(ctx, sourceID, name, name, "user")
 		if err != nil {
@@ -254,6 +267,7 @@ func (c *Client) importTextEntry(
 	nameEvidenceCache map[string]struct{},
 	convCache map[string]int64,
 	summary *ImportSummary,
+	maxMessageID int64,
 ) (int, error) {
 	messages, groupParticipants, err := c.getCachedMessages(
 		entry.FilePath,
@@ -270,6 +284,9 @@ func (c *Client) importTextEntry(
 	}
 
 	msg := messages[entry.MessageIndex]
+	if c.isOwnerSender(msg) {
+		msg.IsMe = true
+	}
 
 	// Resolve conversation
 	convType := "direct_chat"
@@ -302,11 +319,21 @@ func (c *Client) importTextEntry(
 	// senderID == ownerID and cannot be used as the "to" recipient.
 	contactID := senderID
 	if entry.FileType == fileTypeText && msg.IsMe {
-		contactID, err = c.resolveContactID(
-			ctx, s, sourceID, messages, phoneCache, nameEvidenceCache, summary,
-		)
+		if entry.PeerPhone != "" {
+			contactID, err = c.resolveParticipant(
+				ctx, s, sourceID, entry.PeerPhone, entry.PeerName, entry.PeerName != "",
+				phoneCache, nameEvidenceCache, summary,
+			)
+		} else {
+			contactID, err = c.resolveContactID(
+				ctx, s, sourceID, messages, phoneCache, nameEvidenceCache, summary,
+			)
+		}
 		if err != nil {
 			return 0, fmt.Errorf("resolve contact: %w", err)
+		}
+		if contactID == 0 {
+			summary.SentWithoutRecipient++
 		}
 	}
 
@@ -360,16 +387,17 @@ func (c *Client) importTextEntry(
 	}
 
 	msgID, err := s.UpsertMessageContext(ctx, &store.Message{
-		SourceID:        sourceID,
-		SourceMessageID: entry.ID,
-		ConversationID:  convID,
-		Snippet:         nullStr(snippet(msg.Body)),
-		SentAt:          sentAt,
-		MessageType:     msgType,
-		SenderID:        senderIDNull,
-		IsFromMe:        isFromMe,
-		HasAttachments:  hasAttachments,
-		SizeEstimate:    int64(len(msg.Body)),
+		SourceID:                sourceID,
+		SourceMessageID:         entry.ID,
+		ConversationID:          convID,
+		Snippet:                 nullStr(snippet(msg.Body)),
+		SentAt:                  sentAt,
+		MessageType:             msgType,
+		SenderID:                senderIDNull,
+		IsFromMe:                isFromMe,
+		HasAttachments:          hasAttachments,
+		SizeEstimate:            int64(len(msg.Body)),
+		PreserveAttachmentStats: hasAttachments && c.attachmentsDir != "",
 	})
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
@@ -417,6 +445,9 @@ func (c *Client) importTextEntry(
 	if hasAttachments {
 		if lid, ok := labelIDs["mms"]; ok {
 			_ = s.LinkMessageLabel(ctx, msgID, lid)
+		}
+		if err := c.storeTextAttachments(ctx, s, msgID, entry, msg, msgID <= maxMessageID); err != nil {
+			c.logger.Warn("failed to associate MMS attachments", "id", entry.ID, "error", err)
 		}
 	}
 
@@ -575,10 +606,14 @@ func (c *Client) importCallEntry(
 		)
 	}
 
+	// Use the resolved call type from indexing (filename keyword wins over
+	// localized HTML titles) for direction, duration, and searchable text.
+	callType := entry.FileType
+
 	// Determine sender
 	var senderID int64
 	isFromMe := false
-	switch record.CallType {
+	switch callType {
 	case fileTypePlaced:
 		senderID = ownerID
 		isFromMe = true
@@ -588,7 +623,7 @@ func (c *Client) importCallEntry(
 
 	// Build body
 	var body strings.Builder
-	switch record.CallType {
+	switch callType {
 	case fileTypeReceived:
 		fmt.Fprintf(&body, "Received call from %s", record.Name)
 	case fileTypePlaced:
@@ -597,6 +632,8 @@ func (c *Client) importCallEntry(
 		fmt.Fprintf(&body, "Missed call from %s", record.Name)
 	case fileTypeVoicemail:
 		fmt.Fprintf(&body, "Voicemail from %s", record.Name)
+	case fileTypeRecorded:
+		fmt.Fprintf(&body, "Recorded call with %s", record.Name)
 	default:
 		// fileTypeText / fileTypeGroup are not call records; leave body empty.
 	}
@@ -604,7 +641,7 @@ func (c *Client) importCallEntry(
 		fmt.Fprintf(&body, " (%s)", formatDuration(record.Duration))
 	}
 
-	msgType := MessageTypeForFileType(entry.FileType)
+	msgType := MessageTypeForFileType(callType)
 
 	senderIDNull := sql.NullInt64{}
 	if senderID > 0 {
@@ -637,10 +674,10 @@ func (c *Client) importCallEntry(
 		return fmt.Errorf("upsert message: %w", err)
 	}
 
-	// Received and placed calls connected; a voicemail's duration is the
-	// recording, and a missed call never connected.
+	// Received, placed, and recorded calls connected; a voicemail's duration is
+	// the recording, and a missed call never connected.
 	connected := 0
-	if record.CallType == fileTypeReceived || record.CallType == fileTypePlaced {
+	if callType == fileTypeReceived || callType == fileTypePlaced || callType == fileTypeRecorded {
 		connected = durationSeconds(record.Duration)
 	}
 	if err := s.SetMessageMetadataContext(ctx, msgID, store.CallConnectedMetadata(connected)); err != nil {
@@ -669,7 +706,7 @@ func (c *Client) importCallEntry(
 	// Write message_recipients
 	if err := writeCallRecipients(
 		ctx,
-		s, msgID, ownerID, contactID, record.CallType,
+		s, msgID, ownerID, contactID, callType,
 	); err != nil {
 		return fmt.Errorf("write message recipients: %w", err)
 	}
@@ -685,9 +722,9 @@ func (c *Client) importCallEntry(
 	}
 
 	// New messages' attachments are included in the incremental cache export.
-	if err := c.storeVoicemailAudio(ctx, s, msgID, entry, record, msgID <= maxMessageID); err != nil {
+	if err := c.storeCallAudio(ctx, s, msgID, entry, record, msgID <= maxMessageID); err != nil {
 		c.logger.Warn(
-			"failed to associate voicemail audio",
+			"failed to associate call audio",
 			"id", entry.ID,
 			"error", err,
 		)
@@ -697,9 +734,9 @@ func (c *Client) importCallEntry(
 	return nil
 }
 
-// storeVoicemailAudio associates the recording named by one voicemail HTML
-// record with its message, or records a typed acquisition gap.
-func (c *Client) storeVoicemailAudio(
+// storeCallAudio associates the recording named by a voicemail or recorded-call
+// HTML record with its message, or records a typed acquisition gap.
+func (c *Client) storeCallAudio(
 	ctx context.Context,
 	s *store.Store,
 	msgID int64,
@@ -707,7 +744,13 @@ func (c *Client) storeVoicemailAudio(
 	record *callRecord,
 	invalidateCache bool,
 ) error {
-	if entry.FileType != fileTypeVoicemail {
+	var partKey string
+	switch entry.FileType {
+	case fileTypeVoicemail:
+		partKey = voicemailAudioPartKey
+	case fileTypeRecorded:
+		partKey = recordedCallAudioPartKey
+	default:
 		return nil
 	}
 	if c.attachmentsDir == "" {
@@ -715,35 +758,17 @@ func (c *Client) storeVoicemailAudio(
 	}
 
 	name := record.AudioSrc
-	var previous store.AttachmentWrite
-	err := s.DB().QueryRowContext(ctx, s.Rebind(`
-		SELECT COALESCE(filename, ''), COALESCE(mime_type, ''), COALESCE(storage_path, ''),
-		       COALESCE(content_hash, ''), COALESCE(size, 0),
-		       COALESCE(source_attachment_id, ''), COALESCE(media_type, ''),
-		       COALESCE(width, 0), COALESCE(height, 0), COALESCE(duration_ms, 0),
-		       COALESCE(CAST(attachment_metadata AS TEXT), ''),
-		       COALESCE(attachment_role, ''), COALESCE(role_source, ''),
-		       COALESCE(source_part_key, ''), COALESCE(content_id, ''),
-		       COALESCE(attachment_state, ''), COALESCE(attachment_skip_reason, '')
-		FROM attachments
-		WHERE message_id = ? AND source_part_key = ?
-	`), msgID, voicemailAudioPartKey).Scan(
-		&previous.Filename, &previous.MIMEType, &previous.StoragePath, &previous.ContentHash, &previous.Size,
-		&previous.SourceAttachmentID, &previous.MediaType, &previous.Width, &previous.Height, &previous.DurationMS,
-		&previous.Metadata, &previous.Role, &previous.RoleSource, &previous.SourcePartKey, &previous.ContentID,
-		&previous.State, &previous.SkipReason,
-	)
-	if err != nil && err != sql.ErrNoRows {
-		return fmt.Errorf("check existing voicemail audio: %w", err)
+	previous, existing, err := readPreviousAttachment(ctx, s, msgID, partKey)
+	if err != nil {
+		return fmt.Errorf("check existing call audio: %w", err)
 	}
-	existing := err == nil
 
 	write := store.AttachmentWrite{
 		Filename:      name,
 		MediaType:     "audio",
 		Role:          store.AttachmentRoleStandalone,
 		RoleSource:    store.AttachmentRoleSourceImporterSemantics,
-		SourcePartKey: voicemailAudioPartKey,
+		SourcePartKey: partKey,
 		State:         attachmentpolicy.StateFailed,
 		SkipReason:    attachmentpolicy.SkipFetchFailure,
 	}
@@ -778,9 +803,165 @@ func (c *Client) storeVoicemailAudio(
 	}
 
 	if err := s.UpsertAttachmentRecordWithStats(ctx, msgID, write, invalidateCache); err != nil {
-		return fmt.Errorf("write voicemail audio record: %w", err)
+		return fmt.Errorf("write call audio record: %w", err)
 	}
 	return nil
+}
+
+func readPreviousAttachment(ctx context.Context, s *store.Store, msgID int64, partKey string) (store.AttachmentWrite, bool, error) {
+	var previous store.AttachmentWrite
+	err := s.DB().QueryRowContext(ctx, s.Rebind(`
+		SELECT COALESCE(filename, ''), COALESCE(mime_type, ''), COALESCE(storage_path, ''),
+		       COALESCE(content_hash, ''), COALESCE(size, 0),
+		       COALESCE(source_attachment_id, ''), COALESCE(media_type, ''),
+		       COALESCE(width, 0), COALESCE(height, 0), COALESCE(duration_ms, 0),
+		       COALESCE(CAST(attachment_metadata AS TEXT), ''),
+		       COALESCE(attachment_role, ''), COALESCE(role_source, ''),
+		       COALESCE(source_part_key, ''), COALESCE(content_id, ''),
+		       COALESCE(attachment_state, ''), COALESCE(attachment_skip_reason, '')
+		FROM attachments
+		WHERE message_id = ? AND source_part_key = ?
+	`), msgID, partKey).Scan(
+		&previous.Filename, &previous.MIMEType, &previous.StoragePath, &previous.ContentHash, &previous.Size,
+		&previous.SourceAttachmentID, &previous.MediaType, &previous.Width, &previous.Height, &previous.DurationMS,
+		&previous.Metadata, &previous.Role, &previous.RoleSource, &previous.SourcePartKey, &previous.ContentID,
+		&previous.State, &previous.SkipReason,
+	)
+	if err == sql.ErrNoRows {
+		return store.AttachmentWrite{}, false, nil
+	}
+	if err != nil {
+		return store.AttachmentWrite{}, false, err
+	}
+	return previous, true, nil
+}
+
+// storeTextAttachments archives local MMS photos, videos, and vCards referenced
+// by a text message, or records an explicit failed attachment record when the
+// local file is unavailable.
+func (c *Client) storeTextAttachments(
+	ctx context.Context,
+	s *store.Store,
+	msgID int64,
+	entry *indexEntry,
+	msg textMessage,
+	invalidateCache bool,
+) error {
+	if c.attachmentsDir == "" || len(msg.Attachments) == 0 {
+		return nil
+	}
+	callsDir := filepath.Dir(entry.FilePath)
+	for i, ref := range msg.Attachments {
+		partKey := fmt.Sprintf("gvoice:mms:%d", i)
+		previous, existing, err := readPreviousAttachment(ctx, s, msgID, partKey)
+		if err != nil {
+			return fmt.Errorf("check existing MMS attachment %d: %w", i, err)
+		}
+
+		srcPath, filename := c.resolveLocalMediaPath(callsDir, ref.HrefInHTML)
+		write := store.AttachmentWrite{
+			Filename:      filename,
+			MediaType:     ref.MediaType,
+			Role:          store.AttachmentRoleStandalone,
+			RoleSource:    store.AttachmentRoleSourceImporterSemantics,
+			SourcePartKey: partKey,
+			State:         attachmentpolicy.StateFailed,
+			SkipReason:    attachmentpolicy.SkipFetchFailure,
+		}
+		if ref.MediaType == "contact" {
+			write.MIMEType = "text/vcard"
+		}
+		if srcPath != "" {
+			write.MIMEType = detectAttachmentMIME(srcPath, ref.MediaType)
+			relPath, contentHash, size, storeErr := export.StoreAttachmentFromPath(
+				ctx,
+				c.attachmentsDir, srcPath, 0,
+			)
+			if storeErr == nil {
+				write.StoragePath = relPath
+				write.ContentHash = contentHash
+				write.Size = size
+				write.State = attachmentpolicy.StateStored
+				write.SkipReason = ""
+			} else {
+				write.ContentHash = contentHash
+			}
+		}
+
+		if write.State == attachmentpolicy.StateFailed && existing &&
+			previous.State == attachmentpolicy.StateStored &&
+			previous.StoragePath != "" && previous.ContentHash != "" {
+			continue
+		}
+		if existing && write == previous {
+			continue
+		}
+		if err := s.UpsertAttachmentRecordWithStats(ctx, msgID, write, invalidateCache); err != nil {
+			return fmt.Errorf("write MMS attachment %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func (c *Client) resolveLocalMediaPath(callsDir, href string) (fullPath, displayName string) {
+	raw := strings.TrimSpace(href)
+	if raw == "" {
+		return "", ""
+	}
+	candidates := []string{raw}
+	if unescaped, err := url.PathUnescape(raw); err == nil && unescaped != raw {
+		candidates = append(candidates, unescaped)
+	}
+	for _, name := range candidates {
+		if name == "" || name == "." || name == ".." ||
+			strings.ContainsAny(name, "/\\:\x00") || filepath.Base(name) != name {
+			continue
+		}
+		if p, ok := c.callsDirFiles[name]; ok {
+			return p, filepath.Base(p)
+		}
+		if filepath.Ext(name) == "" {
+			if matches := c.callsDirStems[name]; len(matches) == 1 {
+				return matches[0], filepath.Base(matches[0])
+			}
+		}
+		candidatePath := filepath.Join(callsDir, name)
+		if info, err := os.Stat(candidatePath); err == nil && !info.IsDir() {
+			return candidatePath, name
+		}
+	}
+	return "", raw
+}
+
+func detectAttachmentMIME(path, mediaType string) string {
+	if mediaType == "contact" {
+		return "text/vcard"
+	}
+	if ext := filepath.Ext(path); ext != "" {
+		if t := stdmime.TypeByExtension(ext); t != "" {
+			if base, _, ok := strings.Cut(t, ";"); ok {
+				return strings.TrimSpace(base)
+			}
+			return t
+		}
+	}
+	f, err := os.Open(path)
+	if err == nil {
+		var buf [512]byte
+		n, _ := f.Read(buf[:])
+		_ = f.Close()
+		if n > 0 {
+			return http.DetectContentType(buf[:n])
+		}
+	}
+	switch mediaType {
+	case "image":
+		return "image/jpeg"
+	case "video":
+		return "video/mp4"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // writeTextRecipients writes from/to rows for a text message.
@@ -881,6 +1062,13 @@ func (c *Client) collectRecipientIDs(
 	return nil
 }
 
+func (c *Client) isOwnerSender(msg textMessage) bool {
+	if msg.IsMe {
+		return true
+	}
+	return msg.SenderPhone != "" && c.owner.GoogleVoice != "" && msg.SenderPhone == c.owner.GoogleVoice
+}
+
 // resolveContactID finds the non-Me participant in a direct chat's message
 // list and returns their participant ID. Returns 0 if no non-Me sender is
 // found (e.g., a file containing only outbound messages with no replies).
@@ -894,7 +1082,7 @@ func (c *Client) resolveContactID(
 	summary *ImportSummary,
 ) (int64, error) {
 	for _, m := range messages {
-		if !m.IsMe && m.SenderPhone != "" {
+		if !c.isOwnerSender(m) && m.SenderPhone != "" {
 			pid, err := c.resolveParticipant(
 				ctx, s, sourceID, m.SenderPhone, m.SenderName, true,
 				phoneCache, nameEvidenceCache, summary,
@@ -1016,6 +1204,20 @@ func (c *Client) resolveParticipant(
 	return id, nil
 }
 
+type parsedTextFile struct {
+	filePath          string
+	contactHint       string
+	fileType          fileType
+	messages          []textMessage
+	groupParticipants []string
+}
+
+type parsedCallFile struct {
+	filePath string
+	fileType fileType
+	record   *callRecord
+}
+
 // buildIndex walks the Calls directory, parses each HTML file, and
 // builds a sorted index of all messages and call records.
 func (c *Client) buildIndex() error {
@@ -1031,47 +1233,153 @@ func (c *Client) buildIndex() error {
 
 	c.logger.Info("building index", "files", len(entries))
 
-	var index []indexEntry
-	skipped := 0
+	c.callsDirFiles = make(map[string]string, len(entries))
+	c.callsDirStems = make(map[string][]string, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		full := filepath.Join(callsDir, name)
+		c.callsDirFiles[name] = full
+		if !strings.HasSuffix(strings.ToLower(name), ".html") {
+			if ext := filepath.Ext(name); ext != "" {
+				stem := strings.TrimSuffix(name, ext)
+				c.callsDirStems[stem] = append(c.callsDirStems[stem], full)
+			}
+		}
+	}
+
+	var (
+		parsedTexts  []parsedTextFile
+		parsedCalls  []parsedCallFile
+		skippedFiles []string
+		nameToPhones = make(map[string]map[string]struct{})
+	)
+	recordNamePhone := func(name, phone string) {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key == "" || key == "me" || phone == "" || phone == c.owner.GoogleVoice {
+			return
+		}
+		if nameToPhones[key] == nil {
+			nameToPhones[key] = make(map[string]struct{})
+		}
+		nameToPhones[key][phone] = struct{}{}
+	}
 
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
-
-		_, ft, err := classifyFile(entry.Name())
-		if err != nil {
-			skipped++
+		fileName := entry.Name()
+		if !strings.HasSuffix(fileName, ".html") || strings.EqualFold(fileName, "Bills.html") {
 			continue
 		}
+		filePath := filepath.Join(callsDir, fileName)
 
-		filePath := filepath.Join(callsDir, entry.Name())
+		contactHint, ft, explicit, err := classifyFileDetail(fileName)
+		if err != nil {
+			f, openErr := os.Open(filePath)
+			if openErr != nil {
+				c.logger.Warn("failed to open HTML file", "file", fileName, "error", openErr)
+				skippedFiles = append(skippedFiles, fileName)
+				continue
+			}
+			contactHint, ft, err = classifyHTMLContent(fileName, f)
+			_ = f.Close()
+			if err != nil {
+				c.logger.Warn("skipping unrecognized HTML file", "file", fileName, "error", err)
+				skippedFiles = append(skippedFiles, fileName)
+				continue
+			}
+			explicit = false
+		}
 
 		switch ft {
 		case fileTypeText, fileTypeGroup:
-			ents, err := c.indexTextFile(filePath, ft)
+			f, err := os.Open(filePath)
 			if err != nil {
-				c.logger.Warn(
-					"failed to index text file",
-					"file", entry.Name(),
-					"error", err,
-				)
+				c.logger.Warn("failed to open text file", "file", fileName, "error", err)
+				skippedFiles = append(skippedFiles, fileName)
 				continue
 			}
-			index = append(index, ents...)
+			messages, groupParticipants, unreadableTimestamps, err := parseTextHTML(f)
+			_ = f.Close()
+			if err != nil {
+				c.logger.Warn("failed to index text file", "file", fileName, "error", err)
+				skippedFiles = append(skippedFiles, fileName)
+				continue
+			}
+			for _, raw := range unreadableTimestamps {
+				c.logger.Warn(
+					"skipped text message with unreadable timestamp",
+					"file", fileName,
+					"timestamp", raw,
+				)
+			}
+			for i := range messages {
+				if c.isOwnerSender(messages[i]) {
+					messages[i].IsMe = true
+				} else {
+					recordNamePhone(messages[i].SenderName, messages[i].SenderPhone)
+				}
+			}
+			parsedTexts = append(parsedTexts, parsedTextFile{
+				filePath:          filePath,
+				contactHint:       contactHint,
+				fileType:          ft,
+				messages:          messages,
+				groupParticipants: groupParticipants,
+			})
 
 		default:
-			ent, err := c.indexCallFile(filePath, ft)
+			f, err := os.Open(filePath)
 			if err != nil {
-				c.logger.Warn(
-					"failed to index call file",
-					"file", entry.Name(),
-					"error", err,
-				)
+				c.logger.Warn("failed to open call file", "file", fileName, "error", err)
+				skippedFiles = append(skippedFiles, fileName)
 				continue
 			}
-			index = append(index, *ent)
+			record, err := parseCallHTML(f)
+			_ = f.Close()
+			if err != nil {
+				c.logger.Warn("failed to index call file", "file", fileName, "error", err)
+				skippedFiles = append(skippedFiles, fileName)
+				continue
+			}
+			if !explicit && record.CallType != fileTypeUnknown {
+				ft = record.CallType
+			}
+			if ft == fileTypeUnknown {
+				ft = fileTypePlaced
+			}
+			recordNamePhone(record.Name, record.Phone)
+			parsedCalls = append(parsedCalls, parsedCallFile{
+				filePath: filePath,
+				fileType: ft,
+				record:   record,
+			})
 		}
+	}
+
+	var index []indexEntry
+	for _, pf := range parsedTexts {
+		index = append(index, c.buildTextEntries(pf, nameToPhones)...)
+	}
+	for _, pc := range parsedCalls {
+		ft := pc.fileType
+		id := computeMessageID(
+			ft.String(), pc.record.Phone,
+			pc.record.Timestamp.Format(time.RFC3339Nano),
+		)
+		threadID := computeThreadID(ft, pc.record.Phone, nil)
+		index = append(index, indexEntry{
+			ID:        id,
+			ThreadID:  threadID,
+			FilePath:  pc.filePath,
+			Timestamp: pc.record.Timestamp,
+			FileType:  ft,
+			Labels:    []string{labelForFileType(ft)},
+		})
 	}
 
 	// Apply date filters
@@ -1090,116 +1398,85 @@ func (c *Client) buildIndex() error {
 	sort.Slice(filtered, func(i, j int) bool {
 		return filtered[i].Timestamp.Before(filtered[j].Timestamp)
 	})
+	sort.Strings(skippedFiles)
 
 	c.index = filtered
+	c.skippedFiles = skippedFiles
 	c.indexBuilt = true
 
 	c.logger.Info("index built",
 		"total_entries", len(index),
 		"filtered_entries", len(filtered),
-		"skipped_files", skipped,
+		"skipped_files", len(skippedFiles),
 	)
 
 	return nil
 }
 
-func (c *Client) indexTextFile(
-	filePath string, ft fileType,
-) ([]indexEntry, error) {
-	f, err := os.Open(filePath)
-	if err != nil {
-		return nil, err
+func (c *Client) resolveDirectPeer(pf parsedTextFile, nameToPhones map[string]map[string]struct{}) (phone, name string) {
+	for _, m := range pf.messages {
+		if !m.IsMe && m.SenderPhone != "" {
+			return m.SenderPhone, m.SenderName
+		}
 	}
-	defer func() { _ = f.Close() }()
+	hint := strings.TrimSpace(pf.contactHint)
+	if hint == "" {
+		return "", ""
+	}
+	addr := textimport.NormalizeAddress(hint)
+	if (addr.Kind == textimport.AddressPhone || shortCode.MatchString(addr.Value)) && addr.Value != c.owner.GoogleVoice {
+		return addr.Value, ""
+	}
+	if phones := nameToPhones[strings.ToLower(hint)]; len(phones) == 1 {
+		for p := range phones {
+			return p, hint
+		}
+	}
+	return "", ""
+}
 
-	messages, groupParticipants, unreadableTimestamps, err := parseTextHTML(f)
-	if err != nil {
-		return nil, err
+func (c *Client) buildTextEntries(pf parsedTextFile, nameToPhones map[string]map[string]struct{}) []indexEntry {
+	var peerPhone, peerName string
+	if pf.fileType == fileTypeText {
+		peerPhone, peerName = c.resolveDirectPeer(pf, nameToPhones)
 	}
-	for _, raw := range unreadableTimestamps {
-		c.logger.Warn(
-			"skipped text message with unreadable timestamp",
-			"file", filepath.Base(filePath),
-			"timestamp", raw,
-		)
-	}
-
-	var result []indexEntry
-	for i, msg := range messages {
+	label := labelForFileType(pf.fileType)
+	result := make([]indexEntry, 0, len(pf.messages))
+	for i, msg := range pf.messages {
 		id := textMessageID(msg.SenderPhone, msg)
 
 		var threadID string
-		if ft == fileTypeGroup {
-			threadID = computeThreadID(
-				fileTypeGroup,
-				"", groupParticipants,
-			)
+		if pf.fileType == fileTypeGroup {
+			threadID = computeThreadID(fileTypeGroup, "", pf.groupParticipants)
 		} else {
 			otherPhone := msg.SenderPhone
 			if msg.IsMe {
-				for _, m := range messages {
-					if !m.IsMe {
-						otherPhone = m.SenderPhone
-						break
-					}
-				}
+				otherPhone = peerPhone
 			}
-			threadID = computeThreadID(
-				fileTypeText,
-				otherPhone, nil,
-			)
+			if otherPhone != "" && otherPhone != c.owner.GoogleVoice {
+				threadID = computeThreadID(fileTypeText, otherPhone, nil)
+			} else if peerPhone != "" {
+				threadID = computeThreadID(fileTypeText, peerPhone, nil)
+			} else {
+				// Distinct fallback key per unresolved outgoing-only file so
+				// unrelated chats are never merged under the owner's number.
+				threadID = "unresolved:" + computeMessageID(filepath.Base(pf.filePath))
+			}
 		}
 
-		label := labelForFileType(ft)
 		result = append(result, indexEntry{
 			ID:           id,
 			ThreadID:     threadID,
-			FilePath:     filePath,
+			FilePath:     pf.filePath,
 			MessageIndex: i,
 			Timestamp:    msg.Timestamp,
-			FileType:     ft,
+			FileType:     pf.fileType,
 			Labels:       []string{label},
+			PeerPhone:    peerPhone,
+			PeerName:     peerName,
 		})
 	}
-
-	return result, nil
-}
-
-func (c *Client) indexCallFile(
-	filePath string, ft fileType,
-) (*indexEntry, error) {
-	f, err := os.Open(filePath)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-
-	record, err := parseCallHTML(f)
-	if err != nil {
-		return nil, err
-	}
-
-	if record.CallType != 0 {
-		ft = record.CallType
-	}
-
-	id := computeMessageID(
-		ft.String(), record.Phone,
-		record.Timestamp.Format(time.RFC3339Nano),
-	)
-	threadID := computeThreadID(
-		ft, record.Phone, nil,
-	)
-	label := labelForFileType(ft)
-
-	return &indexEntry{
-		ID:        id,
-		ThreadID:  threadID,
-		FilePath:  filePath,
-		Timestamp: record.Timestamp,
-		FileType:  ft,
-		Labels:    []string{label},
-	}, nil
+	return result
 }
 
 // getCachedMessages returns parsed messages for a file, using a
