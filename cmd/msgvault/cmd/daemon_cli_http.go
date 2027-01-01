@@ -163,7 +163,10 @@ func parseStreamExitCode(data string) int {
 }
 
 func daemonCLIResultWithExit(cmd *cobra.Command, stderr *childStderr, runErr error, exitCode int) error {
-	if runErr != nil && strings.Contains(runErr.Error(), cliSubprocessExitSentinel) {
+	if runErr == nil {
+		return nil
+	}
+	if strings.Contains(runErr.Error(), cliSubprocessExitSentinel) {
 		// The daemon subprocess already streamed its real error to our
 		// stderr and exited non-zero. Propagate a non-zero exit without
 		// letting cobra print a second, redundant error line.
@@ -173,8 +176,25 @@ func daemonCLIResultWithExit(cmd *cobra.Command, stderr *childStderr, runErr err
 		}
 		return proxiedChildError{stderr: stderr, exitCode: exitCode}
 	}
+	if exitCode > 0 && exitCode <= 255 {
+		return daemonStreamExitError{err: runErr, exitCode: exitCode}
+	}
 	return runErr
 }
+
+// daemonStreamExitError preserves a daemon-streamed exit code alongside the
+// original daemon error message when the daemon ran an in-process command
+// handler (rather than a subprocess whose stderr was already printed).
+type daemonStreamExitError struct {
+	err      error
+	exitCode int
+}
+
+func (e daemonStreamExitError) Error() string { return e.err.Error() }
+
+func (e daemonStreamExitError) Unwrap() error { return e.err }
+
+func (e daemonStreamExitError) ExitCode() int { return e.exitCode }
 
 func stderrJSONExitCode(tail []byte) int {
 	trimmed := bytes.TrimSpace(tail)
