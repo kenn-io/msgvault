@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -95,6 +96,9 @@ func TestDaemonVerifyRawSamples(t *testing.T) {
 			var buf bytes.Buffer
 			req := api.CLIVerifyRequest{Email: "verify@example.test", SampleSize: 10, JSON: true}
 			emit := func(event api.CLIVerifyEvent) error {
+				if event.Type == "exit_code" {
+					return nil
+				}
 				assert.Equal("stdout", event.Type)
 				buf.WriteString(event.Data)
 				return nil
@@ -180,4 +184,28 @@ func TestDaemonVerifyStreamFailureStopsBeforeGmail(t *testing.T) {
 		return disconnected
 	})
 	require.ErrorIs(t, err, disconnected)
+}
+
+// serial: http.DefaultTransport is a process global.
+func TestDaemonVerifyNetworkFailureEmitsUnavailableExitCode(t *testing.T) {
+	savedTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = savedTransport })
+	http.DefaultTransport = testTransport(func(*http.Request) (*http.Response, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	})
+
+	_, state := setupCommandOAuth(t)
+	st := lendTestArchive(t)
+	email := "verify-net@example.test"
+	putCommandToken(t, state, email, oauth.Scopes)
+	adapter := &storeAPIAdapter{store: st, config: state.cfg, logger: state.logger}
+	var gotExitCode string
+	err := adapter.RunCLIVerify(t.Context(), api.CLIVerifyRequest{Email: email, SkipDBCheck: true}, func(event api.CLIVerifyEvent) error {
+		if event.Type == "exit_code" {
+			gotExitCode = event.Data
+		}
+		return nil
+	})
+	require.Error(t, err)
+	assert.Equal(t, "7", gotExitCode)
 }

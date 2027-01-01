@@ -39,6 +39,7 @@ func runMeetingCLI(t *testing.T, a *storeAPIAdapter, args ...string) (string, st
 			out.WriteString(event.Data)
 		case "stderr":
 			stderr.WriteString(event.Data)
+		case "exit_code":
 		default:
 			assert.Fail(t, "unexpected event", event.Type)
 		}

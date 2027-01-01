@@ -130,6 +130,7 @@ func (e *chatSyncEvents) emit(event api.CLIRunEvent) error {
 		e.stdout.WriteString(event.Data)
 	case cliStreamStderr:
 		e.stderr.WriteString(event.Data)
+	case "exit_code":
 	default:
 		e.outcomes = append(e.outcomes, event.Data)
 	}
