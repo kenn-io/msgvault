@@ -310,7 +310,7 @@ func TestCardDAVInferenceMigrationV2FindsPendingUpdateMappingsForRetiredInferred
 	assert.Equal(metadata, publication.OutgoingEnvelopeMetadata)
 	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personID)
 	require.NoError(err)
-	assert.True(source.Inference.ReviewRequired(source.ConnectionGeneration, book.ID))
+	assert.True(source.Inference.ReviewRequired(source.ConnectionGeneration, book.ID, source.PublicationVersion()))
 }
 
 func TestCardDAVInferenceMigrationV2InvalidatesApprovalForNewContributors(t *testing.T) {
@@ -330,7 +330,7 @@ func TestCardDAVInferenceMigrationV2InvalidatesApprovalForNewContributors(t *tes
 			source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
 			require.NoError(err)
 			require.NoError(st.withTxContext(t.Context(), func(tx *loggedTx) error {
-				if err := st.approveCardDAVInferenceTx(t.Context(), tx, source.Inference, source.ConnectionGeneration, book.ID); err != nil {
+				if err := st.approveCardDAVInferenceTx(t.Context(), tx, source.Inference, source.ConnectionGeneration, book.ID, source.PublicationVersion()); err != nil {
 					return err
 				}
 				// Old writers did not track these rows in the inference revision.
@@ -371,7 +371,7 @@ func TestCardDAVInferenceMigrationV2InvalidatesApprovalForNewContributors(t *tes
 			if wantReview {
 				wantRevision++
 			}
-			assert.Equal(t, wantReview, after.Inference.ReviewRequired(after.ConnectionGeneration, book.ID), person.kind)
+			assert.Equal(t, wantReview, after.Inference.ReviewRequired(after.ConnectionGeneration, book.ID, after.PublicationVersion()), person.kind)
 			assert.Equal(t, wantRevision, after.Inference.InferenceRevision, person.kind)
 		}
 	}
@@ -551,7 +551,7 @@ func seedBoundRetiredContact(t *testing.T, st *Store, book carddavrecord.Address
 	require.NoError(err)
 	if tc.approved {
 		require.NoError(st.withTxContext(t.Context(), func(tx *loggedTx) error {
-			return st.approveCardDAVInferenceTx(t.Context(), tx, before.Inference, generation, book.ID)
+			return st.approveCardDAVInferenceTx(t.Context(), tx, before.Inference, generation, book.ID, book.PublicationVersion(envelope.RenderMetadata.StoredVersion))
 		}))
 	}
 	resourcePerson := personID
@@ -649,7 +649,7 @@ func TestCardDAVInferenceMigrationV3PublicationAfterV2(t *testing.T) {
 	for _, person := range people {
 		source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), person)
 		require.NoError(err)
-		assert.False(source.Inference.ReviewRequired(source.ConnectionGeneration, book.ID))
+		assert.False(source.Inference.ReviewRequired(source.ConnectionGeneration, book.ID, source.PublicationVersion()))
 		before[person] = source.Inference.InferenceRevision
 		publishBoundRetiredContact(t, st, book, person)
 	}
@@ -666,12 +666,12 @@ func TestCardDAVInferenceMigrationV3PublicationAfterV2(t *testing.T) {
 		return state
 	}
 	after := state()
-	assert.True(after.ReviewRequired(generation, book.ID))
+	assert.True(after.ReviewRequired(generation, book.ID, vcard.Version30))
 	require.NoError(st.withTxContext(t.Context(), func(tx *loggedTx) error {
-		return st.approveCardDAVInferenceTx(t.Context(), tx, after, generation, book.ID)
+		return st.approveCardDAVInferenceTx(t.Context(), tx, after, generation, book.ID, vcard.Version30)
 	}))
 	require.NoError(st.InitSchema())
-	assert.False(state().ReviewRequired(generation, book.ID), "a completed migration must keep a later approval")
+	assert.False(state().ReviewRequired(generation, book.ID, vcard.Version30), "a completed migration must keep a later approval")
 }
 
 func TestCardDAVInferenceMigrationV3RejectsUnsupportedMetadata(t *testing.T) {
@@ -717,7 +717,7 @@ func TestCardDAVInferenceMigrationV4MarksInferredDatesCategoriesAndMediaForRevie
 			source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
 			require.NoError(err)
 			require.NoError(st.withTxContext(t.Context(), func(tx *loggedTx) error {
-				if err := st.approveCardDAVInferenceTx(t.Context(), tx, source.Inference, generation, book.ID); err != nil {
+				if err := st.approveCardDAVInferenceTx(t.Context(), tx, source.Inference, generation, book.ID, source.PublicationVersion()); err != nil {
 					return err
 				}
 				env := ValueEnvelopeInput{Source: ProvenanceEnrichment}
@@ -801,7 +801,7 @@ func TestCardDAVInferenceMigrationV4MarksInferredDatesCategoriesAndMediaForRevie
 		wantReview := person.kind == "birthday" || person.kind == "category" ||
 			person.kind == "photo_uri" || person.kind == "photo_inline" ||
 			person.kind == "retired_mapped_birthday"
-		assert.Equal(t, wantReview, after.Inference.ReviewRequired(after.ConnectionGeneration, book.ID), person.kind)
+		assert.Equal(t, wantReview, after.Inference.ReviewRequired(after.ConnectionGeneration, book.ID, after.PublicationVersion()), person.kind)
 	}
 	require.NoError(t, st.InitSchema())
 	for _, person := range people {

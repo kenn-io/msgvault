@@ -928,14 +928,6 @@ func (s *Store) applyCardDAVResourceTx(
 		return false, false, fmt.Errorf("reconcile CardDAV identity candidates: %w", err)
 	}
 	if personID != nil {
-		prevEnvelope, prevErr := s.findVCardResourceEnvelopeTx(ctx, tx, fmt.Sprintf("carddav:%d", book.ID), input.Href)
-		if prevErr != nil && !errors.Is(prevErr, ErrVCardResourceNotFound) {
-			return false, false, prevErr
-		}
-		var prevVersion vcard.Version
-		if prevEnvelope != nil {
-			prevVersion = prevEnvelope.RenderMetadata.StoredVersion
-		}
 		converged := false
 		if rebasedEnvelope == nil && !created && localHash == input.EquivalentLocalHash {
 			converged, err = s.putConvergedCardDAVPublicationEnvelopeTx(ctx, tx, book.ID, *personID, current, input)
@@ -952,15 +944,6 @@ func (s *Store) applyCardDAVResourceTx(
 		}
 		if err != nil {
 			return false, false, err
-		}
-		nextEnvelope, nextErr := s.findVCardResourceEnvelopeTx(ctx, tx, fmt.Sprintf("carddav:%d", book.ID), input.Href)
-		if nextErr != nil && !errors.Is(nextErr, ErrVCardResourceNotFound) {
-			return false, false, nextErr
-		}
-		if nextEnvelope != nil && book.PublicationVersion(prevVersion) != book.PublicationVersion(nextEnvelope.RenderMetadata.StoredVersion) {
-			if err := s.clearCardDAVInferenceApprovalForPersonBookTx(ctx, tx, *personID, book.ID, input.Href); err != nil {
-				return false, false, err
-			}
 		}
 	}
 	if projectionRebased && current.Governance == carddavrecord.GovernanceRemote {
@@ -1112,15 +1095,6 @@ func (s *Store) acceptCardDAVIdentityMatchCandidateReviewedContext(
 			}
 			if err != nil {
 				return err
-			}
-			nextEnvelope, nextErr := s.findVCardResourceEnvelopeTx(ctx, tx, fmt.Sprintf("carddav:%d", resource.AddressBookID), resource.Href)
-			if nextErr != nil && !errors.Is(nextErr, ErrVCardResourceNotFound) {
-				return nextErr
-			}
-			if nextEnvelope != nil && nextEnvelope.RenderMetadata.StoredVersion == vcard.Version40 {
-				if err := s.clearCardDAVInferenceApprovalForPersonBookTx(ctx, tx, candidate.RightID, resource.AddressBookID, resource.Href); err != nil {
-					return err
-				}
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE identity_match_candidates SET

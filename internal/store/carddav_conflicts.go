@@ -170,7 +170,11 @@ func (s *Store) PrepareCardDAVConflictLocalContext(
 			return err
 		}
 		if conflict.HasExactLocalApproval(source.Inference, generation, book.SyncRevision) {
-			if err := s.approveCardDAVInferenceTx(ctx, tx, source.Inference, generation, book.ID); err != nil {
+			approvedVersion := cardDAVBodyVCardVersion(conflict.LocalBody, conflict.LocalEnvelopeMetadata)
+			if approvedVersion == "" {
+				approvedVersion = source.PublicationVersion()
+			}
+			if err := s.approveCardDAVInferenceTx(ctx, tx, source.Inference, generation, book.ID, approvedVersion); err != nil {
 				return err
 			}
 		}

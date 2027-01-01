@@ -1717,6 +1717,166 @@ func TestInferenceReviewFenceAndPendingCreateApprovalPreventV3ToV4Bypass(t *test
 		assert.Equal(putsBefore, fixture.puts)
 		fixture.mu.Unlock()
 	})
+
+	t.Run("v2.1 card v3 approval cannot export v4 anniversary after book rediscovery", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		fixture := &mutationFixture{
+			exactGet: true,
+			href:     "/books/personal/legacy21.vcf",
+			etag:     `"legacy-21-etag"`,
+			body:     []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nFN:Legacy Example\r\nN:Example;Legacy;;;\r\nEMAIL:legacy@example.test\r\nEND:VCARD\r\n"),
+		}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+
+		service, st, book := newPullService(t, server, false)
+		discovery := store.CardDAVDiscoveryInput{
+			BaseURL: server.URL, Username: "alice",
+			PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/",
+			Books: []store.CardDAVDiscoveredBook{{
+				CanonicalURL:           book.CanonicalURL,
+				SupportedVCardVersions: []string{"3.0"},
+				CanCreate:              new(true), CanUpdate: new(true), CanDelete: new(true),
+			}},
+		}
+		_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), discovery)
+		require.NoError(err)
+
+		// Import the vCard 2.1 contact via Sync and locate its mapped person.
+		_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+		require.NoError(err)
+		var personID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT person_id FROM carddav_resources WHERE address_book_id = ?`), book.ID).Scan(&personID))
+		require.NotZero(personID)
+
+		// Add an inferred anniversary (hidden in vCard 3.0, rendered in vCard 4.0).
+		_, err = st.AddPersonDateContext(t.Context(), personID, store.PersonDateInput{
+			DateKind:      store.PersonDateAnniversary,
+			Date:          store.PartialDate{Year: new(2020), Month: new(6), Day: new(15)},
+			OriginalValue: "2020-06-15",
+			Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
+		})
+		require.NoError(err)
+
+		// Preview and approve the vCard 3.0 update (no ANNIVERSARY shown), then fail PUT with 400.
+		preview, err := service.PreviewPublication(t.Context(), personID)
+		require.NoError(err)
+		require.Contains(preview.VCard, "VERSION:3.0\r\n")
+		require.NotContains(preview.VCard, "ANNIVERSARY")
+		fixture.mu.Lock()
+		fixture.putStatus = http.StatusBadRequest
+		fixture.mu.Unlock()
+		require.Error(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
+
+		// Rediscover the book as vCard 4.0-only (so v2.1 now renders as vCard 4.0).
+		discovery.Books[0].SupportedVCardVersions = []string{"4.0"}
+		_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), discovery)
+		require.NoError(err)
+
+		fixture.mu.Lock()
+		fixture.putStatus = 0
+		putsBefore := fixture.puts
+		fixture.mu.Unlock()
+
+		// Plain publish must refuse because the persisted approval was for vCard 3.0, not 4.0.
+		require.ErrorIs(service.PublishPerson(t.Context(), personID), store.ErrCardDAVInferenceReviewRequired)
+		fixture.mu.Lock()
+		assert.Equal(putsBefore, fixture.puts)
+		fixture.mu.Unlock()
+
+		// Fresh preview exposes ANNIVERSARY in vCard 4.0 and approves cleanly.
+		v4Preview, err := service.PreviewPublication(t.Context(), personID)
+		require.NoError(err)
+		assert.True(v4Preview.ReviewRequired)
+		assert.Contains(v4Preview.VCard, "VERSION:4.0\r\n")
+		assert.Contains(v4Preview.VCard, "ANNIVERSARY;VALUE=date:20200615\r\n")
+		require.NoError(service.PublishReviewedPerson(t.Context(), personID, v4Preview.ApprovalToken))
+		fixture.mu.Lock()
+		assert.Contains(string(fixture.body), "ANNIVERSARY;VALUE=date:20200615\r\n")
+		fixture.mu.Unlock()
+	})
+
+	t.Run("server v3-to-v4 conversion on create collision requires fresh review", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		var collided bool
+		fixture := &mutationFixture{exactGet: true}
+		baseHandler := fixture.handler(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPut {
+				fixture.mu.Lock()
+				shouldCollide := !collided
+				collided = true
+				fixture.mu.Unlock()
+				if shouldCollide {
+					// Simulate a server that already stored a vCard 4.0 copy at this href
+					// and rejects the create with 412 Precondition Failed.
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+			}
+			baseHandler(w, r)
+		}))
+		t.Cleanup(server.Close)
+
+		service, st, book := newPullService(t, server, false)
+		partID, err := st.EnsureParticipantContext(t.Context(), "collision-v4@example.test", "Collision Example", "example.test")
+		require.NoError(err)
+		person, _, err := st.CreatePersonFromParticipantContext(t.Context(), partID)
+		require.NoError(err)
+
+		// Add an inferred anniversary (hidden in vCard 3.0, rendered in vCard 4.0).
+		_, err = st.AddPersonDateContext(t.Context(), person.ID, store.PersonDateInput{
+			DateKind:      store.PersonDateAnniversary,
+			Date:          store.PartialDate{Year: new(2021), Month: new(7), Day: new(20)},
+			OriginalValue: "2021-07-20",
+			Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
+		})
+		require.NoError(err)
+
+		// Preview and approve vCard 3.0 create (no ANNIVERSARY shown).
+		preview, err := service.PreviewPublication(t.Context(), person.ID)
+		require.NoError(err)
+		require.Contains(preview.VCard, "VERSION:3.0\r\n")
+		require.NotContains(preview.VCard, "ANNIVERSARY")
+
+		// Server already holds a vCard 4.0 resource at the target href.
+		fixture.mu.Lock()
+		fixture.href = "/books/personal/" + person.VCardUID + ".vcf"
+		fixture.etag = `"server-v4-etag-1"`
+		fixture.body = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + person.VCardUID + "\r\nFN:Server Converted\r\nN:Converted;Server;;;\r\nEND:VCARD\r\n")
+		fixture.mu.Unlock()
+		_ = book
+
+		// Reviewed create hits 412, fences the create collision with the server's
+		// v4 envelope, and records a conflict.
+		_ = service.PublishReviewedPerson(t.Context(), person.ID, preview.ApprovalToken)
+
+		// Server revision moves and owner resolves the conflict with keep_remote.
+		fixture.mu.Lock()
+		fixture.etag = `"server-v4-etag-2"`
+		fixture.body = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + person.VCardUID + "\r\nFN:Server Converted 2\r\nN:Converted;Server;;;\r\nEND:VCARD\r\n")
+		fixture.mu.Unlock()
+		_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+		require.NoError(err)
+
+		conflicts, err := service.ListConflicts(t.Context())
+		require.NoError(err)
+		require.Len(conflicts, 1)
+		require.NoError(service.ResolveConflict(t.Context(), conflicts[0].ID, ResolutionKeepRemote))
+
+		fixture.mu.Lock()
+		putsBefore := fixture.puts
+		fixture.mu.Unlock()
+
+		// Next plain publish targets the stored vCard 4.0 envelope, which would
+		// now include ANNIVERSARY, so the vCard 3.0 approval must not cover it.
+		require.ErrorIs(service.PublishPerson(t.Context(), person.ID), store.ErrCardDAVInferenceReviewRequired)
+		fixture.mu.Lock()
+		assert.Equal(putsBefore, fixture.puts)
+		fixture.mu.Unlock()
+	})
 }
 
 func TestKeepLocalCreateRecoveredAfterApprovalClearedAllowsFreshConflictReview(t *testing.T) {
