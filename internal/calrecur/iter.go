@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/teambition/rrule-go"
 )
 
 type instance struct {
@@ -154,4 +156,28 @@ func HasStartOutside(ctx context.Context, s Set, from, to, end time.Time, budget
 		return !found
 	})
 	return found, counter.used, err
+}
+
+// SplitOccurrences returns the parsed rule option and every non-excluded
+// occurrence before cutoff, checking at most limit occurrences (including
+// cutoff). It reports whether cutoff is among those occurrences.
+func (s Set) SplitOccurrences(ctx context.Context, cutoff time.Time, limit int) (rrule.ROption, []time.Time, bool, error) {
+	if len(s.rules) != 1 || limit <= 0 {
+		return rrule.ROption{}, nil, false, unsupported("RRULE", errors.New("split requires one rule and a positive limit"))
+	}
+	budget := &candidateBudget{ctx: ctx, limit: max(SeriesReadBudget, limit*2)}
+	var retained []time.Time
+	found := false
+	err := iter(ctx, s, cutoff, budget, func(i instance) bool {
+		if i.Start.Equal(cutoff) {
+			found = true
+			return false
+		}
+		retained = append(retained, i.Start)
+		return len(retained) < limit
+	})
+	if err != nil {
+		return rrule.ROption{}, nil, false, err
+	}
+	return s.rules[0], retained, found, nil
 }

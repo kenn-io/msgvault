@@ -320,10 +320,6 @@ func (s *Service) futurePlan(ctx context.Context, cal gcal.Calendar, master gcal
 	if err != nil {
 		return nil, err
 	}
-	opt, err := calrecur.ParseRule(master.Recurrence[0], time.UTC)
-	if err != nil {
-		return nil, invalid("invalid existing recurrence: %v", err)
-	}
 	loc := time.UTC
 	if !master.Start.IsAllDay() {
 		timeZone := master.Start.TimeZone
@@ -338,53 +334,27 @@ func (s *Service) futurePlan(ctx context.Context, cal gcal.Calendar, master gcal
 			return nil, invalid("invalid series time zone")
 		}
 	}
-	dtstart := start.In(loc)
-	opt.Dtstart = dtstart
-	rule, err := rrule.NewRRule(*opt)
+	// Reuse calrecur so future splits match archive expansion: DTSTART is
+	// always the first occurrence and counts toward COUNT even when it does
+	// not match the RRULE (RFC 5545 section 3.8.5.3 leaves unmatched starts
+	// undefined), DST folds and skipped wall times follow local rules, and a
+	// date-only UNTIL on a timed rule covers that whole local date.
+	set, err := calrecur.ParseSet(start, master.Start.IsAllDay(), master.Start.Date, loc, master.Recurrence)
 	if err != nil {
-		return nil, invalid("invalid series rule: %v", err)
+		return nil, invalid("invalid existing recurrence: %v", err)
 	}
-	iterator := rule.Iterator()
-	before := 0
-	var retained []time.Time
-	found := false
-	// RFC 5545 section 3.8.5.3 always includes DTSTART as the first occurrence
-	// and counts it toward COUNT even when DTSTART does not match the RRULE.
-	if dtstart.Equal(cutoff) {
-		found = true
-	} else {
-		before = 1
-		retained = append(retained, dtstart)
-		seenStart := false
-		for len(retained) < 10000 {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			occurrence, ok := iterator()
-			if !ok {
-				break
-			}
-			if !seenStart && occurrence.Equal(dtstart) {
-				seenStart = true
-				continue
-			}
-			if opt.Count > 0 && before >= opt.Count {
-				break
-			}
-			if occurrence.After(cutoff) {
-				break
-			}
-			if occurrence.Equal(cutoff) {
-				found = true
-				break
-			}
-			before++
-			retained = append(retained, occurrence)
+	optVal, retained, found, err := set.SplitOccurrences(ctx, cutoff, 10000)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
+		return nil, invalid("invalid series rule: %v", err)
 	}
 	if !found {
 		return nil, invalid("original_start is not an occurrence within the first 10000 series instances")
 	}
+	opt := &optVal
+	before := len(retained)
 	if before == 0 {
 		action := r.Action
 		if action == "delete" {
