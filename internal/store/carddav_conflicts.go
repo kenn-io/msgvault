@@ -239,7 +239,7 @@ func (s *Store) completeCardDAVConflictLocalTombstoneTx(
 ) (*carddavrecord.Conflict, error) {
 	retainPerson := mapping.PersonID != nil
 	if retainPerson {
-		if err := s.archiveCardDAVUnpublishedEnvelopeTx(ctx, tx, conflict.AddressBookID, conflict.Href); err != nil {
+		if err := s.archiveCardDAVUnpublishedEnvelopeTx(ctx, tx, conflict.AddressBookID, conflict.Href, mapping.LocallyPublished); err != nil {
 			return nil, err
 		}
 	}

@@ -539,11 +539,14 @@ func (s *Store) listCardDAVUnpublishedEnvelopesTx(
 // archiveCardDAVUnpublishedEnvelopeTx moves a live CardDAV envelope into an
 // immutable book-scoped unpublished archive so republishing (or merging two
 // unpublished people) can restore synced address-book details without losing
-// merge-reversal ownership. Existing archive IDs already owned by the same
-// person for this book are recorded in source_resource_uid so render-time
-// selection supersedes them without mutating earlier rows.
+// merge-reversal ownership. When supersedePrior is true (the live card was
+// locally published from a create that absorbed prior archives), earlier
+// archive IDs already owned by the same person for this book are recorded in
+// source_resource_uid so render-time selection supersedes them without mutating
+// earlier rows. Imported or matched cards that never absorbed unpublished
+// archives pass supersedePrior=false so unused merged archives stay eligible.
 func (s *Store) archiveCardDAVUnpublishedEnvelopeTx(
-	ctx context.Context, tx *loggedTx, bookID int64, href string,
+	ctx context.Context, tx *loggedTx, bookID int64, href string, supersedePrior bool,
 ) error {
 	sourceRef := fmt.Sprintf("carddav:%d", bookID)
 	var id, personID int64
@@ -556,18 +559,21 @@ func (s *Store) archiveCardDAVUnpublishedEnvelopeTx(
 	if err != nil {
 		return fmt.Errorf("load CardDAV envelope for unpublish archive: %w", err)
 	}
-	priorRows, err := tx.QueryContext(ctx, `SELECT id FROM vcard_resource_envelopes
-		WHERE person_id = ? AND source_ref = ? ORDER BY id ASC`,
-		personID, cardDAVUnpublishedSourceRef(bookID))
-	if err != nil {
-		return fmt.Errorf("list prior unpublished CardDAV envelopes: %w", err)
-	}
-	priorIDs, err := scanInt64Rows(priorRows)
-	if closeErr := priorRows.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
+	var priorIDs []int64
+	if supersedePrior {
+		priorRows, err := tx.QueryContext(ctx, `SELECT id FROM vcard_resource_envelopes
+			WHERE person_id = ? AND source_ref = ? AND id < ? ORDER BY id ASC`,
+			personID, cardDAVUnpublishedSourceRef(bookID), id)
+		if err != nil {
+			return fmt.Errorf("list prior unpublished CardDAV envelopes: %w", err)
+		}
+		priorIDs, err = scanInt64Rows(priorRows)
+		if closeErr := priorRows.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
 	}
 	var archivedUID string
 	if len(priorIDs) > 0 {

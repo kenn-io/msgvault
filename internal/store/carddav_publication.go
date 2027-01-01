@@ -671,7 +671,7 @@ func (s *Store) CommitCardDAVPublicationContext(
 				IdentityMatchCardDAVResource, resource.ID, IdentityMatchCardDAVResource, resource.ID); err != nil {
 				return err
 			}
-			if err := s.archiveCardDAVUnpublishedEnvelopeTx(ctx, tx, current.AddressBookID, current.Href); err != nil {
+			if err := s.archiveCardDAVUnpublishedEnvelopeTx(ctx, tx, current.AddressBookID, current.Href, resource.LocallyPublished); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_resources WHERE id = ?`, resource.ID); err != nil {
