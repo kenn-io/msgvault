@@ -901,8 +901,9 @@ func TestProjectPersonEnvelopeSuccessiveNoteEditsKeepUnrelatedNotes(t *testing.T
 		envelope, err = ProjectPersonEnvelope(snapshot, envelope)
 		require.NoError(err)
 		body := string(envelope.StoredBody)
-		assert.Equal(3, strings.Count(body, "NOTE:"), "edit %d must not erase unrelated notes:\n%s", i+1, body)
+		assert.Equal(4, strings.Count(body, "NOTE:"), "edit %d must preserve all three unmapped imported notes alongside the local note:\n%s", i+1, body)
 		assert.Contains(body, "NOTE:"+text+"\r\n")
+		assert.Contains(body, "NOTE:Imported one\r\n")
 		assert.Contains(body, "NOTE:Imported two\r\n")
 		assert.Contains(body, "NOTE:Imported three\r\n")
 	}

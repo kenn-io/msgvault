@@ -1433,13 +1433,12 @@ func TestPublishedParticipantContactCanBeEditedRemotely(t *testing.T) {
 
 func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		original string
-		uri      *string
-		want     string
+		name string
+		uri  *string
+		want string
 	}{
-		{name: "matching address", original: "Alex@example.test", want: "EMAIL;TYPE=work:Alex@example.test"},
-		{name: "different exported address", original: "other@example.test", uri: new("mailto:other@example.test"), want: "EMAIL;TYPE=work:mailto:other@example.test"},
+		{name: "matching address", want: "EMAIL;TYPE=work:Alex@example.test"},
+		{name: "different exported address", uri: new("mailto:other@example.test"), want: "EMAIL;TYPE=work:mailto:other@example.test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1455,7 +1454,7 @@ func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 			require.NoError(t, service.PublishPerson(ctx, person.ID))
 			require.Contains(t, string(fixture.body), "EMAIL:alex@example.test")
 			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-				AddressKind: store.ContactAddressEmail, OriginalValue: tc.original, URI: tc.uri,
+				AddressKind: store.ContactAddressEmail, OriginalValue: "Alex@example.test", URI: tc.uri,
 				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
 			})
 			require.NoError(t, err)
@@ -1600,106 +1599,7 @@ func TestPublishNewPersonCreateConflictKeepLocalAndKeepRemote(t *testing.T) {
 	}
 }
 
-func TestPublishNewPersonAcceptsLosslessServerCanonicalization(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		version      string
-		email        string
-		phone        string
-		rewrite      *strings.Replacer
-		wantConflict bool
-		wantDiffProp string
-	}{
-		{
-			name:    "vCard 4.0 server adds matching N",
-			version: "4.0",
-			email:   "sam@example.com",
-			phone:   "+12025550802",
-			rewrite: strings.NewReplacer("END:VCARD\r\n", "N:Low;Sam;;;\r\nEND:VCARD\r\n"),
-		},
-		{
-			name:    "vCard 3.0 server splits generated N",
-			version: "3.0",
-			email:   "sam@example.com",
-			phone:   "+12025550802",
-			rewrite: strings.NewReplacer("N:;Sam Low;;;\r\n", "N:Low;Sam;;;\r\n"),
-		},
-		{
-			name:    "server lowercases email",
-			version: "4.0",
-			email:   "Sam@Example.COM",
-			phone:   "+12025550802",
-			rewrite: strings.NewReplacer("Sam@Example.COM", "sam@example.com"),
-		},
-		{
-			name:    "server reformats phone number losslessly",
-			version: "4.0",
-			email:   "sam@example.com",
-			phone:   "+1 (202) 555-0802",
-			rewrite: strings.NewReplacer("+1 (202) 555-0802", "+12025550802"),
-		},
-		{
-			name:         "server adds unrelated N triggers conflict with diff",
-			version:      "4.0",
-			email:        "sam@example.com",
-			phone:        "+12025550802",
-			rewrite:      strings.NewReplacer("END:VCARD\r\n", "N:Other;Person;;;\r\nEND:VCARD\r\n"),
-			wantConflict: true,
-			wantDiffProp: "N",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			require := require.New(t)
-			assert := assert.New(t)
-			ctx := t.Context()
-			fixture := &mutationFixture{
-				reportCurrent: true,
-				exactGet:      true,
-				rewritePut:    tc.rewrite,
-			}
-			server := httptest.NewServer(fixture.handler(t))
-			t.Cleanup(server.Close)
-			service, st, book := newPullService(t, server, false)
-			_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE carddav_address_books SET supported_vcard_versions = ? WHERE id = ?`),
-				`["`+tc.version+`"]`, book.ID)
-			require.NoError(err)
-
-			person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
-			require.NoError(err)
-			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-				AddressKind: store.ContactAddressEmail, OriginalValue: tc.email,
-				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-			})
-			require.NoError(err)
-			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-				AddressKind: store.ContactAddressPhone, OriginalValue: tc.phone,
-				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-			})
-			require.NoError(err)
-
-			err = service.PublishPerson(ctx, person.ID)
-			if !tc.wantConflict {
-				require.NoError(err)
-				conflicts, err := service.ListConflicts(ctx)
-				require.NoError(err)
-				assert.Empty(conflicts)
-				return
-			}
-			require.ErrorIs(err, ErrCardDAVConflictPending)
-			conflicts, err := service.ListConflicts(ctx)
-			require.NoError(err)
-			require.Len(conflicts, 1)
-			view, err := service.GetConflictView(ctx, conflicts[0].ID)
-			require.NoError(err)
-			require.NotEmpty(view.Differences)
-			assert.Equal(tc.wantDiffProp, view.Differences[0].Property)
-		})
-	}
-}
-
-func TestPublishReplacesImportedJobBirthdayAndNote(t *testing.T) {
+func TestPublishReplacesImportedJobBirthdayAndPreservesImportedNote(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1739,7 +1639,7 @@ func TestPublishReplacesImportedJobBirthdayAndNote(t *testing.T) {
 	assert.Contains(body, "19910202")
 	assert.NotContains(body, "19900101")
 	assert.Contains(body, "NOTE:New note\r\n")
-	assert.NotContains(body, "Old note")
+	assert.Contains(body, "NOTE:Old note\r\n", "publishing a local note must not overwrite an unmapped imported NOTE")
 }
 
 func TestPublishRenameClearsStaleNAndV3AddsN(t *testing.T) {
@@ -1901,61 +1801,6 @@ func TestCardDAVKeepRemotePreservesUnimportedOrgAndNoteAcrossFullSync(t *testing
 	assert.Contains(bodyAfterEdit, "NOTE:Remote note")
 }
 
-func TestCardDAVMixedRewriteNoDuplicateEmailAndKeepLocalResolves(t *testing.T) {
-	t.Parallel()
-	for _, choice := range []ResolutionChoice{ResolutionKeepRemote, ResolutionKeepLocal} {
-		t.Run(string(choice), func(t *testing.T) {
-			t.Parallel()
-			require := require.New(t)
-			assert := assert.New(t)
-			ctx := t.Context()
-
-			fixture := &mutationFixture{
-				reportCurrent: true,
-				exactGet:      true,
-				rewritePut: strings.NewReplacer(
-					"Sam.Low@Example.COM", "sam.low@example.com",
-					"END:VCARD\r\n", "NOTE:Server tag\r\nEND:VCARD\r\n",
-				),
-			}
-			server := httptest.NewServer(fixture.handler(t))
-			t.Cleanup(server.Close)
-			service, st, _ := newPullService(t, server, false)
-
-			person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
-			require.NoError(err)
-			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-				AddressKind: store.ContactAddressEmail, OriginalValue: "Sam.Low@Example.COM",
-				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
-			})
-			require.NoError(err)
-
-			err = service.PublishPerson(ctx, person.ID)
-			require.ErrorIs(err, ErrCardDAVConflictPending)
-			conflicts, err := service.ListConflicts(ctx)
-			require.NoError(err)
-			require.Len(conflicts, 1)
-
-			// Keep lowercasing email on subsequent writes, stop appending NOTE.
-			fixture.mu.Lock()
-			fixture.rewritePut = strings.NewReplacer("Sam.Low@Example.COM", "sam.low@example.com")
-			fixture.mu.Unlock()
-
-			require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, choice))
-			remaining, err := service.ListConflicts(ctx)
-			require.NoError(err)
-			assert.Empty(remaining)
-
-			_, err = service.Sync(ctx, SyncOptions{Full: true})
-			require.NoError(err)
-			fixture.mu.Lock()
-			body := string(fixture.body)
-			fixture.mu.Unlock()
-			assert.Equal(1, strings.Count(strings.ToLower(body), "sam.low@example.com"), "EMAIL must not duplicate:\n%s", body)
-		})
-	}
-}
-
 func TestCardDAVCreateConflictLocalEditDoesNotAbsorbRemoteNote(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
@@ -2002,63 +1847,6 @@ func TestCardDAVCreateConflictLocalEditDoesNotAbsorbRemoteNote(t *testing.T) {
 	fixture.mu.Unlock()
 	assert.Contains(body, "https://sam.example.test")
 	assert.NotContains(body, "Server only residue", "keep_local after local edit during create conflict must not absorb remote-only NOTE")
-}
-
-func TestCardDAVAcceptedCanonicalizationsDoNotRepeatPutsAcrossSyncs(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		rewrite *strings.Replacer
-	}{
-		{
-			name:    "lowercased email",
-			rewrite: strings.NewReplacer("Sam.Low@Example.COM", "sam.low@example.com"),
-		},
-		{
-			name:    "reformatted phone",
-			rewrite: strings.NewReplacer("+1 202 555 0100", "+1-202-555-0100"),
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			require := require.New(t)
-			assert := assert.New(t)
-			ctx := t.Context()
-
-			fixture := &mutationFixture{
-				reportCurrent: true,
-				exactGet:      true,
-				rewritePut:    tc.rewrite,
-			}
-			server := httptest.NewServer(fixture.handler(t))
-			t.Cleanup(server.Close)
-			service, st, _ := newPullService(t, server, false)
-
-			person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
-			require.NoError(err)
-			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-				AddressKind: store.ContactAddressEmail, OriginalValue: "Sam.Low@Example.COM",
-				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-			})
-			require.NoError(err)
-			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-				AddressKind: store.ContactAddressPhone, OriginalValue: "+1 202 555 0100",
-				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-			})
-			require.NoError(err)
-
-			require.NoError(service.PublishPerson(ctx, person.ID))
-			_, err = service.Sync(ctx, SyncOptions{Full: true})
-			require.NoError(err)
-			_, err = service.Sync(ctx, SyncOptions{Full: true})
-			require.NoError(err)
-
-			fixture.mu.Lock()
-			puts := fixture.puts
-			fixture.mu.Unlock()
-			assert.Equal(1, puts, "accepted canonicalization must not trigger repeat PUTs on subsequent full syncs")
-		})
-	}
 }
 
 func TestCardDAVKeepRemotePreservesBothNotesAndAllowsSecondRemoteEdit(t *testing.T) {
@@ -2135,6 +1923,7 @@ func TestCardDAVKeepRemotePreservesBothNotesAndAllowsSecondRemoteEdit(t *testing
 	require.NoError(service.ReconcilePublications(ctx))
 	body = string(fixture.body)
 	assert.Contains(body, "NOTE:Local v4")
+	assert.Contains(body, "NOTE:First note", "subsequent local edit must preserve first imported note")
 	assert.Contains(body, "NOTE:Unrelated note", "subsequent local edit must preserve unrelated note")
 }
 
@@ -2455,6 +2244,7 @@ func TestCardDAVTwoSuccessiveNoteEditsThenKeepRemotePreservesUnrelatedNote(t *te
 	require.NoError(service.ReconcilePublications(ctx))
 	body := string(fixture.body)
 	assert.Contains(body, "NOTE:Local v4")
+	assert.Contains(body, "NOTE:Imported one", "fourth edit must preserve first imported note")
 	assert.Contains(body, "NOTE:Unrelated note", "fourth edit must preserve unrelated note")
 	assert.NotContains(body, "NOTE:Local v2", "fourth edit must replace the previously published note")
 }

@@ -38,10 +38,6 @@ func semanticKeys(envelope ResourceEnvelope) ([]string, error) {
 // used for confirmation of an outgoing artifact; an inbound refresh may drop
 // ownership whose original value is no longer present or distinguishable.
 func RebindResourceOwnership(prepared, canonical ResourceEnvelope, requireAll bool) (ResourceEnvelope, error) {
-	return RebindResourceOwnershipWithOptions(prepared, canonical, requireAll, requireAll)
-}
-
-func RebindResourceOwnershipWithOptions(prepared, canonical ResourceEnvelope, requireAll, matchCanonicalContacts bool) (ResourceEnvelope, error) {
 	preparedKeys, err := semanticKeys(prepared)
 	if err != nil {
 		return ResourceEnvelope{}, err
@@ -102,16 +98,6 @@ func RebindResourceOwnershipWithOptions(prepared, canonical ResourceEnvelope, re
 			// Providers can add a group or spell out a default URI type. Only
 			// rebind a unique generated profile, never a lookalike in residue.
 			if index := uniqueChatProfile(canonical, occurrence.Property); index >= 0 && uniqueChatProfile(prepared, occurrence.Property) >= 0 {
-				matches = []int{index}
-			}
-		}
-		if matchCanonicalContacts && len(matches) == 0 && (strings.EqualFold(occurrence.Property.Name, "EMAIL") || strings.EqualFold(occurrence.Property.Name, propTEL)) {
-			// On write confirmation and collision fencing, servers may lowercase
-			// EMAIL or cosmetically reformat TEL without losing pauses, digits,
-			// or URI parameters. Rebind only when unambiguous; inbound pulls keep
-			// exact matching so remote edits import.
-			if index := uniqueCanonicalContact(canonical, prepared.RenderMetadata.StoredVersion, occurrence.Property); index >= 0 &&
-				uniqueCanonicalContact(prepared, prepared.RenderMetadata.StoredVersion, occurrence.Property) >= 0 {
 				matches = []int{index}
 			}
 		}

@@ -238,7 +238,7 @@ func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 	})
 	require.NoError(t, err)
 	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-		AddressKind: store.ContactAddressEmail, OriginalValue: "other@example.test", URI: new("mailto:other@example.test"),
+		AddressKind: store.ContactAddressEmail, OriginalValue: "uri@example.test", URI: new("mailto:other@example.test"),
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(t, err)

@@ -62,35 +62,11 @@ func (input CardDAVCanonicalMutation) confirmsWrite(current *carddavrecord.Publi
 	if remote.SemanticHash == current.OutgoingSemanticHash {
 		return true
 	}
-	var prepared vcard.ResourceEnvelope
-	var err error
-	if len(current.OutgoingEnvelopeMetadata) > 0 {
-		prepared, err = vcard.UnmarshalResourceMetadata(current.OutgoingEnvelopeMetadata)
-	} else if len(current.OutgoingBody) > 0 {
-		prepared, err = vcard.ParseResourceEnvelope(current.OutgoingBody)
-	} else {
+	if len(current.OutgoingEnvelopeMetadata) == 0 {
 		return false
 	}
-	return err == nil && prepared.MatchesCardDAVWriteConfirmation(remote.RemoteBody, current.OutgoingSemanticHash)
-}
-
-func cardDAVPlanMatchesRemoteBody(plan CardDAVPublicationPlan, resource *carddavrecord.Resource) bool {
-	if resource == nil || len(resource.RemoteBody) == 0 {
-		return false
-	}
-	if plan.OutgoingSemanticHash == resource.RemoteSemanticHash {
-		return true
-	}
-	var prepared vcard.ResourceEnvelope
-	var err error
-	if len(plan.OutgoingEnvelopeMetadata) > 0 {
-		prepared, err = vcard.UnmarshalResourceMetadata(plan.OutgoingEnvelopeMetadata)
-	} else if len(plan.OutgoingBody) > 0 {
-		prepared, err = vcard.ParseResourceEnvelope(plan.OutgoingBody)
-	} else {
-		return false
-	}
-	return err == nil && prepared.MatchesCardDAVWriteConfirmation(resource.RemoteBody, plan.OutgoingSemanticHash)
+	prepared, err := vcard.UnmarshalResourceMetadata(current.OutgoingEnvelopeMetadata)
+	return err == nil && prepared.MatchesCardDAVChatRewrite(remote.RemoteBody, current.OutgoingSemanticHash)
 }
 
 func (s *Store) PrepareCardDAVPublicationContext(
@@ -313,10 +289,7 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 			if etag := strings.TrimSpace(resource.RemoteETag); etag == "" || etag == "*" {
 				return carddavrecord.ErrInvalidPlan
 			}
-			alreadyPublished := current != nil && current.Desired &&
-				current.AddressBookID == plan.AddressBookID && current.Href == plan.Href
-			if plan.Desired && (plan.OutgoingSemanticHash == resource.RemoteSemanticHash ||
-				(alreadyPublished && resource.LocalHash == snapshot.Fingerprint && cardDAVPlanMatchesRemoteBody(plan, resource))) {
+			if plan.Desired && plan.OutgoingSemanticHash == resource.RemoteSemanticHash {
 				if len(plan.OutgoingEnvelopeMetadata) > 0 {
 					if err := s.putCardDAVPublicationEnvelopeTx(ctx, tx, plan.AddressBookID, plan.PersonID, resource.Href,
 						plan.OutgoingBody, plan.OutgoingEnvelopeMetadata, resource.RemoteBody); err != nil {
@@ -1012,7 +985,7 @@ func (s *Store) putCardDAVCollisionEnvelopeTx(
 	if err != nil {
 		return s.putCardDAVPreparedEnvelopeTx(ctx, tx, bookID, personID, remote.Href, canonical)
 	}
-	rebound, err := vcard.RebindResourceOwnershipWithOptions(prepared, canonical, false, true)
+	rebound, err := vcard.RebindResourceOwnership(prepared, canonical, false)
 	if err != nil {
 		return s.putCardDAVPreparedEnvelopeTx(ctx, tx, bookID, personID, remote.Href, canonical)
 	}

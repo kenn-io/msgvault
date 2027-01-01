@@ -320,11 +320,12 @@ func hasStaleManagedMappingForField(
 
 // replacesUnclaimedResidueProperty reports properties where publishing a local
 // value replaces an unmapped line already on the card instead of adding a
-// second line beside it (RFC 6350 singletons such as BDAY, primary employment
-// lines ORG/TITLE/ROLE, and NOTE).
+// second line beside it (RFC 6350 singletons such as BDAY and primary
+// employment lines ORG/TITLE/ROLE). Multi-valued properties such as NOTE are
+// excluded so publishing a local note never overwrites unrelated remote notes.
 func replacesUnclaimedResidueProperty(name string) bool {
 	switch strings.ToUpper(strings.TrimSpace(name)) {
-	case "ORG", "TITLE", "ROLE", "BDAY", "ANNIVERSARY", "DEATHDATE", "NOTE":
+	case "ORG", "TITLE", "ROLE", "BDAY", "ANNIVERSARY", "DEATHDATE":
 		return true
 	default:
 		return false
@@ -406,11 +407,52 @@ func staleUnclaimedStructuredNames(
 		if _, used := taken[occurrence.Identity.Key()]; used {
 			continue
 		}
-		if !vcard.StructuredNameMatchesFullName(envelope.RenderMetadata.StoredVersion, occurrence.Property, newFN) {
+		if !structuredNameMatchesFullName(occurrence.Property, newFN) {
 			retired = append(retired, occurrence.Identity)
 		}
 	}
 	return retired
+}
+
+func structuredNameMatchesFullName(property vcard.Property, fn string) bool {
+	fn = strings.TrimSpace(fn)
+	if fn == "" {
+		return false
+	}
+	raw, err := vcard.DecodeLegacyRawValue(property)
+	if err != nil {
+		return false
+	}
+	parts, err := vcard.SplitStructuredText(raw)
+	if err != nil {
+		return false
+	}
+	fnTokens := normalizedNameTokens(fn)
+	if len(fnTokens) == 0 {
+		return false
+	}
+	nTokens := make([]string, 0, len(parts))
+	for _, part := range parts {
+		nTokens = append(nTokens, normalizedNameTokens(part)...)
+	}
+	if len(nTokens) == 0 {
+		return true
+	}
+	slices.Sort(fnTokens)
+	slices.Sort(nTokens)
+	return slices.Equal(fnTokens, nTokens)
+}
+
+func normalizedNameTokens(value string) []string {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(value)))
+	tokens := make([]string, 0, len(fields))
+	for _, field := range fields {
+		trimmed := strings.Trim(field, ",;.")
+		if trimmed != "" {
+			tokens = append(tokens, trimmed)
+		}
+	}
+	return tokens
 }
 
 // heldOccurrences lists the occurrence keys that mappings outside this

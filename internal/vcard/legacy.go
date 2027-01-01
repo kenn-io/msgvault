@@ -276,7 +276,7 @@ func normalizeLegacyPhone(raw string, normalize func(string) string) string {
 	return normalize(subscriber)
 }
 
-func decodeTelephoneEndpointRaw(raw string) (string, []string) {
+func decodeTelephoneEndpoint(raw string) (string, []string) {
 	if len(raw) < len("tel:") || !strings.EqualFold(raw[:len("tel:")], "tel:") {
 		return raw, nil
 	}
@@ -313,25 +313,13 @@ func decodeTelephoneEndpointRaw(raw string) (string, []string) {
 		}
 		parameters = append(parameters, name)
 	}
-	return subscriber, parameters
-}
-
-func decodeTelephoneEndpoint(raw string) (string, []string) {
-	subscriber, parameters := decodeTelephoneEndpointRaw(raw)
 	slices.Sort(parameters)
 	return subscriber, parameters
 }
 
-// TelephoneParameters returns sorted endpoint parameters after numeric phone-context assembly.
+// TelephoneParameters returns endpoint parameters after numeric phone-context assembly.
 func TelephoneParameters(raw string) []string {
 	_, parameters := decodeTelephoneEndpoint(strings.TrimSpace(raw))
-	return parameters
-}
-
-// OrderedTelephoneParameters returns endpoint parameters in their original wire
-// order so dialing waits such as ;12;34 and ;34;12 remain distinct.
-func OrderedTelephoneParameters(raw string) []string {
-	_, parameters := decodeTelephoneEndpointRaw(strings.TrimSpace(raw))
 	return parameters
 }
 
