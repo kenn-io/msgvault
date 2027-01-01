@@ -1835,7 +1835,7 @@ func TestImportDYI_HTMLReimportOverLegacyReactedMessagesDoesNotDuplicate(t *test
 
 	var sourceID, convID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&sourceID))
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM conversations WHERE source_id = ?`, sourceID).Scan(&convID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM conversations WHERE source_id = ?`), sourceID).Scan(&convID))
 
 	var plainKey string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE snippet = 'Plain message'`).Scan(&plainKey))
