@@ -284,7 +284,7 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 			maxMessages = s.maxSenderRelationshipMessagesOverride
 		}
 		batch := 256
-		if len(pending) == 1 {
+		if !s.IsPostgreSQL() && len(pending) == 1 {
 			batch = singleBatch
 			if singleBatch < 256 {
 				singleBatch = min(256, singleBatch*8)
