@@ -2,6 +2,8 @@ package granola
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -159,15 +161,19 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		}
 		_, covered := previousBoundaryIDs[n.ID]
 		return covered
-	}, func(n *Note) {
-		if !cursorUpdatedAt.IsZero() && n.UpdatedAt.Equal(cursorUpdatedAt) {
+	}, func(ns NoteSummary, n *Note) {
+		listedAt := ns.UpdatedAt
+		if listedAt.IsZero() {
+			listedAt = n.UpdatedAt
+		}
+		if !cursorUpdatedAt.IsZero() && listedAt.Equal(cursorUpdatedAt) {
 			cursorBoundaryIDs[n.ID] = struct{}{}
 		}
-		if n.UpdatedAt.After(maxUpdated) {
-			maxUpdated = n.UpdatedAt
+		if listedAt.After(maxUpdated) {
+			maxUpdated = listedAt
 			clear(maxBoundaryIDs)
 			maxBoundaryIDs[n.ID] = struct{}{}
-		} else if n.UpdatedAt.Equal(maxUpdated) {
+		} else if listedAt.Equal(maxUpdated) {
 			maxBoundaryIDs[n.ID] = struct{}{}
 		}
 	})
@@ -234,7 +240,7 @@ func (imp *Importer) forEachNote(
 	opts ImportOptions,
 	sum *ImportSummary,
 	alreadyCovered func(NoteSummary) bool,
-	onIngested func(*Note),
+	onIngested func(NoteSummary, *Note),
 ) error {
 	progress := opts.Progress
 	if progress == nil {
@@ -282,7 +288,7 @@ func (imp *Importer) forEachNote(
 				progress(fmt.Sprintf("note %s: ingest failed: %v", ns.ID, err))
 				continue
 			}
-			onIngested(note)
+			onIngested(ns, note)
 			progress(fmt.Sprintf("imported %q (%s)", noteTitle(note, imp.location), ns.ID))
 		}
 		if !page.HasMore {
@@ -325,6 +331,9 @@ func (imp *Importer) ingestNote(
 	opts ImportOptions,
 	n *Note,
 ) (meetingarchive.Result, error) {
+	if err := imp.preserveArchivedTranscript(ctx, sourceID, n, opts.Progress); err != nil {
+		return meetingarchive.Result{}, err
+	}
 	organizerEmail, organizerName := organizer(n)
 	metadata := buildMetadata(n, opts.Identifier, organizerEmail)
 	metaJSON, err := json.Marshal(metadata, json.Deterministic(true))
@@ -357,6 +366,72 @@ func (imp *Importer) ingestNote(
 		Organizer:            &meetingarchive.Person{Name: organizerName, Email: organizerEmail},
 		Attendees:            people,
 	}, meetingarchive.UpsertOptions{Force: opts.Full})
+}
+
+// preserveArchivedTranscript keeps a previously archived transcript in both the
+// rendered body and stored raw JSON when Granola later returns a note without a
+// transcript (for example after transcript retention expiry or admin access
+// changes).
+func (imp *Importer) preserveArchivedTranscript(
+	ctx context.Context,
+	sourceID int64,
+	n *Note,
+	progress func(string),
+) error {
+	if len(n.Transcript) > 0 {
+		return nil
+	}
+	existing, err := imp.store.MessageExistsBatchContext(ctx, sourceID, []string{n.ID})
+	if err != nil {
+		return fmt.Errorf("find existing Granola note: %w", err)
+	}
+	id := existing[n.ID]
+	if id == 0 {
+		return nil
+	}
+	priorRaw, err := imp.store.GetMessageRawContext(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("read existing Granola raw note: %w", err)
+	}
+	var priorFields map[string]jsontext.Value
+	if err := json.Unmarshal(priorRaw, &priorFields); err != nil {
+		return nil
+	}
+	priorTranscriptRaw, ok := priorFields["transcript"]
+	if !ok || len(priorTranscriptRaw) == 0 || strings.TrimSpace(string(priorTranscriptRaw)) == "null" {
+		return nil
+	}
+	var priorSegments []TranscriptSegment
+	if err := json.Unmarshal(priorTranscriptRaw, &priorSegments); err != nil || len(priorSegments) == 0 {
+		return nil
+	}
+	n.Transcript = priorSegments
+	baseRaw := []byte(n.Raw)
+	if len(baseRaw) == 0 {
+		if baseRaw, err = json.Marshal(n, json.Deterministic(true)); err != nil {
+			return fmt.Errorf("marshal Granola note: %w", err)
+		}
+	}
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(baseRaw, &fields); err != nil {
+		return fmt.Errorf("decode incoming Granola raw note: %w", err)
+	}
+	if fields == nil {
+		fields = make(map[string]jsontext.Value)
+	}
+	fields["transcript"] = priorTranscriptRaw
+	merged, err := json.Marshal(fields, json.Deterministic(true))
+	if err != nil {
+		return fmt.Errorf("encode Granola raw note with preserved transcript: %w", err)
+	}
+	n.Raw = jsontext.Value(merged)
+	if progress != nil {
+		progress(fmt.Sprintf("kept archived transcript for Granola note %s; the response omitted it", n.ID))
+	}
+	return nil
 }
 
 // organizer resolves the meeting organizer: the calendar event's organiser

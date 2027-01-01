@@ -59,13 +59,39 @@ type User struct {
 }
 
 // Speaker identifies who produced a transcript segment. Source is
-// "microphone" (the local user) or "speaker" (the remote side). Name is set
-// only when Granola could identify the speaker; DiarizationLabel carries
-// anonymous "Speaker A/B/..." buckets when diarization is available.
+// "microphone" (the local user, or all speakers on phone/watch recordings) or
+// "speaker" (the remote side). Attribution carries "me" or "them" when Granola
+// identifies speakers on single-microphone recordings and is omitted when
+// unknown. Name is set only when Granola could identify the speaker;
+// DiarizationLabel carries anonymous "Speaker A/B/..." buckets when diarization
+// is available.
 type Speaker struct {
 	Source           string `json:"source"`
+	Attribution      string `json:"attribution,omitempty"`
 	DiarizationLabel string `json:"diarization_label,omitempty"`
 	Name             string `json:"name,omitempty"`
+
+	hasAttributionKey bool
+}
+
+func (s *Speaker) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = Speaker{}
+		return nil
+	}
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	type plain Speaker
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	_, hasAttr := fields["attribution"]
+	*s = Speaker(decoded)
+	s.hasAttributionKey = hasAttr
+	return nil
 }
 
 // TranscriptSegment is one utterance. Start/end times are absolute

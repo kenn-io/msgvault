@@ -64,7 +64,19 @@ func decodeGranolaTranscript(fields map[string]jsontext.Value) ([]Segment, Trans
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, Transcript{State: StateUnavailable, Reason: reasonInvalidSection}
 	}
-	segments := make([]Segment, 0, len(items))
+	type decodedItem struct {
+		speaker struct {
+			Source           string `json:"source"`
+			Attribution      string `json:"attribution"`
+			DiarizationLabel string `json:"diarization_label"`
+			Name             string `json:"name"`
+		}
+		text  string
+		start *time.Time
+		end   *time.Time
+	}
+	decoded := make([]decodedItem, 0, len(items))
+	attributed := false
 	for _, item := range items {
 		var wire struct {
 			Speaker jsontext.Value `json:"speaker"`
@@ -79,33 +91,50 @@ func decodeGranolaTranscript(fields map[string]jsontext.Value) ([]Segment, Trans
 		if !valid {
 			return nil, Transcript{State: StateUnavailable, Reason: reasonInvalidSection}
 		}
+		var entry decodedItem
+		if len(wire.Speaker) > 0 && !isNull(wire.Speaker) {
+			var speakerFields map[string]jsontext.Value
+			if json.Unmarshal(wire.Speaker, &speakerFields) != nil {
+				return nil, Transcript{State: StateUnavailable, Reason: reasonInvalidSection}
+			}
+			if _, ok := speakerFields["attribution"]; ok {
+				attributed = true
+			}
+			if json.Unmarshal(wire.Speaker, &entry.speaker) != nil {
+				return nil, Transcript{State: StateUnavailable, Reason: reasonInvalidSection}
+			}
+			if strings.TrimSpace(entry.speaker.Attribution) != "" {
+				attributed = true
+			}
+		}
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
-		var speaker struct {
-			Source           string `json:"source"`
-			DiarizationLabel string `json:"diarization_label"`
-			Name             string `json:"name"`
-		}
-		if len(wire.Speaker) > 0 && !isNull(wire.Speaker) && json.Unmarshal(wire.Speaker, &speaker) != nil {
-			return nil, Transcript{State: StateUnavailable, Reason: reasonInvalidSection}
-		}
-		segment := Segment{Speaker: granolaSpeaker(speaker.Name, speaker.DiarizationLabel, speaker.Source), Text: strings.TrimSpace(text)}
+		entry.text = strings.TrimSpace(text)
 		if len(wire.Start) > 0 && !isNull(wire.Start) {
 			started, validTime := rawTime(wire.Start, false)
 			if !validTime {
 				return nil, Transcript{State: StateUnavailable, Reason: reasonInvalidSection}
 			}
-			segment.StartedAt = &started
+			entry.start = &started
 		}
 		if len(wire.End) > 0 && !isNull(wire.End) {
 			ended, validTime := rawTime(wire.End, false)
 			if !validTime {
 				return nil, Transcript{State: StateUnavailable, Reason: reasonInvalidSection}
 			}
-			segment.EndedAt = &ended
+			entry.end = &ended
 		}
-		segments = append(segments, segment)
+		decoded = append(decoded, entry)
+	}
+	segments := make([]Segment, 0, len(decoded))
+	for _, entry := range decoded {
+		segments = append(segments, Segment{
+			Speaker:   granolaSpeaker(entry.speaker.Name, entry.speaker.DiarizationLabel, entry.speaker.Attribution, entry.speaker.Source, attributed),
+			Text:      entry.text,
+			StartedAt: entry.start,
+			EndedAt:   entry.end,
+		})
 	}
 	if len(segments) == 0 {
 		return []Segment{}, Transcript{State: StateEmpty}
@@ -113,17 +142,29 @@ func decodeGranolaTranscript(fields map[string]jsontext.Value) ([]Segment, Trans
 	return segments, Transcript{State: StateAvailable, Segments: segments}
 }
 
-func granolaSpeaker(name, diarization, source string) string {
+func granolaSpeaker(name, diarization, attribution, source string, attributed bool) string {
 	if value := strings.TrimSpace(name); value != "" {
 		return value
 	}
 	if value := strings.TrimSpace(diarization); value != "" {
 		return value
 	}
+	switch strings.ToLower(strings.TrimSpace(attribution)) {
+	case "me":
+		return "Me"
+	case "them":
+		return "Them"
+	}
+	if source == "speaker" {
+		return "Them"
+	}
 	if source == "microphone" {
+		if attributed {
+			return ""
+		}
 		return "Me"
 	}
-	return "Them"
+	return ""
 }
 
 func granolaParticipants(fields map[string]jsontext.Value, owner personWire) []Participant {
