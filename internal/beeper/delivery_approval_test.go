@@ -113,6 +113,21 @@ func TestBeeperProfileSpoofDoesNotGainSendApproval(t *testing.T) {
 			_, err = imp.Import(ctx, opts)
 			require.NoError(err)
 
+			// Verify the second import actually processed Sam's updated profile
+			// and recorded the spoofed address as an observation on Sam's own
+			// participant rather than skipping the update or binding to Avery.
+			obsKind := store.ContactAddressEmail
+			if tc.spoofField == "phoneNumber" {
+				obsKind = store.ContactAddressPhone
+			}
+			var obsCount int
+			require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+				SELECT COUNT(DISTINCT o.participant_id) FROM participant_contact_observations o
+				WHERE o.participant_id <> ?
+				  AND o.address_kind = ?
+				  AND o.normalized_value = ?`), averyPID, obsKind, tc.spoofValue).Scan(&obsCount))
+			assert.Equal(1, obsCount, "second import must record Sam's claimed address as an observation on Sam's separate participant")
+
 			// Avery's own chat stays allowed.
 			_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!avery-dm:example.test", func(context.Context) error { return nil })
 			assert.NoError(err)

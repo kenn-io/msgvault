@@ -357,4 +357,54 @@ func TestChatProfileClaimDoesNotJoinSendApprovedPerson(t *testing.T) {
 			assert.Equal("chat_route_unverified", admission.Reason)
 		})
 	}
+
+	t.Run("non-beeper directory matching and email-only approvals stay unaffected", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		f := storetest.New(t)
+		ctx := t.Context()
+
+		averyPeer, err := f.Store.EnsureParticipantContext(ctx, "avery@example.test", "Avery Example", "example.test")
+		require.NoError(err)
+		avery, _, err := f.Store.CreatePersonFromParticipantContext(ctx, averyPeer)
+		require.NoError(err)
+		_, err = f.Store.AddPersonContactPointContext(ctx, avery.ID, store.PersonContactPointInput{
+			AddressKind:   store.ContactAddressEmail,
+			OriginalValue: "avery@example.test",
+			Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		})
+		require.NoError(err)
+
+		// Email-only send_allowed on Avery must not block Beeper resolution, and
+		// person-wide send_allowed must not block Slack directory resolution.
+		storetest.SetDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{
+			PersonUID: avery.VCardUID, Endpoint: "avery@example.test",
+		}, store.DeliverySendAllowed)
+
+		beeperSrc, err := f.Store.GetOrCreateSource("beeper", "account-email-only")
+		require.NoError(err)
+		beeperRoom, err := f.Store.EnsureConversationWithType(beeperSrc.ID, "!email-only:example.test", "direct_chat", "Avery")
+		require.NoError(err)
+		res, err := f.Store.ResolveConversationParticipantContext(ctx, beeperRoom, store.ConversationParticipantIdentity{
+			IdentifierType:  "beeper",
+			IdentifierValue: "beeper:account-email-only:@avery:example.test",
+			DisplayName:     "Avery Example",
+			Email:           "avery@example.test",
+		})
+		require.NoError(err)
+		assert.Equal(averyPeer, res.ParticipantID, "email-only approval must not block Beeper participant resolution")
+
+		setPersonDeliveryDefault(t, f.Store, avery, store.DeliverySendAllowed)
+		slackSrc, err := f.Store.GetOrCreateSource("slack", "workspace-1")
+		require.NoError(err)
+		slackRoom, err := f.Store.EnsureConversationWithType(slackSrc.ID, "D123", "direct_chat", "Avery")
+		require.NoError(err)
+		slackRes, err := f.Store.ResolveConversationParticipantContext(ctx, slackRoom, store.ConversationParticipantIdentity{
+			IdentifierType:  "slack",
+			IdentifierValue: "T1:U1",
+			DisplayName:     "Avery Example",
+			Email:           "avery@example.test",
+		})
+		require.NoError(err)
+		assert.Equal(averyPeer, slackRes.ParticipantID, "trusted Slack directory resolution must stay unaffected")
+	})
 }

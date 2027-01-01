@@ -67,8 +67,10 @@ func (s *Store) deliveryApprovalCoversChatTx(ctx context.Context, tx *loggedTx, 
 func (s *Store) hasUncoveredDeliveryChatsTx(ctx context.Context, tx *loggedTx, personID int64) (bool, error) {
 	var uncovered bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM conversations c
-		WHERE `+deliveryDirectChatForPersonSQL+`
+		SELECT 1 FROM person_participants pp
+		JOIN conversation_participants cp ON cp.participant_id = pp.participant_id
+		JOIN conversations c ON c.id = cp.conversation_id
+		WHERE pp.person_id=? AND cp.left_at IS NULL AND c.conversation_type = 'direct_chat'
 		  AND NOT EXISTS (
 			SELECT 1 FROM delivery_policy_approved_chats dpac
 			WHERE dpac.person_id=? AND dpac.conversation_id=c.id
@@ -88,8 +90,11 @@ func (s *Store) replaceDeliveryApprovedChatsTx(ctx context.Context, tx *loggedTx
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO delivery_policy_approved_chats (person_id, conversation_id)
-		SELECT ?, c.id FROM conversations c
-		WHERE `+deliveryDirectChatForPersonSQL, personID, personID)
+		SELECT ?, c.id FROM person_participants pp
+		JOIN conversation_participants cp ON cp.participant_id = pp.participant_id
+		JOIN conversations c ON c.id = cp.conversation_id
+		WHERE pp.person_id=? AND cp.left_at IS NULL AND c.conversation_type = 'direct_chat'
+		GROUP BY c.id`, personID, personID)
 	if err != nil {
 		return fmt.Errorf("snapshot approved chats for delivery policy: %w", err)
 	}
@@ -114,28 +119,32 @@ func (s *Store) backfillDeliveryPolicyApprovedChats(ctx context.Context) error {
 	if !s.IsPostgreSQL() {
 		later = "unixepoch(c.created_at) >= unixepoch(a.created_at)"
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO delivery_policy_approved_chats (person_id, conversation_id)
-		SELECT dp.person_id, c.id
+	_, err := s.db.ExecContext(ctx, `WITH candidate_chats AS (
+		SELECT dp.person_id, cp.conversation_id
 		FROM delivery_policies dp
-		JOIN persons p ON p.id = dp.person_id
-		JOIN conversations c ON c.conversation_type = 'direct_chat'
+		JOIN person_participants pp ON pp.person_id = dp.person_id
+		JOIN conversation_participants cp ON cp.participant_id = pp.participant_id
 		WHERE dp.mailbox = ''
 		  AND dp.policy = ?
-		  AND EXISTS (
-			SELECT 1 FROM conversation_participants cp
-			JOIN person_participants pp ON pp.participant_id = cp.participant_id
-			WHERE cp.conversation_id = c.id AND cp.left_at IS NULL AND pp.person_id = dp.person_id
-		  )
-		  AND NOT EXISTS (
-			SELECT 1 FROM delivery_policy_audit a
-			WHERE a.id = (
-				SELECT a2.id FROM delivery_policy_audit a2
-				WHERE a2.person_uid = p.vcard_uid AND a2.scope = ?
-				ORDER BY a2.revision DESC, a2.id DESC LIMIT 1
-			)
-			AND `+later+`
-		  )
-		ON CONFLICT (person_id, conversation_id) DO NOTHING`, DeliverySendAllowed, DeliveryPersonAllRoutes)
+		  AND cp.left_at IS NULL
+		GROUP BY dp.person_id, cp.conversation_id
+	)
+	INSERT INTO delivery_policy_approved_chats (person_id, conversation_id)
+	SELECT cc.person_id, c.id
+	FROM candidate_chats cc
+	JOIN persons p ON p.id = cc.person_id
+	JOIN conversations c ON c.id = cc.conversation_id
+	WHERE c.conversation_type = 'direct_chat'
+	  AND NOT EXISTS (
+		SELECT 1 FROM delivery_policy_audit a
+		WHERE a.id = (
+			SELECT a2.id FROM delivery_policy_audit a2
+			WHERE a2.person_uid = p.vcard_uid AND a2.scope = ?
+			ORDER BY a2.revision DESC, a2.id DESC LIMIT 1
+		)
+		AND `+later+`
+	  )
+	ON CONFLICT (person_id, conversation_id) DO NOTHING`, DeliverySendAllowed, DeliveryPersonAllRoutes)
 	return err
 }
 

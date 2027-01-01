@@ -444,15 +444,21 @@ func (s *Store) canLinkChatEmailTx(ctx context.Context, tx *loggedTx, input Conv
 func (s *Store) participantProtectedByDeliveryApprovalTx(ctx context.Context, tx *loggedTx, participantID, room int64) (bool, error) {
 	var protected bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM person_participants pp
-		JOIN delivery_policies dp ON dp.person_id = pp.person_id
-		WHERE pp.participant_id = ? AND dp.policy = ?
-	) OR EXISTS (
-		SELECT 1 FROM person_participants pp
-		JOIN conversations c ON c.id = ?
-		JOIN delivery_source_policies dsp ON dsp.source_id = c.source_id
-		WHERE pp.participant_id = ? AND dsp.policy = ?
-	)`, participantID, DeliverySendAllowed, room, participantID, DeliverySendAllowed).Scan(&protected)
+		SELECT 1 FROM conversations c
+		JOIN sources src ON src.id = c.source_id
+		JOIN person_participants pp ON pp.participant_id = ?
+		WHERE c.id = ? AND src.source_type = ?
+		  AND (
+			EXISTS (
+				SELECT 1 FROM delivery_policies dp
+				WHERE dp.person_id = pp.person_id AND dp.mailbox = '' AND dp.policy = ?
+			)
+			OR EXISTS (
+				SELECT 1 FROM delivery_source_policies dsp
+				WHERE dsp.source_id = c.source_id AND dsp.policy = ?
+			)
+		  )
+	)`, participantID, room, sourceTypeBeeper, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
 	return protected, err
 }
 
