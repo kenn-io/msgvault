@@ -134,6 +134,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	if err != nil {
 		return nil, fmt.Errorf("fetch lid map: %w", err)
 	}
+	hasMediaCaptionCol := hasColumn(ctx, waDB, "message_media", "media_caption")
+	hasTranscriptionCol := hasColumn(ctx, waDB, "message_media", "raw_transcription_text")
 
 	batchSize := opts.BatchSize
 	if batchSize <= 0 {
@@ -338,8 +340,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			}
 
 			// Batch-fetch media, reactions, quotes, templates, UI elements, vCards, and locations.
+			var auxFetchFailed bool
 			mediaMap, err := fetchMedia(ctx, waDB, msgRowIDs)
 			if err != nil {
+				auxFetchFailed = true
 				summary.Errors++
 				summary.failures = append(summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch media: %w", err))
@@ -363,6 +367,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 			templateMap, err := fetchTemplates(ctx, waDB, msgRowIDs)
 			if err != nil {
+				auxFetchFailed = true
 				summary.Errors++
 				imp.progress.OnError(fmt.Errorf("fetch templates: %w", err))
 				templateMap = make(map[int64]string)
@@ -370,6 +375,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 			uiMap, err := fetchUIElements(ctx, waDB, msgRowIDs)
 			if err != nil {
+				auxFetchFailed = true
 				summary.Errors++
 				imp.progress.OnError(fmt.Errorf("fetch ui elements: %w", err))
 				uiMap = make(map[int64]string)
@@ -377,6 +383,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 			vcardMap, err := fetchVCards(ctx, waDB, msgRowIDs)
 			if err != nil {
+				auxFetchFailed = true
 				summary.Errors++
 				imp.progress.OnError(fmt.Errorf("fetch vcards: %w", err))
 				vcardMap = make(map[int64]string)
@@ -384,6 +391,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 			locationMap, err := fetchLocations(ctx, waDB, msgRowIDs)
 			if err != nil {
+				auxFetchFailed = true
 				summary.Errors++
 				imp.progress.OnError(fmt.Errorf("fetch locations: %w", err))
 				locationMap = make(map[int64]string)
@@ -467,9 +475,34 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					archived, exists = rows[msg.SourceMessageID]
 				}
 				// A message in two chats stays in the first one. A move would take
-				// the policy of that chat to the other one.
+				// the policy of that chat to the other one, and rewriting raw JSON
+				// from the secondary chat row would oscillate on every replay.
+				if inOtherChat && exists && archived.ConversationID != 0 && archived.ConversationID != conversationID {
+					if !reused {
+						keyIDToMsgID[waMsg.KeyID] = archived.ID
+					}
+					summary.MessagesSkipped++
+					continue
+				}
 				if inOtherChat && archived.ConversationID != 0 {
 					msg.ConversationID = archived.ConversationID
+				}
+
+				// Never erase an existing body when an auxiliary query failed or
+				// when an older schema lacks the column that holds the text (such
+				// as raw_transcription_text for voice notes or media_caption).
+				if exists {
+					missingTextSchema := !bodyText.Valid && hasMedia &&
+						(!hasMediaCaptionCol || (waMsg.MessageType == 2 && !hasTranscriptionCol))
+					if auxFetchFailed || missingTextSchema {
+						if priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID); bodyErr == nil && priorBody != "" {
+							bodyText = sql.NullString{String: priorBody, Valid: true}
+							msg = mapMessage(waMsg, bodyText, msg.ConversationID, source.ID, senderID)
+							if reused {
+								msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, msg.SentAt.Time)
+							}
+						}
+					}
 				}
 
 				var messageID int64
@@ -510,12 +543,13 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Store or clear message body. Clearing an emptied caption updates
 				// message_bodies and invalidates FTS before re-indexing.
-				if inserted {
-					if bodyText.Valid {
-						_ = imp.store.UpsertMessageBodyContext(ctx, messageID, bodyText, sql.NullString{})
+				if (inserted && bodyText.Valid) || (!inserted && bodyChanged) {
+					if err := imp.store.UpsertMessageBodyContext(ctx, messageID, bodyText, sql.NullString{}); err != nil {
+						summary.Errors++
+						summary.failures = append(summary.failures, store.ImportError{Name: waMsg.KeyID, Err: err})
+						imp.progress.OnError(fmt.Errorf("upsert body for message %s: %w", waMsg.KeyID, err))
+						continue
 					}
-				} else if bodyChanged {
-					_ = imp.store.UpsertMessageBodyContext(ctx, messageID, bodyText, sql.NullString{})
 				}
 
 				// Only add STARRED: an unset starred column is not evidence the
@@ -549,7 +583,11 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Store raw JSON for re-parsing when inserted or metadata changed.
 				if rawErr == nil && (inserted || messageChanged) {
-					_ = imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, rawJSON, "whatsapp_json")
+					if err := imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, rawJSON, "whatsapp_json"); err != nil {
+						summary.Errors++
+						summary.failures = append(summary.failures, store.ImportError{Name: waMsg.KeyID, Err: err})
+						imp.progress.OnError(fmt.Errorf("upsert raw for message %s: %w", waMsg.KeyID, err))
+					}
 				}
 
 				// Handle media/attachments. Even when the media file is missing or
@@ -610,9 +648,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				if recount {
-					if err := imp.store.RepairMessageAttachmentStatsContext(ctx, messageID); err != nil {
+					repaired, err := imp.store.RepairMessageAttachmentStatsChangedContext(ctx, messageID)
+					if err != nil {
 						summary.Errors++
 						imp.progress.OnError(fmt.Errorf("recompute attachment stats for message %s: %w", waMsg.KeyID, err))
+					} else if repaired && !inserted {
+						messageChanged = true
 					}
 				}
 
@@ -694,8 +735,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							Value:         reactionValue,
 							CreatedAt:     createdAt,
 						}
+						// The reactions table is unique on (message_id, participant_id,
+						// reaction_type, reaction_value), ignoring timestamp.
 						if !inserted && slices.ContainsFunc(existingReactions, func(s store.ReactionRef) bool {
-							return imp.store.ReactionMatches(s, desired)
+							return s.ParticipantID == reactorID && s.Type == reactionTypeEmoji && s.Value == reactionValue
 						}) {
 							continue
 						}

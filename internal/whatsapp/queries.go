@@ -3,16 +3,16 @@ package whatsapp
 import (
 	"context"
 	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"io"
 	"iter"
-	"mime/quotedprintable"
 	"slices"
 	"strings"
 	"sync"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 // hasColumn checks whether a table has a given column using PRAGMA table_info.
@@ -488,28 +488,41 @@ func parseUIElementContent(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") {
+	if strings.HasPrefix(trimmed, "[") {
+		var items []jsontext.Value
+		if err := json.Unmarshal([]byte(trimmed), &items); err != nil {
+			// Plain text starting with '[' (e.g., "[Order] ready").
+			return trimmed
+		}
+		var parts []string
+		for _, item := range items {
+			if text := parseUIElementContent(string(item)); text != "" && !slices.Contains(parts, text) {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	if !strings.HasPrefix(trimmed, "{") {
+		if strings.HasPrefix(trimmed, `"`) {
+			var s string
+			if err := json.Unmarshal([]byte(trimmed), &s); err == nil {
+				return strings.TrimSpace(s)
+			}
+		}
 		return trimmed
 	}
 
 	var payload struct {
-		Title       string `json:"title"`
-		SubTitle    string `json:"sub_title"`
-		Subtitle    string `json:"subtitle"`
-		Description string `json:"description"`
-		Body        string `json:"body"`
-		Footer      string `json:"footer"`
-		ButtonText  string `json:"button_text"`
-		ButtonCamel string `json:"buttonText"`
-		Buttons     []struct {
-			DisplayText string `json:"display_text"`
-			ButtonText  string `json:"button_text"`
-			ButtonCamel string `json:"buttonText"`
-			Text        string `json:"text"`
-			Title       string `json:"title"`
-			Name        string `json:"name"`
-		} `json:"buttons"`
-		Sections []struct {
+		Title       string           `json:"title"`
+		SubTitle    string           `json:"sub_title"`
+		Subtitle    string           `json:"subtitle"`
+		Description string           `json:"description"`
+		Body        string           `json:"body"`
+		Footer      string           `json:"footer"`
+		ButtonText  string           `json:"button_text"`
+		ButtonCamel string           `json:"buttonText"`
+		Buttons     []jsontext.Value `json:"buttons"`
+		Sections    []struct {
 			Title string `json:"title"`
 			Rows  []struct {
 				Title       string `json:"title"`
@@ -537,7 +550,23 @@ func parseUIElementContent(raw string) string {
 	add(payload.Footer)
 	add(payload.ButtonText)
 	add(payload.ButtonCamel)
-	for _, btn := range payload.Buttons {
+	for _, rawBtn := range payload.Buttons {
+		var label string
+		if err := json.Unmarshal(rawBtn, &label); err == nil {
+			add(label)
+			continue
+		}
+		var btn struct {
+			DisplayText string `json:"display_text"`
+			ButtonText  string `json:"button_text"`
+			ButtonCamel string `json:"buttonText"`
+			Text        string `json:"text"`
+			Title       string `json:"title"`
+			Name        string `json:"name"`
+		}
+		if err := json.Unmarshal(rawBtn, &btn); err != nil {
+			continue
+		}
 		add(btn.DisplayText)
 		add(btn.ButtonText)
 		add(btn.ButtonCamel)
@@ -609,146 +638,42 @@ func fetchVCards(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[in
 	return result, nil
 }
 
-// formatVCardContacts parses one or more vCard blocks into readable lines
-// containing the contact's name, phone numbers, and email addresses.
+// formatVCardContacts parses one or more vCard blocks using the repository's
+// vCard decoder (handling quoted-printable soft line breaks, charsets, and
+// folding) into readable lines containing name, phones, and emails.
 func formatVCardContacts(raw string) string {
-	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-
-	// Unfold RFC 2426 / 6350 continuation lines (leading space or tab).
-	var unfolded []string
-	for line := range strings.SplitSeq(normalized, "\n") {
-		if (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")) && len(unfolded) > 0 {
-			unfolded[len(unfolded)-1] += line[1:]
-		} else {
-			unfolded = append(unfolded, line)
-		}
+	contacts, err := vcard.ParseReaderWithOptions(strings.NewReader(raw), vcard.ParseFileOptions{
+		NormalizePhone: strings.TrimSpace,
+	})
+	if err != nil {
+		return ""
 	}
-
-	type card struct {
-		fn     string
-		n      string
-		phones []string
-		emails []string
-	}
-	var cards []card
-	cur := card{}
-	hasCardData := false
-	flush := func() {
-		if hasCardData {
-			cards = append(cards, cur)
-			cur = card{}
-			hasCardData = false
-		}
-	}
-
-	for _, line := range unfolded {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		upper := strings.ToUpper(trimmed)
-		if upper == "BEGIN:VCARD" {
-			flush()
-			continue
-		}
-		if upper == "END:VCARD" {
-			flush()
-			continue
-		}
-		colon := strings.IndexByte(trimmed, ':')
-		if colon <= 0 {
-			continue
-		}
-		propPart := trimmed[:colon]
-		val := strings.TrimSpace(trimmed[colon+1:])
-		if val == "" {
-			continue
-		}
-
-		// Strip optional group prefix (e.g. "item1.TEL;...").
-		if dot := strings.IndexByte(propPart, '.'); dot >= 0 {
-			propPart = propPart[dot+1:]
-		}
-		propSegments := strings.Split(propPart, ";")
-		propName := strings.ToUpper(strings.TrimSpace(propSegments[0]))
-		isQP := false
-		for _, seg := range propSegments[1:] {
-			if strings.Contains(strings.ToUpper(seg), "QUOTED-PRINTABLE") {
-				isQP = true
-			}
-		}
-		if isQP {
-			if decoded, err := io.ReadAll(quotedprintable.NewReader(strings.NewReader(val))); err == nil {
-				val = strings.TrimSpace(string(decoded))
-			}
-		}
-		val = unescapeVCardValue(val)
-
-		switch propName {
-		case "FN":
-			if cur.fn == "" && val != "" {
-				cur.fn = val
-				hasCardData = true
-			}
-		case "N":
-			if cur.n == "" {
-				parts := strings.Split(val, ";")
-				var nameParts []string
-				// vCard N format: Family;Given;Additional;Prefix;Suffix
-				if len(parts) > 1 && strings.TrimSpace(parts[1]) != "" {
-					nameParts = append(nameParts, strings.TrimSpace(parts[1]))
-				}
-				if len(parts) > 0 && strings.TrimSpace(parts[0]) != "" {
-					nameParts = append(nameParts, strings.TrimSpace(parts[0]))
-				}
-				if name := strings.Join(nameParts, " "); name != "" {
-					cur.n = name
-					hasCardData = true
-				}
-			}
-		case "TEL":
-			if val != "" && !slices.Contains(cur.phones, val) {
-				cur.phones = append(cur.phones, val)
-				hasCardData = true
-			}
-		case "EMAIL":
-			if val != "" && !slices.Contains(cur.emails, val) {
-				cur.emails = append(cur.emails, val)
-				hasCardData = true
-			}
-		}
-	}
-	flush()
 
 	var formatted []string
-	for _, c := range cards {
-		name := c.fn
-		if name == "" {
-			name = c.n
-		}
+	for _, c := range contacts {
 		var lines []string
-		if name != "" {
-			lines = append(lines, "Contact: "+name)
-		} else if len(c.phones) > 0 || len(c.emails) > 0 {
+		if c.FullName != "" {
+			lines = append(lines, "Contact: "+c.FullName)
+		} else if len(c.Phones) > 0 || len(c.Emails) > 0 {
 			lines = append(lines, "Contact")
 		}
-		for _, phone := range c.phones {
-			lines = append(lines, "Phone: "+phone)
+		for _, phone := range c.Phones {
+			line := "Phone: " + phone
+			if !slices.Contains(lines, line) {
+				lines = append(lines, line)
+			}
 		}
-		for _, email := range c.emails {
-			lines = append(lines, "Email: "+email)
+		for _, email := range c.Emails {
+			line := "Email: " + email
+			if !slices.Contains(lines, line) {
+				lines = append(lines, line)
+			}
 		}
 		if len(lines) > 0 {
 			formatted = append(formatted, strings.Join(lines, "\n"))
 		}
 	}
 	return strings.Join(formatted, "\n\n")
-}
-
-func unescapeVCardValue(s string) string {
-	r := strings.NewReplacer(`\,`, ",", `\;`, ";", `\n`, "\n", `\N`, "\n", `\\`, `\`)
-	return strings.TrimSpace(r.Replace(s))
 }
 
 // fetchLocations returns formatted location text from message_location for a

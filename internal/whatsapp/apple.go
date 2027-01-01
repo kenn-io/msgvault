@@ -44,10 +44,10 @@ type appleMessage struct {
 	GroupContact    string              `json:"group_contact_name"`
 	GroupFirstName  string              `json:"group_first_name"`
 	QuotedStanzaID  string              `json:"-"`
-	HasMediaCaption bool                `json:"has_media_caption,omitempty"`
-	MediaLocalPath  string              `json:"media_local_path,omitempty"`
-	MediaFileSize   int64               `json:"media_file_size,omitempty"`
-	MediaDuration   int64               `json:"media_duration,omitempty"`
+	HasMediaCaption bool                `json:"has_media_caption,omitzero"`
+	MediaLocalPath  string              `json:"media_local_path,omitzero"`
+	MediaFileSize   int64               `json:"media_file_size,omitzero"`
+	MediaDuration   int64               `json:"media_duration,omitzero"`
 }
 
 type appleMediaSchema struct {
@@ -444,9 +444,16 @@ func (imp *Importer) importApple(
 
 			var stanzaIDs []string
 			for _, sourceMessage := range messages {
-				if appleMessageInWindow(sourceMessage, opts) &&
-					isImportableAppleMessage(sourceMessage, duplicateStanzas) {
+				if !appleMessageInWindow(sourceMessage, opts) {
+					continue
+				}
+				if isImportableAppleMessage(sourceMessage, duplicateStanzas) {
 					stanzaIDs = append(stanzaIDs, sourceMessage.StanzaID)
+				} else if mediaSchema.hasMediaTitle && isAppleCaptionedMediaType(sourceMessage.MessageType) &&
+					strings.TrimSpace(sourceMessage.StanzaID) != "" {
+					if _, dup := duplicateStanzas[sourceMessage.StanzaID]; !dup {
+						stanzaIDs = append(stanzaIDs, sourceMessage.StanzaID)
+					}
 				}
 			}
 			stored, err := imp.store.StoredMessagesContext(
@@ -466,14 +473,25 @@ func (imp *Importer) importApple(
 					continue
 				}
 				summary.MessagesProcessed++
-				if !isImportableAppleMessage(sourceMessage, duplicateStanzas) {
+				importable := isImportableAppleMessage(sourceMessage, duplicateStanzas)
+				clearingCaption := false
+				if !importable && mediaSchema.hasMediaTitle && isAppleCaptionedMediaType(sourceMessage.MessageType) &&
+					strings.TrimSpace(sourceMessage.StanzaID) != "" {
+					if _, dup := duplicateStanzas[sourceMessage.StanzaID]; !dup {
+						if _, hasStored := stored[sourceMessage.StanzaID]; hasStored {
+							sourceMessage.Text = sql.NullString{}
+							clearingCaption = true
+						}
+					}
+				}
+				if !importable && !clearingCaption {
 					summary.MessagesSkipped++
 					if isAppleMediaType(sourceMessage.MessageType) {
 						summary.MediaMessagesSkipped++
 					}
 					continue
 				}
-				if sourceMessage.QuotedStanzaID != "" {
+				if importable && sourceMessage.QuotedStanzaID != "" {
 					quotedMessages = append(quotedMessages, sourceMessage)
 				}
 
@@ -528,9 +546,14 @@ func (imp *Importer) importApple(
 					if exists {
 						shared.add(sourceMessage.StanzaID, existing)
 					}
-					if sourceMessage.QuotedStanzaID != "" {
+					if importable && sourceMessage.QuotedStanzaID != "" {
 						quotedMessages[len(quotedMessages)-1].reusedID = message.SourceMessageID
 					}
+				}
+				if clearingCaption && !exists {
+					summary.MessagesSkipped++
+					summary.MediaMessagesSkipped++
+					continue
 				}
 				hasMediaAttachment := isAppleCaptionedMediaType(sourceMessage.MessageType) && sourceMessage.HasMediaCaption
 				var mediaWrite store.AttachmentWrite
@@ -538,9 +561,16 @@ func (imp *Importer) importApple(
 					mediaWrite = appleMediaAttachment(sourceMessage)
 				}
 				if exists && existing.Matches(data.Message, data.RawMIME) {
-					unchanged, err := imp.store.StoredMessageContentMatchesContext(
-						ctx, existing.ID, data.BodyText,
-					)
+					var unchanged bool
+					if clearingCaption {
+						unchanged, err = imp.store.TolerantStoredMessageContentMatchesContext(
+							ctx, existing.ID, data.BodyText,
+						)
+					} else {
+						unchanged, err = imp.store.StoredMessageContentMatchesContext(
+							ctx, existing.ID, data.BodyText,
+						)
+					}
 					if err != nil {
 						return summary, fmt.Errorf("compare stored Apple message: %w", err)
 					}
@@ -549,7 +579,8 @@ func (imp *Importer) importApple(
 						if err != nil {
 							return summary, fmt.Errorf("compare stored Apple attachment: %w", err)
 						}
-						if !hasStoredAttachment(existingAtts) && (len(existingAtts) != 1 || !matchesMedia(existingAtts[0], mediaWrite)) {
+						merged := mergeAppleMediaAttachment(existingAtts, mediaWrite, sourceMessage.MediaLocalPath != "")
+						if !hasStoredAttachment(existingAtts) && (len(existingAtts) != 1 || !matchesMedia(existingAtts[0], merged)) {
 							unchanged = false
 						}
 					}
@@ -570,7 +601,8 @@ func (imp *Importer) importApple(
 					}
 					if !hasStoredAttachment(existingAtts) {
 						summary.MediaMissing++
-						if _, err := imp.storeMedia(ctx, messageID, mediaWrite, !exists); err != nil {
+						merged := mergeAppleMediaAttachment(existingAtts, mediaWrite, sourceMessage.MediaLocalPath != "")
+						if _, err := imp.storeMedia(ctx, messageID, merged, !exists); err != nil {
 							return summary, fmt.Errorf("persist Apple attachment metadata: %w", err)
 						}
 					}
@@ -1171,6 +1203,35 @@ func appleMediaAttachment(message appleMessage) store.AttachmentWrite {
 	}
 	if message.MediaDuration > 0 {
 		write.DurationMS = message.MediaDuration * 1000
+	}
+	return write.Normalized()
+}
+
+// mergeAppleMediaAttachment preserves richer missing-file metadata (for example
+// filename, MIME type, size, or dimensions recorded by an Android import of the
+// same source) when Apple's ChatStorage.sqlite leaves those fields empty.
+func mergeAppleMediaAttachment(existing []store.AttachmentRef, write store.AttachmentWrite, hasLocalPath bool) store.AttachmentWrite {
+	if len(existing) != 1 {
+		return write
+	}
+	prior := existing[0]
+	if !hasLocalPath && prior.Filename != "" {
+		write.Filename = prior.Filename
+	}
+	if write.MIMEType == "" && prior.MimeType != "" {
+		write.MIMEType = prior.MimeType
+	}
+	if write.Size == 0 && prior.Size > 0 {
+		write.Size = int64(prior.Size)
+	}
+	if write.Width == 0 && prior.Width > 0 {
+		write.Width = prior.Width
+	}
+	if write.Height == 0 && prior.Height > 0 {
+		write.Height = prior.Height
+	}
+	if write.DurationMS == 0 && prior.DurationMS > 0 {
+		write.DurationMS = prior.DurationMS
 	}
 	return write.Normalized()
 }

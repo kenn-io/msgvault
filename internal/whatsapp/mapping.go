@@ -101,7 +101,6 @@ func mapMessage(msg waMessage, bodyText sql.NullString, conversationID, sourceID
 
 	snippetText := cmp.Or(msg.TextData.String, bodyText.String)
 	snippet := sql.NullString{String: textcut.PrefixRunes(snippetText, 100), Valid: snippetText != ""}
-	sizeText := cmp.Or(bodyText.String, msg.TextData.String)
 
 	return store.Message{
 		ConversationID:          conversationID,
@@ -112,7 +111,6 @@ func mapMessage(msg waMessage, bodyText sql.NullString, conversationID, sourceID
 		SenderID:                senderID,
 		IsFromMe:                msg.FromMe == 1,
 		Snippet:                 snippet,
-		SizeEstimate:            int64(len(sizeText)),
 		PreserveAttachmentStats: true,
 		ArchivedAt:              time.Now(),
 	}

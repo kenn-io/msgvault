@@ -52,7 +52,7 @@ You must pass `--phone` in E.164 format (for example, `+447700900000`).
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
 | `--contacts` | No | Path to contacts `.vcf` file for name resolution |
 | `--key-file` | Encrypted backup | File containing the 64-digit key for a `msgstore.db.crypt15` backup |
-| `--media-dir` | No | Android Media folder or unpacked TXT export media directory; Apple import is text-only |
+| `--media-dir` | No | Android Media folder or unpacked TXT export media directory; Apple database imports do not download media files |
 | `--limit` | No | Limit number of messages (for testing) |
 | `--display-name` | No | Display name for the phone owner |
 | `--no-default-identity` | No | Do not auto-confirm the phone number as this source's "me" identity |

@@ -8744,7 +8744,15 @@ func recomputeMessageAttachmentStatsWith(q querier, messageID int64) error {
 
 // RepairMessageAttachmentStatsContext invalidates exports only when stored counts or flags change.
 func (s *Store) RepairMessageAttachmentStatsContext(ctx context.Context, messageID int64) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	_, err := s.RepairMessageAttachmentStatsChangedContext(ctx, messageID)
+	return err
+}
+
+// RepairMessageAttachmentStatsChangedContext repairs stored attachment counts
+// and flags and reports whether the message row changed.
+func (s *Store) RepairMessageAttachmentStatsChangedContext(ctx context.Context, messageID int64) (bool, error) {
+	var changed bool
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 			return err
@@ -8753,8 +8761,12 @@ func (s *Store) RepairMessageAttachmentStatsContext(ctx context.Context, message
 		if err != nil {
 			return err
 		}
+		if n, rowsErr := result.RowsAffected(); rowsErr == nil && n > 0 {
+			changed = true
+		}
 		return s.invalidateChangedAttachments(ctx, tx, result)
 	})
+	return changed, err
 }
 
 func updateMessageAttachmentStats(q querier, messageID int64) (sql.Result, error) {

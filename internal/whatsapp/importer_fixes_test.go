@@ -575,4 +575,204 @@ func TestImportAppleCaptionedMediaAndSkippedMediaCount(t *testing.T) {
 	hits, err = engine.Search(ctx, &search.Query{TextTerms: []string{"pelican"}}, 10, 0)
 	require.NoError(t, err)
 	assert.Empty(t, hits)
+
+	// Clearing ZTITLE + incrementing Z_OPT clears the archived caption and FTS.
+	execAppleFixture(t, path, `
+		UPDATE ZWAMEDIAITEM SET ZTITLE = NULL, Z_OPT = Z_OPT + 1 WHERE Z_PK = 1;
+	`)
+	fourth, err := imp.Import(ctx, path, opts)
+	require.NoError(t, err)
+	assert.Zero(t, fourth.MessagesAdded)
+	assert.Equal(t, int64(1), fourth.MessagesUpdated)
+	clearedBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "cap-img"))
+	require.NoError(t, err)
+	assert.Empty(t, clearedBody)
+	hits, err = engine.Search(ctx, &search.Query{TextTerms: []string{"heron"}}, 10, 0)
+	require.NoError(t, err)
+	assert.Empty(t, hits)
+
+	// Replaying after clear skips via marker.
+	fifth, err := imp.Import(ctx, path, opts)
+	require.NoError(t, err)
+	assert.Zero(t, fifth.MessagesAdded)
+	assert.Zero(t, fifth.MessagesUpdated)
+}
+
+func TestImportAndroidPreservesBodyOnMediaQueryErrorAndOlderSchema(t *testing.T) {
+	ctx := t.Context()
+	waDBPath := createAndroidBaseDB(t, `
+		INSERT INTO message VALUES
+			(1, 10, 0, 'cap-msg', 1, 1700000001000, 1, NULL, 0, 0),
+			(2, 10, 0, 'text-and-cap', 1, 1700000002000, 1, 'Hello', 0, 0),
+			(3, 10, 0, 'voice-msg', 1, 1700000003000, 2, NULL, 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 100, 'img1.jpg', NULL, NULL, NULL, 'Keep this caption', NULL, NULL),
+			(2, 'image/jpeg', 100, 'img2.jpg', NULL, NULL, NULL, 'Keep extra caption', NULL, NULL),
+			(3, 'audio/ogg', 200, 'ptt.opus', NULL, NULL, 5, NULL, 'Keep voice transcript', NULL);
+	`)
+	st := testutil.NewSQLiteTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), first.MessagesAdded)
+
+	// Corrupt another row's media_duration so fetchMedia fails for the batch.
+	waDB, err := sql.Open("sqlite3", waDBPath)
+	require.NoError(t, err)
+	_, err = waDB.ExecContext(ctx, `UPDATE message_media SET media_duration = 'unknown' WHERE message_row_id = 3`)
+	require.NoError(t, err)
+	require.NoError(t, waDB.Close())
+
+	second, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Positive(t, second.Errors)
+	capBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "cap-msg"))
+	require.NoError(t, err)
+	assert.Equal(t, "Keep this caption", capBody)
+	bothBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "text-and-cap"))
+	require.NoError(t, err)
+	assert.Equal(t, "Hello\n\nKeep extra caption", bothBody)
+
+	// Older backup schema lacking raw_transcription_text must preserve archived transcript.
+	oldDBPath := filepath.Join(t.TempDir(), "old_msgstore.db")
+	oldDB, err := sql.Open("sqlite3", oldDBPath)
+	require.NoError(t, err)
+	_, err = oldDB.ExecContext(ctx, `
+		CREATE TABLE jid (_id INTEGER PRIMARY KEY, user TEXT, server TEXT, raw_string TEXT);
+		CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER UNIQUE, hidden INTEGER, subject TEXT, group_type INTEGER DEFAULT 0, sort_timestamp INTEGER);
+		CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER, key_id TEXT, sender_jid_row_id INTEGER, timestamp INTEGER, message_type INTEGER, text_data TEXT, status INTEGER, starred INTEGER);
+		CREATE TABLE message_media (message_row_id INTEGER PRIMARY KEY, mime_type TEXT, file_size INTEGER, file_path TEXT, width INTEGER, height INTEGER, media_duration INTEGER, media_caption TEXT);
+		INSERT INTO jid VALUES (1, '15555550101', 's.whatsapp.net', '15555550101@s.whatsapp.net');
+		INSERT INTO chat VALUES (10, 1, 0, NULL, 0, 1700000000000);
+		INSERT INTO message VALUES (3, 10, 0, 'voice-msg', 1, 1700000003000, 2, NULL, 0, 0);
+		INSERT INTO message_media VALUES (3, 'audio/ogg', 200, 'ptt.opus', NULL, NULL, 5, NULL);
+	`)
+	require.NoError(t, err)
+	require.NoError(t, oldDB.Close())
+
+	third, err := imp.Import(ctx, oldDBPath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, third.Errors)
+	voiceBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "voice-msg"))
+	require.NoError(t, err)
+	assert.Equal(t, "Keep voice transcript", voiceBody)
+}
+
+func TestImportAndroidSharedChatReactionTimestampBodyErrorAndRepair(t *testing.T) {
+	ctx := t.Context()
+	waDBPath := createAndroidBaseDB(t, `
+		CREATE TABLE message_add_on (_id INTEGER PRIMARY KEY, parent_message_row_id INTEGER, sender_jid_row_id INTEGER, from_me INTEGER);
+		CREATE TABLE message_add_on_reaction (message_add_on_row_id INTEGER PRIMARY KEY, reaction TEXT, sender_timestamp INTEGER);
+		INSERT INTO jid VALUES (2, '15555550202', 's.whatsapp.net', '15555550202@s.whatsapp.net');
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1699999999000);
+		INSERT INTO message VALUES
+			(1, 10, 1, 'shared-key', NULL, 1700000001000, 0, 'Shared hello', 0, 0),
+			(2, 20, 1, 'shared-key', NULL, 1700000001000, 0, 'Shared hello', 0, 0);
+		INSERT INTO message_add_on VALUES (50, 1, NULL, 1);
+		INSERT INTO message_add_on_reaction VALUES (50, '👍', 1700000005000);
+	`)
+
+	st := testutil.NewSQLiteTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), first.MessagesAdded)
+	assert.Equal(t, int64(1), first.MessagesSkipped)
+
+	// Replaying shared message across two chats must be a no-op (not oscillating).
+	second, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, second.MessagesAdded)
+	assert.Zero(t, second.MessagesUpdated)
+	assert.Equal(t, int64(2), second.MessagesSkipped)
+
+	// Changing only reaction timestamp must not report a new reaction or update.
+	waDB, err := sql.Open("sqlite3", waDBPath)
+	require.NoError(t, err)
+	_, err = waDB.ExecContext(ctx, `UPDATE message_add_on_reaction SET sender_timestamp = 1700000099000 WHERE message_add_on_row_id = 50`)
+	require.NoError(t, err)
+	require.NoError(t, waDB.Close())
+
+	third, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, third.ReactionsAdded)
+	assert.Zero(t, third.MessagesUpdated)
+
+	// Drifted attachment_count repair reports 1 updated in summary and sync run.
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET has_attachments = TRUE, attachment_count = 1 WHERE source_message_id = 'shared-key'`)
+	require.NoError(t, err)
+	fourth, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), fourth.MessagesUpdated)
+	run, err := st.GetLatestSync(fourth.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), run.MessagesUpdated)
+
+	// Rejected body write reports an error and does not report an update.
+	_, err = st.DB().ExecContext(ctx, `
+		CREATE TRIGGER reject_body_write BEFORE UPDATE ON message_bodies
+		BEGIN SELECT RAISE(ABORT, 'body write rejected'); END;`)
+	require.NoError(t, err)
+	waDB, err = sql.Open("sqlite3", waDBPath)
+	require.NoError(t, err)
+	_, err = waDB.ExecContext(ctx, `UPDATE message SET text_data = 'Changed' WHERE _id = 1`)
+	require.NoError(t, err)
+	require.NoError(t, waDB.Close())
+
+	fifth, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), fifth.Errors)
+	assert.Zero(t, fifth.MessagesUpdated)
+}
+
+func TestImportAppleAfterAndroidPreservesRicherMissingMetadata(t *testing.T) {
+	ctx := t.Context()
+	waDBPath := createAndroidBaseDB(t, `
+		INSERT INTO message VALUES (1, 10, 0, 'shared-photo', 1, 1678307200000, 1, NULL, 0, 0);
+		INSERT INTO message_media VALUES (1, 'image/jpeg', 42000, 'Media/WhatsApp Images/img.jpg', 800, 600, NULL, 'Pelican', NULL, NULL);
+	`)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+
+	applePath := createAppleChatFixture(t)
+	execAppleFixture(t, applePath, `
+		DELETE FROM ZWAMESSAGE;
+		ALTER TABLE ZWAMESSAGE ADD COLUMN ZMEDIAITEM INTEGER;
+		CREATE TABLE ZWAMEDIAITEM (Z_PK INTEGER PRIMARY KEY, Z_OPT INTEGER DEFAULT 1, ZTITLE TEXT);
+		INSERT INTO ZWAMEDIAITEM VALUES (1, 1, 'Pelican');
+		INSERT INTO ZWAMESSAGE VALUES (1, 1, NULL, 'shared-photo', 0, 700000000, NULL, 1, '15555550101@s.whatsapp.net', 1);
+	`)
+	_, err = imp.Import(ctx, applePath, opts)
+	require.NoError(t, err)
+
+	atts, err := st.MessageAttachmentsByPartKeyContext(ctx, messageIDByKey(t, st, first.SourceID, "shared-photo"), "whatsapp:media")
+	require.NoError(t, err)
+	require.Len(t, atts, 1)
+	assert.Equal(t, "img.jpg", atts[0].Filename)
+	assert.Equal(t, "image/jpeg", atts[0].MimeType)
+	assert.Equal(t, 42000, atts[0].Size)
+	assert.Equal(t, int64(800), atts[0].Width)
+	assert.Equal(t, int64(600), atts[0].Height)
+}
+
+func TestParseUIElementContentAndQuotedPrintableVCard(t *testing.T) {
+	assert.Equal(t, "[Order] ready", parseUIElementContent("[Order] ready"))
+	assert.Equal(t, "Support\nOK", parseUIElementContent(`{"title":"Support","buttons":["OK"]}`))
+	assert.Empty(t, parseUIElementContent(`{"broken":`))
+
+	qpCard := "BEGIN:VCARD\r\nVERSION:2.1\r\nFN;ENCODING=QUOTED-PRINTABLE:Alice=20=\r\nQuill\r\nTEL;CELL:+15550109\r\nEND:VCARD\r\n"
+	got := formatVCardContacts(qpCard)
+	assert.Contains(t, got, "Contact: Alice Quill")
+	assert.Contains(t, got, "Phone: +15550109")
 }
