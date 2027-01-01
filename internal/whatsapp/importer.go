@@ -137,9 +137,13 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	hasMediaCaptionCol := hasColumn(ctx, waDB, "message_media", "media_caption")
 	hasTranscriptionCol := hasColumn(ctx, waDB, "message_media", "raw_transcription_text")
 	hasTemplateTable := hasColumn(ctx, waDB, "message_template", "message_row_id") &&
-		hasColumn(ctx, waDB, "message_template_button", "message_row_id")
-	hasUITable := hasColumn(ctx, waDB, "message_ui_elements", "message_row_id")
-	hasVCardTable := hasColumn(ctx, waDB, "message_vcard", "message_row_id")
+		hasColumn(ctx, waDB, "message_template", "content_text_data") &&
+		hasColumn(ctx, waDB, "message_template_button", "message_row_id") &&
+		hasColumn(ctx, waDB, "message_template_button", "text_data")
+	hasUITable := hasColumn(ctx, waDB, "message_ui_elements", "message_row_id") &&
+		hasColumn(ctx, waDB, "message_ui_elements", "element_content")
+	hasVCardTable := hasColumn(ctx, waDB, "message_vcard", "message_row_id") &&
+		hasColumn(ctx, waDB, "message_vcard", "vcard")
 	hasLocationTable := hasColumn(ctx, waDB, "message_location", "message_row_id")
 	seenMessageIDs := make(map[int64]bool)
 
@@ -511,8 +515,28 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							}
 						}
 					}
+					if bodyText.Valid {
+						priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID)
+						if bodyErr == nil && priorBody == "" {
+							updatedMsg := mapMessage(waMsg, bodyText, archived.ConversationID, source.ID, archived.SenderID)
+							updatedMsg.SourceMessageID = msg.SourceMessageID
+							if _, _, upsertErr := imp.store.UpsertMessageWithInsertStatusContext(ctx, &updatedMsg); upsertErr != nil {
+								summary.Errors++
+								imp.progress.OnError(fmt.Errorf("upsert secondary message %s: %w", waMsg.KeyID, upsertErr))
+							} else if bodyUpsertErr := imp.store.UpsertMessageBodyContext(ctx, archived.ID, bodyText, sql.NullString{}); bodyUpsertErr != nil {
+								summary.Errors++
+								imp.progress.OnError(fmt.Errorf("upsert secondary body for message %s: %w", waMsg.KeyID, bodyUpsertErr))
+							} else {
+								if err := imp.store.IndexStoredMessageContext(ctx, archived.ID); err != nil {
+									summary.Errors++
+									imp.progress.OnError(fmt.Errorf("upsert secondary FTS for message %s: %w", waMsg.KeyID, err))
+								}
+								mergedChange = true
+							}
+						}
+					}
 					if hasMedia {
-						mediaUpdated, _ := imp.syncAndroidMedia(ctx, archived.ID, waMsg, media, opts, false, summary)
+						mediaUpdated, _ := imp.syncAndroidMedia(ctx, archived.ID, waMsg, media, opts, false, true, summary)
 						if mediaUpdated {
 							mergedChange = true
 						}
@@ -541,9 +565,11 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Never erase an existing body when the auxiliary query or schema
 				// column that could supply extra text for this message is missing
-				// and text_data itself did not change.
+				// and text_data itself did not change, or when another chat copy
+				// may hold the media caption.
 				if exists && !androidTextDataChanged(archived.Raw, waMsg.TextData) {
 					mediaSourceIncomplete := mediaFetchErr ||
+						(inOtherChat && !hasMedia) ||
 						(hasMedia && (!hasMediaCaptionCol || (waMsg.MessageType == 2 && !hasTranscriptionCol)))
 					auxSourceIncomplete := androidAuxSourceIncomplete(
 						waMsg.MessageType, hasMedia,
@@ -658,7 +684,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				recount := !inserted
 				if hasMedia {
 					var mediaUpdated bool
-					mediaUpdated, recount = imp.syncAndroidMedia(ctx, messageID, waMsg, media, opts, inserted, summary)
+					mediaUpdated, recount = imp.syncAndroidMedia(ctx, messageID, waMsg, media, opts, inserted, false, summary)
 					if mediaUpdated && !inserted {
 						messageChanged = true
 					}
@@ -931,6 +957,7 @@ func (imp *Importer) syncAndroidMedia(
 	media waMedia,
 	opts ImportOptions,
 	inserted bool,
+	secondaryCopy bool,
 	summary *ImportSummary,
 ) (updated bool, recount bool) {
 	recount = !inserted
@@ -975,6 +1002,11 @@ func (imp *Importer) syncAndroidMedia(
 			}
 		}
 		return updated, recount
+	}
+	// On a secondary copy without stored bytes, keep the primary copy's
+	// metadata row intact so differing filenames across copies do not oscillate.
+	if secondaryCopy && len(existingAtts) > 0 {
+		return false, recount
 	}
 
 	var err error

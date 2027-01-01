@@ -888,10 +888,10 @@ func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *te
 			(1, 10, 1, 'shared-media-key', NULL, 1700000001000, 1, NULL, 0, 0),
 			(2, 20, 1, 'shared-media-key', NULL, 1700000001000, 1, NULL, 0, 0);
 		INSERT INTO message_media VALUES
-			(2, 'image/jpeg', 11, 'second-only.jpg', 100, 100, NULL, NULL, NULL, NULL);
+			(2, 'image/jpeg', 11, 'second-only.jpg', 100, 100, NULL, 'Secondary caption', NULL, NULL);
 	`)
 
-	st := testutil.NewTestStore(t)
+	st := testutil.NewSQLiteTestStore(t)
 	imp := NewImporter(st, nil)
 	opts := DefaultOptions()
 	opts.Phone = "+15555550100"
@@ -904,18 +904,48 @@ func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *te
 	assert.Equal(t, int64(1), first.MessagesUpdated)
 	assert.Equal(t, int64(1), first.MediaCopied)
 
-	atts, err := st.MessageAttachmentsByPartKeyContext(ctx, messageIDByKey(t, st, first.SourceID, "shared-media-key"), "whatsapp:media")
+	msgID := messageIDByKey(t, st, first.SourceID, "shared-media-key")
+	body, err := st.GetMessageBodyText(ctx, msgID)
+	require.NoError(t, err)
+	assert.Equal(t, "Secondary caption", body)
+
+	atts, err := st.MessageAttachmentsByPartKeyContext(ctx, msgID, "whatsapp:media")
 	require.NoError(t, err)
 	require.Len(t, atts, 1)
 	assert.Equal(t, "second-only.jpg", atts[0].Filename)
 	assert.NotEmpty(t, atts[0].ContentHash)
 
-	// Replay is a no-op.
+	// Replay is a no-op and preserves the secondary caption.
 	second, err := imp.Import(ctx, waDBPath, opts)
 	require.NoError(t, err)
 	assert.Zero(t, second.MessagesAdded)
 	assert.Zero(t, second.MessagesUpdated)
 	assert.Equal(t, int64(2), second.MessagesSkipped)
+
+	// Two copies with different filenames and no --media-dir do not oscillate on replay.
+	diffPath := createAndroidBaseDB(t, `
+		INSERT INTO jid VALUES (2, '15555550202', 's.whatsapp.net', '15555550202@s.whatsapp.net');
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1699999999000);
+		INSERT INTO message VALUES
+			(1, 10, 1, 'diff-name-key', NULL, 1700000001000, 1, NULL, 0, 0),
+			(2, 20, 1, 'diff-name-key', NULL, 1700000001000, 1, NULL, 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 11, 'first.jpg', 100, 100, NULL, NULL, NULL, NULL),
+			(2, 'image/jpeg', 11, 'second.jpg', 100, 100, NULL, NULL, NULL, NULL);
+	`)
+	stDiff := testutil.NewTestStore(t)
+	impDiff := NewImporter(stDiff, nil)
+	noMediaOpts := DefaultOptions()
+	noMediaOpts.Phone = "+15555550100"
+	d1, err := impDiff.Import(ctx, diffPath, noMediaOpts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), d1.MessagesAdded)
+	assert.Zero(t, d1.MessagesUpdated)
+	d2, err := impDiff.Import(ctx, diffPath, noMediaOpts)
+	require.NoError(t, err)
+	assert.Zero(t, d2.MessagesAdded)
+	assert.Zero(t, d2.MessagesUpdated)
+	assert.Equal(t, int64(2), d2.MessagesSkipped)
 }
 
 func TestImportAndroidLIDAliasNoOscillationSecondaryStarWhitespaceAndInvalidUTF8(t *testing.T) {
@@ -1002,4 +1032,8 @@ func TestImportAppleUncaptionedDoesNotClearAndroidOrMissingMediaItemAndFractiona
 	vidBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "frac-vid"))
 	require.NoError(t, err)
 	assert.Equal(t, "Fractional video", vidBody)
+	vidAtts, err := st.MessageAttachmentsByPartKeyContext(ctx, messageIDByKey(t, st, first.SourceID, "frac-vid"), "whatsapp:media")
+	require.NoError(t, err)
+	require.Len(t, vidAtts, 1)
+	assert.Equal(t, int64(12500), vidAtts[0].DurationMS)
 }

@@ -47,7 +47,7 @@ type appleMessage struct {
 	HasMediaCaption bool                `json:"has_media_caption,omitzero"`
 	MediaLocalPath  string              `json:"media_local_path,omitzero"`
 	MediaFileSize   int64               `json:"media_file_size,omitzero"`
-	MediaDuration   int64               `json:"media_duration,omitzero"`
+	MediaDurationMS int64               `json:"media_duration_ms,omitzero"`
 }
 
 type appleMediaSchema struct {
@@ -759,7 +759,7 @@ func fetchAppleMessages(
 				message.MediaFileSize = mediaSize
 			}
 			if mediaDuration > 0 && !math.IsNaN(mediaDuration) && !math.IsInf(mediaDuration, 0) {
-				message.MediaDuration = int64(math.Round(mediaDuration))
+				message.MediaDurationMS = int64(math.Round(mediaDuration * 1000))
 			}
 		}
 		messages = append(messages, message)
@@ -1172,8 +1172,8 @@ func appleMediaAttachment(message appleMessage) store.AttachmentWrite {
 		Role:          store.AttachmentRoleStandalone,
 		RoleSource:    store.AttachmentRoleSourceImporterSemantics,
 	}
-	if message.MediaDuration > 0 {
-		write.DurationMS = message.MediaDuration * 1000
+	if message.MediaDurationMS > 0 {
+		write.DurationMS = message.MediaDurationMS
 	}
 	return write.Normalized()
 }
