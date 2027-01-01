@@ -318,6 +318,54 @@ commit, and test log, which contains the replay option, for 14 days. To repeat
 the whole run, check out that commit and set the recorded `HEGEL_SEED` and
 `HEGEL_TEST_CASES`.
 
+### Lock checks (go2tla)
+
+An ordinary test runs a few orders of overlapping callers.
+[go2tla](https://github.com/kenn-io/go2tla) reads the real Go functions and
+tries every order, and every result that a stub allows. Its tests are named
+`TestGo2tla...`, live in `*_go2tla_test.go` beside the code, and call
+`lockcheck.Prepare(t)` first.
+
+**When to write one.** Add or extend a check when a change adds a lock, holds
+one across more calls, changes who releases it, or changes the order of two
+locks. A rule inside one critical section, or inside the database, needs an
+ordinary test. So does code that go2tla cannot read: do not rewrite production
+code to suit the tool.
+
+Every check needs three parts:
+
+- the rule, on the real functions
+- a reach test: `ExpectViolation` on a rule that says the interesting state never
+  happens
+- a control: the same rule fails on a copy with its protection weakened
+
+Write the assumptions beside the check: what each stub stands for, how many
+callers run, and where a panic can start.
+
+**Run them.**
+
+```bash
+go test -tags "fts5 sqlite_vec" -count=1 -v -run '^TestGo2tla' ./internal/cachebuild
+```
+
+The first run downloads the checker, about 2 MB, into the user cache directory.
+The go2tla version in `go.mod` fixes the checker's version and checksum. Without
+network the check skips and the other tests run as usual. In CI a missing checker
+fails the test. The checks read source code, which is the same on every platform,
+so they leave out the Windows and pgvector builds.
+
+**Read a failure.**
+
+| Output | Meaning |
+|---|---|
+| `invariant X violated`, `deadlock` | Some order of the callers breaks the rule. The last step is where it broke. Fix the code, not the rule. |
+| `expected X to fail` | A control or reach test no longer fails. The check may have lost its subject. |
+| `the scenario cannot be read` | The code now calls something go2tla does not know. Add the stub it names in the same change. |
+| `Nothing was proven` | The search stopped early. This is not a pass. |
+
+go2tla's own guide is in the `skills` directory of the module:
+`go list -m -f '{{.Dir}}' go.kenn.io/go2tla`.
+
 ### Timing waits
 
 Use `testing/synctest` bubbles for work owned by the test process, including
@@ -928,6 +976,7 @@ WHERE EXISTS (
 | `mattn/go-sqlite3` | SQLite with CGO (FTS5) |
 | `duckdb/duckdb-go/v2` | DuckDB driver for Parquet |
 | `hegel.dev/go/hegel` | Property generation and shrinking for Go tests |
+| `go.kenn.io/go2tla` | Lock checks in Go tests |
 | `gogs/chardet` | Character set detection |
 | `golang.org/x/text` | Text encoding conversion |
 
