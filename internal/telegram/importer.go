@@ -284,11 +284,6 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 					return lastFlushedID, err
 				}
 			}
-			for _, write := range writes {
-				if err := st.UpsertAttachmentRecordWithStats(ctx, id, write, true); err != nil {
-					return lastFlushedID, err
-				}
-			}
 			if len(reactions) > 0 {
 				archivedRx, err := st.MessageReactionsBatchContext(ctx, []int64{id})
 				if err != nil {
@@ -313,11 +308,19 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 				}
 			}
 			if data := m.exportUpdate(sourceID, key, stored[key]); data != nil {
+				// Persist edit text and new/filled attachment slots atomically
+				// so cancellation cannot leave old text paired with new bytes.
+				data.Attachments = writes
 				pendingUpdates++
 				if err := queue(m.ID, data); err != nil {
 					return lastFlushedID, err
 				}
 				continue
+			}
+			for _, write := range writes {
+				if err := st.UpsertAttachmentRecordWithStats(ctx, id, write, true); err != nil {
+					return lastFlushedID, err
+				}
 			}
 			summary.MessagesSkipped++
 			if len(pending) == 0 && m.ID > lastFlushedID {
@@ -410,7 +413,11 @@ func (m *Message) persistData(sourceID int64, key string) *store.MessagePersistD
 }
 
 func (m *Message) exportUpdate(sourceID int64, key string, prior store.StoredMessage) *store.MessagePersistData {
-	if prior.ID == 0 || !m.edited() {
+	if prior.ID == 0 {
+		return nil
+	}
+	backfillBlank := !prior.Snippet.Valid && prior.SizeEstimate == 0 && strings.TrimSpace(m.Text) != ""
+	if !m.edited() && !backfillBlank {
 		return nil
 	}
 	data := m.persistData(sourceID, key)
@@ -433,17 +440,22 @@ func resolveMessageReactions(resolve func(string, string) (int64, error), m *Mes
 		return nil, nil
 	}
 	type dedupKey struct {
-		pid   int64
-		value string
+		pid        int64
+		typ, value string
 	}
 	seen := make(map[dedupKey]bool)
 	var refs []store.ReactionRef
 	for _, r := range m.Reactions {
-		emoji := strings.TrimSpace(r.Emoji)
-		if emoji == "" && r.Type == "paid" {
-			emoji = "⭐"
+		reactionType := "emoji"
+		value := strings.TrimSpace(r.Emoji)
+		if value == "" && r.Type == "paid" {
+			value = "⭐"
 		}
-		if emoji == "" {
+		if value == "" && strings.TrimSpace(r.DocumentID) != "" {
+			reactionType = "custom_emoji"
+			value = strings.TrimSpace(r.DocumentID)
+		}
+		if value == "" {
 			continue
 		}
 		for _, rec := range r.Recent {
@@ -457,15 +469,15 @@ func resolveMessageReactions(resolve func(string, string) (int64, error), m *Mes
 			if pid == 0 {
 				continue
 			}
-			dk := dedupKey{pid: pid, value: emoji}
+			dk := dedupKey{pid: pid, typ: reactionType, value: value}
 			if seen[dk] {
 				continue
 			}
 			seen[dk] = true
 			refs = append(refs, store.ReactionRef{
 				ParticipantID: pid,
-				Type:          "emoji",
-				Value:         emoji,
+				Type:          reactionType,
+				Value:         value,
 				CreatedAt:     parseReactionTime(rec, m),
 			})
 		}

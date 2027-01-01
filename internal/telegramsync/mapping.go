@@ -389,8 +389,8 @@ func renderPageBlock(block tg.PageBlockClass) string {
 	case *tg.PageBlockButtonRow:
 		var labels []string
 		for _, btn := range b.Buttons {
-			if label := strings.TrimSpace(renderRichText(btn.Text)); label != "" {
-				labels = append(labels, label)
+			if rendered := renderRichButton(btn.Text, btn.Type); rendered != "" {
+				labels = append(labels, rendered)
 			}
 		}
 		return strings.Join(labels, " | ")
@@ -448,7 +448,7 @@ func renderRichText(rt tg.RichTextClass) string {
 	case *tg.TextDate:
 		return renderRichText(t.Text)
 	case *tg.TextButton:
-		return renderRichText(t.Text)
+		return renderRichButton(t.Text, t.Type)
 	case *tg.TextDiff:
 		return renderRichText(t.Text)
 	case *tg.TextMath:
@@ -491,6 +491,28 @@ func renderRichText(rt tg.RichTextClass) string {
 	default:
 		return ""
 	}
+}
+
+func renderRichButton(text tg.RichTextClass, btnType tg.InlineButtonTypeClass) string {
+	label := strings.TrimSpace(renderRichText(text))
+	var targetURL string
+	switch v := btnType.(type) {
+	case *tg.InlineButtonTypeURL:
+		targetURL = strings.TrimSpace(v.URL)
+	case *tg.InlineButtonTypeURLAuth:
+		targetURL = strings.TrimSpace(v.URL)
+	case *tg.InputInlineButtonTypeURLAuth:
+		targetURL = strings.TrimSpace(v.URL)
+	case *tg.InlineButtonTypeWebView:
+		targetURL = strings.TrimSpace(v.URL)
+	}
+	if targetURL != "" && targetURL != label {
+		if label == "" {
+			return targetURL
+		}
+		return label + " (" + targetURL + ")"
+	}
+	return label
 }
 
 func joinNonEmpty(sep string, parts ...string) string {

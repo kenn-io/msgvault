@@ -51,6 +51,9 @@ func TestMapMessageRichMessageText(t *testing.T) {
 				&tg.PageListItemText{Text: &tg.TextPlain{Text: "Flight 402"}},
 				&tg.PageListItemText{Text: &tg.TextPlain{Text: "Seat 12A"}},
 			}},
+			&tg.PageBlockButtonRow{Buttons: []tg.PageButton{
+				{Text: &tg.TextPlain{Text: "Manage booking"}, Type: &tg.InlineButtonTypeURL{URL: "https://example.org/manage"}},
+			}},
 		},
 	})
 	m, err := mapMessage(msg, Dialog{Key: "user2", Title: "TravelBot"}, "user1", "Owner", names{})
@@ -58,6 +61,7 @@ func TestMapMessageRichMessageText(t *testing.T) {
 	assert.Contains(t, m.Text, "Booking Update")
 	assert.Contains(t, m.Text, "Your booking is confirmed — View itinerary (https://example.org/trip)")
 	assert.Contains(t, m.Text, "- Flight 402\n- Seat 12A")
+	assert.Contains(t, m.Text, "Manage booking (https://example.org/manage)")
 }
 
 func TestAnonymousAdminAndOwnChannelPostsMarkedOutgoing(t *testing.T) {

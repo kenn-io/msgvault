@@ -1517,10 +1517,18 @@ func TestImportDesktopReactions(t *testing.T) {
 	rx, err := st.MessageReactionsBatchContext(t.Context(), []int64{msg2ID})
 	require.NoError(err)
 	require.Len(rx[msg2ID], 2)
-	assert.Equal("👍", rx[msg2ID][0].Value)
-	assert.Equal("👍", rx[msg2ID][1].Value)
-	// Reaction 1 minute after 1700000200 must land at 1700000260 UTC (not 6h earlier).
-	assert.Equal(time.Unix(1700000260, 0).UTC(), rx[msg2ID][0].CreatedAt.UTC())
+	var gotTimes []time.Time
+	for _, r := range rx[msg2ID] {
+		assert.Equal("emoji", r.Type)
+		assert.Equal("👍", r.Value)
+		gotTimes = append(gotTimes, r.CreatedAt.UTC())
+	}
+	// Reactions 1 minute and 80 seconds after 1700000200 must land at 1700000260
+	// and 1700000280 UTC (not shifted 6 hours earlier), independent of row order.
+	assert.ElementsMatch([]time.Time{
+		time.Unix(1700000260, 0).UTC(),
+		time.Unix(1700000280, 0).UTC(),
+	}, gotTimes)
 
 	// Unchanged replay reports zero new reactions.
 	sReplay, err := Import(t.Context(), st, opts)
@@ -1600,4 +1608,142 @@ func TestImportRenumberedPhotoRepairsMissingSlot(t *testing.T) {
 	gotBytes, err := os.ReadFile(filepath.Join(attDir, storagePath))
 	require.NoError(err)
 	assert.Equal("sunset jpeg", string(gotBytes))
+}
+
+func TestImportCustomEmojiReactions(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1"}
+
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date":"2023-11-14T22:16:40","date_unixtime":"1700000200","from":"Owner","from_id":"user1","text":"Custom react","reactions":[{"type":"custom_emoji","document_id":"5368324170671202286","count":1,"recent":[{"from":"Alice","from_id":"user2","date":"2023-11-14T22:17:40"}]}]}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, s.ReactionsAdded)
+
+	var msgID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:1'`).Scan(&msgID))
+	rx, err := st.MessageReactionsBatchContext(t.Context(), []int64{msgID})
+	require.NoError(err)
+	require.Len(rx[msgID], 1)
+	assert.Equal("custom_emoji", rx[msgID][0].Type)
+	assert.Equal("5368324170671202286", rx[msgID][0].Value)
+}
+
+func TestImportBackfillsPreFixBlankChecklistsAndInvoices(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1"}
+
+	// Seed previously archived checklist and invoice with blank bodies/snippets
+	// (matching archives created before checklist/invoice text extraction).
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"","todo_list":{"title":"Trip","answers":[{"text":"Buy tickets","id":1}]}}`,
+		`{"id":2,"type":"message","date_unixtime":"1700000200","from":"ShopBot","from_id":"user3","text":"","invoice_information":"{\"title\":\"Order #42\",\"description\":\"Express shipping\"}"}`)
+	_, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET snippet = NULL, size_estimate = 0`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE message_bodies SET body_text = NULL`)
+	require.NoError(err)
+
+	// Replaying the unedited export backfills both bodies and FTS.
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(2, s.MessagesUpdated)
+
+	var checklistID, invoiceID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:1'`).Scan(&checklistID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:2'`).Scan(&invoiceID))
+
+	checklistBody, err := st.GetMessageBodyText(t.Context(), checklistID)
+	require.NoError(err)
+	assert.Equal("Trip\n- Buy tickets", checklistBody)
+	invoiceBody, err := st.GetMessageBodyText(t.Context(), invoiceID)
+	require.NoError(err)
+	assert.Equal("Order #42\nExpress shipping", invoiceBody)
+
+	// Replaying again is a no-op.
+	s2, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s2.MessagesUpdated)
+}
+
+func TestImportLocalEditMediaRevisionRules(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, attDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: attDir}
+
+	// Case 1: Identical local-only edit repairs a renumbered photo.
+	writeChatExport(t, root,
+		`{"id":30,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:16:00","from":"Alice","from_id":"user2","photo":"photos/photo_1@14-11-2023_16-15-00.jpg","text":"Edited"}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.Equal(1, s.AttachmentsMissing)
+
+	require.NoError(os.MkdirAll(filepath.Join(root, "photos"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "photos", "photo_9@14-11-2023_16-15-00.jpg"), []byte("renumbered edit photo"), 0600))
+	writeChatExport(t, root,
+		`{"id":30,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:16:00","from":"Alice","from_id":"user2","photo":"photos/photo_9@14-11-2023_16-15-00.jpg","text":"Edited"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, s.AttachmentsStored)
+
+	// Case 2: Older local-only edit cannot fill a newer timestamped edit's missing slot.
+	writeChatExport(t, root,
+		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:20:00","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","file":"files/newer.txt","file_name":"newer.txt","text":"Newer"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.Equal(1, s.AttachmentsMissing)
+
+	require.NoError(os.MkdirAll(filepath.Join(root, "files"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "older.txt"), []byte("stale older bytes"), 0600))
+	writeChatExport(t, root,
+		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:17:00","from":"Alice","from_id":"user2","file":"files/older.txt","file_name":"older.txt","text":"Older"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.AttachmentsStored)
+	assert.Zero(s.MessagesUpdated)
+
+	var msg31ID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:31'`).Scan(&msg31ID))
+	atts, err := st.MessageMIMEAttachmentsContext(t.Context(), msg31ID)
+	require.NoError(err)
+	require.Len(atts, 1)
+	assert.Empty(atts[0].ContentHash)
+}
+
+func TestImportFailedEditDoesNotCommitNewAttachment(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	root, attDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: attDir}
+
+	writeChatExport(t, root,
+		`{"id":40,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Original"}`)
+	_, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+
+	// Force message update failure to verify the edit's new attachment rolls back atomically.
+	_, err = st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER reject_edit_update BEFORE UPDATE OF snippet ON messages
+		WHEN OLD.source_message_id = 'user2:40'
+		BEGIN SELECT RAISE(ABORT, 'forced edit rollback'); END;`)
+	require.NoError(err)
+
+	require.NoError(os.MkdirAll(filepath.Join(root, "files"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "added.txt"), []byte("edit attachment"), 0600))
+	writeChatExport(t, root,
+		`{"id":40,"type":"message","date_unixtime":"1700000100","edited_unixtime":"1700000300","from":"Alice","from_id":"user2","file":"files/added.txt","file_name":"added.txt","text":"Edited"}`)
+	_, err = Import(t.Context(), st, opts)
+	require.ErrorContains(err, "forced edit rollback")
+
+	var msg40ID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:40'`).Scan(&msg40ID))
+	atts, err := st.MessageMIMEAttachmentsContext(t.Context(), msg40ID)
+	require.NoError(err)
+	assert.Empty(atts, "attachment from rolled-back edit must not be committed")
 }

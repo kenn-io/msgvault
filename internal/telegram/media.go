@@ -53,6 +53,9 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 		}
 	}
 	isNewerEdit := m.newerThan(priorRaw)
+	incomingET := m.effectiveEditTime()
+	priorET := prior.effectiveEditTime()
+	sameLocalEdit := m.Edited != "" && m.Edited == prior.Edited && (incomingET == 0 || priorET == 0 || incomingET == priorET)
 	var writes []store.AttachmentWrite
 	for _, slot := range []struct{ key, path string }{{"photo", m.Photo}, {"file", m.File}, {"thumbnail", m.Thumbnail}, {"contact_vcard", m.ContactVCard}} {
 		if slot.path == "" {
@@ -73,13 +76,19 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 				if !m.edited() && (!hasPrior || prior.slotPath(slot.key) != slot.path) {
 					continue
 				}
-			} else if !isNewerEdit && hasPrior && m.edited() && prior.edited() && editTime(m.EditedUnixtime) == 0 && editTime(prior.EditedUnixtime) == 0 {
-				// When two edited exports lack comparable edited_unixtime,
-				// avoid filling a missing slot with a differently named file.
-				priorPath := prior.slotPath(slot.key)
-				if priorPath != "" && filepath.IsLocal(priorPath) && !isMediaWarning(priorPath) && !isMediaWarning(slot.path) &&
-					filepath.Base(priorPath) != filepath.Base(slot.path) {
+			} else if hasPrior && m.edited() && prior.edited() {
+				// Never let an uncomparable local-only edit fill a timestamped
+				// edit's missing slot, and across different uncomparable edits
+				// do not fill a missing slot with a differently named file.
+				if priorET > 0 && incomingET == 0 && !sameLocalEdit {
 					continue
+				}
+				if !isNewerEdit && !sameLocalEdit && (incomingET == 0 || priorET == 0) {
+					priorPath := prior.slotPath(slot.key)
+					if priorPath != "" && filepath.IsLocal(priorPath) && !isMediaWarning(priorPath) && !isMediaWarning(slot.path) &&
+						filepath.Base(priorPath) != filepath.Base(slot.path) {
+						continue
+					}
 				}
 			}
 		}
