@@ -577,6 +577,11 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 		INSERT INTO messages(conversation_id, source_id, message_type, sender_id)
 		SELECT ?, ?, 'email', id FROM n`, conv, source.ID)
 	require.NoError(err)
+	_, err = st.db.ExecContext(t.Context(), `INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address)
+		SELECT id, CASE WHEN id % 3 = 0 THEN 1 ELSE 2 END, 'to',
+		       CASE WHEN id % 3 = 0 THEN 'sender-1@example.test' ELSE 'sender-2@example.test' END
+		FROM messages`)
+	require.NoError(err)
 	for _, stats := range []string{"absent", "analyzed"} {
 		if stats == "analyzed" {
 			_, err = st.db.ExecContext(t.Context(), "ANALYZE")
@@ -629,4 +634,62 @@ func TestSenderContactSkipsUnrelatedHistory(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	assert.True(t, found, "expected a participant history probe in the plan")
+}
+
+func TestSenderOutboundCandidatesUsesBackwardIndexScanOnPostgres(t *testing.T) {
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
+
+	src, err := st.GetOrCreateSource("gmail", "owner@example.test")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(ctx, src.ID, "conv-pg-plan", "Plan Test")
+	require.NoError(t, err)
+	owner, err := st.EnsureParticipant("owner@example.test", "Owner", "example.test")
+	require.NoError(t, err)
+	peer, err := st.EnsureParticipant("peer@example.test", "Peer", "example.test")
+	require.NoError(t, err)
+	other, err := st.EnsureParticipant("other@example.test", "Other", "example.test")
+	require.NoError(t, err)
+
+	// Populate 30,000 messages and 60,000 recipient rows (10,000 matching peer@example.test)
+	// and ANALYZE so the planner sees realistic selectivity for a single-source archive.
+	_, err = st.db.ExecContext(ctx, `
+		INSERT INTO messages(conversation_id, source_id, source_message_id, message_type, sender_id, is_from_me, source_is_from_me)
+		SELECT $1, $2, 'msg-' || g, 'email', $3, TRUE, TRUE
+		FROM generate_series(1, 30000) AS g
+	`, conv, src.ID, owner)
+	require.NoError(t, err)
+	_, err = st.db.ExecContext(ctx, `
+		INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address)
+		SELECT id, $1::bigint, 'from', 'owner@example.test' FROM messages
+		UNION ALL
+		SELECT id, CASE WHEN id % 3 = 0 THEN $2::bigint ELSE $3::bigint END, 'to',
+		       CASE WHEN id % 3 = 0 THEN 'peer@example.test' ELSE 'other@example.test' END
+		FROM messages
+	`, owner, peer, other)
+	require.NoError(t, err)
+	_, err = st.db.ExecContext(ctx, `ANALYZE messages, message_recipients, conversations, sources`)
+	require.NoError(t, err)
+
+	for _, scoped := range [][]int64{nil, {src.ID}} {
+		for _, before := range []int64{0, 29000} {
+			q, args := st.senderOutboundCandidateQuery([]string{"peer@example.test"}, scoped, 0, before, 9)
+			rows, err := st.db.QueryContext(ctx, "EXPLAIN (ANALYZE, TIMING OFF) "+q, args...)
+			require.NoError(t, err)
+			var lines []string
+			for rows.Next() {
+				var line string
+				require.NoError(t, rows.Scan(&line))
+				lines = append(lines, line)
+			}
+			require.NoError(t, rows.Err())
+			require.NoError(t, rows.Close())
+			plan := strings.Join(lines, "\n")
+			assert.Contains(t, plan, "Index Scan Backward using idx_message_recipients_normalized_email", plan)
+			assert.NotContains(t, plan, "Bitmap Heap Scan on message_recipients", plan)
+			assert.NotContains(t, plan, "Sort ", plan)
+			assert.Regexp(t, `Index Scan Backward using idx_message_recipients_normalized_email.*actual rows=9(\.00)? loops=1`, plan)
+		}
+	}
 }

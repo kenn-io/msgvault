@@ -360,13 +360,11 @@ func (s *Store) senderOutboundCandidateQuery(keys []string, sources []int64, exc
 		// so both SQLite and PostgreSQL stop at LIMIT instead of scanning and sorting
 		// an address's full history when ANALYZE statistics or a single source scope exist.
 		if s.IsPostgreSQL() {
-			query = `SELECT mr.message_id FROM (
-			SELECT mr.message_id FROM message_recipients mr
-			WHERE ` + senderRecipientAddress + `=? AND ` + senderRecipientAddressPresent + `
-			AND mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
-			GROUP BY mr.message_id ORDER BY mr.message_id DESC
-		) mr
-		WHERE EXISTS (
+			query = `SELECT DISTINCT ON (mr.message_id) mr.message_id
+		FROM message_recipients mr
+		WHERE ` + senderRecipientAddress + `=? AND ` + senderRecipientAddressPresent + `
+		AND mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
+		AND EXISTS (
 			SELECT 1 FROM messages m
 			JOIN sources src ON src.id=m.source_id
 			JOIN conversations c ON c.id=m.conversation_id
