@@ -1692,7 +1692,8 @@ func TestImportLocalEditMediaRevisionRules(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, s.AttachmentsStored)
 
-	// Case 2: Local-only edit without edited_unixtime cannot fill a timestamped edit's missing slot.
+	// Case 2: Local-only edit without edited_unixtime cannot fill a timestamped edit's missing slot,
+	// even when replayed a second time.
 	writeChatExport(t, root,
 		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:20:00","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","file":"files/newer.txt","file_name":"newer.txt","text":"Newer"}`)
 	s, err = Import(t.Context(), st, opts)
@@ -1703,9 +1704,11 @@ func TestImportLocalEditMediaRevisionRules(t *testing.T) {
 	require.NoError(os.WriteFile(filepath.Join(root, "files", "older.txt"), []byte("stale older bytes"), 0600))
 	writeChatExport(t, root,
 		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:17:00","from":"Alice","from_id":"user2","file":"files/older.txt","file_name":"older.txt","text":"Older"}`)
-	s, err = Import(t.Context(), st, opts)
-	require.NoError(err)
-	assert.Zero(s.AttachmentsStored)
+	for range 2 {
+		s, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s.AttachmentsStored)
+	}
 
 	var msg31ID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:31'`).Scan(&msg31ID))
@@ -1713,6 +1716,17 @@ func TestImportLocalEditMediaRevisionRules(t *testing.T) {
 	require.NoError(err)
 	require.Len(atts, 1)
 	assert.Empty(atts[0].ContentHash)
+
+	// Unedited text replay with reactions over an archived edit stays ignored consistently.
+	writeChatExport(t, root,
+		`{"id":32,"type":"message","date_unixtime":"1700000100","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","text":"Edited text"}`)
+	_, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	writeChatExport(t, root,
+		`{"id":32,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Original text","reactions":[{"type":"emoji","emoji":"👍","count":1,"recent":[{"from":"Bob","from_id":"user3","date_unixtime":"1700000150"}]}]}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.ReactionsAdded)
 }
 
 func TestImportFailedEditDoesNotCommitNewAttachment(t *testing.T) {

@@ -534,7 +534,7 @@ func prepareChat(ctx context.Context, st *store.Store, sourceID int64, peer stri
 		}
 		key := fmt.Sprintf("%s:%d", peer, m.ID)
 		ids = append(ids, key)
-		if m.RawFormat == exportRawFormat && (m.edited() || m.hasMedia() || m.hasStructuredText()) {
+		if m.RawFormat == exportRawFormat && (m.edited() || m.hasMedia() || m.hasStructuredText() || len(m.Reactions) > 0) {
 			needRaw[key] = true
 		}
 	}

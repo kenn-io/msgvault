@@ -25,6 +25,20 @@ func isMediaWarning(value string) bool {
 	return false
 }
 
+// isRenumberedDesktopPhoto reports whether two Telegram Desktop photo filenames
+// differ only by Desktop's per-export photo counter (photo_<N>@<timestamp>.<ext>).
+func isRenumberedDesktopPhoto(slotKey, priorName, incomingName string) bool {
+	if slotKey != "photo" {
+		return false
+	}
+	if !strings.HasPrefix(priorName, "photo_") || !strings.HasPrefix(incomingName, "photo_") {
+		return false
+	}
+	_, priorSuffix, ok1 := strings.Cut(priorName, "@")
+	_, incomingSuffix, ok2 := strings.Cut(incomingName, "@")
+	return ok1 && ok2 && priorSuffix != "" && priorSuffix == incomingSuffix
+}
+
 // mediaWrites prepares fixed slots before the message transaction. Existing
 // slots with bytes are left intact, newly introduced media slots on current
 // edits are accepted, and conflicting slots from an unversioned/obsolete export
@@ -78,16 +92,29 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 				}
 			} else if hasPrior && m.edited() && prior.edited() {
 				// Never let an uncomparable local-only edit fill a timestamped
-				// edit's missing slot, and across different uncomparable edits
-				// do not fill a missing slot with a differently named file.
+				// edit's missing slot, and across uncomparable edits reject
+				// differently named files (comparing against both the archived
+				// raw path and the missing slot's recorded filename so a second
+				// replay cannot bypass the guard after raw JSON updates).
 				if priorET > 0 && incomingET == 0 && !sameLocalEdit {
 					continue
 				}
-				if !isNewerEdit && !sameLocalEdit && (incomingET == 0 || priorET == 0) {
-					priorPath := prior.slotPath(slot.key)
-					if priorPath != "" && filepath.IsLocal(priorPath) && !isMediaWarning(priorPath) && !isMediaWarning(slot.path) &&
-						filepath.Base(priorPath) != filepath.Base(slot.path) {
+				if !isNewerEdit && (incomingET == 0 || priorET == 0) && !isMediaWarning(slot.path) && filepath.IsLocal(slot.path) {
+					incomingName := filepath.Base(slot.path)
+					if slot.key == "file" && m.FileName != "" {
+						incomingName = m.FileName
+					}
+					if ref.Filename != "" && ref.Filename != slot.key && ref.Filename != incomingName &&
+						!isRenumberedDesktopPhoto(slot.key, ref.Filename, incomingName) {
 						continue
+					}
+					if !sameLocalEdit {
+						priorPath := prior.slotPath(slot.key)
+						if priorPath != "" && filepath.IsLocal(priorPath) && !isMediaWarning(priorPath) &&
+							filepath.Base(priorPath) != filepath.Base(slot.path) &&
+							!isRenumberedDesktopPhoto(slot.key, filepath.Base(priorPath), filepath.Base(slot.path)) {
+							continue
+						}
 					}
 				}
 			}
