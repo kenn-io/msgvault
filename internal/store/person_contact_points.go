@@ -39,6 +39,17 @@ type PersonContactPointVCardProjection struct {
 	XUser       *string `json:"-"`
 }
 
+// HasMismatchedURI reports whether a stored URI conflicts with OriginalValue.
+// Such legacy rows must not retain stale CardDAV properties when their value
+// cannot otherwise be projected.
+func (p PersonContactPoint) HasMismatchedURI() bool {
+	uri := strings.TrimSpace(derefString(p.URI))
+	if uri == "" {
+		return false
+	}
+	return !contactPointURIMatchesValue(p.AddressKind, p.OriginalValue, uri)
+}
+
 // VCardValue returns the unescaped export value, or empty when the contact
 // cannot render. Projection and inference review must use the same rules.
 func (p PersonContactPoint) VCardValue() string {
@@ -187,6 +198,18 @@ func contactPointPhoneURIMatches(originalValue, uri string) bool {
 	if len(uri) < 4 || !strings.EqualFold(uri[:4], "tel:") || val == "" {
 		return false
 	}
+	hasBareParam := false
+	for _, param := range vcard.TelephoneParameters(uri) {
+		if !strings.Contains(param, "=") {
+			hasBareParam = true
+			break
+		}
+	}
+	if hasBareParam || strings.Contains(val, ";") {
+		normURI := canonicalCosmeticPhone(uri[4:])
+		normVal := canonicalCosmeticPhone(val)
+		return normURI != "" && normURI == normVal
+	}
 	sub := strings.TrimSpace(vcard.TelephoneNumber(uri))
 	if sub == "" {
 		return false
@@ -202,14 +225,7 @@ func contactPointPhoneURIMatches(originalValue, uri string) bool {
 func stripMailtoAddress(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) >= len("mailto:") && strings.EqualFold(trimmed[:len("mailto:")], "mailto:") {
-		rest := trimmed[len("mailto:"):]
-		if addr, _, hasQuery := strings.Cut(rest, "?"); hasQuery {
-			rest = addr
-		}
-		if decoded, err := url.PathUnescape(rest); err == nil {
-			rest = decoded
-		}
-		return strings.TrimSpace(rest)
+		return strings.TrimSpace(trimmed[len("mailto:"):])
 	}
 	return trimmed
 }
@@ -248,10 +264,10 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 		if !vcard.IsURIValue(val) {
 			return true
 		}
-		return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+		return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
 	case ContactAddressUsername:
 		if vcard.IsURIValue(val) {
-			return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+			return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
 		}
 		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" && !strings.HasPrefix(rest, "//") {
 			return opaqueURITargetMatches(val, rest)
@@ -259,11 +275,11 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 		return true
 	case ContactAddressIMPP:
 		if vcard.IsURIValue(val) {
-			return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+			return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
 		}
 		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" {
 			if strings.HasPrefix(rest, "//") {
-				return true
+				return plainWebLinkMatchesURI(val, uri)
 			}
 			return opaqueURITargetMatches(val, rest)
 		}
@@ -271,7 +287,7 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 	case ContactAddressURL, ContactAddressCalendar,
 		ContactAddressContactURI, ContactAddressOrgDirectory:
 		if vcard.IsURIValue(val) {
-			return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+			return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
 		}
 		return plainWebLinkMatchesURI(val, uri)
 	default:
@@ -279,27 +295,47 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 	}
 }
 
-func normalizeHostPathLink(raw string) string {
-	trimmed := strings.TrimSuffix(strings.TrimSpace(raw), "/")
-	if trimmed == "" {
-		return ""
+func normalizeHierarchicalURI(raw string) (scheme, hostAndRest string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	s, rest, hasScheme := strings.Cut(raw, ":")
+	if !hasScheme || s == "" || !strings.HasPrefix(rest, "//") {
+		return "", "", false
 	}
-	if scheme, rest, ok := strings.Cut(trimmed, ":"); ok && scheme != "" && strings.HasPrefix(rest, "//") {
-		trimmed = strings.TrimPrefix(rest, "//")
+	authorityAndRest := strings.TrimPrefix(rest, "//")
+	var authority, suffix string
+	if idx := strings.IndexAny(authorityAndRest, "/?#"); idx >= 0 {
+		authority = authorityAndRest[:idx]
+		suffix = authorityAndRest[idx:]
+	} else {
+		authority = authorityAndRest
 	}
-	if idx := strings.IndexAny(trimmed, "/?#"); idx >= 0 {
-		return strings.ToLower(trimmed[:idx]) + trimmed[idx:]
+	if authority == "" {
+		return "", "", false
 	}
-	return strings.ToLower(trimmed)
+	if userinfo, host, hasUser := strings.Cut(authority, "@"); hasUser {
+		authority = userinfo + "@" + strings.ToLower(host)
+	} else {
+		authority = strings.ToLower(authority)
+	}
+	if suffix == "/" {
+		suffix = ""
+	} else if strings.HasPrefix(suffix, "/?") || strings.HasPrefix(suffix, "/#") {
+		suffix = suffix[1:]
+	}
+	return strings.ToLower(s), authority + suffix, true
 }
 
 func plainWebLinkMatchesURI(originalValue, uri string) bool {
-	val := normalizeHostPathLink(originalValue)
+	val := strings.TrimSpace(originalValue)
 	if val == "" {
 		return false
 	}
-	target := normalizeHostPathLink(uri)
-	return target != "" && val == target
+	_, targetHostAndRest, ok := normalizeHierarchicalURI(uri)
+	if !ok {
+		return false
+	}
+	_, valHostAndRest, ok := normalizeHierarchicalURI("https://" + val)
+	return ok && valHostAndRest == targetHostAndRest
 }
 
 func opaqueURITargetMatches(originalValue, rest string) bool {
@@ -313,8 +349,11 @@ func opaqueURITargetMatches(originalValue, rest string) bool {
 	return rest != "" && strings.EqualFold(rest, strings.TrimSpace(originalValue))
 }
 
-func canonicalSchemeFoldURI(raw string) string {
+func canonicalURIForComparison(raw string) string {
 	raw = strings.TrimSpace(raw)
+	if scheme, hostAndRest, ok := normalizeHierarchicalURI(raw); ok {
+		return scheme + "://" + hostAndRest
+	}
 	if scheme, rest, ok := strings.Cut(raw, ":"); ok {
 		return strings.ToLower(scheme) + ":" + rest
 	}
@@ -397,8 +436,7 @@ func (s *Store) addPersonContactPointTx(
 		return nil, ErrContactPointValueMissing
 	}
 	if input.URI != nil && !contactPointURIMatchesValue(input.AddressKind, input.OriginalValue, *input.URI) {
-		return nil, fmt.Errorf("%w: %s value %q conflicts with uri %q",
-			ErrContactPointURIMismatch, input.AddressKind, strings.TrimSpace(input.OriginalValue), strings.TrimSpace(*input.URI))
+		return nil, fmt.Errorf("%w (%s)", ErrContactPointURIMismatch, input.AddressKind)
 	}
 	input.ScopeKind = trimmedOrNil(input.ScopeKind)
 	input.ScopeValue = trimmedOrNil(input.ScopeValue)

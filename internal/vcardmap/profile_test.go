@@ -1301,3 +1301,38 @@ func mappedOccurrence(
 	mapping := mappingByOwner(t, envelope.NativeMappings, table, rowID, field)
 	return projectOccurrenceByIdentity(t, envelope, mapping.Identity)
 }
+
+func TestProjectPersonEnvelopeRetiresPreviouslyPublishedMismatchedURI(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	initial := store.PersonVCardSnapshot{Profile: store.PersonProfile{
+		Person: store.Person{ID: 1, DisplayName: new("Alice")},
+		ContactPoints: []store.PersonContactPoint{{
+			Envelope:      store.ValueEnvelope{ID: 100, Source: store.ProvenanceUser},
+			AddressKind:   store.ContactAddressURL,
+			OriginalValue: "https://stale.example.test/profile",
+			URI:           new("https://stale.example.test/profile"),
+		}},
+	}}
+	published, err := ProjectPersonEnvelope(initial, vcard.ResourceEnvelope{})
+	require.NoError(err)
+	require.Contains(string(published.StoredBody), "URL:https://stale.example.test/profile")
+
+	// Simulate a legacy row whose OriginalValue changed to a plain non-URI while
+	// retaining the stale URI override. Projection must retire the previously
+	// published URL rather than keeping it as retained residue.
+	updated := store.PersonVCardSnapshot{Profile: store.PersonProfile{
+		Person: store.Person{ID: 1, DisplayName: new("Alice")},
+		ContactPoints: []store.PersonContactPoint{{
+			Envelope:      store.ValueEnvelope{ID: 100, Source: store.ProvenanceUser},
+			AddressKind:   store.ContactAddressURL,
+			OriginalValue: "new.example.test/profile",
+			URI:           new("https://stale.example.test/profile"),
+		}},
+	}}
+	projected, err := ProjectPersonEnvelope(updated, published)
+	require.NoError(err)
+	assert.NotContains(string(projected.StoredBody), "stale.example.test")
+}

@@ -362,7 +362,7 @@ func projectContactPoints(
 		}
 		if ok {
 			properties = append(properties, projected)
-		} else {
+		} else if !point.HasMismatchedURI() {
 			retained = append(retained,
 				retainInResource(ownerContactPoint.row(point.Envelope.ID), point.Envelope))
 		}

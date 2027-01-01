@@ -1433,12 +1433,13 @@ func TestPublishedParticipantContactCanBeEditedRemotely(t *testing.T) {
 
 func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		uri  *string
-		want string
+		name     string
+		original string
+		uri      *string
+		want     string
 	}{
-		{name: "matching address", want: "EMAIL;TYPE=work:Alex@example.test"},
-		{name: "different exported address", uri: new("mailto:other@example.test"), want: "EMAIL;TYPE=work:mailto:other@example.test"},
+		{name: "matching address", original: "Alex@example.test", want: "EMAIL;TYPE=work:Alex@example.test"},
+		{name: "different exported address", original: "other@example.test", uri: new("mailto:other@example.test"), want: "EMAIL;TYPE=work:mailto:other@example.test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1454,7 +1455,7 @@ func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 			require.NoError(t, service.PublishPerson(ctx, person.ID))
 			require.Contains(t, string(fixture.body), "EMAIL:alex@example.test")
 			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-				AddressKind: store.ContactAddressEmail, OriginalValue: "Alex@example.test", URI: tc.uri,
+				AddressKind: store.ContactAddressEmail, OriginalValue: tc.original, URI: tc.uri,
 				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
 			})
 			require.NoError(t, err)

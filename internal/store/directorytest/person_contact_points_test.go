@@ -269,6 +269,64 @@ func TestAddPersonContactPointRejectsMismatchedURI(t *testing.T) {
 				URI: new("https://match.example.test/profiles/alice"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 			},
 		},
+		{
+			name: "full URL differing only in hostname case accepted",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressURL, OriginalValue: "https://Example.COM/Profiles/Alice",
+				URI: new("https://example.com/Profiles/Alice"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+			ok: true,
+		},
+		{
+			name: "URL non-root trailing slash difference rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressURL, OriginalValue: "example.test/docs",
+				URI: new("https://example.test/docs/"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "URL query trailing slash difference rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressURL, OriginalValue: "https://example.test/?x=1",
+				URI: new("https://example.test/?x=1/"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "phone bare semicolon pause mismatch rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550100",
+				URI: new("tel:+12025550100;123"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "phone matching bare semicolon pause accepted",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+1 202 555 0100;123",
+				URI: new("tel:+12025550100;123"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+			ok: true,
+		},
+		{
+			name: "email mailto URI with query parameters rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "alice@example.test",
+				URI: new("mailto:alice@example.test?cc=other@example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "email mailto URI with percent-encoded address rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "alice@example.test",
+				URI: new("mailto:alice%40example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "plain IMPP with unrelated hierarchical URL rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressIMPP, OriginalValue: "alice@example.test",
+				URI: new("https://stale.example.test/other"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := st.AddPersonContactPointContext(ctx, person.ID, tc.in)
@@ -276,6 +334,10 @@ func TestAddPersonContactPointRejectsMismatchedURI(t *testing.T) {
 				require.NoError(err)
 			} else {
 				require.ErrorIs(err, store.ErrContactPointURIMismatch)
+				assert.NotContains(t, err.Error(), tc.in.OriginalValue)
+				if tc.in.URI != nil {
+					assert.NotContains(t, err.Error(), *tc.in.URI)
+				}
 			}
 		})
 	}
