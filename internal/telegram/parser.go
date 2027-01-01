@@ -251,7 +251,7 @@ func renderTodoList(raw jsontext.Value) (string, error) {
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &todo); err != nil {
-		return "", nil
+		return "", fmt.Errorf("todo_list: %w", err)
 	}
 	title, err := decodeText(todo.Title)
 	if err != nil {
