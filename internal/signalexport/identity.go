@@ -625,6 +625,12 @@ func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, clai
 						}
 					}
 				}
+				// Never combine an independently established PNI owner (for
+				// example one owning a conflicted phone) with an ACI contact
+				// that already has its own phone or email.
+				if !pniConflict && hasPhoneOrEmail(identity, rawPNIPID) && (phoneConflict || (aciPID != 0 && hasPhoneOrEmail(aciIdentity, aciPID))) {
+					pniConflict = true
+				}
 				if !pniConflict && (!ambiguousPNI || rawPNIPID == currentPhonePID) {
 					pniPID = rawPNIPID
 					addPID(pniPID)
@@ -723,6 +729,12 @@ func resolveParticipant(ctx context.Context, st *store.Store, p peer, selfPhone 
 				if member.ParticipantID == existing && member.Phone != "" && targetPhone != "" && member.Phone != targetPhone {
 					return nil
 				}
+			}
+			// Never merge two independently established contacts (for example,
+			// an email-backed ACI contact and a phone-backed PNI owner on a
+			// conflicted number).
+			if hasPhoneOrEmail(identity, existing) && hasPhoneOrEmail(identity, target) {
+				return nil
 			}
 			if err := mergeInto(existing, target); err != nil {
 				return err

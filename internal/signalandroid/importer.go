@@ -318,6 +318,12 @@ func (r *run) bindPNI(ctx context.Context, target int64, pni, aci, phone string)
 				return nil
 			}
 		}
+		// Never merge two independently established contacts (for example, an
+		// email-backed ACI contact and a separate phone-backed PNI owner on a
+		// conflicted/recycled number).
+		if hasPhoneOrEmail(identity, existing) && hasPhoneOrEmail(identity, target) {
+			return nil
+		}
 		if err := r.mergeParticipant(ctx, existing, target); err != nil {
 			return err
 		}
@@ -476,26 +482,43 @@ func (r *run) tokens(ctx context.Context, recipientID int64, direct bool) ([]str
 	return tokens, nil
 }
 
-// recipientAliases follows a PNI-only group author back to their uniquely
-// matched ACI and its known author tokens. A phone number alone can belong to
-// a different participant.
+// recipientAliases follows a PNI-only or phone-only group author back to their
+// uniquely matched ACI and its known author tokens so replaying an older backup
+// matches messages already rekeyed to the author's ACI.
 func (r *run) recipientAliases(ctx context.Context, recipient sigRecipient) ([]string, error) {
 	if recipient.ACI != "" {
 		return r.authorTokenAliases(ctx, recipient.ACI)
 	}
-	if recipient.PNI == "" || recipient.E164 != "" {
+	var pniPID, phonePID int64
+	var err error
+	if recipient.PNI != "" {
+		pniPID, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, PNIIdentifierType, recipient.PNI)
+		if err != nil {
+			return nil, fmt.Errorf("look up Signal PNI: %w", err)
+		}
+	}
+	if recipient.E164 != "" {
+		phonePID, err = r.imp.store.ParticipantByPhoneContext(ctx, recipient.E164)
+		if err != nil {
+			return nil, fmt.Errorf("look up Signal phone: %w", err)
+		}
+		if phonePID == 0 {
+			phonePID, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, SourceType, recipient.E164)
+			if err != nil {
+				return nil, fmt.Errorf("look up Signal phone identifier: %w", err)
+			}
+		}
+	}
+	if pniPID != 0 && phonePID != 0 && pniPID != phonePID {
 		return nil, nil
 	}
-	pid, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, PNIIdentifierType, recipient.PNI)
-	if err != nil {
-		return nil, fmt.Errorf("look up Signal PNI: %w", err)
-	}
+	pid := cmp.Or(pniPID, phonePID)
 	if pid == 0 {
 		return nil, nil
 	}
 	identity, err := r.imp.store.GetParticipantIdentityContext(ctx, []int64{pid})
 	if err != nil {
-		return nil, fmt.Errorf("read Signal PNI identity: %w", err)
+		return nil, fmt.Errorf("read Signal participant identity: %w", err)
 	}
 	var aci string
 	for _, identifier := range identity.Identifiers {
@@ -824,9 +847,13 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		}
 		if messageID != 0 {
 			added += r.recordWrite(existing, p, messageID, isExisting)
+			deletedAt := archivedMsg.DeletedFromSourceAt
+			if p.row.RemoteDeleted != 0 && !deletedAt.Valid {
+				deletedAt = sql.NullTime{Time: time.Now(), Valid: true}
+			}
 			storedByID[messageID] = store.StoredMessage{
 				ID:                  messageID,
-				DeletedFromSourceAt: archivedMsg.DeletedFromSourceAt,
+				DeletedFromSourceAt: deletedAt,
 			}
 		}
 		if err != nil {
@@ -1042,6 +1069,9 @@ func (r *run) writeMessage(
 	}
 	if !preservedBody {
 		body = appendCaptions(body, attachments)
+		if m.Poll == nil && !r.schema.hasPolls && sameRevision && previous.Poll != nil {
+			m.Poll = previous.Poll
+		}
 		body = formatPollText(body, m.Poll)
 	}
 	if cards := contactCardText(m.SharedContacts); !preservedBody && cards != "" {

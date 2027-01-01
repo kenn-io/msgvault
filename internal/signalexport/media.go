@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"slices"
 	"strings"
 	"unicode/utf16"
 
+	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
@@ -81,17 +83,77 @@ type mediaResult struct {
 	mediaChanged     bool
 	repairedLongText string
 	longTextRepaired bool
+	mentionRepaired  string
+	mentionsRepaired bool
 }
 
 const objectReplacementRune = '\uFFFC'
 
-func hasExportMentions(ranges []bodyRange) bool {
+type normalizedMention struct {
+	start int
+	aci   string
+}
+
+func extractExportMentions(ranges []bodyRange) []normalizedMention {
+	var mentions []normalizedMention
 	for _, br := range ranges {
-		if parseSignalUUID(br.MentionACI) != "" {
-			return true
+		if aci := parseSignalUUID(br.MentionACI); aci != "" && (br.Length == 0 || br.Length == 1) {
+			mentions = append(mentions, normalizedMention{start: br.Start, aci: aci})
 		}
 	}
-	return false
+	slices.SortFunc(mentions, func(a, b normalizedMention) int {
+		if c := cmp.Compare(a.start, b.start); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.aci, b.aci)
+	})
+	return mentions
+}
+
+func hasExportMentions(ranges []bodyRange) bool {
+	return len(extractExportMentions(ranges)) > 0
+}
+
+func mentionIdentitiesEqual(a, b []bodyRange) bool {
+	return slices.Equal(extractExportMentions(a), extractExportMentions(b))
+}
+
+func readVerifiedLongText(ctx context.Context, r *reader, attachmentsDir string, prev store.AttachmentRef, slotPtr *filePointer) ([]byte, bool, error) {
+	if attachmentsDir != "" && prev.StoragePath != "" {
+		if resolved, err := attachmentstore.ResolveRecordedPath(attachmentsDir, prev.StoragePath); err == nil {
+			f, openErr := os.Open(resolved)
+			if openErr == nil {
+				data, readErr := io.ReadAll(io.LimitReader(&export.ContextReader{Context: ctx, Reader: f}, maxRecord+1))
+				readErr = errors.Join(readErr, f.Close())
+				if ctx.Err() != nil {
+					return nil, false, ctx.Err()
+				}
+				if readErr == nil && int64(len(data)) <= maxRecord && contentverify.VerifyBytes(data, prev.ContentHash) == nil {
+					return data, true, nil
+				}
+			}
+		}
+	}
+	ptr := slotPtr
+	if ptr == nil || hex.EncodeToString(ptr.Locator.Hash) != prev.ContentHash {
+		if rawHash, err := hex.DecodeString(prev.ContentHash); err == nil && len(rawHash) == 32 {
+			ptr = &filePointer{}
+			ptr.Locator.Hash = rawHash
+		}
+	}
+	if ptr != nil {
+		src, data, reason, err := verifiedMedia(ctx, r, ptr, maxRecord, true)
+		if err != nil {
+			return nil, false, err
+		}
+		if src != nil {
+			_ = src.Close()
+			if reason == "" {
+				return data, true, nil
+			}
+		}
+	}
+	return nil, false, nil
 }
 
 // applyExportMentions replaces U+FFFC mention placeholders at UTF-16 offsets
@@ -100,22 +162,10 @@ func applyExportMentions(body string, ranges []bodyRange, r *reader) string {
 	if body == "" || len(ranges) == 0 || !strings.ContainsRune(body, objectReplacementRune) {
 		return body
 	}
-	type mention struct {
-		start int
-		aci   string
-	}
-	var mentions []mention
-	for _, br := range ranges {
-		if aci := parseSignalUUID(br.MentionACI); aci != "" && (br.Length == 0 || br.Length == 1) {
-			mentions = append(mentions, mention{start: br.Start, aci: aci})
-		}
-	}
+	mentions := extractExportMentions(ranges)
 	if len(mentions) == 0 {
 		return body
 	}
-	slices.SortFunc(mentions, func(a, b mention) int {
-		return cmp.Compare(a.start, b.start)
-	})
 	var b strings.Builder
 	next := 0
 	offset := 0
@@ -159,6 +209,22 @@ func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int6
 	}
 	var slots []slot
 	var oldLongText *filePointer
+	var savedRanges []bodyRange
+	var savedTextBody string
+	var hasSavedSnapshot bool
+	var archivedBody string
+	var archivedLoaded bool
+	loadArchivedBody := func() (string, error) {
+		if !archivedLoaded {
+			var err error
+			archivedBody, err = st.GetMessageBodyText(ctx, messageID)
+			if err != nil {
+				return "", err
+			}
+			archivedLoaded = true
+		}
+		return archivedBody, nil
+	}
 	if messageID == 0 {
 		slots = make([]slot, 0, len(m.Attachments)+1)
 		for i, a := range m.Attachments {
@@ -169,9 +235,20 @@ func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int6
 		}
 	} else {
 		// Replays repair missing slots strictly against the saved snapshot's
-		// original attachment hashes and report later attachment changes.
+		// original attachment hashes and mention ranges, and report later changes.
 		hasExistingMedia := len(mediaSlots.Existing) > 0
-		if hasExistingMedia || len(m.Attachments) > 0 || m.LongText != nil {
+		needSaved := hasExistingMedia || len(m.Attachments) > 0 || m.LongText != nil || hasExportMentions(ranges) ||
+			(m.Text != nil && strings.ContainsRune(m.Text.Body, objectReplacementRune))
+		if !needSaved {
+			archived, err := loadArchivedBody()
+			if err != nil {
+				return mediaResult{}, err
+			}
+			if strings.ContainsRune(archived, objectReplacementRune) || strings.Contains(archived, "@Signal user") {
+				needSaved = true
+			}
+		}
+		if needSaved {
 			raw, err := st.GetMessageRawContext(ctx, messageID)
 			if err != nil {
 				return mediaResult{}, fmt.Errorf("read saved attachment details: %w", err)
@@ -181,7 +258,12 @@ func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int6
 				return mediaResult{}, fmt.Errorf("read saved attachment details: %w", err)
 			}
 			if old.Standard != nil {
-				res.mediaChanged = attachmentsChanged(old.Standard, m)
+				hasSavedSnapshot = true
+				if old.Standard.Text != nil {
+					savedRanges = old.Standard.Text.Ranges
+					savedTextBody = old.Standard.Text.Body
+				}
+				res.mediaChanged = attachmentsChanged(old.Standard, m) || !mentionIdentitiesEqual(savedRanges, ranges)
 				oldLongText = old.Standard.LongText
 				claimed := map[int]bool{}
 				for i, a := range old.Standard.Attachments {
@@ -205,20 +287,50 @@ func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int6
 		}
 	}
 
+	hasStoredLongText := false
 	for _, slot := range slots {
 		if !mediaSlots.Pending(slot.key) {
 			if slot.long && messageID != 0 {
 				if prev := mediaSlots.Existing[slot.key]; prev.ContentHash != "" {
-					archived, err := st.GetMessageBodyText(ctx, messageID)
+					hasStoredLongText = true
+					archived, err := loadArchivedBody()
 					if err != nil {
 						return mediaResult{}, err
 					}
 					sameHash := m.LongText != nil && (hex.EncodeToString(m.LongText.Locator.Hash) == prev.ContentHash ||
 						(len(m.LongText.Locator.Hash) == 0 && oldLongText != nil && len(oldLongText.Locator.Key) > 0 && bytes.Equal(oldLongText.Locator.Key, m.LongText.Locator.Key)))
-					if !sameHash || (!hasExportMentions(ranges) && contentverify.VerifyBytes([]byte(archived), prev.ContentHash) != nil) {
+					if !sameHash {
 						res.mediaChanged = true
 					}
-					res.body = archived
+					if !hasExportMentions(savedRanges) {
+						if contentverify.VerifyBytes([]byte(archived), prev.ContentHash) != nil {
+							res.mediaChanged = true
+						}
+						res.body = archived
+					} else {
+						origBytes, ok, err := readVerifiedLongText(ctx, r, opts.AttachmentsDir, prev, slot.p)
+						if err != nil {
+							return mediaResult{}, err
+						}
+						if ok {
+							rawText := string(origBytes)
+							expected := applyExportMentions(rawText, savedRanges, r)
+							fallback := applyExportMentions(rawText, savedRanges, nil)
+							switch {
+							case archived == expected:
+								res.body = archived
+							case (archived == rawText || archived == fallback) && expected != archived:
+								res.mentionRepaired = expected
+								res.mentionsRepaired = true
+								res.body = expected
+							default:
+								res.mediaChanged = true
+								res.body = archived
+							}
+						} else {
+							res.body = archived
+						}
+					}
 				}
 			}
 			continue
@@ -262,11 +374,10 @@ func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int6
 			if reason != "" {
 				write.StoragePath, write.ContentHash, write.Size = "", "", 0
 			} else if slot.long {
-				longBody := applyExportMentions(string(data), ranges, r)
 				if messageID == 0 {
-					res.body = longBody
+					res.body = applyExportMentions(string(data), ranges, r)
 				} else {
-					res.repairedLongText = longBody
+					res.repairedLongText = applyExportMentions(string(data), savedRanges, r)
 					res.longTextRepaired = true
 				}
 			}
@@ -284,6 +395,18 @@ func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int6
 			s.AttachmentsStored++
 		}
 		res.writes = append(res.writes, write)
+	}
+	if messageID != 0 && hasSavedSnapshot && !hasStoredLongText && !res.longTextRepaired && hasExportMentions(savedRanges) {
+		archived, err := loadArchivedBody()
+		if err != nil {
+			return mediaResult{}, err
+		}
+		expected := applyExportMentions(savedTextBody, savedRanges, r)
+		fallback := applyExportMentions(savedTextBody, savedRanges, nil)
+		if (archived == savedTextBody || archived == fallback) && expected != archived {
+			res.mentionRepaired = expected
+			res.mentionsRepaired = true
+		}
 	}
 	return res, nil
 }

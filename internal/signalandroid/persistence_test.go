@@ -620,3 +620,167 @@ func TestPostCommitReconcileFailureStillCountsUpdate(t *testing.T) {
 	id := "signal:group:" + signalfixture.GroupB64 + ":" + signalfixture.BobACI + ":" + ms(signalfixture.TGroup)
 	assert.Equal("Updated group text", importedMessages(t, st)[id].body)
 }
+
+func TestEmailBackedACIDoesNotAbsorbPhonePNIOwner(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, storage := testutil.NewTestStore(t), t.TempDir()
+
+	// Alice already exists via email and Signal ACI (no phone).
+	alicePID, err := st.EnsureParticipantContext(t.Context(), "alice@example.com", "Alice Email", "")
+	require.NoError(err)
+	require.NoError(st.SetParticipantIdentifierContext(t.Context(), alicePID, ACIIdentifierType, signalfixture.AliceACI))
+
+	// Bob owns the phone number and PNI, with no ACI.
+	const bobPhone = "+15555550188"
+	const bobPNI = "0f0f0f0f-0000-4000-8000-000000000088"
+	bobPID, err := st.EnsureParticipantByPhone(t.Context(), bobPhone, "Bob Phone", "sms")
+	require.NoError(err)
+	require.NoError(st.SetParticipantIdentifierContext(t.Context(), bobPID, PNIIdentifierType, bobPNI))
+
+	dir := t.TempDir()
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE recipient SET e164 = '`+bobPhone+`', pni = '`+bobPNI+`' WHERE _id = 2`)
+	summary := runImport(t, st, dir, storage)
+	require.Zero(summary.Errors)
+	assert.Equal(int64(1), summary.MessagesAdded)
+
+	// Both contacts must remain separate.
+	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM participants WHERE id IN (?, ?)`, alicePID, bobPID))
+	var bobName string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM participants WHERE id = ?`), bobPID).Scan(&bobName))
+	assert.Equal("Bob Phone", bobName)
+}
+
+func TestPhoneKeyedGroupMessageGainsACIEditDeleteNoDuplicate(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, storage := testutil.NewTestStore(t), t.TempDir()
+
+	// Backup 1: phone-only author (no ACI/PNI) sends a group message.
+	const bobPhone = "+15555550102"
+	b1 := t.TempDir()
+	signalfixture.Write(t, b1, signalfixture.Current, 0)
+	changeFixture(t, b1,
+		`DELETE FROM thread WHERE _id <> 11`,
+		`DELETE FROM message WHERE thread_id = 11 AND _id <> 200`,
+		`DELETE FROM attachment`,
+		`DELETE FROM reaction`,
+		`UPDATE recipient SET e164 = '`+bobPhone+`', aci = NULL, pni = NULL WHERE _id = 3`,
+		`UPDATE message SET body = 'Original group line' WHERE _id = 200`)
+	require.Equal(int64(1), runImport(t, st, b1, storage).MessagesAdded)
+
+	// Backup 2: author gains ACI and edits the message.
+	b2 := t.TempDir()
+	signalfixture.Write(t, b2, signalfixture.Current, 0)
+	changeFixture(t, b2,
+		`DELETE FROM thread WHERE _id <> 11`,
+		`DELETE FROM message WHERE thread_id = 11 AND _id <> 200`,
+		`DELETE FROM attachment`,
+		`DELETE FROM reaction`,
+		`UPDATE recipient SET e164 = '`+bobPhone+`' WHERE _id = 3`,
+		`UPDATE message SET body = 'Edited group line', revision_number = 1, date_sent = `+ms(signalfixture.TGroup+5000)+` WHERE _id = 200`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body, latest_revision_id)
+		 VALUES (199, `+ms(signalfixture.TGroup)+`, `+ms(signalfixture.TGroup)+`, 11, 3, 4, `+ms(signalfixture.TypeIncoming)+`, 'Original group line', 200)`,
+		`UPDATE message SET original_message_id = 199 WHERE _id = 200`)
+	runImport(t, st, b2, storage)
+
+	// Backup 3: the edited message is deleted for everyone.
+	b3 := t.TempDir()
+	signalfixture.Write(t, b3, signalfixture.Current, 0)
+	changeFixture(t, b3,
+		`DELETE FROM thread WHERE _id <> 11`,
+		`DELETE FROM message WHERE thread_id = 11 AND _id <> 200`,
+		`DELETE FROM attachment`,
+		`DELETE FROM reaction`,
+		`UPDATE recipient SET e164 = '`+bobPhone+`' WHERE _id = 3`,
+		`UPDATE message SET body = NULL, deleted_by = 3, remote_deleted = 1 WHERE _id = 200`)
+	runImport(t, st, b3, storage)
+
+	// Replaying the original phone-only backup must not insert a second live copy.
+	replay := runImport(t, st, b1, storage)
+	assert.Zero(replay.MessagesAdded)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+
+	var body string
+	var deletedAt sql.NullTime
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT mb.body_text, m.deleted_from_source_at
+		FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id`).Scan(&body, &deletedAt))
+	assert.Equal("Edited group line", body)
+	assert.True(deletedAt.Valid, "replaying the old phone-only backup must keep the deletion mark")
+}
+
+func TestV185DuplicateRowAfterUnsendStaysDeleted(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, storage := testutil.NewTestStore(t), t.TempDir()
+
+	// Import initial V185 live backup.
+	b1 := t.TempDir()
+	signalfixture.Write(t, b1, signalfixture.V185, 0)
+	changeFixture(t, b1,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`)
+	require.Equal(int64(1), runImport(t, st, b1, storage).MessagesAdded)
+
+	// V185 backup with an unsend row followed by a duplicate live row in the same batch.
+	b2 := t.TempDir()
+	signalfixture.Write(t, b2, signalfixture.V185, 0)
+	changeFixture(t, b2,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE message SET body = NULL, remote_deleted = 1 WHERE _id = 100`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body, remote_deleted)
+		 VALUES (101, `+ms(signalfixture.TAlice1)+`, `+ms(signalfixture.TAlice1+1)+`, 10, 2, 1, `+ms(signalfixture.TypeIncoming)+`, 'Stale duplicate body', 0)`)
+	summary := runImport(t, st, b2, storage)
+	require.Zero(summary.Errors)
+
+	var body string
+	var deletedAt sql.NullTime
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT mb.body_text, m.deleted_from_source_at
+		FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id`).Scan(&body, &deletedAt))
+	assert.True(deletedAt.Valid, "duplicate live row in the same batch must not overwrite an unsend")
+	assert.NotEqual("Stale duplicate body", body)
+}
+
+func TestPollOptionsPreservedWhenSchemaLacksPollTables(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, storage := testutil.NewTestStore(t), t.TempDir()
+
+	// Backup 1 includes poll and poll_option tables.
+	withPolls := t.TempDir()
+	signalfixture.Write(t, withPolls, signalfixture.Current, 0)
+	changeFixture(t, withPolls,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE message SET body = 'Where shall we eat?' WHERE _id = 100`,
+		`CREATE TABLE poll (_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL, question TEXT)`,
+		`CREATE TABLE poll_option (_id INTEGER PRIMARY KEY, poll_id INTEGER NOT NULL, option_text TEXT NOT NULL, option_order INTEGER NOT NULL)`,
+		`INSERT INTO poll (_id, message_id, question) VALUES (1, 100, 'Where shall we eat?')`,
+		`INSERT INTO poll_option (_id, poll_id, option_text, option_order) VALUES (11, 1, 'Sakura', 1), (10, 1, 'Luigi', 0)`)
+	require.Equal(int64(1), runImport(t, st, withPolls, storage).MessagesAdded)
+
+	// Backup 2 replays the same message revision without poll tables.
+	noPolls := t.TempDir()
+	signalfixture.Write(t, noPolls, signalfixture.Current, 0)
+	changeFixture(t, noPolls,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE message SET body = 'Where shall we eat?' WHERE _id = 100`)
+	summary := runImport(t, st, noPolls, storage)
+	require.Zero(summary.Errors)
+
+	var id int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(err)
+	assert.Equal("Where shall we eat?\n- Luigi\n- Sakura", body)
+
+	_, hits, err := st.SearchMessagesContext(t.Context(), "Sakura", 0, 10)
+	require.NoError(err)
+	assert.EqualValues(1, hits)
+}

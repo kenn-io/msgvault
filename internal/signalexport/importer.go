@@ -163,6 +163,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (s *Import
 	var slots *slotCounter
 	var peerAliases *peerResolver
 	var completeClaims map[string]int
+	var completePeersByACI map[string]peer
 	for range 2 {
 		slots = newSlotCounter(defaultMaxSlots)
 		peerAliases = newPeerResolver(st, source.ID, opts.Phone, state.ConflictedPhones)
@@ -213,9 +214,13 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (s *Import
 			return s, err
 		}
 		completeClaims = counter.tokenClaims
+		completePeersByACI = counter.peersByACI
 		if !added && !counter.recipientAfterChat {
 			break
 		}
+	}
+	for aci, p := range completePeersByACI {
+		r.peersByACI[aci] = p
 	}
 
 	participants := map[string]int64{}
@@ -322,8 +327,15 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (s *Import
 						return err
 					}
 				}
-				if !media.longTextRepaired && (mergedParticipants[authorID] || mergedParticipants[peerID]) {
+				if !media.longTextRepaired && !media.mentionsRepaired && (mergedParticipants[authorID] || mergedParticipants[peerID]) {
 					if err := st.RefreshStoredMessageFTSContext(ctx, id); err != nil {
+						return err
+					}
+				}
+				if !media.longTextRepaired && media.mentionsRepaired {
+					mText := sql.NullString{String: media.mentionRepaired, Valid: media.mentionRepaired != ""}
+					mSnippet := sql.NullString{String: textcut.PrefixRunes(media.mentionRepaired, 200), Valid: media.mentionRepaired != ""}
+					if err := st.RepairMessageBodyContext(ctx, id, mText, mSnippet); err != nil {
 						return err
 					}
 				}
