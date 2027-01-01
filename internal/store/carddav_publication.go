@@ -296,7 +296,7 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 						return err
 					}
 				}
-				if err := s.deleteCardDAVUnpublishedEnvelopesTx(ctx, tx, plan.PersonID); err != nil {
+				if err := s.consumeCardDAVUnpublishedEnvelopesTx(ctx, tx, plan.PersonID, plan.AddressBookID); err != nil {
 					return err
 				}
 				if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET
@@ -771,7 +771,7 @@ func (s *Store) CommitCardDAVPublicationContext(
 		} else if err := s.putCardDAVEnvelopeTx(ctx, tx, current.AddressBookID, current.PersonID, input.Remote); err != nil {
 			return err
 		}
-		if err := s.deleteCardDAVUnpublishedEnvelopesTx(ctx, tx, current.PersonID); err != nil {
+		if err := s.consumeCardDAVUnpublishedEnvelopesTx(ctx, tx, current.PersonID, current.AddressBookID); err != nil {
 			return err
 		}
 

@@ -1154,7 +1154,91 @@ func (s *Store) restorePersonSplitRowsTx(
 			return nil, err
 		}
 	}
+	if err := s.restoreConsumedCardDAVUnpublishedEnvelopesTx(
+		ctx, tx, snapshot, sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID, sourceUID, newUID,
+	); err != nil {
+		return nil, err
+	}
 	return ambiguous, nil
+}
+
+// restoreConsumedCardDAVUnpublishedEnvelopesTx restores pre-merge archived
+// unpublished CardDAV envelopes that were moved into the consumed namespace
+// when the merged person was republished, and drops the post-merge combined
+// unpublished envelope on that same address book so each side keeps only its
+// own pre-merge card residue.
+func (s *Store) restoreConsumedCardDAVUnpublishedEnvelopesTx(
+	ctx context.Context,
+	tx *loggedTx,
+	snapshot personmerge.Snapshot,
+	sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID int64,
+	sourceUID, newUID string,
+) error {
+	snapshotEnvelopeIDs := make(map[int64]struct{})
+	restoredBooks := make(map[string]struct{})
+	for _, row := range snapshot.Rows {
+		if row.TableName != "vcard_resource_envelopes" || row.RowID <= 0 {
+			continue
+		}
+		snapshotEnvelopeIDs[row.RowID] = struct{}{}
+		sourceRef := personmerge.RowText(row, "source_ref")
+		bookSuffix, ok := strings.CutPrefix(sourceRef, CardDAVUnpublishedEnvelopeSourcePrefix)
+		if !ok || bookSuffix == "" {
+			continue
+		}
+		consumedRef := CardDAVUnpublishedConsumedSourcePrefix + bookSuffix
+		var currentRef string
+		err := tx.QueryRowContext(ctx, `SELECT source_ref FROM vcard_resource_envelopes WHERE id = ?`, row.RowID).Scan(&currentRef)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect consumed unpublished CardDAV envelope %d: %w", row.RowID, err)
+		}
+		if currentRef != consumedRef {
+			continue
+		}
+		targetPersonID := sourceID
+		targetUID := sourceUID
+		if personSplitSnapshotRowInteger(row, "person_id") == absorbedSnapshotID {
+			targetPersonID = newPersonID
+			targetUID = newUID
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vcard_resource_envelopes
+			SET source_ref = ?, person_id = ?, canonical_person_uid = ?,
+			    revision = revision + 1, updated_at = `+s.dialect.Now()+`
+			WHERE id = ?`, sourceRef, targetPersonID, targetUID, row.RowID); err != nil {
+			return fmt.Errorf("restore consumed unpublished CardDAV envelope %d: %w", row.RowID, err)
+		}
+		restoredBooks[sourceRef] = struct{}{}
+	}
+	for sourceRef := range restoredBooks {
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM vcard_resource_envelopes
+			WHERE person_id = ? AND source_ref = ?`, sourceID, sourceRef)
+		if err != nil {
+			return fmt.Errorf("list post-merge unpublished CardDAV envelopes: %w", err)
+		}
+		var removeIDs []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan post-merge unpublished CardDAV envelope: %w", err)
+			}
+			if _, preMerge := snapshotEnvelopeIDs[id]; !preMerge {
+				removeIDs = append(removeIDs, id)
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for _, id := range removeIDs {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM vcard_resource_envelopes WHERE id = ?`, id); err != nil {
+				return fmt.Errorf("remove post-merge combined unpublished CardDAV envelope %d: %w", id, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) personSplitDisplayNameOwnerCurrentTx(

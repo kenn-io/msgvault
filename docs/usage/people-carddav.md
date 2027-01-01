@@ -542,11 +542,12 @@ choose **More actions → Publish to address book**, and turn on
 **Publish person to CardDAV**. A contact UID tracks that published person
 across syncs, and later profile changes reconcile to the write target. Turning
 publication off removes the remote card while keeping the local profile and any
-extra card details msgvault synced from the address book (such as notes,
-birthdays, postal addresses, and photos). Deleting a published card in the
-address book keeps the local profile too: the next sync unpublishes the person,
-keeps their profile, and does not recreate the card. To restore an unpublished
-card along with its saved card details, publish the person again.
+extra card details msgvault synced from that address book (such as notes,
+birthdays, postal addresses, and photos) so publishing again to the same book
+restores them. Deleting a published card in the address book also unpublishes
+the person and keeps their local profile without recreating the card, though
+extra card residue removed on the server is not restored. To publish again,
+turn publication back on.
 
 The first time you publish a promoted person to a new card, msgvault sends
 eligible primary email addresses and international phone numbers from the
@@ -796,8 +797,9 @@ Typed local profile names remain protected.
 You cannot merge a saved person who has an active CardDAV publication with
 another profile. Unpublish both people and settle pending work before the
 [merge](/docs/usage/people/#merge-duplicate-profiles-and-reverse-a-merge).
-Unpublishing keeps extra address-book details synced onto either card, and
-publishing the merged person restores those details from both cards.
+Unpublishing keeps extra address-book details synced onto either card for that
+address book, and publishing the merged person to the same book restores those
+details from both cards.
 Because you unpublished them, later syncs keep the merged person off that book,
 even under `all`, until you run `msgvault person publish <person-id>`. If you
 split the merge first, both people stay off the book until you publish each one.

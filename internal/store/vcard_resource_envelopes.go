@@ -14,11 +14,26 @@ import (
 )
 
 const (
-	// CardDAVUnpublishedEnvelopeSourceRef identifies vCard envelopes retained
-	// locally after unpublishing a person so extra address-book details survive
-	// unpublish/merge/republish workflows without colliding with active hrefs.
-	CardDAVUnpublishedEnvelopeSourceRef = "carddav-unpublished"
+	// CardDAVUnpublishedEnvelopeSourcePrefix namespaces vCard envelopes
+	// retained locally after unpublishing a person from a specific address book
+	// ("carddav-unpublished:<bookID>"), so extra address-book details survive
+	// unpublish/merge/republish workflows on that book without leaking across
+	// address books or colliding with active hrefs.
+	CardDAVUnpublishedEnvelopeSourcePrefix = "carddav-unpublished:"
+
+	// CardDAVUnpublishedConsumedSourcePrefix marks archived unpublished
+	// envelopes that were already applied to a post-merge publication but must
+	// remain intact until any referencing person merge is split.
+	CardDAVUnpublishedConsumedSourcePrefix = "carddav-unpublished-consumed:"
 )
+
+func cardDAVUnpublishedSourceRef(bookID int64) string {
+	return fmt.Sprintf("%s%d", CardDAVUnpublishedEnvelopeSourcePrefix, bookID)
+}
+
+func cardDAVUnpublishedConsumedSourceRef(bookID int64) string {
+	return fmt.Sprintf("%s%d", CardDAVUnpublishedConsumedSourcePrefix, bookID)
+}
 
 var (
 	ErrVCardResourceNotFound       = errors.New("vCard resource envelope not found")
@@ -510,12 +525,15 @@ func (s *Store) findVCardResourceEnvelopeTx(
 }
 
 func (s *Store) listCardDAVUnpublishedEnvelopesTx(
-	ctx context.Context, tx *loggedTx, personID int64,
+	ctx context.Context, tx *loggedTx, personID, bookID int64,
 ) ([]VCardResourceEnvelopeRecord, error) {
+	if bookID <= 0 {
+		return nil, nil
+	}
 	rows, err := tx.QueryContext(
 		ctx, vcardResourceEnvelopeSelect+
 			` WHERE person_id = ? AND source_ref = ? ORDER BY updated_at ASC, id ASC`,
-		personID, CardDAVUnpublishedEnvelopeSourceRef,
+		personID, cardDAVUnpublishedSourceRef(bookID),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list preserved unpublished CardDAV envelopes: %w", err)
@@ -554,18 +572,44 @@ func (s *Store) archiveCardDAVUnpublishedEnvelopeTx(
 		SET source_ref = ?, source_resource_uid = ?, href = NULL,
 		    revision = revision + 1, updated_at = `+s.dialect.Now()+`
 		WHERE id = ?`,
-		CardDAVUnpublishedEnvelopeSourceRef, archivedUID, id); err != nil {
+		cardDAVUnpublishedSourceRef(bookID), archivedUID, id); err != nil {
 		return fmt.Errorf("archive unpublished CardDAV envelope: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) deleteCardDAVUnpublishedEnvelopesTx(
-	ctx context.Context, tx *loggedTx, personID int64,
+// consumeCardDAVUnpublishedEnvelopesTx retires archived unpublished envelopes
+// for bookID once a fresh publication commits. Envelopes referenced by an
+// unsplit person merge are moved to the consumed namespace rather than deleted
+// so reversing the merge can still restore each side's original card residue.
+func (s *Store) consumeCardDAVUnpublishedEnvelopesTx(
+	ctx context.Context, tx *loggedTx, personID, bookID int64,
 ) error {
+	sourceRef := cardDAVUnpublishedSourceRef(bookID)
+	consumedRef := cardDAVUnpublishedConsumedSourceRef(bookID)
+	var hasUnsplitMerge bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM person_merges pm
+		WHERE pm.current_person_id = ?
+		  AND EXISTS (
+			SELECT 1 FROM person_merge_participants pmp
+			WHERE pmp.merge_id = pm.id AND pmp.split_id IS NULL
+		  )
+	)`, personID).Scan(&hasUnsplitMerge); err != nil {
+		return fmt.Errorf("check unsplit person merges for CardDAV envelope consumption: %w", err)
+	}
+	if hasUnsplitMerge {
+		if _, err := tx.ExecContext(ctx, `UPDATE vcard_resource_envelopes
+			SET source_ref = ?, revision = revision + 1, updated_at = `+s.dialect.Now()+`
+			WHERE person_id = ? AND source_ref = ?`,
+			consumedRef, personID, sourceRef); err != nil {
+			return fmt.Errorf("retain merge-referenced unpublished CardDAV envelopes: %w", err)
+		}
+		return nil
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM vcard_resource_envelopes
 		WHERE person_id = ? AND source_ref = ?`,
-		personID, CardDAVUnpublishedEnvelopeSourceRef); err != nil {
+		personID, sourceRef); err != nil {
 		return fmt.Errorf("clear consumed unpublished CardDAV envelopes: %w", err)
 	}
 	return nil

@@ -375,6 +375,14 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		envelope.Href = envelope.SourceResourceUID
 		envelope.CanonicalPersonUID = person.VCardUID
 	}
+	if stored == "" {
+		for _, preserved := range source.PreservedEnvelopes {
+			if preserved.RenderMetadata.StoredVersion == vcard.Version40 {
+				stored = vcard.Version40
+				break
+			}
+		}
+	}
 	version := book.PublicationVersion(stored)
 	prepared, err := vcardmap.ProjectPersonEnvelope(*snapshot, envelope, version)
 	if err != nil {
@@ -393,7 +401,7 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 			return vcard.ResourceEnvelope{}, err
 		}
 	}
-	if len(source.InitialContacts) > 0 {
+	if resource == nil && len(source.InitialContacts) > 0 {
 		prepared, err = appendParticipantContacts(prepared, source.InitialContacts)
 		if err != nil {
 			return vcard.ResourceEnvelope{}, err
@@ -419,23 +427,55 @@ func appendPreservedUnpublishedProperties(
 ) (vcard.ResourceEnvelope, error) {
 	seen := make(map[string]struct{}, len(target.PropertyTree))
 	usedGroups := make(map[string]struct{})
+	presentSingletons := make(map[string]bool)
+	usedPropIDs := make(map[string]map[string]struct{})
+
+	targetOccByOrdinal := make(map[int]vcard.PropertyOccurrence, len(target.PropertyTree))
 	for _, occ := range target.PropertyTree {
+		targetOccByOrdinal[occ.Identity.Ordinal] = occ
 		if key, err := semanticPropertyKey(vcard.Version40, occ.Property); err == nil {
 			seen[key] = struct{}{}
 		}
 		if g := strings.ToLower(strings.TrimSpace(occ.Property.Group)); g != "" {
 			usedGroups[g] = struct{}{}
 		}
+		upperName := strings.ToUpper(occ.Property.Name)
+		if isSingletonV4Property(upperName) && !hasPropertyParam(occ.Property, "ALTID") {
+			presentSingletons[upperName] = true
+		}
+		if propID := propertyParamValue(occ.Property, "PROP-ID"); propID != "" {
+			if usedPropIDs[upperName] == nil {
+				usedPropIDs[upperName] = make(map[string]struct{})
+			}
+			usedPropIDs[upperName][strings.ToLower(propID)] = struct{}{}
+		}
 	}
+
+	nativeOwnerKey := func(m vcard.NativeMapping) string {
+		return m.Table + "\x00" + strconv.FormatInt(m.RowID, 10) + "\x00" + m.Field
+	}
+	targetNativeGroup := make(map[string]string, len(target.NativeMappings))
+	for _, m := range target.NativeMappings {
+		if occ, ok := targetOccByOrdinal[m.Identity.Ordinal]; ok {
+			if g := strings.TrimSpace(occ.Property.Group); g != "" {
+				targetNativeGroup[nativeOwnerKey(m)] = g
+			}
+		}
+	}
+
 	nextGroupIndex := 1
-	allocateGroup := func() string {
+	allocateGroup := func(incomingGroups map[string]struct{}) string {
 		for {
 			candidate := "item" + strconv.Itoa(nextGroupIndex)
 			nextGroupIndex++
-			if _, exists := usedGroups[candidate]; !exists {
-				usedGroups[candidate] = struct{}{}
-				return candidate
+			if _, exists := usedGroups[candidate]; exists {
+				continue
 			}
+			if _, inCard := incomingGroups[candidate]; inCard {
+				continue
+			}
+			usedGroups[candidate] = struct{}{}
+			return candidate
 		}
 	}
 
@@ -449,29 +489,71 @@ func appendPreservedUnpublishedProperties(
 				return vcard.ResourceEnvelope{}, fmt.Errorf("canonicalize preserved CardDAV envelope: %w", err)
 			}
 		}
-		mapped := make(map[int]bool, len(canonical.NativeMappings))
-		for _, mapping := range canonical.NativeMappings {
-			mapped[mapping.Identity.Ordinal] = true
+		canonicalOccByOrdinal := make(map[int]vcard.PropertyOccurrence, len(canonical.PropertyTree))
+		incomingGroups := make(map[string]struct{})
+		for _, occ := range canonical.PropertyTree {
+			canonicalOccByOrdinal[occ.Identity.Ordinal] = occ
+			if g := strings.ToLower(strings.TrimSpace(occ.Property.Group)); g != "" {
+				incomingGroups[g] = struct{}{}
+			}
 		}
+		mapped := make(map[int]bool, len(canonical.NativeMappings))
 		groupRemap := make(map[string]string)
-		envelopeGroups := make(map[string]struct{})
+		// Preserve group associations between retained native properties and
+		// their non-native companions (such as item1.EMAIL + item1.X-ABLabel).
+		for _, m := range canonical.NativeMappings {
+			mapped[m.Identity.Ordinal] = true
+			occ, ok := canonicalOccByOrdinal[m.Identity.Ordinal]
+			if !ok {
+				continue
+			}
+			cg := strings.ToLower(strings.TrimSpace(occ.Property.Group))
+			if cg == "" {
+				continue
+			}
+			if tg, retained := targetNativeGroup[nativeOwnerKey(m)]; retained {
+				if _, already := groupRemap[cg]; !already {
+					groupRemap[cg] = tg
+					usedGroups[strings.ToLower(tg)] = struct{}{}
+				}
+			}
+		}
+
 		for _, occ := range canonical.PropertyTree {
 			if mapped[occ.Identity.Ordinal] || isExcludedPreservedProperty(occ.Property.Name) {
 				continue
 			}
 			prop := occ.Property
+			upperName := strings.ToUpper(prop.Name)
+			if isSingletonV4Property(upperName) && !hasPropertyParam(prop, "ALTID") {
+				if presentSingletons[upperName] {
+					continue
+				}
+				presentSingletons[upperName] = true
+			}
 			if g := strings.ToLower(strings.TrimSpace(prop.Group)); g != "" {
 				remapped, ok := groupRemap[g]
 				if !ok {
 					if _, taken := usedGroups[g]; taken {
-						remapped = allocateGroup()
+						remapped = allocateGroup(incomingGroups)
 					} else {
 						remapped = prop.Group
-						envelopeGroups[g] = struct{}{}
+						usedGroups[g] = struct{}{}
 					}
 					groupRemap[g] = remapped
 				}
 				prop.Group = remapped
+			}
+			if propID := propertyParamValue(prop, "PROP-ID"); propID != "" {
+				lowerID := strings.ToLower(propID)
+				if usedPropIDs[upperName] == nil {
+					usedPropIDs[upperName] = make(map[string]struct{})
+				}
+				if _, dup := usedPropIDs[upperName][lowerID]; dup {
+					prop = withoutPropertyParam(prop, "PROP-ID")
+				} else {
+					usedPropIDs[upperName][lowerID] = struct{}{}
+				}
 			}
 			key, err := semanticPropertyKey(vcard.Version40, prop)
 			if err != nil {
@@ -483,14 +565,43 @@ func appendPreservedUnpublishedProperties(
 			seen[key] = struct{}{}
 			edits = append(edits, vcard.PropertyEdit{Property: prop})
 		}
-		for g := range envelopeGroups {
-			usedGroups[g] = struct{}{}
-		}
 	}
 	if len(edits) == 0 {
 		return target, nil
 	}
 	return target.MergeProperties(edits)
+}
+
+func isSingletonV4Property(upperName string) bool {
+	switch upperName {
+	case "BDAY", "ANNIVERSARY", "GENDER":
+		return true
+	}
+	return false
+}
+
+func hasPropertyParam(prop vcard.Property, name string) bool {
+	return propertyParamValue(prop, name) != ""
+}
+
+func propertyParamValue(prop vcard.Property, name string) string {
+	for _, param := range prop.Parameters {
+		if strings.EqualFold(param.Name, name) && len(param.Values) > 0 {
+			return strings.TrimSpace(param.Values[0].Decoded)
+		}
+	}
+	return ""
+}
+
+func withoutPropertyParam(prop vcard.Property, name string) vcard.Property {
+	filtered := make([]vcard.Parameter, 0, len(prop.Parameters))
+	for _, param := range prop.Parameters {
+		if !strings.EqualFold(param.Name, name) {
+			filtered = append(filtered, param)
+		}
+	}
+	prop.Parameters = filtered
+	return prop
 }
 
 func isExcludedPreservedProperty(name string) bool {

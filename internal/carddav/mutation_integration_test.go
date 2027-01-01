@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 type mutationFixture struct {
@@ -1641,5 +1642,349 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		// Colliding item1 groups from the two cards must not share the same group prefix.
 		assert.Contains(t, merged, "item1.ADR")
 		assert.NotContains(t, merged, "item1.URL")
+	})
+
+	t.Run("merge publish unpublish split restores each side's original card residue", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		p1, err := st.EnsureParticipant("split-a@example.test", "Split A", "example.test")
+		require.NoError(t, err)
+		personA, _, err := st.CreatePersonFromParticipantContext(ctx, p1)
+		require.NoError(t, err)
+
+		p2, err := st.EnsureParticipant("split-b@example.test", "Split B", "example.test")
+		require.NoError(t, err)
+		personB, _, err := st.CreatePersonFromParticipantContext(ctx, p2)
+		require.NoError(t, err)
+
+		require.NoError(t, service.PublishPerson(ctx, personA.ID))
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "ADR;TYPE=HOME:;;111 First St;Boston;MA;02101;USA\r\nEND:VCARD\r\n", 1)), `"a-v2"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, personA.ID))
+
+		require.NoError(t, service.PublishPerson(ctx, personB.ID))
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "ADR;TYPE=WORK:;;222 Second Ave;Seattle;WA;98101;USA\r\nEND:VCARD\r\n", 1)), `"b-v2"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, personB.ID))
+
+		curA, err := st.GetPersonContext(ctx, personA.ID)
+		require.NoError(t, err)
+		curB, err := st.GetPersonContext(ctx, personB.ID)
+		require.NoError(t, err)
+		merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: curA.ID, AbsorbedID: curB.ID,
+			ExpectedSurvivorRevision: curA.Revision, ExpectedAbsorbedRevision: curB.Revision,
+			IdempotencyKey: "merge-pub-unpub-split", Actor: "test",
+		})
+		require.NoError(t, err)
+
+		// Publish merged person, then unpublish, then reverse the merge via split.
+		require.NoError(t, service.PublishPerson(ctx, curA.ID))
+		assert.Contains(t, string(fixture.body), "111 First St")
+		assert.Contains(t, string(fixture.body), "222 Second Ave")
+		require.NoError(t, service.UnpublishPerson(ctx, curA.ID))
+
+		curMerged, err := st.GetPersonContext(ctx, curA.ID)
+		require.NoError(t, err)
+		split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: curA.ID, MergeID: merged.Merge.ID,
+			ParticipantIDs: []int64{p2}, ExpectedSourceRevision: curMerged.Revision,
+			IdempotencyKey: "split-after-pub-unpub", Actor: "test",
+		})
+		require.NoError(t, err)
+		assert.True(t, split.ExactReversal)
+		assert.Empty(t, split.UnrestoredRows)
+
+		// Republishing each person restores only their own original address.
+		previewA, err := service.PreviewPublication(ctx, curA.ID)
+		require.NoError(t, err)
+		assert.Contains(t, previewA.VCard, "111 First St")
+		assert.NotContains(t, previewA.VCard, "222 Second Ave")
+
+		previewB, err := service.PreviewPublication(ctx, split.NewPerson.ID)
+		require.NoError(t, err)
+		assert.Contains(t, previewB.VCard, "222 Second Ave")
+		assert.NotContains(t, previewB.VCard, "111 First St")
+	})
+
+	t.Run("concurrent split invalidates reviewed token carrying merged archived notes", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		p1, err := st.EnsureParticipant("fence-a@example.test", "Fence A", "example.test")
+		require.NoError(t, err)
+		personA, _, err := st.CreatePersonFromParticipantContext(ctx, p1)
+		require.NoError(t, err)
+		p2, err := st.EnsureParticipant("fence-b@example.test", "Fence B", "example.test")
+		require.NoError(t, err)
+		personB, _, err := st.CreatePersonFromParticipantContext(ctx, p2)
+		require.NoError(t, err)
+
+		require.NoError(t, service.PublishPerson(ctx, personA.ID))
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "NOTE:Private A\r\nEND:VCARD\r\n", 1)), `"fa-v2"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, personA.ID))
+
+		require.NoError(t, service.PublishPerson(ctx, personB.ID))
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "NOTE:Private B\r\nEND:VCARD\r\n", 1)), `"fb-v2"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, personB.ID))
+
+		curA, err := st.GetPersonContext(ctx, personA.ID)
+		require.NoError(t, err)
+		curB, err := st.GetPersonContext(ctx, personB.ID)
+		require.NoError(t, err)
+		merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: curA.ID, AbsorbedID: curB.ID,
+			ExpectedSurvivorRevision: curA.Revision, ExpectedAbsorbedRevision: curB.Revision,
+			IdempotencyKey: "merge-fence-test", Actor: "test",
+		})
+		require.NoError(t, err)
+
+		preview, err := service.PreviewPublication(ctx, curA.ID)
+		require.NoError(t, err)
+		assert.Contains(t, preview.VCard, "Private A")
+		assert.Contains(t, preview.VCard, "Private B")
+
+		curMerged, err := st.GetPersonContext(ctx, curA.ID)
+		require.NoError(t, err)
+		_, err = st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: curA.ID, MergeID: merged.Merge.ID,
+			ParticipantIDs: []int64{p2}, ExpectedSourceRevision: curMerged.Revision,
+			IdempotencyKey: "split-before-reviewed-publish", Actor: "test",
+		})
+		require.NoError(t, err)
+
+		require.ErrorIs(t, service.PublishReviewedPerson(ctx, curA.ID, preview.ApprovalToken), store.ErrCardDAVReviewStale)
+	})
+
+	t.Run("unpublish conflict keep_local preserves synced note", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		var deleteCollided bool
+		baseHandler := fixture.handler(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				fixture.mu.Lock()
+				shouldCollide := !deleteCollided
+				deleteCollided = true
+				fixture.mu.Unlock()
+				if shouldCollide {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+			}
+			baseHandler(w, r)
+		}))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		pid, err := st.EnsureParticipant("delconflict@example.test", "Del Conflict", "example.test")
+		require.NoError(t, err)
+		person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+		require.NoError(t, err)
+
+		require.NoError(t, service.PublishPerson(ctx, person.ID))
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "NOTE:Synced before conflict\r\nEND:VCARD\r\n", 1)), `"dc-v2"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+
+		// Advance remote ETag before unpublishing so DELETE hits 412 conflict.
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "ORG:Remote Edit\r\nEND:VCARD\r\n", 1)), `"dc-v3"`)
+		_ = service.UnpublishPerson(ctx, person.ID)
+
+		conflicts, err := service.ListConflicts(ctx)
+		require.NoError(t, err)
+		require.Len(t, conflicts, 1)
+		require.NoError(t, service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepLocal))
+
+		preview, err := service.PreviewPublication(ctx, person.ID)
+		require.NoError(t, err)
+		assert.Contains(t, preview.VCard, "NOTE:Synced before conflict")
+	})
+
+	t.Run("vCard 4 card preserves text BDAY and ANNIVERSARY across unpublish and republish", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		v4Card := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:v4-preserve-uid\r\nFN:V4 Example\r\nN:Example;V4;;;\r\nEMAIL:v4@example.test\r\nBDAY;VALUE=text:circa 1980\r\nANNIVERSARY:20200615\r\nEND:VCARD\r\n")
+		fixture, service, _, personID := publishedImportFixture(t, v4Card)
+
+		require.NoError(t, service.UnpublishPerson(ctx, personID))
+		require.NoError(t, service.PublishPerson(ctx, personID))
+		republished := string(fixture.body)
+		assert.Contains(t, republished, "VERSION:4.0\r\n")
+		assert.Contains(t, republished, "circa 1980")
+		assert.Contains(t, republished, "ANNIVERSARY")
+		assert.Contains(t, republished, "20200615")
+	})
+
+	t.Run("archived note does not leak across different address books", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, book1 := newPullService(t, server, false)
+
+		pid, err := st.EnsureParticipant("crossbook@example.test", "Cross Book", "example.test")
+		require.NoError(t, err)
+		person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+		require.NoError(t, err)
+
+		require.NoError(t, service.PublishPerson(ctx, person.ID))
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "NOTE:Personal Only Secret\r\nEND:VCARD\r\n", 1)), `"cb-v2"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, person.ID))
+
+		// Add a second address book (Work) and switch the write target to it.
+		_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE carddav_address_books SET is_write_target = FALSE WHERE id = ?`), book1.ID)
+		require.NoError(t, err)
+		var book2ID int64
+		require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`INSERT INTO carddav_address_books (
+			account_id, canonical_url, display_name, discovery_index,
+			supports_sync_collection, supports_multiget, supported_vcard_versions,
+			can_create, can_update, can_delete, is_write_target, is_subscribed, last_seen_revision
+		) VALUES (?, ?, 'Work', 2, TRUE, TRUE, '["3.0","4.0"]', TRUE, TRUE, TRUE, TRUE, TRUE, 1) RETURNING id`),
+			book1.AccountID, server.URL+"/books/work/").Scan(&book2ID))
+
+		preview, err := service.PreviewPublication(ctx, person.ID)
+		require.NoError(t, err)
+		assert.NotContains(t, preview.VCard, "Personal Only Secret", "Personal book's archived note must not leak to Work book")
+	})
+
+	t.Run("preserves native group labels, avoids group collisions, and enforces v4 BDAY and PROP-ID uniqueness", func(t *testing.T) {
+		t.Parallel()
+		// Direct envelope merge test covering Findings #6 and #7.
+		target, err := vcard.ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:merge-v4\r\nFN:Alex Example\r\nitem1.EMAIL:alex@example.test\r\nEND:VCARD\r\n"))
+		require.NoError(t, err)
+		for _, occ := range target.PropertyTree {
+			if occ.Property.Name == "EMAIL" {
+				target.NativeMappings = []vcard.NativeMapping{{
+					Identity: occ.Identity, Table: "person_contact_points", RowID: 42, Field: "value", Kind: vcard.HandlingNative,
+				}}
+			}
+		}
+
+		cardA, err := vcard.ParseResourceEnvelope([]byte(
+			"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:a\r\nFN:Alex\r\n" +
+				"item1.EMAIL:alex@example.test\r\nitem1.X-ABLabel:WorkEmail\r\n" +
+				"BDAY:19900520\r\nURL;PROP-ID=foo:https://a.example.test\r\nEND:VCARD\r\n"))
+		require.NoError(t, err)
+		for _, occ := range cardA.PropertyTree {
+			if occ.Property.Name == "EMAIL" {
+				cardA.NativeMappings = []vcard.NativeMapping{{
+					Identity: occ.Identity, Table: "person_contact_points", RowID: 42, Field: "value", Kind: vcard.HandlingNative,
+				}}
+			}
+		}
+
+		// Card B has item2 before colliding item1, a different BDAY, and a duplicate PROP-ID=foo.
+		cardB, err := vcard.ParseResourceEnvelope([]byte(
+			"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:b\r\nFN:Alex\r\n" +
+				"item2.ADR:;;789 Pine Rd;Austin;TX;78701;USA\r\nitem2.X-ABLabel:Cabin\r\n" +
+				"item1.URL;PROP-ID=foo:https://b.example.test\r\nitem1.X-ABLabel:Site\r\n" +
+				"BDAY:19920810\r\nEND:VCARD\r\n"))
+		require.NoError(t, err)
+
+		merged, err := appendPreservedUnpublishedProperties(target, []store.VCardResourceEnvelopeRecord{
+			{ID: 1, ResourceEnvelope: cardA},
+			{ID: 2, ResourceEnvelope: cardB},
+		})
+		require.NoError(t, err)
+		rendered, err := merged.PrepareWireRender(vcard.Version40)
+		require.NoError(t, err)
+		body := string(rendered.StoredBody)
+
+		// item1.EMAIL keeps its companion item1.X-ABLabel:WorkEmail.
+		assert.Contains(t, body, "item1.EMAIL:alex@example.test")
+		assert.Contains(t, body, "item1.X-ABLabel:WorkEmail")
+		// Card B's item2 stays item2, while Card B's colliding item1 moves to item3 (NOT item2!).
+		assert.Contains(t, body, "item2.ADR:;;789 Pine Rd")
+		assert.Contains(t, body, "item2.X-ABLabel:Cabin")
+		assert.Contains(t, body, "item3.URL:https://b.example.test")
+		assert.Contains(t, body, "item3.X-ABLabel:Site")
+		// Only one BDAY and at most one PROP-ID=foo on URL.
+		assert.Equal(t, 1, strings.Count(body, "BDAY:"))
+		assert.Equal(t, 1, strings.Count(strings.ToUpper(body), "PROP-ID=FOO"))
+	})
+
+	t.Run("republish collision keep_local preserves native mappings and does not resurrect removed email", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		var collideCreate bool
+		baseHandler := fixture.handler(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPut && r.Header.Get("If-None-Match") == "*" {
+				fixture.mu.Lock()
+				shouldCollide := collideCreate
+				collideCreate = false
+				fixture.mu.Unlock()
+				if shouldCollide {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+			}
+			baseHandler(w, r)
+		}))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		pid, err := st.EnsureParticipant("collision-keep@example.test", "Collision Keep", "example.test")
+		require.NoError(t, err)
+		person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+		require.NoError(t, err)
+		removable, err := st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+			AddressKind: store.ContactAddressEmail, OriginalValue: "remove-me@example.test",
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, service.PublishPerson(ctx, person.ID))
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "NOTE:Archived keep note\r\nEND:VCARD\r\n", 1)), `"ck-v2"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, person.ID))
+
+		// Simulate a colliding remote card at the same href during republish.
+		fixture.mu.Lock()
+		collideCreate = true
+		fixture.href = "/books/personal/" + person.VCardUID + ".vcf"
+		fixture.etag = `"ck-remote-collision"`
+		fixture.body = []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + person.VCardUID + "\r\nFN:Collision Keep\r\nN:Keep;Collision;;;\r\nEND:VCARD\r\n")
+		fixture.mu.Unlock()
+
+		_ = service.PublishPerson(ctx, person.ID)
+		conflicts, err := service.ListConflicts(ctx)
+		require.NoError(t, err)
+		require.Len(t, conflicts, 1)
+		require.NoError(t, service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepLocal))
+		assert.Contains(t, string(fixture.body), "NOTE:Archived keep note")
+		assert.Contains(t, string(fixture.body), "remove-me@example.test")
+
+		// Unpublish again, remove the local email, and republish: the removed
+		// email must NOT resurrect (proving native mappings survived keep_local),
+		// while the archived note stays preserved.
+		require.NoError(t, service.UnpublishPerson(ctx, person.ID))
+		require.NoError(t, st.SupersedePersonContactPointContext(ctx, person.ID, removable.Envelope.ID, nil))
+		require.NoError(t, service.PublishPerson(ctx, person.ID))
+		republished := string(fixture.body)
+		assert.Contains(t, republished, "NOTE:Archived keep note")
+		assert.NotContains(t, republished, "remove-me@example.test")
 	})
 }

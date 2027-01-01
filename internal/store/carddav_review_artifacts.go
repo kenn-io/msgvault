@@ -259,11 +259,22 @@ func (s *Store) loadCardDAVConflictReviewSourceTx(ctx context.Context, tx *logge
 	if err != nil {
 		return nil, err
 	}
+	preservedEnvelopes, err := s.listCardDAVUnpublishedEnvelopesTx(ctx, tx, *resource.PersonID, book.ID)
+	if err != nil {
+		return nil, err
+	}
+	var initialContacts []CardDAVParticipantContact
+	if len(preservedEnvelopes) > 0 && len(snapshot.Profile.Person.ParticipantIDs) > 0 {
+		initialContacts, err = s.initialCardDAVContactsTx(ctx, tx, *resource.PersonID, snapshot.Profile.ContactPoints)
+		if err != nil {
+			return nil, err
+		}
+	}
 	hasImportedNames, err := carddavrecord.HasImportedNameHistory(ctx, tx, book.ID, *resource.PersonID, resource.Href)
 	if err != nil {
 		return nil, err
 	}
-	return &CardDAVPublicationReviewSource{Person: snapshot.Profile.Person, Snapshot: snapshot, Inference: inference, ConnectionGeneration: account.ConnectionGeneration, Book: book, Publication: publication, Resource: resource, Envelope: envelope, Conflict: conflict, HasImportedNameHistory: hasImportedNames}, nil
+	return &CardDAVPublicationReviewSource{InitialContacts: initialContacts, Person: snapshot.Profile.Person, Snapshot: snapshot, Inference: inference, ConnectionGeneration: account.ConnectionGeneration, Book: book, Publication: publication, Resource: resource, Envelope: envelope, PreservedEnvelopes: preservedEnvelopes, Conflict: conflict, HasImportedNameHistory: hasImportedNames}, nil
 }
 
 func CardDAVConflictReviewFence(source *CardDAVPublicationReviewSource, body []byte) (CardDAVReviewArtifactFence, error) {

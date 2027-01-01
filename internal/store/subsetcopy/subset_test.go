@@ -4748,6 +4748,50 @@ func TestCopySubsetReleasesVCardMappingsToOwnersLeftBehind(t *testing.T) {
 	assert.Contains(copied.Residue[1].Property.RawValue, excluded.VCardUID)
 }
 
+func TestCopySubsetExcludesCardDAVUnpublishedEnvelopes(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	srcDB := createTestSourceDB(t, t.TempDir(), 5)
+	source, err := store.Open(srcDB)
+	require.NoError(err)
+	person, _, err := source.CreatePersonFromParticipant(2)
+	require.NoError(err)
+
+	put := func(sourceRef, sourceUID, rawBody string) {
+		envelope, err := vcard.ParseResourceEnvelope([]byte(rawBody))
+		require.NoError(err)
+		envelope.SourceRef = sourceRef
+		envelope.SourceResourceUID = sourceUID
+		envelope.CanonicalPersonUID = person.VCardUID
+		_, err = source.PutVCardResourceEnvelopeContext(
+			ctx, store.VCardResourceEnvelopeInput{PersonID: person.ID, Envelope: envelope},
+		)
+		require.NoError(err)
+	}
+	put("address-book", "source-active", "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Bob Example\r\nEND:VCARD\r\n")
+	put("carddav-unpublished:1", "source-unpublished", "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Bob Example\r\nNOTE:Private archived note\r\nEND:VCARD\r\n")
+	put("carddav-unpublished-consumed:1", "source-consumed", "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Bob Example\r\nNOTE:Private consumed note\r\nEND:VCARD\r\n")
+	require.NoError(source.Close())
+
+	dstDir := filepath.Join(t.TempDir(), "resources-no-attrs")
+	_, err = store.CopySubsetWithOptions(ctx, srcDB, dstDir, 1, subsetcopy.Options{
+		IncludeProfiles: true, IncludeVCardResources: true,
+	})
+	require.NoError(err)
+	subset, err := store.Open(filepath.Join(dstDir, "msgvault.db"))
+	require.NoError(err)
+	t.Cleanup(func() { _ = subset.Close() })
+
+	_, err = subset.GetVCardResourceEnvelopeContext(ctx, "address-book", "source-active")
+	require.NoError(err, "regular address-book envelopes remain copied")
+	_, err = subset.GetVCardResourceEnvelopeContext(ctx, "carddav-unpublished:1", "source-unpublished")
+	require.ErrorIs(err, store.ErrVCardResourceNotFound,
+		"unpublished CardDAV archives must not leak excluded attributes into subsets")
+	_, err = subset.GetVCardResourceEnvelopeContext(ctx, "carddav-unpublished-consumed:1", "source-consumed")
+	require.ErrorIs(err, store.ErrVCardResourceNotFound,
+		"consumed unpublished CardDAV archives must not be copied into subsets")
+}
+
 func TestCopySubsetCopiesRelationshipsFromSourcesWithoutResourceColumn(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

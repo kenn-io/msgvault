@@ -25,21 +25,22 @@ const (
 )
 
 type CardDAVReviewArtifactFence struct {
-	InitialContactsHash  string                    `json:"initial_contacts_hash,omitzero"`
-	Kind                 CardDAVReviewArtifactKind `json:"kind"`
-	PersonID             int64                     `json:"person_id"`
-	BodySHA256           string                    `json:"body_sha256"`
-	PersonFingerprint    string                    `json:"person_fingerprint"`
-	InferenceRevision    int64                     `json:"inference_revision"`
-	ConnectionGeneration int64                     `json:"connection_generation"`
-	AddressBookID        int64                     `json:"address_book_id"`
-	BookSyncRevision     int64                     `json:"book_sync_revision"`
-	Href                 string                    `json:"href"`
-	MappingRevision      *int64                    `json:"mapping_revision"`
-	RemoteETag           *string                   `json:"remote_etag"`
-	MutationRevision     *int64                    `json:"mutation_revision"`
-	ConflictID           *int64                    `json:"conflict_id"`
-	ConflictRevision     *int64                    `json:"conflict_revision"`
+	InitialContactsHash    string                    `json:"initial_contacts_hash,omitzero"`
+	PreservedEnvelopesHash string                    `json:"preserved_envelopes_hash,omitzero"`
+	Kind                   CardDAVReviewArtifactKind `json:"kind"`
+	PersonID               int64                     `json:"person_id"`
+	BodySHA256             string                    `json:"body_sha256"`
+	PersonFingerprint      string                    `json:"person_fingerprint"`
+	InferenceRevision      int64                     `json:"inference_revision"`
+	ConnectionGeneration   int64                     `json:"connection_generation"`
+	AddressBookID          int64                     `json:"address_book_id"`
+	BookSyncRevision       int64                     `json:"book_sync_revision"`
+	Href                   string                    `json:"href"`
+	MappingRevision        *int64                    `json:"mapping_revision"`
+	RemoteETag             *string                   `json:"remote_etag"`
+	MutationRevision       *int64                    `json:"mutation_revision"`
+	ConflictID             *int64                    `json:"conflict_id"`
+	ConflictRevision       *int64                    `json:"conflict_revision"`
 }
 
 type CardDAVPublicationReviewSource struct {
@@ -1182,7 +1183,7 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 	} else if publication != nil {
 		href = publication.Href
 	}
-	source.PreservedEnvelopes, err = s.listCardDAVUnpublishedEnvelopesTx(ctx, tx, personID)
+	source.PreservedEnvelopes, err = s.listCardDAVUnpublishedEnvelopesTx(ctx, tx, personID, source.Book.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1248,6 +1249,30 @@ func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []by
 			return CardDAVReviewArtifactFence{}, fmt.Errorf("encode CardDAV initial contacts: %w", err)
 		}
 		fence.InitialContactsHash = carddavrecord.BodySHA256(contacts)
+	}
+	if len(source.PreservedEnvelopes) != 0 {
+		type preservedIdentity struct {
+			ID                int64  `json:"id"`
+			PersonID          int64  `json:"person_id"`
+			Revision          int64  `json:"revision"`
+			SourceRef         string `json:"source_ref"`
+			SourceResourceUID string `json:"source_resource_uid"`
+		}
+		identities := make([]preservedIdentity, len(source.PreservedEnvelopes))
+		for i, env := range source.PreservedEnvelopes {
+			identities[i] = preservedIdentity{
+				ID:                env.ID,
+				PersonID:          env.PersonID,
+				Revision:          env.Revision,
+				SourceRef:         env.SourceRef,
+				SourceResourceUID: env.SourceResourceUID,
+			}
+		}
+		encoded, err := json.Marshal(identities, json.Deterministic(true), jsontext.AllowInvalidUTF8(true))
+		if err != nil {
+			return CardDAVReviewArtifactFence{}, fmt.Errorf("encode CardDAV preserved envelopes: %w", err)
+		}
+		fence.PreservedEnvelopesHash = carddavrecord.BodySHA256(encoded)
 	}
 	if source.Resource != nil {
 		revision, etag := source.Resource.MappingRevision, source.Resource.RemoteETag

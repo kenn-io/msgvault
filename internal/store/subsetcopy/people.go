@@ -1033,8 +1033,12 @@ func copyVCardResourceEnvelopes(ctx context.Context, tx *sql.Tx) error {
 		return fmt.Errorf("check vCard resource envelope schema: %w", err)
 	}
 	if hasEnvelopes {
+		// CardDAV unpublished envelopes belong to the source archive's CardDAV
+		// address-book lifecycle (which does not cross the subset boundary).
 		if _, err := ByName(ctx, tx, "vcard_resource_envelopes",
-			`person_id IN (SELECT id FROM persons)`); err != nil {
+			`person_id IN (SELECT id FROM persons)
+			 AND source_ref NOT LIKE 'carddav-unpublished:%'
+			 AND source_ref NOT LIKE 'carddav-unpublished-consumed:%'`); err != nil {
 			return fmt.Errorf("copy vCard resource envelopes: %w", err)
 		}
 	}
