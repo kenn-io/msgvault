@@ -443,7 +443,7 @@ func TestImportEditOrdering(t *testing.T) {
 		{`"edited_unixtime":"40"`, "newer", "newer", 1},
 		{`"edited_unixtime":"35"`, "older", "newer", 0},
 		{`"edited_unixtime":"40"`, "equal", "equal", 1},
-		{`"edited":"2021-01-18T00:00:00"`, "unknown", "unknown", 1},
+		{`"edited":"2021-01-18T00:00:00"`, "unknown", "equal", 0},
 	} {
 		writeChatExport(t, opts.RootDir, `{"id":1,"type":"message","date_unixtime":"1",`+tc.edit+`,"text":"`+tc.text+`"}`)
 		summary, err := Import(t.Context(), st, opts)
@@ -1500,35 +1500,48 @@ func TestImportDesktopReactions(t *testing.T) {
 	root := t.TempDir()
 	opts := ImportOptions{RootDir: root, Me: "1"}
 
-	// Message 2 was sent at 1700000200 (2023-11-14T22:16:40Z) and exported in
-	// UTC-6 ("date": "2023-11-14T16:16:40"), with a reaction 1 minute later
-	// ("date": "2023-11-14T16:17:40").
+	// Message 2 was sent before a spring DST transition (2024-03-09T23:00:00
+	// UTC-6, unix 1710046800) with:
+	// - Alice reacting across DST using Telegram Desktop's naive local "date"
+	//   (no offset or date_unixtime -> stored as NULL / zero time rather than
+	//   shifting by 1h using the message's pre-DST offset),
+	// - Bob supplying date_unixtime (exact UTC),
+	// - Carol supplying an offset-qualified RFC3339 date (exact UTC).
 	writeChatExport(t, root,
-		`{"id":1,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Hello"}`,
-		`{"id":2,"type":"message","date":"2023-11-14T16:16:40","date_unixtime":"1700000200","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":2,"recent":[{"from":"Alice","from_id":"user2","date":"2023-11-14T16:17:40"},{"from":"Bob","from_id":"user3","date":"2023-11-14T16:18:00"}]}]}`)
+		`{"id":1,"type":"message","date":"2024-03-09T22:55:00","date_unixtime":"1710046500","from":"Alice","from_id":"user2","text":"Hello"}`,
+		`{"id":2,"type":"message","date":"2024-03-09T23:00:00","date_unixtime":"1710046800","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":3,"recent":[{"from":"Alice","from_id":"user2","date":"2024-03-10T10:00:00"},{"from":"Bob","from_id":"user3","date":"2024-03-10T10:01:00","date_unixtime":"1710082860"},{"from":"Carol","from_id":"user4","date":"2024-03-10T10:02:00-05:00"}]}]}`)
 	s, err := Import(t.Context(), st, opts)
 	require.NoError(err)
 	assert.EqualValues(2, s.MessagesAdded)
-	assert.Equal(2, s.ReactionsAdded)
+	assert.Equal(3, s.ReactionsAdded)
 
 	var msg1ID, msg2ID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:1'`).Scan(&msg1ID))
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:2'`).Scan(&msg2ID))
 	rx, err := st.MessageReactionsBatchContext(t.Context(), []int64{msg2ID})
 	require.NoError(err)
-	require.Len(rx[msg2ID], 2)
-	var gotTimes []time.Time
+	require.Len(rx[msg2ID], 3)
+
+	var unknownCount int
+	var gotKnown []time.Time
 	for _, r := range rx[msg2ID] {
 		assert.Equal("emoji", r.Type)
 		assert.Equal("👍", r.Value)
-		gotTimes = append(gotTimes, r.CreatedAt.UTC())
+		if r.CreatedAt.IsZero() {
+			unknownCount++
+		} else {
+			gotKnown = append(gotKnown, r.CreatedAt.UTC())
+		}
 	}
-	// Reactions 1 minute and 80 seconds after 1700000200 must land at 1700000260
-	// and 1700000280 UTC (not shifted 6 hours earlier), independent of row order.
+	assert.Equal(1, unknownCount, "naive local reaction date must leave created_at unknown")
 	assert.ElementsMatch([]time.Time{
-		time.Unix(1700000260, 0).UTC(),
-		time.Unix(1700000280, 0).UTC(),
-	}, gotTimes)
+		time.Unix(1710082860, 0).UTC(),
+		time.Date(2024, time.March, 10, 15, 2, 0, 0, time.UTC),
+	}, gotKnown)
+
+	var nullCreatedAt int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ? AND created_at IS NULL`), msg2ID).Scan(&nullCreatedAt))
+	assert.Equal(1, nullCreatedAt)
 
 	// Unchanged replay reports zero new reactions.
 	sReplay, err := Import(t.Context(), st, opts)
@@ -1537,8 +1550,8 @@ func TestImportDesktopReactions(t *testing.T) {
 
 	// Re-importing adds newly exported reactions to previously archived message 1 without duplicating message 2's reactions.
 	writeChatExport(t, root,
-		`{"id":1,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Hello","reactions":[{"type":"emoji","emoji":"❤️","count":1,"recent":[{"from":"Owner","from_id":"user1","date":"2023-11-14T16:18:00"}]}]}`,
-		`{"id":2,"type":"message","date":"2023-11-14T16:16:40","date_unixtime":"1700000200","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":2,"recent":[{"from":"Alice","from_id":"user2","date":"2023-11-14T16:17:40"},{"from":"Bob","from_id":"user3","date":"2023-11-14T16:18:00"}]}]}`)
+		`{"id":1,"type":"message","date":"2024-03-09T22:55:00","date_unixtime":"1710046500","from":"Alice","from_id":"user2","text":"Hello","reactions":[{"type":"emoji","emoji":"❤️","count":1,"recent":[{"from":"Owner","from_id":"user1","date":"2024-03-10T10:05:00"}]}]}`,
+		`{"id":2,"type":"message","date":"2024-03-09T23:00:00","date_unixtime":"1710046800","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":3,"recent":[{"from":"Alice","from_id":"user2","date":"2024-03-10T10:00:00"},{"from":"Bob","from_id":"user3","date":"2024-03-10T10:01:00","date_unixtime":"1710082860"},{"from":"Carol","from_id":"user4","date":"2024-03-10T10:02:00-05:00"}]}]}`)
 	sAdded, err := Import(t.Context(), st, opts)
 	require.NoError(err)
 	assert.Equal(1, sAdded.ReactionsAdded)
@@ -1546,7 +1559,8 @@ func TestImportDesktopReactions(t *testing.T) {
 	require.NoError(err)
 	require.Len(rx[msg1ID], 1)
 	assert.Equal("❤️", rx[msg1ID][0].Value)
-	assert.Len(rx[msg2ID], 2)
+	assert.True(rx[msg1ID][0].CreatedAt.IsZero())
+	assert.Len(rx[msg2ID], 3)
 }
 
 func TestImportChecklistsInvoicesAndGiveaways(t *testing.T) {
@@ -1692,27 +1706,80 @@ func TestImportLocalEditMediaRevisionRules(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, s.AttachmentsStored)
 
-	// Case 2: Local-only edit without edited_unixtime cannot fill a timestamped edit's missing slot.
+	// Case 2: Local-only edit without edited_unixtime cannot overwrite text,
+	// fill a missing slot, or introduce an obsolete new slot on a timestamped
+	// edit — and a subsequent newer edit can still attach the real file.
 	writeChatExport(t, root,
-		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:20:00","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","file":"files/newer.txt","file_name":"newer.txt","text":"Newer"}`)
+		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:20:00","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","file":"files/newer.txt","file_name":"newer.txt","text":"Newer"}`,
+		`{"id":33,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:20:00","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","text":"Newer text only"}`)
 	s, err = Import(t.Context(), st, opts)
 	require.NoError(err)
 	require.Equal(1, s.AttachmentsMissing)
 
 	require.NoError(os.MkdirAll(filepath.Join(root, "files"), 0700))
 	require.NoError(os.WriteFile(filepath.Join(root, "files", "older.txt"), []byte("stale older bytes"), 0600))
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "obsolete.txt"), []byte("obsolete attachment"), 0600))
 	writeChatExport(t, root,
-		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:17:00","from":"Alice","from_id":"user2","file":"files/older.txt","file_name":"older.txt","text":"Older"}`)
+		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:17:00","from":"Alice","from_id":"user2","file":"files/older.txt","file_name":"older.txt","text":"Older"}`,
+		`{"id":33,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:17:00","from":"Alice","from_id":"user2","file":"files/obsolete.txt","file_name":"obsolete.txt","text":"Older with obsolete file"}`)
 	s, err = Import(t.Context(), st, opts)
 	require.NoError(err)
+	assert.Zero(s.MessagesUpdated)
 	assert.Zero(s.AttachmentsStored)
 
-	var msg31ID int64
+	var msg31ID, msg33ID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:31'`).Scan(&msg31ID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:33'`).Scan(&msg33ID))
+	body31, err := st.GetMessageBodyText(t.Context(), msg31ID)
+	require.NoError(err)
+	assert.Equal("Newer", body31)
 	atts, err := st.MessageMIMEAttachmentsContext(t.Context(), msg31ID)
 	require.NoError(err)
 	require.Len(atts, 1)
 	assert.Empty(atts[0].ContentHash)
+
+	body33, err := st.GetMessageBodyText(t.Context(), msg33ID)
+	require.NoError(err)
+	assert.Equal("Newer text only", body33)
+	atts33, err := st.MessageMIMEAttachmentsContext(t.Context(), msg33ID)
+	require.NoError(err)
+	assert.Empty(atts33, "unverified local-only edit must not introduce an obsolete attachment slot")
+
+	// A subsequent newer edit with edited_unixtime can attach the real file.
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "correct.txt"), []byte("correct attachment"), 0600))
+	writeChatExport(t, root,
+		`{"id":33,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:25:00","edited_unixtime":"1700000500","from":"Alice","from_id":"user2","file":"files/correct.txt","file_name":"correct.txt","text":"Newest with correct file"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, s.MessagesUpdated)
+	assert.Equal(1, s.AttachmentsStored)
+	atts33, err = st.MessageMIMEAttachmentsContext(t.Context(), msg33ID)
+	require.NoError(err)
+	require.Len(atts33, 1)
+	got33, err := os.ReadFile(filepath.Join(attDir, atts33[0].StoragePath))
+	require.NoError(err)
+	assert.Equal("correct attachment", string(got33))
+
+	// Case 3: Different local-only edit without edited_unixtime cannot replace
+	// another local-only edit's text or introduce an attachment.
+	writeChatExport(t, root,
+		`{"id":34,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:20:00","from":"Alice","from_id":"user2","text":"Archived local edit"}`)
+	_, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	writeChatExport(t, root,
+		`{"id":34,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:18:00","from":"Alice","from_id":"user2","file":"files/obsolete.txt","file_name":"obsolete.txt","text":"Unverified local edit"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.MessagesUpdated)
+	assert.Zero(s.AttachmentsStored)
+	var msg34ID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:34'`).Scan(&msg34ID))
+	body34, err := st.GetMessageBodyText(t.Context(), msg34ID)
+	require.NoError(err)
+	assert.Equal("Archived local edit", body34)
+	atts34, err := st.MessageMIMEAttachmentsContext(t.Context(), msg34ID)
+	require.NoError(err)
+	assert.Empty(atts34)
 
 	// Unedited text replay with reactions over an archived edit stays ignored consistently.
 	writeChatExport(t, root,

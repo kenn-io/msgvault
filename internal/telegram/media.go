@@ -26,9 +26,9 @@ func isMediaWarning(value string) bool {
 }
 
 // mediaWrites prepares fixed slots before the message transaction. Existing
-// slots with bytes are left intact, newly introduced media slots on current
-// edits are accepted, and conflicting slots from an unversioned/obsolete export
-// are skipped so a corrected export can fill them later.
+// slots with bytes are left intact, newly introduced media slots on verified
+// edits are accepted, and unedited exports only fill slots already declared for
+// the archived message.
 func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Message, priorRaw []byte, opts ImportOptions, summary *ImportSummary) ([]store.AttachmentWrite, error) {
 	if m.Photo == "" && m.File == "" && m.Thumbnail == "" && m.ContactVCard == "" {
 		if m.PendingMedia != nil && messageID == 0 {
@@ -52,10 +52,6 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 			hasPrior = true
 		}
 	}
-	isNewerEdit := m.newerThan(priorRaw)
-	incomingET := editTime(m.EditedUnixtime)
-	priorET := editTime(prior.EditedUnixtime)
-	sameLocalEdit := m.Edited != "" && m.Edited == prior.Edited && (incomingET == 0 || priorET == 0 || incomingET == priorET)
 	var writes []store.AttachmentWrite
 	for _, slot := range []struct{ key, path string }{{"photo", m.Photo}, {"file", m.File}, {"thumbnail", m.Thumbnail}, {"contact_vcard", m.ContactVCard}} {
 		if slot.path == "" {
@@ -71,24 +67,10 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 			}
 			if !hasSlot {
 				// Only introduce a new slot on an existing message when it
-				// belongs to a current edit (or was already declared in the
+				// belongs to a verified edit (or was already declared in the
 				// saved raw payload of this revision).
 				if !m.edited() && (!hasPrior || prior.slotPath(slot.key) != slot.path) {
 					continue
-				}
-			} else if hasPrior && m.edited() && prior.edited() {
-				// Never let an uncomparable local-only edit fill a timestamped
-				// edit's missing slot, and across different uncomparable edits
-				// do not fill a missing slot with a differently named file.
-				if priorET > 0 && incomingET == 0 && !sameLocalEdit {
-					continue
-				}
-				if !isNewerEdit && !sameLocalEdit && (incomingET == 0 || priorET == 0) {
-					priorPath := prior.slotPath(slot.key)
-					if priorPath != "" && filepath.IsLocal(priorPath) && !isMediaWarning(priorPath) && !isMediaWarning(slot.path) &&
-						filepath.Base(priorPath) != filepath.Base(slot.path) {
-						continue
-					}
 				}
 			}
 		}

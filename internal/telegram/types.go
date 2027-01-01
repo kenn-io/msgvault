@@ -181,10 +181,10 @@ func (p priorMessageMeta) slotPath(slot string) string {
 	}
 }
 
-// olderThan reports whether m is strictly older than the archived raw JSON:
-// an unedited message is older than an archived edit, and a smaller positive
-// edited_unixtime is older than a larger archived edited_unixtime.
-func (m *Message) olderThan(raw []byte) bool {
+// rejectedBy reports whether m must be skipped because the archived raw JSON
+// is strictly newer or because edit ordering between m and an archived edit
+// cannot be verified.
+func (m *Message) rejectedBy(raw []byte) bool {
 	if len(raw) == 0 || bytes.Equal(raw, m.RawPayload) {
 		return false
 	}
@@ -192,28 +192,21 @@ func (m *Message) olderThan(raw []byte) bool {
 	if err := json.Unmarshal(raw, &prior); err != nil {
 		return false
 	}
-	if prior.edited() && !m.edited() {
-		return true
-	}
-	incoming := editTime(m.EditedUnixtime)
-	return incoming > 0 && editTime(prior.EditedUnixtime) > incoming
-}
-
-// newerThan reports whether m is strictly newer than the archived raw JSON.
-func (m *Message) newerThan(raw []byte) bool {
-	if len(raw) == 0 || bytes.Equal(raw, m.RawPayload) || !m.edited() {
-		return false
-	}
-	var prior priorMessageMeta
-	if err := json.Unmarshal(raw, &prior); err != nil {
-		return false
-	}
 	if !prior.edited() {
+		return false
+	}
+	if !m.edited() {
 		return true
 	}
 	incoming := editTime(m.EditedUnixtime)
 	priorTime := editTime(prior.EditedUnixtime)
-	return incoming > 0 && priorTime > 0 && incoming > priorTime
+	if incoming > 0 && priorTime > 0 {
+		return incoming < priorTime
+	}
+	if priorTime > 0 && incoming == 0 {
+		return true
+	}
+	return m.Edited == "" || m.Edited != prior.Edited
 }
 
 func (m *Message) hasMedia() bool {

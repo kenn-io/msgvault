@@ -243,13 +243,14 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 			return lastFlushedID, errLimitReached
 		}
 		key := fmt.Sprintf("%s:%d", peer, m.ID)
-		// A superseded revision (or an unedited export replayed over an
-		// archived edit) must not overwrite text or fill a missing media slot.
+		// A superseded or unverified revision (including an unedited export or
+		// a local-only edit without comparable edited_unixtime) must not
+		// overwrite text, reactions, or media slots.
 		if edit := edits[m.ID]; edit != nil && edit != m {
 			summary.MessagesSkipped++
 			continue
 		}
-		if m.RawFormat == exportRawFormat && m.olderThan(stored[key].Raw) {
+		if m.RawFormat == exportRawFormat && m.rejectedBy(stored[key].Raw) {
 			summary.MessagesSkipped++
 			continue
 		}
@@ -478,28 +479,19 @@ func resolveMessageReactions(resolve func(string, string) (int64, error), m *Mes
 				ParticipantID: pid,
 				Type:          reactionType,
 				Value:         value,
-				CreatedAt:     parseReactionTime(rec, m),
+				CreatedAt:     parseReactionTime(rec),
 			})
 		}
 	}
 	return refs, nil
 }
 
-// exportLocalOffset infers Telegram Desktop's local timezone offset from the
-// message's own local "date" string and UTC "date_unixtime" so local reaction
-// timestamps are converted back to UTC instead of shifting by the export zone.
-func exportLocalOffset(m *Message) time.Duration {
-	if m.Date == "" || m.SentAt.IsZero() {
-		return 0
-	}
-	localAsUTC, err := time.ParseInLocation("2006-01-02T15:04:05", m.Date, time.UTC)
-	if err != nil {
-		return 0
-	}
-	return localAsUTC.Sub(m.SentAt)
-}
-
-func parseReactionTime(rec ExportReactionRecent, m *Message) time.Time {
+// parseReactionTime returns a reaction's exact UTC timestamp when the export
+// supplies date_unixtime or an offset-qualified RFC3339 date. Telegram Desktop
+// exports reaction "date" as naive local wall time without an IANA timezone or
+// Unix time, so leaving naive times unknown avoids ±1h DST shifts and prevents
+// fabricating reaction timestamps from the parent message's send time.
+func parseReactionTime(rec ExportReactionRecent) time.Time {
 	if unix, err := strconv.ParseInt(rec.DateUnixtime, 10, 64); err == nil && unix > 0 {
 		return time.Unix(unix, 0).UTC()
 	}
@@ -507,11 +499,8 @@ func parseReactionTime(rec ExportReactionRecent, m *Message) time.Time {
 		if t, err := time.Parse(time.RFC3339, rec.Date); err == nil {
 			return t.UTC()
 		}
-		if localAsUTC, err := time.ParseInLocation("2006-01-02T15:04:05", rec.Date, time.UTC); err == nil {
-			return localAsUTC.Add(-exportLocalOffset(m)).UTC()
-		}
 	}
-	return m.SentAt
+	return time.Time{}
 }
 
 // Keep even empty conversations, and load raw payloads only for already-archived
