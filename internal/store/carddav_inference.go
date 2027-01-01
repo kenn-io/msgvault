@@ -772,6 +772,10 @@ func (s *Store) backfillCardDAVInferenceExportStateV3(ctx context.Context) error
 
 func (s *Store) backfillCardDAVInferenceExportStateV4(ctx context.Context) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		inferred, existing, err := s.loadAllDetailRowInferenceStateTx(ctx, tx)
+		if err != nil {
+			return err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT id FROM persons ORDER BY id`)
 		if err != nil {
 			return fmt.Errorf("list people for CardDAV detail inference backfill: %w", err)
@@ -784,7 +788,7 @@ func (s *Store) backfillCardDAVInferenceExportStateV4(ctx context.Context) error
 			return err
 		}
 		for _, personID := range ids {
-			if err := s.backfillPersonCardDAVInferenceV4Tx(ctx, tx, personID); err != nil {
+			if err := s.backfillPersonCardDAVInferenceV4Tx(ctx, tx, personID, inferred, existing); err != nil {
 				return err
 			}
 		}
@@ -792,7 +796,72 @@ func (s *Store) backfillCardDAVInferenceExportStateV4(ctx context.Context) error
 	})
 }
 
-func (s *Store) backfillPersonCardDAVInferenceV4Tx(ctx context.Context, tx *loggedTx, personID int64) error {
+func (s *Store) loadAllDetailRowInferenceStateTx(
+	ctx context.Context, tx *loggedTx,
+) (inferred, existing map[string]map[int64]bool, err error) {
+	inferred = make(map[string]map[int64]bool, 3)
+	existing = make(map[string]map[int64]bool, 3)
+	for _, table := range []string{"person_dates", "person_categories", "person_media"} {
+		inferred[table] = make(map[int64]bool)
+		existing[table] = make(map[int64]bool)
+		rows, queryErr := tx.QueryContext(ctx, `SELECT id, source FROM `+table)
+		if queryErr != nil {
+			return nil, nil, fmt.Errorf("load %s inference state for CardDAV backfill: %w", table, queryErr)
+		}
+		for rows.Next() {
+			var id int64
+			var source Provenance
+			if scanErr := rows.Scan(&id, &source); scanErr != nil {
+				_ = rows.Close()
+				return nil, nil, fmt.Errorf("scan %s inference state for CardDAV backfill: %w", table, scanErr)
+			}
+			existing[table][id] = true
+			if provenanceIsInferred(source) {
+				inferred[table][id] = true
+			}
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return nil, nil, rowsErr
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return nil, nil, closeErr
+		}
+	}
+	return inferred, existing, nil
+}
+
+func detailMappingNeedsReview(
+	mapping vcard.NativeMapping, inferred, existing map[string]map[int64]bool,
+) bool {
+	if _, isDetail := existing[mapping.Table]; !isDetail {
+		return false
+	}
+	return inferred[mapping.Table][mapping.RowID] || !existing[mapping.Table][mapping.RowID]
+}
+
+func envelopeMetadataHasInferredDetail(
+	raw []byte, inferred, existing map[string]map[int64]bool,
+) (bool, error) {
+	if len(raw) == 0 {
+		return false, nil
+	}
+	envelope, err := vcard.UnmarshalResourceMetadata(raw)
+	if err != nil {
+		return false, err
+	}
+	for _, mapping := range envelope.NativeMappings {
+		if detailMappingNeedsReview(mapping, inferred, existing) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Store) backfillPersonCardDAVInferenceV4Tx(
+	ctx context.Context, tx *loggedTx, personID int64,
+	inferred, existing map[string]map[int64]bool,
+) error {
 	var current, history personInferenceExportProjection
 	if err := s.loadPersonInferenceExportDetailsTx(ctx, tx, personID, true, &current); err != nil {
 		return err
@@ -801,48 +870,207 @@ func (s *Store) backfillPersonCardDAVInferenceV4Tx(ctx context.Context, tx *logg
 	if err := s.loadPersonInferenceExportDetailsTx(ctx, tx, personID, false, &history); err != nil {
 		return err
 	}
-	if inferenceExportProjectionHasInferred(history) {
-		inferredRows := inferredDetailRows(history)
-		if !needsReview {
-			var err error
-			needsReview, err = s.contactInferenceMappingsMatchTx(ctx, tx, personID, inferredRows, `(
-				EXISTS(SELECT 1 FROM carddav_publications p
-					WHERE p.person_id=e.person_id AND p.desired=TRUE
-					  AND e.source_ref='carddav:' || CAST(p.address_book_id AS TEXT)
-					  AND e.source_resource_uid=p.href)
-				OR EXISTS(SELECT 1 FROM carddav_resources r
-					WHERE r.person_id=e.person_id AND r.mapping_status='mapped' AND r.governance='local'
-					  AND e.source_ref='carddav:' || CAST(r.address_book_id AS TEXT)
-					  AND e.source_resource_uid=r.href)
-			)`, true)
-			if err != nil {
-				return err
-			}
-		}
-		result, err := tx.ExecContext(ctx, `UPDATE carddav_publications
-            SET approved_body_sha256=NULL, approved_inference_revision=NULL, approved_mutation_revision=NULL
-            WHERE person_id=? AND pending_operation=?`, personID, carddavrecord.MutationCreate)
-		if err != nil {
-			return fmt.Errorf("invalidate legacy CardDAV create approval: %w", err)
-		}
-		pending, err := result.RowsAffected()
+	hasHistory := inferenceExportProjectionHasInferred(history)
+
+	if !needsReview {
+		var err error
+		needsReview, err = s.personPublishedEnvelopesNeedDetailReviewTx(ctx, tx, personID, inferred, existing)
 		if err != nil {
 			return err
 		}
-		conflict, err := s.invalidateLegacyCardDAVConflictCreatesTx(ctx, tx, personID)
-		if err != nil {
-			return err
-		}
-		updateIntent, err := s.personHasPendingUpdateInferenceRowsTx(ctx, tx, personID, inferredRows)
-		if err != nil {
-			return err
-		}
-		needsReview = needsReview || pending > 0 || conflict || updateIntent
 	}
-	if needsReview {
+	pendingCreate, err := s.invalidateLegacyCardDAVPendingCreateV4Tx(ctx, tx, personID, hasHistory, inferred, existing)
+	if err != nil {
+		return err
+	}
+	conflictCreate, err := s.invalidateLegacyCardDAVConflictCreatesV4Tx(ctx, tx, personID, hasHistory, inferred, existing)
+	if err != nil {
+		return err
+	}
+	updateIntent, err := s.personHasPendingUpdateDetailInferenceTx(ctx, tx, personID, inferred, existing)
+	if err != nil {
+		return err
+	}
+	if needsReview || pendingCreate || conflictCreate || updateIntent {
 		return s.advancePersonInferenceExportRevisionTx(ctx, tx, personID)
 	}
 	return nil
+}
+
+func (s *Store) personPublishedEnvelopesNeedDetailReviewTx(
+	ctx context.Context, tx *loggedTx, personID int64,
+	inferred, existing map[string]map[int64]bool,
+) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT e.source_resource_uid, e.resource_metadata
+		FROM vcard_resource_envelopes e
+		WHERE e.person_id = ? AND (
+			EXISTS(SELECT 1 FROM carddav_publications p
+				WHERE p.person_id = e.person_id AND p.desired = TRUE
+				  AND e.source_ref = 'carddav:' || CAST(p.address_book_id AS TEXT)
+				  AND e.source_resource_uid = p.href)
+			OR EXISTS(SELECT 1 FROM carddav_resources r
+				WHERE r.person_id = e.person_id AND r.mapping_status = 'mapped' AND r.governance = 'local'
+				  AND e.source_ref = 'carddav:' || CAST(r.address_book_id AS TEXT)
+				  AND e.source_resource_uid = r.href)
+		)`, personID)
+	if err != nil {
+		return false, fmt.Errorf("load published CardDAV detail mappings: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	matched := false
+	for rows.Next() {
+		var href string
+		var raw sql.NullString
+		if err := rows.Scan(&href, &raw); err != nil {
+			return false, err
+		}
+		if !raw.Valid {
+			continue
+		}
+		ok, err := envelopeMetadataHasInferredDetail([]byte(raw.String), inferred, existing)
+		if err != nil {
+			return false, fmt.Errorf("decode detail inference metadata for %s: %w", href, err)
+		}
+		if ok {
+			matched = true
+		}
+	}
+	return matched, rows.Err()
+}
+
+func (s *Store) invalidateLegacyCardDAVPendingCreateV4Tx(
+	ctx context.Context, tx *loggedTx, personID int64, hasHistory bool,
+	inferred, existing map[string]map[int64]bool,
+) (bool, error) {
+	var metadata []byte
+	err := tx.QueryRowContext(ctx, `SELECT outgoing_envelope_metadata FROM carddav_publications
+		WHERE person_id = ? AND pending_operation = ?`, personID, carddavrecord.MutationCreate).Scan(&metadata)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load pending CardDAV create ownership: %w", err)
+	}
+	invalidate := hasHistory
+	if !invalidate {
+		invalidate, err = envelopeMetadataHasInferredDetail(metadata, inferred, existing)
+		if err != nil {
+			return false, fmt.Errorf("decode pending CardDAV create ownership: %w", err)
+		}
+	}
+	if !invalidate {
+		return false, nil
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE carddav_publications
+		SET approved_body_sha256=NULL, approved_inference_revision=NULL, approved_mutation_revision=NULL
+		WHERE person_id=? AND pending_operation=?`, personID, carddavrecord.MutationCreate)
+	if err != nil {
+		return false, fmt.Errorf("invalidate legacy CardDAV create approval: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	return affected > 0, err
+}
+
+func (s *Store) invalidateLegacyCardDAVConflictCreatesV4Tx(
+	ctx context.Context, tx *loggedTx, personID int64, hasHistory bool,
+	inferred, existing map[string]map[int64]bool,
+) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT c.id, c.local_mutation_intent FROM carddav_conflicts c
+		WHERE c.status=? AND c.local_mutation_intent IS NOT NULL
+		  AND EXISTS(SELECT 1 FROM carddav_resources r WHERE r.address_book_id=c.address_book_id
+			AND r.href=c.href AND r.person_id=?)`, carddavrecord.ConflictUnresolved, personID)
+	if err != nil {
+		return false, fmt.Errorf("load legacy CardDAV conflict creates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	intents := make(map[int64]carddavrecord.ConflictIntentV1)
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return false, err
+		}
+		var intent carddavrecord.ConflictIntentV1
+		if err := json.Unmarshal(raw, &intent); err != nil {
+			return false, fmt.Errorf("decode legacy CardDAV conflict create: %w", err)
+		}
+		if intent.Operation != carddavrecord.MutationCreate {
+			continue
+		}
+		invalidate := hasHistory
+		if !invalidate {
+			invalidate, err = envelopeMetadataHasInferredDetail(intent.EnvelopeMetadata, inferred, existing)
+			if err != nil {
+				return false, fmt.Errorf("decode legacy CardDAV conflict create ownership: %w", err)
+			}
+		}
+		if invalidate {
+			intents[id] = intent
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	for id, intent := range intents {
+		intent.AuthorizationGeneration = 0
+		encoded, err := json.Marshal(intent, json.Deterministic(true))
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE carddav_conflicts SET local_mutation_intent=?,
+			approved_local_body_sha256=NULL, approved_local_inference_revision=NULL, approved_conflict_revision=NULL
+			WHERE id=?`, encoded, id); err != nil {
+			return false, fmt.Errorf("invalidate legacy CardDAV conflict create approval: %w", err)
+		}
+	}
+	return len(intents) > 0, nil
+}
+
+func (s *Store) personHasPendingUpdateDetailInferenceTx(
+	ctx context.Context, tx *loggedTx, personID int64,
+	inferred, existing map[string]map[int64]bool,
+) (bool, error) {
+	var pendingMetadata []byte
+	err := tx.QueryRowContext(ctx, `SELECT outgoing_envelope_metadata FROM carddav_publications
+		WHERE person_id=? AND pending_operation=?`, personID, carddavrecord.MutationUpdate).Scan(&pendingMetadata)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("load pending CardDAV update ownership: %w", err)
+	}
+	if matched, err := envelopeMetadataHasInferredDetail(pendingMetadata, inferred, existing); err != nil {
+		return false, fmt.Errorf("decode pending CardDAV update ownership: %w", err)
+	} else if matched {
+		return true, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT c.local_mutation_intent FROM carddav_conflicts c
+		WHERE c.status=? AND c.local_mutation_intent IS NOT NULL
+		  AND EXISTS(SELECT 1 FROM carddav_resources r WHERE r.address_book_id=c.address_book_id
+			AND r.href=c.href AND r.person_id=?)`, carddavrecord.ConflictUnresolved, personID)
+	if err != nil {
+		return false, fmt.Errorf("load legacy CardDAV conflict update intents: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return false, err
+		}
+		var intent carddavrecord.ConflictIntentV1
+		if err := json.Unmarshal(raw, &intent); err != nil {
+			return false, fmt.Errorf("decode legacy CardDAV conflict update intent: %w", err)
+		}
+		if intent.Operation != carddavrecord.MutationUpdate || intent.PersonID != personID {
+			continue
+		}
+		if matched, err := envelopeMetadataHasInferredDetail(intent.EnvelopeMetadata, inferred, existing); err != nil {
+			return false, fmt.Errorf("decode legacy CardDAV conflict update ownership: %w", err)
+		} else if matched {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) backfillCardDAVInferenceExportStateVersion(ctx context.Context, contactsOnly bool) error {
@@ -1007,23 +1235,6 @@ func inferredContactRows(projection personInferenceExportProjection) map[string]
 	for table, components := range map[string][]personInferenceExportComponent{
 		personNamesTableName: projection.Names, personmerge.PersonContactPointsTableName: projection.ContactPoints,
 		personAddressesTableName: projection.Addresses,
-	} {
-		byTable[table] = make(map[int64]bool)
-		for _, component := range components {
-			if component.Inferred {
-				byTable[table][component.RowID] = true
-			}
-		}
-	}
-	return byTable
-}
-
-func inferredDetailRows(projection personInferenceExportProjection) map[string]map[int64]bool {
-	byTable := map[string]map[int64]bool{}
-	for table, components := range map[string][]personInferenceExportComponent{
-		"person_dates":      projection.Dates,
-		"person_categories": projection.Categories,
-		"person_media":      projection.Media,
 	} {
 		byTable[table] = make(map[int64]bool)
 		for _, component := range components {
@@ -1292,7 +1503,35 @@ func (s *Store) clearCardDAVInferenceApprovalsForBooksTx(
 		SET approved_revision = 0, approved_connection_generation = NULL,
 		approved_address_book_id = NULL
 		WHERE approved_address_book_id IN (`+placeholders+`)`, args...); err != nil {
-		return fmt.Errorf("clear CardDAV inference approvals for removed books: %w", err)
+		return fmt.Errorf("clear CardDAV inference approvals for books: %w", err)
+	}
+	conflictArgs := append([]any{carddavrecord.ConflictUnresolved}, args...)
+	if _, err := tx.ExecContext(ctx, `UPDATE carddav_conflicts
+		SET approved_local_body_sha256 = NULL, approved_local_inference_revision = NULL,
+		approved_conflict_revision = NULL
+		WHERE status = ? AND address_book_id IN (`+placeholders+`)`, conflictArgs...); err != nil {
+		return fmt.Errorf("clear CardDAV conflict inference approvals for books: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) clearCardDAVInferenceApprovalForPersonBookTx(
+	ctx context.Context, tx *loggedTx, personID, bookID int64, href string,
+) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE person_carddav_inference_state
+		SET approved_revision = 0, approved_connection_generation = NULL,
+		approved_address_book_id = NULL
+		WHERE person_id = ? AND approved_address_book_id = ?`, personID, bookID); err != nil {
+		return fmt.Errorf("clear person CardDAV inference approval: %w", err)
+	}
+	if href != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE carddav_conflicts
+			SET approved_local_body_sha256 = NULL, approved_local_inference_revision = NULL,
+			approved_conflict_revision = NULL
+			WHERE status = ? AND address_book_id = ? AND href = ?`,
+			carddavrecord.ConflictUnresolved, bookID, href); err != nil {
+			return fmt.Errorf("clear person CardDAV conflict inference approval: %w", err)
+		}
 	}
 	return nil
 }

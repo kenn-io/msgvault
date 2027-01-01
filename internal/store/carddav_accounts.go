@@ -252,6 +252,9 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 				aliasURL = matched.DiscoveryAliasURL
 			}
 			canonicalURLChanged := canonicalURL != matched.CanonicalURL
+			publicationVersionChanged := matched.PublicationVersion("") != (carddavrecord.AddressBook{
+				SupportedVCardVersions: discovered.SupportedVCardVersions,
+			}).PublicationVersion("")
 			if _, err := tx.ExecContext(ctx, s.Rebind(`
 				UPDATE carddav_address_books SET
 					canonical_url = ?, discovery_alias_url = NULLIF(?, ''),
@@ -270,6 +273,11 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 				account.DiscoveryRevision, matched.ID,
 			); err != nil {
 				return nil, nil, fmt.Errorf("update discovered CardDAV address book: %w", err)
+			}
+			if publicationVersionChanged {
+				if err := s.clearCardDAVInferenceApprovalsForBooksTx(ctx, logged, matched.ID); err != nil {
+					return nil, nil, err
+				}
 			}
 			if err := insertCardDAVBookURLIdentities(ctx, tx, s.Rebind,
 				account.ID, matched.ID, canonicalURL, aliasURL); err != nil {

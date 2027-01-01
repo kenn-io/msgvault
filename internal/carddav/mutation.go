@@ -587,10 +587,15 @@ func (s *Service) recoverCreate(ctx context.Context, pending *carddavrecord.Publ
 			return errors.Join(err, s.store.RollbackCardDAVConflictLocalIntentContext(ctx, *pending))
 		}
 		if errors.Is(err, store.ErrCardDAVReviewStale) {
-			// Release the withdrawn bytes after canonical absence. Keep the
-			// desired publication so the next reconcile can render it afresh.
+			// Release the withdrawn or unapproved conflict-create bytes after
+			// canonical absence. Keep the desired publication (and restore any
+			// conflict mapping revision) so the next reconcile or conflict
+			// review can render it afresh.
 			if rollbackErr := s.store.RollbackCardDAVPublicationThrottleContext(ctx, pending, time.Time{}); rollbackErr != nil {
 				return rollbackErr
+			}
+			if pending.ResolutionConflictID != 0 {
+				return store.ErrCardDAVInferenceReviewRequired
 			}
 			return errWithdrawnCreate
 		}

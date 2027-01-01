@@ -1524,3 +1524,143 @@ func TestInferenceReviewTracksOrganizationFallback(t *testing.T) {
 	require.ErrorIs(service.PublishPerson(t.Context(), personID), store.ErrCardDAVInferenceReviewRequired)
 	assert.Equal(1, fixture.puts)
 }
+
+func TestInferenceReviewInvalidatesV3ApprovalWhenBookRediscoveredAsV4(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	fixture := &mutationFixture{exactGet: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+
+	service, st, book := newPullService(t, server, false)
+	discovery := store.CardDAVDiscoveryInput{
+		BaseURL: server.URL, Username: "alice",
+		PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/",
+		Books: []store.CardDAVDiscoveredBook{{
+			CanonicalURL:           book.CanonicalURL,
+			SupportedVCardVersions: []string{"3.0"},
+			CanCreate:              new(true), CanUpdate: new(true), CanDelete: new(true),
+		}},
+	}
+	_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), discovery)
+	require.NoError(err)
+
+	partID, err := st.EnsureParticipantContext(t.Context(), "v3-to-v4@example.test", "V3 To V4", "example.test")
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipantContext(t.Context(), partID)
+	require.NoError(err)
+	_, err = st.AddPersonDateContext(t.Context(), person.ID, store.PersonDateInput{
+		DateKind:      store.PersonDateAnniversary,
+		Date:          store.PartialDate{Year: new(2020), Month: new(6), Day: new(15)},
+		OriginalValue: "2020-06-15",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceExtraction},
+	})
+	require.NoError(err)
+
+	// Preview on a vCard 3.0 book omits the v4-only ANNIVERSARY property.
+	preview, err := service.PreviewPublication(t.Context(), person.ID)
+	require.NoError(err)
+	require.True(preview.ReviewRequired)
+	require.Contains(preview.VCard, "VERSION:3.0\r\n")
+	require.NotContains(preview.VCard, "ANNIVERSARY")
+
+	// Publish with the v3 approval fails definitively (HTTP 400) so nothing is uploaded,
+	// while the person's inference approval for that book remains recorded.
+	fixture.mu.Lock()
+	fixture.putStatus = http.StatusBadRequest
+	fixture.mu.Unlock()
+	require.Error(service.PublishReviewedPerson(t.Context(), person.ID, preview.ApprovalToken))
+
+	// Rediscover the same address book as vCard 4.0 only.
+	discovery.Books[0].SupportedVCardVersions = []string{"4.0"}
+	_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), discovery)
+	require.NoError(err)
+	fixture.mu.Lock()
+	fixture.putStatus = 0
+	fixture.puts = 0
+	fixture.mu.Unlock()
+
+	// Plain publish must not silently export the unseen v4 ANNIVERSARY.
+	require.ErrorIs(service.PublishPerson(t.Context(), person.ID), store.ErrCardDAVInferenceReviewRequired)
+	fixture.mu.Lock()
+	assert.Zero(fixture.puts)
+	fixture.mu.Unlock()
+
+	// Fresh preview shows ANNIVERSARY in vCard 4.0 and reviewed publish succeeds.
+	v4Preview, err := service.PreviewPublication(t.Context(), person.ID)
+	require.NoError(err)
+	assert.True(v4Preview.ReviewRequired)
+	assert.Contains(v4Preview.VCard, "VERSION:4.0\r\n")
+	assert.Contains(v4Preview.VCard, "ANNIVERSARY:20200615\r\n")
+	require.NoError(service.PublishReviewedPerson(t.Context(), person.ID, v4Preview.ApprovalToken))
+	fixture.mu.Lock()
+	assert.Equal(1, fixture.puts)
+	assert.Contains(string(fixture.body), "ANNIVERSARY:20200615\r\n")
+	fixture.mu.Unlock()
+}
+
+func TestKeepLocalCreateRecoveredAfterApprovalClearedAllowsFreshConflictReview(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	fixture := &mutationFixture{exactGet: true}
+	service, st, personID, _ := seededMutationService(t, fixture)
+
+	// Publish initially, then create a remote-tombstone conflict by updating
+	// locally while the remote card disappears.
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	person, err := st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, new("Local Updated"))
+	require.NoError(err)
+	fixture.mu.Lock()
+	fixture.body = nil
+	fixture.etag = ""
+	fixture.putStatus = http.StatusPreconditionFailed
+	fixture.mu.Unlock()
+	var conflictErr *ConflictError
+	err = service.PublishPerson(t.Context(), personID)
+	require.ErrorAs(err, &conflictErr)
+
+	// Start keep_local create, fail ambiguously (HTTP 500) so carddav_publications
+	// holds a pending create linked to the unresolved conflict.
+	fixture.mu.Lock()
+	fixture.putStatus = http.StatusInternalServerError
+	fixture.mu.Unlock()
+	require.Error(service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal))
+
+	// Simulate V4 migration clearing approved_body_sha256 on the pending create
+	// and advancing inference_revision after an inferred detail is discovered.
+	_, err = st.AddPersonCategoryContext(t.Context(), personID, store.PersonCategoryInput{
+		OriginalValue: "Advisors",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceExtraction},
+	})
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_publications
+		SET approved_body_sha256 = NULL, approved_inference_revision = NULL, approved_mutation_revision = NULL
+		WHERE person_id = ?`), personID)
+	require.NoError(err)
+
+	// Confirm canonical absence (404): retry releases the pending create and
+	// restores the mapping fence instead of stranding the conflict.
+	fixture.mu.Lock()
+	fixture.putStatus = 0
+	putsBefore := fixture.puts
+	fixture.mu.Unlock()
+	err = service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal)
+	require.ErrorIs(err, store.ErrCardDAVInferenceReviewRequired)
+	fixture.mu.Lock()
+	assert.Equal(putsBefore, fixture.puts, "unapproved keep_local create must not retry PUT")
+	fixture.mu.Unlock()
+
+	// Conflict preview, approval, and keep_local resolution now succeed cleanly.
+	preview, err := service.PreviewConflictPublication(t.Context(), conflictErr.ID)
+	require.NoError(err)
+	assert.True(preview.ReviewRequired)
+	assert.Contains(preview.VCard, "CATEGORIES:Advisors\r\n")
+	require.NoError(service.ApproveConflictPublication(t.Context(), conflictErr.ID, preview.ApprovalToken))
+	require.NoError(service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal))
+	fixture.mu.Lock()
+	assert.Equal(putsBefore+1, fixture.puts)
+	assert.Contains(string(fixture.body), "CATEGORIES:Advisors\r\n")
+	fixture.mu.Unlock()
+}

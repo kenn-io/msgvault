@@ -817,3 +817,91 @@ func TestCardDAVInferenceMigrationV4MarksInferredDatesCategoriesAndMediaForRevie
 		assert.Equal(t, wantRevision, after.Inference.InferenceRevision, person.kind)
 	}
 }
+
+func TestCardDAVInferenceV4BackfillInvalidatesSplitPendingCreate(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st, err := Open(filepath.Join(t.TempDir(), "migration-v4-split.db"))
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(st.Close()) })
+	require.NoError(st.InitSchema())
+	book := inferenceMigrationBook(t, st)
+
+	partA, err := st.EnsureParticipantContext(t.Context(), "split-a@example.test", "Split A", "example.test")
+	require.NoError(err)
+	personA, _, err := st.CreatePersonFromParticipantContext(t.Context(), partA)
+	require.NoError(err)
+	partB, err := st.EnsureParticipantContext(t.Context(), "split-b@example.test", "Split B", "example.test")
+	require.NoError(err)
+	personB, _, err := st.CreatePersonFromParticipantContext(t.Context(), partB)
+	require.NoError(err)
+
+	cat, err := st.AddPersonCategoryContext(t.Context(), personB.ID, PersonCategoryInput{
+		OriginalValue: "Advisors",
+		Envelope:      ValueEnvelopeInput{Source: ProvenanceEnrichment},
+	})
+	require.NoError(err)
+	personB, err = st.GetPersonContext(t.Context(), personB.ID)
+	require.NoError(err)
+
+	merged, err := st.MergePersonsContext(t.Context(), PersonMergeRequest{
+		SurvivorID: personA.ID, AbsorbedID: personB.ID,
+		ExpectedSurvivorRevision: personA.Revision, ExpectedAbsorbedRevision: personB.Revision,
+		IdempotencyKey: "v4-split-merge", Actor: "test",
+	})
+	require.NoError(err)
+
+	uid := merged.Person.VCardUID
+	href := fmt.Sprintf("%ssplit-%d.vcf", book.CanonicalURL, personA.ID)
+	body := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + uid + "\r\nFN:Split A\r\nCATEGORIES:Advisors\r\nEND:VCARD\r\n")
+	envelope, err := vcard.ParseResourceEnvelope(body)
+	require.NoError(err)
+	envelope.SourceRef = fmt.Sprintf("carddav:%d", book.ID)
+	envelope.SourceResourceUID = href
+	envelope.Href = href
+	envelope.CanonicalPersonUID = uid
+	for _, prop := range envelope.PropertyTree {
+		if prop.Property.Name == "CATEGORIES" {
+			envelope.NativeMappings = []vcard.NativeMapping{{
+				Identity: prop.Identity, Table: "person_categories", RowID: cat.Envelope.ID,
+				Field: "category", Kind: vcard.HandlingNative,
+			}}
+		}
+	}
+	envelope.Residue = vcard.ResidueWithMappings(envelope.PropertyTree, envelope.NativeMappings)
+	metadata, err := vcard.MarshalResourceMetadata(envelope)
+	require.NoError(err)
+
+	// Simulate pre-V4 state: pending create approved at revision 0 before split.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_carddav_inference_state WHERE person_id = ?`), personA.ID)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_publications (
+		person_id, address_book_id, href, desired, pending_operation,
+		outgoing_body, outgoing_envelope_metadata, outgoing_semantic_hash, local_hash,
+		approved_body_sha256, approved_inference_revision, approved_mutation_revision,
+		mutation_revision, connection_generation, book_sync_revision,
+		mapping_revision, previous_mapping_revision
+	) VALUES (?, ?, ?, TRUE, ?, ?, ?, 'sem', 'loc', ?, 0, 1, 1, 1, ?, 0, 0)`),
+		personA.ID, book.ID, href, carddavrecord.MutationCreate,
+		body, metadata, carddavrecord.BodySHA256(body), book.SyncRevision)
+	require.NoError(err)
+
+	// Split moves the inferred category back to the new person, leaving personA
+	// with zero person_categories rows of its own.
+	_, err = st.SplitPersonMergeContext(t.Context(), PersonSplitRequest{
+		SourcePersonID: personA.ID, MergeID: merged.Merge.ID,
+		ParticipantIDs:         []int64{partB},
+		ExpectedSourceRevision: merged.Person.Revision,
+		IdempotencyKey:         "v4-split-undo", Actor: "test",
+	})
+	require.NoError(err)
+
+	require.NoError(rerunInferenceMigration(t, st, migrationCardDAVInferenceExportStateV4))
+
+	pub, err := carddavrecord.GetPublication(t.Context(), st.Core(), personA.ID, "")
+	require.NoError(err)
+	assert.False(pub.HasExactBodyApproval(), "V4 migration must clear approval on frozen pending create carrying a split-away inferred category")
+	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personA.ID)
+	require.NoError(err)
+	assert.Positive(source.Inference.InferenceRevision)
+}
