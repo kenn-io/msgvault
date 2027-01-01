@@ -302,3 +302,204 @@ func TestFutureFailedReplacementRestoresWithReturnedETag(t *testing.T) {
 		})
 	}
 }
+
+func TestFutureSplitCountsUnmatchedSeriesStart(t *testing.T) {
+	// Series starts on Monday 2027-03-01 and repeats every Tuesday.
+	monday := time.Date(2027, time.March, 1, 9, 0, 0, 0, time.UTC)
+	tuesday1 := time.Date(2027, time.March, 2, 9, 0, 0, 0, time.UTC)
+	tuesday2 := time.Date(2027, time.March, 9, 9, 0, 0, 0, time.UTC)
+	tuesday4 := time.Date(2027, time.March, 23, 9, 0, 0, 0, time.UTC)
+
+	t.Run("delete from first Tuesday keeps Monday kickoff", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		s, f, r := fixture(t)
+		start := gcal.EventDateTime{DateTime: monday, TimeZone: "UTC"}
+		end := gcal.EventDateTime{DateTime: monday.Add(time.Hour), TimeZone: "UTC"}
+		selected := gcal.EventDateTime{DateTime: tuesday1, TimeZone: "UTC"}
+		r.Action, r.EventID, r.Scope = "delete", "series", "future"
+		r.OriginalStart = tuesday1.Format(time.RFC3339)
+		r.Event = gcal.EventInput{}
+		f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+			ID: "series", ETag: `"v1"`, Start: start, End: end, Recurrence: []string{"RRULE:FREQ=WEEKLY;BYDAY=TU"},
+		}}
+		f.instances = []gcal.Event{{
+			ID: "tue-1", RecurringEventID: "series", OriginalStartTime: selected,
+			Start: selected, End: gcal.EventDateTime{DateTime: tuesday1.Add(time.Hour), TimeZone: "UTC"},
+		}}
+
+		result, err := s.Execute(t.Context(), r, nil)
+		requirements.NoError(err)
+		requirements.Len(result.Plan, 1)
+		assertions.Equal("update", result.Plan[0].Action)
+		assertions.Equal([]string{"patch:series"}, f.calls)
+		requirements.NotNil(result.Plan[0].Event.Recurrence)
+		assertions.Equal([]string{"RRULE:FREQ=WEEKLY;UNTIL=20270302T085959Z;BYDAY=TU"}, *result.Plan[0].Event.Recurrence)
+	})
+
+	t.Run("all-day delete from first Tuesday keeps Monday kickoff", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		s, f, r := fixture(t)
+		r.Action, r.EventID, r.Scope = "delete", "series", "future"
+		r.OriginalStart = "2027-03-02"
+		r.Event = gcal.EventInput{}
+		f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+			ID: "series", ETag: `"v1"`,
+			Start: gcal.EventDateTime{Date: "2027-03-01"}, End: gcal.EventDateTime{Date: "2027-03-02"},
+			Recurrence: []string{"RRULE:FREQ=WEEKLY;BYDAY=TU"},
+		}}
+		f.instances = []gcal.Event{{
+			ID: "tue-1", RecurringEventID: "series",
+			OriginalStartTime: gcal.EventDateTime{Date: "2027-03-02"},
+			Start:             gcal.EventDateTime{Date: "2027-03-02"},
+			End:               gcal.EventDateTime{Date: "2027-03-03"},
+		}}
+
+		result, err := s.Execute(t.Context(), r, nil)
+		requirements.NoError(err)
+		requirements.Len(result.Plan, 1)
+		assertions.Equal("update", result.Plan[0].Action)
+		assertions.Equal([]string{"patch:series"}, f.calls)
+		requirements.NotNil(result.Plan[0].Event.Recurrence)
+		assertions.Equal([]string{"RRULE:FREQ=WEEKLY;UNTIL=20270301;BYDAY=TU"}, *result.Plan[0].Event.Recurrence)
+	})
+
+	t.Run("update from first Tuesday splits and preserves Monday kickoff", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		s, f, r := fixture(t)
+		start := gcal.EventDateTime{DateTime: monday, TimeZone: "UTC"}
+		end := gcal.EventDateTime{DateTime: monday.Add(time.Hour), TimeZone: "UTC"}
+		selected := gcal.EventDateTime{DateTime: tuesday1, TimeZone: "UTC"}
+		summary := "Renamed Tuesday sync"
+		r.Action, r.EventID, r.Scope = "update", "series", "future"
+		r.OriginalStart = tuesday1.Format(time.RFC3339)
+		r.Event = gcal.EventInput{Summary: &summary}
+		f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+			ID: "series", ETag: `"v1"`, Summary: "Kickoff", Start: start, End: end,
+			Recurrence: []string{"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4"},
+		}}
+		f.instances = []gcal.Event{{
+			ID: "tue-1", RecurringEventID: "series", OriginalStartTime: selected,
+			Start: selected, End: gcal.EventDateTime{DateTime: tuesday1.Add(time.Hour), TimeZone: "UTC"},
+		}}
+
+		result, err := s.Execute(t.Context(), r, nil)
+		requirements.NoError(err)
+		requirements.Len(result.Plan, 2)
+		assertions.Equal([]string{"patch:series", "insert"}, f.calls)
+		requirements.NotNil(result.Plan[0].Event.Recurrence)
+		assertions.Equal([]string{"RRULE:FREQ=WEEKLY;UNTIL=20270302T085959Z;BYDAY=TU"}, *result.Plan[0].Event.Recurrence)
+		requirements.NotNil(result.Plan[1].Event.Recurrence)
+		assertions.Equal([]string{"RRULE:FREQ=WEEKLY;COUNT=3;BYDAY=TU"}, *result.Plan[1].Event.Recurrence)
+	})
+
+	t.Run("COUNT=4 split one week later leaves 2 remaining meetings", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		s, f, r := fixture(t)
+		start := gcal.EventDateTime{DateTime: monday, TimeZone: "UTC"}
+		end := gcal.EventDateTime{DateTime: monday.Add(time.Hour), TimeZone: "UTC"}
+		selected := gcal.EventDateTime{DateTime: tuesday2, TimeZone: "UTC"}
+		summary := "Later Tuesdays"
+		r.Action, r.EventID, r.Scope = "update", "series", "future"
+		r.OriginalStart = tuesday2.Format(time.RFC3339)
+		r.Event = gcal.EventInput{Summary: &summary}
+		f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+			ID: "series", ETag: `"v1"`, Summary: "Kickoff", Start: start, End: end,
+			Recurrence: []string{"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4"},
+		}}
+		f.instances = []gcal.Event{{
+			ID: "tue-2", RecurringEventID: "series", OriginalStartTime: selected,
+			Start: selected, End: gcal.EventDateTime{DateTime: tuesday2.Add(time.Hour), TimeZone: "UTC"},
+		}}
+
+		result, err := s.Execute(t.Context(), r, nil)
+		requirements.NoError(err)
+		requirements.Len(result.Plan, 2)
+		assertions.Equal([]string{"patch:series", "insert"}, f.calls)
+		requirements.NotNil(result.Plan[0].Event.Recurrence)
+		assertions.Equal([]string{"RRULE:FREQ=WEEKLY;UNTIL=20270309T085959Z;BYDAY=TU"}, *result.Plan[0].Event.Recurrence)
+		requirements.NotNil(result.Plan[1].Event.Recurrence)
+		assertions.Equal([]string{"RRULE:FREQ=WEEKLY;COUNT=2;BYDAY=TU"}, *result.Plan[1].Event.Recurrence)
+	})
+
+	t.Run("COUNT=4 rejects fifth occurrence after unmatched DTSTART", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		s, f, r := fixture(t)
+		start := gcal.EventDateTime{DateTime: monday, TimeZone: "UTC"}
+		end := gcal.EventDateTime{DateTime: monday.Add(time.Hour), TimeZone: "UTC"}
+		selected := gcal.EventDateTime{DateTime: tuesday4, TimeZone: "UTC"}
+		r.Action, r.EventID, r.Scope = "delete", "series", "future"
+		r.OriginalStart = tuesday4.Format(time.RFC3339)
+		r.Event = gcal.EventInput{}
+		f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+			ID: "series", ETag: `"v1"`, Start: start, End: end,
+			Recurrence: []string{"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4"},
+		}}
+		f.instances = []gcal.Event{{
+			ID: "tue-4", RecurringEventID: "series", OriginalStartTime: selected,
+			Start: selected, End: gcal.EventDateTime{DateTime: tuesday4.Add(time.Hour), TimeZone: "UTC"},
+		}}
+
+		_, err := s.Execute(t.Context(), r, nil)
+		requirements.ErrorIs(err, ErrInvalid)
+		assertions.Empty(f.calls)
+	})
+
+	t.Run("delete from Monday kickoff itself deletes whole series", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		s, f, r := fixture(t)
+		start := gcal.EventDateTime{DateTime: monday, TimeZone: "UTC"}
+		end := gcal.EventDateTime{DateTime: monday.Add(time.Hour), TimeZone: "UTC"}
+		r.Action, r.EventID, r.Scope = "delete", "series", "future"
+		r.OriginalStart = monday.Format(time.RFC3339)
+		r.Event = gcal.EventInput{}
+		f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+			ID: "series", ETag: `"v1"`, Start: start, End: end,
+			Recurrence: []string{"RRULE:FREQ=WEEKLY;BYDAY=TU"},
+		}}
+		f.instances = []gcal.Event{{
+			ID: "mon-1", RecurringEventID: "series", OriginalStartTime: start,
+			Start: start, End: end,
+		}}
+
+		result, err := s.Execute(t.Context(), r, nil)
+		requirements.NoError(err)
+		requirements.Len(result.Plan, 1)
+		assertions.Equal("delete", result.Plan[0].Action)
+		assertions.Equal([]string{"delete:series"}, f.calls)
+	})
+
+	t.Run("update from first Tuesday rejects overlap with retained Monday kickoff", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		s, f, r := fixture(t)
+		start := gcal.EventDateTime{DateTime: monday, TimeZone: "UTC"}
+		end := gcal.EventDateTime{DateTime: monday.Add(time.Hour), TimeZone: "UTC"}
+		selected := gcal.EventDateTime{DateTime: tuesday1, TimeZone: "UTC"}
+		r.Action, r.EventID, r.Scope = "update", "series", "future"
+		r.OriginalStart = tuesday1.Format(time.RFC3339)
+		r.Event = gcal.EventInput{
+			Start:      &start,
+			End:        &end,
+			Recurrence: &[]string{"RRULE:FREQ=WEEKLY;BYDAY=MO"},
+		}
+		f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+			ID: "series", ETag: `"v1"`, Start: start, End: end,
+			Recurrence: []string{"RRULE:FREQ=WEEKLY;BYDAY=TU"},
+		}}
+		f.instances = []gcal.Event{{
+			ID: "tue-1", RecurringEventID: "series", OriginalStartTime: selected,
+			Start: selected, End: gcal.EventDateTime{DateTime: tuesday1.Add(time.Hour), TimeZone: "UTC"},
+		}}
+
+		_, err := s.Execute(t.Context(), r, nil)
+		requirements.ErrorIs(err, ErrInvalid)
+		assertions.Contains(err.Error(), "overlaps a retained occurrence")
+		assertions.Empty(f.calls)
+	})
+}
