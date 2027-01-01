@@ -146,7 +146,7 @@ func (e *Engine) exploreGroups(ctx context.Context, request query.ExploreGroupRe
 		queryText = `WITH grouped AS (
  SELECT group_value AS group_key, TRY_CAST(group_value AS BIGINT) AS person_id,
  group_count, estimated_bytes, latest_at
- FROM read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetExploreGroupTotals)) + `')
+ FROM read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetExploreGroupTotals)) + `', hive_partitioning=false)
  WHERE dimension = ?
 ), counted AS (
  SELECT *, ` + label + ` AS group_label, COUNT(*) OVER () AS total_count,
@@ -375,7 +375,7 @@ func sqlActivityEntryEdges(selectExpr, messagePredicate, conversationPredicate s
 // directory. Draft-only Explore groups have no directory row, so their
 // canonical participant label is resolved after pagination.
 func sqlIndexedPersonGroupLabelExpr(peopleGlob string) string {
-	return "(SELECT dp.display_label FROM read_parquet('" + peopleGlob + "') dp WHERE dp.canonical_id = person_id)"
+	return "(SELECT dp.display_label FROM read_parquet('" + parquetviews.QuotePath(peopleGlob) + "', hive_partitioning=false) dp WHERE dp.canonical_id = person_id)"
 }
 
 // sqlPersonGroupLabelExpr applies the shared cluster-name policy only to
@@ -383,11 +383,11 @@ func sqlIndexedPersonGroupLabelExpr(peopleGlob string) string {
 // lets DuckDB join members without pairing every participant with every group.
 func sqlPersonGroupLabelExpr(participantsGlob, clustersGlob, personDisplayNamesGlob string) string {
 	memberFilter := func(id string) string {
-		return "COALESCE((SELECT c.canonical_id FROM read_parquet('" + clustersGlob + "') c WHERE c.participant_id = " + id + "), " + id + ") = CAST(group_key AS BIGINT)"
+		return "COALESCE((SELECT c.canonical_id FROM read_parquet('" + parquetviews.QuotePath(clustersGlob) + "', hive_partitioning=false) c WHERE c.participant_id = " + id + "), " + id + ") = CAST(group_key AS BIGINT)"
 	}
 	name := sqlClusterBestNameExpr(memberFilter("pbn.id"))
 	override := sqlPersonNameOverrideExpr(personDisplayNamesGlob, memberFilter("pnv.participant_id"))
-	return "(SELECT COALESCE(" + override + ", " + name + ", " + sqlPersonIdentifierFallbackExpr("pb") + ") FROM read_parquet('" + participantsGlob + "') pb WHERE pb.id = CAST(group_key AS BIGINT))"
+	return "(SELECT COALESCE(" + override + ", " + name + ", " + sqlPersonIdentifierFallbackExpr("pb") + ") FROM read_parquet('" + parquetviews.QuotePath(participantsGlob) + "', hive_partitioning=false) pb WHERE pb.id = CAST(group_key AS BIGINT))"
 }
 
 // sqlMessageTypeGroupExpr renders the message-type group key/label: NULL or
@@ -471,8 +471,8 @@ func exploreGroupExpressions(
 }
 
 func exploreGroupMembershipCTE(dimension, activityGlob, clustersGlob string) string {
-	activity := "read_parquet('" + parquetviews.QuotePath(activityGlob) + "', hive_partitioning=true, union_by_name=true)"
-	clusters := "read_parquet('" + parquetviews.QuotePath(clustersGlob) + "')"
+	activity := "read_parquet('" + parquetviews.QuotePath(activityGlob) + "', hive_partitioning=false, union_by_name=true)"
+	clusters := "read_parquet('" + parquetviews.QuotePath(clustersGlob) + "', hive_partitioning=false)"
 	return identityindex.ExploreGroupMembershipSQL(dimension, activity, clusters)
 }
 
@@ -584,7 +584,7 @@ func (e *Engine) expandParticipantClusterMembers(ctx context.Context, ids []int6
 	}
 	queryText := fmt.Sprintf(`
 WITH clusters AS (
-	SELECT participant_id, canonical_id FROM read_parquet('%s')
+	SELECT participant_id, canonical_id FROM read_parquet('%s', hive_partitioning=false)
 ), requested AS (
 	SELECT v.id, COALESCE(c.canonical_id, v.id) AS canonical_id
 	FROM (VALUES %s) AS v(id)
@@ -598,7 +598,7 @@ SELECT DISTINCT member_id FROM (
 	SELECT c.participant_id AS member_id FROM clusters c
 	WHERE c.canonical_id IN (SELECT canonical_id FROM requested)
 )
-ORDER BY member_id`, e.ParquetPath(parquetviews.DatasetParticipantClusters), strings.Join(placeholders, ","))
+ORDER BY member_id`, parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetParticipantClusters)), strings.Join(placeholders, ","))
 	rows, err := e.DB().QueryContext(ctx, queryText, args...)
 	if err != nil {
 		return nil, fmt.Errorf("expand participant filter clusters: %w", err)

@@ -46,6 +46,6 @@ func sqlPersonDisplayLabelExpr(bestNameExpr, alias string) string {
 
 // sqlPersonNameOverrideExpr pins conflicting bindings by person ID, then participant ID.
 func sqlPersonNameOverrideExpr(personDisplayNamesRelation, memberFilter string) string {
-	return "(SELECT NULLIF(TRIM(pnv.display_name), '') FROM read_parquet('" + parquetviews.QuotePath(personDisplayNamesRelation) + "') pnv WHERE " + memberFilter +
+	return "(SELECT NULLIF(TRIM(pnv.display_name), '') FROM read_parquet('" + parquetviews.QuotePath(personDisplayNamesRelation) + "', hive_partitioning=false) pnv WHERE " + memberFilter +
 		" AND TRIM(COALESCE(pnv.display_name, '')) <> '' ORDER BY pnv.person_id, pnv.participant_id LIMIT 1)"
 }

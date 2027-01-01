@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"path/filepath"
 	"strconv"
 )
 
@@ -31,28 +30,15 @@ func Validate(
 	}
 
 	relations := map[string]string{
-		DatasetActivity: activityRelation(parquetDatasetGlob(opts.OutputRoot, DatasetActivity), true),
-		DatasetPeople: activityRelation(
-			filepath.Join(opts.OutputRoot, DatasetPeople, "*.parquet"),
-			false,
-		),
-		DatasetDomains: activityRelation(
-			filepath.Join(opts.OutputRoot, DatasetDomains, "*.parquet"),
-			false,
-		),
-		DatasetDomainMembers:      activityRelation(filepath.Join(opts.OutputRoot, DatasetDomainMembers, "*.parquet"), false),
-		DatasetExploreGroupTotals: activityRelation(filepath.Join(opts.OutputRoot, DatasetExploreGroupTotals, "*.parquet"), false),
-		DatasetRelationshipDaily: activityRelation(
-			filepath.Join(opts.OutputRoot, DatasetRelationshipDaily, "*.parquet"),
-			false,
-		),
-		DatasetLogicalContributions: activityRelation(
-			filepath.Join(opts.OutputRoot, DatasetLogicalContributions, "*.parquet"), false,
-		),
-		DatasetTemperatureContributions: activityRelation(
-			filepath.Join(opts.OutputRoot, DatasetTemperatureContributions, "*.parquet"), false,
-		),
-		DatasetMeetingGroups: activityRelation(filepath.Join(opts.OutputRoot, DatasetMeetingGroups, "*.parquet"), false),
+		DatasetActivity:                 activityRelation(parquetDatasetGlob(opts.OutputRoot, DatasetActivity), true),
+		DatasetPeople:                   activityRelation(parquetDatasetGlob(opts.OutputRoot, DatasetPeople), false),
+		DatasetDomains:                  activityRelation(parquetDatasetGlob(opts.OutputRoot, DatasetDomains), false),
+		DatasetDomainMembers:            activityRelation(parquetDatasetGlob(opts.OutputRoot, DatasetDomainMembers), false),
+		DatasetExploreGroupTotals:       activityRelation(parquetDatasetGlob(opts.OutputRoot, DatasetExploreGroupTotals), false),
+		DatasetRelationshipDaily:        activityRelation(parquetDatasetGlob(opts.OutputRoot, DatasetRelationshipDaily), false),
+		DatasetLogicalContributions:     activityRelation(parquetDatasetGlob(opts.OutputRoot, DatasetLogicalContributions), false),
+		DatasetTemperatureContributions: activityRelation(parquetDatasetGlob(opts.OutputRoot, DatasetTemperatureContributions), false),
+		DatasetMeetingGroups:            activityRelation(parquetDatasetGlob(opts.OutputRoot, DatasetMeetingGroups), false),
 	}
 	if opts.ActivityRelation != "" {
 		relations[DatasetActivity] = opts.ActivityRelation
