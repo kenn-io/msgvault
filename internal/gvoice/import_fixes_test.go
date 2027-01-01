@@ -237,6 +237,95 @@ func TestImportSimultaneousPhotoOnlyMMSDoNotOverwrite(t *testing.T) {
 	assert.Equal(2, attCount, "both MMS photos must be stored")
 }
 
+func TestImportFirstReplyDoesNotDuplicateOutgoingMMS(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	photo := []byte("\x89PNG\r\n\x1a\nphoto-out")
+	initialHTML := []byte(`<html><body><div class="hChatLog hfeed">
+		<div class="message"><abbr class="dt" title="2026-01-02T10:00:00Z">Jan 2</abbr>:
+		<cite class="sender vcard"><a class="tel" href="tel:` + testOwnerGV + `"><span class="fn">Me</span></a></cite>:
+		<q></q><div><img src="photo.png" alt="photo"/></div></div></div></body></html>`)
+	withReplyHTML := []byte(`<html><body><div class="hChatLog hfeed">
+		<div class="message"><abbr class="dt" title="2026-01-02T10:00:00Z">Jan 2</abbr>:
+		<cite class="sender vcard"><a class="tel" href="tel:` + testOwnerGV + `"><span class="fn">Me</span></a></cite>:
+		<q></q><div><img src="photo.png" alt="photo"/></div></div>
+		<div class="message"><abbr class="dt" title="2026-01-02T10:01:00Z">Jan 2</abbr>:
+		<cite class="sender vcard"><a class="tel" href="tel:+15550101111"><span class="fn">Alex</span></a></cite>:
+		<q>Got it!</q></div></div></body></html>`)
+
+	voice := makeGVoiceExport(t, map[string][]byte{
+		"Alex - Text - 2026-01-02T10_00_00Z.html": initialHTML,
+		"photo.png": photo,
+	})
+	st := testutil.NewTestStore(t)
+	attDir := t.TempDir()
+	src, err := st.GetOrCreateSource("google_voice", testOwnerGV)
+	require.NoError(err)
+
+	c1, err := NewClient(voice, WithAttachmentsDir(attDir))
+	require.NoError(err)
+	_, err = c1.Import(t.Context(), st, src.ID)
+	require.NoError(err)
+
+	require.NoError(os.WriteFile(filepath.Join(voice, "Calls", "Alex - Text - 2026-01-02T10_00_00Z.html"), withReplyHTML, 0o600))
+	c2, err := NewClient(voice, WithAttachmentsDir(attDir))
+	require.NoError(err)
+	_, err = c2.Import(t.Context(), st, src.ID)
+	require.NoError(err)
+
+	var msgCount, convCount, attCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), COUNT(DISTINCT conversation_id) FROM messages`).Scan(&msgCount, &convCount))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&attCount))
+	assert.Equal(2, msgCount, "first reply must not duplicate the prior outgoing MMS")
+	assert.Equal(1, convCount, "both messages must belong to one conversation")
+	assert.Equal(1, attCount, "photo attachment must not be duplicated")
+}
+
+func TestImportDistinctCallsAtSameTimestampAndNameOnlyTextFile(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	placedHTML := []byte(`<?xml version="1.0" ?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Placed call to Sam</title></head>
+<body><div class="haudio">
+<div class="contributor vcard"><a class="tel" href="tel:+15550109001"><span class="fn">Sam</span></a></div>
+<abbr class="published" title="2026-01-02T14:00:00.000Z">Jan 2</abbr>
+<abbr class="duration" title="PT0S">(00:00:00)</abbr>
+</div></body></html>`)
+	missedHTML := []byte(`<?xml version="1.0" ?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Missed call from Sam</title></head>
+<body><div class="haudio">
+<div class="contributor vcard"><a class="tel" href="tel:+15550109001"><span class="fn">Sam</span></a></div>
+<abbr class="published" title="2026-01-02T14:00:00.000Z">Jan 2</abbr>
+<abbr class="duration" title="PT0S">(00:00:00)</abbr>
+</div></body></html>`)
+	nameOnlyTextHTML := []byte(`<html><body><div class="hChatLog hfeed">
+		<div class="message"><abbr class="dt" title="2026-01-02T14:05:00Z">Jan 2</abbr>:
+		<cite class="sender vcard"><a class="tel" href="tel:+15550109002"><span class="fn">Alex</span></a></cite>:
+		<q>Text without type keyword in filename</q></div></div></body></html>`)
+
+	voice := makeGVoiceExport(t, map[string][]byte{
+		"Sam - Placed - 2026-01-02T14_00_00Z.html": placedHTML,
+		"Sam - Missed - 2026-01-02T14_00_00Z.html": missedHTML,
+		"Alex - 2026-01-02T14_05_00Z.html":         nameOnlyTextHTML,
+	})
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("google_voice", testOwnerGV)
+	require.NoError(err)
+
+	c, err := NewClient(voice)
+	require.NoError(err)
+	sum, err := c.Import(t.Context(), st, src.ID)
+	require.NoError(err)
+	assert.Equal(3, sum.MessagesImported)
+	assert.Empty(sum.SkippedFiles)
+
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(3, count, "distinct placed and missed calls at same timestamp and name-only text file must all be stored")
+}
+
 func TestImportOutgoingOnlyChatsLocalizedOwnerAndPeerResolution(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

@@ -473,7 +473,9 @@ func parseCallHTML(r io.Reader) (*callRecord, error) {
 			walkNodes(n, func(child *html.Node) bool {
 				if child.Type == html.ElementNode && child.Data == "abbr" && hasClass(child, "published") {
 					title := getAttr(child, "title")
-					if t, err := time.Parse("2006-01-02T15:04:05.000-07:00", title); err == nil {
+					if t, err := time.Parse(time.RFC3339Nano, title); err == nil {
+						record.Timestamp = t.UTC()
+					} else if t, err := time.Parse("2006-01-02T15:04:05.000-07:00", title); err == nil {
 						record.Timestamp = t.UTC()
 					}
 					return true

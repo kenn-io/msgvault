@@ -467,13 +467,13 @@ func legacyTextMessageID(sender string, msg textMessage) string {
 	return computeMessageID(sender, timestamp, msg.idBody)
 }
 
-func textMessageID(sender, threadID string, msg textMessage) string {
+func textMessageID(sender string, msg textMessage) string {
 	if len(msg.Attachments) == 0 {
 		return legacyTextMessageID(sender, msg)
 	}
 	timestamp := msg.Timestamp.Format(time.RFC3339Nano)
-	parts := make([]string, 0, 5+len(msg.Attachments))
-	parts = append(parts, sender, timestamp, msg.Body, "mms", threadID)
+	parts := make([]string, 0, 4+len(msg.Attachments))
+	parts = append(parts, sender, timestamp, msg.Body, "mms")
 	for _, att := range msg.Attachments {
 		parts = append(parts, att.HrefInHTML)
 	}
@@ -623,15 +623,22 @@ func (pages archivedPages) rekeyEarlierText(
 
 // rekeyEarlierCall reconciles a previously misclassified call record (for
 // example a voicemail or recorded call earlier archived as "placed") onto its
-// corrected source_message_id instead of inserting a duplicate row.
+// corrected source_message_id instead of inserting a duplicate row. It only
+// rekeys rows from an earlier import whose archived HTML matches verbatim, so
+// distinct calls that share phone and timestamp never overwrite each other.
 func rekeyEarlierCall(
 	ctx context.Context,
 	s *store.Store,
 	sourceID int64,
 	id string,
 	callType fileType,
+	rawData []byte,
 	record *callRecord,
+	maxMessageID int64,
 ) (bool, error) {
+	if len(rawData) == 0 {
+		return false, nil
+	}
 	ts := record.Timestamp.Format(time.RFC3339Nano)
 	ids := []string{id}
 	for _, other := range []fileType{fileTypeReceived, fileTypePlaced, fileTypeMissed, fileTypeVoicemail, fileTypeRecorded} {
@@ -649,20 +656,11 @@ func rekeyEarlierCall(
 	}
 	for _, legacyID := range ids[1:] {
 		earlier, ok := stored[legacyID]
-		if !ok {
+		if !ok || earlier.ID > maxMessageID {
 			continue
 		}
-		if len(earlier.Raw) != 0 {
-			earlierRec, err := parseCallHTML(bytes.NewReader(earlier.Raw))
-			if err != nil {
-				continue
-			}
-			if earlierRec.Phone != record.Phone ||
-				!earlierRec.Timestamp.Equal(record.Timestamp) ||
-				earlierRec.Duration != record.Duration ||
-				earlierRec.AudioSrc != record.AudioSrc {
-				continue
-			}
+		if !bytes.Equal(earlier.Raw, rawData) {
+			continue
 		}
 		rekeyed, err := s.RekeyMessageSourceID(ctx, earlier.ID, legacyID, id)
 		return rekeyed, err
@@ -778,7 +776,8 @@ func (c *Client) importCallEntry(
 		}
 	}
 
-	rekeyedCall, err := rekeyEarlierCall(ctx, s, sourceID, entry.ID, callType, record)
+	rawData, rErr := os.ReadFile(entry.FilePath)
+	rekeyedCall, err := rekeyEarlierCall(ctx, s, sourceID, entry.ID, callType, rawData, record, maxMessageID)
 	if err != nil {
 		return err
 	}
@@ -821,7 +820,6 @@ func (c *Client) importCallEntry(
 	}
 
 	// Store raw HTML
-	rawData, rErr := os.ReadFile(entry.FilePath)
 	if rErr == nil {
 		_ = s.UpsertMessageRawWithFormatContext(
 			ctx,
@@ -1420,20 +1418,25 @@ func (c *Client) buildIndex() error {
 		filePath := filepath.Join(callsDir, fileName)
 
 		contactHint, ft, explicit, err := classifyFileDetail(fileName)
-		if err != nil {
+		if err != nil || !explicit {
 			f, openErr := os.Open(filePath)
 			if openErr != nil {
 				c.logger.Warn("failed to open HTML file", "file", fileName, "error", openErr)
 				skippedFiles = append(skippedFiles, fileName)
 				continue
 			}
-			contactHint, ft, explicit, err = classifyHTMLContent(fileName, f)
+			contentHint, contentType, contentExplicit, contentErr := classifyHTMLContent(fileName, f)
 			_ = f.Close()
-			if err != nil {
-				c.logger.Warn("skipping unrecognized HTML file", "file", fileName, "error", err)
+			if contentErr != nil {
+				c.logger.Warn("skipping unrecognized HTML file", "file", fileName, "error", contentErr)
 				skippedFiles = append(skippedFiles, fileName)
 				continue
 			}
+			if contentHint != "" || err != nil {
+				contactHint = contentHint
+			}
+			ft = contentType
+			explicit = contentExplicit
 		}
 
 		switch ft {
@@ -1607,7 +1610,7 @@ func (c *Client) buildTextEntries(pf parsedTextFile, nameToPhones map[string]map
 				threadID = "unresolved:" + computeMessageID(filepath.Base(pf.filePath))
 			}
 		}
-		id := textMessageID(msg.SenderPhone, threadID, msg)
+		id := textMessageID(msg.SenderPhone, msg)
 
 		result = append(result, indexEntry{
 			ID:           id,
