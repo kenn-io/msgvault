@@ -2186,5 +2186,66 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		require.NoError(t, svc3.PublishPerson(ctx, curImpA.ID))
 		assert.NotContains(t, string(fixture3.body), "NOTE:Unpublished B Note",
 			"once absorbed by a locally published card, deleting the note and unpublishing must supersede earlier archives")
+
+		// 6. Remote deletion of an imported (non-locally-published) card merged
+		// with an unpublished person B must not delete B's unused archive.
+		fixture4 := &mutationFixture{exactGet: true}
+		server4 := httptest.NewServer(fixture4.handler(t))
+		t.Cleanup(server4.Close)
+		svc4, st4, book4 := newPullService(t, server4, false)
+
+		pDelB, err := st4.EnsureParticipant("remdel-b@example.test", "RemDel B", "example.test")
+		require.NoError(t, err)
+		perDelB, _, err := st4.CreatePersonFromParticipantContext(ctx, pDelB)
+		require.NoError(t, err)
+		require.NoError(t, svc4.PublishPerson(ctx, perDelB.ID))
+		fixture4.setRemote([]byte(strings.Replace(
+			string(fixture4.body), "END:VCARD\r\n", "NOTE:Survives Imported Remote Delete\r\nEND:VCARD\r\n", 1,
+		)), `"remdel-b-2"`)
+		_, err = svc4.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, svc4.UnpublishPerson(ctx, perDelB.ID))
+
+		fixture4.mu.Lock()
+		fixture4.href = "/books/personal/remdel-a.vcf"
+		fixture4.etag = `"remdel-a-1"`
+		fixture4.body = []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:remdel-a-uid\r\nFN:RemDel A\r\nN:A;RemDel;;;\r\nEMAIL:remdel-a@example.test\r\nEND:VCARD\r\n")
+		fixture4.mu.Unlock()
+		_, err = svc4.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		resDelA, err := carddavrecord.FindResource(ctx, st4.Core(), book4.ID, server4.URL+"/books/personal/remdel-a.vcf", "")
+		require.NoError(t, err)
+		require.NotNil(t, resDelA.PersonID)
+
+		curDelA, err := st4.GetPersonContext(ctx, *resDelA.PersonID)
+		require.NoError(t, err)
+		curDelB, err := st4.GetPersonContext(ctx, perDelB.ID)
+		require.NoError(t, err)
+		mergedDel, err := st4.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: curDelA.ID, AbsorbedID: curDelB.ID,
+			ExpectedSurvivorRevision: curDelA.Revision, ExpectedAbsorbedRevision: curDelB.Revision,
+			IdempotencyKey: "merge-remdel-a-and-unpublished-b", Actor: "test",
+		})
+		require.NoError(t, err)
+
+		// Delete imported card A remotely; B's unused archive must survive and
+		// return to B when the merge is reversed.
+		fixture4.mu.Lock()
+		fixture4.href, fixture4.etag, fixture4.body = "", "", nil
+		fixture4.mu.Unlock()
+		_, err = svc4.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+
+		curDelA, err = st4.GetPersonContext(ctx, curDelA.ID)
+		require.NoError(t, err)
+		splitDel, err := st4.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: curDelA.ID, MergeID: mergedDel.Merge.ID,
+			ParticipantIDs: []int64{pDelB}, ExpectedSourceRevision: curDelA.Revision,
+			IdempotencyKey: "split-remdel-a-and-unpublished-b", Actor: "test",
+		})
+		require.NoError(t, err)
+		require.NoError(t, svc4.PublishPerson(ctx, splitDel.NewPerson.ID))
+		assert.Contains(t, string(fixture4.body), "NOTE:Survives Imported Remote Delete",
+			"remote deletion of an imported card must not destroy an unused merged archive")
 	})
 }
