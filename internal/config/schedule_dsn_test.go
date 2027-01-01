@@ -74,16 +74,33 @@ func TestConfigDatabaseDSNQuestionMarkAndKeywordRedaction(t *testing.T) {
 		assert.Equal(t, filepath.Join(dir, "msgvault.db"), fsPath)
 	})
 
-	t.Run("keyword postgres DSN is redacted and rejected by DatabasePath", func(t *testing.T) {
+	t.Run("keyword postgres DSN is redacted and preserved without trimming", func(t *testing.T) {
 		cfg := NewDefaultConfig()
-		cfg.Data.DatabaseURL = "  host=127.0.0.1 port=5432 dbname=mail password=supersecret  "
-		assert.Equal(t, "host=127.0.0.1 port=5432 dbname=mail password=supersecret", cfg.DatabaseDSN())
+		raw := "host=127.0.0.1 port=5432 dbname=mail password=supersecret\\ "
+		cfg.Data.DatabaseURL = raw
+		assert.Equal(t, raw, cfg.DatabaseDSN())
 		assert.NotContains(t, cfg.DatabaseLabel(), "supersecret")
 		assert.Contains(t, cfg.DatabaseLabel(), "password=<redacted>")
 
 		_, err := cfg.DatabasePath()
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "supersecret")
+	})
+
+	t.Run("URL-style DSNs are trimmed while paths with :// are preserved", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := NewDefaultConfig()
+		cfg.HomeDir = dir
+		cfg.Data.DataDir = dir
+
+		cfg.Data.DatabaseURL = "  postgres://alice:secret@localhost/mail  "
+		assert.Equal(t, "postgres://alice:secret@localhost/mail", cfg.DatabaseDSN())
+
+		cfg.Data.DatabaseURL = "  file:/tmp/archive.db?mode=ro  "
+		assert.Equal(t, "file:/tmp/archive.db?mode=ro", cfg.DatabaseDSN())
+
+		cfg.Data.DatabaseURL = filepath.Join(dir, "dir name://archive.db ")
+		assert.Equal(t, filepath.Join(dir, "dir name://archive.db "), cfg.DatabaseDSN())
 	})
 
 	t.Run("config.Load keeps keyword postgres DSN unprefixed and redacted", func(t *testing.T) {

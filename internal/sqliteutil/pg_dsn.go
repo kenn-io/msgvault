@@ -39,11 +39,13 @@ func IsPostgresDSN(dsn string) bool {
 	if strings.HasPrefix(lower, "postgresql://") || strings.HasPrefix(lower, "postgres://") {
 		return true
 	}
-	return isPostgresKeywordDSN(trimmed)
+	return isPostgresKeywordDSN(dsn)
 }
 
 // NormalizePostgresDSN trims surrounding whitespace and lowercases a
 // postgres:// or postgresql:// URL scheme so pgx accepts uppercase schemes.
+// Keyword/value connection strings are returned unchanged so escaped trailing
+// spaces remain intact.
 func NormalizePostgresDSN(dsn string) string {
 	trimmed := strings.TrimSpace(dsn)
 	lower := strings.ToLower(trimmed)
@@ -53,7 +55,7 @@ func NormalizePostgresDSN(dsn string) string {
 	case strings.HasPrefix(lower, "postgres://"):
 		return "postgres://" + trimmed[len("postgres://"):]
 	default:
-		return trimmed
+		return dsn
 	}
 }
 
@@ -66,10 +68,10 @@ func ValidateSQLiteDSN(dsn string) error {
 		return nil
 	}
 	lower := strings.ToLower(trimmed)
-	if scheme, ok := hasURLScheme(trimmed); ok && !strings.HasPrefix(lower, "file:") {
+	if scheme, ok := HasURLScheme(trimmed); ok && !strings.HasPrefix(lower, "file:") {
 		return fmt.Errorf("unsupported database URL scheme %q (expected postgres://, postgresql://, file:, or a SQLite file path)", scheme)
 	}
-	if hasStandalonePasswordParam(trimmed) {
+	if hasStandalonePasswordParam(dsn) {
 		return errors.New("invalid database_url: contains password= parameter but is not a valid PostgreSQL connection string")
 	}
 	return nil
@@ -80,20 +82,21 @@ func ValidateSQLiteDSN(dsn string) error {
 func RedactDatabaseDSN(dsn string) string {
 	trimmed := strings.TrimSpace(dsn)
 	lower := strings.ToLower(trimmed)
-	if scheme, ok := hasURLScheme(trimmed); ok && !strings.HasPrefix(lower, "file:") {
+	if scheme, ok := HasURLScheme(trimmed); ok && !strings.HasPrefix(lower, "file:") {
 		server, err := url.Parse(trimmed)
 		if err != nil {
 			return strings.ToLower(scheme) + "://<redacted>"
 		}
 		return (&url.URL{Scheme: strings.ToLower(server.Scheme), Host: server.Host, Path: server.Path}).String()
 	}
-	if isPostgresKeywordDSN(trimmed) || hasStandalonePasswordParam(trimmed) {
-		return redactKeywordDSN(trimmed)
+	if isPostgresKeywordDSN(dsn) || hasStandalonePasswordParam(dsn) {
+		return redactKeywordDSN(dsn)
 	}
 	return dsn
 }
 
-func hasURLScheme(s string) (string, bool) {
+// HasURLScheme reports whether s starts with an RFC 3986 URL scheme followed by "://".
+func HasURLScheme(s string) (string, bool) {
 	scheme, _, ok := strings.Cut(s, "://")
 	if !ok || scheme == "" {
 		return "", false

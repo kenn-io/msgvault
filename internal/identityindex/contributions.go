@@ -62,7 +62,7 @@ func (b builder) materializeContributions(ctx context.Context, activity string, 
 func (b builder) canReuseTemperatureContributions(ctx context.Context, effectiveAt time.Time) (bool, error) {
 	var priorCutoff sql.NullTime
 	query := `SELECT max(temperature_effective_at) FROM read_parquet('` +
-		quoteSQLString(b.committed(DatasetPeople)) + `', hive_partitioning=false)`
+		quoteSQLString(b.committed(DatasetPeople)) + `')`
 	if err := b.db.QueryRowContext(ctx, query).Scan(&priorCutoff); err != nil {
 		return false, fmt.Errorf("inspect prior relationship score window: %w", err)
 	}
@@ -75,7 +75,7 @@ func (b builder) canReuseTemperatureContributions(ctx context.Context, effective
 	var newlyEligible bool
 	query = `SELECT EXISTS (
 		SELECT 1 FROM read_parquet('` + quoteSQLString(b.committed("messages")) +
-		`', hive_partitioning=false, union_by_name=true)
+		`', hive_partitioning=true, union_by_name=true)
 		WHERE sent_at > ? AND sent_at <= ?)`
 	if err := b.db.QueryRowContext(ctx, query, priorCutoff.Time, effectiveAt).Scan(&newlyEligible); err != nil {
 		return false, fmt.Errorf("inspect newly eligible relationship messages: %w", err)
@@ -84,7 +84,7 @@ func (b builder) canReuseTemperatureContributions(ctx context.Context, effective
 		return false, nil
 	}
 	groups := b.meetingGroups()
-	oldGroups := "read_parquet('" + quoteSQLString(b.committed(DatasetMeetingGroups)) + "', hive_partitioning=false)"
+	oldGroups := "read_parquet('" + quoteSQLString(b.committed(DatasetMeetingGroups)) + "')"
 	query = `SELECT EXISTS (
 		SELECT 1 FROM ` + oldGroups + ` old
 		LEFT JOIN ` + groups + ` current USING (message_id)
@@ -104,7 +104,7 @@ func (b builder) canReuseTemperatureContributions(ctx context.Context, effective
 func mergeTemperatureContributionsSQL(committed, delta string) string {
 	return fmt.Sprintf(`
 WITH contributions AS (
-	SELECT * FROM read_parquet('%s', hive_partitioning=false)
+	SELECT * FROM read_parquet('%s')
 	UNION ALL
 	SELECT * FROM (%s)
 )
@@ -131,7 +131,7 @@ WITH new_rows AS (
 ), touched AS (
 	SELECT DISTINCT entry_key FROM new_rows
 ), old_rows AS (
-	SELECT o.* FROM read_parquet('%[1]s', hive_partitioning=false) o
+	SELECT o.* FROM read_parquet('%[1]s') o
 	WHERE EXISTS (SELECT 1 FROM touched t WHERE t.entry_key = o.entry_key)
 ), combined AS (
 	SELECT * FROM old_rows UNION ALL SELECT * FROM new_rows
@@ -187,6 +187,6 @@ SELECT m.relation_kind, m.entry_key,
        CASE WHEN m.relation_kind = 3 THEN NULL::BOOLEAN ELSE u.deleted_from_source END AS deleted_from_source
 FROM merged m LEFT JOIN units u USING (entry_key)
 UNION ALL
-SELECT o.* FROM read_parquet('%[1]s', hive_partitioning=false) o
+SELECT o.* FROM read_parquet('%[1]s') o
 WHERE NOT EXISTS (SELECT 1 FROM touched t WHERE t.entry_key = o.entry_key)`, quoteSQLString(committed), delta)
 }

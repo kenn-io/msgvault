@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"go.kenn.io/msgvault/internal/duckdbutil"
 )
 
 // Mode selects the base population used to build the relationship index.
@@ -639,7 +637,7 @@ func conversationParticipantsFingerprint(
 ) (string, error) {
 	return FingerprintDuckDB(ctx, db, FingerprintConversationParticipants, `
 		SELECT conversation_id::BIGINT, participant_id::BIGINT
-		FROM read_parquet(?, hive_partitioning=false)
+		FROM read_parquet(?)
 		ORDER BY conversation_id, participant_id
 	`, path)
 }
@@ -739,23 +737,23 @@ type cacheStatsRelations struct {
 	attachments  string
 }
 
-func readParquetRelation(paths []string, unionByName bool) string {
+func readParquetRelation(paths []string, hivePartitioning bool) string {
 	quotedPaths := make([]string, len(paths))
 	for i, path := range paths {
 		quotedPaths[i] = "'" + quoteSQLString(path) + "'"
 	}
-	options := ", hive_partitioning=false"
-	if unionByName {
-		options = ", hive_partitioning=false, union_by_name=true"
+	options := ""
+	if hivePartitioning {
+		options = ", hive_partitioning=true, union_by_name=true"
 	}
 	return "read_parquet([" + strings.Join(quotedPaths, ",") + "]" + options + ")"
 }
 
 func parquetDatasetGlob(root, dataset string) string {
 	if dataset == "messages" || dataset == DatasetActivity {
-		return duckdbutil.ParquetGlob(root, dataset, "**", "*.parquet")
+		return filepath.Join(root, dataset, "**", "*.parquet")
 	}
-	return duckdbutil.ParquetGlob(root, dataset, "*.parquet")
+	return filepath.Join(root, dataset, "*.parquet")
 }
 
 func quoteSQLString(value string) string {

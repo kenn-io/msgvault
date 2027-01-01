@@ -1835,11 +1835,18 @@ func (c *Config) applySynctechSMSDefaults() {
 	}
 }
 
+func isURLStyleDSN(trimmed string) bool {
+	if _, ok := sqliteutil.HasURLScheme(trimmed); ok {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.HasPrefix(lower, "file:") || strings.HasPrefix(lower, ":memory:")
+}
+
 // DatabaseDSN returns the database connection string or file path.
 func (c *Config) DatabaseDSN() string {
 	if trimmed := strings.TrimSpace(c.Data.DatabaseURL); trimmed != "" {
-		if sqliteutil.IsPostgresDSN(trimmed) || sqliteutil.ValidateSQLiteDSN(trimmed) != nil ||
-			strings.Contains(trimmed, "://") || strings.HasPrefix(trimmed, "file:") || strings.HasPrefix(trimmed, ":memory:") {
+		if isURLStyleDSN(trimmed) {
 			return trimmed
 		}
 		return c.Data.DatabaseURL
@@ -3225,16 +3232,19 @@ func resolveRelative(path, base string) string {
 }
 
 // resolveDatabaseURL expands ~ in a SQLite file path and joins a relative one
-// with base. Connection URLs, PostgreSQL libpq keyword DSNs, rejected DSNs,
-// file: URIs, and :memory: are returned unchanged.
+// with base. URL-style DSNs (including file: and :memory:) are trimmed;
+// PostgreSQL libpq keyword DSNs and rejected keyword DSNs are returned
+// unchanged without trimming or path resolution.
 func resolveDatabaseURL(dsn, base string) string {
 	trimmed := strings.TrimSpace(dsn)
 	if trimmed == "" {
 		return dsn
 	}
-	if sqliteutil.IsPostgresDSN(trimmed) || sqliteutil.ValidateSQLiteDSN(trimmed) != nil ||
-		strings.Contains(trimmed, "://") || strings.HasPrefix(trimmed, "file:") || strings.HasPrefix(trimmed, ":memory:") {
+	if isURLStyleDSN(trimmed) {
 		return trimmed
+	}
+	if sqliteutil.IsPostgresDSN(dsn) || sqliteutil.ValidateSQLiteDSN(dsn) != nil {
+		return dsn
 	}
 	return resolveRelative(expandPath(dsn), base)
 }

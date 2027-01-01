@@ -44,7 +44,7 @@ func TestNormalizePostgresDSN(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "postgres://u:p@h/db", NormalizePostgresDSN("  POSTGRES://u:p@h/db "))
 	assert.Equal(t, "postgresql://u:p@h/db", NormalizePostgresDSN("PostgreSQL://u:p@h/db"))
-	assert.Equal(t, "host=127.0.0.1 dbname=mail", NormalizePostgresDSN("  host=127.0.0.1 dbname=mail  "))
+	assert.Equal(t, "host=127.0.0.1 dbname=mail password=a\\ ", NormalizePostgresDSN("host=127.0.0.1 dbname=mail password=a\\ "))
 }
 
 func TestValidateSQLiteDSN(t *testing.T) {

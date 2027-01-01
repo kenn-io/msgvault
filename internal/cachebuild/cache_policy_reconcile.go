@@ -216,9 +216,9 @@ func reconcileFullBuildConversationPolicy(
 	}
 
 	if len(changedYears) > 0 || participantsChanged || identifiersChanged || newUnsentFingerprint != state.UnsentFingerprint {
-		meetingGroupsGlob := quoteCacheSQL(duckdbutil.ParquetGlob(staging.root, identityindex.DatasetMeetingGroups, "*.parquet"))
+		meetingGroupsGlob := quoteCacheSQL(filepath.ToSlash(filepath.Join(staging.root, identityindex.DatasetMeetingGroups, "*.parquet")))
 		if _, err := exportDB.ExecContext(ctx, fmt.Sprintf(
-			`CREATE TEMP TABLE tmp_meeting_groups AS SELECT CAST(message_id AS BIGINT) AS message_id, CAST(group_id AS BIGINT) AS group_id FROM read_parquet('%s', hive_partitioning=false)`,
+			`CREATE TEMP TABLE tmp_meeting_groups AS SELECT CAST(message_id AS BIGINT) AS message_id, CAST(group_id AS BIGINT) AS group_id FROM read_parquet('%s')`,
 			meetingGroupsGlob,
 		)); err != nil {
 			return false, "", fmt.Errorf("load staged meeting groups for policy reconciliation: %w", err)
@@ -370,13 +370,13 @@ func stagedMessageRoutingChanged(
 		return false, fmt.Errorf("populate message routing check table: %w", err)
 	}
 
-	messagesGlob := quoteCacheSQL(duckdbutil.ParquetGlob(messagesDir, "**", "*.parquet"))
+	messagesGlob := quoteCacheSQL(filepath.ToSlash(filepath.Join(messagesDir, "**", "*.parquet")))
 	var changed bool
 	if err := exportDB.QueryRowContext(ctx, fmt.Sprintf(`
 		SELECT EXISTS (
 			SELECT 1
 			FROM tmp_reconcile_checked_messages c
-			LEFT JOIN read_parquet('%s', hive_partitioning=false) m
+			LEFT JOIN read_parquet('%s', hive_partitioning=true) m
 			  ON m.id = c.id
 			WHERE (c.exportable AND m.id IS NULL)
 			   OR (NOT c.exportable AND m.id IS NOT NULL)
@@ -400,7 +400,7 @@ func reconcileStagedMessageTiers(
 	messagesDir string,
 	reconcileDir string,
 ) ([]int, error) {
-	messagesGlob := quoteCacheSQL(duckdbutil.ParquetGlob(messagesDir, "**", "*.parquet"))
+	messagesGlob := quoteCacheSQL(filepath.ToSlash(filepath.Join(messagesDir, "**", "*.parquet")))
 	if _, err := exportDB.ExecContext(ctx, fmt.Sprintf(`
 		CREATE TEMP TABLE tmp_reconcile_message_tiers AS
 		SELECT m.conversation_id,
@@ -408,15 +408,15 @@ func reconcileStagedMessageTiers(
 		       CAST(%s AS VARCHAR) AS new_conversation_tier
 		FROM (
 			SELECT DISTINCT conversation_id, source_id
-			FROM read_parquet('%s', hive_partitioning=false)
+			FROM read_parquet('%s', hive_partitioning=true)
 		) m
 	`, cacheConversationTierSQL("m"), messagesGlob)); err != nil {
 		return nil, fmt.Errorf("compute reconciled message tiers: %w", err)
 	}
 
 	rows, err := exportDB.QueryContext(ctx, fmt.Sprintf(`
-		SELECT DISTINCT TRY_CAST(regexp_extract(m.filename, '[/\\]year=(-?[0-9]+)[/\\][^/\\]+$', 1) AS INTEGER)
-		FROM read_parquet('%s', hive_partitioning=false, filename=true, union_by_name=true) m
+		SELECT DISTINCT CAST(m.year AS INTEGER)
+		FROM read_parquet('%s', hive_partitioning=true) m
 		LEFT JOIN tmp_reconcile_message_tiers t
 		  ON m.conversation_id IS NOT DISTINCT FROM t.conversation_id
 		 AND m.source_id IS NOT DISTINCT FROM t.source_id
@@ -445,7 +445,7 @@ func reconcileStagedMessageTiers(
 	for _, year := range changedYears {
 		yearName := fmt.Sprintf("year=%d", year)
 		yearDir := filepath.Join(messagesDir, yearName)
-		yearGlob := quoteCacheSQL(duckdbutil.ParquetGlob(yearDir, "*.parquet"))
+		yearGlob := quoteCacheSQL(filepath.ToSlash(filepath.Join(yearDir, "*.parquet")))
 		tmpYearDir := filepath.Join(reconcileDir, TableMessages, yearName)
 		if err := os.MkdirAll(tmpYearDir, 0o755); err != nil {
 			return nil, fmt.Errorf("create reconciled message partition %s: %w", yearName, err)
@@ -470,14 +470,14 @@ func reconcileStagedMessageTiers(
 }
 
 func parquetDatasetDiffers(ctx context.Context, db sqlRunner, oldDir, newDir string) (bool, error) {
-	oldGlob := quoteCacheSQL(duckdbutil.ParquetGlob(oldDir, "*.parquet"))
-	newGlob := quoteCacheSQL(duckdbutil.ParquetGlob(newDir, "*.parquet"))
+	oldGlob := quoteCacheSQL(filepath.ToSlash(filepath.Join(oldDir, "*.parquet")))
+	newGlob := quoteCacheSQL(filepath.ToSlash(filepath.Join(newDir, "*.parquet")))
 	var differs bool
 	err := db.QueryRowContext(ctx, fmt.Sprintf(`
 		SELECT EXISTS (
-			(SELECT * FROM read_parquet('%s', hive_partitioning=false) EXCEPT ALL SELECT * FROM read_parquet('%s', hive_partitioning=false))
+			(SELECT * FROM read_parquet('%s') EXCEPT ALL SELECT * FROM read_parquet('%s'))
 			UNION ALL
-			(SELECT * FROM read_parquet('%s', hive_partitioning=false) EXCEPT ALL SELECT * FROM read_parquet('%s', hive_partitioning=false))
+			(SELECT * FROM read_parquet('%s') EXCEPT ALL SELECT * FROM read_parquet('%s'))
 		)
 	`, oldGlob, newGlob, newGlob, oldGlob)).Scan(&differs)
 	return differs, err

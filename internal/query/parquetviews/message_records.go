@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/duckdbutil"
 )
@@ -26,14 +27,14 @@ const MessageRecordsSchemaSQL = `SELECT
 // view shows, so conversation policy applies to them as well. A directory
 // without records files reads as an empty view.
 func createMessageRecordsView(ctx context.Context, db *sql.DB, analyticsDir string) error {
-	files, err := duckdbutil.ListParquetFiles(filepath.Join(analyticsDir, DatasetMessageRecords), false)
+	pattern := filepath.Join(analyticsDir, DatasetMessageRecords, "*.parquet")
+	files, err := filepath.Glob(pattern)
 	if err != nil {
 		return fmt.Errorf("find message records: %w", err)
 	}
 	source := "(" + MessageRecordsSchemaSQL + ")"
 	if len(files) > 0 {
-		pattern := duckdbutil.ParquetGlob(analyticsDir, DatasetMessageRecords, "*.parquet")
-		source = "read_parquet('" + QuotePath(pattern) + "', hive_partitioning=false)"
+		source = "read_parquet('" + strings.ReplaceAll(filepath.ToSlash(pattern), "'", "''") + "')"
 	}
 	if _, err := (duckdbutil.DB{DB: db}).ExecContext(ctx, `CREATE OR REPLACE VIEW message_records AS
 		SELECT * FROM `+source+`
