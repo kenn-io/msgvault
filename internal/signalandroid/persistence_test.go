@@ -1008,4 +1008,74 @@ func TestCorroboratedOlderPhoneOnlyBackupPreservesACIAttribution(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT sender_id FROM messages WHERE snippet LIKE '%Earlier corroborated%'`)).Scan(&earlierSender))
 	assert.Equal(danaPID, earlierSender, "corroborated older-backup message must attribute to Dana's ACI participant")
+	assert.GreaterOrEqual(s.Participants, int64(2))
+}
+
+func TestRecycledNumberWithNewACIDoesNotResurrectFormerOwnerDeletedMessageOrReassignGroup(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, storage := testutil.NewTestStore(t), t.TempDir()
+
+	const recycledPhone = "+15555550101"
+	const aliceNewPhone = "+15555550991"
+
+	// Backup 1: Alice chats on recycledPhone (both DM and group) with her ACI.
+	b1 := t.TempDir()
+	signalfixture.Write(t, b1, signalfixture.Current, 0)
+	changeFixture(t, b1,
+		`DELETE FROM message WHERE _id NOT IN (100, 200)`,
+		`DELETE FROM attachment`,
+		`DELETE FROM reaction`,
+		`UPDATE recipient SET e164 = '`+recycledPhone+`' WHERE _id = 2`,
+		`UPDATE message SET from_recipient_id = 2 WHERE _id = 200`)
+	require.Equal(int64(2), runImport(t, st, b1, storage).MessagesAdded)
+
+	// Backup 2: Alice moves to aliceNewPhone and deletes DM message 100; Bob (new ACI)
+	// registers recycledPhone.
+	b2 := t.TempDir()
+	signalfixture.Write(t, b2, signalfixture.Current, 0)
+	changeFixture(t, b2,
+		`DELETE FROM message WHERE _id NOT IN (100, 200)`,
+		`DELETE FROM attachment`,
+		`DELETE FROM reaction`,
+		`UPDATE recipient SET e164 = '`+aliceNewPhone+`' WHERE _id = 2`,
+		`UPDATE recipient SET e164 = '`+recycledPhone+`', aci = '`+signalfixture.BobACI+`' WHERE _id = 3`,
+		`UPDATE message SET body = NULL, deleted_by = 2, remote_deleted = 1 WHERE _id = 100`,
+		`UPDATE message SET from_recipient_id = 2 WHERE _id = 200`,
+		`DELETE FROM thread WHERE _id NOT IN (10, 11)`,
+		`INSERT INTO thread (_id, recipient_id) VALUES (99, 3)`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+		 VALUES (300, 1700009000000, 1700009000001, 99, 3, 1, `+ms(signalfixture.TypeIncoming)+`, 'Hello from Bob')`)
+	runImport(t, st, b2, storage)
+
+	alicePID, _, err := st.ParticipantByIdentifierContext(t.Context(), ACIIdentifierType, signalfixture.AliceACI)
+	require.NoError(err)
+	require.NotZero(alicePID)
+	bobPID, _, err := st.ParticipantByIdentifierContext(t.Context(), ACIIdentifierType, signalfixture.BobACI)
+	require.NoError(err)
+	require.NotZero(bobPID)
+	require.NotEqual(alicePID, bobPID)
+
+	// Backup 3 (older phone-only backup of Alice on recycledPhone, with group thread
+	// ordered BEFORE DM thread!): must NOT resurrect deleted DM message 100 under Bob,
+	// and must keep group message 200 attributed to Alice.
+	oldBackup := t.TempDir()
+	signalfixture.Write(t, oldBackup, signalfixture.Current, 0)
+	changeFixture(t, oldBackup,
+		`DELETE FROM message WHERE _id NOT IN (100, 200)`,
+		`DELETE FROM attachment`,
+		`DELETE FROM reaction`,
+		`UPDATE recipient SET e164 = '`+recycledPhone+`', aci = NULL, pni = NULL WHERE _id = 2`,
+		`UPDATE message SET from_recipient_id = 2 WHERE _id = 200`,
+		`UPDATE thread SET _id = 1 WHERE _id = 11`,
+		`UPDATE message SET thread_id = 1 WHERE thread_id = 11`)
+	replay := runImport(t, st, oldBackup, storage)
+	assert.Zero(replay.MessagesAdded)
+	assert.Equal(3, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+
+	// Group message 200 must remain attributed to Alice (not Bob).
+	var groupSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT sender_id FROM messages WHERE source_message_id LIKE 'signal:group:%'`)).Scan(&groupSender))
+	assert.Equal(alicePID, groupSender)
+	assert.NotEqual(bobPID, groupSender)
 }

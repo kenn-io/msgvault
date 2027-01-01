@@ -18,8 +18,10 @@ sender totals update after the next cache refresh.
 share one database compaction. --undo clears the mark. The command changes
 nothing unless every ID names an archived message, and it never contacts
 message providers. Note that re-syncing live sources whose sync restores
-reappearing messages (such as Slack, Discord, Signal, msmail, CalDAV, or
-inline) clears the mark before 'msgvault gc' runs.`,
+reappearing messages (such as Slack, Discord, msmail, CalDAV, or inline) clears
+the mark before 'msgvault gc' runs. Signal Android backup imports keep deletion
+marks across reruns so older backups cannot restore messages deleted for
+everyone; clear a manual mark on a Signal message with --undo.`,
 		Example: `  msgvault deletion mark --ids 101,102,103
   msgvault deletion mark --ids 101 --undo`,
 		Args: cobra.NoArgs,
