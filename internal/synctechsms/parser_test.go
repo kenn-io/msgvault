@@ -97,6 +97,7 @@ func TestParseLegacyAllSMSRoot(t *testing.T) {
 	require.Len(t, doc.SMS, 1)
 	assert.Equal(t, "hello from 2015", doc.SMS[0].Body)
 	require.Len(t, doc.MMS, 1)
+	require.Len(t, doc.MMS[0].Parts, 1)
 	assert.Equal(t, "legacy photo", doc.MMS[0].Parts[0].Text.String)
 
 	var seenSMS, seenMMS int

@@ -38,6 +38,10 @@ func TestDiscoverBackupFilesFromZip(t *testing.T) {
 	files, err := DiscoverBackupFiles(zipPath)
 	require.NoError(t, err, "DiscoverBackupFiles")
 	require.Len(t, files, 3)
+	assert.Equal(t, KindCalls, files[0].Kind)
+	assert.Equal(t, KindMessages, files[1].Kind)
+	assert.Equal(t, "SMS-2015.xml", files[1].Name)
+	assert.Equal(t, KindMessages, files[2].Kind)
 	assert.NotNil(t, files[0].Opener, "zip file opener is nil")
 }
 
