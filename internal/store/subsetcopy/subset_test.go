@@ -899,6 +899,68 @@ func TestSubsetPersonMergePacketWithMissingRelationshipReviewDependencyIsOmitted
 	}
 }
 
+func TestSubsetPreservesDisplayNameMergeOwnershipOnSplit(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	sourcePath := createTestSourceDB(t, t.TempDir(), 4)
+	source, err := store.Open(sourcePath)
+	require.NoError(err)
+
+	survivor, _, err := source.CreatePersonFromParticipant(1)
+	require.NoError(err)
+	survivor, err = source.UpdatePersonDisplayNameContext(ctx, survivor.ID, survivor.Revision, nil)
+	require.NoError(err)
+
+	absorbed, _, err := source.CreatePersonFromParticipant(2)
+	require.NoError(err)
+	absorbed, err = source.UpdatePersonDisplayNameContext(ctx, absorbed.ID, absorbed.Revision, new("Absorbed Name"))
+	require.NoError(err)
+
+	merged, err := source.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID:               survivor.ID,
+		AbsorbedID:               absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision,
+		ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey:           "subset-display-name-owner",
+		Actor:                    "test",
+	})
+	require.NoError(err)
+	require.Equal(new("Absorbed Name"), merged.Person.DisplayName)
+	require.NoError(source.Close())
+
+	destinationDir := filepath.Join(t.TempDir(), "subset")
+	result, err := store.CopySubsetWithOptions(ctx, sourcePath, destinationDir, 4, subsetcopy.Options{
+		IncludeIdentity:       true,
+		IncludeProfiles:       true,
+		IncludeAttributes:     true,
+		IncludeVCardResources: true,
+	})
+	require.NoError(err)
+	assert.Equal(int64(1), result.PersonMergePackets)
+
+	destination, err := store.Open(filepath.Join(destinationDir, "msgvault.db"))
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(destination.Close()) })
+
+	copiedSurvivor, err := destination.GetPersonContext(ctx, survivor.ID)
+	require.NoError(err)
+	require.Equal(new("Absorbed Name"), copiedSurvivor.DisplayName)
+
+	split, err := destination.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID:         survivor.ID,
+		ExpectedSourceRevision: copiedSurvivor.Revision,
+		MergeID:                merged.Merge.ID,
+		ParticipantIDs:         []int64{2},
+		IdempotencyKey:         "subset-display-name-owner-split",
+		Actor:                  "test",
+	})
+	require.NoError(err)
+	assert.Nil(split.SourcePerson.DisplayName, "subset copy must preserve display_name_source_merge_id so splitting clears inherited names")
+	assert.Equal(new("Absorbed Name"), split.NewPerson.DisplayName)
+}
+
 func TestSubsetPersonMergePacketWithOmittedPriorMergeIsOmitted(t *testing.T) {
 	require := require.New(t)
 	sourceDir := t.TempDir()

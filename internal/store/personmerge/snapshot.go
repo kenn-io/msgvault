@@ -88,15 +88,16 @@ type Column struct {
 }
 
 type Person struct {
-	ID                      int64   `json:"id"`
-	VCardUID                string  `json:"vcard_uid"`
-	DisplayName             *string `json:"display_name,omitzero" nullable:"false"`
-	DisplayNameSourceNameID *int64  `json:"display_name_source_name_id,omitzero" nullable:"false"`
-	Revision                int64   `json:"revision"`
-	VCardProjectionRevision int64   `json:"vcard_projection_revision"`
-	CreatedAt               string  `json:"created_at"`
-	UpdatedAt               string  `json:"updated_at"`
-	ParticipantIDs          []int64 `json:"participant_ids"`
+	ID                       int64   `json:"id"`
+	VCardUID                 string  `json:"vcard_uid"`
+	DisplayName              *string `json:"display_name,omitzero" nullable:"false"`
+	DisplayNameSourceNameID  *int64  `json:"display_name_source_name_id,omitzero" nullable:"false"`
+	DisplayNameSourceMergeID *int64  `json:"display_name_source_merge_id,omitzero" nullable:"false"`
+	Revision                 int64   `json:"revision"`
+	VCardProjectionRevision  int64   `json:"vcard_projection_revision"`
+	CreatedAt                string  `json:"created_at"`
+	UpdatedAt                string  `json:"updated_at"`
+	ParticipantIDs           []int64 `json:"participant_ids"`
 }
 
 type Row struct {
@@ -549,18 +550,21 @@ func captureRoot(
 	ctx context.Context, tx Reader, personID int64,
 ) (Person, error) {
 	var (
-		person                  Person
-		displayName             sql.NullString
-		displayNameSourceNameID sql.NullInt64
-		createdAt               any
-		updatedAt               any
+		person                   Person
+		displayName              sql.NullString
+		displayNameSourceNameID  sql.NullInt64
+		displayNameSourceMergeID sql.NullInt64
+		createdAt                any
+		updatedAt                any
 	)
 	err := tx.QueryRowContext(ctx, `SELECT
 		id, vcard_uid, display_name, display_name_source_name_id,
+		display_name_source_merge_id,
 		revision, vcard_projection_revision,
 		created_at, updated_at
 		FROM persons WHERE id = ?`, personID).Scan(
 		&person.ID, &person.VCardUID, &displayName, &displayNameSourceNameID,
+		&displayNameSourceMergeID,
 		&person.Revision,
 		&person.VCardProjectionRevision, &createdAt, &updatedAt,
 	)
@@ -575,6 +579,9 @@ func captureRoot(
 	}
 	if displayNameSourceNameID.Valid {
 		person.DisplayNameSourceNameID = &displayNameSourceNameID.Int64
+	}
+	if displayNameSourceMergeID.Valid {
+		person.DisplayNameSourceMergeID = &displayNameSourceMergeID.Int64
 	}
 	person.CreatedAt = textValue(createdAt)
 	person.UpdatedAt = textValue(updatedAt)

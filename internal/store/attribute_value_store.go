@@ -292,7 +292,30 @@ func (s *Store) setAttributeValueTx(
 	if err != nil {
 		return nil, err
 	}
+	if hasCurrent {
+		if err := s.recordPersonMergeRowReplacementTx(
+			ctx, tx, owner.table, current.ID, write.Value.ID,
+		); err != nil {
+			return nil, err
+		}
+	}
 	return write, nil
+}
+
+// recordPersonMergeRowReplacementTx records an atomic post-merge attribute
+// replacement on open merge journal rows so split reversal detects edited
+// values directly instead of inferring edits from timestamps or ordinals.
+func (s *Store) recordPersonMergeRowReplacementTx(
+	ctx context.Context, tx *loggedTx, tableName string, oldRowID, newRowID int64,
+) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE person_merge_rows
+		SET replaced_by_row_id = ?
+		WHERE table_name = ? AND split_id IS NULL
+		  AND (current_row_id = ? OR replaced_by_row_id = ?)`,
+		newRowID, tableName, oldRowID, oldRowID); err != nil {
+		return fmt.Errorf("record post-merge replacement for %s row %d: %w", tableName, oldRowID, err)
+	}
+	return nil
 }
 
 // supersedeAttributeValueTx closes the current value in a slot without a

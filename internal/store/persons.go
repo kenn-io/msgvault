@@ -975,6 +975,7 @@ func (s *Store) updatePersonDisplayNameOnce(
 			err := tx.QueryRowContext(ctx, fmt.Sprintf(`
 				UPDATE persons
 				SET display_name = ?, %s
+				    display_name_source_merge_id = NULL,
 				    revision = revision + 1,
 				    vcard_projection_revision = vcard_projection_revision + 1,
 				    updated_at = %s

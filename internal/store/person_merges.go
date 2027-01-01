@@ -417,6 +417,11 @@ func (s *Store) mergePersonsOnce(
 		); err != nil {
 			return err
 		}
+		if err := s.reconcilePersonMergeDisplayNameTx(
+			ctx, tx, mergeID, survivor.ID, snapshot.Persons[0], snapshot.Persons[1],
+		); err != nil {
+			return err
+		}
 		if err := s.linkMergedParticipantsTx(ctx, tx, survivor.ParticipantIDs, absorbed.ParticipantIDs); err != nil {
 			return err
 		}
@@ -1429,6 +1434,47 @@ func (s *Store) movePersonAttributesTx(
 		return fmt.Errorf("move absorbed person attributes: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) reconcilePersonMergeDisplayNameTx(
+	ctx context.Context,
+	tx *loggedTx,
+	mergeID, survivorID int64,
+	survivorRoot, absorbedRoot personmerge.Person,
+) error {
+	if absorbedRoot.DisplayName == nil {
+		return nil
+	}
+	absorbedName := strings.TrimSpace(*absorbedRoot.DisplayName)
+	if absorbedName == "" {
+		return nil
+	}
+	if survivorRoot.DisplayName != nil && strings.TrimSpace(*survivorRoot.DisplayName) != "" {
+		return nil
+	}
+	var sourceNameID any
+	if absorbedRoot.DisplayNameSourceNameID != nil {
+		current, err := s.personSplitDisplayNameOwnerCurrentTx(
+			ctx, tx, survivorID, *absorbedRoot.DisplayNameSourceNameID,
+		)
+		if err != nil {
+			return err
+		}
+		if current {
+			sourceNameID = *absorbedRoot.DisplayNameSourceNameID
+		}
+	}
+	sourceMergeID := mergeID
+	if absorbedRoot.DisplayNameSourceMergeID != nil {
+		sourceMergeID = *absorbedRoot.DisplayNameSourceMergeID
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE persons
+		SET display_name = ?, display_name_source_name_id = ?, display_name_source_merge_id = ?
+		WHERE id = ?`,
+		absorbedName, sourceNameID, sourceMergeID, survivorID); err != nil {
+		return fmt.Errorf("inherit absorbed display name on merge: %w", err)
+	}
+	return s.bumpDisplayNameCounterpartVCardProjectionsTx(ctx, tx, survivorID)
 }
 
 func personMergeJSONValuesEqual(left, right sql.NullString) (bool, error) {

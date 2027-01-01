@@ -3577,3 +3577,65 @@ func TestSplitPersonMerge_ChainedHistoryKeepsEarlierDestination(t *testing.T) {
 		assert.True(found, "the earlier merge remains in both profiles' history")
 	}
 }
+
+func TestSplitPersonMerge_PostMergeAttributeEditFlagsAmbiguity(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+
+	survivor := storetest.MustPromotedPerson(ctx, t, st, "edit-surv@example.test", "Survivor")
+	absorbed := storetest.MustPromotedPerson(ctx, t, st, "edit-abs@example.test", "Absorbed")
+	_, err := st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: absorbed.ID, DefinitionSlug: store.AttributeSlugPrimaryChannel,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("chat")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	survivor, err = st.GetPersonContext(ctx, survivor.ID)
+	require.NoError(err)
+	absorbed, err = st.GetPersonContext(ctx, absorbed.ID)
+	require.NoError(err)
+
+	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey: "merge-post-edit-flag", Actor: "test",
+	})
+	require.NoError(err)
+
+	// Edit the absorbed attribute on the merged profile (supersedes old row, inserts replacement).
+	edited, err := st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: merged.Person.ID, DefinitionSlug: store.AttributeSlugPrimaryChannel,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("email")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	current, err := st.GetPersonContext(ctx, merged.Person.ID)
+	require.NoError(err)
+
+	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: current.ID, MergeID: merged.Merge.ID,
+		ParticipantIDs:         absorbed.ParticipantIDs,
+		ExpectedSourceRevision: current.Revision,
+		IdempotencyKey:         "split-post-edit-flag", Actor: "test",
+	})
+	require.NoError(err)
+	assert.False(split.ExactReversal, "post-merge edit of an absorbed attribute cannot be an exact reversal")
+	assert.False(split.Split.ExactReversal)
+	require.NotEmpty(split.AmbiguousRows)
+	assert.Equal("person_attribute_values", split.AmbiguousRows[0].TableName)
+	require.NotNil(split.AmbiguousRows[0].OriginalRowID)
+	require.NotNil(edited.Value)
+	assert.Equal(edited.Value.ID, *split.AmbiguousRows[0].OriginalRowID)
+	assert.Equal("post_merge_edit", split.AmbiguousRows[0].Action)
+	assert.NotEmpty(split.UnrestoredRows)
+
+	// Survivor retains the post-merge user edit.
+	survValues, err := st.ListPersonAttributeValuesContext(ctx, split.SourcePerson.ID, store.PersonAttributeQuery{
+		DefinitionSlug: store.AttributeSlugPrimaryChannel,
+	})
+	require.NoError(err)
+	require.Len(survValues, 1)
+	assert.Equal("email", *survValues[0].Value.Text)
+}

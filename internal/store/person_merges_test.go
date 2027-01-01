@@ -2204,7 +2204,7 @@ var personMergeTableColumns = map[string][]string{
 	"person_merge_rows": {
 		"action", "current_row_id", "current_row_key", "merge_id", "original_row_id",
 		"original_row_key", "origin_side", "participant_id", "provenance_kind",
-		"post_merge_row_json", "snapshot_path", "split_id", "table_name",
+		"post_merge_row_json", "replaced_by_row_id", "snapshot_path", "split_id", "table_name",
 	},
 	"person_merge_row_person_refs": {
 		"column_name", "merge_id", "original_row_key", "person_id", "table_name",
@@ -3035,4 +3035,548 @@ func TestPersonMerge_BeeperObservations(t *testing.T) {
 		}
 		assert.ElementsMatch([]string{`["slack","workspace","a","reader"]`, `["slack","workspace","b","reader"]`}, keys)
 	}
+}
+
+func TestPersonMerge_DisplayNameInheritanceAndPreservation(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("inherits absorbed display name when survivor has none", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		p1, err := st.EnsureParticipant("nameless@example.test", "", "example.test")
+		require.NoError(err)
+		survivor, _, err := st.CreatePersonFromParticipantContext(ctx, p1)
+		require.NoError(err)
+		require.Nil(survivor.DisplayName)
+
+		absorbed := storetest.MustPromotedPerson(ctx, t, st, "named@example.test", "Grace Hopper")
+		require.NotNil(absorbed.DisplayName)
+
+		merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+			ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+			IdempotencyKey: "inherit-display-name", Actor: "test",
+		})
+		require.NoError(err)
+		require.NotNil(merged.Person.DisplayName)
+		assert.Equal("Grace Hopper", *merged.Person.DisplayName)
+
+		split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: merged.Person.ID, MergeID: merged.Merge.ID,
+			ParticipantIDs:         absorbed.ParticipantIDs,
+			ExpectedSourceRevision: merged.Person.Revision,
+			IdempotencyKey:         "split-inherit-display-name", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(split.ExactReversal)
+		assert.Nil(split.SourcePerson.DisplayName)
+		require.NotNil(split.NewPerson.DisplayName)
+		assert.Equal("Grace Hopper", *split.NewPerson.DisplayName)
+	})
+
+	t.Run("does not insert user nickname when both have names", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		survivor := storetest.MustPromotedPerson(ctx, t, st, "alice@example.test", "Alice Example")
+		absorbed := storetest.MustPromotedPerson(ctx, t, st, "ali@example.test", "Ali Maiden")
+
+		merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+			ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+			IdempotencyKey: "keep-survivor-display-name", Actor: "test",
+		})
+		require.NoError(err)
+		require.NotNil(merged.Person.DisplayName)
+		assert.Equal("Alice Example", *merged.Person.DisplayName)
+
+		names, err := st.ListPersonNamesContext(ctx, merged.Person.ID, true)
+		require.NoError(err)
+		assert.Empty(names, "merging two named profiles must not fabricate a user-sourced nickname")
+
+		split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: merged.Person.ID, MergeID: merged.Merge.ID,
+			ParticipantIDs:         absorbed.ParticipantIDs,
+			ExpectedSourceRevision: merged.Person.Revision,
+			IdempotencyKey:         "split-named-display-name", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(split.ExactReversal)
+		require.NotNil(split.SourcePerson.DisplayName)
+		assert.Equal("Alice Example", *split.SourcePerson.DisplayName)
+		require.NotNil(split.NewPerson.DisplayName)
+		assert.Equal("Ali Maiden", *split.NewPerson.DisplayName)
+	})
+
+	t.Run("chained split preserves target name across participantless enclosing merge", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		// B (named, no participants) merges into unnamed A (no participants),
+		// then A merges into C (named "Grace Hopper", no participants).
+		personA, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Placeholder A"})
+		require.NoError(err)
+		personA, err = st.UpdatePersonDisplayNameContext(ctx, personA.ID, personA.Revision, nil)
+		require.NoError(err)
+		name := "Grace Hopper"
+		personB, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: name})
+		require.NoError(err)
+		personC, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: name})
+		require.NoError(err)
+
+		m1, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: personA.ID, AbsorbedID: personB.ID,
+			ExpectedSurvivorRevision: personA.Revision, ExpectedAbsorbedRevision: personB.Revision,
+			IdempotencyKey: "no-sender-m1", Actor: "test",
+		})
+		require.NoError(err)
+		require.NotNil(m1.Person.DisplayName)
+		assert.Equal(name, *m1.Person.DisplayName)
+
+		m2, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: personC.ID, AbsorbedID: m1.Person.ID,
+			ExpectedSurvivorRevision: personC.Revision, ExpectedAbsorbedRevision: m1.Person.Revision,
+			IdempotencyKey: "no-sender-m2", Actor: "test",
+		})
+		require.NoError(err)
+		require.NotNil(m2.Person.DisplayName)
+		assert.Equal(name, *m2.Person.DisplayName)
+
+		// Split B (m1) out of C: C owned "Grace Hopper" before m2, so C must keep it.
+		split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: m2.Person.ID, MergeID: m1.Merge.ID,
+			ExpectedSourceRevision: m2.Person.Revision,
+			IdempotencyKey:         "no-sender-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		require.NotNil(split.SourcePerson.DisplayName, "C's own display name must not be erased when splitting participantless enclosing merge")
+		assert.Equal(name, *split.SourcePerson.DisplayName)
+		require.NotNil(split.NewPerson.DisplayName)
+		assert.Equal(name, *split.NewPerson.DisplayName)
+	})
+
+	t.Run("chained split clears display name inherited across two unnamed survivors", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		personA, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Placeholder A"})
+		require.NoError(err)
+		personA, err = st.UpdatePersonDisplayNameContext(ctx, personA.ID, personA.Revision, nil)
+		require.NoError(err)
+		name := "Ada Lovelace"
+		personB, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: name})
+		require.NoError(err)
+		personC, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Placeholder C"})
+		require.NoError(err)
+		personC, err = st.UpdatePersonDisplayNameContext(ctx, personC.ID, personC.Revision, nil)
+		require.NoError(err)
+
+		m1, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: personA.ID, AbsorbedID: personB.ID,
+			ExpectedSurvivorRevision: personA.Revision, ExpectedAbsorbedRevision: personB.Revision,
+			IdempotencyKey: "two-unnamed-m1", Actor: "test",
+		})
+		require.NoError(err)
+		m2, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: personC.ID, AbsorbedID: m1.Person.ID,
+			ExpectedSurvivorRevision: personC.Revision, ExpectedAbsorbedRevision: m1.Person.Revision,
+			IdempotencyKey: "two-unnamed-m2", Actor: "test",
+		})
+		require.NoError(err)
+		require.NotNil(m2.Person.DisplayName)
+		assert.Equal(name, *m2.Person.DisplayName)
+
+		split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: m2.Person.ID, MergeID: m1.Merge.ID,
+			ExpectedSourceRevision: m2.Person.Revision,
+			IdempotencyKey:         "two-unnamed-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.Nil(split.SourcePerson.DisplayName, "C inherited its name solely from B and must revert to unnamed")
+		require.NotNil(split.NewPerson.DisplayName)
+		assert.Equal(name, *split.NewPerson.DisplayName)
+	})
+}
+
+func TestPersonMerge_ChainedSplitPreservesLaterSurvivorDisplayName(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	pA := f.EnsureParticipant("chain-a@example.test", "", "example.test")
+	pB := f.EnsureParticipant("chain-b@example.test", "Shared Name", "example.test")
+	pC := f.EnsureParticipant("chain-c@example.test", "Shared Name", "example.test")
+	a, _, err := f.Store.CreatePersonFromParticipant(pA)
+	require.NoError(err)
+	b, _, err := f.Store.CreatePersonFromParticipant(pB)
+	require.NoError(err)
+	c, _, err := f.Store.CreatePersonFromParticipant(pC)
+	require.NoError(err)
+
+	// Merge named B into unnamed A -> A inherits "Shared Name".
+	m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: a.ID, AbsorbedID: b.ID,
+		ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+		IdempotencyKey: "chain-m1", Actor: "test",
+	})
+	require.NoError(err)
+	assert.Equal(new("Shared Name"), m1.Person.DisplayName)
+
+	// Merge A into C (which already owned "Shared Name").
+	m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: c.ID, AbsorbedID: m1.Person.ID,
+		ExpectedSurvivorRevision: c.Revision, ExpectedAbsorbedRevision: m1.Person.Revision,
+		IdempotencyKey: "chain-m2", Actor: "test",
+	})
+	require.NoError(err)
+
+	// Splitting B from C must NOT erase C's original display name.
+	_, err = f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: m2.Person.ID, MergeID: m1.Merge.ID,
+		ParticipantIDs:         b.ParticipantIDs,
+		ExpectedSourceRevision: m2.Person.Revision,
+		IdempotencyKey:         "chain-split-b", Actor: "test",
+	})
+	require.NoError(err)
+
+	cAfter, err := f.Store.GetPersonContext(ctx, c.ID)
+	require.NoError(err)
+	assert.Equal(new("Shared Name"), cAfter.DisplayName)
+}
+
+func TestPersonMerge_InheritedNameBumpsCounterpartVCardProjectionRevision(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	pA := f.EnsureParticipant("rel-a@example.test", "", "example.test")
+	pB := f.EnsureParticipant("rel-b@example.test", "Bob Named", "example.test")
+	pC := f.EnsureParticipant("rel-c@example.test", "Carol Peer", "example.test")
+	a, _, err := f.Store.CreatePersonFromParticipant(pA)
+	require.NoError(err)
+	b, _, err := f.Store.CreatePersonFromParticipant(pB)
+	require.NoError(err)
+	c, _, err := f.Store.CreatePersonFromParticipant(pC)
+	require.NoError(err)
+
+	_, err = f.Store.AddPersonRelationshipContext(ctx, store.PersonRelationshipInput{
+		SourcePersonID: c.ID, TargetPersonID: a.ID, TypeSlug: "colleague",
+		Source: store.ProvenanceUser, Actor: "test",
+	})
+	require.NoError(err)
+
+	var beforeProjRev int64
+	require.NoError(f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(`SELECT vcard_projection_revision FROM persons WHERE id = ?`), c.ID).Scan(&beforeProjRev))
+
+	a, err = f.Store.GetPersonContext(ctx, a.ID)
+	require.NoError(err)
+	merged, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: a.ID, AbsorbedID: b.ID,
+		ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+		IdempotencyKey: "inherit-bump-rel", Actor: "test",
+	})
+	require.NoError(err)
+
+	var afterProjRev int64
+	require.NoError(f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(`SELECT vcard_projection_revision FROM persons WHERE id = ?`), c.ID).Scan(&afterProjRev))
+	assert.Greater(afterProjRev, beforeProjRev, "counterpart vCard projection revision must advance when survivor inherits a display name")
+
+	// Add a new relationship after inheriting the name, then split: counterpart's projection revision must also advance.
+	pD := f.EnsureParticipant("rel-d@example.test", "Dan Peer", "example.test")
+	d, _, err := f.Store.CreatePersonFromParticipant(pD)
+	require.NoError(err)
+	_, err = f.Store.AddPersonRelationshipContext(ctx, store.PersonRelationshipInput{
+		SourcePersonID: d.ID, TargetPersonID: a.ID, TypeSlug: "colleague",
+		Source: store.ProvenanceUser, Actor: "test",
+	})
+	require.NoError(err)
+	var beforeSplitRev int64
+	require.NoError(f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(`SELECT vcard_projection_revision FROM persons WHERE id = ?`), d.ID).Scan(&beforeSplitRev))
+
+	aCur, err := f.Store.GetPersonContext(ctx, a.ID)
+	require.NoError(err)
+	_, err = f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: a.ID, MergeID: merged.Merge.ID,
+		ParticipantIDs:         b.ParticipantIDs,
+		ExpectedSourceRevision: aCur.Revision,
+		IdempotencyKey:         "split-bump-rel", Actor: "test",
+	})
+	require.NoError(err)
+
+	var afterSplitRev int64
+	require.NoError(f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(`SELECT vcard_projection_revision FROM persons WHERE id = ?`), d.ID).Scan(&afterSplitRev))
+	assert.Greater(afterSplitRev, beforeSplitRev, "counterpart vCard projection revision must advance when split reverts an inherited display name")
+}
+
+func TestPersonMerge_ChainedDisplayNameOwnershipAndRecordedEdits(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	t.Run("reverse-order undo reverts inherited name on recreated person", func(t *testing.T) {
+		pA := f.EnsureParticipant("rev-a@example.test", "", "example.test")
+		pB := f.EnsureParticipant("rev-b@example.test", "Bob Inherited", "example.test")
+		pC := f.EnsureParticipant("rev-c@example.test", "Carol Outer", "example.test")
+		a, _, err := f.Store.CreatePersonFromParticipant(pA)
+		require.NoError(err)
+		b, _, err := f.Store.CreatePersonFromParticipant(pB)
+		require.NoError(err)
+		c, _, err := f.Store.CreatePersonFromParticipant(pC)
+		require.NoError(err)
+
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "rev-m1", Actor: "test",
+		})
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: c.ID, AbsorbedID: m1.Person.ID,
+			ExpectedSurvivorRevision: c.Revision, ExpectedAbsorbedRevision: m1.Person.Revision,
+			IdempotencyKey: "rev-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: m2.Person.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         []int64{pA, pB},
+			ExpectedSourceRevision: m2.Person.Revision,
+			IdempotencyKey:         "rev-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.Equal(new("Bob Inherited"), splitM2.NewPerson.DisplayName)
+
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: splitM2.NewPerson.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         []int64{pB},
+			ExpectedSourceRevision: splitM2.NewPerson.Revision,
+			IdempotencyKey:         "rev-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+
+		aAfter, err := f.Store.GetPersonContext(ctx, splitM2.NewPerson.ID)
+		require.NoError(err)
+		assert.Nil(aAfter.DisplayName, "reversing both merges must clear A's inherited display name")
+	})
+
+	t.Run("partial chained split restores ancestor inherited name with merge ownership", func(t *testing.T) {
+		// Named B -> unnamed A (M1), A+B -> unnamed C (M2), C+A+B -> named D (M3).
+		// Splitting M3 with A+B (leaving C on D) triggers ancestor restoration for A's
+		// inherited name ("Bob Ancestor") via M2; then undoing M1 on the recreated
+		// profile must clear that inherited name!
+		pA := f.EnsureParticipant("anc-a@example.test", "", "example.test")
+		pB := f.EnsureParticipant("anc-b@example.test", "Bob Ancestor", "example.test")
+		pC := f.EnsureParticipant("anc-c@example.test", "", "example.test")
+		pD := f.EnsureParticipant("anc-d@example.test", "Dana Outer", "example.test")
+		a, _, err := f.Store.CreatePersonFromParticipant(pA)
+		require.NoError(err)
+		b, _, err := f.Store.CreatePersonFromParticipant(pB)
+		require.NoError(err)
+		c, _, err := f.Store.CreatePersonFromParticipant(pC)
+		require.NoError(err)
+		d, _, err := f.Store.CreatePersonFromParticipant(pD)
+		require.NoError(err)
+
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "anc-m1", Actor: "test",
+		})
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: c.ID, AbsorbedID: m1.Person.ID,
+			ExpectedSurvivorRevision: c.Revision, ExpectedAbsorbedRevision: m1.Person.Revision,
+			IdempotencyKey: "anc-m2", Actor: "test",
+		})
+		require.NoError(err)
+		m3, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: d.ID, AbsorbedID: m2.Person.ID,
+			ExpectedSurvivorRevision: d.Revision, ExpectedAbsorbedRevision: m2.Person.Revision,
+			IdempotencyKey: "anc-m3", Actor: "test",
+		})
+		require.NoError(err)
+
+		// Partial split of M3 selecting A+B (restores ancestor M2 = A+B).
+		splitAB, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: m3.Person.ID, MergeID: m3.Merge.ID,
+			ParticipantIDs:         []int64{pA, pB},
+			ExpectedSourceRevision: m3.Person.Revision,
+			IdempotencyKey:         "anc-split-ab", Actor: "test",
+		})
+		require.NoError(err)
+		require.NotNil(splitAB.NewPerson.DisplayName)
+		assert.Equal("Bob Ancestor", *splitAB.NewPerson.DisplayName)
+
+		// Undoing M1 on the recreated A+B must clear A's inherited display name.
+		splitB, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: splitAB.NewPerson.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         []int64{pB},
+			ExpectedSourceRevision: splitAB.NewPerson.Revision,
+			IdempotencyKey:         "anc-split-b", Actor: "test",
+		})
+		require.NoError(err)
+		assert.Nil(splitB.SourcePerson.DisplayName, "ancestor-restored inherited display name must clear when its owning merge splits")
+		require.NotNil(splitB.NewPerson.DisplayName)
+		assert.Equal("Bob Ancestor", *splitB.NewPerson.DisplayName)
+	})
+
+	t.Run("explicit rename away and back is not erased on split", func(t *testing.T) {
+		pA := f.EnsureParticipant("rename-a@example.test", "", "example.test")
+		pB := f.EnsureParticipant("rename-b@example.test", "Grace Hopper", "example.test")
+		a, _, err := f.Store.CreatePersonFromParticipant(pA)
+		require.NoError(err)
+		b, _, err := f.Store.CreatePersonFromParticipant(pB)
+		require.NoError(err)
+
+		merged, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "rename-away-back-m1", Actor: "test",
+		})
+		require.NoError(err)
+		renamed, err := f.Store.UpdatePersonDisplayNameContext(ctx, merged.Person.ID, merged.Person.Revision, new("Other Name"))
+		require.NoError(err)
+		renamedBack, err := f.Store.UpdatePersonDisplayNameContext(ctx, renamed.ID, renamed.Revision, new("Grace Hopper"))
+		require.NoError(err)
+
+		split, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: renamedBack.ID, MergeID: merged.Merge.ID,
+			ParticipantIDs:         []int64{pB},
+			ExpectedSourceRevision: renamedBack.Revision,
+			IdempotencyKey:         "rename-away-back-split", Actor: "test",
+		})
+		require.NoError(err)
+		require.NotNil(split.SourcePerson.DisplayName, "manually set display name must not be erased")
+		assert.Equal("Grace Hopper", *split.SourcePerson.DisplayName)
+	})
+
+	t.Run("participantless chained split B first then A does not duplicate B name onto A", func(t *testing.T) {
+		personA, err := f.Store.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Temp A"})
+		require.NoError(err)
+		personA, err = f.Store.UpdatePersonDisplayNameContext(ctx, personA.ID, personA.Revision, nil)
+		require.NoError(err)
+		personB, err := f.Store.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "B Name"})
+		require.NoError(err)
+		personC, err := f.Store.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Temp C"})
+		require.NoError(err)
+		personC, err = f.Store.UpdatePersonDisplayNameContext(ctx, personC.ID, personC.Revision, nil)
+		require.NoError(err)
+
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: personA.ID, AbsorbedID: personB.ID,
+			ExpectedSurvivorRevision: personA.Revision, ExpectedAbsorbedRevision: personB.Revision,
+			IdempotencyKey: "no-sender-order-m1", Actor: "test",
+		})
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: personC.ID, AbsorbedID: m1.Person.ID,
+			ExpectedSurvivorRevision: personC.Revision, ExpectedAbsorbedRevision: m1.Person.Revision,
+			IdempotencyKey: "no-sender-order-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		splitB, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: m2.Person.ID, MergeID: m1.Merge.ID,
+			ExpectedSourceRevision: m2.Person.Revision,
+			IdempotencyKey:         "no-sender-order-split-b", Actor: "test",
+		})
+		require.NoError(err)
+		require.NotNil(splitB.NewPerson.DisplayName)
+		assert.Equal("B Name", *splitB.NewPerson.DisplayName)
+		assert.Nil(splitB.SourcePerson.DisplayName)
+
+		splitA, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: splitB.SourcePerson.ID, MergeID: m2.Merge.ID,
+			ExpectedSourceRevision: splitB.SourcePerson.Revision,
+			IdempotencyKey:         "no-sender-order-split-a", Actor: "test",
+		})
+		require.NoError(err)
+		assert.Nil(splitA.NewPerson.DisplayName)
+	})
+
+	t.Run("multiple post-merge edits tracked through ordinal shift with vacant slot 0", func(t *testing.T) {
+		foodDefInput := storetest.PersonTextDefinition("chain_food_recorded")
+		foodDefInput.Cardinality = store.AttributeCardinalityMulti
+		foodDef, err := f.Store.CreateAttributeDefinitionContext(ctx, foodDefInput)
+		require.NoError(err)
+
+		pA := f.EnsureParticipant("food-a@example.test", "Alice", "example.test")
+		pB := f.EnsureParticipant("food-b@example.test", "Bob", "example.test")
+		pC := f.EnsureParticipant("food-c@example.test", "Carol", "example.test")
+		a, _, err := f.Store.CreatePersonFromParticipant(pA)
+		require.NoError(err)
+		b, _, err := f.Store.CreatePersonFromParticipant(pB)
+		require.NoError(err)
+		c, _, err := f.Store.CreatePersonFromParticipant(pC)
+		require.NoError(err)
+
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: b.ID, DefinitionSlug: foodDef.Slug, Ordinal: new(int64(0)),
+			Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("pizza")}, Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		// Place C's unrelated entry at ordinal 1 so ordinal 0 stays vacant and A's
+		// edited entry shifts to ordinal 2 during M2.
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: c.ID, DefinitionSlug: foodDef.Slug, Ordinal: new(int64(1)),
+			Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("ramen")}, Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		b, err = f.Store.GetPersonContext(ctx, b.ID)
+		require.NoError(err)
+		c, err = f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "food-m1", Actor: "test",
+		})
+		require.NoError(err)
+
+		// Edit twice: pizza -> sushi -> tacos.
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: a.ID, DefinitionSlug: foodDef.Slug, Ordinal: new(int64(0)),
+			Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("sushi")}, Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		tacosRow, err := f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: a.ID, DefinitionSlug: foodDef.Slug, Ordinal: new(int64(0)),
+			Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("tacos")}, Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		aAfterEdit, err := f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+
+		// Merge A into C -> tacos shifts to ordinal 2 while ordinal 0 is vacant and ramen stays at ordinal 1.
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: c.ID, AbsorbedID: aAfterEdit.ID,
+			ExpectedSurvivorRevision: c.Revision, ExpectedAbsorbedRevision: aAfterEdit.Revision,
+			IdempotencyKey: "food-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		splitB, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: m2.Person.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         []int64{pB},
+			ExpectedSourceRevision: m2.Person.Revision,
+			IdempotencyKey:         "food-split-b", Actor: "test",
+		})
+		require.NoError(err)
+		assert.False(splitB.ExactReversal, "chained post-merge edits shifted by later merge must still flag ambiguity")
+		require.NotEmpty(splitB.AmbiguousRows)
+		require.NotNil(splitB.AmbiguousRows[0].OriginalRowID)
+		assert.Equal(tacosRow.Value.ID, *splitB.AmbiguousRows[0].OriginalRowID, "ambiguous row must identify final tacos edit rather than ramen")
+		assert.Equal("post_merge_edit", splitB.AmbiguousRows[0].Action)
+		assert.NotEmpty(splitB.UnrestoredRows)
+	})
 }
