@@ -415,8 +415,8 @@ func reconcileStagedMessageTiers(
 	}
 
 	rows, err := exportDB.QueryContext(ctx, fmt.Sprintf(`
-		SELECT DISTINCT CAST(m.year AS INTEGER)
-		FROM read_parquet('%s', hive_partitioning=true) m
+		SELECT DISTINCT TRY_CAST(regexp_extract(m.filename, '[/\\]year=(-?[0-9]+)[/\\][^/\\]+$', 1) AS INTEGER)
+		FROM read_parquet('%s', hive_partitioning=false, filename=true, union_by_name=true) m
 		LEFT JOIN tmp_reconcile_message_tiers t
 		  ON m.conversation_id IS NOT DISTINCT FROM t.conversation_id
 		 AND m.source_id IS NOT DISTINCT FROM t.source_id

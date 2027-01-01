@@ -26,7 +26,7 @@ func (e *DuckDBEngine) allDayIDs(ctx context.Context, c Context, canonicalID int
 	if e.policyStore == nil || (c.After == nil && c.Before == nil) {
 		return nil, nil
 	}
-	source := "read_parquet('" + parquetviews.QuotePath(e.ParquetGlob()) + "', hive_partitioning=true, union_by_name=true)"
+	source := "read_parquet('" + parquetviews.QuotePath(e.ParquetGlob()) + "', hive_partitioning=false, union_by_name=true)"
 	var conditions []string
 	var args []any
 	if canonicalID != 0 {

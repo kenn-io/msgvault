@@ -54,7 +54,7 @@ selected AS (
 	SELECT COUNT(*)::BIGINT AS selected_count,
 		COUNT(DISTINCT coalesce(g.group_id, s.anchor_message_id)) FILTER (WHERE s.message_type = 'meeting_transcript')::BIGINT AS meeting_count
 	FROM selected s
-	LEFT JOIN read_parquet('`+parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups))+`') g ON g.message_id = s.anchor_message_id
+	LEFT JOIN read_parquet('`+parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups))+`', hive_partitioning=false) g ON g.message_id = s.anchor_message_id
 ), meeting_ids AS (
 	SELECT anchor_message_id AS message_id
 	FROM selected

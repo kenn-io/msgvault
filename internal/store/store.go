@@ -491,6 +491,9 @@ func OpenReadOnlyContext(ctx context.Context, dbPath string) (*Store, error) {
 	if IsPostgresURL(dbPath) {
 		return openPostgresReadOnly(ctx, dbPath)
 	}
+	if err := sqliteutil.ValidateSQLiteDSN(dbPath); err != nil {
+		return nil, err
+	}
 
 	if !sqliteutil.Available {
 		return nil, errors.New("SQLite requires a build with CGO enabled; use PostgreSQL with this build")
@@ -502,7 +505,7 @@ func OpenReadOnlyContext(ctx context.Context, dbPath string) (*Store, error) {
 	if _, err := os.Stat(filesystemPath); err != nil {
 		return nil, fmt.Errorf(
 			"database not found: %s "+
-				"(run 'msgvault migrate' first)", dbPath,
+				"(run 'msgvault migrate' first)", sqliteutil.RedactDatabaseDSN(dbPath),
 		)
 	}
 

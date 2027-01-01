@@ -348,7 +348,7 @@ func duckDBExploreDialect() exploreConditionDialect {
 }
 
 func (e *Engine) domainMessagesSQL(query identityindex.DomainQuery, value string) string {
-	members := `read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetDomainMembers)) + `')`
+	members := `read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetDomainMembers)) + `', hive_partitioning=false)`
 	return identityindex.DomainMessagesSQL(query, members, "messages", value)
 }
 

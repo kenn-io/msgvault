@@ -569,7 +569,7 @@ func (e *Engine) identityPeopleCandidatesSQL(
 	if searchText == "" {
 		return `
 			SELECT d.*, d.canonical_id AS person_id, 0::INTEGER AS match_rank
-			FROM read_parquet('` + directory + `') d
+			FROM read_parquet('` + directory + `', hive_partitioning=false) d
 		`, nil
 	}
 	return `
@@ -582,7 +582,7 @@ func (e *Engine) identityPeopleCandidatesSQL(
 			               WHEN starts_with(value, msgvault_fold(?)) THEN 1
 			               ELSE 2
 			           END))::INTEGER AS match_rank
-			FROM read_parquet('` + directory + `') d
+			FROM read_parquet('` + directory + `', hive_partitioning=false) d
 		) matched
 		WHERE match_rank IS NOT NULL
 	`, []any{searchText, searchText, searchText}
@@ -624,7 +624,7 @@ person_stats AS (
 	       min(p.occurred_at)::TIMESTAMP AS first_at,
 	       max(p.occurred_at)::TIMESTAMP AS last_at
 	FROM person_flags p
-	LEFT JOIN read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups)) + `') g ON g.message_id = p.entry_num
+	LEFT JOIN read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups)) + `', hive_partitioning=false) g ON g.message_id = p.entry_num
 	GROUP BY p.canonical_id, p.source_type
 ), person_totals AS (
 	SELECT canonical_id,
@@ -730,11 +730,11 @@ SELECT p.person_id,
        p.display_label,
        coalesce((
 	       SELECT raw.display_name
-	       FROM read_parquet('` + participants + `') raw
+	       FROM read_parquet('` + participants + `', hive_partitioning=false) raw
 	       WHERE try_cast(raw.id AS BIGINT) = p.person_id
        ), '') AS display_name,
        p.partial_label,
-       ` + observedIdentifiersJSONSQL("read_parquet('"+participants+"')", "read_parquet('"+identifiers+"')", "list_contains(p.member_ids, obs.participant_id)") + ` AS identifiers,
+       ` + observedIdentifiersJSONSQL("read_parquet('"+participants+"', hive_partitioning=false)", "read_parquet('"+identifiers+"', hive_partitioning=false)", "list_contains(p.member_ids, obs.participant_id)") + ` AS identifiers,
 	       p.activity_count,
 	       p.meeting_count,
 	       p.file_count,
@@ -860,7 +860,7 @@ func (e *Engine) unfilteredDomainsSQL(domainWhere, order string) string {
 	return `
 WITH filtered_domains AS (
 	SELECT *
-	FROM read_parquet('` + rollups + `')
+	FROM read_parquet('` + rollups + `', hive_partitioning=false)
 	WHERE ` + domainWhere + `
 ), counted AS (
 	SELECT *, count(*) OVER ()::BIGINT AS total_count

@@ -66,7 +66,7 @@ func ValidateSQLiteDSN(dsn string) error {
 		return nil
 	}
 	lower := strings.ToLower(trimmed)
-	if scheme, _, hasScheme := strings.Cut(trimmed, "://"); hasScheme && !strings.HasPrefix(lower, "file:") {
+	if scheme, ok := hasURLScheme(trimmed); ok && !strings.HasPrefix(lower, "file:") {
 		return fmt.Errorf("unsupported database URL scheme %q (expected postgres://, postgresql://, file:, or a SQLite file path)", scheme)
 	}
 	if hasStandalonePasswordParam(trimmed) {
@@ -80,7 +80,7 @@ func ValidateSQLiteDSN(dsn string) error {
 func RedactDatabaseDSN(dsn string) string {
 	trimmed := strings.TrimSpace(dsn)
 	lower := strings.ToLower(trimmed)
-	if scheme, _, ok := strings.Cut(trimmed, "://"); ok && !strings.HasPrefix(lower, "file:") {
+	if scheme, ok := hasURLScheme(trimmed); ok && !strings.HasPrefix(lower, "file:") {
 		server, err := url.Parse(trimmed)
 		if err != nil {
 			return strings.ToLower(scheme) + "://<redacted>"
@@ -91,6 +91,28 @@ func RedactDatabaseDSN(dsn string) string {
 		return redactKeywordDSN(trimmed)
 	}
 	return dsn
+}
+
+func hasURLScheme(s string) (string, bool) {
+	scheme, _, ok := strings.Cut(s, "://")
+	if !ok || scheme == "" {
+		return "", false
+	}
+	for i := 0; i < len(scheme); i++ {
+		ch := scheme[i]
+		isLetter := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+		isDigit := ch >= '0' && ch <= '9'
+		if i == 0 {
+			if !isLetter {
+				return "", false
+			}
+			continue
+		}
+		if !isLetter && !isDigit && ch != '+' && ch != '-' && ch != '.' {
+			return "", false
+		}
+	}
+	return scheme, true
 }
 
 func isPostgresKeywordDSN(s string) bool {
@@ -134,14 +156,24 @@ func parseKeywordPairs(s string) ([]keywordPair, bool) {
 			}
 			i++
 		}
-		if i == keyStart || i >= n || s[i] != '=' {
+		if i == keyStart {
 			return nil, false
 		}
 		key := s[keyStart:i]
+		for i < n && unicode.IsSpace(rune(s[i])) {
+			i++
+		}
+		if i >= n || s[i] != '=' {
+			return nil, false
+		}
 		i++ // skip '='
+		for i < n && unicode.IsSpace(rune(s[i])) {
+			i++
+		}
 		valStart := i
 		if i < n && s[i] == '\'' {
 			i++
+			closed := false
 			for i < n {
 				if s[i] == '\\' && i+1 < n {
 					i += 2
@@ -149,12 +181,20 @@ func parseKeywordPairs(s string) ([]keywordPair, bool) {
 				}
 				if s[i] == '\'' {
 					i++
+					closed = true
 					break
 				}
 				i++
 			}
+			if !closed {
+				return nil, false
+			}
 		} else {
 			for i < n && !unicode.IsSpace(rune(s[i])) {
+				if s[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
 				i++
 			}
 		}
@@ -167,15 +207,21 @@ func hasStandalonePasswordParam(s string) bool {
 	lower := strings.ToLower(s)
 	idx := 0
 	for {
-		pos := strings.Index(lower[idx:], "password=")
+		pos := strings.Index(lower[idx:], "password")
 		if pos < 0 {
 			return false
 		}
 		abs := idx + pos
 		if abs == 0 || unicode.IsSpace(rune(lower[abs-1])) {
-			return true
+			j := abs + len("password")
+			for j < len(lower) && unicode.IsSpace(rune(lower[j])) {
+				j++
+			}
+			if j < len(lower) && lower[j] == '=' {
+				return true
+			}
 		}
-		idx = abs + len("password=")
+		idx = abs + len("password")
 	}
 }
 

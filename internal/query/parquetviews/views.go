@@ -19,12 +19,12 @@ import (
 // Missing optional schemas return an empty map (callers supply defaults).
 // Context cancellation remains an error so incomplete probes are not cached.
 func probeColumns(
-	ctx context.Context, db *sql.DB, pathPattern string, hivePartitioning bool,
+	ctx context.Context, db *sql.DB, pathPattern string, partitioned bool,
 ) (map[string]bool, error) {
 	cols := make(map[string]bool)
 	hiveOpt := ", hive_partitioning=false"
-	if hivePartitioning {
-		hiveOpt = ", hive_partitioning=true, union_by_name=true"
+	if partitioned {
+		hiveOpt = ", hive_partitioning=false, union_by_name=true"
 	}
 	escaped := strings.ReplaceAll(pathPattern, "'", "''")
 	q := fmt.Sprintf(
@@ -89,13 +89,26 @@ func buildViewSQL(def viewDef, probedCols map[string]bool) string {
 	}
 
 	hiveOpt := ", hive_partitioning=false"
+	selectPrefix := "SELECT * REPLACE"
 	if def.hivePartitioning {
-		hiveOpt = ", hive_partitioning=true, union_by_name=true"
+		// Extract only the immediate year=YYYY partition directory from
+		// filename rather than enabling DuckDB hive_partitioning, which would
+		// treat ancestor key=value folders (like archive=2024 or id=2024) as
+		// columns and shadow real message columns.
+		hiveOpt = ", hive_partitioning=false, filename=true, union_by_name=true"
+		selectPrefix = "SELECT * EXCLUDE (filename) REPLACE"
+		yearFromPath := "TRY_CAST(regexp_extract(filename, '[/\\\\]year=(-?[0-9]+)[/\\\\][^/\\\\]+$', 1) AS BIGINT)"
+		if probedCols["year"] {
+			replace = append(replace, "COALESCE(TRY_CAST(year AS BIGINT), "+yearFromPath+") AS year")
+		} else {
+			extra = append(extra, yearFromPath+" AS year")
+		}
 	}
 	escaped := strings.ReplaceAll(def.pathPattern, "'", "''")
 
 	selectClause := fmt.Sprintf(
-		"SELECT * REPLACE (%s)",
+		"%s (%s)",
+		selectPrefix,
 		strings.Join(replace, ", "),
 	)
 	if len(extra) > 0 {
@@ -437,12 +450,12 @@ func CreateRelationshipActivityView(ctx context.Context, db *sql.DB, analyticsDi
 		return err
 	}
 	if hasActivity {
-		parquet := func(dataset string, hive bool) string {
+		parquet := func(dataset string, partitioned bool) string {
 			glob := duckdbutil.ParquetGlob(analyticsDir, dataset, "*.parquet")
 			options := ", hive_partitioning=false"
-			if hive {
+			if partitioned {
 				glob = duckdbutil.ParquetGlob(analyticsDir, dataset, "**", "*.parquet")
-				options = ", hive_partitioning=true, union_by_name=true"
+				options = ", hive_partitioning=false, union_by_name=true"
 			}
 			return "read_parquet('" + QuotePath(glob) + "'" + options + ")"
 		}
@@ -476,7 +489,7 @@ func RefreshRelationshipQuerySets(ctx context.Context, db *sql.DB, analyticsDir 
 		return fmt.Errorf("begin relationship query set refresh: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx, "CREATE OR REPLACE TEMP TABLE relationship_activity_exclusions AS SELECT message_id FROM read_parquet('"+QuotePath(path)+"', hive_partitioning=true, union_by_name=true) WHERE canonical_id IS NULL AND (unsent OR email_invite)")
+	_, err = tx.ExecContext(ctx, "CREATE OR REPLACE TEMP TABLE relationship_activity_exclusions AS SELECT message_id FROM read_parquet('"+QuotePath(path)+"', hive_partitioning=false, union_by_name=true) WHERE canonical_id IS NULL AND (unsent OR email_invite)")
 	if err != nil {
 		return errors.Join(fmt.Errorf("load activity exclusion IDs: %w", err), tx.Rollback())
 	}
@@ -492,7 +505,7 @@ func RefreshRelationshipQuerySets(ctx context.Context, db *sql.DB, analyticsDir 
 		ownerSQL = fmt.Sprintf(`
   %s
   UNION
-  SELECT canonical_id FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)
+  SELECT canonical_id FROM read_parquet('%s', hive_partitioning=false, union_by_name=true)
   WHERE canonical_id IS NOT NULL AND is_owner AND NOT email_invite`,
 			identityindex.OwnerCanonicalsSQL(owners, canon), QuotePath(path))
 	}
@@ -503,7 +516,7 @@ func RefreshRelationshipQuerySets(ctx context.Context, db *sql.DB, analyticsDir 
 	eventSQL := "SELECT NULL::BIGINT AS message_id WHERE false"
 	if hasActivity {
 		// Sparse activity marks is_owner only on direct rows with a confirmed owner canonical or the is_from_me owner sender, so roster expansion adds no owner-attended events.
-		eventSQL = "SELECT message_id FROM read_parquet('" + QuotePath(path) + "', hive_partitioning=true, union_by_name=true) WHERE entry_kind IN ('event', 'meeting') AND is_owner AND NOT email_invite"
+		eventSQL = "SELECT message_id FROM read_parquet('" + QuotePath(path) + "', hive_partitioning=false, union_by_name=true) WHERE entry_kind IN ('event', 'meeting') AND is_owner AND NOT email_invite"
 	}
 	if _, err := tx.ExecContext(ctx, "CREATE OR REPLACE TEMP TABLE relationship_owner_event_messages AS "+eventSQL); err != nil {
 		return errors.Join(fmt.Errorf("load owner event message IDs: %w", err), tx.Rollback())
@@ -972,11 +985,17 @@ func BuildCTEs(
 			msgExtra = append(msgExtra, "false AS "+col)
 		}
 	}
-	msgCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(msgReplace, ",\n\t\t\t\t"))
+	yearFromPath := "TRY_CAST(regexp_extract(filename, '[/\\\\]year=(-?[0-9]+)[/\\\\][^/\\\\]+$', 1) AS BIGINT)"
+	if hasCol(DatasetMessages, "year") {
+		msgReplace = append(msgReplace, "COALESCE(TRY_CAST(year AS BIGINT), "+yearFromPath+") AS year")
+	} else {
+		msgExtra = append(msgExtra, yearFromPath+" AS year")
+	}
+	msgCTE := fmt.Sprintf("SELECT * EXCLUDE (filename) REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(msgReplace, ",\n\t\t\t\t"))
 	if len(msgExtra) > 0 {
 		msgCTE += ", " + strings.Join(msgExtra, ", ")
 	}
-	msgCTE += fmt.Sprintf(" FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)", QuotePath(messageGlob))
+	msgCTE += fmt.Sprintf(" FROM read_parquet('%s', hive_partitioning=false, filename=true, union_by_name=true)", QuotePath(messageGlob))
 	if tierFilter != "" && hasCol(DatasetMessages, "conversation_tier") {
 		msgCTE += " WHERE " + tierFilter
 	}

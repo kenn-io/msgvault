@@ -3221,10 +3221,16 @@ func resolveRelative(path, base string) string {
 }
 
 // resolveDatabaseURL expands ~ in a SQLite file path and joins a relative one
-// with base. Connection URLs, file: URIs, and :memory: are returned unchanged.
+// with base. Connection URLs, PostgreSQL libpq keyword DSNs, rejected DSNs,
+// file: URIs, and :memory: are returned unchanged.
 func resolveDatabaseURL(dsn, base string) string {
-	if strings.Contains(dsn, "://") || strings.HasPrefix(dsn, "file:") || strings.HasPrefix(dsn, ":memory:") {
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" {
 		return dsn
+	}
+	if sqliteutil.IsPostgresDSN(trimmed) || sqliteutil.ValidateSQLiteDSN(trimmed) != nil ||
+		strings.Contains(trimmed, "://") || strings.HasPrefix(trimmed, "file:") || strings.HasPrefix(trimmed, ":memory:") {
+		return trimmed
 	}
 	return resolveRelative(expandPath(dsn), base)
 }

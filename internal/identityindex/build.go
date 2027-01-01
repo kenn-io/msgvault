@@ -639,7 +639,7 @@ func conversationParticipantsFingerprint(
 ) (string, error) {
 	return FingerprintDuckDB(ctx, db, FingerprintConversationParticipants, `
 		SELECT conversation_id::BIGINT, participant_id::BIGINT
-		FROM read_parquet(?)
+		FROM read_parquet(?, hive_partitioning=false)
 		ORDER BY conversation_id, participant_id
 	`, path)
 }
@@ -739,14 +739,14 @@ type cacheStatsRelations struct {
 	attachments  string
 }
 
-func readParquetRelation(paths []string, hivePartitioning bool) string {
+func readParquetRelation(paths []string, unionByName bool) string {
 	quotedPaths := make([]string, len(paths))
 	for i, path := range paths {
 		quotedPaths[i] = "'" + quoteSQLString(path) + "'"
 	}
 	options := ", hive_partitioning=false"
-	if hivePartitioning {
-		options = ", hive_partitioning=true, union_by_name=true"
+	if unionByName {
+		options = ", hive_partitioning=false, union_by_name=true"
 	}
 	return "read_parquet([" + strings.Join(quotedPaths, ",") + "]" + options + ")"
 }

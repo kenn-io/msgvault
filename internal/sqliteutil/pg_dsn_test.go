@@ -17,6 +17,8 @@ func TestIsPostgresDSN(t *testing.T) {
 		"  postgres://user:secret@127.0.0.1:5432/mail  ",
 		"host=127.0.0.1 port=5432 dbname=mail password=secret",
 		"  host=127.0.0.1 dbname=mail user='my user' password='s e c r e t'  ",
+		"host = 127.0.0.1 port = 5432 dbname = my\\ db password = secret",
+		"password=EXAMPLE host=localhost dbname=mail application_name=https://app.example",
 		"dbname=mail sslmode=disable",
 	} {
 		assert.True(t, IsPostgresDSN(dsn), "expected postgres DSN: %q", dsn)
@@ -65,11 +67,21 @@ func TestRedactDatabaseDSN(t *testing.T) {
 	assert.NotContains(t, redacted, "othersecret")
 	assert.Contains(t, redacted, "host=127.0.0.1")
 	assert.Contains(t, redacted, "password=<redacted>")
+
+	withSchemeVal := RedactDatabaseDSN("password=topsecret host=localhost dbname=mail application_name=https://app.example")
+	assert.NotContains(t, withSchemeVal, "topsecret")
+	assert.Contains(t, withSchemeVal, "password=<redacted>")
+	assert.Contains(t, withSchemeVal, "application_name=https://app.example")
+
+	spaced := RedactDatabaseDSN("host = 127.0.0.1 dbname = my\\ db password = topsecret")
+	assert.NotContains(t, spaced, "topsecret")
+	assert.Contains(t, spaced, "password=<redacted>")
 }
 
-func TestResolveDSNPreservesQuestionMarkInFolderName(t *testing.T) {
+func TestResolveDSNPreservesQuestionMarkInFolderNameAndSQLiteOptions(t *testing.T) {
 	t.Parallel()
-	rawPath := filepath.Join(t.TempDir(), "mail? alice", "msgvault.db")
+	dir := t.TempDir()
+	rawPath := filepath.Join(dir, "mail? alice", "msgvault.db")
 	normalized, fsPath, err := ResolveDSN(rawPath)
 	require.NoError(t, err)
 	assert.Equal(t, rawPath, fsPath)
@@ -81,4 +93,16 @@ func TestResolveDSNPreservesQuestionMarkInFolderName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, rawPath, fsPath2)
 	assert.Equal(t, uri, norm2)
+
+	locPath := filepath.Join(dir, "mail.db")
+	normLoc, fsLoc, err := ResolveDSN(locPath + "?_loc=Europe/Paris")
+	require.NoError(t, err)
+	assert.Equal(t, locPath, fsLoc)
+	assert.Equal(t, locPath+"?_loc=Europe/Paris", normLoc)
+
+	qWithOpt := rawPath + "?_busy_timeout=1200"
+	normOpt, fsOpt, err := ResolveDSN(qWithOpt)
+	require.NoError(t, err)
+	assert.Equal(t, rawPath, fsOpt)
+	assert.Equal(t, FileURI(rawPath)+"?_busy_timeout=1200", normOpt)
 }

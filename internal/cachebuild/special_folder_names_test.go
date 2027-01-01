@@ -2,25 +2,35 @@ package cachebuild
 
 import (
 	"database/sql"
+	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestSpecialFolderNamesBuildAndQuery(t *testing.T) {
-	for _, folder := range []string{
+	folders := []string{
 		"O'Brien archive",
 		"archive [2024]",
 		"archive=2024",
+		"id=2024",
 		"=2024",
 		"O'Brien [2024] a=1",
-		"mail? alice",
-	} {
+	}
+	if runtime.GOOS != "windows" {
+		folders = append(folders, "mail? alice")
+	}
+
+	for _, folder := range folders {
 		t.Run(folder, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), folder)
 			dbPath := filepath.Join(root, "msgvault.db")
@@ -37,39 +47,121 @@ func TestSpecialFolderNamesBuildAndQuery(t *testing.T) {
 			require.NoError(t, err)
 			sender, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
 			require.NoError(t, err)
-			msg := &store.Message{
-				SourceID:        src.ID,
-				ConversationID:  conv,
-				SourceMessageID: "msg-1",
-				MessageType:     store.MessageTypeEmail,
-				Subject:         sql.NullString{String: "Hello", Valid: true},
-				Snippet:         sql.NullString{String: "Hi there", Valid: true},
-				SentAt:          sql.NullTime{Time: time.Date(2024, 6, 15, 12, 0, 0, 0, time.UTC), Valid: true},
-				SizeEstimate:    100,
+			for i := 1; i <= 5; i++ {
+				msg := &store.Message{
+					SourceID:        src.ID,
+					ConversationID:  conv,
+					SourceMessageID: fmt.Sprintf("msg-%d", i),
+					MessageType:     store.MessageTypeEmail,
+					Subject:         sql.NullString{String: fmt.Sprintf("Hello %d", i), Valid: true},
+					Snippet:         sql.NullString{String: "Hi there", Valid: true},
+					SentAt:          sql.NullTime{Time: time.Date(2024, 6, 15, 12, i, 0, 0, time.UTC), Valid: true},
+					SizeEstimate:    100,
+				}
+				_, err = st.PersistMessage(&store.MessagePersistData{
+					Message: msg,
+					Recipients: []store.RecipientSet{
+						{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{"alice@example.com"}},
+					},
+				})
+				require.NoError(t, err)
 			}
-			_, err = st.PersistMessage(&store.MessagePersistData{
-				Message: msg,
-				Recipients: []store.RecipientSet{
-					{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{"alice@example.com"}},
-				},
-			})
-			require.NoError(t, err)
 
 			res, err := Build(t.Context(), dbPath, analyticsDir, true)
 			require.NoError(t, err, "Build failed for %q", folder)
 			require.False(t, res.Skipped)
 
-			eng, err := query.NewDuckDBEngine(t.Context(), analyticsDir, dbPath, st.DB())
-			require.NoError(t, err, "NewDuckDBEngine failed for %q", folder)
-			t.Cleanup(func() { _ = eng.Close() })
+			// Verify incremental append succeeds (catches hive column mismatch on archive=2024).
+			extraMsg := &store.Message{
+				SourceID:        src.ID,
+				ConversationID:  conv,
+				SourceMessageID: "msg-6",
+				MessageType:     store.MessageTypeEmail,
+				Subject:         sql.NullString{String: "Follow-up", Valid: true},
+				Snippet:         sql.NullString{String: "More", Valid: true},
+				SentAt:          sql.NullTime{Time: time.Date(2024, 6, 16, 12, 0, 0, 0, time.UTC), Valid: true},
+				SizeEstimate:    100,
+			}
+			_, err = st.PersistMessage(&store.MessagePersistData{
+				Message: extraMsg,
+				Recipients: []store.RecipientSet{
+					{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{"alice@example.com"}},
+				},
+			})
+			require.NoError(t, err)
+			incRes, err := Build(t.Context(), dbPath, analyticsDir, false)
+			require.NoError(t, err, "Incremental Build failed for %q", folder)
+			require.False(t, incRes.Skipped)
 
-			senders, err := eng.Aggregate(t.Context(), query.ViewSenders, query.AggregateOptions{Limit: 10})
+			// For bracketed directories, verify a non-append rebuild reuses unchanged parquet shards
+			// instead of falling back to a full rewrite due to an unescaped glob.
+			if strings.Contains(folder, "[") {
+				olderMsg := &store.Message{
+					SourceID:        src.ID,
+					ConversationID:  conv,
+					SourceMessageID: "msg-2023",
+					MessageType:     store.MessageTypeEmail,
+					Subject:         sql.NullString{String: "Earlier year", Valid: true},
+					Snippet:         sql.NullString{String: "Earlier", Valid: true},
+					SentAt:          sql.NullTime{Time: time.Date(2023, 5, 1, 12, 0, 0, 0, time.UTC), Valid: true},
+					SizeEstimate:    100,
+				}
+				_, err = st.PersistMessage(&store.MessagePersistData{
+					Message: olderMsg,
+					Recipients: []store.RecipientSet{
+						{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{"alice@example.com"}},
+					},
+				})
+				require.NoError(t, err)
+				_, err = Build(t.Context(), dbPath, analyticsDir, true)
+				require.NoError(t, err)
+
+				year2023File := filepath.Join(analyticsDir, TableMessages, "year=2023", "data_0.parquet")
+				beforeInfo, statErr := os.Stat(year2023File)
+				require.NoError(t, statErr)
+
+				// Mutate a 2024 message subject to force a reuse-capable rebuild.
+				_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET subject = 'Edited' WHERE source_message_id = 'msg-1'")
+				require.NoError(t, err)
+				_, err = BuildScheduled(t.Context(), dbPath, analyticsDir, 0, time.Now)
+				require.NoError(t, err, "Reuse scheduled Build failed for %q", folder)
+				afterInfo, statErr := os.Stat(year2023File)
+				require.NoError(t, statErr)
+				assert.True(t, os.SameFile(beforeInfo, afterInfo), "unchanged 2023 partition must reuse committed parquet file via hard link")
+			}
+
+			aEng, err := analytics.Open(t.Context(), analyticsDir, dbPath, st.DB())
+			require.NoError(t, err, "analytics.Open failed for %q", folder)
+			t.Cleanup(func() { _ = aEng.Close() })
+
+			// Verify messages view preserves all distinct message IDs even under id=2024.
+			wantIDs := 6
+			if strings.Contains(folder, "[") {
+				wantIDs = 7
+			}
+			var distinctIDs int
+			require.NoError(t, aEng.DB().QueryRowContext(t.Context(), "SELECT COUNT(DISTINCT id) FROM messages").Scan(&distinctIDs))
+			assert.Equal(t, wantIDs, distinctIDs, "ancestor key=value folder must not shadow message id column")
+
+			senders, err := aEng.Aggregate(t.Context(), query.ViewSenders, query.AggregateOptions{Limit: 10})
 			require.NoError(t, err, "Aggregate ViewSenders failed for %q", folder)
 			assert.NotEmpty(t, senders)
 
-			domains, err := eng.Aggregate(t.Context(), query.ViewDomains, query.AggregateOptions{Limit: 10})
+			domains, err := aEng.Aggregate(t.Context(), query.ViewDomains, query.AggregateOptions{Limit: 10})
 			require.NoError(t, err, "Aggregate ViewDomains failed for %q", folder)
 			assert.NotEmpty(t, domains)
+
+			// Verify analytics participant queries handle apostrophes and special folder names.
+			canonID, err := aEng.ResolveCanonicalParticipant(t.Context(), sender)
+			require.NoError(t, err, "ResolveCanonicalParticipant failed for %q", folder)
+			assert.Equal(t, sender, canonID)
+
+			groups, err := aEng.ExploreGroups(t.Context(), query.ExploreGroupRequest{
+				Dimension: "participant",
+				Page:      query.PageSpec{Limit: 10},
+			})
+			require.NoError(t, err, "ExploreGroups(participant) failed for %q", folder)
+			assert.NotEmpty(t, groups.Rows)
 		})
 	}
 }

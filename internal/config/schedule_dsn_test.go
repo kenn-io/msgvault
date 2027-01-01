@@ -85,4 +85,19 @@ func TestConfigDatabaseDSNQuestionMarkAndKeywordRedaction(t *testing.T) {
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "supersecret")
 	})
+
+	t.Run("config.Load keeps keyword postgres DSN unprefixed and redacted", func(t *testing.T) {
+		home := t.TempDir()
+		cfgPath := filepath.Join(home, "config.toml")
+		toml := `[data]
+database_url = "password=EXAMPLE host=localhost dbname=mail"
+`
+		require.NoError(t, os.WriteFile(cfgPath, []byte(toml), 0o600))
+		cfg, err := Load(cfgPath, home)
+		require.NoError(t, err)
+		assert.Equal(t, "password=EXAMPLE host=localhost dbname=mail", cfg.DatabaseDSN())
+		assert.NotContains(t, cfg.DatabaseDSN(), home)
+		assert.NotContains(t, cfg.DatabaseLabel(), "EXAMPLE")
+		assert.Contains(t, cfg.DatabaseLabel(), "password=<redacted>")
+	})
 }
