@@ -122,10 +122,12 @@ func (s *Syncer) Full(ctx context.Context) (Result, error) {
 
 	var result Result
 	var firstErr error
+	foundCalendars := make(map[string]bool, len(s.opts.Calendars))
 	for _, cal := range cals {
 		if !s.includeCalendar(cal) {
 			continue
 		}
+		foundCalendars[cal.ID] = true
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
@@ -143,6 +145,9 @@ func (s *Syncer) Full(ctx context.Context) (Result, error) {
 		result.CalendarsSynced++
 	}
 	s.enqueue(ctx, result.InsertedIDs)
+	if missingErr := missingCalendarsError(s.opts.Calendars, foundCalendars); missingErr != nil {
+		firstErr = errors.Join(firstErr, missingErr)
+	}
 	return result, firstErr
 }
 
@@ -163,10 +168,12 @@ func (s *Syncer) RegisterCalendars(ctx context.Context) ([]gcal.Calendar, error)
 		return nil, fmt.Errorf("enumerate calendars: %w", err)
 	}
 	var registered []gcal.Calendar
+	foundCalendars := make(map[string]bool, len(s.opts.Calendars))
 	for _, cal := range cals {
 		if !s.includeCalendar(cal) {
 			continue
 		}
+		foundCalendars[cal.ID] = true
 		src, err := s.getOrCreateCalendarSource(ctx, cal)
 		if err != nil {
 			return nil, fmt.Errorf("get/create source for %s: %w", cal.ID, err)
@@ -178,6 +185,9 @@ func (s *Syncer) RegisterCalendars(ctx context.Context) ([]gcal.Calendar, error)
 			return nil, err
 		}
 		registered = append(registered, cal)
+	}
+	if missingErr := missingCalendarsError(s.opts.Calendars, foundCalendars); missingErr != nil {
+		return registered, missingErr
 	}
 	return registered, nil
 }
@@ -419,6 +429,19 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 		}
 		return false, changed, nil
 	}
+	if isRedactedPrivate(ev) {
+		id, changed, preserved, err := s.preserveRedactedPrivate(ctx, sourceID, ev)
+		if err != nil {
+			return false, false, err
+		}
+		if preserved {
+			if changed {
+				result.EventsUpdated++
+				result.InsertedIDs = append(result.InsertedIDs, id)
+			}
+			return false, changed, nil
+		}
+	}
 	key := deriveSourceMessageID(ev)
 	stored, err := s.store.StoredMessagesContext(ctx, sourceID, gcal.RawFormat, []string{key})
 	if err != nil {
@@ -465,6 +488,25 @@ func (s *Syncer) includeCalendar(cal gcal.Calendar) bool {
 		return true
 	}
 	return accessRoleRank(cal.AccessRole) >= accessRoleRank(s.minAccessRole())
+}
+
+func missingCalendarsError(requested []string, found map[string]bool) error {
+	if len(requested) == 0 {
+		return nil
+	}
+	var missing []string
+	seen := make(map[string]bool, len(requested))
+	for _, id := range requested {
+		if found[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		missing = append(missing, id)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("calendar(s) not found: %s", strings.Join(missing, ", "))
 }
 
 func (s *Syncer) includeRegisteredCalendar(cal gcal.Calendar) bool {

@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
-	"html"
-	"regexp"
 	"strings"
 	"time"
 
@@ -240,6 +238,53 @@ func (s *Syncer) flagCancelled(ctx context.Context, sourceID int64, cal gcal.Cal
 	return id, true, nil
 }
 
+// isRedactedPrivate reports whether Google returned a shared-calendar event
+// marked private whose details have been stripped for a read-only viewer.
+func isRedactedPrivate(ev gcal.Event) bool {
+	return ev.Visibility == "private" &&
+		strings.TrimSpace(ev.Summary) == "" &&
+		strings.TrimSpace(ev.Description) == "" &&
+		strings.TrimSpace(ev.Location) == "" &&
+		len(ev.Attendees) == 0
+}
+
+// preserveRedactedPrivate keeps previously archived title, notes, location,
+// attendees, and raw original when a shared-calendar event is later marked
+// private and synced without details, recording metadata.visibility="private".
+// Returns (id, changed, preserved, err); preserved is false when no prior row
+// exists so the caller archives the new private block normally.
+func (s *Syncer) preserveRedactedPrivate(ctx context.Context, sourceID int64, ev gcal.Event) (int64, bool, bool, error) {
+	smid := deriveSourceMessageID(ev)
+	existing, err := s.store.MessageExistsBatchContext(ctx, sourceID, []string{smid})
+	if err != nil {
+		return 0, false, false, fmt.Errorf("lookup existing event: %w", err)
+	}
+	id, ok := existing[smid]
+	if !ok {
+		return 0, false, false, nil
+	}
+	metaRow, err := s.store.GetMessageMetadataContext(ctx, id)
+	if err != nil {
+		return 0, false, false, fmt.Errorf("read metadata: %w", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(metaRow.String), &m); err != nil || m == nil {
+		m = map[string]any{}
+	}
+	if m["visibility"] == "private" {
+		return id, false, true, nil
+	}
+	m["visibility"] = "private"
+	b, err := json.Marshal(m, json.Deterministic(true))
+	if err != nil {
+		return 0, false, false, fmt.Errorf("marshal merged metadata: %w", err)
+	}
+	if err := s.store.SetMessageMetadataContext(ctx, id, sql.NullString{String: string(b), Valid: true}); err != nil {
+		return 0, false, false, fmt.Errorf("flag private visibility metadata: %w", err)
+	}
+	return id, true, true, nil
+}
+
 // deriveSourceMessageID is the idempotency key: a standalone event or series
 // master uses event.id; a recurring instance/exception/cancellation uses
 // recurringEventId|originalStartTime so each occurrence upserts independently
@@ -338,23 +383,7 @@ func serializeBody(ev gcal.Event) string {
 			names = append(names, a.DisplayName)
 		}
 	}
-	return calevent.BodyText(ev.Summary, whenLine(ev), ev.Location, descriptionText(ev.Description), names)
-}
-
-// linkAddressRe captures href values and angle-bracketed URLs or email addresses.
-var linkAddressRe = regexp.MustCompile(`(?i)\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|<((?:https?|mailto|tel):[^<>\s]*|[^<>\s@]+@[^<>\s@]+)>`)
-
-// descriptionText renders a description, then lists the link addresses its
-// visible text dropped, after the prose so phrases still run across links.
-func descriptionText(description string) string {
-	text := mime.VisibleText(description)
-	for _, m := range linkAddressRe.FindAllStringSubmatch(description, -1) {
-		address := html.UnescapeString(strings.TrimSpace(m[1] + m[2] + m[3] + m[4]))
-		if !strings.Contains(text, address) {
-			text += "\n" + address
-		}
-	}
-	return text
+	return calevent.BodyText(ev.Summary, whenLine(ev), ev.Location, mime.VisibleTextWithLinks(ev.Description), names)
 }
 
 // whenLine renders a human/searchable time range.

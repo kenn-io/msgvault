@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -685,7 +686,7 @@ func icsBody(c calevent.ICSComponent) string {
 			names = append(names, a.DisplayName)
 		}
 	}
-	return calevent.BodyText(c.Summary, calevent.WhenLine(start, end, e.AllDay), c.Location, c.Description, names)
+	return calevent.BodyText(c.Summary, calevent.WhenLine(start, end, e.AllDay), c.Location, mime.VisibleTextWithLinks(c.Description), names)
 }
 
 // CalendarZoneContext returns the configured zone for floating event times.

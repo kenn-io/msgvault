@@ -135,8 +135,28 @@ func icsEventZoneComponents(zones []*ical.Component, event *ical.Component, cale
 func encodeICSEvent(cal *ical.Calendar, zones []*ical.Component, event *ical.Component, calendarZone string) ([]byte, error) {
 	retained := ical.NewCalendar()
 	retained.Props = maps.Clone(cal.Props)
+	if retained.Props == nil {
+		retained.Props = make(ical.Props)
+	}
+	if retained.Props.Get(ical.PropProductID) == nil {
+		retained.Props.SetText(ical.PropProductID, "-//msgvault//retained//EN")
+	}
+	if retained.Props.Get(ical.PropVersion) == nil {
+		retained.Props.SetText(ical.PropVersion, "2.0")
+	}
 	retained.Props.SetText("X-WR-TIMEZONE", calendarZone)
-	retained.Children = append(slices.Clone(zones), event)
+
+	retainedEvent := event
+	if event.Props.Get(ical.PropDateTimeStamp) == nil {
+		copied := *event
+		copied.Props = maps.Clone(event.Props)
+		if copied.Props == nil {
+			copied.Props = make(ical.Props)
+		}
+		copied.Props.SetDateTime(ical.PropDateTimeStamp, time.Unix(0, 0).UTC())
+		retainedEvent = &copied
+	}
+	retained.Children = append(slices.Clone(zones), retainedEvent)
 	var buf bytes.Buffer
 	err := ical.NewEncoder(&buf).Encode(retained)
 	return buf.Bytes(), err
