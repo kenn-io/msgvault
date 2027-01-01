@@ -524,6 +524,26 @@ func (s *Store) findVCardResourceEnvelopeTx(
 	return record, nil
 }
 
+// LoadCardDAVMappingPreservedStateContext returns book-scoped archived
+// unpublished envelopes and initial participant contacts for a mapped person
+// so conflict refresh renders the exact same local body as conflict review.
+func (s *Store) LoadCardDAVMappingPreservedStateContext(
+	ctx context.Context, personID, bookID int64, contactPoints []PersonContactPoint,
+) ([]VCardResourceEnvelopeRecord, []CardDAVParticipantContact, error) {
+	var preserved []VCardResourceEnvelopeRecord
+	var initialContacts []CardDAVParticipantContact
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+		var loadErr error
+		preserved, loadErr = s.listCardDAVUnpublishedEnvelopesTx(ctx, tx, personID, bookID)
+		if loadErr != nil || len(preserved) == 0 {
+			return loadErr
+		}
+		initialContacts, loadErr = s.initialCardDAVContactsTx(ctx, tx, personID, contactPoints)
+		return loadErr
+	})
+	return preserved, initialContacts, err
+}
+
 func (s *Store) listCardDAVUnpublishedEnvelopesTx(
 	ctx context.Context, tx *loggedTx, personID, bookID int64,
 ) ([]VCardResourceEnvelopeRecord, error) {
@@ -591,9 +611,9 @@ func (s *Store) consumeCardDAVUnpublishedEnvelopesTx(
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM person_merges pm
 		WHERE pm.current_person_id = ?
-		  AND EXISTS (
-			SELECT 1 FROM person_merge_participants pmp
-			WHERE pmp.merge_id = pm.id AND pmp.split_id IS NULL
+		  AND NOT EXISTS (
+			SELECT 1 FROM person_splits ps
+			WHERE ps.merge_id = pm.id AND ps.is_exact_reversal = TRUE
 		  )
 	)`, personID).Scan(&hasUnsplitMerge); err != nil {
 		return fmt.Errorf("check unsplit person merges for CardDAV envelope consumption: %w", err)

@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/personmerge"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 const (
@@ -1155,7 +1156,7 @@ func (s *Store) restorePersonSplitRowsTx(
 		}
 	}
 	if err := s.restoreConsumedCardDAVUnpublishedEnvelopesTx(
-		ctx, tx, snapshot, sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID, sourceUID, newUID,
+		ctx, tx, selection, snapshot, sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID, sourceUID, newUID,
 	); err != nil {
 		return nil, err
 	}
@@ -1164,18 +1165,25 @@ func (s *Store) restorePersonSplitRowsTx(
 
 // restoreConsumedCardDAVUnpublishedEnvelopesTx restores pre-merge archived
 // unpublished CardDAV envelopes that were moved into the consumed namespace
-// when the merged person was republished, and drops the post-merge combined
-// unpublished envelope on that same address book so each side keeps only its
-// own pre-merge card residue.
+// when the merged person was republished. On partial splits where the absorbed
+// profile is not restored as a whole, consumed archives stay untouched so
+// ambiguous cards are never silently transferred to a single participant. When
+// a post-merge unpublished envelope exists on the same address book, pre-merge
+// properties already restored to each side are stripped from it while any newly
+// synced post-merge properties remain preserved on the survivor.
 func (s *Store) restoreConsumedCardDAVUnpublishedEnvelopesTx(
 	ctx context.Context,
 	tx *loggedTx,
+	selection personSplitLineageSelection,
 	snapshot personmerge.Snapshot,
 	sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID int64,
 	sourceUID, newUID string,
 ) error {
+	if !selection.exact && !selection.restoresAbsorbed {
+		return nil
+	}
 	snapshotEnvelopeIDs := make(map[int64]struct{})
-	restoredBooks := make(map[string]struct{})
+	restoredBooks := make(map[string][]int64)
 	for _, row := range snapshot.Rows {
 		if row.TableName != "vcard_resource_envelopes" || row.RowID <= 0 {
 			continue
@@ -1184,6 +1192,10 @@ func (s *Store) restoreConsumedCardDAVUnpublishedEnvelopesTx(
 		sourceRef := personmerge.RowText(row, "source_ref")
 		bookSuffix, ok := strings.CutPrefix(sourceRef, CardDAVUnpublishedEnvelopeSourcePrefix)
 		if !ok || bookSuffix == "" {
+			continue
+		}
+		isAbsorbed := personSplitSnapshotRowInteger(row, "person_id") == absorbedSnapshotID
+		if !selection.exact && !isAbsorbed {
 			continue
 		}
 		consumedRef := CardDAVUnpublishedConsumedSourcePrefix + bookSuffix
@@ -1200,7 +1212,7 @@ func (s *Store) restoreConsumedCardDAVUnpublishedEnvelopesTx(
 		}
 		targetPersonID := sourceID
 		targetUID := sourceUID
-		if personSplitSnapshotRowInteger(row, "person_id") == absorbedSnapshotID {
+		if isAbsorbed {
 			targetPersonID = newPersonID
 			targetUID = newUID
 		}
@@ -1210,15 +1222,19 @@ func (s *Store) restoreConsumedCardDAVUnpublishedEnvelopesTx(
 			WHERE id = ?`, sourceRef, targetPersonID, targetUID, row.RowID); err != nil {
 			return fmt.Errorf("restore consumed unpublished CardDAV envelope %d: %w", row.RowID, err)
 		}
-		restoredBooks[sourceRef] = struct{}{}
+		restoredBooks[sourceRef] = append(restoredBooks[sourceRef], row.RowID)
 	}
-	for sourceRef := range restoredBooks {
+	for sourceRef, restoredIDs := range restoredBooks {
+		preMergeKeys, err := s.collectUnpublishedResidueKeysTx(ctx, tx, restoredIDs)
+		if err != nil {
+			return err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT id FROM vcard_resource_envelopes
 			WHERE person_id = ? AND source_ref = ?`, sourceID, sourceRef)
 		if err != nil {
 			return fmt.Errorf("list post-merge unpublished CardDAV envelopes: %w", err)
 		}
-		var removeIDs []int64
+		var postMergeIDs []int64
 		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
@@ -1226,19 +1242,138 @@ func (s *Store) restoreConsumedCardDAVUnpublishedEnvelopesTx(
 				return fmt.Errorf("scan post-merge unpublished CardDAV envelope: %w", err)
 			}
 			if _, preMerge := snapshotEnvelopeIDs[id]; !preMerge {
-				removeIDs = append(removeIDs, id)
+				postMergeIDs = append(postMergeIDs, id)
 			}
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
-		for _, id := range removeIDs {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM vcard_resource_envelopes WHERE id = ?`, id); err != nil {
-				return fmt.Errorf("remove post-merge combined unpublished CardDAV envelope %d: %w", id, err)
+		for _, id := range postMergeIDs {
+			if err := s.prunePostMergeUnpublishedEnvelopeTx(ctx, tx, sourceID, id, preMergeKeys); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+func isStructuralUnpublishedVCardProperty(name string) bool {
+	if vcard.IsCardDAVServerOwned(name) {
+		return true
+	}
+	switch strings.ToUpper(name) {
+	case "BEGIN", "END", "VERSION", "UID", "KIND", "FN", "N":
+		return true
+	}
+	return false
+}
+
+func canonicalSemanticVCardKey(prop vcard.Property) (string, error) {
+	normalized := vcard.NormalizeSemanticProperty(vcard.Version40, prop)
+	encoded, err := json.Marshal(normalized, json.Deterministic(true))
+	if err != nil {
+		return "", fmt.Errorf("encode semantic vCard property: %w", err)
+	}
+	return string(encoded), nil
+}
+
+func (s *Store) collectUnpublishedResidueKeysTx(
+	ctx context.Context, tx *loggedTx, envelopeIDs []int64,
+) (map[string]struct{}, error) {
+	keys := make(map[string]struct{})
+	for _, id := range envelopeIDs {
+		rec, err := s.getVCardResourceEnvelopeTx(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		canonical := rec.ResourceEnvelope
+		if canonical.RenderMetadata.StoredVersion != vcard.Version40 {
+			canonical, err = canonical.PrepareCanonicalRender()
+			if err != nil {
+				return nil, fmt.Errorf("canonicalize restored unpublished envelope %d: %w", id, err)
+			}
+		}
+		mapped := make(map[int]bool, len(canonical.NativeMappings))
+		for _, m := range canonical.NativeMappings {
+			mapped[m.Identity.Ordinal] = true
+		}
+		for _, occ := range canonical.PropertyTree {
+			if mapped[occ.Identity.Ordinal] || isStructuralUnpublishedVCardProperty(occ.Property.Name) {
+				continue
+			}
+			key, err := canonicalSemanticVCardKey(occ.Property)
+			if err != nil {
+				return nil, err
+			}
+			keys[key] = struct{}{}
+		}
+	}
+	return keys, nil
+}
+
+func (s *Store) prunePostMergeUnpublishedEnvelopeTx(
+	ctx context.Context, tx *loggedTx, personID, envelopeID int64, preMergeKeys map[string]struct{},
+) error {
+	rec, err := s.getVCardResourceEnvelopeTx(ctx, tx, envelopeID)
+	if err != nil {
+		return err
+	}
+	canonical := rec.ResourceEnvelope
+	if canonical.RenderMetadata.StoredVersion != vcard.Version40 {
+		canonical, err = canonical.PrepareCanonicalRender()
+		if err != nil {
+			return fmt.Errorf("canonicalize post-merge unpublished envelope %d: %w", envelopeID, err)
+		}
+	}
+	mapped := make(map[int]bool, len(canonical.NativeMappings))
+	for _, m := range canonical.NativeMappings {
+		mapped[m.Identity.Ordinal] = true
+	}
+	var deleteEdits []vcard.PropertyEdit
+	remainingNew := 0
+	for _, occ := range canonical.PropertyTree {
+		if mapped[occ.Identity.Ordinal] || isStructuralUnpublishedVCardProperty(occ.Property.Name) {
+			continue
+		}
+		key, err := canonicalSemanticVCardKey(occ.Property)
+		if err != nil {
+			return err
+		}
+		if _, preMerge := preMergeKeys[key]; preMerge {
+			deleteEdits = append(deleteEdits, vcard.PropertyEdit{Identity: occ.Identity, Delete: true})
+		} else {
+			remainingNew++
+		}
+	}
+	if remainingNew == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vcard_resource_envelopes WHERE id = ?`, envelopeID); err != nil {
+			return fmt.Errorf("remove post-merge combined unpublished CardDAV envelope %d: %w", envelopeID, err)
+		}
+		return nil
+	}
+	if len(deleteEdits) == 0 {
+		return nil
+	}
+	updated, err := canonical.MergeProperties(deleteEdits)
+	if err != nil {
+		return fmt.Errorf("prune post-merge unpublished envelope %d: %w", envelopeID, err)
+	}
+	targetVersion := rec.RenderMetadata.StoredVersion
+	if targetVersion == "" {
+		targetVersion = vcard.Version40
+	}
+	rendered, err := updated.PrepareWireRender(targetVersion)
+	if err != nil {
+		return fmt.Errorf("render pruned post-merge unpublished envelope %d: %w", envelopeID, err)
+	}
+	expectedRev := rec.Revision
+	_, err = s.updateVCardResourceEnvelopeTx(ctx, tx, VCardResourceEnvelopeInput{
+		PersonID:              personID,
+		ExpectedRevision:      &expectedRev,
+		ProjectionFingerprint: rec.ProjectionFingerprint,
+		Envelope:              rendered,
+	}, rendered, rec)
+	return err
 }
 
 func (s *Store) personSplitDisplayNameOwnerCurrentTx(
