@@ -96,7 +96,8 @@ func OpenMessages(ctx context.Context, st *store.Store, request MessagesRequest)
 			personID = &resolved.PersonID
 		case errors.Is(err, personresolver.ErrEmptyPopulation):
 			// An existing person with no bound participants simply has no
-			// matching messages in the archive.
+			// matching messages in the archive; preserve the filter ID.
+			personID = request.PersonID
 			empty = true
 		case request.Scope != nil && errors.Is(err, store.ErrPersonNotFound):
 			// People are archive-wide. A scoped caller gets the same empty

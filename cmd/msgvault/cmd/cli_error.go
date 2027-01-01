@@ -139,6 +139,21 @@ func classifyCommandError(cmd *cobra.Command, err error, inDaemon bool) *cliErro
 			result.Code = "message_not_found"
 			result.ExitCode = 4
 			result.Hint = "find message IDs with 'msgvault search <query> --json'"
+		} else if errors.Is(err, errLocalDaemonAutoStartDisabled) {
+			result.Kind = cliUnavailableKind
+			result.Code = cliUnavailableKind
+			result.ExitCode = 7
+			result.Hint = "check 'msgvault daemon status' before retrying"
+		} else if isNetworkError(err) {
+			// Check network errors before fs.ErrNotExist so a missing Unix
+			// socket (*net.OpError wrapping ENOENT) stays unavailable (exit 7).
+			result.Kind = cliUnavailableKind
+			result.Code = cliUnavailableKind
+			result.ExitCode = 7
+			// A network failure inside the daemon is an upstream error.
+			if !inDaemon {
+				result.Hint = "check 'msgvault daemon status'; start a local daemon with 'msgvault daemon start', or check [remote].url in config.toml"
+			}
 		} else if errors.Is(err, fs.ErrNotExist) {
 			result.Kind = cliNotFoundKind
 			result.Code = cliNotFoundKind
@@ -150,19 +165,6 @@ func classifyCommandError(cmd *cobra.Command, err error, inDaemon bool) *cliErro
 			}
 			result.Kind = kindForExit(result.ExitCode)
 			result.Code = result.Kind
-		} else if errors.Is(err, errLocalDaemonAutoStartDisabled) {
-			result.Kind = cliUnavailableKind
-			result.Code = cliUnavailableKind
-			result.ExitCode = 7
-			result.Hint = "check 'msgvault daemon status' before retrying"
-		} else if isNetworkError(err) {
-			result.Kind = cliUnavailableKind
-			result.Code = cliUnavailableKind
-			result.ExitCode = 7
-			// A network failure inside the daemon is an upstream error.
-			if !inDaemon {
-				result.Hint = "check 'msgvault daemon status'; start a local daemon with 'msgvault daemon start', or check [remote].url in config.toml"
-			}
 		}
 		if result.Hint == "" {
 			result.Hint = hintForAPICode(code)

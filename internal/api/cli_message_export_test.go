@@ -166,4 +166,5 @@ func TestMessageExportUnknownAndEmptyPerson(t *testing.T) {
 	srv.handleCLIMessageExport(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), `"complete"`)
+	assert.Contains(t, rec.Body.String(), fmt.Sprintf(`"person_id":%d`, personID))
 }

@@ -30,7 +30,7 @@ func TestHandleMessageInlineMissingMessageReturns404(t *testing.T) {
 		srv := NewServerWithOptions(ServerOptions{
 			Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}},
 			Store:  st,
-			Engine: query.NewSQLiteEngine(st.DB()),
+			Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()),
 			Logger: testLogger(),
 		})
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/999999/inline?cid=a", nil)
@@ -42,11 +42,12 @@ func TestHandleMessageInlineMissingMessageReturns404(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name string
-		err  error
+		name        string
+		err         error
+		wantMessage string
 	}{
-		{name: "store not found", err: store.ErrMessageNotFound},
-		{name: "sql no rows", err: sql.ErrNoRows},
+		{name: "store not found", err: store.ErrMessageNotFound, wantMessage: "Message not found"},
+		{name: "sql no rows", err: sql.ErrNoRows, wantMessage: "Message raw data not found"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := NewServerWithOptions(ServerOptions{
@@ -60,6 +61,7 @@ func TestHandleMessageInlineMissingMessageReturns404(t *testing.T) {
 			srv.handleMessageInline(rec, req)
 			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 			assert.Contains(t, rec.Body.String(), `"not_found"`)
+			assert.Contains(t, rec.Body.String(), tc.wantMessage)
 		})
 	}
 }

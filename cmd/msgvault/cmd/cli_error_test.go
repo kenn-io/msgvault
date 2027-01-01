@@ -523,3 +523,15 @@ func TestProxiedChildPreservesExitCode(t *testing.T) {
 		assert.Equal(t, 3, ExitCode(err))
 	})
 }
+
+func TestClassifyUnixSocketNotExistAsUnavailable(t *testing.T) {
+	t.Parallel()
+	sockErr := &net.OpError{
+		Op:  "dial",
+		Net: "unix",
+		Err: &os.SyscallError{Syscall: "connect", Err: syscall.ENOENT},
+	}
+	got := classifyCLIError(nil, sockErr)
+	assert.Equal(t, 7, got.ExitCode)
+	assert.Equal(t, "unavailable", got.Code)
+}
