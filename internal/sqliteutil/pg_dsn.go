@@ -128,7 +128,9 @@ func isPostgresKeywordDSN(s string) bool {
 	}
 	// A single key=path/to/file token (such as "user=alice/archive.db") is a
 	// relative filesystem path unless the keyword legitimately takes a path.
-	if len(pairs) == 1 && strings.ContainsAny(pairs[0].value, "/\\") {
+	// Do not treat backslashes as path separators because libpq uses backslash
+	// escapes (e.g. "dbname=team\ mail").
+	if len(pairs) == 1 && strings.Contains(pairs[0].value, "/") {
 		switch strings.ToLower(pairs[0].key) {
 		case "host", "passfile", "sslcert", "sslkey", "sslrootcert":
 		default:

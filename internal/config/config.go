@@ -1836,7 +1836,7 @@ func (c *Config) applySynctechSMSDefaults() {
 }
 
 func isURLStyleDSN(trimmed string) bool {
-	if _, ok := sqliteutil.HasURLScheme(trimmed); ok {
+	if scheme, ok := sqliteutil.HasURLScheme(trimmed); ok && !strings.EqualFold(scheme, "file") {
 		return true
 	}
 	return strings.HasPrefix(trimmed, "file:") || strings.HasPrefix(trimmed, ":memory:")

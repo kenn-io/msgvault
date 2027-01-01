@@ -238,7 +238,7 @@ func isSQLiteQueryString(q string) bool {
 		}
 		lowerKey := strings.ToLower(key)
 		isKnown := knownSQLiteQueryParams[lowerKey] || isDriverUnderscoreParam(lowerKey)
-		if !hasEq && lowerKey != "_auth" {
+		if !hasEq && isKnown && lowerKey != "_auth" {
 			return false
 		}
 		if strings.Contains(val, "\\") {

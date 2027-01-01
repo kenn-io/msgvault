@@ -23,6 +23,7 @@ func TestIsPostgresDSN(t *testing.T) {
 		"host=localhost dbname=mail user=alice\u00a0smith",
 		"password=EXAMPLE host=localhost dbname=mail application_name=https://app.example",
 		"dbname=mail sslmode=disable",
+		"dbname=team\\ mail",
 	} {
 		assert.True(t, IsPostgresDSN(dsn), "expected postgres DSN: %q", dsn)
 	}
@@ -147,4 +148,9 @@ func TestResolveDSNPreservesQuestionMarkInFolderNameAndSQLiteOptions(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, extraParamPath, fsExtra)
 	assert.Equal(t, extraParamPath+"?_busy_timeout=1234&custom=1", normExtra)
+
+	normFlag, fsFlag, err := ResolveDSN(extraParamPath + "?_busy_timeout=1234&custom")
+	require.NoError(t, err)
+	assert.Equal(t, extraParamPath, fsFlag)
+	assert.Equal(t, extraParamPath+"?_busy_timeout=1234&custom", normFlag)
 }

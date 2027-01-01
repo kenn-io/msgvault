@@ -107,6 +107,8 @@ func TestConfigDatabaseDSNQuestionMarkAndKeywordRedaction(t *testing.T) {
 		// are ordinary filenames and must not be trimmed.
 		cfg.Data.DatabaseURL = "FILE:archive.db "
 		assert.Equal(t, "FILE:archive.db ", cfg.DatabaseDSN())
+		cfg.Data.DatabaseURL = "FILE://archive.db "
+		assert.Equal(t, "FILE://archive.db ", cfg.DatabaseDSN())
 		cfg.Data.DatabaseURL = ":MEMORY: "
 		assert.Equal(t, ":MEMORY: ", cfg.DatabaseDSN())
 	})
