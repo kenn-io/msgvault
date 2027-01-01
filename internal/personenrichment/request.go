@@ -320,9 +320,24 @@ func ExtractEmbeddedPhones(raw string) []string {
 			if !isPhoneSpanRune(next) {
 				break
 			}
+			// A '+' after whitespace starts a new international number
+			// (e.g. "2026-05-01 +44 20 ..."), so close the previous span first.
+			if next == '+' && i > start {
+				if prev, _ := utf8.DecodeLastRuneInString(nfkc[start:i]); unicode.IsSpace(prev) {
+					break
+				}
+			}
 			i += nextSize
 		}
-		rawSpan := nfkc[start:i]
+		rawEnd := i
+		// Do not glue clock hours (e.g. "12" in "202-555-0100 — 12:30" or
+		// "2026-05-01 12:30") onto a preceding phone number or date.
+		if rawEnd < len(nfkc) && nfkc[rawEnd] == ':' {
+			for rawEnd > start && nfkc[rawEnd-1] >= '0' && nfkc[rawEnd-1] <= '9' {
+				rawEnd--
+			}
+		}
+		rawSpan := nfkc[start:rawEnd]
 		trimmedRaw := trimPhoneSpan(rawSpan)
 		if trimmedRaw == "" {
 			continue
