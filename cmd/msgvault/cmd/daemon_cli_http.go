@@ -126,7 +126,7 @@ func streamDaemonCLICommand(ctx context.Context, cmd *cobra.Command, args []stri
 			paused = paused || data == "paused"
 			interrupted = interrupted || data == "interrupted"
 		case "exit_code":
-			if parsed, parseErr := strconv.Atoi(strings.TrimSpace(data)); parseErr == nil && parsed > 0 && parsed <= 255 {
+			if parsed := parseStreamExitCode(data); parsed > 0 {
 				childExitCode = parsed
 			}
 		case cliStreamStdout:
@@ -153,6 +153,13 @@ func streamDaemonCLICommand(ctx context.Context, cmd *cobra.Command, args []stri
 		reportCLISyncFinished(cmd, st)
 	}
 	return daemonCLIResultWithExit(cmd, stderr, runErr, childExitCode)
+}
+
+func parseStreamExitCode(data string) int {
+	if parsed, err := strconv.Atoi(strings.TrimSpace(data)); err == nil && parsed > 0 && parsed <= 255 {
+		return parsed
+	}
+	return 0
 }
 
 func daemonCLIResult(cmd *cobra.Command, stderr *childStderr, runErr error) error {

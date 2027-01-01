@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
@@ -534,4 +535,60 @@ func TestClassifyUnixSocketNotExistAsUnavailable(t *testing.T) {
 	got := classifyCLIError(nil, sockErr)
 	assert.Equal(t, 7, got.ExitCode)
 	assert.Equal(t, "unavailable", got.Code)
+}
+
+func TestSyncHTTPPreservesDaemonExitCodeWithoutDuplicateError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		full bool
+		path string
+	}{
+		{name: "sync", full: false, path: "/api/v1/cli/sync"},
+		{name: "sync-full", full: true, path: "/api/v1/cli/sync-full"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+				Service: daemonService,
+				Version: Version,
+			}))
+			mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.4.0"}`))
+			})
+			mux.HandleFunc("/api/v1/cli/accounts", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"accounts":[]}`))
+			})
+			mux.HandleFunc(tc.path, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = fmt.Fprintln(w, `{"type":"stderr","data":"Error: source 999999 not found\n"}`)
+				_, _ = fmt.Fprintln(w, `{"type":"exit_code","data":"4"}`)
+				_, _ = fmt.Fprintf(w, "{\"type\":\"error\",\"error\":%q}\n", cliSubprocessExitSentinel)
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+
+			dataDir := t.TempDir()
+			writeStatsHTTPDaemonRuntime(t, dataDir, server)
+			cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+
+			var stderr bytes.Buffer
+			cmd := &cobra.Command{Use: tc.name}
+			cmd.SetContext(ctx)
+			cmd.SetErr(&stderr)
+
+			err := runSyncHTTP(cmd, daemonclient.CLISyncRequest{
+				Full:        tc.full,
+				SourceID:    999999,
+				SourceIDSet: true,
+			})
+			require.ErrorIs(t, err, errCLISubprocessProxied)
+			assert.Equal(t, 4, ExitCode(err))
+			assert.True(t, cmd.SilenceErrors, "proxied sync error must silence duplicate cobra error output")
+			assert.Contains(t, stderr.String(), "source 999999 not found")
+			assert.NotContains(t, stderr.String(), cliSubprocessExitSentinel)
+		})
+	}
 }
