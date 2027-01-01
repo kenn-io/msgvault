@@ -12,43 +12,50 @@ import (
 const microsoftCategoryPrefix = "msmail-category:"
 
 // PlanMicrosoftMailFolderRewalksContext returns the provider IDs of live
-// folders whose rename will merge an existing non-live label row after a
-// cursor-tracked Microsoft folder lost its own label row (for example because
-// a file import overwrote its source_label_id). Callers should persist the
-// replacement-walk checkpoint before calling EnsureMicrosoftMailFoldersContext
-// so a checkpoint failure leaves the unmerged labels intact and never loses
-// the required scan.
+// folders that need a replacement walk:
+//   - any cursor-tracked live folder whose own provider label row is missing
+//     (for example because a file import overwrote its source_label_id), and
+//   - any live folder whose rename will merge an existing non-live label row
+//     after a cursor-tracked removed Microsoft folder lost its own label row.
+//
+// Callers should persist the replacement-walk checkpoint before calling
+// EnsureMicrosoftMailFoldersContext so a checkpoint failure leaves the
+// unmerged labels intact and never loses the required scan.
 func (s *Store) PlanMicrosoftMailFolderRewalksContext(ctx context.Context, sourceID int64, labels map[string]LabelInfo, knownFolderIDs map[string]bool) ([]string, error) {
 	q := boundQuerier{ctx: ctx, q: s.db}
+	for providerID := range labels {
+		if strings.HasPrefix(providerID, microsoftCategoryPrefix) {
+			return nil, errors.New("microsoft folder identity uses the category namespace")
+		}
+	}
+	var rewalks []string
 	hasOrphanedRemovedFolder := false
 	for knownID := range knownFolderIDs {
-		if _, live := labels[knownID]; live {
-			continue
-		}
 		var exists bool
 		if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM labels WHERE source_id=? AND source_label_id=?)`, sourceID, knownID).Scan(&exists); err != nil {
-			return nil, fmt.Errorf("check removed Microsoft folder label: %w", err)
+			return nil, fmt.Errorf("check Microsoft folder label: %w", err)
 		}
-		if !exists {
+		if exists {
+			continue
+		}
+		if _, live := labels[knownID]; live {
+			rewalks = append(rewalks, knownID)
+		} else {
 			hasOrphanedRemovedFolder = true
-			break
 		}
 	}
 	if !hasOrphanedRemovedFolder {
-		return nil, nil
+		slices.Sort(rewalks)
+		return slices.Compact(rewalks), nil
 	}
 	byName := make(map[string]string, len(labels))
 	names := make([]string, 0, len(labels))
 	for providerID, info := range labels {
-		if strings.HasPrefix(providerID, microsoftCategoryPrefix) {
-			return nil, errors.New("microsoft folder identity uses the category namespace")
-		}
 		byName[info.Name] = providerID
 		names = append(names, info.Name)
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	var rewalks []string
 	for _, wantName := range names {
 		var id int64
 		var providerID sql.NullString

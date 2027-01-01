@@ -2132,11 +2132,12 @@ func TestImportMergedFolderCheckpointFailurePreservesRewalk(t *testing.T) {
 	delete(f.folder, "m1")
 	f.mu.Unlock()
 
-	// Reject every sync_runs update so both UpdateSyncCheckpoint and
-	// FailSyncWithCheckpoint fail during the sync.
+	// Reject only cursor_before updates so StartSyncContext succeeds and both
+	// UpdateSyncCheckpoint and FailSyncWithCheckpoint fail when ensureLabels
+	// persists the rewalk checkpoint.
 	_, err = st.DB().ExecContext(t.Context(), `
 		CREATE TRIGGER fail_sync_runs_checkpoint
-		BEFORE UPDATE ON sync_runs
+		BEFORE UPDATE OF cursor_before ON sync_runs
 		BEGIN
 			SELECT RAISE(ABORT, 'simulated checkpoint failure');
 		END`)
@@ -2144,6 +2145,12 @@ func TestImportMergedFolderCheckpointFailurePreservesRewalk(t *testing.T) {
 
 	_, err = f.sync(t, st)
 	require.ErrorContains(err, "simulated checkpoint failure")
+
+	// Confirm the label merge did not commit when the checkpoint write failed.
+	var otherLabelCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM labels WHERE name = 'Other'`).Scan(&otherLabelCount))
+	assert.Equal(1, otherLabelCount, "label merge must not commit if checkpoint persistence fails")
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_sync_runs_checkpoint`)
 	require.NoError(err)
@@ -2157,6 +2164,72 @@ func TestImportMergedFolderCheckpointFailurePreservesRewalk(t *testing.T) {
 		"m2":      "Clients",
 		mboxMsgID: "Clients",
 	}, state(t, st))
+}
+
+// When an MBOX import with multiple labels overwrites both a removed folder's
+// and a renamed surviving folder's source_label_id (--label Clients --label Other),
+// deleting Clients and renaming Other -> Clients still walks the surviving
+// folder so deleted mail is retired, surviving mail moves to Clients, and the
+// imported MBOX message stays live.
+func TestImportSharedMBOXOverwritingBothFolderLabelsReconcilesRename(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox", "clients-old", "other-id"}
+	f.names = map[string]string{
+		"clients-old": "Clients",
+		"other-id":    "Other",
+	}
+	f.put("m1", "clients-old")
+	f.put("m2", "other-id")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	mboxPath := filepath.Join(t.TempDir(), "both.mbox")
+	rawMbox := "From sender@example.org Mon Jan  1 12:00:00 2024\r\n" +
+		"From: sender@example.org\r\nTo: me@example.com\r\nSubject: Shared Labels Mail\r\n" +
+		"Message-ID: <mbox-both-labels@example.org>\r\nDate: Mon, 1 Jan 2024 12:00:00 +0000\r\n\r\n" +
+		"Imported with both labels.\r\n"
+	require.NoError(os.WriteFile(mboxPath, []byte(rawMbox), 0o600))
+	_, err = importer.ImportMbox(t.Context(), st, mboxPath, importer.MboxImportOptions{
+		SourceType: SourceType,
+		Identifier: "me@example.com",
+		Labels:     []string{"Clients", "Other"},
+		NoResume:   true,
+	})
+	require.NoError(err)
+
+	var mboxMsgID string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT source_message_id FROM messages WHERE rfc822_message_id = ?`), "mbox-both-labels@example.org").Scan(&mboxMsgID))
+	require.NotEmpty(mboxMsgID)
+
+	f.mu.Lock()
+	f.folders = []string{"inbox", "other-id"}
+	f.names["other-id"] = "Clients"
+	delete(f.folder, "m1")
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	var m1Deleted, mboxDeleted bool
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE source_message_id = ?`), "m1").Scan(&m1Deleted))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE source_message_id = ?`), mboxMsgID).Scan(&mboxDeleted))
+	assert.True(m1Deleted, "deleted Outlook message m1 must be marked deleted")
+	assert.False(mboxDeleted, "imported MBOX message must stay live")
+
+	var m2Label string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT l.name FROM messages m
+		JOIN message_labels ml ON ml.message_id = m.id
+		JOIN labels l ON l.id = ml.label_id
+		WHERE m.source_message_id = ?`), "m2").Scan(&m2Label))
+	assert.Equal("Clients", m2Label, "surviving Outlook message m2 must move to renamed folder Clients")
 }
 
 func TestIsFileImportMessageID(t *testing.T) {
