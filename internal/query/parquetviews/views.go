@@ -22,7 +22,7 @@ func probeColumns(
 	ctx context.Context, db *sql.DB, pathPattern string, hivePartitioning bool,
 ) (map[string]bool, error) {
 	cols := make(map[string]bool)
-	hiveOpt := ""
+	hiveOpt := ", hive_partitioning=false"
 	if hivePartitioning {
 		hiveOpt = ", hive_partitioning=true, union_by_name=true"
 	}
@@ -88,7 +88,7 @@ func buildViewSQL(def viewDef, probedCols map[string]bool) string {
 		}
 	}
 
-	hiveOpt := ""
+	hiveOpt := ", hive_partitioning=false"
 	if def.hivePartitioning {
 		hiveOpt = ", hive_partitioning=true, union_by_name=true"
 	}
@@ -116,9 +116,9 @@ func buildViewSQL(def viewDef, probedCols map[string]bool) string {
 // have optional columns, returning a map of table name -> column set.
 // Used by both RegisterViews and RegisterViewsWithColumns.
 func ProbeAllOptionalColumns(ctx context.Context, db *sql.DB, analyticsDir string) (map[string]map[string]bool, error) {
-	msgGlob := filepath.Join(analyticsDir, DatasetMessages, "**", "*.parquet")
+	msgGlob := duckdbutil.ParquetGlob(analyticsDir, DatasetMessages, "**", "*.parquet")
 	tablePath := func(name string) string {
-		return filepath.Join(analyticsDir, name, "*.parquet")
+		return duckdbutil.ParquetGlob(analyticsDir, name, "*.parquet")
 	}
 	cols := make(map[string]map[string]bool)
 	for _, table := range []string{DatasetMessages, DatasetParticipants, DatasetConversations, "attachments", "sources", "message_recipients"} {
@@ -166,14 +166,12 @@ func RegisterViewsWithColumns(ctx context.Context, db *sql.DB, analyticsDir stri
 // createBaseViews creates the raw Parquet-backed views using the
 // pre-computed optional column map so no additional Parquet probes occur.
 func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCols map[string]map[string]bool) error {
-	if _, err := (duckdbutil.DB{DB: db}).ExecContext(ctx, "CREATE OR REPLACE VIEW mailbox_state AS SELECT * FROM read_parquet('"+QuotePath(filepath.Join(analyticsDir, "mailbox_state", "*.parquet"))+"')"); err != nil {
+	if _, err := (duckdbutil.DB{DB: db}).ExecContext(ctx, "CREATE OR REPLACE VIEW mailbox_state AS SELECT * FROM read_parquet('"+QuotePath(duckdbutil.ParquetGlob(analyticsDir, "mailbox_state", "*.parquet"))+"', hive_partitioning=false)"); err != nil {
 		return fmt.Errorf("create mailbox state view: %w", err)
 	}
-	msgGlob := filepath.Join(
-		analyticsDir, DatasetMessages, "**", "*.parquet",
-	)
+	msgGlob := duckdbutil.ParquetGlob(analyticsDir, DatasetMessages, "**", "*.parquet")
 	tablePath := func(name string) string {
-		return filepath.Join(analyticsDir, name, "*.parquet")
+		return duckdbutil.ParquetGlob(analyticsDir, name, "*.parquet")
 	}
 
 	colsFor := func(table string) map[string]bool {
@@ -424,7 +422,7 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 }
 
 func hasNormalizedRelationshipActivity(analyticsDir string) (bool, error) {
-	activityFiles, err := filepath.Glob(filepath.Join(analyticsDir, identityindex.DatasetActivity, "*", "*.parquet"))
+	activityFiles, err := duckdbutil.ListParquetFiles(filepath.Join(analyticsDir, identityindex.DatasetActivity), true)
 	if err != nil {
 		return false, fmt.Errorf("find relationship activity: %w", err)
 	}
@@ -440,10 +438,10 @@ func CreateRelationshipActivityView(ctx context.Context, db *sql.DB, analyticsDi
 	}
 	if hasActivity {
 		parquet := func(dataset string, hive bool) string {
-			glob := filepath.Join(analyticsDir, dataset, "*.parquet")
-			options := ""
+			glob := duckdbutil.ParquetGlob(analyticsDir, dataset, "*.parquet")
+			options := ", hive_partitioning=false"
 			if hive {
-				glob = filepath.Join(analyticsDir, dataset, "**", "*.parquet")
+				glob = duckdbutil.ParquetGlob(analyticsDir, dataset, "**", "*.parquet")
 				options = ", hive_partitioning=true, union_by_name=true"
 			}
 			return "read_parquet('" + QuotePath(glob) + "'" + options + ")"
@@ -472,7 +470,7 @@ func RefreshRelationshipQuerySets(ctx context.Context, db *sql.DB, analyticsDir 
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(analyticsDir, identityindex.DatasetActivity, "**", "*.parquet")
+	path := duckdbutil.ParquetGlob(analyticsDir, identityindex.DatasetActivity, "**", "*.parquet")
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin relationship query set refresh: %w", err)
@@ -486,10 +484,10 @@ func RefreshRelationshipQuerySets(ctx context.Context, db *sql.DB, analyticsDir 
 	// Match the expanded view: unpartitioned caches have no normalized activity.
 	if hasActivity {
 		canon := "(" + identityindex.CanonicalParticipantsSQL(
-			fmt.Sprintf("read_parquet('%s')", QuotePath(filepath.Join(analyticsDir, DatasetParticipants, "*.parquet"))),
-			fmt.Sprintf("read_parquet('%s')", QuotePath(filepath.Join(analyticsDir, DatasetParticipantClusters, "*.parquet"))),
+			fmt.Sprintf("read_parquet('%s', hive_partitioning=false)", QuotePath(duckdbutil.ParquetGlob(analyticsDir, DatasetParticipants, "*.parquet"))),
+			fmt.Sprintf("read_parquet('%s', hive_partitioning=false)", QuotePath(duckdbutil.ParquetGlob(analyticsDir, DatasetParticipantClusters, "*.parquet"))),
 		) + ")"
-		owners := fmt.Sprintf("read_parquet('%s')", QuotePath(filepath.Join(analyticsDir, DatasetOwnerParticipants, "*.parquet")))
+		owners := fmt.Sprintf("read_parquet('%s', hive_partitioning=false)", QuotePath(duckdbutil.ParquetGlob(analyticsDir, DatasetOwnerParticipants, "*.parquet")))
 		// Source-native is_from_me messages can identify an owner absent from owner_participants.
 		ownerSQL = fmt.Sprintf(`
   %s
@@ -978,7 +976,7 @@ func BuildCTEs(
 	if len(msgExtra) > 0 {
 		msgCTE += ", " + strings.Join(msgExtra, ", ")
 	}
-	msgCTE += fmt.Sprintf(" FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)", messageGlob)
+	msgCTE += fmt.Sprintf(" FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)", QuotePath(messageGlob))
 	if tierFilter != "" && hasCol(DatasetMessages, "conversation_tier") {
 		msgCTE += " WHERE " + tierFilter
 	}
@@ -1000,7 +998,7 @@ func BuildCTEs(
 	if len(pExtra) > 0 {
 		pCTE += ", " + strings.Join(pExtra, ", ")
 	}
-	pCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath(DatasetParticipants))
+	pCTE += fmt.Sprintf(" FROM read_parquet('%s', hive_partitioning=false)", QuotePath(parquetPath(DatasetParticipants)))
 
 	// --- conversations CTE ---
 	convReplace := []string{
@@ -1022,7 +1020,7 @@ func BuildCTEs(
 	if len(convExtra) > 0 {
 		convCTE += ", " + strings.Join(convExtra, ", ")
 	}
-	convCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath(DatasetConversations))
+	convCTE += fmt.Sprintf(" FROM read_parquet('%s', hive_partitioning=false)", QuotePath(parquetPath(DatasetConversations)))
 
 	// --- sources CTE ---
 	srcReplace := []string{
@@ -1038,7 +1036,7 @@ func BuildCTEs(
 	if len(srcExtra) > 0 {
 		srcCTE += ", " + strings.Join(srcExtra, ", ")
 	}
-	srcCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath("sources"))
+	srcCTE += fmt.Sprintf(" FROM read_parquet('%s', hive_partitioning=false)", QuotePath(parquetPath("sources")))
 
 	mrExtra := ""
 	if !hasCol("message_recipients", "envelope_address") {
@@ -1055,7 +1053,7 @@ func BuildCTEs(
 				CAST(participant_id AS BIGINT) AS participant_id,
 				CAST(recipient_type AS VARCHAR) AS recipient_type,
 				CAST(display_name AS VARCHAR) AS display_name
-			)%s FROM read_parquet('%s')
+			)%s FROM read_parquet('%s', hive_partitioning=false)
 		),
 		p AS (
 			%s
@@ -1064,19 +1062,19 @@ func BuildCTEs(
 			SELECT * REPLACE (
 				CAST(id AS BIGINT) AS id,
 				CAST(name AS VARCHAR) AS name
-			) FROM read_parquet('%s')
+			) FROM read_parquet('%s', hive_partitioning=false)
 		),
 		ml AS (
 			SELECT * REPLACE (
 				CAST(message_id AS BIGINT) AS message_id,
 				CAST(label_id AS BIGINT) AS label_id
-			) FROM read_parquet('%s')
+			) FROM read_parquet('%s', hive_partitioning=false)
 		),
 		att AS (
 			SELECT CAST(message_id AS BIGINT) AS message_id,
 				SUM(COALESCE(TRY_CAST(size AS BIGINT), 0)) as attachment_size,
 				COUNT(*) as attachment_count
-			FROM read_parquet('%s')
+			FROM read_parquet('%s', hive_partitioning=false)
 			GROUP BY 1
 		),
 		src AS (
@@ -1089,15 +1087,15 @@ func BuildCTEs(
 			SELECT
 				CAST(conversation_id AS BIGINT) AS conversation_id,
 				CAST(participant_id AS BIGINT) AS participant_id
-			FROM read_parquet('%s')
+			FROM read_parquet('%s', hive_partitioning=false)
 		)
 		`, msgCTE, mrExtra,
-		parquetPath("message_recipients"),
+		QuotePath(parquetPath("message_recipients")),
 		pCTE,
-		parquetPath("labels"),
-		parquetPath("message_labels"),
-		parquetPath("attachments"),
+		QuotePath(parquetPath("labels")),
+		QuotePath(parquetPath("message_labels")),
+		QuotePath(parquetPath("attachments")),
 		srcCTE,
 		convCTE,
-		parquetPath(DatasetConversationParticipants))
+		QuotePath(parquetPath(DatasetConversationParticipants)))
 }

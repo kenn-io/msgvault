@@ -598,7 +598,7 @@ SELECT DISTINCT member_id FROM (
 	SELECT c.participant_id AS member_id FROM clusters c
 	WHERE c.canonical_id IN (SELECT canonical_id FROM requested)
 )
-ORDER BY member_id`, e.ParquetPath(parquetviews.DatasetParticipantClusters), strings.Join(placeholders, ","))
+ORDER BY member_id`, parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetParticipantClusters)), strings.Join(placeholders, ","))
 	rows, err := e.DB().QueryContext(ctx, queryText, args...)
 	if err != nil {
 		return nil, fmt.Errorf("expand participant filter clusters: %w", err)

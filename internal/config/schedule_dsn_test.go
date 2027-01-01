@@ -1,0 +1,88 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestInvalidFeedsGitHubAndWhatsAppAppleSchedulesReportedInDaemonConfigError(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		toml        string
+		wantContain string
+	}{
+		{
+			name: "feeds bad schedule",
+			toml: `
+[feeds]
+enabled = true
+schedule = "@hourly"
+`,
+			wantContain: `invalid schedule "@hourly" for feeds`,
+		},
+		{
+			name: "github bad schedule",
+			toml: `
+[github]
+enabled = true
+schedule = "@hourly"
+`,
+			wantContain: `invalid schedule "@hourly" for github`,
+		},
+		{
+			name: "whatsapp_apple bad schedule",
+			toml: `
+[[whatsapp_apple]]
+name = "phone"
+enabled = true
+phone = "+12025550100"
+schedule = "@hourly"
+`,
+			wantContain: `invalid schedule "@hourly" for whatsapp_apple "phone"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			cfgPath := filepath.Join(home, "config.toml")
+			require.NoError(t, os.WriteFile(cfgPath, []byte(tc.toml), 0o600))
+			_, err := Load(cfgPath, home)
+			require.ErrorContains(t, err, tc.wantContain)
+			lenient, lenientErr := LoadClientWithOverrides(cfgPath, home, RuntimeOverrides{})
+			require.NoError(t, lenientErr)
+			require.ErrorContains(t, lenient.DaemonConfigError(), tc.wantContain)
+		})
+	}
+}
+
+func TestConfigDatabaseDSNQuestionMarkAndKeywordRedaction(t *testing.T) {
+	t.Run("question mark in DataDir produces file URI", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "mail? alice")
+		cfg := NewDefaultConfig()
+		cfg.HomeDir = dir
+		cfg.Data.DataDir = dir
+
+		dsn := cfg.DatabaseDSN()
+		assert.Contains(t, dsn, "file:")
+		assert.Contains(t, dsn, "%3F")
+
+		fsPath, err := cfg.DatabasePath()
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dir, "msgvault.db"), fsPath)
+	})
+
+	t.Run("keyword postgres DSN is redacted and rejected by DatabasePath", func(t *testing.T) {
+		cfg := NewDefaultConfig()
+		cfg.Data.DatabaseURL = "  host=127.0.0.1 port=5432 dbname=mail password=supersecret  "
+		assert.Equal(t, "host=127.0.0.1 port=5432 dbname=mail password=supersecret", cfg.DatabaseDSN())
+		assert.NotContains(t, cfg.DatabaseLabel(), "supersecret")
+		assert.Contains(t, cfg.DatabaseLabel(), "password=<redacted>")
+
+		_, err := cfg.DatabasePath()
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "supersecret")
+	})
+}

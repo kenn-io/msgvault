@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/duckdbutil"
 )
 
 // Mode selects the base population used to build the relationship index.
@@ -742,7 +744,7 @@ func readParquetRelation(paths []string, hivePartitioning bool) string {
 	for i, path := range paths {
 		quotedPaths[i] = "'" + quoteSQLString(path) + "'"
 	}
-	options := ""
+	options := ", hive_partitioning=false"
 	if hivePartitioning {
 		options = ", hive_partitioning=true, union_by_name=true"
 	}
@@ -751,9 +753,9 @@ func readParquetRelation(paths []string, hivePartitioning bool) string {
 
 func parquetDatasetGlob(root, dataset string) string {
 	if dataset == "messages" || dataset == DatasetActivity {
-		return filepath.Join(root, dataset, "**", "*.parquet")
+		return duckdbutil.ParquetGlob(root, dataset, "**", "*.parquet")
 	}
-	return filepath.Join(root, dataset, "*.parquet")
+	return duckdbutil.ParquetGlob(root, dataset, "*.parquet")
 }
 
 func quoteSQLString(value string) string {

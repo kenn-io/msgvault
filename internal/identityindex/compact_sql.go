@@ -208,7 +208,7 @@ func activityRelation(path string, hivePartitioning bool) string {
 	if strings.HasPrefix(trimmed, "read_parquet(") || strings.HasPrefix(trimmed, "(") {
 		return path
 	}
-	options := ""
+	options := ", hive_partitioning=false"
 	if hivePartitioning {
 		options = ", hive_partitioning=true, union_by_name=true"
 	}

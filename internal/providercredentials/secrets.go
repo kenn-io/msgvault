@@ -1,6 +1,7 @@
 package providercredentials
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -73,6 +74,7 @@ func ReadSecret(reader io.Reader) (string, error) {
 	if len(data) > maximumSecretBytes {
 		return "", errors.New("credential input exceeds 64 KiB limit")
 	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	value := strings.TrimSpace(string(data))
 	if value == "" {
 		return "", errors.New("credential input is empty")

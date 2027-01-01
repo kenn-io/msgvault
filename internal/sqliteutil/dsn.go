@@ -29,12 +29,33 @@ func QueryOnlyDSN(dsn string) (queryDSN, filesystemPath string, err error) {
 	return base + "?" + params.Encode(), path, nil
 }
 
+// FileURI converts a plain filesystem path into a canonical SQLite file: URI
+// with special URI characters (such as ?, #, and %) percent-encoded so SQLite
+// does not split the path on '?' or '#' in directory or file names.
+func FileURI(path string) string {
+	slash := filepath.ToSlash(path)
+	if len(slash) >= 2 && slash[1] == ':' && ((slash[0] >= 'a' && slash[0] <= 'z') || (slash[0] >= 'A' && slash[0] <= 'Z')) {
+		slash = "/" + slash
+	}
+	if strings.HasPrefix(slash, "/") {
+		return (&url.URL{Scheme: "file", Path: slash}).String()
+	}
+	u := &url.URL{Scheme: "file", Path: "/" + slash}
+	return "file:" + strings.TrimPrefix(u.EscapedPath(), "/")
+}
+
 // ResolveDSN returns the SQLite DSN to open and its backing filesystem path.
 // It accepts plain paths, canonical file: URIs, and the file://C:%5C... form
 // produced when net/url renders a raw Windows path as URL.Path.
 func ResolveDSN(dsn string) (normalizedDSN, filesystemPath string, err error) {
 	if !strings.HasPrefix(dsn, "file:") {
-		return dsn, strings.SplitN(dsn, "?", 2)[0], nil
+		if _, after, hasQuery := strings.Cut(dsn, "?"); hasQuery {
+			if strings.ContainsAny(after, "/\\") {
+				return FileURI(dsn), dsn, nil
+			}
+			return dsn, strings.SplitN(dsn, "?", 2)[0], nil
+		}
+		return dsn, dsn, nil
 	}
 
 	if encodedPath, rawQuery, ok := windowsDriveFileURI(dsn); ok {

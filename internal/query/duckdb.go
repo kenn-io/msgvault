@@ -629,15 +629,15 @@ func (e *DuckDBEngine) cacheValidationHitLocked(marker []byte, statSig string) b
 
 // ParquetGlob returns the glob pattern for reading message Parquet files.
 func (e *DuckDBEngine) ParquetGlob() string {
-	return filepath.Join(e.analyticsDir, parquetviews.DatasetMessages, "**", "*.parquet")
+	return duckdbutil.ParquetGlob(e.analyticsDir, parquetviews.DatasetMessages, "**", "*.parquet")
 }
 
 // ParquetPath returns the path pattern for a specific Parquet table.
 func (e *DuckDBEngine) ParquetPath(table string) string {
 	if table == identityindex.DatasetActivity {
-		return filepath.Join(e.analyticsDir, table, "**", "*.parquet")
+		return duckdbutil.ParquetGlob(e.analyticsDir, table, "**", "*.parquet")
 	}
-	return filepath.Join(e.analyticsDir, table, "*.parquet")
+	return duckdbutil.ParquetGlob(e.analyticsDir, table, "*.parquet")
 }
 
 // foldedLike matches column against a bound LIKE pattern under the shared text rule.
@@ -648,7 +648,7 @@ func foldedLike(column string) string {
 // filenameCondition matches msg rows with an attachment name ILIKE the bound pattern.
 // It reads the cached Parquet.
 func (e *DuckDBEngine) filenameCondition() string {
-	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+foldedLike("CAST(fa.filename AS VARCHAR)")+`)`, e.ParquetPath("attachments"))
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s', hive_partitioning=false) fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+foldedLike("CAST(fa.filename AS VARCHAR)")+`)`, parquetviews.QuotePath(e.ParquetPath("attachments")))
 }
 
 // HasCol returns true if the named column exists in the Parquet schema for the given table.
@@ -673,9 +673,9 @@ func (e *DuckDBEngine) HasCol(table, col string) bool {
 // filesystem stats — no DuckDB access.
 func (e *DuckDBEngine) cacheFingerprint() string {
 	var b strings.Builder
-	for _, g := range e.cacheFingerprintGlobs() {
-		matches, _ := filepath.Glob(g)
-		fmt.Fprintf(&b, "%s#%d|", g, len(matches))
+	for _, spec := range e.cacheFingerprintDirs() {
+		matches, _ := duckdbutil.ListParquetFiles(spec.dir, spec.nested)
+		fmt.Fprintf(&b, "%s:%t#%d|", spec.dir, spec.nested, len(matches))
 		for _, m := range matches {
 			if fi, err := os.Stat(m); err == nil {
 				fmt.Fprintf(&b, "%s=%d,%d;", m, fi.Size(), fi.ModTime().UnixNano())
@@ -685,25 +685,32 @@ func (e *DuckDBEngine) cacheFingerprint() string {
 	return b.String()
 }
 
-func (e *DuckDBEngine) cacheFingerprintGlobs() []string {
-	globs := make([]string, 0, len(cachepub.RequiredParquetDirs)+len(cachepub.OptionalParquetDirs)+2)
+type cacheFingerprintDir struct {
+	dir    string
+	nested bool
+}
+
+func (e *DuckDBEngine) cacheFingerprintDirs() []cacheFingerprintDir {
+	dirs := make([]cacheFingerprintDir, 0, len(cachepub.RequiredParquetDirs)+len(cachepub.OptionalParquetDirs)+2)
 	for _, dir := range cachepub.OptionalParquetDirs {
-		globs = append(globs, filepath.Join(e.analyticsDir, dir, "*.parquet"))
+		dirs = append(dirs, cacheFingerprintDir{dir: filepath.Join(e.analyticsDir, dir), nested: false})
 	}
 	for _, dir := range cachepub.RequiredParquetDirs {
 		if dir == parquetviews.DatasetMessages {
-			globs = append(globs, filepath.Join(e.analyticsDir, dir, "*", "*.parquet"))
+			dirs = append(dirs, cacheFingerprintDir{dir: filepath.Join(e.analyticsDir, dir), nested: true})
 			continue
 		}
-		globs = append(globs, e.ParquetPath(dir))
 		if dir == identityindex.DatasetActivity {
-			// Empty partitioned datasets carry one schema-only root shard.
-			// Go's filepath.Glob does not give ** DuckDB's zero-directory
-			// semantics, so include that root shape explicitly.
-			globs = append(globs, filepath.Join(e.analyticsDir, dir, "*.parquet"))
+			dirs = append(dirs,
+				cacheFingerprintDir{dir: filepath.Join(e.analyticsDir, dir), nested: true},
+				// Empty partitioned datasets carry one schema-only root shard.
+				cacheFingerprintDir{dir: filepath.Join(e.analyticsDir, dir), nested: false},
+			)
+			continue
 		}
+		dirs = append(dirs, cacheFingerprintDir{dir: filepath.Join(e.analyticsDir, dir), nested: false})
 	}
-	return globs
+	return dirs
 }
 
 // ensureFreshOptionalCols re-probes the Parquet schema (and re-registers the

@@ -1801,7 +1801,7 @@ func reportRelationshipActivityStats(stats identityindex.ActivityStats) {
 }
 
 func countStagedMessages(db sqlRowQuerier, messagesDir string, requireShard bool) (int64, error) {
-	files, err := filepath.Glob(filepath.Join(messagesDir, "*", "*.parquet"))
+	files, err := duckdbutil.ListParquetFiles(messagesDir, true)
 	if err != nil {
 		return 0, fmt.Errorf("list staged message shards: %w", err)
 	}
@@ -1811,10 +1811,10 @@ func countStagedMessages(db sqlRowQuerier, messagesDir string, requireShard bool
 		}
 		return 0, nil
 	}
-	escaped := strings.ReplaceAll(filepath.Join(messagesDir, "**", "*.parquet"), "'", "''")
+	escaped := strings.ReplaceAll(duckdbutil.ParquetGlob(messagesDir, "**", "*.parquet"), "'", "''")
 	var count int64
 	if err := db.QueryRow(fmt.Sprintf(
-		"SELECT COUNT(*) FROM read_parquet('%s', hive_partitioning=true)", escaped,
+		"SELECT COUNT(*) FROM read_parquet('%s', hive_partitioning=false)", escaped,
 	)).Scan(&count); err != nil {
 		return 0, fmt.Errorf("read staged message shards: %w", err)
 	}
@@ -1831,11 +1831,11 @@ func validateStagedReplacementDatasets(
 		if dataset == TableMessages || !plan.Replace[dataset] {
 			continue
 		}
-		pattern := filepath.Join(stagingDir, dataset, "**", "*.parquet")
+		pattern := duckdbutil.ParquetGlob(stagingDir, dataset, "**", "*.parquet")
 		escaped := strings.ReplaceAll(pattern, "'", "''")
 		var ignored int64
 		if err := db.QueryRow(fmt.Sprintf(
-			"SELECT COUNT(*) FROM read_parquet('%s')", escaped,
+			"SELECT COUNT(*) FROM read_parquet('%s', hive_partitioning=false)", escaped,
 		)).Scan(&ignored); err != nil {
 			return fmt.Errorf("validate staged cache dataset %s: %w", dataset, err)
 		}

@@ -221,11 +221,12 @@ func setSQLitePoolSize(db *sql.DB) {
 	db.SetMaxIdleConns(sqlitePoolSize)
 }
 
-// IsPostgresURL returns true if the path looks like a PostgreSQL connection URL.
+// IsPostgresURL returns true if the path looks like a PostgreSQL connection URL
+// or libpq keyword/value connection string.
 // Exported so cmd-side helpers can decide whether to skip SQLite-only code
 // paths (e.g., the Parquet analytics cache) without first opening a Store.
 func IsPostgresURL(dbPath string) bool {
-	return strings.HasPrefix(dbPath, "postgresql://") || strings.HasPrefix(dbPath, "postgres://")
+	return sqliteutil.IsPostgresDSN(dbPath)
 }
 
 // testSQLiteParams configures SQLite for ephemeral test databases: WAL mode
@@ -253,6 +254,9 @@ func OpenContext(ctx context.Context, dbPath string) (*Store, error) {
 	}
 	if IsPostgresURL(dbPath) {
 		return OpenPostgresContext(ctx, dbPath)
+	}
+	if err := sqliteutil.ValidateSQLiteDSN(dbPath); err != nil {
+		return nil, err
 	}
 	return openSQLiteContext(ctx, dbPath, defaultSQLiteParams)
 }
@@ -604,7 +608,7 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (opened *Store, err
 }
 
 func postgresConnConfig(dbURL string, readOnly bool) (*pgx.ConnConfig, error) {
-	connConfig, err := pgx.ParseConfig(dbURL)
+	connConfig, err := pgx.ParseConfig(sqliteutil.NormalizePostgresDSN(dbURL))
 	if err != nil {
 		return nil, fmt.Errorf("parse PostgreSQL URL: %w", err)
 	}
