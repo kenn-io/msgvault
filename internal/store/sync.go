@@ -2605,27 +2605,54 @@ func (s *Store) MigrateSourceOwnerAddressContext(
 		}
 
 		identRows, err := tx.QueryContext(ctx,
-			`SELECT address FROM account_identities WHERE source_id = ? AND `+oldMatch.WhereClause("address"),
+			`SELECT address, source_signal, confirmed_at FROM account_identities WHERE source_id = ? AND `+oldMatch.WhereClause("address"),
 			sourceID, oldMatch.BindValue(),
 		)
 		if err != nil {
 			return fmt.Errorf("read legacy account identity: %w", err)
 		}
-		var removedAddresses []string
+		type legacyIdentity struct {
+			address, signals string
+			confirmed        time.Time
+		}
+		var legacyIdents []legacyIdentity
 		for identRows.Next() {
-			var addr string
-			if err := identRows.Scan(&addr); err != nil {
+			var li legacyIdentity
+			if err := identRows.Scan(&li.address, &li.signals, &li.confirmed); err != nil {
 				_ = identRows.Close()
 				return fmt.Errorf("scan legacy account identity: %w", err)
 			}
-			removedAddresses = append(removedAddresses, addr)
+			legacyIdents = append(legacyIdents, li)
 		}
 		if err := errors.Join(identRows.Err(), identRows.Close()); err != nil {
 			return fmt.Errorf("read legacy account identity: %w", err)
 		}
-		if len(removedAddresses) > 0 {
-			if _, err := s.mergeAccountIdentitySignalsTx(ctx, tx, sourceID, newAddr.Email, []string{signal}, newMatch); err != nil {
+		if len(legacyIdents) > 0 {
+			signals := []string{signal}
+			var earliest time.Time
+			removedAddresses := make([]string, 0, len(legacyIdents))
+			for _, li := range legacyIdents {
+				removedAddresses = append(removedAddresses, li.address)
+				for sig := range strings.SplitSeq(li.signals, ",") {
+					if sig = strings.TrimSpace(sig); sig != "" {
+						signals = append(signals, sig)
+					}
+				}
+				if !li.confirmed.IsZero() && (earliest.IsZero() || li.confirmed.Before(earliest)) {
+					earliest = li.confirmed
+				}
+			}
+			if _, err := s.mergeAccountIdentitySignalsTx(ctx, tx, sourceID, newAddr.Email, signals, newMatch); err != nil {
 				return err
+			}
+			if !earliest.IsZero() {
+				confirmed := s.dialect.TimestampParam(earliest)
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE account_identities SET confirmed_at = ? WHERE source_id = ? AND address_key = ? AND confirmed_at > ?`,
+					confirmed, sourceID, NormalizeIdentifierForCompare(newAddr.Email), confirmed,
+				); err != nil {
+					return fmt.Errorf("preserve account identity confirmed_at: %w", err)
+				}
 			}
 			if _, err := tx.ExecContext(ctx,
 				`DELETE FROM account_identities WHERE source_id = ? AND `+oldMatch.WhereClause("address"),

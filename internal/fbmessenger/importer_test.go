@@ -2002,4 +2002,142 @@ func TestImportDYI_OwnerMigrationIdentityAndUppercaseMe(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT address FROM account_identities`).Scan(&identAddr))
 		assert.Equal("alex@facebook.messenger", identAddr)
 	})
+
+	t.Run("active sync or wrong checkpoint root does not rename legacy source", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "bob_sync")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Sent by Alex Wang","type":"Generic"}
+		],"title":"Bob"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+
+		src, err := st.GetSourceByIdentifier(t.Context(), "alex@facebook.messenger")
+		require.NoError(err)
+		activeSyncID, err := st.StartSyncContext(t.Context(), src.ID, "import-messenger")
+		require.NoError(err)
+
+		_, err = ImportDYI(t.Context(), st, ImportOptions{Me: Address("Alex 王").Email, RootDir: root, AttachmentsDir: t.TempDir()})
+		require.Error(err)
+		var identifier string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT identifier FROM sources WHERE id = ?`), src.ID).Scan(&identifier))
+		assert.Equal("alex@facebook.messenger", identifier, "active-sync rejection must leave legacy source untouched")
+
+		require.NoError(st.CompleteSyncContext(t.Context(), activeSyncID, ""))
+	})
+
+	t.Run("uppercase legacy source migrates and preserves manual signal and confirmed_at", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "bob_upper")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Sent by Alex Wang","type":"Generic"}
+		],"title":"Bob"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "Alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+		src, err := st.GetSourceByIdentifier(t.Context(), "Alex@facebook.messenger")
+		require.NoError(err)
+		require.NoError(st.AddAccountIdentityContext(t.Context(), src.ID, "alex@facebook.messenger", "manual"))
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE account_identities SET confirmed_at = '2024-01-02 03:04:05' WHERE source_id = ?`), src.ID)
+		require.NoError(err)
+
+		_, err = ImportDYI(t.Context(), st, ImportOptions{Me: Address("Alex 王").Email, RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+
+		var srcCount int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&srcCount))
+		assert.Equal(1, srcCount)
+		assert.Equal(1, countMessages(t, st, ""))
+
+		idents, err := st.ListAccountIdentitiesContext(t.Context(), src.ID)
+		require.NoError(err)
+		require.Len(idents, 1)
+		assert.Equal(Address("Alex 王").Email, idents[0].Address)
+		assert.Contains(idents[0].SourceSignal, "manual")
+		assert.Equal(2024, idents[0].ConfirmedAt.Year())
+	})
+
+	t.Run("mixed-script stranger in message request is not classified as ASCII owner", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		reqDir := filepath.Join(root, "your_activity_across_facebook", "messages", "message_requests", "stranger_alex_wang_1")
+		require.NoError(os.MkdirAll(reqDir, 0755))
+		payload := `{"participants":[{"name":"Alex \u00e7\u008e\u008b"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Stranger request","type":"Generic"}
+		],"title":"Alex \u00e7\u008e\u008b"}`
+		require.NoError(os.WriteFile(filepath.Join(reqDir, "message_1.json"), []byte(payload), 0600))
+
+		s, err := ImportDYI(t.Context(), st, ImportOptions{Me: "alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+		assert.Zero(s.FromMeCount, "stranger in message_requests must not be treated as ASCII owner")
+
+		var senderEmail string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `
+			SELECT p.email_address FROM messages m
+			JOIN participants p ON p.id = m.sender_id
+			WHERE m.snippet = 'Stranger request'`).Scan(&senderEmail))
+		assert.Contains(senderEmail, requestMark)
+	})
+
+	t.Run("shortened group replay does not collapse two previously distinct mixed-script senders", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		fullRoot := t.TempDir()
+		chat := filepath.Join(fullRoot, "your_activity_across_facebook", "messages", "inbox", "mixed_group_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		fullPayload := `{"participants":[{"name":"Test User"},{"name":"Alex \u00e7\u008e\u008b"},{"name":"Alex \u00e6\u009d\u008e"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"From Wang","type":"Generic"},
+			{"sender_name":"Alex \u00e6\u009d\u008e","timestamp_ms":1600000060000,"content":"From Li","type":"Generic"}
+		],"title":"Mixed Group"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(fullPayload), 0600))
+		importFixture(t, st, fullRoot)
+
+		// Simulate pre-hash archive where both Alex 王 and Alex 李 shared alex@facebook.messenger.
+		legacyPID, err := st.EnsureParticipant("alex@facebook.messenger", "Alex 王", Domain)
+		require.NoError(err)
+		for _, name := range []string{"Alex 王", "Alex 李"} {
+			var pid int64
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM participants WHERE email_address = ?`), Address(name).Email).Scan(&pid))
+			for _, q := range []string{
+				`UPDATE messages SET sender_id = ? WHERE sender_id = ?`,
+				`UPDATE message_recipients SET participant_id = ?, email_address = 'alex@facebook.messenger' WHERE participant_id = ?`,
+			} {
+				_, err := st.DB().ExecContext(t.Context(), st.Rebind(q), legacyPID, pid)
+				require.NoError(err)
+			}
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM conversation_participants WHERE participant_id = ?`), pid)
+			require.NoError(err)
+		}
+		var convID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM conversations LIMIT 1`).Scan(&convID))
+		require.NoError(st.EnsureConversationParticipantContext(t.Context(), convID, legacyPID, "member"))
+
+		// Re-import a shortened export containing only Alex 王; Alex 李's archived
+		// message must NOT be reassigned to Alex 王.
+		shortRoot := t.TempDir()
+		shortChat := filepath.Join(shortRoot, "your_activity_across_facebook", "messages", "inbox", "mixed_group_1")
+		require.NoError(os.MkdirAll(shortChat, 0755))
+		shortPayload := `{"participants":[{"name":"Test User"},{"name":"Alex \u00e7\u008e\u008b"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"From Wang","type":"Generic"}
+		],"title":"Mixed Group"}`
+		require.NoError(os.WriteFile(filepath.Join(shortChat, "message_1.json"), []byte(shortPayload), 0600))
+		importFixture(t, st, shortRoot)
+
+		var liSenderEmail string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `
+			SELECT p.email_address FROM messages m
+			JOIN participants p ON p.id = m.sender_id
+			WHERE m.snippet = 'From Li'`).Scan(&liSenderEmail))
+		assert.Equal("alex@facebook.messenger", liSenderEmail, "archived Alex Li message must not be collapsed into Alex Wang")
+	})
 }
