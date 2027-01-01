@@ -45,9 +45,10 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 	keys := make([]string, len(messages))
 	bases := make([]string, len(messages))
 	counts := make(map[string]int)
-	for i, m := range messages {
+	legacyCountsByBase := make(map[string]int)
+	buildContentBase := func(m Message, body string) string {
 		var identity strings.Builder
-		identity.WriteString(m.IdentityBody)
+		identity.WriteString(body)
 		for _, att := range m.Attachments {
 			if att.Unkeyed {
 				continue
@@ -64,10 +65,26 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 		if format == "html" {
 			family = "html_"
 		}
-		base := fmt.Sprintf("%s%sc%d-%x-", prefix, family, messageStamp(m.SentAt), digest[:6])
+		return fmt.Sprintf("%s%sc%d-%x-", prefix, family, messageStamp(m.SentAt), digest[:6])
+	}
+	for i, m := range messages {
+		base := buildContentBase(m, m.IdentityBody)
 		bases[i] = base
 		keys[i] = base + strconv.Itoa(counts[base])
 		counts[base]++
+		if _, ok := stored[keys[i]]; !ok {
+			for _, legacyBody := range m.LegacyIdentityBodies {
+				lBase := buildContentBase(m, legacyBody)
+				lKey := lBase + strconv.Itoa(legacyCountsByBase[lBase])
+				if _, found := stored[lKey]; found {
+					bases[i] = lBase
+					keys[i] = lKey
+					legacyCountsByBase[lBase]++
+					counts[lBase]++
+					break
+				}
+			}
+		}
 		legacy := prefix + strconv.Itoa(m.Index)
 		if sent, ok := stored[legacy]; ok && ((!sent.Valid && m.SentAt.IsZero()) || (sent.Valid && sent.Time.Equal(m.SentAt))) {
 			keys[i] = legacy

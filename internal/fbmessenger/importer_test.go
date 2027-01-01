@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1790,4 +1791,120 @@ func TestImportDYI_MessageRequestIsNotTheContactOfThatName(t *testing.T) {
 	assert.Zero(t, count(`SELECT COUNT(*) FROM reactions WHERE participant_id = ?`, bob), "also from people the thread does not list")
 	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[0]), "the contact keeps their own two chats")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[2]))
+}
+
+func TestImportDYI_NonLatinOwnerAndSurnames(t *testing.T) {
+	t.Run("non-Latin owner messages are outgoing", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		ownerAddr := Address("小林").Email
+		writeThread := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "robin_1")
+		require.NoError(os.MkdirAll(writeThread, 0755))
+		// Encode UTF-8 as Facebook mojibake JSON strings.
+		payload := `{"participants":[{"name":"\u00e5\u00b0\u008f\u00e6\u009e\u0097"},{"name":"Robin"}],"messages":[
+			{"sender_name":"\u00e5\u00b0\u008f\u00e6\u009e\u0097","timestamp_ms":1600000000000,"content":"Ready?","type":"Generic"},
+			{"sender_name":"Robin","timestamp_ms":1600000060000,"content":"Yes","type":"Generic"}
+		],"title":"Robin"}`
+		require.NoError(os.WriteFile(filepath.Join(writeThread, "message_1.json"), []byte(payload), 0600))
+
+		summary, err := ImportDYI(t.Context(), st, ImportOptions{
+			Me:             ownerAddr,
+			RootDir:        root,
+			AttachmentsDir: t.TempDir(),
+		})
+		require.NoError(err)
+		assert.EqualValues(2, summary.MessagesAdded)
+		assert.EqualValues(1, summary.FromMeCount)
+
+		var fromMeReady, fromMeYes bool
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Ready?'`).Scan(&fromMeReady))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Yes'`).Scan(&fromMeYes))
+		assert.True(fromMeReady)
+		assert.False(fromMeYes)
+	})
+
+	t.Run("distinct non-Latin surnames remain separate participants", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		threads := map[string]string{
+			"alex_wang_1": `{"participants":[{"name":"Test User"},{"name":"Alex \u00e7\u008e\u008b"}],"messages":[{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Dentist appointment","type":"Generic"}],"title":"Alex \u00e7\u008e\u008b"}`,
+			"alex_li_2":   `{"participants":[{"name":"Test User"},{"name":"Alex \u00e6\u009d\u008e"}],"messages":[{"sender_name":"Alex \u00e6\u009d\u008e","timestamp_ms":1600000060000,"content":"Bookstore delivery","type":"Generic"}],"title":"Alex \u00e6\u009d\u008e"}`,
+			"alex_chen_3": `{"participants":[{"name":"Test User"},{"name":"Alex Chen"}],"messages":[{"sender_name":"Alex Chen","timestamp_ms":1600000120000,"content":"School pickup","type":"Generic"}],"title":"Alex Chen"}`,
+		}
+		for dir, body := range threads {
+			p := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", dir)
+			require.NoError(os.MkdirAll(p, 0755))
+			require.NoError(os.WriteFile(filepath.Join(p, "message_1.json"), []byte(body), 0600))
+		}
+		importFixture(t, st, root)
+
+		var wangID, liID, chenID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Dentist appointment'`).Scan(&wangID))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Bookstore delivery'`).Scan(&liID))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'School pickup'`).Scan(&chenID))
+		assert.NotEqual(wangID, liID)
+		assert.NotEqual(wangID, chenID)
+		assert.NotEqual(liID, chenID)
+	})
+}
+
+func TestImportDYI_HTMLReactionsAndInPlaceReimport(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "mira_1")
+	require.NoError(os.MkdirAll(chat, 0755))
+	htmlPage := `<!DOCTYPE html><html><body>
+		<div>Participants: Ann Lee and Mira Example</div>
+		<div class="_a6-p">
+			<div class="_2ph_ _a6-h _a6-i"><div>Ann Lee</div></div>
+			<div class="_2ph_ _a6-p">
+				<div><div>how are you?</div></div>
+				<ul class="_a6-q"><li>❤Mira Example</li></ul>
+			</div>
+			<div class="_a72d">Jun 10, 2025 10:15:03 pm</div>
+		</div>
+	</body></html>`
+	require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(htmlPage), 0600))
+
+	opts := ImportOptions{Me: "ann.lee@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+	summary, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, summary.MessagesAdded)
+	assert.Equal(1, summary.ReactionsAdded)
+
+	var msgID int64
+	var origKey string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, source_message_id FROM messages`).Scan(&msgID, &origKey))
+	body, err := st.GetMessageBodyText(t.Context(), msgID)
+	require.NoError(err)
+	assert.Equal("how are you?", body)
+
+	// Simulate an archive imported before reaction extraction (when the key
+	// hashed "how are you?\n❤Mira Example" and stored it in body_text).
+	legacyBody := "how are you?\n❤Mira Example"
+	legacyDigest := sha256.Sum256([]byte(legacyBody))
+	legacyKey := fmt.Sprintf("inbox/mira_1__html_c%d-%x-0", time.Date(2025, 6, 10, 22, 15, 3, 0, time.UTC).UnixMilli(), legacyDigest[:6])
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ?, snippet = ? WHERE id = ?`), legacyKey, legacyBody, msgID)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`), legacyBody, msgID)
+	require.NoError(err)
+	require.NoError(st.ReplaceReactionsContext(t.Context(), msgID, nil))
+
+	// Re-importing must update the existing message in place (not create a second message).
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(err)
+
+	var totalMsgs int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&totalMsgs))
+	assert.Equal(1, totalMsgs)
+	body, err = st.GetMessageBodyText(t.Context(), msgID)
+	require.NoError(err)
+	assert.Equal("how are you?", body)
+	reactions, err := st.MessageReactionsBatchContext(t.Context(), []int64{msgID})
+	require.NoError(err)
+	require.Len(reactions[msgID], 1)
+	assert.Equal("❤", reactions[msgID][0].Value)
 }

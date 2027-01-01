@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -818,4 +820,76 @@ func TestImportInstagramFailedCopyKeepsMessages(t *testing.T) {
 	require.Len(t, items, 1)
 	assert.Contains(t, items[0], "photo.jpg: ")
 	assert.NotContains(t, items[0], root)
+}
+
+func TestImportInstagramRequestStrangerSeparatedFromFriend(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st, root := testutil.NewTestStore(t), t.TempDir()
+
+	writeThread := func(folder, dir, title, sender, content string, ts int64) {
+		p := filepath.Join(root, "your_instagram_activity", "messages", folder, dir, "message_1.json")
+		require.NoError(os.MkdirAll(filepath.Dir(p), 0755))
+		payload := fmt.Sprintf(`{"participants":[{"name":"Nova Example"},{"name":%q}],"messages":[{"sender_name":%q,"timestamp_ms":%d,"content":%q,"type":"Generic"}],"title":%q,"thread_path":"%s/%s"}`,
+			title, sender, ts, content, title, folder, dir)
+		require.NoError(os.WriteFile(p, []byte(payload), 0600))
+	}
+
+	// Friend Ann Lee in inbox, stranger Ann Lee only in message_requests,
+	// and accepted request Bob in both message_requests and inbox.
+	writeThread("inbox", "ann_friend_1", "Ann Lee", "Ann Lee", "From real friend", 1730500000000)
+	writeThread("message_requests", "ann_stranger_2", "Ann Lee", "Ann Lee", "From stranger request", 1730500060000)
+	writeThread("message_requests", "bob_accepted_3", "Bob Accepted", "Bob Accepted", "Accepted request message", 1730500120000)
+	writeThread("inbox", "bob_accepted_3", "Bob Accepted", "Bob Accepted", "Accepted request message", 1730500120000)
+
+	opts := InstagramImportOptions{RootDir: root, Account: "orbit.example", SelfName: "Nova Example"}
+	summary, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(3, summary.MessagesAdded)
+
+	var friendSender, strangerSender, bobSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'From real friend'`).Scan(&friendSender))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'From stranger request'`).Scan(&strangerSender))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Accepted request message'`).Scan(&bobSender))
+	assert.NotEqual(friendSender, strangerSender, "unaccepted message_requests stranger must stay separate from same-named inbox friend")
+
+	// Accepted request present in both folders keeps a single contact.
+	var bobContacts int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE display_name = 'Bob Accepted'`).Scan(&bobContacts))
+	assert.Equal(1, bobContacts)
+	assert.NotZero(bobSender)
+
+	// Re-importing when a previously unaccepted request is moved to inbox promotes it cleanly.
+	require.NoError(os.RemoveAll(filepath.Join(root, "your_instagram_activity", "messages", "message_requests", "ann_stranger_2")))
+	writeThread("inbox", "ann_stranger_2", "Ann Lee", "Ann Lee", "From stranger request", 1730500060000)
+	_, err = ImportInstagram(t.Context(), st, opts)
+	require.NoError(err)
+	var promotedSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'From stranger request'`).Scan(&promotedSender))
+	assert.Equal(friendSender, promotedSender)
+}
+
+func TestImportInstagramDefaultIdentityCountsReceivedAsInbound(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st, root := testutil.NewTestStore(t), t.TempDir()
+
+	p := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "friend_1", "message_1.json")
+	require.NoError(os.MkdirAll(filepath.Dir(p), 0755))
+	require.NoError(os.WriteFile(p, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Friend Example"}],"messages":[
+		{"sender_name":"Nova Example","timestamp_ms":1730500000000,"content":"Sent first","type":"Generic"},
+		{"sender_name":"Friend Example","timestamp_ms":1730500540000,"content":"Friend replied nine minutes later","type":"Generic"}
+	],"title":"Friend Example","thread_path":"inbox/friend_1"}`), 0600))
+
+	opts := InstagramImportOptions{RootDir: root, Account: "orbit.example", SelfName: "Nova Example"}
+	summary, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(2, summary.MessagesAdded)
+	assert.Equal(activityrecord.DirectionOutbound, testutil.MessageDirection(t, st, "Sent first"))
+	assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "Friend replied nine minutes later"))
+
+	// Simulate an archive imported before default identity was saved, then re-import to repair.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM account_identities WHERE source_id = ?`), summary.SourceID)
+	require.NoError(err)
+	_, err = ImportInstagram(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "Friend replied nine minutes later"))
 }

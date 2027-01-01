@@ -23,6 +23,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/fileutil"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -42,12 +43,13 @@ var instagramBeforeFTSRefreshHook func(msgID int64)
 
 // InstagramImportOptions configures ImportInstagram.
 type InstagramImportOptions struct {
-	RootDir        string
-	Account        string
-	SelfName       string
-	AttachmentsDir string
-	Limit          int
-	Logger         *slog.Logger
+	RootDir           string
+	Account           string
+	SelfName          string
+	AttachmentsDir    string
+	Limit             int
+	Logger            *slog.Logger
+	NoDefaultIdentity bool
 }
 
 // FailedFile records a numbered message file that could not be read or parsed.
@@ -108,6 +110,7 @@ type instagramParsedMessage struct {
 
 type instagramParsedThread struct {
 	key, title, convType string
+	isRequestOnly        bool
 	participants         []Participant
 	messages             []instagramParsedMessage
 }
@@ -147,14 +150,30 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	defer func() { _ = root.Close() }()
 
 	var threads []string
+	var requestThreads, inboxThreads []string
 	// Read both copies of accepted requests, applying inbox metadata last.
 	for _, folder := range []string{"message_requests", "inbox"} {
 		found, skipped, err := discoverInstagramThreads(root, folder, summary)
 		if err != nil {
 			return summary, err
 		}
+		if folder == "message_requests" {
+			requestThreads = found
+		} else {
+			inboxThreads = found
+		}
 		threads = append(threads, found...)
 		summary.FilesSkipped += skipped
+	}
+	inboxDirs := make(map[string]bool, len(inboxThreads))
+	for _, rel := range inboxThreads {
+		inboxDirs[path.Base(rel)] = true
+	}
+	requestOnlyDirs := make(map[string]bool, len(requestThreads))
+	for _, rel := range requestThreads {
+		if !inboxDirs[path.Base(rel)] {
+			requestOnlyDirs[rel] = true
+		}
 	}
 	summary.Incomplete = summary.FilesSkipped > 0
 	if len(threads) == 0 {
@@ -166,6 +185,10 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 		return summary, fmt.Errorf("instagram: source: %w", err)
 	}
 	summary.SourceID = source.ID
+	if !opts.NoDefaultIdentity {
+		selfAddr := instagramAddress(account, "", opts.SelfName)
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, account, selfAddr.Email, "account-identifier", opts.Logger)
+	}
 	syncID, err := st.StartSyncContext(ctx, source.ID, "import-instagram")
 	if err != nil {
 		return summary, fmt.Errorf("instagram: start sync: %w", err)
@@ -212,6 +235,7 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 		summary.ThreadsProcessed++
 		parsed, err := parseInstagramThread(ctx, root, threadName, summary, seenKeys)
 		if err == nil {
+			parsed.isRequestOnly = requestOnlyDirs[threadName]
 			err = writeInstagramThread(ctx, st, root, source.ID, account, parsed, opts, existingIDs, summary)
 		}
 		if err != nil {
@@ -538,6 +562,9 @@ func writeInstagramThread(
 		if err := st.SplitConversationParticipantContext(ctx, sourceID, existingConvID, legacy.Email, deleted); err != nil {
 			return fmt.Errorf("separate deleted Instagram account: %w", err)
 		}
+		if err := reconcileInstagramRequestPeople(ctx, st, existingConvID, account, thread.key, opts.SelfName, thread.isRequestOnly); err != nil {
+			return err
+		}
 	}
 	if len(thread.messages) == 0 && len(thread.participants) == 0 && !titleChanged && !ftsTitlePending {
 		return nil
@@ -563,7 +590,7 @@ func writeInstagramThread(
 	sort.Strings(names)
 	addrs := make([]mime.Address, 0, len(names))
 	for _, name := range names {
-		addrs = append(addrs, instagramAddress(account, thread.key, name))
+		addrs = append(addrs, instagramThreadAddress(account, thread.key, name, opts.SelfName, thread.isRequestOnly))
 	}
 	var partIDs map[string]int64
 	if len(addrs) > 0 {
@@ -775,7 +802,7 @@ func writeInstagramThread(
 		if err := writeInstagramAttachments(ctx, st, root, messageID, m.Attachments, opts, summary); err != nil {
 			return err
 		}
-		if err := writeInstagramReactions(ctx, st, account, thread.key, messageID, m.SentAt, newReactions, summary); err != nil {
+		if err := writeInstagramReactions(ctx, st, account, thread.key, opts.SelfName, thread.isRequestOnly, messageID, m.SentAt, newReactions, summary); err != nil {
 			return err
 		}
 	}
@@ -1010,12 +1037,12 @@ func mergeInstagramReactions(archived, incoming []Reaction) ([]Reaction, []React
 	return merged, added
 }
 
-func writeInstagramReactions(ctx context.Context, st *store.Store, account, threadKey string, messageID int64, sentAt time.Time, raw []Reaction, summary *InstagramImportSummary) error {
+func writeInstagramReactions(ctx context.Context, st *store.Store, account, threadKey, selfName string, isRequestOnly bool, messageID int64, sentAt time.Time, raw []Reaction, summary *InstagramImportSummary) error {
 	for _, r := range raw {
 		if r.Actor == "" {
 			continue
 		}
-		addr := instagramAddress(account, threadKey, r.Actor)
+		addr := instagramThreadAddress(account, threadKey, r.Actor, selfName, isRequestOnly)
 		ids, err := st.EnsureParticipantsBatch(ctx, []mime.Address{addr})
 		if err != nil {
 			return err
@@ -1034,7 +1061,10 @@ func instagramHash(value string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
 }
 
-const instagramDeletedName = "Instagram User"
+const (
+	instagramDeletedName   = "Instagram User"
+	instagramRequestPrefix = "request-"
+)
 
 func instagramAddress(account, threadKey, name string) mime.Address {
 	var local string
@@ -1044,4 +1074,59 @@ func instagramAddress(account, threadKey, name string) mime.Address {
 		local = instagramHash(account + "\x00" + name)
 	}
 	return mime.Address{Name: name, Email: local + "@instagram.messages", Domain: "instagram.messages"}
+}
+
+// instagramThreadAddress scopes non-owner senders of unaccepted message
+// requests to their own thread so a stranger using a friend's display name is
+// never merged into the friend's contact. Accepted requests (present in inbox)
+// share the standard inbox contact address.
+func instagramThreadAddress(account, threadKey, name, selfName string, isRequestOnly bool) mime.Address {
+	if !isRequestOnly || name == selfName || name == instagramDeletedName || threadKey == "" {
+		return instagramAddress(account, threadKey, name)
+	}
+	local := instagramRequestPrefix + instagramHash(account+"\x00"+threadKey+"\x00"+name)
+	return mime.Address{Name: name, Email: local + "@instagram.messages", Domain: "instagram.messages"}
+}
+
+// reconcileInstagramRequestPeople separates previously name-shared people in
+// unaccepted message requests and promotes thread-scoped request contacts back
+// to the standard inbox contact once a request has been accepted into inbox.
+func reconcileInstagramRequestPeople(ctx context.Context, st *store.Store, convID int64, account, threadKey, selfName string, isRequestOnly bool) error {
+	people, err := st.ConversationPeopleContext(ctx, convID)
+	if err != nil {
+		return fmt.Errorf("reconcile Instagram request senders: %w", err)
+	}
+	selfEmail := instagramAddress(account, "", selfName).Email
+	for id, person := range people {
+		if person.Email == selfEmail || !strings.HasSuffix(person.Email, "@instagram.messages") || strings.HasPrefix(person.Email, "deleted-") {
+			continue
+		}
+		isReqEmail := strings.HasPrefix(person.Email, instagramRequestPrefix)
+		var target mime.Address
+		switch {
+		case isRequestOnly && !isReqEmail:
+			if person.Name == "" {
+				continue
+			}
+			target = instagramThreadAddress(account, threadKey, person.Name, selfName, true)
+		case !isRequestOnly && isReqEmail:
+			if person.Name == "" {
+				continue
+			}
+			target = instagramAddress(account, threadKey, person.Name)
+		default:
+			continue
+		}
+		if target.Email == person.Email {
+			continue
+		}
+		ids, err := st.EnsureParticipantsBatch(ctx, []mime.Address{target})
+		if err != nil {
+			return fmt.Errorf("reconcile Instagram request senders: %w", err)
+		}
+		if err := st.MoveConversationParticipantContext(ctx, convID, id, ids[target.Email]); err != nil {
+			return fmt.Errorf("reconcile Instagram request senders: %w", err)
+		}
+	}
+	return nil
 }

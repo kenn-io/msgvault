@@ -51,9 +51,10 @@ type Thread struct {
 	// `message_<N>.json` pattern. The parser skips them and records them
 	// here so the importer can log and count them without aborting the
 	// rest of the thread.
-	BadSiblings       []string
-	UnreadDates       int
-	UnreadDateExample string
+	BadSiblings           []string
+	UnreadDates           int
+	UnreadDateExample     string
+	UnknownSenderMessages int
 }
 
 // Participant is a thread participant from the DYI export.
@@ -100,6 +101,10 @@ type Message struct {
 	// IdentityBody is the body used to key the message across reimports. It
 	// omits reactions and stays fixed when the rendering of Body changes.
 	IdentityBody string
+	// LegacyIdentityBodies holds older IdentityBody renderings (for example
+	// HTML messages that previously appended reactions into Body) so
+	// already-imported messages update in place without duplicating.
+	LegacyIdentityBodies []string
 	// Attachments are any files referenced from this message.
 	Attachments []Attachment
 	// Reactions are reactions applied to this message.

@@ -41,6 +41,7 @@ Examples:
 	command.Flags().StringVar(&opts.Account, "account", "", "Instagram account handle (@ is optional; required)")
 	command.Flags().StringVar(&opts.SelfName, "self-name", "", "exact Instagram export display name for sent messages (required)")
 	command.Flags().IntVar(&opts.Limit, "limit", 0, "limit number of new messages per run (0 = unlimited)")
+	command.Flags().BoolVar(&opts.NoDefaultIdentity, "no-default-identity", false, "do not save the account's default identity automatically")
 	return command
 }
 

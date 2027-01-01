@@ -23,6 +23,11 @@ const Domain = "facebook.messenger"
 // collapse to a single dot; leading and trailing dots are trimmed.
 // Returns an empty string when no ASCII-foldable letters or digits remain.
 func Slug(name string) string {
+	slug, _ := slugAndDropped(name)
+	return slug
+}
+
+func slugAndDropped(name string) (string, bool) {
 	t := transform.Chain(norm.NFKD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
 	folded, _, err := transform.String(t, name)
 	if err != nil {
@@ -30,6 +35,7 @@ func Slug(name string) string {
 	}
 	var b strings.Builder
 	prevDot := true
+	droppedNonASCII := false
 	for _, r := range folded {
 		switch {
 		case r >= 'A' && r <= 'Z':
@@ -39,24 +45,33 @@ func Slug(name string) string {
 			b.WriteRune(r)
 			prevDot = false
 		default:
+			if r > 0x7F && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+				droppedNonASCII = true
+			}
 			if !prevDot {
 				b.WriteByte('.')
 				prevDot = true
 			}
 		}
 	}
-	return strings.Trim(b.String(), ".")
+	return strings.Trim(b.String(), "."), droppedNonASCII
 }
 
 // Address returns a deterministic synthetic mime.Address for the given
 // Facebook display name. The name is preserved verbatim; the email
-// local-part is Slug(name), falling back to "user.<8-hex-sha1>" when the
-// slug is empty so callers never see an address without a local-part.
+// local-part is Slug(name), appending a short deterministic hash when
+// non-ASCII letters or digits were discarded by ASCII folding, or falling
+// back to "user.<8-hex-sha1>" when the slug is empty.
 func Address(name string) mime.Address {
-	local := Slug(name)
-	if local == "" {
+	local, droppedNonASCII := slugAndDropped(name)
+	switch {
+	case local == "":
 		sum := sha1.Sum([]byte(name)) //nolint:gosec // deterministic synthetic suffix, not authentication
 		local = "user." + hex.EncodeToString(sum[:4])
+	case droppedNonASCII:
+		normalized := strings.TrimSpace(norm.NFC.String(name))
+		sum := sha1.Sum([]byte(normalized)) //nolint:gosec // deterministic synthetic suffix, not authentication
+		local = local + "." + hex.EncodeToString(sum[:4])
 	}
 	return mime.Address{
 		Name:   name,
@@ -75,7 +90,7 @@ func isRequestSection(section string) bool {
 // the export has to tell that two threads are with the same person.
 func threadAddress(td ThreadDir, name, meLocal string) mime.Address {
 	address := Address(name)
-	if Slug(name) == meLocal || !isRequestSection(td.Section) {
+	if StripDomain(address.Email) == meLocal || !isRequestSection(td.Section) {
 		return address
 	}
 	address.Email = requestEmail(td, address.Email)

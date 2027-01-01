@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/clioutput"
@@ -70,6 +71,9 @@ func (a Archive) Messenger(ctx context.Context, opts MessengerOptions) error {
 	if summary.UnreadDates > 0 {
 		a.printf("  Unread dates:   %d %s skipped, for example %q\n", summary.UnreadDates, clioutput.Plural(int64(summary.UnreadDates), "message", "messages"), summary.UnreadDateExample)
 	}
+	if summary.UnknownSenderMessages > 0 {
+		a.printf("  Unknown senders: %d %s skipped (sender did not match the participant list)\n", summary.UnknownSenderMessages, clioutput.Plural(int64(summary.UnknownSenderMessages), "message", "messages"))
+	}
 	a.printf("  Participants:   %d\n", summary.ParticipantsResolved)
 	a.printf("  Attachments:    %d found, %d stored\n", summary.AttachmentsFound, summary.AttachmentsStored)
 	a.printf("  Reactions:      %d\n", summary.ReactionsAdded)
@@ -85,7 +89,7 @@ func (a Archive) Messenger(ctx context.Context, opts MessengerOptions) error {
   both with this import's --home, --config, or --local flags, if any.
   Otherwise every message will be saved twice.
   Keep the account if --me is right or matched messages in an earlier import.
-`, opts.Me, fbmessenger.Slug(fbmessenger.StripDomain(opts.Me)))
+`, opts.Me, fbmessenger.StripDomain(strings.ToLower(opts.Me)))
 	}
 	return a.RefreshCache(ctx)
 }
