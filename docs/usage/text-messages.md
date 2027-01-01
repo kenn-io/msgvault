@@ -844,16 +844,19 @@ pass your numeric Telegram user ID with `--me`:
 msgvault import-telegram --me 482111 /path/to/chat-export
 ```
 
-Imported messages include senders, replies, edit markers, and available media.
-The importer skips service messages, unsupported entries, and polls, locations,
-or contacts that have no text or media, and counts missing media in the import
-summary.
+Imported messages include senders, replies, reactions (`recent` actors),
+checklists, invoices, edit markers, and available media. The importer skips
+service messages, unsupported entries (including rich messages and giveaways),
+and polls, locations, or contacts that have no text or media, and counts
+missing media in the import summary.
 
-A later export adds new messages and fills in missing media. For messages
-marked as edited, msgvault updates the archived text and search results.
-If the archive and the incoming message both have a positive `edited_unixtime`,
-msgvault ignores older edits, including their media. Original senders, sent
-times, stored media, and messages missing from the export stay in the archive.
+A later export adds new messages, fills in missing media, and stores media
+added by a current message edit while preserving already-archived bytes. For
+messages marked as edited, msgvault updates the archived text and search
+results. Older edits — and unedited exports replayed over an archived edit —
+are ignored so obsolete text or files cannot overwrite a newer revision.
+Original senders, sent times, stored media, and messages missing from the
+export stay in the archive.
 
 Messages archived before msgvault supported Telegram edits have no stored
 edit time. Start with your newest export. The first time an export marks
