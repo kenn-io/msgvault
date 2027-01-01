@@ -1791,3 +1791,215 @@ func TestImportDYI_MessageRequestIsNotTheContactOfThatName(t *testing.T) {
 	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[0]), "the contact keeps their own two chats")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[2]))
 }
+
+func TestImportDYI_NonLatinOwnerAndSurnames(t *testing.T) {
+	t.Run("non-Latin owner messages are outgoing", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		ownerAddr := Address("小林").Email
+		writeThread := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "robin_1")
+		require.NoError(os.MkdirAll(writeThread, 0755))
+		// Encode UTF-8 as Facebook mojibake JSON strings.
+		payload := `{"participants":[{"name":"\u00e5\u00b0\u008f\u00e6\u009e\u0097"},{"name":"Robin"}],"messages":[
+			{"sender_name":"\u00e5\u00b0\u008f\u00e6\u009e\u0097","timestamp_ms":1600000000000,"content":"Ready?","type":"Generic"},
+			{"sender_name":"Robin","timestamp_ms":1600000060000,"content":"Yes","type":"Generic"}
+		],"title":"Robin"}`
+		require.NoError(os.WriteFile(filepath.Join(writeThread, "message_1.json"), []byte(payload), 0600))
+
+		summary, err := ImportDYI(t.Context(), st, ImportOptions{
+			Me:             ownerAddr,
+			RootDir:        root,
+			AttachmentsDir: t.TempDir(),
+		})
+		require.NoError(err)
+		assert.EqualValues(2, summary.MessagesAdded)
+		assert.EqualValues(1, summary.FromMeCount)
+
+		var fromMeReady, fromMeYes bool
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Ready?'`).Scan(&fromMeReady))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Yes'`).Scan(&fromMeYes))
+		assert.True(fromMeReady)
+		assert.False(fromMeYes)
+	})
+
+	t.Run("distinct non-Latin surnames remain separate participants", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		threads := map[string]string{
+			"alex_wang_1": `{"participants":[{"name":"Test User"},{"name":"Alex \u00e7\u008e\u008b"}],"messages":[{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Dentist appointment","type":"Generic"}],"title":"Alex \u00e7\u008e\u008b"}`,
+			"alex_li_2":   `{"participants":[{"name":"Test User"},{"name":"Alex \u00e6\u009d\u008e"}],"messages":[{"sender_name":"Alex \u00e6\u009d\u008e","timestamp_ms":1600000060000,"content":"Bookstore delivery","type":"Generic"}],"title":"Alex \u00e6\u009d\u008e"}`,
+			"alex_chen_3": `{"participants":[{"name":"Test User"},{"name":"Alex Chen"}],"messages":[{"sender_name":"Alex Chen","timestamp_ms":1600000120000,"content":"School pickup","type":"Generic"}],"title":"Alex Chen"}`,
+		}
+		for dir, body := range threads {
+			p := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", dir)
+			require.NoError(os.MkdirAll(p, 0755))
+			require.NoError(os.WriteFile(filepath.Join(p, "message_1.json"), []byte(body), 0600))
+		}
+		importFixture(t, st, root)
+
+		var wangID, liID, chenID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Dentist appointment'`).Scan(&wangID))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Bookstore delivery'`).Scan(&liID))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'School pickup'`).Scan(&chenID))
+		assert.NotEqual(wangID, liID)
+		assert.NotEqual(wangID, chenID)
+		assert.NotEqual(liID, chenID)
+	})
+}
+
+func TestImportDYI_ExistingMixedScriptOwnerAndParticipantMigration(t *testing.T) {
+	t.Run("legacy unhashed owner --me keeps outgoing ownership and switching --me migrates source", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "bob_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Outgoing from Alex Wang","type":"Generic"},
+			{"sender_name":"Bob","timestamp_ms":1600000060000,"content":"Reply from Bob","type":"Generic"}
+		],"title":"Bob"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		// Re-importing with the legacy unhashed --me preserves outgoing ownership.
+		legacyOpts := ImportOptions{Me: "alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+		s1, err := ImportDYI(t.Context(), st, legacyOpts)
+		require.NoError(err)
+		assert.EqualValues(1, s1.FromMeCount)
+		assert.Equal(2, countMessages(t, st, ""))
+
+		// Switching --me to the new hashed address migrates the existing source in place.
+		hashedOpts := ImportOptions{Me: Address("Alex 王").Email, RootDir: root, AttachmentsDir: t.TempDir()}
+		s2, err := ImportDYI(t.Context(), st, hashedOpts)
+		require.NoError(err)
+		assert.EqualValues(1, s2.FromMeCount)
+		assert.Equal(2, countMessages(t, st, ""), "switching --me must not duplicate messages")
+
+		var srcCount int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&srcCount))
+		assert.Equal(1, srcCount)
+	})
+
+	t.Run("legacy mixed-script participant migrates cleanly without extra members or duplicate reactions", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "alex_wang_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Test User"},{"name":"Alex \u00e7\u008e\u008b"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Dentist appointment","type":"Generic","reactions":[{"reaction":"\u00e2\u009d\u00a4","actor":"Alex \u00e7\u008e\u008b"}]}
+		],"title":"Alex \u00e7\u008e\u008b"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		importFixture(t, st, root)
+
+		// Rewrite the archived contact back to the pre-hash alex@facebook.messenger address.
+		legacyPID, err := st.EnsureParticipant("alex@facebook.messenger", "Alex 王", Domain)
+		require.NoError(err)
+		var newPID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM participants WHERE email_address = ?`), Address("Alex 王").Email).Scan(&newPID))
+		for _, q := range []string{
+			`UPDATE messages SET sender_id = ? WHERE sender_id = ?`,
+			`UPDATE message_recipients SET participant_id = ?, email_address = 'alex@facebook.messenger' WHERE participant_id = ?`,
+			`UPDATE conversation_participants SET participant_id = ? WHERE participant_id = ?`,
+			`UPDATE reactions SET participant_id = ? WHERE participant_id = ?`,
+		} {
+			_, err := st.DB().ExecContext(t.Context(), st.Rebind(q), legacyPID, newPID)
+			require.NoError(err)
+		}
+
+		// Re-import must migrate cleanly to 2 members and 1 reaction.
+		importFixture(t, st, root)
+		var members, reactions int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversation_participants`).Scan(&members))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&reactions))
+		assert.Equal(2, members)
+		assert.Equal(1, reactions)
+	})
+}
+
+func TestImportDYI_OwnerMigrationIdentityAndUppercaseMe(t *testing.T) {
+	t.Run("migrating owner to hashed address replaces confirmed identity and keeps replies inbound", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "bob_reply")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Sent by Alex Wang","type":"Generic"},
+			{"sender_name":"Bob","timestamp_ms":1600000060000,"content":"Reply from Bob","type":"Generic"}
+		],"title":"Bob"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+		assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "Reply from Bob"))
+
+		_, err = ImportDYI(t.Context(), st, ImportOptions{Me: Address("Alex 王").Email, RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+		assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "Reply from Bob"))
+	})
+
+	t.Run("unchanged uppercase --me reuses existing source without duplicates", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "upper_me")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Test User"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Test User","timestamp_ms":1600000000000,"content":"Hello","type":"Generic"}
+		],"title":"Bob"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		// Pre-create source with uppercase identifier (as origin/main did).
+		opts := ImportOptions{Me: "Test.User@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+		_, err := ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+		_, err = ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+		var srcCount int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&srcCount))
+		assert.Equal(1, srcCount)
+		assert.Equal(1, countMessages(t, st, ""))
+	})
+
+	t.Run("source owner migration rolls back atomically on failure", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewSQLiteTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "bob_atomic")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Sent by Alex Wang","type":"Generic"},
+			{"sender_name":"Bob","timestamp_ms":1600000060000,"content":"Reply from Bob","type":"Generic"}
+		],"title":"Bob"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+
+		// Force a failure late in the migration transaction (during account_identities cleanup).
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_identity_delete BEFORE DELETE ON account_identities BEGIN SELECT RAISE(ABORT, 'identity failure'); END`)
+		require.NoError(err)
+
+		_, err = ImportDYI(t.Context(), st, ImportOptions{Me: Address("Alex 王").Email, RootDir: root, AttachmentsDir: t.TempDir()})
+		require.Error(err)
+
+		// Source identifier, participant attribution, and confirmed identity must all remain at the legacy address.
+		var identifier string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT identifier FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&identifier))
+		assert.Equal("alex@facebook.messenger", identifier)
+
+		var senderEmail string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `
+			SELECT p.email_address FROM messages m
+			JOIN participants p ON p.id = m.sender_id
+			WHERE m.snippet = 'Sent by Alex Wang'`).Scan(&senderEmail))
+		assert.Equal("alex@facebook.messenger", senderEmail)
+
+		var identAddr string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT address FROM account_identities`).Scan(&identAddr))
+		assert.Equal("alex@facebook.messenger", identAddr)
+	})
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/clioutput"
@@ -85,7 +86,7 @@ func (a Archive) Messenger(ctx context.Context, opts MessengerOptions) error {
   both with this import's --home, --config, or --local flags, if any.
   Otherwise every message will be saved twice.
   Keep the account if --me is right or matched messages in an earlier import.
-`, opts.Me, fbmessenger.Slug(fbmessenger.StripDomain(opts.Me)))
+`, opts.Me, fbmessenger.StripDomain(strings.ToLower(opts.Me)))
 	}
 	return a.RefreshCache(ctx)
 }

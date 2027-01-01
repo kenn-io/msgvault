@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
@@ -2547,6 +2548,109 @@ func (s *Store) UpdateSourceIdentifier(ctx context.Context, sourceID int64, iden
 			return err
 		}
 		renamed = oldIdentifier != identifier
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.deriveAccountAttributionAfterCommit(ctx, sourceID, pending)
+	if renamed {
+		return s.refreshSourceConversationPolicies(ctx, sourceID)
+	}
+	return nil
+}
+
+// MigrateSourceOwnerAddressContext atomically renames a source identifier,
+// moves the source's archived owner participant references from oldEmail to
+// newAddr across all conversations of that source, and replaces any confirmed
+// account identity for oldEmail with newAddr.Email in one transaction.
+func (s *Store) MigrateSourceOwnerAddressContext(
+	ctx context.Context,
+	sourceID int64,
+	newIdentifier, oldEmail string,
+	newAddr mime.Address,
+	signal string,
+) error {
+	var pending []int64
+	var renamed bool
+	oldMatch := newIdentifierMatch(oldEmail)
+	newMatch := newIdentifierMatch(newAddr.Email)
+	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
+		pending = nil
+		renamed = false
+		var oldIdentifier string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(identifier, '') FROM sources WHERE id = ?`, sourceID).Scan(&oldIdentifier); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read source %d identifier: %w", sourceID, err)
+		}
+		if err := s.updateSourceIdentifierTx(ctx, tx, sourceID, newIdentifier, &pending); err != nil {
+			return err
+		}
+		renamed = oldIdentifier != newIdentifier
+
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM conversations WHERE source_id = ? ORDER BY id`, sourceID)
+		if err != nil {
+			return fmt.Errorf("list conversations for source %d: %w", sourceID, err)
+		}
+		convIDs, err := scanInt64Rows(rows)
+		if closeErr := rows.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return fmt.Errorf("list conversations for source %d: %w", sourceID, err)
+		}
+		for _, convID := range convIDs {
+			if err := s.splitConversationParticipantTx(ctx, tx, convID, oldEmail, newAddr); err != nil {
+				return err
+			}
+		}
+
+		identRows, err := tx.QueryContext(ctx,
+			`SELECT address FROM account_identities WHERE source_id = ? AND `+oldMatch.WhereClause("address"),
+			sourceID, oldMatch.BindValue(),
+		)
+		if err != nil {
+			return fmt.Errorf("read legacy account identity: %w", err)
+		}
+		var removedAddresses []string
+		for identRows.Next() {
+			var addr string
+			if err := identRows.Scan(&addr); err != nil {
+				_ = identRows.Close()
+				return fmt.Errorf("scan legacy account identity: %w", err)
+			}
+			removedAddresses = append(removedAddresses, addr)
+		}
+		if err := errors.Join(identRows.Err(), identRows.Close()); err != nil {
+			return fmt.Errorf("read legacy account identity: %w", err)
+		}
+		if len(removedAddresses) > 0 {
+			if _, err := s.mergeAccountIdentitySignalsTx(ctx, tx, sourceID, newAddr.Email, []string{signal}, newMatch); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM account_identities WHERE source_id = ? AND `+oldMatch.WhereClause("address"),
+				sourceID, oldMatch.BindValue(),
+			); err != nil {
+				return fmt.Errorf("remove legacy account identity: %w", err)
+			}
+			if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+				return err
+			}
+			if err := s.bumpAccountIdentityRevisionContext(ctx, tx); err != nil {
+				return err
+			}
+			changed := make([]string, 0, len(removedAddresses)+1)
+			changed = append(changed, newAddr.Email)
+			changed = append(changed, removedAddresses...)
+			if err := refreshIdentityMessageAttributionContext(ctx, tx, sourceID, changed, ""); err != nil {
+				return err
+			}
+			identPending, err := s.markAccountAttributionPendingForAddressesTx(ctx, tx, sourceID, changed)
+			if err != nil {
+				return err
+			}
+			pending = append(pending, identPending...)
+		}
 		return nil
 	})
 	if err != nil {

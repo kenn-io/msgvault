@@ -137,11 +137,16 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		return nil, fmt.Errorf("fbmessenger: unknown --format %q (valid: auto, json, html, both)", format)
 	}
 
-	// Validate --me.
+	// Validate --me. Preserve the caller's exact casing as the source
+	// identifier so replaying an unchanged uppercase --me reuses the existing
+	// source instead of creating a duplicate, while normalizing to lowercase
+	// for participant and slug matching.
 	if opts.Me == "" {
 		return nil, errors.New("fbmessenger: --me is required")
 	}
-	if slug, ok := strings.CutSuffix(opts.Me, "@"+Domain); !ok || strings.TrimSpace(slug) == "" {
+	sourceIdentifier := opts.Me
+	meLower := strings.ToLower(opts.Me)
+	if slug, ok := strings.CutSuffix(meLower, "@"+Domain); !ok || strings.TrimSpace(slug) == "" {
 		return nil, fmt.Errorf("fbmessenger: --me must be a <slug>@%s address, got %q", Domain, opts.Me)
 	}
 
@@ -178,14 +183,23 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 
 	prefixes := threadPrefixes(threads)
 
+	// If switching from an older unhashed mixed-script --me (for example
+	// alex@facebook.messenger) to its new hashed address (alex.<hash>@...),
+	// atomically migrate the existing source, owner participant references,
+	// and confirmed account identity in one transaction when unambiguous so
+	// reimporting does not create a duplicate source or duplicate messages.
+	if err := maybeMigrateLegacyMessengerSource(ctx, st, sourceIdentifier, meLower); err != nil {
+		return nil, fmt.Errorf("fbmessenger: migrate legacy source: %w", err)
+	}
+
 	// Create source and start sync run.
-	source, err := st.GetOrCreateSourceContext(ctx, "facebook_messenger", opts.Me)
+	source, err := st.GetOrCreateSourceContext(ctx, "facebook_messenger", sourceIdentifier)
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: source: %w", err)
 	}
 
 	if !opts.NoDefaultIdentity {
-		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, opts.Me, opts.Me, "account-identifier", logger)
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, sourceIdentifier, meLower, "account-identifier", logger)
 	}
 
 	// Resume only a checkpoint whose worker has stopped. StartSync rejects a
@@ -267,7 +281,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		labelIDs[pair.name] = lid
 	}
 
-	opts.Me = strings.ToLower(opts.Me)
+	opts.Me = meLower
 	meAddr := mime.Address{Name: "", Email: opts.Me, Domain: Domain}
 	if _, err := st.EnsureParticipantsBatch(ctx, []mime.Address{meAddr}); err != nil {
 		syncErr = err
@@ -486,6 +500,172 @@ func importThread(
 	return nil
 }
 
+// maybeMigrateLegacyMessengerSource checks whether a hashed mixed-script --me
+// address (such as alex.<8hex>@facebook.messenger) corresponds unambiguously
+// to an existing pre-fix facebook_messenger source (alex@facebook.messenger)
+// whose sent messages belong to that display name, and atomically migrates the
+// source identifier, owner participant references, and confirmed account
+// identity in one store transaction.
+func maybeMigrateLegacyMessengerSource(ctx context.Context, st *store.Store, sourceIdentifier, meEmail string) error {
+	legacyEmail, ok := legacyMixedScriptEmail(meEmail)
+	if !ok {
+		return nil
+	}
+	existingNew, err := st.GetSourceByIdentifier(ctx, sourceIdentifier)
+	if err != nil && !errors.Is(err, store.ErrSourceNotFound) {
+		return err
+	}
+	if existingNew != nil {
+		return nil
+	}
+	existingLegacy, err := st.GetSourceByIdentifier(ctx, legacyEmail)
+	if err != nil && !errors.Is(err, store.ErrSourceNotFound) {
+		return err
+	}
+	if existingLegacy == nil || existingLegacy.SourceType != "facebook_messenger" {
+		return nil
+	}
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`
+		SELECT mr.display_name
+		FROM message_recipients mr
+		WHERE mr.recipient_type = 'from'
+		  AND mr.display_name <> ''
+		  AND EXISTS (
+		      SELECT 1 FROM messages m
+		      WHERE m.id = mr.message_id AND m.source_id = ? AND m.is_from_me = TRUE
+		  )
+	`), existingLegacy.ID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	ownerName := ""
+	matched := false
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if Address(name).Email != meEmail {
+			return nil
+		}
+		ownerName = name
+		matched = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !matched {
+		return nil
+	}
+	return st.MigrateSourceOwnerAddressContext(
+		ctx,
+		existingLegacy.ID,
+		sourceIdentifier,
+		legacyEmail,
+		mime.Address{Name: ownerName, Email: meEmail, Domain: Domain},
+		"account-identifier",
+	)
+}
+
+// resolveThreadMeNames identifies which display names in thread belong to the
+// importing user. Exact Address(name) matches always win; when none exists and
+// --me is an unhashed legacy slug (for example alex@facebook.messenger for an
+// existing "Alex 王" owner), a single unambiguous mixed-script participant
+// matching legacyAddress(name) preserves existing source ownership.
+func resolveThreadMeNames(thread *Thread, meLocal string) map[string]bool {
+	exact := make(map[string]bool)
+	legacyCandidates := make(map[string]bool)
+	check := func(name string) {
+		if name == "" {
+			return
+		}
+		if StripDomain(Address(name).Email) == meLocal {
+			exact[name] = true
+			return
+		}
+		if StripDomain(legacyAddress(name).Email) == meLocal {
+			legacyCandidates[name] = true
+		}
+	}
+	for _, p := range thread.Participants {
+		check(p.Name)
+	}
+	for _, m := range thread.Messages {
+		check(m.SenderName)
+		for _, r := range m.Reactions {
+			check(r.Actor)
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	if len(legacyCandidates) == 1 {
+		return legacyCandidates
+	}
+	return nil
+}
+
+// migrateLegacyMixedScriptPeople migrates archived pre-hash mixed-script
+// participants (such as "Alex 王" stored under alex@facebook.messenger) in this
+// conversation to their hashed address when no other name in the thread shares
+// that legacy address, keeping membership, recipients, and reactions intact.
+func migrateLegacyMixedScriptPeople(
+	ctx context.Context,
+	st *store.Store,
+	sourceID, convID int64,
+	td ThreadDir,
+	thread *Thread,
+	meEmail, meLocal string,
+	meNames map[string]bool,
+) error {
+	namesByLegacyEmail := make(map[string][]string)
+	seenName := make(map[string]bool)
+	add := func(name string) {
+		if name == "" || seenName[name] {
+			return
+		}
+		seenName[name] = true
+		if meNames[name] {
+			namesByLegacyEmail[meEmail] = append(namesByLegacyEmail[meEmail], name)
+			return
+		}
+		oldEmail := legacyThreadAddress(td, name).Email
+		namesByLegacyEmail[oldEmail] = append(namesByLegacyEmail[oldEmail], name)
+	}
+	for _, p := range thread.Participants {
+		add(p.Name)
+	}
+	for _, m := range thread.Messages {
+		add(m.SenderName)
+		for _, r := range m.Reactions {
+			add(r.Actor)
+		}
+	}
+	people, err := st.ConversationPeopleContext(ctx, convID)
+	if err != nil {
+		return fmt.Errorf("migrate mixed-script participants: %w", err)
+	}
+	archivedEmails := make(map[string]bool, len(people))
+	for _, p := range people {
+		archivedEmails[p.Email] = true
+	}
+	for oldEmail, names := range namesByLegacyEmail {
+		if oldEmail == meEmail || len(names) != 1 || !archivedEmails[oldEmail] {
+			continue
+		}
+		name := names[0]
+		newAddr := threadAddress(td, name, meLocal)
+		if newAddr.Email == oldEmail {
+			continue
+		}
+		if err := st.SplitConversationParticipantContext(ctx, sourceID, convID, oldEmail, newAddr); err != nil {
+			return fmt.Errorf("migrate mixed-script participant %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // separateRequestPeople gives the people of an archived request their own
 // contacts. Earlier versions matched every thread by name.
 func separateRequestPeople(ctx context.Context, st *store.Store, convID int64, td ThreadDir, me string) error {
@@ -541,11 +721,23 @@ func writeThreadToStore(
 		return err
 	}
 
+	meNames := resolveThreadMeNames(thread, meLocal)
+	if err := migrateLegacyMixedScriptPeople(ctx, st, sourceID, convID, td, thread, opts.Me, meLocal, meNames); err != nil {
+		return err
+	}
+
+	effectiveAddr := func(name string) mime.Address {
+		if meNames[name] {
+			return mime.Address{Name: name, Email: opts.Me, Domain: Domain}
+		}
+		return threadAddress(td, name, meLocal)
+	}
+
 	// Build participant address map for this thread.
 	addrs := make([]mime.Address, 0, len(thread.Participants)+1)
 	addrs = append(addrs, mime.Address{Name: "", Email: opts.Me, Domain: Domain})
 	for _, p := range thread.Participants {
-		addrs = append(addrs, threadAddress(td, p.Name, meLocal))
+		addrs = append(addrs, effectiveAddr(p.Name))
 	}
 	partIDs, err := st.EnsureParticipantsBatch(ctx, addrs)
 	if err != nil {
@@ -557,7 +749,7 @@ func writeThreadToStore(
 	nameToID := make(map[string]int64)
 	nameToEmail := make(map[string]string)
 	for _, p := range thread.Participants {
-		addr := threadAddress(td, p.Name, meLocal)
+		addr := effectiveAddr(p.Name)
 		nameToID[p.Name] = partIDs[addr.Email]
 		nameToEmail[p.Name] = addr.Email
 	}
@@ -587,7 +779,7 @@ func writeThreadToStore(
 
 	// participantID resolves a name the thread's participant list may lack.
 	participantID := func(name string) (int64, error) {
-		addr := threadAddress(td, name, meLocal)
+		addr := effectiveAddr(name)
 		if id := partIDs[addr.Email]; id != 0 {
 			return id, nil
 		}
@@ -622,10 +814,10 @@ func writeThreadToStore(
 					return pendingMessage{}, fmt.Errorf("ensure conversation participant: %w", err)
 				}
 				nameToID[senderName] = id
-				nameToEmail[senderName] = threadAddress(td, senderName, meLocal).Email
+				nameToEmail[senderName] = effectiveAddr(senderName).Email
 			}
 			senderID = sql.NullInt64{Int64: id, Valid: true}
-			if Slug(senderName) == meLocal {
+			if meNames[senderName] || StripDomain(Address(senderName).Email) == meLocal {
 				isFromMe = true
 				senderID = sql.NullInt64{Int64: meID, Valid: true}
 			}

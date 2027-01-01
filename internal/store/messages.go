@@ -6418,74 +6418,78 @@ func (s *Store) ensureParticipantByPhoneTx(
 // history to a conversation-specific address, including messages absent on replay.
 func (s *Store) SplitConversationParticipantContext(ctx context.Context, sourceID, convID int64, email string, addr mime.Address) error {
 	return s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
-		q := boundQuerier{ctx: ctx, q: tx}
-		if err := s.requireSyncConversationSourceTx(q, convID); err != nil {
-			return err
-		}
-		var oldID int64
-		err := q.QueryRow("SELECT id FROM participants WHERE email_address = ?", email).Scan(&oldID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM messages m WHERE conversation_id = ? AND (
-			sender_id = ? OR EXISTS (SELECT 1 FROM message_recipients WHERE message_id=m.id AND participant_id=?)
-			OR EXISTS (SELECT 1 FROM reactions WHERE message_id=m.id AND participant_id=?)) ORDER BY id`, convID, oldID, oldID, oldID)
-		if err != nil {
-			return err
-		}
-		ids, err := scanInt64Rows(rows)
-		if closeErr := rows.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return err
-		}
-		if len(ids) == 0 {
-			var member bool
-			if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id=? AND participant_id=?)`, convID, oldID).Scan(&member); err != nil || !member {
-				return err
-			}
-		}
-		newID, err := ensureParticipantWith(q, s.dialect, addr.Email, addr.Name, addr.Domain, func() error {
-			return s.bumpParticipantDisplayNameRevisionContext(ctx, tx)
-		})
-		if err != nil {
-			return err
-		}
-		if err := repointSplitMembershipWith(q, convID, oldID, newID); err != nil {
-			return err
-		}
-		for _, id := range ids {
-			if err := s.lockMessageForRecipientWrite(q, id); err != nil {
-				return err
-			}
-			if _, err := q.Exec(`UPDATE messages SET sender_id=? WHERE id=? AND sender_id=?`, newID, id, oldID); err != nil {
-				return err
-			}
-			if err := repointSplitRecipientsWith(q, id, oldID, newID, addr.Email); err != nil {
-				return err
-			}
-			if _, err := q.Exec(`DELETE FROM reactions WHERE message_id=? AND participant_id=? AND EXISTS (
-				SELECT 1 FROM reactions r2 WHERE r2.message_id=reactions.message_id AND r2.participant_id=?
-				AND r2.reaction_type=reactions.reaction_type AND r2.reaction_value=reactions.reaction_value)`, id, oldID, newID); err != nil {
-				return err
-			}
-			if _, err := q.Exec(`UPDATE reactions SET participant_id=? WHERE message_id=? AND participant_id=?`, newID, id, oldID); err != nil {
-				return err
-			}
-			if err := refreshMessageAttributionWith(q, id); err != nil {
-				return err
-			}
-			if err := s.refreshStoredMessageFTSTx(q, id, false); err != nil {
-				return err
-			}
-		}
-		return s.bumpDerivedDataRevisionContext(ctx, tx)
+		return s.splitConversationParticipantTx(ctx, tx, convID, email, addr)
 	})
+}
+
+func (s *Store) splitConversationParticipantTx(ctx context.Context, tx *loggedTx, convID int64, email string, addr mime.Address) error {
+	q := boundQuerier{ctx: ctx, q: tx}
+	if err := s.requireSyncConversationSourceTx(q, convID); err != nil {
+		return err
+	}
+	var oldID int64
+	err := q.QueryRow("SELECT id FROM participants WHERE email_address = ?", email).Scan(&oldID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM messages m WHERE conversation_id = ? AND (
+		sender_id = ? OR EXISTS (SELECT 1 FROM message_recipients WHERE message_id=m.id AND participant_id=?)
+		OR EXISTS (SELECT 1 FROM reactions WHERE message_id=m.id AND participant_id=?)) ORDER BY id`, convID, oldID, oldID, oldID)
+	if err != nil {
+		return err
+	}
+	ids, err := scanInt64Rows(rows)
+	if closeErr := rows.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		var member bool
+		if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id=? AND participant_id=?)`, convID, oldID).Scan(&member); err != nil || !member {
+			return err
+		}
+	}
+	newID, err := ensureParticipantWith(q, s.dialect, addr.Email, addr.Name, addr.Domain, func() error {
+		return s.bumpParticipantDisplayNameRevisionContext(ctx, tx)
+	})
+	if err != nil {
+		return err
+	}
+	if err := repointSplitMembershipWith(q, convID, oldID, newID); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.lockMessageForRecipientWrite(q, id); err != nil {
+			return err
+		}
+		if _, err := q.Exec(`UPDATE messages SET sender_id=? WHERE id=? AND sender_id=?`, newID, id, oldID); err != nil {
+			return err
+		}
+		if err := repointSplitRecipientsWith(q, id, oldID, newID, addr.Email); err != nil {
+			return err
+		}
+		if _, err := q.Exec(`DELETE FROM reactions WHERE message_id=? AND participant_id=? AND EXISTS (
+			SELECT 1 FROM reactions r2 WHERE r2.message_id=reactions.message_id AND r2.participant_id=?
+			AND r2.reaction_type=reactions.reaction_type AND r2.reaction_value=reactions.reaction_value)`, id, oldID, newID); err != nil {
+			return err
+		}
+		if _, err := q.Exec(`UPDATE reactions SET participant_id=? WHERE message_id=? AND participant_id=?`, newID, id, oldID); err != nil {
+			return err
+		}
+		if err := refreshMessageAttributionWith(q, id); err != nil {
+			return err
+		}
+		if err := s.refreshStoredMessageFTSTx(q, id, false); err != nil {
+			return err
+		}
+	}
+	return s.bumpDerivedDataRevisionContext(ctx, tx)
 }
 
 // repointSplitMembershipWith moves one chat membership to newID. As in
