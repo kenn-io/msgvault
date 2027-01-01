@@ -52,7 +52,7 @@ func runExportAttachmentsHTTP(cmd *cobra.Command, idStr string) error {
 	}
 	defer func() { _ = s.Close() }()
 
-	msg, err := s.GetCLIMessage(cmd.Context(), idStr)
+	msg, err := s.GetCLIMessageWithOptions(cmd.Context(), idStr, false)
 	if errors.Is(err, store.ErrMessageNotFound) {
 		return notFoundMessageErr(idStr, err)
 	}

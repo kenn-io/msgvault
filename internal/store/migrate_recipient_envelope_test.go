@@ -560,6 +560,12 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 	assert.NotRegexp(t, `CORRELATED SCALAR SUBQUERY [0-9]+\nSCAN p\b`, normalizedPlan)
 	// Both real history and draft-inclusive envelope use must probe the address index.
 	assert.Equal(t, 2, strings.Count(normalizedPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email"), normalizedPlan)
+	for _, before := range []int64{0, 1000} {
+		outQuery, outArgs := st.senderOutboundCandidateQuery([]string{"first@example.test"}, nil, 0, before, 9)
+		outPlan := strings.ReplaceAll(plan(outQuery, outArgs...), "USING COVERING INDEX", "USING INDEX")
+		assert.Contains(t, outPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email", outPlan)
+		assert.NotContains(t, outPlan, "USE TEMP B-TREE", outPlan)
+	}
 	source, err := st.GetOrCreateSource("gmail", "plan@example.test")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "plan", "Plan")
