@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -16,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -147,11 +149,10 @@ type pausedLoopStore struct {
 	MessageStore
 	loops.Store
 
-	reads     atomic.Int64
-	pauseAt   int64
-	paused    chan struct{}
-	resume    chan struct{}
-	completed chan struct{}
+	reads   atomic.Int64
+	pauseAt int64
+	paused  chan struct{}
+	resume  chan struct{}
 }
 
 func (s *pausedLoopStore) LoopOriginalEvidenceContext(ctx context.Context, id int64) (mime.AutomationSignals, bool, bool, error) {
@@ -164,11 +165,7 @@ func (s *pausedLoopStore) LoopOriginalEvidenceContext(ctx context.Context, id in
 			return mime.AutomationSignals{}, false, false, ctx.Err()
 		}
 	}
-	signals, attachment, unreadable, err := s.Store.LoopOriginalEvidenceContext(ctx, id)
-	if n == s.pauseAt && s.completed != nil {
-		close(s.completed)
-	}
-	return signals, attachment, unreadable, err
+	return s.Store.LoopOriginalEvidenceContext(ctx, id)
 }
 
 func shutdownLoopServer(t *testing.T, s *Server) {
@@ -243,6 +240,34 @@ func TestIncompleteListsContinueEachQueuedScope(t *testing.T) {
 	assert.Equal(reads, st.reads.Load())
 }
 
+// savedLoopEvidence answers every evidence lookup without an archive.
+type savedLoopEvidence struct{ loops.Store }
+
+func (savedLoopEvidence) LoopMessageEvidenceContext(context.Context, int64, int) (store.LoopMessageEvidence, string, bool, error) {
+	return store.LoopMessageEvidence{}, "", true, nil
+}
+
+func TestLoopBackfillTakesTurnsOnTheGate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		gate := NewSerialOperationGate()
+		fill := &gatedLoopEvidence{Store: savedLoopEvidence{}, gate: gate, background: true}
+		next := func() bool {
+			_, _, _, err := fill.LoopMessageEvidenceContext(t.Context(), 1, 1)
+			require.NoError(t, err)
+			_, _, held := gate.Holder()
+			return held
+		}
+		assert.True(next(), "other background work must not get in after every message")
+		time.Sleep(loopEvidenceTurn)
+		assert.False(next(), "a turn must end")
+		assert.True(next(), "the fill must get another turn")
+		fill.endTurn()
+		_, _, held := gate.Holder()
+		assert.False(held, "a finished fill must not keep the gate")
+	})
+}
+
 func TestLoopBackfillStopsWhenServerShutsDown(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -250,18 +275,25 @@ func TestLoopBackfillStopsWhenServerShutsDown(t *testing.T) {
 	now := time.Now().UTC()
 	first := f.PersistEmail(storetest.EmailSpec{Thread: "first", From: "alex@example.test", To: []string{storetest.OwnerAddress}, Body: "Can you send it?", SentAt: now.Add(-5 * 24 * time.Hour)})
 	second := f.PersistEmail(storetest.EmailSpec{Thread: "second", From: "sam@example.test", To: []string{storetest.OwnerAddress}, Body: "Can you review it?", SentAt: now.Add(-4 * 24 * time.Hour)})
-	st := &pausedLoopStore{MessageStore: f.Store, Store: f.Store, pauseAt: 2, paused: make(chan struct{}), resume: make(chan struct{}), completed: make(chan struct{})}
+	st := &pausedLoopStore{MessageStore: f.Store, Store: f.Store, pauseAt: 1, paused: make(chan struct{}), resume: make(chan struct{})}
 	gate := NewSerialOperationGate()
 	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: st, Scheduler: newMockScheduler(), Logger: testLogger(), OperationGate: gate})
 	t.Cleanup(func() { shutdownLoopServer(t, server) })
 	server.startLoopEvidence(st, 0)
 	awaitLoopSignal(t, st.paused)
-	release, ok := gate.BeginWorkContext(t.Context())
-	require.True(ok)
+	// The fill keeps the gate between messages, but not from a waiting request.
+	granted := make(chan struct{})
+	var release func()
+	go func() {
+		release, _ = gate.BeginRequestWorkContext(t.Context(), "")
+		close(granted)
+	}()
+	require.Eventually(gate.HasRequestWaiters, 10*time.Second, time.Millisecond)
 	close(st.resume)
-	awaitLoopSignal(t, st.completed)
+	awaitLoopSignal(t, granted)
 	shutdownLoopServer(t, server)
 	release()
+	assert.EqualValues(1, st.reads.Load())
 	reads := st.reads.Load()
 	next := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: st, Scheduler: newMockScheduler(), Logger: testLogger()})
 	t.Cleanup(func() { shutdownLoopServer(t, next) })

@@ -19,7 +19,7 @@ type TimelineRow struct {
 	OccurredAt time.Time `json:"occurred_at"` // burst: latest message time
 	// FirstAt's omitempty never actually omits (time.Time is a struct, not a
 	// pointer) — kept anyway to match the task's binding contract verbatim.
-	FirstAt         time.Time `json:"first_at,omitempty"` //nolint:modernize // see comment above
+	FirstAt         time.Time `json:"first_at,omitempty"`
 	MessageCount    int64     `json:"message_count"`
 	SourceID        int64     `json:"source_id"`
 	ConversationID  *int64    `json:"conversation_id,omitzero" nullable:"false"`

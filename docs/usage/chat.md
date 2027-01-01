@@ -421,8 +421,8 @@ require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
-(including output schemas) is capped in tests at 328,171 bytes for an mbox-only
-archive and 393,171 bytes with every family available.
+(including output schemas) is capped in tests at 370,000 bytes for an mbox-only
+archive and 440,000 bytes with every family available.
 
 ### Native daemon endpoints
 
@@ -454,9 +454,14 @@ Until startup discovery finishes, `/mcp` returns HTTP 503. Discovery takes at
 most 30 seconds; after a timeout, the endpoint serves a smaller catalog and the
 daemon log names the missing tools.
 
-Unlike the standalone `mcp --http` listener, remote MCP clients share the
-daemon's per-IP request limit of 10 requests per second with a burst of 20.
-Authenticated same-host callers are exempt.
+Unlike the standalone `mcp --http` listener, native daemon endpoints use the
+daemon's general rate limits ([Rate Limiting](../api-server.md#rate-limiting)):
+signed-in remote callers using a valid owner key get 100 requests per second
+with a burst of 200 per credential (`auth_rate_limit_rps` /
+`auth_rate_limit_burst`; `auth_rate_limit_rps = 0` disables it), while callers
+without a valid key share the per-IP limit of 10 requests per second with a
+burst of 20 (`rate_limit_rps` / `rate_limit_burst`). Trusted loopback requests
+with a valid owner key skip the general limiter.
 
 Native endpoints share the daemon lifecycle and do not create a separate MCP
 discovery record. Keep using `msgvault mcp --http` when you need a separate

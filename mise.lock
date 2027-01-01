@@ -78,14 +78,14 @@ backend = "go:go.kenn.io/fastgcl"
 specifiers = ["0.0.6"]
 
 [[tools."go:go.kenn.io/kit/cmd/huma-check"]]
-version = "0.48.4"
+version = "0.86.0"
 backend = "go:go.kenn.io/kit/cmd/huma-check"
-specifiers = ["0.48.4"]
+specifiers = ["0.86.0"]
 
 [[tools."go:go.kenn.io/kit/cmd/kennlint"]]
-version = "0.47.3"
+version = "0.86.0"
 backend = "go:go.kenn.io/kit/cmd/kennlint"
-specifiers = ["0.47.3"]
+specifiers = ["0.86.0"]
 
 [[tools."go:golang.org/x/vuln/cmd/govulncheck"]]
 version = "1.7.0"

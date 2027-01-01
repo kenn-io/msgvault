@@ -2,6 +2,7 @@ package imap
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -306,8 +307,8 @@ func TestLabelOnlyRescanDefersAllMailDedupUntilValidated(t *testing.T) {
 	require.Len(rawResults, 1)
 	require.NoError(rawResults[0].Err)
 	require.NotNil(rawResults[0].Message)
-	assert.Nil(rawResults[0].Message.Raw,
-		"the overlapping mailbox copy must remain a dedup stub")
+	assert.Equal(messageID, rawResults[0].Message.SharedMessageID,
+		"sync must compare the overlapping copy with the archived message")
 
 	validationResults, err := client.GetMessagesRawBatchWithIdentityValidation(
 		t.Context(), []string{"Archive|1"})
@@ -325,7 +326,7 @@ func TestSeedValidatedMessageDedupEligibility(t *testing.T) {
 		rfc822MessageID  string
 		allMailFolder    string
 		labelMapComplete bool
-		wantSeen         map[string]bool
+		wantSeen         map[string]firstCopy
 		wantErr          bool
 	}{
 		{
@@ -333,9 +334,9 @@ func TestSeedValidatedMessageDedupEligibility(t *testing.T) {
 			messageID:       "All Mail|1",
 			rfc822MessageID: "canonical@example.com",
 			allMailFolder:   "All Mail",
-			wantSeen: map[string]bool{
-				"existing@example.com":  true,
-				"canonical@example.com": true,
+			wantSeen: map[string]firstCopy{
+				"existing@example.com":  {},
+				"canonical@example.com": {},
 			},
 		},
 		{
@@ -343,9 +344,9 @@ func TestSeedValidatedMessageDedupEligibility(t *testing.T) {
 			messageID:        "Archive|1",
 			rfc822MessageID:  "complete@example.com",
 			labelMapComplete: true,
-			wantSeen: map[string]bool{
-				"existing@example.com": true,
-				"complete@example.com": true,
+			wantSeen: map[string]firstCopy{
+				"existing@example.com": {},
+				"complete@example.com": {},
 			},
 		},
 		{
@@ -353,32 +354,32 @@ func TestSeedValidatedMessageDedupEligibility(t *testing.T) {
 			messageID:       "Archive|1",
 			rfc822MessageID: "alternate@example.com",
 			allMailFolder:   "All Mail",
-			wantSeen: map[string]bool{
-				"existing@example.com": true,
+			wantSeen: map[string]firstCopy{
+				"existing@example.com": {},
 			},
 		},
 		{
 			name:            "incomplete server without all mail",
 			messageID:       "Archive|1",
 			rfc822MessageID: "incomplete@example.com",
-			wantSeen: map[string]bool{
-				"existing@example.com": true,
+			wantSeen: map[string]firstCopy{
+				"existing@example.com": {},
 			},
 		},
 		{
 			name:             "empty rfc822 identity",
 			messageID:        "Archive|1",
 			labelMapComplete: true,
-			wantSeen: map[string]bool{
-				"existing@example.com": true,
+			wantSeen: map[string]firstCopy{
+				"existing@example.com": {},
 			},
 		},
 		{
 			name:            "malformed composite id",
 			messageID:       "not-a-composite-id",
 			rfc822MessageID: "malformed@example.com",
-			wantSeen: map[string]bool{
-				"existing@example.com": true,
+			wantSeen: map[string]firstCopy{
+				"existing@example.com": {},
 			},
 			wantErr: true,
 		},
@@ -389,8 +390,8 @@ func TestSeedValidatedMessageDedupEligibility(t *testing.T) {
 			c := &Client{
 				allMailFolder:    tt.allMailFolder,
 				labelMapComplete: tt.labelMapComplete,
-				seenRFC822IDs: map[string]bool{
-					"existing@example.com": true,
+				seenRFC822IDs: map[string]firstCopy{
+					"existing@example.com": {},
 				},
 			}
 
@@ -555,7 +556,7 @@ func TestApplyFetchResultsPreservesDedupStub(t *testing.T) {
 		),
 	}
 	c := Client{
-		seenRFC822IDs: map[string]bool{"duplicate@example.com": true},
+		seenRFC822IDs: map[string]firstCopy{"duplicate@example.com": {hash: sha256.Sum256([]byte("Message-ID: <duplicate@example.com>\r\n\r\nbody"))}},
 	}
 
 	c.applyFetchResults(results, uidToIdx, "Archive", chunk, msgs, false)
@@ -564,6 +565,26 @@ func TestApplyFetchResultsPreservesDedupStub(t *testing.T) {
 	assert.Equal("Archive|10", results[0].Message.ID)
 	assert.Nil(results[0].Message.Raw)
 	require.NoError(results[0].Err)
+}
+
+func TestApplyFetchResultsKeepsDifferentEmailWithKnownMessageID(t *testing.T) {
+	raw := []byte("Message-ID: <shared@example.com>\r\n\r\nbody")
+	for name, first := range map[string][32]byte{
+		"different bytes": sha256.Sum256([]byte("Message-ID: <shared@example.com>\r\n\r\nother")),
+		"archived before": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			results := newRawBatchResults([]string{"Archive|10"})
+			c := Client{seenRFC822IDs: map[string]firstCopy{"shared@example.com": {hash: first}}}
+			c.applyFetchResults(results, map[imapapi.UID]int{10: 0}, "Archive", []batchFetchItem{{idx: 0, uid: 10}},
+				[]*imapclient.FetchMessageBuffer{fetchMessageBuffer("shared@example.com", raw)}, false)
+
+			require.NoError(t, results[0].Err)
+			require.NotNil(t, results[0].Message)
+			assert.Equal(t, raw, results[0].Message.Raw)
+			assert.Equal(t, "shared@example.com", results[0].Message.SharedMessageID)
+		})
+	}
 }
 
 func TestApplyFetchResultsDedupsUsingRawMessageIDWithoutEnvelope(t *testing.T) {
@@ -578,7 +599,7 @@ func TestApplyFetchResultsDedupsUsingRawMessageIDWithoutEnvelope(t *testing.T) {
 		),
 	}
 	c := Client{
-		seenRFC822IDs: map[string]bool{"duplicate@example.com": true},
+		seenRFC822IDs: map[string]firstCopy{"duplicate@example.com": {hash: sha256.Sum256([]byte("Message-ID: <duplicate@example.com>\r\n\r\nbody"))}},
 	}
 
 	c.applyFetchResults(results, uidToIdx, "Archive", chunk, msgs, false)
@@ -667,7 +688,7 @@ func TestApplyFetchResultsImportsWhenRawMessageIDMissingOrInvalid(t *testing.T) 
 				fetchMessageBufferWithoutEnvelope(tt.raw),
 			}
 			c := Client{
-				seenRFC822IDs: map[string]bool{"existing": true},
+				seenRFC822IDs: map[string]firstCopy{"existing": {}},
 				msgIDToLabels: map[string][]string{"existing": {"Projects"}},
 			}
 
@@ -678,7 +699,7 @@ func TestApplyFetchResultsImportsWhenRawMessageIDMissingOrInvalid(t *testing.T) 
 			assert.Equal([]string{"Archive"}, results[0].Message.LabelIDs)
 			assert.Equal(tt.raw, results[0].Message.Raw)
 			require.NoError(results[0].Err)
-			assert.Equal(map[string]bool{"existing": true}, c.seenRFC822IDs)
+			assert.Contains(c.seenRFC822IDs, "existing")
 		})
 	}
 }
@@ -1353,7 +1374,7 @@ func TestFullHeaderFallbackReselectFailureEndsTheBatch(t *testing.T) {
 
 func TestLegacySeedSkipsRepeatedBatch(t *testing.T) {
 	const id = "legacy@example.test"
-	c := Client{seenRFC822IDs: make(map[string]bool), labelMapComplete: true}
+	c := Client{seenRFC822IDs: make(map[string]firstCopy), labelMapComplete: true}
 	require.NoError(t, c.SeedValidatedMessageDedup("Archive|1", id, true))
 	results := newRawBatchResults([]string{"Archive|10", "Archive|11"})
 	raw := []byte("Message-ID: <legacy@example.test>\r\n\r\nbody")

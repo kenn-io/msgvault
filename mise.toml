@@ -21,7 +21,7 @@ run = "fastgcl -name custom-gcl -destination"
 
 [tasks.lint-workflow-retries]
 description = "Check that workflow downloads retry"
-tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.47.3" }
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.86.0" }
 run = "kennlint workflow-retries"
 
 [tasks.lint-actions]
@@ -31,7 +31,7 @@ run = "jactionlint --profile=correctness --no-online --shellcheck= --pyflakes="
 
 [tasks.huma-check]
 description = "Check the Huma API contract"
-tools = { "go:go.kenn.io/kit/cmd/huma-check" = "0.48.4" }
+tools = { "go:go.kenn.io/kit/cmd/huma-check" = "0.86.0" }
 run = "huma-check ./..."
 
 [tasks.govulncheck]

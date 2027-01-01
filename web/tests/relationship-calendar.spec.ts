@@ -194,6 +194,7 @@ test('calendar remains accessible in a narrow viewport with edge tooltips on scr
 });
 
 test('disabled year control looks disabled while the available direction remains active', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(person.last_at));
   await openCalendar(page);
   const previous = page.getByRole('button', { name: 'Previous relationship year' });
   const next = page.getByRole('button', { name: 'Next relationship year' });
@@ -206,6 +207,7 @@ test('disabled year control looks disabled while the available direction remains
 });
 
 test('a loaded single-year calendar shows the year without navigation', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(person.last_at));
   await openCalendar(page, '2026-01-01T00:00:00Z');
   const calendar = page.getByRole('region', { name: 'Relationship activity calendar' });
   await expect(calendar.getByRole('button', { name: '3 messages on Jan 1, 2026' })).toBeVisible();

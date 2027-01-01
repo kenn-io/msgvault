@@ -747,18 +747,17 @@ describe('AppShell', () => {
     };
   }
 
-
-  it('searches the archive from People when a palette query matches no command', async () => {
+  it.each(['review all messages', 'sort change', 'sender group'])('searches the archive from People when no palette command can run for "%s"', async query => {
     window.history.replaceState(null, '', '/?workspace=relationships');
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(vi.fn()), state, enabled: false });
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const palette = await screen.findByRole('dialog', { name: 'Messages commands' });
     const input = within(palette).getByRole('combobox');
-    await fireEvent.input(input, { target: { value: 'zzzxxyy' } });
+    await fireEvent.input(input, { target: { value: query } });
     await fireEvent.keyDown(input, { key: 'Enter' });
     expect(state.current.workspace).toBe('everything');
-    expect(state.current.query).toBe('zzzxxyy');
+    expect(state.current.query).toBe(query);
     rendered.unmount(); state.destroy();
   });
 
@@ -1948,6 +1947,16 @@ describe('AppShell', () => {
       expect(state.current.workspace).toBe('settings');
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Navigation' })).toBeNull());
       expect(document.activeElement).toBe(opener);
+    });
+
+    it('opens Keyboard shortcuts from a reverse word search in the palette', async () => {
+      render(AppShell, { client: createAPIClient(vi.fn()), state: shellState('everything'), enabled: false });
+      await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+      const palette = await screen.findByRole('dialog', { name: 'Messages commands' });
+      const input = within(palette).getByRole('combobox');
+      await fireEvent.input(input, { target: { value: 'help keyboard' } });
+      await fireEvent.keyDown(input, { key: 'Enter' });
+      expect(screen.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeDefined();
     });
 
     it('returns focus to the sidebar entry when the shortcuts dialog closes', async () => {
