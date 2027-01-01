@@ -114,7 +114,7 @@ func TestNewClaimCommitVerifiesReturnedIdentifierManifest(t *testing.T) {
 	requirements.NoError(err)
 	digests, err := commit.VerifiedReturnedIdentifierDigests()
 	requirements.NoError(err)
-	requirements.Len(digests, 4)
+	requirements.Len(digests, 6)
 
 	want := []personenrichment.SuppressionDigest{
 		expectedSuppressionDigest(key, namespace, personenrichment.SuppressionProviderPersonID,
@@ -124,6 +124,10 @@ func TestNewClaimCommitVerifiesReturnedIdentifierManifest(t *testing.T) {
 		expectedSuppressionDigest(key, namespace, personenrichment.SuppressionPublicProfileURL,
 			personenrichment.URLNormalizationV1, "https://example.com/people/a"),
 		expectedSuppressionDigest(key, namespace, personenrichment.SuppressionPublicProfileURL,
+			personenrichment.URLNormalizationV1, "https://example.com/people/b"),
+		expectedSuppressionDigest(key, personenrichment.GlobalSuppressionNamespace, personenrichment.SuppressionPublicProfileURL,
+			personenrichment.URLNormalizationV1, "https://example.com/people/a"),
+		expectedSuppressionDigest(key, personenrichment.GlobalSuppressionNamespace, personenrichment.SuppressionPublicProfileURL,
 			personenrichment.URLNormalizationV1, "https://example.com/people/b"),
 	}
 	slices.SortFunc(want, compareSuppressionDigests)
@@ -330,6 +334,9 @@ func expectedSuppressionDigest(
 }
 
 func compareSuppressionDigests(a, b personenrichment.SuppressionDigest) int {
+	if value := strings.Compare(a.ProviderNamespace, b.ProviderNamespace); value != 0 {
+		return value
+	}
 	if value := strings.Compare(string(a.IdentifierClass), string(b.IdentifierClass)); value != 0 {
 		return value
 	}

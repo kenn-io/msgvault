@@ -6,13 +6,17 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/mail"
 	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/textimport"
 )
 
 type RequestInput struct {
@@ -139,31 +143,151 @@ func validateRequestIdentityForProfile(identity Identity, profile ProviderProfil
 
 func requestIdentity(input RequestInput, allowed []IdentifierClass) (Identity, error) {
 	identity := Identity{}
-	seen := make(map[IdentifierClass]struct{}, len(allowed))
+	allowedSet := make(map[IdentifierClass]struct{}, len(allowed))
 	for _, class := range allowed {
-		if _, duplicate := seen[class]; duplicate {
-			continue
-		}
-		seen[class] = struct{}{}
 		switch class {
-		case IdentifierName:
-			identity.Name = selectIdentityCandidate(class, input.Names)
-		case IdentifierEmail:
-			identity.Email = selectIdentityCandidate(class, input.Emails)
-		case IdentifierPhone:
-			identity.Phone = selectIdentityCandidate(class, input.Phones)
-		case IdentifierCurrentCompany:
-			identity.CurrentCompany = selectIdentityCandidate(class, input.CurrentCompanies)
-		case IdentifierPublicProfileURL:
-			identity.PublicProfileURLs = selectPublicProfileURLs(input.PublicProfileURLs)
+		case IdentifierName, IdentifierEmail, IdentifierPhone,
+			IdentifierCurrentCompany, IdentifierPublicProfileURL:
+			allowedSet[class] = struct{}{}
 		default:
 			return Identity{}, fmt.Errorf("unsupported allowed identifier class %q", class)
 		}
+	}
+	if _, ok := allowedSet[IdentifierName]; ok {
+		_, allowEmail := allowedSet[IdentifierEmail]
+		_, allowPhone := allowedSet[IdentifierPhone]
+		identity.Name = selectNameCandidate(input.Names, allowEmail, allowPhone)
+	}
+	if _, ok := allowedSet[IdentifierEmail]; ok {
+		identity.Email = selectIdentityCandidate(IdentifierEmail, input.Emails)
+	}
+	if _, ok := allowedSet[IdentifierPhone]; ok {
+		identity.Phone = selectIdentityCandidate(IdentifierPhone, input.Phones)
+	}
+	if _, ok := allowedSet[IdentifierCurrentCompany]; ok {
+		identity.CurrentCompany = selectIdentityCandidate(IdentifierCurrentCompany, input.CurrentCompanies)
+	}
+	if _, ok := allowedSet[IdentifierPublicProfileURL]; ok {
+		identity.PublicProfileURLs = selectPublicProfileURLs(input.PublicProfileURLs)
 	}
 	if !hasIdentity(identity) {
 		return Identity{}, errMissingIdentity
 	}
 	return identity, nil
+}
+
+func selectNameCandidate(candidates []IdentityCandidate, allowEmail, allowPhone bool) string {
+	if allowEmail && allowPhone {
+		return selectIdentityCandidate(IdentifierName, candidates)
+	}
+	filtered := make([]IdentityCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if !allowEmail && nameContainsEmail(candidate.Value) {
+			continue
+		}
+		if !allowPhone && nameContainsPhone(candidate.Value) {
+			continue
+		}
+		filtered = append(filtered, candidate)
+	}
+	return selectIdentityCandidate(IdentifierName, filtered)
+}
+
+func nameContainsEmail(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.Contains(trimmed, "@") {
+		return false
+	}
+	if addr, err := mail.ParseAddress(trimmed); err == nil && strings.Contains(addr.Address, "@") {
+		return true
+	}
+	for token := range strings.FieldsFuncSeq(trimmed, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(`<>()[]{},;:"'`, r)
+	}) {
+		if len(token) >= len("mailto:") && strings.EqualFold(token[:len("mailto:")], "mailto:") {
+			token = token[len("mailto:"):]
+		}
+		if looksLikeEmailToken(token) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeEmailToken(token string) bool {
+	local, domain, ok := strings.Cut(token, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+		return false
+	}
+	dot := strings.IndexByte(domain, '.')
+	return dot > 0 && dot < len(domain)-1 && !strings.HasSuffix(domain, ".")
+}
+
+func nameContainsPhone(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	for _, prefix := range []string{"tel:", "sms:"} {
+		if len(trimmed) >= len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
+			if _, err := textimport.NormalizePhone(trimmed[len(prefix):]); err == nil {
+				return true
+			}
+		}
+	}
+	if _, err := textimport.NormalizePhone(trimmed); err == nil {
+		return true
+	}
+	// Check maximal phone-like spans (not attached to letters) so a display
+	// name such as "Alex (415) 555-0123" does not leak a phone number when
+	// phone identifiers are disallowed.
+	for i := 0; i < len(trimmed); {
+		r, size := utf8.DecodeRuneInString(trimmed[i:])
+		if !isPhoneSpanRune(r) {
+			i += size
+			continue
+		}
+		start := i
+		for i < len(trimmed) {
+			next, nextSize := utf8.DecodeRuneInString(trimmed[i:])
+			if !isPhoneSpanRune(next) {
+				break
+			}
+			i += nextSize
+		}
+		span := trimmed[start:i]
+		leftTrimmed := strings.TrimLeft(span, " \t-.()")
+		leadOffset := len(span) - len(leftTrimmed)
+		rightTrimmed := strings.TrimRight(leftTrimmed, " \t-.()")
+		if rightTrimmed == "" {
+			continue
+		}
+		spanStart := start + leadOffset
+		spanEnd := spanStart + len(rightTrimmed)
+		if spanStart > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(trimmed[:spanStart])
+			if unicode.IsLetter(prev) {
+				continue
+			}
+		}
+		if spanEnd < len(trimmed) {
+			next, _ := utf8.DecodeRuneInString(trimmed[spanEnd:])
+			if unicode.IsLetter(next) {
+				continue
+			}
+		}
+		candidate := strings.TrimLeft(span, " \t-.)")
+		candidate = strings.TrimRight(candidate, " \t-.(")
+		if _, err := textimport.NormalizePhone(candidate); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func isPhoneSpanRune(r rune) bool {
+	return (r >= '0' && r <= '9') || r == '+' || r == '-' || r == '.' ||
+		r == '(' || r == ')' || r == ' ' || r == '\t'
 }
 
 type eligibleCandidate struct {

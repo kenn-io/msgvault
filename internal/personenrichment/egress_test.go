@@ -86,7 +86,7 @@ func TestEgressGateChecksSuppressionBeforeCredentialLookup(t *testing.T) {
 		Profile: profile,
 	})
 	requirements.ErrorIs(err, personenrichment.ErrSuppressed)
-	assert.Equal(t, []string{"consent", "key_ids", "suppression"}, events)
+	assert.Equal(t, []string{"consent", "key_ids", "suppression", "suppression"}, events)
 }
 
 func TestEgressGateBlocksKnownProviderIDAndNameCompanySuppressions(t *testing.T) {
@@ -212,8 +212,10 @@ func TestEgressGateReturnsOnlyDisclosedSuppressibleIdentifiers(t *testing.T) {
 	}, classes)
 	checks.NotContains(classes, personenrichment.SuppressionProviderPersonID)
 	checks.Equal([]string{
-		"consent", "key_ids", "suppression", "suppression", "suppression",
-		"suppression", "suppression", "credential:PROVIDER_API_KEY",
+		"consent", "key_ids",
+		"suppression", "suppression", "suppression", "suppression",
+		"suppression", "suppression", "suppression", "suppression", "suppression",
+		"credential:PROVIDER_API_KEY",
 	}, events)
 
 	authorization.DisclosedIdentifiers[0].Digest[0] ^= 0xff
@@ -372,7 +374,69 @@ func TestEgressGateRejectsMissingCredentialAfterSuppressionChecks(t *testing.T) 
 		Profile: profile,
 	})
 	requirements.Error(err)
-	assert.Equal(t, []string{"consent", "key_ids", "suppression", "credential"}, events)
+	assert.Equal(t, []string{"consent", "key_ids", "suppression", "suppression", "credential"}, events)
+}
+
+func TestEgressGateBlocksGlobalSuppressionAcrossNewAndReaddressedProviders(t *testing.T) {
+	requirements := require.New(t)
+	hasher, err := personenrichment.NewSuppressionHasher(bytes.Repeat([]byte{0x44}, 32))
+	requirements.NoError(err)
+
+	exaOriginal := validProviderConfig(personenrichment.ProviderExa)
+	exaOriginal.AllowedIdentifiers = []personenrichment.IdentifierClass{
+		personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany,
+		personenrichment.IdentifierEmail, personenrichment.IdentifierPublicProfileURL,
+	}
+	exaOriginalProfile, err := exaOriginal.Profile(profileCatalog())
+	requirements.NoError(err)
+
+	exaReaddressed := exaOriginal
+	exaReaddressed.Endpoint = "https://mirror.exa.example/search"
+	exaReaddressedProfile, err := exaReaddressed.Profile(profileCatalog())
+	requirements.NoError(err)
+	requirements.NotEqual(exaOriginalProfile.ProviderNamespace, exaReaddressedProfile.ProviderNamespace)
+
+	sixtyfour := validProviderConfig(personenrichment.ProviderSixtyfour)
+	sixtyfour.AllowedIdentifiers = []personenrichment.IdentifierClass{
+		personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany,
+	}
+	sixtyfourProfile, err := sixtyfour.Profile(profileCatalog())
+	requirements.NoError(err)
+
+	blocked := hasher.Digest(
+		personenrichment.GlobalSuppressionNamespace,
+		personenrichment.SuppressionProviderPersonID,
+		personenrichment.ProviderPersonIDNormalizationV1,
+		personenrichment.LocalPersonIdentifier("person-uid-4201"),
+	)
+	for _, profile := range []personenrichment.ProviderProfile{
+		exaOriginalProfile, exaReaddressedProfile, sixtyfourProfile,
+	} {
+		t.Run(profile.ProviderNamespace, func(t *testing.T) {
+			events := []string{}
+			suppressions := &recordingSuppressionChecker{
+				events: &events, keyIDs: []string{blocked.KeyID},
+				suppressed: map[string]bool{string(blocked.Digest): true},
+			}
+			gate, gateErr := personenrichment.NewEgressGate(
+				recordingConsentChecker{events: &events, active: true}, suppressions, hasher,
+				func(string) (string, bool) {
+					events = append(events, "credential")
+					return "secret", true
+				},
+			)
+			requirements.NoError(gateErr)
+			_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+				Request: personenrichment.Request{Identity: personenrichment.Identity{
+					Name: "Ann Newname", CurrentCompany: "New Company",
+				}},
+				Profile: profile,
+				Person:  personenrichment.RequestInput{PersonUIDs: []string{"person-uid-4201"}},
+			})
+			requirements.ErrorIs(authErr, personenrichment.ErrSuppressed)
+			assert.NotContains(t, events, "credential")
+		})
+	}
 }
 
 func TestEgressGateResolvesCredentialsByStableProviderProfile(t *testing.T) {

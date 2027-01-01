@@ -274,7 +274,7 @@ func TestPersonEnrichmentSuppressPersonPersistsCurrentIdentityDigests(t *testing
 	requirements.NoError(err)
 	checks.Empty(stderr)
 	checks.Contains(stdout, "for person "+strconv.FormatInt(person.ID, 10))
-	digest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
+	digest := hasher.Digest(personenrichment.GlobalSuppressionNamespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "person@example.test")
 	repo := enrichment.New(f.Store)
 	found, err := repo.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
@@ -318,6 +318,114 @@ func TestPersonEnrichmentSuppressPersonPersistsCurrentIdentityDigests(t *testing
 	})
 	requirements.NoError(err)
 	requireSuppressed(split.NewPerson.ID)
+}
+
+func TestPersonEnrichmentSuppressPersonSkipsMalformedProfileURLAndAppliesCrossProvider(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	f := storetest.New(t)
+	participantID := f.EnsureParticipant("ann@example.test", "Ann Example", "example.test")
+	person, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
+	requirements.NoError(err)
+	_, err = f.Store.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{
+		AddressKind:   store.ContactAddressURL,
+		OriginalValue: "https://profiles.example.test/ann-good",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	requirements.NoError(err)
+	_, err = f.Store.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{
+		AddressKind:   store.ContactAddressURL,
+		OriginalValue: "profiles.example.test/ann-missing-scheme",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	requirements.NoError(err)
+
+	// Opt out BEFORE any provider profile exists in the archive, while a
+	// malformed profile URL is stored alongside a valid one.
+	key := strings.Repeat("k", 32)
+	hasher, err := personenrichment.NewSuppressionHasher([]byte(key))
+	requirements.NoError(err)
+	config := personenrichment.Config{
+		Enabled: true, SuppressionKeyEnv: "TEST_CROSS_PROVIDER_SUPPRESSION_KEY",
+	}
+	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
+	t.Setenv("TEST_CROSS_PROVIDER_SUPPRESSION_KEY", key)
+
+	stdout, stderr, err := executePersonEnrichmentCommand(t, deps, "",
+		"suppress", "--person", strconv.FormatInt(person.ID, 10), "--reason", "opt_out")
+	requirements.NoError(err)
+	checks.Empty(stderr)
+	checks.Contains(stdout, "for person "+strconv.FormatInt(person.ID, 10))
+
+	// Add an Exa provider, a re-addressed Exa provider, and a Sixtyfour provider
+	// later; all three must be blocked for the opted-out person and for the good
+	// profile link.
+	repo := enrichment.New(f.Store)
+	gate, err := personenrichment.NewEgressGate(repo, repo, hasher,
+		func(string) (string, bool) { return "unused-test-credential", true })
+	requirements.NoError(err)
+	_, exaProfile, _ := enrichmenttest.WorkerProfile(t, f, "exa-later", "TEST_EXA_LATER_KEY")
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), exaProfile.Fingerprint, "test")
+	requirements.NoError(err)
+
+	readdressedCfg, _, _ := enrichmenttest.WorkerProfile(t, f, "exa-readdressed", "TEST_EXA_READDRESSED_KEY")
+	readdressedCfg.Endpoint = "https://mirror.exa.example/search"
+	catalog, err := f.Store.BuildPersonFactCatalogContext(t.Context(), true)
+	requirements.NoError(err)
+	readdressedProfile, err := readdressedCfg.Profile(catalog)
+	requirements.NoError(err)
+	_, err = repo.EnsurePersonEnrichmentProfile(t.Context(), readdressedProfile)
+	requirements.NoError(err)
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), readdressedProfile.Fingerprint, "test")
+	requirements.NoError(err)
+
+	sixtyfourCfg := personenrichment.ProviderConfig{
+		Name: "sixtyfour-later", Kind: personenrichment.ProviderSixtyfour, Enabled: true,
+		Endpoint: "https://api.sixtyfour.example/async", PollEndpoint: "https://api.sixtyfour.example/status",
+		Tier: "standard", APIKeyEnv: "TEST_SIXTYFOUR_KEY",
+		AllowedIdentifiers: []personenrichment.IdentifierClass{
+			personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany,
+		},
+		TargetKeys:       []string{exaProfile.Targets[0].Key},
+		RetentionPosture: "provider-declared", TrainingPosture: "provider-declared",
+		RefreshInterval: 24 * time.Hour, MaxRequestsPerRun: 5, MaxRequestsPerDay: 20,
+		RequestTimeout: time.Minute, PollInterval: time.Second, MaxJobAge: time.Minute, MaxRetries: 1,
+	}
+	sixtyfourProfile, err := sixtyfourCfg.Profile(catalog)
+	requirements.NoError(err)
+	_, err = repo.EnsurePersonEnrichmentProfile(t.Context(), sixtyfourProfile)
+	requirements.NoError(err)
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), sixtyfourProfile.Fingerprint, "test")
+	requirements.NoError(err)
+
+	input, err := f.Store.LoadRequestInput(t.Context(), personenrichment.WorkLease{PersonID: person.ID})
+	requirements.NoError(err)
+	for _, profile := range []personenrichment.ProviderProfile{exaProfile, readdressedProfile, sixtyfourProfile} {
+		_, err = gate.Authorize(t.Context(), personenrichment.EgressInput{
+			Profile: profile,
+			Request: personenrichment.Request{Identity: personenrichment.Identity{
+				Name: "Ann Newname", CurrentCompany: "New Company",
+			}},
+			Person: input,
+		})
+		requirements.ErrorIs(err, personenrichment.ErrSuppressed, "provider %s", profile.Name)
+	}
+	// The good link is also suppressed for a separate record that shares it.
+	urlCfg, _, _ := enrichmenttest.WorkerProfile(t, f, "exa-url-later", "TEST_EXA_URL_KEY")
+	urlCfg.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierPublicProfileURL}
+	urlProfile, err := urlCfg.Profile(catalog)
+	requirements.NoError(err)
+	_, err = repo.EnsurePersonEnrichmentProfile(t.Context(), urlProfile)
+	requirements.NoError(err)
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), urlProfile.Fingerprint, "test")
+	requirements.NoError(err)
+	_, err = gate.Authorize(t.Context(), personenrichment.EgressInput{
+		Profile: urlProfile,
+		Request: personenrichment.Request{Identity: personenrichment.Identity{
+			PublicProfileURLs: []string{"https://profiles.example.test/ann-good"},
+		}},
+	})
+	requirements.ErrorIs(err, personenrichment.ErrSuppressed)
 }
 
 func TestPersonEnrichmentSuppressDaemonPersistsOnlyDigestMetadata(t *testing.T) {

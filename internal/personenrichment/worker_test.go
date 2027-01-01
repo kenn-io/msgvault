@@ -842,7 +842,7 @@ func TestWorkerAuthorizedDispatchPreventsConcurrentPersonDeletion(t *testing.T) 
 }
 
 func TestWorkerAuthorizedDispatchPreventsConcurrentAuthorityMutation(t *testing.T) {
-	for _, mutation := range []string{"tracking", "consent", "suppression", "identity", "employment"} {
+	for _, mutation := range []string{"tracking", "suppression", "identity", "employment"} {
 		t.Run(mutation, func(t *testing.T) {
 			requirements := require.New(t)
 			checks := assert.New(t)
@@ -853,12 +853,6 @@ func TestWorkerAuthorizedDispatchPreventsConcurrentAuthorityMutation(t *testing.
 				return err
 			}
 			switch mutation {
-			case "consent":
-				mutate = func() error {
-					_, err := f.repo.RevokePersonEnrichmentConsent(
-						t.Context(), f.profile.Fingerprint, "privacy-test")
-					return err
-				}
 			case "suppression":
 				normalized, err := personenrichment.NormalizeSuppressionIdentifier(
 					personenrichment.SuppressionPublicProfileURL,
@@ -2510,19 +2504,15 @@ func TestWorkerAsyncPollFencesConsentAndRechecksReturnedSuppression(t *testing.T
 		wantWork       bool
 	}{
 		{
-			name: "consent revocation", want: personenrichment.ClaimApplied, wantState: "succeeded",
-			invalidateErr: ledger.ErrDispatchInProgress,
+			name: "consent revocation", want: personenrichment.ClaimPolicyRejected, wantState: "terminal",
+			assertNoWrites: true,
 			invalidate: func(f *workerFixture, _ personenrichment.Result) error {
-				_, err := f.repo.RevokePersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "test")
-				return err
-			},
-			after: func(f *workerFixture) error {
 				changed, err := f.repo.RevokePersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "test")
 				if err != nil {
 					return err
 				}
 				if !changed {
-					return errors.New("consent revocation did not commit after poll")
+					return errors.New("consent revocation did not commit during poll")
 				}
 				return nil
 			},
@@ -2915,4 +2905,126 @@ func TestWorkerReclaimedUncertainStartReadErrorIsNotReplayed(t *testing.T) {
 	})
 	requirements.NoError(err)
 	checks.Empty(queued)
+}
+
+func TestWorkerRevokingConsentMidBatchStopsRemainingLookupsAndDiscardsInFlightResult(t *testing.T) {
+	for _, asyncStart := range []bool{false, true} {
+		name := "sync_complete"
+		if asyncStart {
+			name = "async_pending"
+		}
+		t.Run(name, func(t *testing.T) {
+			checks := assert.New(t)
+			requirements := require.New(t)
+			f := newWorkerFixture(t, "revoke-mid-batch-"+name, func(cfg *personenrichment.ProviderConfig) {
+				cfg.MaxRequestsPerRun = 10
+				cfg.MaxRequestsPerDay = 10
+			})
+			otherPeople := []*store.Person{
+				addTrackedWorkerPerson(t, f.db, "batch-2-"+name, "Batch Person Two"),
+				addTrackedWorkerPerson(t, f.db, "batch-3-"+name, "Batch Person Three"),
+				addTrackedWorkerPerson(t, f.db, "batch-4-"+name, "Batch Person Four"),
+			}
+			f.enqueue(t)
+			for i, person := range otherPeople {
+				f.enqueuePerson(t, person.ID, f.now.Add(time.Duration(i+1)*time.Millisecond))
+			}
+
+			started := make(chan struct{})
+			release := make(chan struct{})
+			var starts, polls atomic.Int64
+			const schemaHash = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+			provider := &functionProvider{
+				start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+					if starts.Add(1) == 1 {
+						close(started)
+						<-release
+					}
+					if asyncStart {
+						return personenrichment.Attempt{
+							State: personenrichment.AttemptPending, RequestID: "async-req", JobID: "async-job",
+							PollAfter: time.Second, StartedAt: f.now,
+							AdapterVersion: "test-adapter-v1", SchemaVersion: "test-wire-v1",
+							GeneratedSchema: true, GeneratedSchemaHash: schemaHash,
+							ProgramFingerprint: workerProgramFingerprint(t, true, schemaHash),
+							Targets:            request.Targets,
+						}, nil
+					}
+					result := workerResult(t, request, f.target, "sync-req", "", false, "", personenrichment.Cost{})
+					return personenrichment.Attempt{
+						State: personenrichment.AttemptComplete, RequestID: "sync-req",
+						AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+						ProgramFingerprint: workerProgramFingerprint(t, false, ""),
+						Result:             &result,
+					}, nil
+				},
+				poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
+					polls.Add(1)
+					return personenrichment.Result{}, errors.New("unexpected poll after consent revocation")
+				},
+			}
+			sink := &recordingSink{Archive: f.store}
+			worker, err := personenrichment.NewWorker(
+				f.repo, sink,
+				f.gate(t, func(string) (string, bool) { return "test-key", true }),
+				map[string]personenrichment.ProviderFactory{
+					f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+						return provider, nil
+					},
+				},
+				f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+			)
+			requirements.NoError(err)
+
+			done := make(chan error, 1)
+			go func() {
+				for {
+					processed, runErr := worker.RunOnce(t.Context(), f.run.ID)
+					if runErr != nil {
+						done <- runErr
+						return
+					}
+					if !processed {
+						done <- nil
+						return
+					}
+				}
+			}()
+
+			<-started
+			changed, err := f.repo.RevokePersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+			requirements.NoError(err)
+			checks.True(changed)
+			close(release)
+			requirements.NoError(<-done)
+
+			checks.Equal(int64(1), starts.Load(), "remaining batch members must not be sent after revocation")
+			checks.Zero(polls.Load(), "revoked async start must not be polled")
+			if !asyncStart {
+				sink.mu.Lock()
+				checks.Equal([]personenrichment.ClaimOutcomeStatus{personenrichment.ClaimPolicyRejected}, sink.statuses)
+				sink.mu.Unlock()
+			}
+
+			remainingWork, err := f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
+				ProfileFingerprint: f.profile.Fingerprint, Limit: 20,
+			})
+			requirements.NoError(err)
+			checks.Empty(remainingWork)
+
+			attempts, err := f.repo.ListPersonEnrichmentAttemptsContext(t.Context(), enrichment.PersonEnrichmentAttemptFilter{
+				PersonID: f.person.ID, RunID: f.run.ID, Limit: 10,
+			})
+			requirements.NoError(err)
+			requirements.Len(attempts, 1)
+			checks.Equal("terminal", attempts[0].State)
+			requirements.NotNil(attempts[0].FailureClass)
+			checks.Equal(string(personenrichment.FailurePolicy), *attempts[0].FailureClass)
+
+			var factClaims int64
+			requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+				`SELECT COUNT(*) FROM person_fact_claims`).Scan(&factClaims))
+			checks.Zero(factClaims, "in-flight result must be discarded without writing claims")
+		})
+	}
 }

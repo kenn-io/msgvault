@@ -172,9 +172,10 @@ msgvault person enrichment suppress --person 7 --reason opt_out
 ```
 
 The opt-out covers the person as well as those identifiers. It still applies
-after their name, company, or address changes, and after you merge them with
-another person. Lookups also stop when any identifier msgvault knows for a
-person is suppressed, even if the request would not include it.
+after their name, company, or address changes, after you merge them with
+another person, and across providers added or re-addressed later. Lookups also
+stop when any identifier msgvault knows for a person is suppressed, even if the
+request would not include it.
 
 `--reason` accepts `opt_out` or `data_subject_request`. To suppress a single
 identifier without putting its value in a command argument, provide it on
@@ -200,6 +201,8 @@ msgvault person enrichment revoke --all
 msgvault person enrichment status --json
 ```
 
-Revocation stops future authorized lookups. It does not erase previously
-returned facts or ask an external provider to delete information. To review
-saved results, use `person facts evidence`, `claims`, and `decisions`.
+Revocation takes effect immediately, cancels queued lookups so no further
+requests start, and discards any in-flight answer instead of saving it. It does
+not erase previously returned facts or ask an external provider to delete
+information. To review saved results, use `person facts evidence`, `claims`,
+and `decisions`.

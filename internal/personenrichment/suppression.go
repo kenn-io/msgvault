@@ -21,6 +21,10 @@ const (
 	suppressionDomainV1                   = "msgvault/person-enrichment/suppression/v1"
 	returnedIdentifierVerificationVersion = "returned-identifiers-v1"
 	minimumSuppressionKeyBytes            = 32
+
+	// GlobalSuppressionNamespace scopes person-level opt-outs and deletions across
+	// every enrichment provider, including providers added or re-addressed later.
+	GlobalSuppressionNamespace = "all"
 )
 
 type SuppressionHasher struct {
@@ -147,7 +151,10 @@ func (c ClaimCommit) VerifiedReturnedIdentifierDigests() ([]SuppressionDigest, e
 		return nil, errors.New("claim commit has no verified returned-identifier manifest")
 	}
 	for _, digest := range manifest.digests {
-		if digest.ProviderNamespace != manifest.providerNamespace ||
+		validNamespace := digest.ProviderNamespace == manifest.providerNamespace ||
+			(digest.IdentifierClass == SuppressionPublicProfileURL &&
+				digest.ProviderNamespace == GlobalSuppressionNamespace)
+		if !validNamespace ||
 			digest.KeyID == "" || len(digest.Digest) != sha256.Size ||
 			!validSuppressionIdentifierClass(digest.IdentifierClass) ||
 			strings.TrimSpace(digest.NormalizationVersion) == "" {
@@ -243,9 +250,12 @@ func verifyReturnedIdentifiers(
 		}
 	}
 
-	digests := make([]SuppressionDigest, len(tuples))
+	digests := make([]SuppressionDigest, 0, len(tuples)+len(result.CanonicalPublicURLs))
 	for i, tuple := range tuples {
-		digests[i] = hasher.Digest(providerNamespace, tuple.class, tuple.version, tuple.normalized)
+		digests = append(digests, hasher.Digest(providerNamespace, tuple.class, tuple.version, tuple.normalized))
+		if tuple.class == SuppressionPublicProfileURL {
+			digests = append(digests, hasher.Digest(GlobalSuppressionNamespace, tuple.class, tuple.version, tuple.normalized))
+		}
 		tuples[i].normalized = ""
 	}
 	sortSuppressionDigests(digests)
@@ -291,6 +301,9 @@ func cloneSuppressionDigests(digests []SuppressionDigest) []SuppressionDigest {
 
 func sortSuppressionDigests(digests []SuppressionDigest) {
 	sort.Slice(digests, func(i, j int) bool {
+		if digests[i].ProviderNamespace != digests[j].ProviderNamespace {
+			return digests[i].ProviderNamespace < digests[j].ProviderNamespace
+		}
 		if digests[i].IdentifierClass != digests[j].IdentifierClass {
 			return digests[i].IdentifierClass < digests[j].IdentifierClass
 		}
@@ -510,9 +523,10 @@ func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, 
 		allowed[class] = struct{}{}
 	}
 	type rawIdentifier struct {
-		class     SuppressionIdentifierClass
-		values    []string
-		disclosed bool
+		class              SuppressionIdentifierClass
+		values             []string
+		disclosed          bool
+		providerScopedOnly bool
 	}
 	raw := make([]rawIdentifier, 0, 4+len(input.Request.Identity.PublicProfileURLs)+len(input.KnownProviderPersonIDs))
 	appendScalar := func(identifierClass IdentifierClass, class SuppressionIdentifierClass, value string) error {
@@ -559,6 +573,7 @@ func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, 
 	for _, providerPersonID := range input.KnownProviderPersonIDs {
 		raw = append(raw, rawIdentifier{
 			class: SuppressionProviderPersonID, values: []string{providerPersonID},
+			providerScopedOnly: true,
 		})
 	}
 
@@ -588,27 +603,42 @@ func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, 
 	}
 
 	disclosed := make([]SuppressionDigest, 0, len(raw))
-	checked := make([]SuppressionDigest, 0, len(raw))
-	seen := make(map[string]struct{}, len(raw))
+	checked := make([]SuppressionDigest, 0, len(raw)*2)
+	seenChecked := make(map[string]struct{}, len(raw)*2)
+	seenDisclosed := make(map[string]struct{}, len(raw))
 	for _, identifier := range raw {
 		normalized, err := NormalizeSuppressionIdentifier(identifier.class, identifier.values)
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid disclosed %s identifier", identifier.class)
 		}
-		key := string(normalized.Class) + "\x00" + normalized.Value
-		if _, duplicate := seen[key]; duplicate {
-			continue
+		namespaces := []string{input.Profile.ProviderNamespace}
+		if !identifier.providerScopedOnly {
+			namespaces = append(namespaces, GlobalSuppressionNamespace)
 		}
-		seen[key] = struct{}{}
-		digest := g.Hasher.Digest(
-			input.Profile.ProviderNamespace,
-			normalized.Class,
-			normalized.NormalizationVersion,
-			normalized.Value,
-		)
-		checked = append(checked, digest)
+		for _, namespace := range namespaces {
+			key := namespace + "\x00" + string(normalized.Class) + "\x00" + normalized.Value
+			if _, duplicate := seenChecked[key]; !duplicate {
+				seenChecked[key] = struct{}{}
+				digest := g.Hasher.Digest(
+					namespace,
+					normalized.Class,
+					normalized.NormalizationVersion,
+					normalized.Value,
+				)
+				checked = append(checked, digest)
+			}
+		}
 		if identifier.disclosed {
-			disclosed = append(disclosed, digest)
+			key := string(normalized.Class) + "\x00" + normalized.Value
+			if _, duplicate := seenDisclosed[key]; !duplicate {
+				seenDisclosed[key] = struct{}{}
+				disclosed = append(disclosed, g.Hasher.Digest(
+					input.Profile.ProviderNamespace,
+					normalized.Class,
+					normalized.NormalizationVersion,
+					normalized.Value,
+				))
+			}
 		}
 	}
 	sortSuppressionDigests(checked)

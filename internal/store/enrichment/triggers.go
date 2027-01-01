@@ -233,9 +233,10 @@ func (s *Store) EnqueueDuePersonEnrichmentContext(
 func (s *Store) cancelPersonEnrichmentTx(
 	ctx context.Context, tx dbcore.BoundTx, personID int64, fingerprint string,
 ) error {
-	if err := ledger.RejectDispatchInProgress(ctx, tx, s.runtime.Now, personID, fingerprint); err != nil {
-		return err
-	}
+	// Revoking consent takes effect immediately: cancel all unleased or
+	// expired-lease work so no further lookups start, while any actively
+	// leased in-flight provider call is rejected when it attempts to schedule
+	// or commit its result.
 	where := "person_id = ?"
 	args := []any{personID}
 	if fingerprint != "" {

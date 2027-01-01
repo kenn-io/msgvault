@@ -139,7 +139,7 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	found, err = repo.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
 	require.NoError(err)
 	assert.True(t, found)
-	digest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
+	digest := hasher.Digest(personenrichment.GlobalSuppressionNamespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "delete.person@example.test")
 	found, err = repo.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
 	require.NoError(err)
@@ -147,7 +147,7 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	nameCompany, err := personenrichment.NormalizeSuppressionIdentifier(
 		personenrichment.SuppressionNameCompany, []string{"Delete Profile", "Example Labs"})
 	require.NoError(err)
-	digest = hasher.Digest(profile.ProviderNamespace, nameCompany.Class,
+	digest = hasher.Digest(personenrichment.GlobalSuppressionNamespace, nameCompany.Class,
 		nameCompany.NormalizationVersion, nameCompany.Value)
 	found, err = repo.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
 	require.NoError(err)
@@ -232,7 +232,7 @@ func TestStoreAPIAdapterDeletePersonRollsBackSuppressionsWhileReferenced(t *test
 	f := storetest.New(t)
 	person := storetest.MustPromotedPerson(ctx, t, f.Store, "target@example.com", "Target")
 	source := storetest.MustPromotedPerson(ctx, t, f.Store, "source@example.com", "Source")
-	_, profile, _ := enrichmenttest.WorkerProfile(t, f, "rollback-provider", "TEST_ROLLBACK_PROVIDER_KEY")
+	_, _, _ = enrichmenttest.WorkerProfile(t, f, "rollback-provider", "TEST_ROLLBACK_PROVIDER_KEY")
 	key := strings.Repeat("r", 32)
 	t.Setenv("TEST_ROLLBACK_SUPPRESSION_KEY", key)
 	adapter := &storeAPIAdapter{
@@ -243,7 +243,7 @@ func TestStoreAPIAdapterDeletePersonRollsBackSuppressionsWhileReferenced(t *test
 	}
 	hasher, err := personenrichment.NewSuppressionHasher([]byte(key))
 	require.NoError(t, err)
-	digest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
+	digest := hasher.Digest(personenrichment.GlobalSuppressionNamespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "target@example.com")
 
 	// The reference check runs after suppression writes in the deletion transaction.
@@ -272,6 +272,48 @@ func TestStoreAPIAdapterDeletePersonRollsBackSuppressionsWhileReferenced(t *test
 	require.NoError(t, err)
 	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusNoContent, "")
 	found, err = repo.HasPersonEnrichmentSuppressionContext(ctx, digest)
+	require.NoError(t, err)
+	assert.True(t, found)
+}
+
+func TestStoreAPIAdapterDeletePersonSkipsMalformedProfileURL(t *testing.T) {
+	ctx := t.Context()
+	f := storetest.New(t)
+	person := storetest.MustPromotedPerson(ctx, t, f.Store, "malformed-url@example.com", "Malformed URL Person")
+	_, err := f.Store.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind:   store.ContactAddressURL,
+		OriginalValue: "https://profiles.example.test/good-user",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	_, err = f.Store.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind:   store.ContactAddressURL,
+		OriginalValue: "profiles.example.test/bad-user",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	person, err = f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+
+	key := strings.Repeat("m", 32)
+	t.Setenv("TEST_MALFORMED_SUPPRESSION_KEY", key)
+	adapter := &storeAPIAdapter{
+		store: f.Store,
+		personEnrichmentConfig: personenrichment.Config{
+			Enabled: true, SuppressionKeyEnv: "TEST_MALFORMED_SUPPRESSION_KEY",
+		},
+	}
+
+	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusNoContent, "")
+	_, err = f.Store.GetPersonContext(ctx, person.ID)
+	require.ErrorIs(t, err, store.ErrPersonNotFound)
+
+	hasher, err := personenrichment.NewSuppressionHasher([]byte(key))
+	require.NoError(t, err)
+	goodURL := hasher.Digest(personenrichment.GlobalSuppressionNamespace,
+		personenrichment.SuppressionPublicProfileURL, personenrichment.URLNormalizationV1,
+		"https://profiles.example.test/good-user")
+	found, err := enrichment.New(f.Store).HasPersonEnrichmentSuppressionContext(ctx, goodURL)
 	require.NoError(t, err)
 	assert.True(t, found)
 }

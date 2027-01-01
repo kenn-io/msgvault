@@ -249,10 +249,12 @@ func ValidateSuppressionInput(
 func ValidateSuppressionLookup(
 	lookup personenrichment.SuppressionLookup,
 ) error {
-	kind, _, ok := strings.Cut(lookup.ProviderNamespace, ":")
-	if !ok || !ValidProviderNamespace(lookup.ProviderNamespace, kind) ||
-		(kind != personenrichment.ProviderExa && kind != personenrichment.ProviderSixtyfour) {
-		return errors.New("person enrichment suppression has invalid provider namespace")
+	if lookup.ProviderNamespace != personenrichment.GlobalSuppressionNamespace {
+		kind, _, ok := strings.Cut(lookup.ProviderNamespace, ":")
+		if !ok || !ValidProviderNamespace(lookup.ProviderNamespace, kind) ||
+			(kind != personenrichment.ProviderExa && kind != personenrichment.ProviderSixtyfour) {
+			return errors.New("person enrichment suppression has invalid provider namespace")
+		}
 	}
 	if !ValidSuppressionClass(lookup.IdentifierClass) {
 		return fmt.Errorf("invalid person enrichment suppression class %q", lookup.IdentifierClass)

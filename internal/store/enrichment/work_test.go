@@ -215,23 +215,24 @@ func TestPersonEnrichmentDispatchAuthorizationIsFencedByConsentRevocation(t *tes
 
 	changed, err := f.repo.RevokePersonEnrichmentConsent(
 		t.Context(), f.profile.Fingerprint, "dispatch-test")
-	requirements.ErrorIs(err, ledger.ErrDispatchInProgress)
-	checks.False(changed)
-	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(
-		`SELECT dispatch_authorized_at IS NOT NULL FROM person_enrichment_attempts WHERE id = ?`),
-		attempt.ID).Scan(&authorized))
-	checks.True(authorized)
+	requirements.NoError(err)
+	checks.True(changed)
+	requirements.ErrorIs(
+		f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token),
+		personenrichment.ErrConsentRequired)
 	requirements.NoError(f.repo.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
 		State: personenrichment.AttemptPending, RequestID: "opaque-request", JobID: "opaque-job",
 		StartedAt: f.now, AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 		ProgramFingerprint: strings.Repeat("b", 64),
 	}))
-	changed, err = f.repo.RevokePersonEnrichmentConsent(
-		t.Context(), f.profile.Fingerprint, "dispatch-test")
-	requirements.NoError(err)
-	checks.True(changed)
 	requirements.ErrorIs(
-		f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token),
+		f.repo.SchedulePoll(t.Context(), attempt.Token, personenrichment.Result{
+			State: personenrichment.ResultPending, RequestID: "opaque-request", JobID: "opaque-job",
+			PollAfter: time.Minute, AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
+		}),
+		personenrichment.ErrConsentRequired)
+	requirements.ErrorIs(
+		f.repo.AuthorizeAttemptPoll(t.Context(), attempt.Token),
 		personenrichment.ErrConsentRequired)
 }
 

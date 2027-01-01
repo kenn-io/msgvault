@@ -1128,8 +1128,25 @@ func (s *Store) schedulePersonEnrichmentAction(
 	failure *personenrichment.SafeFailure, pending *personenrichment.Result, next time.Time,
 ) error {
 	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		if err := ledger.LockAuthority(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := ledger.LockPerson(ctx, tx, token.WorkPersonID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ledger.ErrStaleLease
+			}
+			return err
+		}
 		if err := ledger.VerifyLease(ctx, tx, token); err != nil {
 			return err
+		}
+		active, err := providerconsent.LockActive(ctx, tx, tx.SelectForUpdate(),
+			providerconsent.PersonEnrichment, token.ProfileFingerprint)
+		if err != nil {
+			return fmt.Errorf("check person enrichment schedule consent: %w", err)
+		}
+		if !active {
+			return personenrichment.ErrConsentRequired
 		}
 		if pending != nil {
 			var requestID, jobID, adapter, schema, generatedHash sql.NullString

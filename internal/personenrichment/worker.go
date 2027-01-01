@@ -512,12 +512,17 @@ func (w *Worker) startAttempt(
 			return err
 		}
 		lease.ActiveAttempt = durableAttemptFromStart(lease, started)
-		return w.work.SchedulePoll(ctx, lease.Token, Result{
+		err := w.work.SchedulePoll(ctx, lease.Token, Result{
 			State: ResultPending, RequestID: started.RequestID, JobID: started.JobID,
 			PollAfter: started.PollAfter, AdapterVersion: started.AdapterVersion,
 			SchemaVersion: started.SchemaVersion, GeneratedSchema: started.GeneratedSchema,
 			GeneratedSchemaHash: started.GeneratedSchemaHash,
 		})
+		if errors.Is(err, ErrConsentRequired) {
+			return w.work.MarkTerminal(ctx, lease.Token,
+				safeFailure(FailurePolicy, 0, started.RequestID, "enrichment consent revoked during start"))
+		}
+		return err
 	}
 	return w.completeAttempt(ctx, lease, request, profile, knownIDs, *started.Result)
 }
@@ -626,7 +631,12 @@ func (w *Worker) pollAttempt(
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureInvalidOutput, 0, active.RequestID, "invalid provider poll delay"))
 		}
-		return w.work.SchedulePoll(ctx, lease.Token, result)
+		err := w.work.SchedulePoll(ctx, lease.Token, result)
+		if errors.Is(err, ErrConsentRequired) {
+			return w.work.MarkTerminal(ctx, lease.Token,
+				safeFailure(FailurePolicy, 0, active.RequestID, "enrichment consent revoked during poll"))
+		}
+		return err
 	}
 	return w.completeAttempt(ctx, lease, request, profile, knownIDs, result)
 }
@@ -731,9 +741,14 @@ func (w *Worker) persistProviderFailure(
 		if delay <= 0 {
 			delay = time.Millisecond
 		}
-		return w.work.ScheduleRetry(ctx, lease.Token, RetryUpdate{
+		err = w.work.ScheduleRetry(ctx, lease.Token, RetryUpdate{
 			Failure: failure, NextActionAt: w.options.Clock().UTC().Add(delay),
 		})
+		if errors.Is(err, ErrConsentRequired) {
+			return w.work.MarkTerminal(ctx, lease.Token,
+				safeFailure(FailurePolicy, failure.HTTPStatus, failure.ProviderRequestID, "enrichment consent revoked before retry"))
+		}
+		return err
 	}
 	return w.work.MarkTerminal(ctx, lease.Token, failure)
 }
