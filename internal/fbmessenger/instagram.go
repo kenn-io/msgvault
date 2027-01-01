@@ -170,7 +170,7 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	for _, rel := range requestThreads {
 		requestDirs[rel] = true
 	}
-	inboxKeys, err := instagramInboxThreadKeys(ctx, root, inboxThreads)
+	inboxKeys, conflictedInboxKeys, err := instagramInboxThreadKeys(ctx, root, inboxThreads)
 	if err != nil {
 		return summary, err
 	}
@@ -234,8 +234,13 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 		summary.ThreadsProcessed++
 		parsed, err := parseInstagramThread(ctx, root, threadName, summary, seenKeys)
 		if err == nil {
-			parsed.isRequestOnly = requestDirs[threadName] && !inboxKeys[parsed.key]
-			err = writeInstagramThread(ctx, st, root, source.ID, account, parsed, opts, existingIDs, summary)
+			isReq := requestDirs[threadName]
+			if !isReq && parsed.headerRead && conflictedInboxKeys[parsed.key] {
+				err = errors.New("conflicting thread_path across directories")
+			} else {
+				parsed.isRequestOnly = isReq && !inboxKeys[parsed.key]
+				err = writeInstagramThread(ctx, st, root, source.ID, account, parsed, opts, existingIDs, summary)
+			}
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -356,13 +361,16 @@ func normalizeInstagramThreadKey(threadPath, relDir string) string {
 // instagramInboxThreadKeys collects the normalized conversation keys present in
 // inbox so message_requests threads are marked accepted only when an inbox
 // thread has at least one valid JSON shard and all valid shards agree on the
-// same conversation key without conflicting across directories.
-func instagramInboxThreadKeys(ctx context.Context, root *os.Root, inboxThreads []string) (map[string]bool, error) {
+// same conversation key without conflicting across directories. It also returns
+// the set of keys claimed by multiple distinct inbox directories so neither
+// conflicting directory is written or allowed to promote a request.
+func instagramInboxThreadKeys(ctx context.Context, root *os.Root, inboxThreads []string) (map[string]bool, map[string]bool, error) {
 	keys := make(map[string]bool, len(inboxThreads))
+	conflicted := make(map[string]bool)
 	seenByKey := make(map[string]string, len(inboxThreads))
 	for _, relDir := range inboxThreads {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		dir, err := root.Open(filepath.FromSlash(relDir))
 		if err != nil {
@@ -390,7 +398,7 @@ func instagramInboxThreadKeys(ctx context.Context, root *os.Root, inboxThreads [
 		conflict := false
 		for _, f := range files {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			file, err := openInstagramRegularFile(root, path.Join(relDir, f.name))
 			if err != nil {
@@ -417,12 +425,16 @@ func instagramInboxThreadKeys(ctx context.Context, root *os.Root, inboxThreads [
 		}
 		if prev, ok := seenByKey[threadKey]; ok && prev != path.Base(relDir) {
 			delete(keys, threadKey)
+			conflicted[threadKey] = true
+			continue
+		}
+		if conflicted[threadKey] {
 			continue
 		}
 		seenByKey[threadKey] = path.Base(relDir)
 		keys[threadKey] = true
 	}
-	return keys, nil
+	return keys, conflicted, nil
 }
 
 func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, summary *InstagramImportSummary, seenKeys map[string]string) (*instagramParsedThread, error) {

@@ -1152,4 +1152,37 @@ func TestImportInstagramRequestEdgeCases(t *testing.T) {
 		assert.NotEqual(friendSender, corruptStranger, "corrupt inbox file must not promote stranger into friend")
 		assert.NotEqual(friendSender, conflictStranger, "conflicting inbox shards must not promote stranger into friend")
 	})
+
+	t.Run("two inbox folders claiming the same key do not promote unaccepted request", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		root := t.TempDir()
+		pFriend := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "ann_friend", "message_1.json")
+		pReq := filepath.Join(root, "your_instagram_activity", "messages", "message_requests", "ann_dup_1", "message_1.json")
+		pInboxA := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "ann_dup_a", "message_1.json")
+		pInboxB := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "ann_dup_b", "message_1.json")
+		for _, p := range []string{pFriend, pReq, pInboxA, pInboxB} {
+			require.NoError(os.MkdirAll(filepath.Dir(p), 0755))
+		}
+		require.NoError(os.WriteFile(pFriend, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730740000000,"content":"Friend msg","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"inbox/ann_friend"}`), 0600))
+		require.NoError(os.WriteFile(pReq, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730740010000,"content":"Dup-key request stranger","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"message_requests/ann_dup_1"}`), 0600))
+		for _, p := range []string{pInboxA, pInboxB} {
+			require.NoError(os.WriteFile(p, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+				{"sender_name":"Ann Lee","timestamp_ms":1730740020000,"content":"Conflicting inbox copy","type":"Generic"}
+			],"title":"Ann Lee","thread_path":"inbox/ann_dup_1"}`), 0600))
+		}
+
+		_, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: root, Account: "orbit.example", SelfName: "Nova Example"})
+		require.NoError(err)
+
+		var friendSender, strangerSender int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Friend msg'`).Scan(&friendSender))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Dup-key request stranger'`).Scan(&strangerSender))
+		assert.NotEqual(friendSender, strangerSender, "conflicting inbox directories must not promote stranger into friend")
+	})
 }
