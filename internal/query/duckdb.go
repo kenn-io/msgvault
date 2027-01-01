@@ -160,15 +160,20 @@ func NewArchiveDuckDBEngine(ctx context.Context, analyticsDir string, opts ...Du
 	}
 	// The constructor registered trusted Parquet views. Lock this independent
 	// instance before any caller SQL runs; the owner engine stays unrestricted.
-	// When analyticsDir contains glob metacharacters (such as '[' or '?'),
-	// view queries reference the escaped glob prefix; include it alongside the
-	// literal directory so DuckDB permits the views without opening any other path.
+	// Keep allowed_directories scoped to the literal analytics directory; when
+	// analyticsDir contains glob metacharacters (such as '[' or '?'), allow
+	// only the exact escaped view patterns via allowed_paths.
 	literalDir := filepath.ToSlash(analyticsDir)
-	allowedDirs := []string{"'" + strings.ReplaceAll(literalDir, "'", "''") + "'"}
-	if globPrefix := duckdbutil.EscapeGlobPrefix(analyticsDir); globPrefix != literalDir {
-		allowedDirs = append(allowedDirs, "'"+strings.ReplaceAll(globPrefix, "'", "''")+"'")
+	restrictSQL := "SET allowed_directories = ['" + strings.ReplaceAll(literalDir, "'", "''") + "']; "
+	if duckdbutil.EscapeGlobPrefix(analyticsDir) != literalDir {
+		patterns := parquetviews.AllowedViewPatterns(analyticsDir)
+		quoted := make([]string, len(patterns))
+		for i, p := range patterns {
+			quoted[i] = "'" + strings.ReplaceAll(p, "'", "''") + "'"
+		}
+		restrictSQL += "SET allowed_paths = [" + strings.Join(quoted, ", ") + "]; "
 	}
-	_, err = engine.db.ExecContext(ctx, "SET allowed_directories = ["+strings.Join(allowedDirs, ", ")+"]; "+
+	_, err = engine.db.ExecContext(ctx, restrictSQL+
 		"SET autoinstall_known_extensions = false; "+
 		"SET autoload_known_extensions = false; "+
 		"SET allow_community_extensions = false; "+

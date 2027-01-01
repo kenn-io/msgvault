@@ -2305,9 +2305,10 @@ func (s *cacheSourceSnapshot) prepareTables(ctx context.Context, tables []cacheS
 		if err != nil {
 			return fmt.Errorf("stat CSV snapshot %s: %w", t.name, err)
 		}
-		// DuckDB handles both forward and backslash paths, but normalize to forward.
-		escaped := strings.ReplaceAll(csvPath, "\\", "/")
-		escaped = strings.ReplaceAll(escaped, "'", "''")
+		// Escape glob metacharacters before SQL quoting so read_csv_auto treats
+		// special characters (e.g. '[', '?', '*') in temporary directory paths
+		// literally instead of attempting glob expansion.
+		escaped := strings.ReplaceAll(duckdbutil.EscapeGlobPrefix(csvPath), "'", "''")
 		// Pin quoting to what encoding/csv writes. It only quotes fields that
 		// need it, so the sniffer's 20,480-row sample may see none and settle
 		// on quote=(empty), splitting a later quoted field into extra columns.

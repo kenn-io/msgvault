@@ -160,6 +160,28 @@ func RegisterViews(ctx context.Context, db *sql.DB, analyticsDir string) error {
 	return RegisterViewsWithColumns(ctx, db, analyticsDir, optCols)
 }
 
+// AllowedViewPatterns returns the exact escaped Parquet glob patterns
+// referenced by registered views under analyticsDir.
+func AllowedViewPatterns(analyticsDir string) []string {
+	return []string{
+		duckdbutil.ParquetGlob(analyticsDir, "mailbox_state", "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, DatasetMessages, "**", "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, DatasetParticipants, "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, "message_recipients", "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, "labels", "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, "message_labels", "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, "attachments", "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, DatasetConversations, "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, DatasetConversationParticipants, "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, DatasetParticipantIdentifiers, "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, "sources", "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, DatasetMessageRecords, "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, identityindex.DatasetActivity, "**", "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, DatasetParticipantClusters, "*.parquet"),
+		duckdbutil.ParquetGlob(analyticsDir, DatasetOwnerParticipants, "*.parquet"),
+	}
+}
+
 // RegisterViewsWithColumns is like RegisterViews but uses pre-computed
 // optional column info instead of probing Parquet schemas. Used by
 // NewDuckDBEngine which already probed columns during initialisation.

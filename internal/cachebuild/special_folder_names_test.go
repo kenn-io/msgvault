@@ -28,7 +28,7 @@ func TestSpecialFolderNamesBuildAndQuery(t *testing.T) {
 		"O'Brien [2024] a=1",
 	}
 	if runtime.GOOS != "windows" {
-		folders = append(folders, "mail? alice")
+		folders = append(folders, "mail? alice", filepath.Join("**", "**", "archive [2]"))
 	}
 
 	for _, mode := range []struct {
@@ -50,6 +50,7 @@ func TestSpecialFolderNamesBuildAndQuery(t *testing.T) {
 					if strings.Contains(folder, "?") {
 						dbPath = filepath.Join(baseDir, "msgvault.db")
 					}
+					require.NoError(t, os.MkdirAll(root, 0o755))
 					analyticsDir := filepath.Join(root, "analytics")
 
 					st, err := store.OpenForTest(t.Context(), dbPath)
@@ -132,18 +133,18 @@ func TestSpecialFolderNamesBuildAndQuery(t *testing.T) {
 						_, err = Build(t.Context(), dbPath, analyticsDir, true)
 						require.NoError(t, err)
 
-						year2023File := filepath.Join(analyticsDir, TableMessages, "year=2023", "data_0.parquet")
-						beforeInfo, statErr := os.Stat(year2023File)
-						require.NoError(t, statErr)
+						beforeFiles := cacheParquetFiles(t, analyticsDir)
+						const year2023Rel = "messages/year=2023/data_0.parquet"
+						require.Contains(t, beforeFiles, year2023Rel)
 
 						// Mutate a 2024 message subject to force a reuse-capable rebuild.
 						_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET subject = 'Edited' WHERE source_message_id = 'msg-1'")
 						require.NoError(t, err)
 						_, err = BuildScheduled(t.Context(), dbPath, analyticsDir, 0, time.Now)
 						require.NoError(t, err, "Reuse scheduled Build failed for %q", folder)
-						afterInfo, statErr := os.Stat(year2023File)
-						require.NoError(t, statErr)
-						assert.True(t, os.SameFile(beforeInfo, afterInfo), "unchanged 2023 partition must reuse committed parquet file via hard link")
+						afterFiles := cacheParquetFiles(t, analyticsDir)
+						require.Contains(t, afterFiles, year2023Rel)
+						assert.True(t, os.SameFile(beforeFiles[year2023Rel], afterFiles[year2023Rel]), "unchanged 2023 partition must reuse committed parquet file via hard link")
 					}
 
 					aEng, err := analytics.Open(t.Context(), analyticsDir, dbPath, st.DB())

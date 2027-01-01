@@ -208,6 +208,7 @@ func newBuilder(db sqlExecutor, opts BuildOptions) (builder, error) {
 // buildActivity returns the builder with what it learned about the base data.
 func (b builder) buildActivity(ctx context.Context) (builder, error) {
 	db, opts := b.db, b.opts
+	b.baseRoots = make(map[string]string, len(baseIdentityDatasets))
 	for _, dataset := range baseIdentityDatasets {
 		root := opts.StagedBaseRoot
 		if opts.Mode == ModeIndexOnly {
@@ -222,6 +223,7 @@ func (b builder) buildActivity(ctx context.Context) (builder, error) {
 		if err := requireParquetDataset(root, dataset); err != nil {
 			return b, fmt.Errorf("build relationship index in mode %d: %w", opts.Mode, err)
 		}
+		b.baseRoots[dataset] = root
 	}
 	if opts.Mode == ModeIncremental {
 		if err := requireParquetDataset(opts.CommittedRoot, DatasetActivity); err != nil {
@@ -276,6 +278,7 @@ type builder struct {
 	hasConversationTier bool
 	db                  sqlExecutor
 	opts                BuildOptions
+	baseRoots           map[string]string
 }
 
 func (b builder) stageSummaries(ctx context.Context, activity string, effectiveAt time.Time, repair contributionRepair) error {
@@ -316,11 +319,8 @@ func (b builder) stageSummaries(ctx context.Context, activity string, effectiveA
 }
 
 func (b builder) base(dataset string) string {
-	if b.opts.Mode == ModeIndexOnly {
-		hasStaged, err := datasetContainsParquet(b.opts.StagedBaseRoot, dataset)
-		if err == nil && !hasStaged {
-			return b.committed(dataset)
-		}
+	if root, ok := b.baseRoots[dataset]; ok {
+		return parquetDatasetGlob(root, dataset)
 	}
 	return parquetDatasetGlob(b.opts.StagedBaseRoot, dataset)
 }
@@ -630,7 +630,6 @@ func datasetContainsParquet(root, dataset string) (bool, error) {
 		}
 		if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".parquet") {
 			found = true
-			return fs.SkipAll
 		}
 		return nil
 	})
