@@ -176,7 +176,7 @@ func classifyXML(r io.Reader) (BackupKind, error) {
 			continue
 		}
 		switch start.Name.Local {
-		case "smses":
+		case "smses", "allsms":
 			return KindMessages, nil
 		case "calls":
 			return KindCalls, nil
