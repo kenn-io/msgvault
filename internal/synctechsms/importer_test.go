@@ -1510,3 +1510,23 @@ func TestImporterPhoneSearchMatchesFTSRebuild(t *testing.T) {
 	assert.Len(t, before["+15550000001"], 3, "the owner")
 	assert.Equal(t, before, after)
 }
+
+func TestImportLegacyAllSMSRootFile(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "sms-2015.xml")
+	writeFile(t, path, `<allsms count="2">
+  <sms address="+15551234567" date="1433116800000" type="1" body="hello from 2015" read="1" status="-1" contact_name="Alice" />
+  <mms date="1433116860000" msg_box="2" m_id="legacy-mms">
+    <parts><part seq="0" ct="text/plain" text="legacy mms" /></parts>
+    <addrs><addr address="+15551234567" type="151" /></addrs>
+  </mms>
+</allsms>`)
+
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
+	summary, err := imp.ImportPath(t.Context(), path)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.FilesImported)
+	assert.Equal(t, 1, summary.SMSImported)
+	assert.Equal(t, 1, summary.MMSImported)
+	assertMessageCount(t, st, 2)
+}
