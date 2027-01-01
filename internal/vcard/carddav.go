@@ -166,9 +166,9 @@ func uniqueSynthesizedStructuredName(canonical ResourceEnvelope, fn string) int 
 }
 
 // StructuredNameMatchesFullName reports whether a structured N property is
-// consistent with the given full name text: either empty, equal to
-// givenNameOnly(fn), or its joined/individual non-empty components match fn
-// case-insensitively.
+// consistent with the given full name text: equal to givenNameOnly(fn), or its
+// joined/individual non-empty components match fn case-insensitively across at
+// most the five standard vCard N components.
 func StructuredNameMatchesFullName(version Version, property Property, fn string) bool {
 	fn = strings.TrimSpace(fn)
 	if fn == "" {
@@ -179,7 +179,7 @@ func StructuredNameMatchesFullName(version Version, property Property, fn string
 		return false
 	}
 	parts, err := SplitStructuredText(raw)
-	if err != nil {
+	if err != nil || len(parts) > 5 {
 		return false
 	}
 	if assembled := strings.TrimSpace(structuredNameText(parts)); assembled != "" && strings.EqualFold(assembled, fn) {
@@ -190,7 +190,7 @@ func StructuredNameMatchesFullName(version Version, property Property, fn string
 	}
 	// Check that every non-empty component word appears in FN and vice versa,
 	// so servers splitting "Ann Diaz" into "Diaz;Ann;;;" or "Ann;Diaz;;;" match
-	// while a different name ("Ann Smith" vs "Diaz;Ann;;;") does not.
+	// while a different name ("Ann Smith" vs "Diaz;Ann;;;") or empty N does not.
 	fnTokens := normalizedNameTokens(fn)
 	if len(fnTokens) == 0 {
 		return false
@@ -200,7 +200,7 @@ func StructuredNameMatchesFullName(version Version, property Property, fn string
 		nTokens = append(nTokens, normalizedNameTokens(part)...)
 	}
 	if len(nTokens) == 0 {
-		return true
+		return false
 	}
 	slices.Sort(fnTokens)
 	slices.Sort(nTokens)
@@ -281,14 +281,26 @@ func sameCanonicalContact(leftVersion Version, left Property, rightVersion Versi
 	}
 	switch strings.ToUpper(left.Name) {
 	case "EMAIL":
+		if leftSem.ValueType != rightSem.ValueType {
+			return false
+		}
 		lv, _, lerr := ContactPointValue(leftVersion, left)
 		rv, _, rerr := ContactPointValue(rightVersion, right)
 		return lerr == nil && rerr == nil && lv != "" && strings.EqualFold(lv, rv)
 	case propTEL:
+		isTelValueType := func(vt string) bool {
+			return vt == "" || vt == "text" || vt == valueTypeURI
+		}
+		if leftSem.ValueType != rightSem.ValueType && (!isTelValueType(leftSem.ValueType) || !isTelValueType(rightSem.ValueType)) {
+			return false
+		}
 		lv, luri, lerr := ContactPointValue(leftVersion, left)
 		rv, ruri, rerr := ContactPointValue(rightVersion, right)
 		if lerr != nil || rerr != nil {
 			return false
+		}
+		if IsURIValue(lv) || IsURIValue(rv) {
+			return leftSem.ValueType == rightSem.ValueType && lv == rv && luri == ruri
 		}
 		lNorm := CanonicalCosmeticPhone(lv)
 		rNorm := CanonicalCosmeticPhone(rv)

@@ -85,9 +85,32 @@ func RebindResourceOwnershipWithOptions(prepared, canonical ResourceEnvelope, re
 	// came from. After any other edit to the name it belongs to the provider.
 	if derived := slices.IndexFunc(prepared.PropertyTree, func(occurrence PropertyOccurrence) bool { return occurrence.GeneratedName }); derived >= 0 {
 		name := prepared.PropertyTree[derived]
-		current := name.Property.RawValue == givenNameOnly(ownFullName(canonical.PropertyTree))
+		fn := ownFullName(canonical.PropertyTree)
+		current := name.Property.RawValue == givenNameOnly(fn)
+		matched := false
 		for index, k := range canonicalKeys {
-			canonical.PropertyTree[index].GeneratedName = current && k == preparedKeys[derived]
+			if current && k == preparedKeys[derived] {
+				canonical.PropertyTree[index].GeneratedName = true
+				matched = true
+			} else {
+				canonical.PropertyTree[index].GeneratedName = false
+			}
+		}
+		if !matched && matchCanonicalContacts && fn != "" {
+			matchIdx := -1
+			nCount := 0
+			for index, occurrence := range canonical.PropertyTree {
+				if !isStructuredName(occurrence.Property) {
+					continue
+				}
+				nCount++
+				if StructuredNameMatchesFullName(canonical.RenderMetadata.StoredVersion, occurrence.Property, fn) {
+					matchIdx = index
+				}
+			}
+			if nCount == 1 && matchIdx >= 0 {
+				canonical.PropertyTree[matchIdx].GeneratedName = true
+			}
 		}
 	}
 	canonical.NativeMappings = nil

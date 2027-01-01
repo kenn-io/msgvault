@@ -128,6 +128,12 @@ func TestResourceOwnershipPhoneCanonicalizationRejectsLossyChanges(t *testing.T)
 			remote:   "TEL:+12025550100;34;12",
 			wantPass: false,
 		},
+		{
+			name:     "non-tel SIP URI punctuation change rejected",
+			local:    "TEL;VALUE=uri:sip:pbx-east.example.com",
+			remote:   "TEL;VALUE=uri:sip:pbxeast.example.com",
+			wantPass: false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -154,4 +160,44 @@ func TestResourceOwnershipPhoneCanonicalizationRejectsLossyChanges(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestStructuredNameMatchesFullNameAndEmailValueType(t *testing.T) {
+	t.Parallel()
+	assert.True(t, StructuredNameMatchesFullName(Version30, Property{Name: "N", RawValue: "Example;Alice;;;"}, "Alice Example"))
+	assert.False(t, StructuredNameMatchesFullName(Version30, Property{Name: "N", RawValue: ";;;;"}, "Alice Example"))
+	assert.False(t, StructuredNameMatchesFullName(Version30, Property{Name: "N", RawValue: "Example;Alice;;;;Different;Jr"}, "Alice Example"))
+
+	prepared, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p\r\nFN:Alice Example\r\nN:;Alice Example;;;\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	for i := range prepared.PropertyTree {
+		if prepared.PropertyTree[i].Property.Name == "N" {
+			prepared.PropertyTree[i].GeneratedName = true
+		}
+	}
+	splitRemote, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p\r\nFN:Alice Example\r\nN;CHARSET=UTF-8:Example;Alice;;;\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	rebound, err := RebindResourceOwnership(prepared, splitRemote, true)
+	require.NoError(t, err)
+	foundGenerated := false
+	for _, occ := range rebound.PropertyTree {
+		if occ.Property.Name == "N" {
+			foundGenerated = occ.GeneratedName
+		}
+	}
+	assert.True(t, foundGenerated, "split generated N on write confirmation must keep GeneratedName ownership")
+
+	emailPrep, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Alice\r\nEMAIL:alice@example.test\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	for _, occ := range emailPrep.PropertyTree {
+		if occ.Property.Name == "EMAIL" {
+			emailPrep.NativeMappings = []NativeMapping{{
+				Identity: occ.Identity, Table: "person_contact_points", RowID: 1, Field: "original_value", Kind: HandlingNative,
+			}}
+		}
+	}
+	binaryRemote, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Alice\r\nEMAIL;VALUE=binary:alice@example.test\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	_, err = RebindResourceOwnership(emailPrep, binaryRemote, true)
+	require.ErrorIs(t, err, ErrResourceOwnershipMismatch)
 }

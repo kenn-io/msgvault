@@ -69,9 +69,21 @@ func redundantParticipantContacts(envelope vcard.ResourceEnvelope, points []stor
 		value string
 	}
 	saved := make(map[address]bool)
+	savedPhones := make(map[string]bool)
 	for _, point := range points {
 		if normalized, ok := point.NormalizedVCardAddress(); ok {
 			saved[address{point.AddressKind, normalized}] = true
+		}
+		if point.AddressKind == store.ContactAddressPhone {
+			if projection, ok := point.VCardProjection(); ok {
+				if val, _, err := vcard.ContactPointValue(vcard.Version40, vcard.Property{
+					Name: projection.Property, RawValue: projection.Value,
+				}); err == nil {
+					if norm := vcard.CanonicalCosmeticPhone(val); norm != "" {
+						savedPhones[norm] = true
+					}
+				}
+			}
 		}
 	}
 	var edits []vcard.PropertyEdit
@@ -80,8 +92,22 @@ func redundantParticipantContacts(envelope vcard.ResourceEnvelope, points []stor
 		if !ok {
 			continue
 		}
-		value, _, err := vcard.ContactPointValue(vcard.Version40, occurrence.Property)
-		if err == nil && saved[address{kind, value}] {
+		value, _, err := vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		if err != nil {
+			continue
+		}
+		matched := saved[address{kind, value}]
+		if !matched {
+			if normalized, normErr := store.NormalizeServiceValue(nil, kind, value); normErr == nil {
+				matched = saved[address{kind, normalized}]
+			}
+		}
+		if !matched && kind == store.ContactAddressPhone {
+			if norm := vcard.CanonicalCosmeticPhone(value); norm != "" {
+				matched = savedPhones[norm]
+			}
+		}
+		if matched {
 			edits = append(edits, vcard.PropertyEdit{Identity: occurrence.Identity, Delete: true})
 		}
 	}

@@ -1736,3 +1736,39 @@ func TestCardDAVAcceptedCanonicalizationsDoNotRepeatPutsAcrossSyncs(t *testing.T
 		})
 	}
 }
+
+func TestCardDAVReformattedParticipantPhoneDeduplicatedBySavedPhone(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{
+		reportCurrent: true,
+		exactGet:      true,
+		rewritePut:    strings.NewReplacer("TEL:+12025550100", "TEL:+1 (202) 555-0100"),
+	}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	pid, err := st.EnsureParticipantByPhone(ctx, "+12025550100", "Pat Phone", "phone")
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+	require.NoError(err)
+
+	require.NoError(service.PublishPerson(ctx, person.ID))
+	require.Contains(string(fixture.body), "TEL:+1 (202) 555-0100")
+
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind:   store.ContactAddressPhone,
+		OriginalValue: "+1 202 555 0100",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
+	})
+	require.NoError(err)
+	require.NoError(service.ReconcilePublications(ctx))
+
+	body := string(fixture.body)
+	assert.Contains(body, "TEL;TYPE=work:+1 202 555 0100")
+	assert.Equal(1, strings.Count(body, "TEL"), "saved phone must replace server-reformatted participant phone instead of duplicating it")
+}
