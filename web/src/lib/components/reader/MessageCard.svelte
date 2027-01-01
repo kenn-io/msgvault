@@ -237,7 +237,7 @@
     background: var(--bg-surface-hover);
   }
 
-  .collapsed-content { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; flex: 1; gap: 2px; }
+  .collapsed-content { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; flex: 1; gap: 2px; }
   .collapsed-content :global(.reply-quote) { margin-bottom: 0; }
   .message-card--collapsed:has(:global(.reply-quote), .reactions) { align-items: flex-start; .collapsed-line { min-height: 24px; } }
   .collapsed-line + .reactions { margin-top: 0; }
@@ -328,6 +328,11 @@
     font-size: var(--font-size-xs);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+
+  @container (max-width: 26rem) {
+    .collapsed-line { flex-wrap: wrap; row-gap: 2px; }
+    .collapsed-line time { flex-basis: 100%; }
   }
 
   .related-message {

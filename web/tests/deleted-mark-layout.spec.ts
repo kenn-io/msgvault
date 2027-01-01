@@ -88,6 +88,7 @@ test('the deleted mark takes no room from the subject on a phone', async ({ page
 });
 
 test('a collapsed deleted message shows its mark and keeps its date on a phone screen', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2027-01-01T12:00:00Z'));
   await page.locator('.data-row').first().getByText(subject).click();
   const collapsed = page.locator('.message-card--collapsed');
   await expect(collapsed).toBeVisible();
