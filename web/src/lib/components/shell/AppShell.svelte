@@ -1129,19 +1129,20 @@
     { id: 'display', label: 'Display', icon: Palette, section: 'Appearance', run: () => { displayOpen = true; } }
   ]);
   const canGroup = $derived(exploreState.current.workspace === 'everything' || exploreState.current.workspace === 'files');
+  const canSelectVisible = $derived(exploreState.current.workspace === 'everything' && exploreState.current.groupingChain.length === 0 && loader.rows.some(row => !row.not_in_cache));
   const sortState = $derived(exploreState.current.workspace === 'files' ? exploreState : displayState);
   const paletteCommands: PaletteCommand[] = $derived([
     ...shellCommands.filter(command => command.section !== 'Appearance'),
     ...PALETTE_ACTIONS.map(({ id, icon, label }): PaletteCommand => {
       const command = commandRegistry.find(command => command.id === id)!;
       return {
-        id,
+        id, icon,
         label: label ?? command.label,
-        icon,
         section: 'Actions',
-        disabled: (id === 'open-grouping' && !canGroup) ||
+        disabled: ((id === 'open-grouping' || id === 'reverse-sort') && !canGroup) ||
           (id === 'change-sort' && sortState?.current.groupingChain.length !== 0) ||
-          (id === 'reverse-sort' && shownTimeOrder(exploreState.current) === null) ||
+          (id === 'select-visible' && !canSelectVisible) ||
+          (id === 'clear-selection' && (exploreState.current.workspace !== 'everything' || !selection.active)) ||
           (id === 'review-delete-selected' && reviewSelection?.mode !== 'explicit') ||
           (id === 'review-delete-matching' && reviewSelection?.mode !== 'all_matching'),
         keywords: command.keywords,

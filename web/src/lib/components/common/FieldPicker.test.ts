@@ -3,7 +3,7 @@ import { createRawSnippet } from 'svelte';
 import { expect, it, vi } from 'vitest';
 import FieldPicker from './FieldPicker.svelte';
 
-const options = [{ name: 'garden', label: 'Müller Garden' }];
+const options = [{ name: 'garden', label: 'Example Garden' }];
 
 it('offers creation last and shows the created fields with a way back', async () => {
   const oncreate = vi.fn(), onexisting = vi.fn();
@@ -11,7 +11,7 @@ it('offers creation last and shows the created fields with a way back', async ()
   const view = render(FieldPicker, { placeholder: 'Organization', fallbackLabel: 'Search or create', options, value: '', onselect: vi.fn(), oncreate, onexisting, creation, createLabel: 'Create organization “{query}”', existingLabel: 'Choose an existing organization instead' });
   await fireEvent.click(screen.getByRole('button', { name: 'Organization: Search or create' }));
   expect(screen.queryByRole('option', { name: /^Create organization/ })).toBeNull();
-  await fireEvent.input(screen.getByRole('combobox'), { target: { value: '  müller garden  ' } });
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: '  example garden  ' } });
   expect(screen.queryByRole('option', { name: /^Create organization/ })).toBeNull();
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'Example School' } });
   const rows = screen.getAllByRole('option');
@@ -44,18 +44,16 @@ it('offers Manage fields', async () => {
   expect(screen.getAllByRole('option').at(-1)?.textContent?.trim()).toBe('Manage fields…');
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'missing' } });
   expect(screen.getByText('No matches')).toBeDefined();
-  expect(screen.queryByRole('option', { name: 'Müller Garden' })).toBeNull();
+  expect(screen.queryByRole('option', { name: 'Example Garden' })).toBeNull();
   expect(screen.getByRole('option', { name: 'Manage fields…' })).toBeDefined();
   await fireEvent.mouseDown(screen.getByRole('option', { name: 'Manage fields…' }));
   expect(onmanage).toHaveBeenCalledOnce();
 });
 
-it('finds an accented field in reverse word order and still offers the plain spelling', async () => {
-  render(FieldPicker, { placeholder: 'Field', options, value: '', onselect: vi.fn(), onmanage: vi.fn(), oncreate: vi.fn(), createLabel: 'Create “{query}”' });
+it('finds an accented field typed without its accents and still offers the plain spelling', async () => {
+  render(FieldPicker, { placeholder: 'Field', options: [{ name: 'mill', label: 'Müller' }], value: '', onselect: vi.fn(), onmanage: vi.fn(), oncreate: vi.fn(), createLabel: 'Create “{query}”' });
   await fireEvent.click(screen.getByRole('button', { name: 'Field' }));
-  const input = screen.getByRole('combobox');
-  await fireEvent.input(input, { target: { value: 'garden muller' } });
-  expect(screen.getByRole('option', { name: 'Müller Garden' })).toBeDefined();
-  await fireEvent.input(input, { target: { value: 'muller garden' } });
-  expect(screen.getByRole('option', { name: 'Create “muller garden”' })).toBeDefined();
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'muller' } });
+  expect(screen.getByRole('option', { name: 'Müller' })).toBeDefined();
+  expect(screen.getByRole('option', { name: 'Create “muller”' })).toBeDefined();
 });
