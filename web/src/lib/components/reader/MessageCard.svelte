@@ -293,7 +293,7 @@
   /* The recipient shortens before the time is pushed out of a narrow row. */
   .collapsed-recipients {
     min-width: 0;
-    flex: 0 1 auto;
+    flex: 0 999999 auto;
     max-width: 180px;
     overflow: hidden;
     color: var(--text-muted);

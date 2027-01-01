@@ -118,3 +118,18 @@ test('a long sender on a draft keeps the dated time inside a wider card', async 
   const bounds = (await collapsed.boundingBox())!;
   expect(date.x + date.width).toBeLessThanOrEqual(bounds.x + bounds.width);
 });
+
+test('a collapsed message shortens the recipient before the sender in a wider card', async ({ page }) => {
+  await page.setViewportSize({ width: 500, height: 844 });
+  await page.clock.setFixedTime(new Date('2027-01-01T12:00:00Z'));
+  await page.locator('.data-row').first().getByText(subject).click();
+  const collapsed = page.locator('.message-card--collapsed');
+  await expect(collapsed).toBeVisible();
+  // scrollWidth rounds away a fraction of a pixel, which is enough to draw an ellipsis.
+  expect(await collapsed.locator('.collapsed-sender').evaluate(el => {
+    const text = document.createRange();
+    text.selectNodeContents(el);
+    return text.getBoundingClientRect().width - el.getBoundingClientRect().width;
+  })).toBeLessThanOrEqual(0);
+  expect(await collapsed.locator('.collapsed-recipients').evaluate(el => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
+});
