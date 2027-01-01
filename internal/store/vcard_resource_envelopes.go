@@ -650,13 +650,6 @@ func (s *Store) getVCardResourceEnvelopeTx(
 func (s *Store) scanVCardResourceEnvelope(
 	row scanner,
 ) (*VCardResourceEnvelopeRecord, error) {
-	const (
-		// CardDAVUnpublishedEnvelopeSourceRef identifies vCard envelopes retained
-		// locally after unpublishing a person so extra address-book details survive
-		// unpublish/merge/republish workflows without colliding with active hrefs.
-		CardDAVUnpublishedEnvelopeSourceRef = "carddav-unpublished"
-	)
-
 	var (
 		record                             VCardResourceEnvelopeRecord
 		href, fingerprint                  sql.NullString

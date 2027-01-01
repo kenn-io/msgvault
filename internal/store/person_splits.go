@@ -1156,7 +1156,7 @@ func (s *Store) restorePersonSplitRowsTx(
 		}
 	}
 	if err := s.restoreConsumedCardDAVUnpublishedEnvelopesTx(
-		ctx, tx, selection, snapshot, sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID, sourceUID, newUID,
+		ctx, tx, selection, snapshot, sourceID, newPersonID, absorbedSnapshotID, sourceUID, newUID,
 	); err != nil {
 		return nil, err
 	}
@@ -1176,7 +1176,7 @@ func (s *Store) restoreConsumedCardDAVUnpublishedEnvelopesTx(
 	tx *loggedTx,
 	selection personSplitLineageSelection,
 	snapshot personmerge.Snapshot,
-	sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID int64,
+	sourceID, newPersonID, absorbedSnapshotID int64,
 	sourceUID, newUID string,
 ) error {
 	if !selection.exact && !selection.restoresAbsorbed {
