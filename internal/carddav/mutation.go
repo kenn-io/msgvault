@@ -328,6 +328,12 @@ func (s *Service) renderMappingEnvelope(
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
 	}
+	if source.Envelope != nil && source.Envelope.CreateCollision && len(person.ParticipantIDs) > 0 {
+		source.InitialContacts, err = s.store.LoadCardDAVInitialContactsContext(ctx, person.ID, snapshot.Profile.ContactPoints)
+		if err != nil {
+			return vcard.ResourceEnvelope{}, err
+		}
+	}
 	source.Publication, err = s.repo.GetPublication(ctx, person.ID)
 	if err != nil && !errors.Is(err, carddavrecord.ErrPublicationNotFound) {
 		return vcard.ResourceEnvelope{}, err
@@ -344,7 +350,7 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 	var err error
 	var envelope vcard.ResourceEnvelope
 	var stored vcard.Version
-	if resource != nil && (source.Envelope == nil || !source.Envelope.ResourceEnvelope.CreateCollision) {
+	if resource != nil && (source.Envelope == nil || !source.Envelope.CreateCollision) {
 		if source.Envelope == nil {
 			return vcard.ResourceEnvelope{}, store.ErrVCardResourceNotFound
 		}

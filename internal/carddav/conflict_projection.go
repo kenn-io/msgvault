@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
@@ -222,10 +223,11 @@ func projectConflictDifferences(localBody []byte, localTombstone bool, remoteBod
 		if len(diffs) == maxPublicConflictFieldDiffs {
 			break
 		}
+		localVals, remoteVals := conflictDiffDisplayValues(left.full, right.full)
 		diffs = append(diffs, ConflictFieldDiff{
 			Property: name,
-			Local:    boundedDisplayValues(left.display),
-			Remote:   boundedDisplayValues(right.display),
+			Local:    localVals,
+			Remote:   remoteVals,
 		})
 	}
 	return diffs
@@ -233,7 +235,7 @@ func projectConflictDifferences(localBody []byte, localTombstone bool, remoteBod
 
 type propertyDiffBucket struct {
 	semantic []vcard.SemanticProperty
-	display  []string
+	full     []string
 }
 
 func semanticPropertiesByName(body []byte) map[string]propertyDiffBucket {
@@ -251,16 +253,119 @@ func semanticPropertiesByName(body []byte) map[string]propertyDiffBucket {
 		bucket := buckets[name]
 		bucket.semantic = append(bucket.semantic, sem)
 		explicitValueType := len(occurrence.Property.ParametersNamed("VALUE")) > 0
-		display, _ := capPublicCardDAVText(normalizePublicCardDAVText(formatConflictPropertyValue(sem, explicitValueType)))
-		bucket.display = append(bucket.display, display)
+		full := normalizePublicCardDAVText(formatConflictPropertyValue(sem, explicitValueType))
+		bucket.full = append(bucket.full, full)
 		buckets[name] = bucket
 	}
 	for name, bucket := range buckets {
 		slices.SortFunc(bucket.semantic, vcard.CompareSemanticProperties)
-		slices.Sort(bucket.display)
+		slices.Sort(bucket.full)
 		buckets[name] = bucket
 	}
 	return buckets
+}
+
+// conflictDiffDisplayValues focuses on the entries that actually differ so
+// changes after the 8th occurrence or past the 256-byte cap still produce
+// distinct, bounded local and remote sides.
+func conflictDiffDisplayValues(leftFull, rightFull []string) ([]string, []string) {
+	onlyLeft, onlyRight := multisetDifference(leftFull, rightFull)
+	if len(onlyLeft) == 0 && len(onlyRight) == 0 {
+		onlyLeft, onlyRight = leftFull, rightFull
+	}
+	leftCapped := capBoundedDiffValues(onlyLeft)
+	rightCapped := capBoundedDiffValues(onlyRight)
+	if slices.Equal(leftCapped, rightCapped) && !slices.Equal(onlyLeft, onlyRight) {
+		return focusedExcerptPair(onlyLeft, onlyRight)
+	}
+	return leftCapped, rightCapped
+}
+
+func multisetDifference(left, right []string) ([]string, []string) {
+	rightCounts := make(map[string]int, len(right))
+	for _, v := range right {
+		rightCounts[v]++
+	}
+	var onlyLeft []string
+	for _, v := range left {
+		if rightCounts[v] > 0 {
+			rightCounts[v]--
+			continue
+		}
+		onlyLeft = append(onlyLeft, v)
+	}
+	leftCounts := make(map[string]int, len(left))
+	for _, v := range left {
+		leftCounts[v]++
+	}
+	var onlyRight []string
+	for _, v := range right {
+		if leftCounts[v] > 0 {
+			leftCounts[v]--
+			continue
+		}
+		onlyRight = append(onlyRight, v)
+	}
+	return onlyLeft, onlyRight
+}
+
+func capBoundedDiffValues(values []string) []string {
+	if len(values) == 0 {
+		return []string{}
+	}
+	limit := min(len(values), maxPublicContactValues)
+	out := make([]string, 0, limit)
+	for _, value := range values[:limit] {
+		capped, _ := capPublicCardDAVText(value)
+		out = append(out, capped)
+	}
+	return out
+}
+
+func focusedExcerptPair(left, right []string) ([]string, []string) {
+	limit := min(max(len(left), len(right)), maxPublicContactValues)
+	outLeft := make([]string, 0, min(len(left), limit))
+	outRight := make([]string, 0, min(len(right), limit))
+	for i := range limit {
+		switch {
+		case i >= len(left):
+			capped, _ := capPublicCardDAVText(right[i])
+			outRight = append(outRight, capped)
+		case i >= len(right):
+			capped, _ := capPublicCardDAVText(left[i])
+			outLeft = append(outLeft, capped)
+		case left[i] == right[i]:
+			capped, _ := capPublicCardDAVText(left[i])
+			outLeft = append(outLeft, capped)
+			outRight = append(outRight, capped)
+		default:
+			l, r := excerptAroundFirstDiff(left[i], right[i])
+			outLeft = append(outLeft, l)
+			outRight = append(outRight, r)
+		}
+	}
+	return outLeft, outRight
+}
+
+func excerptAroundFirstDiff(left, right string) (string, string) {
+	prefix := 0
+	for prefix < len(left) && prefix < len(right) && left[prefix] == right[prefix] {
+		prefix++
+	}
+	// Step back to a UTF-8 rune boundary and include a short leading context.
+	start := max(0, prefix-16)
+	for start > 0 && !utf8.RuneStart(left[start]) {
+		start--
+	}
+	formatSide := func(s string) string {
+		if start == 0 || start >= len(s) {
+			capped, _ := capPublicCardDAVText(s)
+			return capped
+		}
+		window, _ := capPublicCardDAVText("..." + s[start:])
+		return window
+	}
+	return formatSide(left), formatSide(right)
 }
 
 func formatConflictPropertyValue(prop vcard.SemanticProperty, explicitValueType bool) string {
@@ -278,14 +383,4 @@ func formatConflictPropertyValue(prop vcard.SemanticProperty, explicitValueType 
 		return prop.RawValue
 	}
 	return "[" + strings.Join(parts, ";") + "] " + prop.RawValue
-}
-
-func boundedDisplayValues(values []string) []string {
-	if len(values) == 0 {
-		return []string{}
-	}
-	if len(values) > maxPublicContactValues {
-		return append([]string(nil), values[:maxPublicContactValues]...)
-	}
-	return append([]string(nil), values...)
 }

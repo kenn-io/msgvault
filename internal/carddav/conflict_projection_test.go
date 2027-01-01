@@ -123,4 +123,30 @@ func TestProjectConflictDifferencesDistinguishesGroupAndExplicitValueType(t *tes
 	require.Len(valueDiffs, 1)
 	assert.Equal("BDAY", valueDiffs[0].Property)
 	assert.NotEqual(valueDiffs[0].Local, valueDiffs[0].Remote)
+
+	// Difference after the 8th occurrence must still produce distinct sides.
+	var sharedNotes strings.Builder
+	for i := range 8 {
+		sharedNotes.WriteString("NOTE:Shared note ")
+		sharedNotes.WriteByte(byte('1' + i))
+		sharedNotes.WriteString("\r\n")
+	}
+	localNine := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\n" + sharedNotes.String() + "NOTE:Local ninth\r\nEND:VCARD\r\n")
+	remoteNine := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\n" + sharedNotes.String() + "NOTE:Remote ninth\r\nEND:VCARD\r\n")
+	nineDiffs := projectConflictDifferences(localNine, false, remoteNine, false)
+	require.Len(nineDiffs, 1)
+	assert.Equal([]string{"Local ninth"}, nineDiffs[0].Local)
+	assert.Equal([]string{"Remote ninth"}, nineDiffs[0].Remote)
+
+	// Difference past byte 256 must still produce distinct bounded excerpts.
+	longPrefix := strings.Repeat("a", 280)
+	localLong := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nNOTE:" + longPrefix + "local-tail\r\nEND:VCARD\r\n")
+	remoteLong := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nNOTE:" + longPrefix + "remote-tail\r\nEND:VCARD\r\n")
+	longDiffs := projectConflictDifferences(localLong, false, remoteLong, false)
+	require.Len(longDiffs, 1)
+	assert.NotEqual(longDiffs[0].Local, longDiffs[0].Remote)
+	require.Len(longDiffs[0].Local, 1)
+	require.Len(longDiffs[0].Remote, 1)
+	assert.Contains(longDiffs[0].Local[0], "local-tail")
+	assert.Contains(longDiffs[0].Remote[0], "remote-tail")
 }

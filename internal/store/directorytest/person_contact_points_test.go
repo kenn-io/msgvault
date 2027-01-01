@@ -218,6 +218,35 @@ func TestAddPersonContactPointRejectsMismatchedURI(t *testing.T) {
 				URI: new("xmpp:old@example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 			},
 		},
+		{
+			name: "bare email override URI rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "new@example.test",
+				URI: new("old@example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "mismatched social profile URL rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressSocial, OriginalValue: "https://social.example/new",
+				URI: new("https://social.example/old"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "plain IMPP address with mismatched xmpp URI rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressIMPP, OriginalValue: "new@example.test",
+				URI: new("xmpp:old@example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "plain IMPP address with matching xmpp URI accepted",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressIMPP, OriginalValue: "match@example.test",
+				URI: new("xmpp:match@example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+			ok: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := st.AddPersonContactPointContext(ctx, person.ID, tc.in)
@@ -269,4 +298,22 @@ func TestContactPointExportIgnoresPreExistingMismatchedURI(t *testing.T) {
 		URI: new("xmpp:old@example.test"),
 	}
 	assert.Equal("xmpp:new@example.test", username.VCardValue())
+
+	bareEmail := store.PersonContactPoint{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "new@example.test",
+		URI: new("old@example.test"),
+	}
+	assert.Equal("new@example.test", bareEmail.VCardValue())
+
+	socialURL := store.PersonContactPoint{
+		AddressKind: store.ContactAddressSocial, OriginalValue: "https://social.example/new",
+		URI: new("https://social.example/old"),
+	}
+	assert.Equal("https://social.example/new", socialURL.VCardValue())
+
+	plainIMPP := store.PersonContactPoint{
+		AddressKind: store.ContactAddressIMPP, OriginalValue: "new@example.test",
+		URI: new("xmpp:old@example.test"),
+	}
+	assert.Empty(plainIMPP.VCardValue(), "plain IMPP with mismatched URI must not export the stale URI")
 }

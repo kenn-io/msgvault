@@ -1761,7 +1761,7 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 		return false, err
 	}
 	if mode == cardDAVRebaseAcceptRemote {
-		if err := s.preserveAcceptedRemoteUnimportedFieldsTx(ctx, tx, bookID, personID, input.Href, sourceRef, incoming); err != nil {
+		if err := s.recordKeepRemoteSuppressionsTx(ctx, tx, bookID, personID, input.Href, sourceRef, incoming); err != nil {
 			return false, err
 		}
 	}
@@ -1804,12 +1804,12 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 	return remoteOwnsDisplay, s.invalidateInferenceFullNameExposureChangesTx(ctx, tx, inferenceBefore)
 }
 
-// preserveAcceptedRemoteUnimportedFieldsTx records remote-accepted ownership
-// for local unimported fields (ORG, TITLE, ROLE, BDAY, ANNIVERSARY, DEATHDATE,
-// NOTE) whose current local value was overridden by a keep_remote conflict
-// resolution. Future syncs leave the accepted remote occurrence untouched
-// until the user edits or replaces that local row.
-func (s *Store) preserveAcceptedRemoteUnimportedFieldsTx(
+// recordKeepRemoteSuppressionsTx releases stale local-owner mappings on the
+// accepted remote envelope and records SuppressedOwners for every active local
+// profile field whose value was rejected (replaced or removed) by keep_remote.
+// Future syncs leave the accepted remote card intact without touching
+// unrelated lines, and any later local edit automatically lifts suppression.
+func (s *Store) recordKeepRemoteSuppressionsTx(
 	ctx context.Context, tx *loggedTx, bookID, personID int64, href, sourceRef string,
 	incoming *vcard.ResourceEnvelope,
 ) error {
@@ -1817,14 +1817,87 @@ func (s *Store) preserveAcceptedRemoteUnimportedFieldsTx(
 	if err != nil {
 		return err
 	}
-	type localField struct {
-		propName        string
-		table           string
-		rowID           int64
-		field           string
-		suppressedValue string
+	type activeOwner struct {
+		table    string
+		rowID    int64
+		field    string
+		rawValue string
 	}
-	var candidates []localField
+	keyFor := func(table string, rowID int64, field string) string {
+		return fmt.Sprintf("%s\x1f%d\x1f%s", table, rowID, field)
+	}
+	managedTables := map[string]struct{}{
+		personmerge.PersonContactPointsTableName:   {},
+		personAddressesTableName:                   {},
+		"person_dates":                             {},
+		"person_categories":                        {},
+		"person_media":                             {},
+		personmerge.PersonAttributeValuesTableName: {},
+		"employments":                              {},
+	}
+	active := make(map[string]activeOwner)
+	addActive := func(owner activeOwner) {
+		active[keyFor(owner.table, owner.rowID, owner.field)] = owner
+	}
+	for _, point := range snapshot.Profile.ContactPoints {
+		if _, ok := point.VCardProjection(); !ok {
+			continue
+		}
+		addActive(activeOwner{
+			table: personmerge.PersonContactPointsTableName,
+			rowID: point.Envelope.ID,
+			field: "original_value",
+		})
+	}
+	for _, address := range snapshot.Profile.Addresses {
+		addActive(activeOwner{
+			table: personAddressesTableName,
+			rowID: address.Envelope.ID,
+			field: "value",
+		})
+	}
+	for _, date := range snapshot.Profile.Dates {
+		if date.DateKind == PersonDateBirthday || date.DateKind == PersonDateAnniversary || date.DateKind == PersonDateDeath {
+			addActive(activeOwner{
+				table: "person_dates",
+				rowID: date.Envelope.ID,
+				field: "date",
+			})
+		}
+	}
+	for _, cat := range snapshot.Profile.Categories {
+		addActive(activeOwner{
+			table: "person_categories",
+			rowID: cat.Envelope.ID,
+			field: "value",
+		})
+	}
+	for _, media := range snapshot.Profile.Media {
+		addActive(activeOwner{
+			table: "person_media",
+			rowID: media.Envelope.ID,
+			field: "value",
+		})
+	}
+	for _, attr := range snapshot.Attributes {
+		if attr.Definition.VCardProperty == nil {
+			continue
+		}
+		prop := strings.TrimSpace(*attr.Definition.VCardProperty)
+		if prop == "" || vcard.IsReservedProperty(prop) || vcard.IsManagedVCardProperty(prop) {
+			continue
+		}
+		for _, val := range attr.Values {
+			if val.Value.Type == AttributeValueJSON || val.Value.Type == AttributeValueRecordReference {
+				continue
+			}
+			addActive(activeOwner{
+				table: personmerge.PersonAttributeValuesTableName,
+				rowID: val.ID,
+				field: "value",
+			})
+		}
+	}
 	for _, item := range snapshot.Employments {
 		if !item.Employment.IsCurrent || !item.Employment.IsPrimary {
 			continue
@@ -1840,93 +1913,101 @@ func (s *Store) preserveAcceptedRemoteUnimportedFieldsTx(
 			role = *item.Employment.Role
 		}
 		if org := vcard.JoinStructuredText(vcard.OrganizationComponents(item.Organization.Organization.Name, dept)); org != "" {
-			candidates = append(candidates, localField{
-				propName: "ORG", table: "employments", rowID: item.Employment.ID,
-				field: "organization_id", suppressedValue: org,
+			addActive(activeOwner{
+				table: "employments", rowID: item.Employment.ID,
+				field: "organization_id", rawValue: org,
 			})
 		}
 		if t := vcard.EscapeText(strings.TrimSpace(title)); t != "" {
-			candidates = append(candidates, localField{
-				propName: "TITLE", table: "employments", rowID: item.Employment.ID,
-				field: "title", suppressedValue: t,
+			addActive(activeOwner{
+				table: "employments", rowID: item.Employment.ID,
+				field: "title", rawValue: t,
 			})
 		}
 		if r := vcard.EscapeText(strings.TrimSpace(role)); r != "" {
-			candidates = append(candidates, localField{
-				propName: "ROLE", table: "employments", rowID: item.Employment.ID,
-				field: "role", suppressedValue: r,
+			addActive(activeOwner{
+				table: "employments", rowID: item.Employment.ID,
+				field: "role", rawValue: r,
 			})
 		}
 	}
-	for _, date := range snapshot.Profile.Dates {
-		propName := map[PersonDateKind]string{
-			PersonDateBirthday:    "BDAY",
-			PersonDateAnniversary: "ANNIVERSARY",
-			PersonDateDeath:       "DEATHDATE",
-		}[date.DateKind]
-		if propName == "" {
-			continue
-		}
-		candidates = append(candidates, localField{
-			propName: propName, table: "person_dates", rowID: date.Envelope.ID, field: "date",
-		})
+
+	occByKey := make(map[string]vcard.PropertyOccurrence, len(incoming.PropertyTree))
+	for _, occ := range incoming.PropertyTree {
+		occByKey[occ.Identity.Key()] = occ
 	}
-	for _, attr := range snapshot.Attributes {
-		if attr.Definition.VCardProperty == nil || !strings.EqualFold(strings.TrimSpace(*attr.Definition.VCardProperty), "NOTE") {
-			continue
-		}
-		for _, val := range attr.Values {
-			var suppressed string
-			if val.Value.Type == AttributeValueText && val.Value.Text != nil {
-				suppressed = vcard.EscapeText(*val.Value.Text)
-			}
-			candidates = append(candidates, localField{
-				propName: "NOTE", table: "person_attribute_values", rowID: val.ID,
-				field: "value", suppressedValue: suppressed,
-			})
-		}
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	mappedOwners := make(map[string]struct{}, len(incoming.NativeMappings))
-	mappedOccurrences := make(map[string]struct{}, len(incoming.NativeMappings))
+	keptMappings := make([]vcard.NativeMapping, 0, len(incoming.NativeMappings))
+	mappedActive := make(map[string]struct{}, len(incoming.NativeMappings))
+	mappingsChanged := false
 	for _, m := range incoming.NativeMappings {
-		rawTable := strings.TrimPrefix(m.Table, vcard.RemoteAcceptedTablePrefix)
-		mappedOwners[fmt.Sprintf("%s\x1f%s\x1f%d\x1f%s", m.SourceRef, rawTable, m.RowID, m.Field)] = struct{}{}
-		mappedOccurrences[m.Identity.Key()] = struct{}{}
-	}
-	changed := false
-	for _, c := range candidates {
-		ownerKey := fmt.Sprintf("%s\x1f%s\x1f%d\x1f%s", sourceRef, c.table, c.rowID, c.field)
-		if _, exists := mappedOwners[ownerKey]; exists {
+		if m.SourceRef != sourceRef {
+			keptMappings = append(keptMappings, m)
 			continue
 		}
-		for _, occ := range incoming.PropertyTree {
-			if !strings.EqualFold(occ.Property.Name, c.propName) {
-				continue
-			}
-			if _, taken := mappedOccurrences[occ.Identity.Key()]; taken {
-				continue
-			}
-			incoming.NativeMappings = append(incoming.NativeMappings, vcard.NativeMapping{
-				Identity:        occ.Identity,
-				SourceRef:       sourceRef,
-				Table:           vcard.RemoteAcceptedTablePrefix + c.table,
-				RowID:           c.rowID,
-				Field:           c.field,
-				Kind:            vcard.HandlingPreserve,
-				SuppressedValue: c.suppressedValue,
-			})
-			mappedOwners[ownerKey] = struct{}{}
-			mappedOccurrences[occ.Identity.Key()] = struct{}{}
-			changed = true
-			break
+		if _, managed := managedTables[m.Table]; !managed {
+			keptMappings = append(keptMappings, m)
+			continue
 		}
+		k := keyFor(m.Table, m.RowID, m.Field)
+		owner, isActive := active[k]
+		if !isActive {
+			// Release mappings to superseded/inactive local rows so the
+			// accepted remote occurrence stays as preserved remote data
+			// instead of being deleted on the next sync.
+			mappingsChanged = true
+			continue
+		}
+		if owner.rawValue != "" {
+			if occ, ok := occByKey[m.Identity.Key()]; !ok || occ.Property.RawValue != owner.rawValue {
+				// In-place local edit (such as employment ORG/TITLE/ROLE)
+				// diverged from the accepted remote line; release ownership
+				// and suppress the rejected local value below.
+				mappingsChanged = true
+				continue
+			}
+		}
+		keptMappings = append(keptMappings, m)
+		mappedActive[k] = struct{}{}
 	}
-	if changed {
+	if mappingsChanged {
+		incoming.NativeMappings = keptMappings
 		incoming.Residue = vcard.ResidueWithMappings(incoming.PropertyTree, incoming.NativeMappings)
 	}
+
+	existingSuppressed := make(map[vcard.SuppressedOwner]struct{}, len(incoming.SuppressedOwners))
+	for _, s := range incoming.SuppressedOwners {
+		existingSuppressed[s] = struct{}{}
+	}
+	for k, owner := range active {
+		if _, matched := mappedActive[k]; matched {
+			continue
+		}
+		entry := vcard.SuppressedOwner{
+			Table:    owner.table,
+			RowID:    owner.rowID,
+			Field:    owner.field,
+			RawValue: owner.rawValue,
+		}
+		if _, exists := existingSuppressed[entry]; !exists {
+			incoming.SuppressedOwners = append(incoming.SuppressedOwners, entry)
+			existingSuppressed[entry] = struct{}{}
+		}
+	}
+	slices.SortFunc(incoming.SuppressedOwners, func(a, b vcard.SuppressedOwner) int {
+		if c := strings.Compare(a.Table, b.Table); c != 0 {
+			return c
+		}
+		if a.RowID != b.RowID {
+			if a.RowID < b.RowID {
+				return -1
+			}
+			return 1
+		}
+		if c := strings.Compare(a.Field, b.Field); c != 0 {
+			return c
+		}
+		return strings.Compare(a.RawValue, b.RawValue)
+	})
 	return nil
 }
 

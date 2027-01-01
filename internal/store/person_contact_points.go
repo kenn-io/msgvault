@@ -214,13 +214,36 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 		if len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") {
 			return contactPointPhoneURIMatches(val, uri)
 		}
-		return !vcard.IsURIValue(uri)
+		normVal := vcard.CanonicalCosmeticPhone(val)
+		normURI := vcard.CanonicalCosmeticPhone(uri)
+		return normVal != "" && normVal == normURI
 	case ContactAddressEmail:
-		if len(uri) >= len("mailto:") && strings.EqualFold(uri[:len("mailto:")], "mailto:") {
-			return contactPointEmailURIMatches(val, uri)
+		return contactPointEmailURIMatches(val, uri)
+	case ContactAddressSocial:
+		if !vcard.IsURIValue(val) {
+			return true
 		}
-		return !vcard.IsURIValue(uri)
-	case ContactAddressUsername, ContactAddressURL, ContactAddressIMPP, ContactAddressCalendar,
+		return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+	case ContactAddressUsername:
+		if vcard.IsURIValue(val) {
+			return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+		}
+		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" && !strings.HasPrefix(rest, "//") {
+			return opaqueURITargetMatches(val, rest)
+		}
+		return true
+	case ContactAddressIMPP:
+		if vcard.IsURIValue(val) {
+			return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+		}
+		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" {
+			if strings.HasPrefix(rest, "//") {
+				return true
+			}
+			return opaqueURITargetMatches(val, rest)
+		}
+		return strings.EqualFold(val, uri)
+	case ContactAddressURL, ContactAddressCalendar,
 		ContactAddressContactURI, ContactAddressOrgDirectory:
 		if !vcard.IsURIValue(val) {
 			return true
@@ -229,6 +252,17 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 	default:
 		return true
 	}
+}
+
+func opaqueURITargetMatches(originalValue, rest string) bool {
+	if addr, _, hasQuery := strings.Cut(rest, "?"); hasQuery {
+		rest = addr
+	}
+	if decoded, err := url.PathUnescape(rest); err == nil {
+		rest = decoded
+	}
+	rest = strings.TrimSpace(rest)
+	return rest != "" && strings.EqualFold(rest, strings.TrimSpace(originalValue))
 }
 
 func canonicalSchemeFoldURI(raw string) string {

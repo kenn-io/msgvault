@@ -1041,7 +1041,8 @@ func TestInferenceReviewTracksEmploymentRenderedFullNameFallback(t *testing.T) {
 func TestInferenceReviewRejectsManagedAttributeVCardProperties(t *testing.T) {
 	require := require.New(t)
 	fixture := &mutationFixture{}
-	_, st, _, _ := seededMutationService(t, fixture)
+	_, st, personID, _ := seededMutationService(t, fixture)
+	_ = personID
 	for _, prop := range []string{"FN", "N", "ORG", "EMAIL", "BDAY", "TEL", "TITLE"} {
 		_, err := st.CreateAttributeDefinitionContext(t.Context(), store.AttributeDefinitionInput{
 			UniversalID:   "test-managed-" + strings.ToLower(prop),

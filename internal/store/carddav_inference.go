@@ -143,7 +143,9 @@ func (s *Store) loadPersonInferenceExportProjectionTx(
 			continue
 		}
 		for _, value := range attribute.Values {
-			if value.Value.Type == AttributeValueJSON || value.Value.Type == AttributeValueRecordReference || vcard.IsReservedProperty(*attribute.Definition.VCardProperty) {
+			if value.Value.Type == AttributeValueJSON || value.Value.Type == AttributeValueRecordReference ||
+				vcard.IsReservedProperty(*attribute.Definition.VCardProperty) ||
+				vcard.IsManagedVCardProperty(*attribute.Definition.VCardProperty) {
 				continue
 			}
 			canonical, err := value.Value.CanonicalString()
@@ -975,7 +977,8 @@ func (s *Store) personHasPublishedInferenceHistoryTx(ctx context.Context, tx *lo
 			return false, fmt.Errorf("scan inferred attribute history: %w", err)
 		}
 		inferredRows[id] = true
-		if supported && property.Valid && strings.TrimSpace(property.String) != "" && !vcard.IsReservedProperty(property.String) {
+		if supported && property.Valid && strings.TrimSpace(property.String) != "" &&
+			!vcard.IsReservedProperty(property.String) && !vcard.IsManagedVCardProperty(property.String) {
 			portable = true
 		}
 	}
@@ -1161,12 +1164,6 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 		return nil, err
 	}
 	source.Resource = resource
-	if resource == nil && publication == nil && len(source.Person.ParticipantIDs) > 0 {
-		source.InitialContacts, err = s.initialCardDAVContactsTx(ctx, tx, personID, snapshot.Profile.ContactPoints)
-		if err != nil {
-			return nil, err
-		}
-	}
 	href := ""
 	if resource != nil {
 		href = resource.Href
@@ -1180,6 +1177,13 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 		}
 	} else if publication != nil {
 		href = publication.Href
+	}
+	isCreateCollision := source.Envelope != nil && source.Envelope.CreateCollision
+	if ((resource == nil && publication == nil) || isCreateCollision) && len(source.Person.ParticipantIDs) > 0 {
+		source.InitialContacts, err = s.initialCardDAVContactsTx(ctx, tx, personID, snapshot.Profile.ContactPoints)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if href != "" {
 		conflict, err := carddavrecord.ScanConflict(tx.QueryRowContext(ctx,
@@ -1197,6 +1201,21 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 		return nil, carddavrecord.ErrNoWriteTarget
 	}
 	return source, nil
+}
+
+// LoadCardDAVInitialContactsContext loads the observed participant contacts
+// that seed an initial publication (or a local re-render of an unresolved
+// create collision).
+func (s *Store) LoadCardDAVInitialContactsContext(
+	ctx context.Context, personID int64, saved []PersonContactPoint,
+) ([]CardDAVParticipantContact, error) {
+	var contacts []CardDAVParticipantContact
+	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		var err error
+		contacts, err = s.initialCardDAVContactsTx(ctx, tx, personID, saved)
+		return err
+	})
+	return contacts, err
 }
 
 var (

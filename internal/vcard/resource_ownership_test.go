@@ -98,6 +98,7 @@ func TestResourceOwnershipPhoneCanonicalizationRejectsLossyChanges(t *testing.T)
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
+		version  string
 		local    string
 		remote   string
 		wantPass bool
@@ -120,10 +121,21 @@ func TestResourceOwnershipPhoneCanonicalizationRejectsLossyChanges(t *testing.T)
 			remote:   "TEL:+12025550100",
 			wantPass: false,
 		},
+		{
+			name:     "reordered vCard 3.0 dialing waits rejected",
+			version:  "3.0",
+			local:    "TEL:+12025550100;12;34",
+			remote:   "TEL:+12025550100;34;12",
+			wantPass: false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			prepared, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Person\r\n" + tc.local + "\r\nEND:VCARD\r\n"))
+			version := tc.version
+			if version == "" {
+				version = "4.0"
+			}
+			prepared, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:" + version + "\r\nUID:p\r\nFN:Person\r\n" + tc.local + "\r\nEND:VCARD\r\n"))
 			require.NoError(t, err)
 			for _, occ := range prepared.PropertyTree {
 				if occ.Property.Name == "TEL" {
@@ -132,7 +144,7 @@ func TestResourceOwnershipPhoneCanonicalizationRejectsLossyChanges(t *testing.T)
 					}}
 				}
 			}
-			canonical, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Person\r\n" + tc.remote + "\r\nEND:VCARD\r\n"))
+			canonical, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:" + version + "\r\nUID:p\r\nFN:Person\r\n" + tc.remote + "\r\nEND:VCARD\r\n"))
 			require.NoError(t, err)
 			_, err = RebindResourceOwnership(prepared, canonical, true)
 			if tc.wantPass {

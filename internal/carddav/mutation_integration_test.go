@@ -2060,3 +2060,343 @@ func TestCardDAVAcceptedCanonicalizationsDoNotRepeatPutsAcrossSyncs(t *testing.T
 		})
 	}
 }
+
+func TestCardDAVKeepRemotePreservesBothNotesAndAllowsSecondRemoteEdit(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	card := importedContactCard("4.0", "FN:Ann Diaz\r\nNOTE:First note\r\nNOTE:Unrelated note")
+	fixture, service, st, personID := publishedImportFixture(t, card)
+	fixture.mu.Lock()
+	fixture.exactGet = true
+	fixture.reportCurrent = true
+	fixture.mu.Unlock()
+
+	// Publish first local note (replaces "First note", preserves "Unrelated note").
+	_, err := st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: personID, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Local v1")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	require.NoError(service.ReconcilePublications(ctx))
+	require.Contains(string(fixture.body), "NOTE:Local v1")
+	require.Contains(string(fixture.body), "NOTE:Unrelated note")
+
+	// Edit local note again without publishing yet, and make an unrelated remote edit.
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: personID, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Local v2")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	remoteEdit := bytes.Replace(fixture.body, []byte("END:VCARD\r\n"), []byte("URL:https://remote.example\r\nEND:VCARD\r\n"), 1)
+	fixture.setRemote(remoteEdit, `"remote-edit-1"`)
+
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+	conflicts, err := service.ListConflicts(ctx)
+	require.NoError(err)
+	require.Len(conflicts, 1)
+
+	require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+	body := string(fixture.body)
+	assert.Contains(body, "NOTE:Local v1", "keep_remote must not delete previously published note")
+	assert.Contains(body, "NOTE:Unrelated note", "keep_remote must not delete unrelated note")
+	assert.NotContains(body, "NOTE:Local v2")
+
+	// A second remote edit to the accepted note must also succeed with keep_remote (no ErrRemoteProtected).
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: personID, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Local v3")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	remoteEdit2 := bytes.Replace(fixture.body, []byte("NOTE:Local v1"), []byte("NOTE:Remote v2"), 1)
+	fixture.setRemote(remoteEdit2, `"remote-edit-2"`)
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+	conflicts, err = service.ListConflicts(ctx)
+	require.NoError(err)
+	require.Len(conflicts, 1)
+	require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+
+	// A subsequent local edit replaces the accepted note without erasing "Unrelated note".
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: personID, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Local v4")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	require.NoError(service.ReconcilePublications(ctx))
+	body = string(fixture.body)
+	assert.Contains(body, "NOTE:Local v4")
+	assert.Contains(body, "NOTE:Unrelated note", "subsequent local edit must preserve unrelated note")
+}
+
+func TestCardDAVKeepRemoteDoesNotReplayRemovedOrReplacedFields(t *testing.T) {
+	t.Parallel()
+	t.Run("create collision removes note and email and replaces phone and url", func(t *testing.T) {
+		t.Parallel()
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+
+		fixture := &mutationFixture{
+			reportCurrent: true,
+			exactGet:      true,
+			rewritePut: strings.NewReplacer(
+				"EMAIL:local@example.test\r\n", "",
+				"TEL:+12025550111\r\n", "TEL:+12025550222\r\n",
+				"URL:https://local.example.test\r\n", "URL:https://remote.example.test\r\n",
+				"NOTE:Local Note\r\n", "",
+			),
+		}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
+		require.NoError(err)
+		_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+			AddressKind: store.ContactAddressEmail, OriginalValue: "local@example.test",
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		})
+		require.NoError(err)
+		_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+			AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550111",
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		})
+		require.NoError(err)
+		_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+			AddressKind: store.ContactAddressURL, OriginalValue: "https://local.example.test",
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		})
+		require.NoError(err)
+		_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: person.ID, DefinitionSlug: store.AttributeSlugNotes,
+			Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Local Note")},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+
+		err = service.PublishPerson(ctx, person.ID)
+		require.ErrorIs(err, ErrCardDAVConflictPending)
+		conflicts, err := service.ListConflicts(ctx)
+		require.NoError(err)
+		require.Len(conflicts, 1)
+
+		fixture.mu.Lock()
+		fixture.rewritePut = nil
+		putsBefore := fixture.puts
+		fixture.mu.Unlock()
+
+		require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(err)
+
+		fixture.mu.Lock()
+		putsAfter := fixture.puts
+		body := string(fixture.body)
+		fixture.mu.Unlock()
+		assert.Equal(putsBefore, putsAfter, "keep_remote followed by full sync must not replay rejected local fields")
+		assert.NotContains(body, "local@example.test")
+		assert.Contains(body, "TEL:+12025550222")
+		assert.NotContains(body, "+12025550111")
+		assert.Contains(body, "URL:https://remote.example.test")
+		assert.NotContains(body, "https://local.example.test")
+		assert.NotContains(body, "NOTE:")
+	})
+
+	t.Run("existing publication rejects local title and note edits", func(t *testing.T) {
+		t.Parallel()
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
+		require.NoError(err)
+		org, err := st.CreateOrganizationContext(ctx, store.OrganizationInput{Name: "Acme"})
+		require.NoError(err)
+		emp, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
+			PersonID: person.ID, OrganizationID: org.ID, Title: new("Old Title"),
+			IsCurrent: new(true), IsPrimary: new(true), Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: person.ID, DefinitionSlug: store.AttributeSlugNotes,
+			Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Old Note")},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		require.NoError(service.PublishPerson(ctx, person.ID))
+
+		// Local edits TITLE in place and replaces NOTE; remote adds a URL while keeping Old Title and Old Note.
+		_, err = st.UpdateEmploymentContext(ctx, emp.ID, emp.Revision, store.EmploymentInput{
+			PersonID: person.ID, OrganizationID: org.ID, Title: new("Rejected Local Title"),
+			IsCurrent: new(true), IsPrimary: new(true), Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: person.ID, DefinitionSlug: store.AttributeSlugNotes,
+			Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Rejected Local Note")},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		remoteCard := bytes.Replace(fixture.body, []byte("END:VCARD\r\n"), []byte("URL:https://remote.example.test\r\nEND:VCARD\r\n"), 1)
+		fixture.setRemote(remoteCard, `"remote-url"`)
+
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(err)
+		conflicts, err := service.ListConflicts(ctx)
+		require.NoError(err)
+		require.Len(conflicts, 1)
+
+		fixture.mu.Lock()
+		putsBefore := fixture.puts
+		fixture.mu.Unlock()
+
+		require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(err)
+
+		fixture.mu.Lock()
+		putsAfter := fixture.puts
+		body := string(fixture.body)
+		fixture.mu.Unlock()
+		assert.Equal(putsBefore, putsAfter, "keep_remote must not replay rejected local title/note edits")
+		assert.Contains(body, "TITLE:Old Title")
+		assert.NotContains(body, "Rejected Local Title")
+		assert.Contains(body, "NOTE:Old Note")
+		assert.NotContains(body, "Rejected Local Note")
+	})
+}
+
+func TestCardDAVCreateConflictLocalEditKeepsPromotedParticipantContacts(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{
+		reportCurrent: true,
+		exactGet:      true,
+		rewritePut: strings.NewReplacer(
+			"END:VCARD\r\n", "NOTE:Server only residue\r\nEND:VCARD\r\n",
+		),
+	}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	emailPID, err := st.EnsureParticipant("sam@example.test", "Sam Low", "example.test")
+	require.NoError(err)
+	phonePID, err := st.EnsurePhoneParticipantContext(ctx, "+12025550199", "Sam Low")
+	require.NoError(err)
+	_, err = st.LinkParticipants(emailPID, phonePID)
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, emailPID)
+	require.NoError(err)
+
+	err = service.PublishPerson(ctx, person.ID)
+	require.ErrorIs(err, ErrCardDAVConflictPending)
+
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressURL, OriginalValue: "https://sam.example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+
+	conflicts, err := service.ListConflicts(ctx)
+	require.NoError(err)
+	require.Len(conflicts, 1)
+
+	fixture.mu.Lock()
+	fixture.rewritePut = nil
+	fixture.mu.Unlock()
+
+	require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepLocal))
+	fixture.mu.Lock()
+	body := string(fixture.body)
+	fixture.mu.Unlock()
+	assert.Contains(body, "sam@example.test", "promoted participant email must survive create-conflict keep_local")
+	assert.Contains(body, "+12025550199", "promoted participant phone must survive create-conflict keep_local")
+	assert.Contains(body, "https://sam.example.test")
+	assert.NotContains(body, "Server only residue")
+}
+
+func TestLegacyCustomFNMappingDoesNotBypassInferenceApproval(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{
+		Name: "Curated Name", Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "inferred@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
+	})
+	require.NoError(err)
+
+	// Simulate a legacy custom attribute definition bound to FN (predating #4266).
+	def, err := st.CreateAttributeDefinitionContext(ctx, store.AttributeDefinitionInput{
+		UniversalID:   "example.test/person/legacy_fn",
+		ObjectType:    store.AttributeObjectPerson,
+		Slug:          "legacy_fn",
+		Label:         "Legacy FN",
+		FieldType:     store.AttributeFieldText,
+		ValueType:     store.AttributeValueText,
+		Cardinality:   store.AttributeCardinalitySingle,
+		Ownership:     store.AttributeOwnershipUser,
+		APIMutable:    true,
+		VCardProperty: new("X-LEGACY-FN"),
+	})
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE attribute_definitions SET vcard_property = 'FN' WHERE id = ?`), def.ID)
+	require.NoError(err)
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: "legacy_fn",
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Legacy Custom FN")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+
+	preview, err := service.PreviewPublication(ctx, person.ID)
+	require.NoError(err)
+	require.True(preview.ReviewRequired)
+	require.NoError(service.PublishReviewedPerson(ctx, person.ID, preview.ApprovalToken))
+
+	// Clear curated name so FN falls back to the inferred email address.
+	p, err := st.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	_, err = st.UpdatePersonDisplayNameContext(ctx, person.ID, p.Revision, nil)
+	require.NoError(err)
+	names, err := st.ListPersonNamesContext(ctx, person.ID, true)
+	require.NoError(err)
+	for _, n := range names {
+		require.NoError(st.SupersedePersonNameContext(ctx, person.ID, n.Envelope.ID, nil))
+	}
+
+	preview, err = service.PreviewPublication(ctx, person.ID)
+	require.NoError(err)
+	assert.True(preview.ReviewRequired, "removing curated name with legacy custom FN must still require fresh inference approval")
+}

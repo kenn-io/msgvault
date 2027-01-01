@@ -260,6 +260,8 @@ func CanonicalCosmeticPhone(raw string) string {
 	return b.String()
 }
 
+const propTEL = "TEL"
+
 func sameCanonicalContact(leftVersion Version, left Property, rightVersion Version, right Property) bool {
 	if !strings.EqualFold(left.Name, right.Name) {
 		return false
@@ -282,7 +284,7 @@ func sameCanonicalContact(leftVersion Version, left Property, rightVersion Versi
 		lv, _, lerr := ContactPointValue(leftVersion, left)
 		rv, _, rerr := ContactPointValue(rightVersion, right)
 		return lerr == nil && rerr == nil && lv != "" && strings.EqualFold(lv, rv)
-	case "TEL":
+	case propTEL:
 		lv, luri, lerr := ContactPointValue(leftVersion, left)
 		rv, ruri, rerr := ContactPointValue(rightVersion, right)
 		if lerr != nil || rerr != nil {
@@ -293,8 +295,8 @@ func sameCanonicalContact(leftVersion Version, left Property, rightVersion Versi
 		if lNorm == "" || lNorm != rNorm {
 			return false
 		}
-		lParams := TelephoneParameters(luri)
-		rParams := TelephoneParameters(ruri)
+		lParams := OrderedTelephoneParameters(luri)
+		rParams := OrderedTelephoneParameters(ruri)
 		return slices.Equal(lParams, rParams)
 	default:
 		return false
