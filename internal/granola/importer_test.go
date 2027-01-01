@@ -289,8 +289,9 @@ func TestImport_TranscriptTimestampFallbacksRemainSearchable(t *testing.T) {
 		&sparseSentAt, &sparseBody, &sparseMetadata,
 	))
 	assert.Equal(firstTranscriptAt, sparseSentAt.UTC())
-	assert.Contains(sparseBody, "\nMe: No timestamp\n")
-	assert.NotContains(sparseBody, "[00:00] Me: No timestamp")
+	assert.Contains(sparseBody, "\nNo timestamp\n")
+	assert.NotContains(sparseBody, "[00:00] No timestamp")
+	assert.NotContains(sparseBody, "Me: No timestamp")
 	assert.Contains(sparseBody, "[00:00] Timed: First timestamp")
 	assert.Contains(sparseBody, "[00:30] Later: Thirty seconds later")
 	var sparseMeta meetingMetadata
@@ -1042,7 +1043,7 @@ func TestImport_PreservesArchivedTranscriptWhenGranolaReturnsNull(t *testing.T) 
 	checkPreserved := func() {
 		var msgID int64
 		var body string
-		require.NoError(st.DB().QueryRow(st.Rebind(`
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 			SELECT m.id, mb.body_text FROM messages m
 			JOIN message_bodies mb ON mb.message_id = m.id
 			WHERE m.source_message_id = ?`), id).Scan(&msgID, &body))
@@ -1059,7 +1060,7 @@ func TestImport_PreservesArchivedTranscriptWhenGranolaReturnsNull(t *testing.T) 
 		assert.Equal("Let's get started with the quarterly review.", stored.Transcript[0].Text)
 	}
 	checkPreserved()
-	assert.True(strings.Contains(strings.Join(progress, "\n"), "kept archived transcript"))
+	assert.Contains(strings.Join(progress, "\n"), "kept archived transcript")
 
 	// Full sync with transcript still null must also keep the archived transcript.
 	_, err = imp.Import(t.Context(), ImportOptions{
@@ -1069,6 +1070,52 @@ func TestImport_PreservesArchivedTranscriptWhenGranolaReturnsNull(t *testing.T) 
 	})
 	require.NoError(err)
 	checkPreserved()
+}
+
+func TestImport_CorruptArchivedRawFailsInsteadOfErasingTranscript(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	const id = "not_Ab12Cd34Ef56Gh"
+	initial := loadFixture(t, "note_full.json")
+	api := &fakeAPI{
+		notes:               map[string][]byte{id: initial},
+		respectUpdatedAfter: true,
+	}
+	imp, st := newTestImporter(t, api)
+
+	_, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com", AccountEmail: "alice@example.com"})
+	require.NoError(err)
+
+	var msgID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT id FROM messages WHERE source_message_id = ?`), id).Scan(&msgID))
+	require.NoError(st.UpsertMessageRawWithFormatContext(t.Context(), msgID, []byte(`{"transcript":"corrupt"}`), RawFormat))
+
+	var edited map[string]any
+	require.NoError(json.Unmarshal(initial, &edited))
+	edited["summary_markdown"] = "Updated summary"
+	edited["updated_at"] = "2026-06-05T10:00:00Z"
+	edited["transcript"] = nil
+	editedRaw, err := json.Marshal(edited)
+	require.NoError(err)
+	api.mu.Lock()
+	api.notes[id] = editedRaw
+	api.mu.Unlock()
+
+	sum, err := imp.Import(t.Context(), ImportOptions{
+		Identifier:   "alice@example.com",
+		AccountEmail: "alice@example.com",
+		Full:         true,
+	})
+	require.ErrorContains(err, "partial Granola sync")
+	assert.EqualValues(1, sum.Errors)
+
+	var body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT mb.body_text FROM message_bodies mb WHERE mb.message_id = ?`), msgID).Scan(&body))
+	assert.Contains(body, "Let's get started with the quarterly review.")
+	assert.NotContains(body, "Updated summary")
 }
 
 func TestImport_ConcurrentEditAndNewNoteNotSkippedByLaterGetNoteTimestamp(t *testing.T) {
@@ -1109,14 +1156,20 @@ func TestImport_ConcurrentEditAndNewNoteNotSkippedByLaterGetNoteTimestamp(t *tes
 			if raw := r.URL.Query().Get("updated_after"); raw != "" {
 				var err error
 				updatedAfter, err = time.Parse(time.RFC3339Nano, raw)
-				require.NoError(err)
+				if !assert.NoError(err) {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
 			}
 			var summaries []json.RawMessage
 			for _, id := range ordered {
 				raw := notes[id]
 				if !updatedAfter.IsZero() {
 					var ns NoteSummary
-					require.NoError(json.Unmarshal(raw, &ns))
+					if !assert.NoError(json.Unmarshal(raw, &ns)) {
+						http.Error(w, "decode failed", http.StatusInternalServerError)
+						return
+					}
 					if !ns.UpdatedAt.After(updatedAfter) {
 						continue
 					}
@@ -1124,7 +1177,10 @@ func TestImport_ConcurrentEditAndNewNoteNotSkippedByLaterGetNoteTimestamp(t *tes
 				summaries = append(summaries, raw)
 			}
 			resp, err := json.Marshal(map[string]any{"notes": summaries, "hasMore": false, "cursor": nil})
-			require.NoError(err)
+			if !assert.NoError(err) {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 			_, _ = w.Write(resp)
 			return
 		}
@@ -1153,7 +1209,7 @@ func TestImport_ConcurrentEditAndNewNoteNotSkippedByLaterGetNoteTimestamp(t *tes
 	require.NoError(err)
 
 	var pickupBody string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT mb.body_text FROM messages m
 		JOIN message_bodies mb ON mb.message_id = m.id
 		WHERE m.source_message_id = ?`), "pickup").Scan(&pickupBody))
@@ -1161,7 +1217,132 @@ func TestImport_ConcurrentEditAndNewNoteNotSkippedByLaterGetNoteTimestamp(t *tes
 	assert.NotContains(pickupBody, "Eastbridge")
 
 	var newBody string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT mb.body_text FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id
+		WHERE m.source_message_id = ?`), "created-mid-sync").Scan(&newBody))
+	assert.Contains(newBody, "Brand new note")
+}
+
+func TestImport_MultiPageConcurrentEditAndNewNoteNotSkipped(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	t1000 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t1001 := time.Date(2026, 6, 1, 10, 1, 0, 0, time.UTC)
+	t1002 := time.Date(2026, 6, 1, 10, 2, 0, 0, time.UTC)
+
+	makeNote := func(id, summary string, updatedAt time.Time) []byte {
+		var m map[string]any
+		require.NoError(json.Unmarshal(loadFixture(t, "note_no_calendar.json"), &m))
+		m["id"] = id
+		m["title"] = id
+		m["summary_text"] = summary
+		m["created_at"] = t1000.Format(time.RFC3339)
+		m["updated_at"] = updatedAt.Format(time.RFC3339)
+		b, err := json.Marshal(m)
+		require.NoError(err)
+		return b
+	}
+
+	var mu sync.Mutex
+	notes := map[string][]byte{
+		"pickup": makeNote("pickup", "Eastbridge", t1000),
+		"second": makeNote("second", "Initial second", t1000),
+	}
+	ordered := []string{"pickup", "second"}
+	mutated := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/notes" {
+			cursor := r.URL.Query().Get("cursor")
+			if updatedAfterRaw := r.URL.Query().Get("updated_after"); updatedAfterRaw != "" {
+				updatedAfter, err := time.Parse(time.RFC3339Nano, updatedAfterRaw)
+				if !assert.NoError(err) {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				var summaries []json.RawMessage
+				for _, id := range ordered {
+					raw := notes[id]
+					var ns NoteSummary
+					if !assert.NoError(json.Unmarshal(raw, &ns)) {
+						http.Error(w, "decode failed", http.StatusInternalServerError)
+						return
+					}
+					if ns.UpdatedAt.After(updatedAfter) {
+						summaries = append(summaries, raw)
+					}
+				}
+				resp, err := json.Marshal(map[string]any{"notes": summaries, "hasMore": false, "cursor": nil})
+				if !assert.NoError(err) {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				_, _ = w.Write(resp)
+				return
+			}
+			if cursor == "" {
+				resp, err := json.Marshal(map[string]any{
+					"notes":   []json.RawMessage{notes["pickup"]},
+					"hasMore": true,
+					"cursor":  "p2",
+				})
+				if !assert.NoError(err) {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				_, _ = w.Write(resp)
+				return
+			}
+			if !mutated {
+				mutated = true
+				notes["pickup"] = makeNote("pickup", "Westbridge", t1001)
+				notes["created-mid-sync"] = makeNote("created-mid-sync", "Brand new note", t1001)
+				ordered = append(ordered, "created-mid-sync")
+				notes["second"] = makeNote("second", "Updated second", t1002)
+			}
+			resp, err := json.Marshal(map[string]any{
+				"notes":   []json.RawMessage{notes["second"]},
+				"hasMore": false,
+				"cursor":  nil,
+			})
+			if !assert.NoError(err) {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(resp)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/v1/notes/")
+		_, _ = w.Write(notes[id])
+	}))
+	t.Cleanup(srv.Close)
+
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, "grn_testkey"))
+
+	_, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com", AccountEmail: "alice@example.com"})
+	require.NoError(err)
+
+	secondRun, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com", AccountEmail: "alice@example.com"})
+	require.NoError(err)
+	assert.EqualValues(1, secondRun.NotesAdded)
+	assert.EqualValues(1, secondRun.NotesUpdated)
+
+	var pickupBody string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT mb.body_text FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id
+		WHERE m.source_message_id = ?`), "pickup").Scan(&pickupBody))
+	assert.Contains(pickupBody, "Westbridge")
+	assert.NotContains(pickupBody, "Eastbridge")
+
+	var newBody string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT mb.body_text FROM messages m
 		JOIN message_bodies mb ON mb.message_id = m.id
 		WHERE m.source_message_id = ?`), "created-mid-sync").Scan(&newBody))
@@ -1176,7 +1357,10 @@ func TestImport_PhoneRecordingSpeakerAttributionAndLargeTranscript(t *testing.T)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.RequestURI() {
 		case "/v1/notes?page_size=30":
-			_, _ = w.Write([]byte(`{"notes":[{"id":"phone-note","title":"Phone Sync","owner":{"name":"Alice","email":"alice@example.com"},"created_at":"2026-06-03T10:00:00Z","updated_at":"2026-06-03T10:30:00Z"}],"hasMore":false,"cursor":null}`))
+			_, _ = w.Write([]byte(`{"notes":[
+				{"id":"phone-note","title":"Phone Sync","owner":{"name":"Alice","email":"alice@example.com"},"created_at":"2026-06-03T10:00:00Z","updated_at":"2026-06-03T10:30:00Z"},
+				{"id":"phone-unattributed","title":"Room Recording","owner":{"name":"Alice","email":"alice@example.com"},"created_at":"2026-06-03T11:00:00Z","updated_at":"2026-06-03T11:30:00Z"}
+			],"hasMore":false,"cursor":null}`))
 		case "/v1/notes/phone-note?include=transcript":
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			_, _ = w.Write([]byte(`{"error":{"code":"TRANSCRIPT_TOO_LARGE"}}`))
@@ -1191,6 +1375,11 @@ func TestImport_PhoneRecordingSpeakerAttributionAndLargeTranscript(t *testing.T)
 			_, _ = w.Write([]byte(`{"transcript":[
 				{"speaker":{"source":"microphone"},"text":"Unclear who spoke here."}
 			],"hasMore":false,"cursor":null}`))
+		case "/v1/notes/phone-unattributed?include=transcript":
+			_, _ = w.Write([]byte(`{"id":"phone-unattributed","title":"Room Recording","owner":{"name":"Alice","email":"alice@example.com"},"created_at":"2026-06-03T11:00:00Z","updated_at":"2026-06-03T11:30:00Z","summary_text":"Room chat","transcript":[
+				{"speaker":{"source":"microphone","diarization_label":"Speaker 1"},"text":"First speaker.","start_time":"2026-06-03T11:00:00Z"},
+				{"speaker":{"source":"microphone"},"text":"Unlabeled speaker.","start_time":"2026-06-03T11:00:10Z"}
+			]}`))
 		default:
 			t.Errorf("unexpected request: %s", r.URL.RequestURI())
 			w.WriteHeader(http.StatusNotFound)
@@ -1202,10 +1391,10 @@ func TestImport_PhoneRecordingSpeakerAttributionAndLargeTranscript(t *testing.T)
 	imp := NewImporter(st, NewClient(srv.URL, "grn_testkey"))
 	sum, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com", AccountEmail: "alice@example.com"})
 	require.NoError(err)
-	assert.EqualValues(1, sum.NotesAdded)
+	assert.EqualValues(2, sum.NotesAdded)
 
 	var body string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT mb.body_text FROM messages m
 		JOIN message_bodies mb ON mb.message_id = m.id
 		WHERE m.source_message_id = ?`), "phone-note").Scan(&body))
@@ -1215,4 +1404,13 @@ func TestImport_PhoneRecordingSpeakerAttributionAndLargeTranscript(t *testing.T)
 	assert.NotContains(body, "Me: Can we move Tuesday?")
 	assert.NotContains(body, "Me: Unclear who spoke here.")
 	assert.NotContains(body, "[00:00] Unclear who spoke here.")
+
+	var roomBody string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT mb.body_text FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id
+		WHERE m.source_message_id = ?`), "phone-unattributed").Scan(&roomBody))
+	assert.Contains(roomBody, "[00:00] Speaker 1: First speaker.")
+	assert.Contains(roomBody, "[00:10] Unlabeled speaker.")
+	assert.NotContains(roomBody, "Me: Unlabeled speaker.")
 }

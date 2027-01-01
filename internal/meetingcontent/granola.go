@@ -76,7 +76,8 @@ func decodeGranolaTranscript(fields map[string]jsontext.Value) ([]Segment, Trans
 		end   *time.Time
 	}
 	decoded := make([]decodedItem, 0, len(items))
-	attributed := false
+	hasAttribution := false
+	hasSpeakerSource := false
 	for _, item := range items {
 		var wire struct {
 			Speaker jsontext.Value `json:"speaker"`
@@ -98,13 +99,16 @@ func decodeGranolaTranscript(fields map[string]jsontext.Value) ([]Segment, Trans
 				return nil, Transcript{State: StateUnavailable, Reason: reasonInvalidSection}
 			}
 			if _, ok := speakerFields["attribution"]; ok {
-				attributed = true
+				hasAttribution = true
 			}
 			if json.Unmarshal(wire.Speaker, &entry.speaker) != nil {
 				return nil, Transcript{State: StateUnavailable, Reason: reasonInvalidSection}
 			}
 			if strings.TrimSpace(entry.speaker.Attribution) != "" {
-				attributed = true
+				hasAttribution = true
+			}
+			if entry.speaker.Source == "speaker" {
+				hasSpeakerSource = true
 			}
 		}
 		if strings.TrimSpace(text) == "" {
@@ -127,10 +131,11 @@ func decodeGranolaTranscript(fields map[string]jsontext.Value) ([]Segment, Trans
 		}
 		decoded = append(decoded, entry)
 	}
+	micIsLocal := hasSpeakerSource && !hasAttribution
 	segments := make([]Segment, 0, len(decoded))
 	for _, entry := range decoded {
 		segments = append(segments, Segment{
-			Speaker:   granolaSpeaker(entry.speaker.Name, entry.speaker.DiarizationLabel, entry.speaker.Attribution, entry.speaker.Source, attributed),
+			Speaker:   granolaSpeaker(entry.speaker.Name, entry.speaker.DiarizationLabel, entry.speaker.Attribution, entry.speaker.Source, micIsLocal),
 			Text:      entry.text,
 			StartedAt: entry.start,
 			EndedAt:   entry.end,
@@ -142,7 +147,7 @@ func decodeGranolaTranscript(fields map[string]jsontext.Value) ([]Segment, Trans
 	return segments, Transcript{State: StateAvailable, Segments: segments}
 }
 
-func granolaSpeaker(name, diarization, attribution, source string, attributed bool) string {
+func granolaSpeaker(name, diarization, attribution, source string, micIsLocal bool) string {
 	if value := strings.TrimSpace(name); value != "" {
 		return value
 	}
@@ -158,10 +163,7 @@ func granolaSpeaker(name, diarization, attribution, source string, attributed bo
 	if source == "speaker" {
 		return "Them"
 	}
-	if source == "microphone" {
-		if attributed {
-			return ""
-		}
+	if source == "microphone" && micIsLocal {
 		return "Me"
 	}
 	return ""

@@ -144,7 +144,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	// maxUpdated tracks the new watermark. It only advances past notes that
 	// were actually ingested, and the cursor is only persisted when the run
 	// had zero fetch errors — a failed note would otherwise be skipped
-	// forever. IDs at the exact boundary avoid rewriting unchanged overlap.
+	// forever. Because GET /v1/notes provides no snapshot across pages, a
+	// multi-page traversal caps the watermark at the maximum updated_at
+	// observed on page 1 (which precedes any subsequent page reads or edits)
+	// so concurrent edits and newly created notes are not skipped.
 	maxUpdated := cursorUpdatedAt
 	previousBoundaryIDs := make(map[string]struct{}, len(state.UpdatedAfterIDs))
 	cursorBoundaryIDs := make(map[string]struct{}, len(state.UpdatedAfterIDs))
@@ -154,8 +157,21 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		cursorBoundaryIDs[id] = struct{}{}
 		maxBoundaryIDs[id] = struct{}{}
 	}
+	var watermarkCap time.Time
+	hasWatermarkCap := false
 
-	err = imp.forEachNote(ctx, src.ID, params, opts, sum, func(n NoteSummary) bool {
+	err = imp.forEachNote(ctx, src.ID, params, opts, sum, func(page *ListNotesOutput) {
+		if !page.HasMore {
+			return
+		}
+		hasWatermarkCap = true
+		watermarkCap = cursorUpdatedAt
+		for _, ns := range page.Notes {
+			if ns.UpdatedAt.After(watermarkCap) {
+				watermarkCap = ns.UpdatedAt
+			}
+		}
+	}, func(n NoteSummary) bool {
 		if opts.Full || cursorUpdatedAt.IsZero() || !n.UpdatedAt.Equal(cursorUpdatedAt) {
 			return false
 		}
@@ -163,11 +179,17 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		return covered
 	}, func(ns NoteSummary, n *Note) {
 		listedAt := ns.UpdatedAt
-		if listedAt.IsZero() {
+		if listedAt.IsZero() && !hasWatermarkCap {
 			listedAt = n.UpdatedAt
 		}
 		if !cursorUpdatedAt.IsZero() && listedAt.Equal(cursorUpdatedAt) {
 			cursorBoundaryIDs[n.ID] = struct{}{}
+		}
+		if listedAt.IsZero() {
+			return
+		}
+		if hasWatermarkCap && (watermarkCap.IsZero() || listedAt.After(watermarkCap)) {
+			return
 		}
 		if listedAt.After(maxUpdated) {
 			maxUpdated = listedAt
@@ -239,6 +261,7 @@ func (imp *Importer) forEachNote(
 	params ListNotesParams,
 	opts ImportOptions,
 	sum *ImportSummary,
+	onFirstPage func(*ListNotesOutput),
 	alreadyCovered func(NoteSummary) bool,
 	onIngested func(NoteSummary, *Note),
 ) error {
@@ -248,10 +271,17 @@ func (imp *Importer) forEachNote(
 	}
 	archiver := meetingarchive.New(imp.store)
 	seenCursors := make(map[string]struct{})
+	firstPage := true
 	for {
 		page, err := imp.client.ListNotes(ctx, params)
 		if err != nil {
 			return fmt.Errorf("list notes: %w", err)
+		}
+		if firstPage {
+			firstPage = false
+			if onFirstPage != nil {
+				onFirstPage(page)
+			}
 		}
 		for _, ns := range page.Notes {
 			if err := ctx.Err(); err != nil {
@@ -398,14 +428,17 @@ func (imp *Importer) preserveArchivedTranscript(
 	}
 	var priorFields map[string]jsontext.Value
 	if err := json.Unmarshal(priorRaw, &priorFields); err != nil {
-		return nil
+		return fmt.Errorf("decode existing Granola raw note: %w", err)
 	}
 	priorTranscriptRaw, ok := priorFields["transcript"]
 	if !ok || len(priorTranscriptRaw) == 0 || strings.TrimSpace(string(priorTranscriptRaw)) == "null" {
 		return nil
 	}
 	var priorSegments []TranscriptSegment
-	if err := json.Unmarshal(priorTranscriptRaw, &priorSegments); err != nil || len(priorSegments) == 0 {
+	if err := json.Unmarshal(priorTranscriptRaw, &priorSegments); err != nil {
+		return fmt.Errorf("decode existing Granola transcript: %w", err)
+	}
+	if len(priorSegments) == 0 {
 		return nil
 	}
 	n.Transcript = priorSegments

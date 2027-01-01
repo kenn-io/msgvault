@@ -70,6 +70,30 @@ func TestDecodeGranolaEvidence(t *testing.T) {
 	assertions.Equal("Them", phone.Transcript.Segments[0].Speaker)
 	assertions.Equal("Me", phone.Transcript.Segments[1].Speaker)
 	assertions.Empty(phone.Transcript.Segments[2].Speaker)
+
+	unattributedPhone := Decode("granola_json", []byte(`{
+		"summary_text":"Room recording",
+		"transcript":[
+			{"speaker":{"source":"microphone","diarization_label":"Speaker 1"},"text":"First speaker"},
+			{"speaker":{"source":"microphone"},"text":"Unknown speaker"}
+		]
+	}`), nil)
+	requirements.Equal(StateAvailable, unattributedPhone.Transcript.State)
+	requirements.Len(unattributedPhone.Transcript.Segments, 2)
+	assertions.Equal("Speaker 1", unattributedPhone.Transcript.Segments[0].Speaker)
+	assertions.Empty(unattributedPhone.Transcript.Segments[1].Speaker)
+
+	desktop := Decode("granola_json", []byte(`{
+		"summary_text":"Desktop call",
+		"transcript":[
+			{"speaker":{"source":"microphone"},"text":"Local voice"},
+			{"speaker":{"source":"speaker"},"text":"Remote voice"}
+		]
+	}`), nil)
+	requirements.Equal(StateAvailable, desktop.Transcript.State)
+	requirements.Len(desktop.Transcript.Segments, 2)
+	assertions.Equal("Me", desktop.Transcript.Segments[0].Speaker)
+	assertions.Equal("Them", desktop.Transcript.Segments[1].Speaker)
 }
 
 func TestDecodeCirclebackEvidence(t *testing.T) {

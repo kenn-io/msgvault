@@ -45,9 +45,9 @@ func buildBody(n *Note, loc *time.Location) string {
 	if len(n.Transcript) > 0 {
 		b.WriteString("\nTranscript:\n")
 		base := transcriptStartTime(n)
-		attributed := transcriptUsesAttribution(n.Transcript)
+		micIsLocal := transcriptMicrophoneIsLocal(n.Transcript)
 		for _, seg := range n.Transcript {
-			speaker := speakerLabel(seg.Speaker, attributed)
+			speaker := speakerLabel(seg.Speaker, micIsLocal)
 			writeLine(formatTranscriptLine(seg, base, speaker))
 		}
 	}
@@ -125,10 +125,7 @@ func formatTranscriptLine(seg TranscriptSegment, base time.Time, speaker string)
 	if seg.StartTime.IsZero() {
 		return text
 	}
-	offset := seg.StartTime.Sub(base)
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(seg.StartTime.Sub(base), 0)
 	total := int(offset.Seconds())
 	h, m, s := total/3600, (total%3600)/60, total%60
 	stamp := fmt.Sprintf("[%02d:%02d]", m, s)
@@ -138,22 +135,29 @@ func formatTranscriptLine(seg TranscriptSegment, base time.Time, speaker string)
 	return stamp + " " + text
 }
 
-func transcriptUsesAttribution(segments []TranscriptSegment) bool {
+// transcriptMicrophoneIsLocal reports whether source="microphone" unambiguously
+// identifies the local user. Dual-channel desktop recordings separate local
+// microphone audio from remote "speaker" audio and omit per-segment
+// attribution; single-microphone phone/watch/in-person recordings capture all
+// voices on "microphone", so unattributed segments stay unlabeled.
+func transcriptMicrophoneIsLocal(segments []TranscriptSegment) bool {
+	hasSpeakerSource := false
 	for _, seg := range segments {
 		if strings.TrimSpace(seg.Speaker.Attribution) != "" || seg.Speaker.hasAttributionKey {
-			return true
+			return false
+		}
+		if seg.Speaker.Source == "speaker" {
+			hasSpeakerSource = true
 		}
 	}
-	return false
+	return hasSpeakerSource
 }
 
 // speakerLabel resolves a display label for a transcript segment: the
 // identified name, then the anonymous diarization bucket, then Granola's
-// speaker attribution ("me"/"them"), then the desktop audio-source fallback.
-// When attribution metadata is present (phone/watch recordings where every
-// segment uses source="microphone"), segments without attribution omit the
-// speaker name instead of labeling them "Me".
-func speakerLabel(sp Speaker, attributed bool) string {
+// speaker attribution ("me"/"them"), then the dual-channel desktop audio-source
+// fallback.
+func speakerLabel(sp Speaker, micIsLocal bool) string {
 	if name := strings.TrimSpace(sp.Name); name != "" {
 		return name
 	}
@@ -169,10 +173,7 @@ func speakerLabel(sp Speaker, attributed bool) string {
 	if sp.Source == "speaker" {
 		return "Them"
 	}
-	if sp.Source == "microphone" {
-		if attributed {
-			return ""
-		}
+	if sp.Source == "microphone" && micIsLocal {
 		return "Me"
 	}
 	return ""

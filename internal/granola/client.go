@@ -224,14 +224,20 @@ func (c *Client) getTranscriptPages(ctx context.Context, noteID, escapedID strin
 			return nil, nil, err
 		}
 		var page struct {
-			Transcript []jsontext.Value `json:"transcript"`
-			HasMore    bool             `json:"hasMore"`
-			Cursor     string           `json:"cursor"`
+			Transcript *[]jsontext.Value `json:"transcript"`
+			HasMore    *bool             `json:"hasMore"`
+			Cursor     string            `json:"cursor"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return nil, nil, fmt.Errorf("granola get transcript %s: decode: %w", noteID, err)
 		}
-		for _, item := range page.Transcript {
+		if page.Transcript == nil {
+			return nil, nil, fmt.Errorf("granola get transcript %s: response missing transcript array", noteID)
+		}
+		if page.HasMore == nil {
+			return nil, nil, fmt.Errorf("granola get transcript %s: response missing hasMore flag", noteID)
+		}
+		for _, item := range *page.Transcript {
 			var seg TranscriptSegment
 			if err := json.Unmarshal(item, &seg); err != nil {
 				return nil, nil, fmt.Errorf("granola get transcript %s: decode segment: %w", noteID, err)
@@ -239,7 +245,7 @@ func (c *Client) getTranscriptPages(ctx context.Context, noteID, escapedID strin
 			segments = append(segments, seg)
 			rawSegments = append(rawSegments, item)
 		}
-		if !page.HasMore {
+		if !*page.HasMore {
 			return segments, rawSegments, nil
 		}
 		if page.Cursor == "" {

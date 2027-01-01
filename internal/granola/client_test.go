@@ -244,3 +244,40 @@ func TestGetNote_PagesLargeTranscript(t *testing.T) {
 	require.Len(rawDecoded.Transcript, 2)
 	assert.Equal("Part two.", rawDecoded.Transcript[1].Text)
 }
+
+func TestGetNote_RejectsMalformedTranscriptPage(t *testing.T) {
+	tests := []struct {
+		name    string
+		page2   string
+		wantErr string
+	}{
+		{name: "empty object", page2: `{}`, wantErr: "missing transcript array"},
+		{name: "null transcript", page2: `{"transcript":null,"hasMore":false}`, wantErr: "missing transcript array"},
+		{name: "missing hasMore", page2: `{"transcript":[]}`, wantErr: "missing hasMore flag"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.RequestURI() {
+				case "/v1/notes/not_bad?include=transcript":
+					w.WriteHeader(http.StatusRequestEntityTooLarge)
+					_, _ = fmt.Fprint(w, `{"error":{"code":"TRANSCRIPT_TOO_LARGE"}}`)
+				case "/v1/notes/not_bad":
+					_, _ = fmt.Fprint(w, `{"id":"not_bad","title":"Long Review","owner":{"email":"alice@example.com"},"created_at":"2026-06-01T15:00:00Z","updated_at":"2026-06-01T16:00:00Z","transcript":null}`)
+				case "/v1/notes/not_bad/transcript":
+					_, _ = fmt.Fprint(w, `{"transcript":[{"speaker":{"source":"microphone","attribution":"me"},"text":"Part one."}],"hasMore":true,"cursor":"p2"}`)
+				case "/v1/notes/not_bad/transcript?cursor=p2":
+					_, _ = fmt.Fprint(w, tt.page2)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			_, err := NewClient(srv.URL, "grn_testkey").GetNote(t.Context(), "not_bad")
+			require.ErrorContains(err, tt.wantErr)
+		})
+	}
+}
