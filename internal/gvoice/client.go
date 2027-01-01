@@ -317,8 +317,10 @@ func (c *Client) importTextEntry(
 	// For direct chats, resolve the other party (the non-Me participant).
 	// For outbound messages msg.SenderPhone is the owner's number, so
 	// senderID == ownerID and cannot be used as the "to" recipient.
-	contactID := senderID
-	if entry.FileType == fileTypeText && msg.IsMe {
+	var contactID int64
+	if !msg.IsMe {
+		contactID = senderID
+	} else if entry.FileType == fileTypeText {
 		if entry.PeerPhone != "" {
 			contactID, err = c.resolveParticipant(
 				ctx, s, sourceID, entry.PeerPhone, entry.PeerName, entry.PeerName != "",
@@ -335,6 +337,8 @@ func (c *Client) importTextEntry(
 		if contactID == 0 {
 			summary.SentWithoutRecipient++
 		}
+	} else if entry.FileType == fileTypeGroup && len(groupParticipants) == 0 {
+		summary.SentWithoutRecipient++
 	}
 
 	// Ensure conversation participant
@@ -397,7 +401,7 @@ func (c *Client) importTextEntry(
 		IsFromMe:                isFromMe,
 		HasAttachments:          hasAttachments,
 		SizeEstimate:            int64(len(msg.Body)),
-		PreserveAttachmentStats: hasAttachments && c.attachmentsDir != "",
+		PreserveAttachmentStats: true,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
@@ -455,7 +459,7 @@ func (c *Client) importTextEntry(
 	return 1, nil
 }
 
-func textMessageID(sender string, msg textMessage) string {
+func legacyTextMessageID(sender string, msg textMessage) string {
 	timestamp := msg.Timestamp.Format(time.RFC3339Nano)
 	if len(msg.idBody) >= legacyIDBodyBytes {
 		return computeMessageID(sender, timestamp, msg.Body, "full-body")
@@ -463,9 +467,41 @@ func textMessageID(sender string, msg textMessage) string {
 	return computeMessageID(sender, timestamp, msg.idBody)
 }
 
+func textMessageID(sender, threadID string, msg textMessage) string {
+	if len(msg.Attachments) == 0 {
+		return legacyTextMessageID(sender, msg)
+	}
+	timestamp := msg.Timestamp.Format(time.RFC3339Nano)
+	parts := make([]string, 0, 5+len(msg.Attachments))
+	parts = append(parts, sender, timestamp, msg.Body, "mms", threadID)
+	for _, att := range msg.Attachments {
+		parts = append(parts, att.HrefInHTML)
+	}
+	return computeMessageID(parts...)
+}
+
 type archivedSender struct {
 	at    time.Time
 	phone string
+}
+
+type archivedMMS struct {
+	at     time.Time
+	phone  string
+	body   string
+	idBody string
+	hrefs  string
+}
+
+func mmsHrefKey(atts []attachmentRef) string {
+	if len(atts) == 0 {
+		return ""
+	}
+	parts := make([]string, len(atts))
+	for i, att := range atts {
+		parts[i] = att.HrefInHTML
+	}
+	return strings.Join(parts, "\x00")
 }
 
 // Each archived text contains the entire page. Keep only sender evidence.
@@ -488,6 +524,29 @@ func (pages archivedPages) senders(raw []byte) (map[archivedSender]bool, error) 
 	return senders, nil
 }
 
+func archivedRawMatchesMMS(raw []byte, msg textMessage) (bool, error) {
+	messages, _, _, err := parseTextHTML(bytes.NewReader(raw))
+	if err != nil {
+		return false, err
+	}
+	want := archivedMMS{
+		at:     msg.Timestamp.UTC(),
+		phone:  msg.SenderPhone,
+		body:   msg.Body,
+		idBody: msg.idBody,
+		hrefs:  mmsHrefKey(msg.Attachments),
+	}
+	for _, candidate := range messages {
+		if candidate.Timestamp.UTC().Equal(want.at) &&
+			candidate.SenderPhone == want.phone &&
+			(candidate.Body == want.body || candidate.idBody == want.idBody) &&
+			mmsHrefKey(candidate.Attachments) == want.hrefs {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Move a matching earlier row to the full ID before updating its body.
 // Otherwise a formatting change can prevent the next replay from matching it.
 // If the earlier import stopped before writing the body, compare snippet and size.
@@ -501,10 +560,14 @@ func (pages archivedPages) rekeyEarlierText(
 	ids := []string{id}
 	sender := msg.SenderPhone
 	isShortCode := shortCode.MatchString(sender)
+	hasAttachments := len(msg.Attachments) > 0
+	if hasAttachments {
+		ids = append(ids, legacyTextMessageID(sender, msg))
+	}
 	if isShortCode {
 		// Earlier imports dropped short codes before hashing the sender.
 		sender = ""
-		ids = append(ids, textMessageID(sender, msg))
+		ids = append(ids, legacyTextMessageID(sender, msg))
 	}
 	if len(msg.idBody) >= legacyIDBodyBytes {
 		ids = append(ids, computeMessageID(sender, msg.Timestamp.Format(time.RFC3339Nano), msg.idBody[:legacyIDBodyBytes]))
@@ -523,6 +586,15 @@ func (pages archivedPages) rekeyEarlierText(
 		earlier, ok := stored[legacyID]
 		if !ok {
 			continue
+		}
+		if hasAttachments && len(earlier.Raw) != 0 {
+			matched, err := archivedRawMatchesMMS(earlier.Raw, msg)
+			if err != nil {
+				return fmt.Errorf("parse earlier MMS import: %w", err)
+			}
+			if !matched {
+				continue
+			}
 		}
 		if isShortCode && len(earlier.Raw) != 0 {
 			// The archive stores the whole conversation page for each text.
@@ -547,6 +619,55 @@ func (pages archivedPages) rekeyEarlierText(
 		}
 	}
 	return nil
+}
+
+// rekeyEarlierCall reconciles a previously misclassified call record (for
+// example a voicemail or recorded call earlier archived as "placed") onto its
+// corrected source_message_id instead of inserting a duplicate row.
+func rekeyEarlierCall(
+	ctx context.Context,
+	s *store.Store,
+	sourceID int64,
+	id string,
+	callType fileType,
+	record *callRecord,
+) (bool, error) {
+	ts := record.Timestamp.Format(time.RFC3339Nano)
+	ids := []string{id}
+	for _, other := range []fileType{fileTypeReceived, fileTypePlaced, fileTypeMissed, fileTypeVoicemail, fileTypeRecorded} {
+		if other == callType {
+			continue
+		}
+		ids = append(ids, computeMessageID(other.String(), record.Phone, ts))
+	}
+	stored, err := s.StoredMessagesContext(ctx, sourceID, "gvoice_html", ids)
+	if err != nil {
+		return false, fmt.Errorf("find earlier call import: %w", err)
+	}
+	if _, taken := stored[id]; taken {
+		return false, nil
+	}
+	for _, legacyID := range ids[1:] {
+		earlier, ok := stored[legacyID]
+		if !ok {
+			continue
+		}
+		if len(earlier.Raw) != 0 {
+			earlierRec, err := parseCallHTML(bytes.NewReader(earlier.Raw))
+			if err != nil {
+				continue
+			}
+			if earlierRec.Phone != record.Phone ||
+				!earlierRec.Timestamp.Equal(record.Timestamp) ||
+				earlierRec.Duration != record.Duration ||
+				earlierRec.AudioSrc != record.AudioSrc {
+				continue
+			}
+		}
+		rekeyed, err := s.RekeyMessageSourceID(ctx, earlier.ID, legacyID, id)
+		return rekeyed, err
+	}
+	return false, nil
 }
 
 func (c *Client) importCallEntry(
@@ -657,6 +778,11 @@ func (c *Client) importCallEntry(
 		}
 	}
 
+	rekeyedCall, err := rekeyEarlierCall(ctx, s, sourceID, entry.ID, callType, record)
+	if err != nil {
+		return err
+	}
+
 	bodyStr := body.String()
 	msgID, err := s.UpsertMessageContext(ctx, &store.Message{
 		SourceID:                sourceID,
@@ -714,10 +840,20 @@ func (c *Client) importCallEntry(
 		c.logger.Warn("failed to index message for search", "message_id", msgID, "error", err)
 	}
 
-	// Link labels
-	for _, labelName := range entry.Labels {
-		if lid, ok := labelIDs[labelName]; ok {
-			_ = s.LinkMessageLabel(ctx, msgID, lid)
+	// Link labels (replacing stale call-type labels if a misclassified call was rekeyed).
+	if rekeyedCall {
+		var callLabelIDs []int64
+		for _, labelName := range entry.Labels {
+			if lid, ok := labelIDs[labelName]; ok {
+				callLabelIDs = append(callLabelIDs, lid)
+			}
+		}
+		_ = s.ReplaceMessageLabels(msgID, callLabelIDs)
+	} else {
+		for _, labelName := range entry.Labels {
+			if lid, ok := labelIDs[labelName]; ok {
+				_ = s.LinkMessageLabel(ctx, msgID, lid)
+			}
 		}
 	}
 
@@ -920,10 +1056,8 @@ func (c *Client) resolveLocalMediaPath(callsDir, href string) (fullPath, display
 		if p, ok := c.callsDirFiles[name]; ok {
 			return p, filepath.Base(p)
 		}
-		if filepath.Ext(name) == "" {
-			if matches := c.callsDirStems[name]; len(matches) == 1 {
-				return matches[0], filepath.Base(matches[0])
-			}
+		if matches := c.callsDirStems[name]; len(matches) == 1 {
+			return matches[0], filepath.Base(matches[0])
 		}
 		candidatePath := filepath.Join(callsDir, name)
 		if info, err := os.Stat(candidatePath); err == nil && !info.IsDir() {
@@ -1062,11 +1196,19 @@ func (c *Client) collectRecipientIDs(
 	return nil
 }
 
+func (c *Client) isOwnerPhone(phone string) bool {
+	if phone == "" {
+		return false
+	}
+	return (c.owner.GoogleVoice != "" && phone == c.owner.GoogleVoice) ||
+		(c.owner.Cell != "" && phone == c.owner.Cell)
+}
+
 func (c *Client) isOwnerSender(msg textMessage) bool {
 	if msg.IsMe {
 		return true
 	}
-	return msg.SenderPhone != "" && c.owner.GoogleVoice != "" && msg.SenderPhone == c.owner.GoogleVoice
+	return c.isOwnerPhone(msg.SenderPhone)
 }
 
 // resolveContactID finds the non-Me participant in a direct chat's message
@@ -1258,7 +1400,7 @@ func (c *Client) buildIndex() error {
 	)
 	recordNamePhone := func(name, phone string) {
 		key := strings.ToLower(strings.TrimSpace(name))
-		if key == "" || key == "me" || phone == "" || phone == c.owner.GoogleVoice {
+		if key == "" || key == "me" || phone == "" || c.isOwnerPhone(phone) {
 			return
 		}
 		if nameToPhones[key] == nil {
@@ -1272,7 +1414,7 @@ func (c *Client) buildIndex() error {
 			continue
 		}
 		fileName := entry.Name()
-		if !strings.HasSuffix(fileName, ".html") || strings.EqualFold(fileName, "Bills.html") {
+		if !strings.EqualFold(filepath.Ext(fileName), ".html") || strings.EqualFold(fileName, "Bills.html") {
 			continue
 		}
 		filePath := filepath.Join(callsDir, fileName)
@@ -1285,14 +1427,13 @@ func (c *Client) buildIndex() error {
 				skippedFiles = append(skippedFiles, fileName)
 				continue
 			}
-			contactHint, ft, err = classifyHTMLContent(fileName, f)
+			contactHint, ft, explicit, err = classifyHTMLContent(fileName, f)
 			_ = f.Close()
 			if err != nil {
 				c.logger.Warn("skipping unrecognized HTML file", "file", fileName, "error", err)
 				skippedFiles = append(skippedFiles, fileName)
 				continue
 			}
-			explicit = false
 		}
 
 		switch ft {
@@ -1316,6 +1457,11 @@ func (c *Client) buildIndex() error {
 					"file", fileName,
 					"timestamp", raw,
 				)
+			}
+			if len(messages) == 0 {
+				c.logger.Warn("skipping text file with no readable messages", "file", fileName)
+				skippedFiles = append(skippedFiles, fileName)
+				continue
 			}
 			for i := range messages {
 				if c.isOwnerSender(messages[i]) {
@@ -1424,7 +1570,7 @@ func (c *Client) resolveDirectPeer(pf parsedTextFile, nameToPhones map[string]ma
 		return "", ""
 	}
 	addr := textimport.NormalizeAddress(hint)
-	if (addr.Kind == textimport.AddressPhone || shortCode.MatchString(addr.Value)) && addr.Value != c.owner.GoogleVoice {
+	if (addr.Kind == textimport.AddressPhone || shortCode.MatchString(addr.Value)) && !c.isOwnerPhone(addr.Value) {
 		return addr.Value, ""
 	}
 	if phones := nameToPhones[strings.ToLower(hint)]; len(phones) == 1 {
@@ -1443,8 +1589,6 @@ func (c *Client) buildTextEntries(pf parsedTextFile, nameToPhones map[string]map
 	label := labelForFileType(pf.fileType)
 	result := make([]indexEntry, 0, len(pf.messages))
 	for i, msg := range pf.messages {
-		id := textMessageID(msg.SenderPhone, msg)
-
 		var threadID string
 		if pf.fileType == fileTypeGroup {
 			threadID = computeThreadID(fileTypeGroup, "", pf.groupParticipants)
@@ -1453,7 +1597,7 @@ func (c *Client) buildTextEntries(pf parsedTextFile, nameToPhones map[string]map
 			if msg.IsMe {
 				otherPhone = peerPhone
 			}
-			if otherPhone != "" && otherPhone != c.owner.GoogleVoice {
+			if otherPhone != "" && !c.isOwnerPhone(otherPhone) {
 				threadID = computeThreadID(fileTypeText, otherPhone, nil)
 			} else if peerPhone != "" {
 				threadID = computeThreadID(fileTypeText, peerPhone, nil)
@@ -1463,6 +1607,7 @@ func (c *Client) buildTextEntries(pf parsedTextFile, nameToPhones map[string]map
 				threadID = "unresolved:" + computeMessageID(filepath.Base(pf.filePath))
 			}
 		}
+		id := textMessageID(msg.SenderPhone, threadID, msg)
 
 		result = append(result, indexEntry{
 			ID:           id,

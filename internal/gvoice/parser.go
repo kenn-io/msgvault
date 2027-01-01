@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -26,21 +27,21 @@ var shortCode = regexp.MustCompile(`^[0-9]{5,6}$`)
 // may appear before ".html" when Google Takeout disambiguates colliding names.
 var (
 	// "{Name} - Text - {Timestamp}.html".
-	reText = regexp.MustCompile(`^(.+) - Text - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?\.html$`)
+	reText = regexp.MustCompile(`^(.+) - Text - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?(?i:\.html)$`)
 	// "{Name} - Received - {Timestamp}.html".
-	reReceived = regexp.MustCompile(`^(.+) - Received - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?\.html$`)
+	reReceived = regexp.MustCompile(`^(.+) - Received - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?(?i:\.html)$`)
 	// "{Name} - Placed - {Timestamp}.html".
-	rePlaced = regexp.MustCompile(`^(.+) - Placed - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?\.html$`)
+	rePlaced = regexp.MustCompile(`^(.+) - Placed - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?(?i:\.html)$`)
 	// "{Name} - Missed - {Timestamp}.html".
-	reMissed = regexp.MustCompile(`^(.+) - Missed - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?\.html$`)
+	reMissed = regexp.MustCompile(`^(.+) - Missed - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?(?i:\.html)$`)
 	// "{Name} - Voicemail - {Timestamp}.html".
-	reVoicemail = regexp.MustCompile(`^(.+) - Voicemail - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?\.html$`)
+	reVoicemail = regexp.MustCompile(`^(.+) - Voicemail - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?(?i:\.html)$`)
 	// "{Name} - Recorded - {Timestamp}.html".
-	reRecorded = regexp.MustCompile(`^(.+) - Recorded - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?\.html$`)
+	reRecorded = regexp.MustCompile(`^(.+) - Recorded - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?(?i:\.html)$`)
 	// "Group Conversation - {Timestamp}.html".
-	reGroup = regexp.MustCompile(`^Group Conversation - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?\.html$`)
+	reGroup = regexp.MustCompile(`^Group Conversation - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?(?i:\.html)$`)
 	// "{Name} - {Timestamp}.html" (call files without explicit type — classify from HTML title).
-	reNameOnly = regexp.MustCompile(`^(.+) - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?\.html$`)
+	reNameOnly = regexp.MustCompile(`^(.+) - (\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}Z?)(?: \(\d+\))?(?i:\.html)$`)
 )
 
 // classifyFile classifies a Google Voice Takeout filename.
@@ -54,7 +55,7 @@ func classifyFile(filename string) (name string, ft fileType, err error) {
 // classifyFileDetail classifies a Google Voice Takeout filename and reports
 // whether the filename explicitly named the entry type.
 func classifyFileDetail(filename string) (name string, ft fileType, explicit bool, err error) {
-	if !strings.HasSuffix(filename, ".html") {
+	if !strings.EqualFold(filepath.Ext(filename), ".html") {
 		return "", fileTypeUnknown, false, fmt.Errorf("not an HTML file: %s", filename)
 	}
 
@@ -97,12 +98,35 @@ func classifyFileDetail(filename string) (name string, ft fileType, explicit boo
 	return "", fileTypeUnknown, false, fmt.Errorf("unrecognized filename pattern: %s", filename)
 }
 
+// explicitTypeFromStem checks whether a truncated Takeout filename still
+// preserves its explicit " - <Type> - " keyword even if the timestamp suffix
+// was cut off.
+func explicitTypeFromStem(stem string) (name string, ft fileType, ok bool) {
+	markers := []struct {
+		sep string
+		ft  fileType
+	}{
+		{" - Text - ", fileTypeText},
+		{" - Received - ", fileTypeReceived},
+		{" - Placed - ", fileTypePlaced},
+		{" - Missed - ", fileTypeMissed},
+		{" - Voicemail - ", fileTypeVoicemail},
+		{" - Recorded - ", fileTypeRecorded},
+	}
+	for _, m := range markers {
+		if before, _, found := strings.Cut(stem, m.sep); found {
+			return strings.TrimSpace(before), m.ft, true
+		}
+	}
+	return "", fileTypeUnknown, false
+}
+
 // classifyHTMLContent determines the Google Voice entry type from HTML
 // structure when Google Takeout truncated or otherwise altered the filename.
-func classifyHTMLContent(filename string, r io.Reader) (name string, ft fileType, err error) {
+func classifyHTMLContent(filename string, r io.Reader) (name string, ft fileType, explicit bool, err error) {
 	doc, err := html.Parse(r)
 	if err != nil {
-		return "", fileTypeUnknown, fmt.Errorf("parse HTML: %w", err)
+		return "", fileTypeUnknown, false, fmt.Errorf("parse HTML: %w", err)
 	}
 	var hasParticipants, hasMessage, hasHaudio bool
 	var title string
@@ -131,9 +155,16 @@ func classifyHTMLContent(filename string, r io.Reader) (name string, ft fileType
 		return false
 	})
 
-	// Extract a contact hint from "<Name> - <truncated>.html" if present.
-	stem := strings.TrimSuffix(filename, ".html")
-	if before, _, ok := strings.Cut(stem, " - "); ok {
+	// Extract a contact hint and any intact explicit type keyword from
+	// "<Name> - <Type> - <truncated>.html" or "<Name> - <truncated>.html".
+	stem := filename
+	if ext := filepath.Ext(filename); strings.EqualFold(ext, ".html") {
+		stem = filename[:len(filename)-len(ext)]
+	}
+	stemName, stemType, hasExplicitStem := explicitTypeFromStem(stem)
+	if hasExplicitStem {
+		name = stemName
+	} else if before, _, ok := strings.Cut(stem, " - "); ok {
 		candidate := strings.TrimSpace(before)
 		if !strings.EqualFold(candidate, "Group Conversation") {
 			name = candidate
@@ -142,10 +173,13 @@ func classifyHTMLContent(filename string, r io.Reader) (name string, ft fileType
 
 	switch {
 	case hasParticipants && hasMessage:
-		return "", fileTypeGroup, nil
+		return "", fileTypeGroup, false, nil
 	case hasMessage:
-		return name, fileTypeText, nil
+		return name, fileTypeText, hasExplicitStem && stemType == fileTypeText, nil
 	case hasHaudio:
+		if hasExplicitStem && stemType != fileTypeText && stemType != fileTypeGroup {
+			return name, stemType, true, nil
+		}
 		ft := callTypeFromTitle(title)
 		if ft == fileTypeUnknown {
 			ft = callTypeFromTags(tags)
@@ -153,9 +187,9 @@ func classifyHTMLContent(filename string, r io.Reader) (name string, ft fileType
 		if ft == fileTypeUnknown {
 			ft = fileTypePlaced
 		}
-		return name, ft, nil
+		return name, ft, false, nil
 	default:
-		return "", fileTypeUnknown, fmt.Errorf("unrecognized Google Voice HTML file: %s", filename)
+		return "", fileTypeUnknown, false, fmt.Errorf("unrecognized Google Voice HTML file: %s", filename)
 	}
 }
 
