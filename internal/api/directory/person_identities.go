@@ -7,6 +7,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // PersonIdentityStore lists the archived participant identities currently
@@ -38,6 +39,24 @@ func (resolve Routes) RegisterPersonIdentityRoutes(api huma.API) {
 	list.Responses = apiwire.JSONResponsesFor[PersonIdentitiesResponse](api)
 	apiwire.AddErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
 	apiwire.RegisterRawRoute(api, list, resolve.bind((*Handler).handleListPersonIdentities))
+
+	unbind := apiwire.NewOperation("unbindPersonIdentity", http.MethodDelete, "/people/{id}/identities/{participant_id}",
+		"Unbind an archived participant from a durable person")
+	unbind.Description = "Detaches one participant from the person profile, cuts its identity links to the " +
+		"remaining participants without splitting the remaining cluster, and rejects accepted match candidates " +
+		"across the cut so future sweeps do not re-link it automatically."
+	AddPersonIDParameter(&unbind)
+	unbind.Parameters = append(unbind.Parameters, &huma.Param{
+		Name: "participant_id", In: apiwire.PathKey, Required: true, Description: "Bound participant ID",
+		Schema: &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64},
+	})
+	addPersonIfMatchParameter(&unbind)
+	unbind.Responses = apiwire.JSONResponsesFor[store.Person](api)
+	addPersonETagHeader(unbind.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, unbind.Responses, http.StatusBadRequest, http.StatusConflict,
+		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusInternalServerError,
+		http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, unbind, resolve.bind((*Handler).handleUnbindPersonIdentity))
 }
 
 func (s *Handler) handleListPersonIdentities(w http.ResponseWriter, r *http.Request) {
@@ -57,4 +76,32 @@ func (s *Handler) handleListPersonIdentities(w http.ResponseWriter, r *http.Requ
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	apiwire.WriteJSON(w, http.StatusOK, PersonIdentitiesResponse{PersonID: id, Identities: rows})
+}
+
+func (s *Handler) handleUnbindPersonIdentity(w http.ResponseWriter, r *http.Request) {
+	profiles, ok := s.personProfileStore(w)
+	if !ok {
+		return
+	}
+	personID, ok := PersonProfileID(w, r)
+	if !ok {
+		return
+	}
+	participantID, ok := personMergePositivePathID(
+		w, r, "participant_id", "invalid_participant_id", "Participant ID",
+	)
+	if !ok {
+		return
+	}
+	revision, ok := personIfMatch(w, r, personID)
+	if !ok {
+		return
+	}
+	person, err := profiles.UnbindPersonParticipantContext(r.Context(), personID, participantID, revision)
+	if err != nil {
+		s.writePersonError(w, err)
+		return
+	}
+	s.RefreshIdentityCache(r.Context())
+	writePerson(w, http.StatusOK, person)
 }

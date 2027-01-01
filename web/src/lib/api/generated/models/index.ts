@@ -1207,6 +1207,7 @@ export * from "./transcriptSegment";
 export * from "./triggerSyncParams";
 export * from "./triggerSyncPathParameters";
 export * from "./triggerSyncResponse";
+export * from "./unbindPersonIdentityPathParameters";
 export * from "./unlinkMessageTaskPathParameters";
 export * from "./unlinkPersonAgendaItemPathParameters";
 export * from "./unpublishCardDAVPersonParams";

@@ -227,6 +227,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"setPersonFactPin":                   {},
 
 	"listPersonIdentities": {},
+	"unbindPersonIdentity": {},
 
 	"getPersonMatchScoringStatus": {},
 	"listPersonMatchJudgments":    {},

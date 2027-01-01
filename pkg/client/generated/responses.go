@@ -3425,6 +3425,22 @@ type ListPersonIdentitiesErrorResponseJSON503 = ErrorResponse
 
 type ListPersonIdentitiesErrorResponseJSONDefault = ErrorResponse
 
+type UnbindPersonIdentityResponse = Person
+
+type UnbindPersonIdentityErrorResponse = ErrorResponse
+
+type UnbindPersonIdentityErrorResponseJSON = ErrorResponse
+
+type UnbindPersonIdentityErrorResponseJSON409 = ErrorResponse
+
+type UnbindPersonIdentityErrorResponseJSON428 = ErrorResponse
+
+type UnbindPersonIdentityErrorResponseJSON500 = ErrorResponse
+
+type UnbindPersonIdentityErrorResponseJSON503 = ErrorResponse
+
+type UnbindPersonIdentityErrorResponseJSONDefault = ErrorResponse
+
 type MergePersonsResponse = PersonMergeResult
 
 type MergePersonsErrorResponse = ErrorResponse
@@ -7671,6 +7687,25 @@ type ListPersonIdentitiesResp struct {
 	JSON404      *ListPersonIdentitiesErrorResponseJSON
 	JSON503      *ListPersonIdentitiesErrorResponseJSON503
 	JSONDefault  *ListPersonIdentitiesErrorResponseJSONDefault
+}
+
+type UnbindPersonIdentityResp200Headers struct {
+	ETag string `header:"ETag"`
+}
+
+type UnbindPersonIdentityResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *UnbindPersonIdentityResponse
+	Headers200   *UnbindPersonIdentityResp200Headers
+	JSON400      *UnbindPersonIdentityErrorResponse
+	JSON404      *UnbindPersonIdentityErrorResponseJSON
+	JSON409      *UnbindPersonIdentityErrorResponseJSON409
+	JSON428      *UnbindPersonIdentityErrorResponseJSON428
+	JSON500      *UnbindPersonIdentityErrorResponseJSON500
+	JSON503      *UnbindPersonIdentityErrorResponseJSON503
+	JSONDefault  *UnbindPersonIdentityErrorResponseJSONDefault
 }
 
 type MergePersonsResp200Headers struct {

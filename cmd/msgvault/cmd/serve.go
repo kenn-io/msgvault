@@ -3247,6 +3247,12 @@ func (a *storeAPIAdapter) PersonForParticipantsContext(
 	return a.store.PersonForParticipantsContext(ctx, participantIDs)
 }
 
+func (a *storeAPIAdapter) UnbindPersonParticipantContext(
+	ctx context.Context, personID, participantID, expectedRevision int64,
+) (*store.Person, error) {
+	return a.store.UnbindPersonParticipantContext(ctx, personID, participantID, expectedRevision)
+}
+
 func (a *storeAPIAdapter) MergePersonsContext(
 	ctx context.Context, request store.PersonMergeRequest,
 ) (*store.PersonMergeResult, error) {

@@ -230,3 +230,23 @@ func countParticipants(t *testing.T, st *store.Store) int {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM participants").Scan(&count))
 	return count
 }
+
+func TestPersonIdentitiesRemoveUnbindsSingleParticipant(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	fixture, personID := newPersonIdentityFixture(t)
+	before, err := fixture.store.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	require.Len(before.ParticipantIDs, 5)
+	removedID := before.ParticipantIDs[2]
+
+	output, err := runPersonIdentitiesCommand(t, fixture, "remove",
+		strconv.FormatInt(personID, 10), strconv.FormatInt(removedID, 10), "--json")
+	require.NoError(err)
+	var updated store.Person
+	require.NoError(json.Unmarshal([]byte(output), &updated))
+	assert.Equal(personID, updated.ID)
+	assert.Equal(before.Revision+1, updated.Revision)
+	assert.NotContains(updated.ParticipantIDs, removedID)
+	assert.Len(updated.ParticipantIDs, 4)
+}

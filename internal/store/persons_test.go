@@ -565,7 +565,6 @@ func TestChangedMessagesRejectsUnboundedSnapshot(t *testing.T) {
 	_, err = f.Store.ListChangedMessages(ctx, store.ChangedMessagesFrom(time.Time{}), 10)
 	require.ErrorContains(t, err, "no captured bounds")
 }
-
 func TestDeletePersonReportsConcreteReferences(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -614,4 +613,105 @@ func TestDeletePersonReportsConcreteReferences(t *testing.T) {
 	detail := refErr.DetailMessage()
 	assert.Contains(detail, fmt.Sprintf("person %d (\"Holder Person\") field \"sponsor\"", holder.ID))
 	assert.Contains(detail, fmt.Sprintf("organization %d (\"Example Corp\") field \"founder\"", org.ID))
+}
+
+func TestUnbindPersonParticipantContext(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	f := storetest.New(t)
+
+	a := f.EnsureParticipant("a@example.test", "A", "example.test")
+	b := f.EnsureParticipant("b@example.test", "B", "example.test")
+	c := f.EnsureParticipant("c@example.test", "C", "example.test")
+	// Chain A -- B -- C so unbinding B must keep A and C linked.
+	_, err := f.Store.LinkParticipants(a, b)
+	require.NoError(err)
+	_, err = f.Store.LinkParticipants(b, c)
+	require.NoError(err)
+
+	person, _, err := f.Store.CreatePersonFromParticipantContext(ctx, a)
+	require.NoError(err)
+	require.ElementsMatch([]int64{a, b, c}, person.ParticipantIDs)
+
+	// Unbinding an unbound participant fails with ErrPersonParticipantNotBound.
+	other := f.EnsureParticipant("other@example.test", "Other", "example.test")
+	_, err = f.Store.UnbindPersonParticipantContext(ctx, person.ID, other, person.Revision)
+	require.ErrorIs(err, store.ErrPersonParticipantNotBound)
+
+	// Stale revision fails with ErrPersonRevisionConflict.
+	_, err = f.Store.UnbindPersonParticipantContext(ctx, person.ID, b, person.Revision+99)
+	require.ErrorIs(err, store.ErrPersonRevisionConflict)
+
+	// Unbind B: remaining members A and C stay bound and linked, B is detached.
+	updated, err := f.Store.UnbindPersonParticipantContext(ctx, person.ID, b, person.Revision)
+	require.NoError(err)
+	assert.Equal(person.Revision+1, updated.Revision)
+	assert.ElementsMatch([]int64{a, c}, updated.ParticipantIDs)
+
+	// Verify A and C remain linked while B has no links left.
+	identity, err := f.Store.GetParticipantIdentityContext(ctx, []int64{a, b, c})
+	require.NoError(err)
+	require.Len(identity.Links, 1)
+	assert.Equal(a, identity.Links[0].ParticipantA)
+	assert.Equal(c, identity.Links[0].ParticipantB)
+
+	// Unbinding a participant in an active unsplit merge is refused with ErrPersonMergeActive.
+	otherPerson, _, err := f.Store.CreatePersonFromParticipantContext(ctx, other)
+	require.NoError(err)
+	merged, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: updated.ID, AbsorbedID: otherPerson.ID,
+		ExpectedSurvivorRevision: updated.Revision, ExpectedAbsorbedRevision: otherPerson.Revision,
+		IdempotencyKey: "unbind-merge-block", Actor: "test",
+	})
+	require.NoError(err)
+	_, err = f.Store.UnbindPersonParticipantContext(ctx, merged.Person.ID, other, merged.Person.Revision)
+	require.ErrorIs(err, store.ErrPersonMergeActive)
+}
+
+func TestUnbindPersonParticipantSurvivesSavedContactReconciliationAndPreservesMatchOwned(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	a := f.EnsureParticipant("primary-unbind@example.test", "Primary", "example.test")
+	b := f.EnsureParticipant("saved-unbind@example.test", "Saved Email", "example.test")
+	d := f.EnsureParticipant("auto-member@example.test", "Auto Member", "example.test")
+
+	person, _, err := f.Store.CreatePersonFromParticipantContext(ctx, a)
+	require.NoError(err)
+
+	// Save contact points for both B and D so AttachSavedContacts automatically binds them.
+	_, err = f.Store.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "saved-unbind@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	_, err = f.Store.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "auto-member@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+
+	f.Store.AttachSavedContacts(ctx)
+	person, err = f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	require.ElementsMatch([]int64{a, b, d}, person.ParticipantIDs)
+
+	// Unbind B.
+	updated, err := f.Store.UnbindPersonParticipantContext(ctx, person.ID, b, person.Revision)
+	require.NoError(err)
+	assert.ElementsMatch([]int64{a, d}, updated.ParticipantIDs)
+
+	// Unrelated automatic member D must remain match_owned=TRUE (not confirmed by unbinding B).
+	var matchOwned bool
+	require.NoError(f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(`SELECT match_owned FROM person_participants WHERE person_id = ? AND participant_id = ?`), person.ID, d).Scan(&matchOwned))
+	assert.True(matchOwned, "unbinding B must not confirm unrelated automatic member D")
+
+	// Next saved-contact reconciliation must NOT rebind B.
+	f.Store.AttachSavedContacts(ctx)
+	afterSync, err := f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	assert.ElementsMatch([]int64{a, d}, afterSync.ParticipantIDs)
 }

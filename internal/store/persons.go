@@ -18,6 +18,7 @@ import (
 
 var (
 	ErrPersonNotFound            = errors.New("person not found")
+	ErrPersonParticipantNotBound = errors.New("participant is not bound to this person")
 	ErrPersonRevisionConflict    = errors.New("person revision conflict")
 	ErrPersonBindingConflict     = errors.New("participant clusters belong to different persons")
 	ErrIdentifierAddressConflict = errors.New("identifier address belongs to another participant")
@@ -757,6 +758,141 @@ func (s *Store) checkPersonDeleteReferencesTx(
 	}
 
 	return &PersonReferencedError{PersonID: id, Total: total, References: refs}
+}
+
+// UnbindPersonParticipantContext detaches a single archived participant from a
+// durable person profile, cuts its identity links to remaining members (keeping
+// remaining members connected), rejects accepted match candidates across the
+// cut so identity sweep will not re-link it automatically, and recomputes
+// derived activity and revision state. Returns ErrPersonMergeActive when the
+// participant belongs to an active unsplit merge lineage.
+func (s *Store) UnbindPersonParticipantContext(
+	ctx context.Context, personID, participantID, expectedRevision int64,
+) (*Person, error) {
+	if personID <= 0 {
+		return nil, ErrPersonNotFound
+	}
+	if participantID <= 0 {
+		return nil, fmt.Errorf("unbind participant %d: %w", participantID, ErrInvalidParticipantID)
+	}
+	if expectedRevision < 0 {
+		return nil, ErrPersonRevisionConflict
+	}
+	return retryContendedWrite(ctx, s, "unbind person participant", func() (*Person, error) {
+		return s.unbindPersonParticipantOnce(ctx, personID, participantID, expectedRevision)
+	})
+}
+
+func (s *Store) unbindPersonParticipantOnce(
+	ctx context.Context, personID, participantID, expectedRevision int64,
+) (*Person, error) {
+	var updated *Person
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+		var revision int64
+		err := tx.QueryRowContext(ctx,
+			`SELECT revision FROM persons WHERE id = ?`+s.dialect.SelectForUpdate(),
+			personID).Scan(&revision)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPersonNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock person %d for participant unbind: %w", personID, err)
+		}
+		if revision != expectedRevision {
+			return ErrPersonRevisionConflict
+		}
+		var bound bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM person_participants WHERE person_id = ? AND participant_id = ?
+		)`, personID, participantID).Scan(&bound); err != nil {
+			return fmt.Errorf("check participant %d binding on person %d: %w", participantID, personID, err)
+		}
+		if !bound {
+			return fmt.Errorf("participant %d on person %d: %w", participantID, personID, ErrPersonParticipantNotBound)
+		}
+		var inActiveMerge bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1
+			FROM person_merge_participants lineage
+			JOIN person_merges merge_record ON merge_record.id = lineage.merge_id
+			WHERE merge_record.current_person_id = ?
+			  AND lineage.participant_id = ?
+			  AND lineage.split_id IS NULL
+		)`, personID, participantID).Scan(&inActiveMerge); err != nil {
+			return fmt.Errorf("check active merge lineage for participant %d on person %d: %w",
+				participantID, personID, err)
+		}
+		if inActiveMerge {
+			return fmt.Errorf("unbind participant %d from person %d: %w",
+				participantID, personID, ErrPersonMergeActive)
+		}
+
+		cleanCards, err := s.cleanCardDAVResourcesTx(ctx, tx, 0, personID)
+		if err != nil {
+			return err
+		}
+		inferenceBefore, err := s.captureInferenceExportPeopleTx(ctx, tx, personID)
+		if err != nil {
+			return err
+		}
+
+		if err := s.cutPersonSplitLinksTx(ctx, tx, personID, []int64{participantID}, nil); err != nil {
+			return err
+		}
+		if err := s.suppressPersonParticipantMatchTx(ctx, tx, personID, participantID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM person_participants WHERE person_id = ? AND participant_id = ?`,
+			personID, participantID); err != nil {
+			return fmt.Errorf("unbind participant %d from person %d: %w", participantID, personID, err)
+		}
+		if err := activityrecord.MarkContactsDirty(ctx, s.coreTx(tx), personID); err != nil {
+			return err
+		}
+		identityRevision, err := s.bumpIdentityRevisionContext(ctx, tx)
+		if err != nil {
+			return err
+		}
+		accountRevision, err := dbcore.AccountIdentityRevision(ctx, tx)
+		if err != nil {
+			return err
+		}
+		revisions := activityrecord.Revisions{
+			IdentityRevision:        identityRevision,
+			AccountIdentityRevision: accountRevision,
+		}
+		contactIDs, err := s.reclassifyPersonActivityTx(ctx, tx, []int64{personID}, revisions)
+		if err != nil {
+			return err
+		}
+		for _, contactPersonID := range contactIDs {
+			if err := activityrecord.RecomputeContact(ctx, s.coreTx(tx), s.ActivityRules(), contactPersonID, revisions, true); err != nil {
+				return err
+			}
+		}
+		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
+			return err
+		}
+		if err := s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(ctx, tx, personID); err != nil {
+			return err
+		}
+		if err := s.invalidateInferenceExportChangesTx(ctx, tx, inferenceBefore); err != nil {
+			return err
+		}
+		if err := s.refreshCardDAVLocalHashesTx(ctx, tx, cleanCards); err != nil {
+			return err
+		}
+		updated, err = s.getPersonTx(ctx, tx, personID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // retireDeletedPersonUIDTx reserves a deleted person's UID so no later

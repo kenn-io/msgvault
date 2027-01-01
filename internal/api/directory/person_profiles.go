@@ -35,6 +35,9 @@ type PersonProfileStore interface {
 		ctx context.Context, id, expectedRevision int64, displayName *string,
 	) (*store.Person, error)
 	DeletePersonContext(ctx context.Context, id, expectedRevision int64) error
+	UnbindPersonParticipantContext(
+		ctx context.Context, personID, participantID, expectedRevision int64,
+	) (*store.Person, error)
 	PersonForParticipantsContext(ctx context.Context, participantIDs []int64) (*store.Person, error)
 	MergePersonsContext(ctx context.Context, request store.PersonMergeRequest) (*store.PersonMergeResult, error)
 	SplitPersonMergeContext(ctx context.Context, request store.PersonSplitRequest) (*store.PersonSplitResult, error)
@@ -386,6 +389,8 @@ func (s *Handler) writePersonError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrPersonNotFound):
 		apiwire.WriteError(w, http.StatusNotFound, "person_profile_not_found", "Person profile not found")
+	case errors.Is(err, store.ErrPersonParticipantNotBound):
+		apiwire.WriteError(w, http.StatusNotFound, "person_identity_not_found", "Participant is not bound to this person")
 	case errors.Is(err, store.ErrPersonUIDAmbiguous):
 		apiwire.WriteError(w, http.StatusConflict, "person_uid_ambiguous", "UID is bound to multiple person profiles")
 	case errors.Is(err, store.ErrPersonRevisionConflict):
@@ -403,7 +408,7 @@ func (s *Handler) writePersonError(w http.ResponseWriter, err error) {
 			"Unpublish this person from CardDAV before deleting it")
 	case errors.Is(err, store.ErrPersonMergeActive):
 		apiwire.WriteError(w, http.StatusConflict, "person_merge_active",
-			"Split the person's active merge lineage before deleting this profile")
+			"Split the person's active merge lineage before changing or deleting this profile")
 	case errors.Is(err, ledger.ErrDispatchInProgress):
 		apiwire.WriteError(w, http.StatusConflict, "person_enrichment_dispatch_in_progress",
 			"Person enrichment is being sent; retry the change after it finishes")
