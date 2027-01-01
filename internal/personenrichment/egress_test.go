@@ -540,6 +540,35 @@ func TestEgressGateBlocksSuppressedEmailOrPhoneEmbeddedInName(t *testing.T) {
 			assert.NotContains(t, events, "credential")
 		})
 	}
+
+	t.Run("rejects embedded email in display name when email identifier is not allowed", func(t *testing.T) {
+		events := []string{}
+		nameOnlyProfile := egressProfile(t, []personenrichment.IdentifierClass{
+			personenrichment.IdentifierName,
+			personenrichment.IdentifierCurrentCompany,
+		})
+		probe := hasher.Digest(personenrichment.GlobalSuppressionNamespace,
+			personenrichment.SuppressionEmail, personenrichment.EmailNormalizationV1, "probe@example.test")
+		gate, gateErr := personenrichment.NewEgressGate(
+			recordingConsentChecker{events: &events, active: true},
+			&recordingSuppressionChecker{events: &events, keyIDs: []string{probe.KeyID}, suppressed: map[string]bool{}},
+			hasher,
+			func(string) (string, bool) {
+				events = append(events, "credential")
+				return "secret", true
+			},
+		)
+		requirements.NoError(gateErr)
+		_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+			Request: personenrichment.Request{Identity: personenrichment.Identity{
+				Name:           "Alex <other@example.test>",
+				CurrentCompany: "Example Labs",
+			}},
+			Profile: nameOnlyProfile,
+		})
+		requirements.ErrorContains(authErr, "outside the provider profile")
+		assert.NotContains(t, events, "credential")
+	})
 }
 
 func TestEgressGateResolvesCredentialsByStableProviderProfile(t *testing.T) {

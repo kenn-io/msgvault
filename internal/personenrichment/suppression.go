@@ -711,6 +711,9 @@ func (g EgressGate) suppressionDigests(input EgressInput, legacy LegacySuppressi
 	// cannot ride out inside the name field.
 	if name != "" {
 		for _, embeddedEmail := range ExtractEmbeddedEmails(name) {
+			if _, ok := allowed[IdentifierEmail]; !ok {
+				return nil, nil, nil, errors.New("request discloses an identifier outside the provider profile")
+			}
 			raw = append(raw, rawIdentifier{class: SuppressionEmail, values: []string{embeddedEmail}, disclosed: true})
 		}
 	}
