@@ -563,7 +563,11 @@ func countOmissions(s *ImportSummary, m *chatItem) {
 		}
 	}
 	if standard.Text != nil {
-		s.Omitted["formatting"] += int64(len(standard.Text.Ranges))
+		for _, br := range standard.Text.Ranges {
+			if parseSignalUUID(br.MentionACI) == "" {
+				s.Omitted["formatting"]++
+			}
+		}
 	}
 	if m.Pin != nil {
 		s.Omitted["pin"]++

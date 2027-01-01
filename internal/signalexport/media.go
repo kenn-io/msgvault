@@ -2,6 +2,7 @@ package signalexport
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -9,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/export"
@@ -80,10 +83,70 @@ type mediaResult struct {
 	longTextRepaired bool
 }
 
+const objectReplacementRune = '\uFFFC'
+
+func hasExportMentions(ranges []bodyRange) bool {
+	for _, br := range ranges {
+		if parseSignalUUID(br.MentionACI) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// applyExportMentions replaces U+FFFC mention placeholders at UTF-16 offsets
+// with "@name" using the export's recipient list.
+func applyExportMentions(body string, ranges []bodyRange, r *reader) string {
+	if body == "" || len(ranges) == 0 || !strings.ContainsRune(body, objectReplacementRune) {
+		return body
+	}
+	type mention struct {
+		start int
+		aci   string
+	}
+	var mentions []mention
+	for _, br := range ranges {
+		if aci := parseSignalUUID(br.MentionACI); aci != "" && (br.Length == 0 || br.Length == 1) {
+			mentions = append(mentions, mention{start: br.Start, aci: aci})
+		}
+	}
+	if len(mentions) == 0 {
+		return body
+	}
+	slices.SortFunc(mentions, func(a, b mention) int {
+		return cmp.Compare(a.start, b.start)
+	})
+	var b strings.Builder
+	next := 0
+	offset := 0
+	for _, ch := range body {
+		for next < len(mentions) && mentions[next].start < offset {
+			next++
+		}
+		if ch == objectReplacementRune && next < len(mentions) && mentions[next].start == offset {
+			name := "Signal user"
+			if r != nil {
+				if p, ok := r.peersByACI[mentions[next].aci]; ok {
+					name = cmp.Or(p.name, p.phone, "Signal user")
+				}
+			}
+			b.WriteByte('@')
+			b.WriteString(name)
+			next++
+		} else {
+			b.WriteRune(ch)
+		}
+		offset += utf16.RuneLen(ch)
+	}
+	return b.String()
+}
+
 func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int64, m *standardMessage, opts ImportOptions, s *ImportSummary) (mediaResult, error) {
 	var res mediaResult
+	var ranges []bodyRange
 	if m.Text != nil {
-		res.body = m.Text.Body
+		ranges = m.Text.Ranges
+		res.body = applyExportMentions(m.Text.Body, ranges, r)
 	}
 	mediaSlots, err := export.LoadMediaSlots(ctx, st, messageID)
 	if err != nil {
@@ -152,7 +215,7 @@ func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int6
 					}
 					sameHash := m.LongText != nil && (hex.EncodeToString(m.LongText.Locator.Hash) == prev.ContentHash ||
 						(len(m.LongText.Locator.Hash) == 0 && oldLongText != nil && len(oldLongText.Locator.Key) > 0 && bytes.Equal(oldLongText.Locator.Key, m.LongText.Locator.Key)))
-					if !sameHash || contentverify.VerifyBytes([]byte(archived), prev.ContentHash) != nil {
+					if !sameHash || (!hasExportMentions(ranges) && contentverify.VerifyBytes([]byte(archived), prev.ContentHash) != nil) {
 						res.mediaChanged = true
 					}
 					res.body = archived
@@ -199,10 +262,11 @@ func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int6
 			if reason != "" {
 				write.StoragePath, write.ContentHash, write.Size = "", "", 0
 			} else if slot.long {
+				longBody := applyExportMentions(string(data), ranges, r)
 				if messageID == 0 {
-					res.body = string(data)
+					res.body = longBody
 				} else {
-					res.repairedLongText = string(data)
+					res.repairedLongText = longBody
 					res.longTextRepaired = true
 				}
 			}

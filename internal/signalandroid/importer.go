@@ -358,18 +358,57 @@ func (r *run) participant(ctx context.Context, recipientID int64) (pid int64, ok
 	return pid, pid != 0, err
 }
 
+func hasPhoneOrEmail(identity *store.ParticipantIdentityContext, participantID int64) bool {
+	if identity == nil {
+		return false
+	}
+	for _, member := range identity.Members {
+		if member.ParticipantID == participantID && (member.Phone != "" || member.Email != "") {
+			return true
+		}
+	}
+	for _, ident := range identity.Identifiers {
+		if ident.ParticipantID == participantID && (ident.Type == "phone" || ident.Type == "email") && ident.Value != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *run) aciParticipant(ctx context.Context, recipient sigRecipient) (int64, error) {
 	pid, err := r.imp.store.EnsureParticipantByIdentifierContext(ctx, ACIIdentifierType, recipient.ACI, recipient.Name)
 	if err != nil {
 		return 0, err
 	}
 	if recipient.PNI != "" {
-		return pid, r.bindPNI(ctx, pid, recipient.PNI, recipient.ACI, recipient.E164)
+		return pid, r.bindPNI(ctx, pid, recipient.PNI, recipient.ACI, "")
 	}
 	return pid, nil
 }
 
 func (r *run) phoneParticipant(ctx context.Context, recipient sigRecipient) (int64, error) {
+	existingPhonePID, err := r.imp.store.ParticipantByPhoneContext(ctx, recipient.E164)
+	if err != nil {
+		return 0, err
+	}
+	if recipient.ACI != "" && existingPhonePID != 0 {
+		existingACIPID, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, ACIIdentifierType, recipient.ACI)
+		if err != nil {
+			return 0, fmt.Errorf("look up Signal identity: %w", err)
+		}
+		if existingACIPID != 0 && existingACIPID != existingPhonePID {
+			aciIdentity, err := r.imp.store.GetParticipantIdentityContext(ctx, []int64{existingACIPID})
+			if err != nil {
+				return 0, err
+			}
+			if hasPhoneOrEmail(aciIdentity, existingACIPID) {
+				// Both contacts already exist with their own phone or email
+				// (for example, a recycled number from another source). Keep
+				// both separate under their existing identities.
+				return r.aciParticipant(ctx, recipient)
+			}
+		}
+	}
 	pid, err := r.imp.store.EnsureParticipantByPhone(ctx, recipient.E164, "", SourceType)
 	if err != nil {
 		return 0, err
@@ -729,9 +768,15 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		return 0, nil
 	}
 
-	existing, err := r.imp.store.MessageExistsBatchContext(ctx, r.sourceID, ids)
+	stored, err := r.imp.store.StoredMessagesContext(ctx, r.sourceID, rawFormat, ids)
 	if err != nil {
 		return 0, fmt.Errorf("look up archived Signal messages: %w", err)
+	}
+	existing := make(map[string]int64, len(stored))
+	storedByID := make(map[int64]store.StoredMessage, len(stored))
+	for k, v := range stored {
+		existing[k] = v.ID
+		storedByID[v.ID] = v
 	}
 	attachments, err := fetchAttachments(ctx, r.db, r.schema, lookupRows)
 	if err != nil {
@@ -749,12 +794,17 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 	if err != nil {
 		return 0, fmt.Errorf("read Signal mentions: %w", err)
 	}
+	polls, err := fetchPolls(ctx, r.db, r.schema, lookupRows)
+	if err != nil {
+		return 0, fmt.Errorf("read Signal polls: %w", err)
+	}
 
 	var added int64
 	for _, p := range pending {
 		if r.limitReached() {
 			break
 		}
+		p.row.Poll = polls[p.row.RowID]
 		rowAttachments := attachments[p.row.RowID]
 		archivedID, isExisting := r.resolveArchivedID(ctx, existing, &p)
 		if p.row.RemoteDeleted != 0 && !isExisting {
@@ -765,10 +815,19 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		if reactionsRead {
 			rowReactions = reactions[p.rootID]
 		}
-		messageID, err := r.writeMessage(ctx, conversationID, archivedID, conversation, members, p, rowAttachments,
+		archivedMsg := storedByID[archivedID]
+		messageID, skipped, err := r.writeMessage(ctx, conversationID, archivedID, archivedMsg.DeletedFromSourceAt.Valid, conversation, members, p, rowAttachments,
 			reactionsRead, rowReactions, mentions[p.row.RowID])
+		if skipped {
+			r.summary.MessagesSkipped++
+			continue
+		}
 		if messageID != 0 {
 			added += r.recordWrite(existing, p, messageID, isExisting)
+			storedByID[messageID] = store.StoredMessage{
+				ID:                  messageID,
+				DeletedFromSourceAt: archivedMsg.DeletedFromSourceAt,
+			}
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -841,9 +900,6 @@ func (r *run) persistMessage(ctx context.Context, archivedID int64, p pendingMes
 		if messageID, err = st.PersistMessageContext(ctx, data); err != nil {
 			return err
 		}
-		if err := st.ClearMessageDeletedFromSourceContext(ctx, r.sourceID, p.id); err != nil {
-			return fmt.Errorf("clear Signal message deletion: %w", err)
-		}
 		return nil
 	})
 	return messageID, err
@@ -897,19 +953,36 @@ func appendCaptions(body string, attachments []sigAttachment) string {
 	return body
 }
 
+func isOlderRevision(incoming, archived sigMessage) bool {
+	if archived.RevisionDateSent > 0 && incoming.RevisionDateSent < archived.RevisionDateSent {
+		return true
+	}
+	if archived.RevisionDateSent > 0 && incoming.RevisionDateSent == archived.RevisionDateSent &&
+		archived.OriginalRowID.Valid && !incoming.OriginalRowID.Valid {
+		return true
+	}
+	return false
+}
+
 func (r *run) writeMessage(
-	ctx context.Context, conversationID, archivedID int64, conversation store.ConversationPersistData, members []int64, p pendingMessage,
+	ctx context.Context, conversationID, archivedID int64, archivedDeleted bool, conversation store.ConversationPersistData, members []int64, p pendingMessage,
 	attachments []sigAttachment, reactionsRead bool, reactions []sigReaction, mentions []sigMention,
-) (int64, error) {
+) (int64, bool, error) {
 	m := p.row
 	st := r.imp.store
 	if m.RemoteDeleted != 0 {
 		// Keep the archived text, as the unsend row has none. The body can be
 		// the only copy of a long message: the raw record holds just a preview.
 		if err := st.MarkMessageDeletedContext(ctx, r.sourceID, p.id); err != nil {
-			return 0, fmt.Errorf("mark Signal message deleted: %w", err)
+			return 0, false, fmt.Errorf("mark Signal message deleted: %w", err)
 		}
-		return archivedID, nil
+		return archivedID, false, nil
+	}
+	if archivedID != 0 && archivedDeleted {
+		// A message deleted for everyone in Signal is permanent; replaying an
+		// older backup that still holds a live copy must not un-delete or
+		// overwrite it.
+		return 0, true, nil
 	}
 	var previous sigMessage
 	var archivedBody string
@@ -919,9 +992,14 @@ func (r *run) writeMessage(
 		var err error
 		archivedBody, archivedRaw, err = st.GetMessageBodyAndRawContext(ctx, archivedID)
 		if err != nil {
-			return 0, fmt.Errorf("read archived Signal revision: %w", err)
+			return 0, false, fmt.Errorf("read archived Signal revision: %w", err)
 		}
 		previousValid = json.Unmarshal(archivedRaw, &previous) == nil
+		if previousValid && isOlderRevision(m, previous) {
+			// Keep the newer archived revision (and its preview/attachment
+			// state) when replaying an older backup.
+			return 0, true, nil
+		}
 	}
 	var found, missing int64
 	body, preservedBody := "", false
@@ -964,6 +1042,7 @@ func (r *run) writeMessage(
 	}
 	if !preservedBody {
 		body = appendCaptions(body, attachments)
+		body = formatPollText(body, m.Poll)
 	}
 	if cards := contactCardText(m.SharedContacts); !preservedBody && cards != "" {
 		if body != "" {
@@ -976,7 +1055,7 @@ func (r *run) writeMessage(
 	pid, ok, err := r.participant(ctx, p.senderID)
 	if err != nil {
 		// Writing now would clear the archived sender; leave the message as is.
-		return 0, err
+		return 0, false, err
 	}
 	if ok {
 		senderID = sql.NullInt64{Int64: pid, Valid: true}
@@ -1000,12 +1079,12 @@ func (r *run) writeMessage(
 	}
 	raw, err := json.Marshal(m, json.Deterministic(true))
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	prepared, mediaFound, mediaMissing := r.prepareAttachments(ctx, attachments)
 	writes, err := r.attachmentChanges(ctx, archivedID, prepared, mediaMissing > 0)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if senderID.Valid {
 		conversation.Participants = []store.ConversationParticipantRef{{ParticipantID: senderID.Int64, Role: "member"}}
@@ -1024,24 +1103,24 @@ func (r *run) writeMessage(
 	to, err := r.toRecipients(ctx, members, senderID)
 	if err != nil {
 		// Group recipients are written only once, so archiving now would lose them.
-		return 0, err
+		return 0, false, err
 	}
 	if len(to.ParticipantIDs) > 0 && (archivedID == 0 || conversation.ConversationType == "direct_chat") {
 		data.Recipients = append(data.Recipients, to)
 	}
 	parentID, err := r.quotedMessageID(ctx, p.chatID, conversation.ConversationType == "direct_chat", m)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if parentID != "" {
 		metadata, err := json.Marshal(map[string]string{"referenced_message_id": parentID})
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		data.Metadata = &sql.NullString{String: string(metadata), Valid: true}
 		existing, err := st.MessageExistsBatchContext(ctx, r.sourceID, []string{parentID})
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if id, ok := existing[parentID]; ok {
 			msg.ReplyToMessageID = sql.NullInt64{Int64: id, Valid: true}
@@ -1055,7 +1134,7 @@ func (r *run) writeMessage(
 		for _, reaction := range reactions {
 			pid, ok, err := r.participant(ctx, reaction.AuthorID)
 			if err != nil {
-				return 0, err
+				return 0, false, err
 			}
 			if !ok || reaction.Emoji == "" {
 				continue
@@ -1069,11 +1148,11 @@ func (r *run) writeMessage(
 	}
 	messageID, err := r.persistMessage(ctx, archivedID, p, &data)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if archivedID != 0 && mediaMissing == 0 {
 		if err := r.reconcileAttachments(ctx, messageID, prepared); err != nil {
-			return messageID, err
+			return messageID, false, err
 		}
 	}
 	r.summary.AttachmentsFound += found + mediaFound
@@ -1091,7 +1170,7 @@ func (r *run) writeMessage(
 	} else if m.QuoteID > 0 && m.QuoteAuthor > 0 && parentID == "" {
 		r.summary.RepliesUnresolved++
 	}
-	return messageID, nil
+	return messageID, false, nil
 }
 
 // toRecipients lists the members other than the sender, skipping members

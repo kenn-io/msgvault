@@ -3,6 +3,7 @@ package signalexport
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -1473,4 +1474,98 @@ func TestReaderBoundsAndValidation(t *testing.T) {
 		_, err := openReader(ctx, fixture(t))
 		require.ErrorIs(t, err, context.Canceled)
 	})
+}
+
+func TestImportSignalExportMentions(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+
+	// Bob's 16-byte ACI: 02020202-0202-0202-0202-020202020202 -> base64 "AgICAgICAgICAgICAgICAg==".
+	const bob = `{"recipient":{"id":"3","contact":{"aci":"AgICAgICAgICAgICAgICAg==","e164":"12025550102","profileGivenName":"Bob","profileFamilyName":"Wine"}}}`
+	const group = `{"recipient":{"id":"4","group":{"masterKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","snapshot":{"title":{"title":"Dinner"}}}}}`
+	const groupChat = `{"chat":{"id":"5","recipientId":"4"}}`
+	// Include an emoji (2 UTF-16 code units) before the second mention and a non-mention style range.
+	const msg = `{"chatItem":{"chatId":"5","authorId":"2","dateSent":"1700000001000","incoming":{},"standardMessage":{"text":{"body":"\ufffc and 🍷 \ufffc can bring wine","bodyRanges":[{"start":0,"length":1,"mentionAci":"AgICAgICAgICAgICAgICAg=="},{"start":9,"length":1,"mentionAci":"AQEBAQEBAQEBAQEBAQEBAQ=="},{"start":11,"length":3,"style":"BOLD"}]}}}}`
+	writeLines(t, root, []string{header, account, self, alice, bob, group, groupChat, msg})
+
+	opts := ImportOptions{Phone: "+12025550100", RootDir: root, AttachmentsDir: t.TempDir()}
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, s.MessagesAdded)
+	// Only the BOLD formatting range is omitted; mention ranges are resolved into body text.
+	assert.EqualValues(1, s.Omitted["formatting"])
+
+	var id int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(err)
+	assert.Equal("@Bob Wine and 🍷 @Example can bring wine", body)
+
+	_, hits, err := st.SearchMessagesContext(t.Context(), "Bob", 0, 10)
+	require.NoError(err)
+	assert.EqualValues(1, hits)
+}
+
+func TestImportSignalExportPhoneTakeoverDoesNotMergeDistinctContacts(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+
+	// Bob exists from another source (SMS) with his own phone number.
+	const bobPhone = "+12025550199"
+	bobPID, err := st.EnsureParticipantByPhone(t.Context(), bobPhone, "Bob SMS", "sms")
+	require.NoError(err)
+	smsSource, err := st.GetOrCreateSourceContext(t.Context(), "sms", "+12025550100")
+	require.NoError(err)
+	smsConvID, err := st.EnsureConversationWithTypeContext(t.Context(), smsSource.ID, "sms:bob", "direct_chat", "Bob SMS")
+	require.NoError(err)
+	_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID:        smsSource.ID,
+			ConversationID:  smsConvID,
+			SourceMessageID: "sms-bob-1",
+			MessageType:     "sms",
+			SenderID:        sql.NullInt64{Int64: bobPID, Valid: true},
+		},
+		BodyText: sql.NullString{String: "Bob SMS note", Valid: true},
+	})
+	require.NoError(err)
+
+	// Export 1: Ann has her own phone number (+12025550101) and ACI (0101...).
+	first := t.TempDir()
+	const chatAlice = `{"chat":{"id":"10","recipientId":"2"}}`
+	const msg1 = `{"chatItem":{"chatId":"10","authorId":"2","dateSent":"1700000001000","incoming":{},"standardMessage":{"text":{"body":"Ann before move"}}}}`
+	writeLines(t, first, []string{header, account, self, alice, chatAlice, msg1})
+	opts := ImportOptions{Phone: "+12025550100", RootDir: first, AttachmentsDir: t.TempDir()}
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, s.MessagesAdded)
+
+	annPID, _, err := st.ParticipantByIdentifierContext(t.Context(), signalandroid.ACIIdentifierType, "01010101-0101-0101-0101-010101010101")
+	require.NoError(err)
+	require.NotZero(annPID)
+	require.NotEqual(bobPID, annPID)
+
+	// Export 2: Ann takes over Bob's old number (+12025550199).
+	second := t.TempDir()
+	const aliceMoved = `{"recipient":{"id":"2","contact":{"aci":"AQEBAQEBAQEBAQEBAQEBAQ==","e164":"12025550199","profileGivenName":"Example"}}}`
+	const msg2 = `{"chatItem":{"chatId":"10","authorId":"2","dateSent":"1700000002000","incoming":{},"standardMessage":{"text":{"body":"Ann after move"}}}}`
+	writeLines(t, second, []string{header, account, self, aliceMoved, chatAlice, msg1, msg2})
+	opts.RootDir = second
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, s.MessagesAdded)
+
+	// Both contacts stay separate with their own names and messages.
+	var bobName, annName string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM participants WHERE id = ?`), bobPID).Scan(&bobName))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM participants WHERE id = ?`), annPID).Scan(&annName))
+	assert.Equal("Bob SMS", bobName)
+	assert.Equal("Example", annName)
+
+	var bobCount, annCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE sender_id = ?`), bobPID).Scan(&bobCount))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE sender_id = ?`), annPID).Scan(&annCount))
+	assert.Equal(1, bobCount)
+	assert.Equal(2, annCount)
 }

@@ -482,6 +482,23 @@ func (pr *peerResolver) resolve(ctx context.Context, peers map[decimal]peer, cla
 	return p, nil
 }
 
+func hasPhoneOrEmail(identity *store.ParticipantIdentityContext, participantID int64) bool {
+	if identity == nil {
+		return false
+	}
+	for _, member := range identity.Members {
+		if member.ParticipantID == participantID && (member.Phone != "" || member.Email != "") {
+			return true
+		}
+	}
+	for _, ident := range identity.Identifiers {
+		if ident.ParticipantID == participantID && (ident.Type == "phone" || ident.Type == "email") && ident.Value != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, claims map[string]int, ambiguousPNI bool) (
 	pids []int64,
 	aciPID int64, aciTokens map[string]bool,
@@ -495,17 +512,18 @@ func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, clai
 			pids = append(pids, pid)
 		}
 	}
+	var aciIdentity *store.ParticipantIdentityContext
 	if p.aci != "" {
 		aciPID, _, err = pr.st.ParticipantByIdentifierContext(ctx, signalandroid.ACIIdentifierType, p.aci)
 		if err != nil {
 			return nil, 0, nil, 0, nil, 0, false, false, false, err
 		}
 		if aciPID != 0 {
-			identity, err := pr.st.GetParticipantIdentityContext(ctx, []int64{aciPID})
+			aciIdentity, err = pr.st.GetParticipantIdentityContext(ctx, []int64{aciPID})
 			if err != nil {
 				return nil, 0, nil, 0, nil, 0, false, false, false, err
 			}
-			aciTokens = collectIdentityTokens(identity)
+			aciTokens = collectIdentityTokens(aciIdentity)
 			addPID(aciPID)
 		}
 	}
@@ -524,6 +542,10 @@ func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, clai
 			if curPID == aciPID {
 				currentPhonePID = curPID
 				phoneTokens = aciTokens
+			} else if aciPID != 0 && hasPhoneOrEmail(aciIdentity, aciPID) {
+				// Both contacts already exist with their own phone or email
+				// (e.g., a recycled number from another source). Keep them separate.
+				phoneConflict = true
 			} else {
 				identity, err := pr.st.GetParticipantIdentityContext(ctx, []int64{curPID})
 				if err != nil {
@@ -739,6 +761,32 @@ func resolveParticipant(ctx context.Context, st *store.Store, p peer, selfPhone 
 				}
 				pid, err := st.EnsureParticipantByIdentifierContext(ctx, signalandroid.PNIIdentifierType, p.pni, p.name)
 				return pid, merged, err
+			}
+		}
+		existingPhonePID, err := st.ParticipantByPhoneContext(ctx, p.phone)
+		if err != nil {
+			return 0, false, err
+		}
+		if p.aci != "" && existingPhonePID != 0 {
+			existingACIPID, _, err := st.ParticipantByIdentifierContext(ctx, signalandroid.ACIIdentifierType, p.aci)
+			if err != nil {
+				return 0, false, fmt.Errorf("look up Signal ACI: %w", err)
+			}
+			if existingACIPID != 0 && existingACIPID != existingPhonePID {
+				aciIdentity, err := st.GetParticipantIdentityContext(ctx, []int64{existingACIPID})
+				if err != nil {
+					return 0, false, err
+				}
+				if hasPhoneOrEmail(aciIdentity, existingACIPID) {
+					if _, err := recordConflict(p.phone, existingPhonePID); err != nil {
+						return 0, false, err
+					}
+					aciPID, err := st.EnsureParticipantByIdentifierContext(ctx, signalandroid.ACIIdentifierType, p.aci, p.name)
+					if err != nil {
+						return 0, false, err
+					}
+					return aciPID, merged, bindPNI(aciPID, p.pni, p.aci, "")
+				}
 			}
 		}
 		pid, err := st.EnsureParticipantByPhone(ctx, p.phone, "", signalandroid.SourceType)

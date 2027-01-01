@@ -51,6 +51,10 @@ type schema struct {
 
 	hasGroups bool
 
+	hasPolls          bool
+	pollColumns       map[string]bool
+	pollOptionColumns map[string]bool
+
 	messageColumns map[string]bool
 }
 
@@ -174,6 +178,19 @@ func detectSchema(ctx context.Context, db *sql.DB, dbPath string) (*schema, erro
 	}
 	if !mention["message_id"] || !mention["recipient_id"] || !mention["range_start"] {
 		return nil, fmt.Errorf("%w: mention details are missing", ErrUnsupportedDatabase)
+	}
+	pollCols, err := sqliteutil.TableColumns(ctx, db, "poll")
+	if err != nil {
+		return nil, err
+	}
+	pollOptionCols, err := sqliteutil.TableColumns(ctx, db, "poll_option")
+	if err != nil {
+		return nil, err
+	}
+	if pollCols["_id"] && pollCols["message_id"] && pollOptionCols["poll_id"] && pollOptionCols["option_text"] {
+		s.hasPolls = true
+		s.pollColumns = pollCols
+		s.pollOptionColumns = pollOptionCols
 	}
 	return s, nil
 }
