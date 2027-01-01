@@ -17,6 +17,7 @@ import (
 
 type rawErrEngine struct {
 	query.Engine
+
 	err error
 }
 
