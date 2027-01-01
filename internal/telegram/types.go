@@ -73,6 +73,7 @@ type ExportReactionRecent struct {
 type Message struct {
 	ID                  int64            `json:"id"`
 	Type                string           `json:"type"`
+	Date                string           `json:"date"`
 	DateUnixtime        string           `json:"date_unixtime"`
 	Edited              string           `json:"edited"`
 	EditedUnixtime      string           `json:"edited_unixtime"`

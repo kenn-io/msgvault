@@ -289,11 +289,28 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 					return lastFlushedID, err
 				}
 			}
-			for _, r := range reactions {
-				if err := st.UpsertReaction(ctx, id, r.ParticipantID, r.Type, r.Value, r.CreatedAt); err != nil {
-					return lastFlushedID, fmt.Errorf("telegram: upsert reaction: %w", err)
+			if len(reactions) > 0 {
+				archivedRx, err := st.MessageReactionsBatchContext(ctx, []int64{id})
+				if err != nil {
+					return lastFlushedID, fmt.Errorf("telegram: load reactions: %w", err)
 				}
-				summary.ReactionsAdded++
+				type rxKey struct {
+					pid        int64
+					typ, value string
+				}
+				present := make(map[rxKey]bool, len(archivedRx[id]))
+				for _, r := range archivedRx[id] {
+					present[rxKey{pid: r.ParticipantID, typ: r.Type, value: r.Value}] = true
+				}
+				for _, r := range reactions {
+					if present[rxKey{pid: r.ParticipantID, typ: r.Type, value: r.Value}] {
+						continue
+					}
+					if err := st.UpsertReaction(ctx, id, r.ParticipantID, r.Type, r.Value, r.CreatedAt); err != nil {
+						return lastFlushedID, fmt.Errorf("telegram: upsert reaction: %w", err)
+					}
+					summary.ReactionsAdded++
+				}
 			}
 			if data := m.exportUpdate(sourceID, key, stored[key]); data != nil {
 				pendingUpdates++
@@ -449,25 +466,40 @@ func resolveMessageReactions(resolve func(string, string) (int64, error), m *Mes
 				ParticipantID: pid,
 				Type:          "emoji",
 				Value:         emoji,
-				CreatedAt:     parseReactionTime(rec, m.SentAt),
+				CreatedAt:     parseReactionTime(rec, m),
 			})
 		}
 	}
 	return refs, nil
 }
 
-func parseReactionTime(rec ExportReactionRecent, fallback time.Time) time.Time {
+// exportLocalOffset infers Telegram Desktop's local timezone offset from the
+// message's own local "date" string and UTC "date_unixtime" so local reaction
+// timestamps are converted back to UTC instead of shifting by the export zone.
+func exportLocalOffset(m *Message) time.Duration {
+	if m.Date == "" || m.SentAt.IsZero() {
+		return 0
+	}
+	localAsUTC, err := time.ParseInLocation("2006-01-02T15:04:05", m.Date, time.UTC)
+	if err != nil {
+		return 0
+	}
+	return localAsUTC.Sub(m.SentAt)
+}
+
+func parseReactionTime(rec ExportReactionRecent, m *Message) time.Time {
 	if unix, err := strconv.ParseInt(rec.DateUnixtime, 10, 64); err == nil && unix > 0 {
 		return time.Unix(unix, 0).UTC()
 	}
 	if rec.Date != "" {
-		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05"} {
-			if t, err := time.ParseInLocation(layout, rec.Date, time.UTC); err == nil {
-				return t.UTC()
-			}
+		if t, err := time.Parse(time.RFC3339, rec.Date); err == nil {
+			return t.UTC()
+		}
+		if localAsUTC, err := time.ParseInLocation("2006-01-02T15:04:05", rec.Date, time.UTC); err == nil {
+			return localAsUTC.Add(-exportLocalOffset(m)).UTC()
 		}
 	}
-	return fallback
+	return m.SentAt
 }
 
 // Keep even empty conversations, and load raw payloads for already-archived

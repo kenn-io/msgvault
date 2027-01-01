@@ -73,9 +73,9 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 				if !m.edited() && (!hasPrior || prior.slotPath(slot.key) != slot.path) {
 					continue
 				}
-			} else if !isNewerEdit && hasPrior {
-				// When filling an existing missing slot on the same revision,
-				// reject a conflicting filename from an obsolete export.
+			} else if !isNewerEdit && hasPrior && m.edited() && prior.edited() && editTime(m.EditedUnixtime) == 0 && editTime(prior.EditedUnixtime) == 0 {
+				// When two edited exports lack comparable edited_unixtime,
+				// avoid filling a missing slot with a differently named file.
 				priorPath := prior.slotPath(slot.key)
 				if priorPath != "" && filepath.IsLocal(priorPath) && !isMediaWarning(priorPath) && !isMediaWarning(slot.path) &&
 					filepath.Base(priorPath) != filepath.Base(slot.path) {

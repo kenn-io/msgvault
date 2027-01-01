@@ -220,7 +220,7 @@ func appendStructuredText(m *Message) error {
 			parts = append(parts, text)
 		}
 	}
-	if m.InvoiceInformation.Kind() == '{' {
+	if m.InvoiceInformation.Kind() == '{' || m.InvoiceInformation.Kind() == '"' {
 		if text := renderInvoice(m.InvoiceInformation); text != "" {
 			parts = append(parts, text)
 		}
@@ -245,7 +245,10 @@ func appendStructuredText(m *Message) error {
 
 func renderTodoList(raw jsontext.Value) (string, error) {
 	var todo struct {
-		Title jsontext.Value `json:"title"`
+		Title   jsontext.Value `json:"title"`
+		Answers []struct {
+			Text jsontext.Value `json:"text"`
+		} `json:"answers"`
 		Items []struct {
 			Text jsontext.Value `json:"text"`
 		} `json:"items"`
@@ -262,7 +265,11 @@ func renderTodoList(raw jsontext.Value) (string, error) {
 	if title != "" {
 		lines = append(lines, title)
 	}
-	for _, item := range todo.Items {
+	entries := todo.Answers
+	if len(entries) == 0 {
+		entries = todo.Items
+	}
+	for _, item := range entries {
 		text, err := decodeText(item.Text)
 		if err != nil {
 			return "", err
@@ -275,23 +282,42 @@ func renderTodoList(raw jsontext.Value) (string, error) {
 }
 
 func renderInvoice(raw jsontext.Value) string {
-	var inv struct {
-		Title       string `json:"title"`
-		Description string `json:"description"`
+	decodeObj := func(data []byte) string {
+		var inv struct {
+			Title       string `json:"title"`
+			Description string `json:"description"`
+		}
+		if err := json.Unmarshal(data, &inv); err != nil {
+			return ""
+		}
+		title := strings.TrimSpace(inv.Title)
+		desc := strings.TrimSpace(inv.Description)
+		switch {
+		case title != "" && desc != "" && desc != title:
+			return title + "\n" + desc
+		case title != "":
+			return title
+		default:
+			return desc
+		}
 	}
-	if err := json.Unmarshal(raw, &inv); err != nil {
-		return ""
+	if raw.Kind() == '"' {
+		var encoded string
+		if err := json.Unmarshal(raw, &encoded); err != nil {
+			return ""
+		}
+		encoded = strings.TrimSpace(encoded)
+		if encoded == "" {
+			return ""
+		}
+		if strings.HasPrefix(encoded, "{") {
+			if rendered := decodeObj([]byte(encoded)); rendered != "" {
+				return rendered
+			}
+		}
+		return encoded
 	}
-	title := strings.TrimSpace(inv.Title)
-	desc := strings.TrimSpace(inv.Description)
-	switch {
-	case title != "" && desc != "" && desc != title:
-		return title + "\n" + desc
-	case title != "":
-		return title
-	default:
-		return desc
-	}
+	return decodeObj(raw)
 }
 
 func joinEntities(entities []textEntity) string {

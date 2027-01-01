@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1499,10 +1500,12 @@ func TestImportDesktopReactions(t *testing.T) {
 	root := t.TempDir()
 	opts := ImportOptions{RootDir: root, Me: "1"}
 
-	// First import message without reactions (simulating pre-fix archive) and a second with reactions.
+	// Message 2 was sent at 1700000200 (2023-11-14T22:16:40Z) and exported in
+	// UTC-6 ("date": "2023-11-14T16:16:40"), with a reaction 1 minute later
+	// ("date": "2023-11-14T16:17:40").
 	writeChatExport(t, root,
-		`{"id":1,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Hello"}`,
-		`{"id":2,"type":"message","date_unixtime":"1700000200","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":2,"recent":[{"from":"Alice","from_id":"user2","date":"2023-11-14T22:16:40"},{"from":"Bob","from_id":"user3","date":"2023-11-14T22:17:00"}]}]}`)
+		`{"id":1,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Hello"}`,
+		`{"id":2,"type":"message","date":"2023-11-14T16:16:40","date_unixtime":"1700000200","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":2,"recent":[{"from":"Alice","from_id":"user2","date":"2023-11-14T16:17:40"},{"from":"Bob","from_id":"user3","date":"2023-11-14T16:18:00"}]}]}`)
 	s, err := Import(t.Context(), st, opts)
 	require.NoError(err)
 	assert.EqualValues(2, s.MessagesAdded)
@@ -1516,13 +1519,21 @@ func TestImportDesktopReactions(t *testing.T) {
 	require.Len(rx[msg2ID], 2)
 	assert.Equal("👍", rx[msg2ID][0].Value)
 	assert.Equal("👍", rx[msg2ID][1].Value)
+	// Reaction 1 minute after 1700000200 must land at 1700000260 UTC (not 6h earlier).
+	assert.Equal(time.Unix(1700000260, 0).UTC(), rx[msg2ID][0].CreatedAt.UTC())
+
+	// Unchanged replay reports zero new reactions.
+	sReplay, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(sReplay.ReactionsAdded)
 
 	// Re-importing adds newly exported reactions to previously archived message 1 without duplicating message 2's reactions.
 	writeChatExport(t, root,
-		`{"id":1,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Hello","reactions":[{"type":"emoji","emoji":"❤️","count":1,"recent":[{"from":"Owner","from_id":"user1","date":"2023-11-14T22:18:00"}]}]}`,
-		`{"id":2,"type":"message","date_unixtime":"1700000200","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":2,"recent":[{"from":"Alice","from_id":"user2","date":"2023-11-14T22:16:40"},{"from":"Bob","from_id":"user3","date":"2023-11-14T22:17:00"}]}]}`)
-	_, err = Import(t.Context(), st, opts)
+		`{"id":1,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Hello","reactions":[{"type":"emoji","emoji":"❤️","count":1,"recent":[{"from":"Owner","from_id":"user1","date":"2023-11-14T16:18:00"}]}]}`,
+		`{"id":2,"type":"message","date":"2023-11-14T16:16:40","date_unixtime":"1700000200","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":2,"recent":[{"from":"Alice","from_id":"user2","date":"2023-11-14T16:17:40"},{"from":"Bob","from_id":"user3","date":"2023-11-14T16:18:00"}]}]}`)
+	sAdded, err := Import(t.Context(), st, opts)
 	require.NoError(err)
+	assert.Equal(1, sAdded.ReactionsAdded)
 	rx, err = st.MessageReactionsBatchContext(t.Context(), []int64{msg1ID, msg2ID})
 	require.NoError(err)
 	require.Len(rx[msg1ID], 1)
@@ -1534,9 +1545,11 @@ func TestImportChecklistsInvoicesAndGiveaways(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
 	root := t.TempDir()
+	// Use Telegram Desktop's real field shapes: todo_list.answers and
+	// string-serialized invoice_information.
 	writeChatExport(t, root,
-		`{"id":1,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"","todo_list":{"title":"Trip","items":[{"id":1,"text":"Buy tickets"},{"id":2,"text":"Book hotel"}]}}`,
-		`{"id":2,"type":"message","date_unixtime":"1700000200","from":"ShopBot","from_id":"user3","text":"","invoice_information":{"title":"Order #42","description":"Express shipping","currency":"USD","amount":1500}}`,
+		`{"id":1,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"","todo_list":{"title":"Trip","answers":[{"text":"Buy tickets","id":1},{"text":"Book hotel","id":2}]}}`,
+		`{"id":2,"type":"message","date_unixtime":"1700000200","from":"ShopBot","from_id":"user3","text":"","invoice_information":"{\"title\":\"Order #42\",\"description\":\"Express shipping\",\"currency\":\"USD\",\"amount\":1500}"}`,
 		`{"id":3,"type":"message","date_unixtime":"1700000300","from":"Promo","from_id":"channel9","text":"","giveaway_information":{"quantity":5,"months":3}}`)
 	s, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "1"})
 	require.NoError(err)
@@ -1558,4 +1571,33 @@ func TestImportChecklistsInvoicesAndGiveaways(t *testing.T) {
 	_, hits, err := st.SearchMessagesContext(t.Context(), "tickets", 0, 10)
 	require.NoError(err)
 	assert.EqualValues(1, hits)
+}
+
+func TestImportRenumberedPhotoRepairsMissingSlot(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, attDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: attDir}
+
+	// Export 1: photo_1 is missing on disk.
+	writeChatExport(t, root,
+		`{"id":25,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","photo":"photos/photo_1@14-11-2023_22-15-00.jpg","text":"Sunset"}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.Equal(1, s.AttachmentsMissing)
+
+	// Export 2: Telegram Desktop renumbered the same photo to photo_12 and included the file.
+	require.NoError(os.MkdirAll(filepath.Join(root, "photos"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "photos", "photo_12@14-11-2023_22-15-00.jpg"), []byte("sunset jpeg"), 0600))
+	writeChatExport(t, root,
+		`{"id":25,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","photo":"photos/photo_12@14-11-2023_22-15-00.jpg","text":"Sunset"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, s.AttachmentsStored)
+	assert.Zero(s.AttachmentsMissing)
+	var storagePath string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&storagePath))
+	gotBytes, err := os.ReadFile(filepath.Join(attDir, storagePath))
+	require.NoError(err)
+	assert.Equal("sunset jpeg", string(gotBytes))
 }
