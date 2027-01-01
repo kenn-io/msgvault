@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # Stage 2: Screenshot tools from mise.lock
 FROM golang:1.27.5-bookworm AS tools
-COPY --from=jdxcode/mise:2026.12.16 /usr/local/bin/mise /usr/local/bin/mise
+COPY --from=jdxcode/mise:2026.12.23 /usr/local/bin/mise /usr/local/bin/mise
 WORKDIR /tools
 COPY docs/screenshots/mise.toml docs/screenshots/mise.lock ./
 RUN mise trust && mise install && cp "$(mise which freeze)" /usr/local/bin/freeze
