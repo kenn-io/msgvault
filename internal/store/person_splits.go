@@ -1269,6 +1269,19 @@ func isStructuralUnpublishedVCardProperty(name string) bool {
 }
 
 func canonicalSemanticVCardKey(prop vcard.Property) (string, error) {
+	// Ignore group names and PROP-IDs when comparing against pre-merge
+	// envelopes because merged republish can rename colliding groups
+	// (e.g. item1.ADR -> item2.ADR) or strip colliding PROP-IDs.
+	prop.Group = ""
+	if len(prop.Parameters) > 0 {
+		filtered := make([]vcard.Parameter, 0, len(prop.Parameters))
+		for _, p := range prop.Parameters {
+			if !strings.EqualFold(p.Name, "PROP-ID") {
+				filtered = append(filtered, p)
+			}
+		}
+		prop.Parameters = filtered
+	}
 	normalized := vcard.NormalizeSemanticProperty(vcard.Version40, prop)
 	encoded, err := json.Marshal(normalized, json.Deterministic(true))
 	if err != nil {

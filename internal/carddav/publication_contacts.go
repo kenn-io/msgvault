@@ -27,7 +27,12 @@ func appendParticipantContacts(envelope vcard.ResourceEnvelope, contacts []store
 			continue
 		}
 		if value, _, err := vcard.ContactPointValue(vcard.Version40, occurrence.Property); err == nil && value != "" {
-			existing[address{kind, value}] = true
+			existingPoint := store.PersonContactPoint{AddressKind: kind, OriginalValue: value, NormalizedValue: value}
+			if normalized, ok := existingPoint.NormalizedVCardAddress(); ok {
+				existing[address{kind, normalized}] = true
+			} else {
+				existing[address{kind, value}] = true
+			}
 		}
 	}
 	missing := make([]store.CardDAVParticipantContact, 0, len(contacts))

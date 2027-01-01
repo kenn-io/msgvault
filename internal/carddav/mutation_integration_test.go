@@ -2102,15 +2102,12 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		fixture.mu.Unlock()
 
 		_ = service.PublishPerson(ctx, person.ID)
-		// A remote edit arrives after the collision so keep_remote applies the
-		// newer remote card and retires archived unpublished details.
-		fixture.setRemote([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:"+person.VCardUID+"\r\nFN:Keep Remote\r\nN:Remote;Keep;;;\r\nNOTE:Remote Canonical Note\r\nEND:VCARD\r\n"), `"kr-remote-2"`)
-		_, err = service.Sync(ctx, SyncOptions{Full: true})
-		require.NoError(t, err)
 		conflicts, err := service.ListConflicts(ctx)
 		require.NoError(t, err)
 		require.Len(t, conflicts, 1)
 
+		// Immediate keep_remote (without another remote edit) must succeed and
+		// retire archived unpublished details so the next sync stays clean.
 		require.NoError(t, service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
 		_, err = service.Sync(ctx, SyncOptions{Full: true})
 		require.NoError(t, err)
@@ -2260,13 +2257,13 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, service.PublishPerson(ctx, personC.ID))
-		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "ADR;TYPE=home:;;300 Exact Surv St;Chicago;IL;60601;USA\r\nEND:VCARD\r\n", 1)), `"pm-c2"`)
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "item1.ADR;TYPE=home:;;300 Exact Surv St;Chicago;IL;60601;USA\r\nEND:VCARD\r\n", 1)), `"pm-c2"`)
 		_, err = service.Sync(ctx, SyncOptions{Full: true})
 		require.NoError(t, err)
 		require.NoError(t, service.UnpublishPerson(ctx, personC.ID))
 
 		require.NoError(t, service.PublishPerson(ctx, personD.ID))
-		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "ADR;TYPE=work:;;400 Exact Abs Rd;Portland;OR;97201;USA\r\nEND:VCARD\r\n", 1)), `"pm-d2"`)
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "item1.ADR;TYPE=work:;;400 Exact Abs Rd;Portland;OR;97201;USA\r\nEND:VCARD\r\n", 1)), `"pm-d2"`)
 		_, err = service.Sync(ctx, SyncOptions{Full: true})
 		require.NoError(t, err)
 		require.NoError(t, service.UnpublishPerson(ctx, personD.ID))
@@ -2371,6 +2368,26 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		assert.Contains(t, preview.VCard, "circa 1982")
 		assert.Contains(t, preview.VCard, "ANNIVERSARY")
 		assert.Contains(t, preview.VCard, "v4-conflict-initial@example.test")
+
+		// A v3-only book must never emit VERSION:4.0 even with an archived v4 envelope.
+		_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE carddav_address_books SET supported_vcard_versions = '["3.0"]' WHERE id = ?`), book.ID)
+		require.NoError(t, err)
+		v3Preview, err := service.PreviewConflictPublication(ctx, conflicts[0].ID)
+		require.NoError(t, err)
+		assert.Contains(t, v3Preview.VCard, "VERSION:3.0")
+		assert.NotContains(t, v3Preview.VCard, "VERSION:4.0")
+
+		// Case-insensitive contact deduplication against a domain-capitalized
+		// existing email must not emit a duplicate EMAIL property.
+		envWithCap, err := vcard.ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:dedup\r\nFN:Dedup\r\nEMAIL:v4-conflict-initial@Example.TEST\r\nEND:VCARD\r\n"))
+		require.NoError(t, err)
+		deduped, err := appendParticipantContacts(envWithCap, []store.CardDAVParticipantContact{{
+			ParticipantID: pid, Kind: store.ContactAddressEmail, Value: "v4-conflict-initial@example.test",
+		}})
+		require.NoError(t, err)
+		dedupRendered, err := deduped.PrepareWireRender(vcard.Version40)
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(dedupRendered.StoredBody), "EMAIL:"))
 	})
 
 	t.Run("splits shared target native groups and enforces RFC 6350 ALTID singletons", func(t *testing.T) {
@@ -2431,11 +2448,12 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		require.NoError(t, err)
 		body := string(rendered.StoredBody)
 
-		// first@ keeps item1 + WorkLabel; second@ moves to item2 + HomeLabel.
-		assert.Contains(t, body, "item1.EMAIL:first@example.test")
-		assert.Contains(t, body, "item1.X-ABLabel:WorkLabel")
-		assert.Contains(t, body, "item2.EMAIL:second@example.test")
-		assert.Contains(t, body, "item2.X-ABLabel:HomeLabel")
+		// Target has two shared item1.EMAIL properties; each gets its own distinct
+		// group when preserved companions attach, including a one-sided label.
+		assert.Contains(t, body, "item2.EMAIL:first@example.test")
+		assert.Contains(t, body, "item2.X-ABLabel:WorkLabel")
+		assert.Contains(t, body, "item3.EMAIL:second@example.test")
+		assert.Contains(t, body, "item3.X-ABLabel:HomeLabel")
 		// BDAY already on target -> BDAY;ALTID=1 must NOT be added.
 		assert.Equal(t, 1, strings.Count(body, "BDAY"))
 		assert.NotContains(t, body, "19910202")
@@ -2443,5 +2461,18 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		assert.Contains(t, body, "20200615")
 		assert.NotContains(t, body, "20210716")
 		assert.NotContains(t, body, "20150505")
+
+		// One-sided label only on first@ must split first@ away from second@.
+		oneSided, err := appendPreservedUnpublishedProperties(target, []store.VCardResourceEnvelopeRecord{
+			{ID: 1, ResourceEnvelope: cardA},
+		})
+		require.NoError(t, err)
+		oneSidedWire, err := oneSided.PrepareWireRender(vcard.Version40)
+		require.NoError(t, err)
+		oneSidedBody := string(oneSidedWire.StoredBody)
+		assert.Contains(t, oneSidedBody, "item2.EMAIL:first@example.test")
+		assert.Contains(t, oneSidedBody, "item2.X-ABLabel:WorkLabel")
+		assert.Contains(t, oneSidedBody, "item1.EMAIL:second@example.test")
+		assert.NotContains(t, oneSidedBody, "item1.X-ABLabel")
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -381,7 +382,9 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		envelope.Href = envelope.SourceResourceUID
 		envelope.CanonicalPersonUID = person.VCardUID
 	}
-	if stored != vcard.Version40 && book.PublicationVersion(vcard.Version40) == vcard.Version40 {
+	bookAllowsV4 := len(book.SupportedVCardVersions) == 0 ||
+		slices.Contains(book.SupportedVCardVersions, string(vcard.Version40))
+	if stored != vcard.Version40 && bookAllowsV4 {
 		for _, preserved := range source.PreservedEnvelopes {
 			if preserved.RenderMetadata.StoredVersion == vcard.Version40 {
 				stored = vcard.Version40
@@ -436,12 +439,7 @@ func appendPreservedUnpublishedProperties(
 	presentSingletons := make(map[string]bool)
 	usedPropIDs := make(map[string]map[string]struct{})
 
-	targetMapped := make(map[int]bool, len(target.NativeMappings))
-	for _, m := range target.NativeMappings {
-		targetMapped[m.Identity.Ordinal] = true
-	}
 	targetOccByOrdinal := make(map[int]vcard.PropertyOccurrence, len(target.PropertyTree))
-	targetNonNativeGroups := make(map[string]bool)
 	for _, occ := range target.PropertyTree {
 		targetOccByOrdinal[occ.Identity.Ordinal] = occ
 		if key, err := semanticPropertyKey(vcard.Version40, occ.Property); err == nil {
@@ -449,9 +447,6 @@ func appendPreservedUnpublishedProperties(
 		}
 		if g := strings.ToLower(strings.TrimSpace(occ.Property.Group)); g != "" {
 			usedGroups[g] = struct{}{}
-			if !targetMapped[occ.Identity.Ordinal] {
-				targetNonNativeGroups[g] = true
-			}
 		}
 		upperName := strings.ToUpper(occ.Property.Name)
 		if isSingletonV4Property(upperName) {
@@ -558,7 +553,7 @@ func appendPreservedUnpublishedProperties(
 			lowerTG := strings.ToLower(tg)
 			needsSplit := tg == "" ||
 				(claimedTargetGroup[lowerTG] != "" && claimedTargetGroup[lowerTG] != owner) ||
-				(targetGroupOwnerCount[lowerTG] > 1 && targetNonNativeGroups[lowerTG])
+				targetGroupOwnerCount[lowerTG] > 1
 			if needsSplit {
 				newGroup := allocateGroup(incomingGroups)
 				regroupTargetOrdinal[targetOcc.Identity.Ordinal] = newGroup

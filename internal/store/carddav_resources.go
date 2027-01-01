@@ -784,7 +784,7 @@ func (s *Store) applyCardDAVResourceTx(
 		bytes.Equal(current.RemoteBody, input.RemoteBody)
 	bindingNeedsReconcile := !created && (current.MappingStatus == carddavrecord.MappingUnbound ||
 		current.MappingStatus == carddavrecord.MappingAmbiguous)
-	if unchangedRemote && (!reconcileBinding || !bindingNeedsReconcile) {
+	if unchangedRemote && mode != cardDAVRebaseAcceptRemote && (!reconcileBinding || !bindingNeedsReconcile) {
 		return false, false, nil
 	}
 
