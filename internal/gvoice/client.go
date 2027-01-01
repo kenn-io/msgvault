@@ -640,12 +640,15 @@ func rekeyEarlierCall(
 		return false, nil
 	}
 	ts := record.Timestamp.Format(time.RFC3339Nano)
+	zeroTS := (time.Time{}).Format(time.RFC3339Nano)
 	ids := []string{id}
 	for _, other := range []fileType{fileTypeReceived, fileTypePlaced, fileTypeMissed, fileTypeVoicemail, fileTypeRecorded} {
-		if other == callType {
-			continue
+		if other != callType {
+			ids = append(ids, computeMessageID(other.String(), record.Phone, ts))
 		}
-		ids = append(ids, computeMessageID(other.String(), record.Phone, ts))
+		if !record.Timestamp.IsZero() {
+			ids = append(ids, computeMessageID(other.String(), record.Phone, zeroTS))
+		}
 	}
 	stored, err := s.StoredMessagesContext(ctx, sourceID, "gvoice_html", ids)
 	if err != nil {

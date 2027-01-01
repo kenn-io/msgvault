@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -324,6 +325,50 @@ func TestImportDistinctCallsAtSameTimestampAndNameOnlyTextFile(t *testing.T) {
 	var count int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Equal(3, count, "distinct placed and missed calls at same timestamp and name-only text file must all be stored")
+
+	// Upgrade check: a .000Z voicemail archived earlier under a zero-timestamp ID
+	// must rekey in place instead of duplicating the message or audio record.
+	vmAudio := []byte("legacy zero-ts voicemail audio")
+	vmHTML := []byte(`<?xml version="1.0" ?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Voicemail from Dana</title></head>
+<body><div class="haudio">
+<div class="contributor vcard"><a class="tel" href="tel:+15550109003"><span class="fn">Dana</span></a></div>
+<abbr class="published" title="2026-01-02T15:00:00.000Z">Jan 2</abbr>
+<abbr class="duration" title="PT10S">(00:00:10)</abbr>
+<audio src="dana-vm.mp3"></audio>
+</div></body></html>`)
+	vmVoice := makeGVoiceExport(t, map[string][]byte{
+		"Dana - Voicemail - 2026-01-02T15_00_00Z.html": vmHTML,
+		"dana-vm.mp3": vmAudio,
+	})
+	stUpgrade := testutil.NewTestStore(t)
+	attDir := t.TempDir()
+	srcUp, err := stUpgrade.GetOrCreateSource("google_voice", testOwnerGV)
+	require.NoError(err)
+	convID, err := stUpgrade.EnsureConversationWithTypeContext(t.Context(), srcUp.ID, computeThreadID(fileTypeVoicemail, "+15550109003", nil), "direct_chat", "")
+	require.NoError(err)
+	zeroID := computeMessageID("voicemail", "+15550109003", (time.Time{}).Format(time.RFC3339Nano))
+	legacyID, err := stUpgrade.UpsertMessageContext(t.Context(), &store.Message{
+		SourceID:        srcUp.ID,
+		SourceMessageID: zeroID,
+		ConversationID:  convID,
+		MessageType:     "google_voice_voicemail",
+	})
+	require.NoError(err)
+	require.NoError(stUpgrade.UpsertMessageRawWithFormatContext(t.Context(), legacyID, vmHTML, "gvoice_html"))
+
+	cUp, err := NewClient(vmVoice, WithAttachmentsDir(attDir))
+	require.NoError(err)
+	_, err = cUp.Import(t.Context(), stUpgrade, srcUp.ID)
+	require.NoError(err)
+
+	var upMsgs, upAtts int
+	var upID int64
+	require.NoError(stUpgrade.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), MIN(id) FROM messages`).Scan(&upMsgs, &upID))
+	require.NoError(stUpgrade.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&upAtts))
+	assert.Equal(1, upMsgs, "legacy zero-timestamp .000Z voicemail must rekey in place")
+	assert.Equal(legacyID, upID)
+	assert.Equal(1, upAtts)
 }
 
 func TestImportOutgoingOnlyChatsLocalizedOwnerAndPeerResolution(t *testing.T) {
