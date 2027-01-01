@@ -615,12 +615,15 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		"Alex (415) 555-0123",
 		"Alex (+1 202-555-0100)",
 		"Alex +1\u00a0202\u00a0555\u00a00100",
+		"Alex +1\u2011202\u2011555\u20110100",
+		"Alex 202\u2013555\u20130100",
 		"alex@example.com",
 		"Alex Example <alex@example.com>",
 		"mailto:alex@example.com",
 		"Alex (alex@example.com)",
 		"Alex alex@example.test.",
 		"Alex alex\uff20example.test",
+		"Alex o'connor@example.test",
 	} {
 		t.Run("disallowed/"+disallowed, func(t *testing.T) {
 			_, _, err := personenrichment.BuildRequest(
@@ -676,5 +679,12 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		)
 		require.NoError(t, err)
 		assert.Equal(t, "alex@example.com", request.Identity.Name)
+	})
+
+	t.Run("extracts apostrophe email and nonbreaking hyphen phone intact", func(t *testing.T) {
+		assert.Equal(t, []string{"o'connor@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex 'o'connor@example.test'"))
+		assert.Equal(t, []string{"+12025550100"},
+			personenrichment.ExtractEmbeddedPhones("Alex +1\u2011202\u2011555\u20110100"))
 	})
 }

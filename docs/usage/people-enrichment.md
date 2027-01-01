@@ -201,8 +201,8 @@ msgvault person enrichment revoke --all
 msgvault person enrichment status --json
 ```
 
-Revocation takes effect immediately, cancels queued lookups so no further
-requests start, and discards any in-flight answer instead of saving it. It does
-not erase previously returned facts or ask an external provider to delete
-information. To review saved results, use `person facts evidence`, `claims`,
-and `decisions`.
+Revocation takes effect immediately, cancels queued lookups so no new
+requests are authorized, and discards any already-authorized or in-flight
+answer instead of saving it. It does not erase previously returned facts or ask
+an external provider to delete information. To review saved results, use
+`person facts evidence`, `claims`, and `decisions`.

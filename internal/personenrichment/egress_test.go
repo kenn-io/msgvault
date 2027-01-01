@@ -469,9 +469,31 @@ func TestEgressGateBlocksSuppressedEmailOrPhoneEmbeddedInName(t *testing.T) {
 			normalized: "other@example.test",
 		},
 		{
+			name: "embedded apostrophe email in display name",
+			identity: personenrichment.Identity{
+				Name:           "Alex o'connor@example.test",
+				CurrentCompany: "Example Labs",
+				Email:          "primary@example.test",
+			},
+			class:      personenrichment.SuppressionEmail,
+			version:    personenrichment.EmailNormalizationV1,
+			normalized: "o'connor@example.test",
+		},
+		{
 			name: "embedded phone in display name",
 			identity: personenrichment.Identity{
 				Name:           "Alex (+1 202-555-0100)",
+				CurrentCompany: "Example Labs",
+				Phone:          "+14155550123",
+			},
+			class:      personenrichment.SuppressionPhone,
+			version:    personenrichment.PhoneNormalizationV1,
+			normalized: "+12025550100",
+		},
+		{
+			name: "embedded nonbreaking-hyphen phone in display name",
+			identity: personenrichment.Identity{
+				Name:           "Alex +1\u2011202\u2011555\u20110100",
 				CurrentCompany: "Example Labs",
 				Phone:          "+14155550123",
 			},

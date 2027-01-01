@@ -363,6 +363,14 @@ func (w *Worker) beginAndStart(
 	if !ok {
 		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 	}
+	active, err := w.gate.Consent.HasActivePersonEnrichmentConsent(ctx, lease.ProfileFingerprint)
+	if err != nil {
+		return w.releaseRetry(ctx, lease, &input,
+			safeFailure(FailureTransient, 0, "", "consent state unavailable"))
+	}
+	if !active {
+		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
+	}
 	attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
 		return w.work.BeginAttempt(lease.held, token, AttemptStart{
 			RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
@@ -380,7 +388,7 @@ func (w *Worker) beginAndStart(
 		if errors.Is(err, ErrSuppressed) {
 			return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "suppressed")
 		}
-		if errors.Is(err, ErrAccountingDisabled) {
+		if errors.Is(err, ErrConsentRequired) || errors.Is(err, ErrAccountingDisabled) {
 			return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 		}
 		return fmt.Errorf("begin person enrichment attempt: %w", err)
@@ -450,6 +458,10 @@ func (w *Worker) resumeAttempt(
 			})
 		})
 		if err != nil {
+			if errors.Is(err, ErrConsentRequired) {
+				return w.work.MarkTerminal(ctx, lease.Token,
+					safeFailure(FailurePolicy, 0, "", "enrichment consent revoked before retry"))
+			}
 			return err
 		}
 		lease.Token = attempt.Token
@@ -701,12 +713,21 @@ func (w *Worker) completeAttempt(
 	for i, id := range knownIDs {
 		verified[i] = ProviderPersonID{ID: id}
 	}
+	var legacyDeletionNamespaces []string
+	if lister, ok := w.gate.Suppressions.(LegacySuppressionNamespaceLister); ok {
+		legacy, err := lister.ListLegacyPersonEnrichmentSuppressionNamespacesContext(ctx)
+		if err != nil {
+			return fmt.Errorf("load legacy person enrichment suppression namespaces: %w", err)
+		}
+		legacyDeletionNamespaces = legacy.DeletionNamespaces
+	}
 	assessment := AssessIdentity(request, result, verified)
 	commit, err := NewClaimCommit(ClaimCommitInput{
 		AttemptID: lease.Token.AttemptID, RunID: lease.RunID, PersonID: lease.PersonID,
 		LeaseFence: lease.Token.Fence, ProfileFingerprint: lease.ProfileFingerprint,
 		ProviderNamespace: profile.ProviderNamespace, RequestHash: request.RequestHash,
-		IdentityAssessment: assessment,
+		IdentityAssessment:       assessment,
+		LegacyDeletionNamespaces: legacyDeletionNamespaces,
 	}, result, w.gate.Hasher)
 	if err != nil {
 		return w.work.MarkTerminal(ctx, lease.Token,

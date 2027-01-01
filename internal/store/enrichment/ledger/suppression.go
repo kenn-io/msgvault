@@ -127,6 +127,18 @@ func LoadAttemptIdentifiers(
 func RecheckSuppressions(
 	ctx context.Context, tx dbcore.BoundTx, input []personenrichment.SuppressionDigest,
 ) error {
+	return recheckSuppressions(ctx, tx, input, false)
+}
+
+func RecheckDeletionSuppressions(
+	ctx context.Context, tx dbcore.BoundTx, input []personenrichment.SuppressionDigest,
+) error {
+	return recheckSuppressions(ctx, tx, input, true)
+}
+
+func recheckSuppressions(
+	ctx context.Context, tx dbcore.BoundTx, input []personenrichment.SuppressionDigest, deletionOnly bool,
+) error {
 	if len(input) == 0 {
 		return nil
 	}
@@ -161,12 +173,24 @@ func RecheckSuppressions(
 			return err
 		}
 		var suppressed bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM person_enrichment_suppressions
-			WHERE provider_namespace = ? AND identifier_class = ?
-			  AND normalization_version = ? AND key_id = ? AND digest = ?)`,
-			digest.ProviderNamespace, digest.IdentifierClass, digest.NormalizationVersion,
-			digest.KeyID, digest.Digest).Scan(&suppressed); err != nil {
+		var err error
+		if deletionOnly {
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM person_enrichment_suppressions
+				WHERE provider_namespace = ? AND identifier_class = ?
+				  AND normalization_version = ? AND key_id = ? AND digest = ?
+				  AND reason = ?)`,
+				digest.ProviderNamespace, digest.IdentifierClass, digest.NormalizationVersion,
+				digest.KeyID, digest.Digest, SuppressionDeletion).Scan(&suppressed)
+		} else {
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM person_enrichment_suppressions
+				WHERE provider_namespace = ? AND identifier_class = ?
+				  AND normalization_version = ? AND key_id = ? AND digest = ?)`,
+				digest.ProviderNamespace, digest.IdentifierClass, digest.NormalizationVersion,
+				digest.KeyID, digest.Digest).Scan(&suppressed)
+		}
+		if err != nil {
 			return fmt.Errorf("recheck checked person enrichment suppression: %w", err)
 		}
 		if suppressed {

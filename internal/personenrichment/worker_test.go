@@ -3123,3 +3123,153 @@ func TestWorkerRevokeAndImmediateRegrantStillDiscardsRevokedInFlightAttempt(t *t
 		})
 	}
 }
+
+func TestWorkerRevocationBeforeBeginAttemptReleasesCleanlyWithoutStaleLease(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	f := newWorkerFixture(t, "revoke-before-begin", nil)
+	f.enqueue(t)
+
+	var starts atomic.Int64
+	provider := &functionProvider{
+		start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+			starts.Add(1)
+			return personenrichment.Attempt{}, errors.New("provider must not start after revocation")
+		},
+	}
+	// Revoke consent after ClaimWork and EgressGate consent check, right before
+	// BeginAttempt, by revoking inside the late credential lookup.
+	gate := f.gate(t, func(string) (string, bool) {
+		changed, revokeErr := f.repo.RevokePersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+		requirements.NoError(revokeErr)
+		requirements.True(changed)
+		return "test-key", true
+	})
+	worker, err := personenrichment.NewWorker(
+		f.repo, f.store, gate,
+		map[string]personenrichment.ProviderFactory{
+			f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+				return provider, nil
+			},
+		},
+		f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+	)
+	requirements.NoError(err)
+
+	processed, err := worker.RunOnce(t.Context(), f.run.ID)
+	requirements.NoError(err, "revocation before BeginAttempt must not fail the run with ErrStaleLease")
+	checks.True(processed)
+	checks.Zero(starts.Load())
+
+	var remainingWork int64
+	requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM person_enrichment_work`).Scan(&remainingWork))
+	checks.Zero(remainingWork)
+}
+
+func TestWorkerLegacyDeletionNamespaceBlocksReturnedURLWithoutLeakingProviderOptOut(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	f := newWorkerFixture(t, "legacy-returned-url", nil)
+
+	legacyNamespace := "exa:" + strings.Repeat("9", 64)
+	deletedURL := "https://profiles.example.test/legacy-deleted-person"
+	optOutURL := "https://profiles.example.test/provider-a-only-optout"
+	// Insert BOTH a legacy deletion suppression (for deletedURL) AND an
+	// unrelated provider-specific opt-out (for f.person's email and optOutURL)
+	// under legacyNamespace.
+	normDeletedURL, err := personenrichment.NormalizeSuppressionIdentifier(
+		personenrichment.SuppressionPublicProfileURL, []string{deletedURL})
+	requirements.NoError(err)
+	normOptOutURL, err := personenrichment.NormalizeSuppressionIdentifier(
+		personenrichment.SuppressionPublicProfileURL, []string{optOutURL})
+	requirements.NoError(err)
+	normPersonEmail, err := personenrichment.NormalizeSuppressionIdentifier(
+		personenrichment.SuppressionEmail, []string{"worker-person@example.test"})
+	requirements.NoError(err)
+
+	delDigest := f.hasher.Digest(legacyNamespace, normDeletedURL.Class, normDeletedURL.NormalizationVersion, normDeletedURL.Value)
+	optOutURLDigest := f.hasher.Digest(legacyNamespace, normOptOutURL.Class, normOptOutURL.NormalizationVersion, normOptOutURL.Value)
+	optOutEmailDigest := f.hasher.Digest(legacyNamespace, normPersonEmail.Class, normPersonEmail.NormalizationVersion, normPersonEmail.Value)
+	requirements.NoError(f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), delDigest.KeyID, []ledger.SuppressionInput{
+		{
+			ProviderNamespace: delDigest.ProviderNamespace, IdentifierClass: delDigest.IdentifierClass,
+			NormalizationVersion: delDigest.NormalizationVersion, KeyID: delDigest.KeyID, Digest: delDigest.Digest,
+			Reason: ledger.SuppressionDeletion, Actor: "legacy-delete",
+		},
+		{
+			ProviderNamespace: optOutURLDigest.ProviderNamespace, IdentifierClass: optOutURLDigest.IdentifierClass,
+			NormalizationVersion: optOutURLDigest.NormalizationVersion, KeyID: optOutURLDigest.KeyID, Digest: optOutURLDigest.Digest,
+			Reason: ledger.SuppressionOptOut, Actor: "legacy-provider-optout",
+		},
+		{
+			ProviderNamespace: optOutEmailDigest.ProviderNamespace, IdentifierClass: optOutEmailDigest.IdentifierClass,
+			NormalizationVersion: optOutEmailDigest.NormalizationVersion, KeyID: optOutEmailDigest.KeyID, Digest: optOutEmailDigest.Digest,
+			Reason: ledger.SuppressionOptOut, Actor: "legacy-provider-optout",
+		},
+	}))
+
+	// 1. A different provider returning the legacy-deleted URL must be
+	// suppressed, even though the person's email has a provider-specific
+	// opt-out in that same legacy namespace (which must NOT block egress here).
+	f.enqueue(t)
+	var starts atomic.Int64
+	sink := &recordingSink{Archive: f.store}
+	returnedURL := deletedURL
+	provider := &functionProvider{
+		start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+			starts.Add(1)
+			result := workerResult(t, request, f.target, "legacy-url-req-"+strconv.FormatInt(starts.Load(), 10), "", false, "", personenrichment.Cost{})
+			result.CanonicalPublicURLs = []string{returnedURL}
+			return personenrichment.Attempt{
+				State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+				AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+				ProgramFingerprint: workerProgramFingerprint(t, false, ""),
+				Result:             &result,
+			}, nil
+		},
+	}
+	worker, err := personenrichment.NewWorker(
+		f.repo, sink,
+		f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		map[string]personenrichment.ProviderFactory{
+			f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+				return provider, nil
+			},
+		},
+		f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+	)
+	requirements.NoError(err)
+
+	processed, err := worker.RunOnce(t.Context(), f.run.ID)
+	requirements.NoError(err)
+	checks.True(processed)
+	checks.Equal(int64(1), starts.Load(), "provider-scoped opt-out in legacy namespace must not block a different provider")
+	sink.mu.Lock()
+	checks.Equal([]personenrichment.ClaimOutcomeStatus{personenrichment.ClaimSuppressed}, sink.statuses,
+		"returned URL matching legacy deletion suppression must be suppressed")
+	sink.mu.Unlock()
+
+	var claims int64
+	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_fact_claims`).Scan(&claims))
+	checks.Zero(claims)
+
+	// 2. Returning the URL that was only opted out for legacyNamespace (not
+	// deleted) must be allowed on this different provider.
+	returnedURL = optOutURL
+	requirements.NoError(f.repo.PutPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkInput{
+		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
+		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerManual, Generation: "manual:legacy-optout-url"},
+		DueAt:   f.now,
+	}))
+	processed, err = worker.RunOnce(t.Context(), f.run.ID)
+	requirements.NoError(err)
+	checks.True(processed)
+	checks.Equal(int64(2), starts.Load())
+	sink.mu.Lock()
+	checks.Equal([]personenrichment.ClaimOutcomeStatus{
+		personenrichment.ClaimSuppressed,
+		personenrichment.ClaimApplied,
+	}, sink.statuses, "provider-scoped opt-out URL in legacy namespace must stay scoped to that provider")
+	sink.mu.Unlock()
+}

@@ -1344,3 +1344,60 @@ func TestDefaultPersonEnrichmentLookupReadsRuntimeConfig(t *testing.T) {
 	assertions.False(ok)
 	assertions.Empty(value)
 }
+
+func TestPersonEnrichmentOptOutSuppressesContactDetailsEmbeddedInDisplayName(t *testing.T) {
+	requirements := require.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	// Person A stores an email and phone ONLY inside display names (not as
+	// structured email/phone contact points).
+	pidA, err := f.Store.EnsureParticipantByIdentifierContext(ctx, "beeper", "beeper:acct:@a:example.test", "Alex o'connor@example.test")
+	requirements.NoError(err)
+	personA, _, err := f.Store.CreatePersonFromParticipantContext(ctx, pidA)
+	requirements.NoError(err)
+	_, err = f.Store.AddPersonNameContext(ctx, personA.ID, store.PersonNameInput{
+		NameKind:      store.PersonNameFormatted,
+		Formatted:     new("Alex +1\u2011202\u2011555\u20110100"),
+		OriginalValue: "Alex +1\u2011202\u2011555\u20110100",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	requirements.NoError(err)
+
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "embedded-optout", "TEST_EMBEDDED_KEY")
+	repo := enrichment.New(f.Store)
+	_, _, err = repo.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
+	requirements.NoError(err)
+
+	cfg := personenrichment.Config{
+		Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY",
+		Providers: []personenrichment.ProviderConfig{provider},
+	}
+	deps := testPersonEnrichmentCommandDeps(t, cfg, f.Store)
+	_, _, err = executePersonEnrichmentCommand(t, deps, "", "suppress", "--person", strconv.FormatInt(personA.ID, 10), "--reason", "opt_out")
+	requirements.NoError(err)
+
+	key, ok := deps.lookupEnv("TEST_SUPPRESSION_KEY")
+	requirements.True(ok)
+	hasher, err := personenrichment.NewSuppressionHasher([]byte(key))
+	requirements.NoError(err)
+	gate, err := personenrichment.NewEgressGate(repo, repo, hasher, func(string) (string, bool) { return "secret", true })
+	requirements.NoError(err)
+
+	// A separate person record sharing either the embedded email or phone must
+	// be blocked from enrichment.
+	_, err = gate.Authorize(ctx, personenrichment.EgressInput{
+		Request: personenrichment.Request{Identity: personenrichment.Identity{Email: "o'connor@example.test"}},
+		Profile: profile,
+	})
+	requirements.ErrorIs(err, personenrichment.ErrSuppressed)
+
+	_, err = gate.Authorize(ctx, personenrichment.EgressInput{
+		Request: personenrichment.Request{Identity: personenrichment.Identity{Email: "different@example.test"}},
+		Profile: profile,
+		Person: personenrichment.RequestInput{
+			Phones: []personenrichment.IdentityCandidate{{StableID: 1, Value: "+12025550100"}},
+		},
+	})
+	requirements.ErrorIs(err, personenrichment.ErrSuppressed)
+}

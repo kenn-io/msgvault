@@ -228,6 +228,33 @@ func (s *Store) HasPersonEnrichmentSuppressionContext(
 	return found, nil
 }
 
+// HasPersonEnrichmentDeletionSuppressionContext checks one exact digest tuple
+// limited to deletion suppressions so pre-upgrade provider-specific opt-outs
+// stay scoped to their original provider.
+func (s *Store) HasPersonEnrichmentDeletionSuppressionContext(
+	ctx context.Context,
+	lookup personenrichment.SuppressionLookup,
+) (bool, error) {
+	if err := ledger.ValidateSuppressionLookup(lookup); err != nil {
+		return false, err
+	}
+	var found bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM person_enrichment_suppressions
+			WHERE provider_namespace = ? AND identifier_class = ?
+			  AND normalization_version = ? AND key_id = ? AND digest = ?
+			  AND reason = ?
+		)`, lookup.ProviderNamespace, lookup.IdentifierClass,
+		lookup.NormalizationVersion, lookup.KeyID, lookup.Digest,
+		ledger.SuppressionDeletion,
+	).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("check person enrichment deletion suppression: %w", err)
+	}
+	return found, nil
+}
+
 // ListPersonEnrichmentSuppressionsContext returns a bounded, redacted audit
 // listing. A limit is mandatory so no caller can accidentally dump all rows.
 func (s *Store) ListPersonEnrichmentSuppressionsContext(

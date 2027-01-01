@@ -195,17 +195,18 @@ func selectNameCandidate(candidates []IdentityCandidate, allowEmail, allowPhone 
 }
 
 func nameContainsEmail(raw string) bool {
-	return len(extractEmbeddedEmails(raw)) > 0
+	return len(ExtractEmbeddedEmails(raw)) > 0
 }
 
 func nameContainsPhone(raw string) bool {
-	return len(extractEmbeddedPhones(raw)) > 0
+	return len(ExtractEmbeddedPhones(raw)) > 0
 }
 
-// extractEmbeddedEmails finds email addresses contained in a display name
+// ExtractEmbeddedEmails finds email addresses contained in a display name
 // after NFKC normalization so full-width punctuation (such as '＠') and
-// trailing sentence punctuation are caught consistently with egress formatting.
-func extractEmbeddedEmails(raw string) []string {
+// trailing sentence punctuation are caught consistently with egress formatting,
+// while preserving apostrophes valid inside RFC 5322 local-parts.
+func ExtractEmbeddedEmails(raw string) []string {
 	normalized := strings.TrimSpace(norm.NFKC.String(raw))
 	if normalized == "" || !strings.Contains(normalized, "@") {
 		return nil
@@ -227,11 +228,11 @@ func extractEmbeddedEmails(raw string) []string {
 		add(addr.Address)
 	}
 	for token := range strings.FieldsFuncSeq(normalized, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune(`<>()[]{},;:"'`, r)
+		return unicode.IsSpace(r) || strings.ContainsRune(`<>()[]{},;:"`, r)
 	}) {
-		token = strings.Trim(token, ".,;:!?")
+		token = strings.Trim(token, ".,;:!?'")
 		if len(token) >= len("mailto:") && strings.EqualFold(token[:len("mailto:")], "mailto:") {
-			token = strings.Trim(token[len("mailto:"):], ".,;:!?")
+			token = strings.Trim(token[len("mailto:"):], ".,;:!?'")
 		}
 		if looksLikeEmailToken(token) {
 			add(token)
@@ -249,11 +250,17 @@ func looksLikeEmailToken(token string) bool {
 	return dot > 0 && dot < len(domain)-1 && !strings.HasSuffix(domain, ".")
 }
 
-// extractEmbeddedPhones finds phone numbers contained in a display name after
-// NFKC normalization (converting full-width digits/symbols and nonbreaking
-// spaces) without misclassifying ISO calendar dates such as 2026-05-01.
-func extractEmbeddedPhones(raw string) []string {
-	normalized := strings.TrimSpace(norm.NFKC.String(raw))
+// ExtractEmbeddedPhones finds phone numbers contained in a display name after
+// NFKC normalization and Unicode dash folding (converting full-width
+// digits/symbols, nonbreaking spaces, and nonbreaking/typographic hyphens)
+// without misclassifying ISO calendar dates such as 2026-05-01.
+func ExtractEmbeddedPhones(raw string) []string {
+	normalized := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if isPhoneDash(r) {
+			return '-'
+		}
+		return r
+	}, norm.NFKC.String(raw)))
 	if normalized == "" {
 		return nil
 	}
@@ -282,7 +289,7 @@ func extractEmbeddedPhones(raw string) []string {
 	add(normalized)
 
 	// Scan maximal phone-like spans not attached to letters so display names
-	// such as "Alex (+1 202-555-0100)" or "Alex +1\u00a0202\u00a0555\u00a00100"
+	// such as "Alex (+1 202-555-0100)" or "Alex +1\u00a0202\u2011555\u20110100"
 	// are caught even when embedded inside prose or parentheses.
 	for i := 0; i < len(normalized); {
 		r, size := utf8.DecodeRuneInString(normalized[i:])
@@ -323,6 +330,10 @@ func extractEmbeddedPhones(raw string) []string {
 		add(trimmedSpan)
 	}
 	return found
+}
+
+func isPhoneDash(r rune) bool {
+	return r == '-' || r == '\u2212' || unicode.Is(unicode.Dash, r)
 }
 
 func looksLikeISODate(value string) bool {

@@ -514,6 +514,10 @@ func (s *Store) recheckPersonEnrichmentCommitTx(
 	if err != nil {
 		return enrichmentCommitDisposition{}, err
 	}
+	legacyDeletionDigests, err := commit.VerifiedLegacyDeletionReturnedIdentifierDigests()
+	if err != nil {
+		return enrichmentCommitDisposition{}, err
+	}
 	disclosedDigests, err := ledger.LoadAttemptIdentifiers(ctx, s.coreTx(tx), commit.AttemptID)
 	if err != nil {
 		return enrichmentCommitDisposition{}, err
@@ -521,6 +525,12 @@ func (s *Store) recheckPersonEnrichmentCommitTx(
 	allDigests := append([]personenrichment.SuppressionDigest(nil), disclosedDigests...)
 	allDigests = append(allDigests, digests...)
 	if err := ledger.RecheckSuppressions(ctx, s.coreTx(tx), allDigests); err != nil {
+		if errors.Is(err, personenrichment.ErrSuppressed) {
+			return enrichmentCommitDisposition{Status: personenrichment.ClaimSuppressed}, nil
+		}
+		return enrichmentCommitDisposition{}, err
+	}
+	if err := ledger.RecheckDeletionSuppressions(ctx, s.coreTx(tx), legacyDeletionDigests); err != nil {
 		if errors.Is(err, personenrichment.ErrSuppressed) {
 			return enrichmentCommitDisposition{Status: personenrichment.ClaimSuppressed}, nil
 		}

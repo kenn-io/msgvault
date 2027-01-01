@@ -293,8 +293,7 @@ func (s *Store) cancelPersonEnrichmentTx(
 		activeRevokeArgs...); err != nil {
 		return fmt.Errorf("mark active person enrichment attempts revoked: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM person_enrichment_work WHERE `+where+`
-		AND (active_attempt_id IS NULL OR lease_owner IS NULL OR lease_until <= ?)`,
+	if _, err := tx.ExecContext(ctx, `DELETE FROM person_enrichment_work WHERE `+cancelableWhere,
 		cancelableArgs...); err != nil {
 		return fmt.Errorf("cancel person enrichment work: %w", err)
 	}
