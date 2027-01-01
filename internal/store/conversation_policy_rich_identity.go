@@ -301,12 +301,13 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		} else if err != nil {
 			return err
 		}
-		// Never let an unverified chat profile email or phone silently fold a
-		// different participant into someone covered by send_allowed. Keep the
-		// chat participant separate and record the claimed address as an
-		// observation only.
-		if target != 0 && target != previous && (input.Phone != "" || input.Email != "") {
-			protected, err := s.participantProtectedByDeliveryApprovalTx(ctx, tx, target, room)
+		// Never let an unverified Beeper profile email or phone silently fold a
+		// participant into someone covered by send_allowed—whether matched via
+		// an existing participant row or via a saved person_contact_points row.
+		// Keep the chat participant separate and record the claimed address as
+		// an observation only.
+		if (input.Phone != "" || input.Email != "") && (target == 0 || target != previous) {
+			protected, err := s.addressProtectedByDeliveryApprovalTx(ctx, tx, target, previous, input.Phone, input.Email, room)
 			if err != nil {
 				return err
 			}
@@ -441,24 +442,71 @@ func (s *Store) canLinkChatEmailTx(ctx context.Context, tx *loggedTx, input Conv
 	return link, err
 }
 
-func (s *Store) participantProtectedByDeliveryApprovalTx(ctx context.Context, tx *loggedTx, participantID, room int64) (bool, error) {
+func (s *Store) addressProtectedByDeliveryApprovalTx(
+	ctx context.Context, tx *loggedTx, target, previous int64, phone, email string, room int64,
+) (bool, error) {
+	if target != 0 && target != previous {
+		var protected bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM conversations c
+			JOIN sources src ON src.id = c.source_id
+			JOIN person_participants pp ON pp.participant_id = ?
+			WHERE c.id = ? AND src.source_type = ?
+			  AND (
+				EXISTS (
+					SELECT 1 FROM delivery_policies dp
+					WHERE dp.person_id = pp.person_id AND dp.mailbox = '' AND dp.policy = ?
+				)
+				OR EXISTS (
+					SELECT 1 FROM delivery_source_policies dsp
+					WHERE dsp.source_id = c.source_id AND dsp.policy = ?
+				)
+			  )
+		)`, target, room, sourceTypeBeeper, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
+		if err != nil || protected {
+			return protected, err
+		}
+	}
+	var kind ContactAddressKind
+	var rawValue string
+	switch {
+	case phone != "":
+		kind, rawValue = ContactAddressPhone, phone
+	case email != "":
+		kind, rawValue = ContactAddressEmail, email
+	default:
+		return false, nil
+	}
+	normalized, err := NormalizeServiceValue(nil, kind, rawValue)
+	if err != nil {
+		if errors.Is(err, ErrNormalizationRejected) {
+			return false, nil
+		}
+		return false, err
+	}
 	var protected bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM conversations c
 		JOIN sources src ON src.id = c.source_id
-		JOIN person_participants pp ON pp.participant_id = ?
+		JOIN person_contact_points cp ON cp.address_kind = ?
+		  AND LOWER(cp.normalized_value) = LOWER(?)
+		  AND cp.active_until IS NULL AND cp.superseded_at IS NULL
 		WHERE c.id = ? AND src.source_type = ?
+		  AND (? = 0 OR NOT EXISTS (
+			SELECT 1 FROM person_participants pp0
+			WHERE pp0.person_id = cp.person_id AND pp0.participant_id = ?
+		  ))
 		  AND (
 			EXISTS (
 				SELECT 1 FROM delivery_policies dp
-				WHERE dp.person_id = pp.person_id AND dp.mailbox = '' AND dp.policy = ?
+				WHERE dp.person_id = cp.person_id AND dp.mailbox = '' AND dp.policy = ?
 			)
 			OR EXISTS (
 				SELECT 1 FROM delivery_source_policies dsp
 				WHERE dsp.source_id = c.source_id AND dsp.policy = ?
 			)
 		  )
-	)`, participantID, room, sourceTypeBeeper, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
+	)`, kind, normalized, room, sourceTypeBeeper, previous, previous, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
 	return protected, err
 }
 

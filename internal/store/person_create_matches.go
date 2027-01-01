@@ -125,13 +125,19 @@ func (s *Store) observedContacts(eligible bool) string {
  WHERE o.address_kind IN ('email','phone') AND o.active_until IS NULL AND o.superseded_at IS NULL` + only(savedObservationWhere())
 }
 
-// Teams imports keep unverified claims without a source reference.
-// Only verified resolution also sets the participant's primary email.
+// Teams and Beeper imports keep unverified profile claims as observations
+// without adopting them as the participant's primary address. Only resolved
+// primary addresses may attach to a saved contact point.
 func savedObservationWhere() string {
 	return FullObservationWhere("o") + `
- AND NOT (o.address_kind='email' AND o.source_ref IS NULL AND EXISTS (
+ AND NOT (o.address_kind='email' AND EXISTS (
  SELECT 1 FROM sources src JOIN participants member ON member.id=o.participant_id
- WHERE src.id=o.source_id AND src.source_type='teams' AND COALESCE(LOWER(member.email_address),'')<>o.normalized_value))`
+ WHERE src.id=o.source_id
+   AND ((src.source_type='teams' AND o.source_ref IS NULL) OR src.source_type='beeper')
+   AND COALESCE(LOWER(member.email_address),'')<>o.normalized_value))
+ AND NOT (o.address_kind='phone' AND EXISTS (
+ SELECT 1 FROM sources src JOIN participants member ON member.id=o.participant_id
+ WHERE src.id=o.source_id AND src.source_type='beeper' AND COALESCE(member.phone_number,'')<>o.normalized_value))`
 }
 
 // cardDAVIMessageCloudPhone returns the number in a Beeper iMessage user ID,

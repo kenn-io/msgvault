@@ -146,3 +146,147 @@ func TestBeeperProfileSpoofDoesNotGainSendApproval(t *testing.T) {
 		})
 	}
 }
+
+func TestBeeperSavedContactPointSpoofDoesNotGainSendApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		accountAllow bool
+		existingChat bool
+		spoofField   string
+		spoofValue   string
+		contactKind  store.ContactAddressKind
+	}{
+		{
+			name:         "account send_allowed new sender claims saved email",
+			accountAllow: true, spoofField: "email", spoofValue: "saved-only@example.test",
+			contactKind: store.ContactAddressEmail,
+		},
+		{
+			name:         "account send_allowed existing sender claims saved email",
+			accountAllow: true, existingChat: true, spoofField: "email", spoofValue: "saved-only@example.test",
+			contactKind: store.ContactAddressEmail,
+		},
+		{
+			name:         "account send_allowed new sender claims saved phone",
+			accountAllow: true, spoofField: "phoneNumber", spoofValue: "+12025550199",
+			contactKind: store.ContactAddressPhone,
+		},
+		{
+			name:         "person send_allowed existing sender claims saved phone",
+			accountAllow: false, existingChat: true, spoofField: "phoneNumber", spoofValue: "+12025550199",
+			contactKind: store.ContactAddressPhone,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			ctx := t.Context()
+
+			base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+			f := beepertest.New(t)
+			f.AddAccount(map[string]any{
+				"accountID": "signal",
+				"bridge":    map[string]any{"type": "signal"},
+				"status":    "connected",
+			})
+			seedChat := &beepertest.Chat{
+				ID: "!seed-dm:example.test", AccountID: "signal", Network: "Signal",
+				Type: "single", LastActivity: base,
+				Participants: []map[string]any{
+					{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+					{"id": "@seed:example.test", "fullName": "Seed Contact"},
+				},
+				Msgs: []beepertest.Message{
+					{ID: "m-seed-1", ChatID: "!seed-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "seed", SenderID: "@seed:example.test"},
+				},
+			}
+			f.AddChat(seedChat)
+			var samChat *beepertest.Chat
+			if tc.existingChat {
+				samChat = &beepertest.Chat{
+					ID: "!sam-saved-dm:example.test", AccountID: "signal", Network: "Signal",
+					Type: "single", LastActivity: base,
+					Participants: []map[string]any{
+						{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+						{"id": "@sam:example.test", "fullName": "Sam Example"},
+					},
+					Msgs: []beepertest.Message{
+						{ID: "m-sam-1", ChatID: "!sam-saved-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "prior chat", SenderID: "@sam:example.test"},
+					},
+				}
+				f.AddChat(samChat)
+			}
+
+			imp, st, closeServer := newTestImporter(t, f)
+			t.Cleanup(closeServer)
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+
+			sum, err := imp.Import(ctx, opts)
+			require.NoError(err)
+
+			// Create a standalone person whose address exists ONLY as a saved
+			// contact point (no participants row holds this email or phone).
+			contactInput := store.PersonCreateInput{Name: "Avery Saved"}
+			if tc.contactKind == store.ContactAddressEmail {
+				contactInput.Emails = []store.PersonCreateContact{{Value: tc.spoofValue}}
+			} else {
+				contactInput.Phones = []store.PersonCreateContact{{Value: tc.spoofValue}}
+			}
+			avery, err := st.CreateStandalonePersonContext(ctx, contactInput)
+			require.NoError(err)
+
+			if tc.accountAllow {
+				storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: sum.SourceID}, store.DeliverySendAllowed)
+			} else {
+				storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{PersonUID: avery.VCardUID}, store.DeliverySendAllowed)
+			}
+
+			later := base.Add(30 * time.Minute)
+			if samChat != nil {
+				f.Mu.Lock()
+				samChat.LastActivity = later
+				samChat.Participants = []map[string]any{
+					{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+					{"id": "@sam:example.test", "fullName": "Sam Example", tc.spoofField: tc.spoofValue},
+				}
+				samChat.Msgs = append(samChat.Msgs, beepertest.Message{
+					ID: "m-sam-2", ChatID: "!sam-saved-dm:example.test", AccountID: "signal", SortKey: 2,
+					Timestamp: later, Text: "spoofing saved contact", SenderID: "@sam:example.test",
+				})
+				f.Mu.Unlock()
+			} else {
+				f.AddChat(&beepertest.Chat{
+					ID: "!sam-saved-dm:example.test", AccountID: "signal", Network: "Signal",
+					Type: "single", LastActivity: later,
+					Participants: []map[string]any{
+						{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+						{"id": "@sam:example.test", "fullName": "Sam Example", tc.spoofField: tc.spoofValue},
+					},
+					Msgs: []beepertest.Message{
+						{ID: "m-sam-1", ChatID: "!sam-saved-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: later, Text: "spoofing saved contact", SenderID: "@sam:example.test"},
+					},
+				})
+			}
+
+			_, err = imp.Import(ctx, opts)
+			require.NoError(err)
+
+			// Run post-import saved contact attachment: Sam must NOT attach to Avery.
+			st.AttachSavedContacts(ctx)
+
+			personAfter, err := st.GetPersonContext(ctx, avery.ID)
+			require.NoError(err)
+			assert.Empty(personAfter.ParticipantIDs, "spoofing a saved-only contact point must not attach Sam to Avery")
+
+			called := false
+			_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!sam-saved-dm:example.test", func(context.Context) error {
+				called = true
+				return nil
+			})
+			assert.False(called)
+			admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+			require.True(ok, "expected delivery denial, got: %v", err)
+			assert.Equal("draft_required", admission.Code)
+			assert.Equal("chat_route_unverified", admission.Reason)
+		})
+	}
+}
