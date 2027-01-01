@@ -395,7 +395,7 @@ func (s *Handler) writePersonError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrPersonReferenced):
 		message := "Another profile still references this person"
 		if refErr, ok := errors.AsType[*store.PersonReferencedError](err); ok {
-			message = refErr.Error()
+			message = refErr.DetailMessage()
 		}
 		apiwire.WriteError(w, http.StatusConflict, "person_referenced", message)
 	case errors.Is(err, store.ErrPersonCardDAVPublished):

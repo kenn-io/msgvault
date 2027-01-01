@@ -606,9 +606,12 @@ func TestDeletePersonReportsConcreteReferences(t *testing.T) {
 
 	err = st.DeletePersonContext(ctx, target.ID, target.Revision)
 	require.ErrorIs(err, store.ErrPersonReferenced)
+	assert.NotContains(err.Error(), "Holder Person", "Error() must not leak private names into logs")
+	assert.NotContains(err.Error(), "sponsor", "Error() must not leak field slugs into logs")
 	var refErr *store.PersonReferencedError
 	require.ErrorAs(err, &refErr)
 	assert.Equal(2, refErr.Total)
-	assert.Contains(err.Error(), fmt.Sprintf("person %d (\"Holder Person\") field \"sponsor\"", holder.ID))
-	assert.Contains(err.Error(), fmt.Sprintf("organization %d (\"Example Corp\") field \"founder\"", org.ID))
+	detail := refErr.DetailMessage()
+	assert.Contains(detail, fmt.Sprintf("person %d (\"Holder Person\") field \"sponsor\"", holder.ID))
+	assert.Contains(detail, fmt.Sprintf("organization %d (\"Example Corp\") field \"founder\"", org.ID))
 }
