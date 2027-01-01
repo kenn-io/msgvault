@@ -1039,6 +1039,8 @@ func invalidateConflictIntentsV4Tx(
 			if intent.PersonID == personID && hasInferred {
 				markPeople[personID] = true
 			}
+		case carddavrecord.MutationDelete:
+			// Delete intents do not upload inferred profile details.
 		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
