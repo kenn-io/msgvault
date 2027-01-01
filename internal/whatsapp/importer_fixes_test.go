@@ -576,26 +576,21 @@ func TestImportAppleCaptionedMediaAndSkippedMediaCount(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, hits)
 
-	// Clearing ZTITLE + incrementing Z_OPT clears the archived caption and FTS.
+	// An uncaptioned copy of the same stanza in another chat must not erase
+	// the captioned copy or oscillate on --full reruns.
 	execAppleFixture(t, path, `
-		UPDATE ZWAMEDIAITEM SET ZTITLE = NULL, Z_OPT = Z_OPT + 1 WHERE Z_PK = 1;
+		INSERT INTO ZWAMEDIAITEM VALUES (99, 1, NULL, NULL, 'Media/IMG_001.jpg', 51200, 0);
+		INSERT INTO ZWAMESSAGE VALUES (99, 2, 10, 'cap-img', 0, 700000002, NULL, 1, '120363000000000000@g.us', 1, 99);
 	`)
-	fourth, err := imp.Import(ctx, path, opts)
+	fullOpts := opts
+	fullOpts.Full = true
+	fourth, err := imp.Import(ctx, path, fullOpts)
 	require.NoError(t, err)
 	assert.Zero(t, fourth.MessagesAdded)
-	assert.Equal(t, int64(1), fourth.MessagesUpdated)
-	clearedBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "cap-img"))
+	assert.Zero(t, fourth.MessagesUpdated)
+	keptBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "cap-img"))
 	require.NoError(t, err)
-	assert.Empty(t, clearedBody)
-	hits, err = engine.Search(ctx, &search.Query{TextTerms: []string{"heron"}}, 10, 0)
-	require.NoError(t, err)
-	assert.Empty(t, hits)
-
-	// Replaying after clear skips via marker.
-	fifth, err := imp.Import(ctx, path, opts)
-	require.NoError(t, err)
-	assert.Zero(t, fifth.MessagesAdded)
-	assert.Zero(t, fifth.MessagesUpdated)
+	assert.Equal(t, "the key is under the heron", keptBody)
 }
 
 func TestImportAndroidPreservesBodyOnMediaQueryErrorAndOlderSchema(t *testing.T) {
@@ -781,6 +776,7 @@ func TestImportAndroidOlderSchemaTextPlusMediaAndMissingTemplateTable(t *testing
 	ctx := t.Context()
 	waDBPath := createAndroidBaseDB(t, `
 		CREATE TABLE message_template (message_row_id INTEGER PRIMARY KEY, content_text_data TEXT, footer_text_data TEXT);
+		CREATE TABLE message_template_button (_id INTEGER PRIMARY KEY, message_row_id INTEGER, text_data TEXT);
 		INSERT INTO message VALUES
 			(1, 10, 0, 'text-plus-cap', 1, 1700000001000, 1, 'Intro', 0, 0),
 			(2, 10, 0, 'tpl-msg', 1, 1700000002000, 27, NULL, 0, 0),
@@ -789,6 +785,8 @@ func TestImportAndroidOlderSchemaTextPlusMediaAndMissingTemplateTable(t *testing
 			(1, 'image/jpeg', 100, 'img.jpg', NULL, NULL, NULL, 'Caption survives', NULL, NULL);
 		INSERT INTO message_template VALUES
 			(2, 'Template body survives', 'Carrier');
+		INSERT INTO message_template_button VALUES
+			(10, 2, 'Track button');
 	`)
 	st := testutil.NewSQLiteTestStore(t)
 	imp := NewImporter(st, nil)
@@ -799,7 +797,7 @@ func TestImportAndroidOlderSchemaTextPlusMediaAndMissingTemplateTable(t *testing
 	require.NoError(t, err)
 	require.Equal(t, int64(3), first.MessagesAdded)
 
-	// Replay an older schema lacking media_caption and message_template tables.
+	// Replay a clean older schema lacking media_caption and message_template_button (no query errors).
 	oldDBPath := filepath.Join(t.TempDir(), "older.db")
 	oldDB, err := sql.Open("sqlite3", oldDBPath)
 	require.NoError(t, err)
@@ -808,19 +806,22 @@ func TestImportAndroidOlderSchemaTextPlusMediaAndMissingTemplateTable(t *testing
 		CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER UNIQUE, hidden INTEGER, subject TEXT, group_type INTEGER DEFAULT 0, sort_timestamp INTEGER);
 		CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER, key_id TEXT, sender_jid_row_id INTEGER, timestamp INTEGER, message_type INTEGER, text_data TEXT, status INTEGER, starred INTEGER);
 		CREATE TABLE message_media (message_row_id INTEGER PRIMARY KEY, mime_type TEXT, file_size INTEGER, file_path TEXT, width INTEGER, height INTEGER, media_duration INTEGER);
+		CREATE TABLE message_template (message_row_id INTEGER PRIMARY KEY, content_text_data TEXT, footer_text_data TEXT);
 		INSERT INTO jid VALUES (1, '15555550101', 's.whatsapp.net', '15555550101@s.whatsapp.net');
 		INSERT INTO chat VALUES (10, 1, 0, NULL, 0, 1700000000000);
 		INSERT INTO message VALUES
 			(1, 10, 0, 'text-plus-cap', 1, 1700000001000, 1, 'Intro', 0, 0),
 			(2, 10, 0, 'tpl-msg', 1, 1700000002000, 27, NULL, 0, 0),
 			(3, 10, 0, 'unrelated-edit', 1, 1700000003000, 0, 'Updated text', 0, 0);
-		INSERT INTO message_media VALUES (1, 'image/jpeg', 100, 'img.jpg', NULL, NULL, 'bad-duration');
+		INSERT INTO message_media VALUES (1, 'image/jpeg', 100, 'img.jpg', NULL, NULL, 0);
+		INSERT INTO message_template VALUES (2, 'Template body survives', 'Carrier');
 	`)
 	require.NoError(t, err)
 	require.NoError(t, oldDB.Close())
 
-	_, err = imp.Import(ctx, oldDBPath, opts)
+	second, err := imp.Import(ctx, oldDBPath, opts)
 	require.NoError(t, err)
+	assert.Zero(t, second.Errors)
 
 	body1, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "text-plus-cap"))
 	require.NoError(t, err)
@@ -828,12 +829,93 @@ func TestImportAndroidOlderSchemaTextPlusMediaAndMissingTemplateTable(t *testing
 
 	body2, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "tpl-msg"))
 	require.NoError(t, err)
-	assert.Equal(t, "Template body survives\nCarrier", body2)
+	assert.Equal(t, "Template body survives\nCarrier\nTrack button", body2)
 
-	// Unrelated edited text message in the same batch still updates its body and FTS.
 	body3, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "unrelated-edit"))
 	require.NoError(t, err)
 	assert.Equal(t, "Updated text", body3)
+}
+
+func TestImportAndroidMediaFetchErrorDoesNotFreezeUnrelatedEdit(t *testing.T) {
+	ctx := t.Context()
+	waDBPath := createAndroidBaseDB(t, `
+		INSERT INTO message VALUES
+			(1, 10, 0, 'media-msg', 1, 1700000001000, 1, 'Intro', 0, 0),
+			(2, 10, 0, 'plain-edit', 1, 1700000002000, 0, 'Before', 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 100, 'img.jpg', NULL, NULL, 5, 'Caption kept', NULL, NULL);
+	`)
+	st := testutil.NewSQLiteTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+
+	waDB, err := sql.Open("sqlite3", waDBPath)
+	require.NoError(t, err)
+	_, err = waDB.ExecContext(ctx, `
+		UPDATE message_media SET media_duration = 'bad-duration' WHERE message_row_id = 1;
+		UPDATE message SET text_data = 'After' WHERE _id = 2;
+	`)
+	require.NoError(t, err)
+	require.NoError(t, waDB.Close())
+
+	second, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Positive(t, second.Errors)
+
+	body1, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "media-msg"))
+	require.NoError(t, err)
+	assert.Equal(t, "Intro\n\nCaption kept", body1)
+
+	body2, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "plain-edit"))
+	require.NoError(t, err)
+	assert.Equal(t, "After", body2)
+}
+
+func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *testing.T) {
+	ctx := t.Context()
+	mediaDir := filepath.Join(t.TempDir(), "Media")
+	require.NoError(t, os.MkdirAll(mediaDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(mediaDir, "second-only.jpg"), []byte("photo-bytes"), 0o600))
+
+	waDBPath := createAndroidBaseDB(t, `
+		INSERT INTO jid VALUES (2, '15555550202', 's.whatsapp.net', '15555550202@s.whatsapp.net');
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1699999999000);
+		INSERT INTO message VALUES
+			(1, 10, 1, 'shared-media-key', NULL, 1700000001000, 1, NULL, 0, 0),
+			(2, 20, 1, 'shared-media-key', NULL, 1700000001000, 1, NULL, 0, 0);
+		INSERT INTO message_media VALUES
+			(2, 'image/jpeg', 11, 'second-only.jpg', 100, 100, NULL, NULL, NULL, NULL);
+	`)
+
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+	opts.MediaDir = mediaDir
+	opts.AttachmentsDir = t.TempDir()
+
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), first.MessagesAdded)
+	assert.Equal(t, int64(1), first.MessagesUpdated)
+	assert.Equal(t, int64(1), first.MediaCopied)
+
+	atts, err := st.MessageAttachmentsByPartKeyContext(ctx, messageIDByKey(t, st, first.SourceID, "shared-media-key"), "whatsapp:media")
+	require.NoError(t, err)
+	require.Len(t, atts, 1)
+	assert.Equal(t, "second-only.jpg", atts[0].Filename)
+	assert.NotEmpty(t, atts[0].ContentHash)
+
+	// Replay is a no-op.
+	second, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, second.MessagesAdded)
+	assert.Zero(t, second.MessagesUpdated)
+	assert.Equal(t, int64(2), second.MessagesSkipped)
 }
 
 func TestImportAndroidLIDAliasNoOscillationSecondaryStarWhitespaceAndInvalidUTF8(t *testing.T) {

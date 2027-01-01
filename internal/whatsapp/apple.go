@@ -44,7 +44,6 @@ type appleMessage struct {
 	GroupContact    string              `json:"group_contact_name"`
 	GroupFirstName  string              `json:"group_first_name"`
 	QuotedStanzaID  string              `json:"-"`
-	HasMediaItem    bool                `json:"-"`
 	HasMediaCaption bool                `json:"has_media_caption,omitzero"`
 	MediaLocalPath  string              `json:"media_local_path,omitzero"`
 	MediaFileSize   int64               `json:"media_file_size,omitzero"`
@@ -445,16 +444,9 @@ func (imp *Importer) importApple(
 
 			var stanzaIDs []string
 			for _, sourceMessage := range messages {
-				if !appleMessageInWindow(sourceMessage, opts) {
-					continue
-				}
-				if isImportableAppleMessage(sourceMessage, duplicateStanzas) {
+				if appleMessageInWindow(sourceMessage, opts) &&
+					isImportableAppleMessage(sourceMessage, duplicateStanzas) {
 					stanzaIDs = append(stanzaIDs, sourceMessage.StanzaID)
-				} else if mediaSchema.hasMediaTitle && isAppleCaptionedMediaType(sourceMessage.MessageType) &&
-					strings.TrimSpace(sourceMessage.StanzaID) != "" {
-					if _, dup := duplicateStanzas[sourceMessage.StanzaID]; !dup {
-						stanzaIDs = append(stanzaIDs, sourceMessage.StanzaID)
-					}
 				}
 			}
 			stored, err := imp.store.StoredMessagesContext(
@@ -474,26 +466,14 @@ func (imp *Importer) importApple(
 					continue
 				}
 				summary.MessagesProcessed++
-				importable := isImportableAppleMessage(sourceMessage, duplicateStanzas)
-				clearingCaption := false
-				if !importable && mediaSchema.hasMediaTitle && sourceMessage.HasMediaItem &&
-					isAppleCaptionedMediaType(sourceMessage.MessageType) &&
-					strings.TrimSpace(sourceMessage.StanzaID) != "" {
-					if _, dup := duplicateStanzas[sourceMessage.StanzaID]; !dup {
-						if _, hasStored := stored[sourceMessage.StanzaID]; hasStored {
-							sourceMessage.Text = sql.NullString{}
-							clearingCaption = true
-						}
-					}
-				}
-				if !importable && !clearingCaption {
+				if !isImportableAppleMessage(sourceMessage, duplicateStanzas) {
 					summary.MessagesSkipped++
 					if isAppleMediaType(sourceMessage.MessageType) {
 						summary.MediaMessagesSkipped++
 					}
 					continue
 				}
-				if importable && sourceMessage.QuotedStanzaID != "" {
+				if sourceMessage.QuotedStanzaID != "" {
 					quotedMessages = append(quotedMessages, sourceMessage)
 				}
 
@@ -548,14 +528,9 @@ func (imp *Importer) importApple(
 					if exists {
 						shared.add(sourceMessage.StanzaID, existing)
 					}
-					if importable && sourceMessage.QuotedStanzaID != "" {
+					if sourceMessage.QuotedStanzaID != "" {
 						quotedMessages[len(quotedMessages)-1].reusedID = message.SourceMessageID
 					}
-				}
-				if clearingCaption && (!exists || !appleRawHadCaptionedMedia(existing.Raw)) {
-					summary.MessagesSkipped++
-					summary.MediaMessagesSkipped++
-					continue
 				}
 				hasMediaAttachment := isAppleCaptionedMediaType(sourceMessage.MessageType) && sourceMessage.HasMediaCaption
 				var mediaWrite store.AttachmentWrite
@@ -563,16 +538,9 @@ func (imp *Importer) importApple(
 					mediaWrite = appleMediaAttachment(sourceMessage)
 				}
 				if exists && existing.Matches(data.Message, data.RawMIME) {
-					var unchanged bool
-					if clearingCaption {
-						unchanged, err = imp.store.TolerantStoredMessageContentMatchesContext(
-							ctx, existing.ID, data.BodyText,
-						)
-					} else {
-						unchanged, err = imp.store.StoredMessageContentMatchesContext(
-							ctx, existing.ID, data.BodyText,
-						)
-					}
+					unchanged, err := imp.store.StoredMessageContentMatchesContext(
+						ctx, existing.ID, data.BodyText,
+					)
 					if err != nil {
 						return summary, fmt.Errorf("compare stored Apple message: %w", err)
 					}
@@ -725,10 +693,9 @@ func fetchAppleMessages(
 	limit int,
 	mediaSchema appleMediaSchema,
 ) ([]appleMessage, error) {
-	metadata, mediaTitle, mediaPath, mediaSize, mediaDuration, mediaPK, mediaJoin := "NULL", "NULL", "''", "0", "0.0", "0", ""
+	metadata, mediaTitle, mediaPath, mediaSize, mediaDuration, mediaJoin := "NULL", "NULL", "''", "0", "0.0", ""
 	if mediaSchema.needsJoin() {
 		mediaJoin = appleMediaJoin
-		mediaPK = "COALESCE(mi.Z_PK, 0)"
 		if mediaSchema.hasQuoteMetadata {
 			metadata = "mi.ZMETADATA"
 		}
@@ -751,7 +718,7 @@ func fetchAppleMessages(
 		       COALESCE(m.ZMESSAGETYPE, 0), COALESCE(m.ZFROMJID, ''),
 		       COALESCE(gm.ZMEMBERJID, ''), COALESCE(gm.ZCONTACTNAME, ''),
 		       COALESCE(gm.ZFIRSTNAME, ''), `+metadata+`, `+mediaTitle+`,
-		       `+mediaPath+`, `+mediaSize+`, `+mediaDuration+`, `+mediaPK+`
+		       `+mediaPath+`, `+mediaSize+`, `+mediaDuration+`
 		FROM ZWAMESSAGE m
 		LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER `+mediaJoin+`
 		WHERE m.ZCHATSESSION = ? AND m.Z_PK > ?
@@ -769,7 +736,7 @@ func fetchAppleMessages(
 		var metadata []byte
 		var title sql.NullString
 		var mediaPath string
-		var mediaSize, mediaItemPK int64
+		var mediaSize int64
 		var mediaDuration float64
 		if err := rows.Scan(
 			&message.RowID, &message.ChatRowID, &message.StanzaID,
@@ -777,12 +744,11 @@ func fetchAppleMessages(
 			&message.MessageType, &message.FromJID,
 			&message.GroupMemberJID, &message.GroupContact,
 			&message.GroupFirstName, &metadata, &title,
-			&mediaPath, &mediaSize, &mediaDuration, &mediaItemPK,
+			&mediaPath, &mediaSize, &mediaDuration,
 		); err != nil {
 			return nil, err
 		}
 		message.QuotedStanzaID = appleQuotedStanza(metadata)
-		message.HasMediaItem = mediaItemPK > 0
 		if isAppleCaptionedMediaType(message.MessageType) {
 			if title.Valid && strings.TrimSpace(title.String) != "" {
 				message.Text = title
@@ -1164,22 +1130,6 @@ func mapAppleMessage(
 
 func isAppleCaptionedMediaType(messageType int) bool {
 	return messageType == 1 || messageType == 2 || messageType == 8 || messageType == 11
-}
-
-// appleRawHadCaptionedMedia reports whether a stored whatsapp_apple_json raw
-// payload was archived as a captioned Apple media message.
-func appleRawHadCaptionedMedia(raw []byte) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	var prior struct {
-		MessageType     int  `json:"message_type"`
-		HasMediaCaption bool `json:"has_media_caption"`
-	}
-	if err := json.Unmarshal(raw, &prior); err != nil {
-		return false
-	}
-	return prior.HasMediaCaption && isAppleCaptionedMediaType(prior.MessageType)
 }
 
 func isAppleMediaType(messageType int) bool {

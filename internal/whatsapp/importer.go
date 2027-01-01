@@ -136,7 +136,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	}
 	hasMediaCaptionCol := hasColumn(ctx, waDB, "message_media", "media_caption")
 	hasTranscriptionCol := hasColumn(ctx, waDB, "message_media", "raw_transcription_text")
-	hasTemplateTable := hasColumn(ctx, waDB, "message_template", "message_row_id") ||
+	hasTemplateTable := hasColumn(ctx, waDB, "message_template", "message_row_id") &&
 		hasColumn(ctx, waDB, "message_template_button", "message_row_id")
 	hasUITable := hasColumn(ctx, waDB, "message_ui_elements", "message_row_id")
 	hasVCardTable := hasColumn(ctx, waDB, "message_vcard", "message_row_id")
@@ -483,8 +483,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				// A message appearing in two chats (distinct conversations or
 				// phone + @lid alias chats) is owned by the first chat processed.
 				// Secondary copies skip rewriting message/body/raw so replays do
-				// not oscillate, while still merging any stars or reactions found
-				// only on the secondary copy.
+				// not oscillate, while still merging any stars, media, or
+				// reactions found only on the secondary copy.
 				secondaryCopy := exists && (seenMessageIDs[archived.ID] ||
 					(inOtherChat && archived.ConversationID != 0 && archived.ConversationID != conversationID))
 				if secondaryCopy {
@@ -509,6 +509,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							} else {
 								mergedChange = true
 							}
+						}
+					}
+					if hasMedia {
+						mediaUpdated, _ := imp.syncAndroidMedia(ctx, archived.ID, waMsg, media, opts, false, summary)
+						if mediaUpdated {
+							mergedChange = true
 						}
 					}
 					if reactions, ok := reactionMap[waMsg.RowID]; ok {
@@ -651,55 +657,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				// overwriting a previously stored file.
 				recount := !inserted
 				if hasMedia {
-					summary.AttachmentsFound++
-					write := mediaMetadata(waMsg.MessageType, media)
-					write.StoragePath, write.ContentHash, write.Size = imp.handleMediaFile(ctx, media, opts, summary)
-					if write.StoragePath != "" {
-						summary.MediaCopied++
-					}
-					if write.StoragePath == "" && media.FileSize.Valid && media.FileSize.Int64 > 0 {
-						write.Size = media.FileSize.Int64
-					}
-					if media.MimeType.Valid {
-						write.MIMEType = media.MimeType.String
-					}
-					write.Filename = waMediaFilename(media, write.MediaType)
-
-					if write.ContentHash != "" {
-						updated, err := imp.storeMedia(ctx, messageID, write, inserted)
-						if err != nil {
-							summary.Errors++
-							summary.failures = append(summary.failures, store.ImportError{Name: write.Filename, Err: err})
-							imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
-						} else if updated && !inserted {
-							messageChanged = true
-						}
-						recount = !inserted && !updated
-					} else {
-						existingAtts, attErr := imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, messageID, write.SourcePartKey)
-						if attErr != nil {
-							summary.Errors++
-							imp.progress.OnError(fmt.Errorf("read attachments for message %s: %w", waMsg.KeyID, attErr))
-						} else if hasStoredAttachment(existingAtts) {
-							if err := imp.store.UpdateAttachmentMediaMetadataContext(ctx, messageID, write); err != nil {
-								summary.Errors++
-								imp.progress.OnError(fmt.Errorf("update attachment metadata for message %s: %w", waMsg.KeyID, err))
-							} else if !inserted {
-								if afterAtts, afterErr := imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, messageID, write.SourcePartKey); afterErr == nil && !slices.Equal(existingAtts, afterAtts) {
-									messageChanged = true
-								}
-							}
-						} else {
-							updated, err := imp.storeMedia(ctx, messageID, write, inserted)
-							if err != nil {
-								summary.Errors++
-								summary.failures = append(summary.failures, store.ImportError{Name: write.Filename, Err: err})
-								imp.progress.OnError(fmt.Errorf("upsert attachment metadata for message %s: %w", waMsg.KeyID, err))
-							} else if updated && !inserted {
-								messageChanged = true
-							}
-							recount = !inserted && !updated
-						}
+					var mediaUpdated bool
+					mediaUpdated, recount = imp.syncAndroidMedia(ctx, messageID, waMsg, media, opts, inserted, summary)
+					if mediaUpdated && !inserted {
+						messageChanged = true
 					}
 				}
 
@@ -961,6 +922,69 @@ func hasStoredAttachment(refs []store.AttachmentRef) bool {
 	return slices.ContainsFunc(refs, func(ref store.AttachmentRef) bool {
 		return ref.StoragePath != "" || ref.ContentHash != ""
 	})
+}
+
+func (imp *Importer) syncAndroidMedia(
+	ctx context.Context,
+	messageID int64,
+	waMsg waMessage,
+	media waMedia,
+	opts ImportOptions,
+	inserted bool,
+	summary *ImportSummary,
+) (updated bool, recount bool) {
+	recount = !inserted
+	summary.AttachmentsFound++
+	write := mediaMetadata(waMsg.MessageType, media)
+	write.StoragePath, write.ContentHash, write.Size = imp.handleMediaFile(ctx, media, opts, summary)
+	if write.StoragePath != "" {
+		summary.MediaCopied++
+	}
+	if write.StoragePath == "" && media.FileSize.Valid && media.FileSize.Int64 > 0 {
+		write.Size = media.FileSize.Int64
+	}
+	if media.MimeType.Valid {
+		write.MIMEType = media.MimeType.String
+	}
+	write.Filename = waMediaFilename(media, write.MediaType)
+
+	if write.ContentHash != "" {
+		var err error
+		updated, err = imp.storeMedia(ctx, messageID, write, inserted)
+		if err != nil {
+			summary.Errors++
+			summary.failures = append(summary.failures, store.ImportError{Name: write.Filename, Err: err})
+			imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
+		}
+		return updated, !inserted && !updated
+	}
+
+	existingAtts, attErr := imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, messageID, write.SourcePartKey)
+	if attErr != nil {
+		summary.Errors++
+		imp.progress.OnError(fmt.Errorf("read attachments for message %s: %w", waMsg.KeyID, attErr))
+		return false, recount
+	}
+	if hasStoredAttachment(existingAtts) {
+		if err := imp.store.UpdateAttachmentMediaMetadataContext(ctx, messageID, write); err != nil {
+			summary.Errors++
+			imp.progress.OnError(fmt.Errorf("update attachment metadata for message %s: %w", waMsg.KeyID, err))
+		} else if !inserted {
+			if afterAtts, afterErr := imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, messageID, write.SourcePartKey); afterErr == nil && !slices.Equal(existingAtts, afterAtts) {
+				updated = true
+			}
+		}
+		return updated, recount
+	}
+
+	var err error
+	updated, err = imp.storeMedia(ctx, messageID, write, inserted)
+	if err != nil {
+		summary.Errors++
+		summary.failures = append(summary.failures, store.ImportError{Name: write.Filename, Err: err})
+		imp.progress.OnError(fmt.Errorf("upsert attachment metadata for message %s: %w", waMsg.KeyID, err))
+	}
+	return updated, !inserted && !updated
 }
 
 func (imp *Importer) mergeAndroidReactions(

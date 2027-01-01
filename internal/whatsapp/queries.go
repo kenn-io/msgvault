@@ -515,12 +515,9 @@ func parseUIElementContent(raw string) string {
 	var payload struct {
 		Title       string           `json:"title"`
 		SubTitle    string           `json:"sub_title"`
-		Subtitle    string           `json:"subtitle"`
 		Description string           `json:"description"`
-		Body        string           `json:"body"`
 		Footer      string           `json:"footer"`
 		ButtonText  string           `json:"button_text"`
-		ButtonCamel string           `json:"buttonText"`
 		Buttons     []jsontext.Value `json:"buttons"`
 		Sections    []struct {
 			Title string `json:"title"`
@@ -544,12 +541,9 @@ func parseUIElementContent(raw string) string {
 	}
 	add(payload.Title)
 	add(payload.SubTitle)
-	add(payload.Subtitle)
 	add(payload.Description)
-	add(payload.Body)
 	add(payload.Footer)
 	add(payload.ButtonText)
-	add(payload.ButtonCamel)
 	for _, rawBtn := range payload.Buttons {
 		var label string
 		if err := json.Unmarshal(rawBtn, &label); err == nil {
@@ -558,8 +552,6 @@ func parseUIElementContent(raw string) string {
 		}
 		var btn struct {
 			DisplayText string `json:"display_text"`
-			ButtonText  string `json:"button_text"`
-			ButtonCamel string `json:"buttonText"`
 			Text        string `json:"text"`
 			Title       string `json:"title"`
 			Name        string `json:"name"`
@@ -568,11 +560,9 @@ func parseUIElementContent(raw string) string {
 			continue
 		}
 		add(btn.DisplayText)
-		add(btn.ButtonText)
-		add(btn.ButtonCamel)
 		add(btn.Text)
 		add(btn.Title)
-		if btn.DisplayText == "" && btn.ButtonText == "" && btn.ButtonCamel == "" && btn.Text == "" && btn.Title == "" {
+		if btn.DisplayText == "" && btn.Text == "" && btn.Title == "" {
 			add(btn.Name)
 		}
 	}
