@@ -1683,7 +1683,7 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		var p1ID int64
 		var replyTo sql.NullInt64
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'o/t/p1'`).Scan(&p1ID))
-		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT reply_to_message_id FROM messages WHERE id = ?`, replyID).Scan(&replyTo))
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), replyID).Scan(&replyTo))
 		require.True(replyTo.Valid)
 		assert.Equal(p1ID, replyTo.Int64)
 		body, err = st.GetMessageBodyText(t.Context(), replyID)
@@ -1699,7 +1699,7 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		_, err = Import(t.Context(), st, opts)
 		require.NoError(err)
 
-		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT reply_to_message_id FROM messages WHERE id = ?`, replyID).Scan(&replyTo))
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), replyID).Scan(&replyTo))
 		assert.False(replyTo.Valid)
 		body, err = st.GetMessageBodyText(t.Context(), replyID)
 		require.NoError(err)
@@ -1737,5 +1737,101 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		body, err := st.GetMessageBodyText(t.Context(), replyID)
 		require.NoError(err)
 		assert.Equal("> Ann: Quoted text\n\nMy answer", body)
+	})
+
+	t.Run("missing archived slot cannot steal sanitized file from already-filled sibling", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		opts := ImportOptions{Me: "owner@example.com", AttachmentsDir: t.TempDir()}
+
+		r1 := t.TempDir()
+		write(t, r1, "Groups/DM passive/messages.json", `{"messages":[
+			{"message_id":"p/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img?1.jpg","export_name":"File-img?1.jpg"}]},
+			{"message_id":"p/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img'1.jpg","export_name":"File-img'1.jpg"}]}
+		]}`)
+		// Import 1: only p/2's exact file is stored; p/1 is missing.
+		write(t, r1, "Groups/DM passive/File-img'1.jpg", "p2 bytes")
+		opts.Roots = []string{r1}
+		s1, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(1, s1.AttachmentsStored)
+		assert.Equal(1, s1.AttachmentsMissing)
+
+		// Import 2: p/1's reference disappears from current messages.json, p/2 is
+		// already filled, and only sanitized File-img_1.jpg is on disk. p/1 must
+		// not steal File-img_1.jpg.
+		r2 := t.TempDir()
+		write(t, r2, "Groups/DM passive/messages.json", `{"messages":[
+			{"message_id":"p/1","creator":{"email":"owner@example.com"}},
+			{"message_id":"p/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img'1.jpg","export_name":"File-img'1.jpg"}]}
+		]}`)
+		write(t, r2, "Groups/DM passive/File-img_1.jpg", "ambiguous sanitized bytes")
+		opts.Roots = []string{r2}
+		s2, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s2.AttachmentsStored)
+		assert.Equal(1, s2.AttachmentsAmbiguous)
+		assert.Equal(map[string]string{"p/1/file:0": "", "p/2/file:0": "p2 bytes"}, storedMedia(t, st, opts.AttachmentsDir))
+	})
+
+	t.Run("group promotion preserves phone-only explicit recipient", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		first := t.TempDir()
+		write(t, first, "Groups/DM phone/group_info.json", `{"members":[{"name":"Owner","email":"owner@example.org"},{"name":"Alex","email":"alex@example.org"}]}`)
+		write(t, first, "Groups/DM phone/messages.json", `{"messages":[
+			{"message_id":"ph/t/1","creator":{"name":"Alex","email":"alex@example.org"},"created_date":"Monday, January 18, 2021 at 1:30:00 PM UTC","text":"Call me"}
+		]}`)
+		opts := ImportOptions{Me: "owner@example.org", Roots: []string{first}}
+		_, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		var msgID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&msgID))
+		ownerPID, err := st.EmailParticipantContext(t.Context(), "owner@example.org")
+		require.NoError(err)
+		phonePID, err := st.EnsureParticipantByPhone(t.Context(), "+15555550123", "Phone Explicit", "sms")
+		require.NoError(err)
+		require.NoError(st.ReplaceMessageRecipientSetContext(t.Context(), msgID, store.RecipientSet{
+			Type:           "to",
+			ParticipantIDs: []int64{ownerPID, phonePID},
+			DisplayNames:   []string{"Owner", "Phone Explicit"},
+			EmailAddresses: []string{"owner@example.org", ""},
+		}))
+
+		second := t.TempDir()
+		write(t, second, "Groups/DM phone/group_info.json", `{"members":[{"name":"Owner","email":"owner@example.org"},{"name":"Alex","email":"alex@example.org"},{"name":"Robin","email":"robin@example.org"}]}`)
+		opts.Roots = []string{second}
+		_, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		rows, err := st.ListMessageRecipientRowsContext(t.Context(), msgID, "to")
+		require.NoError(err)
+		require.Len(rows, 1)
+		assert.Equal(phonePID, rows[0].ParticipantID)
+	})
+
+	t.Run("nested extra sibling and exact plus sanitized sibling are ambiguous", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		write(t, root, "Groups/DM nested/messages.json", `{"messages":[
+			{"message_id":"n/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"pic.jpg","export_name":"sub/File-pic.jpg"}]},
+			{"message_id":"n/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"pic.jpg","export_name":"sub/File-pic.jpg"}]},
+			{"message_id":"q/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.jpg","export_name":"File-a?b.jpg"}]},
+			{"message_id":"q/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.jpg","export_name":"File-a?b.jpg"}]}
+		]}`)
+		write(t, root, "Groups/DM nested/sub/File-pic.jpg", "n1")
+		write(t, root, "Groups/DM nested/sub/File-pic(1).jpg", "n2")
+		write(t, root, "Groups/DM nested/sub/File-pic(3).jpg", "n3")
+		write(t, root, "Groups/DM nested/File-a?b.jpg", "q1")
+		write(t, root, "Groups/DM nested/File-a_b.jpg", "q1-san")
+		write(t, root, "Groups/DM nested/File-a?b(1).jpg", "q2")
+
+		opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+		s, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s.AttachmentsStored)
+		assert.Equal(4, s.AttachmentsAmbiguous)
 	})
 }

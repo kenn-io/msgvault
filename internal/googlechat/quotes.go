@@ -72,6 +72,9 @@ func buildQuoteIndexForImport(
 		}
 		email, _ := NormalizeOwner(m.Creator.Email)
 		sent, _ := m.resolvedDate()
+		if row.SentAt.Valid {
+			sent = row.SentAt.Time.UTC()
+		}
 		c := &quoteCandidate{
 			sourceMessageID: m.ID,
 			dbID:            row.MessageID,
@@ -169,6 +172,9 @@ func reconcileConversationQuotes(
 		}
 		email, _ := NormalizeOwner(m.Creator.Email)
 		sent, _ := m.resolvedDate()
+		if row.SentAt.Valid {
+			sent = row.SentAt.Time.UTC()
+		}
 		order, inExport := exportOrder[m.ID]
 		c := &quoteCandidate{
 			sourceMessageID: m.ID,
@@ -281,12 +287,15 @@ func (idx *quoteIndex) matchUnique(sourceMessageID string, q *quotedMessage) (st
 	if qEmail == "" && qName == "" {
 		return "", 0, false
 	}
-	var matched *quoteCandidate
+	var definite *quoteCandidate
+	definiteCount := 0
+	possibleCount := 0
 	for _, cand := range idx.ordered {
 		if cand.sourceMessageID == sourceMessageID {
 			continue
 		}
-		if !isEarlierCandidate(cand, cur) {
+		defEarlier, posEarlier := candidateOrder(cand, cur)
+		if !posEarlier {
 			continue
 		}
 		if qEmail != "" {
@@ -308,28 +317,46 @@ func (idx *quoteIndex) matchUnique(sourceMessageID string, q *quotedMessage) (st
 				continue
 			}
 		}
-		if matched != nil {
+		possibleCount++
+		if defEarlier {
+			definite = cand
+			definiteCount++
+		}
+		if possibleCount > 1 {
 			return "", 0, false
 		}
-		matched = cand
 	}
-	if matched == nil {
+	if definite == nil || definiteCount != 1 || possibleCount != 1 {
 		return "", 0, false
 	}
-	return matched.sourceMessageID, matched.dbID, true
+	return definite.sourceMessageID, definite.dbID, true
 }
 
-func isEarlierCandidate(cand, cur *quoteCandidate) bool {
+// candidateOrder reports whether cand is definitely earlier than cur, and
+// whether cand could possibly be earlier than cur (so same-second or undated
+// messages from another export cannot be silently ruled out to create a false
+// unique link).
+func candidateOrder(cand, cur *quoteCandidate) (definiteEarlier, possibleEarlier bool) {
 	if !cand.sent.IsZero() && !cur.sent.IsZero() {
 		if cand.sent.Before(cur.sent) {
-			return true
+			return true, true
 		}
-		if cand.sent.Equal(cur.sent) {
-			return cand.inExport && cur.inExport && cand.order < cur.order
+		if cand.sent.After(cur.sent) {
+			return false, false
 		}
-		return false
+		if cand.inExport && cur.inExport {
+			earlier := cand.order < cur.order
+			return earlier, earlier
+		}
+		// Same second across different exports: order is unknown, so cand
+		// cannot be uniquely linked on its own but still blocks ambiguity.
+		return false, true
 	}
-	return cand.inExport && cur.inExport && cand.order < cur.order
+	if cand.inExport && cur.inExport {
+		earlier := cand.order < cur.order
+		return earlier, earlier
+	}
+	return false, true
 }
 
 func quotedFileLabel(f attachedFile) string {

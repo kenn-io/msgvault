@@ -748,10 +748,11 @@ func (s *Store) ListArchivedMessagesRawPageContext(
 }
 
 // ArchivedConversationMessage is one archived message in a conversation with
-// its decoded raw payload and current reply link.
+// its decoded raw payload, current sent_at timestamp, and current reply link.
 type ArchivedConversationMessage struct {
 	MessageID        int64
 	SourceMessageID  string
+	SentAt           sql.NullTime
 	ReplyToMessageID sql.NullInt64
 	Raw              []byte
 }
@@ -762,7 +763,7 @@ func (s *Store) ListConversationArchivedMessagesRawContext(
 	ctx context.Context, sourceID, conversationID int64, rawFormat string,
 ) ([]ArchivedConversationMessage, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.source_message_id, m.reply_to_message_id, r.raw_data, r.compression
+		SELECT m.id, m.source_message_id, m.sent_at, m.reply_to_message_id, r.raw_data, r.compression
 		FROM messages m
 		JOIN message_raw r ON r.message_id = m.id AND r.raw_format = ?
 		WHERE m.source_id = ?
@@ -781,7 +782,7 @@ func (s *Store) ListConversationArchivedMessagesRawContext(
 		var item ArchivedConversationMessage
 		var raw []byte
 		var compression sql.NullString
-		if err := rows.Scan(&item.MessageID, &item.SourceMessageID, &item.ReplyToMessageID, &raw, &compression); err != nil {
+		if err := rows.Scan(&item.MessageID, &item.SourceMessageID, &item.SentAt, &item.ReplyToMessageID, &raw, &compression); err != nil {
 			return nil, fmt.Errorf("scan conversation archived message raw: %w", err)
 		}
 		if raw != nil {
@@ -801,6 +802,51 @@ func (s *Store) ListConversationArchivedMessagesRawContext(
 		return nil, fmt.Errorf("iterate conversation archived messages raw: %w", err)
 	}
 	return result, nil
+}
+
+// MessageRecipientRow is one stored row in message_recipients, including
+// participants without an email address (such as phone-only contacts).
+type MessageRecipientRow struct {
+	ParticipantID    int64
+	EnvelopeAddress  string
+	ParticipantEmail string
+	DisplayName      string
+}
+
+// ListMessageRecipientRowsContext returns every stored message_recipients row
+// of recipientType for messageID without filtering out addressless participants.
+func (s *Store) ListMessageRecipientRowsContext(
+	ctx context.Context, messageID int64, recipientType string,
+) ([]MessageRecipientRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			mr.participant_id,
+			COALESCE(mr.email_address, ''),
+			COALESCE(p.email_address, ''),
+			COALESCE(mr.display_name, '')
+		FROM message_recipients mr
+		LEFT JOIN participants p ON p.id = mr.participant_id
+		WHERE mr.message_id = ? AND mr.recipient_type = ?
+		ORDER BY mr.id ASC`,
+		messageID, recipientType,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list message recipient rows: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []MessageRecipientRow
+	for rows.Next() {
+		var row MessageRecipientRow
+		if err := rows.Scan(&row.ParticipantID, &row.EnvelopeAddress, &row.ParticipantEmail, &row.DisplayName); err != nil {
+			return nil, fmt.Errorf("scan message recipient row: %w", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate message recipient rows: %w", err)
+	}
+	return out, nil
 }
 
 // ListConversationMessageIDsWithRecipientTypeContext returns message IDs in a

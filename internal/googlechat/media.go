@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"mime"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -37,17 +38,25 @@ func numberedExportName(name string, ordinal int) string {
 }
 
 // siblingOrdinal reports whether diskName is baseName (ordinal 0) or a Takeout
-// numbered sibling of baseName such as "<stem>(1)<ext>" (ordinal >= 1).
+// numbered sibling of baseName in the same directory such as "<dir>/<stem>(1)<ext>"
+// (ordinal >= 1).
 func siblingOrdinal(baseName, diskName string) (int, bool) {
-	if diskName == baseName {
+	baseNorm := path.Clean(filepath.ToSlash(baseName))
+	diskNorm := path.Clean(filepath.ToSlash(diskName))
+	if diskNorm == baseNorm {
 		return 0, true
 	}
-	ext := filepath.Ext(baseName)
-	stem := strings.TrimSuffix(baseName, ext)
-	if !strings.HasPrefix(diskName, stem+"(") || !strings.HasSuffix(diskName, ")"+ext) {
+	if path.Dir(baseNorm) != path.Dir(diskNorm) {
 		return 0, false
 	}
-	inner := diskName[len(stem)+1 : len(diskName)-len(ext)-1]
+	baseLeaf := path.Base(baseNorm)
+	diskLeaf := path.Base(diskNorm)
+	ext := path.Ext(baseLeaf)
+	stem := strings.TrimSuffix(baseLeaf, ext)
+	if !strings.HasPrefix(diskLeaf, stem+"(") || !strings.HasSuffix(diskLeaf, ")"+ext) {
+		return 0, false
+	}
+	inner := diskLeaf[len(stem)+1 : len(diskLeaf)-len(ext)-1]
 	if inner == "" || inner[0] == '0' {
 		return 0, false
 	}
@@ -145,10 +154,16 @@ func (r *exportReader) statMedia(ctx context.Context, group, name string) (bool,
 	return found, nil
 }
 
-// listRegularMediaNames lists all regular file names in the top level of group
-// across all supplied parts, without failing on unused symlinks or duplicates.
-func (r *exportReader) listRegularMediaNames(ctx context.Context, group string) (map[string]bool, error) {
+// listRegularMediaNamesInDir lists regular files directly inside relDir under
+// group across all supplied parts, returning slash-normalized paths relative to
+// the group directory.
+func (r *exportReader) listRegularMediaNamesInDir(ctx context.Context, group, relDir string) (map[string]bool, error) {
 	names := map[string]bool{}
+	cleanDir := path.Clean(filepath.ToSlash(relDir))
+	osDir := filepath.FromSlash(cleanDir)
+	if !filepath.IsLocal(osDir) && osDir != "." {
+		return names, nil
+	}
 	for _, candidate := range r.groups[group] {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -157,9 +172,17 @@ func (r *exportReader) listRegularMediaNames(ctx context.Context, group string) 
 		if err != nil {
 			return nil, err
 		}
-		dir, err := root.Open(".")
+		dir, err := root.Open(osDir)
+		if errors.Is(err, fs.ErrNotExist) {
+			_ = root.Close()
+			continue
+		}
 		if err != nil {
 			_ = root.Close()
+			// A non-directory or invalid path means no regular siblings there.
+			if _, ok := errors.AsType[*os.PathError](err); ok {
+				continue
+			}
 			return nil, err
 		}
 		var readErr error
@@ -171,12 +194,16 @@ func (r *exportReader) listRegularMediaNames(ctx context.Context, group string) 
 					break
 				}
 				name := entry.Name()
-				if name == "messages.json" || name == "group_info.json" {
+				if cleanDir == "." && (name == "messages.json" || name == "group_info.json") {
 					continue
 				}
-				info, statErr := root.Stat(name)
+				rel := name
+				if cleanDir != "." {
+					rel = cleanDir + "/" + name
+				}
+				info, statErr := root.Stat(filepath.FromSlash(rel))
 				if statErr == nil && info.Mode().IsRegular() {
-					names[name] = true
+					names[rel] = true
 				}
 			}
 			if readErr != nil || errors.Is(err, io.EOF) {
@@ -222,16 +249,16 @@ type conversationMediaPlan struct {
 	sanitizedNames  map[string]map[string]bool // sanitized name -> distinct raw export_names that map to it
 	ordinals        map[slotKey]int
 	duplicateGroups map[string]duplicateResolution
-	diskFiles       map[string]bool
-	diskFilesLoaded bool
+	dirFiles        map[string]map[string]bool
 	reservations    map[slotKey]slotResolution
 	missingByMsg    map[int64]map[string]bool
 }
 
 // buildConversationMediaPlan tracks every export_name claimed in a conversation's
-// messages.json (including unreadable and conflicting duplicate records), then
-// pre-resolves and reserves disk paths across all active slots before any
-// attachment is written so colliding or replayed slots never share a file.
+// messages.json (including unreadable, conflicting duplicate, and already-filled
+// records), then pre-resolves and reserves disk paths across all active and
+// passive slots before any attachment is written so colliding or replayed slots
+// never share a file.
 func buildConversationMediaPlan(
 	ctx context.Context,
 	st *store.Store,
@@ -247,6 +274,7 @@ func buildConversationMediaPlan(
 		sanitizedNames:  map[string]map[string]bool{},
 		ordinals:        map[slotKey]int{},
 		duplicateGroups: map[string]duplicateResolution{},
+		dirFiles:        map[string]map[string]bool{},
 		reservations:    map[slotKey]slotResolution{},
 		missingByMsg:    map[int64]map[string]bool{},
 	}
@@ -261,6 +289,12 @@ func buildConversationMediaPlan(
 		plan.sanitizedNames[sanitized][exportName] = true
 	}
 
+	type rawSlotClaim struct {
+		recIdx  int
+		fileIdx int
+		export  string
+	}
+	var allRawClaims []rawSlotClaim
 	seenExact := map[string]jsontext.Value{}
 	for recIdx, record := range records {
 		var header struct {
@@ -292,6 +326,7 @@ func buildConversationMediaPlan(
 				continue
 			}
 			recordClaim(file.Export, recIdx, fileIdx)
+			allRawClaims = append(allRawClaims, rawSlotClaim{recIdx: recIdx, fileIdx: fileIdx, export: file.Export})
 		}
 	}
 
@@ -299,7 +334,14 @@ func buildConversationMediaPlan(
 		return plan, nil
 	}
 
-	diskClaims := map[string][]slotKey{}
+	// Track which (recordIdx, currentFileIdx) entries belong to active slots
+	// vs passive slots (already-filled, conflicting duplicate, unreadable, or
+	// cross-conversation records). Passive slots still occupy their disk path so
+	// an active missing slot cannot steal a file belonging to them.
+	activeCurrentSlots := map[slotKey]bool{}
+	diskActiveClaimants := map[string][]slotKey{}
+	diskPassiveCount := map[string]int{}
+
 	seenValid := map[string]jsontext.Value{}
 	for recIdx, record := range records {
 		if err := ctx.Err(); err != nil {
@@ -309,10 +351,7 @@ func buildConversationMediaPlan(
 		if err := json.Unmarshal(record, &m); err != nil || m.ID == "" {
 			continue
 		}
-		if prev, ok := seenValid[m.ID]; ok {
-			// Both identical and conflicting duplicates of an earlier record are
-			// handled/skipped; only the first record owns active attachment slots.
-			_ = prev
+		if _, ok := seenValid[m.ID]; ok {
 			continue
 		}
 		seenValid[m.ID] = record
@@ -341,10 +380,14 @@ func buildConversationMediaPlan(
 					plan.reservations[sk] = slotResolution{missing: true}
 					continue
 				}
+				if curIdx >= 0 {
+					activeCurrentSlots[slotKey{recordIdx: recIdx, fileIdx: curIdx}] = true
+				}
 				res := plan.resolveSlotCandidate(ctx, reader, group, recIdx, curIdx, name)
 				plan.reservations[sk] = res
 				if res.diskName != "" && res.err == nil && !res.ambiguous && !res.unsupported && !res.missing {
-					diskClaims[res.diskName] = append(diskClaims[res.diskName], sk)
+					norm := path.Clean(filepath.ToSlash(res.diskName))
+					diskActiveClaimants[norm] = append(diskActiveClaimants[norm], sk)
 				}
 			}
 			continue
@@ -352,18 +395,49 @@ func buildConversationMediaPlan(
 
 		for fileIdx, att := range m.Files {
 			sk := slotKey{recordIdx: recIdx, fileIdx: fileIdx}
+			activeCurrentSlots[sk] = true
 			res := plan.resolveSlotCandidate(ctx, reader, group, recIdx, fileIdx, att.Export)
 			plan.reservations[sk] = res
 			if res.diskName != "" && res.err == nil && !res.ambiguous && !res.unsupported && !res.missing {
-				diskClaims[res.diskName] = append(diskClaims[res.diskName], sk)
+				norm := path.Clean(filepath.ToSlash(res.diskName))
+				diskActiveClaimants[norm] = append(diskActiveClaimants[norm], sk)
 			}
 		}
 	}
 
-	// Reject any resolved on-disk path claimed by more than one active slot
-	// across new messages and replay repairs.
-	for _, claimants := range diskClaims {
-		if len(claimants) <= 1 {
+	// Reserve disk paths occupied by passive slots (already-filled attachments,
+	// conflicting duplicate records, unreadable records, cross-conversation rows).
+	for _, claim := range allRawClaims {
+		sk := slotKey{recordIdx: claim.recIdx, fileIdx: claim.fileIdx}
+		if activeCurrentSlots[sk] {
+			continue
+		}
+		if !filepath.IsLocal(claim.export) {
+			continue
+		}
+		res := plan.resolveSlotCandidate(ctx, reader, group, claim.recIdx, claim.fileIdx, claim.export)
+		if res.diskName != "" && res.err == nil && !res.ambiguous && !res.unsupported && !res.missing {
+			norm := path.Clean(filepath.ToSlash(res.diskName))
+			diskPassiveCount[norm]++
+		}
+		// Also reserve the sanitized disk name directly when this passive claim
+		// would sanitize to an existing file (even if another distinct name also
+		// maps to it so resolveSlotCandidate returned ambiguous).
+		if res.ambiguous {
+			sanitized := sanitizeTakeoutExportName(claim.export)
+			if sanitized != claim.export && filepath.IsLocal(sanitized) {
+				if exists, err := reader.statMedia(ctx, group, sanitized); err == nil && exists {
+					norm := path.Clean(filepath.ToSlash(sanitized))
+					diskPassiveCount[norm]++
+				}
+			}
+		}
+	}
+
+	// Reject any resolved on-disk path claimed by more than one slot (whether
+	// two active slots, or an active slot colliding with a passive slot).
+	for diskPath, claimants := range diskActiveClaimants {
+		if len(claimants)+diskPassiveCount[diskPath] <= 1 {
 			continue
 		}
 		for _, sk := range claimants {
@@ -373,17 +447,17 @@ func buildConversationMediaPlan(
 	return plan, nil
 }
 
-func (p *conversationMediaPlan) ensureDiskFiles(ctx context.Context, reader *exportReader, group string) error {
-	if p.diskFilesLoaded {
-		return nil
+func (p *conversationMediaPlan) dirFilesFor(ctx context.Context, reader *exportReader, group, name string) (map[string]bool, error) {
+	relDir := path.Dir(path.Clean(filepath.ToSlash(name)))
+	if cached, ok := p.dirFiles[relDir]; ok {
+		return cached, nil
 	}
-	files, err := reader.listRegularMediaNames(ctx, group)
+	files, err := reader.listRegularMediaNamesInDir(ctx, group, relDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	p.diskFiles = files
-	p.diskFilesLoaded = true
-	return nil
+	p.dirFiles[relDir] = files
+	return files, nil
 }
 
 func (p *conversationMediaPlan) resolveSlotCandidate(ctx context.Context, reader *exportReader, group string, recIdx, curFileIdx int, name string) slotResolution {
@@ -467,9 +541,6 @@ func (p *conversationMediaPlan) resolveDuplicateGroup(ctx context.Context, reade
 	if cached, ok := p.duplicateGroups[name]; ok {
 		return cached, nil
 	}
-	if err := p.ensureDiskFiles(ctx, reader, group); err != nil {
-		return duplicateResolution{}, err
-	}
 	count := p.exportNames[name]
 	claimedConflict := false
 	for k := 1; k < count; k++ {
@@ -486,21 +557,46 @@ func (p *conversationMediaPlan) resolveDuplicateGroup(ctx context.Context, reade
 		return res, nil
 	}
 
-	// Check all numbered siblings on disk (including non-contiguous ones such
-	// as (3) when only 2 references exist) so unexpected extra files flag ambiguity.
-	extraFound := false
+	// Inventory all regular files in name's directory (and sanitized directory
+	// if distinct) so nested numbered siblings like sub/file(3).jpg and extra
+	// exact+sanitized siblings sharing an ordinal are all counted.
+	dirFiles, err := p.dirFilesFor(ctx, reader, group, name)
+	if err != nil {
+		return duplicateResolution{}, err
+	}
 	sanitizedBase := sanitizeTakeoutExportName(name)
-	for diskFile := range p.diskFiles {
-		if p.exportNames[diskFile] > 0 {
+	allDirFiles := map[string]bool{}
+	for f := range dirFiles {
+		allDirFiles[f] = true
+	}
+	if sanitizedBase != name && path.Dir(path.Clean(filepath.ToSlash(sanitizedBase))) != path.Dir(path.Clean(filepath.ToSlash(name))) {
+		sanFiles, err := p.dirFilesFor(ctx, reader, group, sanitizedBase)
+		if err != nil {
+			return duplicateResolution{}, err
+		}
+		for f := range sanFiles {
+			allDirFiles[f] = true
+		}
+	}
+
+	normName := path.Clean(filepath.ToSlash(name))
+	extraFound := false
+	matchingDiskFiles := 0
+	for diskFile := range allDirFiles {
+		// Ignore files explicitly claimed by a DIFFERENT export_name.
+		if diskFile != normName && p.exportNames[diskFile] > 0 {
 			continue
 		}
 		ord, ok := siblingOrdinal(name, diskFile)
 		if !ok && sanitizedBase != name {
 			ord, ok = siblingOrdinal(sanitizedBase, diskFile)
 		}
-		if ok && ord >= count {
+		if !ok {
+			continue
+		}
+		matchingDiskFiles++
+		if ord >= count {
 			extraFound = true
-			break
 		}
 	}
 
@@ -530,11 +626,11 @@ func (p *conversationMediaPlan) resolveDuplicateGroup(ctx context.Context, reade
 
 	var res duplicateResolution
 	switch {
-	case anyAmbiguous || extraFound:
+	case anyAmbiguous || extraFound || (matchingDiskFiles > count):
 		res = duplicateResolution{ambiguous: true}
-	case foundCount == count:
+	case foundCount == count && matchingDiskFiles == count:
 		res = duplicateResolution{resolved: resolved}
-	case foundCount > 0:
+	case foundCount > 0 || matchingDiskFiles > 0:
 		res = duplicateResolution{ambiguous: true}
 	default:
 		res = duplicateResolution{missing: true}

@@ -231,7 +231,6 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 
 	summary.MessagesSupplied += len(envelope.Messages)
 	seen := map[string]jsontext.Value{}
-	addedInGroup := 0
 	for recordIdx, record := range envelope.Messages {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -241,8 +240,12 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			summary.Unsupported++
 			continue
 		}
-		if previous, ok := seen[m.ID]; ok && !bytes.Equal(previous, record) {
-			summary.Unsupported++
+		if previous, ok := seen[m.ID]; ok {
+			if !bytes.Equal(previous, record) {
+				summary.Unsupported++
+			} else {
+				summary.Duplicates++
+			}
 			continue
 		}
 		seen[m.ID] = record
@@ -368,7 +371,6 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			return false, fmt.Errorf("googlechat: persist message: %w", err)
 		}
 		quotes.recordPersisted(m.ID, id)
-		addedInGroup++
 		summary.addMediaOutcomes(mediaSummary)
 		for _, write := range writes {
 			if write.ContentHash != "" {
@@ -379,10 +381,8 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		summary.MessagesAdded++
 		summary.ReactionsSupplied += len(reactions)
 	}
-	if addedInGroup > 0 || quotes != nil {
-		if err := reconcileConversationQuotes(ctx, st, sourceID, conversationID, envelope.Messages); err != nil {
-			return false, err
-		}
+	if err := reconcileConversationQuotes(ctx, st, sourceID, conversationID, envelope.Messages); err != nil {
+		return false, err
 	}
 	return len(envelope.Messages) > 0, nil
 }
@@ -398,7 +398,7 @@ func clearInferredGroupRecipients(ctx context.Context, st *store.Store, sourceID
 	}
 	for _, msgID := range staleToMsgIDs {
 		if err := st.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
-			currentTo, err := st.GetMessageRecipientsContext(ctx, msgID, "to")
+			currentTo, err := st.ListMessageRecipientRowsContext(ctx, msgID, "to")
 			if err != nil {
 				return err
 			}
@@ -407,9 +407,9 @@ func clearInferredGroupRecipients(ctx context.Context, st *store.Store, sourceID
 			removed := false
 			for _, rec := range currentTo {
 				envEmail, _ := NormalizeOwner(rec.EnvelopeAddress)
-				addrEmail, _ := NormalizeOwner(rec.EmailAddress)
+				partEmail, _ := NormalizeOwner(rec.ParticipantEmail)
 				isInferredOwner := envEmail == owner ||
-					(rec.EnvelopeAddress == "" && (addrEmail == owner || (ownerPID != 0 && rec.ParticipantID == ownerPID)))
+					(rec.EnvelopeAddress == "" && (partEmail == owner || (ownerPID != 0 && rec.ParticipantID == ownerPID)))
 				if isInferredOwner {
 					removed = true
 					continue
