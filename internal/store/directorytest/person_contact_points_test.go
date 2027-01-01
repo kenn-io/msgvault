@@ -247,6 +247,21 @@ func TestAddPersonContactPointRejectsMismatchedURI(t *testing.T) {
 			},
 			ok: true,
 		},
+		{
+			name: "plain web link with mismatched URL URI rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressURL, OriginalValue: "new.example.test/profile",
+				URI: new("https://old.example.test/profile"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "plain web link with matching URL URI accepted",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressURL, OriginalValue: "match.example.test/profile",
+				URI: new("https://match.example.test/profile"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+			ok: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := st.AddPersonContactPointContext(ctx, person.ID, tc.in)
@@ -316,4 +331,10 @@ func TestContactPointExportIgnoresPreExistingMismatchedURI(t *testing.T) {
 		URI: new("xmpp:old@example.test"),
 	}
 	assert.Empty(plainIMPP.VCardValue(), "plain IMPP with mismatched URI must not export the stale URI")
+
+	plainWeb := store.PersonContactPoint{
+		AddressKind: store.ContactAddressURL, OriginalValue: "new.example.test/profile",
+		URI: new("https://old.example.test/profile"),
+	}
+	assert.Empty(plainWeb.VCardValue(), "plain web link with mismatched URI must not export the stale URL")
 }

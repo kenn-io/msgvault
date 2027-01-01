@@ -2,6 +2,7 @@ package carddav
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -223,7 +224,7 @@ func projectConflictDifferences(localBody []byte, localTombstone bool, remoteBod
 		if len(diffs) == maxPublicConflictFieldDiffs {
 			break
 		}
-		localVals, remoteVals := conflictDiffDisplayValues(left.full, right.full)
+		localVals, remoteVals := conflictDiffDisplayValues(left.full, right.full, left.raw, right.raw)
 		diffs = append(diffs, ConflictFieldDiff{
 			Property: name,
 			Local:    localVals,
@@ -236,6 +237,7 @@ func projectConflictDifferences(localBody []byte, localTombstone bool, remoteBod
 type propertyDiffBucket struct {
 	semantic []vcard.SemanticProperty
 	full     []string
+	raw      []string
 }
 
 func semanticPropertiesByName(body []byte) map[string]propertyDiffBucket {
@@ -253,24 +255,58 @@ func semanticPropertiesByName(body []byte) map[string]propertyDiffBucket {
 		bucket := buckets[name]
 		bucket.semantic = append(bucket.semantic, sem)
 		explicitValueType := len(occurrence.Property.ParametersNamed("VALUE")) > 0
-		full := normalizePublicCardDAVText(formatConflictPropertyValue(sem, explicitValueType))
-		bucket.full = append(bucket.full, full)
+		formatted := formatConflictPropertyValue(sem, explicitValueType)
+		bucket.full = append(bucket.full, normalizePublicCardDAVText(formatted))
+		bucket.raw = append(bucket.raw, sanitizePublicWhitespaceText(formatted))
 		buckets[name] = bucket
 	}
 	for name, bucket := range buckets {
 		slices.SortFunc(bucket.semantic, vcard.CompareSemanticProperties)
 		slices.Sort(bucket.full)
+		slices.Sort(bucket.raw)
 		buckets[name] = bucket
 	}
 	return buckets
 }
 
+// sanitizePublicWhitespaceText strips unsafe control characters while keeping
+// exact spaces so whitespace-only conflict differences remain visible.
+func sanitizePublicWhitespaceText(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r == '\t' || r == '\n' || r == '\r' || r == ' ' {
+			b.WriteRune(r)
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // conflictDiffDisplayValues focuses on the entries that actually differ so
-// changes after the 8th occurrence or past the 256-byte cap still produce
-// distinct, bounded local and remote sides.
-func conflictDiffDisplayValues(leftFull, rightFull []string) ([]string, []string) {
+// changes after the 8th occurrence, past the 256-byte cap, or only in
+// whitespace still produce distinct, bounded local and remote sides.
+func conflictDiffDisplayValues(leftFull, rightFull, leftRaw, rightRaw []string) ([]string, []string) {
 	onlyLeft, onlyRight := multisetDifference(leftFull, rightFull)
 	if len(onlyLeft) == 0 && len(onlyRight) == 0 {
+		// Normalized text matched identically, so the semantic difference is
+		// in whitespace (e.g. repeated or trailing spaces). Quote the differing
+		// raw values so the difference is explicit and preserved.
+		rawLeft, rawRight := multisetDifference(leftRaw, rightRaw)
+		if len(rawLeft) > 0 || len(rawRight) > 0 {
+			quotedLeft := quoteDiffValues(rawLeft)
+			quotedRight := quoteDiffValues(rawRight)
+			leftCapped := capBoundedDiffValues(quotedLeft)
+			rightCapped := capBoundedDiffValues(quotedRight)
+			if slices.Equal(leftCapped, rightCapped) && !slices.Equal(quotedLeft, quotedRight) {
+				return focusedExcerptPair(quotedLeft, quotedRight)
+			}
+			return leftCapped, rightCapped
+		}
 		onlyLeft, onlyRight = leftFull, rightFull
 	}
 	leftCapped := capBoundedDiffValues(onlyLeft)
@@ -279,6 +315,14 @@ func conflictDiffDisplayValues(leftFull, rightFull []string) ([]string, []string
 		return focusedExcerptPair(onlyLeft, onlyRight)
 	}
 	return leftCapped, rightCapped
+}
+
+func quoteDiffValues(values []string) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = strconv.Quote(v)
+	}
+	return out
 }
 
 func multisetDifference(left, right []string) ([]string, []string) {

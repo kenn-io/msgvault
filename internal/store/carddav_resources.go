@@ -1827,6 +1827,7 @@ func (s *Store) recordKeepRemoteSuppressionsTx(
 		return fmt.Sprintf("%s\x1f%d\x1f%s", table, rowID, field)
 	}
 	managedTables := map[string]struct{}{
+		personNamesTableName:                       {},
 		personmerge.PersonContactPointsTableName:   {},
 		personAddressesTableName:                   {},
 		"person_dates":                             {},
@@ -1838,6 +1839,36 @@ func (s *Store) recordKeepRemoteSuppressionsTx(
 	active := make(map[string]activeOwner)
 	addActive := func(owner activeOwner) {
 		active[keyFor(owner.table, owner.rowID, owner.field)] = owner
+	}
+	for _, name := range snapshot.Profile.Names {
+		if _, renders := name.VCardProjection(); !renders {
+			continue
+		}
+		var field string
+		switch name.NameKind {
+		case PersonNameFormatted:
+			field = "formatted"
+		case PersonNameStructured:
+			field = "structured"
+		case PersonNamePhonetic:
+			field = "phonetic"
+		case PersonNameNickname:
+			field = "nickname"
+		default:
+			continue
+		}
+		addActive(activeOwner{
+			table: personNamesTableName,
+			rowID: name.Envelope.ID,
+			field: field,
+		})
+		if name.NameKind == PersonNameStructured {
+			addActive(activeOwner{
+				table: personNamesTableName,
+				rowID: name.Envelope.ID,
+				field: "derived_fn",
+			})
+		}
 	}
 	for _, point := range snapshot.Profile.ContactPoints {
 		if _, ok := point.VCardProjection(); !ok {
@@ -1938,6 +1969,7 @@ func (s *Store) recordKeepRemoteSuppressionsTx(
 	}
 	keptMappings := make([]vcard.NativeMapping, 0, len(incoming.NativeMappings))
 	mappedActive := make(map[string]struct{}, len(incoming.NativeMappings))
+	releasedByField := make(map[string][]vcard.PropertyIdentity)
 	mappingsChanged := false
 	for _, m := range incoming.NativeMappings {
 		if m.SourceRef != sourceRef {
@@ -1953,7 +1985,11 @@ func (s *Store) recordKeepRemoteSuppressionsTx(
 		if !isActive {
 			// Release mappings to superseded/inactive local rows so the
 			// accepted remote occurrence stays as preserved remote data
-			// instead of being deleted on the next sync.
+			// instead of being deleted on the next sync. Remember the exact
+			// occurrence so a later local edit reclaims it instead of an
+			// unrelated line.
+			fieldKey := m.Table + "\x1f" + m.Field
+			releasedByField[fieldKey] = append(releasedByField[fieldKey], m.Identity)
 			mappingsChanged = true
 			continue
 		}
@@ -1962,6 +1998,8 @@ func (s *Store) recordKeepRemoteSuppressionsTx(
 				// In-place local edit (such as employment ORG/TITLE/ROLE)
 				// diverged from the accepted remote line; release ownership
 				// and suppress the rejected local value below.
+				fieldKey := m.Table + "\x1f" + m.Field
+				releasedByField[fieldKey] = append(releasedByField[fieldKey], m.Identity)
 				mappingsChanged = true
 				continue
 			}
@@ -1974,11 +2012,21 @@ func (s *Store) recordKeepRemoteSuppressionsTx(
 		incoming.Residue = vcard.ResidueWithMappings(incoming.PropertyTree, incoming.NativeMappings)
 	}
 
-	existingSuppressed := make(map[vcard.SuppressedOwner]struct{}, len(incoming.SuppressedOwners))
-	for _, s := range incoming.SuppressedOwners {
-		existingSuppressed[s] = struct{}{}
+	suppressedKey := func(s vcard.SuppressedOwner) string {
+		return fmt.Sprintf("%s\x1f%d\x1f%s\x1f%s", s.Table, s.RowID, s.Field, s.RawValue)
 	}
-	for k, owner := range active {
+	existingSuppressed := make(map[string]int, len(incoming.SuppressedOwners))
+	for i, s := range incoming.SuppressedOwners {
+		existingSuppressed[suppressedKey(s)] = i
+	}
+	// Deterministic iteration order so released occurrences bind stably.
+	activeKeys := make([]string, 0, len(active))
+	for k := range active {
+		activeKeys = append(activeKeys, k)
+	}
+	slices.Sort(activeKeys)
+	for _, k := range activeKeys {
+		owner := active[k]
 		if _, matched := mappedActive[k]; matched {
 			continue
 		}
@@ -1988,9 +2036,20 @@ func (s *Store) recordKeepRemoteSuppressionsTx(
 			Field:    owner.field,
 			RawValue: owner.rawValue,
 		}
-		if _, exists := existingSuppressed[entry]; !exists {
+		fieldKey := owner.table + "\x1f" + owner.field
+		if released := releasedByField[fieldKey]; len(released) > 0 {
+			id := released[0]
+			entry.ReleasedIdentity = &id
+			releasedByField[fieldKey] = released[1:]
+		}
+		sk := suppressedKey(entry)
+		if idx, exists := existingSuppressed[sk]; exists {
+			if incoming.SuppressedOwners[idx].ReleasedIdentity == nil && entry.ReleasedIdentity != nil {
+				incoming.SuppressedOwners[idx].ReleasedIdentity = entry.ReleasedIdentity
+			}
+		} else {
+			existingSuppressed[sk] = len(incoming.SuppressedOwners)
 			incoming.SuppressedOwners = append(incoming.SuppressedOwners, entry)
-			existingSuppressed[entry] = struct{}{}
 		}
 	}
 	slices.SortFunc(incoming.SuppressedOwners, func(a, b vcard.SuppressedOwner) int {

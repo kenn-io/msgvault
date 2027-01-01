@@ -245,13 +245,31 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 		return strings.EqualFold(val, uri)
 	case ContactAddressURL, ContactAddressCalendar,
 		ContactAddressContactURI, ContactAddressOrgDirectory:
-		if !vcard.IsURIValue(val) {
-			return true
+		if vcard.IsURIValue(val) {
+			return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
 		}
-		return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+		return plainWebLinkMatchesURI(val, uri)
 	default:
 		return true
 	}
+}
+
+func plainWebLinkMatchesURI(originalValue, uri string) bool {
+	val := strings.TrimSuffix(strings.TrimSpace(originalValue), "/")
+	if val == "" {
+		return false
+	}
+	if strings.EqualFold(val, strings.TrimSuffix(strings.TrimSpace(uri), "/")) {
+		return true
+	}
+	if scheme, rest, ok := strings.Cut(strings.TrimSpace(uri), ":"); ok && scheme != "" {
+		rest = strings.TrimPrefix(rest, "//")
+		rest = strings.TrimSuffix(strings.TrimSpace(rest), "/")
+		if rest != "" && strings.EqualFold(val, rest) {
+			return true
+		}
+	}
+	return false
 }
 
 func opaqueURITargetMatches(originalValue, rest string) bool {

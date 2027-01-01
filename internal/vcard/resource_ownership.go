@@ -128,7 +128,25 @@ func RebindResourceOwnershipWithOptions(prepared, canonical ResourceEnvelope, re
 		mapping.Identity = canonical.PropertyTree[index].Identity
 		canonical.NativeMappings = append(canonical.NativeMappings, mapping)
 	}
-	canonical.SuppressedOwners = slices.Clone(prepared.SuppressedOwners)
+	if len(prepared.SuppressedOwners) > 0 {
+		suppressed := make([]SuppressedOwner, len(prepared.SuppressedOwners))
+		for i, entry := range prepared.SuppressedOwners {
+			if entry.ReleasedIdentity != nil {
+				key := entry.ReleasedIdentity.Key()
+				entry.ReleasedIdentity = nil
+				if k, ok := preparedKeyByIdentity[key]; ok {
+					if matches := canonicalBySemantic[k]; len(matches) == preparedCount[k] {
+						reboundID := clonePropertyIdentity(canonical.PropertyTree[matches[preparedPosition[key]]].Identity)
+						entry.ReleasedIdentity = &reboundID
+					}
+				}
+			}
+			suppressed[i] = entry
+		}
+		canonical.SuppressedOwners = suppressed
+	} else {
+		canonical.SuppressedOwners = nil
+	}
 	canonical.Residue = ResidueWithMappings(canonical.PropertyTree, canonical.NativeMappings)
 	if _, err := MarshalResourceMetadata(canonical); err != nil {
 		return ResourceEnvelope{}, err

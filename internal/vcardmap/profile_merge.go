@@ -118,8 +118,8 @@ func mergeProjectedProperties(
 		}
 		retainedOwners[ownerKey(envelope.SourceRef, entry.Owner)] = struct{}{}
 	}
-	desired, survivingSuppressed := filterSuppressedOwners(desired, envelope.SuppressedOwners)
-	bindings, err := bindProjectedProperties(envelope, desired, retainedOwners)
+	desired, survivingSuppressed, releasedByField := filterSuppressedOwners(desired, envelope.SuppressedOwners)
+	bindings, err := bindProjectedProperties(envelope, desired, retainedOwners, releasedByField)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
 	}
@@ -160,7 +160,7 @@ func mergeProjectedProperties(
 // mapping points to.
 func bindProjectedProperties(
 	envelope vcard.ResourceEnvelope, desired []projectedProperty,
-	retainedOwners map[string]struct{},
+	retainedOwners map[string]struct{}, releasedByField map[string][]vcard.PropertyIdentity,
 ) ([]projectedBinding, error) {
 	claimed := heldOccurrences(envelope, desired, retainedOwners)
 	bindings, err := bindPersistedMappings(envelope, desired, claimed)
@@ -177,9 +177,37 @@ func bindProjectedProperties(
 			claimed[identity.Key()] = struct{}{}
 		}
 	}
+	occurrences := occurrencesByKey(envelope.PropertyTree)
 	mapped := make(map[string]struct{}, len(envelope.NativeMappings))
 	for _, mapping := range envelope.NativeMappings {
 		mapped[mapping.Identity.Key()] = struct{}{}
+	}
+	// Pass 2.5: when a local edit lifts a keep_remote suppression that had
+	// released a previously mapped occurrence, bind back to that exact
+	// occurrence first so unrelated unmapped lines (such as a second NOTE)
+	// are never overwritten.
+	for index := range bindings {
+		if !bindings[index].appended() {
+			continue
+		}
+		fieldKey := bindings[index].property.Owner.Table + "\x1f" + bindings[index].property.Owner.Field
+		candidates := releasedByField[fieldKey]
+		for _, candidate := range candidates {
+			key := candidate.Key()
+			if _, taken := claimed[key]; taken {
+				continue
+			}
+			if _, owned := mapped[key]; owned {
+				continue
+			}
+			occ, ok := occurrences[key]
+			if !ok || !strings.EqualFold(occ.Property.Name, bindings[index].property.Property.Name) {
+				continue
+			}
+			bindings[index].identity = candidate
+			claimed[key] = struct{}{}
+			break
+		}
 	}
 	desiredOwners := make(map[string]struct{}, len(desired))
 	for _, prop := range desired {
@@ -210,12 +238,14 @@ func bindProjectedProperties(
 
 // filterSuppressedOwners removes desired properties whose exact local owner
 // and value were rejected by a keep_remote conflict resolution. Entries whose
-// owner was later edited or deleted locally are pruned so new edits publish.
+// owner was later edited or deleted locally are pruned so new edits publish,
+// and any ReleasedIdentity they recorded is returned so the replacement binds
+// back to the previously owned occurrence instead of an unrelated line.
 func filterSuppressedOwners(
 	desired []projectedProperty, suppressed []vcard.SuppressedOwner,
-) ([]projectedProperty, []vcard.SuppressedOwner) {
+) ([]projectedProperty, []vcard.SuppressedOwner, map[string][]vcard.PropertyIdentity) {
 	if len(suppressed) == 0 {
-		return desired, nil
+		return desired, nil, nil
 	}
 	used := make([]bool, len(suppressed))
 	filtered := make([]projectedProperty, 0, len(desired))
@@ -237,12 +267,21 @@ func filterSuppressedOwners(
 		}
 	}
 	var surviving []vcard.SuppressedOwner
+	var releasedByField map[string][]vcard.PropertyIdentity
 	for i, entry := range suppressed {
 		if used[i] {
 			surviving = append(surviving, entry)
+			continue
+		}
+		if entry.ReleasedIdentity != nil {
+			if releasedByField == nil {
+				releasedByField = make(map[string][]vcard.PropertyIdentity)
+			}
+			fieldKey := entry.Table + "\x1f" + entry.Field
+			releasedByField[fieldKey] = append(releasedByField[fieldKey], *entry.ReleasedIdentity)
 		}
 	}
-	return filtered, surviving
+	return filtered, surviving, releasedByField
 }
 
 func hasStaleManagedMappingForField(

@@ -149,4 +149,12 @@ func TestProjectConflictDifferencesDistinguishesGroupAndExplicitValueType(t *tes
 	require.Len(longDiffs[0].Remote, 1)
 	assert.Contains(longDiffs[0].Local[0], "local-tail")
 	assert.Contains(longDiffs[0].Remote[0], "remote-tail")
+
+	// Whitespace-only differences must still produce distinct displayed values.
+	localWS := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nNOTE:Hello  world\r\nEND:VCARD\r\n")
+	remoteWS := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nNOTE:Hello world\r\nEND:VCARD\r\n")
+	wsDiffs := projectConflictDifferences(localWS, false, remoteWS, false)
+	require.Len(wsDiffs, 1)
+	assert.Equal("NOTE", wsDiffs[0].Property)
+	assert.NotEqual(wsDiffs[0].Local, wsDiffs[0].Remote)
 }

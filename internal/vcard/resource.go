@@ -116,10 +116,11 @@ type NativeMapping struct {
 // it so the accepted remote card remains intact across future syncs until a
 // later local edit changes or replaces the owner.
 type SuppressedOwner struct {
-	Table    string `json:"table"`
-	RowID    int64  `json:"row_id"`
-	Field    string `json:"field"`
-	RawValue string `json:"raw_value,omitempty"`
+	Table            string            `json:"table"`
+	RowID            int64             `json:"row_id"`
+	Field            string            `json:"field"`
+	RawValue         string            `json:"raw_value,omitempty"`
+	ReleasedIdentity *PropertyIdentity `json:"released_identity,omitempty"`
 }
 
 // RenderMetadata describes the stored and canonical wire versions. A view
@@ -1029,7 +1030,15 @@ func cloneResourceEnvelope(e ResourceEnvelope) ResourceEnvelope {
 		e.NativeMappings = mappings
 	}
 	if e.SuppressedOwners != nil {
-		e.SuppressedOwners = slices.Clone(e.SuppressedOwners)
+		suppressed := make([]SuppressedOwner, len(e.SuppressedOwners))
+		for index, entry := range e.SuppressedOwners {
+			if entry.ReleasedIdentity != nil {
+				cloned := clonePropertyIdentity(*entry.ReleasedIdentity)
+				entry.ReleasedIdentity = &cloned
+			}
+			suppressed[index] = entry
+		}
+		e.SuppressedOwners = suppressed
 	}
 	return e
 }
