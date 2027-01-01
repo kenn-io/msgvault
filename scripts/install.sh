@@ -206,6 +206,21 @@ configure_path() {
     fi
 }
 
+warn_shadowed() {
+    remaining=$PATH:
+    while [ -n "$remaining" ]; do
+        entry=${remaining%%:*}
+        remaining=${remaining#*:}
+        trim_slashes "${entry:-.}"
+        candidate="${trimmed%/}/$binary"
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+            [ "$candidate" -ef "$dest" ] ||
+                printf 'Warning: %s is earlier in PATH and will run instead of %s.\n' "$candidate" "$dest" >&2
+            return 0
+        fi
+    done
+}
+
 resolve_install_dir() {
     install_dir="${MSGVAULT_INSTALL_DIR:-}"
     if [ -z "$install_dir" ] && [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
@@ -229,6 +244,9 @@ main() {
         aarch64|arm64) arch=arm64 ;;
         *) fail "Unsupported architecture: $(uname -m)" ;;
     esac
+    if [ "$os" = darwin ] && [ "$arch" = amd64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+        arch=arm64
+    fi
     resolve_install_dir
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
@@ -247,6 +265,7 @@ INSTALL_FAILURE
     [ -f "$dest" ] && [ -x "$dest" ] || fail "Missing or not executable: $dest"
     printf 'Installed msgvault in %s\n' "$install_dir"
     configure_path
+    warn_shadowed
     printf '%s\n' 'Get started:'
     printf '%s\n' '  msgvault database init'
     printf '%s\n' '  msgvault source gmail add you@gmail.com'

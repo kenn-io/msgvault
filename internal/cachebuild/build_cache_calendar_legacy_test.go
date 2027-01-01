@@ -148,7 +148,7 @@ var scannerUnavailable = sync.OnceValue(func() error {
 	if err != nil {
 		return err
 	}
-	_, err = probe.Exec("INSTALL sqlite; LOAD sqlite;")
+	_, err = probe.Exec("INSTALL sqlite; LOAD sqlite;") //nolint:noctx // The probe is shared by every test, so no test's context fits it.
 	return errors.Join(err, probe.Close())
 })
 
