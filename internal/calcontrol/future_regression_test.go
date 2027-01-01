@@ -717,9 +717,10 @@ func TestFutureSplitCountsUnmatchedSeriesStart(t *testing.T) {
 		day1 := time.Date(2027, time.March, 1, 9, 0, 0, 0, time.UTC)
 		day2 := time.Date(2027, time.March, 2, 9, 0, 0, 0, time.UTC)
 		day3 := time.Date(2027, time.March, 3, 9, 0, 0, 0, time.UTC)
-		// Retained exception on day1 spans 08:00 Mar 1 through 13:00 Mar 2,
-		// ending AFTER day2's 09:00-10:00 meeting. Moving the day3 replacement
-		// back to 11:00-12:00 Mar 2 must still be rejected as overlapping.
+		// Retained exception on day1 is moved to 08:00-13:00 on Mar 2, ending
+		// AFTER day2's 09:00-10:00 meeting. Starting the replacement on Mar 1
+		// at 11:00-12:00 leaves the first replacement clear while the second
+		// (Mar 2 11:00-12:00) overlaps only the longer earlier exception.
 		f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
 			ID: "series", ETag: `"v1"`,
 			Start:      gcal.EventDateTime{DateTime: day1, TimeZone: "UTC"},
@@ -729,7 +730,7 @@ func TestFutureSplitCountsUnmatchedSeriesStart(t *testing.T) {
 		f.FullEvents = map[string][][]gcal.Event{"team@example.com": {{{
 			ID: "long-ex", RecurringEventID: "series",
 			OriginalStartTime: gcal.EventDateTime{DateTime: day1, TimeZone: "UTC"},
-			Start:             gcal.EventDateTime{DateTime: day1.Add(-time.Hour), TimeZone: "UTC"},
+			Start:             gcal.EventDateTime{DateTime: day2.Add(-time.Hour), TimeZone: "UTC"},
 			End:               gcal.EventDateTime{DateTime: day2.Add(4 * time.Hour), TimeZone: "UTC"},
 		}}}}
 		f.instances = []gcal.Event{{
@@ -738,14 +739,21 @@ func TestFutureSplitCountsUnmatchedSeriesStart(t *testing.T) {
 			Start:             gcal.EventDateTime{DateTime: day3, TimeZone: "UTC"},
 			End:               gcal.EventDateTime{DateTime: day3.Add(time.Hour), TimeZone: "UTC"},
 		}}
-		newStart := gcal.EventDateTime{DateTime: day2.Add(2 * time.Hour), TimeZone: "UTC"}
-		newEnd := gcal.EventDateTime{DateTime: day2.Add(3 * time.Hour), TimeZone: "UTC"}
-		r.Action, r.EventID, r.Scope = "update", "series", "future"
+		newStart := gcal.EventDateTime{DateTime: day1.Add(2 * time.Hour), TimeZone: "UTC"}
+		newEnd := gcal.EventDateTime{DateTime: day1.Add(3 * time.Hour), TimeZone: "UTC"}
+		r.Action, r.EventID, r.Scope, r.DryRun = "update", "series", "future", true
 		r.OriginalStart = day3.Format(time.RFC3339)
 		r.Event = gcal.EventInput{Start: &newStart, End: &newEnd}
 
 		_, err := s.Execute(t.Context(), r, nil)
 		requirements.ErrorContains(err, "overlaps a retained occurrence")
+
+		// Touching the exception's end (13:00-14:00 Mar 2) remains allowed.
+		touchStart := gcal.EventDateTime{DateTime: day2.Add(4 * time.Hour), TimeZone: "UTC"}
+		touchEnd := gcal.EventDateTime{DateTime: day2.Add(5 * time.Hour), TimeZone: "UTC"}
+		r.Event = gcal.EventInput{Start: &touchStart, End: &touchEnd}
+		_, err = s.Execute(t.Context(), r, nil)
+		requirements.NoError(err)
 	})
 
 	t.Run("fallback rule handles Berlin fall-back DST without double counting", func(t *testing.T) {
