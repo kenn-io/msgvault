@@ -174,6 +174,9 @@ type RawMessage struct {
 	InternalDate int64 // Unix milliseconds
 	SizeEstimate int64
 	Raw          []byte // Decoded from base64url
+	// SharedMessageID is the Message-ID of an IMAP email, without angle brackets,
+	// if this run already met it on one that is not known to have the same bytes.
+	SharedMessageID string
 }
 
 // RawMessageBatchResult is one per-message result from a batch raw fetch.

@@ -391,13 +391,8 @@ func refuseRestoreIntoDaemonHome(target, dataDir string) error {
 	return nil
 }
 
-// runBackupCreate is dual-mode like verify.go's RunE: outside the daemon CLI
-// subprocess it proxies the invocation through the daemon (which re-spawns
-// this same command inside the subprocess, forwarding every set flag
-// verbatim); inside the subprocess it runs the capture locally, bracketed by
-// a freeze window held on the parent daemon.
 func runBackupCreate(cmd *cobra.Command, args []string) error {
-	if !isDaemonCLISubprocess() {
+	if !isBackupScanner() {
 		// The subprocess's own stdout is a pipe back to the daemon, never a
 		// real terminal, so its own auto-detection would always fall back to
 		// plain. Resolve "auto" here, using the client's own terminal, and

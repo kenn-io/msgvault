@@ -15,13 +15,15 @@ type InstagramOptions struct {
 
 // Instagram imports the messages of a Meta JSON account download.
 func (a Archive) Instagram(ctx context.Context, opts InstagramOptions) error {
-	summary, importErr := fbmessenger.ImportInstagram(ctx, a.Store, fbmessenger.InstagramImportOptions{
-		RootDir:        a.path(opts.Dir),
-		Account:        opts.Account,
-		SelfName:       opts.SelfName,
-		Limit:          opts.Limit,
-		AttachmentsDir: a.Config.AttachmentsDir(),
-		Logger:         a.Logger,
+	summary, importErr := runImport(ctx, a, func(ctx context.Context) (*fbmessenger.InstagramImportSummary, error) {
+		return fbmessenger.ImportInstagram(ctx, a.Store, fbmessenger.InstagramImportOptions{
+			RootDir:        a.path(opts.Dir),
+			Account:        opts.Account,
+			SelfName:       opts.SelfName,
+			Limit:          opts.Limit,
+			AttachmentsDir: a.Config.AttachmentsDir(),
+			Logger:         a.Logger,
+		})
 	})
 	a.noteInterrupt(ctx, "Re-run the export to continue.")
 	var err error

@@ -29,5 +29,6 @@ func ImportICS(ctx context.Context, logger *slog.Logger, st *store.Store, path, 
 	if err != nil {
 		return nil, err
 	}
+	st.AttachSavedContacts(ctx)
 	return &summary, nil
 }

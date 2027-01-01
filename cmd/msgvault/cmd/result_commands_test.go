@@ -342,11 +342,10 @@ func serveResultReplies(replies map[string]resultReply) http.HandlerFunc {
 	}
 }
 
-// daemonResultHome makes this process the daemon's child for an archive that
+// daemonResultHome creates a synthetic archive that
 // has a configured people provider.
 func daemonResultHome(t *testing.T) string {
 	t.Helper()
-	markDaemonCLISubprocessForTest(t)
 	home := t.TempDir()
 	st, err := store.OpenForTest(t.Context(), filepath.Join(home, "msgvault.db"))
 	require.NoError(t, err)
@@ -389,11 +388,12 @@ func TestDaemonResultCommandsRenderTextAndJSON(t *testing.T) {
 
 func executeResultCommand(t *testing.T, home string, stdout, stderr io.Writer, args []string) error {
 	t.Helper()
-	if args[0] != "deletion" {
+	forwardedPerson := args[0] == "person" && (args[1] == "provider" || args[1] == "sweep" || args[1] == "enrichment")
+	if args[0] != "deletion" && !forwardedPerson {
 		return executeRootForTest(t.Context(), nil, stdout, stderr, append([]string{"--home", home}, args...)...)
 	}
 
-	// The daemon renders deletion lists on the open archive, with no CLI child.
+	// The daemon renders forwarded commands on the open archive.
 	cfg := lifecycleTestConfig(home)
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)

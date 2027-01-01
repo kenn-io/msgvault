@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/mcpevents"
+	"go.kenn.io/msgvault/internal/promo"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/scheduler/pushsync"
 	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
@@ -169,7 +170,7 @@ func (r *serveRuntime) startIndexes(ctx context.Context) {
 	}, r.server, in.Schedule.primary, in.Attachments.Blob)
 	localController := &localEmbeddingsController{
 		state: state, store: s, dbPath: dbPath, handle: a.vectorInit, server: r.server, scheduler: in.Schedule.primary,
-		gate: in.Gate, runner: r.adapter, openers: []visual.StreamOpener{in.Attachments.Blob},
+		gate: in.Gate, policyReady: a.policyReady, runner: r.adapter, openers: []visual.StreamOpener{in.Attachments.Blob},
 		inspect: embedlocal.Inspect, install: embedlocal.Install, choice: embedlocal.ChoiceRecorded, serverFor: embedlocal.ServerFor,
 	}
 	r.server.SetLocalEmbeddings(localController)
@@ -204,6 +205,7 @@ func waitForDaemon(ctx context.Context, r *serveRuntime) error {
 	fmt.Printf("  Data directory: %s\n", cfg.Data.DataDir)
 	fmt.Println()
 	fmt.Println("Press Ctrl+C to stop.")
+	promo.Show(cfg.Data.DataDir, cfg.DisablePromo, os.Stdout, os.Stderr)
 	fmt.Println()
 
 	// Print schedule info

@@ -56,6 +56,44 @@ func TestDecodeGranolaEvidence(t *testing.T) {
 	unknown := Decode("granola_json", []byte(`{"summary_text":"Fallback","transcript":[{"speaker":{"source":"microphone"},"text":"Only"}]}`), nil)
 	assertions.Nil(unknown.DurationSeconds)
 	assertions.Empty(unknown.DurationBasis)
+
+	phone := Decode("granola_json", []byte(`{
+		"summary_text":"Phone call",
+		"transcript":[
+			{"speaker":{"source":"microphone","attribution":"them"},"text":"Question from caller"},
+			{"speaker":{"source":"microphone","attribution":"me"},"text":"My answer"},
+			{"speaker":{"source":"microphone"},"text":"Unattributed remark"}
+		]
+	}`), nil)
+	requirements.Equal(StateAvailable, phone.Transcript.State)
+	requirements.Len(phone.Transcript.Segments, 3)
+	assertions.Equal("Them", phone.Transcript.Segments[0].Speaker)
+	assertions.Equal("Me", phone.Transcript.Segments[1].Speaker)
+	assertions.Empty(phone.Transcript.Segments[2].Speaker)
+
+	unattributedPhone := Decode("granola_json", []byte(`{
+		"summary_text":"Room recording",
+		"transcript":[
+			{"speaker":{"source":"microphone","diarization_label":"Speaker 1"},"text":"First speaker"},
+			{"speaker":{"source":"microphone"},"text":"Unknown speaker"}
+		]
+	}`), nil)
+	requirements.Equal(StateAvailable, unattributedPhone.Transcript.State)
+	requirements.Len(unattributedPhone.Transcript.Segments, 2)
+	assertions.Equal("Speaker 1", unattributedPhone.Transcript.Segments[0].Speaker)
+	assertions.Empty(unattributedPhone.Transcript.Segments[1].Speaker)
+
+	desktop := Decode("granola_json", []byte(`{
+		"summary_text":"Desktop call",
+		"transcript":[
+			{"speaker":{"source":"microphone"},"text":"Local voice"},
+			{"speaker":{"source":"speaker"},"text":"Remote voice"}
+		]
+	}`), nil)
+	requirements.Equal(StateAvailable, desktop.Transcript.State)
+	requirements.Len(desktop.Transcript.Segments, 2)
+	assertions.Equal("Me", desktop.Transcript.Segments[0].Speaker)
+	assertions.Equal("Them", desktop.Transcript.Segments[1].Speaker)
 }
 
 func TestDecodeCirclebackEvidence(t *testing.T) {

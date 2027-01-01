@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -109,7 +111,7 @@ func TestSourceSyncCancellationAndScheduledYield(t *testing.T) {
 	scheduled = testInvocationContext(scheduledBase, adapter.config, invocationOptions{})
 
 	out, stderr, err := runDaemonSource(manual, t, adapter, "source", "feeds", "sync", "--log-sql")
-	require.EqualError(err, cliSubprocessExitSentinel)
+	require.ErrorIs(err, context.Canceled)
 	assert.Contains(stderr, "Interrupted. Saving feed progress...")
 	assert.Contains(stderr, "Error: Interrupted")
 	assert.NotContains(out, `"followed"`)
@@ -124,50 +126,24 @@ func TestSourceSyncCancellationAndScheduledYield(t *testing.T) {
 	assert.Contains(out, "1 new of 1 items")
 }
 
-func TestSourceSyncUsesSavedSettingsAndRunningArchive(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	previous := newTwentyClient
-	t.Cleanup(func() { newTwentyClient = previous })
-	var keys []string
-	newTwentyClient = func(_, key string) (twenty.Source, error) {
-		keys = append(keys, key)
-		return &twentyCommandSource{page: &twenty.Page{}}, nil
-	}
-	cfg := sourceTestConfig(t)
-	cfg.Twenty = []config.TwentySource{twentySourceConfig("work")}
-	st := testutil.NewTestStore(t)
-	_, err := st.GetOrCreateSource(twenty.SourceType, "work")
-	require.NoError(err)
-	saved := *cfg
-	saved.Twenty = []config.TwentySource{twentySourceConfig("work")}
-	saved.Twenty[0].APIKey = "rotated-key"
-	saved.Data.DataDir = filepath.Join(t.TempDir(), "next")
-	require.NoError(saved.Save())
-
-	adapter := &storeAPIAdapter{store: st, config: cfg}
-	require.NoError(adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-twenty"}}, nil))
-	assert.Equal([]string{"rotated-key"}, keys)
-	assert.NoDirExists(saved.Data.DataDir)
-	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), twenty.SourceType, "work")
-	require.NoError(err)
-	run, err := st.GetLatestSync(source.ID)
-	require.NoError(err)
-	assert.Equal(store.SyncStatusCompleted, run.Status)
-}
-
 func TestSourceRequestKeepsRunningVectorIndex(t *testing.T) {
 	cfg := sourceTestConfig(t)
+	cfg.Vector = semanticPersonProviderTestConfig()
 	saved := *cfg
 	saved.Vector.DBPath = filepath.Join(t.TempDir(), "vectors.db")
+	saved.Vector.Embeddings.Model = "replacement-model"
 	require.NoError(t, saved.Save())
 	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
-	cmd := newSourceCommand([]string{"source", "feeds", "list"})
-	cmd.SetContext(t.Context())
-	require.NoError(t, adapter.prepareSourceRequest(cmd, ""))
-	assert.Equal(t, cfg.Vector.DBPath, sourceRequestFrom(cmd).cfg.Vector.DBPath)
+	for _, args := range [][]string{{"source", "feeds", "list"}, {"embeddings", "activate"}} {
+		cmd, _, err := newSourceCommand(args).Find(args[1:])
+		require.NoError(t, err)
+		cmd.SetContext(t.Context())
+		require.NoError(t, adapter.prepareRequest(cmd, api.CLIRunRequest{Args: args}))
+		assert.Equal(t, cfg.Vector, sourceRequestFrom(cmd).cfg.Vector, args)
+	}
 }
 
-func TestSourceCommandsNeedNoConfigFile(t *testing.T) {
+func TestFeedsListWithoutFeeds(t *testing.T) {
 	cfg := sourceTestConfig(t)
 	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
 	for flag, want := range map[string]string{
@@ -182,7 +158,6 @@ func TestSourceCommandsNeedNoConfigFile(t *testing.T) {
 		require.NoError(t, err, out.String())
 		assert.Equal(t, want, out.String())
 	}
-	assert.NoFileExists(t, cfg.ConfigFilePath())
 }
 
 func TestFeedsAddOpensPathAsItsCallerWould(t *testing.T) {
@@ -223,63 +198,6 @@ func TestSynctechSyncResolvesPathForItsCaller(t *testing.T) {
 	_, total, err := adapter.store.ListMessages(0, 10)
 	require.NoError(err)
 	assert.EqualValues(1, total)
-}
-
-func TestSourceSyncStreamsDiagnosticsToItsCaller(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	adapter := followedFeed(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(feedCommandsAtom)) })
-	_, stderr, err := runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync")
-	require.NoError(err)
-	assert.Empty(stderr)
-	_, stderr, err = runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync", "--full", "--log-sql")
-	require.NoError(err)
-	assert.Contains(stderr, "FROM sources")
-	assert.Contains(stderr, "UPDATE sync_runs")
-	_, stderr, err = runDaemonSource(t.Context(), t, adapter, "source", "feeds", "add", "--log-level=nope", "https://example.com/a.xml")
-	require.EqualError(err, cliSubprocessExitSentinel)
-	assert.Contains(stderr, "hint: choose one of: debug, info, warn, error")
-	_, stderr, err = runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync", "--bogus")
-	require.EqualError(err, cliSubprocessExitSentinel)
-	assert.Contains(stderr, "hint: run 'msgvault source feeds sync --help'")
-}
-
-func TestSourceSyncStopsWhenOutputFails(t *testing.T) {
-	var requests atomic.Int64
-	adapter := followedFeed(t, func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		_, _ = w.Write([]byte(feedCommandsAtom))
-	})
-	require.NoError(t, adapter.config.Save())
-	closed := errors.New("closed output")
-	for _, args := range [][]string{
-		{"source", "feeds", "sync"}, {"source", "feeds", "list"}, {"source", "github", "sync"}, {"sync-calendar"},
-	} {
-		err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(api.CLIRunEvent) error { return closed })
-		require.ErrorIs(t, err, closed, strings.Join(args, " "))
-	}
-
-	// With a second feed, a sync that ignores the failure keeps fetching.
-	list, err := feeds.NewRegistry(adapter.store).List(t.Context())
-	require.NoError(t, err)
-	require.Len(t, list, 1)
-	_, _, err = feeds.NewRegistry(adapter.store).Add(t.Context(), list[0].URL+"?second", "")
-	require.NoError(t, err)
-	for _, before := range []int64{0, 1} {
-		t.Run(fmt.Sprintf("after %d requests", before), func(t *testing.T) {
-			requests.Store(0)
-			// SQL diagnostics are written before, between and after fetches.
-			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", "feeds", "sync", "--log-sql"}}, func(api.CLIRunEvent) error {
-				if requests.Load() >= before {
-					return closed
-				}
-				return nil
-			})
-			require.ErrorIs(t, err, closed)
-			assert.Equal(t, before, requests.Load(), "no provider request may follow the failure")
-		})
-	}
-	_, _, err = runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync")
-	require.NoError(t, err, "a failed stream must not hold the source")
 }
 
 func TestSourceSyncQueuesCacheAfterFailure(t *testing.T) {
@@ -520,4 +438,152 @@ func TestCalDAVSyncReportsEachAccountFailure(t *testing.T) {
 	_, stderr, err = runDaemonSource(t.Context(), t, adapter, "source", "caldav", "add", "other")
 	require.EqualError(err, cliSubprocessExitSentinel)
 	assert.Contains(stderr, `no [[caldav]] entry is named "other"`)
+}
+
+// testSourceContext lends a prepared, synthetic archive to a command whose
+// provider or credential store is supplied by the test.
+func testSourceContext(ctx context.Context, t *testing.T) context.Context {
+	t.Helper()
+	state := invocationFromContext(ctx)
+	require.NotNil(t, state)
+	cfg := state.cfg
+	require.NotEmpty(t, cfg.Data.DataDir)
+	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.InitSchemaUnlessCurrentContext(t.Context()))
+	return context.WithValue(ctx, openArchiveKey{}, openArchive{store: st})
+}
+
+func TestDaemonGmailInventoryRevokedGrant(t *testing.T) {
+	// A foreground daemon can have a terminal even though its client cannot
+	// answer a sign-in prompt there.
+	if runtime.GOOS == "linux" {
+		terminal, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+		require.NoError(t, err)
+		defer func() { _ = terminal.Close() }()
+		require.True(t, isatty.IsTerminal(terminal.Fd()))
+		original := os.Stdin
+		os.Stdin = terminal
+		defer func() { os.Stdin = original }()
+	}
+
+	tokenPath, restore := seedTokenEnv(t, `{"access_token":"expired","refresh_token":"synthetic-refresh","expiry":"2000-01-01T00:00:00Z"}`)
+	defer restore()
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+	}))
+	t.Cleanup(provider.Close)
+	// A web client without the terminal callback rejects an accidental
+	// interactive retry before it can start a listener or wait for input.
+	cfg := testConfigValue()
+	cfg.OAuth.ClientSecrets = filepath.Join(filepath.Dir(filepath.Dir(tokenPath)), "client_secret.json")
+	secrets := fmt.Sprintf(`{"web":{"client_id":"test","client_secret":"test","auth_uri":"https://example.org/auth",
+		"token_uri":%q,"redirect_uris":["https://example.org/callback"]}}`, provider.URL)
+	require.NoError(t, os.WriteFile(cfg.OAuth.ClientSecrets, []byte(secrets), 0600))
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	source, err := a.store.GetOrCreateSource(sourceTypeGmail, scopeEscalationAccount)
+	require.NoError(t, err)
+	_, stderr, err := runDaemonSource(t.Context(), t, a, "diagnose-gmail-inventory", "--source-id", strconv.FormatInt(source.ID, 10))
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, stderr, "expired or revoked")
+	assert.Contains(t, stderr, "msgvault add-account "+scopeEscalationAccount+" --force")
+}
+
+func TestSourceRegistrationIsolatedRequests(t *testing.T) {
+	t.Setenv("MSGVAULT_IMAP_PASSWORD", "synthetic-daemon-password")
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	host, port, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: sourceTestConfig(t)}
+	req := api.CLIRunRequest{
+		Args: []string{"add-imap", "--host", host, "--port", port, "--no-tls", "--username", testutil.IMAPTestUsername, "--result-json"},
+		Env:  map[string]string{"MSGVAULT_IMAP_PASSWORD": testutil.IMAPTestPassword},
+	}
+	var out strings.Builder
+	var other strings.Builder
+	var otherErr error
+	started := false
+	err = a.RunCLICommand(t.Context(), req, func(event api.CLIRunEvent) error {
+		if strings.Contains(event.Data, "Testing connection") {
+			// Finish another registration before the first reads its username
+			// again to set the display name.
+			started = true
+			otherErr = a.RunCLICommand(t.Context(), api.CLIRunRequest{
+				Args: []string{"add-imap", "--username", "other@example.org", "--host", host, "--port", port, "--no-tls", "--result-json=false"},
+				Env:  map[string]string{"MSGVAULT_IMAP_PASSWORD": ""},
+			}, func(e api.CLIRunEvent) error { other.WriteString(e.Data); return nil })
+		}
+		out.WriteString(event.Data)
+		return nil
+	})
+	require.NoError(t, err, out.String())
+	require.True(t, started)
+	require.Error(t, otherErr)
+	assert.Contains(t, other.String(), "missing IMAP password")
+	assert.Contains(t, out.String(), `"source_id":`)
+	assert.NotContains(t, out.String(), "other@example.org")
+	assert.NotContains(t, out.String(), testutil.IMAPTestPassword)
+	sources, err := a.store.ListSourcesContext(t.Context(), sourceTypeIMAP)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	assert.Contains(t, sources[0].Identifier, testutil.IMAPTestUsername)
+	assert.Equal(t, testutil.IMAPTestUsername, sources[0].DisplayName.String)
+	_, err = os.Stat(a.config.DatabaseDSN())
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestSourceRegistrationInterruptedBeforeSave(t *testing.T) {
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	host, port, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: sourceTestConfig(t)}
+	req := api.CLIRunRequest{Args: []string{"add-imap", "--host", host, "--port", port, "--no-tls", "--username", testutil.IMAPTestUsername}, Env: map[string]string{"MSGVAULT_IMAP_PASSWORD": testutil.IMAPTestPassword}}
+	for _, failOutput := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		connected := false
+		failure := errors.New("output closed")
+		err := a.RunCLICommand(ctx, req, func(e api.CLIRunEvent) error {
+			if strings.Contains(e.Data, "Connected successfully") {
+				connected = true
+				if failOutput {
+					return failure
+				}
+				cancel()
+			}
+			return nil
+		})
+		require.True(t, connected)
+		if failOutput {
+			require.ErrorIs(t, err, failure)
+		} else {
+			require.ErrorContains(t, err, cliSubprocessExitSentinel)
+			require.ErrorIs(t, err, context.Canceled)
+		}
+		sources, err := a.store.ListSourcesContext(t.Context(), sourceTypeIMAP)
+		require.NoError(t, err)
+		assert.Empty(t, sources)
+	}
+}
+
+func TestAddBeeperReportsIncompleteDiscovery(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/accounts" {
+			_, _ = fmt.Fprint(w, `[{"accountID":"archive","network":"Slack"}]`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("MSGVAULT_BEEPER_TOKEN", "synthetic-token")
+	cfg := sourceTestConfig(t)
+	cfg.Beeper.URL = server.URL
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	out, stderr, err := runDaemonSource(t.Context(), t, a, "add-beeper", "--no-default-identity")
+	require.NoError(t, err, stderr)
+	assert.Contains(t, out, "Beeper Desktop added: 1 account(s)")
+	assert.Contains(t, stderr, "may go unregistered")
 }

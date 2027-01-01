@@ -154,7 +154,7 @@ func TestSyncOperationCancellationAndOutput(t *testing.T) {
 				require.ErrorIs(t, err, outputErr)
 				assert.Empty(t, outcome)
 			case "panic":
-				require.ErrorContains(t, err, "mail sync failed unexpectedly")
+				require.ErrorContains(t, err, "unexpected internal failure")
 			case "success":
 				require.NoError(t, err)
 				assert.True(t, complete)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
@@ -26,9 +25,6 @@ import (
 func acquireDirectSQLiteWriteLock(ctx context.Context, cfg *config.Config, state *invocation) (func(), error) {
 	if cfg == nil {
 		return nil, errors.New("nil config")
-	}
-	if isDaemonCLISubprocess() {
-		return func() {}, nil
 	}
 	if store.IsPostgresURL(cfg.DatabaseDSN()) {
 		return func() {}, nil
@@ -205,16 +201,10 @@ func newWritableStore(ctx context.Context, lc fx.Lifecycle, state *invocation, c
 // Only authorized mutations activate the policy writer. Standalone imports
 // finish their derived cleanup while the archive is still open.
 func activateConversationPolicyWriter(ctx context.Context, lc fx.Lifecycle, state *invocation, st *store.Store) error {
-	ctx = withInvocation(ctx, state)
-	if err := initializeConversationPolicy(ctx, st, state.cfg, time.Now()); err != nil {
+	finish, err := preparePolicyWrite(withInvocation(ctx, state), st)
+	if err != nil {
 		return err
 	}
-	lc.Append(fx.StopHook(func(stopCtx context.Context) {
-		cleanupCtx, cancel := context.WithTimeout(withInvocation(stopCtx, state), time.Minute)
-		defer cancel()
-		if err := cleanupConversationPolicyRuntime(cleanupCtx, st); err != nil {
-			loggerFromContext(ctx).Warn("conversation policy derived cleanup pending", "error", err)
-		}
-	}))
+	lc.Append(fx.StopHook(finish))
 	return nil
 }

@@ -8,6 +8,7 @@ package granola
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -59,13 +60,39 @@ type User struct {
 }
 
 // Speaker identifies who produced a transcript segment. Source is
-// "microphone" (the local user) or "speaker" (the remote side). Name is set
-// only when Granola could identify the speaker; DiarizationLabel carries
-// anonymous "Speaker A/B/..." buckets when diarization is available.
+// "microphone" (the local user, or all speakers on phone/watch recordings) or
+// "speaker" (the remote side). Attribution carries "me" or "them" when Granola
+// identifies speakers on single-microphone recordings and is omitted when
+// unknown. Name is set only when Granola could identify the speaker;
+// DiarizationLabel carries anonymous "Speaker A/B/..." buckets when diarization
+// is available.
 type Speaker struct {
 	Source           string `json:"source"`
+	Attribution      string `json:"attribution,omitempty"`
 	DiarizationLabel string `json:"diarization_label,omitempty"`
 	Name             string `json:"name,omitempty"`
+
+	hasAttributionKey bool
+}
+
+func (s *Speaker) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = Speaker{}
+		return nil
+	}
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	type plain Speaker
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	_, hasAttr := fields["attribution"]
+	*s = Speaker(decoded)
+	s.hasAttributionKey = hasAttr
+	return nil
 }
 
 // TranscriptSegment is one utterance. Start/end times are absolute
@@ -78,16 +105,24 @@ type TranscriptSegment struct {
 }
 
 func (s *TranscriptSegment) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("decode Granola transcript segment: expected object, got null")
+	}
 	type plain TranscriptSegment
 	decoded := struct {
 		*plain
 
+		Text      *string      `json:"text"`
 		StartTime apiTimestamp `json:"start_time"`
 		EndTime   apiTimestamp `json:"end_time"`
 	}{plain: (*plain)(s)}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
+	if decoded.Text == nil {
+		return errors.New("decode Granola transcript segment: missing text string")
+	}
+	s.Text = *decoded.Text
 	s.StartTime = time.Time(decoded.StartTime)
 	s.EndTime = time.Time(decoded.EndTime)
 	return nil

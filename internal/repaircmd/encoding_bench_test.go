@@ -1,6 +1,7 @@
 package repaircmd
 
 import (
+	"io"
 	"log/slog"
 	"path/filepath"
 	"strconv"
@@ -34,7 +35,7 @@ func BenchmarkRepairMessageFieldsClean(b *testing.B) {
 			require.NoError(b, err)
 			logger := slog.New(slog.DiscardHandler)
 			for b.Loop() {
-				_, err := repairMessageFields(ctx, st, &repairStats{}, logger)
+				_, err := repairMessageFields(ctx, st, &repairStats{out: io.Discard}, logger)
 				require.NoError(b, err)
 			}
 		})

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 func TestPeopleBrowserGetPersonProfileComposesPersonRoutes(t *testing.T) {
@@ -128,8 +129,8 @@ func TestPeopleBrowserGetPersonProfileComposesPersonRoutes(t *testing.T) {
 	require.NotNil(profile.ContactState)
 	assert.Equal(time.Date(2026, 8, 20, 12, 30, 0, 0, time.UTC), profile.ContactState.LastContactAt.UTC())
 	assert.Equal(time.Date(2026, 8, 19, 8, 0, 0, 0, time.UTC), profile.ContactState.LastOutboundAt.UTC())
-	assert.Equal(store.ChannelChat, profile.ContactState.InferredChannel)
-	assert.Equal(store.ChannelChat, profile.ContactState.LastContactChannel)
+	assert.Equal(activityrecord.ChannelChat, profile.ContactState.InferredChannel)
+	assert.Equal(activityrecord.ChannelChat, profile.ContactState.LastContactChannel)
 	assert.Equal(int64(42), profile.ContactState.InteractionCount)
 	assert.Equal("message:9", profile.ContactState.LastContactRef)
 	assert.Equal("ok", profile.ContactState.CadenceStatus)
@@ -287,7 +288,7 @@ func TestPeopleBrowserPreservesFirstSeenWithoutDirectContact(t *testing.T) {
 	require.NotNil(profile.ContactState.FirstSeenAt)
 	assert.Equal(time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC), profile.ContactState.FirstSeenAt.UTC())
 	assert.Equal("message:7", profile.ContactState.FirstSeenRef)
-	assert.Equal(store.FirstContactEmailIntro, profile.ContactState.FirstContactKind)
+	assert.Equal(activityrecord.FirstContactEmailIntro, profile.ContactState.FirstContactKind)
 	require.NotNil(profile.ContactState.Introducer)
 	assert.Equal(int64(8), profile.ContactState.Introducer.ParticipantID)
 	assert.Equal("Sender Example", profile.ContactState.Introducer.DisplayName)

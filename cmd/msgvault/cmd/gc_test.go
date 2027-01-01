@@ -24,7 +24,6 @@ func TestGCAlwaysProxiesThroughDaemonCLIRunner(t *testing.T) {
 	)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
 	cmd := newGCCmd(nil)
@@ -46,7 +45,6 @@ func TestGCConfirmsBeforeProxyingToDaemon(t *testing.T) {
 	)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
 	cmd := newGCCmd(nil)
@@ -64,7 +62,6 @@ func TestGCCancelledConfirmationDoesNotProxy(t *testing.T) {
 	server, requests := newDaemonCLIRunnerTestServer(t, nil, `{"type":"complete"}`)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
 	cmd := newGCCmd(nil)
@@ -111,7 +108,6 @@ func TestGCForwardsLabelFlagsToDaemonCLIRunner(t *testing.T) {
 		`{"type":"complete"}`,
 	)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
 	cmd := newGCCmd(nil)
@@ -126,7 +122,6 @@ func TestGCForwardsLabelFlagsToDaemonCLIRunner(t *testing.T) {
 func TestGCRejectsBlankLabelBeforeConfirmationOrProxy(t *testing.T) {
 	server, requests := newDaemonCLIRunnerTestServer(t, nil, `{"type":"complete"}`)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	var stdout bytes.Buffer
 	cmd := newGCCmd(nil)

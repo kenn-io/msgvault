@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/identityops"
 	matrixsource "go.kenn.io/msgvault/internal/matrix"
@@ -20,20 +20,29 @@ import (
 	"maunium.net/go/mautrix/crypto/utils"
 )
 
-var (
-	addMatrixHomeserver           string
-	addMatrixUserID               string
-	addMatrixPasswordFile         string
-	addMatrixLoginTokenFile       string
-	addMatrixRecoveryFile         string
-	addMatrixRecoveryIsPassphrase bool
-	addMatrixSkipKeyBackup        bool
-	noDefaultIdentityAddMatrix    bool
-)
+type addMatrixOptions struct {
+	homeserver           string
+	userID               string
+	passwordFile         string
+	loginTokenFile       string
+	recoveryFile         string
+	recoveryIsPassphrase bool
+	skipKeyBackup        bool
+	noDefaultIdentity    bool
+}
 
-type matrixSyncPreferences struct {
-	SkipKeyBackup bool                      `json:"skip_key_backup"`
-	Extra         map[string]jsontext.Value `json:",embed"`
+func addMatrixOptionsFrom(cmd *cobra.Command) addMatrixOptions {
+	flags := cmd.Flags()
+	return addMatrixOptions{
+		homeserver:           invocationStringFlag(flags, "homeserver"),
+		userID:               invocationStringFlag(flags, "user-id"),
+		passwordFile:         invocationStringFlag(flags, "password-file"),
+		loginTokenFile:       invocationStringFlag(flags, "login-token-file"),
+		recoveryFile:         invocationStringFlag(flags, "recovery-file"),
+		recoveryIsPassphrase: invocationBoolFlag(flags, "recovery-passphrase"),
+		skipKeyBackup:        invocationBoolFlag(flags, "skip-key-backup"),
+		noDefaultIdentity:    invocationBoolFlag(flags, "no-default-identity"),
+	}
 }
 
 func newAddMatrixCmd() *cobra.Command {
@@ -46,28 +55,29 @@ Password login is the default. For SSO accounts, obtain a single-use
 m.login.token from the homeserver login flow and pass --login-token-file.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts := addMatrixOptionsFrom(cmd)
 			state := invocationFromCommand(cmd)
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			if strings.TrimSpace(addMatrixHomeserver) == "" || strings.TrimSpace(addMatrixUserID) == "" {
+			if strings.TrimSpace(opts.homeserver) == "" || strings.TrimSpace(opts.userID) == "" {
 				return errors.New("--homeserver and --user-id are required")
 			}
-			if addMatrixPasswordFile != "" && addMatrixLoginTokenFile != "" {
+			if opts.passwordFile != "" && opts.loginTokenFile != "" {
 				return errors.New("use only one of --password-file and --login-token-file")
 			}
-			if addMatrixSkipKeyBackup && (addMatrixRecoveryFile != "" || addMatrixRecoveryIsPassphrase) {
+			if opts.skipKeyBackup && (opts.recoveryFile != "" || opts.recoveryIsPassphrase) {
 				return errors.New("--skip-key-backup cannot be combined with a recovery secret")
 			}
 			tokensDir := state.cfg.TokensDir()
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				// The daemon may be remote, so only it can tell whether a pending
 				// renewal will make this secret unnecessary.
-				loginSecret, err := readMatrixLoginSecret()
+				loginSecret, err := readMatrixLoginSecret(cmd)
 				if err != nil {
 					return err
 				}
-				recoverySecret, err := readMatrixRecoverySecret()
+				recoverySecret, err := readMatrixRecoverySecret(cmd)
 				if err != nil {
 					return err
 				}
@@ -77,21 +87,21 @@ m.login.token from the homeserver login flow and pass --login-token-file.`,
 				})
 			}
 
-			loginSecret := os.Getenv(clirun.EnvMatrixLoginSecret)
-			return matrixsource.WithCredentialLifecycleLock(tokensDir, func() error {
+			loginSecret := sourceRequestFrom(cmd).credential(clirun.EnvMatrixLoginSecret)
+			return matrixsource.WithCredentialLifecycleLock(cmd.Context(), tokensDir, func() error {
 				return addMatrixAccount(cmd, state, tokensDir, loginSecret)
 			})
 		},
 	}
 	flags := cmd.Flags()
-	flags.StringVar(&addMatrixHomeserver, "homeserver", "", "Matrix homeserver URL")
-	flags.StringVar(&addMatrixUserID, "user-id", "", "full Matrix user ID (for example @archive:example.org)")
-	flags.StringVar(&addMatrixPasswordFile, "password-file", "", "read the Matrix password from a file")
-	flags.StringVar(&addMatrixLoginTokenFile, "login-token-file", "", "read a single-use m.login.token from a file")
-	flags.StringVar(&addMatrixRecoveryFile, "recovery-file", "", "read the Matrix recovery key or passphrase from a file")
-	flags.BoolVar(&addMatrixRecoveryIsPassphrase, "recovery-passphrase", false, "use a recovery passphrase instead of a recovery key")
-	flags.BoolVar(&addMatrixSkipKeyBackup, "skip-key-backup", false, "archive encrypted placeholders without a saved backup key")
-	flags.BoolVar(&noDefaultIdentityAddMatrix, "no-default-identity", false, noDefaultIdentityHelp)
+	flags.String("homeserver", "", "Matrix homeserver URL")
+	flags.String("user-id", "", "full Matrix user ID (for example @archive:example.org)")
+	flags.String("password-file", "", "read the Matrix password from a file")
+	flags.String("login-token-file", "", "read a single-use m.login.token from a file")
+	flags.String("recovery-file", "", "read the Matrix recovery key or passphrase from a file")
+	flags.Bool("recovery-passphrase", false, "use a recovery passphrase instead of a recovery key")
+	flags.Bool("skip-key-backup", false, "archive encrypted placeholders without a saved backup key")
+	flags.Bool("no-default-identity", false, noDefaultIdentityHelp)
 	return cmd
 }
 
@@ -106,36 +116,37 @@ var (
 // an existing device, it saves the new login to a pending file before revoking
 // the old one, so a failure at any step leaves one usable or resumable login.
 func addMatrixAccount(cmd *cobra.Command, state *invocation, tokensDir, loginSecret string) error {
+	opts := addMatrixOptionsFrom(cmd)
 	ctx := cmd.Context()
-	recoverySecret := os.Getenv(clirun.EnvMatrixRecoverySecret)
+	recoverySecret := sourceRequestFrom(cmd).credential(clirun.EnvMatrixRecoverySecret)
 	var recoveryKey []byte
-	if recoverySecret != "" && !addMatrixRecoveryIsPassphrase {
+	if recoverySecret != "" && !opts.recoveryIsPassphrase {
 		recoveryKey = utils.DecodeBase58RecoveryKey(recoverySecret)
 		if recoveryKey == nil {
 			return fmt.Errorf("unlock Matrix secret storage: %w", ssss.ErrInvalidRecoveryKey)
 		}
 	}
-	exists, err := matrixsource.CredentialsExist(tokensDir, addMatrixUserID)
+	exists, err := matrixsource.CredentialsExist(tokensDir, opts.userID)
 	if err != nil {
 		return err
 	}
 	var previous matrixsource.Credentials
 	if exists {
-		previous, err = matrixsource.LoadCredentials(tokensDir, addMatrixUserID)
+		previous, err = matrixsource.LoadCredentials(tokensDir, opts.userID)
 		if err != nil {
 			return fmt.Errorf("read the existing Matrix login before replacing it: %w (fix or remove that file, then retry)", err)
 		}
 	}
-	creds, resumed, err := matrixsource.LoadPendingCredentials(tokensDir, addMatrixUserID)
+	creds, resumed, err := matrixsource.LoadPendingCredentials(tokensDir, opts.userID)
 	if err != nil {
 		return fmt.Errorf("%w (fix or remove that file, then retry)", err)
 	}
-	if recoverySecret != "" || addMatrixSkipKeyBackup {
+	if recoverySecret != "" || opts.skipKeyBackup {
 		creds.BackupKey = ""
 	} else if !resumed {
 		creds.BackupKey = previous.BackupKey
 	}
-	if recoverySecret == "" && !addMatrixSkipKeyBackup && creds.BackupKey == "" && !exists && !resumed {
+	if recoverySecret == "" && !opts.skipKeyBackup && creds.BackupKey == "" && !exists && !resumed {
 		return errors.New("matrix recovery secret required; use --recovery-file or --skip-key-backup")
 	}
 	// keepDevice stays false until the new login is recorded on disk; until
@@ -148,11 +159,11 @@ func addMatrixAccount(cmd *cobra.Command, state *invocation, tokensDir, loginSec
 		switch {
 		case matrixsource.IsUnknownToken(err):
 			// A revoked pending login must never replace the working one.
-			if err := matrixsource.DeletePendingCredentials(tokensDir, addMatrixUserID); err != nil {
+			if err := matrixsource.DeletePendingCredentials(tokensDir, opts.userID); err != nil {
 				return fmt.Errorf("remove revoked pending Matrix login: %w", err)
 			}
 			resumed = false
-			if recoverySecret == "" && !addMatrixSkipKeyBackup {
+			if recoverySecret == "" && !opts.skipKeyBackup {
 				creds.BackupKey = previous.BackupKey
 			}
 		case err != nil:
@@ -170,7 +181,7 @@ func addMatrixAccount(cmd *cobra.Command, state *invocation, tokensDir, loginSec
 			}
 			return errors.New("missing Matrix login secret in daemon subprocess")
 		}
-		login, err := matrixsource.Login(ctx, addMatrixHomeserver, addMatrixUserID, loginSecret, addMatrixLoginTokenFile != "")
+		login, err := matrixsource.Login(ctx, opts.homeserver, opts.userID, loginSecret, opts.loginTokenFile != "")
 		if err != nil {
 			return err
 		}
@@ -185,29 +196,29 @@ func addMatrixAccount(cmd *cobra.Command, state *invocation, tokensDir, loginSec
 		defer cancel()
 		_ = matrixsource.Logout(cleanupCtx, creds)
 	}()
-	if recoverySecret != "" && !addMatrixSkipKeyBackup {
-		creds.BackupKey, err = matrixsource.LoadBackupKey(ctx, creds, recoverySecret, addMatrixRecoveryIsPassphrase, recoveryKey)
+	if recoverySecret != "" && !opts.skipKeyBackup {
+		creds.BackupKey, err = matrixsource.LoadBackupKey(ctx, creds, recoverySecret, opts.recoveryIsPassphrase, recoveryKey)
 		if err != nil {
 			return err
 		}
 	}
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
+	s, cleanup, err := registrationStore(ctx)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	source, err := s.GetOrCreateSource(sourceTypeMatrix, creds.UserID)
+	source, err := s.GetOrCreateSourceContext(cmd.Context(), sourceTypeMatrix, creds.UserID)
 	if err != nil {
 		return fmt.Errorf("create Matrix source: %w", err)
 	}
 	if cmd.Flags().Changed("skip-key-backup") || recoverySecret != "" {
-		var preferences matrixSyncPreferences
+		var preferences chatsync.MatrixPreferences
 		if source.SyncConfig.Valid {
 			if err := json.Unmarshal([]byte(source.SyncConfig.String), &preferences); err != nil {
 				return fmt.Errorf("read Matrix key backup preference: %w", err)
 			}
 		}
-		preferences.SkipKeyBackup = addMatrixSkipKeyBackup
+		preferences.SkipKeyBackup = opts.skipKeyBackup
 		encoded, err := json.Marshal(preferences)
 		if err != nil {
 			return fmt.Errorf("encode Matrix key backup preference: %w", err)
@@ -216,10 +227,10 @@ func addMatrixAccount(cmd *cobra.Command, state *invocation, tokensDir, loginSec
 			return fmt.Errorf("save Matrix key backup preference: %w", err)
 		}
 	}
-	if err := updateSourceDisplayNameForRegistration(s, source.ID, "Matrix "+creds.UserID, state.logger); err != nil {
+	if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, "Matrix "+creds.UserID, state.logger); err != nil {
 		return fmt.Errorf("set Matrix source name: %w", err)
 	}
-	if !noDefaultIdentityAddMatrix {
+	if !opts.noDefaultIdentity {
 		identityops.ConfirmDefaultIdentity(ctx, cmd.OutOrStdout(), s, source.ID, creds.UserID, creds.UserID, "account-identifier", state.logger)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
@@ -261,13 +272,14 @@ func addMatrixAccount(cmd *cobra.Command, state *invocation, tokensDir, loginSec
 	return nil
 }
 
-func readMatrixLoginSecret() (string, error) {
-	path := addMatrixPasswordFile
-	if addMatrixLoginTokenFile != "" {
-		path = addMatrixLoginTokenFile
+func readMatrixLoginSecret(cmd *cobra.Command) (string, error) {
+	opts := addMatrixOptionsFrom(cmd)
+	path := opts.passwordFile
+	if opts.loginTokenFile != "" {
+		path = opts.loginTokenFile
 	}
 	if path != "" {
-		return readMatrixSecretFile(path, addMatrixLoginTokenFile != "")
+		return readMatrixSecretFile(path, opts.loginTokenFile != "")
 	}
 	method, output := choosePasswordStrategy(
 		isatty.IsTerminal(os.Stdin.Fd()), isatty.IsCygwinTerminal(os.Stdin.Fd()),
@@ -284,12 +296,13 @@ func readMatrixLoginSecret() (string, error) {
 	}
 }
 
-func readMatrixRecoverySecret() (string, error) {
-	if addMatrixSkipKeyBackup {
+func readMatrixRecoverySecret(cmd *cobra.Command) (string, error) {
+	opts := addMatrixOptionsFrom(cmd)
+	if opts.skipKeyBackup {
 		return "", nil
 	}
-	if addMatrixRecoveryFile != "" {
-		return readMatrixSecretFile(addMatrixRecoveryFile, !addMatrixRecoveryIsPassphrase)
+	if opts.recoveryFile != "" {
+		return readMatrixSecretFile(opts.recoveryFile, !opts.recoveryIsPassphrase)
 	}
 	method, output := choosePasswordStrategy(
 		isatty.IsTerminal(os.Stdin.Fd()), isatty.IsCygwinTerminal(os.Stdin.Fd()),
@@ -297,13 +310,13 @@ func readMatrixRecoverySecret() (string, error) {
 		isatty.IsTerminal(os.Stdout.Fd()) || isatty.IsCygwinTerminal(os.Stdout.Fd()),
 	)
 	if method != passwordInteractive {
-		if addMatrixRecoveryIsPassphrase {
+		if opts.recoveryIsPassphrase {
 			return "", errors.New("--recovery-passphrase requires --recovery-file when an interactive prompt is unavailable")
 		}
 		return "", nil
 	}
 	prompt := "Matrix recovery key"
-	if addMatrixRecoveryIsPassphrase {
+	if opts.recoveryIsPassphrase {
 		prompt = "Matrix recovery passphrase"
 	}
 	prompt += ", blank keeps a saved backup key if available"
@@ -311,7 +324,7 @@ func readMatrixRecoverySecret() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read Matrix recovery secret: %w", err)
 	}
-	if !addMatrixRecoveryIsPassphrase {
+	if !opts.recoveryIsPassphrase {
 		secret = strings.TrimSpace(secret)
 	}
 	return secret, nil

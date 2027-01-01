@@ -21,7 +21,7 @@ func TestImportEmlxCacheFailurePreservesSuccessfulImport(t *testing.T) {
 			f := newDaemonImportFixture(t)
 			args := writeEmlxAccount(t, mode, "cachepersistedneedle")
 			sentinel := errors.New("synthetic cache failure")
-			buildCacheAfterDaemonImport = func(context.Context, buildCacheMode, func(api.CLICacheBuildEvent) error) error { return sentinel }
+			streamCacheBuild = func(context.Context, buildCacheMode, func(api.CLICacheBuildEvent) error) error { return sentinel }
 			_, err := f.emlx(t)(args...)
 			require.ErrorContains(err, sentinel.Error())
 			require.ErrorContains(err, "import completed successfully")

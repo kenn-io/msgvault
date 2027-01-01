@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3" // SQLite driver (database/sql)
@@ -30,6 +29,7 @@ var buildCacheAutoFlag bool
 var buildCacheDerivedOnlyFlag bool
 var buildCacheScheduledAutoFlag bool
 var buildCacheMessagesFlag bool
+var buildCacheLockedFlag bool
 var scheduledCacheBuildNow = time.Now
 
 const buildCacheDaemonSubprocessEnv = "MSGVAULT_DAEMON_BUILD_CACHE_PARENT_PID"
@@ -43,6 +43,7 @@ const (
 	buildCacheModeDerived
 	buildCacheModeScheduledAuto
 	buildCacheModeMessages
+	buildCacheModeLocked
 )
 
 var buildCacheCmd = &cobra.Command{
@@ -83,6 +84,12 @@ By default, this performs an incremental update (only adding new messages).
 		)
 		if err != nil {
 			return err
+		}
+		if buildCacheLockedFlag {
+			if !isDaemonBuildCacheChild() || mode != buildCacheModeDefault {
+				return errors.New("locked rebuild requires a daemon-held cache lock")
+			}
+			mode = buildCacheModeLocked
 		}
 		if isDaemonBuildCacheChild() {
 			return runBuildCacheLocalMode(cmd.Context(), mode, state)
@@ -221,6 +228,9 @@ func runBuildCacheLocalMode(ctx context.Context, mode buildCacheMode, state *inv
 
 	var result *cachebuild.Result
 	switch mode {
+	case buildCacheModeLocked:
+		_, err = cachebuild.BuildLocked(ctx, dbPath, analyticsDir, true, false, builderOverrides)
+		return err
 	case buildCacheModeAuto:
 		result, err = cachebuild.BuildAuto(ctx, dbPath, analyticsDir, builderOverrides)
 	case buildCacheModeDerived:
@@ -441,11 +451,6 @@ func rebuildCacheAfterManualSync(dbPath string, state *invocation) error {
 	}
 	cfg := state.cfg
 	logger := repairLogger(state.logger)
-	if isDaemonCLISubprocess() {
-		// The parent daemon inspects the durable result and owns any detached
-		// refresh. A CLI child must not keep its HTTP caller waiting on a build.
-		return nil
-	}
 	if store.IsPostgresURL(dbPath) {
 		return nil
 	}
@@ -549,15 +554,21 @@ var runScheduledBuildCacheSubprocess = func(ctx context.Context) error {
 	return buildCacheSubprocessMode(ctx, buildCacheModeScheduledAuto)
 }
 
+// buildCacheSubprocessStream reads the build's two output streams at the same
+// time, so emit must allow concurrent calls, as commandOutput does.
 func buildCacheSubprocessStream(
 	ctx context.Context,
 	mode buildCacheMode,
 	emit func(api.CLICacheBuildEvent) error,
 ) error {
-	if err := cachebuild.BuildMu.LockContext(ctx); err != nil {
-		return err
+	// A normal builder may hold BuildMu while waiting for our file lock.
+	// The locked caller retains that lock until this child exits.
+	if mode != buildCacheModeLocked {
+		if err := cachebuild.BuildMu.LockContext(ctx); err != nil {
+			return err
+		}
+		defer cachebuild.BuildMu.Unlock()
 	}
-	defer cachebuild.BuildMu.Unlock()
 
 	cmd, err := newBuildCacheSubprocessCommand(ctx, mode)
 	if err != nil {
@@ -575,22 +586,12 @@ func buildCacheSubprocessStream(
 		return fmt.Errorf("start build-cache subprocess: %w", err)
 	}
 
-	var emitMu sync.Mutex
-	emitLocked := func(event api.CLICacheBuildEvent) error {
-		if emit == nil {
-			return nil
-		}
-		emitMu.Lock()
-		defer emitMu.Unlock()
-		return emit(event)
-	}
-
 	streamErrCh := make(chan error, 2)
 	go func() {
-		streamErrCh <- streamBuildCachePipe(stdout, cliStreamStdout, emitLocked)
+		streamErrCh <- streamBuildCachePipe(stdout, cliStreamStdout, emit)
 	}()
 	go func() {
-		streamErrCh <- streamBuildCachePipe(stderr, cliStreamStderr, emitLocked)
+		streamErrCh <- streamBuildCachePipe(stderr, cliStreamStderr, emit)
 	}()
 
 	firstStreamErr := <-streamErrCh
@@ -628,6 +629,8 @@ func newBuildCacheSubprocessCommand(ctx context.Context, mode buildCacheMode) (*
 		args = append(args, "--scheduled-auto")
 	case buildCacheModeMessages:
 		args = append(args, "--messages")
+	case buildCacheModeLocked:
+		args = append(args, "--locked")
 	default:
 		return nil, fmt.Errorf("construct build-cache subprocess: unknown mode %d", mode)
 	}
@@ -891,4 +894,6 @@ func init() {
 	buildCacheCmd.Flags().BoolVar(&buildCacheMessagesFlag, "messages", false,
 		"Internal: re-export every message and keep unchanged email records")
 	_ = buildCacheCmd.Flags().MarkHidden("messages")
+	buildCacheCmd.Flags().BoolVar(&buildCacheLockedFlag, "locked", false, "Internal: full rebuild under a lock held by the daemon")
+	_ = buildCacheCmd.Flags().MarkHidden("locked")
 }

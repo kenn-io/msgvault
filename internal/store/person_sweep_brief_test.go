@@ -7,23 +7,24 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
 )
 
 func TestPersonSweepLastContactReportsContactStateCoordinates(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f, personID := activityProjectionFixture(t)
+	f, personID := activityfixture.New(t)
 
 	_, present, err := f.Store.PersonSweepLastContact(t.Context(), personID)
 	require.NoError(err)
 	assert.False(present, "a person with no contact state row has no last contact")
 
-	revisions, err := f.Store.ContactRevisionsContext(t.Context())
+	revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 	require.NoError(err)
-	seedActivityReconciledEpoch(t, f.Store, revisions)
+	activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 
 	var newestMessageID int64
 	for index, occurredAt := range []time.Time{
@@ -34,8 +35,8 @@ func TestPersonSweepLastContactReportsContactStateCoordinates(t *testing.T) {
 			WithSourceMessageID("brief-last-contact-"+strconv.Itoa(index)).
 			WithSentAt(occurredAt).
 			Create(t, f.Store)
-		_, err = f.Store.ProjectActivityBatchContext(t.Context(), []store.ActivityProjection{
-			activityProjectionForMessage(t, f, messageID, personID, occurredAt),
+		_, err = activityrepo.New(f.Store).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{
+			activityfixture.ForMessage(t, f, messageID, personID, occurredAt),
 		})
 		require.NoError(err)
 		newestMessageID = messageID

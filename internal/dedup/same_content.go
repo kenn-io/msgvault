@@ -58,18 +58,36 @@ func (r *contentReader) own(ctx context.Context, message DuplicateMessage) (stor
 		if err != nil {
 			return original, fmt.Errorf("load original of duplicate %d: %w", message.ID, err)
 		}
-		if parsed, _ := msgmime.ParseWithRecovery(raw, ""); parsed != nil {
-			original.Text, original.HTML = parsed.BodyText, parsed.BodyHTML
-			for _, attachment := range parsed.Attachments {
-				if attachment.Size > 0 {
-					original.Attachments = append(original.Attachments,
-						store.DuplicateAttachment{ContentHash: attachment.ContentHash, MimeType: attachment.ContentType})
-				}
-			}
-		}
+		original, _ = originalContent(raw)
 		r.raw[message.normalizedHash] = original
 	}
 	return combine(original, stored), nil
+}
+
+// originalContent parses an original email. The date is zero if it has none.
+func originalContent(raw []byte) (store.DuplicateContent, time.Time) {
+	var content store.DuplicateContent
+	parsed, _ := msgmime.ParseWithRecovery(raw, "")
+	if parsed == nil {
+		return content, time.Time{}
+	}
+	content.Text, content.HTML = parsed.BodyText, parsed.BodyHTML
+	for _, attachment := range parsed.Attachments {
+		if attachment.Size > 0 {
+			content.Attachments = append(content.Attachments,
+				store.DuplicateAttachment{ContentHash: attachment.ContentHash, MimeType: attachment.ContentType})
+		}
+	}
+	return content, parsed.Date
+}
+
+// DifferentOriginals reports whether two original emails with the same
+// Message-ID are different emails instead of copies of one. It is the rule that
+// the engine applies to archived messages.
+func DifferentOriginals(left, right []byte) bool {
+	leftContent, leftDate := originalContent(left)
+	rightContent, rightDate := originalContent(right)
+	return differentEmails(newMessageContent(leftDate, leftContent), newMessageContent(rightDate, rightContent))
 }
 
 // withCopies also uses what the archive has for the other messages that have the

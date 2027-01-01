@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,104 +17,54 @@ import (
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // RepairEncoding corrects damaged text and refreshes derived data for committed repairs.
-func (rt Runtime) RepairEncoding(ctx context.Context) (runErr error) {
+func (rt Runtime) RepairEncoding(ctx context.Context, out, stderr io.Writer) (runErr error) {
 	cfg := rt.Config
 	logger := rt.Logger
-	s, cleanup, err := rt.OpenWritable(ctx)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	dbPath := cfg.DatabaseDSN()
+	s := rt.Store
 	analyticsDir := cfg.AnalyticsDir()
-	usesAnalyticsCache := dateRepairUsesAnalyticsCache(dbPath)
-	unlockCache := func() error { return nil }
+	usesAnalyticsCache := !s.IsPostgreSQL()
 	if usesAnalyticsCache {
-		releaseCacheLocks, err := cachebuild.LockCacheAndInvalidateSyncState(s, analyticsDir)
+		releaseCacheLocks, err := cachebuild.LockCacheAndInvalidateSyncState(ctx, s, analyticsDir, out)
 		if err != nil {
 			return fmt.Errorf("protect analytics cache for encoding repair: %w", err)
 		}
-		released := false
-		unlockCache = func() error {
-			if released {
-				return nil
-			}
-			released = true
-			return cachebuild.WrapError(releaseCacheLocks(), "release analytics cache lock")
-		}
 		defer func() {
-			runErr = errors.Join(runErr, unlockCache())
+			runErr = errors.Join(runErr, cachebuild.WrapError(releaseCacheLocks(), "release analytics cache lock"))
 		}()
 	}
 
-	reembedNeededIDs, err := repairEncoding(ctx, s, logger)
-	if err != nil {
-		if len(reembedNeededIDs) > 0 {
-			err = errors.Join(err, resetEmbeddingsAfterFailedRepair(ctx, s, reembedNeededIDs, cfg))
+	reembedNeededIDs, err := repairEncoding(ctx, s, logger, out, stderr)
+	if len(reembedNeededIDs) > 0 {
+		// These batches have committed even when a later pass or output fails.
+		// Finish both the marker reset and watermark change after a disconnect.
+		resetCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		resetErr := repairResetEmbeddings(resetCtx, s, reembedNeededIDs, cfg, out)
+		cancel()
+		if err != nil {
+			return errors.Join(err, resetErr)
 		}
+		if resetErr != nil {
+			_, _ = fmt.Fprintf(stderr, "Warning: %v\n", resetErr)
+		}
+	}
+	if err != nil {
 		return err
 	}
 
-	// Reset embed_gen = NULL on repaired messages so the scan-and-fill
-	// embed worker re-embeds them with the corrected text on its next
-	// run (msgvault embeddings build / the serve daemon). This is the
-	// scan-and-fill replacement for the old re-enqueue step: clearing
-	// embed_gen makes the message read as "needs embedding" again.
-	// No-op when vector search is disabled — the column is harmless.
-	if len(reembedNeededIDs) > 0 {
-		if err := repairResetEmbeddings(ctx, s, reembedNeededIDs, cfg); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
-		}
+	if !usesAnalyticsCache {
+		return nil
 	}
-
-	var buildErr error
-	if usesAnalyticsCache {
-		_, buildErr = cachebuild.BuildLocked(
-			ctx,
-			dbPath,
-			analyticsDir,
-			true,
-			false,
-			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
-		)
-	} else {
-		_, buildErr = cachebuild.Build(
-			ctx,
-			dbPath,
-			analyticsDir,
-			true,
-			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
-		)
-	}
-	if buildErr != nil {
+	if buildErr := rt.RebuildLocked(ctx); buildErr != nil {
 		return fmt.Errorf("encoding repair completed, but analytics cache refresh failed: %w", buildErr)
 	}
-	fmt.Println("\nAnalytics cache rebuilt.")
+	_, _ = fmt.Fprintln(out, "\nAnalytics cache rebuilt.")
 	return nil
-}
-
-// repairResetAfterFailureTimeout bounds the embedding reset that runs after a
-// failed or cancelled repair, which can wait on a remote PostgreSQL server.
-const repairResetAfterFailureTimeout = time.Minute
-
-// resetEmbeddingsAfterFailedRepair marks the messages from committed repair
-// batches for re-embedding after a later batch or pass failed. It ignores the
-// caller's cancellation: those repairs are already committed, and skipping the
-// reset would leave their embeddings stale against the new text.
-func resetEmbeddingsAfterFailedRepair(ctx context.Context, s *store.Store, reembedNeededIDs []int64, cfg *config.Config) error {
-	ctx = context.WithoutCancel(ctx)
-	if s.IsPostgreSQL() {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, repairResetAfterFailureTimeout)
-		defer cancel()
-	}
-	return repairResetEmbeddings(ctx, s, reembedNeededIDs, cfg)
 }
 
 // repairResetEmbeddings marks the repaired messages for re-embedding and lowers
@@ -132,7 +82,7 @@ func resetEmbeddingsAfterFailedRepair(ctx context.Context, s *store.Store, reemb
 // When vector search is disabled, openVectorBackendForRepair returns a nil
 // backend and this still resets embed_gen (a harmless no-op on the main DB
 // column) while the watermark step short-circuits.
-func repairResetEmbeddings(ctx context.Context, s *store.Store, reembedNeededIDs []int64, cfg *config.Config) error {
+func repairResetEmbeddings(ctx context.Context, s *store.Store, reembedNeededIDs []int64, cfg *config.Config, out io.Writer) error {
 	// 1. Open the vector backend up front. This triggers (and marks the
 	//    ledger for) the one-time upgrade backfill BEFORE we clear embed_gen.
 	//    nil backend + nil closeFn when vector search is disabled.
@@ -150,7 +100,7 @@ func repairResetEmbeddings(ctx context.Context, s *store.Store, reembedNeededIDs
 		return fmt.Errorf("failed to mark %d repaired message(s) for re-embedding: %w",
 			len(reembedNeededIDs), err)
 	}
-	fmt.Printf("Marked %d message(s) for re-embedding.\n", len(reembedNeededIDs))
+	_, _ = fmt.Fprintf(out, "Marked %d message(s) for re-embedding.\n", len(reembedNeededIDs))
 
 	// 3. Lower the watermark below the smallest repaired id. Clearing embed_gen
 	//    is not enough on its own: an incremental embed run resumes from the
@@ -173,6 +123,7 @@ func repairResetEmbeddings(ctx context.Context, s *store.Store, reembedNeededIDs
 
 // repairStats tracks repair statistics.
 type repairStats struct {
+	out           io.Writer
 	unrepairedIDs int
 	subjects      int
 	bodyTexts     int
@@ -196,8 +147,8 @@ type repairStats struct {
 // results don't stay stale against the repaired text. Snippet-only repairs
 // are NOT included because the embedder doesn't read snippet. On error it
 // still returns the IDs from repair batches that committed before the failure.
-func repairEncoding(ctx context.Context, s *store.Store, logger *slog.Logger) (reembedNeededIDs []int64, err error) {
-	stats := &repairStats{}
+func repairEncoding(ctx context.Context, s *store.Store, logger *slog.Logger, out, stderr io.Writer) (reembedNeededIDs []int64, err error) {
+	stats := &repairStats{out: out}
 
 	// Repair message text fields
 	reembedNeededIDs, err = repairMessageFields(ctx, s, stats, logger)
@@ -224,57 +175,57 @@ func repairEncoding(ctx context.Context, s *store.Store, logger *slog.Logger) (r
 
 	// Summary
 	if stats.unrepairedIDs > 0 {
-		fmt.Fprintf(os.Stderr, "Warning: %d RFC 822 Message-ID value(s) contain invalid UTF-8 and were left unchanged to avoid identifier collisions. Recover their original values separately from a verified source; the analytics cache exports them as NULL.\n", stats.unrepairedIDs)
+		_, _ = fmt.Fprintf(stderr, "Warning: %d RFC 822 Message-ID value(s) contain invalid UTF-8 and were left unchanged to avoid identifier collisions. Recover their original values separately from a verified source; the analytics cache exports them as NULL.\n", stats.unrepairedIDs)
 	}
 	total := stats.subjects + stats.bodyTexts + stats.bodyHTMLs + stats.snippets +
 		stats.displayNames + stats.labels + stats.filenames + stats.convTitles +
 		stats.convSourceIDs + stats.convPreviews + stats.emailAddrs + stats.domains
 	if total == 0 {
-		fmt.Println("No text fields needed repair.")
+		_, _ = fmt.Fprintln(stats.out, "No text fields needed repair.")
 		return nil, nil
 	}
 
-	fmt.Println("\n=== Repair Summary ===")
+	_, _ = fmt.Fprintln(stats.out, "\n=== Repair Summary ===")
 	if stats.subjects > 0 {
-		fmt.Printf("  Subjects:      %d\n", stats.subjects)
+		_, _ = fmt.Fprintf(stats.out, "  Subjects:      %d\n", stats.subjects)
 	}
 	if stats.bodyTexts > 0 {
-		fmt.Printf("  Body texts:    %d\n", stats.bodyTexts)
+		_, _ = fmt.Fprintf(stats.out, "  Body texts:    %d\n", stats.bodyTexts)
 	}
 	if stats.bodyHTMLs > 0 {
-		fmt.Printf("  Body HTMLs:    %d\n", stats.bodyHTMLs)
+		_, _ = fmt.Fprintf(stats.out, "  Body HTMLs:    %d\n", stats.bodyHTMLs)
 	}
 	if stats.snippets > 0 {
-		fmt.Printf("  Snippets:      %d\n", stats.snippets)
+		_, _ = fmt.Fprintf(stats.out, "  Snippets:      %d\n", stats.snippets)
 	}
 	if stats.displayNames > 0 {
-		fmt.Printf("  Display names: %d\n", stats.displayNames)
+		_, _ = fmt.Fprintf(stats.out, "  Display names: %d\n", stats.displayNames)
 	}
 	if stats.labels > 0 {
-		fmt.Printf("  Labels:        %d\n", stats.labels)
+		_, _ = fmt.Fprintf(stats.out, "  Labels:        %d\n", stats.labels)
 	}
 	if stats.filenames > 0 {
-		fmt.Printf("  Filenames:     %d\n", stats.filenames)
+		_, _ = fmt.Fprintf(stats.out, "  Filenames:     %d\n", stats.filenames)
 	}
 	if stats.convTitles > 0 {
-		fmt.Printf("  Conv titles:   %d\n", stats.convTitles)
+		_, _ = fmt.Fprintf(stats.out, "  Conv titles:   %d\n", stats.convTitles)
 	}
 	if stats.convSourceIDs > 0 {
-		fmt.Printf("  Conv src IDs:  %d\n", stats.convSourceIDs)
+		_, _ = fmt.Fprintf(stats.out, "  Conv src IDs:  %d\n", stats.convSourceIDs)
 	}
 	if stats.convPreviews > 0 {
-		fmt.Printf("  Conv previews: %d\n", stats.convPreviews)
+		_, _ = fmt.Fprintf(stats.out, "  Conv previews: %d\n", stats.convPreviews)
 	}
 	if stats.emailAddrs > 0 {
-		fmt.Printf("  Email addrs:   %d\n", stats.emailAddrs)
+		_, _ = fmt.Fprintf(stats.out, "  Email addrs:   %d\n", stats.emailAddrs)
 	}
 	if stats.domains > 0 {
-		fmt.Printf("  Domains:       %d\n", stats.domains)
+		_, _ = fmt.Fprintf(stats.out, "  Domains:       %d\n", stats.domains)
 	}
 	if stats.skippedRows > 0 {
-		fmt.Printf("  Skipped rows:  %d (scan errors)\n", stats.skippedRows)
+		_, _ = fmt.Fprintf(stats.out, "  Skipped rows:  %d (scan errors)\n", stats.skippedRows)
 	}
-	fmt.Printf("  Total fields:  %d\n", total)
+	_, _ = fmt.Fprintf(stats.out, "  Total fields:  %d\n", total)
 	return reembedNeededIDs, nil
 }
 
@@ -334,7 +285,7 @@ func (r *messageRepair) recoverText(ctx context.Context, s *store.Store) error {
 }
 
 func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats, logger *slog.Logger) (reembedNeededIDs []int64, err error) {
-	fmt.Println("Scanning messages for invalid UTF-8...")
+	_, _ = fmt.Fprintln(stats.out, "Scanning messages for invalid UTF-8...")
 
 	db := s.DB()
 	const fields = `
@@ -408,7 +359,7 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 			count++
 			scanned++
 			if scanned%100000 == 0 {
-				fmt.Printf("Scanned %d messages...\n", scanned)
+				_, _ = fmt.Fprintf(stats.out, "Scanned %d messages...\n", scanned)
 			}
 			// Message-ID is an identity key. Preserve the original bytes.
 			if !utf8.ValidString(messageID.String) {
@@ -433,6 +384,7 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 		if err != nil {
 			return fmt.Errorf("begin transaction: %w", err)
 		}
+		defer dbcore.RollbackUnlessDone(tx)
 
 		// Only committed repairs need re-embedding, so this batch's IDs join
 		// reembedNeededIDs after the commit succeeds.
@@ -542,9 +494,9 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 	}
 
 	if totalRepaired > 0 {
-		fmt.Printf("Repaired %d messages\n", totalRepaired)
+		_, _ = fmt.Fprintf(stats.out, "Repaired %d messages\n", totalRepaired)
 	} else {
-		fmt.Println("No message text fields needed repair")
+		_, _ = fmt.Fprintln(stats.out, "No message text fields needed repair")
 	}
 	return reembedNeededIDs, nil
 }
@@ -571,7 +523,7 @@ func repairDisplayNames(ctx context.Context, s *store.Store, stats *repairStats,
 	}
 
 	for _, table := range tables {
-		fmt.Printf("Scanning %s display names for invalid UTF-8...\n", table.name)
+		_, _ = fmt.Fprintf(stats.out, "Scanning %s display names for invalid UTF-8...\n", table.name)
 
 		totalRepaired, err := repairDisplayNameTable(ctx, s, table.name, table.query, table.updateStmt, stats, logger)
 		if err != nil {
@@ -579,7 +531,7 @@ func repairDisplayNames(ctx context.Context, s *store.Store, stats *repairStats,
 		}
 
 		if totalRepaired > 0 {
-			fmt.Printf("Repaired %d %s display names\n", totalRepaired, table.name)
+			_, _ = fmt.Fprintf(stats.out, "Repaired %d %s display names\n", totalRepaired, table.name)
 		}
 	}
 
@@ -632,6 +584,7 @@ func applyStringRepairs(ctx context.Context, s *store.Store, updateStmt, tableNa
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}
+	defer dbcore.RollbackUnlessDone(tx)
 
 	stmt, err := tx.PrepareContext(ctx, s.Rebind(updateStmt))
 	if err != nil {
@@ -683,7 +636,7 @@ func repairDisplayNameTable(ctx context.Context, s *store.Store, tableName, quer
 
 			scanned++
 			if scanned%100000 == 0 {
-				fmt.Printf("Scanned %d %s display names...\n", scanned, tableName)
+				_, _ = fmt.Fprintf(stats.out, "Scanned %d %s display names...\n", scanned, tableName)
 			}
 
 			if !utf8.ValidString(name) {
@@ -714,7 +667,7 @@ func repairDisplayNameTable(ctx context.Context, s *store.Store, tableName, quer
 // the final message state. The compare-and-set store update preserves a
 // preview changed after this scan and makes a failed run safe to retry.
 func repairConversationPreviews(ctx context.Context, s *store.Store, stats *repairStats, logger *slog.Logger) error {
-	fmt.Println("Scanning conversations.last_message_preview for invalid UTF-8...")
+	_, _ = fmt.Fprintln(stats.out, "Scanning conversations.last_message_preview for invalid UTF-8...")
 
 	type previewRepair struct {
 		id       int64
@@ -762,7 +715,7 @@ func repairConversationPreviews(ctx context.Context, s *store.Store, stats *repa
 		}
 	}
 	if repaired > 0 {
-		fmt.Printf("Repaired %d conversations.last_message_preview values\n", repaired)
+		_, _ = fmt.Fprintf(stats.out, "Repaired %d conversations.last_message_preview values\n", repaired)
 	}
 	return nil
 }
@@ -822,7 +775,7 @@ func repairOtherStrings(ctx context.Context, s *store.Store, stats *repairStats,
 	}
 
 	for _, table := range tables {
-		fmt.Printf("Scanning %s.%s for invalid UTF-8...\n", table.name, table.column)
+		_, _ = fmt.Fprintf(stats.out, "Scanning %s.%s for invalid UTF-8...\n", table.name, table.column)
 
 		totalRepaired, err := repairOtherStringColumn(
 			ctx,
@@ -834,7 +787,7 @@ func repairOtherStrings(ctx context.Context, s *store.Store, stats *repairStats,
 		}
 
 		if totalRepaired > 0 {
-			fmt.Printf("Repaired %d %s.%s values\n", totalRepaired, table.name, table.column)
+			_, _ = fmt.Fprintf(stats.out, "Repaired %d %s.%s values\n", totalRepaired, table.name, table.column)
 		}
 	}
 
@@ -874,7 +827,7 @@ func repairOtherStringColumn(ctx context.Context, s *store.Store, tableName, col
 
 			scanned++
 			if scanned%100000 == 0 {
-				fmt.Printf("Scanned %d %s.%s...\n", scanned, tableName, column)
+				_, _ = fmt.Fprintf(stats.out, "Scanned %d %s.%s...\n", scanned, tableName, column)
 			}
 
 			if !utf8.ValidString(value) {

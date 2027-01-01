@@ -5,20 +5,15 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -84,7 +79,6 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	configuration, st := singleMessageArchive.open(t)
 	testCtx := withStoreResolverConfig(t, configuration)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
 	const id = 1
 	target := "https://images.example/chart.png"
@@ -102,25 +96,15 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 		Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
 	rebuilds := 0
-	previous := buildCacheAfterWrite
-	t.Cleanup(func() { buildCacheAfterWrite = previous })
-	buildCacheAfterWrite = func(_ context.Context, dbPath, analyticsDir string, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
-		assert.Equal(configuration.DatabaseDSN(), dbPath)
-		assert.Equal(configuration.AnalyticsDir(), analyticsDir)
-		rebuilds++
-		return &cachebuild.Result{}, nil
-	}
+	previous := buildCacheSubprocessForRun
+	t.Cleanup(func() { buildCacheSubprocessForRun = previous })
+	buildCacheSubprocessForRun = func(_ context.Context, full bool) error { assert.False(full); rebuilds++; return nil }
 	before, err := st.DerivedDataRevisionContext(t.Context())
 	require.NoError(err)
 
-	command := newArchiveRemoteImagesCmd()
-	command.SetContext(testCtx)
-	command.SetOut(io.Discard)
-	command.SetErr(io.Discard)
-	command.SetArgs([]string{"--allow-tracking"})
-	require.NotNil(invocationFromCommand(command))
-	require.Same(configuration, invocationFromCommand(command).cfg)
-	require.NoError(command.ExecuteContext(testCtx))
+	a := &storeAPIAdapter{store: st, config: configuration}
+	_, stderr, err := runDaemonSource(testCtx, t, a, "archive-remote-images", "--allow-tracking")
+	require.NoError(err, stderr)
 	assert.Equal(1, rebuilds, "reused images must refresh the outdated cache")
 	// Without a new revision the rebuild would keep the message's cached attachment count.
 	after, err := st.DerivedDataRevisionContext(t.Context())

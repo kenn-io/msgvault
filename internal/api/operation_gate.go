@@ -527,6 +527,8 @@ var operationGateExemptPaths = map[string]bool{
 	backupFreezeEndPath:                true,
 	// Telemetry changes no archive state; gating it would make opening the app yield a running sync.
 	telemetryEventsPath: true,
+	// The beta notice only creates its own flag file, and the page claims it on load.
+	promoClaimPath: true,
 }
 
 // readOnlyPostRoutePatterns lists the analytical POST routes whose handlers

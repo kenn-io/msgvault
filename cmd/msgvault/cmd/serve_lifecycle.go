@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
+	"go.kenn.io/msgvault/internal/promo"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/syncalert"
 )
@@ -77,7 +78,11 @@ func newLifecycleCommand(name string, hidden bool) *cobra.Command {
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			return runServeStart(cmd, state.cfg)
+			if err := runServeStart(cmd, state.cfg); err != nil {
+				return err
+			}
+			promo.Show(state.cfg.Data.DataDir, state.cfg.DisablePromo, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return nil
 		}
 	case statusValue:
 		cmd.Short = "Show msgvault daemon status"
@@ -119,7 +124,11 @@ checks [remote].url. Text output only.`
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			return runServeRestart(cmd, state.cfg)
+			if err := runServeRestart(cmd, state.cfg); err != nil {
+				return err
+			}
+			promo.Show(state.cfg.Data.DataDir, state.cfg.DisablePromo, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return nil
 		}
 	default:
 		panic("unknown daemon lifecycle command: " + name)

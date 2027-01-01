@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 func TestEmailCalendarGmailAuditExcludesDerivedEvents(t *testing.T) {
@@ -226,7 +227,7 @@ func TestEmailCalendarSourceCountsAndActivityCandidates(t *testing.T) {
 		requirements.True(marked)
 	}
 
-	candidates, err := st.LoadQueuedActivityCandidatesContext(t.Context(), 100)
+	candidates, err := activityrepo.New(st).LoadQueuedActivityCandidatesContext(t.Context(), 100)
 	requirements.NoError(err)
 	eligible := make(map[int64]bool)
 	for _, candidate := range candidates {

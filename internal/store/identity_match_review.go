@@ -11,6 +11,7 @@ import (
 	"hash"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -836,7 +837,7 @@ func (s *Store) DecideIdentityMatchReviewedContext(
 		return nil, 0, err
 	}
 	if decision == IdentityMatchStateRejected || !candidate.applicationPending {
-		revision, err := readIdentityRevisionContext(ctx, s.db)
+		revision, err := dbcore.IdentityRevision(ctx, s.db)
 		return candidate, revision, err
 	}
 	if s.identityMatchReviewAfterDecisionHook != nil {

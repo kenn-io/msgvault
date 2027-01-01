@@ -128,16 +128,16 @@ func AfterAccountRemoval(
 	s *store.Store,
 	paths []string,
 	attachmentsDir string,
-) (deleted, preserved int) {
+) (deleted, preserved int, warning string) {
 	if len(paths) == 0 {
-		return 0, 0
+		return 0, 0, ""
 	}
 
 	lockErr := s.WithExclusiveLock(ctx, func() error {
 		// Catch a sync started after source deletion released its lock.
 		running, err := s.HasAnyActiveSync(ctx)
 		if err != nil {
-			fmt.Fprintf(os.Stderr,
+			warning = fmt.Sprintf(
 				"Warning: could not check for active syncs: %v; "+
 					"attachment files were not deleted.\n"+
 					"Orphaned files may remain in %s\n",
@@ -146,7 +146,7 @@ func AfterAccountRemoval(
 			return nil
 		}
 		if running {
-			fmt.Fprintf(os.Stderr,
+			warning = fmt.Sprintf(
 				"Warning: a sync is in progress; "+
 					"attachment files were not deleted.\n"+
 					"Orphaned files may remain in %s\n",
@@ -162,18 +162,18 @@ func AfterAccountRemoval(
 		counts, cleanupErr := sweepAttachmentCandidates(context.WithoutCancel(ctx), s, attachmentsDir, candidates, os.Remove)
 		deleted, preserved = counts.removed+counts.missing, counts.preserved
 		if cleanupErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove %d attachment file(s) from disk: %v\n",
+			warning = fmt.Sprintf("Warning: could not remove %d attachment file(s) from disk: %v\n",
 				len(paths)-deleted-preserved, cleanupErr)
 		}
 		return nil
 	})
 	if lockErr != nil {
-		fmt.Fprintf(os.Stderr,
+		warning += fmt.Sprintf(
 			"Warning: could not acquire exclusive lock; "+
 				"skipping file deletion: %v\n"+
 				"Orphaned files may remain in %s\n",
 			lockErr, attachmentsDir,
 		)
 	}
-	return deleted, preserved
+	return deleted, preserved, warning
 }

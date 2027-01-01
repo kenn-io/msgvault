@@ -49,7 +49,7 @@ Use the browser, terminal, CLI, HTTP API, or an AI assistant through MCP.
   type in the [Web UI](docs/web-ui.md) or [TUI](docs/usage/tui.md). Save useful
   views and monitor background work.
 - **Use your own tools.** Query with SQL, export messages and attachments, or
-  connect an agent to the [MCP server](docs/usage/chat.md).
+  connect an [AI assistant](docs/usage/ai-assistant.md).
 - **Preserve and maintain it.** Deduplicate copies, back up the archive, and
   review staged mail deletions before explicitly removing messages upstream.
   Remote deletion preserves archived messages and attachments.
@@ -109,6 +109,10 @@ You can install msgvault [from conda-forge](https://prefix.dev/channels/conda-fo
 pixi global install msgvault
 conda install -c conda-forge msgvault
 ```
+
+msgvault works on its own, and even better with the Kenn app, which is free and
+adds session history, persistent tasks, and background commit review to your
+coding agents. [Join the private beta](https://kenn.io/#waitlist).
 
 ## Quick Start
 

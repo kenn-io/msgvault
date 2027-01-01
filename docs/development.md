@@ -382,8 +382,8 @@ is sufficient; the test role does not need superuser access.
 There are two PostgreSQL configurations to cover: the pgvector build
 (`make test-pg`) and the shipped build, which has no pgvector tag
 (`make test-pg-shipped`). Run `make test-pg-both` rather than both of those —
-the tag changes the test binary of only the packages listed in
-`PG_SHIPPED_ONLY_PKGS` in the Makefile, so the second full run would reprove
+the tag changes the test binary of only the packages that
+`scripts/pg-shipped-only-packages.sh` derives, so the second full run would reprove
 the first. Each test binary builds the schema once into a template — a
 SQLite file copied per test, or a PostgreSQL template database cloned per
 test with `CREATE DATABASE ... TEMPLATE` (`internal/testutil/sqlite_template.go`,
@@ -845,9 +845,11 @@ upgrade procedure.
 - **TUI**: Bubble Tea for model/update, lipgloss for styling
 - **Database**: All DB operations through the `Store` struct (`internal/store`)
   or a repository package built on `Store.Core()`. `internal/store/carddavrepo`
-  owns transactions that touch only CardDAV tables. Keep Store from importing it,
-  or every CardDAV edit rebuilds Store and its callers again. Statements that both
-  run belong in `internal/store/carddavrecord` and take the caller's transaction.
+  owns transactions that touch only CardDAV tables, and `internal/store/activityrepo`
+  owns activity projection. Keep Store from importing either, or every edit there
+  rebuilds Store and its callers again. Statements that both sides run belong in
+  `internal/store/carddavrecord` and `internal/store/activityrecord` and take the
+  caller's transaction.
 - **Error handling**: Return `error`, wrap with context via `fmt.Errorf`
 - **Tests**: Table-driven tests
 - **Cancellation**: Context-based cancellation for long operations
@@ -921,8 +923,8 @@ WHERE EXISTS (
 | `svelte` | Embedded analytical Web UI |
 | `orval` | Typed browser API client generation |
 | `cobra` | CLI framework |
-| `charmbracelet/bubbletea` | TUI framework |
-| `charmbracelet/lipgloss` | TUI styling |
+| `charm.land/bubbletea/v2` | TUI framework |
+| `charm.land/lipgloss/v2` | TUI styling |
 | `mattn/go-sqlite3` | SQLite with CGO (FTS5) |
 | `duckdb/duckdb-go/v2` | DuckDB driver for Parquet |
 | `hegel.dev/go/hegel` | Property generation and shrinking for Go tests |

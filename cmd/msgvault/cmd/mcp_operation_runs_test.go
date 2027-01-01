@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -34,7 +35,7 @@ func operationRunFixture(t *testing.T) (*daemonMCPOperations, *store.Store, time
 		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO sync_runs (source_id, started_at, completed_at, status, messages_processed, messages_added, messages_updated, errors_count) VALUES (?, ?, ?, 'completed', 3, 1, 0, 0)`, source.ID, started.Add(time.Duration(i)*time.Minute).Format("2006-01-02 15:04:05"), started.Add(time.Duration(i)*time.Minute+time.Second).Format("2006-01-02 15:04:05"))
 		require.NoError(t, err)
 	}
-	return sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, OperationHistoryReader: st, Logger: slog.New(slog.DiscardHandler)})), st, started
+	return sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, OperationHistoryReader: operationlog.New(st), Logger: slog.New(slog.DiscardHandler)})), st, started
 }
 
 func TestMCPOperationReadsDiscoverNativeRoutes(t *testing.T) {
@@ -156,7 +157,7 @@ func TestMCPOperationRunsAcceptNewerDaemonFields(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Data.DataDir = t.TempDir()
 	st := lendEmptyArchive(t)
-	fixture := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, OperationHistoryReader: st, Logger: slog.New(slog.DiscardHandler)})
+	fixture := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, OperationHistoryReader: operationlog.New(st), Logger: slog.New(slog.DiscardHandler)})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
 		defer cancel()

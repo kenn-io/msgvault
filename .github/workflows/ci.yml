@@ -88,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -189,7 +189,7 @@ jobs:
       # renovate: datasource=docker
       DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -233,7 +233,7 @@ jobs:
       # privileged container. msgvault itself runs as an ordinary user.
       options: --privileged
     steps:
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -299,13 +299,13 @@ jobs:
           trim: "true"
           extra-path: .git/golangci-lint-cache
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install SQLite development headers
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
 
-      - name: Check PostgreSQL build coverage
-        run: make pg-shipped-only-check
+      - name: Check store imports
+        run: make store-imports-check
 
       - name: Fetch Go checkers
         run: GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make huma-check lint-workflow-retries
@@ -371,7 +371,7 @@ jobs:
           group: linux-test
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       # Most test programs contain all of DuckDB, so linking takes much of the time.
       # mold's libexec directory holds an `ld`, which gcc finds through the PATH.
@@ -492,7 +492,7 @@ jobs:
         with:
           group: linux-test
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Set API contract base
         if: ${{ matrix.name == 'api' }}
@@ -529,7 +529,7 @@ jobs:
         if: env.PID_NAMESPACE_TESTS != ''
         env:
           # renovate: datasource=docker
-          UBUNTU_IMAGE: ubuntu:24.04
+          UBUNTU_IMAGE: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
         run: |
           mkdir -p dist/pidns
           go test -c -tags "fts5 sqlite_vec" -o dist/pidns/cmd.test ./cmd/msgvault/cmd
@@ -593,7 +593,7 @@ jobs:
           group: macos
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Set API contract base
         shell: bash
@@ -630,7 +630,7 @@ jobs:
         with:
           bun-version-file: web/package.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install frontend dependencies
         run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
@@ -673,7 +673,7 @@ jobs:
         with:
           bun-version-file: web/package.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install frontend dependencies
         run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
@@ -773,7 +773,7 @@ jobs:
         with:
           bun-version-file: web/package.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install frontend dependencies
         run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
@@ -879,7 +879,7 @@ jobs:
           group: windows
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       # sqlite-vec's CGo bindings #include <sqlite3.h>, which isn't on
       # the default include path. Install it from MSYS2 and point
@@ -1005,7 +1005,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1083,7 +1083,7 @@ jobs:
           trim: "true"
           extra-path: ${{ env.GOLANGCI_LINT_CACHE }}
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1135,7 +1135,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Set API contract base
         shell: bash
@@ -1217,7 +1217,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1290,7 +1290,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1350,7 +1350,7 @@ jobs:
         with:
           group: linux-test
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1472,7 +1472,7 @@ jobs:
           group: linux-postgres
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1552,7 +1552,7 @@ jobs:
         with:
           group: linux-postgres
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.77.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1588,7 +1588,9 @@ jobs:
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
       - name: Test packages beside the store (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
-        run: make test-pg-packages PKGS="./internal/mediadelivery ./internal/store/chatdedup ./internal/store/rawmessage ./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest ./internal/store/sourcetest ./internal/store/directorytest ./internal/store/carddavrepo ./internal/store/carddavtest ./internal/store/indextest ./internal/store/identitytest ./internal/store/sweep ./internal/store/sweep/ledger ./internal/personnetwork" TEST_TIMEOUT=24m
+        run: |
+          packages=$(scripts/pg-test-packages.sh "fts5 sqlite_vec" internal/store/)
+          make test-pg-packages PKGS="./internal/export ./internal/mediadelivery ./internal/personnetwork ${packages//$'\n'/ }" TEST_TIMEOUT=24m
 
       - name: Test store integration with providers and API (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
@@ -1647,9 +1649,11 @@ jobs:
       # Five repetitions catch intermittent lost updates and uniqueness races.
       - name: Concurrency tests (-count=5)
         if: ${{ !cancelled() && matrix.name == 'library' && steps.postgres.outcome == 'success' }}
-        run: >-
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/store-concurrency.json --rerun-fails=2 --rerun-fails-report gotestsum/store-concurrency-reruns.txt
-          --packages "./internal/store ./internal/store/chatdedup ./internal/store/messagetest ./internal/store/sourcetest ./internal/store/directorytest ./internal/store/carddavrepo ./internal/store/carddavtest ./internal/store/indextest ./internal/store/identitytest ./internal/store/sweep" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
+        shell: bash
+        run: |
+          packages=$(git grep -lE '^func Test\w*Concurrent' -- 'internal/store/*_test.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/store-concurrency.json --rerun-fails=2 --rerun-fails-report gotestsum/store-concurrency-reruns.txt \
+            --packages "${packages//$'\n'/ }" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
 
       - name: Check for test reruns
         if: always()

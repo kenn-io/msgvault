@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 const (
@@ -24,7 +25,7 @@ type Loop struct {
 	Anchor         store.LoopMessage
 	ConversationID int64
 	SourceID       int64
-	Channel        store.ActivityChannel
+	Channel        activityrecord.Channel
 	Counterparty   store.LoopParticipant
 	Summary        string
 	OwedSince      time.Time

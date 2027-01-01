@@ -1,6 +1,10 @@
 package store
 
-import "fmt"
+import (
+	"fmt"
+
+	"go.kenn.io/msgvault/internal/store/messagefilter"
+)
 
 // liveMessages* cover the four (alias, hideDeletedFromSource)
 // combinations on hot read paths; pre-computing them avoids a
@@ -9,7 +13,6 @@ const (
 	liveMessagesUnaliasedDedupOnly = "deleted_at IS NULL"
 	liveMessagesUnaliasedFull      = "deleted_at IS NULL AND deleted_from_source_at IS NULL"
 	liveMessagesMDedupOnly         = "m.deleted_at IS NULL"
-	liveMessagesMFull              = "m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL"
 )
 
 // LiveMessagesWhere returns the SQL predicate that selects live
@@ -41,7 +44,7 @@ func LiveMessagesWhere(alias string, hideDeletedFromSource bool) string {
 	case alias == "m" && !hideDeletedFromSource:
 		return liveMessagesMDedupOnly
 	case alias == "m" && hideDeletedFromSource:
-		return liveMessagesMFull
+		return messagefilter.LiveM
 	}
 	if hideDeletedFromSource {
 		return fmt.Sprintf(

@@ -56,6 +56,9 @@ func newPersonCreateCommand() *cobra.Command {
 		if flags.Changed("github") {
 			return runPersonCreateGitHub(cmd, args, githubLogin, input.IfExists, jsonOutput)
 		}
+		if inDaemon(cmd.Context()) {
+			return errors.New("person create requires --github")
+		}
 		input.Emails = parsePersonCreateContacts(emails)
 		input.Phones = parsePersonCreateContacts(phones)
 		if err := store.ValidatePersonCreateInput(input); err != nil {
@@ -132,7 +135,7 @@ func runPersonCreateGitHub(
 	if !githubsync.ValidLogin(login) {
 		return usageErr(cmd, fmt.Errorf("invalid GitHub login %q", login))
 	}
-	if !isDaemonCLISubprocess() {
+	if sourceRequestFrom(cmd) == nil {
 		return runDaemonCLICommandHTTPFromCobra(cmd, args)
 	}
 	if jsonOutput {
@@ -159,7 +162,7 @@ func runPersonCreateGitHub(
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
+	st, cleanup, err := requestStore(cmd.Context())
 	if err != nil {
 		return err
 	}

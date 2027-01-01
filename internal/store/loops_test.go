@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
@@ -192,9 +193,9 @@ func TestLoopConversationWalksNewestFirstAcrossPages(t *testing.T) {
 		ids = append(ids, m.ID)
 	}
 	assertions.Equal(append([]int64{more, between, tie, out, in}, older...), ids, "newest first across the page boundary, ties by ID")
-	assertions.Equal(store.DirectionObserved, got[1].Direction, "mail between two other people")
-	assertions.Equal(store.DirectionOutbound, got[3].Direction)
-	assertions.Equal(store.DirectionInbound, got[4].Direction)
+	assertions.Equal(activityrecord.DirectionObserved, got[1].Direction, "mail between two other people")
+	assertions.Equal(activityrecord.DirectionOutbound, got[3].Direction)
+	assertions.Equal(activityrecord.DirectionInbound, got[4].Direction)
 	assertions.Equal(loopAlex, got[4].Sender.Address)
 	assertions.True(got[4].Recipients[0].IsOwner)
 	assertions.Equal("Contract", got[4].Subject)
@@ -502,7 +503,7 @@ func TestLoopDirectChatStopsAtSubstantiveBoundaryAcrossPages(t *testing.T) {
 			if mode != "answer" {
 				require.Len(result.Loops, 1)
 				assert.Equal(ids[len(ids)-1], result.Loops[0].Anchor.ID)
-				assert.Equal(store.ChannelChat, result.Loops[0].Channel)
+				assert.Equal(activityrecord.ChannelChat, result.Loops[0].Channel)
 				assert.Equal(loops.AwaitingReply, result.Loops[0].Kind)
 			} else {
 				assert.Empty(result.Loops)
@@ -882,6 +883,50 @@ func TestSourceMergeKeepsEachKnownQuestionState(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A person is part of each conversation they wrote in, received, or belong to,
+// through any of their addresses.
+func TestLoopPersonConversations(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	work := f.EnsureParticipant(loopAlex, "", "example.test")
+	home := f.EnsureParticipant("alex.home@example.test", "", "example.test")
+	sam := f.EnsureParticipant("sam@example.test", "", "example.test")
+	kim := f.EnsureParticipant("kim@example.test", "", "example.test")
+	_, err := f.Store.LinkParticipants(work, home)
+	require.NoError(err)
+	person, _, err := f.Store.CreatePersonFromParticipant(work)
+	require.NoError(err)
+	age := 10
+	thread := func(name string, sender, recipient int64) int64 {
+		conversation, err := f.Store.EnsureConversationWithType(f.Source.ID, name, "email_thread", name)
+		require.NoError(err)
+		age--
+		_, err = f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{
+				SourceID: f.Source.ID, ConversationID: conversation, MessageType: "email", SourceMessageID: name,
+				SenderID: sql.NullInt64{Int64: sender, Valid: true},
+				SentAt:   sql.NullTime{Time: loopAgo(time.Duration(age) * loopDay), Valid: true},
+			},
+			Recipients: []store.RecipientSet{{Type: "to", ParticipantIDs: []int64{recipient}, DisplayNames: []string{""}}},
+		})
+		require.NoError(err)
+		return conversation
+	}
+	wrote := thread("wrote", work, sam)
+	thread("unrelated", kim, sam)
+	received := thread("received", sam, home)
+	both := thread("both", home, work)
+	belongs := thread("belongs", kim, sam)
+	require.NoError(f.Store.EnsureConversationParticipant(belongs, home, "member"))
+
+	var got []int64
+	for conv, err := range f.Store.LoopConversationsContext(t.Context(), store.LoopQuery{PersonID: person.ID}) {
+		require.NoError(err)
+		got = append(got, conv.ConversationID)
+	}
+	assert.Equal(t, []int64{wrote, received, both, belongs}, got)
 }
 
 func TestLoopGroupMembershipClassifiesConversations(t *testing.T) {

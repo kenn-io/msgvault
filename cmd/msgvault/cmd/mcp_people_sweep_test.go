@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -203,7 +204,7 @@ func TestPeopleSweepApprovedRunUsesProductionWorker(t *testing.T) {
 		full := config.NewDefaultConfig()
 		full.Data.DataDir = dataDir
 		full.People.Sweep = sweep
-		return newProductionPersonSweepWorker(full, st)
+		return newProductionPersonSweepWorker(full, st, os.LookupEnv)
 	}
 	backend, _ := newSweepMCPBackend(t, deps, st)
 	args := map[string]any{"person_id": selected, "limit": 1, "backstop": true, "provider_fingerprint": profile.Fingerprint}

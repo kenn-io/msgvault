@@ -320,10 +320,6 @@ func (s *Service) futurePlan(ctx context.Context, cal gcal.Calendar, master gcal
 	if err != nil {
 		return nil, err
 	}
-	opt, err := calrecur.ParseRule(master.Recurrence[0], time.UTC)
-	if err != nil {
-		return nil, invalid("invalid existing recurrence: %v", err)
-	}
 	loc := time.UTC
 	if !master.Start.IsAllDay() {
 		timeZone := master.Start.TimeZone
@@ -338,33 +334,29 @@ func (s *Service) futurePlan(ctx context.Context, cal gcal.Calendar, master gcal
 			return nil, invalid("invalid series time zone")
 		}
 	}
-	opt.Dtstart = start.In(loc)
-	rule, err := rrule.NewRRule(*opt)
-	if err != nil {
-		return nil, invalid("invalid series rule: %v", err)
+	// Prefer calrecur.ParseSet (which validates reachability), falling back to
+	// calrecur.ParseFallbackRuleSet for valid rules outside ParseSet's strict
+	// archive subset (such as DAILY with WKST/BYHOUR or YEARLY with BYSETPOS).
+	// Both share identical DST, civil-date, COUNT, and date-only UNTIL semantics.
+	set, err := calrecur.ParseSet(start, master.Start.IsAllDay(), master.Start.Date, loc, master.Recurrence)
+	if errors.Is(err, calrecur.ErrUnsupportedRecurrence) {
+		set, err = calrecur.ParseFallbackRuleSet(start, master.Start.IsAllDay(), master.Start.Date, loc, master.Recurrence[0])
 	}
-	iterator := rule.Iterator()
-	before := 0
-	var retained []time.Time
-	found := false
-	for range 10000 {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	if err != nil {
+		return nil, invalid("invalid existing recurrence: %v", err)
+	}
+	optVal, retained, found, err := set.SplitOccurrences(ctx, cutoff, 10000)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		occurrence, ok := iterator()
-		if !ok || occurrence.After(cutoff) {
-			break
-		}
-		if occurrence.Equal(cutoff) {
-			found = true
-			break
-		}
-		before++
-		retained = append(retained, occurrence)
+		return nil, invalid("invalid series rule: %v", err)
 	}
 	if !found {
 		return nil, invalid("original_start is not an occurrence within the first 10000 series instances")
 	}
+	opt := &optVal
+	before := len(retained)
 	if before == 0 {
 		action := r.Action
 		if action == "delete" {
@@ -547,6 +539,19 @@ func rejectFutureOverlap(ctx context.Context, master gcal.Event, retained []time
 		intervals = append(intervals, gcal.BusyPeriod{Start: start, End: end})
 	}
 	slices.SortFunc(intervals, func(a, b gcal.BusyPeriod) int { return a.Start.Compare(b.Start) })
+	// Merge overlapping/nested retained intervals so both Start and End are
+	// strictly non-decreasing and intervals[len-1].End is the true maximum end.
+	merged := intervals[:0]
+	for _, iv := range intervals {
+		if len(merged) > 0 && !iv.Start.After(merged[len(merged)-1].End) {
+			if iv.End.After(merged[len(merged)-1].End) {
+				merged[len(merged)-1].End = iv.End
+			}
+			continue
+		}
+		merged = append(merged, iv)
+	}
+	intervals = merged
 	newStart, err := overlapInstant(*input.Start, calendarTimeZone)
 	if err != nil {
 		return err
@@ -592,35 +597,38 @@ func rejectFutureOverlap(ctx context.Context, master gcal.Event, retained []time
 			return invalid("invalid replacement time zone")
 		}
 	}
+	if len(intervals) == 0 {
+		return nil
+	}
+	horizon := intervals[len(intervals)-1].End
+	if input.Start.IsAllDay() {
+		// Pad past the last local exclusive end so UTC civil-date iteration
+		// always covers the final retained date in every time zone.
+		horizon = horizon.UTC().Add(48 * time.Hour)
+	}
 	for _, line := range *input.Recurrence {
-		option, err := calrecur.ParseRule(line, time.UTC)
-		if err != nil {
-			return invalid("invalid replacement recurrence: %v", err)
-		}
-		option.Dtstart = initialStart.In(loc)
-		rule, err := rrule.NewRRule(*option)
-		if err != nil {
-			return invalid("invalid replacement recurrence: %v", err)
-		}
-		iterator := rule.Iterator()
 		index = 0
-		for count := 0; ; count++ {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			occurrence, ok := iterator()
-			if !ok {
-				break
-			}
-			if count == 10000 {
-				return invalid("future overlap check exceeds 10000 replacement instances")
-			}
+		set, err := calrecur.ParseSet(initialStart, input.Start.IsAllDay(), input.Start.Date, loc, []string{line})
+		if errors.Is(err, calrecur.ErrUnsupportedRecurrence) {
+			set, err = calrecur.ParseFallbackRuleSet(initialStart, input.Start.IsAllDay(), input.Start.Date, loc, line)
+		}
+		if err != nil {
+			return invalid("invalid replacement recurrence: %v", err)
+		}
+		exceeded, walkErr := set.WalkOccurrences(ctx, horizon, 10000, func(occurrence time.Time) (bool, error) {
 			if err := check(occurrence); err != nil {
-				return err
+				return false, err
 			}
-			if index == len(intervals) {
-				break
+			return index < len(intervals), nil
+		})
+		if walkErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
+			return walkErr
+		}
+		if exceeded {
+			return invalid("future overlap check exceeds 10000 replacement instances")
 		}
 	}
 	return nil

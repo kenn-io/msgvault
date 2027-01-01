@@ -100,11 +100,7 @@ func (s *Store) PurgeChannelContext(ctx context.Context, sourceID int64, channel
 	if beginErr != nil {
 		return fmt.Errorf("begin channel purge: %w", beginErr)
 	}
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-		}
-	}()
+	defer rollbackManualUnlessDone(ctx, conn, &committed)
 	// A queued or running daemon operation would restore the channel from
 	// its own resume state; refuse like source removal does.
 	if err := s.rejectConflictingSyncOperation(ctx, conn, sourceID, ""); err != nil {

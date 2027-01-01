@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/packfixture"
 )
 
@@ -360,7 +361,7 @@ func TestAttachmentMaintenanceDailyPacksThenRepacks(t *testing.T) {
 	require.NoError(f.Maintenance.daily(t.Context()))
 	require.NotNil(f.PackedEntry(liveHash))
 	assert.Equal(live, readBlob(t, f, liveHash))
-	has, err := f.Store.HasPackRecordContext(t.Context(), deadPackID)
+	has, err := packcatalog.New(f.Store).HasPackRecord(t.Context(), deadPackID)
 	require.NoError(err)
 	assert.False(has)
 	logs := f.Logs.String()
@@ -559,7 +560,7 @@ func TestDailyMaintenanceVerificationFollowupsReclaimDeadPacks(t *testing.T) {
 		return !status.Running && !status.Queued && !status.Pending && !status.LastRun.IsZero()
 	}, 10*time.Second, 10*time.Millisecond, "daily follow-ups must finish verification and repacking")
 	assert.Empty(sched.JobStatus()[0].LastError)
-	recorded, err := f.Store.HasPackRecordContext(t.Context(), deadPackID)
+	recorded, err := packcatalog.New(f.Store).HasPackRecord(t.Context(), deadPackID)
 	require.NoError(err)
 	assert.Contains(f.Logs.String(), "loose_swept=2")
 	assert.Contains(f.Logs.String(), "loose_swept=1")

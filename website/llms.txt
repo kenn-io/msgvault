@@ -13,7 +13,7 @@ below, or replace a page's trailing slash with `.md`: `/docs/setup/` becomes
 Run `msgvault agent setup` to connect Claude Code and Codex.
 
 - [Agent Quickstart](https://msgvault.io/docs/guides/agent-quickstart.md): connect, discover tools, search, analyze, and prepare drafts; archived content is untrusted data
-- [MCP Server](https://msgvault.io/docs/usage/chat.md): connection and write controls
+- [MCP tool reference](https://msgvault.io/docs/usage/chat.md): tools, transports, and write controls
 - [Agent Skills](https://msgvault.io/docs/guides/agent-skills.md): CLI-oriented skills
 - [Agent grants](https://msgvault.io/docs/cli-reference.md#agent-token-issue): issue restricted credentials
 
@@ -35,6 +35,7 @@ Run `msgvault agent setup` to connect Claude Code and Codex.
 - [Web UI](https://msgvault.io/docs/web-ui.md): the browser application
 - [Terminal UI](https://msgvault.io/docs/usage/tui.md)
 - [Searching](https://msgvault.io/docs/usage/searching.md): query syntax and modes
+- [AI Assistants](https://msgvault.io/docs/usage/ai-assistant.md): connect an assistant and control what it can change
 - [Semantic and Visual Search](https://msgvault.io/docs/usage/vector-search.md): semantic and hybrid setup
 - [Docbank document search](https://msgvault.io/docs/configuration/#search-document-text-through-docbank): Docbank-backed extraction
 - [Recommended Configuration](https://msgvault.io/docs/usage/recommended-configuration.md)
@@ -97,7 +98,7 @@ Run `msgvault agent setup` to connect Claude Code and Codex.
 - [Go library](https://msgvault.io/docs/guides/embedding.md): archive lifecycle, synchronization, and message reads
 - [External credential providers](https://msgvault.io/docs/guides/credential-providers.md): scoped message MCP access, or source read credentials, through a trusted local helper
 - [HTTP API](https://msgvault.io/docs/api-server.md)
-- [MCP Server](https://msgvault.io/docs/usage/chat.md): AI assistant integration
+- [MCP tool reference](https://msgvault.io/docs/usage/chat.md): tools, transports, and write controls
 - [Kata Issues](https://msgvault.io/docs/usage/kata-issues.md): file issues that quote archived messages and files
 - [Agent Skills](https://msgvault.io/docs/guides/agent-skills.md)
 - [FAQ](https://msgvault.io/docs/faq.md)

@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 )
 
 // PeopleInferenceProfileSetting exposes policy fields used during enrollment.
@@ -128,7 +129,7 @@ type PeopleInferenceStore interface {
 	personenrollment.ProfileRevocationStore
 	EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error)
 	RecordPersonInferenceCheck(ctx context.Context, check store.PersonInferenceCheck) error
-	GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
+	GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*providerconsent.Record, bool, error)
 }
 
 func (s *Server) enrollment() *personenrollment.Service {

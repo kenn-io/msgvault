@@ -84,6 +84,7 @@
   import { inHostTab, provideSidebarAccountPicker } from '../../hosted';
   import DisplayMenu from './DisplayMenu.svelte';
   import NavigationDrawer from './NavigationDrawer.svelte';
+  import PromoNotice from './PromoNotice.svelte';
   import SearchBar from '../search/SearchBar.svelte';
   import { NAVIGATION_ITEMS, SETTINGS_ITEM, DELETIONS_ITEM, SIDEBAR_COLLAPSED_KEY, workspaceLabel } from './navigation';
   import Menu from '@lucide/svelte/icons/menu';
@@ -757,10 +758,9 @@
       loader.error = cause instanceof Error ? cause.message : 'Unable to export the selected message.';
     }
   }
+  const reviewSelection = $derived(exploreState.current.workspace === 'everything' ? apiSelection : undefined);
   function openDeletionReview(mode: 'explicit' | 'all_matching'): void {
-    const candidate = apiSelection;
-    if (exploreState.current.workspace !== 'everything' || !candidate || candidate.mode !== mode) return;
-    pendingDeletionReview = candidate;
+    if (reviewSelection?.mode === mode) pendingDeletionReview = reviewSelection;
   }
   async function openSavedView(state: Partial<ExploreURLState>): Promise<void> {
     if (exploreState.holdNavigation(state, () => void openSavedView(state))) return;
@@ -1128,15 +1128,23 @@
     ...shellData.views.filter(view => !viewIncompatibility(view)).map(view => ({ id: `view:${view.id}`, label: view.name, icon: Bookmark, section: 'Saved views', run: () => void openSavedView(viewState(view)) })),
     { id: 'display', label: 'Display', icon: Palette, section: 'Appearance', run: () => { displayOpen = true; } }
   ]);
+  const canGroup = $derived(exploreState.current.workspace === 'everything' || exploreState.current.workspace === 'files');
+  const canSelectVisible = $derived(exploreState.current.workspace === 'everything' && exploreState.current.groupingChain.length === 0 && loader.rows.some(row => !row.not_in_cache));
+  const sortState = $derived(exploreState.current.workspace === 'files' ? exploreState : displayState);
   const paletteCommands: PaletteCommand[] = $derived([
     ...shellCommands.filter(command => command.section !== 'Appearance'),
     ...PALETTE_ACTIONS.map(({ id, icon, label }): PaletteCommand => {
       const command = commandRegistry.find(command => command.id === id)!;
       return {
-        id,
+        id, icon,
         label: label ?? command.label,
-        icon,
         section: 'Actions',
+        disabled: ((id === 'open-grouping' || id === 'reverse-sort') && !canGroup) ||
+          (id === 'change-sort' && sortState?.current.groupingChain.length !== 0) ||
+          (id === 'select-visible' && !canSelectVisible) ||
+          (id === 'clear-selection' && (exploreState.current.workspace !== 'everything' || !selection.active)) ||
+          (id === 'review-delete-selected' && reviewSelection?.mode !== 'explicit') ||
+          (id === 'review-delete-matching' && reviewSelection?.mode !== 'all_matching'),
         keywords: command.keywords,
         combo: command.combos[0],
         children: id === 'open-grouping' ? groupingCommands : undefined,
@@ -1705,6 +1713,7 @@
         />
       {/if}
     </div>
+    {#if !hostTab}<PromoNotice {client} />{/if}
   </div>
   {#if saveViewOpen}
     <SaveViewDialog

@@ -64,11 +64,13 @@ func (s *Syncer) Incremental(ctx context.Context) (Result, error) {
 	for _, calendarID := range s.opts.Calendars {
 		selectedCalendars[calendarID] = struct{}{}
 	}
+	foundCalendars := make(map[string]bool, len(s.opts.Calendars))
 	activeSources := make([]*store.Source, 0, len(sources))
 	for _, src := range sources {
 		if src.MergedIntoSourceID != 0 {
 			cfg := parseSourceConfig(src.SyncConfig)
 			if _, selected := selectedCalendars[cfg.CalendarID]; selected {
+				foundCalendars[cfg.CalendarID] = true
 				recordErr(fmt.Errorf("calendar %q source is retired: %w", cfg.CalendarID, store.ErrSourceRetired))
 			}
 			continue
@@ -108,6 +110,7 @@ func (s *Syncer) Incremental(ctx context.Context) (Result, error) {
 		if !s.includeRegisteredCalendar(cal) {
 			continue
 		}
+		foundCalendars[cal.ID] = true
 
 		// No token yet → full sync.
 		if !src.SyncCursor.Valid || src.SyncCursor.String == "" {
@@ -137,6 +140,9 @@ func (s *Syncer) Incremental(ctx context.Context) (Result, error) {
 	}
 
 	s.enqueue(ctx, result.InsertedIDs)
+	if missingErr := missingCalendarsError(s.opts.Calendars, foundCalendars); missingErr != nil {
+		firstErr = errors.Join(firstErr, missingErr)
+	}
 	return result, firstErr
 }
 
@@ -222,6 +228,12 @@ func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal
 				return ErrSyncTokenExpired
 			}
 			return fail(fmt.Errorf("events.list: %w", err))
+		}
+		if page.AccessRole != "" && page.AccessRole != cal.AccessRole {
+			cal.AccessRole = page.AccessRole
+			if err := s.store.UpdateSourceSyncConfig(ctx, src.ID, s.sourceConfigJSON(cal)); err != nil {
+				return fail(fmt.Errorf("write sync config: %w", err))
+			}
 		}
 
 		for i := range page.Items {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -142,24 +144,30 @@ func NeedsBuild(dbPath, analyticsDir string) Staleness {
 }
 
 func NeedsBuildContext(ctx context.Context, dbPath, analyticsDir string) Staleness {
-	return inspectCacheWithBuildLock(ctx, dbPath, analyticsDir, false)
+	return NeedsBuildWithNotice(ctx, dbPath, analyticsDir, os.Stdout)
+}
+
+// NeedsBuildWithNotice is NeedsBuildContext for a caller with an output of its
+// own. notice gets a line when the check has to wait for another cache build.
+func NeedsBuildWithNotice(ctx context.Context, dbPath, analyticsDir string, notice io.Writer) Staleness {
+	return inspectCacheWithBuildLock(ctx, dbPath, analyticsDir, false, notice)
 }
 
 // NeedsBuildForScheduledRefresh defers archive hashes when indexed drift already
 // requires the authoritative builder. A clean indexed check still needs the
 // full inspection to discover unsent-only or conversation drift.
 func NeedsBuildForScheduledRefresh(ctx context.Context, dbPath, analyticsDir string) Staleness {
-	return inspectCacheWithBuildLock(ctx, dbPath, analyticsDir, true)
+	return inspectCacheWithBuildLock(ctx, dbPath, analyticsDir, true, os.Stdout)
 }
 
-func inspectCacheWithBuildLock(ctx context.Context, dbPath, analyticsDir string, indexedFirst bool) Staleness {
+func inspectCacheWithBuildLock(ctx context.Context, dbPath, analyticsDir string, indexedFirst bool, notice io.Writer) Staleness {
 	if ctx.Err() != nil {
 		return Staleness{}
 	}
 	if store.IsPostgresURL(dbPath) {
 		return Staleness{}
 	}
-	buildLock, err := AcquireCacheBuildLock(ctx, analyticsDir)
+	buildLock, err := acquireCacheBuildLock(ctx, analyticsDir, notice)
 	if err != nil {
 		return cacheStalenessFailure(ctx, "cannot acquire cache recovery lock")
 	}

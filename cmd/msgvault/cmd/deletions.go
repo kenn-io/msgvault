@@ -432,7 +432,7 @@ func (a *storeAPIAdapter) executeStaged(cmd *cobra.Command, args []string, opts 
 		PromptScope: func(ctx context.Context) error {
 			return promptDeletionScopeEscalation(ctx, account, opts.Permanent, clientSecretsPath)
 		},
-		Refresh: refreshMaintenanceCache,
+		Refresh: refreshRequestCache,
 	}).Execute(ctx, s, plan, target, client, cmd.OutOrStdout(), logger)
 }
 

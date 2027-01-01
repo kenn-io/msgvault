@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/discordexport"
 )
 
@@ -19,7 +20,7 @@ func newExportDiscordCmd(deps discordCommandDeps) *cobra.Command {
 	cmd := newExportDiscordLocalCmd(deps)
 	runLocal := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
+		if sourceRequestFrom(cmd) == nil {
 			return runDaemonCLICommandHTTPFromCobra(cmd, args)
 		}
 		return runLocal(cmd, args)
@@ -72,7 +73,7 @@ func runExportDiscord(
 	}
 	defer release()
 
-	sources, err := resolveDiscordSourcesContext(ctx, st, selector)
+	sources, err := chatsync.ResolveDiscordSources(ctx, st, selector)
 	if err != nil {
 		return usageErr(cmd, err)
 	}

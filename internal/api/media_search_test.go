@@ -21,6 +21,9 @@ import (
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -952,14 +955,14 @@ func TestMediaSearchSuppliedInputLimit(t *testing.T) {
 }
 
 func (f *mediaSearchFixture) attachmentReader() *mediasearch.DocbankAttachmentReader {
-	return &mediasearch.DocbankAttachmentReader{Store: f.f.Store, Client: f.client, Destination: "attachments"}
+	return &mediasearch.DocbankAttachmentReader{Store: docbank.New(f.f.Store), Client: f.client, Destination: "attachments"}
 }
 
 func (f *mediaSearchFixture) document(t *testing.T, server *Server) (int64, int64) {
 	t.Helper()
 	first, second := f.message(t, "first-document"), f.message(t, "second-document")
 	server.docbankAttachments = f.attachmentReader()
-	f.documentReport = storetest.MirroredPDF(t, f.f.Store, "attachments", first, second)
+	f.documentReport = mediafixture.MirroredPDF(t, f.f.Store, "attachments", first, second)
 	return first, second
 }
 
@@ -974,7 +977,7 @@ func TestMediaSearchDocumentsShared(t *testing.T) {
 	hash := strings.Repeat("b", 64)
 	staleDocumentVersion := "00000000-0000-4000-8000-000000000002"
 	require.NoError(f.f.Store.UpsertAttachmentRecord(t.Context(), first, store.AttachmentWrite{ContentHash: hash, Filename: "stale.pdf", StoragePath: "bb/" + hash, State: "stored"}))
-	require.NoError(f.f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: 8, VersionID: staleDocumentVersion}, ""))
+	require.NoError(docbank.New(f.f.Store).RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: 8, VersionID: staleDocumentVersion}, ""))
 	status, response, raw := searchMediaFor(t, server, query)
 	require.Equal(http.StatusOK, status, raw)
 	require.NotNil(response.Attachments)
@@ -1245,7 +1248,7 @@ func TestMediaSearchDocumentsEmptyScope(t *testing.T) {
 			f.match(t, "audio")
 			server := f.server(false)
 			if name != "no Docbank hits" {
-				server.docbankAttachments = &mediasearch.DocbankAttachmentReader{Store: f.f.Store, Client: f.client, Destination: "attachments"}
+				server.docbankAttachments = &mediasearch.DocbankAttachmentReader{Store: docbank.New(f.f.Store), Client: f.client, Destination: "attachments"}
 			} else {
 				f.document(t, server)
 				f.documentReport.Results = []docbankmedia.SearchHit{}
@@ -1277,10 +1280,6 @@ func TestMediaSearchDocumentsEmptyScope(t *testing.T) {
 }
 
 func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
-	f := newMediaSearchFixture(t)
-	f.match(t, "audio")
-	f.document(t, f.server(false))
-	report := f.report
 	for _, test := range []struct {
 		name            string
 		recordingStatus int
@@ -1297,9 +1296,12 @@ func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f.report, f.duringSearch = report, nil
+			// A canceled request can leave its remote handler running after the API returns.
+			// Give each case its own server so that handler cannot read the next case's settings.
+			f := newMediaSearchFixture(t)
+			f.match(t, "audio")
 			server := f.server(false)
-			server.docbankAttachments = f.attachmentReader()
+			f.document(t, server)
 			f.remoteStatus, f.documentStatus = test.recordingStatus, test.documentStatus
 			f.waitForCancel = test.timeout
 			if test.name == "late store failure" {
@@ -1308,11 +1310,6 @@ func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
 					_, err := f.f.Store.DB().ExecContext(t.Context(), `ALTER TABLE beeper_media_occurrences RENAME TO unavailable_media_occurrences`)
 					assert.NoError(err)
 				}
-				t.Cleanup(func() {
-					// Cleanup runs after the test context is canceled.
-					_, err := f.f.Store.DB().ExecContext(context.WithoutCancel(t.Context()), `ALTER TABLE unavailable_media_occurrences RENAME TO beeper_media_occurrences`)
-					require.NoError(err)
-				})
 			}
 			ctx := t.Context()
 			if test.timeout {
@@ -1672,13 +1669,13 @@ func TestMediaSearchDocumentsFolderScope(t *testing.T) {
 		deletedHash := strings.Repeat("c", 64)
 		deletedVersion := "00000000-0000-4000-8000-000000000003"
 		require.NoError(f.f.Store.UpsertAttachmentRecord(t.Context(), deletedMsg, store.AttachmentWrite{ContentHash: deletedHash, Filename: "deleted.pdf", StoragePath: "cc/" + deletedHash, State: "stored"}))
-		require.NoError(f.f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: deletedHash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: 9, VersionID: deletedVersion}, ""))
+		require.NoError(docbank.New(f.f.Store).RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{ContentHash: deletedHash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: 9, VersionID: deletedVersion}, ""))
 		require.NoError(f.f.Store.MarkMessagesDeletedBatch(t.Context(), f.f.Source.ID, []string{"deleted-doc"}))
 
 		audioHash := strings.Repeat("d", 64)
 		audioVersion := "00000000-0000-4000-8000-000000000004"
 		require.NoError(f.f.Store.UpsertAttachmentRecord(t.Context(), first, store.AttachmentWrite{ContentHash: audioHash, Filename: "clip.mp3", StoragePath: "dd/" + audioHash, State: "stored"}))
-		require.NoError(f.f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: audioHash, MIMEType: "audio/mpeg"}, store.DocbankAttachmentRef{NodeID: 10, VersionID: audioVersion}, ""))
+		require.NoError(docbank.New(f.f.Store).RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{ContentHash: audioHash, MIMEType: "audio/mpeg"}, ledger.DocbankAttachmentRef{NodeID: 10, VersionID: audioVersion}, ""))
 
 		template := f.documentReport.Results[0]
 		f.documentReport.Results = []docbankmedia.SearchHit{
@@ -1715,7 +1712,7 @@ func TestMediaSearchDocumentsFolderScope(t *testing.T) {
 		f.match(t, "audio")
 		server := f.server(false)
 		server.docbankAttachments = &mediasearch.DocbankAttachmentReader{
-			Store: f.f.Store, Client: f.client, Destination: "attachments", Folder: "/msgvault", SearchProfile: "existing-profile",
+			Store: docbank.New(f.f.Store), Client: f.client, Destination: "attachments", Folder: "/msgvault", SearchProfile: "existing-profile",
 		}
 		status, response, raw := searchMediaFor(t, server, "q=quartz&mode=semantic")
 		require.Equal(http.StatusOK, status, raw)
@@ -1739,7 +1736,7 @@ func TestMediaSearchDocumentsFolderScope(t *testing.T) {
 		deletedHash := strings.Repeat("e", 64)
 		deletedVersion := "00000000-0000-4000-8000-000000000005"
 		require.NoError(f.f.Store.UpsertAttachmentRecord(t.Context(), deletedMsg, store.AttachmentWrite{ContentHash: deletedHash, Filename: "deleted.pdf", StoragePath: "ee/" + deletedHash, State: "stored"}))
-		require.NoError(f.f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: deletedHash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: 11, VersionID: deletedVersion}, ""))
+		require.NoError(docbank.New(f.f.Store).RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{ContentHash: deletedHash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: 11, VersionID: deletedVersion}, ""))
 		require.NoError(f.f.Store.MarkMessagesDeletedBatch(t.Context(), f.f.Source.ID, []string{"deleted-crowding"}))
 
 		template := f.documentReport.Results[0]
@@ -1822,7 +1819,7 @@ func TestMediaSearchDocumentsFolderScope(t *testing.T) {
 			hash := fmt.Sprintf("%064x", 200+i)
 			ver := fmt.Sprintf("00000000-0000-4000-8000-%012x", 200+i)
 			require.NoError(f.f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Filename: fmt.Sprintf("new-%d.pdf", i), StoragePath: hash[:2] + "/" + hash, State: "stored"}))
-			require.NoError(f.f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: int64(200 + i), VersionID: ver}, ""))
+			require.NoError(docbank.New(f.f.Store).RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: int64(200 + i), VersionID: ver}, ""))
 			_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE messages SET sent_at=?,received_at=NULL,internal_date=NULL WHERE id=?`), newerTime.Add(time.Duration(i)*time.Hour), mid)
 			require.NoError(err)
 		}
@@ -1864,7 +1861,7 @@ func TestMediaSearchDocumentsFolderScope(t *testing.T) {
 		otherHash := strings.Repeat("f", 64)
 		otherVersion := "00000000-0000-4000-8000-000000000002"
 		require.NoError(f.f.Store.UpsertAttachmentRecord(t.Context(), second, store.AttachmentWrite{ContentHash: otherHash, Filename: "other.pdf", StoragePath: "ff/" + otherHash, State: "stored"}))
-		require.NoError(f.f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: otherHash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: 12, VersionID: otherVersion}, ""))
+		require.NoError(docbank.New(f.f.Store).RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{ContentHash: otherHash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: 12, VersionID: otherVersion}, ""))
 
 		participant := f.f.EnsureParticipant("scoped@example.com", "Scoped", "example.com")
 		_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE messages SET sender_id=? WHERE id=?`), participant, first)

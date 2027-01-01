@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ErrIdentityMatchEndpointUnsupported reports that a candidate cannot be
@@ -167,7 +169,7 @@ func (s *Store) ResumeAcceptedIdentityMatchCandidateContext(
 		return nil, 0, false, ErrInvalidIdentityMatchState
 	}
 	if !candidate.applicationPending {
-		revision, err := readIdentityRevisionContext(ctx, s.db)
+		revision, err := dbcore.IdentityRevision(ctx, s.db)
 		if err != nil {
 			return nil, 0, false, err
 		}
@@ -324,14 +326,14 @@ func (s *Store) applyAcceptedIdentityMatchCandidateContext(
 		// A merge record confirms that the endpoints became one participant,
 		// or the current graph confirms that another identity edge already
 		// satisfies the assertion. No candidate deletion is otherwise success.
-		revision, err = readIdentityRevisionContext(ctx, s.db)
+		revision, err = dbcore.IdentityRevision(ctx, s.db)
 		if err != nil {
 			return nil, 0, false, err
 		}
 		return &current, revision, false, nil
 	case errors.Is(err, ErrAlreadyLinked):
 		// Already connected through other identities: the assertion holds.
-		revision, err = readIdentityRevisionContext(ctx, s.db)
+		revision, err = dbcore.IdentityRevision(ctx, s.db)
 		if err != nil {
 			return nil, 0, false, err
 		}

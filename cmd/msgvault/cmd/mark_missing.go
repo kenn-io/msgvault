@@ -79,7 +79,7 @@ message that would be marked. To clear a wrong mark before 'msgvault gc', use
 			defer finish()
 			changed, err := deletioncmd.MarkMissing(cmd.Context(), cmd.OutOrStdout(), st, sourceID, listed, maxFraction, dryRun)
 			if changed {
-				err = errors.Join(err, refreshMaintenanceCache(cmd.Context()))
+				err = errors.Join(err, refreshRequestCache(cmd.Context()))
 			}
 			return err
 		},

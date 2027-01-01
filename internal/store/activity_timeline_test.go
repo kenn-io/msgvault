@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -132,7 +133,7 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	id2 := insertEmail(f.Source.ID, convA, "m-2", "Re: Q4 Budget", "Looks good", owner, alice, true, day.Add(30*time.Minute))
 	_ = insertEmail(second.ID, convB, "m-3", "Private Thread", "Top secret", bob, otherOwner, false, day.Add(time.Hour))
 
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 	require.NoError(err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
@@ -740,7 +741,7 @@ func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
 				})
 				require.NoError(t, err)
 			}
-			projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+			projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 			require.NoError(t, err)
 			_, err = projector.RunOnce(t.Context())
 			require.NoError(t, err)

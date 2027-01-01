@@ -63,7 +63,7 @@ func (s *Store) ApplyPersonSweepStatusOnly(
 	// Take the shared policy lock before work and person rows, the order a
 	// tier change uses.
 	err = s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
-		attempt, err := ledger.LockAttempt(ctx, s.coreTx(tx), request.AttemptID)
+		attempt, err := ledger.LockLeasedAttempt(ctx, s.coreTx(tx), request.AttemptID, request.Lease)
 		if err != nil {
 			return err
 		}
@@ -76,7 +76,7 @@ func (s *Store) ApplyPersonSweepStatusOnly(
 		}
 		// No provider reservations exist yet. The shared lock planner still
 		// takes the work row before any person/profile locks in the fact apply.
-		current, err := ledger.LockUsageThenWork(ctx, s.coreTx(tx), request.AttemptID, nil, request.Lease)
+		current, err := attempt.LockUsageAndCheckLease(ctx, s.coreTx(tx), request.AttemptID, nil, request.Lease)
 		if err != nil {
 			return err
 		}
@@ -224,7 +224,7 @@ func (s *Store) applyPersonSweepWithAligner(
 				}
 			}
 		}
-		attempt, err := ledger.LockAttempt(ctx, s.coreTx(tx), request.AttemptID)
+		attempt, err := ledger.LockLeasedAttempt(ctx, s.coreTx(tx), request.AttemptID, request.Lease)
 		if err != nil {
 			return err
 		}
@@ -242,7 +242,7 @@ func (s *Store) applyPersonSweepWithAligner(
 		if err != nil {
 			return err
 		}
-		current, err := ledger.LockUsageThenWork(
+		current, err := attempt.LockUsageAndCheckLease(
 			ctx, s.coreTx(tx), request.AttemptID, coordinates, request.Lease)
 		if err != nil {
 			return err

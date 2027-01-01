@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/render"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
@@ -1483,4 +1484,11 @@ func TestTextTimelineKeepsLastMessageTextOnScreen(t *testing.T) {
 			assert.Contains(t, view, tt.reactions)
 		})
 	}
+}
+
+func TestRenderInfoLineIdleEmitsUnstyledSpaces(t *testing.T) {
+	model := NewBuilder().WithSize(80, 24).Build()
+	model.styles = render.NewStyles(true)
+	got := model.renderInfoLine("", false)
+	assert.Equal(t, strings.Repeat(" ", 80), got)
 }

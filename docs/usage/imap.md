@@ -39,10 +39,13 @@ mailbox snapshot. Temporary connection errors get bounded retries, while a
 persistent failure still stops the run with an error. Fix the connection problem
 and rerun the command.
 
-When two different messages in one folder share a Message-ID, as scans from a
-printer can, msgvault archives both if the sync lists the whole folder, fetches
-them together, or has already archived one that is still in that folder.
-Otherwise, a later sync can skip the new message.
+Different messages can share a Message-ID, as scans from a printer do. msgvault
+compares their text, attachments, and date, with the same rule as
+[`deduplicate`](deduplication.md), and archives a different message on its own.
+A copy that only has other delivery headers, or an added footer, is not archived
+again. A finished version of a draft counts as the same message, so it can
+replace the draft. A mail server that rewrites the text of a copy can cause a
+duplicate. Messages that an earlier version skipped are not fetched again.
 
 Servers that advertise both IMAP4rev1 and IMAP4rev2 require explicit negotiation
 before using UTF-8 mailbox names. msgvault enables IMAP4rev2 after login on

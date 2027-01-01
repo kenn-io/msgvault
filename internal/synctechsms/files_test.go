@@ -16,25 +16,32 @@ func TestDiscoverBackupFilesFromDirectory(t *testing.T) {
 	assert := assert.New(t)
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "sms-2024.xml"), `<smses count="0"></smses>`)
+	writeFile(t, filepath.Join(dir, "sms-2015.xml"), `<allsms count="0"></allsms>`)
 	writeFile(t, filepath.Join(dir, "calls-2024.xml"), `<calls count="0"></calls>`)
 	writeFile(t, filepath.Join(dir, "notes.txt"), `ignore`)
 
 	files, err := DiscoverBackupFiles(dir)
 	require.NoError(err, "DiscoverBackupFiles")
-	require.Len(files, 2, "files: %#v", files)
+	require.Len(files, 3, "files: %#v", files)
 	assert.Equal(KindCalls, files[0].Kind, "files sorted/classified incorrectly: %#v", files)
 	assert.Equal(KindMessages, files[1].Kind, "files sorted/classified incorrectly: %#v", files)
+	assert.Equal(KindMessages, files[2].Kind, "files sorted/classified incorrectly: %#v", files)
 }
 
 func TestDiscoverBackupFilesFromZip(t *testing.T) {
 	zipPath := filepath.Join(t.TempDir(), "backup.zip")
 	createZip(t, zipPath, map[string]string{
-		"SMS.xml":   `<smses count="0"></smses>`,
-		"Calls.xml": `<calls count="0"></calls>`,
+		"SMS.xml":      `<smses count="0"></smses>`,
+		"SMS-2015.xml": `<allsms count="0"></allsms>`,
+		"Calls.xml":    `<calls count="0"></calls>`,
 	})
 	files, err := DiscoverBackupFiles(zipPath)
 	require.NoError(t, err, "DiscoverBackupFiles")
-	require.Len(t, files, 2)
+	require.Len(t, files, 3)
+	assert.Equal(t, KindCalls, files[0].Kind)
+	assert.Equal(t, KindMessages, files[1].Kind)
+	assert.Equal(t, "SMS-2015.xml", files[1].Name)
+	assert.Equal(t, KindMessages, files[2].Kind)
 	assert.NotNil(t, files[0].Opener, "zip file opener is nil")
 }
 

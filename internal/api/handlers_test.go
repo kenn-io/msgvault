@@ -62,6 +62,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -215,7 +216,7 @@ func TestHandleCLIStatsCollectionScope(t *testing.T) {
 
 	src, err := st.GetOrCreateSource("gmail", "alice@example.com")
 	require.NoError(err, "GetOrCreateSource")
-	_, err = st.CreateCollection("Important", "important mail", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Important", "important mail", []int64{src.ID})
 	require.NoError(err, "CreateCollection")
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/stats?collection=Important", nil)
@@ -470,7 +471,7 @@ func TestHandleCLIIdentities(t *testing.T) {
 	oldMbox, err := st.GetOrCreateSource("mbox", "old-mbox")
 	require.NoError(err, "GetOrCreateSource old mbox")
 	require.NoError(st.AddAccountIdentity(alice.ID, "alice@example.com", "manual"), "AddAccountIdentity")
-	_, err = st.CreateCollection("IdentityScope", "identity test", []int64{alice.ID, oldMbox.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "IdentityScope", "identity test", []int64{alice.ID, oldMbox.ID})
 	require.NoError(err, "CreateCollection")
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/identities?collection=IdentityScope", nil)
@@ -625,7 +626,7 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	assert.Equal("Team", createOut.Name, "create name")
 	assert.Equal(1, createOut.SourceCount, "create source count")
 
-	coll, err := st.GetCollectionByName("Team")
+	coll, err := st.GetCollectionByNameContext(t.Context(), "Team")
 	require.NoError(err, "GetCollectionByName after create")
 	assert.Equal([]int64{alice.ID}, coll.SourceIDs, "created sources")
 
@@ -644,7 +645,7 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	assert.Equal("Team", addOut.Name, "add name")
 	assert.Equal(1, addOut.SourceCount, "add source count")
 
-	coll, err = st.GetCollectionByName("Team")
+	coll, err = st.GetCollectionByNameContext(t.Context(), "Team")
 	require.NoError(err, "GetCollectionByName after add")
 	assert.Equal([]int64{alice.ID, bob.ID}, coll.SourceIDs, "sources after add")
 
@@ -663,7 +664,7 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	assert.Equal("Team", removeOut.Name, "remove name")
 	assert.Equal(1, removeOut.SourceCount, "remove source count")
 
-	coll, err = st.GetCollectionByName("Team")
+	coll, err = st.GetCollectionByNameContext(t.Context(), "Team")
 	require.NoError(err, "GetCollectionByName after remove")
 	assert.Equal([]int64{bob.ID}, coll.SourceIDs, "sources after remove")
 
@@ -678,17 +679,17 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 		}
 	}
 	rename(`{"name":"Team","new_name":"Archive","dry_run":true}`, http.StatusUnprocessableEntity)
-	unchanged, err := st.GetCollectionByName("Team")
+	unchanged, err := st.GetCollectionByNameContext(t.Context(), "Team")
 	require.NoError(err)
 	assert.Equal(coll, unchanged)
 
 	rename(`{"name":"Team","new_name":" Archive "}`, http.StatusOK)
-	renamed, err := st.GetCollectionByName("Archive")
+	renamed, err := st.GetCollectionByNameContext(t.Context(), "Archive")
 	require.NoError(err)
 	assert.Equal(coll.ID, renamed.ID)
 	assert.Equal(coll.SourceIDs, renamed.SourceIDs)
 
-	_, err = st.CreateCollection("Work", "", []int64{alice.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Work", "", []int64{alice.ID})
 	require.NoError(err)
 	rename(`{"name":"Archive","new_name":"Work"}`, http.StatusBadRequest)
 	rename(`{"name":"Team","new_name":"Team"}`, http.StatusNotFound)
@@ -705,7 +706,7 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	require.NoError(json.NewDecoder(deleteResp.Body).Decode(&deleteOut), "decode delete response")
 	assert.Equal("Archive", deleteOut.Name, "delete name")
 
-	_, err = st.GetCollectionByName("Archive")
+	_, err = st.GetCollectionByNameContext(t.Context(), "Archive")
 	require.ErrorIs(err, store.ErrCollectionNotFound, "collection deleted")
 }
 
@@ -2271,7 +2272,7 @@ func TestHandleCLISearchCollectionScope(t *testing.T) {
 
 	src, err := st.GetOrCreateSource("gmail", "alice@example.com")
 	require.NoError(err, "GetOrCreateSource")
-	_, err = st.CreateCollection("Important", "important mail", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Important", "important mail", []int64{src.ID})
 	require.NoError(err, "CreateCollection")
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search?collection=Important&limit=10", nil)
@@ -2679,28 +2680,22 @@ func (s *recordingBackfillStore) BackfillFTSContext(ctx context.Context, _ func(
 }
 
 func TestStartupSearchRepair(t *testing.T) {
-	for _, postgres := range []bool{false, true} {
-		t.Run(strconv.FormatBool(postgres), func(t *testing.T) {
-			require := require.New(t)
-			st := &recordingBackfillStore{recordingBackfillStoreBackend: testutil.NewTestStore(t), started: make(chan struct{}, 1), postgres: postgres}
-			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()})
-			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-			require.NoError(err)
-			done := make(chan error, 1)
-			go func() { done <- srv.StartOnListener(listener) }()
-			t.Cleanup(func() {
-				_ = srv.Shutdown(context.WithoutCancel(t.Context()))
-				<-done
-			})
-			require.NoError(srv.WaitStarted(t.Context()))
-			if postgres {
-				require.Eventually(func() bool { return len(st.started) == 1 }, 5*time.Second, time.Millisecond)
-			}
-			require.NoError(srv.Shutdown(context.WithoutCancel(t.Context())))
-			if !postgres {
-				assert.Empty(t, st.started)
-			}
-		})
+	require := require.New(t)
+	st := &recordingBackfillStore{recordingBackfillStoreBackend: testutil.NewTestStore(t), started: make(chan struct{}, 1)}
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()})
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(err)
+	done := make(chan error, 1)
+	go func() { done <- srv.StartOnListener(listener) }()
+	t.Cleanup(func() {
+		_ = srv.Shutdown(context.WithoutCancel(t.Context()))
+		<-done
+	})
+	require.NoError(srv.WaitStarted(t.Context()))
+	select {
+	case <-st.started:
+	case <-time.After(10 * time.Second):
+		require.FailNow("missing index entries were not filled at startup")
 	}
 }
 
@@ -3610,7 +3605,7 @@ func TestHandleCLIAttachmentReturnsContentAddressedBytes(t *testing.T) {
 
 // buildTestPack seals content into a single-blob pack under
 // attachmentsDir/packs/ and returns the resulting store index entry.
-func buildTestPack(t *testing.T, attachmentsDir string, content []byte) store.PackIndexEntry {
+func buildTestPack(t *testing.T, attachmentsDir string, content []byte) packcatalog.PackIndexEntry {
 	t.Helper()
 	require := require.New(t)
 	staging := t.TempDir()
@@ -3625,7 +3620,7 @@ func buildTestPack(t *testing.T, attachmentsDir string, content []byte) store.Pa
 	require.NoError(err, "Seal")
 	require.Len(sealed, 1, "sealed entries")
 
-	return store.PackIndexEntry{
+	return packcatalog.PackIndexEntry{
 		BlobHash:  sealed[0].ID.String(),
 		PackID:    packID,
 		Offset:    int64(sealed[0].Offset),
@@ -3662,12 +3657,12 @@ func TestCLIAttachmentServesPackedBlob(t *testing.T) {
 	must.NoError(err, "UpsertMessage")
 	must.NoError(st.UpsertAttachment(t.Context(), msgID, "packed.bin", "application/octet-stream",
 		entry.BlobHash[:2]+"/"+entry.BlobHash, entry.BlobHash, len(content)), "UpsertAttachment packed")
-	must.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	must.NoError(packcatalog.New(st).RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID:      entry.PackID,
 		EntryCount:  1,
 		StoredBytes: entry.StoredLen,
 		CreatedAt:   time.Now(),
-	}, []store.PackIndexEntry{entry}), "RecordPackedBlobs")
+	}, []packcatalog.PackIndexEntry{entry}), "RecordPackedBlobs")
 
 	bs, err := attachmentstore.New(packcatalog.New(st), attachmentsDir)
 	require.NoError(t, err)
@@ -7468,9 +7463,9 @@ type searchCollectionLookupStore struct {
 	fullLookups int
 }
 
-func (s *searchCollectionLookupStore) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
+func (s *searchCollectionLookupStore) GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error) {
 	s.fullLookups++
-	return s.mockStore.GetCollectionByName(name)
+	return s.mockStore.GetCollectionByNameContext(ctx, name)
 }
 
 func TestHandleSearch_VectorCollectionParamReachesFilter(t *testing.T) {
@@ -9332,7 +9327,7 @@ func TestHandleSourceStatusPaused(t *testing.T) {
 	assert.Zero(got.LatestSync.ErrorsCount)
 	require.NotNil(got.LastSuccessfulSync)
 	assert.Equal(complete, got.LastSuccessfulSync.ID)
-	operationServer := newOperationTestServer(st, newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
+	operationServer := newOperationTestServer(operationlog.New(st), newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
 	history := doGet(t.Context(), operationServer, "/api/v1/operations/runs?state=paused&limit=25")
 	require.Equalf(http.StatusOK, history.Code, "%s", history.Body.String())
 	var runs operationhistory.OperationRunsResponse
@@ -9704,7 +9699,7 @@ func TestCLICollectionMembers(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("imap", "members@example.test")
 	require.NoError(err)
-	_, err = st.CreateCollection("work", "", []int64{source.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "work", "", []int64{source.ID})
 	require.NoError(err)
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
 	for _, tc := range []struct {
@@ -9735,9 +9730,9 @@ func TestSemanticEmptyCollectionReadinessAndFilter(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("imap", "empty@example.test")
 	require.NoError(err)
-	_, err = st.CreateCollection("empty", "", []int64{source.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "empty", "", []int64{source.ID})
 	require.NoError(err)
-	require.NoError(st.RemoveSourcesFromCollection("empty", []int64{source.ID}))
+	require.NoError(st.RemoveSourcesFromCollectionContext(t.Context(), "empty", []int64{source.ID}))
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
 	rec := httptest.NewRecorder()
 	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=fixture&mode=hybrid&collection=empty", nil))

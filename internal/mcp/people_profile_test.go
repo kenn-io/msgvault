@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
@@ -65,8 +66,8 @@ func TestMCPGetPersonProfileReturnsOverviewAndExcludesSensitiveData(t *testing.T
 		},
 		Tracked: &tracked,
 		ContactState: &store.ContactState{
-			PersonID: 7, LastContactAt: &now, LastContactChannel: store.ChannelChat,
-			LastInboundAt: &lastInbound, InteractionCount: 42, InferredChannel: store.ChannelChat,
+			PersonID: 7, LastContactAt: &now, LastContactChannel: activityrecord.ChannelChat,
+			LastInboundAt: &lastInbound, InteractionCount: 42, InferredChannel: activityrecord.ChannelChat,
 			CadenceStatus: "ok", ComputedAt: now,
 		},
 		Attributes: []peoplebrowser.AttributeGroup{

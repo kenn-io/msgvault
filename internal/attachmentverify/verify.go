@@ -19,6 +19,8 @@ import (
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 const (
@@ -206,6 +208,7 @@ func Run(ctx context.Context, st *store.Store, blobs StreamStore, attachmentsDir
 		}
 	}
 	report.ReferencesSelected, report.DistinctContents = len(report.References), len(contents)
+	catalog := packcatalog.New(st)
 	for _, item := range contents {
 		if ctx.Err() != nil {
 			report.StopReason = "cancelled or timeout"
@@ -215,7 +218,7 @@ func Run(ctx context.Context, st *store.Store, blobs StreamStore, attachmentsDir
 			report.StopReason = "byte limit"
 			break
 		}
-		status, reason, packID, bytesRead, stopReason, opened := verifyContent(ctx, st, blobs, attachmentsDir, item, opts.MaxBytes-report.BytesRead)
+		status, reason, packID, bytesRead, stopReason, opened := verifyContent(ctx, catalog, blobs, attachmentsDir, item, opts.MaxBytes-report.BytesRead)
 		report.BytesRead += bytesRead
 		if opened {
 			report.ContentsOpened++
@@ -272,7 +275,7 @@ func Run(ctx context.Context, st *store.Store, blobs StreamStore, attachmentsDir
 // nonLocalLocator recognizes current importer placeholders and exclusion
 // markers. Other paths still need an expected hash to verify retained bytes.
 func nonLocalLocator(path string) bool {
-	if store.IsURLStoragePath(path) {
+	if ledger.IsURLStoragePath(path) {
 		return true
 	}
 	path = strings.ToLower(path)
@@ -305,7 +308,7 @@ func policySkip(reason string) bool {
 	}
 }
 
-func sameAuthority(a, b store.AttachmentBlobLocation) bool {
+func sameAuthority(a, b packcatalog.AttachmentBlobLocation) bool {
 	if a.Referenced != b.Referenced || (a.Pack == nil) != (b.Pack == nil) {
 		return false
 	}
@@ -315,8 +318,8 @@ func sameAuthority(a, b store.AttachmentBlobLocation) bool {
 // verifyContent consumes one distinct hash and rechecks its catalogue membership
 // and pack assignment. These checks detect observed authority changes; they do
 // not freeze occurrence metadata or rule out changes between observations.
-func verifyContent(ctx context.Context, st *store.Store, blobs StreamStore, attachmentsDir string, item *selectedContent, remaining int64) (status, reason, packID string, bytesRead int64, stopReason string, opened bool) {
-	before, err := st.ResolveAttachmentBlobContext(ctx, item.hash)
+func verifyContent(ctx context.Context, catalog *packcatalog.Catalog, blobs StreamStore, attachmentsDir string, item *selectedContent, remaining int64) (status, reason, packID string, bytesRead int64, stopReason string, opened bool) {
+	before, err := catalog.ResolveAttachmentBlobContext(ctx, item.hash)
 	if interrupted(ctx, err) {
 		return NotChecked, "cancelled or timeout before verification completed", "", 0, "cancelled or timeout", false
 	}
@@ -334,7 +337,7 @@ func verifyContent(ctx context.Context, st *store.Store, blobs StreamStore, atta
 		// Recheck authority before trying a legacy path. Never use loose fallback
 		// to hide a missing authoritative pack. The Kit reader handles migrations
 		// of canonical loose files and packs itself.
-		current, resolveErr := st.ResolveAttachmentBlobContext(ctx, item.hash)
+		current, resolveErr := catalog.ResolveAttachmentBlobContext(ctx, item.hash)
 		if interrupted(ctx, resolveErr) {
 			return NotChecked, "cancelled or timeout before verification completed", packID, 0, "cancelled or timeout", false
 		}
@@ -370,7 +373,7 @@ func verifyContent(ctx context.Context, st *store.Store, blobs StreamStore, atta
 	if ctx.Err() != nil {
 		return NotChecked, "cancelled or timeout before verification completed", packID, bytesRead, "cancelled or timeout", opened
 	}
-	after, resolveErr := st.ResolveAttachmentBlobContext(ctx, item.hash)
+	after, resolveErr := catalog.ResolveAttachmentBlobContext(ctx, item.hash)
 	if interrupted(ctx, resolveErr) {
 		return NotChecked, "cancelled or timeout before verification completed", packID, bytesRead, "cancelled or timeout", opened
 	}

@@ -198,6 +198,61 @@ func (s Set) parseRule(line string) (*rrule.ROption, error) {
 	return opt, nil
 }
 
+// ParseFallbackRuleSet builds a single-RRULE Set using ParseRule's broader
+// grammar (allowing parameters outside ParseSet's strict archive subset such
+// as DAILY WKST/BYHOUR or YEARLY BYSETPOS) so callers share the exact same
+// DST, civil-date, COUNT, and date-only UNTIL expansion semantics as ParseSet.
+func ParseFallbackRuleSet(dtstart time.Time, allDay bool, startDate string, zone *time.Location, line string) (Set, error) {
+	s := Set{DTStart: dtstart, AllDay: allDay, StartDate: startDate, Zone: zone}
+	start, err := s.start()
+	if err != nil {
+		return Set{}, unsupported("DTSTART", err)
+	}
+	if len(line) <= maxRuleBytes && (!strings.HasPrefix(line, "RRULE:") || strings.ContainsAny(line, "\r\n")) {
+		return Set{}, unsupported(line, errors.New("expected RRULE"))
+	}
+	loc := s.location()
+	parseLoc := loc
+	if s.AllDay {
+		parseLoc = time.UTC
+	}
+	opt, err := ParseRule(line, parseLoc)
+	if err != nil {
+		return Set{}, err
+	}
+	untilValue := ""
+	hasCount := false
+	for part := range strings.SplitSeq(strings.TrimPrefix(line, "RRULE:"), ";") {
+		key, value, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "UNTIL":
+			untilValue = value
+		case "COUNT":
+			hasCount = true
+		}
+	}
+	if hasCount && opt.Count <= 0 {
+		return Set{}, unsupported(line, errors.New("COUNT must be positive"))
+	}
+	if !s.AllDay && len(untilValue) == len(keyDateLayout) {
+		until, err := time.Parse(keyDateLayout, untilValue)
+		if err != nil {
+			return Set{}, unsupported(line, err)
+		}
+		next, _, err := CivilDateBoundary(until.AddDate(0, 0, 1).Format(dateLayout), loc)
+		if err != nil {
+			return Set{}, unsupported(line, err)
+		}
+		opt.Until = next.Add(-time.Second)
+	}
+	opt.Dtstart = start
+	s.rules = []rrule.ROption{*opt}
+	return s, nil
+}
+
 // UNTIL is checked only after rrule-go finds a matching date. Verify that
 // selector and interval combinations can reach a date before building an
 // iterator, so Next cannot scan to the library's maximum year without

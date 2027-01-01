@@ -31,7 +31,16 @@ func ResolveIMessageSource(ctx context.Context, s *store.Store) (*store.Source, 
 }
 
 // ImportIMessage preserves partial progress even when an import fails.
-func ImportIMessage(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64) (summary *imessage.ImportSummary, retErr error) {
+func ImportIMessage(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64) (summary *imessage.ImportSummary, err error) {
+	err = s.OwnImport(ctx, func(ctx context.Context) error {
+		var err error
+		summary, err = importIMessage(ctx, s, client, sourceID)
+		return err
+	})
+	return summary, err
+}
+
+func importIMessage(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64) (summary *imessage.ImportSummary, retErr error) {
 	syncID, err := s.StartSyncContext(ctx, sourceID, "imessage_import")
 	if err != nil {
 		return nil, fmt.Errorf("start sync: %w", err)

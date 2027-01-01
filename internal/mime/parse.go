@@ -899,6 +899,26 @@ func VisibleText(s string) string {
 	return DecodeEntities(s)
 }
 
+// visibleLinkAddressRe captures href values and angle-bracketed URLs or email addresses.
+var visibleLinkAddressRe = regexp.MustCompile(`(?i)\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|<((?:https?|mailto|tel):[^<>\s]*|[^<>\s@]+@[^<>\s@]+)>`)
+
+// VisibleTextWithLinks renders fields that may contain HTML or plain text and
+// appends any link addresses that stripping markup dropped, keeping prose
+// phrases intact for search.
+func VisibleTextWithLinks(s string) string {
+	text := VisibleText(s)
+	for _, m := range visibleLinkAddressRe.FindAllStringSubmatch(s, -1) {
+		address := html.UnescapeString(strings.TrimSpace(m[1] + m[2] + m[3] + m[4]))
+		if address != "" && !strings.Contains(text, address) {
+			if text != "" {
+				text += "\n"
+			}
+			text += address
+		}
+	}
+	return text
+}
+
 // StripHTML removes HTML tags, decodes entities, and normalizes whitespace.
 // Block elements are converted to line breaks for readable plain text output.
 //

@@ -194,3 +194,93 @@ func TestNoteTitleKeepsADateWithNoTime(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"calendar_event":{"scheduled_start_time":"2026-12-23"}}`), &note))
 	assert.Equal(t, "Meeting on 2026-12-23", noteTitle(&note, time.FixedZone("EST", -5*3600)))
 }
+
+func TestGetNote_PagesLargeTranscript(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.RequestURI() {
+		case "/v1/notes/not_large?include=transcript":
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = fmt.Fprint(w, `{"error":{"code":"TRANSCRIPT_TOO_LARGE","message":"Use /transcript"}}`)
+		case "/v1/notes/not_large":
+			_, _ = fmt.Fprint(w, `{"id":"not_large","title":"Long Review","owner":{"name":"Alice","email":"alice@example.com"},"created_at":"2026-06-01T15:00:00Z","updated_at":"2026-06-01T16:00:00Z","summary_markdown":"Key takeaways","transcript":null}`)
+		case "/v1/notes/not_large/transcript":
+			_, _ = fmt.Fprint(w, `{"transcript":[{"speaker":{"source":"microphone","attribution":"me"},"text":"Part one.","start_time":"2026-06-01T15:00:00Z","end_time":"2026-06-01T15:00:05Z"}],"hasMore":true,"cursor":"p2"}`)
+		case "/v1/notes/not_large/transcript?cursor=p2":
+			_, _ = fmt.Fprint(w, `{"transcript":[{"speaker":{"source":"microphone","attribution":"them"},"text":"Part two.","start_time":"2026-06-01T15:01:00Z","end_time":"2026-06-01T15:01:05Z"}],"hasMore":false,"cursor":null}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.RequestURI())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	note, err := NewClient(srv.URL, "grn_testkey").GetNote(t.Context(), "not_large")
+	require.NoError(err)
+	assert.Equal([]string{
+		"/v1/notes/not_large?include=transcript",
+		"/v1/notes/not_large",
+		"/v1/notes/not_large/transcript",
+		"/v1/notes/not_large/transcript?cursor=p2",
+	}, paths)
+	assert.Equal("Long Review", note.Title)
+	require.Len(note.Transcript, 2)
+	assert.Equal("Part one.", note.Transcript[0].Text)
+	assert.Equal("me", note.Transcript[0].Speaker.Attribution)
+	assert.Equal("Part two.", note.Transcript[1].Text)
+	assert.Equal("them", note.Transcript[1].Speaker.Attribution)
+
+	var rawDecoded struct {
+		Title      string              `json:"title"`
+		Transcript []TranscriptSegment `json:"transcript"`
+	}
+	require.NoError(json.Unmarshal(note.Raw, &rawDecoded))
+	assert.Equal("Long Review", rawDecoded.Title)
+	require.Len(rawDecoded.Transcript, 2)
+	assert.Equal("Part two.", rawDecoded.Transcript[1].Text)
+}
+
+func TestGetNote_RejectsMalformedTranscriptPage(t *testing.T) {
+	tests := []struct {
+		name    string
+		page2   string
+		wantErr string
+	}{
+		{name: "empty object", page2: `{}`, wantErr: "missing transcript array"},
+		{name: "null transcript", page2: `{"transcript":null,"hasMore":false}`, wantErr: "missing transcript array"},
+		{name: "missing hasMore", page2: `{"transcript":[]}`, wantErr: "missing hasMore flag"},
+		{name: "null segment", page2: `{"transcript":[null],"hasMore":false}`, wantErr: "expected object, got null"},
+		{name: "empty segment object", page2: `{"transcript":[{}],"hasMore":false}`, wantErr: "missing text string"},
+		{name: "null segment text", page2: `{"transcript":[{"text":null}],"hasMore":false}`, wantErr: "missing text string"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.RequestURI() {
+				case "/v1/notes/not_bad?include=transcript":
+					w.WriteHeader(http.StatusRequestEntityTooLarge)
+					_, _ = fmt.Fprint(w, `{"error":{"code":"TRANSCRIPT_TOO_LARGE"}}`)
+				case "/v1/notes/not_bad":
+					_, _ = fmt.Fprint(w, `{"id":"not_bad","title":"Long Review","owner":{"email":"alice@example.com"},"created_at":"2026-06-01T15:00:00Z","updated_at":"2026-06-01T16:00:00Z","transcript":null}`)
+				case "/v1/notes/not_bad/transcript":
+					_, _ = fmt.Fprint(w, `{"transcript":[{"speaker":{"source":"microphone","attribution":"me"},"text":"Part one."}],"hasMore":true,"cursor":"p2"}`)
+				case "/v1/notes/not_bad/transcript?cursor=p2":
+					_, _ = fmt.Fprint(w, tt.page2)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			_, err := NewClient(srv.URL, "grn_testkey").GetNote(t.Context(), "not_bad")
+			require.ErrorContains(err, tt.wantErr)
+		})
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
 )
 
@@ -50,6 +51,7 @@ type invocationOptions struct {
 }
 
 type invocation struct {
+	archive   *store.Store // Borrowed from the daemon for this request.
 	app       *lifecycle.App
 	command   *cobra.Command
 	rawArgs   []string

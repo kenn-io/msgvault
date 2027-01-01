@@ -4,6 +4,7 @@ import './pdf-viewer.css';
 import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PreviewLoadError } from './preview-bytes';
 
+// renovate: datasource=npm depName=pdfjs-dist
 export const PDFJS_PINNED_VERSION = '5.4.296';
 export const MAX_PDF_BYTES = 25 * 1024 * 1024;
 export const MAX_PDF_PAGES = 40;

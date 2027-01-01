@@ -11,22 +11,23 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 var (
-	ErrPersonNotFound                     = errors.New("person not found")
-	ErrPersonRevisionConflict             = errors.New("person revision conflict")
-	ErrPersonBindingConflict              = errors.New("participant clusters belong to different persons")
-	ErrIdentifierAddressConflict          = errors.New("identifier address belongs to another participant")
-	ErrPersonReferenced                   = errors.New("person is referenced by another profile")
-	ErrPersonCardDAVPublished             = errors.New("person has CardDAV publication state")
-	ErrPersonMergeActive                  = errors.New("person has active merge lineage")
-	ErrPersonUIDAmbiguous                 = errors.New("person UID resolves to multiple people")
-	ErrPersonEnrichmentDispatchInProgress = errors.New("person enrichment provider dispatch is in progress")
-	ErrInvalidDirectoryQuery              = errors.New("invalid directory query")
-	ErrInvalidDirectoryCursor             = errors.New("invalid directory cursor")
-	ErrDirectoryProjectionStale           = errors.New("directory projection is stale")
+	ErrPersonNotFound            = errors.New("person not found")
+	ErrPersonRevisionConflict    = errors.New("person revision conflict")
+	ErrPersonBindingConflict     = errors.New("participant clusters belong to different persons")
+	ErrIdentifierAddressConflict = errors.New("identifier address belongs to another participant")
+	ErrPersonReferenced          = errors.New("person is referenced by another profile")
+	ErrPersonCardDAVPublished    = errors.New("person has CardDAV publication state")
+	ErrPersonMergeActive         = errors.New("person has active merge lineage")
+	ErrPersonUIDAmbiguous        = errors.New("person UID resolves to multiple people")
+	ErrInvalidDirectoryQuery     = errors.New("invalid directory query")
+	ErrInvalidDirectoryCursor    = errors.New("invalid directory cursor")
+	ErrDirectoryProjectionStale  = errors.New("directory projection is stale")
 )
 
 // PersonBindingConflictError reports the curated people that would be
@@ -278,7 +279,7 @@ func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx,
 		bindingsChanged = bindingsChanged || changed > 0
 	}
 	if bindingsChanged {
-		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
+		if err := activityrecord.MarkContactsDirty(ctx, s.coreTx(tx), personID); err != nil {
 			return false, err
 		}
 	}
@@ -296,9 +297,9 @@ type DeletePersonEnrichmentInput struct {
 	PersonID           int64
 	ExpectedRevision   int64
 	Actor              string
-	Reason             PersonEnrichmentSuppressionReason
+	Reason             ledger.SuppressionReason
 	ConfiguredKeyID    string
-	CurrentIdentifiers []PersonEnrichmentSuppressionInput
+	CurrentIdentifiers []ledger.SuppressionInput
 }
 
 // DeletePersonContext permanently deletes a person and its participant
@@ -311,7 +312,7 @@ type DeletePersonEnrichmentInput struct {
 func (s *Store) DeletePersonContext(ctx context.Context, id, expectedRevision int64) error {
 	return s.DeletePersonWithEnrichmentSuppressionsContext(ctx, DeletePersonEnrichmentInput{
 		PersonID: id, ExpectedRevision: expectedRevision, Actor: "system",
-		Reason: PersonEnrichmentSuppressionDeletion,
+		Reason: ledger.SuppressionDeletion,
 	})
 }
 
@@ -332,21 +333,21 @@ func (s *Store) DeletePersonWithEnrichmentSuppressionsContext(
 		return errors.New("person enrichment deletion actor is required")
 	}
 	switch input.Reason {
-	case PersonEnrichmentSuppressionDeletion, PersonEnrichmentSuppressionOptOut,
-		PersonEnrichmentSuppressionDataSubjectRequest:
+	case ledger.SuppressionDeletion, ledger.SuppressionOptOut,
+		ledger.SuppressionDataSubjectRequest:
 	default:
 		return fmt.Errorf("invalid person enrichment deletion reason %q", input.Reason)
 	}
 	if input.ConfiguredKeyID != "" && !dbcore.ValidLowerSHA256(input.ConfiguredKeyID) {
 		return personenrichment.ErrSuppressionKeyMismatch
 	}
-	validated := make([]PersonEnrichmentSuppressionInput, len(input.CurrentIdentifiers))
+	validated := make([]ledger.SuppressionInput, len(input.CurrentIdentifiers))
 	for i := range input.CurrentIdentifiers {
 		candidate := input.CurrentIdentifiers[i]
 		candidate.Reason = input.Reason
 		candidate.Actor = input.Actor
 		var err error
-		validated[i], err = validatePersonEnrichmentSuppressionInput(candidate)
+		validated[i], err = ledger.ValidateSuppressionInput(candidate)
 		if err != nil {
 			return fmt.Errorf("validate current person enrichment identifier %d: %w", i, err)
 		}
@@ -367,7 +368,7 @@ func (s *Store) DeletePersonWithEnrichmentSuppressionsContext(
 func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichmentInput) error {
 	id, expectedRevision := input.PersonID, input.ExpectedRevision
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := s.lockPersonEnrichmentAuthorityMutationTx(ctx, tx); err != nil {
+		if err := ledger.LockAuthority(ctx, s.coreTx(tx)); err != nil {
 			return err
 		}
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
@@ -386,7 +387,7 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 		if revision != expectedRevision {
 			return ErrPersonRevisionConflict
 		}
-		if err := s.forceInvalidatePersonEnrichmentTx(ctx, tx, id); err != nil {
+		if err := ledger.ForceInvalidate(ctx, s.coreTx(tx), s.personEnrichmentTime, id); err != nil {
 			return err
 		}
 		var hasCardDAVPublication bool
@@ -399,12 +400,11 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 			return fmt.Errorf("delete person %d: %w", id, ErrPersonCardDAVPublished)
 		}
 		if input.ConfiguredKeyID != "" {
-			if err := s.validatePersonEnrichmentSuppressionKeyStateTx(
-				ctx, tx, input.ConfiguredKeyID); err != nil {
+			if err := ledger.ValidateSuppressionKeyState(ctx, s.coreTx(tx), input.ConfiguredKeyID); err != nil {
 				return err
 			}
 		}
-		suppressions := append([]PersonEnrichmentSuppressionInput(nil), input.CurrentIdentifiers...)
+		suppressions := append([]ledger.SuppressionInput(nil), input.CurrentIdentifiers...)
 		rows, err := tx.QueryContext(ctx, `
 		SELECT i.provider_namespace, i.identifier_class,
 		       i.normalization_version, i.key_id, i.digest
@@ -418,13 +418,13 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 			return fmt.Errorf("list recorded person enrichment identifiers before delete: %w", err)
 		}
 		for rows.Next() {
-			item := PersonEnrichmentSuppressionInput{Reason: input.Reason, Actor: input.Actor}
+			item := ledger.SuppressionInput{Reason: input.Reason, Actor: input.Actor}
 			if err := rows.Scan(&item.ProviderNamespace, &item.IdentifierClass,
 				&item.NormalizationVersion, &item.KeyID, &item.Digest); err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("read recorded person enrichment identifier before delete: %w", err)
 			}
-			validated, err := validatePersonEnrichmentSuppressionInput(item)
+			validated, err := ledger.ValidateSuppressionInput(item)
 			if err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("validate recorded person enrichment identifier before delete: %w", err)
@@ -441,7 +441,7 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("iterate recorded person enrichment identifiers before delete: %w", err)
 		}
-		if err := s.insertPersonEnrichmentSuppressionsTx(ctx, tx, suppressions); err != nil {
+		if err := ledger.InsertSuppressions(ctx, s.coreTx(tx), suppressions); err != nil {
 			return err
 		}
 		var references int
@@ -1072,7 +1072,7 @@ func (s *Store) mergePersonBindingsTx(
 		return false, err
 	}
 	if removed > 0 {
-		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
+		if err := activityrecord.MarkContactsDirty(ctx, s.coreTx(tx), personID); err != nil {
 			return false, err
 		}
 	}

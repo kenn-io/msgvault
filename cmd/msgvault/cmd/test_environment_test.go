@@ -51,12 +51,16 @@ func TestMain(m *testing.M) {
 	if os.Getenv("GO_HELPER_MODE") == "mail-checkpoint" {
 		TestHelperProcess(nil)
 	}
-	if os.Getenv("MSGVAULT_TEST_PLANNER_DB") != "" {
-		runPlannerRefreshChild()
-	}
 	// Commands open throwaway databases with production durability.
 	sqliteutil.SkipDiskSyncForTests()
 	duckdbutil.SkipExtensionSignaturesForTest()
+	// The locked repair test re-execs this test binary through the real launcher.
+	if isDaemonBuildCacheChild() && os.Args[len(os.Args)-1] == "--locked" {
+		if err := ExecuteContext(context.Background()); err != nil {
+			os.Exit(ExitCode(err))
+		}
+		os.Exit(0)
+	}
 	// Port zero cannot reach Beeper Desktop. Explicit fixture URLs still win.
 	newBeeperClient = func(url string, token desktop.TokenFunc, qps float64) *desktop.Client {
 		return desktop.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)

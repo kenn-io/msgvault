@@ -49,4 +49,5 @@ type wireEvents struct {
 	NextPageToken string           `json:"nextPageToken"`
 	NextSyncToken string           `json:"nextSyncToken"`
 	TimeZone      string           `json:"timeZone"`
+	AccessRole    string           `json:"accessRole"`
 }
