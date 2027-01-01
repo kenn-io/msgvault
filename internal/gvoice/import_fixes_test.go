@@ -238,6 +238,96 @@ func TestImportSimultaneousPhotoOnlyMMSDoNotOverwrite(t *testing.T) {
 	assert.Equal(2, attCount, "both MMS photos must be stored")
 }
 
+func TestImportPlainTextAndMMSWithSameSenderTimeBodyDoNotCollapse(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	photo := []byte("\x89PNG\r\n\x1a\nplain-and-mms")
+	chatHTML := []byte(`<html><body><div class="hChatLog hfeed">
+		<div class="message"><abbr class="dt" title="2026-01-02T10:00:00Z">Jan 2</abbr>:
+		<cite class="sender vcard"><a class="tel" href="tel:+15550101111"><span class="fn">Alex</span></a></cite>:
+		<q>See attached</q></div>
+		<div class="message"><abbr class="dt" title="2026-01-02T10:00:00Z">Jan 2</abbr>:
+		<cite class="sender vcard"><a class="tel" href="tel:+15550101111"><span class="fn">Alex</span></a></cite>:
+		<q>See attached</q><div><img src="same-ts.png" alt="photo"/></div></div>
+		</div></body></html>`)
+	voice := makeGVoiceExport(t, map[string][]byte{
+		"Alex - Text - 2026-01-02T10_00_00Z.html": chatHTML,
+		"same-ts.png": photo,
+	})
+
+	st := testutil.NewTestStore(t)
+	attDir := t.TempDir()
+	src, err := st.GetOrCreateSource("google_voice", testOwnerGV)
+	require.NoError(err)
+
+	c1, err := NewClient(voice, WithAttachmentsDir(attDir))
+	require.NoError(err)
+	sum, err := c1.Import(t.Context(), st, src.ID)
+	require.NoError(err)
+	assert.Equal(2, sum.MessagesImported)
+
+	var msgCount, attCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&msgCount))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments WHERE attachment_state = 'stored'`).Scan(&attCount))
+	assert.Equal(2, msgCount, "plain text and MMS sharing sender/time/body must stay distinct on first import")
+	assert.Equal(1, attCount)
+
+	// Re-importing the same export must remain idempotent and keep both rows.
+	c2, err := NewClient(voice, WithAttachmentsDir(attDir))
+	require.NoError(err)
+	_, err = c2.Import(t.Context(), st, src.ID)
+	require.NoError(err)
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&msgCount))
+	assert.Equal(2, msgCount)
+}
+
+func TestImportHyphenatedContactNamePreservedInNameOnlyAndTruncatedFiles(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	alexHomeReply := []byte(`<html><body><div class="hChatLog hfeed">
+		<div class="message"><abbr class="dt" title="2026-01-02T09:00:00Z">Jan 2</abbr>:
+		<cite class="sender vcard"><a class="tel" href="tel:+15550107001"><span class="fn">Alex</span></a></cite>:
+		<q>Home reply</q></div></div></body></html>`)
+	alexWorkReply := []byte(`<html><body><div class="hChatLog hfeed">
+		<div class="message"><abbr class="dt" title="2026-01-02T09:05:00Z">Jan 2</abbr>:
+		<cite class="sender vcard"><a class="tel" href="tel:+15550107002"><span class="fn">Alex - Work</span></a></cite>:
+		<q>Work reply</q></div></div></body></html>`)
+	outgoingToWork := []byte(`<html><body><div class="hChatLog hfeed">
+		<div class="message"><abbr class="dt" title="2026-01-02T10:00:00Z">Jan 2</abbr>:
+		<cite class="sender vcard"><a class="tel" href="tel:` + testOwnerGV + `"><span class="fn">Me</span></a></cite>:
+		<q>Work ping</q></div></div></body></html>`)
+
+	voice := makeGVoiceExport(t, map[string][]byte{
+		"Alex - Text - 2026-01-02T09_00_00Z.html":        alexHomeReply,
+		"Alex - Work - Text - 2026-01-02T09_05_00Z.html": alexWorkReply,
+		"Alex - Work - 2026-01-02T10_00_00Z.html":        outgoingToWork,
+	})
+
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("google_voice", testOwnerGV)
+	require.NoError(err)
+	c, err := NewClient(voice)
+	require.NoError(err)
+	_, err = c.Import(t.Context(), st, src.ID)
+	require.NoError(err)
+
+	var pingConv, workConv, homeConv int64
+	var toPhone string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT conversation_id FROM messages WHERE snippet = ?`), "Work ping").Scan(&pingConv))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT conversation_id FROM messages WHERE snippet = ?`), "Work reply").Scan(&workConv))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT conversation_id FROM messages WHERE snippet = ?`), "Home reply").Scan(&homeConv))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT p.phone_number FROM message_recipients mr
+		JOIN participants p ON p.id = mr.participant_id
+		JOIN messages m ON m.id = mr.message_id
+		WHERE m.snippet = ? AND mr.recipient_type = 'to'`), "Work ping").Scan(&toPhone))
+	assert.Equal(workConv, pingConv, `"Alex - Work" must join Alex - Work's thread, not Alex's`)
+	assert.NotEqual(homeConv, pingConv)
+	assert.Equal("+15550107002", toPhone)
+}
+
 func TestImportFirstReplyDoesNotDuplicateOutgoingMMS(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -436,12 +526,12 @@ func TestImportOutgoingOnlyChatsLocalizedOwnerAndPeerResolution(t *testing.T) {
 		t.Helper()
 		var msgID, convID int64
 		var isFromMe bool
-		require.NoError(st.DB().QueryRowContext(t.Context(), `
-			SELECT id, conversation_id, is_from_me FROM messages WHERE snippet = ?`, snippet).Scan(&msgID, &convID, &isFromMe))
-		rows, err := st.DB().QueryContext(t.Context(), `
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT id, conversation_id, is_from_me FROM messages WHERE snippet = ?`), snippet).Scan(&msgID, &convID, &isFromMe))
+		rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`
 			SELECT p.phone_number FROM message_recipients mr
 			JOIN participants p ON p.id = mr.participant_id
-			WHERE mr.message_id = ? AND mr.recipient_type = 'to'`, msgID)
+			WHERE mr.message_id = ? AND mr.recipient_type = 'to'`), msgID)
 		require.NoError(err)
 		defer func() { _ = rows.Close() }()
 		var tos []string
@@ -576,7 +666,7 @@ func TestImportRecordedCallAndCallTypeClassification(t *testing.T) {
 	var recType, recBody, recMeta string
 	var recFromMe, recHasAtt bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), `
-		SELECT m.id, m.message_type, m.is_from_me, m.has_attachments, COALESCE(mb.body_text, ''), COALESCE(m.metadata, '')
+		SELECT m.id, m.message_type, m.is_from_me, m.has_attachments, COALESCE(mb.body_text, ''), COALESCE(CAST(m.metadata AS TEXT), '')
 		FROM messages m
 		JOIN message_bodies mb ON mb.message_id = m.id
 		WHERE mb.body_text LIKE 'Recorded call%'`).Scan(&recID, &recType, &recFromMe, &recHasAtt, &recBody, &recMeta))
@@ -587,8 +677,8 @@ func TestImportRecordedCallAndCallTypeClassification(t *testing.T) {
 	assert.JSONEq(`{"call_connected_seconds":12}`, recMeta)
 
 	var storagePath, state string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `
-		SELECT storage_path, attachment_state FROM attachments WHERE message_id = ?`, recID).Scan(&storagePath, &state))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT storage_path, attachment_state FROM attachments WHERE message_id = ?`), recID).Scan(&storagePath, &state))
 	assert.Equal(string(attachmentpolicy.StateStored), state)
 	storedMP3, err := os.ReadFile(filepath.Join(attDir, filepath.FromSlash(storagePath)))
 	require.NoError(err)
@@ -598,7 +688,7 @@ func TestImportRecordedCallAndCallTypeClassification(t *testing.T) {
 	var placedBody, placedMeta string
 	var placedFromMe bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), `
-		SELECT m.is_from_me, COALESCE(mb.body_text, ''), COALESCE(m.metadata, '')
+		SELECT m.is_from_me, COALESCE(mb.body_text, ''), COALESCE(CAST(m.metadata AS TEXT), '')
 		FROM messages m
 		JOIN message_bodies mb ON mb.message_id = m.id
 		WHERE mb.body_text LIKE '%Clinic%'`).Scan(&placedFromMe, &placedBody, &placedMeta))
@@ -620,9 +710,9 @@ func TestImportRecordedCallAndCallTypeClassification(t *testing.T) {
 	assert.False(vmFromMe)
 	assert.Equal("Voicemail from Replaced Phone (15s)", vmBody)
 	var vmLabels []string
-	lrows, err := st.DB().QueryContext(t.Context(), `
+	lrows, err := st.DB().QueryContext(t.Context(), st.Rebind(`
 		SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id
-		WHERE ml.message_id = ? ORDER BY l.name`, vmID)
+		WHERE ml.message_id = ? ORDER BY l.name`), vmID)
 	require.NoError(err)
 	defer func() { _ = lrows.Close() }()
 	for lrows.Next() {
@@ -647,8 +737,8 @@ func TestImportRecordedCallAndCallTypeClassification(t *testing.T) {
 	assert.True(truncHasAtt)
 	assert.Equal("Voicemail from Oficina (20s)", truncBody)
 	var vmStorage, vmState string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `
-		SELECT storage_path, attachment_state FROM attachments WHERE message_id = ?`, truncID).Scan(&vmStorage, &vmState))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT storage_path, attachment_state FROM attachments WHERE message_id = ?`), truncID).Scan(&vmStorage, &vmState))
 	assert.Equal(string(attachmentpolicy.StateStored), vmState)
 	storedVM, err := os.ReadFile(filepath.Join(attDir, filepath.FromSlash(vmStorage)))
 	require.NoError(err)

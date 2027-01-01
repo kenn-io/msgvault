@@ -386,7 +386,7 @@ func (c *Client) importTextEntry(
 
 	hasAttachments := len(msg.Attachments) > 0
 
-	if err := c.archived.rekeyEarlierText(ctx, s, sourceID, entry.ID, msg); err != nil {
+	if err := c.archived.rekeyEarlierText(ctx, s, sourceID, entry.ID, msg, maxMessageID); err != nil {
 		return 0, err
 	}
 
@@ -556,6 +556,7 @@ func (pages archivedPages) rekeyEarlierText(
 	sourceID int64,
 	id string,
 	msg textMessage,
+	maxMessageID int64,
 ) error {
 	ids := []string{id}
 	sender := msg.SenderPhone
@@ -584,16 +585,21 @@ func (pages archivedPages) rekeyEarlierText(
 	}
 	for _, legacyID := range ids[1:] {
 		earlier, ok := stored[legacyID]
-		if !ok {
+		if !ok || earlier.ID > maxMessageID {
 			continue
 		}
-		if hasAttachments && len(earlier.Raw) != 0 {
-			matched, err := archivedRawMatchesMMS(earlier.Raw, msg)
-			if err != nil {
-				return fmt.Errorf("parse earlier MMS import: %w", err)
-			}
-			if !matched {
+		if hasAttachments {
+			if !earlier.HasAttachments {
 				continue
+			}
+			if len(earlier.Raw) != 0 {
+				matched, err := archivedRawMatchesMMS(earlier.Raw, msg)
+				if err != nil {
+					return fmt.Errorf("parse earlier MMS import: %w", err)
+				}
+				if !matched {
+					continue
+				}
 			}
 		}
 		if isShortCode && len(earlier.Raw) != 0 {
@@ -1435,7 +1441,7 @@ func (c *Client) buildIndex() error {
 				skippedFiles = append(skippedFiles, fileName)
 				continue
 			}
-			if contentHint != "" || err != nil {
+			if err != nil || contactHint == "" || contentType == fileTypeGroup {
 				contactHint = contentHint
 			}
 			ft = contentType

@@ -164,8 +164,8 @@ func classifyHTMLContent(filename string, r io.Reader) (name string, ft fileType
 	stemName, stemType, hasExplicitStem := explicitTypeFromStem(stem)
 	if hasExplicitStem {
 		name = stemName
-	} else if before, _, ok := strings.Cut(stem, " - "); ok {
-		candidate := strings.TrimSpace(before)
+	} else if idx := strings.LastIndex(stem, " - "); idx > 0 {
+		candidate := strings.TrimSpace(stem[:idx])
 		if !strings.EqualFold(candidate, "Group Conversation") {
 			name = candidate
 		}
