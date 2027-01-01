@@ -107,6 +107,7 @@ func TestParseLegacyAllSMSRoot(t *testing.T) {
 			seenSMS++
 		case RecordMMS:
 			seenMMS++
+		case RecordCall:
 		}
 		return nil
 	}))
