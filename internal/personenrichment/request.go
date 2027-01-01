@@ -509,7 +509,7 @@ func trimTrailingClockHour(s string, start, end int) int {
 	}
 	if hourStart > start {
 		prev, _ := utf8.DecodeLastRuneInString(s[start:hourStart])
-		if !unicode.IsSpace(prev) && !isPhoneDashRune(prev) {
+		if !unicode.IsSpace(prev) && !isPhoneDashRune(prev) && prev != '(' {
 			return end
 		}
 	}
