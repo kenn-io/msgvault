@@ -47,6 +47,9 @@ type fakeGraph struct {
 	omitReadInDelta bool
 
 	draft          bool
+	draftByID      map[string]bool
+	rawByID        map[string]string
+	beforeDelta    func(folder string)
 	invite         bool
 	withAttachment map[string]bool      // message IDs whose MIME carries a file
 	shifted        map[string]bool      // message IDs whose file moves to another part
@@ -152,7 +155,11 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.writeJSON(w, map[string]any{"value": out})
 	case strings.HasPrefix(p, "/me/mailFolders/") && strings.HasSuffix(p, "/messages/delta"):
-		f.delta(w, strings.Split(p, "/")[3], q)
+		folder := strings.Split(p, "/")[3]
+		if f.beforeDelta != nil {
+			f.beforeDelta(folder)
+		}
+		f.delta(w, folder, q)
 	case strings.HasPrefix(p, "/me/mailFolders/"):
 		id := strings.TrimPrefix(p, "/me/mailFolders/")
 		if slices.Contains(f.folders, id) {
@@ -185,6 +192,9 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body := raw(id, f.version[id])
+		if custom, ok := f.rawByID[id]; ok {
+			body = custom
+		}
 		if f.invite {
 			body = "From: a@example.com\r\nSubject: Tour\r\nMIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST\r\nContent-Disposition: attachment; filename=visit.ics\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:visit@example.org\r\nORGANIZER:mailto:a@example.com\r\nDTSTAMP:20270101T120000Z\r\nDTSTART:20270102T120000Z\r\nSUMMARY:Tour\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 		}
@@ -214,7 +224,7 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":{"code":"ErrorItemNotFound"}}`, http.StatusNotFound)
 			return
 		}
-		item := map[string]any{"isDraft": f.draft, "parentFolderId": folder, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		item := map[string]any{"isDraft": f.isDraft(id), "parentFolderId": folder, "receivedDateTime": "2024-01-01T10:00:00Z"}
 		if f.categories != nil {
 			assert.Contains(f.t, strings.Split(q.Get("$select"), ","), "categories")
 		}
@@ -261,6 +271,13 @@ func (f *fakeGraph) write(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusBadRequest)
 	}
+}
+
+func (f *fakeGraph) isDraft(id string) bool {
+	if v, ok := f.draftByID[id]; ok {
+		return v
+	}
+	return f.draft
 }
 
 // delta answers a walk (no token) or a round (token = log position).
@@ -323,7 +340,7 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 			}
 			seen[id] = true
 			if f.folder[id] == folder {
-				item := map[string]any{"isDraft": f.draft, "id": id}
+				item := map[string]any{"isDraft": f.isDraft(id), "id": id}
 				if categories, ok := f.categories[id]; ok {
 					item["categories"] = categories
 				}
@@ -362,7 +379,7 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 	end := min(skip+f.pageSize, len(ids))
 	var out []map[string]any
 	for _, id := range ids[skip:end] {
-		item := map[string]any{"isDraft": f.draft, "id": id, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		item := map[string]any{"isDraft": f.isDraft(id), "id": id, "receivedDateTime": "2024-01-01T10:00:00Z"}
 		if categories, ok := f.categories[id]; ok {
 			item["categories"] = categories
 		}
@@ -1032,8 +1049,8 @@ func TestImportRemovedFolderIsRetired(t *testing.T) {
 }
 
 // A folder deleted and created again under the same name has a new ID. The
-// new folder takes over the old label by name, so the old ID is not retired.
-// The walk of the new folder still reconciles the old folder's messages.
+// removed folder keeps its provider ID so folder retirement reconciles its
+// archived messages, while the new folder gets its own label for the name.
 func TestImportRecreatedFolderReconcilesOldMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1688,4 +1705,166 @@ func TestImportMoveOnFirstDelta(t *testing.T) {
 			assert.Equal(t, map[string]string{"pickup": "Archive"}, state(t, st))
 		})
 	}
+}
+
+// Sending a draft during the first sync (after Drafts is walked, before Sent
+// Items is walked) refreshes the archived message with the final subject, body,
+// recipients, attachments, and delivered RFC Message-ID.
+func TestImportDraftSentDuringFirstSyncRefreshesContentAndMessageID(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"drafts", "sentitems"}
+	f.draftByID = map[string]bool{"m1": true}
+	f.rawByID = map[string]string{
+		"m1": "From: me@example.com\r\nTo: early@example.org\r\nSubject: Draft title\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"unfinished draft text\r\n",
+	}
+	f.put("m1", "drafts")
+	sent := false
+	f.beforeDelta = func(folder string) {
+		if folder == "sentitems" && !sent {
+			sent = true
+			// User finishes and sends the draft while the first sync is still running.
+			f.folder["m1"] = "sentitems"
+			f.log = append(f.log, change{"m1", "drafts"})
+			f.draftByID["m1"] = false
+			f.rawByID["m1"] = "From: me@example.com\r\nTo: final@example.org\r\nSubject: Final title\r\n" +
+				"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+				"final pickup directions\r\n"
+		}
+	}
+
+	_, err := f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{"m1": "Sentitems"}, state(t, st))
+
+	var id int64
+	var rfcID, subject, body string
+	var isSent bool
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT m.id, COALESCE(m.rfc822_message_id, ''), COALESCE(m.subject, ''), COALESCE(b.body_text, ''), m.is_sent
+		FROM messages m
+		LEFT JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`), "m1").Scan(&id, &rfcID, &subject, &body, &isSent))
+	assert.True(isSent)
+	assert.Equal("Final title", subject)
+	assert.Contains(body, "final pickup directions")
+	assert.NotContains(body, "unfinished draft text")
+	assert.Equal("delivery@example.org", rfcID)
+
+	detail, err := st.GetMessage(id)
+	require.NoError(err)
+	assert.Equal([]string{"final@example.org"}, detail.To)
+	rfcMap, err := st.RFC822MessageIDsContext(t.Context(), []int64{id})
+	require.NoError(err)
+	assert.Equal("delivery@example.org", rfcMap[id])
+}
+
+// Sending an archived draft updates its stored RFC Message-ID on incremental
+// sync while keeping its internal message ID intact.
+func TestImportSentDraftUpdatesRFCMessageIDOnIncrementalSync(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"drafts", "sentitems"}
+	f.draftByID = map[string]bool{"m1": true}
+	f.rawByID = map[string]string{
+		"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"draft body\r\n",
+	}
+	f.put("m1", "drafts")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	var draftID int64
+	var beforeRFC string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT id, COALESCE(rfc822_message_id, '') FROM messages WHERE source_message_id = ?`), "m1").Scan(&draftID, &beforeRFC))
+	require.Equal("note@example.org", beforeRFC)
+
+	f.mu.Lock()
+	f.draftByID["m1"] = false
+	f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+		"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+		"updated pickup directions\r\n"
+	f.mu.Unlock()
+	f.put("m1", "sentitems")
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	var afterID int64
+	var afterRFC string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT id, COALESCE(rfc822_message_id, '') FROM messages WHERE source_message_id = ?`), "m1").Scan(&afterID, &afterRFC))
+	assert.Equal(draftID, afterID, "sending a draft keeps its internal archive ID")
+	assert.Equal("delivery@example.org", afterRFC)
+
+	detail, err := st.GetMessage(afterID)
+	require.NoError(err)
+	assert.Contains(detail.BodyText, "updated pickup directions")
+	rfcMap, err := st.RFC822MessageIDsContext(t.Context(), []int64{afterID})
+	require.NoError(err)
+	assert.Equal("delivery@example.org", rfcMap[afterID])
+
+	var lookedUp int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT id FROM messages WHERE rfc822_message_id = ?`), "delivery@example.org").Scan(&lookedUp))
+	assert.Equal(draftID, lookedUp)
+	var oldCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COUNT(*) FROM messages WHERE rfc822_message_id = ?`), "note@example.org").Scan(&oldCount))
+	assert.Zero(oldCount)
+}
+
+// Deleting a folder with its mail and renaming another existing folder to that
+// name between two syncs still retires the deleted folder by ID and marks its
+// deleted mail as deleted from source.
+func TestImportRemovedFolderReplacedByRenamedFolderMarksDeletedMail(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.names = map[string]string{
+		"clients-old":  "Clients",
+		"clients-2026": "Clients 2026",
+	}
+	f.folders = []string{"inbox", "clients-old", "clients-2026"}
+	f.put("m1", "clients-old")
+	f.put("m2", "clients-old")
+	f.put("m3", "clients-2026")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Delete "Clients" with m1 (m2 moved to Inbox), and rename "Clients 2026" to "Clients".
+	f.mu.Lock()
+	f.folders = []string{"inbox", "clients-2026"}
+	f.names["clients-2026"] = "Clients"
+	f.folder["m2"] = "inbox"
+	delete(f.folder, "m1")
+	f.badLookup = map[string]bool{"m1": true}
+	f.mu.Unlock()
+
+	// Even if retirement fails transiently after labels update, the removed
+	// folder keeps its provider ID so the next sync still retires it.
+	_, err = f.sync(t, st)
+	require.Error(err)
+
+	f.mu.Lock()
+	delete(f.badLookup, "m1")
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{"m1": "deleted", "m2": "Inbox", "m3": "Clients"}, state(t, st))
+
+	var liveProviderID string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT source_label_id FROM labels WHERE name = ?`), "Clients").Scan(&liveProviderID))
+	assert.Equal("clients-2026", liveProviderID)
 }

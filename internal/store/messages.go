@@ -1744,7 +1744,12 @@ const messageUpsertConflictCoreSQL = `
 		END,
 		message_type = excluded.message_type,
 		conversation_id = excluded.conversation_id,
-		rfc822_message_id = COALESCE(NULLIF(messages.rfc822_message_id, ''), excluded.rfc822_message_id),
+		rfc822_message_id = CASE
+			WHEN NOT COALESCE(messages.is_sent, TRUE)
+				AND NULLIF(excluded.rfc822_message_id, '') IS NOT NULL
+				THEN excluded.rfc822_message_id
+			ELSE COALESCE(NULLIF(messages.rfc822_message_id, ''), excluded.rfc822_message_id)
+		END,
 		list_id = excluded.list_id,
 		sent_at = excluded.sent_at,
 		received_at = excluded.received_at,
@@ -1793,7 +1798,8 @@ func upsertMessageSQL(now string) string {
 }
 
 // UpsertMessage inserts or updates a message.
-// Existing nonempty RFC Message-IDs are preserved.
+// Existing nonempty RFC Message-IDs are preserved except when refreshing an
+// unsent draft with a nonempty replacement.
 func (s *Store) UpsertMessage(msg *Message) (int64, error) {
 	return s.UpsertMessageContext(context.Background(), msg)
 }

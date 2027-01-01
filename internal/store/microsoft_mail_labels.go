@@ -18,31 +18,55 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 	err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
 		folderNames := make(map[string]bool, len(labels))
+		names := make([]string, 0, len(labels))
 		for providerID, info := range labels {
 			if strings.HasPrefix(providerID, microsoftCategoryPrefix) {
 				return errors.New("microsoft folder identity uses the category namespace")
 			}
 			folderNames[info.Name] = true
+			names = append(names, info.Name)
 		}
-		for _, info := range labels {
+		slices.Sort(names)
+		names = slices.Compact(names)
+		for _, wantName := range names {
 			var id int64
 			var providerID sql.NullString
-			err := q.QueryRow(`SELECT id,source_label_id FROM labels WHERE source_id=? AND name=?`, sourceID, info.Name).Scan(&id, &providerID)
+			err := q.QueryRow(`SELECT id,source_label_id FROM labels WHERE source_id=? AND name=?`, sourceID, wantName).Scan(&id, &providerID)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
 			if err != nil {
 				return fmt.Errorf("check Microsoft folder name: %w", err)
 			}
-			if !strings.HasPrefix(providerID.String, microsoftCategoryPrefix) {
+			if strings.HasPrefix(providerID.String, microsoftCategoryPrefix) {
+				name, err := microsoftCategoryLabelName(q, sourceID, id, strings.TrimPrefix(providerID.String, microsoftCategoryPrefix), folderNames)
+				if err != nil {
+					return err
+				}
+				if _, err := q.Exec(`UPDATE labels SET name=? WHERE id=?`, name, id); err != nil {
+					return fmt.Errorf("rename Microsoft category label: %w", err)
+				}
 				continue
 			}
-			name, err := microsoftCategoryLabelName(q, sourceID, id, strings.TrimPrefix(providerID.String, microsoftCategoryPrefix), folderNames)
+			if providerID.String == "" {
+				continue
+			}
+			if _, live := labels[providerID.String]; live {
+				continue
+			}
+			var preserved bool
+			if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM source_merge_preserved_labels WHERE label_id = ?)`, id).Scan(&preserved); err != nil {
+				return fmt.Errorf("check preserved Microsoft folder label: %w", err)
+			}
+			if preserved {
+				continue
+			}
+			name, err := microsoftRemovedFolderLabelName(q, sourceID, id, wantName, folderNames)
 			if err != nil {
 				return err
 			}
 			if _, err := q.Exec(`UPDATE labels SET name=? WHERE id=?`, name, id); err != nil {
-				return fmt.Errorf("rename Microsoft category label: %w", err)
+				return fmt.Errorf("rename removed Microsoft folder label: %w", err)
 			}
 		}
 		var err error
@@ -50,6 +74,28 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 		return err
 	})
 	return result, err
+}
+
+// microsoftRemovedFolderLabelName returns "<name> (deleted)", or the first
+// "<name> (deleted n)" that no other label of the source or reserved name uses.
+func microsoftRemovedFolderLabelName(q boundQuerier, sourceID, labelID int64, folderName string, reserved map[string]bool) (string, error) {
+	for n := 1; ; n++ {
+		name := folderName + " (deleted)"
+		if n > 1 {
+			name = fmt.Sprintf("%s (deleted %d)", folderName, n)
+		}
+		if reserved[name] {
+			continue
+		}
+		var owner int64
+		err := q.QueryRow(`SELECT id FROM labels WHERE source_id=? AND name=?`, sourceID, name).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && owner == labelID) {
+			return name, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("check removed Microsoft folder name: %w", err)
+		}
+	}
 }
 
 // microsoftCategoryLabelName returns "Category: <name>", or the first
