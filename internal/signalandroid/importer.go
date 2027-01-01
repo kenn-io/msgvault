@@ -482,6 +482,94 @@ func (r *run) tokens(ctx context.Context, recipientID int64, direct bool) ([]str
 	return tokens, nil
 }
 
+// unambiguousArchivedACI returns the single archived signal_aci associated with
+// a PNI-only or phone-only recipient, checking both current phone ownership and
+// historical Signal phone identifiers (in case the contact later changed phone
+// numbers and an older backup recreated the old phone participant).
+func (r *run) unambiguousArchivedACI(ctx context.Context, recipient sigRecipient) (string, error) {
+	if recipient.ACI != "" {
+		return normalizeACI(recipient.ACI), nil
+	}
+	var pniPID, phonePID, identPhonePID int64
+	var err error
+	if recipient.PNI != "" {
+		pniPID, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, PNIIdentifierType, recipient.PNI)
+		if err != nil {
+			return "", fmt.Errorf("look up Signal PNI: %w", err)
+		}
+	}
+	if recipient.E164 != "" {
+		phonePID, err = r.imp.store.ParticipantByPhoneContext(ctx, recipient.E164)
+		if err != nil {
+			return "", fmt.Errorf("look up Signal phone: %w", err)
+		}
+		identPhonePID, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, SourceType, recipient.E164)
+		if err != nil {
+			return "", fmt.Errorf("look up Signal phone identifier: %w", err)
+		}
+	}
+	var pids []int64
+	addPID := func(id int64) {
+		if id != 0 && !slices.Contains(pids, id) {
+			pids = append(pids, id)
+		}
+	}
+	addPID(pniPID)
+	addPID(phonePID)
+	addPID(identPhonePID)
+	if len(pids) == 0 {
+		return "", nil
+	}
+	identity, err := r.imp.store.GetParticipantIdentityContext(ctx, pids)
+	if err != nil {
+		return "", fmt.Errorf("read Signal participant identity: %w", err)
+	}
+	aciFor := func(pid int64) (string, bool) {
+		if pid == 0 {
+			return "", true
+		}
+		var found string
+		for _, identifier := range identity.Identifiers {
+			if identifier.ParticipantID != pid || identifier.Type != ACIIdentifierType {
+				continue
+			}
+			norm := normalizeACI(identifier.Value)
+			if norm == "" || (found != "" && found != norm) {
+				return "", false
+			}
+			found = norm
+		}
+		return found, true
+	}
+	var aci string
+	for _, pid := range pids {
+		candidate, ok := aciFor(pid)
+		if !ok {
+			return "", nil
+		}
+		if candidate == "" {
+			continue
+		}
+		if aci != "" && aci != candidate {
+			return "", nil
+		}
+		aci = candidate
+	}
+	if pniPID != 0 && phonePID != 0 && pniPID != phonePID {
+		// If PNI and current phone resolve to distinct participants with no
+		// shared ACI, do not guess across a phone/PNI conflict.
+		pniACI, _ := aciFor(pniPID)
+		phoneACI, _ := aciFor(phonePID)
+		if pniACI != "" && phoneACI != "" && pniACI != phoneACI {
+			return "", nil
+		}
+		if pniACI == "" && phoneACI == "" {
+			return "", nil
+		}
+	}
+	return aci, nil
+}
+
 // recipientAliases follows a PNI-only or phone-only group author back to their
 // uniquely matched ACI and its known author tokens so replaying an older backup
 // matches messages already rekeyed to the author's ACI.
@@ -489,50 +577,9 @@ func (r *run) recipientAliases(ctx context.Context, recipient sigRecipient) ([]s
 	if recipient.ACI != "" {
 		return r.authorTokenAliases(ctx, recipient.ACI)
 	}
-	var pniPID, phonePID int64
-	var err error
-	if recipient.PNI != "" {
-		pniPID, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, PNIIdentifierType, recipient.PNI)
-		if err != nil {
-			return nil, fmt.Errorf("look up Signal PNI: %w", err)
-		}
-	}
-	if recipient.E164 != "" {
-		phonePID, err = r.imp.store.ParticipantByPhoneContext(ctx, recipient.E164)
-		if err != nil {
-			return nil, fmt.Errorf("look up Signal phone: %w", err)
-		}
-		if phonePID == 0 {
-			phonePID, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, SourceType, recipient.E164)
-			if err != nil {
-				return nil, fmt.Errorf("look up Signal phone identifier: %w", err)
-			}
-		}
-	}
-	if pniPID != 0 && phonePID != 0 && pniPID != phonePID {
-		return nil, nil
-	}
-	pid := cmp.Or(pniPID, phonePID)
-	if pid == 0 {
-		return nil, nil
-	}
-	identity, err := r.imp.store.GetParticipantIdentityContext(ctx, []int64{pid})
-	if err != nil {
-		return nil, fmt.Errorf("read Signal participant identity: %w", err)
-	}
-	var aci string
-	for _, identifier := range identity.Identifiers {
-		if identifier.Type != ACIIdentifierType {
-			continue
-		}
-		norm := normalizeACI(identifier.Value)
-		if norm == "" || aci != "" {
-			return nil, nil // no unambiguous archived ACI
-		}
-		aci = norm
-	}
-	if aci == "" {
-		return nil, nil
+	aci, err := r.unambiguousArchivedACI(ctx, recipient)
+	if err != nil || aci == "" {
+		return nil, err
 	}
 	aliases, err := r.authorTokenAliases(ctx, aci)
 	if err != nil {
@@ -707,6 +754,19 @@ func (r *run) chatArchive(ctx context.Context, thread sigThread, archived map[st
 			chat.E164 = strings.TrimPrefix(keys[0], directPhonePrefix)
 		}
 	}
+	// When replaying an older phone-only or PNI-only direct chat whose contact
+	// has since been archived under their Signal ACI, reuse that ACI chat so
+	// previously archived or deleted messages are matched rather than copied
+	// into a second phone-keyed conversation.
+	if chat.ACI == "" && len(keys) == 0 {
+		aci, err := r.unambiguousArchivedACI(ctx, chat)
+		if err != nil {
+			return chat, nil, err
+		}
+		if aci != "" && archived[directACIPrefix+aci] {
+			chat.ACI = aci
+		}
+	}
 	return chat, owned, nil
 }
 
@@ -823,6 +883,24 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 	}
 
 	var added int64
+	batchDeleted := make(map[string]bool)
+	markBatchDeleted := func(p pendingMessage) {
+		batchDeleted[p.id] = true
+		for _, alias := range p.aliases {
+			batchDeleted[alias] = true
+		}
+	}
+	isBatchDeleted := func(p pendingMessage) bool {
+		if batchDeleted[p.id] {
+			return true
+		}
+		for _, alias := range p.aliases {
+			if batchDeleted[alias] {
+				return true
+			}
+		}
+		return false
+	}
 	for _, p := range pending {
 		if r.limitReached() {
 			break
@@ -831,6 +909,11 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		rowAttachments := attachments[p.row.RowID]
 		archivedID, isExisting := r.resolveArchivedID(ctx, existing, &p)
 		if p.row.RemoteDeleted != 0 && !isExisting {
+			markBatchDeleted(p)
+			r.summary.MessagesSkipped++
+			continue
+		}
+		if p.row.RemoteDeleted == 0 && !isExisting && isBatchDeleted(p) {
 			r.summary.MessagesSkipped++
 			continue
 		}

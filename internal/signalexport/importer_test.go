@@ -15,9 +15,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/signalandroid"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -1713,4 +1715,124 @@ func TestImportSignalExportLateRecipientAndPreFixPlaceholderRepair(t *testing.T)
 	_, hits, err := st.SearchMessagesContext(t.Context(), "Bob", 0, 10)
 	require.NoError(err)
 	assert.EqualValues(1, hits)
+}
+
+func TestImportSignalExportRecordedPhoneConflictPreservesOriginalPNIOwner(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	attachDir := t.TempDir()
+
+	const bobPNIB64 = "CQkJCQkJCQkJCQkJCQkJCQ==" // 09090909-0909-0909-0909-090909090909
+
+	// Seed Alice with her own phone and ACI.
+	alicePID, err := st.EnsureParticipantByPhone(t.Context(), "+12025550101", "Alice", "sms")
+	require.NoError(err)
+	require.NoError(st.SetParticipantIdentifierContext(t.Context(), alicePID, signalandroid.ACIIdentifierType, "01010101-0101-0101-0101-010101010101"))
+
+	// Export 1: Bob has phone +12025550199 + PNI (no ACI).
+	first := t.TempDir()
+	const bobContact = `{"recipient":{"id":"3","contact":{"e164":"12025550199","pni":"` + bobPNIB64 + `","profileGivenName":"Bob"}}}`
+	const bobChat = `{"chat":{"id":"11","recipientId":"3"}}`
+	const bobMsg1 = `{"chatItem":{"chatId":"11","authorId":"3","dateSent":"1700000001000","incoming":{},"standardMessage":{"text":{"body":"Bob first"}}}}`
+	writeLines(t, first, []string{header, account, self, bobContact, bobChat, bobMsg1})
+	s, err := Import(t.Context(), st, ImportOptions{Phone: "+12025550100", RootDir: first, AttachmentsDir: attachDir})
+	require.NoError(err)
+	require.EqualValues(1, s.MessagesAdded)
+
+	// Export 2: Alice also claims +12025550199, recording a phone conflict.
+	second := t.TempDir()
+	const aliceConflicted = `{"recipient":{"id":"2","contact":{"aci":"AQEBAQEBAQEBAQEBAQEBAQ==","e164":"12025550199","profileGivenName":"Alice"}}}`
+	const aliceChat = `{"chat":{"id":"10","recipientId":"2"}}`
+	const aliceMsg = `{"chatItem":{"chatId":"10","authorId":"2","dateSent":"1700000002000","incoming":{},"standardMessage":{"text":{"body":"Alice conflicted"}}}}`
+	writeLines(t, second, []string{header, account, self, aliceConflicted, aliceChat, aliceMsg})
+	s, err = Import(t.Context(), st, ImportOptions{Phone: "+12025550100", RootDir: second, AttachmentsDir: attachDir})
+	require.NoError(err)
+	require.EqualValues(1, s.MessagesAdded)
+
+	// Export 3: Original PNI owner Bob (still no ACI) replays msg1 and adds msg2.
+	third := t.TempDir()
+	const bobMsg2 = `{"chatItem":{"chatId":"11","authorId":"3","dateSent":"1700000003000","incoming":{},"standardMessage":{"text":{"body":"Bob second"}}}}`
+	writeLines(t, third, []string{header, account, self, bobContact, bobChat, bobMsg1, bobMsg2})
+	s, err = Import(t.Context(), st, ImportOptions{Phone: "+12025550100", RootDir: third, AttachmentsDir: attachDir})
+	require.NoError(err)
+	assert.Zero(s.Skipped["ambiguous_message"])
+	assert.EqualValues(1, s.MessagesExisting)
+	assert.EqualValues(1, s.MessagesAdded)
+}
+
+func TestImportSignalExportMixedMentionRepairAndPackedLongText(t *testing.T) {
+	t.Run("partially resolved mentions repair once missing recipient appears", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		root, attachDir := t.TempDir(), t.TempDir()
+		opts := ImportOptions{Phone: "+12025550100", RootDir: root, AttachmentsDir: attachDir}
+
+		const bob = `{"recipient":{"id":"3","contact":{"aci":"AgICAgICAgICAgICAgICAg==","e164":"12025550102","profileGivenName":"Bob","profileFamilyName":"Wine"}}}`
+		const group = `{"recipient":{"id":"4","group":{"masterKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","snapshot":{"title":{"title":"Dinner"}}}}}`
+		const groupChat = `{"chat":{"id":"5","recipientId":"4"}}`
+		const msg = `{"chatItem":{"chatId":"5","authorId":"2","dateSent":"1700000001000","incoming":{},"standardMessage":{"text":{"body":"Hi \ufffc and \ufffc","bodyRanges":[{"start":3,"length":1,"mentionAci":"AQEBAQEBAQEBAQEBAQEBAQ=="},{"start":9,"length":1,"mentionAci":"AgICAgICAgICAgICAgICAg=="}]}}}}`
+
+		// First import lacks Bob's recipient record, producing mixed "@Example and @Signal user".
+		writeLines(t, root, []string{header, account, self, alice, group, groupChat, msg})
+		s, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		require.EqualValues(1, s.MessagesAdded)
+		var body string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&body))
+		assert.Equal("Hi @Example and @Signal user", body)
+
+		// Replay with Bob present repairs the remaining "@Signal user" placeholder.
+		writeLines(t, root, []string{header, account, self, alice, bob, group, groupChat, msg})
+		s, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s.MessagesChanged)
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&body))
+		assert.Equal("Hi @Example and @Bob Wine", body)
+	})
+
+	t.Run("packed long text verifies and repairs even without export files", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		root, attachDir := t.TempDir(), t.TempDir()
+		opts := ImportOptions{Phone: "+12025550100", RootDir: root, AttachmentsDir: attachDir}
+
+		const chatAlice = `{"chat":{"id":"7","recipientId":"2"}}`
+		origBody := []byte("Packed long text for \ufffc")
+		origHashB64, _ := writeMedia(t, root, origBody)
+		item := fmt.Sprintf(`{"chatItem":{"chatId":"7","authorId":"2","dateSent":"1700000000000","incoming":{},"standardMessage":{"text":{"body":"Preview \ufffc","bodyRanges":[{"start":21,"length":1,"mentionAci":"AQEBAQEBAQEBAQEBAQEBAQ=="}]},"longText":{"contentType":"text/plain","fileName":"long.txt","locatorInfo":{"plaintextHash":%q}}}}}`, origHashB64)
+		writeLines(t, root, []string{header, account, self, alice, chatAlice, item})
+
+		s, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		require.EqualValues(1, s.MessagesAdded)
+
+		// Seal loose attachment into a pack and delete export files/.
+		layout, err := packstore.NewLayout(attachDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
+		require.NoError(err)
+		maintainer, err := packstore.NewMaintainer(packcatalog.New(st), layout, packstore.MaintainerOptions{})
+		require.NoError(err)
+		t.Cleanup(func() { require.NoError(maintainer.Close()) })
+		stats, err := maintainer.Pack(t.Context(), packstore.PackOptions{})
+		require.NoError(err)
+		require.Equal(1, stats.BlobsPacked)
+		require.NoError(os.RemoveAll(filepath.Join(root, "files")))
+
+		// Pre-fix raw U+FFFC body must repair from the sealed pack.
+		var msgID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&msgID))
+		require.NoError(st.RepairMessageBodyContext(t.Context(), msgID, sql.NullString{String: string(origBody), Valid: true}, sql.NullString{String: string(origBody), Valid: true}))
+		s, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s.MessagesChanged)
+		repaired, err := st.GetMessageBodyText(t.Context(), msgID)
+		require.NoError(err)
+		assert.Equal("Packed long text for @Example", repaired)
+
+		// Tampered body must be detected against the sealed pack bytes.
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = 'Corrupted' WHERE message_id = ?`), msgID)
+		require.NoError(err)
+		s, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.EqualValues(1, s.MessagesChanged)
+	})
 }

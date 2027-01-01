@@ -626,9 +626,9 @@ func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, clai
 					}
 				}
 				// Never combine an independently established PNI owner (for
-				// example one owning a conflicted phone) with an ACI contact
-				// that already has its own phone or email.
-				if !pniConflict && hasPhoneOrEmail(identity, rawPNIPID) && (phoneConflict || (aciPID != 0 && hasPhoneOrEmail(aciIdentity, aciPID))) {
+				// example one owning a conflicted phone) with a distinct ACI
+				// contact that already has its own phone or email.
+				if !pniConflict && aciPID != 0 && hasPhoneOrEmail(identity, rawPNIPID) && (phoneConflict || hasPhoneOrEmail(aciIdentity, aciPID)) {
 					pniConflict = true
 				}
 				if !pniConflict && (!ambiguousPNI || rawPNIPID == currentPhonePID) {

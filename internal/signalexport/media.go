@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 const maxMedia int64 = 256 << 20
@@ -118,18 +119,36 @@ func mentionIdentitiesEqual(a, b []bodyRange) bool {
 	return slices.Equal(extractExportMentions(a), extractExportMentions(b))
 }
 
-func readVerifiedLongText(ctx context.Context, r *reader, attachmentsDir string, prev store.AttachmentRef, slotPtr *filePointer) ([]byte, bool, error) {
-	if attachmentsDir != "" && prev.StoragePath != "" {
-		if resolved, err := attachmentstore.ResolveRecordedPath(attachmentsDir, prev.StoragePath); err == nil {
-			f, openErr := os.Open(resolved)
+func readVerifiedLongText(ctx context.Context, st *store.Store, r *reader, attachmentsDir string, prev store.AttachmentRef, slotPtr *filePointer) ([]byte, bool, error) {
+	if attachmentsDir != "" && prev.ContentHash != "" {
+		if blobs, err := attachmentstore.New(packcatalog.New(st), attachmentsDir); err == nil {
+			reader, _, openErr := blobs.OpenStream(ctx, prev.ContentHash)
 			if openErr == nil {
-				data, readErr := io.ReadAll(io.LimitReader(&export.ContextReader{Context: ctx, Reader: f}, maxRecord+1))
-				readErr = errors.Join(readErr, f.Close())
+				data, readErr := io.ReadAll(io.LimitReader(&export.ContextReader{Context: ctx, Reader: reader}, maxRecord+1))
+				readErr = errors.Join(readErr, reader.Close())
+				_ = blobs.Close()
 				if ctx.Err() != nil {
 					return nil, false, ctx.Err()
 				}
 				if readErr == nil && int64(len(data)) <= maxRecord && contentverify.VerifyBytes(data, prev.ContentHash) == nil {
 					return data, true, nil
+				}
+			} else {
+				_ = blobs.Close()
+			}
+		}
+		if prev.StoragePath != "" {
+			if resolved, err := attachmentstore.ResolveRecordedPath(attachmentsDir, prev.StoragePath); err == nil {
+				f, openErr := os.Open(resolved)
+				if openErr == nil {
+					data, readErr := io.ReadAll(io.LimitReader(&export.ContextReader{Context: ctx, Reader: f}, maxRecord+1))
+					readErr = errors.Join(readErr, f.Close())
+					if ctx.Err() != nil {
+						return nil, false, ctx.Err()
+					}
+					if readErr == nil && int64(len(data)) <= maxRecord && contentverify.VerifyBytes(data, prev.ContentHash) == nil {
+						return data, true, nil
+					}
 				}
 			}
 		}
@@ -154,6 +173,61 @@ func readVerifiedLongText(ctx context.Context, r *reader, attachmentsDir string,
 		}
 	}
 	return nil, false, nil
+}
+
+// matchesRepairableMentionBody reports whether archived equals rawText with
+// each mention placeholder rendered as either the raw U+FFFC placeholder,
+// "@Signal user", "@<phone>", or its current resolved "@<name>". This accepts
+// partially resolved bodies (for example one resolved mention plus one
+// "@Signal user" placeholder) while rejecting tampered or unrelated text.
+func matchesRepairableMentionBody(archived, rawText string, ranges []bodyRange, r *reader) bool {
+	mentions := extractExportMentions(ranges)
+	if len(mentions) == 0 || !strings.ContainsRune(rawText, objectReplacementRune) {
+		return archived == rawText
+	}
+	rest := archived
+	next := 0
+	offset := 0
+	for _, ch := range rawText {
+		for next < len(mentions) && mentions[next].start < offset {
+			next++
+		}
+		if ch == objectReplacementRune && next < len(mentions) && mentions[next].start == offset {
+			var candidates []string
+			if r != nil {
+				if p, ok := r.peersByACI[mentions[next].aci]; ok {
+					if name := cmp.Or(p.name, p.phone); name != "" {
+						candidates = append(candidates, "@"+name)
+					}
+					if p.phone != "" && p.phone != p.name {
+						candidates = append(candidates, "@"+p.phone)
+					}
+				}
+			}
+			candidates = append(candidates, "@Signal user", string(objectReplacementRune))
+			matched := false
+			for _, cand := range candidates {
+				if after, ok := strings.CutPrefix(rest, cand); ok {
+					rest = after
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return false
+			}
+			next++
+		} else {
+			runeStr := string(ch)
+			after, ok := strings.CutPrefix(rest, runeStr)
+			if !ok {
+				return false
+			}
+			rest = after
+		}
+		offset += utf16.RuneLen(ch)
+	}
+	return rest == ""
 }
 
 // applyExportMentions replaces U+FFFC mention placeholders at UTF-16 offsets
@@ -308,18 +382,17 @@ func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int6
 						}
 						res.body = archived
 					} else {
-						origBytes, ok, err := readVerifiedLongText(ctx, r, opts.AttachmentsDir, prev, slot.p)
+						origBytes, ok, err := readVerifiedLongText(ctx, st, r, opts.AttachmentsDir, prev, slot.p)
 						if err != nil {
 							return mediaResult{}, err
 						}
 						if ok {
 							rawText := string(origBytes)
 							expected := applyExportMentions(rawText, savedRanges, r)
-							fallback := applyExportMentions(rawText, savedRanges, nil)
 							switch {
 							case archived == expected:
 								res.body = archived
-							case (archived == rawText || archived == fallback) && expected != archived:
+							case expected != archived && matchesRepairableMentionBody(archived, rawText, savedRanges, r):
 								res.mentionRepaired = expected
 								res.mentionsRepaired = true
 								res.body = expected
@@ -402,8 +475,7 @@ func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int6
 			return mediaResult{}, err
 		}
 		expected := applyExportMentions(savedTextBody, savedRanges, r)
-		fallback := applyExportMentions(savedTextBody, savedRanges, nil)
-		if (archived == savedTextBody || archived == fallback) && expected != archived {
+		if expected != archived && matchesRepairableMentionBody(archived, savedTextBody, savedRanges, r) {
 			res.mentionRepaired = expected
 			res.mentionsRepaired = true
 		}

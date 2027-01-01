@@ -784,3 +784,114 @@ func TestPollOptionsPreservedWhenSchemaLacksPollTables(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(1, hits)
 }
+
+func TestPhoneKeyedGroupAuthorChangesNumberAndDeletesNoDuplicate(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, storage := testutil.NewTestStore(t), t.TempDir()
+
+	const oldPhone = "+15555550102"
+	const newPhone = "+15555550999"
+
+	// Backup 1: phone-only author sends group message.
+	b1 := t.TempDir()
+	signalfixture.Write(t, b1, signalfixture.Current, 0)
+	changeFixture(t, b1,
+		`DELETE FROM thread WHERE _id <> 11`,
+		`DELETE FROM message WHERE thread_id = 11 AND _id <> 200`,
+		`DELETE FROM attachment`,
+		`DELETE FROM reaction`,
+		`UPDATE recipient SET e164 = '`+oldPhone+`', aci = NULL, pni = NULL WHERE _id = 3`,
+		`UPDATE message SET body = 'Original line' WHERE _id = 200`)
+	require.Equal(int64(1), runImport(t, st, b1, storage).MessagesAdded)
+
+	// Backup 2: author gains ACI while still on oldPhone (rekeys message to ACI).
+	b2 := t.TempDir()
+	signalfixture.Write(t, b2, signalfixture.Current, 0)
+	changeFixture(t, b2,
+		`DELETE FROM thread WHERE _id <> 11`,
+		`DELETE FROM message WHERE thread_id = 11 AND _id <> 200`,
+		`DELETE FROM attachment`,
+		`DELETE FROM reaction`,
+		`UPDATE recipient SET e164 = '`+oldPhone+`' WHERE _id = 3`,
+		`UPDATE message SET body = 'Original line' WHERE _id = 200`)
+	runImport(t, st, b2, storage)
+
+	// Backup 3: author moves to newPhone and deletes message 200.
+	b3 := t.TempDir()
+	signalfixture.Write(t, b3, signalfixture.Current, 0)
+	changeFixture(t, b3,
+		`DELETE FROM thread WHERE _id <> 11`,
+		`DELETE FROM message WHERE thread_id = 11 AND _id <> 200`,
+		`DELETE FROM attachment`,
+		`DELETE FROM reaction`,
+		`UPDATE recipient SET e164 = '`+newPhone+`' WHERE _id = 3`,
+		`UPDATE message SET body = NULL, deleted_by = 3, remote_deleted = 1 WHERE _id = 200`)
+	runImport(t, st, b3, storage)
+
+	// Replaying Backup 1 (oldPhone only) must NOT create a live duplicate even
+	// after group membership recreates an empty oldPhone participant.
+	replay := runImport(t, st, b1, storage)
+	assert.Zero(replay.MessagesAdded)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+	var deletedAt sql.NullTime
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT deleted_from_source_at FROM messages`).Scan(&deletedAt))
+	assert.True(deletedAt.Valid)
+}
+
+func TestOlderPhoneOnlyDirectChatDoesNotDuplicateDeletedACIMessage(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, storage := testutil.NewTestStore(t), t.TempDir()
+
+	// Backup 1: direct chat archived under Alice's ACI.
+	b1 := t.TempDir()
+	signalfixture.Write(t, b1, signalfixture.Current, 0)
+	changeFixture(t, b1,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`)
+	require.Equal(int64(1), runImport(t, st, b1, storage).MessagesAdded)
+
+	// Backup 2: message 100 deleted for everyone.
+	b2 := t.TempDir()
+	signalfixture.Write(t, b2, signalfixture.Current, 0)
+	changeFixture(t, b2,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE message SET body = NULL, deleted_by = 2, remote_deleted = 1 WHERE _id = 100`)
+	runImport(t, st, b2, storage)
+
+	// Older phone-only backup (no ACI/PNI on Alice) must reuse the ACI direct chat
+	// and skip the deleted message instead of creating a second conversation/message.
+	oldBackup := t.TempDir()
+	signalfixture.Write(t, oldBackup, signalfixture.Current, 0)
+	changeFixture(t, oldBackup,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE recipient SET aci = NULL, pni = NULL WHERE _id = 2`)
+	replay := runImport(t, st, oldBackup, storage)
+	assert.Zero(replay.MessagesAdded)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM conversations`))
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+	var deletedAt sql.NullTime
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT deleted_from_source_at FROM messages`).Scan(&deletedAt))
+	assert.True(deletedAt.Valid)
+}
+
+func TestV185FirstImportUnsendBeforeDuplicateLiveRowStaysSkipped(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, storage := testutil.NewTestStore(t), t.TempDir()
+
+	// Fresh store: V185 backup contains an unsend row followed by a duplicate live
+	// row for the same message in the same batch.
+	b := t.TempDir()
+	signalfixture.Write(t, b, signalfixture.V185, 0)
+	changeFixture(t, b,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE message SET body = NULL, remote_deleted = 1 WHERE _id = 100`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body, remote_deleted)
+		 VALUES (101, `+ms(signalfixture.TAlice1)+`, `+ms(signalfixture.TAlice1+1)+`, 10, 2, 1, `+ms(signalfixture.TypeIncoming)+`, 'Stale duplicate body', 0)`)
+	summary := runImport(t, st, b, storage)
+	require.Zero(summary.Errors)
+	assert.Zero(summary.MessagesAdded)
+	assert.Equal(0, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+}
