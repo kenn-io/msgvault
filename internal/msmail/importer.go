@@ -38,6 +38,10 @@ const categoryDeltaPrefix = "mailbox-state-v2:"
 // retryPrefix marks a saved-state key that names a message to download again.
 const retryPrefix = "retry:"
 
+// retryDraftPrefix marks a retry value whose archived copy was a draft so a
+// later delivery retry still updates its RFC Message-ID.
+const retryDraftPrefix = "draft:"
+
 // fetchWorkers is the number of parallel $value downloads. Microsoft documents
 // four concurrent requests per mailbox as the limit.
 const fetchWorkers = 4
@@ -139,7 +143,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 			unresolved[item.SourceMessageID] = true
 		}
 	}
-	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, retried: map[string]bool{}, unresolved: unresolved}
+	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, retried: map[string]bool{}, movedFromDrafts: map[string]bool{}, unresolved: unresolved}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -151,16 +155,34 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		return sum, err
 	}
 	// A removed folder's cursor stays until the observations its retirement
-	// queued are saved, so a failed run retires the folder again.
-	var retired []string
+	// queued are saved, so a failed run retires the folder again. Also retire
+	// removed folders that still hold active messages without a saved cursor
+	// (for example after an interrupted first walk).
+	toRetire := map[string]struct{}{}
 	for id := range cursors {
 		if _, listed := s.labels[id]; listed || strings.HasPrefix(id, retryPrefix) {
 			continue
 		}
+		toRetire[id] = struct{}{}
+	}
+	activeFolders, err := s.st.MicrosoftActiveFolderIDsContext(ctx, s.sourceID)
+	if err != nil {
+		return sum, fmt.Errorf("list active Microsoft folders: %w", err)
+	}
+	for _, id := range activeFolders {
+		if _, listed := s.labels[id]; !listed {
+			toRetire[id] = struct{}{}
+		}
+	}
+	retired := make([]string, 0, len(toRetire))
+	for id := range toRetire {
+		retired = append(retired, id)
+	}
+	slices.Sort(retired)
+	for _, id := range retired {
 		if err = s.retireFolder(ctx, id); err != nil {
 			return sum, fmt.Errorf("retire removed folder: %w", err)
 		}
-		retired = append(retired, id)
 	}
 	if err = s.saveObserved(ctx); err != nil {
 		return sum, err
@@ -314,9 +336,13 @@ type syncer struct {
 	// each archived message's folder and read state; saveObserved writes it
 	// before the cursor advances. retried names the retry markers of stored
 	// messages, which saveObserved clears once their observations are saved.
-	inbox    string
-	observed []store.MicrosoftMailboxObservation
-	retried  map[string]bool
+	// movedFromDrafts remembers messages relocated out of Drafts earlier in
+	// this sync so a subsequent walk of their destination folder still refreshes
+	// their delivered MIME and RFC Message-ID.
+	inbox           string
+	observed        []store.MicrosoftMailboxObservation
+	retried         map[string]bool
+	movedFromDrafts map[string]bool
 
 	// trash is the Deleted Items folder. delete-staged moves a message there
 	// and marks it deleted, and a sync keeps that mark.
@@ -400,12 +426,23 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 	if err != nil {
 		return err
 	}
-	// A sent message can have the same ID as a draft whose invitation was removed.
+	// Capture prior draft state before setFolder moves the message off Drafts,
+	// covering both is_sent=FALSE drafts and legacy drafts archived before
+	// is_sent existed.
 	var unsent map[string]bool
-	if seen != nil && folderID != s.drafts && len(known) > 0 {
+	var inDrafts map[string]int64
+	if folderID != s.drafts && len(known) > 0 {
 		unsent, err = s.st.UnsentMessagesContext(ctx, s.sourceID, liveIDs)
 		if err != nil {
 			return err
+		}
+		if s.drafts != "" {
+			if draftsLabel, ok := s.labels[s.drafts]; ok {
+				inDrafts, err = s.st.MessageIDsWithLabelContext(ctx, s.sourceID, draftsLabel)
+				if err != nil {
+					return err
+				}
+			}
 		}
 	}
 	var todo []DeltaMessage
@@ -420,11 +457,14 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 			todo = append(todo, m)
 			continue
 		}
+		wasDraft := unsent[m.ID] || inDrafts[m.ID] != 0 || s.movedFromDrafts[m.ID]
 		if err := s.setFolder(ctx, id, folderLabel, m.Categories); err != nil {
 			return err
 		}
-		if seen == nil || (unsent[m.ID] && m.IsDraft != nil && !*m.IsDraft) || (s.drafts != "" && folderID == s.drafts) {
+		isDraft := m.IsDraft != nil && *m.IsDraft
+		if seen == nil || (wasDraft && !isDraft) || (s.drafts != "" && folderID == s.drafts) {
 			m.archiveID = id
+			m.wasDraft = wasDraft
 			todo = append(todo, m)
 			continue
 		}
@@ -438,6 +478,11 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 	removed, err := s.st.MessageExistsBatchContext(ctx, s.sourceID, removedIDs)
 	if err != nil {
 		return err
+	}
+	if s.drafts != "" && folderID == s.drafts {
+		for id := range removed {
+			s.movedFromDrafts[id] = true
+		}
 	}
 	return s.relocate(ctx, removed)
 }
@@ -558,13 +603,31 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 		}
 	}
 	slices.Sort(ids)
+	var inDrafts map[string]int64
+	if len(ids) > 0 && s.drafts != "" {
+		if draftsLabel, ok := s.labels[s.drafts]; ok {
+			var err error
+			inDrafts, err = s.st.MessageIDsWithLabelContext(ctx, s.sourceID, draftsLabel)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	// A marker is removed only when its retry is done, so every error path
 	// leaves it in the checkpoint for the next sync.
 	for _, id := range ids {
 		key := retryPrefix + id
+		wasDraft := strings.HasPrefix(s.cursors[key], retryDraftPrefix) || inDrafts[id] != 0
 		known, err := s.st.MessageExistsBatchContext(ctx, s.sourceID, []string{id})
 		if err != nil {
 			return err
+		}
+		if !wasDraft && known[id] != 0 {
+			unsent, err := s.st.UnsentMessagesContext(ctx, s.sourceID, []string{id})
+			if err != nil {
+				return err
+			}
+			wasDraft = unsent[id]
 		}
 		info, err := s.c.LookupMessage(ctx, id)
 		if s.messageGone(info, err) {
@@ -590,7 +653,7 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 		}
 		parent := info.ParentFolderID
 		if _, ok := s.labels[parent]; !ok {
-			s.cursors[key] = parent // a folder this run did not list
+			s.setRetry(id, parent, wasDraft) // a folder this run did not list
 			continue
 		}
 		if messageID := known[id]; messageID != 0 {
@@ -600,8 +663,8 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 		}
 		// The marker clears only after the message is stored and its
 		// observation is saved.
-		if err := s.download(ctx, parent, []DeltaMessage{{ID: id, ReceivedDateTime: info.ReceivedDateTime, Categories: info.Categories, IsRead: info.IsRead, IsDraft: info.IsDraft, archiveID: known[id]}}); err != nil {
-			s.cursors[key] = parent
+		if err := s.download(ctx, parent, []DeltaMessage{{ID: id, ReceivedDateTime: info.ReceivedDateTime, Categories: info.Categories, IsRead: info.IsRead, IsDraft: info.IsDraft, archiveID: known[id], wasDraft: wasDraft}}); err != nil {
+			s.setRetry(id, parent, wasDraft)
 			return err
 		}
 	}
@@ -635,6 +698,11 @@ func (s *syncer) reconcileWalk(ctx context.Context, folderLabel int64, seen map[
 			delete(missing, sourceMsgID)
 		}
 	}
+	if s.drafts != "" && folderLabel == s.labels[s.drafts] {
+		for id := range missing {
+			s.movedFromDrafts[id] = true
+		}
+	}
 	return s.relocate(ctx, missing)
 }
 
@@ -643,11 +711,18 @@ func (s *syncer) reconcileWalk(ctx context.Context, folderLabel int64, seen map[
 // find, finds in Recoverable Items, or refuses because Exchange moved it to a
 // hidden Recoverable Items folder, is marked deleted.
 func (s *syncer) relocate(ctx context.Context, msgs map[string]int64) error {
+	return s.relocateWithRetry(ctx, msgs, nil)
+}
+
+func (s *syncer) relocateWithRetry(ctx context.Context, msgs map[string]int64, retryDrafts map[string]bool) error {
 	var gone []string
 	for id, msgID := range msgs {
 		info, err := s.c.LookupMessage(ctx, id)
 		if s.messageGone(info, err) {
 			gone = append(gone, id)
+			if retryDrafts != nil {
+				s.clearRetry(id)
+			}
 			continue
 		}
 		if err != nil {
@@ -660,6 +735,11 @@ func (s *syncer) relocate(ctx context.Context, msgs map[string]int64) error {
 			if err := s.setFolder(ctx, msgID, label, info.Categories); err != nil {
 				return err
 			}
+		}
+		if retryDrafts != nil {
+			// A message whose $value returned 404 but is still accessible
+			// needs a retry so its MIME refresh is not dropped.
+			s.setRetry(id, parent, retryDrafts[id])
 		}
 	}
 	if len(gone) > 0 {
@@ -736,6 +816,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 	// the workers can exit.
 	var storeErr error
 	vanished := map[string]int64{}
+	vanishedDrafts := map[string]bool{}
 	for r := range results {
 		if storeErr != nil {
 			continue
@@ -754,15 +835,16 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 				delete(s.cursors, retryPrefix+r.msg.ID)
 				continue
 			}
-			// relocate observes where the message went.
-			s.clearRetry(r.msg.ID)
+			// relocateWithRetry marks it deleted if gone, or keeps a retry if
+			// the message is still accessible so the MIME refresh is not lost.
 			vanished[r.msg.ID] = r.msg.archiveID
+			vanishedDrafts[r.msg.ID] = r.msg.wasDraft
 			continue
 		}
 		if r.err != nil {
 			s.log.Warn("message download failed, retrying on the next sync", "id", r.msg.ID, "error", r.err)
 			s.sum.Errors++
-			s.cursors[retryPrefix+r.msg.ID] = folderID
+			s.setRetry(r.msg.ID, folderID, r.msg.wasDraft)
 			// A saved message keeps its earlier outcome, such as an attachment failure.
 			if r.msg.archiveID == 0 {
 				if err := s.record(ctx, r.msg.ID, store.SyncRunItemStatusError, "msmail_download"); err != nil {
@@ -784,18 +866,24 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			}
 		}
 		var sent sql.NullBool
-		if r.msg.IsDraft != nil {
+		switch {
+		case r.msg.IsDraft != nil:
 			sent = sql.NullBool{Bool: !*r.msg.IsDraft, Valid: true}
+		case s.drafts != "" && folderID == s.drafts:
+			sent = sql.NullBool{Bool: false, Valid: true}
+		case r.msg.wasDraft:
+			sent = sql.NullBool{Bool: true, Valid: true}
 		}
+		replaceRFCID := r.msg.wasDraft && (r.msg.IsDraft == nil || !*r.msg.IsDraft)
 		if err := importer.IngestRawMessageWithSentState(ctx, s.st, s.sourceID, s.opts.Email, s.opts.AttachmentsDir,
-			labelIDs, r.msg.ID, hex.EncodeToString(sum[:]), r.raw, r.msg.ReceivedDateTime, s.log, s.opts.RelayedSenders, sent); err != nil {
+			labelIDs, r.msg.ID, hex.EncodeToString(sum[:]), r.raw, r.msg.ReceivedDateTime, s.log, s.opts.RelayedSenders, sent, replaceRFCID); err != nil {
 			storeErr = fmt.Errorf("store message %s: %w", r.msg.ID, err)
 			s.sum.Errors++
 			if r.msg.archiveID == 0 {
 				if err := s.record(ctx, r.msg.ID, store.SyncRunItemStatusError, "ingest_error"); err != nil {
 					storeErr = errors.Join(storeErr, err)
 				} else {
-					s.cursors[retryPrefix+r.msg.ID] = folderID
+					s.setRetry(r.msg.ID, folderID, r.msg.wasDraft)
 				}
 			}
 			cancel()
@@ -807,8 +895,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			// A later walk skips stored messages, so incomplete processing needs a retry.
 			s.log.Warn("processing after message storage failed, retrying on the next sync", "id", r.msg.ID, "error", err)
 			s.sum.Errors++
-			s.cursors[retryPrefix+r.msg.ID] = folderID
-			delete(s.retried, retryPrefix+r.msg.ID)
+			s.setRetry(r.msg.ID, folderID, r.msg.wasDraft)
 			recordErr = s.record(ctx, r.msg.ID, store.SyncRunItemStatusError, "msmail_attachment")
 		} else {
 			s.clearRetry(r.msg.ID)
@@ -838,7 +925,16 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 	}
 	// A known message that delta reported but $value no longer finds moved or
 	// is gone since the page was read.
-	return s.relocate(ctx, vanished)
+	return s.relocateWithRetry(ctx, vanished, vanishedDrafts)
+}
+
+func (s *syncer) setRetry(id, folderID string, wasDraft bool) {
+	val := folderID
+	if wasDraft {
+		val = retryDraftPrefix + folderID
+	}
+	s.cursors[retryPrefix+id] = val
+	delete(s.retried, retryPrefix+id)
 }
 
 // observe queues what Graph reported about a message in folderID for

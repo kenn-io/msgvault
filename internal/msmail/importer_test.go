@@ -48,8 +48,10 @@ type fakeGraph struct {
 
 	draft          bool
 	draftByID      map[string]bool
+	omitIsDraft    bool
 	rawByID        map[string]string
 	beforeDelta    func(folder string)
+	goneOnceValue  map[string]bool
 	invite         bool
 	withAttachment map[string]bool      // message IDs whose MIME carries a file
 	shifted        map[string]bool      // message IDs whose file moves to another part
@@ -184,6 +186,11 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad", http.StatusBadRequest)
 			return
 		}
+		if f.goneOnceValue[id] {
+			delete(f.goneOnceValue, id)
+			http.Error(w, "gone once", http.StatusNotFound)
+			return
+		}
 		if f.goneOnValue[id] {
 			delete(f.folder, id)
 		}
@@ -224,7 +231,10 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":{"code":"ErrorItemNotFound"}}`, http.StatusNotFound)
 			return
 		}
-		item := map[string]any{"isDraft": f.isDraft(id), "parentFolderId": folder, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		item := map[string]any{"parentFolderId": folder, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		if !f.omitIsDraft {
+			item["isDraft"] = f.isDraft(id)
+		}
 		if f.categories != nil {
 			assert.Contains(f.t, strings.Split(q.Get("$select"), ","), "categories")
 		}
@@ -340,7 +350,10 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 			}
 			seen[id] = true
 			if f.folder[id] == folder {
-				item := map[string]any{"isDraft": f.isDraft(id), "id": id}
+				item := map[string]any{"id": id}
+				if !f.omitIsDraft {
+					item["isDraft"] = f.isDraft(id)
+				}
 				if categories, ok := f.categories[id]; ok {
 					item["categories"] = categories
 				}
@@ -379,7 +392,10 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 	end := min(skip+f.pageSize, len(ids))
 	var out []map[string]any
 	for _, id := range ids[skip:end] {
-		item := map[string]any{"isDraft": f.isDraft(id), "id": id, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		item := map[string]any{"id": id, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		if !f.omitIsDraft {
+			item["isDraft"] = f.isDraft(id)
+		}
 		if categories, ok := f.categories[id]; ok {
 			item["categories"] = categories
 		}
@@ -1719,8 +1735,11 @@ func TestImportDraftSentDuringFirstSyncRefreshesContentAndMessageID(t *testing.T
 	f.draftByID = map[string]bool{"m1": true}
 	f.rawByID = map[string]string{
 		"m1": "From: me@example.com\r\nTo: early@example.org\r\nSubject: Draft title\r\n" +
-			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
-			"unfinished draft text\r\n",
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n" +
+			"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+			"--b\r\nContent-Type: text/plain\r\n\r\nunfinished draft text\r\n" +
+			"--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=draft.txt\r\n" +
+			"Content-Transfer-Encoding: base64\r\n\r\nZHJhZnQ=\r\n--b--\r\n",
 	}
 	f.put("m1", "drafts")
 	sent := false
@@ -1732,8 +1751,11 @@ func TestImportDraftSentDuringFirstSyncRefreshesContentAndMessageID(t *testing.T
 			f.log = append(f.log, change{"m1", "drafts"})
 			f.draftByID["m1"] = false
 			f.rawByID["m1"] = "From: me@example.com\r\nTo: final@example.org\r\nSubject: Final title\r\n" +
-				"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
-				"final pickup directions\r\n"
+				"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n" +
+				"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+				"--b\r\nContent-Type: text/plain\r\n\r\nfinal pickup directions\r\n" +
+				"--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=final.pdf\r\n" +
+				"Content-Transfer-Encoding: base64\r\n\r\nZmluYWw=\r\n--b--\r\n"
 		}
 	}
 
@@ -1758,6 +1780,17 @@ func TestImportDraftSentDuringFirstSyncRefreshesContentAndMessageID(t *testing.T
 	detail, err := st.GetMessage(id)
 	require.NoError(err)
 	assert.Equal([]string{"final@example.org"}, detail.To)
+	var attNames []string
+	attRows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT filename FROM attachments WHERE message_id = ? ORDER BY filename`), id)
+	require.NoError(err)
+	for attRows.Next() {
+		var name string
+		require.NoError(attRows.Scan(&name))
+		attNames = append(attNames, name)
+	}
+	require.NoError(attRows.Close())
+	require.NoError(attRows.Err())
+	assert.Equal([]string{"final.pdf"}, attNames)
 	rfcMap, err := st.RFC822MessageIDsContext(t.Context(), []int64{id})
 	require.NoError(err)
 	assert.Equal("delivery@example.org", rfcMap[id])
@@ -1867,4 +1900,119 @@ func TestImportRemovedFolderReplacedByRenamedFolderMarksDeletedMail(t *testing.T
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT source_label_id FROM labels WHERE name = ?`), "Clients").Scan(&liveProviderID))
 	assert.Equal("clients-2026", liveProviderID)
+}
+
+// A removed folder with active messages saved before any cursor was persisted
+// (for example after an interrupted first walk) is still retired when deleted
+// and replaced by a new folder with the same name.
+func TestImportRemovedUncursoredFolderIsRetired(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.names = map[string]string{"proj-old": "Project", "proj-new": "Project"}
+	f.folders = []string{"inbox", "proj-old"}
+	f.put("m1", "proj-old")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Simulate an interrupted first walk where m1 was persisted before any
+	// cursor for proj-old was saved.
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE sync_runs SET cursor_after = '{}', cursor_before = '{}'`)
+	require.NoError(err)
+
+	f.mu.Lock()
+	f.folders = []string{"inbox", "proj-new"}
+	delete(f.folder, "m1")
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{"m1": "deleted"}, state(t, st))
+}
+
+// Legacy drafts (archived before is_sent existed) and walks where Graph omits
+// isDraft still refresh content and delivered RFC Message-ID on delivery.
+func TestImportLegacyDraftAndMissingIsDraftRefreshOnDelivery(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"drafts", "sentitems"}
+	f.omitIsDraft = true
+	f.rawByID = map[string]string{
+		"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"draft body\r\n",
+	}
+	f.put("m1", "drafts")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Simulate a legacy archive row where is_sent defaulted to TRUE while still
+	// carrying the Drafts folder label.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET is_sent = TRUE WHERE source_message_id = ?`), "m1")
+	require.NoError(err)
+
+	f.mu.Lock()
+	f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+		"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+		"delivered body\r\n"
+	f.expired["sentitems"] = true
+	f.mu.Unlock()
+	f.put("m1", "sentitems")
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	var rfcID, body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+		FROM messages m JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`), "m1").Scan(&rfcID, &body))
+	assert.Equal("delivery@example.org", rfcID)
+	assert.Contains(body, "delivered body")
+}
+
+// A transient 404 on $value while LookupMessage still finds the message keeps
+// a retry marker so the next sync finishes refreshing its MIME and Message-ID.
+func TestImportTransientMIME404RetriesRefreshOnNextSync(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"drafts", "sentitems"}
+	f.draftByID = map[string]bool{"m1": true}
+	f.rawByID = map[string]string{
+		"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"draft body\r\n",
+	}
+	f.put("m1", "drafts")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	f.mu.Lock()
+	f.draftByID["m1"] = false
+	f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+		"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+		"delivered after transient 404\r\n"
+	f.goneOnceValue = map[string]bool{"m1": true}
+	f.mu.Unlock()
+	f.put("m1", "sentitems")
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	// Next sync retries the queued MIME refresh.
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	var rfcID, body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+		FROM messages m JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`), "m1").Scan(&rfcID, &body))
+	assert.Equal("delivery@example.org", rfcID)
+	assert.Contains(body, "delivered after transient 404")
 }
