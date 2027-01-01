@@ -254,6 +254,9 @@ func TestGetNote_RejectsMalformedTranscriptPage(t *testing.T) {
 		{name: "empty object", page2: `{}`, wantErr: "missing transcript array"},
 		{name: "null transcript", page2: `{"transcript":null,"hasMore":false}`, wantErr: "missing transcript array"},
 		{name: "missing hasMore", page2: `{"transcript":[]}`, wantErr: "missing hasMore flag"},
+		{name: "null segment", page2: `{"transcript":[null],"hasMore":false}`, wantErr: "expected object, got null"},
+		{name: "empty segment object", page2: `{"transcript":[{}],"hasMore":false}`, wantErr: "missing text string"},
+		{name: "null segment text", page2: `{"transcript":[{"text":null}],"hasMore":false}`, wantErr: "missing text string"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

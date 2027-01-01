@@ -8,6 +8,7 @@ package granola
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -104,16 +105,24 @@ type TranscriptSegment struct {
 }
 
 func (s *TranscriptSegment) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("decode Granola transcript segment: expected object, got null")
+	}
 	type plain TranscriptSegment
 	decoded := struct {
 		*plain
 
+		Text      *string      `json:"text"`
 		StartTime apiTimestamp `json:"start_time"`
 		EndTime   apiTimestamp `json:"end_time"`
 	}{plain: (*plain)(s)}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
+	if decoded.Text == nil {
+		return errors.New("decode Granola transcript segment: missing text string")
+	}
+	s.Text = *decoded.Text
 	s.StartTime = time.Time(decoded.StartTime)
 	s.EndTime = time.Time(decoded.EndTime)
 	return nil

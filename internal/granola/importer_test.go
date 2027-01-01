@@ -1349,6 +1349,99 @@ func TestImport_MultiPageConcurrentEditAndNewNoteNotSkipped(t *testing.T) {
 	assert.Contains(newBody, "Brand new note")
 }
 
+func TestImport_MissingListUpdatedAtDoesNotAdvanceCursorFromGetNote(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	t1000 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t1001 := time.Date(2026, 6, 1, 10, 1, 0, 0, time.UTC)
+	t1002 := time.Date(2026, 6, 1, 10, 2, 0, 0, time.UTC)
+
+	makeNote := func(id, summary string, updatedAt time.Time) []byte {
+		var m map[string]any
+		require.NoError(json.Unmarshal(loadFixture(t, "note_no_calendar.json"), &m))
+		m["id"] = id
+		m["title"] = id
+		m["summary_text"] = summary
+		m["created_at"] = t1000.Format(time.RFC3339)
+		m["updated_at"] = updatedAt.Format(time.RFC3339)
+		b, err := json.Marshal(m)
+		require.NoError(err)
+		return b
+	}
+
+	var mu sync.Mutex
+	notes := map[string][]byte{
+		"pickup": makeNote("pickup", "Eastbridge", t1000),
+		"second": makeNote("second", "Initial second", t1002),
+	}
+	listCall := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/notes" {
+			listCall++
+			if listCall == 1 {
+				// Listing omits updated_at on second; GetNote returns 10:02.
+				resp := `{"notes":[
+					{"id":"pickup","title":"pickup","owner":{"name":"Alice","email":"alice@example.com"},"created_at":"2026-06-01T10:00:00Z","updated_at":"2026-06-01T10:00:00Z"},
+					{"id":"second","title":"second","owner":{"name":"Alice","email":"alice@example.com"},"created_at":"2026-06-01T10:00:00Z"}
+				],"hasMore":false,"cursor":null}`
+				_, _ = w.Write([]byte(resp))
+				return
+			}
+			updatedAfter, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("updated_after"))
+			if !assert.NoError(err) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			var summaries []json.RawMessage
+			for _, id := range []string{"pickup", "second"} {
+				var ns NoteSummary
+				if !assert.NoError(json.Unmarshal(notes[id], &ns)) {
+					http.Error(w, "decode failed", http.StatusInternalServerError)
+					return
+				}
+				if ns.UpdatedAt.After(updatedAfter) {
+					summaries = append(summaries, notes[id])
+				}
+			}
+			resp, err := json.Marshal(map[string]any{"notes": summaries, "hasMore": false, "cursor": nil})
+			if !assert.NoError(err) {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(resp)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/v1/notes/")
+		if id == "second" && listCall == 1 {
+			notes["pickup"] = makeNote("pickup", "Westbridge", t1001)
+		}
+		_, _ = w.Write(notes[id])
+	}))
+	t.Cleanup(srv.Close)
+
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, "grn_testkey"))
+
+	_, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com", AccountEmail: "alice@example.com"})
+	require.NoError(err)
+
+	_, err = imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com", AccountEmail: "alice@example.com"})
+	require.NoError(err)
+
+	var pickupBody string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT mb.body_text FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id
+		WHERE m.source_message_id = ?`), "pickup").Scan(&pickupBody))
+	assert.Contains(pickupBody, "Westbridge")
+	assert.NotContains(pickupBody, "Eastbridge")
+}
+
 func TestImport_PhoneRecordingSpeakerAttributionAndLargeTranscript(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

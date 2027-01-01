@@ -179,9 +179,6 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		return covered
 	}, func(ns NoteSummary, n *Note) {
 		listedAt := ns.UpdatedAt
-		if listedAt.IsZero() && !hasWatermarkCap {
-			listedAt = n.UpdatedAt
-		}
 		if !cursorUpdatedAt.IsZero() && listedAt.Equal(cursorUpdatedAt) {
 			cursorBoundaryIDs[n.ID] = struct{}{}
 		}
