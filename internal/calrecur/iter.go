@@ -181,3 +181,37 @@ func (s Set) SplitOccurrences(ctx context.Context, cutoff time.Time, limit int) 
 	}
 	return s.rules[0], retained, found, nil
 }
+
+// WalkOccurrences calls yield for each non-excluded occurrence up through
+// horizon, stopping early if yield returns continue=false or an error. It
+// reports exceeded=true when more than limit occurrences exist up through
+// horizon.
+func (s Set) WalkOccurrences(ctx context.Context, horizon time.Time, limit int, yield func(time.Time) (bool, error)) (bool, error) {
+	if limit <= 0 {
+		return false, unsupported("RRULE", errors.New("walk requires a positive limit"))
+	}
+	budget := &candidateBudget{ctx: ctx, limit: max(SeriesReadBudget, limit*2)}
+	count := 0
+	exceeded := false
+	var yieldErr error
+	err := iter(ctx, s, horizon, budget, func(i instance) bool {
+		if count == limit {
+			exceeded = true
+			return false
+		}
+		count++
+		keepGoing, err := yield(i.Start)
+		if err != nil {
+			yieldErr = err
+			return false
+		}
+		return keepGoing
+	})
+	if yieldErr != nil {
+		return false, yieldErr
+	}
+	if err != nil {
+		return false, err
+	}
+	return exceeded, nil
+}

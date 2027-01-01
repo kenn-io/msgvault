@@ -616,4 +616,98 @@ func TestFutureSplitCountsUnmatchedSeriesStart(t *testing.T) {
 		requirements.NotNil(result.Plan[1].Event.Recurrence)
 		assertions.Equal([]string{"RRULE:FREQ=WEEKLY;UNTIL=20270309T235959Z;BYDAY=TU"}, *result.Plan[1].Event.Recurrence)
 	})
+
+	t.Run("spring-forward overlap check rejects moved replacement overlapping retained occurrence", func(t *testing.T) {
+		requirements := require.New(t)
+		s, f, r := fixture(t)
+		loc, err := time.LoadLocation("America/Los_Angeles")
+		requirements.NoError(err)
+		// Valid COUNT=4 meetings: Mar 13 (DTSTART), Mar 21, Mar 28, Apr 4
+		// (Mar 14 02:30 is skipped by DST). Splitting Mar 28 leaves COUNT=2;
+		// moving the replacement start back to Mar 7 skips Mar 14 and lands on
+		// Mar 21, overlapping the retained Mar 21 occurrence.
+		sat := time.Date(2027, time.March, 13, 2, 30, 0, 0, loc)
+		mar28 := time.Date(2027, time.March, 28, 2, 30, 0, 0, loc)
+		mar07 := time.Date(2027, time.March, 7, 2, 30, 0, 0, loc)
+		start := gcal.EventDateTime{DateTime: sat, TimeZone: "America/Los_Angeles"}
+		end := gcal.EventDateTime{DateTime: sat.Add(time.Hour), TimeZone: "America/Los_Angeles"}
+		newStart := gcal.EventDateTime{DateTime: mar07, TimeZone: "America/Los_Angeles"}
+		newEnd := gcal.EventDateTime{DateTime: mar07.Add(time.Hour), TimeZone: "America/Los_Angeles"}
+
+		r.Action, r.EventID, r.Scope = "update", "series", "future"
+		r.OriginalStart = mar28.Format(time.RFC3339)
+		r.Event = gcal.EventInput{Start: &newStart, End: &newEnd}
+		f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+			ID: "series", ETag: `"v1"`, Start: start, End: end,
+			Recurrence: []string{"RRULE:FREQ=WEEKLY;BYDAY=SU;COUNT=4"},
+		}}
+		f.instances = []gcal.Event{{
+			ID: "mar28", RecurringEventID: "series",
+			OriginalStartTime: gcal.EventDateTime{DateTime: mar28},
+			Start:             gcal.EventDateTime{DateTime: mar28},
+			End:               gcal.EventDateTime{DateTime: mar28.Add(time.Hour)},
+		}}
+
+		_, err = s.Execute(t.Context(), r, nil)
+		requirements.ErrorContains(err, "overlaps a retained occurrence")
+	})
+
+	for _, tc := range []struct {
+		name        string
+		start       time.Time
+		selected    time.Time
+		rule        string
+		wantNewRule string
+	}{
+		{
+			name:        "daily with WKST=SU",
+			start:       time.Date(2027, time.March, 1, 9, 0, 0, 0, time.UTC),
+			selected:    time.Date(2027, time.March, 2, 9, 0, 0, 0, time.UTC),
+			rule:        "RRULE:FREQ=DAILY;WKST=SU;COUNT=3",
+			wantNewRule: "RRULE:FREQ=DAILY;WKST=SU;COUNT=2",
+		},
+		{
+			name:        "daily with BYHOUR=9,17",
+			start:       time.Date(2027, time.March, 1, 9, 0, 0, 0, time.UTC),
+			selected:    time.Date(2027, time.March, 1, 17, 0, 0, 0, time.UTC),
+			rule:        "RRULE:FREQ=DAILY;BYHOUR=9,17;COUNT=3",
+			wantNewRule: "RRULE:FREQ=DAILY;COUNT=2;BYHOUR=9,17",
+		},
+		{
+			name:        "yearly fourth Thursday with BYSETPOS=4",
+			start:       time.Date(2027, time.November, 25, 9, 0, 0, 0, time.UTC),
+			selected:    time.Date(2028, time.November, 23, 9, 0, 0, 0, time.UTC),
+			rule:        "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=TH;BYSETPOS=4;COUNT=3",
+			wantNewRule: "RRULE:FREQ=YEARLY;COUNT=2;BYSETPOS=4;BYMONTH=11;BYDAY=TH",
+		},
+	} {
+		t.Run("fallback rule stays editable/"+tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+			s, f, r := fixture(t)
+			summary := "Updated fallback rule"
+			start := gcal.EventDateTime{DateTime: tc.start, TimeZone: "UTC"}
+			end := gcal.EventDateTime{DateTime: tc.start.Add(time.Hour), TimeZone: "UTC"}
+			selected := gcal.EventDateTime{DateTime: tc.selected, TimeZone: "UTC"}
+
+			r.Action, r.EventID, r.Scope = "update", "series", "future"
+			r.OriginalStart = tc.selected.Format(time.RFC3339)
+			r.Event = gcal.EventInput{Summary: &summary}
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+				ID: "series", ETag: `"v1"`, Start: start, End: end,
+				Recurrence: []string{tc.rule},
+			}}
+			f.instances = []gcal.Event{{
+				ID: "inst", RecurringEventID: "series",
+				OriginalStartTime: selected, Start: selected,
+				End: gcal.EventDateTime{DateTime: tc.selected.Add(time.Hour), TimeZone: "UTC"},
+			}}
+
+			result, err := s.Execute(t.Context(), r, nil)
+			requirements.NoError(err)
+			requirements.Len(result.Plan, 2)
+			requirements.NotNil(result.Plan[1].Event.Recurrence)
+			assertions.Equal([]string{tc.wantNewRule}, *result.Plan[1].Event.Recurrence)
+		})
+	}
 }
