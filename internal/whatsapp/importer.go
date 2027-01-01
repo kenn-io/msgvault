@@ -515,13 +515,15 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							}
 						}
 					}
-					// Only merge a missing body/caption from a secondary copy that
-					// belongs to the same conversation (e.g. a phone/@lid alias
-					// chat), never across distinct conversations where one chat
-					// may be excluded/cold.
+					// Only merge a missing or extended body/caption from a secondary
+					// copy that belongs to the same conversation (e.g. a phone/@lid
+					// alias chat), never across distinct conversations where one
+					// chat may be excluded/cold.
 					if bodyText.Valid && archived.ConversationID == conversationID {
 						priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID)
-						if bodyErr == nil && priorBody == "" {
+						extendsPrior := priorBody == "" ||
+							(bodyText.String != priorBody && (strings.HasPrefix(bodyText.String, priorBody) || strings.HasSuffix(bodyText.String, priorBody)))
+						if bodyErr == nil && extendsPrior {
 							updatedMsg := mapMessage(waMsg, bodyText, archived.ConversationID, source.ID, archived.SenderID)
 							updatedMsg.SourceMessageID = msg.SourceMessageID
 							if _, _, upsertErr := imp.store.UpsertMessageWithInsertStatusContext(ctx, &updatedMsg); upsertErr != nil {
@@ -573,7 +575,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				// may hold the media caption.
 				if exists && !androidTextDataChanged(archived.Raw, waMsg.TextData) {
 					mediaSourceIncomplete := mediaFetchErr ||
-						(inOtherChat && !bodyText.Valid) ||
+						inOtherChat ||
 						(hasMedia && (!hasMediaCaptionCol || (waMsg.MessageType == 2 && !hasTranscriptionCol)))
 					auxSourceIncomplete := androidAuxSourceIncomplete(
 						waMsg.MessageType, hasMedia,

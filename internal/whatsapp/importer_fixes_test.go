@@ -948,6 +948,40 @@ func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *te
 	assert.Zero(t, a2.MessagesUpdated)
 	assert.Equal(t, int64(2), a2.MessagesSkipped)
 
+	// Same-conversation alias copy where both copies have text_data and only
+	// the secondary copy adds media_caption merges the caption and keeps it on re-import.
+	aliasExtendPath := createAndroidBaseDB(t, `
+		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+		INSERT INTO jid_map VALUES (2, 1);
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1699999999000);
+		INSERT INTO message VALUES
+			(1, 10, 1, 'alias-extend-key', NULL, 1700000001000, 1, 'Base text', 0, 0),
+			(2, 20, 1, 'alias-extend-key', NULL, 1700000001000, 1, 'Base text', 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 11, 'first.jpg', 100, 100, NULL, NULL, NULL, NULL),
+			(2, 'image/jpeg', 11, 'second.jpg', 100, 100, NULL, 'Extra caption', NULL, NULL);
+	`)
+	stExtend := testutil.NewTestStore(t)
+	impExtend := NewImporter(stExtend, nil)
+	e1, err := impExtend.Import(ctx, aliasExtendPath, noMediaOpts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), e1.MessagesAdded)
+	assert.Equal(t, int64(1), e1.MessagesUpdated)
+	extendID := messageIDByKey(t, stExtend, e1.SourceID, "alias-extend-key")
+	extendBody, err := stExtend.GetMessageBodyText(ctx, extendID)
+	require.NoError(t, err)
+	assert.Equal(t, "Base text\n\nExtra caption", extendBody)
+
+	e2, err := impExtend.Import(ctx, aliasExtendPath, noMediaOpts)
+	require.NoError(t, err)
+	assert.Zero(t, e2.MessagesAdded)
+	assert.Zero(t, e2.MessagesUpdated)
+	assert.Equal(t, int64(2), e2.MessagesSkipped)
+	extendBodyAfter, err := stExtend.GetMessageBodyText(ctx, extendID)
+	require.NoError(t, err)
+	assert.Equal(t, "Base text\n\nExtra caption", extendBodyAfter)
+
 	// Two copies with different filenames and no --media-dir do not oscillate on replay.
 	diffPath := createAndroidBaseDB(t, `
 		INSERT INTO jid VALUES (2, '15555550202', 's.whatsapp.net', '15555550202@s.whatsapp.net');
