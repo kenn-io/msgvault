@@ -594,9 +594,6 @@ func (s *Service) recoverCreate(ctx context.Context, pending *carddavrecord.Publ
 			if rollbackErr := s.store.RollbackCardDAVPublicationThrottleContext(ctx, pending, time.Time{}); rollbackErr != nil {
 				return rollbackErr
 			}
-			if pending.ResolutionConflictID != 0 {
-				return store.ErrCardDAVInferenceReviewRequired
-			}
 			return errWithdrawnCreate
 		}
 		return err

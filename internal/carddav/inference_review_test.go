@@ -1591,11 +1591,11 @@ func TestInferenceReviewInvalidatesV3ApprovalWhenBookRediscoveredAsV4(t *testing
 	require.NoError(err)
 	assert.True(v4Preview.ReviewRequired)
 	assert.Contains(v4Preview.VCard, "VERSION:4.0\r\n")
-	assert.Contains(v4Preview.VCard, "ANNIVERSARY:20200615\r\n")
+	assert.Contains(v4Preview.VCard, "ANNIVERSARY;VALUE=date:20200615\r\n")
 	require.NoError(service.PublishReviewedPerson(t.Context(), person.ID, v4Preview.ApprovalToken))
 	fixture.mu.Lock()
 	assert.Equal(1, fixture.puts)
-	assert.Contains(string(fixture.body), "ANNIVERSARY:20200615\r\n")
+	assert.Contains(string(fixture.body), "ANNIVERSARY;VALUE=date:20200615\r\n")
 	fixture.mu.Unlock()
 }
 
@@ -1605,28 +1605,27 @@ func TestKeepLocalCreateRecoveredAfterApprovalClearedAllowsFreshConflictReview(t
 	fixture := &mutationFixture{exactGet: true}
 	service, st, personID, _ := seededMutationService(t, fixture)
 
-	// Publish initially, then create a remote-tombstone conflict by updating
-	// locally while the remote card disappears.
+	// Publish initially, then create a remote-tombstone conflict by editing
+	// locally while the remote card is deleted on the server.
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	person, err := st.GetPersonContext(t.Context(), personID)
 	require.NoError(err)
 	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, new("Local Updated"))
 	require.NoError(err)
-	fixture.mu.Lock()
-	fixture.body = nil
-	fixture.etag = ""
-	fixture.putStatus = http.StatusPreconditionFailed
-	fixture.mu.Unlock()
-	var conflictErr *ConflictError
-	err = service.PublishPerson(t.Context(), personID)
-	require.ErrorAs(err, &conflictErr)
+	fixture.setRemote(nil, "")
+	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+	conflicts, err := service.ListConflicts(t.Context())
+	require.NoError(err)
+	require.Len(conflicts, 1)
+	conflictID := conflicts[0].ID
 
-	// Start keep_local create, fail ambiguously (HTTP 500) so carddav_publications
-	// holds a pending create linked to the unresolved conflict.
+	// Start keep_local create, fail ambiguously so carddav_publications holds
+	// a pending create linked to the unresolved conflict.
 	fixture.mu.Lock()
-	fixture.putStatus = http.StatusInternalServerError
+	fixture.putFailures = 1
 	fixture.mu.Unlock()
-	require.Error(service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal))
+	require.Error(service.ResolveConflict(t.Context(), conflictID, ResolutionKeepLocal))
 
 	// Simulate V4 migration clearing approved_body_sha256 on the pending create
 	// and advancing inference_revision after an inferred detail is discovered.
@@ -1643,22 +1642,21 @@ func TestKeepLocalCreateRecoveredAfterApprovalClearedAllowsFreshConflictReview(t
 	// Confirm canonical absence (404): retry releases the pending create and
 	// restores the mapping fence instead of stranding the conflict.
 	fixture.mu.Lock()
-	fixture.putStatus = 0
 	putsBefore := fixture.puts
 	fixture.mu.Unlock()
-	err = service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal)
-	require.ErrorIs(err, store.ErrCardDAVInferenceReviewRequired)
+	err = service.ResolveConflict(t.Context(), conflictID, ResolutionKeepLocal)
+	require.ErrorIs(err, store.ErrCardDAVReviewStale)
 	fixture.mu.Lock()
 	assert.Equal(putsBefore, fixture.puts, "unapproved keep_local create must not retry PUT")
 	fixture.mu.Unlock()
 
 	// Conflict preview, approval, and keep_local resolution now succeed cleanly.
-	preview, err := service.PreviewConflictPublication(t.Context(), conflictErr.ID)
+	preview, err := service.PreviewConflictPublication(t.Context(), conflictID)
 	require.NoError(err)
 	assert.True(preview.ReviewRequired)
 	assert.Contains(preview.VCard, "CATEGORIES:Advisors\r\n")
-	require.NoError(service.ApproveConflictPublication(t.Context(), conflictErr.ID, preview.ApprovalToken))
-	require.NoError(service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal))
+	require.NoError(service.ApproveConflictPublication(t.Context(), conflictID, preview.ApprovalToken))
+	require.NoError(service.ResolveConflict(t.Context(), conflictID, ResolutionKeepLocal))
 	fixture.mu.Lock()
 	assert.Equal(putsBefore+1, fixture.puts)
 	assert.Contains(string(fixture.body), "CATEGORIES:Advisors\r\n")
