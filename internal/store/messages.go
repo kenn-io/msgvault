@@ -470,8 +470,11 @@ type Message struct {
 	AttachmentCount         int
 	// PreserveAttachmentStats keeps existing counts when attachments are written separately.
 	PreserveAttachmentStats bool
-	DeletedAt               sql.NullTime
-	ArchivedAt              time.Time
+	// ReplaceRFC822MessageID allows an upsert to replace an existing nonempty
+	// RFC Message-ID (for example when refreshing a legacy draft upon delivery).
+	ReplaceRFC822MessageID bool
+	DeletedAt              sql.NullTime
+	ArchivedAt             time.Time
 }
 
 // MessageMetadataRecord is the archive identity and optional provider metadata
@@ -1882,7 +1885,6 @@ const messageUpsertConflictCoreSQL = `
 		END,
 		message_type = excluded.message_type,
 		conversation_id = excluded.conversation_id,
-		rfc822_message_id = COALESCE(NULLIF(messages.rfc822_message_id, ''), excluded.rfc822_message_id),
 		list_id = excluded.list_id,
 		sent_at = excluded.sent_at,
 		received_at = excluded.received_at,
@@ -1925,13 +1927,20 @@ func upsertMessageSQL(now string) string {
 	       ?, ?, ?, ?, ?, %[1]s, %[1]s, COALESCE(CAST(? AS BOOLEAN), TRUE)
 	FROM attribution
 	WHERE TRUE`+messageUpsertConflictCoreSQL+`
+		rfc822_message_id = CASE
+			WHEN (CAST(? AS BOOLEAN) OR NOT COALESCE(messages.is_sent, TRUE))
+				AND NULLIF(excluded.rfc822_message_id, '') IS NOT NULL
+				THEN excluded.rfc822_message_id
+			ELSE COALESCE(NULLIF(messages.rfc822_message_id, ''), excluded.rfc822_message_id)
+		END,
 		has_attachments = CASE WHEN ? THEN messages.has_attachments ELSE excluded.has_attachments END,
 		attachment_count = CASE WHEN ? THEN messages.attachment_count ELSE excluded.attachment_count END,
 		is_sent = COALESCE(CAST(? AS BOOLEAN), messages.is_sent)`, now)
 }
 
 // UpsertMessage inserts or updates a message.
-// Existing nonempty RFC Message-IDs are preserved.
+// Existing nonempty RFC Message-IDs are preserved except when refreshing an
+// unsent draft with a nonempty replacement.
 func (s *Store) UpsertMessage(msg *Message) (int64, error) {
 	return s.UpsertMessageContext(context.Background(), msg)
 }
@@ -2069,6 +2078,7 @@ func (s *Store) upsertMessageWith(ctx context.Context, tx *loggedTx, msg *Messag
 		msg.ReplyToMessageID,
 		msg.Subject, msg.Snippet, msg.SizeEstimate,
 		msg.HasAttachments, msg.AttachmentCount, msg.IsSent,
+		msg.ReplaceRFC822MessageID,
 		msg.PreserveAttachmentStats, msg.PreserveAttachmentStats, msg.IsSent,
 	}
 

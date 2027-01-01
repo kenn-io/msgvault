@@ -51,6 +51,7 @@ type DeltaMessage struct {
 	} `json:"@removed"`
 
 	archiveID int64 // set when the message is already in the vault
+	wasDraft  bool  // true when the archived copy was an unsent or Drafts-labeled draft
 }
 
 const folderSelect = "?$top=100&$select=id,displayName,childFolderCount"
