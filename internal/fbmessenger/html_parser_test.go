@@ -361,5 +361,89 @@ func TestParseHTMLThread_ReactionsExtractedFromText(t *testing.T) {
 		{Actor: "Mira Example", Reaction: "❤"},
 		{Actor: "Ann Lee", Reaction: "👍"},
 	}, th.Messages[0].Reactions)
-	assert.Contains(th.Messages[0].LegacyIdentityBodies, "how are you?\n❤Mira Example\n👍Ann Lee")
+	assert.Contains(th.Messages[0].LegacyIdentities, LegacyIdentity{
+		Body:       "how are you?\n❤Mira Example\n👍Ann Lee",
+		SenderName: "Ann Lee",
+	})
+}
+
+func TestParseHTMLThread_TimestampedReactionAndMultiMessageWrapper(t *testing.T) {
+	t.Run("timestamped reactions keep message and strip actor timestamps", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "messages", "inbox", "mira_ts_react")
+		require.NoError(os.MkdirAll(chat, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(`<!DOCTYPE html><html><body>
+			<div>Participants: Ann Lee and Mira Example</div>
+			<div>
+				<div>Ann Lee</div>
+				<div>
+					<div>still on for dinner?</div>
+					<ul>
+						<li><span>❤Mira Example</span><div>Jun 10, 2025, 1:05 PM</div></li>
+						<li>👍Ann Lee (Jun 10, 2025 10:20:00 pm)</li>
+					</ul>
+				</div>
+				<div>Jun 10, 2025 10:15:03 pm</div>
+			</div>
+		</body></html>`), 0644))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 1)
+		assert.Equal("Ann Lee", th.Messages[0].SenderName)
+		assert.Equal("still on for dinner?", th.Messages[0].Body)
+		assert.Equal([]Reaction{
+			{Actor: "Mira Example", Reaction: "❤"},
+			{Actor: "Ann Lee", Reaction: "👍"},
+		}, th.Messages[0].Reactions)
+	})
+
+	t.Run("two ungrouped messages inside one wrapper stay separate", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "messages", "inbox", "flat_wrapper")
+		require.NoError(os.MkdirAll(chat, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(`<!DOCTYPE html><html><body>
+			<div>Participants: Ann Lee, Mira Example</div>
+			<div>
+				<div>Ann Lee</div>
+				<div>First message</div>
+				<div>Jun 10, 2025, 1:00 PM</div>
+				<div>Mira Example</div>
+				<div>Second message</div>
+				<div>Jun 10, 2025, 1:01 PM</div>
+			</div>
+		</body></html>`), 0644))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 2)
+		assert.Equal("Ann Lee", th.Messages[0].SenderName)
+		assert.Equal("First message", th.Messages[0].Body)
+		assert.Equal("Mira Example", th.Messages[1].SenderName)
+		assert.Equal("Second message", th.Messages[1].Body)
+	})
+}
+
+func TestParseHTMLThread_ParticipantsWithAndAcrossPages(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	root := t.TempDir()
+	chat := filepath.Join(root, "messages", "inbox", "ben_and_jerry")
+	require.NoError(os.MkdirAll(chat, 0755))
+	require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(`<!DOCTYPE html><html><body>
+		<div>Participants: Ann Lee, Ben and Jerry</div>
+		<div><div>Ann Lee</div><div>Hi from page 1</div><div>Jun 10, 2025, 1:00 PM</div></div>
+	</body></html>`), 0644))
+	require.NoError(os.WriteFile(filepath.Join(chat, "message_2.html"), []byte(`<!DOCTYPE html><html><body>
+		<div>Participants: Ann Lee, Ben and Jerry</div>
+		<div><div>Ben and Jerry</div><div>Reply on page 2</div><div>Jun 10, 2025, 1:05 PM</div></div>
+	</body></html>`), 0644))
+
+	th, err := ParseHTMLThread(root, chat)
+	require.NoError(err)
+	assert.Equal("direct_chat", th.ConvType)
+	assert.Equal([]Participant{{Name: "Ann Lee"}, {Name: "Ben and Jerry"}}, th.Participants)
+	require.Len(th.Messages, 2)
+	assert.Equal("Ben and Jerry", th.Messages[1].SenderName)
 }

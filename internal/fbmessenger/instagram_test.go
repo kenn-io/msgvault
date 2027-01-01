@@ -578,7 +578,7 @@ func TestImportInstagramRenamedConversationRefreshesRetainedFTS(t *testing.T) {
 	// Pending refresh metadata is cleared once all rows are updated.
 	var meta sql.NullString
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT metadata FROM conversations`).Scan(&meta))
-	assert.False(meta.Valid)
+	assert.False(instagramFTSTitlePending(meta))
 
 	// Retained body and attachment remain intact.
 	_, bodyTotal, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{"second"}}, 0, 10)
@@ -892,4 +892,53 @@ func TestImportInstagramDefaultIdentityCountsReceivedAsInbound(t *testing.T) {
 	_, err = ImportInstagram(t.Context(), st, opts)
 	require.NoError(err)
 	assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "Friend replied nine minutes later"))
+}
+
+func TestImportInstagramRequestPromotionConsistencyAndOlderReplay(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	writeExport := func(dir, folder string) {
+		p := filepath.Join(dir, "your_instagram_activity", "messages", folder, "ann_req_1", "message_1.json")
+		require.NoError(os.MkdirAll(filepath.Dir(p), 0755))
+		payload := fmt.Sprintf(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730500000000,"content":"Request hello","type":"Generic","reactions":[{"reaction":"\u00e2\u009d\u00a4","actor":"Reactor Only"}]}
+		],"title":"Ann Lee","thread_path":"%s/ann_req_1"}`, folder)
+		require.NoError(os.WriteFile(p, []byte(payload), 0600))
+	}
+
+	// Step 1: Import as unaccepted request (includes a reaction-only actor).
+	reqRoot := t.TempDir()
+	writeExport(reqRoot, "message_requests")
+	_, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: reqRoot, Account: "orbit.example", SelfName: "Nova Example"})
+	require.NoError(err)
+
+	// Step 2: Accept into inbox and import newer export.
+	inboxRoot := t.TempDir()
+	writeExport(inboxRoot, "inbox")
+	_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: inboxRoot, Account: "orbit.example", SelfName: "Nova Example"})
+	require.NoError(err)
+
+	// Every message_recipients.email_address must match participants.email_address.
+	var mismatchedRecipients int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM message_recipients mr
+		JOIN participants p ON p.id = mr.participant_id
+		WHERE mr.email_address <> p.email_address`).Scan(&mismatchedRecipients))
+	assert.Zero(mismatchedRecipients, "promotion must update message_recipients.email_address alongside participant_id")
+
+	// Reaction-only actor must NOT become a conversation member.
+	var memberCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversation_participants`).Scan(&memberCount))
+	assert.Equal(2, memberCount)
+
+	var promotedSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages`).Scan(&promotedSender))
+
+	// Step 3: Replaying the older request-only export must NOT demote the already-accepted contact.
+	_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: reqRoot, Account: "orbit.example", SelfName: "Nova Example"})
+	require.NoError(err)
+	var afterOlderReplay int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages`).Scan(&afterOlderReplay))
+	assert.Equal(promotedSender, afterOlderReplay, "replaying an older request-only export must keep accepted contact promoted")
 }

@@ -555,6 +555,11 @@ func writeInstagramThread(
 	}
 	existed := err == nil
 	ftsTitlePending := instagramFTSTitlePending(existingMeta)
+	// Once a conversation has been accepted into inbox, replaying an older
+	// request-only export must not demote its participants back to request-only.
+	if instagramRequestAccepted(existingMeta) {
+		thread.isRequestOnly = false
+	}
 	titleChanged := existed && thread.title != "" && thread.title != priorTitle
 	if existingConvID != 0 {
 		legacy := instagramAddress(account, "", instagramDeletedName)
@@ -562,7 +567,7 @@ func writeInstagramThread(
 		if err := st.SplitConversationParticipantContext(ctx, sourceID, existingConvID, legacy.Email, deleted); err != nil {
 			return fmt.Errorf("separate deleted Instagram account: %w", err)
 		}
-		if err := reconcileInstagramRequestPeople(ctx, st, existingConvID, account, thread.key, opts.SelfName, thread.isRequestOnly); err != nil {
+		if err := reconcileInstagramRequestPeople(ctx, st, sourceID, existingConvID, account, thread.key, opts.SelfName, thread.isRequestOnly); err != nil {
 			return err
 		}
 	}
@@ -636,6 +641,17 @@ func writeInstagramThread(
 		if err := st.SetConversationMetadataContext(ctx, convID, cleared); err != nil {
 			return err
 		}
+		existingMeta = cleared
+	}
+	if !thread.isRequestOnly && !instagramRequestAccepted(existingMeta) {
+		accepted, err := withInstagramRequestAccepted(existingMeta, true)
+		if err != nil {
+			return err
+		}
+		if err := st.SetConversationMetadataContext(ctx, convID, accepted); err != nil {
+			return err
+		}
+		existingMeta = accepted
 	}
 	archivedMembers, err := st.ConversationParticipantsContext(ctx, convID)
 	if err != nil {
@@ -664,7 +680,7 @@ func writeInstagramThread(
 			plainMsgs[i].Attachments[j].URI = instagramMediaKeyURI(att.URI)
 		}
 	}
-	assigned, preserve, err := assignMessageKeys(ctx, st, sourceID, convID, thread.key+"__", formatJSON, plainMsgs)
+	assigned, preserve, _, err := assignMessageKeys(ctx, st, sourceID, convID, thread.key+"__", formatJSON, plainMsgs)
 	if err != nil {
 		return err
 	}
@@ -850,7 +866,9 @@ func refreshInstagramConversationFTS(ctx context.Context, st *store.Store, sourc
 	return nil
 }
 
-func instagramFTSTitlePending(meta sql.NullString) bool {
+const instagramRequestAcceptedKey = "instagram_request_accepted"
+
+func instagramMetaBool(meta sql.NullString, key string) bool {
 	if !meta.Valid || strings.TrimSpace(meta.String) == "" {
 		return false
 	}
@@ -858,21 +876,21 @@ func instagramFTSTitlePending(meta sql.NullString) bool {
 	if err := json.Unmarshal([]byte(meta.String), &obj); err != nil {
 		return false
 	}
-	pending, _ := obj[instagramFTSTitleKey].(bool)
-	return pending
+	v, _ := obj[key].(bool)
+	return v
 }
 
-func withInstagramFTSTitlePending(meta sql.NullString, pending bool) (sql.NullString, error) {
+func withInstagramMetaBool(meta sql.NullString, key string, val bool) (sql.NullString, error) {
 	obj := map[string]any{}
 	if meta.Valid && strings.TrimSpace(meta.String) != "" {
 		if err := json.Unmarshal([]byte(meta.String), &obj); err != nil {
 			return sql.NullString{}, fmt.Errorf("parse conversation metadata: %w", err)
 		}
 	}
-	if pending {
-		obj[instagramFTSTitleKey] = true
+	if val {
+		obj[key] = true
 	} else {
-		delete(obj, instagramFTSTitleKey)
+		delete(obj, key)
 	}
 	if len(obj) == 0 {
 		return sql.NullString{}, nil
@@ -882,6 +900,22 @@ func withInstagramFTSTitlePending(meta sql.NullString, pending bool) (sql.NullSt
 		return sql.NullString{}, fmt.Errorf("encode conversation metadata: %w", err)
 	}
 	return sql.NullString{String: string(raw), Valid: true}, nil
+}
+
+func instagramFTSTitlePending(meta sql.NullString) bool {
+	return instagramMetaBool(meta, instagramFTSTitleKey)
+}
+
+func withInstagramFTSTitlePending(meta sql.NullString, pending bool) (sql.NullString, error) {
+	return withInstagramMetaBool(meta, instagramFTSTitleKey, pending)
+}
+
+func instagramRequestAccepted(meta sql.NullString) bool {
+	return instagramMetaBool(meta, instagramRequestAcceptedKey)
+}
+
+func withInstagramRequestAccepted(meta sql.NullString, accepted bool) (sql.NullString, error) {
+	return withInstagramMetaBool(meta, instagramRequestAcceptedKey, accepted)
 }
 
 func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Root, messageID int64, atts []Attachment, opts InstagramImportOptions, summary *InstagramImportSummary) error {
@@ -1091,13 +1125,13 @@ func instagramThreadAddress(account, threadKey, name, selfName string, isRequest
 // reconcileInstagramRequestPeople separates previously name-shared people in
 // unaccepted message requests and promotes thread-scoped request contacts back
 // to the standard inbox contact once a request has been accepted into inbox.
-func reconcileInstagramRequestPeople(ctx context.Context, st *store.Store, convID int64, account, threadKey, selfName string, isRequestOnly bool) error {
+func reconcileInstagramRequestPeople(ctx context.Context, st *store.Store, sourceID, convID int64, account, threadKey, selfName string, isRequestOnly bool) error {
 	people, err := st.ConversationPeopleContext(ctx, convID)
 	if err != nil {
 		return fmt.Errorf("reconcile Instagram request senders: %w", err)
 	}
 	selfEmail := instagramAddress(account, "", selfName).Email
-	for id, person := range people {
+	for _, person := range people {
 		if person.Email == selfEmail || !strings.HasSuffix(person.Email, "@instagram.messages") || strings.HasPrefix(person.Email, "deleted-") {
 			continue
 		}
@@ -1120,11 +1154,7 @@ func reconcileInstagramRequestPeople(ctx context.Context, st *store.Store, convI
 		if target.Email == person.Email {
 			continue
 		}
-		ids, err := st.EnsureParticipantsBatch(ctx, []mime.Address{target})
-		if err != nil {
-			return fmt.Errorf("reconcile Instagram request senders: %w", err)
-		}
-		if err := st.MoveConversationParticipantContext(ctx, convID, id, ids[target.Email]); err != nil {
+		if err := st.SplitConversationParticipantContext(ctx, sourceID, convID, person.Email, target); err != nil {
 			return fmt.Errorf("reconcile Instagram request senders: %w", err)
 		}
 	}

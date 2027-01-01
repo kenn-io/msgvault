@@ -21,9 +21,10 @@ your_instagram_activity/messages are supported; HTML, ZIP files, and other
 layouts are not imported.
 
 --account identifies the Instagram handle and --self-name marks sent messages
-on an exact decoded display-name match without confirming participant identity.
-Each run rereads the export, adding missing messages and media without deleting
-archived history.
+on an exact decoded display-name match. By default, the account owner's
+identity is confirmed automatically for this source unless
+--no-default-identity is set. Each run rereads the export, adding missing
+messages and media without deleting archived history.
 
 Examples:
   msgvault import instagram --account orbit.example --self-name "Nova Example" ./export

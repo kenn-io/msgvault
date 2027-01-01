@@ -80,6 +80,46 @@ func Address(name string) mime.Address {
 	}
 }
 
+// legacyAddress returns the pre-hash synthetic address for mixed-script names
+// (where non-ASCII letters/digits were dropped by ASCII folding without a hash
+// suffix). For names without dropped non-ASCII characters it equals Address.
+func legacyAddress(name string) mime.Address {
+	local, droppedNonASCII := slugAndDropped(name)
+	if local == "" || !droppedNonASCII {
+		return Address(name)
+	}
+	return mime.Address{
+		Name:   name,
+		Email:  local + "@" + Domain,
+		Domain: Domain,
+	}
+}
+
+// legacyMixedScriptEmail returns the unhashed "<base>@facebook.messenger"
+// email if email has the form "<base>.<8-hex>@facebook.messenger" with a
+// non-empty base other than "user".
+func legacyMixedScriptEmail(email string) (string, bool) {
+	local, ok := strings.CutSuffix(strings.ToLower(email), "@"+Domain)
+	if !ok {
+		return "", false
+	}
+	dot := strings.LastIndexByte(local, '.')
+	if dot <= 0 {
+		return "", false
+	}
+	base, suffix := local[:dot], local[dot+1:]
+	if base == "user" || len(suffix) != 8 {
+		return "", false
+	}
+	for i := range len(suffix) {
+		c := suffix[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return "", false
+		}
+	}
+	return base + "@" + Domain, true
+}
+
 func isRequestSection(section string) bool {
 	return section == "message_requests" || section == "filtered_threads"
 }
@@ -91,6 +131,15 @@ func isRequestSection(section string) bool {
 func threadAddress(td ThreadDir, name, meLocal string) mime.Address {
 	address := Address(name)
 	if StripDomain(address.Email) == meLocal || !isRequestSection(td.Section) {
+		return address
+	}
+	address.Email = requestEmail(td, address.Email)
+	return address
+}
+
+func legacyThreadAddress(td ThreadDir, name string) mime.Address {
+	address := legacyAddress(name)
+	if !isRequestSection(td.Section) {
 		return address
 	}
 	address.Email = requestEmail(td, address.Email)

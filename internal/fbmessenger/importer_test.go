@@ -1908,3 +1908,193 @@ func TestImportDYI_HTMLReactionsAndInPlaceReimport(t *testing.T) {
 	require.Len(reactions[msgID], 1)
 	assert.Equal("❤", reactions[msgID][0].Value)
 }
+
+func TestImportDYI_SameMinuteLegacyReactionAndReactionChange(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "ok_same_min")
+	require.NoError(os.MkdirAll(chat, 0755))
+
+	writeHTML := func(reactEmoji string) {
+		page := fmt.Sprintf(`<!DOCTYPE html><html><body>
+			<div>Participants: Alice Example and Bob Example</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Alice Example</div>
+				<div class="_a6-p"><div>OK</div><ul class="_a6-q"><li>%sBob Example</li></ul></div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Bob Example</div>
+				<div class="_a6-p"><div>OK</div></div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>
+		</body></html>`, reactEmoji)
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+	}
+	writeHTML("👍")
+
+	opts := ImportOptions{Me: "alice.example@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+	_, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(err)
+
+	// Reconstruct the pre-fix state: Alice's row had the reaction-appended key
+	// while Bob's row had the clean "OK" key at ordinal 0.
+	ts := time.Date(2025, 6, 10, 22, 15, 0, 0, time.UTC).UnixMilli()
+	aliceLegacyDigest := sha256.Sum256([]byte("OK\n👍Bob Example"))
+	bobCleanDigest := sha256.Sum256([]byte("OK"))
+	aliceLegacyKey := fmt.Sprintf("inbox/ok_same_min__html_c%d-%x-0", ts, aliceLegacyDigest[:6])
+	bobCleanKey := fmt.Sprintf("inbox/ok_same_min__html_c%d-%x-0", ts, bobCleanDigest[:6])
+
+	var aliceMsgID, bobMsgID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE is_from_me = TRUE`).Scan(&aliceMsgID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE is_from_me = FALSE`).Scan(&bobMsgID))
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), "tmp-swap", aliceMsgID)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), bobCleanKey, bobMsgID)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), aliceLegacyKey, aliceMsgID)
+	require.NoError(err)
+
+	// Re-import must migrate Alice's row without duplicating or swapping authors.
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(2, countMessages(t, st, ""))
+	var aliceFromMe, bobFromMe bool
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT is_from_me FROM messages WHERE id = ?`), aliceMsgID).Scan(&aliceFromMe))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT is_from_me FROM messages WHERE id = ?`), bobMsgID).Scan(&bobFromMe))
+	assert.True(aliceFromMe)
+	assert.False(bobFromMe)
+
+	// Changing Alice's reaction after migration must update in place without duplicating.
+	writeHTML("❤")
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(2, countMessages(t, st, ""))
+	rx, err := st.MessageReactionsBatchContext(t.Context(), []int64{aliceMsgID})
+	require.NoError(err)
+	var vals []string
+	for _, r := range rx[aliceMsgID] {
+		vals = append(vals, r.Value)
+	}
+	assert.Contains(vals, "❤")
+}
+
+func TestImportDYI_ReimportReplacesMisSplitApproval(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "robin_approval")
+	require.NoError(os.MkdirAll(chat, 0755))
+
+	// First simulate the pre-fix #3155 archived message where flat scanning
+	// truncated Robin's message to "I approve the order" from Alex.
+	preFixPage := `<!DOCTYPE html><html><body>
+		<div>Participants: Alex, Robin</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Alex</div>
+			<div class="_a6-p"><div>I approve the order</div></div>
+			<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+		</div>
+	</body></html>`
+	require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(preFixPage), 0600))
+	opts := ImportOptions{Me: "alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+	_, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(err)
+	require.Equal(1, countMessages(t, st, ""))
+
+	// Now re-import the actual HTML where Robin sent "Alex\nI approve the order".
+	realPage := `<!DOCTYPE html><html><body>
+		<div>Participants: Alex, Robin</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Robin</div>
+			<div class="_a6-p"><div>Alex</div><div>I approve the order</div></div>
+			<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+		</div>
+	</body></html>`
+	require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(realPage), 0600))
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(err)
+
+	assert.Equal(1, countMessages(t, st, ""), "wrong approval must be replaced in place")
+	var msgID int64
+	var isFromMe bool
+	var senderEmail string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT m.id, m.is_from_me, p.email_address
+		FROM messages m JOIN participants p ON p.id = m.sender_id`).Scan(&msgID, &isFromMe, &senderEmail))
+	assert.False(isFromMe)
+	assert.Equal("robin@facebook.messenger", senderEmail)
+	body, err := st.GetMessageBodyText(t.Context(), msgID)
+	require.NoError(err)
+	assert.Equal("Alex\nI approve the order", body)
+}
+
+func TestImportDYI_ExistingMixedScriptOwnerAndParticipantMigration(t *testing.T) {
+	t.Run("existing mixed-script owner keeps outgoing count and migrates when switching --me", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "bob_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Outgoing from Alex Wang","type":"Generic"},
+			{"sender_name":"Bob","timestamp_ms":1600000060000,"content":"Reply from Bob","type":"Generic"}
+		],"title":"Bob"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		// Re-importing with the legacy unhashed --me preserves outgoing ownership.
+		legacyOpts := ImportOptions{Me: "alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+		s1, err := ImportDYI(t.Context(), st, legacyOpts)
+		require.NoError(err)
+		assert.EqualValues(1, s1.FromMeCount)
+		assert.Equal(2, countMessages(t, st, ""))
+
+		// Switching --me to the new hashed address migrates the existing source in place.
+		hashedOpts := ImportOptions{Me: Address("Alex 王").Email, RootDir: root, AttachmentsDir: t.TempDir()}
+		s2, err := ImportDYI(t.Context(), st, hashedOpts)
+		require.NoError(err)
+		assert.EqualValues(1, s2.FromMeCount)
+		assert.Equal(2, countMessages(t, st, ""), "switching --me must not duplicate messages")
+		var srcCount int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&srcCount))
+		assert.Equal(1, srcCount)
+	})
+
+	t.Run("archived mixed-script contact migrates without extra members or duplicate reactions", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "alex_wang_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Test User"},{"name":"Alex \u00e7\u008e\u008b"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Dentist appointment","type":"Generic","reactions":[{"reaction":"\u00e2\u009d\u00a4","actor":"Alex \u00e7\u008e\u008b"}]}
+		],"title":"Alex \u00e7\u008e\u008b"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		importFixture(t, st, root)
+
+		// Rewrite the archived contact back to the pre-hash alex@facebook.messenger address.
+		legacyPID, err := st.EnsureParticipant("alex@facebook.messenger", "Alex 王", Domain)
+		require.NoError(err)
+		var newPID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM participants WHERE email_address = ?`), Address("Alex 王").Email).Scan(&newPID))
+		for _, q := range []string{
+			`UPDATE messages SET sender_id = ? WHERE sender_id = ?`,
+			`UPDATE message_recipients SET participant_id = ?, email_address = 'alex@facebook.messenger' WHERE participant_id = ?`,
+			`UPDATE conversation_participants SET participant_id = ? WHERE participant_id = ?`,
+			`UPDATE reactions SET participant_id = ? WHERE participant_id = ?`,
+		} {
+			_, err := st.DB().ExecContext(t.Context(), st.Rebind(q), legacyPID, newPID)
+			require.NoError(err)
+		}
+
+		// Re-import must migrate cleanly to 2 members and 1 reaction.
+		importFixture(t, st, root)
+		var members, reactions int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversation_participants`).Scan(&members))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&reactions))
+		assert.Equal(2, members)
+		assert.Equal(1, reactions)
+	})
+}

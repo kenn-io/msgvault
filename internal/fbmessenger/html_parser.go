@@ -82,7 +82,20 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 	var thread Thread
 	thread.Format = "html"
 	thread.DirName = filepath.Base(threadDir)
+	absThreadDir, _ := filepath.Abs(threadDir)
 
+	type parsedPage struct {
+		body  *html.Node
+		lines []string
+		media []htmlMediaRef
+	}
+	pages := make([]parsedPage, 0, len(files))
+	participantsHeader := ""
+	candidateSenders := make(map[string]bool)
+
+	// Pass 1: parse all pages and collect sender evidence across the entire
+	// thread before splitting "Participants: ..." on "and" so page order never
+	// splits a participant name containing "and".
 	for _, name := range files {
 		data, err := os.ReadFile(filepath.Join(threadDir, name))
 		if err != nil {
@@ -96,10 +109,36 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 		if title := extractHTMLTitle(doc); title != "" && thread.Title == "" {
 			thread.Title = title
 		}
-		absThreadDir, _ := filepath.Abs(threadDir)
-		participants, msgs := parseHTMLDocument(doc, absRoot, absThreadDir, &thread)
-		if len(thread.Participants) == 0 {
-			thread.Participants = participants
+		body := findHTMLBody(doc)
+		if participantsHeader == "" {
+			participantsHeader = findHTMLParticipantsHeader(body)
+		}
+		blocks := findHTMLMessageBlocks(body)
+		if len(blocks) > 0 {
+			for _, blk := range blocks {
+				children := directElementChildren(blk)
+				if sender, ok := singleLeafText(children[0]); ok && sender != "" {
+					candidateSenders[sender] = true
+				}
+			}
+			pages = append(pages, parsedPage{body: body})
+		} else {
+			lines, media := collectHTMLLines(doc)
+			collectFlatCandidateSenders(lines, candidateSenders)
+			pages = append(pages, parsedPage{body: body, lines: lines, media: media})
+		}
+	}
+
+	participants, participantNames := parseHTMLParticipants(participantsHeader, candidateSenders)
+	thread.Participants = participants
+
+	// Pass 2: parse messages from every page using the thread-wide participants.
+	for _, pg := range pages {
+		var msgs []Message
+		if blocks := findHTMLMessageBlocks(pg.body); len(blocks) > 0 {
+			msgs = parseHTMLMessageBlocks(blocks, participantNames, absRoot, absThreadDir, &thread)
+		} else {
+			msgs = parseHTMLLinesWithParticipants(pg.lines, pg.media, participantNames, absRoot, absThreadDir, &thread)
 		}
 		base := len(thread.Messages)
 		for i := range msgs {
@@ -244,9 +283,68 @@ func singleLeafText(n *html.Node) (string, bool) {
 	return lines[0], true
 }
 
+func isTimestampLeafText(s string) bool {
+	if s == "" {
+		return false
+	}
+	if _, ok := parseHTMLTimestamp(s); ok {
+		return true
+	}
+	return looksLikeUnreadDate(s)
+}
+
+func isReactionElement(n *html.Node) bool {
+	if n.Type != html.ElementNode {
+		return false
+	}
+	return n.Data == "ul" || n.Data == "ol" || htmlHasClass(n, "_a6-q")
+}
+
+func hasExplicitMessageBoundary(n *html.Node, children []*html.Node) bool {
+	if htmlHasClass(n, "pam") || htmlHasClass(n, "_a6-g") || htmlHasClass(n, "_2lej") {
+		return true
+	}
+	first := children[0]
+	last := children[len(children)-1]
+	explicitHeader := first.Data == "h2" || first.Data == "h3" || first.Data == "header" ||
+		htmlHasClass(first, "_2pio") || htmlHasClass(first, "_a6-h")
+	explicitFooter := last.Data == "footer" || htmlHasClass(last, "_2lem") || htmlHasClass(last, "_a6-o")
+	return explicitHeader && explicitFooter
+}
+
+func countNonReactionTimestamps(n *html.Node) int {
+	if n.Type != html.ElementNode || isReactionElement(n) {
+		return 0
+	}
+	if isLeafBlock(n) {
+		text := collapseWhitespace(textContent(n))
+		if isTimestampLeafText(text) {
+			return 1
+		}
+		return 0
+	}
+	total := 0
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		total += countNonReactionTimestamps(c)
+	}
+	return total
+}
+
+func startsWithReactionSymbol(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}
+	return false
+}
+
 // isHTMLMessageContainer reports whether n is a per-message wrapper element
 // whose first child holds the sender header and whose last child holds a
-// parsed timestamp or unread date line, without wrapping nested message blocks.
+// parsed timestamp or unread date line, without wrapping multiple messages
+// or nested message blocks.
 func isHTMLMessageContainer(n *html.Node) bool {
 	if n.Type != html.ElementNode {
 		return false
@@ -256,36 +354,51 @@ func isHTMLMessageContainer(n *html.Node) bool {
 	default:
 		return false
 	}
+	if htmlHasClass(n, "_2let") || htmlHasClass(n, "_a6-q") {
+		return false
+	}
 	children := directElementChildren(n)
 	if len(children) < 2 {
 		return false
 	}
 	firstText, ok := singleLeafText(children[0])
-	if !ok || firstText == "" || strings.HasPrefix(firstText, "Participants:") {
+	if !ok || firstText == "" || strings.HasPrefix(firstText, "Participants:") || startsWithReactionSymbol(firstText) {
 		return false
 	}
-	if _, isTS := parseHTMLTimestamp(firstText); isTS {
+	if isTimestampLeafText(firstText) {
 		return false
 	}
 	lastText, ok := singleLeafText(children[len(children)-1])
-	if !ok || lastText == "" {
+	if !ok || !isTimestampLeafText(lastText) {
 		return false
 	}
-	_, parsedTS := parseHTMLTimestamp(lastText)
-	if !parsedTS && !looksLikeUnreadDate(lastText) {
-		return false
+	// Reject flat wrappers that place multiple ungrouped messages (each ending
+	// in its own timestamp leaf) inside one parent element.
+	for _, mid := range children[1 : len(children)-1] {
+		if midText, ok := singleLeafText(mid); ok && isTimestampLeafText(midText) {
+			return false
+		}
+	}
+	if hasExplicitMessageBoundary(n, children) {
+		return true
 	}
 	for _, child := range children {
+		if isReactionElement(child) {
+			continue
+		}
 		if containsMessageContainer(child) {
 			return false
 		}
 	}
-	return true
+	return countNonReactionTimestamps(n) == 1
 }
 
 func containsMessageContainer(n *html.Node) bool {
+	if n.Type != html.ElementNode || isReactionElement(n) {
+		return false
+	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type != html.ElementNode {
+		if c.Type != html.ElementNode || isReactionElement(c) {
 			continue
 		}
 		if isHTMLMessageContainer(c) || containsMessageContainer(c) {
@@ -293,6 +406,25 @@ func containsMessageContainer(n *html.Node) bool {
 		}
 	}
 	return false
+}
+
+func findHTMLMessageBlocks(body *html.Node) []*html.Node {
+	var blocks []*html.Node
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if n.Type != html.ElementNode || isReactionElement(n) {
+			return
+		}
+		if isHTMLMessageContainer(n) {
+			blocks = append(blocks, n)
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(body)
+	return blocks
 }
 
 func findHTMLParticipantsHeader(body *html.Node) string {
@@ -407,42 +539,22 @@ func splitParticipantAnd(part string, candidateSenders map[string]bool) (string,
 	return bestLeft, bestRight, true
 }
 
-func parseHTMLDocument(doc *html.Node, absRoot, htmlDir string, thread *Thread) ([]Participant, []Message) {
-	body := findHTMLBody(doc)
-
-	// Tier 1: detect structured per-message DOM containers.
-	var blocks []*html.Node
-	var walkBlocks func(n *html.Node)
-	walkBlocks = func(n *html.Node) {
-		if n.Type != html.ElementNode {
-			return
-		}
-		if isHTMLMessageContainer(n) {
-			blocks = append(blocks, n)
-			return
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walkBlocks(c)
+func collectFlatCandidateSenders(lines []string, candidateSenders map[string]bool) {
+	remaining := lines
+	for i, ln := range lines {
+		if strings.HasPrefix(ln, "Participants:") {
+			remaining = lines[i+1:]
+			break
 		}
 	}
-	walkBlocks(body)
-
-	if len(blocks) > 0 {
-		candidateSenders := make(map[string]bool, len(blocks))
-		for _, blk := range blocks {
-			children := directElementChildren(blk)
-			if sender, ok := singleLeafText(children[0]); ok && sender != "" {
-				candidateSenders[sender] = true
+	for j, line := range remaining {
+		if _, isTS := parseHTMLTimestamp(line); isTS && j > 0 {
+			candidateSenders[remaining[0]] = true
+			if j+1 < len(remaining) {
+				candidateSenders[remaining[j+1]] = true
 			}
 		}
-		participants, participantNames := parseHTMLParticipants(findHTMLParticipantsHeader(body), candidateSenders)
-		msgs := parseHTMLMessageBlocks(blocks, participantNames, absRoot, htmlDir, thread)
-		return participants, msgs
 	}
-
-	// Tier 2: fall back to flat line scanning for ungrouped HTML fixtures.
-	lines, media := collectHTMLLines(doc)
-	return parseHTMLLines(lines, media, absRoot, htmlDir, thread)
 }
 
 func parseHTMLMessageBlocks(blocks []*html.Node, participantNames map[string]bool, absRoot, htmlDir string, thread *Thread) []Message {
@@ -481,11 +593,48 @@ func parseHTMLMessageBlocks(blocks []*html.Node, participantNames map[string]boo
 		}
 		attachHTMLBlockMedia(&msg, blockMedia, absRoot, htmlDir)
 		msg.IdentityBody = msg.Body
+		addLegacy := func(cand LegacyIdentity) {
+			if cand.Body == msg.IdentityBody && !cand.RequireSender {
+				return
+			}
+			for _, existing := range msg.LegacyIdentities {
+				if existing == cand {
+					return
+				}
+			}
+			msg.LegacyIdentities = append(msg.LegacyIdentities, cand)
+		}
 		if len(rawReactionLines) > 0 {
 			legacyLines := append(append([]string(nil), bodyLines...), rawReactionLines...)
-			legacyBody := strings.Join(legacyLines, "\n")
-			if legacyBody != msg.IdentityBody {
-				msg.LegacyIdentityBodies = append(msg.LegacyIdentityBodies, legacyBody)
+			addLegacy(LegacyIdentity{
+				Body:       strings.Join(legacyLines, "\n"),
+				SenderName: sender,
+			})
+		}
+		// Recognize messages that pre-fix flat line scanning mis-split on a
+		// body line matching a participant name (for example a greeting line
+		// "Alex" followed by "I approve the order" in a message from Robin).
+		lastParticipantLine := -1
+		for idx, ln := range bodyLines {
+			if participantNames[ln] {
+				lastParticipantLine = idx
+			}
+		}
+		if lastParticipantLine >= 0 {
+			truncSender := bodyLines[lastParticipantLine]
+			truncLines := bodyLines[lastParticipantLine+1:]
+			addLegacy(LegacyIdentity{
+				Body:          strings.Join(truncLines, "\n"),
+				SenderName:    truncSender,
+				RequireSender: true,
+			})
+			if len(rawReactionLines) > 0 {
+				truncWithReactions := append(append([]string(nil), truncLines...), rawReactionLines...)
+				addLegacy(LegacyIdentity{
+					Body:          strings.Join(truncWithReactions, "\n"),
+					SenderName:    truncSender,
+					RequireSender: true,
+				})
 			}
 		}
 		if msg.Body == "" && len(msg.Attachments) > 0 {
@@ -494,6 +643,70 @@ func parseHTMLMessageBlocks(blocks []*html.Node, participantNames map[string]boo
 		messages = append(messages, msg)
 	}
 	return messages
+}
+
+// collectReactionItemText returns the emoji + actor text of a reaction <li>,
+// omitting nested timestamp elements and trailing reaction timestamps.
+func collectReactionItemText(li *html.Node) string {
+	var parts []string
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		switch n.Type {
+		case html.TextNode:
+			if t := collapseWhitespace(n.Data); t != "" {
+				parts = append(parts, t)
+			}
+		case html.ElementNode:
+			if leaf, ok := singleLeafText(n); ok && isTimestampLeafText(leaf) {
+				return
+			}
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				walk(c)
+			}
+		}
+	}
+	for c := li.FirstChild; c != nil; c = c.NextSibling {
+		walk(c)
+	}
+	return stripReactionTimestamp(strings.TrimSpace(strings.Join(parts, " ")))
+}
+
+func stripReactionTimestamp(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	// Strip trailing parenthesized timestamp, e.g. "❤Mira Example (Jun 10, 2025, 1:05 PM)".
+	if strings.HasSuffix(s, ")") {
+		if open := strings.LastIndexByte(s, '('); open > 0 {
+			inner := strings.TrimSpace(s[open+1 : len(s)-1])
+			if isTimestampLeafText(inner) {
+				s = strings.TrimSpace(s[:open])
+			}
+		}
+	}
+	// Strip newline-separated timestamp lines.
+	if strings.Contains(s, "\n") {
+		var kept []string
+		for line := range strings.SplitSeq(s, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || isTimestampLeafText(line) {
+				continue
+			}
+			kept = append(kept, line)
+		}
+		s = strings.TrimSpace(strings.Join(kept, " "))
+	}
+	// Strip trailing space-separated timestamp suffix, e.g. "❤Mira Example Jun 10, 2025 10:15:03 pm".
+	for i := 0; i < len(s); i++ {
+		if s[i] == ' ' {
+			suffix := strings.TrimSpace(s[i+1:])
+			if _, ok := parseHTMLTimestamp(suffix); ok {
+				return strings.TrimSpace(s[:i])
+			}
+		}
+	}
+	return s
 }
 
 func isReactionListNode(n *html.Node, participantNames map[string]bool) bool {
@@ -513,7 +726,7 @@ func isReactionListNode(n *html.Node, participantNames map[string]bool) bool {
 		if c.Data != "li" {
 			return false
 		}
-		text := collapseWhitespace(textContent(c))
+		text := collectReactionItemText(c)
 		if text == "" {
 			continue
 		}
@@ -526,7 +739,7 @@ func isReactionListNode(n *html.Node, participantNames map[string]bool) bool {
 }
 
 func parseHTMLReactionItem(text string, participantNames map[string]bool) (Reaction, bool) {
-	text = strings.TrimSpace(text)
+	text = stripReactionTimestamp(text)
 	if text == "" {
 		return Reaction{}, false
 	}
@@ -589,16 +802,17 @@ func collectBlockBody(
 		return
 	}
 	if isReactionListNode(n, participantNames) {
+		rawLines, _ := collectHTMLLines(n)
+		*rawReactionLines = append(*rawReactionLines, rawLines...)
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			if c.Type != html.ElementNode || c.Data != "li" {
 				continue
 			}
-			text := collapseWhitespace(textContent(c))
+			text := collectReactionItemText(c)
 			if text == "" {
 				continue
 			}
 			if r, ok := parseHTMLReactionItem(text, participantNames); ok {
-				*rawReactionLines = append(*rawReactionLines, text)
 				*reactions = append(*reactions, r)
 			}
 		}
@@ -789,27 +1003,27 @@ func collapseWhitespace(s string) string {
 func parseHTMLLines(lines []string, media []htmlMediaRef, absRoot, htmlDir string, thread *Thread) ([]Participant, []Message) {
 	var participants []Participant
 	participantNames := make(map[string]bool)
+	for _, ln := range lines {
+		if after, ok := strings.CutPrefix(ln, "Participants:"); ok {
+			candidateSenders := map[string]bool{}
+			collectFlatCandidateSenders(lines, candidateSenders)
+			participants, participantNames = parseHTMLParticipants(strings.TrimSpace(after), candidateSenders)
+			break
+		}
+	}
+	return participants, parseHTMLLinesWithParticipants(lines, media, participantNames, absRoot, htmlDir, thread)
+}
+
+func parseHTMLLinesWithParticipants(lines []string, media []htmlMediaRef, participantNames map[string]bool, absRoot, htmlDir string, thread *Thread) []Message {
 	// remainingStart is the offset into lines where message blocks begin
 	// (after the Participants: header). Media LineIdx values are relative
 	// to the original lines slice, so we track this offset.
 	remainingStart := 0
 	remaining := lines
 	for i, ln := range lines {
-		if after, ok := strings.CutPrefix(ln, "Participants:"); ok {
+		if strings.HasPrefix(ln, "Participants:") {
 			remaining = lines[i+1:]
 			remainingStart = i + 1
-			candidateSenders := map[string]bool{}
-			for j, line := range remaining {
-				if _, isTS := parseHTMLTimestamp(line); isTS && j > 0 {
-					// Record lines immediately starting each timestamped window
-					// so participant names containing "and" can be recognized.
-					candidateSenders[remaining[0]] = true
-					if j+1 < len(remaining) {
-						candidateSenders[remaining[j+1]] = true
-					}
-				}
-			}
-			participants, participantNames = parseHTMLParticipants(strings.TrimSpace(after), candidateSenders)
 			break
 		}
 	}
@@ -899,7 +1113,7 @@ func parseHTMLLines(lines []string, media []htmlMediaRef, absRoot, htmlDir strin
 		messages = append(messages, msg)
 		i = end + 1
 	}
-	return participants, messages
+	return messages
 }
 
 // makeHTMLAttachment resolves ref against the chat folder, where the HTML file
