@@ -831,7 +831,7 @@ func isReactionPrefix(s string) bool {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			return false
 		}
-		if r > 0x7F && !unicode.IsSpace(r) {
+		if r > 0x7F && unicode.IsSymbol(r) {
 			hasNonASCIISymbol = true
 		}
 	}

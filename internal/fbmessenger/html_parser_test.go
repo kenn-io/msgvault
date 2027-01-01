@@ -476,6 +476,7 @@ func TestParseHTMLThread_GreetingBoundaryReactionsAndFallback(t *testing.T) {
 				<div class="_a6-p">
 					<div>Shopping list</div>
 					<ul><li>- bread</li><li>- apples</li></ul>
+					<ul><li>• milk</li><li>• eggs</li></ul>
 					<ul class="_a6-q"><li><div>❤Bob Jun 10, 2025 10:16:00 pm</div></li></ul>
 				</div>
 				<div class="_a6-o">Jun 10, 2025 10:15:00 pm</div>
@@ -491,7 +492,7 @@ func TestParseHTMLThread_GreetingBoundaryReactionsAndFallback(t *testing.T) {
 		th, err := ParseHTMLThread(root, chat)
 		require.NoError(err)
 		require.Len(th.Messages, 1)
-		assert.Equal("Shopping list\n- bread\n- apples", th.Messages[0].Body)
+		assert.Equal("Shopping list\n- bread\n- apples\n• milk\n• eggs", th.Messages[0].Body)
 		assert.Equal([]Reaction{{Actor: "Bob", Reaction: "❤"}}, th.Messages[0].Reactions)
 		assert.Equal(1, th.UnknownSenderMessages)
 	})
