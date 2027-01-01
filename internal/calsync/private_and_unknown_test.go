@@ -238,6 +238,40 @@ func TestSyncRespectsWriterWithoutPrivateAccessAndRoleChanges(t *testing.T) {
 	assert.Contains(body2, "Carol")
 }
 
+func TestSyncDefaultSelectionContinuesAfterWriterWithoutPrivateAccessChange(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "team@example.com", Summary: "Team", AccessRole: "writer"}}
+	ev := timedEvent("e1", "Initial Public Event")
+	m.FullEvents["team@example.com"] = [][]gcal.Event{{ev}}
+	m.FullSyncToken["team@example.com"] = "T1"
+
+	s, _ := newSyncer(t, m, Options{})
+	res, err := s.Full(t.Context())
+	require.NoError(err)
+	assert.Equal(1, res.CalendarsSynced)
+
+	// Calendar permission changes from writer -> writerWithoutPrivateAccess.
+	// Sync 1 records the new role; sync 2 (default options, min role = writer)
+	// must still include the calendar and archive new public events.
+	m.Calendars[0].AccessRole = "writerWithoutPrivateAccess"
+	m.IncEvents["T1"] = nil
+	m.IncNextToken["T1"] = "T2"
+	res2, err := s.Incremental(t.Context())
+	require.NoError(err)
+	assert.Equal(1, res2.CalendarsSynced)
+
+	pub := timedEvent("e2", "New Public Event")
+	m.IncEvents["T2"] = [][]gcal.Event{{pub}}
+	m.IncNextToken["T2"] = "T3"
+	res3, err := s.Incremental(t.Context())
+	require.NoError(err)
+	assert.Equal(1, res3.CalendarsSynced)
+	assert.Equal(1, res3.EventsAdded)
+}
+
 func TestSyncStripsHTMLDescriptionAndPreservesLinks(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

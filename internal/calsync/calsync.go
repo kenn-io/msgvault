@@ -553,7 +553,7 @@ func accessRoleRank(role string) int {
 	switch role {
 	case accessRoleOwner:
 		return 3
-	case accessRoleWriter:
+	case accessRoleWriter, "writerWithoutPrivateAccess":
 		return 2
 	case accessRoleReader:
 		return 1
