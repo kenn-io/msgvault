@@ -220,7 +220,7 @@
   .message-card--collapsed {
     display: flex;
     width: 100%;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--space-4);
     padding: var(--space-3) var(--pane-pad-x);
     border: 0;
@@ -239,12 +239,12 @@
 
   .collapsed-content { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; flex: 1; gap: 2px; }
   .collapsed-content :global(.reply-quote) { margin-bottom: 0; }
-  .message-card--collapsed:has(:global(.reply-quote), .reactions) { align-items: flex-start; .collapsed-line { min-height: 24px; } }
   .collapsed-line + .reactions { margin-top: 0; }
 
   .collapsed-line {
     display: flex;
     min-width: 0;
+    min-height: 24px;
     align-items: center;
     gap: var(--space-4);
   }
@@ -277,10 +277,10 @@
     }
   }
 
-  .chat .collapsed-sender { flex-shrink: 1; }
   .chat .collapsed-snippet { flex: 1 0 4em; }
   .collapsed-sender {
-    flex: none;
+    min-width: 0;
+    flex: 0 1 auto;
     max-width: 220px;
     overflow: hidden;
     color: var(--text-primary);
@@ -331,8 +331,13 @@
   }
 
   @container (max-width: 26rem) {
-    .collapsed-line { flex-wrap: wrap; row-gap: 2px; }
-    .collapsed-line time { flex-basis: 100%; }
+    /* Sender and time share the first line; recipient and preview take the second. */
+    .collapsed-line { flex-wrap: wrap; align-items: baseline; row-gap: 1px; }
+    .collapsed-line::after { content: ''; flex-basis: 100%; order: 1; }
+    /* A first line as tall as the avatar keeps the two centred. */
+    .collapsed-sender { flex: 1 1 0; max-width: max-content; line-height: 24px; }
+    .collapsed-line time { margin-left: auto; font-size: var(--font-size-2xs); }
+    .collapsed-recipients, .collapsed-snippet { order: 2; }
   }
 
   .related-message {

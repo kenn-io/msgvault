@@ -388,6 +388,8 @@
     overflow-wrap: anywhere;
   }
 
+  .reading-pane--back .pane-meta { white-space: normal; }
+
   .pane-body {
     display: flex;
     min-height: 0;
