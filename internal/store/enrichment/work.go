@@ -991,13 +991,7 @@ func (s *Store) RecordProviderStarted(
 }
 
 func (s *Store) AuthorizeAttemptPoll(
-	ctx context.Context, token personenrichment.LeaseToken,
-) error {
-	return s.AuthorizeAttemptPollWithLegacyDeletions(ctx, token, nil)
-}
-
-func (s *Store) AuthorizeAttemptPollWithLegacyDeletions(
-	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests []personenrichment.SuppressionDigest,
+	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests ...personenrichment.SuppressionDigest,
 ) error {
 	if token.AttemptID <= 0 {
 		return errors.New("person enrichment poll authorization requires an active attempt")
@@ -1075,13 +1069,7 @@ func (s *Store) AuthorizeAttemptPollWithLegacyDeletions(
 }
 
 func (s *Store) AuthorizeAttemptDispatch(
-	ctx context.Context, token personenrichment.LeaseToken,
-) error {
-	return s.AuthorizeAttemptDispatchWithLegacyDeletions(ctx, token, nil)
-}
-
-func (s *Store) AuthorizeAttemptDispatchWithLegacyDeletions(
-	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests []personenrichment.SuppressionDigest,
+	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests ...personenrichment.SuppressionDigest,
 ) error {
 	if token.AttemptID <= 0 {
 		return errors.New("person enrichment dispatch authorization requires an active attempt")
@@ -1380,7 +1368,20 @@ func (s *Store) MarkTerminal(
 		if err := ledger.RequireOneLeaseRow(result); err != nil {
 			return err
 		}
-		if attemptRevision == currentRevision {
+		if attemptRevision == currentRevision ||
+			failure.Class == personenrichment.FailurePolicy ||
+			failure.Class == personenrichment.FailureSuppressed {
+			return ledger.SettleTerminalWork(ctx, tx, token, nil)
+		}
+		var active bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM person_tracking tracked
+			JOIN `+providerconsent.ActiveSQL(providerconsent.PersonEnrichment)+` consent ON consent.fingerprint = ?
+			WHERE tracked.person_id = ?)`, token.ProfileFingerprint,
+			token.WorkPersonID).Scan(&active); err != nil {
+			return fmt.Errorf("check person enrichment terminal refresh authority: %w", err)
+		}
+		if !active {
 			return ledger.SettleTerminalWork(ctx, tx, token, nil)
 		}
 		return ledger.SettleTerminalWork(ctx, tx, token, &ledger.TriggerInput{

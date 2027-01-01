@@ -200,10 +200,10 @@ func recheckSuppressions(
 	return nil
 }
 
-// InsertSuppressions inserts already validated digest-only
-// suppressions in deterministic lock order. It intentionally treats an exact
-// existing tuple as sufficient: an earlier opt-out or DSR record must not make
-// a later person deletion fail or rewrite the original audit metadata.
+// InsertSuppressions inserts already validated digest-only suppressions in
+// deterministic lock order. An existing tuple is preserved without rewriting
+// its original audit metadata, except that a later deletion upgrades an
+// earlier non-deletion reason so cross-provider deletion checks see it.
 func InsertSuppressions(
 	ctx context.Context,
 	tx dbcore.BoundTx,
@@ -233,9 +233,13 @@ func InsertSuppressions(
 				 key_id, digest, reason, actor)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (provider_namespace, identifier_class, normalization_version,
-			             key_id, digest) DO NOTHING`,
+			             key_id, digest) DO UPDATE SET
+				reason = excluded.reason
+			WHERE excluded.reason = ?
+			  AND person_enrichment_suppressions.reason <> ?`,
 			input.ProviderNamespace, input.IdentifierClass, input.NormalizationVersion,
 			input.KeyID, input.Digest, input.Reason, input.Actor,
+			SuppressionDeletion, SuppressionDeletion,
 		); err != nil {
 			return fmt.Errorf("insert person enrichment suppression %d: %w", i, err)
 		}

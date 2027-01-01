@@ -683,40 +683,15 @@ type workerHookStore struct {
 }
 
 func (s *workerHookStore) AuthorizeAttemptDispatch(
-	ctx context.Context, token personenrichment.LeaseToken,
+	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests ...personenrichment.SuppressionDigest,
 ) error {
-	if err := s.WorkStore.AuthorizeAttemptDispatch(ctx, token); err != nil {
+	if err := s.WorkStore.AuthorizeAttemptDispatch(ctx, token, legacyDeletionDigests...); err != nil {
 		return err
 	}
 	if s.afterAuthorize != nil {
 		return s.afterAuthorize()
 	}
 	return nil
-}
-
-func (s *workerHookStore) AuthorizeAttemptDispatchWithLegacyDeletions(
-	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests []personenrichment.SuppressionDigest,
-) error {
-	if ext, ok := s.WorkStore.(personenrichment.LegacyDeletionDispatchAuthorizer); ok {
-		if err := ext.AuthorizeAttemptDispatchWithLegacyDeletions(ctx, token, legacyDeletionDigests); err != nil {
-			return err
-		}
-	} else if err := s.WorkStore.AuthorizeAttemptDispatch(ctx, token); err != nil {
-		return err
-	}
-	if s.afterAuthorize != nil {
-		return s.afterAuthorize()
-	}
-	return nil
-}
-
-func (s *workerHookStore) AuthorizeAttemptPollWithLegacyDeletions(
-	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests []personenrichment.SuppressionDigest,
-) error {
-	if ext, ok := s.WorkStore.(personenrichment.LegacyDeletionDispatchAuthorizer); ok {
-		return ext.AuthorizeAttemptPollWithLegacyDeletions(ctx, token, legacyDeletionDigests)
-	}
-	return s.AuthorizeAttemptPoll(ctx, token)
 }
 
 func (s *workerHookStore) BeginAttempt(
@@ -3731,5 +3706,126 @@ func TestWorkerPreAttemptRevocationEdges(t *testing.T) {
 		requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
 			`SELECT COALESCE(SUM(requests_started), 0) FROM person_enrichment_run_counters`).Scan(&startedRequests))
 		checks.Zero(startedRequests, "revocation before BeginAttempt must not consume request budget")
+	})
+
+	t.Run("revoke re-grant revoke during active attempt settles cleanly without sticking", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "revoke-regrant-revoke", nil)
+		f.enqueue(t)
+
+		var starts atomic.Int64
+		hooked := &workerHookStore{
+			WorkStore: f.repo,
+			afterBegin: func() error {
+				changed, err := f.repo.RevokePersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+				requirements.NoError(err)
+				requirements.True(changed)
+				_, created, err := f.repo.GrantPersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+				requirements.NoError(err)
+				requirements.True(created)
+				changed, err = f.repo.RevokePersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+				requirements.NoError(err)
+				requirements.True(changed)
+				return nil
+			},
+		}
+		worker, err := personenrichment.NewWorker(
+			hooked, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return &functionProvider{
+						start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+							starts.Add(1)
+							return personenrichment.Attempt{}, errors.New("unexpected provider start after revoke-regrant-revoke")
+						},
+					}, nil
+				},
+			},
+			f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+		)
+		requirements.NoError(err)
+
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err, "revoke -> re-grant -> revoke must not stick with work-changed error")
+		checks.True(processed)
+		checks.Zero(starts.Load())
+
+		var remainingWork int64
+		requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM person_enrichment_work`).Scan(&remainingWork))
+		checks.Zero(remainingWork)
+		requirements.NoError(f.repo.CompleteRun(t.Context(), f.run.ID, personenrichment.RunCompletion{
+			CompletedAt: f.now.Add(time.Second),
+		}), "run must complete cleanly after revoke -> re-grant -> revoke")
+	})
+
+	t.Run("deletion upgrades existing provider opt-out so other providers are blocked", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "optout-upgrade-deletion", nil)
+
+		legacyCfg := f.config
+		legacyCfg.Name = "exa-legacy-optout"
+		legacyCfg.Endpoint = "https://legacy-optout.exa.example.test/search"
+		legacyProfile, err := legacyCfg.Profile(personfacts.Catalog{Targets: []personfacts.TargetDescriptor{f.target}})
+		requirements.NoError(err)
+		_, err = f.repo.EnsurePersonEnrichmentProfile(t.Context(), legacyProfile)
+		requirements.NoError(err)
+
+		normEmail, err := personenrichment.NormalizeSuppressionIdentifier(
+			personenrichment.SuppressionEmail, []string{"worker-person@example.test"})
+		requirements.NoError(err)
+		digest := f.hasher.Digest(legacyProfile.ProviderNamespace, normEmail.Class, normEmail.NormalizationVersion, normEmail.Value)
+
+		// Seed a legacy provider-scoped opt-out for a different namespace, then
+		// record a deletion for the exact same tuple. On conflict, the deletion
+		// must upgrade reason from opt_out to deletion so our current provider's
+		// legacy deletion check blocks dispatch.
+		requirements.NoError(f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+			t.Context(), digest.KeyID, []ledger.SuppressionInput{{
+				ProviderNamespace:    digest.ProviderNamespace,
+				IdentifierClass:      digest.IdentifierClass,
+				NormalizationVersion: digest.NormalizationVersion,
+				KeyID:                digest.KeyID,
+				Digest:               digest.Digest,
+				Reason:               ledger.SuppressionOptOut,
+				Actor:                "opt-out-actor",
+			}},
+		))
+		requirements.NoError(f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+			t.Context(), digest.KeyID, []ledger.SuppressionInput{{
+				ProviderNamespace:    digest.ProviderNamespace,
+				IdentifierClass:      digest.IdentifierClass,
+				NormalizationVersion: digest.NormalizationVersion,
+				KeyID:                digest.KeyID,
+				Digest:               digest.Digest,
+				Reason:               ledger.SuppressionDeletion,
+				Actor:                "deletion-actor",
+			}},
+		))
+
+		f.enqueue(t)
+		var starts atomic.Int64
+		worker, err := personenrichment.NewWorker(
+			f.repo, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return &functionProvider{
+						start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+							starts.Add(1)
+							return personenrichment.Attempt{}, errors.New("provider must not be called after opt-out upgraded to deletion")
+						},
+					}, nil
+				},
+			},
+			f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+		)
+		requirements.NoError(err)
+
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+		checks.Zero(starts.Load(), "upgraded deletion suppression must block dispatch on a different provider")
 	})
 }

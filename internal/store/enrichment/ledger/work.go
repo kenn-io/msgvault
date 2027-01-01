@@ -298,24 +298,17 @@ func SettleTerminalWork(
 	ctx context.Context, tx dbcore.BoundTx, token personenrichment.LeaseToken,
 	refresh *TriggerInput,
 ) error {
-	var kind personenrichment.TriggerKind
-	var generation string
-	if err := tx.QueryRowContext(ctx, `SELECT trigger_kind, trigger_generation
-		FROM person_enrichment_attempts WHERE id = ? AND run_id = ?`,
-		token.AttemptID, token.RunID).Scan(&kind, &generation); err != nil {
-		return fmt.Errorf("load terminal person enrichment trigger: %w", err)
-	}
-	mask, err := TriggerMask(kind)
-	if err != nil {
-		return err
-	}
+	// Rely on has_fresh_trigger rather than matching trigger_mask/trigger_generation:
+	// a revoke -> re-grant -> revoke sequence while an attempt is leased overwrites
+	// the work row's trigger fields and then clears has_fresh_trigger, and must still
+	// delete or replace the row cleanly when the in-flight attempt settles.
 	if refresh == nil {
 		result, err := tx.ExecContext(ctx, `DELETE FROM person_enrichment_work
 			WHERE person_id = ? AND profile_fingerprint = ? AND run_id = ?
 			  AND active_attempt_id = ? AND lease_owner = ? AND lease_fence = ?
-			  AND trigger_mask = ? AND trigger_generation = ? AND NOT has_fresh_trigger`,
+			  AND NOT has_fresh_trigger`,
 			token.WorkPersonID, token.ProfileFingerprint, token.RunID, token.AttemptID,
-			token.Owner, token.Fence, mask, generation)
+			token.Owner, token.Fence)
 		if err != nil {
 			return fmt.Errorf("delete terminal person enrichment work: %w", err)
 		}
@@ -335,10 +328,10 @@ func SettleTerminalWork(
 			    lease_owner = NULL, lease_until = NULL
 			WHERE person_id = ? AND profile_fingerprint = ? AND run_id = ?
 			  AND active_attempt_id = ? AND lease_owner = ? AND lease_fence = ?
-			  AND trigger_mask = ? AND trigger_generation = ? AND NOT has_fresh_trigger`,
+			  AND NOT has_fresh_trigger`,
 			refreshMask, strings.TrimSpace(refresh.Generation), refresh.DueAt.UTC(),
 			token.WorkPersonID, token.ProfileFingerprint, token.RunID, token.AttemptID,
-			token.Owner, token.Fence, mask, generation)
+			token.Owner, token.Fence)
 		if err != nil {
 			return fmt.Errorf("replace completed person enrichment work with refresh: %w", err)
 		}

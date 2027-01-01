@@ -46,21 +46,13 @@ type WorkStore interface {
 	// after it has released the lease and deferred the work to the next UTC
 	// day of the store's clock.
 	BeginAttempt(ctx context.Context, token LeaseToken, start AttemptStart) (*DurableAttempt, bool, error)
-	AuthorizeAttemptDispatch(ctx context.Context, token LeaseToken) error
-	AuthorizeAttemptPoll(ctx context.Context, token LeaseToken) error
+	AuthorizeAttemptDispatch(ctx context.Context, token LeaseToken, legacyDeletionDigests ...SuppressionDigest) error
+	AuthorizeAttemptPoll(ctx context.Context, token LeaseToken, legacyDeletionDigests ...SuppressionDigest) error
 	RecordProviderStarted(ctx context.Context, token LeaseToken, attempt Attempt) error
 	SchedulePoll(ctx context.Context, token LeaseToken, result Result) error
 	ScheduleRetry(ctx context.Context, token LeaseToken, retry RetryUpdate) error
 	MarkUncertainStart(ctx context.Context, token LeaseToken, failure SafeFailure) error
 	MarkTerminal(ctx context.Context, token LeaseToken, failure SafeFailure) error
-}
-
-// LegacyDeletionDispatchAuthorizer is an optional WorkStore extension that
-// rechecks historical provider-scoped deletion suppressions inside the same
-// locked dispatch and poll authorization transactions.
-type LegacyDeletionDispatchAuthorizer interface {
-	AuthorizeAttemptDispatchWithLegacyDeletions(ctx context.Context, token LeaseToken, legacyDeletionDigests []SuppressionDigest) error
-	AuthorizeAttemptPollWithLegacyDeletions(ctx context.Context, token LeaseToken, legacyDeletionDigests []SuppressionDigest) error
 }
 
 // Archive reads identity data and applies results alongside person facts.

@@ -503,14 +503,9 @@ func (w *Worker) startAttempt(
 	authorization Authorization,
 	knownIDs []string,
 ) error {
-	var authErr error
-	if ext, ok := w.work.(LegacyDeletionDispatchAuthorizer); ok {
-		authErr = ext.AuthorizeAttemptDispatchWithLegacyDeletions(
-			lease.held, lease.Token, authorization.LegacyDeletionCheckedIdentifiers,
-		)
-	} else {
-		authErr = w.work.AuthorizeAttemptDispatch(lease.held, lease.Token)
-	}
+	authErr := w.work.AuthorizeAttemptDispatch(
+		lease.held, lease.Token, authorization.LegacyDeletionCheckedIdentifiers...,
+	)
 	if authErr != nil {
 		if errors.Is(authErr, ErrSuppressed) {
 			return w.work.MarkTerminal(ctx, lease.Token,
@@ -628,14 +623,9 @@ func (w *Worker) pollAttempt(
 		GeneratedSchemaHash: active.GeneratedSchemaHash,
 		ProgramFingerprint:  active.ProgramFingerprint, Targets: cloneDurableAttemptTargets(active.Targets),
 	}
-	var pollAuthErr error
-	if ext, ok := w.work.(LegacyDeletionDispatchAuthorizer); ok {
-		pollAuthErr = ext.AuthorizeAttemptPollWithLegacyDeletions(
-			lease.held, lease.Token, authorization.LegacyDeletionCheckedIdentifiers,
-		)
-	} else {
-		pollAuthErr = w.work.AuthorizeAttemptPoll(lease.held, lease.Token)
-	}
+	pollAuthErr := w.work.AuthorizeAttemptPoll(
+		lease.held, lease.Token, authorization.LegacyDeletionCheckedIdentifiers...,
+	)
 	if pollAuthErr != nil {
 		switch {
 		case errors.Is(pollAuthErr, ErrSuppressed):
