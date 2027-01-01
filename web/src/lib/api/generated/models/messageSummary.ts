@@ -3,6 +3,10 @@
  */
 import type { MessageReaction } from "./messageReaction";
 import type { MessageRecipients } from "./messageRecipients";
+import type { MessageSummarySenderClass } from "./messageSummarySenderClass";
+import type { MessageSummarySenderClassBasis } from "./messageSummarySenderClassBasis";
+import type { MessageSummarySenderRelationship } from "./messageSummarySenderRelationship";
+import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
 export interface MessageSummary {
   attachment_count?: number;
@@ -26,6 +30,13 @@ export interface MessageSummary {
   /** Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep. */
   recipients?: MessageRecipients;
   reply_to_message_id?: number;
+  sender_auth?: SenderAuthVerdict;
+  /** Authentication-gated sender identity class, derived at read time. */
+  sender_class?: MessageSummarySenderClass;
+  /** Why sender_class was returned. */
+  sender_class_basis?: MessageSummarySenderClassBasis;
+  /** Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable. */
+  sender_relationship?: MessageSummarySenderRelationship;
   sent_at: string;
   size_bytes: number;
   snippet: string;

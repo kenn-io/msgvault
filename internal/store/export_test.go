@@ -433,6 +433,11 @@ func (s *Store) ApplyAcceptedIdentityMatchSnapshotForTest(ctx context.Context, c
 	return err
 }
 
+// SetSenderRelationshipBatchSizeForTest shrinks message sender evidence batches.
+func (s *Store) SetSenderRelationshipBatchSizeForTest(size int) {
+	s.senderRelationshipBatchSizeOverride = size
+}
+
 // RemoveSource removes a source the way production does, for tests that do not
 // need the sync and packed-attachment results. testutil has the same helper for
 // other packages.

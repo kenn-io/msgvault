@@ -180,6 +180,7 @@ type Store struct {
 	maxMeetingRawBytesOverride            int64
 	meetingSuggestionCandidateCapOverride int
 	maxSenderRelationshipMessagesOverride int
+	senderRelationshipBatchSizeOverride   int
 }
 
 // Hot import writes carry trigger programs whose compilation dominated CPU time.

@@ -14,6 +14,8 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -72,6 +74,20 @@ func TestMessageRecordsSenderAuthentication(t *testing.T) {
 			assertions.Equal(tc.want, value.SenderAuth)
 			assertions.Equal("order", value.Kind)
 			requirements.Len(value.Records, 1)
+			if !tc.want.Verified {
+				return
+			}
+			h := newTestHandlers(daemonclient.NewEngineAdapter(owner))
+			list := mcptest.RunTool[messages.ListMessagesResponse](t, messages.ToolListMessages, h.ListMessages, map[string]any{})
+			requirements.Len(list.Data, 1)
+			thread := mcptest.RunTool[query.ThreadPage](t, ToolListThread, h.listThread, map[string]any{"id": float64(id)})
+			requirements.Len(thread.Messages, 1)
+			assertions.Equal(tc.want, list.Data[0].SenderAuth)
+			assertions.Equal(tc.want, thread.Messages[0].SenderAuth)
+			assertions.NotEmpty(list.Data[0].SenderClass)
+			assertions.NotEmpty(list.Data[0].SenderClassBasis)
+			assertions.NotEmpty(list.Data[0].SenderRelationship)
+			assertions.Equal(list.Data[0].Readout, thread.Messages[0].Readout)
 		})
 	}
 	// The embedded reader has no receiver pins, so it reports no verdict.

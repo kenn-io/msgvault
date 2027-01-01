@@ -1,4 +1,4 @@
-package api
+package api_test
 
 import (
 	"bytes"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/query"
@@ -52,12 +53,12 @@ func TestSenderAuthMessageReads(t *testing.T) {
 					if pinned {
 						cfg.SenderAuth.Sources = []config.SenderAuthSource{{SourceID: summary.SourceID, TrustedAuthservIDs: []string{"mx.google.com"}}, {SourceID: f.Source.ID, TrustedAuthservIDs: []string{"mx.google.com"}}}
 					}
-					opts := ServerOptions{Config: cfg, Store: f.Store, Logger: testLogger()}
+					opts := api.ServerOptions{Config: cfg, Store: f.Store, Logger: slog.New(slog.DiscardHandler)}
 					if withEngine {
 						opts.Engine = query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 						t.Cleanup(func() { require.NoError(t, opts.Engine.Close()) })
 					}
-					srv := NewServerWithOptions(opts)
+					srv := api.NewServerWithOptions(opts)
 					for _, messageType := range []string{"email", "google_chat"} {
 						_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = ? WHERE id = ?`), messageType, id)
 						require.NoError(t, err)
@@ -103,8 +104,8 @@ func TestSenderAuthReadFailureLogs(t *testing.T) {
 	require.NoError(err)
 	var logs bytes.Buffer
 	cfg := &config.Config{SenderAuth: config.SenderAuthConfig{Sources: []config.SenderAuthSource{{SourceID: f.Source.ID, TrustedAuthservIDs: []string{"mx.google.com"}}}}}
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
-	got := srv.senderAuth(t.Context(), id, f.Source.ID, "email", "sender@example.test")
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: f.Store, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	got := api.SenderAuthForTest(srv, t.Context(), id, f.Source.ID, "email", "sender@example.test")
 	assert.Equal(&senderauth.Verdict{}, got)
 	assert.Contains(logs.String(), "failed to read sender authentication headers")
 	assert.Contains(logs.String(), fmt.Sprintf("message_id=%d source_id=%d", id, f.Source.ID))
