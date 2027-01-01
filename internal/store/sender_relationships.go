@@ -350,22 +350,39 @@ func (s *Store) senderOutboundCandidateQuery(keys []string, sources []int64, exc
 	if before > 0 {
 		beforePredicate = " AND mr.message_id<?"
 	}
-	commonWhere := `mr.recipient_type IN ('to','cc','bcc') AND ` + s.senderNativeOwnershipSQL() + `
+	messagePredicates := s.senderNativeOwnershipSQL() + `
 		AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
 		AND m.list_id IS NULL AND NOT ` + s.activityUnsentSQL() + scope + `
-		AND (c.conversation_type='email_thread' OR (` + senderOneToOneChat + `))` + beforePredicate
+		AND (c.conversation_type='email_thread' OR (` + senderOneToOneChat + `))`
 	var query string
 	if len(keys) == 1 {
-		// Scan idx_message_recipients_normalized_email(LOWER(TRIM(email_address)), message_id)
-		// in reverse message_id order so SQLite and PostgreSQL can stop at LIMIT
-		// without materializing and sorting every outbound message for this address.
-		query = `SELECT mr.message_id FROM message_recipients mr
-		JOIN messages m ON m.id=mr.message_id
-		JOIN sources src ON src.id=m.source_id
-		JOIN conversations c ON c.id=m.conversation_id
+		// Preserve reverse message_id scan order on idx_message_recipients_normalized_email
+		// so both SQLite and PostgreSQL stop at LIMIT instead of scanning and sorting
+		// an address's full history when ANALYZE statistics or a single source scope exist.
+		if s.IsPostgreSQL() {
+			query = `SELECT mr.message_id FROM (
+			SELECT mr.message_id FROM message_recipients mr
+			WHERE ` + senderRecipientAddress + `=? AND ` + senderRecipientAddressPresent + `
+			AND mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
+			GROUP BY mr.message_id ORDER BY mr.message_id DESC
+		) mr
+		WHERE EXISTS (
+			SELECT 1 FROM messages m
+			JOIN sources src ON src.id=m.source_id
+			JOIN conversations c ON c.id=m.conversation_id
+			WHERE m.id=mr.message_id AND ` + messagePredicates + `
+		)
+		ORDER BY mr.message_id DESC LIMIT ?`
+		} else {
+			query = `SELECT mr.message_id FROM message_recipients mr
+		CROSS JOIN messages m ON m.id=mr.message_id
+		CROSS JOIN sources src ON src.id=m.source_id
+		CROSS JOIN conversations c ON c.id=m.conversation_id
 		WHERE ` + senderRecipientAddress + `=? AND ` + senderRecipientAddressPresent + `
-		AND ` + commonWhere + `
+		AND mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
+		AND ` + messagePredicates + `
 		GROUP BY mr.message_id ORDER BY mr.message_id DESC LIMIT ?`
+		}
 	} else {
 		query = `WITH requested(address) AS (VALUES ` + strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",") + `)
 		SELECT m.id FROM requested
@@ -373,13 +390,14 @@ func (s *Store) senderOutboundCandidateQuery(keys []string, sources []int64, exc
 		JOIN messages m ON m.id=mr.message_id
 		JOIN sources src ON src.id=m.source_id
 		JOIN conversations c ON c.id=m.conversation_id
-		WHERE ` + commonWhere + `
+		WHERE mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
+		AND ` + messagePredicates + `
 		GROUP BY m.id ORDER BY m.id DESC LIMIT ?`
 	}
-	args = append(args, sourceArgs...)
 	if before > 0 {
 		args = append(args, before)
 	}
+	args = append(args, sourceArgs...)
 	args = append(args, limit)
 	return query, args
 }

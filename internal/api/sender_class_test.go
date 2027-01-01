@@ -80,7 +80,7 @@ func TestHandleCLIMessageIncludeSenderClassOption(t *testing.T) {
 	requirements.NoError(err)
 
 	counted := &countingSenderEvidenceStore{Store: f.Store}
-	engine := query.NewSQLiteEngine(f.Store.DB())
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}},
 		Store:  counted,

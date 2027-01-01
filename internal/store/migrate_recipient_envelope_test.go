@@ -592,6 +592,14 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 				assert.Contains(t, plan(query, args...), "SEARCH m USING INDEX idx_messages_sender")
 			})
 		}
+		for _, scoped := range [][]int64{nil, {source.ID}} {
+			for _, before := range []int64{0, 1000} {
+				outQuery, outArgs := st.senderOutboundCandidateQuery([]string{"sender-1@example.test"}, scoped, 0, before, 9)
+				outPlan := strings.ReplaceAll(plan(outQuery, outArgs...), "USING COVERING INDEX", "USING INDEX")
+				assert.Contains(t, outPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email", outPlan)
+				assert.NotContains(t, outPlan, "USE TEMP B-TREE", outPlan)
+			}
+		}
 	}
 }
 
