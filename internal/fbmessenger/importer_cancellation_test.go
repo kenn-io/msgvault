@@ -169,7 +169,7 @@ func TestImportDYI_ResumeRetriesFailedMessage(t *testing.T) {
 	require.NoError(os.Remove(filepath.Join(htmlThread, "message_1.json")))
 	require.NoError(os.WriteFile(filepath.Join(htmlThread, "message_1.html"), []byte(
 		`<html><head><title>Alice</title></head><body><div>Participants: Alice, Bob</div>`+
-			`<div><div>Alice</div><div>lost</div><div>Jan 06, 2025 10:00:15 am</div></div>`+
+			`<div><div>Alice</div><div>lost</div><div>6. Januar 2025 um 10:00</div></div>`+
 			`<div><div>Alice</div><div>hello from 1</div><div>Sep 13, 2020, 12:27:40 PM</div></div></body></html>`), 0o600))
 	restore := rejectReaction(t, st, "bad")
 

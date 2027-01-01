@@ -10,6 +10,8 @@ const (
 	formatAuto = "auto"
 	// formatJSON is the Thread.Format value for JSON-sourced threads.
 	formatJSON = "json"
+	// formatHTML is the Thread.Format value for HTML-sourced threads.
+	formatHTML = "html"
 )
 
 // ErrCorruptJSON is returned by the JSON parser when a message_*.json file
@@ -51,9 +53,10 @@ type Thread struct {
 	// `message_<N>.json` pattern. The parser skips them and records them
 	// here so the importer can log and count them without aborting the
 	// rest of the thread.
-	BadSiblings       []string
-	UnreadDates       int
-	UnreadDateExample string
+	BadSiblings           []string
+	UnreadDates           int
+	UnreadDateExample     string
+	UnknownSenderMessages int
 }
 
 // Participant is a thread participant from the DYI export.

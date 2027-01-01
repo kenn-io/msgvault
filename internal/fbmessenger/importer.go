@@ -39,14 +39,15 @@ var errLimitReached = errors.New("fbmessenger: import limit reached")
 // threads: when the export no longer starts with them, ThreadIndex points at a
 // different thread and the import starts over.
 type fbmessengerCheckpoint struct {
-	MessagesProcessed int64  `json:"messages_processed"`
-	MessagesAdded     int64  `json:"messages_added"`
-	FromMeCount       int64  `json:"from_me_count"`
-	UnreadDates       int    `json:"unread_dates,omitempty"`
-	UnreadDateExample string `json:"unread_date_example,omitempty"`
-	RootDir           string `json:"root_dir"`
-	ThreadIndex       int    `json:"thread_index"`
-	ThreadPrefix      string `json:"thread_prefix"`
+	MessagesProcessed     int64  `json:"messages_processed"`
+	MessagesAdded         int64  `json:"messages_added"`
+	FromMeCount           int64  `json:"from_me_count"`
+	UnreadDates           int    `json:"unread_dates,omitempty"`
+	UnreadDateExample     string `json:"unread_date_example,omitempty"`
+	UnknownSenderMessages int    `json:"unknown_sender_messages,omitempty"`
+	RootDir               string `json:"root_dir"`
+	ThreadIndex           int    `json:"thread_index"`
+	ThreadPrefix          string `json:"thread_prefix"`
 }
 
 // ImportOptions configures ImportDYI.
@@ -92,20 +93,21 @@ type ImportSummary struct {
 	// FilesSkipped counts unrecognized sibling files (e.g.
 	// message_final.json) that were skipped without aborting the
 	// surrounding thread.
-	FilesSkipped         int64
-	UnreadDates          int
-	UnreadDateExample    string
-	MessagesProcessed    int64
-	MessagesAdded        int64
-	MessagesSkipped      int64
-	ParticipantsResolved int
-	AttachmentsFound     int
-	AttachmentsStored    int
-	ReactionsAdded       int
-	FromMeCount          int64
-	Errors               int
-	HardErrors           bool
-	WasResumed           bool
+	FilesSkipped          int64
+	UnreadDates           int
+	UnreadDateExample     string
+	UnknownSenderMessages int
+	MessagesProcessed     int64
+	MessagesAdded         int64
+	MessagesSkipped       int64
+	ParticipantsResolved  int
+	AttachmentsFound      int
+	AttachmentsStored     int
+	ReactionsAdded        int
+	FromMeCount           int64
+	Errors                int
+	HardErrors            bool
+	WasResumed            bool
 
 	// resumeFrom is where a resumed import starts: the thread being imported,
 	// or the first one that failed or skipped a message.
@@ -220,6 +222,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 					summary.WasResumed = true
 					summary.UnreadDates = prior.UnreadDates
 					summary.UnreadDateExample = prior.UnreadDateExample
+					summary.UnknownSenderMessages = prior.UnknownSenderMessages
 					cp.MessagesUpdated = prev.MessagesUpdated
 					summary.MessagesProcessed = prior.MessagesProcessed
 					summary.MessagesAdded = prior.MessagesAdded
@@ -478,6 +481,7 @@ func importThread(
 				summary.UnreadDateExample = pair.thread.UnreadDateExample
 			}
 			summary.UnreadDates += pair.thread.UnreadDates
+			summary.UnknownSenderMessages += pair.thread.UnknownSenderMessages
 		}()
 		if err := writeThreadToStore(ctx, st, sourceID, td, pair.thread, pair.prefix, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, cp); err != nil {
 			return err
@@ -871,13 +875,14 @@ func threadPrefixes(threads []ThreadDir) []string {
 
 func checkpointAt(threadIdx int, prefixes []string, summary *ImportSummary) fbmessengerCheckpoint {
 	return fbmessengerCheckpoint{
-		MessagesProcessed: summary.MessagesProcessed,
-		MessagesAdded:     summary.MessagesAdded,
-		FromMeCount:       summary.FromMeCount,
-		ThreadIndex:       threadIdx,
-		ThreadPrefix:      prefixes[threadIdx],
-		UnreadDates:       summary.UnreadDates,
-		UnreadDateExample: summary.UnreadDateExample,
+		MessagesProcessed:     summary.MessagesProcessed,
+		MessagesAdded:         summary.MessagesAdded,
+		FromMeCount:           summary.FromMeCount,
+		ThreadIndex:           threadIdx,
+		ThreadPrefix:          prefixes[threadIdx],
+		UnreadDates:           summary.UnreadDates,
+		UnreadDateExample:     summary.UnreadDateExample,
+		UnknownSenderMessages: summary.UnknownSenderMessages,
 	}
 }
 

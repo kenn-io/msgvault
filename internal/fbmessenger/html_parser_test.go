@@ -174,7 +174,7 @@ func TestParseHTMLThread_StructuralParsing(t *testing.T) {
 
 func TestParseHTMLUnreadDates(t *testing.T) {
 	const good = "Sep 13, 2020, 12:26:40 PM"
-	const bad = "Jan 06, 2025 10:00:15 am"
+	const bad = "6. Januar 2025 um 10:00"
 	long := []string{"Alice"}
 	for range maxBodyLinesBeforeTimestamp {
 		long = append(long, "filler")
@@ -207,7 +207,7 @@ func TestParseHTMLUnreadDates(t *testing.T) {
 }
 
 func checkUnreadDateFormats(t *testing.T) {
-	for _, date := range []string{"6. Januar 2025 um 10:00", "6 janv. 2025 à 10:00", "Jan 6, 2025, 10:00 AM UTC", "2025年1月6日 10:00", "Jan 06, 2025 10:00:15\u202fam"} {
+	for _, date := range []string{"6. Januar 2025 um 10:00", "6 janv. 2025 à 10:00", "Jan 6, 2025, 10:00 AM UTC", "2025年1月6日 10:00"} {
 		var thread Thread
 		parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", date}, nil, "", "", &thread)
 		assert.Equal(t, 1, thread.UnreadDates, date)
@@ -215,11 +215,205 @@ func checkUnreadDateFormats(t *testing.T) {
 }
 
 func checkPhotoAfterUnreadDate(t *testing.T) {
-	const bad, good = "Jan 06, 2025 10:00:15 am", "Sep 13, 2020, 12:26:40 PM"
+	const bad, good = "6. Januar 2025 um 10:00", "Sep 13, 2020, 12:26:40 PM"
 
 	var thread Thread
-	_, messages := parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", bad, "Bob", good}, []htmlMediaRef{{Tag: "img", LineIdx: 4, Src: "photo.jpg"}}, "", "", &thread)
+	messages := parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", bad, "Bob", good}, []htmlMediaRef{{Tag: "img", LineIdx: 4, Src: "photo.jpg"}}, "", "", &thread)
 	assert.Equal(t, 1, thread.UnreadDates)
 	require.Len(t, messages, 1)
 	assert.Equal(t, "[photo]", messages[0].Body)
+}
+
+func TestParseHTMLThread_ParticipantsAndUnknownSenders(t *testing.T) {
+	t.Run("two-person chat joined by and", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "mira_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Ann Lee and Mira Example</div>
+			<div class="_a6-g"><div class="_a6-h">Ann Lee</div><div class="_a6-p"><div>Hi Mira</div></div><div class="_a6-o">Jun 10, 2025 10:15:03 pm</div></div>
+			<div class="_a6-g"><div class="_a6-h">Mira Example</div><div class="_a6-p"><div>Hello Ann</div></div><div class="_a6-o">Jul 12, 2024 4:55:32pm</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Participants, 2)
+		assert.Equal("direct_chat", th.ConvType)
+		require.Len(th.Messages, 2)
+		assert.Equal("Mira Example", th.Messages[0].SenderName)
+		assert.Equal("Ann Lee", th.Messages[1].SenderName)
+		assert.Zero(th.UnknownSenderMessages)
+	})
+
+	t.Run("multipage participant containing and first speaking on page 2", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "bj_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		p1 := `<!DOCTYPE html><html><body>
+			<div>Participants: Ann Lee and Ben and Jerry</div>
+			<div class="_a6-g"><div class="_a6-h">Ann Lee</div><div class="_a6-p"><div>Page 1</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+		</body></html>`
+		p2 := `<!DOCTYPE html><html><body>
+			<div>Participants: Ann Lee and Ben and Jerry</div>
+			<div class="_a6-g"><div class="_a6-h">Ben and Jerry</div><div class="_a6-p"><div>Page 2</div></div><div class="_a6-o">Jun 10, 2025, 10:16 PM</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(p1), 0600))
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_2.html"), []byte(p2), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Participants, 2)
+		assert.Equal("direct_chat", th.ConvType)
+		require.Len(th.Messages, 2)
+		assert.Equal("Ben and Jerry", th.Messages[1].SenderName)
+	})
+
+	t.Run("unknown sender messages are counted", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "unk_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Ann Lee, Mira Example</div>
+			<div class="_a6-g"><div class="_a6-h">Ghost User</div><div class="_a6-p"><div>Nobody knows me</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		assert.Empty(th.Messages)
+		assert.Equal(1, th.UnknownSenderMessages)
+	})
+}
+
+func TestParseHTMLThread_GreetingBoundaryReactionsAndFallback(t *testing.T) {
+	t.Run("greeting line matching participant name stays body text", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "robin_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Alex, Robin</div>
+			<div class="_a6-g"><div class="_a6-h">Robin</div><div class="_a6-p"><div>Alex</div><div>I approve the order</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 1)
+		assert.Equal("Robin", th.Messages[0].SenderName)
+		assert.Equal("Alex\nI approve the order", th.Messages[0].Body)
+	})
+
+	t.Run("structured reactions including timestamped reactions are extracted cleanly", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "react_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Ann Lee and Mira Example</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Ann Lee</div>
+				<div class="_a6-p">
+					<div>Lunch tomorrow?</div>
+					<ul class="_a6-q">
+						<li>❤Mira Example (Jun 10, 2025, 10:16 PM)</li>
+						<li>👍<span>Ann Lee</span><span>Jun 10, 2025 10:17:00 pm</span></li>
+					</ul>
+				</div>
+				<div class="_a6-o">Jun 10, 2025 10:15:03 pm</div>
+			</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Mira Example</div>
+				<div class="_a6-p">
+					<div><img src="photos/1.jpg"/></div>
+					<ul class="_a6-q"><li>😂Ann Lee Jun 10, 2025 10:20:00 pm</li></ul>
+				</div>
+				<div class="_a6-o">Jun 10, 2025 10:19:00 pm</div>
+			</div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 2)
+		assert.Equal("Lunch tomorrow?", th.Messages[0].Body)
+		assert.Equal([]Reaction{
+			{Actor: "Mira Example", Reaction: "❤"},
+			{Actor: "Ann Lee", Reaction: "👍"},
+		}, th.Messages[0].Reactions)
+		assert.Equal("[photo]", th.Messages[1].Body)
+		assert.Equal([]Reaction{
+			{Actor: "Ann Lee", Reaction: "😂"},
+		}, th.Messages[1].Reactions)
+	})
+
+	t.Run("explicit message wrappers keep emoji-only senders and date-only bodies", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "edge_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: 🔥, Mira Example</div>
+			<div class="_a6-g"><div class="_a6-h">🔥</div><div class="_a6-p"><div>Emoji sender works</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+			<div class="_a6-g"><div class="_a6-h">Mira Example</div><div class="_a6-p"><div>Jun 10, 2025, 9:00 AM</div></div><div class="_a6-o">Jun 10, 2025, 10:16 PM</div></div>
+			<div class="_a6-g"><div class="_a6-h">Mira Example</div><div class="_a6-p"><div>Normal text</div></div><div class="_a6-o">Jun 10, 2025, 10:17 PM</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 3)
+		assert.Equal("🔥", th.Messages[0].SenderName)
+		assert.Equal("Emoji sender works", th.Messages[0].Body)
+		assert.Equal("Jun 10, 2025, 9:00 AM", th.Messages[1].Body)
+		assert.Equal("Normal text", th.Messages[2].Body)
+	})
+
+	t.Run("unrecognized block falls back to line scanner without dropping messages", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "fallback_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		// Mix one recognized block with one unclassed emoji-sender block that
+		// structured recognition rejects; the page must fall back to the line
+		// scanner and preserve both messages.
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: 🔥, Mira Example</div>
+			<div><div>🔥</div><div>From emoji sender</div><div>Jun 10, 2025, 10:15 PM</div></div>
+			<div><div>Mira Example</div><div>Reply from Mira</div><div>Jun 10, 2025, 10:16 PM</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 2)
+		assert.Equal("🔥", th.Messages[0].SenderName)
+		assert.Equal("From emoji sender", th.Messages[0].Body)
+		assert.Equal("Mira Example", th.Messages[1].SenderName)
+		assert.Equal("Reply from Mira", th.Messages[1].Body)
+	})
+
+	t.Run("flat HTML keeps emoji-prefixed body lines intact", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "flat_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Alice, Bob</div>
+			<div>Alice</div>
+			<div>❤Bob</div>
+			<div>Jun 10, 2025, 10:15 PM</div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 1)
+		assert.Equal("❤Bob", th.Messages[0].Body)
+		assert.Empty(th.Messages[0].Reactions)
+	})
 }
