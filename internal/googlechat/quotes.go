@@ -55,7 +55,7 @@ func buildQuoteIndexForImport(
 		}
 	}
 	if !needQuotes {
-		return nil, nil
+		return &quoteIndex{}, nil
 	}
 	archivedRows, err := st.ListConversationArchivedMessagesRawContext(ctx, sourceID, conversationID, "google_chat_json")
 	if err != nil {
@@ -203,7 +203,7 @@ func reconcileConversationQuotes(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, targetDBID, matched := idx.matchUnique(c.sourceMessageID, c.quoted)
+		targetDBID, matched := idx.matchUnique(c.sourceMessageID, c.quoted)
 		formatted := formatQuotedBody(c.quoted, c.text)
 		if matched && targetDBID != 0 {
 			needLink := !c.replyTo.Valid || c.replyTo.Int64 != targetDBID
@@ -271,21 +271,21 @@ func (idx *quoteIndex) recordPersisted(sourceMessageID string, dbID int64) {
 	}
 }
 
-// matchUnique returns the source_message_id and optional dbID of the single
-// earlier message in the conversation matching q. Returns ok=false when zero or
-// multiple earlier messages match.
-func (idx *quoteIndex) matchUnique(sourceMessageID string, q *quotedMessage) (string, int64, bool) {
+// matchUnique returns the optional dbID of the single earlier message in the
+// conversation matching q. Returns ok=false when zero or multiple earlier
+// messages match.
+func (idx *quoteIndex) matchUnique(sourceMessageID string, q *quotedMessage) (int64, bool) {
 	if idx == nil || !hasQuotedContent(q) {
-		return "", 0, false
+		return 0, false
 	}
 	cur, ok := idx.byID[sourceMessageID]
 	if !ok {
-		return "", 0, false
+		return 0, false
 	}
 	qEmail, _ := NormalizeOwner(q.Creator.Email)
 	qName := strings.TrimSpace(q.Creator.Name)
 	if qEmail == "" && qName == "" {
-		return "", 0, false
+		return 0, false
 	}
 	var definite *quoteCandidate
 	definiteCount := 0
@@ -312,10 +312,8 @@ func (idx *quoteIndex) matchUnique(sourceMessageID string, q *quotedMessage) (st
 			if len(q.Files) > 0 && !sameQuotedFiles(cand.files, q.Files) {
 				continue
 			}
-		} else {
-			if cand.text != "" || !sameQuotedFiles(cand.files, q.Files) {
-				continue
-			}
+		} else if cand.text != "" || !sameQuotedFiles(cand.files, q.Files) {
+			continue
 		}
 		possibleCount++
 		if defEarlier {
@@ -323,13 +321,13 @@ func (idx *quoteIndex) matchUnique(sourceMessageID string, q *quotedMessage) (st
 			definiteCount++
 		}
 		if possibleCount > 1 {
-			return "", 0, false
+			return 0, false
 		}
 	}
 	if definite == nil || definiteCount != 1 || possibleCount != 1 {
-		return "", 0, false
+		return 0, false
 	}
-	return definite.sourceMessageID, definite.dbID, true
+	return definite.dbID, true
 }
 
 // candidateOrder reports whether cand is definitely earlier than cur, and

@@ -603,7 +603,7 @@ func (p *conversationMediaPlan) resolveDuplicateGroup(ctx context.Context, reade
 	resolved := make([]string, count)
 	foundCount := 0
 	anyAmbiguous := false
-	for k := 0; k < count; k++ {
+	for k := range count {
 		disk, found, amb, err := p.resolveSingleDiskName(ctx, reader, group, numberedExportName(name, k))
 		if err != nil {
 			if ctx.Err() != nil {

@@ -353,7 +353,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		bodyText := m.Text
 		var replyTo sql.NullInt64
 		if hasQuotedContent(m.Quoted) {
-			_, targetDBID, matched := quotes.matchUnique(m.ID, m.Quoted)
+			targetDBID, matched := quotes.matchUnique(m.ID, m.Quoted)
 			if matched && targetDBID != 0 {
 				replyTo = sql.NullInt64{Int64: targetDBID, Valid: true}
 			} else if !matched {
