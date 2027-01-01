@@ -747,6 +747,144 @@ func (s *Store) ListArchivedMessagesRawPageContext(
 	return result, nil
 }
 
+// ArchivedConversationMessage is one archived message in a conversation with
+// its decoded raw payload, current sent_at timestamp, and current reply link.
+type ArchivedConversationMessage struct {
+	MessageID        int64
+	SourceMessageID  string
+	SentAt           sql.NullTime
+	ReplyToMessageID sql.NullInt64
+	Raw              []byte
+}
+
+// ListConversationArchivedMessagesRawContext returns all archived messages with
+// rawFormat payloads in a single conversation, ordered by m.id ASC.
+func (s *Store) ListConversationArchivedMessagesRawContext(
+	ctx context.Context, sourceID, conversationID int64, rawFormat string,
+) ([]ArchivedConversationMessage, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.id, m.source_message_id, m.sent_at, m.reply_to_message_id, r.raw_data, r.compression
+		FROM messages m
+		JOIN message_raw r ON r.message_id = m.id AND r.raw_format = ?
+		WHERE m.source_id = ?
+		  AND m.conversation_id = ?
+		  AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id)
+		ORDER BY m.id ASC`,
+		rawFormat, sourceID, conversationID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation archived messages raw: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var result []ArchivedConversationMessage
+	for rows.Next() {
+		var item ArchivedConversationMessage
+		var raw []byte
+		var compression sql.NullString
+		if err := rows.Scan(&item.MessageID, &item.SourceMessageID, &item.SentAt, &item.ReplyToMessageID, &raw, &compression); err != nil {
+			return nil, fmt.Errorf("scan conversation archived message raw: %w", err)
+		}
+		if raw != nil {
+			decoded, err := rawmessage.Decode(raw, compression)
+			switch {
+			case errors.Is(err, rawmessage.ErrInvalid):
+				// Leave Raw nil so callers skip unreadable payloads.
+			case err != nil:
+				return nil, fmt.Errorf("decode raw for message %d: %w", item.MessageID, err)
+			default:
+				item.Raw = decoded
+			}
+		}
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate conversation archived messages raw: %w", err)
+	}
+	return result, nil
+}
+
+// MessageRecipientRow is one stored row in message_recipients, including
+// participants without an email address (such as phone-only contacts).
+type MessageRecipientRow struct {
+	ParticipantID    int64
+	EnvelopeAddress  string
+	ParticipantEmail string
+	DisplayName      string
+}
+
+// ListMessageRecipientRowsContext returns every stored message_recipients row
+// of recipientType for messageID without filtering out addressless participants.
+func (s *Store) ListMessageRecipientRowsContext(
+	ctx context.Context, messageID int64, recipientType string,
+) ([]MessageRecipientRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			mr.participant_id,
+			COALESCE(mr.email_address, ''),
+			COALESCE(p.email_address, ''),
+			COALESCE(mr.display_name, '')
+		FROM message_recipients mr
+		LEFT JOIN participants p ON p.id = mr.participant_id
+		WHERE mr.message_id = ? AND mr.recipient_type = ?
+		ORDER BY mr.id ASC`,
+		messageID, recipientType,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list message recipient rows: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []MessageRecipientRow
+	for rows.Next() {
+		var row MessageRecipientRow
+		if err := rows.Scan(&row.ParticipantID, &row.EnvelopeAddress, &row.ParticipantEmail, &row.DisplayName); err != nil {
+			return nil, fmt.Errorf("scan message recipient row: %w", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate message recipient rows: %w", err)
+	}
+	return out, nil
+}
+
+// ListConversationMessageIDsWithRecipientTypeContext returns message IDs in a
+// conversation that currently have at least one recipient row of recipientType.
+func (s *Store) ListConversationMessageIDsWithRecipientTypeContext(
+	ctx context.Context, sourceID, conversationID int64, recipientType string,
+) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.id
+		FROM messages m
+		WHERE m.source_id = ?
+		  AND m.conversation_id = ?
+		  AND EXISTS (
+			SELECT 1 FROM message_recipients mr
+			WHERE mr.message_id = m.id AND mr.recipient_type = ?
+		  )
+		ORDER BY m.id ASC`,
+		sourceID, conversationID, recipientType,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation messages with recipient type: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan conversation message id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate conversation message ids: %w", err)
+	}
+	return ids, nil
+}
+
 // MessageContentMatchesContext reports whether one message's stored body and
 // search document are what PersistMessage would write for bodyText, a NULL
 // HTML body and doc. The search check is skipped when FTS is unavailable,
@@ -9296,6 +9434,34 @@ func (s *Store) RepairMessageBodyContext(
 			return err
 		}
 		return s.updateMessageDerivedText(q, messageID, bodyText, sql.NullString{}, snippet, fts, upsert)
+	})
+}
+
+// RepairMessageSentAtContext fills a missing sent_at timestamp on an existing
+// message while enforcing the writer's sync-generation fence and marking
+// conversation activity dirty for downstream projections.
+func (s *Store) RepairMessageSentAtContext(ctx context.Context, messageID int64, sentAt time.Time) error {
+	if sentAt.IsZero() {
+		return nil
+	}
+	return s.withConversationPolicyReplyTx(ctx, 0, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+			return err
+		}
+		var convID sql.NullInt64
+		var prior sql.NullTime
+		err := q.QueryRow(`SELECT conversation_id, sent_at FROM messages WHERE id = ?`, messageID).Scan(&convID, &prior)
+		if errors.Is(err, sql.ErrNoRows) || prior.Valid {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(`UPDATE messages SET sent_at = ? WHERE id = ?`, sentAt.UTC(), messageID); err != nil {
+			return err
+		}
+		return markConversationPolicyMessageMutationDirtyWith(q, convID.Int64, messageID)
 	})
 }
 
