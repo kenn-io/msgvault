@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -47,14 +48,18 @@ func (p PersonContactPoint) VCardValue() string {
 	value := strings.TrimSpace(p.OriginalValue)
 	uri := strings.TrimSpace(derefString(p.URI))
 	if uri != "" && p.AddressKind != ContactAddressPhone {
-		value = uri
+		if contactPointURIMatchesValue(p.AddressKind, value, uri) {
+			value = uri
+		}
 	}
 	switch p.AddressKind {
 	case ContactAddressEmail, ContactAddressSocial, ContactAddressLanguage:
 		return value
 	case ContactAddressPhone:
-		// Imported tel: text can contain spaces and carry an extension.
-		if vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") && vcard.TelephoneNumber(uri) == value {
+		// Imported tel: text can contain spaces and carry an extension. Ignore
+		// a stale URI that no longer matches the contact point's phone number.
+		if contactPointPhoneURIMatches(value, uri) &&
+			(vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") && vcard.TelephoneNumber(uri) == value) {
 			return uri
 		}
 		return strings.ReplaceAll(strings.ReplaceAll(value, `\,`, ","), `\;`, ";")
@@ -80,8 +85,7 @@ func (p PersonContactPoint) VCardProjection() (PersonContactPointVCardProjection
 		projection.Property, projection.Value = "EMAIL", vcard.EscapeText(value)
 	case ContactAddressPhone:
 		projection.Property = "TEL"
-		if p.URI != nil && vcard.IsURIValue(strings.TrimSpace(*p.URI)) ||
-			len(value) >= 4 && strings.EqualFold(value[:4], "tel:") && vcard.IsURIValue(value) {
+		if len(value) >= 4 && strings.EqualFold(value[:4], "tel:") && vcard.IsURIValue(value) {
 			projection.ValueType = new("uri")
 		} else {
 			if vcard.IsURIValue(value) {
@@ -147,9 +151,175 @@ type PersonContactPointInput struct {
 var (
 	ErrInvalidContactAddressKind     = errors.New("invalid contact address kind")
 	ErrContactPointValueMissing      = errors.New("contact point requires a non-empty value")
+	ErrContactPointURIMismatch       = errors.New("contact point uri does not match value")
 	ErrProviderIdentityNotExportable = errors.New(
 		"provider identity evidence cannot be exported as a contact point")
 )
+
+// canonicalCosmeticPhone removes only purely visual formatting separators
+// (spaces, tabs, non-breaking spaces, hyphens, parentheses, and dots) while
+// preserving dialing pauses (',' and ';'), DTMF symbols ('*' and '#'), leading
+// '+', and without inventing a country code.
+func canonicalCosmeticPhone(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for _, r := range trimmed {
+		switch r {
+		case ' ', '\t', '\u00a0', '-', '(', ')', '.':
+			continue
+		default:
+			if r >= 'A' && r <= 'Z' {
+				r += 'a' - 'A'
+			}
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func contactPointPhoneURIMatches(originalValue, uri string) bool {
+	uri = strings.TrimSpace(uri)
+	val := strings.TrimSpace(originalValue)
+	if len(uri) < 4 || !strings.EqualFold(uri[:4], "tel:") || val == "" {
+		return false
+	}
+	sub := strings.TrimSpace(vcard.TelephoneNumber(uri))
+	if sub == "" {
+		return false
+	}
+	if sub == val {
+		return true
+	}
+	normSub := canonicalCosmeticPhone(sub)
+	normVal := canonicalCosmeticPhone(val)
+	return normSub != "" && normSub == normVal
+}
+
+func stripMailtoAddress(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= len("mailto:") && strings.EqualFold(trimmed[:len("mailto:")], "mailto:") {
+		rest := trimmed[len("mailto:"):]
+		if addr, _, hasQuery := strings.Cut(rest, "?"); hasQuery {
+			rest = addr
+		}
+		if decoded, err := url.PathUnescape(rest); err == nil {
+			rest = decoded
+		}
+		return strings.TrimSpace(rest)
+	}
+	return trimmed
+}
+
+func contactPointEmailURIMatches(originalValue, uri string) bool {
+	uri = strings.TrimSpace(uri)
+	val := strings.TrimSpace(originalValue)
+	if val == "" {
+		return false
+	}
+	if strings.EqualFold(val, uri) {
+		return true
+	}
+	uriAddr := stripMailtoAddress(uri)
+	valAddr := stripMailtoAddress(val)
+	return uriAddr != "" && valAddr != "" && strings.EqualFold(uriAddr, valAddr)
+}
+
+func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri string) bool {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return true
+	}
+	val := strings.TrimSpace(originalValue)
+	switch kind {
+	case ContactAddressPhone:
+		if len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") {
+			return contactPointPhoneURIMatches(val, uri)
+		}
+		normVal := canonicalCosmeticPhone(val)
+		normURI := canonicalCosmeticPhone(uri)
+		return normVal != "" && normVal == normURI
+	case ContactAddressEmail:
+		return contactPointEmailURIMatches(val, uri)
+	case ContactAddressSocial:
+		if !vcard.IsURIValue(val) {
+			return true
+		}
+		return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+	case ContactAddressUsername:
+		if vcard.IsURIValue(val) {
+			return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+		}
+		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" && !strings.HasPrefix(rest, "//") {
+			return opaqueURITargetMatches(val, rest)
+		}
+		return true
+	case ContactAddressIMPP:
+		if vcard.IsURIValue(val) {
+			return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+		}
+		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" {
+			if strings.HasPrefix(rest, "//") {
+				return true
+			}
+			return opaqueURITargetMatches(val, rest)
+		}
+		return strings.EqualFold(val, uri)
+	case ContactAddressURL, ContactAddressCalendar,
+		ContactAddressContactURI, ContactAddressOrgDirectory:
+		if vcard.IsURIValue(val) {
+			return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+		}
+		return plainWebLinkMatchesURI(val, uri)
+	default:
+		return true
+	}
+}
+
+func normalizeHostPathLink(raw string) string {
+	trimmed := strings.TrimSuffix(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return ""
+	}
+	if scheme, rest, ok := strings.Cut(trimmed, ":"); ok && scheme != "" && strings.HasPrefix(rest, "//") {
+		trimmed = strings.TrimPrefix(rest, "//")
+	}
+	if idx := strings.IndexAny(trimmed, "/?#"); idx >= 0 {
+		return strings.ToLower(trimmed[:idx]) + trimmed[idx:]
+	}
+	return strings.ToLower(trimmed)
+}
+
+func plainWebLinkMatchesURI(originalValue, uri string) bool {
+	val := normalizeHostPathLink(originalValue)
+	if val == "" {
+		return false
+	}
+	target := normalizeHostPathLink(uri)
+	return target != "" && val == target
+}
+
+func opaqueURITargetMatches(originalValue, rest string) bool {
+	if addr, _, hasQuery := strings.Cut(rest, "?"); hasQuery {
+		rest = addr
+	}
+	if decoded, err := url.PathUnescape(rest); err == nil {
+		rest = decoded
+	}
+	rest = strings.TrimSpace(rest)
+	return rest != "" && strings.EqualFold(rest, strings.TrimSpace(originalValue))
+}
+
+func canonicalSchemeFoldURI(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if scheme, rest, ok := strings.Cut(raw, ":"); ok {
+		return strings.ToLower(scheme) + ":" + rest
+	}
+	return raw
+}
 
 func (s *Store) AddPersonContactPointContext(
 	ctx context.Context, personID int64, input PersonContactPointInput,
@@ -225,6 +395,10 @@ func (s *Store) addPersonContactPointTx(
 	}
 	if strings.TrimSpace(input.OriginalValue) == "" {
 		return nil, ErrContactPointValueMissing
+	}
+	if input.URI != nil && !contactPointURIMatchesValue(input.AddressKind, input.OriginalValue, *input.URI) {
+		return nil, fmt.Errorf("%w: %s value %q conflicts with uri %q",
+			ErrContactPointURIMismatch, input.AddressKind, strings.TrimSpace(input.OriginalValue), strings.TrimSpace(*input.URI))
 	}
 	input.ScopeKind = trimmedOrNil(input.ScopeKind)
 	input.ScopeValue = trimmedOrNil(input.ScopeValue)

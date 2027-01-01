@@ -787,7 +787,7 @@ func TestInferredReplacementChangingOnlyARenderedParameterNeedsReview(t *testing
 				Supersede: []int64{profile.ContactPoints[0].Envelope.ID},
 				Add: []store.PersonContactPointInput{{
 					AddressKind: store.ContactAddressEmail, OriginalValue: "alex@example.com",
-					URI: new("mailto:alex+agent@example.com"), Envelope: enrichment,
+					URI: new("mailto:alex@example.com"), Envelope: enrichment,
 				}},
 			}}
 		}},
