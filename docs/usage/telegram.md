@@ -174,7 +174,7 @@ other accounts still sync.
 
 ## What is archived
 
-- Text, sender, time, replies, forwards, and the edited flag.
+- Text (including formatted rich-message blocks), sender, outgoing status (including posts made as an anonymous admin or as your own channel), time, replies, forwards, and the edited flag.
 - Link targets next to their text, as in exports.
 - The username of each person and of public groups and channels. When a
   person changes the username, the old one stays as history. Exports do not

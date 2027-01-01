@@ -199,10 +199,99 @@ func validateMessage(m *Message) error {
 	}
 	if len(m.TextEntities) > 0 {
 		m.Text = joinEntities(m.TextEntities)
-		return nil
+	} else {
+		m.Text, err = decodeText(m.RawText)
+		if err != nil {
+			return err
+		}
 	}
-	m.Text, err = decodeText(m.RawText)
-	return err
+	return appendStructuredText(m)
+}
+
+func appendStructuredText(m *Message) error {
+	var parts []string
+	if strings.TrimSpace(m.Text) != "" {
+		parts = append(parts, m.Text)
+	}
+	if m.TodoList.Kind() == '{' {
+		if text, err := renderTodoList(m.TodoList); err != nil {
+			return err
+		} else if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if m.InvoiceInformation.Kind() == '{' {
+		if text := renderInvoice(m.InvoiceInformation); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if m.GameTitle != "" || m.GameDescription != "" {
+		var game []string
+		if title := strings.TrimSpace(m.GameTitle); title != "" {
+			game = append(game, title)
+		}
+		if desc := strings.TrimSpace(m.GameDescription); desc != "" && desc != strings.TrimSpace(m.GameTitle) {
+			game = append(game, desc)
+		}
+		if len(game) > 0 {
+			parts = append(parts, strings.Join(game, "\n"))
+		}
+	}
+	if len(parts) > 0 {
+		m.Text = strings.Join(parts, "\n\n")
+	}
+	return nil
+}
+
+func renderTodoList(raw jsontext.Value) (string, error) {
+	var todo struct {
+		Title jsontext.Value `json:"title"`
+		Items []struct {
+			Text jsontext.Value `json:"text"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &todo); err != nil {
+		return "", nil
+	}
+	title, err := decodeText(todo.Title)
+	if err != nil {
+		return "", err
+	}
+	title = strings.TrimSpace(title)
+	var lines []string
+	if title != "" {
+		lines = append(lines, title)
+	}
+	for _, item := range todo.Items {
+		text, err := decodeText(item.Text)
+		if err != nil {
+			return "", err
+		}
+		if text = strings.TrimSpace(text); text != "" {
+			lines = append(lines, "- "+text)
+		}
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func renderInvoice(raw jsontext.Value) string {
+	var inv struct {
+		Title       string `json:"title"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(raw, &inv); err != nil {
+		return ""
+	}
+	title := strings.TrimSpace(inv.Title)
+	desc := strings.TrimSpace(inv.Description)
+	switch {
+	case title != "" && desc != "" && desc != title:
+		return title + "\n" + desc
+	case title != "":
+		return title
+	default:
+		return desc
+	}
 }
 
 func joinEntities(entities []textEntity) string {

@@ -55,36 +55,60 @@ type PendingMedia struct {
 	SkipReason attachmentpolicy.SkipReason
 }
 
+type ExportReaction struct {
+	Type       string                 `json:"type"`
+	Emoji      string                 `json:"emoji"`
+	DocumentID string                 `json:"document_id"`
+	Count      int                    `json:"count"`
+	Recent     []ExportReactionRecent `json:"recent"`
+}
+
+type ExportReactionRecent struct {
+	From         string `json:"from"`
+	FromID       string `json:"from_id"`
+	Date         string `json:"date"`
+	DateUnixtime string `json:"date_unixtime"`
+}
+
 type Message struct {
-	ID                  int64          `json:"id"`
-	Type                string         `json:"type"`
-	DateUnixtime        string         `json:"date_unixtime"`
-	Edited              string         `json:"edited"`
-	EditedUnixtime      string         `json:"edited_unixtime"`
-	ReplyTo             int64          `json:"reply_to_message_id"`
-	ReplyToPeerID       string         `json:"reply_to_peer_id"`
-	FromName            string         `json:"from"`
-	FromID              string         `json:"from_id"`
-	RawText             jsontext.Value `json:"text"`
-	RichMessage         jsontext.Value `json:"rich_message,omitempty"`
-	Poll                jsontext.Value `json:"poll,omitempty"`
-	LocationInformation jsontext.Value `json:"location_information,omitempty"`
-	ContactInformation  jsontext.Value `json:"contact_information,omitempty"`
-	ForwardedFromID     string         `json:"forwarded_from_id"`
-	ForwardedFrom       string         `json:"forwarded_from"`
-	TextEntities        []textEntity   `json:"text_entities"`
-	ContactVCard        string         `json:"contact_vcard"`
-	Photo               string         `json:"photo"`
-	File                string         `json:"file"`
-	Thumbnail           string         `json:"thumbnail"`
-	MediaType           string         `json:"media_type"`
-	MimeType            string         `json:"mime_type"`
-	FileName            string         `json:"file_name"`
-	Text                string         `json:"-"`
-	SentAt              time.Time      `json:"-"`
-	PendingMedia        *PendingMedia  `json:"-"`
-	RawPayload          []byte         `json:"-"`
-	RawFormat           string         `json:"-"`
+	ID                  int64            `json:"id"`
+	Type                string           `json:"type"`
+	DateUnixtime        string           `json:"date_unixtime"`
+	Edited              string           `json:"edited"`
+	EditedUnixtime      string           `json:"edited_unixtime"`
+	ReplyTo             int64            `json:"reply_to_message_id"`
+	ReplyToPeerID       string           `json:"reply_to_peer_id"`
+	FromName            string           `json:"from"`
+	FromID              string           `json:"from_id"`
+	RawText             jsontext.Value   `json:"text"`
+	RichMessage         jsontext.Value   `json:"rich_message,omitempty"`
+	Poll                jsontext.Value   `json:"poll,omitempty"`
+	LocationInformation jsontext.Value   `json:"location_information,omitempty"`
+	ContactInformation  jsontext.Value   `json:"contact_information,omitempty"`
+	TodoList            jsontext.Value   `json:"todo_list,omitempty"`
+	InvoiceInformation  jsontext.Value   `json:"invoice_information,omitempty"`
+	GiveawayInformation jsontext.Value   `json:"giveaway_information,omitempty"`
+	GiveawayResults     jsontext.Value   `json:"giveaway_results,omitempty"`
+	GameTitle           string           `json:"game_title,omitempty"`
+	GameDescription     string           `json:"game_description,omitempty"`
+	GameMessageID       int64            `json:"game_message_id,omitempty"`
+	Reactions           []ExportReaction `json:"reactions,omitempty"`
+	ForwardedFromID     string           `json:"forwarded_from_id"`
+	ForwardedFrom       string           `json:"forwarded_from"`
+	TextEntities        []textEntity     `json:"text_entities"`
+	ContactVCard        string           `json:"contact_vcard"`
+	Photo               string           `json:"photo"`
+	File                string           `json:"file"`
+	Thumbnail           string           `json:"thumbnail"`
+	MediaType           string           `json:"media_type"`
+	MimeType            string           `json:"mime_type"`
+	FileName            string           `json:"file_name"`
+	Text                string           `json:"-"`
+	SentAt              time.Time        `json:"-"`
+	Out                 bool             `json:"-"`
+	PendingMedia        *PendingMedia    `json:"-"`
+	RawPayload          []byte           `json:"-"`
+	RawFormat           string           `json:"-"`
 }
 
 func (m *Message) UnmarshalJSON(data []byte) error {
@@ -128,16 +152,67 @@ func editTime(value string) int64 {
 	return unix
 }
 
-// Only comparable Unix times prove an edit is older. Legacy rows lack raw JSON.
+type priorMessageMeta struct {
+	Edited         string `json:"edited"`
+	EditedUnixtime string `json:"edited_unixtime"`
+	Photo          string `json:"photo"`
+	File           string `json:"file"`
+	Thumbnail      string `json:"thumbnail"`
+	ContactVCard   string `json:"contact_vcard"`
+}
+
+func (p priorMessageMeta) edited() bool {
+	return p.Edited != "" || editTime(p.EditedUnixtime) > 0
+}
+
+func (p priorMessageMeta) slotPath(slot string) string {
+	switch slot {
+	case "photo":
+		return p.Photo
+	case "file":
+		return p.File
+	case "thumbnail":
+		return p.Thumbnail
+	case "contact_vcard":
+		return p.ContactVCard
+	default:
+		return ""
+	}
+}
+
+// olderThan reports whether m is strictly older than the archived raw JSON:
+// an unedited message is older than an archived edit, and a smaller positive
+// edited_unixtime is older than a larger archived edited_unixtime.
 func (m *Message) olderThan(raw []byte) bool {
 	if len(raw) == 0 || bytes.Equal(raw, m.RawPayload) {
 		return false
 	}
-	var prior struct {
-		EditedUnixtime string `json:"edited_unixtime"`
+	var prior priorMessageMeta
+	if err := json.Unmarshal(raw, &prior); err != nil {
+		return false
+	}
+	if prior.edited() && !m.edited() {
+		return true
 	}
 	incoming := editTime(m.EditedUnixtime)
-	return incoming > 0 && json.Unmarshal(raw, &prior) == nil && editTime(prior.EditedUnixtime) > incoming
+	return incoming > 0 && editTime(prior.EditedUnixtime) > incoming
+}
+
+// newerThan reports whether m is strictly newer than the archived raw JSON.
+func (m *Message) newerThan(raw []byte) bool {
+	if len(raw) == 0 || bytes.Equal(raw, m.RawPayload) || !m.edited() {
+		return false
+	}
+	var prior priorMessageMeta
+	if err := json.Unmarshal(raw, &prior); err != nil {
+		return false
+	}
+	if !prior.edited() {
+		return true
+	}
+	incoming := editTime(m.EditedUnixtime)
+	priorTime := editTime(prior.EditedUnixtime)
+	return incoming > 0 && priorTime > 0 && incoming > priorTime
 }
 
 type textEntity struct {
@@ -163,6 +238,9 @@ func (m *Message) supported() bool {
 	if !m.isMessage() {
 		return false
 	}
-	structured := len(m.Poll) != 0 || len(m.LocationInformation) != 0 || len(m.ContactInformation) != 0
+	hasValue := func(v jsontext.Value) bool { return v.Kind() != 0 && v.Kind() != 'n' }
+	structured := hasValue(m.Poll) || hasValue(m.LocationInformation) || hasValue(m.ContactInformation) ||
+		hasValue(m.TodoList) || hasValue(m.InvoiceInformation) ||
+		hasValue(m.GiveawayInformation) || hasValue(m.GiveawayResults) || m.GameMessageID != 0
 	return !structured || strings.TrimSpace(m.Text) != "" || m.Photo != "" || m.File != "" || m.Thumbnail != "" || m.ContactVCard != "" || m.PendingMedia != nil
 }

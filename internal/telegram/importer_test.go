@@ -1406,3 +1406,156 @@ func TestImportUnnamedForward(t *testing.T) {
 		assert.JSONEq(t, want, metadata)
 	}
 }
+
+func TestImportEditIntroducesNewMediaSlot(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, attDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: attDir}
+
+	// Step 1: Import text-only message 17.
+	writeChatExport(t, root,
+		`{"id":17,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Budget to follow"}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.EqualValues(1, s.MessagesAdded)
+
+	// Step 2: Re-import edited message 17 with newly attached budget.txt.
+	require.NoError(os.MkdirAll(filepath.Join(root, "files"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "budget.txt"), []byte("Q4 budget figures"), 0600))
+	writeChatExport(t, root,
+		`{"id":17,"type":"message","date_unixtime":"1700000100","edited":"2023-11-14T22:18:20","edited_unixtime":"1700000300","from":"Alice","from_id":"user2","file":"files/budget.txt","file_name":"budget.txt","mime_type":"text/plain","text":"Budget attached"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, s.AttachmentsStored)
+
+	var hasAtt bool
+	var attCount int
+	var storagePath, contentHash string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT m.has_attachments, m.attachment_count, a.storage_path, a.content_hash
+		FROM messages m JOIN attachments a ON a.message_id = m.id
+		WHERE m.source_message_id = 'user2:17'`).Scan(&hasAtt, &attCount, &storagePath, &contentHash))
+	assert.True(hasAtt)
+	assert.Equal(1, attCount)
+	assert.NotEmpty(contentHash)
+	gotBytes, err := os.ReadFile(filepath.Join(attDir, storagePath))
+	require.NoError(err)
+	assert.Equal("Q4 budget figures", string(gotBytes))
+
+	// Step 3: Later edit referencing a different file preserves already-archived bytes.
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "budget_v2.txt"), []byte("replaced bytes"), 0600))
+	writeChatExport(t, root,
+		`{"id":17,"type":"message","date_unixtime":"1700000100","edited":"2023-11-14T22:20:00","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","file":"files/budget_v2.txt","file_name":"budget_v2.txt","mime_type":"text/plain","text":"Budget revised"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.AttachmentsStored)
+	var afterHash string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT content_hash FROM attachments`).Scan(&afterHash))
+	assert.Equal(contentHash, afterHash)
+}
+
+func TestImportUneditedReplayDoesNotFillEditedMissingSlot(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, attDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: attDir}
+
+	// Step 1: Import edited message with missing north.txt.
+	writeChatExport(t, root,
+		`{"id":18,"type":"message","date_unixtime":"1700000100","edited":"2023-11-14T22:18:20","edited_unixtime":"1700000300","from":"Alice","from_id":"user2","file":"files/north.txt","file_name":"north.txt","mime_type":"text/plain","text":"Use Northgate"}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.EqualValues(1, s.MessagesAdded)
+	require.Equal(1, s.AttachmentsMissing)
+
+	// Step 2: Load unedited original export containing south.txt.
+	require.NoError(os.MkdirAll(filepath.Join(root, "files"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "south.txt"), []byte("Use Southgate"), 0600))
+	writeChatExport(t, root,
+		`{"id":18,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","file":"files/south.txt","file_name":"south.txt","mime_type":"text/plain","text":"Use Southgate"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.AttachmentsStored, "unedited export must not fill missing slot of an archived edit")
+
+	// Step 3: Load complete corrected export with north.txt present.
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "north.txt"), []byte("Use Northgate"), 0600))
+	writeChatExport(t, root,
+		`{"id":18,"type":"message","date_unixtime":"1700000100","edited":"2023-11-14T22:18:20","edited_unixtime":"1700000300","from":"Alice","from_id":"user2","file":"files/north.txt","file_name":"north.txt","mime_type":"text/plain","text":"Use Northgate"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, s.AttachmentsStored)
+
+	var storagePath string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&storagePath))
+	gotBytes, err := os.ReadFile(filepath.Join(attDir, storagePath))
+	require.NoError(err)
+	assert.Equal("Use Northgate", string(gotBytes))
+}
+
+func TestImportDesktopReactions(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1"}
+
+	// First import message without reactions (simulating pre-fix archive) and a second with reactions.
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Hello"}`,
+		`{"id":2,"type":"message","date_unixtime":"1700000200","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":2,"recent":[{"from":"Alice","from_id":"user2","date":"2023-11-14T22:16:40"},{"from":"Bob","from_id":"user3","date":"2023-11-14T22:17:00"}]}]}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(2, s.MessagesAdded)
+	assert.Equal(2, s.ReactionsAdded)
+
+	var msg1ID, msg2ID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:1'`).Scan(&msg1ID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:2'`).Scan(&msg2ID))
+	rx, err := st.MessageReactionsBatchContext(t.Context(), []int64{msg2ID})
+	require.NoError(err)
+	require.Len(rx[msg2ID], 2)
+	assert.Equal("👍", rx[msg2ID][0].Value)
+	assert.Equal("👍", rx[msg2ID][1].Value)
+
+	// Re-importing adds newly exported reactions to previously archived message 1 without duplicating message 2's reactions.
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Hello","reactions":[{"type":"emoji","emoji":"❤️","count":1,"recent":[{"from":"Owner","from_id":"user1","date":"2023-11-14T22:18:00"}]}]}`,
+		`{"id":2,"type":"message","date_unixtime":"1700000200","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":2,"recent":[{"from":"Alice","from_id":"user2","date":"2023-11-14T22:16:40"},{"from":"Bob","from_id":"user3","date":"2023-11-14T22:17:00"}]}]}`)
+	_, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	rx, err = st.MessageReactionsBatchContext(t.Context(), []int64{msg1ID, msg2ID})
+	require.NoError(err)
+	require.Len(rx[msg1ID], 1)
+	assert.Equal("❤️", rx[msg1ID][0].Value)
+	assert.Len(rx[msg2ID], 2)
+}
+
+func TestImportChecklistsInvoicesAndGiveaways(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"","todo_list":{"title":"Trip","items":[{"id":1,"text":"Buy tickets"},{"id":2,"text":"Book hotel"}]}}`,
+		`{"id":2,"type":"message","date_unixtime":"1700000200","from":"ShopBot","from_id":"user3","text":"","invoice_information":{"title":"Order #42","description":"Express shipping","currency":"USD","amount":1500}}`,
+		`{"id":3,"type":"message","date_unixtime":"1700000300","from":"Promo","from_id":"channel9","text":"","giveaway_information":{"quantity":5,"months":3}}`)
+	s, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "1"})
+	require.NoError(err)
+	assert.EqualValues(2, s.MessagesAdded)
+	assert.EqualValues(1, s.UnsupportedEntriesSkipped)
+
+	var checklistID, invoiceID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:1'`).Scan(&checklistID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:2'`).Scan(&invoiceID))
+
+	checklistBody, err := st.GetMessageBodyText(t.Context(), checklistID)
+	require.NoError(err)
+	assert.Equal("Trip\n- Buy tickets\n- Book hotel", checklistBody)
+
+	invoiceBody, err := st.GetMessageBodyText(t.Context(), invoiceID)
+	require.NoError(err)
+	assert.Equal("Order #42\nExpress shipping", invoiceBody)
+
+	_, hits, err := st.SearchMessagesContext(t.Context(), "tickets", 0, 10)
+	require.NoError(err)
+	assert.EqualValues(1, hits)
+}
