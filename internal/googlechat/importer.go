@@ -145,7 +145,6 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			return false, errors.New("googlechat: messages JSON needs a messages array")
 		}
 		// Batch lookup stays bounded by one JSON file, without archive-wide ID maps.
-		mediaPlan = buildConversationMediaPlan(envelope.Messages)
 		for _, record := range envelope.Messages {
 			var m message
 			if json.Unmarshal(record, &m) == nil && m.ID != "" {
@@ -189,19 +188,12 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		return false, err
 	}
 	if kind == "group_chat" {
-		// When a DM becomes a group chat, remove any 'to' recipients inferred
-		// solely from an earlier two-person roster so to: searches stay accurate.
-		staleToMsgIDs, err := st.ListConversationMessageIDsWithRecipientTypeContext(ctx, sourceID, conversationID, "to")
-		if err != nil {
+		// When a DM becomes a group chat, remove only the owner 'to' recipient
+		// inferred from an earlier two-person roster, preserving any explicit
+		// non-owner recipients, and refresh FTS atomically so interrupted runs
+		// cannot leave stale search entries.
+		if err := clearInferredGroupRecipients(ctx, st, sourceID, conversationID, owner); err != nil {
 			return false, err
-		}
-		for _, msgID := range staleToMsgIDs {
-			if err := st.ReplaceMessageRecipientSetContext(ctx, msgID, store.RecipientSet{Type: "to"}); err != nil {
-				return false, err
-			}
-			if err := st.RefreshStoredMessageFTSContext(ctx, msgID); err != nil {
-				return false, err
-			}
 		}
 	}
 	summary.Conversations++
@@ -228,20 +220,18 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	if raw == nil {
 		return false, nil
 	}
-	quotes, err := buildQuoteIndex(ctx, st, sourceID, conversationID, envelope.Messages)
+	mediaPlan, err = buildConversationMediaPlan(ctx, st, reader, group, conversationID, envelope.Messages, existing, opts)
 	if err != nil {
 		return false, err
 	}
-	type pendingReply struct {
-		childID               int64
-		targetSourceMessageID string
-		restoreBody           bool
-		plainText             string
+	quotes, err := buildQuoteIndexForImport(ctx, st, sourceID, conversationID, envelope.Messages, existing)
+	if err != nil {
+		return false, err
 	}
-	var pendingReplies []pendingReply
 
 	summary.MessagesSupplied += len(envelope.Messages)
 	seen := map[string]jsontext.Value{}
+	addedInGroup := 0
 	for recordIdx, record := range envelope.Messages {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -284,37 +274,6 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 						return false, err
 					}
 					stored.SentAt = sql.NullTime{Time: sent, Valid: true}
-				}
-			}
-			if hasQuotedContent(archived.Quoted) && !stored.ReplyToMessageID.Valid {
-				targetSourceID, targetDBID, matched := quotes.matchUnique(m.ID, archived.Quoted)
-				if matched {
-					if targetDBID != 0 {
-						if err := st.SetMessageReplyContext(ctx, id, targetDBID); err != nil {
-							return false, err
-						}
-						stored.ReplyToMessageID = sql.NullInt64{Int64: targetDBID, Valid: true}
-						if body, err := st.GetMessageBodyText(ctx, id); err == nil && body == formatQuotedBody(archived.Quoted, archived.Text) {
-							snippet := textcut.PrefixRunes(strings.TrimSpace(archived.Text), 200)
-							if err := st.RepairMessageBodyContext(ctx, id, sql.NullString{String: archived.Text, Valid: archived.Text != ""}, sql.NullString{String: snippet, Valid: snippet != ""}); err != nil {
-								return false, err
-							}
-						}
-					} else {
-						pendingReplies = append(pendingReplies, pendingReply{
-							childID:               id,
-							targetSourceMessageID: targetSourceID,
-							restoreBody:           true,
-							plainText:             archived.Text,
-						})
-					}
-				} else if formatted := formatQuotedBody(archived.Quoted, archived.Text); formatted != archived.Text {
-					if body, err := st.GetMessageBodyText(ctx, id); err == nil && body == archived.Text {
-						snippet := textcut.PrefixRunes(strings.TrimSpace(formatted), 200)
-						if err := st.RepairMessageBodyContext(ctx, id, sql.NullString{String: formatted, Valid: formatted != ""}, sql.NullString{String: snippet, Valid: snippet != ""}); err != nil {
-							return false, err
-						}
-					}
 				}
 			}
 			reactions, err := m.reactionRefs(resolve)
@@ -390,16 +349,11 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		}
 		bodyText := m.Text
 		var replyTo sql.NullInt64
-		var deferTarget string
 		if hasQuotedContent(m.Quoted) {
-			targetSourceID, targetDBID, matched := quotes.matchUnique(m.ID, m.Quoted)
-			if matched {
-				if targetDBID != 0 {
-					replyTo = sql.NullInt64{Int64: targetDBID, Valid: true}
-				} else {
-					deferTarget = targetSourceID
-				}
-			} else {
+			_, targetDBID, matched := quotes.matchUnique(m.ID, m.Quoted)
+			if matched && targetDBID != 0 {
+				replyTo = sql.NullInt64{Int64: targetDBID, Valid: true}
+			} else if !matched {
 				bodyText = formatQuotedBody(m.Quoted, m.Text)
 			}
 		}
@@ -414,9 +368,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			return false, fmt.Errorf("googlechat: persist message: %w", err)
 		}
 		quotes.recordPersisted(m.ID, id)
-		if deferTarget != "" {
-			pendingReplies = append(pendingReplies, pendingReply{childID: id, targetSourceMessageID: deferTarget})
-		}
+		addedInGroup++
 		summary.addMediaOutcomes(mediaSummary)
 		for _, write := range writes {
 			if write.ContentHash != "" {
@@ -427,22 +379,62 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		summary.MessagesAdded++
 		summary.ReactionsSupplied += len(reactions)
 	}
-	for _, pr := range pendingReplies {
-		targetDBID := quotes.dbID(pr.targetSourceMessageID)
-		if targetDBID == 0 {
-			continue
-		}
-		if err := st.SetMessageReplyContext(ctx, pr.childID, targetDBID); err != nil {
+	if addedInGroup > 0 || quotes != nil {
+		if err := reconcileConversationQuotes(ctx, st, sourceID, conversationID, envelope.Messages); err != nil {
 			return false, err
-		}
-		if pr.restoreBody {
-			snippet := textcut.PrefixRunes(strings.TrimSpace(pr.plainText), 200)
-			if err := st.RepairMessageBodyContext(ctx, pr.childID, sql.NullString{String: pr.plainText, Valid: pr.plainText != ""}, sql.NullString{String: snippet, Valid: snippet != ""}); err != nil {
-				return false, err
-			}
 		}
 	}
 	return len(envelope.Messages) > 0, nil
+}
+
+func clearInferredGroupRecipients(ctx context.Context, st *store.Store, sourceID, conversationID int64, owner string) error {
+	staleToMsgIDs, err := st.ListConversationMessageIDsWithRecipientTypeContext(ctx, sourceID, conversationID, "to")
+	if err != nil || len(staleToMsgIDs) == 0 {
+		return err
+	}
+	ownerPID, err := st.EmailParticipantContext(ctx, owner)
+	if err != nil {
+		return err
+	}
+	for _, msgID := range staleToMsgIDs {
+		if err := st.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
+			currentTo, err := st.GetMessageRecipientsContext(ctx, msgID, "to")
+			if err != nil {
+				return err
+			}
+			var keepIDs []int64
+			var keepNames, keepEmails []string
+			removed := false
+			for _, rec := range currentTo {
+				envEmail, _ := NormalizeOwner(rec.EnvelopeAddress)
+				addrEmail, _ := NormalizeOwner(rec.EmailAddress)
+				isInferredOwner := envEmail == owner ||
+					(rec.EnvelopeAddress == "" && (addrEmail == owner || (ownerPID != 0 && rec.ParticipantID == ownerPID)))
+				if isInferredOwner {
+					removed = true
+					continue
+				}
+				keepIDs = append(keepIDs, rec.ParticipantID)
+				keepNames = append(keepNames, rec.DisplayName)
+				keepEmails = append(keepEmails, rec.EnvelopeAddress)
+			}
+			if !removed {
+				return nil
+			}
+			if err := st.ReplaceMessageRecipientSetContext(ctx, msgID, store.RecipientSet{
+				Type:           "to",
+				ParticipantIDs: keepIDs,
+				DisplayNames:   keepNames,
+				EmailAddresses: keepEmails,
+			}); err != nil {
+				return err
+			}
+			return st.RefreshStoredMessageFTSContext(ctx, msgID)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // conversationKind classifies a conversation from its folder prefix and roster size.

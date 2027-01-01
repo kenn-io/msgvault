@@ -2,29 +2,34 @@ package googlechat
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 type quoteCandidate struct {
 	sourceMessageID string
 	dbID            int64
+	replyTo         sql.NullInt64
 	email           string
 	name            string
 	text            string
 	files           []attachedFile
+	quoted          *quotedMessage
 	sent            time.Time
 	inExport        bool
 	order           int
 }
 
 type quoteIndex struct {
-	byID map[string]*quoteCandidate
+	byID    map[string]*quoteCandidate
+	ordered []*quoteCandidate
 }
 
 func hasQuotedContent(q *quotedMessage) bool {
@@ -34,7 +39,13 @@ func hasQuotedContent(q *quotedMessage) bool {
 	return strings.TrimSpace(q.Text) != "" || len(q.Files) > 0
 }
 
-func buildQuoteIndex(ctx context.Context, st *store.Store, sourceID, conversationID int64, records []jsontext.Value) (*quoteIndex, error) {
+func buildQuoteIndexForImport(
+	ctx context.Context,
+	st *store.Store,
+	sourceID, conversationID int64,
+	records []jsontext.Value,
+	existing map[string]store.StoredMessage,
+) (*quoteIndex, error) {
 	needQuotes := false
 	for _, record := range records {
 		var m message
@@ -61,42 +72,188 @@ func buildQuoteIndex(ctx context.Context, st *store.Store, sourceID, conversatio
 		}
 		email, _ := NormalizeOwner(m.Creator.Email)
 		sent, _ := m.resolvedDate()
-		idx.byID[m.ID] = &quoteCandidate{
+		c := &quoteCandidate{
 			sourceMessageID: m.ID,
 			dbID:            row.MessageID,
+			replyTo:         row.ReplyToMessageID,
 			email:           email,
 			name:            strings.TrimSpace(m.Creator.Name),
 			text:            m.Text,
 			files:           m.Files,
+			quoted:          m.Quoted,
 			sent:            sent,
 		}
+		idx.byID[m.ID] = c
+		idx.ordered = append(idx.ordered, c)
 	}
+	seenIncoming := map[string]bool{}
 	for order, record := range records {
 		var m message
 		if json.Unmarshal(record, &m) != nil || m.ID == "" {
 			continue
 		}
-		if existing, ok := idx.byID[m.ID]; ok {
-			if !existing.inExport {
-				existing.inExport = true
-				existing.order = order
+		if seenIncoming[m.ID] {
+			continue
+		}
+		seenIncoming[m.ID] = true
+		// Exclude records belonging to a different conversation (skipped as unsupported).
+		if stMsg := existing[m.ID]; stMsg.ID != 0 && stMsg.ConversationID != conversationID {
+			continue
+		}
+		if existingCand, ok := idx.byID[m.ID]; ok {
+			if !existingCand.inExport {
+				existingCand.inExport = true
+				existingCand.order = order
 			}
 			continue
 		}
 		email, _ := NormalizeOwner(m.Creator.Email)
 		sent, _ := m.resolvedDate()
-		idx.byID[m.ID] = &quoteCandidate{
+		c := &quoteCandidate{
 			sourceMessageID: m.ID,
 			email:           email,
 			name:            strings.TrimSpace(m.Creator.Name),
 			text:            m.Text,
 			files:           m.Files,
+			quoted:          m.Quoted,
 			sent:            sent,
 			inExport:        true,
 			order:           order,
 		}
+		idx.byID[m.ID] = c
+		idx.ordered = append(idx.ordered, c)
 	}
 	return idx, nil
+}
+
+// reconcileConversationQuotes recomputes heuristic quote links and inline quote
+// fallbacks across every archived message in conversationID so reply linking
+// does not depend on import order and never retains newly ambiguous links or
+// links to skipped parents.
+func reconcileConversationQuotes(
+	ctx context.Context,
+	st *store.Store,
+	sourceID, conversationID int64,
+	records []jsontext.Value,
+) error {
+	archivedRows, err := st.ListConversationArchivedMessagesRawContext(ctx, sourceID, conversationID, "google_chat_json")
+	if err != nil {
+		return err
+	}
+	if len(archivedRows) == 0 {
+		return nil
+	}
+	exportOrder := map[string]int{}
+	for order, record := range records {
+		var header struct {
+			ID string `json:"message_id"`
+		}
+		if json.Unmarshal(record, &header) == nil && header.ID != "" {
+			if _, ok := exportOrder[header.ID]; !ok {
+				exportOrder[header.ID] = order
+			}
+		}
+	}
+	idx := &quoteIndex{byID: make(map[string]*quoteCandidate, len(archivedRows))}
+	anyQuoted := false
+	for _, row := range archivedRows {
+		if len(row.Raw) == 0 {
+			continue
+		}
+		var m message
+		if json.Unmarshal(row.Raw, &m) != nil || m.ID == "" {
+			continue
+		}
+		if hasQuotedContent(m.Quoted) {
+			anyQuoted = true
+		}
+		email, _ := NormalizeOwner(m.Creator.Email)
+		sent, _ := m.resolvedDate()
+		order, inExport := exportOrder[m.ID]
+		c := &quoteCandidate{
+			sourceMessageID: m.ID,
+			dbID:            row.MessageID,
+			replyTo:         row.ReplyToMessageID,
+			email:           email,
+			name:            strings.TrimSpace(m.Creator.Name),
+			text:            m.Text,
+			files:           m.Files,
+			quoted:          m.Quoted,
+			sent:            sent,
+			inExport:        inExport,
+			order:           order,
+		}
+		idx.byID[m.ID] = c
+		idx.ordered = append(idx.ordered, c)
+	}
+	if !anyQuoted {
+		return nil
+	}
+
+	for _, c := range idx.ordered {
+		if !hasQuotedContent(c.quoted) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, targetDBID, matched := idx.matchUnique(c.sourceMessageID, c.quoted)
+		formatted := formatQuotedBody(c.quoted, c.text)
+		if matched && targetDBID != 0 {
+			needLink := !c.replyTo.Valid || c.replyTo.Int64 != targetDBID
+			body, err := st.GetMessageBodyText(ctx, c.dbID)
+			if err != nil {
+				return err
+			}
+			needCleanBody := formatted != c.text && body == formatted
+			if !needLink && !needCleanBody {
+				continue
+			}
+			if err := st.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
+				if needLink {
+					if err := st.SetMessageReplyContext(ctx, c.dbID, targetDBID); err != nil {
+						return err
+					}
+				}
+				if needCleanBody {
+					snippet := textcut.PrefixRunes(strings.TrimSpace(c.text), 200)
+					if err := st.RepairMessageBodyContext(ctx, c.dbID, sql.NullString{String: c.text, Valid: c.text != ""}, sql.NullString{String: snippet, Valid: snippet != ""}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		} else {
+			needClearLink := c.replyTo.Valid
+			body, err := st.GetMessageBodyText(ctx, c.dbID)
+			if err != nil {
+				return err
+			}
+			needInlineBody := formatted != c.text && body == c.text
+			if !needClearLink && !needInlineBody {
+				continue
+			}
+			if err := st.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
+				if needClearLink {
+					if err := st.ClearMessageRepliesContext(ctx, sourceID, []int64{c.dbID}); err != nil {
+						return err
+					}
+				}
+				if needInlineBody {
+					snippet := textcut.PrefixRunes(strings.TrimSpace(formatted), 200)
+					if err := st.RepairMessageBodyContext(ctx, c.dbID, sql.NullString{String: formatted, Valid: formatted != ""}, sql.NullString{String: snippet, Valid: snippet != ""}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (idx *quoteIndex) recordPersisted(sourceMessageID string, dbID int64) {
@@ -106,16 +263,6 @@ func (idx *quoteIndex) recordPersisted(sourceMessageID string, dbID int64) {
 	if c, ok := idx.byID[sourceMessageID]; ok {
 		c.dbID = dbID
 	}
-}
-
-func (idx *quoteIndex) dbID(sourceMessageID string) int64 {
-	if idx == nil {
-		return 0
-	}
-	if c, ok := idx.byID[sourceMessageID]; ok {
-		return c.dbID
-	}
-	return 0
 }
 
 // matchUnique returns the source_message_id and optional dbID of the single
@@ -135,7 +282,7 @@ func (idx *quoteIndex) matchUnique(sourceMessageID string, q *quotedMessage) (st
 		return "", 0, false
 	}
 	var matched *quoteCandidate
-	for _, cand := range idx.byID {
+	for _, cand := range idx.ordered {
 		if cand.sourceMessageID == sourceMessageID {
 			continue
 		}
