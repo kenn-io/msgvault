@@ -802,7 +802,7 @@ func (s *Store) cutPersonSplitLinksTx(
 	if len(selected) == 0 {
 		return nil
 	}
-	if err := s.rejectAcceptedIdentityMatchesAcrossPersonSplitTx(ctx, tx, selected); err != nil {
+	if err := s.rejectAcceptedIdentityMatchesAcrossPersonSplitTx(ctx, tx, sourceID, selected); err != nil {
 		return err
 	}
 	groups, err := s.personSplitNeighborsTx(ctx, tx, sourceID, selected)

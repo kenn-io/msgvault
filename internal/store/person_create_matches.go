@@ -2,12 +2,14 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 type PersonIfExists string
@@ -289,12 +291,22 @@ func (s *Store) suppressPersonParticipantMatchTx(
 	if exists {
 		return nil
 	}
+	basis := IdentityMatchEmail
+	var email, phone sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT email_address, phone_number FROM participants WHERE id = ?`,
+		participantID,
+	).Scan(&email, &phone); err == nil {
+		if strings.TrimSpace(email.String) == "" && strings.TrimSpace(phone.String) != "" {
+			basis = IdentityMatchPhone
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO identity_match_candidates (
 		left_kind, left_id, right_kind, right_id, basis, state,
 		source, source_ref, application_pending, decided_by, decided_at
 	) VALUES (?, ?, ?, ?, ?, ?, ?, 'person_unbind', FALSE, 'user', `+s.dialect.Now()+`)`,
 		leftKind, leftID, rightKind, rightID,
-		IdentityMatchEmail, IdentityMatchStateRejected, ProvenanceUser,
+		basis, IdentityMatchStateRejected, ProvenanceUser,
 	); err != nil {
 		return fmt.Errorf("record person-participant unbind suppression: %w", err)
 	}

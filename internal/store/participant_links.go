@@ -420,6 +420,16 @@ func (s *Store) linkParticipantsTx(
 		if err != nil {
 			return err
 		}
+		if automatic && personID != 0 {
+			rejected, err := s.savedContactOwnerRejectedTx(ctx, tx, personID, unionMembers)
+			if err != nil {
+				return err
+			}
+			if rejected {
+				revision, err = s.currentIdentityRevisionTxContext(ctx, tx)
+				return err
+			}
+		}
 		if confirmMembership && personID != 0 {
 			if err := confirmPersonMembersTx(ctx, tx, personID, unionMembers); err != nil {
 				return err
@@ -884,11 +894,37 @@ func (s *Store) rejectAcceptedIdentityMatchesAcrossUnlinkTx(
 }
 
 func (s *Store) rejectAcceptedIdentityMatchesAcrossPersonSplitTx(
-	ctx context.Context, tx *loggedTx, selected []int64,
+	ctx context.Context, tx *loggedTx, sourceID int64, selected []int64,
 ) error {
 	selectedSet := make(map[int64]struct{}, len(selected))
 	for _, participantID := range selected {
 		selectedSet[participantID] = struct{}{}
+	}
+	remainingSet := make(map[int64]struct{})
+	memberRows, err := tx.QueryContext(ctx,
+		`SELECT participant_id FROM person_participants WHERE person_id = ?`, sourceID)
+	if err != nil {
+		return fmt.Errorf("load person %d members for split match rejection: %w", sourceID, err)
+	}
+	for memberRows.Next() {
+		var memberID int64
+		if err := memberRows.Scan(&memberID); err != nil {
+			_ = memberRows.Close()
+			return fmt.Errorf("scan person %d member for split match rejection: %w", sourceID, err)
+		}
+		if _, isSelected := selectedSet[memberID]; !isSelected {
+			remainingSet[memberID] = struct{}{}
+		}
+	}
+	if err := memberRows.Err(); err != nil {
+		_ = memberRows.Close()
+		return fmt.Errorf("iterate person %d members for split match rejection: %w", sourceID, err)
+	}
+	if err := memberRows.Close(); err != nil {
+		return fmt.Errorf("close person %d members for split match rejection: %w", sourceID, err)
+	}
+	if len(remainingSet) == 0 {
+		return nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, left_id, right_id
 		FROM identity_match_candidates
@@ -909,7 +945,9 @@ func (s *Store) rejectAcceptedIdentityMatchesAcrossPersonSplitTx(
 		}
 		_, leftSelected := selectedSet[leftID]
 		_, rightSelected := selectedSet[rightID]
-		if leftSelected != rightSelected {
+		_, leftRemaining := remainingSet[leftID]
+		_, rightRemaining := remainingSet[rightID]
+		if (leftSelected && rightRemaining) || (rightSelected && leftRemaining) {
 			candidateIDs = append(candidateIDs, candidateID)
 		}
 	}

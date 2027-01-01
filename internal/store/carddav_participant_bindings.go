@@ -221,22 +221,26 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 			}
 			plan.result.ConflictDetails = append(plan.result.ConflictDetails, CardDAVParticipantBindingConflict{members[0], slices.Sorted(maps.Keys(people)), reason})
 		}
-		rejected := false
-		if personID != 0 && reason == "" && !cleanupOnly {
-			var err error
-			rejected, err = s.savedContactOwnerRejectedTx(ctx, tx, personID, members)
-			if err != nil {
-				return nil, err
-			}
-		}
+		var toAdd []int64
 		for _, id := range members {
 			binding, exists := bindings[id]
 			_, incomplete := uncertainOwners[binding.personID]
 			if _, manuallyOwned := localOwners[binding.personID]; exists && binding.owned && !manuallyOwned && !incomplete && (reason != "" || personID == 0 || binding.personID != personID) {
 				plan.remove = append(plan.remove, binding)
 			}
-			if (!exists || binding.owned && binding.personID != personID) && personID != 0 && reason == "" && !cleanupOnly && !rejected {
-				plan.add = append(plan.add, cardDAVParticipantBinding{personID: personID, participantID: id, owned: true})
+			if (!exists || binding.owned && binding.personID != personID) && personID != 0 && reason == "" && !cleanupOnly {
+				toAdd = append(toAdd, id)
+			}
+		}
+		if len(toAdd) > 0 {
+			rejected, err := s.savedContactOwnerRejectedTx(ctx, tx, personID, members)
+			if err != nil {
+				return nil, err
+			}
+			if !rejected {
+				for _, id := range toAdd {
+					plan.add = append(plan.add, cardDAVParticipantBinding{personID: personID, participantID: id, owned: true})
+				}
 			}
 		}
 	}
