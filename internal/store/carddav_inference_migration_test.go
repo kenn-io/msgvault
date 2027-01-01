@@ -697,3 +697,123 @@ func TestCardDAVInferenceMigrationV3RejectsUnsupportedMetadata(t *testing.T) {
 	assert.False(t, applied)
 	assert.Equal(t, before, inferenceRevision(t, st, person))
 }
+
+func TestCardDAVInferenceMigrationV4MarksInferredDatesCategoriesAndMediaForReview(t *testing.T) {
+	st, book, generation := newBoundRetiredContactStore(t)
+	type migrated struct {
+		kind     string
+		person   int64
+		revision int64
+	}
+	var people []migrated
+	for i, kind := range []string{
+		"birthday", "category", "photo_uri", "photo_inline",
+		"declared_birthday", "custom_date", "invalid_photo_uri", "retired_mapped_birthday",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			require := require.New(t)
+			id := inferenceMigrationPerson(t, st, fmt.Sprintf("detail-v4-%d", i))
+			inferenceNote(t, st, id, ProvenanceExtraction, "Approved note")
+			source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
+			require.NoError(err)
+			require.NoError(st.withTxContext(t.Context(), func(tx *loggedTx) error {
+				if err := st.approveCardDAVInferenceTx(t.Context(), tx, source.Inference, generation, book.ID); err != nil {
+					return err
+				}
+				env := ValueEnvelopeInput{Source: ProvenanceEnrichment}
+				switch kind {
+				case "birthday":
+					_, err = st.addPersonDateTx(t.Context(), tx, id, PersonDateInput{
+						DateKind: PersonDateBirthday, Date: PartialDate{Month: new(3), Day: new(15)}, Envelope: env,
+					})
+				case "category":
+					_, err = st.addPersonCategoryTx(t.Context(), tx, id, PersonCategoryInput{
+						OriginalValue: "Team", Envelope: env,
+					})
+				case "photo_uri":
+					_, err = st.addPersonMediaTx(t.Context(), tx, id, PersonMediaInput{
+						MediaKind: PersonMediaPhoto, URI: new("https://photos.example.test/p.jpg"), Envelope: env,
+					})
+				case "photo_inline":
+					_, err = st.addPersonMediaTx(t.Context(), tx, id, PersonMediaInput{
+						MediaKind: PersonMediaPhoto, MediaType: new("image/png"), Data: []byte("png"), Envelope: env,
+					})
+				case "declared_birthday":
+					_, err = st.addPersonDateTx(t.Context(), tx, id, PersonDateInput{
+						DateKind: PersonDateBirthday, Date: PartialDate{Month: new(7), Day: new(4)},
+						Envelope: ValueEnvelopeInput{Source: ProvenanceUser},
+					})
+				case "custom_date":
+					_, err = st.addPersonDateTx(t.Context(), tx, id, PersonDateInput{
+						DateKind: PersonDateCustom, Date: PartialDate{Year: new(2026), Month: new(1), Day: new(1)}, Envelope: env,
+					})
+				case "invalid_photo_uri":
+					_, err = st.addPersonMediaTx(t.Context(), tx, id, PersonMediaInput{
+						MediaKind: PersonMediaPhoto, URI: new("not-a-uri"), Envelope: env,
+					})
+				case "retired_mapped_birthday":
+					date, addErr := st.addPersonDateTx(t.Context(), tx, id, PersonDateInput{
+						DateKind: PersonDateBirthday, Date: PartialDate{Month: new(8), Day: new(9)}, Envelope: env,
+					})
+					if addErr != nil {
+						return addErr
+					}
+					if err := st.supersedePersonDateTx(t.Context(), tx, id, date.Envelope.ID, nil); err != nil {
+						return err
+					}
+					uid, uidErr := vcardCanonicalUIDTx(t.Context(), tx, id)
+					if uidErr != nil {
+						return uidErr
+					}
+					envelope, parseErr := vcard.ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Example\r\nBDAY:--0809\r\nEND:VCARD\r\n"))
+					if parseErr != nil {
+						return parseErr
+					}
+					envelope.SourceRef = fmt.Sprintf("carddav:%d", book.ID)
+					envelope.SourceResourceUID = fmt.Sprintf("%sdetail-%d.vcf", book.CanonicalURL, id)
+					envelope.Href = envelope.SourceResourceUID
+					envelope.CanonicalPersonUID = uid
+					for _, property := range envelope.PropertyTree {
+						if property.Property.Name == "BDAY" {
+							envelope.NativeMappings = []vcard.NativeMapping{{
+								Identity: property.Identity, Table: "person_dates", RowID: date.Envelope.ID,
+								Field: "date", Kind: vcard.HandlingNative,
+							}}
+						}
+					}
+					envelope.Residue = vcard.ResidueWithMappings(envelope.PropertyTree, envelope.NativeMappings)
+					if err := st.putCardDAVPreparedEnvelopeTx(t.Context(), tx, book.ID, id, envelope.SourceResourceUID, envelope); err != nil {
+						return err
+					}
+					_, err = tx.ExecContext(t.Context(), `INSERT INTO carddav_resources(address_book_id, href, remote_etag, remote_body, remote_semantic_hash, local_hash, mapping_status, governance, person_id)
+						VALUES (?, ?, '"etag"', ?, 'hash', 'local', ?, ?, ?)`,
+						book.ID, envelope.SourceResourceUID, envelope.StoredBody, carddavrecord.MappingMapped, carddavrecord.GovernanceLocal, id)
+				}
+				return err
+			}))
+			people = append(people, migrated{kind, id, source.Inference.InferenceRevision})
+		})
+	}
+	require.NoError(t, rerunInferenceMigration(t, st, migrationCardDAVInferenceExportStateV4))
+	for _, person := range people {
+		after, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), person.person)
+		require.NoError(t, err)
+		wantReview := person.kind == "birthday" || person.kind == "category" ||
+			person.kind == "photo_uri" || person.kind == "photo_inline" ||
+			person.kind == "retired_mapped_birthday"
+		assert.Equal(t, wantReview, after.Inference.ReviewRequired(after.ConnectionGeneration, book.ID), person.kind)
+	}
+	require.NoError(t, st.InitSchema())
+	for _, person := range people {
+		after, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), person.person)
+		require.NoError(t, err)
+		wantReview := person.kind == "birthday" || person.kind == "category" ||
+			person.kind == "photo_uri" || person.kind == "photo_inline" ||
+			person.kind == "retired_mapped_birthday"
+		wantRevision := person.revision
+		if wantReview {
+			wantRevision++
+		}
+		assert.Equal(t, wantRevision, after.Inference.InferenceRevision, person.kind)
+	}
+}

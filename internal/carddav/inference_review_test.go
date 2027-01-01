@@ -67,6 +67,118 @@ func TestSyncSkipsPublishedInferredNoteChanges(t *testing.T) {
 	assert.Equal("Unreviewed extracted detail", *values[0].Value.Text)
 }
 
+func TestInferredDatesCategoriesAndMediaRequireReviewOnPublishAndSync(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		wantVCard string
+		add       func(t *testing.T, st *store.Store, personID int64)
+	}{
+		{
+			name:      "birthday",
+			wantVCard: "BDAY;VALUE=date:--0520",
+			add: func(t *testing.T, st *store.Store, personID int64) {
+				person, err := st.GetPersonContext(t.Context(), personID)
+				require.NoError(t, err)
+				_, err = st.ApplyPersonProfilePatchContext(t.Context(), personID, person.Revision, store.PersonProfilePatch{
+					Dates: &store.PersonDatePatch{Add: []store.PersonDateInput{{
+						DateKind: store.PersonDateBirthday,
+						Date:     store.PartialDate{Month: new(5), Day: new(20)},
+						Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
+					}}},
+				})
+				require.NoError(t, err)
+			},
+		},
+		{
+			name:      "category",
+			wantVCard: "CATEGORIES:Investors",
+			add: func(t *testing.T, st *store.Store, personID int64) {
+				person, err := st.GetPersonContext(t.Context(), personID)
+				require.NoError(t, err)
+				_, err = st.ApplyPersonProfilePatchContext(t.Context(), personID, person.Revision, store.PersonProfilePatch{
+					Categories: &store.PersonCategoryPatch{Add: []store.PersonCategoryInput{{
+						OriginalValue: "Investors",
+						Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
+					}}},
+				})
+				require.NoError(t, err)
+			},
+		},
+		{
+			name:      "photo_uri",
+			wantVCard: "PHOTO;TYPE=JPEG;VALUE=uri:https://photos.example.test/alex.jpg",
+			add: func(t *testing.T, st *store.Store, personID int64) {
+				person, err := st.GetPersonContext(t.Context(), personID)
+				require.NoError(t, err)
+				_, err = st.ApplyPersonProfilePatchContext(t.Context(), personID, person.Revision, store.PersonProfilePatch{
+					Media: &store.PersonMediaPatch{Add: []store.PersonMediaInput{{
+						MediaKind: store.PersonMediaPhoto,
+						URI:       new("https://photos.example.test/alex.jpg"),
+						MediaType: new("image/jpeg"),
+						Envelope:  store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
+					}}},
+				})
+				require.NoError(t, err)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"/first_publish", func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			fixture := &mutationFixture{}
+			service, st, personID, _ := seededMutationService(t, fixture)
+			tc.add(t, st, personID)
+
+			err := service.PublishPerson(t.Context(), personID)
+			require.ErrorIs(err, store.ErrCardDAVInferenceReviewRequired)
+			assert.Zero(fixture.puts)
+
+			preview, err := service.PreviewPublication(t.Context(), personID)
+			require.NoError(err)
+			assert.True(preview.ReviewRequired)
+			assert.Contains(preview.VCard, tc.wantVCard)
+
+			require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
+			assert.Equal(1, fixture.puts)
+			assert.Contains(string(fixture.body), tc.wantVCard)
+		})
+
+		t.Run(tc.name+"/published_sync", func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			fixture := &mutationFixture{reportCurrent: true}
+			service, st, personID, _ := seededMutationService(t, fixture)
+			require.NoError(service.PublishPerson(t.Context(), personID))
+			before := string(fixture.body)
+
+			tc.add(t, st, personID)
+
+			view, err := service.PublicationView(t.Context(), personID)
+			require.NoError(err)
+			assert.True(view.InferenceReviewRequired)
+
+			_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(err)
+			assert.Equal(1, fixture.puts)
+			assert.Equal(before, string(fixture.body))
+
+			preview, err := service.PreviewPublication(t.Context(), personID)
+			require.NoError(err)
+			assert.True(preview.ReviewRequired)
+			assert.Contains(preview.VCard, tc.wantVCard)
+
+			require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
+			assert.Equal(2, fixture.puts)
+			assert.Contains(string(fixture.body), tc.wantVCard)
+		})
+	}
+}
+
 func TestCurrentPublicationReviewApprovesExactCardAndRejectsStale(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

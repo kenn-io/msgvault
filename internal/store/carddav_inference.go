@@ -65,6 +65,9 @@ type personInferenceExportProjection struct {
 	ContactPoints   []personInferenceExportComponent  `json:"contact_points"`
 	Addresses       []personInferenceExportComponent  `json:"addresses"`
 	Names           []personInferenceExportComponent  `json:"names"`
+	Dates           []personInferenceExportComponent  `json:"dates"`
+	Categories      []personInferenceExportComponent  `json:"categories"`
+	Media           []personInferenceExportComponent  `json:"media"`
 	DerivedFullName *string                           `json:"derived_full_name,omitempty"`
 }
 
@@ -191,7 +194,79 @@ func (s *Store) loadPersonInferenceExportProjectionTx(
 	); err != nil {
 		return personInferenceExportProjection{}, err
 	}
+	if err := s.loadPersonInferenceExportDetailsTx(
+		ctx, tx, personID, true, &projection,
+	); err != nil {
+		return personInferenceExportProjection{}, err
+	}
 	return projection, nil
+}
+
+func (s *Store) loadPersonInferenceExportDetailsTx(
+	ctx context.Context,
+	tx *loggedTx,
+	personID int64,
+	currentOnly bool,
+	projection *personInferenceExportProjection,
+) error {
+	dates, err := s.listPersonDatesTx(ctx, tx, personID, currentOnly)
+	if err != nil {
+		return err
+	}
+	projection.Dates = make([]personInferenceExportComponent, 0, len(dates))
+	for _, date := range dates {
+		if !provenanceIsInferred(date.Envelope.Source) {
+			continue
+		}
+		rendered, ok := date.VCardProjection()
+		if !ok {
+			continue
+		}
+		component, err := newInferenceExportComponent(rendered, date.Envelope)
+		if err != nil {
+			return err
+		}
+		projection.Dates = append(projection.Dates, component)
+	}
+	categories, err := s.listPersonCategoriesTx(ctx, tx, personID, currentOnly)
+	if err != nil {
+		return err
+	}
+	projection.Categories = make([]personInferenceExportComponent, 0, len(categories))
+	for _, category := range categories {
+		if !provenanceIsInferred(category.Envelope.Source) {
+			continue
+		}
+		rendered, ok := category.VCardProjection()
+		if !ok {
+			continue
+		}
+		component, err := newInferenceExportComponent(rendered, category.Envelope)
+		if err != nil {
+			return err
+		}
+		projection.Categories = append(projection.Categories, component)
+	}
+	mediaItems, err := s.listPersonMediaTx(ctx, tx, personID, currentOnly)
+	if err != nil {
+		return err
+	}
+	projection.Media = make([]personInferenceExportComponent, 0, len(mediaItems))
+	for _, item := range mediaItems {
+		if !provenanceIsInferred(item.Envelope.Source) {
+			continue
+		}
+		rendered, ok := item.VCardProjection()
+		if !ok {
+			continue
+		}
+		component, err := newInferenceExportComponent(rendered, item.Envelope)
+		if err != nil {
+			return err
+		}
+		projection.Media = append(projection.Media, component)
+	}
+	return nil
 }
 
 func (s *Store) loadPersonInferenceExportContactsTx(
@@ -549,6 +624,27 @@ func inferenceExportProjectionChanged(
 			}
 			values = append(values, "name:"+string(encoded))
 		}
+		for _, date := range projection.Dates {
+			encoded, err := json.Marshal(date, json.Deterministic(true))
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, "date:"+string(encoded))
+		}
+		for _, category := range projection.Categories {
+			encoded, err := json.Marshal(category, json.Deterministic(true))
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, "category:"+string(encoded))
+		}
+		for _, media := range projection.Media {
+			encoded, err := json.Marshal(media, json.Deterministic(true))
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, "media:"+string(encoded))
+		}
 		if projection.DerivedFullName != nil {
 			encoded, err := json.Marshal(projection.DerivedFullName, json.Deterministic(true))
 			if err != nil {
@@ -596,6 +692,21 @@ func inferenceExportProjectionHasInferred(projection personInferenceExportProjec
 	}
 	for _, name := range projection.Names {
 		if name.Inferred {
+			return true
+		}
+	}
+	for _, date := range projection.Dates {
+		if date.Inferred {
+			return true
+		}
+	}
+	for _, category := range projection.Categories {
+		if category.Inferred {
+			return true
+		}
+	}
+	for _, media := range projection.Media {
+		if media.Inferred {
 			return true
 		}
 	}
@@ -657,6 +768,81 @@ func (s *Store) backfillCardDAVInferenceExportStateV3(ctx context.Context) error
 		}
 		return nil
 	})
+}
+
+func (s *Store) backfillCardDAVInferenceExportStateV4(ctx context.Context) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM persons ORDER BY id`)
+		if err != nil {
+			return fmt.Errorf("list people for CardDAV detail inference backfill: %w", err)
+		}
+		ids, err := scanInt64Rows(rows)
+		if closeErr := rows.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+		for _, personID := range ids {
+			if err := s.backfillPersonCardDAVInferenceV4Tx(ctx, tx, personID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) backfillPersonCardDAVInferenceV4Tx(ctx context.Context, tx *loggedTx, personID int64) error {
+	var current, history personInferenceExportProjection
+	if err := s.loadPersonInferenceExportDetailsTx(ctx, tx, personID, true, &current); err != nil {
+		return err
+	}
+	needsReview := inferenceExportProjectionHasInferred(current)
+	if err := s.loadPersonInferenceExportDetailsTx(ctx, tx, personID, false, &history); err != nil {
+		return err
+	}
+	if inferenceExportProjectionHasInferred(history) {
+		inferredRows := inferredDetailRows(history)
+		if !needsReview {
+			var err error
+			needsReview, err = s.contactInferenceMappingsMatchTx(ctx, tx, personID, inferredRows, `(
+				EXISTS(SELECT 1 FROM carddav_publications p
+					WHERE p.person_id=e.person_id AND p.desired=TRUE
+					  AND e.source_ref='carddav:' || CAST(p.address_book_id AS TEXT)
+					  AND e.source_resource_uid=p.href)
+				OR EXISTS(SELECT 1 FROM carddav_resources r
+					WHERE r.person_id=e.person_id AND r.mapping_status='mapped' AND r.governance='local'
+					  AND e.source_ref='carddav:' || CAST(r.address_book_id AS TEXT)
+					  AND e.source_resource_uid=r.href)
+			)`, true)
+			if err != nil {
+				return err
+			}
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE carddav_publications
+            SET approved_body_sha256=NULL, approved_inference_revision=NULL, approved_mutation_revision=NULL
+            WHERE person_id=? AND pending_operation=?`, personID, carddavrecord.MutationCreate)
+		if err != nil {
+			return fmt.Errorf("invalidate legacy CardDAV create approval: %w", err)
+		}
+		pending, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		conflict, err := s.invalidateLegacyCardDAVConflictCreatesTx(ctx, tx, personID)
+		if err != nil {
+			return err
+		}
+		updateIntent, err := s.personHasPendingUpdateInferenceRowsTx(ctx, tx, personID, inferredRows)
+		if err != nil {
+			return err
+		}
+		needsReview = needsReview || pending > 0 || conflict || updateIntent
+	}
+	if needsReview {
+		return s.advancePersonInferenceExportRevisionTx(ctx, tx, personID)
+	}
+	return nil
 }
 
 func (s *Store) backfillCardDAVInferenceExportStateVersion(ctx context.Context, contactsOnly bool) error {
@@ -760,7 +946,12 @@ func (s *Store) backfillPersonCardDAVInferenceV2Tx(ctx context.Context, tx *logg
 func (s *Store) personHasPendingUpdateInferenceTx(
 	ctx context.Context, tx *loggedTx, personID int64, history personInferenceExportProjection,
 ) (bool, error) {
-	inferredRows := inferredContactRows(history)
+	return s.personHasPendingUpdateInferenceRowsTx(ctx, tx, personID, inferredContactRows(history))
+}
+
+func (s *Store) personHasPendingUpdateInferenceRowsTx(
+	ctx context.Context, tx *loggedTx, personID int64, inferredRows map[string]map[int64]bool,
+) (bool, error) {
 	var pendingMetadata []byte
 	err := tx.QueryRowContext(ctx, `SELECT outgoing_envelope_metadata FROM carddav_publications
         WHERE person_id=? AND pending_operation=?`, personID, carddavrecord.MutationUpdate).Scan(&pendingMetadata)
@@ -816,6 +1007,23 @@ func inferredContactRows(projection personInferenceExportProjection) map[string]
 	for table, components := range map[string][]personInferenceExportComponent{
 		personNamesTableName: projection.Names, personmerge.PersonContactPointsTableName: projection.ContactPoints,
 		personAddressesTableName: projection.Addresses,
+	} {
+		byTable[table] = make(map[int64]bool)
+		for _, component := range components {
+			if component.Inferred {
+				byTable[table][component.RowID] = true
+			}
+		}
+	}
+	return byTable
+}
+
+func inferredDetailRows(projection personInferenceExportProjection) map[string]map[int64]bool {
+	byTable := map[string]map[int64]bool{}
+	for table, components := range map[string][]personInferenceExportComponent{
+		"person_dates":      projection.Dates,
+		"person_categories": projection.Categories,
+		"person_media":      projection.Media,
 	} {
 		byTable[table] = make(map[int64]bool)
 		for _, component := range components {

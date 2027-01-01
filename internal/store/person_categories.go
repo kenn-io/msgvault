@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 type PersonCategory struct {
@@ -14,6 +16,20 @@ type PersonCategory struct {
 	PersonID        int64         `json:"person_id"`
 	OriginalValue   string        `json:"original_value"`
 	NormalizedValue string        `json:"normalized_value"`
+}
+
+// PersonCategoryVCardProjection contains the property value rendered from a
+// stored category. CardDAV inference review uses the same projection.
+type PersonCategoryVCardProjection struct {
+	Property string `json:"property"`
+	Value    string `json:"value"`
+}
+
+func (category PersonCategory) VCardProjection() (PersonCategoryVCardProjection, bool) {
+	return PersonCategoryVCardProjection{
+		Property: "CATEGORIES",
+		Value:    vcard.EscapeText(category.OriginalValue),
+	}, true
 }
 
 type PersonCategoryInput struct {
@@ -37,9 +53,11 @@ func (s *Store) AddPersonCategoryContext(
 		if err := ensureProfilePersonTx(ctx, tx, personID); err != nil {
 			return err
 		}
-		var err error
-		result, err = s.addPersonCategoryTx(ctx, tx, personID, input)
-		if err != nil {
+		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
+			var err error
+			result, err = s.addPersonCategoryTx(ctx, tx, personID, input)
+			return err
+		}); err != nil {
 			return err
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
@@ -69,9 +87,11 @@ func (s *Store) SupersedePersonCategoryContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := s.supersedePersonCategoryTx(
-			ctx, tx, personID, categoryID, activeUntil,
-		); err != nil {
+		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
+			return s.supersedePersonCategoryTx(
+				ctx, tx, personID, categoryID, activeUntil,
+			)
+		}); err != nil {
 			return err
 		}
 		return s.bumpPersonRevisionsTx(ctx, tx, personID)
