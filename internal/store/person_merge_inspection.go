@@ -555,8 +555,8 @@ func (s *Store) acceptPersonMergeCandidateValueTx(
 	if err != nil {
 		return 0, err
 	}
-	if !found || current.ID != candidate.SurvivorValueID {
-		return 0, ErrPersonMergeCandidateState
+	if found && current.ID != candidate.SurvivorValueID {
+		return 0, fmt.Errorf("%w: %w", ErrPersonMergeCandidateState, ErrPersonMergeCandidateCurrentChanged)
 	}
 	// A declared replacement can still change which inferred value supplies a
 	// fallback FN, so capture the projection for every accepted value.
@@ -565,11 +565,17 @@ func (s *Store) acceptPersonMergeCandidateValueTx(
 		return 0, err
 	}
 	now := time.Now().UTC()
-	if _, err := s.closePersonAttributeValueTx(ctx, tx, current.ID, now, now); err != nil {
-		return 0, err
+	if found {
+		if _, err := s.closePersonAttributeValueTx(ctx, tx, current.ID, now, now); err != nil {
+			return 0, err
+		}
 	}
 	if err := s.verifyAttributeRecordTargetTx(ctx, tx, absorbed.Value); err != nil {
 		return 0, err
+	}
+	if absorbed.Value.RecordType != nil && *absorbed.Value.RecordType == "person" &&
+		absorbed.Value.RecordID != nil && *absorbed.Value.RecordID == candidate.PersonID {
+		return 0, fmt.Errorf("%w: candidate would create a self-reference", ErrPersonMergeCandidateState)
 	}
 	ordinal := absorbed.Ordinal
 	inserted, err := s.insertPersonAttributeValueTx(ctx, tx, *definition,
