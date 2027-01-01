@@ -55,6 +55,7 @@ type run struct {
 	selfRecipientID int64
 
 	participants    map[int64]int64
+	corroborated    map[int64]int64
 	participantErrs map[int64]error
 	authorTokens    map[int64][]string
 	pendingReplies  map[string]bool
@@ -97,6 +98,7 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		imp: imp, db: db, schema: sch, opts: opts,
 		summary:         &ImportSummary{},
 		participants:    make(map[int64]int64),
+		corroborated:    make(map[int64]int64),
 		authorTokens:    make(map[int64][]string),
 		participantErrs: make(map[int64]error),
 		pendingReplies:  make(map[string]bool),
@@ -174,6 +176,9 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 
 	threads, err := fetchThreads(ctx, db, sch)
 	if err != nil {
+		return r.summary, err
+	}
+	if err := r.resolveCorroboratedDirectRecipients(ctx, threads, archived); err != nil {
 		return r.summary, err
 	}
 	for _, thread := range threads {
@@ -342,6 +347,11 @@ func (r *run) bindPNI(ctx context.Context, target int64, pni, aci, phone string)
 func (r *run) participant(ctx context.Context, recipientID int64) (pid int64, ok bool, err error) {
 	if pid, cached := r.participants[recipientID]; cached {
 		return pid, pid != 0, r.participantErrs[recipientID]
+	}
+	if pid, matched := r.corroborated[recipientID]; matched {
+		r.participants[recipientID] = pid
+		r.summary.Participants++
+		return pid, true, nil
 	}
 	recipient, found := r.recipients[recipientID]
 	switch {
@@ -695,26 +705,24 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 	return nil
 }
 
-// chatArchive returns the thread's chat and the archived chats it may reuse.
-// An archived PNI or phone chat counts only if this contact's participant
-// already shares it with the owner, so a recycled number or conflicting PNI
-// never inherits another contact's conversation. The verified owner's own
-// thread (Note to Self) keeps its archived phone chat.
-func (r *run) chatArchive(ctx context.Context, thread sigThread, archived map[string]bool) (sigRecipient, map[string]bool, error) {
-	chat := r.recipients[thread.RecipientID]
-	if thread.RecipientID == r.selfRecipientID || chat.GroupID != "" {
-		return chat, archived, nil
-	}
-	// When replaying an older phone-only or PNI-only direct chat whose contact
-	// has since been archived under their Signal ACI (even if another Signal
-	// account later registered the recycled number), reuse that ACI chat only
-	// when exactly one candidate archived ACI chat carries corroborating
-	// message timestamps. Binding the ACI participant here also avoids
-	// splitting older-backup messages onto a newly created phone participant.
-	if chat.ACI == "" {
+// resolveCorroboratedDirectRecipients resolves phone-only or PNI-only direct
+// chat recipients to their archived Signal ACI when exactly one candidate
+// archived ACI chat carries corroborating message timestamps. Running this
+// pass before importing threads guarantees that group membership, older group
+// messages, and reactions attribute to the corroborated ACI contact regardless
+// of whether the group thread appears before or after the direct chat.
+func (r *run) resolveCorroboratedDirectRecipients(ctx context.Context, threads []sigThread, archived map[string]bool) error {
+	for _, thread := range threads {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		chat := r.recipients[thread.RecipientID]
+		if thread.RecipientID == r.selfRecipientID || chat.GroupID != "" || chat.ACI != "" {
+			continue
+		}
 		candidates, err := r.archivedACICandidates(ctx, chat)
 		if err != nil {
-			return chat, nil, err
+			return err
 		}
 		var matchedACI string
 		var matchCount int
@@ -724,25 +732,38 @@ func (r *run) chatArchive(ctx context.Context, thread sigThread, archived map[st
 			}
 			matched, err := r.threadMatchesArchivedChat(ctx, thread.ID, directACIPrefix+aci)
 			if err != nil {
-				return chat, nil, err
+				return err
 			}
 			if matched {
 				matchedACI = aci
 				matchCount++
 			}
 		}
-		if matchCount == 1 {
-			if aciPID, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, ACIIdentifierType, matchedACI); err != nil {
-				return chat, nil, fmt.Errorf("look up Signal ACI participant: %w", err)
-			} else if aciPID != 0 {
-				if _, cached := r.participants[thread.RecipientID]; !cached {
-					r.summary.Participants++
-				}
-				r.participants[thread.RecipientID] = aciPID
-			}
-			chat.ACI = matchedACI
-			return chat, archived, nil
+		if matchCount != 1 {
+			continue
 		}
+		aciPID, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, ACIIdentifierType, matchedACI)
+		if err != nil {
+			return fmt.Errorf("look up Signal ACI participant: %w", err)
+		}
+		if aciPID != 0 {
+			r.corroborated[thread.RecipientID] = aciPID
+		}
+		chat.ACI = matchedACI
+		r.recipients[thread.RecipientID] = chat
+	}
+	return nil
+}
+
+// chatArchive returns the thread's chat and the archived chats it may reuse.
+// An archived PNI or phone chat counts only if this contact's participant
+// already shares it with the owner, so a recycled number or conflicting PNI
+// never inherits another contact's conversation. The verified owner's own
+// thread (Note to Self) keeps its archived phone chat.
+func (r *run) chatArchive(ctx context.Context, thread sigThread, archived map[string]bool) (sigRecipient, map[string]bool, error) {
+	chat := r.recipients[thread.RecipientID]
+	if thread.RecipientID == r.selfRecipientID || chat.GroupID != "" {
+		return chat, archived, nil
 	}
 	pid, ok, err := r.participant(ctx, thread.RecipientID)
 	if err != nil || !ok || (chat.ACI != "" && archived[directACIPrefix+chat.ACI]) {

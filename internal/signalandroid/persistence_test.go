@@ -1019,12 +1019,14 @@ func TestRecycledNumberWithNewACIDoesNotResurrectFormerOwnerDeletedMessageOrReas
 	const aliceNewPhone = "+15555550991"
 
 	// Backup 1: Alice chats on recycledPhone (both DM and group) with her ACI.
+	// Bob is NOT a member of this group.
 	b1 := t.TempDir()
 	signalfixture.Write(t, b1, signalfixture.Current, 0)
 	changeFixture(t, b1,
 		`DELETE FROM message WHERE _id NOT IN (100, 200)`,
 		`DELETE FROM attachment`,
-		`DELETE FROM reaction`,
+		`DELETE FROM reaction WHERE message_id <> 200`,
+		`DELETE FROM group_membership WHERE recipient_id = 3`,
 		`UPDATE recipient SET e164 = '`+recycledPhone+`' WHERE _id = 2`,
 		`UPDATE message SET from_recipient_id = 2 WHERE _id = 200`)
 	require.Equal(int64(2), runImport(t, st, b1, storage).MessagesAdded)
@@ -1036,7 +1038,8 @@ func TestRecycledNumberWithNewACIDoesNotResurrectFormerOwnerDeletedMessageOrReas
 	changeFixture(t, b2,
 		`DELETE FROM message WHERE _id NOT IN (100, 200)`,
 		`DELETE FROM attachment`,
-		`DELETE FROM reaction`,
+		`DELETE FROM reaction WHERE message_id <> 200`,
+		`DELETE FROM group_membership WHERE recipient_id = 3`,
 		`UPDATE recipient SET e164 = '`+aliceNewPhone+`' WHERE _id = 2`,
 		`UPDATE recipient SET e164 = '`+recycledPhone+`', aci = '`+signalfixture.BobACI+`' WHERE _id = 3`,
 		`UPDATE message SET body = NULL, deleted_by = 2, remote_deleted = 1 WHERE _id = 100`,
@@ -1056,26 +1059,47 @@ func TestRecycledNumberWithNewACIDoesNotResurrectFormerOwnerDeletedMessageOrReas
 	require.NotEqual(alicePID, bobPID)
 
 	// Backup 3 (older phone-only backup of Alice on recycledPhone, with group thread
-	// ordered BEFORE DM thread!): must NOT resurrect deleted DM message 100 under Bob,
-	// and must keep group message 200 attributed to Alice.
+	// ordered BEFORE DM thread, plus an older group message 199 absent from b1/b2):
+	// must NOT resurrect deleted DM message 100 under Bob, must attribute BOTH
+	// existing group message 200 AND newly imported older group message 199 and
+	// Alice's reaction to Alice, and must NOT add Bob as a group member.
 	oldBackup := t.TempDir()
 	signalfixture.Write(t, oldBackup, signalfixture.Current, 0)
 	changeFixture(t, oldBackup,
 		`DELETE FROM message WHERE _id NOT IN (100, 200)`,
 		`DELETE FROM attachment`,
-		`DELETE FROM reaction`,
+		`DELETE FROM reaction WHERE message_id <> 200`,
+		`DELETE FROM group_membership WHERE recipient_id = 3`,
 		`UPDATE recipient SET e164 = '`+recycledPhone+`', aci = NULL, pni = NULL WHERE _id = 2`,
 		`UPDATE message SET from_recipient_id = 2 WHERE _id = 200`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+		 VALUES (199, 1699998000000, 1699998000001, 11, 2, 5, `+ms(signalfixture.TypeIncoming)+`, 'Earlier group message from Alice')`,
 		`UPDATE thread SET _id = 1 WHERE _id = 11`,
 		`UPDATE message SET thread_id = 1 WHERE thread_id = 11`)
 	replay := runImport(t, st, oldBackup, storage)
-	assert.Zero(replay.MessagesAdded)
-	assert.Equal(3, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+	assert.Equal(int64(1), replay.MessagesAdded, "only the absent older group message should be added")
+	assert.Equal(4, countRows(t, st, `SELECT COUNT(*) FROM messages`))
 
-	// Group message 200 must remain attributed to Alice (not Bob).
-	var groupSender int64
+	// Both group messages must be attributed to Alice (not Bob).
+	var wrongGroupSenders int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
-		SELECT sender_id FROM messages WHERE source_message_id LIKE 'signal:group:%'`)).Scan(&groupSender))
-	assert.Equal(alicePID, groupSender)
-	assert.NotEqual(bobPID, groupSender)
+		SELECT COUNT(*) FROM messages
+		WHERE source_message_id LIKE 'signal:group:%' AND sender_id <> ?`), alicePID).Scan(&wrongGroupSenders))
+	assert.Zero(wrongGroupSenders)
+
+	// Alice's reaction on message 200 must stay attributed to Alice (not Bob).
+	var reactionPID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT r.participant_id FROM reactions r
+		JOIN messages m ON m.id = r.message_id
+		WHERE m.source_message_id LIKE 'signal:group:%' LIMIT 1`)).Scan(&reactionPID))
+	assert.Equal(alicePID, reactionPID)
+
+	// Bob must NOT have been added to the group conversation.
+	var bobInGroup int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COUNT(*) FROM conversation_participants cp
+		JOIN conversations c ON c.id = cp.conversation_id
+		WHERE c.source_conversation_id LIKE 'signal:group:%' AND cp.participant_id = ?`), bobPID).Scan(&bobInGroup))
+	assert.Zero(bobInGroup)
 }
