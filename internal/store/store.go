@@ -613,7 +613,9 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (opened *Store, err
 func postgresConnConfig(dbURL string, readOnly bool) (*pgx.ConnConfig, error) {
 	connConfig, err := pgx.ParseConfig(sqliteutil.NormalizePostgresDSN(dbURL))
 	if err != nil {
-		return nil, fmt.Errorf("parse PostgreSQL URL: %w", err)
+		// pgx.ParseConfig embeds the raw connection string (including passwords)
+		// in its error text, so always replace it with the redacted label.
+		return nil, fmt.Errorf("parse PostgreSQL URL %s: invalid connection string", sqliteutil.RedactDatabaseDSN(dbURL))
 	}
 	if connConfig.RuntimeParams == nil {
 		connConfig.RuntimeParams = map[string]string{}

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/subsetcopy"
 )
 
 func TestOpenRejectsUnsupportedAndMalformedDSNsWithoutCreatingFiles(t *testing.T) {
@@ -21,6 +22,7 @@ func TestOpenRejectsUnsupportedAndMalformedDSNsWithoutCreatingFiles(t *testing.T
 	}{
 		{name: "mysql url", dsn: "mysql://alice:supersecret@127.0.0.1:3306/mail"},
 		{name: "malformed password dsn", dsn: "notakeyword password=supersecret"},
+		{name: "invalid postgres port with password", dsn: "port = invalid password = supersecret"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, err := store.OpenContext(t.Context(), tc.dsn)
@@ -90,4 +92,11 @@ func TestOpenQuestionMarkFolderIsolatesDatabases(t *testing.T) {
 	bobSources, err := bob.ListSources("")
 	require.NoError(t, err)
 	assert.Empty(t, bobSources, "bob's archive must not see alice's sources")
+
+	// CopySubset to a destination directory containing '?' must stay inside that folder.
+	subsetDir := filepath.Join(base, "subset? one")
+	_, err = store.CopySubsetWithOptions(t.Context(), aliceDB, subsetDir, 10, subsetcopy.Options{})
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(subsetDir, "msgvault.db"))
+	assert.NoFileExists(t, filepath.Join(base, "subset"))
 }

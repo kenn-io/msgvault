@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"go.kenn.io/kit/lifecycle"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.uber.org/fx"
@@ -48,12 +49,13 @@ func (p PostgreSQL) connectionURL(extensionSchema, currentPath string) (string, 
 	if strings.TrimSpace(p.URL) == "" {
 		return "", errors.New("archive requires an explicit PostgreSQL connection")
 	}
-	parsed, err := pgx.ParseConfig(p.URL)
+	normalized := sqliteutil.NormalizePostgresDSN(p.URL)
+	parsed, err := pgx.ParseConfig(normalized)
 	if err != nil {
 		return "", errors.New("invalid archive PostgreSQL connection")
 	}
 	if p.Schema == "" && extensionSchema == "" {
-		return p.URL, nil
+		return normalized, nil
 	}
 	if parsed.RuntimeParams["options"] != "" {
 		return "", errors.New("use PostgreSQL connection parameters instead of options when selecting an archive or pgvector schema")
@@ -70,11 +72,11 @@ func (p PostgreSQL) connectionURL(extensionSchema, currentPath string) (string, 
 		}
 		path += pgx.Identifier{extensionSchema}.Sanitize()
 	}
-	if !store.IsPostgresURL(p.URL) {
+	if !strings.HasPrefix(normalized, "postgres://") && !strings.HasPrefix(normalized, "postgresql://") {
 		quoted := strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(path)
-		return p.URL + " search_path='" + quoted + "'", nil
+		return normalized + " search_path='" + quoted + "'", nil
 	}
-	u, err := url.Parse(p.URL)
+	u, err := url.Parse(normalized)
 	if err != nil {
 		return "", errors.New("invalid archive PostgreSQL URL")
 	}

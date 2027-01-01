@@ -18,6 +18,7 @@ func TestIsPostgresDSN(t *testing.T) {
 		"host=127.0.0.1 port=5432 dbname=mail password=secret",
 		"  host=127.0.0.1 dbname=mail user='my user' password='s e c r e t'  ",
 		"host = 127.0.0.1 port = 5432 dbname = my\\ db password = secret",
+		"host=localhost dbname=mail user=Åke",
 		"password=EXAMPLE host=localhost dbname=mail application_name=https://app.example",
 		"dbname=mail sslmode=disable",
 	} {
@@ -105,4 +106,10 @@ func TestResolveDSNPreservesQuestionMarkInFolderNameAndSQLiteOptions(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, rawPath, fsOpt)
 	assert.Equal(t, FileURI(rawPath)+"?_busy_timeout=1200", normOpt)
+
+	stmtCachePath := filepath.Join(dir, "mail.db")
+	normStmt, fsStmt, err := ResolveDSN(stmtCachePath + "?_stmt_cache_size=0")
+	require.NoError(t, err)
+	assert.Equal(t, stmtCachePath, fsStmt)
+	assert.Equal(t, stmtCachePath+"?_stmt_cache_size=0", normStmt)
 }

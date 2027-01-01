@@ -191,6 +191,20 @@ var knownSQLiteQueryParams = map[string]bool{
 	"_txlock":                   true,
 	"_writable_schema":          true,
 	"_cache_size":               true,
+	"_stmt_cache_size":          true,
+}
+
+func isDriverUnderscoreParam(key string) bool {
+	if len(key) < 2 || key[0] != '_' {
+		return false
+	}
+	for i := 1; i < len(key); i++ {
+		ch := key[i]
+		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func splitSQLitePathAndQuery(dsn string) (pathPart, queryPart string, hasQuery bool) {
@@ -218,7 +232,7 @@ func isSQLiteQueryString(q string) bool {
 		}
 		key, val, hasEq := strings.Cut(part, "=")
 		lowerKey := strings.ToLower(key)
-		if !knownSQLiteQueryParams[lowerKey] {
+		if !knownSQLiteQueryParams[lowerKey] && !isDriverUnderscoreParam(lowerKey) {
 			return false
 		}
 		if !hasEq && lowerKey != "_auth" {

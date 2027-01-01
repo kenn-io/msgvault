@@ -162,6 +162,14 @@ func TestSpecialFolderNamesBuildAndQuery(t *testing.T) {
 			})
 			require.NoError(t, err, "ExploreGroups(participant) failed for %q", folder)
 			assert.NotEmpty(t, groups.Rows)
+
+			// Verify restricted archive SQL engine works for bracketed and question-mark folders.
+			restricted, err := query.NewArchiveDuckDBEngine(t.Context(), analyticsDir)
+			require.NoError(t, err, "NewArchiveDuckDBEngine failed for %q", folder)
+			t.Cleanup(func() { _ = restricted.Close() })
+			var restrictedCount int
+			require.NoError(t, restricted.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&restrictedCount))
+			assert.Equal(t, wantIDs, restrictedCount)
 		})
 	}
 }

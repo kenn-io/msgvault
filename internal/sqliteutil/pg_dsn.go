@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var libpqKeywords = map[string]bool{
@@ -137,46 +138,55 @@ type keywordPair struct {
 	value string
 }
 
+func skipSpace(s string, i int) int {
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		i += size
+	}
+	return i
+}
+
 func parseKeywordPairs(s string) ([]keywordPair, bool) {
 	var pairs []keywordPair
 	i := 0
 	n := len(s)
 	for i < n {
-		for i < n && unicode.IsSpace(rune(s[i])) {
-			i++
-		}
+		i = skipSpace(s, i)
 		if i >= n {
 			break
 		}
 		keyStart := i
-		for i < n && s[i] != '=' && !unicode.IsSpace(rune(s[i])) {
-			ch := s[i]
-			if (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') && ch != '_' {
+		for i < n && s[i] != '=' {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				break
+			}
+			if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' {
 				return nil, false
 			}
-			i++
+			i += size
 		}
 		if i == keyStart {
 			return nil, false
 		}
 		key := s[keyStart:i]
-		for i < n && unicode.IsSpace(rune(s[i])) {
-			i++
-		}
+		i = skipSpace(s, i)
 		if i >= n || s[i] != '=' {
 			return nil, false
 		}
 		i++ // skip '='
-		for i < n && unicode.IsSpace(rune(s[i])) {
-			i++
-		}
+		i = skipSpace(s, i)
 		valStart := i
 		if i < n && s[i] == '\'' {
 			i++
 			closed := false
 			for i < n {
 				if s[i] == '\\' && i+1 < n {
-					i += 2
+					_, escSize := utf8.DecodeRuneInString(s[i+1:])
+					i += 1 + escSize
 					continue
 				}
 				if s[i] == '\'' {
@@ -184,18 +194,24 @@ func parseKeywordPairs(s string) ([]keywordPair, bool) {
 					closed = true
 					break
 				}
-				i++
+				_, size := utf8.DecodeRuneInString(s[i:])
+				i += size
 			}
 			if !closed {
 				return nil, false
 			}
 		} else {
-			for i < n && !unicode.IsSpace(rune(s[i])) {
+			for i < n {
 				if s[i] == '\\' && i+1 < n {
-					i += 2
+					_, escSize := utf8.DecodeRuneInString(s[i+1:])
+					i += 1 + escSize
 					continue
 				}
-				i++
+				r, size := utf8.DecodeRuneInString(s[i:])
+				if unicode.IsSpace(r) {
+					break
+				}
+				i += size
 			}
 		}
 		pairs = append(pairs, keywordPair{key: key, value: s[valStart:i]})
@@ -212,11 +228,13 @@ func hasStandalonePasswordParam(s string) bool {
 			return false
 		}
 		abs := idx + pos
-		if abs == 0 || unicode.IsSpace(rune(lower[abs-1])) {
-			j := abs + len("password")
-			for j < len(lower) && unicode.IsSpace(rune(lower[j])) {
-				j++
-			}
+		atBoundary := abs == 0
+		if !atBoundary {
+			prev, _ := utf8.DecodeLastRuneInString(lower[:abs])
+			atBoundary = unicode.IsSpace(prev)
+		}
+		if atBoundary {
+			j := skipSpace(lower, abs+len("password"))
 			if j < len(lower) && lower[j] == '=' {
 				return true
 			}

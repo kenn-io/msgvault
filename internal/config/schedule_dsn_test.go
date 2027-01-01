@@ -100,4 +100,24 @@ database_url = "password=EXAMPLE host=localhost dbname=mail"
 		assert.NotContains(t, cfg.DatabaseLabel(), "EXAMPLE")
 		assert.Contains(t, cfg.DatabaseLabel(), "password=<redacted>")
 	})
+
+	t.Run("config.Load preserves unicode keyword postgres DSN", func(t *testing.T) {
+		home := t.TempDir()
+		cfgPath := filepath.Join(home, "config.toml")
+		toml := "[data]\ndatabase_url = \"host=localhost dbname=mail user=Åke\"\n"
+		require.NoError(t, os.WriteFile(cfgPath, []byte(toml), 0o600))
+		cfg, err := Load(cfgPath, home)
+		require.NoError(t, err)
+		assert.Equal(t, "host=localhost dbname=mail user=Åke", cfg.DatabaseDSN())
+		assert.NotContains(t, cfg.DatabaseDSN(), home)
+	})
+
+	t.Run("whitespace-only database_url falls back to default archive path", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := NewDefaultConfig()
+		cfg.HomeDir = dir
+		cfg.Data.DataDir = dir
+		cfg.Data.DatabaseURL = "   \t  "
+		assert.Equal(t, filepath.Join(dir, "msgvault.db"), cfg.DatabaseDSN())
+	})
 }
