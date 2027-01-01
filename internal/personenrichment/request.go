@@ -367,6 +367,41 @@ func ExtractEmbeddedPhones(raw string) []string {
 		}
 	}
 	scanText(normalized)
+	// Partition chained dash-separated numbers (such as
+	// "202—555—0100—202—555—0101" or "202—555—0100—202-555-0101") greedily
+	// left-to-right without overlapping matches, skipping ISO dates such as
+	// "2026-05-01–2026-05-02".
+	for _, field := range chainedDashFields {
+		parts := strings.Split(field, "-")
+		if len(parts) < 4 || len(parts) > 16 {
+			continue
+		}
+		for idx := 0; idx < len(parts); {
+			if idx+3 <= len(parts) && looksLikeISODate(parts[idx]+"-"+parts[idx+1]+"-"+parts[idx+2]) {
+				idx += 3
+				continue
+			}
+			widths := []int{3, 2}
+			if strings.HasPrefix(parts[idx], "+") || len(parts[idx]) <= 2 {
+				widths = []int{4, 3, 2}
+			}
+			matched := false
+			for _, width := range widths {
+				if idx+width > len(parts) {
+					continue
+				}
+				candidate := trimPhoneSpan(strings.Join(parts[idx:idx+width], "-"))
+				if candidate != "" && !looksLikeISODate(candidate) && add(candidate) {
+					idx += width
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				idx++
+			}
+		}
+	}
 	// Also split unspaced em-dash/horizontal-bar separated numbers such as
 	// "Alex 202-555-0100—202-555-0101" without breaking "Alex 202—555—0100".
 	if strings.ContainsAny(nfkc, "\u2014\u2015") {
@@ -374,24 +409,6 @@ func ExtractEmbeddedPhones(raw string) []string {
 			return r == '\u2014' || r == '\u2015'
 		}) {
 			scanText(foldDashes(part))
-		}
-	}
-	// If chained dash-separated numbers (such as "202—555—0100—202—555—0101")
-	// still left no extracted phones, scan dash-delimited windows.
-	if len(found) == 0 {
-		for _, field := range chainedDashFields {
-			parts := strings.Split(field, "-")
-			if len(parts) < 4 || len(parts) > 16 {
-				continue
-			}
-			for sIdx := 0; sIdx < len(parts); sIdx++ {
-				for width := 2; width <= 4 && sIdx+width <= len(parts); width++ {
-					candidate := trimPhoneSpan(strings.Join(parts[sIdx:sIdx+width], "-"))
-					if candidate != "" && !looksLikeISODate(candidate) {
-						add(candidate)
-					}
-				}
-			}
 		}
 	}
 	return found

@@ -627,6 +627,7 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		"Alex 202-555-0100 — 202-555-0101",
 		"Alex 202-555-0100—202-555-0101",
 		"Alex 202—555—0100—202—555—0101",
+		"Alex 202—555—0100—202-555-0101",
 		"Alex 202—555—0100",
 		"Alex 202-555-0100 - 202-555-0101",
 		"Alex 202-555-0100 202-555-0101",
@@ -658,6 +659,7 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		"Alex 2026",
 		"Alex 2026-05-01",
 		"Alex 2026-05-01 — 2026-05-02",
+		"Alex 2026-05-01–2026-05-02",
 		"Alex 2026-05-01 — 12:30",
 		"Alex 2026-05-01 - 2026-05-02",
 		"X5551234567",
@@ -701,9 +703,12 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 			personenrichment.ExtractEmbeddedPhones("Alex 202-555-0100—202-555-0101"))
 		assert.Equal(t, []string{"+12025550100"},
 			personenrichment.ExtractEmbeddedPhones("Alex 202—555—0100"))
-		assert.Subset(t, personenrichment.ExtractEmbeddedPhones("Alex 202—555—0100—202—555—0101"),
-			[]string{"+12025550100", "+12025550101"})
+		assert.Equal(t, []string{"+12025550100", "+12025550101"},
+			personenrichment.ExtractEmbeddedPhones("Alex 202—555—0100—202—555—0101"))
+		assert.Equal(t, []string{"+12025550100", "+12025550101"},
+			personenrichment.ExtractEmbeddedPhones("Alex 202—555—0100—202-555-0101"))
 		assert.Empty(t, personenrichment.ExtractEmbeddedPhones("Alex 2026-05-01 — 12:30"))
+		assert.Empty(t, personenrichment.ExtractEmbeddedPhones("Alex 2026-05-01–2026-05-02"))
 		assert.Equal(t, []string{"+12025550100", "+12025550101"},
 			personenrichment.ExtractEmbeddedPhones("Alex 202-555-0100 - 202-555-0101"))
 	})
