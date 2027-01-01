@@ -658,12 +658,14 @@ func parseHTMLMessageBlocks(blocks []*html.Node, participantNames map[string]boo
 			continue
 		}
 		var bodyLines []string
+		var legacyBodyLines []string
 		var reactions []Reaction
 		var blockMedia []htmlMediaRef
 		for _, mid := range children[1 : len(children)-1] {
-			collectBlockBody(mid, participantNames, &bodyLines, &reactions, &blockMedia)
+			collectBlockBody(mid, participantNames, &bodyLines, &legacyBodyLines, &reactions, &blockMedia)
 		}
 		body := strings.Join(bodyLines, "\n")
+		legacyBody := strings.Join(legacyBodyLines, "\n")
 		msg := Message{
 			SenderName: sender,
 			SentAt:     ts,
@@ -672,6 +674,9 @@ func parseHTMLMessageBlocks(blocks []*html.Node, participantNames map[string]boo
 		}
 		attachHTMLBlockMedia(&msg, blockMedia, absRoot, htmlDir)
 		msg.IdentityBody = msg.Body
+		if legacyBody != body {
+			msg.LegacyIdentityBody = legacyBody
+		}
 		if msg.Body == "" && len(msg.Attachments) > 0 {
 			msg.Body = "[" + msg.Attachments[0].Kind + "]"
 		}
@@ -838,10 +843,26 @@ func isReactionPrefix(s string) bool {
 	return hasNonASCIISymbol
 }
 
+func appendLeafTexts(n *html.Node, dst *[]string) {
+	if n.Type != html.ElementNode {
+		return
+	}
+	if isLeafBlock(n) {
+		if text := collapseWhitespace(textContent(n)); text != "" {
+			*dst = append(*dst, text)
+		}
+		return
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		appendLeafTexts(c, dst)
+	}
+}
+
 func collectBlockBody(
 	n *html.Node,
 	participantNames map[string]bool,
 	bodyLines *[]string,
+	legacyBodyLines *[]string,
 	reactions *[]Reaction,
 	media *[]htmlMediaRef,
 ) {
@@ -849,17 +870,19 @@ func collectBlockBody(
 		return
 	}
 	if isReactionListNode(n, participantNames) {
+		appendLeafTexts(n, legacyBodyLines)
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			if c.Type != html.ElementNode || c.Data != "li" {
 				continue
 			}
 			text := collectReactionItemText(c)
-			if text == "" {
-				continue
+			if text != "" {
+				if r, ok := parseHTMLReactionItem(text, participantNames); ok {
+					*reactions = append(*reactions, r)
+					continue
+				}
 			}
-			if r, ok := parseHTMLReactionItem(text, participantNames); ok {
-				*reactions = append(*reactions, r)
-			}
+			appendLeafTexts(c, bodyLines)
 		}
 		return
 	}
@@ -882,12 +905,13 @@ func collectBlockBody(
 		collectMedia(n)
 		if text := collapseWhitespace(textContent(n)); text != "" {
 			*bodyLines = append(*bodyLines, text)
+			*legacyBodyLines = append(*legacyBodyLines, text)
 		}
 		return
 	}
 	record(n)
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		collectBlockBody(c, participantNames, bodyLines, reactions, media)
+		collectBlockBody(c, participantNames, bodyLines, legacyBodyLines, reactions, media)
 	}
 }
 

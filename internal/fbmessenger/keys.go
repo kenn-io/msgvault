@@ -21,6 +21,28 @@ func messageStamp(sentAt time.Time) int64 {
 	return sentAt.UnixMilli()
 }
 
+func messageKeyBase(prefix, format string, m Message, identityBody string) string {
+	var identity strings.Builder
+	identity.WriteString(identityBody)
+	for _, att := range m.Attachments {
+		if att.Unkeyed {
+			continue
+		}
+		uri := att.URI
+		if uri == "" {
+			uri = att.Filename
+		}
+		identity.WriteByte(0)
+		identity.WriteString(path.Clean(filepath.ToSlash(uri)))
+	}
+	digest := sha256.Sum256([]byte(identity.String()))
+	family := ""
+	if format == "html" {
+		family = "html_"
+	}
+	return fmt.Sprintf("%s%sc%d-%x-", prefix, family, messageStamp(m.SentAt), digest[:6])
+}
+
 // assignMessageKeys keeps positional keys from an unchanged older export and
 // assigns content keys to new messages. A shortened group of identical keys
 // cannot identify its surviving row, so its existing details are left alone.
@@ -45,29 +67,24 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 	keys := make([]string, len(messages))
 	bases := make([]string, len(messages))
 	counts := make(map[string]int)
+	legacyKeyCounts := make(map[string]int)
+	activeCounts := make(map[string]int)
 	for i, m := range messages {
-		var identity strings.Builder
-		identity.WriteString(m.IdentityBody)
-		for _, att := range m.Attachments {
-			if att.Unkeyed {
-				continue
-			}
-			uri := att.URI
-			if uri == "" {
-				uri = att.Filename
-			}
-			identity.WriteByte(0)
-			identity.WriteString(path.Clean(filepath.ToSlash(uri)))
-		}
-		digest := sha256.Sum256([]byte(identity.String()))
-		family := ""
-		if format == "html" {
-			family = "html_"
-		}
-		base := fmt.Sprintf("%s%sc%d-%x-", prefix, family, messageStamp(m.SentAt), digest[:6])
-		bases[i] = base
-		keys[i] = base + strconv.Itoa(counts[base])
+		base := messageKeyBase(prefix, format, m, m.IdentityBody)
+		key := base + strconv.Itoa(counts[base])
 		counts[base]++
+		if _, existsNew := stored[key]; !existsNew && m.LegacyIdentityBody != "" {
+			legacyBase := messageKeyBase(prefix, format, m, m.LegacyIdentityBody)
+			legacyKey := legacyBase + strconv.Itoa(legacyKeyCounts[legacyBase])
+			legacyKeyCounts[legacyBase]++
+			if _, ok := stored[legacyKey]; ok {
+				base = legacyBase
+				key = legacyKey
+			}
+		}
+		bases[i] = base
+		keys[i] = key
+		activeCounts[base]++
 		legacy := prefix + strconv.Itoa(m.Index)
 		if sent, ok := stored[legacy]; ok && ((!sent.Valid && m.SentAt.IsZero()) || (sent.Valid && sent.Time.Equal(m.SentAt))) {
 			keys[i] = legacy
@@ -93,7 +110,7 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 		if i := strings.LastIndexByte(base, '-'); i >= 0 {
 			base, ordinal, ok = prefix+base[:i+1], base[i+1:], true
 		}
-		if ok && counts[base] > 0 {
+		if ok && activeCounts[base] > 0 {
 			if _, err := strconv.Atoi(ordinal); err == nil {
 				storedCounts[base]++
 			}
@@ -102,7 +119,7 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 	preserve := make([]bool, len(messages))
 	for i, key := range keys {
 		_, exists := stored[key]
-		preserve[i] = exists && storedCounts[bases[i]] > counts[bases[i]]
+		preserve[i] = exists && storedCounts[bases[i]] > activeCounts[bases[i]]
 		// Positional keys cannot distinguish senderless rows at the same time.
 		if exists && messages[i].SenderName == "" && key == prefix+strconv.Itoa(messages[i].Index) {
 			stamp := messageStamp(messages[i].SentAt)

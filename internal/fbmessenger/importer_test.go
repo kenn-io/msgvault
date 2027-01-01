@@ -1791,3 +1791,90 @@ func TestImportDYI_MessageRequestIsNotTheContactOfThatName(t *testing.T) {
 	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[0]), "the contact keeps their own two chats")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[2]))
 }
+
+func TestImportDYI_HTMLReimportOverLegacyReactedMessagesDoesNotDuplicate(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "react_reimport_1")
+	require.NoError(os.MkdirAll(chat, 0755))
+	page := `<!DOCTYPE html><html><body>
+		<div>Participants: Test User, Robin</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Test User</div>
+			<div class="_a6-p"><div>Plain message</div></div>
+			<div class="_a6-o">Jun 10, 2025 10:14:00 pm</div>
+		</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Test User</div>
+			<div class="_a6-p">
+				<div>First reacted</div>
+				<ul class="_a6-q"><li>❤Robin</li></ul>
+			</div>
+			<div class="_a6-o">Jun 10, 2025 10:15:00 pm</div>
+		</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Robin</div>
+			<div class="_a6-p">
+				<div>Second reacted</div>
+				<ul class="_a6-q"><li>😂Test User</li></ul>
+			</div>
+			<div class="_a6-o">Jun 10, 2025 10:16:00 pm</div>
+		</div>
+	</body></html>`
+	require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+	// Import once, then rewrite the two reacted messages' source_message_ids
+	// and bodies to the pre-reaction-parsing keys that origin/main produced.
+	importFixture(t, st, root)
+	require.Equal(3, countMessages(t, st, ""))
+
+	th, err := ParseHTMLThread(root, chat)
+	require.NoError(err)
+	require.Len(th.Messages, 3)
+
+	var sourceID, convID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&sourceID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM conversations WHERE source_id = ?`, sourceID).Scan(&convID))
+
+	var plainKey string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE snippet = 'Plain message'`).Scan(&plainKey))
+	keyPrefix, _, ok := strings.Cut(plainKey, "html_c")
+	require.True(ok, "expected html_c content key, got %q", plainKey)
+	for _, m := range th.Messages {
+		if m.LegacyIdentityBody == "" {
+			continue
+		}
+		newKey := messageKeyBase(keyPrefix, formatHTML, m, m.IdentityBody) + "0"
+		oldKey := messageKeyBase(keyPrefix, formatHTML, m, m.LegacyIdentityBody) + "0"
+		res, err := st.DB().ExecContext(t.Context(), st.Rebind(`
+			UPDATE messages SET source_message_id = ?, snippet = ? WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`),
+			oldKey, m.LegacyIdentityBody, sourceID, convID, newKey)
+		require.NoError(err)
+		n, err := res.RowsAffected()
+		require.NoError(err)
+		require.EqualValues(1, n)
+	}
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM reactions`)
+	require.NoError(err)
+
+	// Re-importing must update the two reacted rows in place (still 3 rows, not 5)
+	// and populate first-class reactions.
+	importFixture(t, st, root)
+	assert.Equal(3, countMessages(t, st, ""))
+
+	var rxCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&rxCount))
+	assert.Equal(2, rxCount)
+
+	var body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT mb.body_text FROM message_bodies mb
+		JOIN messages m ON m.id = mb.message_id
+		WHERE m.snippet = 'First reacted'`).Scan(&body))
+	assert.Equal("First reacted", body)
+
+	// Replaying again remains idempotent.
+	importFixture(t, st, root)
+	assert.Equal(3, countMessages(t, st, ""))
+}

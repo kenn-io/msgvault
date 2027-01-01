@@ -103,6 +103,10 @@ type Message struct {
 	// IdentityBody is the body used to key the message across reimports. It
 	// omits reactions and stays fixed when the rendering of Body changes.
 	IdentityBody string
+	// LegacyIdentityBody holds the pre-reaction-extraction HTML identity body
+	// when different from IdentityBody, so re-importing an HTML export already
+	// archived before reaction parsing updates the existing row in place.
+	LegacyIdentityBody string
 	// Attachments are any files referenced from this message.
 	Attachments []Attachment
 	// Reactions are reactions applied to this message.

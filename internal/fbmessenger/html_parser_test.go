@@ -496,4 +496,34 @@ func TestParseHTMLThread_GreetingBoundaryReactionsAndFallback(t *testing.T) {
 		assert.Equal([]Reaction{{Actor: "Bob", Reaction: "❤"}}, th.Messages[0].Reactions)
 		assert.Equal(1, th.UnknownSenderMessages)
 	})
+
+	t.Run("unparseable reaction items inside reaction list are kept as body text", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "unparsed_react")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Alex, Robin</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Alex</div>
+				<div class="_a6-p">
+					<div>Ranked items</div>
+					<ul class="_a6-q">
+						<li>1️⃣Robin</li>
+						<li>‼️Robin</li>
+						<li>❤Robin</li>
+					</ul>
+				</div>
+				<div class="_a6-o">Jun 10, 2025 10:15:00 pm</div>
+			</div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 1)
+		assert.Equal("Ranked items\n1️⃣Robin\n‼️Robin", th.Messages[0].Body)
+		assert.Equal([]Reaction{{Actor: "Robin", Reaction: "❤"}}, th.Messages[0].Reactions)
+		assert.Equal("Ranked items\n1️⃣Robin\n‼️Robin\n❤Robin", th.Messages[0].LegacyIdentityBody)
+	})
 }
