@@ -1024,3 +1024,89 @@ func TestImportInstagramShorterRequestExportDoesNotMergeStrangerWithFriend(t *te
 	assert.Equal(strangerSender, afterStrangerSender, "shorter request-only export must keep stranger thread-scoped")
 	assert.NotEqual(friendSender, afterStrangerSender, "shorter request-only export must never merge stranger with friend")
 }
+
+func TestImportInstagramRequestEdgeCases(t *testing.T) {
+	t.Run("replaying new request with owner message does not merge stranger with friend", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		root := t.TempDir()
+		pFriend := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "ann_friend", "message_1.json")
+		pReq := filepath.Join(root, "your_instagram_activity", "messages", "message_requests", "ann_req", "message_1.json")
+		require.NoError(os.MkdirAll(filepath.Dir(pFriend), 0755))
+		require.NoError(os.MkdirAll(filepath.Dir(pReq), 0755))
+		require.NoError(os.WriteFile(pFriend, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730700000000,"content":"Friend msg","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"inbox/ann_friend"}`), 0600))
+		require.NoError(os.WriteFile(pReq, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730700010000,"content":"Stranger msg","type":"Generic"},
+			{"sender_name":"Nova Example","timestamp_ms":1730700020000,"content":"Owner note","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"message_requests/ann_req"}`), 0600))
+		opts := InstagramImportOptions{RootDir: root, Account: "orbit.example", SelfName: "Nova Example"}
+		_, err := ImportInstagram(t.Context(), st, opts)
+		require.NoError(err)
+		_, err = ImportInstagram(t.Context(), st, opts)
+		require.NoError(err)
+
+		var friendSender, strangerSender int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Friend msg'`).Scan(&friendSender))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Stranger msg'`).Scan(&strangerSender))
+		assert.NotEqual(friendSender, strangerSender)
+	})
+
+	t.Run("matching folder basename with different thread_path keeps request isolated", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		root := t.TempDir()
+		pFriend := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "shared_dir", "message_1.json")
+		pReq := filepath.Join(root, "your_instagram_activity", "messages", "message_requests", "shared_dir", "message_1.json")
+		require.NoError(os.MkdirAll(filepath.Dir(pFriend), 0755))
+		require.NoError(os.MkdirAll(filepath.Dir(pReq), 0755))
+		require.NoError(os.WriteFile(pFriend, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730710000000,"content":"Inbox msg","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"inbox/friend_unique_1"}`), 0600))
+		require.NoError(os.WriteFile(pReq, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730710010000,"content":"Request msg","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"message_requests/stranger_unique_2"}`), 0600))
+		_, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: root, Account: "orbit.example", SelfName: "Nova Example"})
+		require.NoError(err)
+
+		var friendSender, strangerSender int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Inbox msg'`).Scan(&friendSender))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Request msg'`).Scan(&strangerSender))
+		assert.NotEqual(friendSender, strangerSender)
+	})
+
+	t.Run("empty inbox export persists acceptance so older request replay stays promoted", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		reqRoot := t.TempDir()
+		pReq := filepath.Join(reqRoot, "your_instagram_activity", "messages", "message_requests", "ann_empty_1", "message_1.json")
+		require.NoError(os.MkdirAll(filepath.Dir(pReq), 0755))
+		require.NoError(os.WriteFile(pReq, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730720000000,"content":"Original request","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"message_requests/ann_empty_1"}`), 0600))
+		_, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: reqRoot, Account: "orbit.example", SelfName: "Nova Example"})
+		require.NoError(err)
+
+		// Empty inbox export for the same thread promotes and persists acceptance.
+		emptyInbox := t.TempDir()
+		pInbox := filepath.Join(emptyInbox, "your_instagram_activity", "messages", "inbox", "ann_empty_1", "message_1.json")
+		require.NoError(os.MkdirAll(filepath.Dir(pInbox), 0755))
+		require.NoError(os.WriteFile(pInbox, []byte(`{"participants":[],"messages":[],"title":"Ann Lee","thread_path":"inbox/ann_empty_1"}`), 0600))
+		_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: emptyInbox, Account: "orbit.example", SelfName: "Nova Example"})
+		require.NoError(err)
+
+		var promotedSender int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Original request'`).Scan(&promotedSender))
+
+		// Replaying the older request-only export must NOT demote it.
+		_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: reqRoot, Account: "orbit.example", SelfName: "Nova Example"})
+		require.NoError(err)
+		var afterReplay int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Original request'`).Scan(&afterReplay))
+		assert.Equal(promotedSender, afterReplay)
+	})
+}
