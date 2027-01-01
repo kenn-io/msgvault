@@ -417,7 +417,7 @@ func extractPhonesFromSegment(seg string, add func(string) bool) {
 		if joined == "" || looksLikeISODate(joined) || add(joined) {
 			return
 		}
-		for _, field := range strings.Fields(joined) {
+		for field := range strings.FieldsSeq(joined) {
 			f := trimPhoneSpan(field)
 			if f == "" || looksLikeISODate(f) || add(f) {
 				continue
