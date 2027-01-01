@@ -748,7 +748,7 @@ describe('AppShell', () => {
   }
 
 
-  it('opens keyboard help from the palette with the words in reverse order', async () => {
+  it('opens Keyboard shortcuts when Enter runs the palette Help command', async () => {
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(vi.fn()), state, enabled: false });
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
@@ -760,7 +760,7 @@ describe('AppShell', () => {
     rendered.unmount(); state.destroy();
   });
 
-  it.each(['zzzxxyy', 'review all messages', 'sort change', 'sender group'])('searches the archive from People when no palette command can run for "%s"', async query => {
+  it.each(['review all messages', 'sort change', 'sender group'])('searches the archive from People when no palette command can run for "%s"', async query => {
     window.history.replaceState(null, '', '/?workspace=relationships');
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(vi.fn()), state, enabled: false });

@@ -42,8 +42,6 @@ it('offers Manage fields', async () => {
   render(FieldPicker, { placeholder: 'Field', options, value: '', onselect: vi.fn(), onmanage });
   await fireEvent.click(screen.getByRole('button', { name: 'Field' }));
   expect(screen.getAllByRole('option').at(-1)?.textContent?.trim()).toBe('Manage fields…');
-  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'garden example' } });
-  expect(screen.getByRole('option', { name: 'Example Garden' })).toBeDefined();
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'missing' } });
   expect(screen.getByText('No matches')).toBeDefined();
   expect(screen.queryByRole('option', { name: 'Example Garden' })).toBeNull();
@@ -52,10 +50,12 @@ it('offers Manage fields', async () => {
   expect(onmanage).toHaveBeenCalledOnce();
 });
 
-it('finds an accented field typed without its accents and still offers the plain spelling', async () => {
-  render(FieldPicker, { placeholder: 'Field', options: [{ name: 'mill', label: 'Müller' }], value: '', onselect: vi.fn(), onmanage: vi.fn(), oncreate: vi.fn(), createLabel: 'Create “{query}”' });
+it('finds an accented field in reverse word order and still offers the plain spelling', async () => {
+  render(FieldPicker, { placeholder: 'Field', options: [{ name: 'mill', label: 'Müller Garden' }], value: '', onselect: vi.fn(), onmanage: vi.fn(), oncreate: vi.fn(), createLabel: 'Create “{query}”' });
   await fireEvent.click(screen.getByRole('button', { name: 'Field' }));
-  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'muller' } });
-  expect(screen.getByRole('option', { name: 'Müller' })).toBeDefined();
-  expect(screen.getByRole('option', { name: 'Create “muller”' })).toBeDefined();
+  const input = screen.getByRole('combobox');
+  await fireEvent.input(input, { target: { value: 'garden muller' } });
+  expect(screen.getByRole('option', { name: 'Müller Garden' })).toBeDefined();
+  await fireEvent.input(input, { target: { value: 'muller garden' } });
+  expect(screen.getByRole('option', { name: 'Create “muller garden”' })).toBeDefined();
 });
