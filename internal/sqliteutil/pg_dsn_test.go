@@ -35,6 +35,7 @@ func TestIsPostgresDSN(t *testing.T) {
 		"file:/tmp/msgvault.db",
 		"mysql://user:secret@127.0.0.1/mail",
 		":memory:",
+		"user=alice/archive.db",
 	} {
 		assert.False(t, IsPostgresDSN(dsn), "expected non-postgres DSN: %q", dsn)
 	}
@@ -58,6 +59,10 @@ func TestValidateSQLiteDSN(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "topsecret")
 
+	err = ValidateSQLiteDSN("sslpassword='unterminatedsecret")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "unterminatedsecret")
+
 	assert.NoError(t, ValidateSQLiteDSN("/tmp/archive=2024/msgvault.db"))
 	assert.NoError(t, ValidateSQLiteDSN("file:/tmp/msgvault.db"))
 }
@@ -79,6 +84,10 @@ func TestRedactDatabaseDSN(t *testing.T) {
 	spaced := RedactDatabaseDSN("host = 127.0.0.1 dbname = my\\ db password = topsecret")
 	assert.NotContains(t, spaced, "topsecret")
 	assert.Contains(t, spaced, "password=<redacted>")
+
+	emptyVal := RedactDatabaseDSN("port=invalid dbname= password=example")
+	assert.NotContains(t, emptyVal, "example")
+	assert.Contains(t, emptyVal, "<redacted>")
 }
 
 func TestResolveDSNPreservesQuestionMarkInFolderNameAndSQLiteOptions(t *testing.T) {
@@ -126,4 +135,16 @@ func TestResolveDSNPreservesQuestionMarkInFolderNameAndSQLiteOptions(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, modeofFolder, fsModeof)
 	assert.Equal(t, FileURI(modeofFolder), normModeof)
+
+	encodedKeyPath := filepath.Join(dir, "archive.db")
+	normEnc, fsEnc, err := ResolveDSN(encodedKeyPath + "?%5Fbusy_timeout=1234")
+	require.NoError(t, err)
+	assert.Equal(t, encodedKeyPath, fsEnc)
+	assert.Equal(t, encodedKeyPath+"?%5Fbusy_timeout=1234", normEnc)
+
+	extraParamPath := filepath.Join(dir, "archive.db")
+	normExtra, fsExtra, err := ResolveDSN(extraParamPath + "?_busy_timeout=1234&custom=1")
+	require.NoError(t, err)
+	assert.Equal(t, extraParamPath, fsExtra)
+	assert.Equal(t, extraParamPath+"?_busy_timeout=1234&custom=1", normExtra)
 }

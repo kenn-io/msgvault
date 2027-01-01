@@ -1839,8 +1839,7 @@ func isURLStyleDSN(trimmed string) bool {
 	if _, ok := sqliteutil.HasURLScheme(trimmed); ok {
 		return true
 	}
-	lower := strings.ToLower(trimmed)
-	return strings.HasPrefix(lower, "file:") || strings.HasPrefix(lower, ":memory:")
+	return strings.HasPrefix(trimmed, "file:") || strings.HasPrefix(trimmed, ":memory:")
 }
 
 // DatabaseDSN returns the database connection string or file path.

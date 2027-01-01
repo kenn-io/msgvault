@@ -126,6 +126,15 @@ func isPostgresKeywordDSN(s string) bool {
 	if !ok || len(pairs) == 0 {
 		return false
 	}
+	// A single key=path/to/file token (such as "user=alice/archive.db") is a
+	// relative filesystem path unless the keyword legitimately takes a path.
+	if len(pairs) == 1 && strings.ContainsAny(pairs[0].value, "/\\") {
+		switch strings.ToLower(pairs[0].key) {
+		case "host", "passfile", "sslcert", "sslkey", "sslrootcert":
+		default:
+			return false
+		}
+	}
 	recognized := false
 	for _, p := range pairs {
 		if libpqKeywords[strings.ToLower(p.key)] {
@@ -219,21 +228,24 @@ func parseKeywordPairs(s string) ([]keywordPair, bool) {
 
 func hasStandalonePasswordParam(s string) bool {
 	lower := strings.ToLower(s)
-	idx := 0
-	for {
-		pos := strings.Index(lower[idx:], "password")
-		if pos < 0 {
-			return false
-		}
-		abs := idx + pos
-		if abs == 0 || isASCIISpace(lower[abs-1]) {
-			j := skipSpace(lower, abs+len("password"))
-			if j < len(lower) && lower[j] == '=' {
-				return true
+	for _, kw := range []string{"password", "sslpassword"} {
+		idx := 0
+		for {
+			pos := strings.Index(lower[idx:], kw)
+			if pos < 0 {
+				break
 			}
+			abs := idx + pos
+			if abs == 0 || isASCIISpace(lower[abs-1]) {
+				j := skipSpace(lower, abs+len(kw))
+				if j < len(lower) && lower[j] == '=' {
+					return true
+				}
+			}
+			idx = abs + len(kw)
 		}
-		idx = abs + len("password")
 	}
+	return false
 }
 
 func redactKeywordDSN(s string) string {
@@ -244,7 +256,7 @@ func redactKeywordDSN(s string) string {
 	parts := make([]string, 0, len(pairs))
 	for _, p := range pairs {
 		lk := strings.ToLower(p.key)
-		if lk == "password" || lk == "sslpassword" || lk == "passfile" {
+		if lk == "password" || lk == "sslpassword" || lk == "passfile" || hasStandalonePasswordParam(p.value) {
 			parts = append(parts, p.key+"=<redacted>")
 		} else {
 			parts = append(parts, p.key+"="+p.value)

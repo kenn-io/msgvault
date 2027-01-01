@@ -99,8 +99,16 @@ func TestConfigDatabaseDSNQuestionMarkAndKeywordRedaction(t *testing.T) {
 		cfg.Data.DatabaseURL = "  file:/tmp/archive.db?mode=ro  "
 		assert.Equal(t, "file:/tmp/archive.db?mode=ro", cfg.DatabaseDSN())
 
-		cfg.Data.DatabaseURL = filepath.Join(dir, "dir name://archive.db ")
-		assert.Equal(t, filepath.Join(dir, "dir name://archive.db "), cfg.DatabaseDSN())
+		rawWithColonSlash := dir + "/dir name://archive.db "
+		cfg.Data.DatabaseURL = rawWithColonSlash
+		assert.Equal(t, rawWithColonSlash, cfg.DatabaseDSN())
+
+		// SQLite treats file: and :memory: case-sensitively, so uppercase forms
+		// are ordinary filenames and must not be trimmed.
+		cfg.Data.DatabaseURL = "FILE:archive.db "
+		assert.Equal(t, "FILE:archive.db ", cfg.DatabaseDSN())
+		cfg.Data.DatabaseURL = ":MEMORY: "
+		assert.Equal(t, ":MEMORY: ", cfg.DatabaseDSN())
 	})
 
 	t.Run("config.Load keeps keyword postgres DSN unprefixed and redacted", func(t *testing.T) {

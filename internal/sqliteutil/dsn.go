@@ -226,16 +226,18 @@ func isSQLiteQueryString(q string) bool {
 		return false
 	}
 	parts := strings.Split(q, "&")
-	seenParam := false
+	seenKnown := false
 	for _, part := range parts {
 		if part == "" {
 			continue
 		}
-		key, val, hasEq := strings.Cut(part, "=")
-		lowerKey := strings.ToLower(key)
-		if !knownSQLiteQueryParams[lowerKey] && !isDriverUnderscoreParam(lowerKey) {
+		rawKey, val, hasEq := strings.Cut(part, "=")
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil || key == "" || strings.ContainsAny(key, "/\\") {
 			return false
 		}
+		lowerKey := strings.ToLower(key)
+		isKnown := knownSQLiteQueryParams[lowerKey] || isDriverUnderscoreParam(lowerKey)
 		if !hasEq && lowerKey != "_auth" {
 			return false
 		}
@@ -245,7 +247,9 @@ func isSQLiteQueryString(q string) bool {
 		if strings.Contains(val, "/") && lowerKey != "_loc" {
 			return false
 		}
-		seenParam = true
+		if isKnown {
+			seenKnown = true
+		}
 	}
-	return seenParam
+	return seenKnown
 }
