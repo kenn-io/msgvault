@@ -748,17 +748,29 @@ describe('AppShell', () => {
   }
 
 
-  it('searches the archive from People when a palette query matches no command', async () => {
+  it('opens keyboard help from the palette with the words in reverse order', async () => {
+    const state = new ExploreState(window);
+    const rendered = render(AppShell, { client: createAPIClient(vi.fn()), state, enabled: false });
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const palette = await screen.findByRole('dialog', { name: 'Messages commands' });
+    const input = within(palette).getByRole('combobox');
+    await fireEvent.input(input, { target: { value: 'help keyboard' } });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeDefined();
+    rendered.unmount(); state.destroy();
+  });
+
+  it.each(['zzzxxyy', 'review all messages'])('searches the archive from People when no palette command can run for "%s"', async query => {
     window.history.replaceState(null, '', '/?workspace=relationships');
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(vi.fn()), state, enabled: false });
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const palette = await screen.findByRole('dialog', { name: 'Messages commands' });
     const input = within(palette).getByRole('combobox');
-    await fireEvent.input(input, { target: { value: 'zzzxxyy' } });
+    await fireEvent.input(input, { target: { value: query } });
     await fireEvent.keyDown(input, { key: 'Enter' });
     expect(state.current.workspace).toBe('everything');
-    expect(state.current.query).toBe('zzzxxyy');
+    expect(state.current.query).toBe(query);
     rendered.unmount(); state.destroy();
   });
 

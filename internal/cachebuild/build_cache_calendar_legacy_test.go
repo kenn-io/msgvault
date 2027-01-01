@@ -141,16 +141,10 @@ func addLegacyCalendarRows(t *testing.T, st *store.Store, cases []legacyCalendar
 	require.NoError(t, tx.Commit())
 }
 
-// scannerUnavailable reports why the SQLite extension cannot load. The answer
-// is the same for every test.
-var scannerUnavailable = sync.OnceValue(func() error {
-	probe, err := sql.Open("duckdb", smallDuckDB)
-	if err != nil {
-		return err
-	}
-	_, err = probe.Exec("INSTALL sqlite; LOAD sqlite;")
-	return errors.Join(err, probe.Close())
-})
+var scannerProbe struct {
+	once sync.Once
+	err  error
+}
 
 func configureCacheSnapshotPath(t *testing.T, forceCSV bool) {
 	t.Helper()
@@ -163,8 +157,17 @@ func configureCacheSnapshotPath(t *testing.T, forceCSV bool) {
 		return
 	}
 	t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
-	if err := scannerUnavailable(); err != nil {
-		t.Skipf("DuckDB sqlite extension unavailable: %v", err)
+	scannerProbe.once.Do(func() {
+		probe, err := sql.Open("duckdb", smallDuckDB)
+		if err != nil {
+			scannerProbe.err = err
+			return
+		}
+		_, err = probe.ExecContext(t.Context(), "INSTALL sqlite; LOAD sqlite;")
+		scannerProbe.err = errors.Join(err, probe.Close())
+	})
+	if scannerProbe.err != nil {
+		t.Skipf("DuckDB sqlite extension unavailable: %v", scannerProbe.err)
 	}
 }
 

@@ -758,10 +758,9 @@
       loader.error = cause instanceof Error ? cause.message : 'Unable to export the selected message.';
     }
   }
+  const reviewSelection = $derived(exploreState.current.workspace === 'everything' ? apiSelection : undefined);
   function openDeletionReview(mode: 'explicit' | 'all_matching'): void {
-    const candidate = apiSelection;
-    if (exploreState.current.workspace !== 'everything' || !candidate || candidate.mode !== mode) return;
-    pendingDeletionReview = candidate;
+    if (reviewSelection?.mode === mode) pendingDeletionReview = reviewSelection;
   }
   async function openSavedView(state: Partial<ExploreURLState>): Promise<void> {
     if (exploreState.holdNavigation(state, () => void openSavedView(state))) return;
@@ -1138,6 +1137,8 @@
         label: label ?? command.label,
         icon,
         section: 'Actions',
+        disabled: (id === 'review-delete-selected' && reviewSelection?.mode !== 'explicit') ||
+          (id === 'review-delete-matching' && reviewSelection?.mode !== 'all_matching'),
         keywords: command.keywords,
         combo: command.combos[0],
         children: id === 'open-grouping' ? groupingCommands : undefined,
