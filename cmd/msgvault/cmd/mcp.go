@@ -172,7 +172,11 @@ func newMCPServeOptions(ctx context.Context, cmd *cobra.Command, state *invocati
 	case backend.upgrading:
 		opts = upgradingMCPServeOptions(backend.client, state.cfg)
 	default:
-		opts = daemonMCPServeOptions(ctx, backend.client, state)
+		var err error
+		opts, err = daemonMCPServeOptionsE(ctx, backend.client, state)
+		if err != nil {
+			return opts, err
+		}
 	}
 	applyMCPWriteFlags(cmd, "", &opts)
 	return opts, nil
@@ -257,6 +261,11 @@ func delegatedMCPServeOptions(ctx context.Context, st *daemonclient.Client) (mcp
 }
 
 func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *invocation) mcpserver.ServeOptions {
+	opts, _ := daemonMCPServeOptionsE(ctx, st, state)
+	return opts
+}
+
+func daemonMCPServeOptionsE(ctx context.Context, st *daemonclient.Client, state *invocation) (mcpserver.ServeOptions, error) {
 	if state == nil {
 		state = invocationFromContext(ctx)
 	}
@@ -270,6 +279,9 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	}
 	capabilities, discoveryErr := st.MCPCapabilities(ctx)
 	if discoveryErr != nil {
+		if apiErr, ok := errors.AsType[*daemonclient.APIError](discoveryErr); ok && apiErr.Status == http.StatusForbidden && apiErr.Code == "forbidden" {
+			return mcpserver.ServeOptions{}, apiErr
+		}
 		log.Warn("operational MCP tools disabled because daemon discovery failed", "error", discoveryErr)
 	}
 	health, healthErr := st.Health(ctx)
@@ -280,7 +292,7 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	} else {
 		opts.KataDocbank = probeKataDocbank(ctx, st, log)
 	}
-	return opts
+	return opts, nil
 }
 
 // The replacement runs this binary. Advertise its tools without probing

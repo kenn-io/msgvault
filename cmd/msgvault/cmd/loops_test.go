@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -257,4 +258,44 @@ Promises to you
 
 Showing up to 50 messages with promises. Use --limit up to 200 to see more.
 `, out.String())
+}
+
+func TestLoopActionNotFoundExits4(t *testing.T) {
+	notOpen := loopActionError(999999, &daemonclient.APIError{Status: http.StatusNotFound, Code: daemonclient.LoopNotFoundCode, Message: "not found"})
+	require.EqualError(t, notOpen, "999999 isn't an open loop.")
+	assert.Equal(t, 4, ExitCode(notOpen))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/loops/999999/done", "/api/v1/loops/999999/snooze":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"loop_not_found","message":"not open"}`))
+		case "/api/v1/loops/999999/reopen":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"loop_decision_not_found","message":"no decision"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "done", args: []string{"done", "999999"}, wantErr: "999999 isn't an open loop."},
+		{name: "snooze", args: []string{"snooze", "999999", "--until", "2h"}, wantErr: "999999 isn't an open loop."},
+		{name: "reopen", args: []string{"reopen", "999999"}, wantErr: "999999 has no done or snooze decision."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newLoopsCommand()
+			cmd.SetContext(configureRemoteSyncTest(t, server.URL))
+			cmd.SetArgs(tc.args)
+			err := cmd.Execute()
+			require.EqualError(t, err, tc.wantErr)
+			assert.Equal(t, 4, ExitCode(err))
+		})
+	}
 }
