@@ -2,10 +2,13 @@ package carddav
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -396,7 +399,118 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 			return vcard.ResourceEnvelope{}, err
 		}
 	}
+	if len(source.PreservedEnvelopes) > 0 {
+		prepared, err = appendPreservedUnpublishedProperties(prepared, source.PreservedEnvelopes)
+		if err != nil {
+			return vcard.ResourceEnvelope{}, err
+		}
+	}
 	return prepared.PrepareWireRender(version)
+}
+
+// appendPreservedUnpublishedProperties restores non-native card residue (such
+// as birthdays, postal addresses, photos, notes, and custom properties added in
+// an address book) from envelopes archived when this person—or a person later
+// merged into them—was unpublished. Native-mapped occurrences are skipped so
+// the person's current local profile remains authoritative and removed profile
+// values do not reappear.
+func appendPreservedUnpublishedProperties(
+	target vcard.ResourceEnvelope, preserved []store.VCardResourceEnvelopeRecord,
+) (vcard.ResourceEnvelope, error) {
+	seen := make(map[string]struct{}, len(target.PropertyTree))
+	usedGroups := make(map[string]struct{})
+	for _, occ := range target.PropertyTree {
+		if key, err := semanticPropertyKey(vcard.Version40, occ.Property); err == nil {
+			seen[key] = struct{}{}
+		}
+		if g := strings.ToLower(strings.TrimSpace(occ.Property.Group)); g != "" {
+			usedGroups[g] = struct{}{}
+		}
+	}
+	nextGroupIndex := 1
+	allocateGroup := func() string {
+		for {
+			candidate := "item" + strconv.Itoa(nextGroupIndex)
+			nextGroupIndex++
+			if _, exists := usedGroups[candidate]; !exists {
+				usedGroups[candidate] = struct{}{}
+				return candidate
+			}
+		}
+	}
+
+	var edits []vcard.PropertyEdit
+	for _, record := range preserved {
+		canonical := record.ResourceEnvelope
+		if canonical.RenderMetadata.StoredVersion != vcard.Version40 {
+			var err error
+			canonical, err = canonical.PrepareCanonicalRender()
+			if err != nil {
+				return vcard.ResourceEnvelope{}, fmt.Errorf("canonicalize preserved CardDAV envelope: %w", err)
+			}
+		}
+		mapped := make(map[int]bool, len(canonical.NativeMappings))
+		for _, mapping := range canonical.NativeMappings {
+			mapped[mapping.Identity.Ordinal] = true
+		}
+		groupRemap := make(map[string]string)
+		envelopeGroups := make(map[string]struct{})
+		for _, occ := range canonical.PropertyTree {
+			if mapped[occ.Identity.Ordinal] || isExcludedPreservedProperty(occ.Property.Name) {
+				continue
+			}
+			prop := occ.Property
+			if g := strings.ToLower(strings.TrimSpace(prop.Group)); g != "" {
+				remapped, ok := groupRemap[g]
+				if !ok {
+					if _, taken := usedGroups[g]; taken {
+						remapped = allocateGroup()
+					} else {
+						remapped = prop.Group
+						envelopeGroups[g] = struct{}{}
+					}
+					groupRemap[g] = remapped
+				}
+				prop.Group = remapped
+			}
+			key, err := semanticPropertyKey(vcard.Version40, prop)
+			if err != nil {
+				return vcard.ResourceEnvelope{}, err
+			}
+			if _, duplicate := seen[key]; duplicate {
+				continue
+			}
+			seen[key] = struct{}{}
+			edits = append(edits, vcard.PropertyEdit{Property: prop})
+		}
+		for g := range envelopeGroups {
+			usedGroups[g] = struct{}{}
+		}
+	}
+	if len(edits) == 0 {
+		return target, nil
+	}
+	return target.MergeProperties(edits)
+}
+
+func isExcludedPreservedProperty(name string) bool {
+	if vcard.IsCardDAVServerOwned(name) {
+		return true
+	}
+	switch strings.ToUpper(name) {
+	case "BEGIN", "END", "VERSION", "UID", "KIND", "FN", "N":
+		return true
+	}
+	return false
+}
+
+func semanticPropertyKey(version vcard.Version, property vcard.Property) (string, error) {
+	normalized := vcard.NormalizeSemanticProperty(version, property)
+	encoded, err := json.Marshal(normalized, json.Deterministic(true))
+	if err != nil {
+		return "", fmt.Errorf("encode semantic vCard property: %w", err)
+	}
+	return string(encoded), nil
 }
 
 func stripServerOwnedProperties(body []byte, version vcard.Version) ([]byte, error) {

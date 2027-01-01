@@ -1507,3 +1507,139 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 		})
 	}
 }
+
+func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
+	t.Run("single person unpublish and republish keeps phone details", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		pid, err := st.EnsureParticipant("ann@example.test", "Ann Example", "example.test")
+		require.NoError(t, err)
+		ann, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+		require.NoError(t, err)
+		extraEmail, err := st.AddPersonContactPointContext(ctx, ann.ID, store.PersonContactPointInput{
+			AddressKind: store.ContactAddressEmail, OriginalValue: "old@example.test",
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, service.PublishPerson(ctx, ann.ID))
+
+		// Simulate the user adding birthday, postal address, photo, and note on their phone.
+		phoneCard := strings.Replace(
+			string(fixture.body),
+			"END:VCARD\r\n",
+			"BDAY:1990-05-20\r\n"+
+				"ADR;TYPE=HOME:;;123 Main St;Springfield;IL;62701;USA\r\n"+
+				"PHOTO;ENCODING=b;TYPE=JPEG:AQIDBA==\r\n"+
+				"NOTE:Met at the conference\r\n"+
+				"END:VCARD\r\n",
+			1,
+		)
+		fixture.setRemote([]byte(phoneCard), `"phone-v2"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+
+		require.NoError(t, service.UnpublishPerson(ctx, ann.ID))
+		// Removing a local email while unpublished must not resurrect it on republish.
+		require.NoError(t, st.SupersedePersonContactPointContext(ctx, ann.ID, extraEmail.Envelope.ID, nil))
+
+		preview, err := service.PreviewPublication(ctx, ann.ID)
+		require.NoError(t, err)
+		assert.Contains(t, preview.VCard, "BDAY:1990-05-20")
+		assert.Contains(t, preview.VCard, "123 Main St")
+		assert.Contains(t, preview.VCard, "AQIDBA==")
+		assert.Contains(t, preview.VCard, "NOTE:Met at the conference")
+		assert.NotContains(t, preview.VCard, "old@example.test")
+
+		require.NoError(t, service.PublishPerson(ctx, ann.ID))
+		republished := string(fixture.body)
+		assert.Contains(t, republished, "BDAY:1990-05-20")
+		assert.Contains(t, republished, "123 Main St")
+		assert.Contains(t, republished, "AQIDBA==")
+		assert.Contains(t, republished, "NOTE:Met at the conference")
+		assert.NotContains(t, republished, "old@example.test")
+	})
+
+	t.Run("merging two unpublished people restores phone details from both cards", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		p1, err := st.EnsureParticipant("ann-one@example.test", "Ann Example", "example.test")
+		require.NoError(t, err)
+		ann1, _, err := st.CreatePersonFromParticipantContext(ctx, p1)
+		require.NoError(t, err)
+
+		p2, err := st.EnsureParticipant("ann-two@example.test", "Ann Example", "example.test")
+		require.NoError(t, err)
+		ann2, _, err := st.CreatePersonFromParticipantContext(ctx, p2)
+		require.NoError(t, err)
+
+		// Publish Ann 1, add birthday + grouped address on phone, sync, unpublish.
+		require.NoError(t, service.PublishPerson(ctx, ann1.ID))
+		card1 := strings.Replace(
+			string(fixture.body),
+			"END:VCARD\r\n",
+			"BDAY:1990-05-20\r\n"+
+				"item1.ADR:;;123 Main St;Springfield;IL;62701;USA\r\n"+
+				"item1.X-ABLabel:Home\r\n"+
+				"END:VCARD\r\n",
+			1,
+		)
+		fixture.setRemote([]byte(card1), `"ann1-v2"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, ann1.ID))
+
+		// Publish Ann 2, add photo + note + duplicate BDAY + colliding item1 group, sync, unpublish.
+		require.NoError(t, service.PublishPerson(ctx, ann2.ID))
+		card2 := strings.Replace(
+			string(fixture.body),
+			"END:VCARD\r\n",
+			"BDAY:1990-05-20\r\n"+
+				"PHOTO;ENCODING=b;TYPE=JPEG:AQIDBA==\r\n"+
+				"NOTE:Prefers afternoon calls\r\n"+
+				"item1.URL:https://ann.example.test\r\n"+
+				"item1.X-ABLabel:Blog\r\n"+
+				"END:VCARD\r\n",
+			1,
+		)
+		fixture.setRemote([]byte(card2), `"ann2-v2"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, ann2.ID))
+
+		// Merge Ann 2 into Ann 1 and publish the merged profile.
+		ann1Current, err := st.GetPersonContext(ctx, ann1.ID)
+		require.NoError(t, err)
+		ann2Current, err := st.GetPersonContext(ctx, ann2.ID)
+		require.NoError(t, err)
+		_, err = st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: ann1Current.ID, AbsorbedID: ann2Current.ID,
+			ExpectedSurvivorRevision: ann1Current.Revision, ExpectedAbsorbedRevision: ann2Current.Revision,
+			IdempotencyKey: "merge-unpublished-phone-details", Actor: "test",
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, service.PublishPerson(ctx, ann1.ID))
+		merged := string(fixture.body)
+		assert.Equal(t, 1, strings.Count(merged, "BDAY:1990-05-20"))
+		assert.Contains(t, merged, "123 Main St")
+		assert.Contains(t, merged, "AQIDBA==")
+		assert.Contains(t, merged, "NOTE:Prefers afternoon calls")
+		assert.Contains(t, merged, "https://ann.example.test")
+		assert.Contains(t, merged, "X-ABLabel:Home")
+		assert.Contains(t, merged, "X-ABLabel:Blog")
+		// Colliding item1 groups from the two cards must not share the same group prefix.
+		assert.Contains(t, merged, "item1.ADR")
+		assert.NotContains(t, merged, "item1.URL")
+	})
+}

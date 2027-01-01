@@ -52,6 +52,7 @@ type CardDAVPublicationReviewSource struct {
 	Publication            *carddavrecord.Publication
 	Resource               *carddavrecord.Resource
 	Envelope               *VCardResourceEnvelopeRecord
+	PreservedEnvelopes     []VCardResourceEnvelopeRecord
 	HasImportedNameHistory bool
 	Conflict               *carddavrecord.Conflict
 }
@@ -1180,6 +1181,10 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 		}
 	} else if publication != nil {
 		href = publication.Href
+	}
+	source.PreservedEnvelopes, err = s.listCardDAVUnpublishedEnvelopesTx(ctx, tx, personID)
+	if err != nil {
+		return nil, err
 	}
 	if href != "" {
 		conflict, err := carddavrecord.ScanConflict(tx.QueryRowContext(ctx,

@@ -296,6 +296,9 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 						return err
 					}
 				}
+				if err := s.deleteCardDAVUnpublishedEnvelopesTx(ctx, tx, plan.PersonID); err != nil {
+					return err
+				}
 				if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET
 					local_hash = ?, updated_at = `+s.dialect.Now()+` WHERE id = ?`,
 					snapshot.Fingerprint, resource.ID); err != nil {
@@ -671,8 +674,7 @@ func (s *Store) CommitCardDAVPublicationContext(
 				IdentityMatchCardDAVResource, resource.ID, IdentityMatchCardDAVResource, resource.ID); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM vcard_resource_envelopes
-				WHERE source_ref = ? AND source_resource_uid = ?`, fmt.Sprintf("carddav:%d", current.AddressBookID), current.Href); err != nil {
+			if err := s.archiveCardDAVUnpublishedEnvelopeTx(ctx, tx, current.AddressBookID, current.Href); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_resources WHERE id = ?`, resource.ID); err != nil {
@@ -767,6 +769,9 @@ func (s *Store) CommitCardDAVPublicationContext(
 				return err
 			}
 		} else if err := s.putCardDAVEnvelopeTx(ctx, tx, current.AddressBookID, current.PersonID, input.Remote); err != nil {
+			return err
+		}
+		if err := s.deleteCardDAVUnpublishedEnvelopesTx(ctx, tx, current.PersonID); err != nil {
 			return err
 		}
 
