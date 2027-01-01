@@ -37,6 +37,20 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 		}
 		slices.Sort(names)
 		names = slices.Compact(names)
+		hasOrphanedRemovedFolder := false
+		for knownID := range knownFolderIDs {
+			if _, live := labels[knownID]; live {
+				continue
+			}
+			var exists bool
+			if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM labels WHERE source_id=? AND source_label_id=?)`, sourceID, knownID).Scan(&exists); err != nil {
+				return fmt.Errorf("check removed Microsoft folder label: %w", err)
+			}
+			if !exists {
+				hasOrphanedRemovedFolder = true
+				break
+			}
+		}
 		for _, wantName := range names {
 			var id int64
 			var providerID sql.NullString
@@ -64,16 +78,19 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 				continue
 			}
 			if !knownFolderIDs[providerID.String] {
-				// If a different existing Microsoft folder is being renamed onto
-				// wantName, ensureLabelsBatchWith will merge this row into it;
-				// record that folder so the caller reconciles absorbed messages.
-				if targetID := byName[wantName]; targetID != "" {
-					var targetRowID int64
-					terr := q.QueryRow(`SELECT id FROM labels WHERE source_id=? AND source_label_id=?`, sourceID, targetID).Scan(&targetRowID)
-					if terr == nil && targetRowID != id {
-						merged = append(merged, targetID)
-					} else if terr != nil && !errors.Is(terr, sql.ErrNoRows) {
-						return fmt.Errorf("check Microsoft folder rename target: %w", terr)
+				// Only request a reconciliation walk when a removed Microsoft
+				// folder lost its label row (for example because a file import
+				// overwrote its source_label_id) and another existing folder
+				// is being renamed onto wantName and absorbing this row.
+				if hasOrphanedRemovedFolder {
+					if targetID := byName[wantName]; targetID != "" {
+						var targetRowID int64
+						terr := q.QueryRow(`SELECT id FROM labels WHERE source_id=? AND source_label_id=?`, sourceID, targetID).Scan(&targetRowID)
+						if terr == nil && targetRowID != id {
+							merged = append(merged, targetID)
+						} else if terr != nil && !errors.Is(terr, sql.ErrNoRows) {
+							return fmt.Errorf("check Microsoft folder rename target: %w", terr)
+						}
 					}
 				}
 				continue

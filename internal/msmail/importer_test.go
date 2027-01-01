@@ -2044,10 +2044,20 @@ func TestImportSharedMBOXLabelAndRenamedFolderRetiresDeletedMail(t *testing.T) {
 	require.NoError(err)
 
 	// Delete clients-old (and m1) and rename other-id from Other -> Clients.
+	// Fail LookupMessage on m1 during the first attempt to confirm the required
+	// walk is persisted in the checkpoint and completes on the next sync.
 	f.mu.Lock()
 	f.folders = []string{"inbox", "other-id"}
 	f.names["other-id"] = "Clients"
 	delete(f.folder, "m1")
+	f.badLookup = map[string]bool{"m1": true}
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.Error(err)
+
+	f.mu.Lock()
+	delete(f.badLookup, "m1")
 	f.mu.Unlock()
 
 	_, err = f.sync(t, st)
@@ -2055,6 +2065,47 @@ func TestImportSharedMBOXLabelAndRenamedFolderRetiresDeletedMail(t *testing.T) {
 	assert.Equal(map[string]string{
 		"m1": "deleted",
 		"m2": "Clients",
+	}, state(t, st))
+}
+
+// Renaming an existing Outlook folder onto a label created by an MBOX import
+// (when no Outlook folder was removed) must not mark the MBOX message deleted.
+func TestImportMBOXLabelPreservedWhenExistingFolderRenamedOntoIt(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox", "other-id"}
+	f.names = map[string]string{"other-id": "Other"}
+	f.put("m2", "other-id")
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+
+	clientsLabel, err := st.EnsureLabel(t.Context(), sum.SourceID, "Clients", "Clients", "user")
+	require.NoError(err)
+	convID, err := st.EnsureConversation(t.Context(), sum.SourceID, "mbox-clients", "Imported")
+	require.NoError(err)
+	msgID, err := st.UpsertMessage(&store.Message{
+		ConversationID:  convID,
+		SourceID:        sum.SourceID,
+		SourceMessageID: `mbox:"/exports/clients.mbox"#1`,
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "MBOX Clients Mail", Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageLabels(msgID, []int64{clientsLabel}))
+
+	// Rename other-id from Other -> Clients without deleting any Outlook folder.
+	f.mu.Lock()
+	f.names["other-id"] = "Clients"
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{
+		"m2":                             "Clients",
+		`mbox:"/exports/clients.mbox"#1`: "Clients",
 	}, state(t, st))
 }
 

@@ -155,8 +155,24 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
 	}
-	if s.labels, s.mergedFolders, err = s.ensureLabels(ctx, folders); err != nil {
+	var mergedFolders []string
+	if s.labels, mergedFolders, err = s.ensureLabels(ctx, folders); err != nil {
 		return sum, err
+	}
+	// Persist a required replacement walk for any folder whose rename absorbed
+	// a label row from an orphaned removed folder, while keeping its old delta
+	// cursor intact so interrupted reconciliation still completes on retry.
+	mergedDirty := false
+	for _, id := range mergedFolders {
+		if cur, ok := cursors[id]; ok && strings.HasPrefix(cur, categoryDeltaPrefix) {
+			cursors[id] = strings.TrimPrefix(cur, categoryDeltaPrefix)
+			mergedDirty = true
+		}
+	}
+	if mergedDirty {
+		if err = saveCheckpoint(); err != nil {
+			return sum, err
+		}
 	}
 	if err = s.retryMessages(ctx); err != nil {
 		return sum, err
@@ -197,9 +213,6 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		case link == "":
 			link, seen = DeltaStartURL(f.ID), map[string]bool{}
 		case strings.HasPrefix(link, walkPrefix):
-			link, seen = DeltaStartURL(f.ID), map[string]bool{}
-		case s.mergedFolders[f.ID]:
-			oldCursor = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(link, categoryDeltaPrefix), "categories-v1:"), "mailbox-state-v1:")
 			link, seen = DeltaStartURL(f.ID), map[string]bool{}
 		case strings.HasPrefix(link, categoryDeltaPrefix):
 			link = strings.TrimPrefix(link, categoryDeltaPrefix)
@@ -332,10 +345,9 @@ type syncer struct {
 	sourceID int64
 	syncID   int64
 	// unresolved holds message IDs with failures from earlier runs.
-	unresolved    map[string]bool
-	sum           *Summary
-	labels        map[string]int64 // Graph folder ID -> label ID
-	mergedFolders map[string]bool  // Graph folder IDs that merged a conflicting label on rename
+	unresolved map[string]bool
+	sum        *Summary
+	labels     map[string]int64 // Graph folder ID -> label ID
 
 	// drafts and sent are the Drafts and Sent Items folders. A draft keeps its
 	// ID while it is edited, so a known draft is downloaded again when delta
@@ -373,7 +385,7 @@ func (s *syncer) progressf(format string, args ...any) {
 
 // ensureLabels makes one label per folder. The label's source ID is the Graph
 // folder ID, so a folder rename changes only the label name.
-func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string]int64, map[string]bool, error) {
+func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string]int64, []string, error) {
 	system := map[string]string{} // folder ID -> system role
 	for name, role := range systemFolders {
 		id, err := s.c.WellKnownFolderID(ctx, name)
@@ -414,15 +426,7 @@ func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string
 			knownFolders[id] = true
 		}
 	}
-	labels, mergedList, err := s.st.EnsureMicrosoftMailFoldersContext(ctx, s.sourceID, infos, knownFolders)
-	if err != nil {
-		return nil, nil, err
-	}
-	merged := make(map[string]bool, len(mergedList))
-	for _, id := range mergedList {
-		merged[id] = true
-	}
-	return labels, merged, nil
+	return s.st.EnsureMicrosoftMailFoldersContext(ctx, s.sourceID, infos, knownFolders)
 }
 
 // applyPage stores one delta page for a folder. New messages are downloaded.
