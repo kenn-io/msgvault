@@ -58,6 +58,7 @@ type run struct {
 	participantErrs map[int64]error
 	authorTokens    map[int64][]string
 	pendingReplies  map[string]bool
+	deletedKeys     map[string]bool
 	written         int64
 }
 
@@ -99,6 +100,7 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		authorTokens:    make(map[int64][]string),
 		participantErrs: make(map[int64]error),
 		pendingReplies:  make(map[string]bool),
+		deletedKeys:     make(map[string]bool),
 	}
 	if r.recipients, err = fetchRecipients(ctx, db, sch); err != nil {
 		return nil, err
@@ -321,7 +323,7 @@ func (r *run) bindPNI(ctx context.Context, target int64, pni, aci, phone string)
 		// Never merge two independently established contacts (for example, an
 		// email-backed ACI contact and a separate phone-backed PNI owner on a
 		// conflicted/recycled number).
-		if hasPhoneOrEmail(identity, existing) && hasPhoneOrEmail(identity, target) {
+		if identity.HasPhoneOrEmail(existing) && identity.HasPhoneOrEmail(target) {
 			return nil
 		}
 		if err := r.mergeParticipant(ctx, existing, target); err != nil {
@@ -364,23 +366,6 @@ func (r *run) participant(ctx context.Context, recipientID int64) (pid int64, ok
 	return pid, pid != 0, err
 }
 
-func hasPhoneOrEmail(identity *store.ParticipantIdentityContext, participantID int64) bool {
-	if identity == nil {
-		return false
-	}
-	for _, member := range identity.Members {
-		if member.ParticipantID == participantID && (member.Phone != "" || member.Email != "") {
-			return true
-		}
-	}
-	for _, ident := range identity.Identifiers {
-		if ident.ParticipantID == participantID && (ident.Type == "phone" || ident.Type == "email") && ident.Value != "" {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *run) aciParticipant(ctx context.Context, recipient sigRecipient) (int64, error) {
 	pid, err := r.imp.store.EnsureParticipantByIdentifierContext(ctx, ACIIdentifierType, recipient.ACI, recipient.Name)
 	if err != nil {
@@ -407,7 +392,7 @@ func (r *run) phoneParticipant(ctx context.Context, recipient sigRecipient) (int
 			if err != nil {
 				return 0, err
 			}
-			if hasPhoneOrEmail(aciIdentity, existingACIPID) {
+			if aciIdentity.HasPhoneOrEmail(existingACIPID) {
 				// Both contacts already exist with their own phone or email
 				// (for example, a recycled number from another source). Keep
 				// both separate under their existing identities.
@@ -729,6 +714,33 @@ func (r *run) chatArchive(ctx context.Context, thread sigThread, archived map[st
 	if thread.RecipientID == r.selfRecipientID || chat.GroupID != "" {
 		return chat, archived, nil
 	}
+	// When replaying an older phone-only or PNI-only direct chat whose contact
+	// has since been archived under their Signal ACI, reuse that ACI chat only
+	// when the thread carries corroborating archived message timestamps (so a
+	// newcomer assigned a contact's old phone number is never filed under the
+	// former owner). Binding the ACI participant here also avoids splitting
+	// older-backup messages onto a newly created phone-only participant.
+	if chat.ACI == "" {
+		aci, err := r.unambiguousArchivedACI(ctx, chat)
+		if err != nil {
+			return chat, nil, err
+		}
+		if aci != "" && archived[directACIPrefix+aci] {
+			matched, err := r.threadMatchesArchivedChat(ctx, thread.ID, directACIPrefix+aci)
+			if err != nil {
+				return chat, nil, err
+			}
+			if matched {
+				if aciPID, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, ACIIdentifierType, aci); err != nil {
+					return chat, nil, fmt.Errorf("look up Signal ACI participant: %w", err)
+				} else if aciPID != 0 {
+					r.participants[thread.RecipientID] = aciPID
+				}
+				chat.ACI = aci
+				return chat, archived, nil
+			}
+		}
+	}
 	pid, ok, err := r.participant(ctx, thread.RecipientID)
 	if err != nil || !ok || (chat.ACI != "" && archived[directACIPrefix+chat.ACI]) {
 		return chat, archived, err
@@ -754,20 +766,51 @@ func (r *run) chatArchive(ctx context.Context, thread sigThread, archived map[st
 			chat.E164 = strings.TrimPrefix(keys[0], directPhonePrefix)
 		}
 	}
-	// When replaying an older phone-only or PNI-only direct chat whose contact
-	// has since been archived under their Signal ACI, reuse that ACI chat so
-	// previously archived or deleted messages are matched rather than copied
-	// into a second phone-keyed conversation.
-	if chat.ACI == "" && len(keys) == 0 {
-		aci, err := r.unambiguousArchivedACI(ctx, chat)
-		if err != nil {
-			return chat, nil, err
+	return chat, owned, nil
+}
+
+// threadMatchesArchivedChat reports whether any message in threadID matches an
+// already-archived message in sourceConvID by direction and sent timestamp.
+func (r *run) threadMatchesArchivedChat(ctx context.Context, threadID int64, sourceConvID string) (bool, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT COALESCE(o.date_sent, m.date_sent), m.type
+		FROM message m
+		LEFT JOIN message o ON o._id = m.original_message_id
+		WHERE m.thread_id = ? AND m.latest_revision_id IS NULL
+		  AND COALESCE(o.date_sent, m.date_sent) > 0`, threadID)
+	if err != nil {
+		return false, fmt.Errorf("read Signal thread timestamps: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var candidates []string
+	seen := make(map[string]bool)
+	for rows.Next() {
+		var dateSent, msgType int64
+		if err := rows.Scan(&dateSent, &msgType); err != nil {
+			return false, fmt.Errorf("scan Signal thread timestamp: %w", err)
 		}
-		if aci != "" && archived[directACIPrefix+aci] {
-			chat.ACI = aci
+		token := "peer"
+		if isOutgoing(msgType) {
+			token = "self"
+		}
+		key := fmt.Sprintf("%s:%s:%d", sourceConvID, token, dateSent)
+		if !seen[key] {
+			seen[key] = true
+			candidates = append(candidates, key)
 		}
 	}
-	return chat, owned, nil
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate Signal thread timestamps: %w", err)
+	}
+	if len(candidates) == 0 {
+		return false, nil
+	}
+	found, err := r.imp.store.MessageExistsBatchContext(ctx, r.sourceID, candidates)
+	if err != nil {
+		return false, fmt.Errorf("match Signal archived chat messages: %w", err)
+	}
+	return len(found) > 0, nil
 }
 
 // renumberable reports whether key is an archived PNI or phone chat.
@@ -883,19 +926,18 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 	}
 
 	var added int64
-	batchDeleted := make(map[string]bool)
-	markBatchDeleted := func(p pendingMessage) {
-		batchDeleted[p.id] = true
+	markDeleted := func(p pendingMessage) {
+		r.deletedKeys[p.id] = true
 		for _, alias := range p.aliases {
-			batchDeleted[alias] = true
+			r.deletedKeys[alias] = true
 		}
 	}
-	isBatchDeleted := func(p pendingMessage) bool {
-		if batchDeleted[p.id] {
+	isDeletedInRun := func(p pendingMessage) bool {
+		if r.deletedKeys[p.id] {
 			return true
 		}
 		for _, alias := range p.aliases {
-			if batchDeleted[alias] {
+			if r.deletedKeys[alias] {
 				return true
 			}
 		}
@@ -909,11 +951,11 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		rowAttachments := attachments[p.row.RowID]
 		archivedID, isExisting := r.resolveArchivedID(ctx, existing, &p)
 		if p.row.RemoteDeleted != 0 && !isExisting {
-			markBatchDeleted(p)
+			markDeleted(p)
 			r.summary.MessagesSkipped++
 			continue
 		}
-		if p.row.RemoteDeleted == 0 && !isExisting && isBatchDeleted(p) {
+		if p.row.RemoteDeleted == 0 && !isExisting && isDeletedInRun(p) {
 			r.summary.MessagesSkipped++
 			continue
 		}

@@ -894,4 +894,118 @@ func TestV185FirstImportUnsendBeforeDuplicateLiveRowStaysSkipped(t *testing.T) {
 	require.Zero(summary.Errors)
 	assert.Zero(summary.MessagesAdded)
 	assert.Equal(0, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+
+	// Also verify when the unsend and duplicate live row are split across batches.
+	opts := DefaultOptions()
+	opts.Phone = signalfixture.OwnPhone
+	opts.AttachmentFilesDir = b
+	opts.AttachmentsDir = storage
+	opts.BatchSize = 1
+	st2 := testutil.NewTestStore(t)
+	summary2, err := NewImporter(st2, nil).Import(t.Context(), filepath.Join(b, "database.sqlite"), opts)
+	require.NoError(err)
+	require.Zero(summary2.Errors)
+	assert.Zero(summary2.MessagesAdded)
+	assert.Equal(0, countRows(t, st2, `SELECT COUNT(*) FROM messages`))
+}
+
+func TestPhoneOnlyNewcomerOnFormerNumberIsNotFiledUnderPreviousOwner(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, storage := testutil.NewTestStore(t), t.TempDir()
+
+	const oldPhone = "+15555550101"
+	const newPhone = "+15555550991"
+
+	// Backup 1: Dana (Alice fixture row _id=2) chats on oldPhone with her ACI.
+	b1 := t.TempDir()
+	signalfixture.Write(t, b1, signalfixture.Current, 0)
+	changeFixture(t, b1,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE recipient SET e164 = '`+oldPhone+`' WHERE _id = 2`)
+	require.Equal(int64(1), runImport(t, st, b1, storage).MessagesAdded)
+
+	// Backup 2: Dana changes numbers to newPhone.
+	b2 := t.TempDir()
+	signalfixture.Write(t, b2, signalfixture.Current, 0)
+	changeFixture(t, b2,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE recipient SET e164 = '`+newPhone+`' WHERE _id = 2`)
+	runImport(t, st, b2, storage)
+
+	danaPID, _, err := st.ParticipantByIdentifierContext(t.Context(), ACIIdentifierType, signalfixture.AliceACI)
+	require.NoError(err)
+	require.NotZero(danaPID)
+
+	// Backup 3: A newcomer with no ACI texts from Dana's oldPhone at a new timestamp.
+	b3 := t.TempDir()
+	signalfixture.Write(t, b3, signalfixture.Current, 0)
+	changeFixture(t, b3,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE recipient SET e164 = '`+oldPhone+`', aci = NULL, pni = NULL, profile_given_name = 'Newcomer', system_joined_name = 'Newcomer' WHERE _id = 2`,
+		`UPDATE message SET date_sent = 1799999999000, date_received = 1799999999001, body = 'Wrong number?' WHERE _id = 100`)
+	s3 := runImport(t, st, b3, storage)
+	assert.Equal(int64(1), s3.MessagesAdded)
+
+	// Newcomer must NOT be filed in Dana's ACI conversation or attributed to Dana.
+	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM conversations`))
+	var newcomerSender int64
+	var newcomerConv string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT m.sender_id, c.source_conversation_id
+		FROM messages m
+		JOIN conversations c ON c.id = m.conversation_id
+		WHERE m.snippet LIKE '%Wrong number%'`)).Scan(&newcomerSender, &newcomerConv))
+	assert.NotEqual(danaPID, newcomerSender)
+	assert.Equal(directPhonePrefix+oldPhone, newcomerConv)
+}
+
+func TestCorroboratedOlderPhoneOnlyBackupPreservesACIAttribution(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, storage := testutil.NewTestStore(t), t.TempDir()
+
+	const oldPhone = "+15555550101"
+	const newPhone = "+15555550991"
+
+	// Backup 1: Dana archived under ACI on oldPhone, then moved to newPhone.
+	b1 := t.TempDir()
+	signalfixture.Write(t, b1, signalfixture.Current, 0)
+	changeFixture(t, b1,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE recipient SET e164 = '`+oldPhone+`' WHERE _id = 2`)
+	require.Equal(int64(1), runImport(t, st, b1, storage).MessagesAdded)
+
+	b2 := t.TempDir()
+	signalfixture.Write(t, b2, signalfixture.Current, 0)
+	changeFixture(t, b2,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE recipient SET e164 = '`+newPhone+`' WHERE _id = 2`)
+	runImport(t, st, b2, storage)
+
+	danaPID, _, err := st.ParticipantByIdentifierContext(t.Context(), ACIIdentifierType, signalfixture.AliceACI)
+	require.NoError(err)
+	require.NotZero(danaPID)
+
+	// Older phone-only backup contains both message 100 (corroborating timestamp)
+	// and an earlier message 99 that was purged before Backup 1.
+	oldBackup := t.TempDir()
+	signalfixture.Write(t, oldBackup, signalfixture.Current, 0)
+	changeFixture(t, oldBackup,
+		`DELETE FROM thread WHERE _id <> 10`,
+		`DELETE FROM message WHERE _id <> 100`,
+		`UPDATE recipient SET e164 = '`+oldPhone+`', aci = NULL, pni = NULL WHERE _id = 2`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+		 VALUES (99, 1699999000000, 1699999000001, 10, 2, 1, `+ms(signalfixture.TypeIncoming)+`, 'Earlier corroborated message')`)
+	s := runImport(t, st, oldBackup, storage)
+	assert.Equal(int64(1), s.MessagesAdded)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM conversations`))
+
+	var earlierSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT sender_id FROM messages WHERE snippet LIKE '%Earlier corroborated%'`)).Scan(&earlierSender))
+	assert.Equal(danaPID, earlierSender, "corroborated older-backup message must attribute to Dana's ACI participant")
 }

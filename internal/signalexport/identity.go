@@ -482,23 +482,6 @@ func (pr *peerResolver) resolve(ctx context.Context, peers map[decimal]peer, cla
 	return p, nil
 }
 
-func hasPhoneOrEmail(identity *store.ParticipantIdentityContext, participantID int64) bool {
-	if identity == nil {
-		return false
-	}
-	for _, member := range identity.Members {
-		if member.ParticipantID == participantID && (member.Phone != "" || member.Email != "") {
-			return true
-		}
-	}
-	for _, ident := range identity.Identifiers {
-		if ident.ParticipantID == participantID && (ident.Type == "phone" || ident.Type == "email") && ident.Value != "" {
-			return true
-		}
-	}
-	return false
-}
-
 func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, claims map[string]int, ambiguousPNI bool) (
 	pids []int64,
 	aciPID int64, aciTokens map[string]bool,
@@ -542,7 +525,7 @@ func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, clai
 			if curPID == aciPID {
 				currentPhonePID = curPID
 				phoneTokens = aciTokens
-			} else if aciPID != 0 && hasPhoneOrEmail(aciIdentity, aciPID) {
+			} else if aciPID != 0 && aciIdentity.HasPhoneOrEmail(aciPID) {
 				// Both contacts already exist with their own phone or email
 				// (e.g., a recycled number from another source). Keep them separate.
 				phoneConflict = true
@@ -628,7 +611,7 @@ func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, clai
 				// Never combine an independently established PNI owner (for
 				// example one owning a conflicted phone) with a distinct ACI
 				// contact that already has its own phone or email.
-				if !pniConflict && aciPID != 0 && hasPhoneOrEmail(identity, rawPNIPID) && (phoneConflict || hasPhoneOrEmail(aciIdentity, aciPID)) {
+				if !pniConflict && aciPID != 0 && identity.HasPhoneOrEmail(rawPNIPID) && (phoneConflict || aciIdentity.HasPhoneOrEmail(aciPID)) {
 					pniConflict = true
 				}
 				if !pniConflict && (!ambiguousPNI || rawPNIPID == currentPhonePID) {
@@ -733,7 +716,7 @@ func resolveParticipant(ctx context.Context, st *store.Store, p peer, selfPhone 
 			// Never merge two independently established contacts (for example,
 			// an email-backed ACI contact and a phone-backed PNI owner on a
 			// conflicted number).
-			if hasPhoneOrEmail(identity, existing) && hasPhoneOrEmail(identity, target) {
+			if identity.HasPhoneOrEmail(existing) && identity.HasPhoneOrEmail(target) {
 				return nil
 			}
 			if err := mergeInto(existing, target); err != nil {
@@ -789,7 +772,7 @@ func resolveParticipant(ctx context.Context, st *store.Store, p peer, selfPhone 
 				if err != nil {
 					return 0, false, err
 				}
-				if hasPhoneOrEmail(aciIdentity, existingACIPID) {
+				if aciIdentity.HasPhoneOrEmail(existingACIPID) {
 					if _, err := recordConflict(p.phone, existingPhonePID); err != nil {
 						return 0, false, err
 					}
