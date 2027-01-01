@@ -926,6 +926,33 @@ func TestCardDAVInferenceV4BackfillLeavesUnprovenV4ApprovalPendingAndHandlesDupl
 		WHERE person_id = ?`), generation, book.ID, unmapped)
 	require.NoError(err)
 
+	// 1b. A locally managed v4 resource with a legacy unversioned approval must
+	// also stay pending review (e.g., a failed v3 create matched a remote v4
+	// card, or the server converted a published v3 card to v4).
+	localV4 := inferenceMigrationPerson(t, st, "legacy-v4-local-resource")
+	inferenceNote(t, st, localV4, ProvenanceExtraction, "Approved note")
+	_, err = st.db.ExecContext(ctx, st.Rebind(`UPDATE person_carddav_inference_state
+		SET approved_revision = inference_revision, approved_connection_generation = ?,
+		    approved_address_book_id = ?, approved_vcard_version = NULL
+		WHERE person_id = ?`), generation, book.ID, localV4)
+	require.NoError(err)
+	v4Href := fmt.Sprintf("%slegacy-v4-%d.vcf", book.CanonicalURL, localV4)
+	v4Body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:legacy-v4\r\nFN:Legacy V4\r\nEND:VCARD\r\n")
+	v4Env, err := vcard.ParseResourceEnvelope(v4Body)
+	require.NoError(err)
+	v4Env.SourceRef = fmt.Sprintf("carddav:%d", book.ID)
+	v4Env.SourceResourceUID = v4Href
+	_, err = st.PutVCardResourceEnvelopeContext(ctx, VCardResourceEnvelopeInput{
+		PersonID: localV4,
+		Envelope: v4Env,
+	})
+	require.NoError(err)
+	_, err = st.db.ExecContext(ctx, st.Rebind(`INSERT INTO carddav_resources
+		(address_book_id, href, remote_etag, remote_body, remote_semantic_hash, local_hash, mapping_status, governance, person_id)
+		VALUES (?, ?, '"e"', ?, 'h', 'l', 'mapped', 'local', ?)`),
+		book.ID, v4Href, v4Body, localV4)
+	require.NoError(err)
+
 	// 2. Duplicate cards mapped to one approved person must not fail upgrade,
 	// and a duplicate-mapped person without inferred data must still report
 	// publication state cleanly.
@@ -955,6 +982,11 @@ func TestCardDAVInferenceV4BackfillLeavesUnprovenV4ApprovalPendingAndHandlesDupl
 	require.NoError(err)
 	assert.Empty(unmappedSource.Inference.ApprovedVCardVersion, "unproven v4 approval must stay unversioned")
 	assert.True(unmappedSource.Inference.ReviewRequired(generation, book.ID, unmappedSource.PublicationVersion()))
+
+	localV4Source, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, localV4)
+	require.NoError(err)
+	assert.Empty(localV4Source.Inference.ApprovedVCardVersion, "locally managed v4 resource without recorded approved version must stay pending review")
+	assert.True(localV4Source.Inference.ReviewRequired(generation, book.ID, localV4Source.PublicationVersion()))
 
 	dupApprovedState, err := st.GetCardDAVPublicationStateSourceContext(ctx, dupApproved)
 	require.NoError(err)

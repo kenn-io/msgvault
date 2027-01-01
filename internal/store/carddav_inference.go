@@ -883,10 +883,10 @@ func (s *Store) provenLegacyCardDAVApprovalVersionTx(
 	if effective == vcard.Version30 {
 		return vcard.Version30, nil
 	}
-	if effective == vcard.Version40 && resource != nil &&
-		resource.Governance == carddavrecord.GovernanceLocal && stored == vcard.Version40 {
-		return vcard.Version40, nil
-	}
+	// Legacy schema-90 approvals did not record which vCard version the user
+	// reviewed. A stored v4 resource can come from a server-side v3->v4
+	// conversion or matching a remote v4 card after a failed v3 create, so
+	// leave legacy v4 approvals unversioned (pending review).
 	return "", nil
 }
 
