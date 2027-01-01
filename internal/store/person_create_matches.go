@@ -125,19 +125,35 @@ func (s *Store) observedContacts(eligible bool) string {
  WHERE o.address_kind IN ('email','phone') AND o.active_until IS NULL AND o.superseded_at IS NULL` + only(savedObservationWhere())
 }
 
-// Teams and Beeper imports keep unverified profile claims as observations
-// without adopting them as the participant's primary address. Only resolved
-// primary addresses may attach to a saved contact point.
+// Teams keeps unverified profile emails as observations without adopting them
+// as the participant's primary address. Beeper also keeps secondary or
+// unverified profile claims as observations; allow ordinary Beeper observations
+// to attach as usual, but exclude them when a Beeper source-wide or person-wide
+// send approval protects the target so unverified profile claims cannot gain
+// send approval through saved-contact attachment.
 func savedObservationWhere() string {
 	return FullObservationWhere("o") + `
  AND NOT (o.address_kind='email' AND EXISTS (
  SELECT 1 FROM sources src JOIN participants member ON member.id=o.participant_id
- WHERE src.id=o.source_id
-   AND ((src.source_type='teams' AND o.source_ref IS NULL) OR src.source_type='beeper')
+ WHERE src.id=o.source_id AND src.source_type='teams' AND o.source_ref IS NULL
    AND COALESCE(LOWER(member.email_address),'')<>o.normalized_value))
- AND NOT (o.address_kind='phone' AND EXISTS (
+ AND NOT (EXISTS (
  SELECT 1 FROM sources src JOIN participants member ON member.id=o.participant_id
- WHERE src.id=o.source_id AND src.source_type='beeper' AND COALESCE(member.phone_number,'')<>o.normalized_value))`
+ WHERE src.id=o.source_id AND src.source_type='beeper'
+   AND ((o.address_kind='email' AND COALESCE(LOWER(member.email_address),'')<>o.normalized_value)
+     OR (o.address_kind='phone' AND COALESCE(member.phone_number,'')<>o.normalized_value))
+   AND (EXISTS (
+     SELECT 1 FROM delivery_source_policies dsp
+     WHERE dsp.source_id=src.id AND dsp.policy='` + string(DeliverySendAllowed) + `'
+   ) OR EXISTS (
+     SELECT 1 FROM delivery_policies dp
+     JOIN person_contact_points cp ON cp.person_id=dp.person_id
+     WHERE dp.mailbox='' AND dp.policy='` + string(DeliverySendAllowed) + `'
+       AND cp.address_kind=o.address_kind
+       AND cp.active_until IS NULL AND cp.superseded_at IS NULL
+       AND (cp.normalized_value=o.normalized_value
+         OR (o.address_kind='phone' AND ` + StrippedPhoneSQL("cp.normalized_value") + `=` + StrippedPhoneSQL("o.normalized_value") + `))
+   ))))`
 }
 
 // cardDAVIMessageCloudPhone returns the number in a Beeper iMessage user ID,

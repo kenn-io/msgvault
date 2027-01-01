@@ -290,3 +290,106 @@ func TestBeeperSavedContactPointSpoofDoesNotGainSendApproval(t *testing.T) {
 		})
 	}
 }
+
+func TestBeeperDualPhoneAndEmailAttachesToSavedEmailWithoutDeliveryApproval(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	f := beepertest.New(t)
+	f.AddAccount(map[string]any{
+		"accountID": "signal",
+		"bridge":    map[string]any{"type": "signal"},
+		"status":    "connected",
+	})
+	f.AddChat(&beepertest.Chat{
+		ID: "!dual-dm:example.test", AccountID: "signal", Network: "Signal",
+		Type: "single", LastActivity: base,
+		Participants: []map[string]any{
+			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+			{
+				"id":          "@pat:example.test",
+				"fullName":    "Pat Example",
+				"phoneNumber": "+12025550142",
+				"email":       "pat-only-email@example.test",
+			},
+		},
+		Msgs: []beepertest.Message{
+			{ID: "m-pat-1", ChatID: "!dual-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@pat:example.test"},
+		},
+	})
+
+	imp, st, closeServer := newTestImporter(t, f)
+	t.Cleanup(closeServer)
+
+	pat, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{
+		Name:   "Pat Saved",
+		Emails: []store.PersonCreateContact{{Value: "pat-only-email@example.test"}},
+	})
+	require.NoError(err)
+
+	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+	st.AttachSavedContacts(ctx)
+
+	after, err := st.GetPersonContext(ctx, pat.ID)
+	require.NoError(err)
+	assert.Len(after.ParticipantIDs, 1, "ordinary Beeper contact with phone+email should attach to saved email when no delivery approval applies")
+}
+
+func TestBeeperDualPhoneAndSpoofedSavedEmailBlockedUnderDeliveryApproval(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	f := beepertest.New(t)
+	f.AddAccount(map[string]any{
+		"accountID": "signal",
+		"bridge":    map[string]any{"type": "signal"},
+		"status":    "connected",
+	})
+	f.AddChat(&beepertest.Chat{
+		ID: "!dual-spoof-dm:example.test", AccountID: "signal", Network: "Signal",
+		Type: "single", LastActivity: base,
+		Participants: []map[string]any{
+			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+			{
+				"id":          "@mallory:example.test",
+				"fullName":    "Mallory",
+				"phoneNumber": "+12025550188",
+				"email":       "approved-victim@example.test",
+			},
+		},
+		Msgs: []beepertest.Message{
+			{ID: "m-mal-1", ChatID: "!dual-spoof-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "hi", SenderID: "@mallory:example.test"},
+		},
+	})
+
+	imp, st, closeServer := newTestImporter(t, f)
+	t.Cleanup(closeServer)
+
+	victim, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{
+		Name:   "Approved Victim",
+		Emails: []store.PersonCreateContact{{Value: "approved-victim@example.test"}},
+	})
+	require.NoError(err)
+	storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{PersonUID: victim.VCardUID}, store.DeliverySendAllowed)
+
+	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+	st.AttachSavedContacts(ctx)
+
+	after, err := st.GetPersonContext(ctx, victim.ID)
+	require.NoError(err)
+	assert.Empty(after.ParticipantIDs, "Beeper profile pairing attacker phone with approved person's saved email must not attach")
+
+	called := false
+	_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!dual-spoof-dm:example.test", func(context.Context) error {
+		called = true
+		return nil
+	})
+	assert.False(called)
+	admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+	require.True(ok, "expected delivery denial, got: %v", err)
+	assert.Equal("draft_required", admission.Code)
+}

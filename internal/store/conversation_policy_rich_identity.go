@@ -484,30 +484,42 @@ func (s *Store) addressProtectedByDeliveryApprovalTx(
 		}
 		return false, err
 	}
-	var protected bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM conversations c
-		JOIN sources src ON src.id = c.source_id
-		JOIN person_contact_points cp ON cp.address_kind = ?
-		  AND LOWER(cp.normalized_value) = LOWER(?)
-		  AND cp.active_until IS NULL AND cp.superseded_at IS NULL
-		WHERE c.id = ? AND src.source_type = ?
-		  AND (? = 0 OR NOT EXISTS (
-			SELECT 1 FROM person_participants pp0
-			WHERE pp0.person_id = cp.person_id AND pp0.participant_id = ?
-		  ))
-		  AND (
-			EXISTS (
-				SELECT 1 FROM delivery_policies dp
-				WHERE dp.person_id = cp.person_id AND dp.mailbox = '' AND dp.policy = ?
-			)
-			OR EXISTS (
-				SELECT 1 FROM delivery_source_policies dsp
-				WHERE dsp.source_id = c.source_id AND dsp.policy = ?
-			)
-		  )
-	)`, kind, normalized, room, sourceTypeBeeper, previous, previous, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
-	return protected, err
+	checkContactPoint := func(matchPredicate string) (bool, error) {
+		var protected bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM conversations c
+			JOIN sources src ON src.id = c.source_id
+			JOIN person_contact_points cp ON `+matchPredicate+`
+			  AND cp.active_until IS NULL AND cp.superseded_at IS NULL
+			WHERE c.id = ? AND src.source_type = ?
+			  AND (? = 0 OR NOT EXISTS (
+				SELECT 1 FROM person_participants pp0
+				WHERE pp0.person_id = cp.person_id AND pp0.participant_id = ?
+			  ))
+			  AND (
+				EXISTS (
+					SELECT 1 FROM delivery_policies dp
+					WHERE dp.person_id = cp.person_id AND dp.mailbox = '' AND dp.policy = ?
+				)
+				OR EXISTS (
+					SELECT 1 FROM delivery_source_policies dsp
+					WHERE dsp.source_id = c.source_id AND dsp.policy = ?
+				)
+			  )
+		)`, normalized, room, sourceTypeBeeper, previous, previous, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
+		return protected, err
+	}
+	if kind == ContactAddressEmail {
+		// Literal address_kind='email' matches partial index idx_person_contact_points_email_mailbox.
+		return checkContactPoint(`cp.address_kind = 'email' AND cp.normalized_value = ?`)
+	}
+	// Match all 5 leading columns of idx_person_contact_points_current_lookup first.
+	protected, err := checkContactPoint(`cp.address_kind = 'phone' AND cp.service_id IS NULL AND cp.scope_kind IS NULL AND cp.scope_value IS NULL AND cp.normalized_value = ?`)
+	if err != nil || protected {
+		return protected, err
+	}
+	// Also cover service-scoped phone points via partial index idx_person_contact_points_service.
+	return checkContactPoint(`cp.service_id IS NOT NULL AND cp.address_kind = 'phone' AND cp.scope_kind IS NULL AND cp.scope_value IS NULL AND cp.normalized_value = ?`)
 }
 
 func conversationParticipantFastPathEligible(
