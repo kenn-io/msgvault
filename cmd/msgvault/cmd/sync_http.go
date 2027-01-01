@@ -195,6 +195,9 @@ func runSyncHTTPWithOutcome(cmd *cobra.Command, req daemonclient.CLISyncRequest)
 	if err == nil {
 		reportCLISyncFinished(cmd, st)
 	}
+	if interrupted {
+		return interrupted, err
+	}
 	return interrupted, daemonCLIResultWithExit(cmd, stderr, err, childExitCode)
 }
 

@@ -162,10 +162,6 @@ func parseStreamExitCode(data string) int {
 	return 0
 }
 
-func daemonCLIResult(cmd *cobra.Command, stderr *childStderr, runErr error) error {
-	return daemonCLIResultWithExit(cmd, stderr, runErr, 0)
-}
-
 func daemonCLIResultWithExit(cmd *cobra.Command, stderr *childStderr, runErr error, exitCode int) error {
 	if runErr != nil && strings.Contains(runErr.Error(), cliSubprocessExitSentinel) {
 		// The daemon subprocess already streamed its real error to our
