@@ -337,6 +337,19 @@ func (s *Store) applyAcceptedIdentityMatchCandidateContext(
 		if err != nil {
 			return nil, 0, false, err
 		}
+	case errors.Is(err, errIdentityMatchDetachmentSuppressed):
+		conflictNote := "automatic match would restore a detached person participant; not applied"
+		if _, decideErr := s.DecideIdentityMatchCandidateContext(
+			ctx, current.ID, IdentityMatchStateConflict, decidedBy, &conflictNote,
+		); decideErr != nil {
+			return nil, 0, false, errors.Join(err, decideErr)
+		}
+		revision, revErr := dbcore.IdentityRevision(ctx, s.db)
+		if revErr != nil {
+			return nil, 0, false, revErr
+		}
+		current.State = IdentityMatchStateConflict
+		return &current, revision, false, nil
 	case errors.Is(err, ErrPersonBindingConflict):
 		conflictNote := "accepted match spans two durable person profiles; not applied"
 		if _, decideErr := s.DecideIdentityMatchCandidateContext(

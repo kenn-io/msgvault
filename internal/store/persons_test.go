@@ -715,3 +715,81 @@ func TestUnbindPersonParticipantSurvivesSavedContactReconciliationAndPreservesMa
 	require.NoError(err)
 	assert.ElementsMatch([]int64{a, d}, afterSync.ParticipantIDs)
 }
+
+func TestUnbindPersonParticipantBlocksSystemMatchAndFullChatSyncMerge(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	// 1. Detached bare chat participant must not be merged back into its former
+	// profile when a Full chat sync later reports the profile's email.
+	emailP := f.EnsureParticipant("chat-detach@example.test", "Chat Detach", "example.test")
+	chatP, err := f.Store.EnsureParticipantByIdentifierContext(ctx, "beeper", "@detach:bridge.example", "Chat Detach")
+	require.NoError(err)
+	_, err = f.Store.LinkParticipants(emailP, chatP)
+	require.NoError(err)
+	person, _, err := f.Store.CreatePersonFromParticipantContext(ctx, emailP)
+	require.NoError(err)
+	require.ElementsMatch([]int64{emailP, chatP}, person.ParticipantIDs)
+
+	source, err := f.Store.GetOrCreateSourceContext(ctx, "beeper", "beeper-test")
+	require.NoError(err)
+	roomID, err := f.Store.EnsureConversationWithTypeContext(ctx, source.ID, "room-detach", "direct_chat", "Chat Detach")
+	require.NoError(err)
+
+	updated, err := f.Store.UnbindPersonParticipantContext(ctx, person.ID, chatP, person.Revision)
+	require.NoError(err)
+	assert.Equal([]int64{emailP}, updated.ParticipantIDs)
+
+	resolved, err := f.Store.ResolveConversationParticipantContext(ctx, roomID, store.ConversationParticipantIdentity{
+		IdentifierType:  "beeper",
+		IdentifierValue: "@detach:bridge.example",
+		Email:           "chat-detach@example.test",
+		DisplayName:     "Chat Detach",
+	})
+	require.NoError(err)
+	assert.Equal(chatP, resolved.ParticipantID, "detached chat participant must not merge into former profile email")
+	assert.Zero(resolved.MergedParticipantID)
+
+	afterChatSync, err := f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	assert.Equal([]int64{emailP}, afterChatSync.ParticipantIDs)
+
+	// 2. A system-accepted identity match candidate (e.g. from a new provider
+	// identifier linking another member of the person to the detached participant)
+	// must be blocked and left unapplied, while an explicit user accept still works.
+	member2 := f.EnsureParticipant("member2-detach@example.test", "Member Two", "example.test")
+	_, err = f.Store.LinkParticipants(emailP, member2)
+	require.NoError(err)
+	personNow, err := f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	require.ElementsMatch([]int64{emailP, member2}, personNow.ParticipantIDs)
+
+	candidate, _, err := f.Store.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
+		LeftKind:        store.IdentityMatchParticipant,
+		LeftID:          member2,
+		RightKind:       store.IdentityMatchParticipant,
+		RightID:         chatP,
+		Basis:           store.IdentityMatchStableProviderID,
+		NormalizedValue: new("provider:detach-1"),
+		State:           store.IdentityMatchStateCandidate,
+		Source:          store.ProvenanceArchiveObservation,
+	})
+	require.NoError(err)
+	systemCandidate, _, err := f.Store.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
+	require.NoError(err)
+	assert.Equal(store.IdentityMatchStateConflict, systemCandidate.State, "system-decided match must not reattach detached participant")
+
+	afterSystemMatch, err := f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	assert.ElementsMatch([]int64{emailP, member2}, afterSystemMatch.ParticipantIDs)
+
+	// Explicit user acceptance of the match still succeeds.
+	userCandidate, _, err := f.Store.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "user", nil)
+	require.NoError(err)
+	assert.Equal(store.IdentityMatchStateAccepted, userCandidate.State)
+	afterUserMatch, err := f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	assert.ElementsMatch([]int64{emailP, member2, chatP}, afterUserMatch.ParticipantIDs)
+}

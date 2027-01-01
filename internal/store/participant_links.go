@@ -385,6 +385,8 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 	return revision, linked, err
 }
 
+var errIdentityMatchDetachmentSuppressed = errors.New("automatic match would restore detached person participant")
+
 func (s *Store) linkParticipantsTx(
 	ctx context.Context, tx *loggedTx, a, b, ownerCandidateID int64, automatic bool,
 	guard, afterLink func(context.Context, *loggedTx) error,
@@ -420,12 +422,15 @@ func (s *Store) linkParticipantsTx(
 		if err != nil {
 			return err
 		}
-		if automatic && personID != 0 {
+		if !confirmMembership && personID != 0 {
 			rejected, err := s.savedContactOwnerRejectedTx(ctx, tx, personID, unionMembers)
 			if err != nil {
 				return err
 			}
 			if rejected {
+				if ownerCandidateID != 0 {
+					return errIdentityMatchDetachmentSuppressed
+				}
 				revision, err = s.currentIdentityRevisionTxContext(ctx, tx)
 				return err
 			}
