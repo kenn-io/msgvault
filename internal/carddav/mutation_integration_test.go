@@ -1542,7 +1542,6 @@ func TestPublishAddingEmailKeepsImportedPhoneDialingPause(t *testing.T) {
 	assert.Contains(t, published, "TEL;VALUE=uri:tel:+12025550100;123")
 	assert.Contains(t, published, "EMAIL:ann.work@example.test")
 }
-
 func TestPublishAddingEmailKeepsHostPortURLScheme(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1570,4 +1569,170 @@ func TestPublishAddingEmailKeepsHostPortURLScheme(t *testing.T) {
 	assert.NotContains(t, published, "URL:example.test:8443/profile")
 	assert.NotContains(t, published, "URL:example.test:8443/docs")
 	assert.Contains(t, published, "EMAIL:ann.work@example.test")
+}
+
+func TestPublishNewPersonAcceptsLosslessServerCanonicalization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		version      string
+		email        string
+		phone        string
+		rewrite      *strings.Replacer
+		wantConflict bool
+	}{
+		{
+			name:    "vCard 4.0 server adds matching N",
+			version: "4.0",
+			email:   "sam@example.com",
+			phone:   "+12025550802",
+			rewrite: strings.NewReplacer("END:VCARD\r\n", "N:Low;Sam;;;\r\nEND:VCARD\r\n"),
+		},
+		{
+			name:    "vCard 3.0 server splits generated N",
+			version: "3.0",
+			email:   "sam@example.com",
+			phone:   "+12025550802",
+			rewrite: strings.NewReplacer("N:;Sam Low;;;\r\n", "N:Low;Sam;;;\r\n"),
+		},
+		{
+			name:    "server lowercases email",
+			version: "4.0",
+			email:   "Sam@Example.COM",
+			phone:   "+12025550802",
+			rewrite: strings.NewReplacer("Sam@Example.COM", "sam@example.com"),
+		},
+		{
+			name:    "server reformats phone number losslessly",
+			version: "4.0",
+			email:   "sam@example.com",
+			phone:   "+1 (202) 555-0802",
+			rewrite: strings.NewReplacer("+1 (202) 555-0802", "+12025550802"),
+		},
+		{
+			name:         "server strips dialing pauses triggers conflict",
+			version:      "4.0",
+			email:        "sam@example.com",
+			phone:        "1800556,,123",
+			rewrite:      strings.NewReplacer(`1800556\,\,123`, "1800556123"),
+			wantConflict: true,
+		},
+		{
+			name:         "server reorders dialing waits triggers conflict",
+			version:      "3.0",
+			email:        "sam@example.com",
+			phone:        "+12025550100;12;34",
+			rewrite:      strings.NewReplacer(`+12025550100\;12\;34`, `+12025550100\;34\;12`),
+			wantConflict: true,
+		},
+		{
+			name:         "server adds unrelated N triggers conflict",
+			version:      "4.0",
+			email:        "sam@example.com",
+			phone:        "+12025550802",
+			rewrite:      strings.NewReplacer("END:VCARD\r\n", "N:Other;Person;;;\r\nEND:VCARD\r\n"),
+			wantConflict: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			ctx := t.Context()
+			fixture := &mutationFixture{
+				reportCurrent: true,
+				exactGet:      true,
+				rewritePut:    tc.rewrite,
+			}
+			server := httptest.NewServer(fixture.handler(t))
+			t.Cleanup(server.Close)
+			service, st, book := newPullService(t, server, false)
+			_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE carddav_address_books SET supported_vcard_versions = ? WHERE id = ?`),
+				`["`+tc.version+`"]`, book.ID)
+			require.NoError(err)
+
+			person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: tc.email,
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: tc.phone,
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(err)
+
+			err = service.PublishPerson(ctx, person.ID)
+			if !tc.wantConflict {
+				require.NoError(err)
+				conflicts, err := service.ListConflicts(ctx)
+				require.NoError(err)
+				assert.Empty(conflicts)
+				return
+			}
+			require.ErrorIs(err, ErrCardDAVConflictPending)
+			conflicts, err := service.ListConflicts(ctx)
+			require.NoError(err)
+			require.Len(conflicts, 1)
+		})
+	}
+}
+
+func TestCardDAVAcceptedCanonicalizationsDoNotRepeatPutsAcrossSyncs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		rewrite *strings.Replacer
+	}{
+		{
+			name:    "lowercased email",
+			rewrite: strings.NewReplacer("Sam.Low@Example.COM", "sam.low@example.com"),
+		},
+		{
+			name:    "reformatted phone",
+			rewrite: strings.NewReplacer("+1 202 555 0100", "+1-202-555-0100"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			ctx := t.Context()
+
+			fixture := &mutationFixture{
+				reportCurrent: true,
+				exactGet:      true,
+				rewritePut:    tc.rewrite,
+			}
+			server := httptest.NewServer(fixture.handler(t))
+			t.Cleanup(server.Close)
+			service, st, _ := newPullService(t, server, false)
+
+			person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "Sam.Low@Example.COM",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+1 202 555 0100",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(err)
+
+			require.NoError(service.PublishPerson(ctx, person.ID))
+			_, err = service.Sync(ctx, SyncOptions{Full: true})
+			require.NoError(err)
+			_, err = service.Sync(ctx, SyncOptions{Full: true})
+			require.NoError(err)
+
+			fixture.mu.Lock()
+			puts := fixture.puts
+			fixture.mu.Unlock()
+			assert.Equal(1, puts, "accepted canonicalization must not trigger repeat PUTs on subsequent full syncs")
+		})
+	}
 }

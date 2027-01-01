@@ -93,3 +93,65 @@ func TestResourceOwnershipPreservesForeignMappingAndLeavesChangedValuesAsResidue
 		})
 	}
 }
+
+func TestResourceOwnershipPhoneCanonicalizationRejectsLossyChanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		version  string
+		local    string
+		remote   string
+		wantPass bool
+	}{
+		{
+			name:     "cosmetic formatting accepted",
+			local:    "TEL:+1 (202) 555-0100",
+			remote:   "TEL:+12025550100",
+			wantPass: true,
+		},
+		{
+			name:     "dialing pause removal rejected",
+			local:    `TEL;VALUE=text:1800556\,\,123`,
+			remote:   "TEL:1800556123",
+			wantPass: false,
+		},
+		{
+			name:     "invented country code rejected",
+			local:    "TEL:2025550100",
+			remote:   "TEL:+12025550100",
+			wantPass: false,
+		},
+		{
+			name:     "reordered vCard 3.0 dialing waits rejected",
+			version:  "3.0",
+			local:    "TEL:+12025550100;12;34",
+			remote:   "TEL:+12025550100;34;12",
+			wantPass: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			version := tc.version
+			if version == "" {
+				version = "4.0"
+			}
+			prepared, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:" + version + "\r\nUID:p\r\nFN:Person\r\n" + tc.local + "\r\nEND:VCARD\r\n"))
+			require.NoError(t, err)
+			for _, occ := range prepared.PropertyTree {
+				if occ.Property.Name == "TEL" {
+					prepared.NativeMappings = []NativeMapping{{
+						Identity: occ.Identity, Table: "person_contact_points", RowID: 1, Field: "original_value", Kind: HandlingNative,
+					}}
+				}
+			}
+			canonical, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:" + version + "\r\nUID:p\r\nFN:Person\r\n" + tc.remote + "\r\nEND:VCARD\r\n"))
+			require.NoError(t, err)
+			_, err = RebindResourceOwnership(prepared, canonical, true)
+			if tc.wantPass {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrResourceOwnershipMismatch)
+			}
+		})
+	}
+}
