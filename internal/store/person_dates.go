@@ -121,15 +121,20 @@ func (s *Store) AddPersonDateContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := ensureProfilePersonTx(ctx, tx, personID); err != nil {
+		if err := s.lockEmploymentPeopleTx(ctx, tx, personID); err != nil {
 			return err
 		}
-		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
-			var err error
-			result, err = s.addPersonDateTx(ctx, tx, personID, input)
+		var err error
+		result, err = s.addPersonDateTx(ctx, tx, personID, input)
+		if err != nil {
 			return err
-		}); err != nil {
-			return err
+		}
+		if result.Envelope.ActiveUntil == nil && result.Envelope.SupersededAt == nil && provenanceIsInferred(result.Envelope.Source) {
+			if _, ok := result.VCardProjection(); ok {
+				if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+					return err
+				}
+			}
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
 			return err
@@ -146,10 +151,25 @@ func (s *Store) SupersedePersonDateContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
-			return s.supersedePersonDateTx(ctx, tx, personID, dateID, activeUntil)
-		}); err != nil {
+		if err := s.lockEmploymentPeopleTx(ctx, tx, personID); err != nil {
+			if errors.Is(err, ErrPersonNotFound) {
+				return ErrProfileValueNotFound
+			}
 			return err
+		}
+		before, err := getPersonDateTx(ctx, tx, personID, dateID)
+		if err != nil {
+			return err
+		}
+		if err := s.supersedePersonDateTx(ctx, tx, personID, dateID, activeUntil); err != nil {
+			return err
+		}
+		if before.Envelope.ActiveUntil == nil && before.Envelope.SupersededAt == nil && provenanceIsInferred(before.Envelope.Source) {
+			if _, ok := before.VCardProjection(); ok {
+				if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+					return err
+				}
+			}
 		}
 		return s.bumpPersonRevisionsTx(ctx, tx, personID)
 	})

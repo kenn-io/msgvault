@@ -50,15 +50,20 @@ func (s *Store) AddPersonCategoryContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := ensureProfilePersonTx(ctx, tx, personID); err != nil {
+		if err := s.lockEmploymentPeopleTx(ctx, tx, personID); err != nil {
 			return err
 		}
-		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
-			var err error
-			result, err = s.addPersonCategoryTx(ctx, tx, personID, input)
+		var err error
+		result, err = s.addPersonCategoryTx(ctx, tx, personID, input)
+		if err != nil {
 			return err
-		}); err != nil {
-			return err
+		}
+		if result.Envelope.ActiveUntil == nil && result.Envelope.SupersededAt == nil && provenanceIsInferred(result.Envelope.Source) {
+			if _, ok := result.VCardProjection(); ok {
+				if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+					return err
+				}
+			}
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
 			return err
@@ -87,12 +92,25 @@ func (s *Store) SupersedePersonCategoryContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
-			return s.supersedePersonCategoryTx(
-				ctx, tx, personID, categoryID, activeUntil,
-			)
-		}); err != nil {
+		if err := s.lockEmploymentPeopleTx(ctx, tx, personID); err != nil {
+			if errors.Is(err, ErrPersonNotFound) {
+				return ErrProfileValueNotFound
+			}
 			return err
+		}
+		before, err := getPersonCategoryTx(ctx, tx, personID, categoryID)
+		if err != nil {
+			return err
+		}
+		if err := s.supersedePersonCategoryTx(ctx, tx, personID, categoryID, activeUntil); err != nil {
+			return err
+		}
+		if before.Envelope.ActiveUntil == nil && before.Envelope.SupersededAt == nil && provenanceIsInferred(before.Envelope.Source) {
+			if _, ok := before.VCardProjection(); ok {
+				if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+					return err
+				}
+			}
 		}
 		return s.bumpPersonRevisionsTx(ctx, tx, personID)
 	})
