@@ -423,43 +423,55 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 	return prepared.PrepareWireRender(version)
 }
 
-// selectPreservedUnpublishedEnvelopes keeps the newest immutable archive for
-// each original card UID so repeated unpublish/republish cycles follow the
-// latest card while merged people retain archives from each merged card.
+// selectPreservedUnpublishedEnvelopes filters out older immutable archives
+// explicitly superseded by a newer archive on the same person (recorded in
+// source_resource_uid when unpublishing), so repeated cycles, non-UUID imports,
+// and post-merge edits follow the newest card without mutating earlier rows.
 func selectPreservedUnpublishedEnvelopes(
 	preserved []store.VCardResourceEnvelopeRecord,
 ) []store.VCardResourceEnvelopeRecord {
 	if len(preserved) <= 1 {
 		return preserved
 	}
-	latestByUID := make(map[string]int, len(preserved))
-	for i, record := range preserved {
-		latestByUID[preservedEnvelopeOriginUID(record)] = i
+	superseded := make(map[int64]bool)
+	for _, record := range preserved {
+		for _, id := range parseSupersededArchiveIDs(record.SourceResourceUID) {
+			superseded[id] = true
+		}
 	}
-	selected := make([]store.VCardResourceEnvelopeRecord, 0, len(latestByUID))
-	for i, record := range preserved {
-		if latestByUID[preservedEnvelopeOriginUID(record)] == i {
+	selected := make([]store.VCardResourceEnvelopeRecord, 0, len(preserved))
+	for _, record := range preserved {
+		if !superseded[record.ID] {
 			selected = append(selected, record)
 		}
 	}
 	return selected
 }
 
-func preservedEnvelopeOriginUID(record store.VCardResourceEnvelopeRecord) string {
-	for _, occ := range record.PropertyTree {
-		if strings.EqualFold(occ.Property.Name, "UID") {
-			if uid := strings.TrimSpace(occ.Property.RawValue); uid != "" {
-				return uid
-			}
+func parseSupersededArchiveIDs(sourceUID string) []int64 {
+	// Format: carddav:<bookID>:<id>:supersedes=<id1,id2,...>:<href>
+	_, rest, ok := strings.Cut(sourceUID, ":supersedes=")
+	if !ok {
+		return nil
+	}
+	list, _, ok := strings.Cut(rest, ":")
+	if !ok || list == "" {
+		return nil
+	}
+	var ids []int64
+	for part := range strings.SplitSeq(list, ",") {
+		if id, err := strconv.ParseInt(part, 10, 64); err == nil && id > 0 {
+			ids = append(ids, id)
 		}
 	}
-	return "id:" + strconv.FormatInt(record.ID, 10)
+	return ids
 }
 
 // appendPreservedUnpublishedProperties restores non-native card residue (such
 // as birthdays, postal addresses, photos, notes, and custom properties synced
 // from an address book) from immutable archives kept on unpublish. Native-mapped
-// occurrences are skipped so the current local profile stays authoritative.
+// occurrences and contact-point properties (EMAIL, TEL) are skipped so the
+// current local profile stays authoritative.
 func appendPreservedUnpublishedProperties(
 	target vcard.ResourceEnvelope, preserved []store.VCardResourceEnvelopeRecord,
 ) (vcard.ResourceEnvelope, error) {
@@ -485,7 +497,8 @@ func appendPreservedUnpublishedProperties(
 				continue
 			}
 			upper := strings.ToUpper(strings.TrimSpace(occ.Property.Name))
-			if vcard.IsReservedProperty(upper) || vcard.IsCardDAVServerOwned(upper) || upper == "FN" || upper == "N" {
+			if vcard.IsReservedProperty(upper) || vcard.IsCardDAVServerOwned(upper) ||
+				upper == "FN" || upper == "N" || upper == "EMAIL" || upper == "TEL" {
 				continue
 			}
 			if isSingletonPreservedProperty(upper) && presentSingletons[upper] {

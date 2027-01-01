@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/personmerge"
@@ -370,6 +371,16 @@ func (s *Store) splitPersonMergeOnce(
 				WHERE merge_id = ? AND state = 'pending'`, request.Actor, request.MergeID); err != nil {
 				return fmt.Errorf("finalize exact-split review candidates: %w", err)
 			}
+		}
+		// Clear exact-body approval on any pending CardDAV create for the split
+		// source so automatic recovery cannot upload a pre-split merged card
+		// after archived envelopes or participants moved to the restored person.
+		if _, err := tx.ExecContext(ctx, `UPDATE carddav_publications
+			SET approved_body_sha256 = NULL, approved_inference_revision = NULL,
+			    approved_mutation_revision = NULL, updated_at = `+s.dialect.Now()+`
+			WHERE person_id = ? AND pending_operation = ?`,
+			request.SourcePersonID, carddavrecord.MutationCreate); err != nil {
+			return fmt.Errorf("clear pending CardDAV create approval after split: %w", err)
 		}
 		if err := s.reconcilePersonSplitCounterpartProjectionsTx(
 			ctx, tx, splitID, request.SourcePersonID, newPersonID,

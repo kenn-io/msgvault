@@ -1989,4 +1989,133 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		).Scan(&archivedCount))
 		assert.Zero(t, archivedCount, "removing/replacing a CardDAV account must delete its archived unpublished envelopes")
 	})
+
+	t.Run("non-UUID import, remote deletion, unmapped email removal, and split pending create recovery", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		// 1. Non-UUID imported card: deleting its note after republish must not resurrect it on the next cycle.
+		nonUUIDCard := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:legacy-non-uuid-123\r\nFN:Legacy Import\r\nN:Import;Legacy;;;\r\nEMAIL:legacy@example.test\r\nitem1.EMAIL:legacy@example.test\r\nNOTE:Old Imported Note\r\nEND:VCARD\r\n")
+		fixture, service, st, personID := publishedImportFixture(t, nonUUIDCard)
+		require.NoError(t, service.UnpublishPerson(ctx, personID))
+		require.NoError(t, service.PublishPerson(ctx, personID))
+		assert.Contains(t, string(fixture.body), "NOTE:Old Imported Note")
+
+		// Remove the note on the phone, sync, unpublish, and republish -> Old Imported Note stays gone.
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "NOTE:Old Imported Note\r\n", "", 1)), `"nonuuid-v3"`)
+		_, err := service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, personID))
+		require.NoError(t, service.PublishPerson(ctx, personID))
+		assert.NotContains(t, string(fixture.body), "Old Imported Note")
+
+		// 2. Remote deletion clears prior unpublished archives so an explicit republish starts clean.
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "NOTE:Before Remote Delete\r\nEND:VCARD\r\n", 1)), `"nonuuid-v4"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, personID))
+		require.NoError(t, service.PublishPerson(ctx, personID))
+		assert.Contains(t, string(fixture.body), "Before Remote Delete")
+
+		// Delete card remotely on server and sync.
+		fixture.mu.Lock()
+		fixture.href = ""
+		fixture.body = nil
+		fixture.etag = ""
+		fixture.mu.Unlock()
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, service.PublishPerson(ctx, personID))
+		assert.NotContains(t, string(fixture.body), "Before Remote Delete",
+			"remote deletion must clear earlier unpublished archives")
+
+		// 3. Unmapped grouped EMAIL copy must not resurrect after removing the saved email.
+		points, err := st.ListPersonContactPointsContext(ctx, personID, true)
+		require.NoError(t, err)
+		require.NoError(t, service.UnpublishPerson(ctx, personID))
+		for _, pt := range points {
+			if pt.AddressKind == store.ContactAddressEmail {
+				require.NoError(t, st.SupersedePersonContactPointContext(ctx, personID, pt.Envelope.ID, nil))
+			}
+		}
+		previewNoEmail, err := service.PreviewPublication(ctx, personID)
+		require.NoError(t, err)
+		assert.NotContains(t, previewNoEmail.VCard, "legacy@example.test",
+			"removed email must not resurrect from an unmapped grouped copy")
+
+		// 4. Exact split invalidates approval on a frozen pending create carrying merged notes.
+		fixture2 := &mutationFixture{reportCurrent: true, exactGet: true}
+		var failCreate bool
+		baseHandler := fixture2.handler(t)
+		server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPut && r.Header.Get("If-None-Match") == "*" {
+				fixture2.mu.Lock()
+				shouldFail := failCreate
+				failCreate = false
+				fixture2.mu.Unlock()
+				if shouldFail {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
+			baseHandler(w, r)
+		}))
+		t.Cleanup(server2.Close)
+		svc2, st2, _ := newPullService(t, server2, false)
+
+		pA, err := st2.EnsureParticipant("pend-a@example.test", "Pend A", "example.test")
+		require.NoError(t, err)
+		perA, _, err := st2.CreatePersonFromParticipantContext(ctx, pA)
+		require.NoError(t, err)
+		pB, err := st2.EnsureParticipant("pend-b@example.test", "Pend B", "example.test")
+		require.NoError(t, err)
+		perB, _, err := st2.CreatePersonFromParticipantContext(ctx, pB)
+		require.NoError(t, err)
+
+		require.NoError(t, svc2.PublishPerson(ctx, perB.ID))
+		fixture2.setRemote([]byte(strings.Replace(string(fixture2.body), "END:VCARD\r\n", "NOTE:Secret B Pending\r\nEND:VCARD\r\n", 1)), `"pb-p2"`)
+		_, err = svc2.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, svc2.UnpublishPerson(ctx, perB.ID))
+
+		perA, err = st2.GetPersonContext(ctx, perA.ID)
+		require.NoError(t, err)
+		perB, err = st2.GetPersonContext(ctx, perB.ID)
+		require.NoError(t, err)
+		merged2, err := st2.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: perA.ID, AbsorbedID: perB.ID,
+			ExpectedSurvivorRevision: perA.Revision, ExpectedAbsorbedRevision: perB.Revision,
+			IdempotencyKey: "pending-split-merge", Actor: "test",
+		})
+		require.NoError(t, err)
+
+		previewMerged, err := svc2.PreviewPublication(ctx, perA.ID)
+		require.NoError(t, err)
+		assert.Contains(t, previewMerged.VCard, "Secret B Pending")
+
+		fixture2.mu.Lock()
+		failCreate = true
+		fixture2.mu.Unlock()
+		err = svc2.PublishReviewedPerson(ctx, perA.ID, previewMerged.ApprovalToken)
+		require.Error(t, err)
+
+		// Split B back out while the merged create is pending.
+		perA, err = st2.GetPersonContext(ctx, perA.ID)
+		require.NoError(t, err)
+		_, err = st2.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: perA.ID, MergeID: merged2.Merge.ID,
+			ParticipantIDs: []int64{pB}, ExpectedSourceRevision: perA.Revision,
+			IdempotencyKey: "pending-split-undo", Actor: "test",
+		})
+		require.NoError(t, err)
+
+		// Automatic sync recovery must NOT upload B's secret note; pending preview must require review.
+		_, _ = svc2.Sync(ctx, SyncOptions{Full: true})
+		assert.NotContains(t, string(fixture2.body), "Secret B Pending",
+			"automatic recovery after split must not upload pre-split pending create")
+		pendingPrev, err := svc2.PreviewPublication(ctx, perA.ID)
+		require.NoError(t, err)
+		assert.Equal(t, PublicationReviewPending, pendingPrev.Kind)
+		assert.True(t, pendingPrev.ReviewRequired, "pending create after split must require review")
+	})
 }

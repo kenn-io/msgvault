@@ -538,28 +538,63 @@ func (s *Store) listCardDAVUnpublishedEnvelopesTx(
 // archiveCardDAVUnpublishedEnvelopeTx moves a live CardDAV envelope into an
 // immutable book-scoped unpublished archive so republishing (or merging two
 // unpublished people) can restore synced address-book details without losing
-// merge-reversal ownership.
+// merge-reversal ownership. Existing archive IDs already owned by the same
+// person for this book are recorded in source_resource_uid so render-time
+// selection supersedes them without mutating earlier rows.
 func (s *Store) archiveCardDAVUnpublishedEnvelopeTx(
 	ctx context.Context, tx *loggedTx, bookID int64, href string,
 ) error {
 	sourceRef := fmt.Sprintf("carddav:%d", bookID)
-	var id int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM vcard_resource_envelopes
+	var id, personID int64
+	err := tx.QueryRowContext(ctx, `SELECT id, person_id FROM vcard_resource_envelopes
 		WHERE source_ref = ? AND source_resource_uid = ?`+s.dialect.SelectForUpdate(),
-		sourceRef, href).Scan(&id)
+		sourceRef, href).Scan(&id, &personID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("load CardDAV envelope for unpublish archive: %w", err)
 	}
-	archivedUID := fmt.Sprintf("carddav:%d:%d:%s", bookID, id, href)
+	priorRows, err := tx.QueryContext(ctx, `SELECT id FROM vcard_resource_envelopes
+		WHERE person_id = ? AND source_ref = ? ORDER BY id ASC`,
+		personID, cardDAVUnpublishedSourceRef(bookID))
+	if err != nil {
+		return fmt.Errorf("list prior unpublished CardDAV envelopes: %w", err)
+	}
+	priorIDs, err := scanInt64Rows(priorRows)
+	if closeErr := priorRows.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	var archivedUID string
+	if len(priorIDs) > 0 {
+		parts := make([]string, len(priorIDs))
+		for i, priorID := range priorIDs {
+			parts[i] = fmt.Sprintf("%d", priorID)
+		}
+		archivedUID = fmt.Sprintf("carddav:%d:%d:supersedes=%s:%s", bookID, id, strings.Join(parts, ","), href)
+	} else {
+		archivedUID = fmt.Sprintf("carddav:%d:%d:%s", bookID, id, href)
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE vcard_resource_envelopes
 		SET source_ref = ?, source_resource_uid = ?, href = NULL,
 		    revision = revision + 1, updated_at = `+s.dialect.Now()+`
 		WHERE id = ?`,
 		cardDAVUnpublishedSourceRef(bookID), archivedUID, id); err != nil {
 		return fmt.Errorf("archive unpublished CardDAV envelope: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) deleteCardDAVUnpublishedEnvelopesForPersonBookTx(
+	ctx context.Context, tx *loggedTx, personID, bookID int64,
+) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM vcard_resource_envelopes
+		WHERE person_id = ? AND source_ref = ?`,
+		personID, cardDAVUnpublishedSourceRef(bookID)); err != nil {
+		return fmt.Errorf("delete person archived unpublished CardDAV envelopes: %w", err)
 	}
 	return nil
 }

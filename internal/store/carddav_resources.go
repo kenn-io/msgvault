@@ -2212,6 +2212,9 @@ func (s *Store) removeCardDAVResourceWithModeTx(
 		if err := recordCardDAVPublishOptOutTx(ctx, tx, bookID, *resource.PersonID); err != nil {
 			return false, err
 		}
+		if err := s.deleteCardDAVUnpublishedEnvelopesForPersonBookTx(ctx, tx, *resource.PersonID, bookID); err != nil {
+			return false, err
+		}
 	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications
 		WHERE person_id = ? AND address_book_id = ? AND href = ?`, *resource.PersonID, bookID, href)
