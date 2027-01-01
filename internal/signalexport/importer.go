@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"go.kenn.io/kit/textcut"
@@ -219,9 +220,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (s *Import
 			break
 		}
 	}
-	for aci, p := range completePeersByACI {
-		r.peersByACI[aci] = p
-	}
+	maps.Copy(r.peersByACI, completePeersByACI)
 
 	participants := map[string]int64{}
 	mergedParticipants := map[int64]bool{}
