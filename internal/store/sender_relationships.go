@@ -340,6 +340,49 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 	}
 }
 
+func (s *Store) senderOutboundRecipientPageQuery(key string, before int64, limit int) (string, []any) {
+	args := []any{key}
+	beforePredicate := ""
+	if before > 0 {
+		beforePredicate = " AND mr.message_id<?"
+		args = append(args, before)
+	}
+	args = append(args, limit)
+	// Keep the PostgreSQL recipient lookup index-only (no non-indexed
+	// recipient_type filter or message-table join) so PostgreSQL chooses
+	// Index Only Scan Backward on idx_message_recipients_normalized_email
+	// across every page size instead of flipping to Bitmap Heap Scan + Sort.
+	query := `SELECT DISTINCT ON (mr.message_id) mr.message_id
+		FROM message_recipients mr
+		WHERE ` + senderRecipientAddress + `=? AND ` + senderRecipientAddressPresent + beforePredicate + `
+		ORDER BY mr.message_id DESC LIMIT ?`
+	return query, args
+}
+
+func (s *Store) senderOutboundFilterEligibleQuery(key string, ids, sources []int64, excluded int64) (string, []any) {
+	scope, sourceArgs := senderSourceScope(sources, excluded)
+	marks := dbcore.Placeholders(len(ids))
+	args := make([]any, 0, len(ids)+len(sourceArgs)+1)
+	args = appendInt64Args(args, ids)
+	args = append(args, sourceArgs...)
+	args = append(args, key)
+	query := `SELECT m.id FROM messages m
+		JOIN sources src ON src.id=m.source_id
+		JOIN conversations c ON c.id=m.conversation_id
+		WHERE m.id IN (` + marks + `) AND ` + s.senderNativeOwnershipSQL() + `
+		AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		AND m.list_id IS NULL AND NOT ` + s.activityUnsentSQL() + scope + `
+		AND (c.conversation_type='email_thread' OR (` + senderOneToOneChat + `))
+		AND EXISTS (
+			SELECT 1 FROM message_recipients mr
+			WHERE mr.message_id=m.id AND ` + senderRecipientAddress + `=?
+			AND ` + senderRecipientAddressPresent + `
+			AND mr.recipient_type IN ('to','cc','bcc')
+		)
+		ORDER BY m.id DESC`
+	return query, args
+}
+
 func (s *Store) senderOutboundCandidateQuery(keys []string, sources []int64, excluded, before int64, limit int) (string, []any) {
 	scope, sourceArgs := senderSourceScope(sources, excluded)
 	args := make([]any, 0, len(keys)+len(sources)+2)
@@ -357,22 +400,9 @@ func (s *Store) senderOutboundCandidateQuery(keys []string, sources []int64, exc
 	var query string
 	if len(keys) == 1 {
 		// Preserve reverse message_id scan order on idx_message_recipients_normalized_email
-		// so both SQLite and PostgreSQL stop at LIMIT instead of scanning and sorting
-		// an address's full history when ANALYZE statistics or a single source scope exist.
-		if s.IsPostgreSQL() {
-			query = `SELECT DISTINCT ON (mr.message_id) mr.message_id
-		FROM message_recipients mr
-		WHERE ` + senderRecipientAddress + `=? AND ` + senderRecipientAddressPresent + `
-		AND mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
-		AND EXISTS (
-			SELECT 1 FROM messages m
-			JOIN sources src ON src.id=m.source_id
-			JOIN conversations c ON c.id=m.conversation_id
-			WHERE m.id=mr.message_id AND ` + messagePredicates + `
-		)
-		ORDER BY mr.message_id DESC LIMIT ?`
-		} else {
-			query = `SELECT mr.message_id FROM message_recipients mr
+		// so SQLite stops at LIMIT instead of scanning and sorting an address's full history
+		// when ANALYZE statistics or a single source scope exist.
+		query = `SELECT mr.message_id FROM message_recipients mr
 		CROSS JOIN messages m ON m.id=mr.message_id
 		CROSS JOIN sources src ON src.id=m.source_id
 		CROSS JOIN conversations c ON c.id=m.conversation_id
@@ -380,7 +410,6 @@ func (s *Store) senderOutboundCandidateQuery(keys []string, sources []int64, exc
 		AND mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
 		AND ` + messagePredicates + `
 		GROUP BY mr.message_id ORDER BY mr.message_id DESC LIMIT ?`
-		}
 	} else {
 		query = `WITH requested(address) AS (VALUES ` + strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",") + `)
 		SELECT m.id FROM requested
@@ -401,10 +430,58 @@ func (s *Store) senderOutboundCandidateQuery(keys []string, sources []int64, exc
 }
 
 func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, keys []string, sources []int64, excluded, before int64, limit int) ([]int64, error) {
+	if s.IsPostgreSQL() && len(keys) == 1 {
+		return s.senderOutboundCandidateIDsPostgresSingle(ctx, tx, keys[0], sources, excluded, before, limit)
+	}
 	query, args := s.senderOutboundCandidateQuery(keys, sources, excluded, before, limit)
+	return scanInt64Query(ctx, tx, query, args, "read sender outbound candidates")
+}
+
+const postgresOutboundRecipientPageMax = 64
+
+func (s *Store) senderOutboundCandidateIDsPostgresSingle(
+	ctx context.Context, tx *loggedTx, key string, sources []int64, excluded, before int64, limit int,
+) ([]int64, error) {
+	var eligible []int64
+	cursor := before
+	chunk := min(limit, postgresOutboundRecipientPageMax)
+	for len(eligible) < limit {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pageQuery, pageArgs := s.senderOutboundRecipientPageQuery(key, cursor, chunk)
+		rawIDs, err := scanInt64Query(ctx, tx, pageQuery, pageArgs, "read sender outbound recipient page")
+		if err != nil {
+			return nil, err
+		}
+		if len(rawIDs) == 0 {
+			break
+		}
+		filterQuery, filterArgs := s.senderOutboundFilterEligibleQuery(key, rawIDs, sources, excluded)
+		matched, err := scanInt64Query(ctx, tx, filterQuery, filterArgs, "filter sender outbound candidates")
+		if err != nil {
+			return nil, err
+		}
+		need := limit - len(eligible)
+		if len(matched) > need {
+			matched = matched[:need]
+		}
+		eligible = append(eligible, matched...)
+		if len(rawIDs) < chunk {
+			break
+		}
+		cursor = rawIDs[len(rawIDs)-1]
+		if chunk < postgresOutboundRecipientPageMax {
+			chunk = min(postgresOutboundRecipientPageMax, max(chunk*2, limit-len(eligible)))
+		}
+	}
+	return eligible, nil
+}
+
+func scanInt64Query(ctx context.Context, tx *loggedTx, query string, args []any, label string) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("read sender outbound candidates: %w", err)
+		return nil, fmt.Errorf("%s: %w", label, err)
 	}
 	defer func() { _ = rows.Close() }()
 	var ids []int64

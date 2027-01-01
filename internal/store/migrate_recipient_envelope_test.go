@@ -655,8 +655,8 @@ func TestSenderOutboundCandidatesUsesBackwardIndexScanOnPostgres(t *testing.T) {
 	// Populate 30,000 messages and 60,000 recipient rows (10,000 matching peer@example.test)
 	// and ANALYZE so the planner sees realistic selectivity for a single-source archive.
 	_, err = st.db.ExecContext(ctx, `
-		INSERT INTO messages(conversation_id, source_id, source_message_id, message_type, sender_id, is_from_me, source_is_from_me)
-		SELECT $1, $2, 'msg-' || g, 'email', $3, TRUE, TRUE
+		INSERT INTO messages(conversation_id, source_id, source_message_id, message_type, sender_id, is_from_me, source_is_from_me, sent_at)
+		SELECT $1, $2, 'msg-' || g, 'email', $3, TRUE, TRUE, TIMESTAMP '2026-01-01 00:00:00Z' + (g || ' seconds')::interval
 		FROM generate_series(1, 30000) AS g
 	`, conv, src.ID, owner)
 	require.NoError(t, err)
@@ -672,9 +672,9 @@ func TestSenderOutboundCandidatesUsesBackwardIndexScanOnPostgres(t *testing.T) {
 	_, err = st.db.ExecContext(ctx, `ANALYZE messages, message_recipients, conversations, sources`)
 	require.NoError(t, err)
 
-	for _, scoped := range [][]int64{nil, {src.ID}} {
-		for _, before := range []int64{0, 29000} {
-			q, args := st.senderOutboundCandidateQuery([]string{"peer@example.test"}, scoped, 0, before, 9)
+	for _, before := range []int64{0, 29000} {
+		for _, limit := range []int{9, postgresOutboundRecipientPageMax} {
+			q, args := st.senderOutboundRecipientPageQuery("peer@example.test", before, limit)
 			rows, err := st.db.QueryContext(ctx, "EXPLAIN (ANALYZE, TIMING OFF) "+q, args...)
 			require.NoError(t, err)
 			var lines []string
@@ -686,10 +686,35 @@ func TestSenderOutboundCandidatesUsesBackwardIndexScanOnPostgres(t *testing.T) {
 			require.NoError(t, rows.Err())
 			require.NoError(t, rows.Close())
 			plan := strings.Join(lines, "\n")
-			assert.Contains(t, plan, "Index Scan Backward using idx_message_recipients_normalized_email", plan)
-			assert.NotContains(t, plan, "Bitmap Heap Scan on message_recipients", plan)
+			assert.Regexp(t, `Index( Only)? Scan Backward using idx_message_recipients_normalized_email`, plan)
+			assert.NotContains(t, plan, "Bitmap Heap Scan", plan)
 			assert.NotContains(t, plan, "Sort ", plan)
-			assert.Regexp(t, `Index Scan Backward using idx_message_recipients_normalized_email.*actual rows=9(\.00)? loops=1`, plan)
+			assert.Regexp(t, fmt.Sprintf(`Index( Only)? Scan Backward using idx_message_recipients_normalized_email.*actual rows=%d(\.00)? loops=1`, limit), plan)
 		}
 	}
+
+	// Verify multi-page candidate fetches (9, 65, 257) return exact descending IDs across pages.
+	err = st.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		var before int64
+		for _, pageSize := range []int{9, 65, 257} {
+			ids, err := st.senderOutboundCandidateIDs(ctx, tx, []string{"peer@example.test"}, []int64{src.ID}, 0, before, pageSize)
+			require.NoError(t, err)
+			require.Len(t, ids, pageSize)
+			for i := 1; i < len(ids); i++ {
+				assert.Less(t, ids[i], ids[i-1])
+			}
+			if before > 0 {
+				assert.Less(t, ids[0], before)
+			}
+			before = ids[len(ids)-1]
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	// Also verify end-to-end SenderRelationships through the real decoupled path.
+	rels, err := st.SenderRelationships(ctx, []string{"peer@example.test"}, []int64{src.ID})
+	require.NoError(t, err)
+	assert.Equal(t, "known", rels["peer@example.test"].Relationship)
+	assert.True(t, rels["peer@example.test"].SeenInArchive)
 }
