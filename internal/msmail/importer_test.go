@@ -1973,6 +1973,71 @@ func TestImportFileImportLabelNotRetiredByMicrosoftSync(t *testing.T) {
 	}, state(t, st))
 }
 
+// A completed file-import sync run on a shared msmail source must not hide
+// the prior Microsoft Graph cursor or pending draft-delivery retry.
+func TestImportFileImportRunDoesNotHideMicrosoftCheckpoint(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"sentitems", "drafts", "proj-old"}
+	f.names = map[string]string{"proj-old": "Project", "proj-new": "Project"}
+	f.draftByID = map[string]bool{"d1": true}
+	f.rawByID = map[string]string{
+		"d1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"draft body\r\n",
+	}
+	f.put("d1", "drafts")
+	f.put("p1", "proj-old")
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Simulate a legacy draft delivered between Sent Items and Drafts.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET is_sent = TRUE WHERE source_message_id = ?`), "d1")
+	require.NoError(err)
+	delivered := false
+	f.beforeDelta = func(folder string) {
+		if folder == "drafts" && !delivered {
+			delivered = true
+			f.draftByID["d1"] = false
+			f.rawByID["d1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+				"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+				"delivered body\r\n"
+			f.folder["d1"] = "sentitems"
+			f.log = append(f.log, change{"d1", "drafts"}, change{"d1", "sentitems"})
+		}
+	}
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	f.mu.Lock()
+	f.beforeDelta = nil
+	f.mu.Unlock()
+
+	// Complete an intervening MBOX import run on the same source with empty cursor.
+	mboxRun, err := st.StartSyncContext(t.Context(), sum.SourceID, "import-mbox")
+	require.NoError(err)
+	require.NoError(st.CompleteSyncContext(t.Context(), mboxRun, ""))
+
+	// Delete proj-old and recreate Project as proj-new.
+	f.mu.Lock()
+	f.folders = []string{"sentitems", "drafts", "proj-new"}
+	delete(f.folder, "p1")
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	assert.Equal("deleted", state(t, st)["p1"])
+	var rfcID, body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+		FROM messages m JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`), "d1").Scan(&rfcID, &body))
+	assert.Equal("delivery@example.org", rfcID)
+	assert.Contains(body, "delivered body")
+}
+
 // Legacy drafts delivered between Sent Items and Drafts in sync 1 retain a
 // persistent delivery retry so sync 2 refreshes content and RFC Message-ID
 // whether sync 2 runs incrementally or after an expired Sent Items cursor.

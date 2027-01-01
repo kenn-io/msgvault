@@ -91,10 +91,10 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 	// Cursors: the last completed run, then any checkpoint of an interrupted
 	// run after it. A delta link is opaque, so the newer checkpoint wins.
 	cursors := map[string]string{}
-	if prev, perr := st.GetLastSuccessfulSyncContext(ctx, src.ID); perr == nil && prev != nil && prev.CursorAfter.Valid {
+	if prev, perr := st.GetLastSuccessfulSyncByType(ctx, src.ID, SourceType); perr == nil && prev != nil && prev.CursorAfter.Valid {
 		mergeCursors(cursors, prev.CursorAfter.String)
 	}
-	if cp, cerr := st.GetLatestCheckpointedSync(src.ID); cerr == nil && cp != nil && cp.CursorBefore.Valid {
+	if cp, cerr := st.GetLatestCheckpointedSyncByType(ctx, src.ID, SourceType); cerr == nil && cp != nil && cp.CursorBefore.Valid {
 		mergeCursors(cursors, cp.CursorBefore.String)
 	}
 
