@@ -218,7 +218,7 @@ func checkPhotoAfterUnreadDate(t *testing.T) {
 	const bad, good = "6. Januar 2025 um 10:00", "Sep 13, 2020, 12:26:40 PM"
 
 	var thread Thread
-	_, messages := parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", bad, "Bob", good}, []htmlMediaRef{{Tag: "img", LineIdx: 4, Src: "photo.jpg"}}, "", "", &thread)
+	messages := parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", bad, "Bob", good}, []htmlMediaRef{{Tag: "img", LineIdx: 4, Src: "photo.jpg"}}, "", "", &thread)
 	assert.Equal(t, 1, thread.UnreadDates)
 	require.Len(t, messages, 1)
 	assert.Equal(t, "[photo]", messages[0].Body)

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -514,8 +515,7 @@ func splitParticipantAnd(part string, candidateSenders map[string]bool) (string,
 	// scanning from the last " and " backward.
 	bestLeft, bestRight := "", ""
 	bestScore := -1
-	for i := len(positions) - 1; i >= 0; i-- {
-		pos := positions[i]
+	for _, pos := range slices.Backward(positions) {
 		left := strings.TrimSpace(part[:pos])
 		right := strings.TrimSpace(part[pos+len(sep):])
 		if left == "" || right == "" {
@@ -597,10 +597,8 @@ func parseHTMLMessageBlocks(blocks []*html.Node, participantNames map[string]boo
 			if cand.Body == msg.IdentityBody && !cand.RequireSender {
 				return
 			}
-			for _, existing := range msg.LegacyIdentities {
-				if existing == cand {
-					return
-				}
+			if slices.Contains(msg.LegacyIdentities, cand) {
+				return
 			}
 			msg.LegacyIdentities = append(msg.LegacyIdentities, cand)
 		}
@@ -663,6 +661,7 @@ func collectReactionItemText(li *html.Node) string {
 			for c := n.FirstChild; c != nil; c = c.NextSibling {
 				walk(c)
 			}
+		case html.ErrorNode, html.DocumentNode, html.CommentNode, html.DoctypeNode, html.RawNode:
 		}
 	}
 	for c := li.FirstChild; c != nil; c = c.NextSibling {
@@ -698,7 +697,7 @@ func stripReactionTimestamp(s string) string {
 		s = strings.TrimSpace(strings.Join(kept, " "))
 	}
 	// Strip trailing space-separated timestamp suffix, e.g. "❤Mira Example Jun 10, 2025 10:15:03 pm".
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] == ' ' {
 			suffix := strings.TrimSpace(s[i+1:])
 			if _, ok := parseHTMLTimestamp(suffix); ok {
@@ -1000,18 +999,17 @@ func collapseWhitespace(s string) string {
 // extracts the participants header, and walks the remaining lines
 // collecting (sender, body, timestamp) triples. Files are assigned to
 // the message block whose line range contains their DOM position.
-func parseHTMLLines(lines []string, media []htmlMediaRef, absRoot, htmlDir string, thread *Thread) ([]Participant, []Message) {
-	var participants []Participant
+func parseHTMLLines(lines []string, media []htmlMediaRef, absRoot, htmlDir string, thread *Thread) []Message {
 	participantNames := make(map[string]bool)
 	for _, ln := range lines {
 		if after, ok := strings.CutPrefix(ln, "Participants:"); ok {
 			candidateSenders := map[string]bool{}
 			collectFlatCandidateSenders(lines, candidateSenders)
-			participants, participantNames = parseHTMLParticipants(strings.TrimSpace(after), candidateSenders)
+			_, participantNames = parseHTMLParticipants(strings.TrimSpace(after), candidateSenders)
 			break
 		}
 	}
-	return participants, parseHTMLLinesWithParticipants(lines, media, participantNames, absRoot, htmlDir, thread)
+	return parseHTMLLinesWithParticipants(lines, media, participantNames, absRoot, htmlDir, thread)
 }
 
 func parseHTMLLinesWithParticipants(lines []string, media []htmlMediaRef, participantNames map[string]bool, absRoot, htmlDir string, thread *Thread) []Message {
