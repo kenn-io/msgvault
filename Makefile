@@ -72,7 +72,7 @@ FASTGCL_VERSION := v0.0.6
 # renovate: datasource=go depName=golang.org/x/vuln
 GOVULNCHECK_VERSION ?= v1.7.0
 # renovate: datasource=go depName=go.kenn.io/kit
-HUMA_CHECK_VERSION := v0.48.4
+HUMA_CHECK_VERSION := v0.85.0
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
 GOEXE := $(shell go env GOEXE)
 CUSTOM_GCL_BIN := $(CI_TOOLS_BIN)/custom-gcl$(GOEXE)
@@ -637,7 +637,7 @@ help:
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.47.3 workflow-retries
+	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.85.0 workflow-retries
 
 # Workflow actions run at the commits in .github/workflows/actions.lock,
 # including actions that other actions call. The organization requires
