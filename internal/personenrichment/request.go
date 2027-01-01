@@ -296,6 +296,7 @@ func ExtractEmbeddedPhones(raw string) []string {
 	// Scan maximal phone-like spans not attached to letters so display names
 	// such as "Alex (+1 202-555-0100)", "Alex +1\u00a0202\u2011555\u20110100",
 	// or "Alex 202—555—0100" are caught even inside prose or parentheses.
+	var chainedDashFields []string
 	scanText := func(text string) {
 		for i := 0; i < len(text); {
 			r, size := utf8.DecodeRuneInString(text[i:])
@@ -331,20 +332,36 @@ func ExtractEmbeddedPhones(raw string) []string {
 					continue
 				}
 			}
-			if add(trimmedSpan) || looksLikeISODate(trimmedSpan) {
+			segments := splitSpacedDashSegments(trimmedSpan)
+			hasDateSegment := false
+			if len(segments) > 1 {
+				for _, segment := range segments {
+					if looksLikeISODate(trimPhoneSpan(segment)) {
+						hasDateSegment = true
+						break
+					}
+				}
+			}
+			if !hasDateSegment && (add(trimmedSpan) || looksLikeISODate(trimmedSpan)) {
 				continue
 			}
 			// When multiple numbers appear inside one span separated by spaces or
 			// spaced dashes (e.g. "202-555-0100 - 202-555-0101" or
 			// "202-555-0100 202-555-0101"), check each delimited segment so they
 			// cannot merge into a single invalid phone span.
-			for _, segment := range splitSpacedDashSegments(trimmedSpan) {
+			for _, segment := range segments {
 				seg := trimPhoneSpan(segment)
-				if seg == "" || add(seg) || looksLikeISODate(seg) {
+				if seg == "" || looksLikeISODate(seg) || add(seg) {
 					continue
 				}
 				for field := range strings.FieldsSeq(seg) {
-					add(trimPhoneSpan(field))
+					trimmedField := trimPhoneSpan(field)
+					if trimmedField == "" || looksLikeISODate(trimmedField) || add(trimmedField) {
+						continue
+					}
+					if strings.Contains(trimmedField, "-") {
+						chainedDashFields = append(chainedDashFields, trimmedField)
+					}
 				}
 			}
 		}
@@ -357,6 +374,24 @@ func ExtractEmbeddedPhones(raw string) []string {
 			return r == '\u2014' || r == '\u2015'
 		}) {
 			scanText(foldDashes(part))
+		}
+	}
+	// If chained dash-separated numbers (such as "202—555—0100—202—555—0101")
+	// still left no extracted phones, scan dash-delimited windows.
+	if len(found) == 0 {
+		for _, field := range chainedDashFields {
+			parts := strings.Split(field, "-")
+			if len(parts) < 4 || len(parts) > 16 {
+				continue
+			}
+			for sIdx := 0; sIdx < len(parts); sIdx++ {
+				for width := 2; width <= 4 && sIdx+width <= len(parts); width++ {
+					candidate := trimPhoneSpan(strings.Join(parts[sIdx:sIdx+width], "-"))
+					if candidate != "" && !looksLikeISODate(candidate) {
+						add(candidate)
+					}
+				}
+			}
 		}
 	}
 	return found
