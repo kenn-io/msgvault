@@ -428,6 +428,66 @@ func TestPersonEnrichmentSuppressPersonSkipsMalformedProfileURLAndAppliesCrossPr
 	requirements.ErrorIs(err, personenrichment.ErrSuppressed)
 }
 
+func TestLegacyProviderScopedPersonOptOutBlocksReaddressedAndNewProviders(t *testing.T) {
+	requirements := require.New(t)
+	f := storetest.New(t)
+	participantID := f.EnsureParticipant("legacy@example.test", "Legacy OptOut", "example.test")
+	person, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
+	requirements.NoError(err)
+	oldCfg, oldProfile, _ := enrichmenttest.WorkerProfile(t, f, "exa-old", "TEST_EXA_OLD_KEY")
+	repo := enrichment.New(f.Store)
+	hasher, err := personenrichment.NewSuppressionHasher(bytes.Repeat([]byte{'l'}, 32))
+	requirements.NoError(err)
+
+	// Simulate an opt-out persisted by an older version under oldProfile.ProviderNamespace
+	// only (no "all" namespace row).
+	localDigest := hasher.Digest(
+		oldProfile.ProviderNamespace,
+		personenrichment.SuppressionProviderPersonID,
+		personenrichment.ProviderPersonIDNormalizationV1,
+		personenrichment.LocalPersonIdentifier(person.VCardUID),
+	)
+	requirements.NoError(repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+		t.Context(), localDigest.KeyID, []ledger.SuppressionInput{{
+			ProviderNamespace:    localDigest.ProviderNamespace,
+			IdentifierClass:      localDigest.IdentifierClass,
+			NormalizationVersion: localDigest.NormalizationVersion,
+			KeyID:                localDigest.KeyID,
+			Digest:               localDigest.Digest,
+			Reason:               ledger.SuppressionOptOut,
+			Actor:                "cli",
+		}},
+	))
+
+	// Re-address Exa to a new endpoint (changing its ProviderNamespace).
+	newCfg := oldCfg
+	newCfg.Name = "exa-readdressed"
+	newCfg.Endpoint = "https://new-endpoint.exa.example/search"
+	catalog, err := f.Store.BuildPersonFactCatalogContext(t.Context(), true)
+	requirements.NoError(err)
+	newProfile, err := newCfg.Profile(catalog)
+	requirements.NoError(err)
+	requirements.NotEqual(oldProfile.ProviderNamespace, newProfile.ProviderNamespace)
+	_, err = repo.EnsurePersonEnrichmentProfile(t.Context(), newProfile)
+	requirements.NoError(err)
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), newProfile.Fingerprint, "test")
+	requirements.NoError(err)
+
+	input, err := f.Store.LoadRequestInput(t.Context(), personenrichment.WorkLease{PersonID: person.ID})
+	requirements.NoError(err)
+	gate, err := personenrichment.NewEgressGate(repo, repo, hasher,
+		func(string) (string, bool) { return "unused-test-credential", true })
+	requirements.NoError(err)
+	_, err = gate.Authorize(t.Context(), personenrichment.EgressInput{
+		Profile: newProfile,
+		Request: personenrichment.Request{Identity: personenrichment.Identity{
+			Name: "Legacy Renamed", CurrentCompany: "New Company",
+		}},
+		Person: input,
+	})
+	requirements.ErrorIs(err, personenrichment.ErrSuppressed)
+}
+
 func TestPersonEnrichmentSuppressDaemonPersistsOnlyDigestMetadata(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)

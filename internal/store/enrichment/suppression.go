@@ -332,3 +332,48 @@ func (s *Store) ListPersonEnrichmentSuppressionKeyIDsContext(
 	}
 	return result, nil
 }
+
+// ListLegacyPersonEnrichmentSuppressionNamespacesContext returns distinct
+// provider-scoped namespaces carrying pre-upgrade person-level opt-outs or
+// deletion suppressions so they continue to block lookups after a provider is
+// added or re-addressed.
+func (s *Store) ListLegacyPersonEnrichmentSuppressionNamespacesContext(
+	ctx context.Context,
+) (personenrichment.LegacySuppressionNamespaces, error) {
+	loadNamespaces := func(query string, args ...any) ([]string, error) {
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("list legacy person enrichment suppression namespaces: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		var result []string
+		for rows.Next() {
+			var ns string
+			if err := rows.Scan(&ns); err != nil {
+				return nil, fmt.Errorf("scan legacy person enrichment suppression namespace: %w", err)
+			}
+			result = append(result, ns)
+		}
+		return result, rows.Err()
+	}
+	personIDs, err := loadNamespaces(`
+		SELECT provider_namespace FROM person_enrichment_suppressions
+		WHERE provider_namespace <> ? AND identifier_class = ?
+		GROUP BY provider_namespace ORDER BY provider_namespace`,
+		personenrichment.GlobalSuppressionNamespace, personenrichment.SuppressionProviderPersonID)
+	if err != nil {
+		return personenrichment.LegacySuppressionNamespaces{}, err
+	}
+	deletions, err := loadNamespaces(`
+		SELECT provider_namespace FROM person_enrichment_suppressions
+		WHERE provider_namespace <> ? AND reason = ?
+		GROUP BY provider_namespace ORDER BY provider_namespace`,
+		personenrichment.GlobalSuppressionNamespace, ledger.SuppressionDeletion)
+	if err != nil {
+		return personenrichment.LegacySuppressionNamespaces{}, err
+	}
+	return personenrichment.LegacySuppressionNamespaces{
+		PersonIDNamespaces: personIDs,
+		DeletionNamespaces: deletions,
+	}, nil
+}

@@ -392,6 +392,20 @@ type EgressInput struct {
 // for a person in this archive, whatever their other identifiers become.
 func LocalPersonIdentifier(personUID string) string { return "msgvault-person:" + personUID }
 
+// LegacySuppressionNamespaces lists provider-scoped namespaces that hold
+// pre-upgrade person-level opt-outs or deletion suppressions so they continue
+// to block lookups when a provider is added or re-addressed.
+type LegacySuppressionNamespaces struct {
+	PersonIDNamespaces []string
+	DeletionNamespaces []string
+}
+
+// LegacySuppressionNamespaceLister is optionally implemented by suppression
+// stores that may hold pre-upgrade provider-scoped person opt-outs or deletions.
+type LegacySuppressionNamespaceLister interface {
+	ListLegacyPersonEnrichmentSuppressionNamespacesContext(ctx context.Context) (LegacySuppressionNamespaces, error)
+}
+
 type Authorization struct {
 	Credential           string
 	DisclosedIdentifiers []SuppressionDigest
@@ -484,7 +498,15 @@ func (g EgressGate) Authorize(ctx context.Context, input EgressInput) (Authoriza
 		}
 	}
 
-	disclosed, checked, err := g.suppressionDigests(input)
+	var legacy LegacySuppressionNamespaces
+	if lister, ok := g.Suppressions.(LegacySuppressionNamespaceLister); ok {
+		legacy, err = lister.ListLegacyPersonEnrichmentSuppressionNamespacesContext(ctx)
+		if err != nil {
+			return Authorization{}, fmt.Errorf("load legacy person enrichment suppression namespaces: %w", err)
+		}
+	}
+
+	disclosed, checked, err := g.suppressionDigests(input, legacy)
 	if err != nil {
 		return Authorization{}, err
 	}
@@ -517,7 +539,7 @@ func (g EgressGate) Authorize(ctx context.Context, input EgressInput) (Authoriza
 	}, nil
 }
 
-func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, []SuppressionDigest, error) {
+func (g EgressGate) suppressionDigests(input EgressInput, legacy LegacySuppressionNamespaces) ([]SuppressionDigest, []SuppressionDigest, error) {
 	allowed := make(map[IdentifierClass]struct{}, len(input.Profile.AllowedIdentifiers))
 	for _, class := range input.Profile.AllowedIdentifiers {
 		allowed[class] = struct{}{}
@@ -527,6 +549,7 @@ func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, 
 		values             []string
 		disclosed          bool
 		providerScopedOnly bool
+		localPersonID      bool
 	}
 	raw := make([]rawIdentifier, 0, 4+len(input.Request.Identity.PublicProfileURLs)+len(input.KnownProviderPersonIDs))
 	appendScalar := func(identifierClass IdentifierClass, class SuppressionIdentifierClass, value string) error {
@@ -570,6 +593,17 @@ func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, 
 			class: SuppressionNameCompany, values: []string{name, company}, disclosed: true,
 		})
 	}
+	// If a display name carries an embedded email or phone (possible when
+	// that identifier class is allowed), check it against suppressions too so
+	// a suppressed address cannot ride out inside the name field.
+	if name != "" {
+		for _, embeddedEmail := range extractEmbeddedEmails(name) {
+			raw = append(raw, rawIdentifier{class: SuppressionEmail, values: []string{embeddedEmail}, disclosed: true})
+		}
+		for _, embeddedPhone := range extractEmbeddedPhones(name) {
+			raw = append(raw, rawIdentifier{class: SuppressionPhone, values: []string{embeddedPhone}, disclosed: true})
+		}
+	}
 	for _, providerPersonID := range input.KnownProviderPersonIDs {
 		raw = append(raw, rawIdentifier{
 			class: SuppressionProviderPersonID, values: []string{providerPersonID},
@@ -593,13 +627,25 @@ func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, 
 	for _, profileURL := range input.Person.PublicProfileURLs {
 		appendKnown(SuppressionPublicProfileURL, profileURL.Value)
 	}
-	for _, name := range input.Person.Names {
+	for _, candidateName := range input.Person.Names {
+		for _, embeddedEmail := range extractEmbeddedEmails(candidateName.Value) {
+			appendKnown(SuppressionEmail, embeddedEmail)
+		}
+		for _, embeddedPhone := range extractEmbeddedPhones(candidateName.Value) {
+			appendKnown(SuppressionPhone, embeddedPhone)
+		}
 		for _, company := range input.Person.CurrentCompanies {
-			appendKnown(SuppressionNameCompany, name.Value, company.Value)
+			appendKnown(SuppressionNameCompany, candidateName.Value, company.Value)
 		}
 	}
 	for _, uid := range input.Person.PersonUIDs {
-		appendKnown(SuppressionProviderPersonID, LocalPersonIdentifier(uid))
+		if _, err := NormalizeSuppressionIdentifier(SuppressionProviderPersonID, []string{LocalPersonIdentifier(uid)}); err == nil {
+			raw = append(raw, rawIdentifier{
+				class:         SuppressionProviderPersonID,
+				values:        []string{LocalPersonIdentifier(uid)},
+				localPersonID: true,
+			})
+		}
 	}
 
 	disclosed := make([]SuppressionDigest, 0, len(raw))
@@ -614,6 +660,11 @@ func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, 
 		namespaces := []string{input.Profile.ProviderNamespace}
 		if !identifier.providerScopedOnly {
 			namespaces = append(namespaces, GlobalSuppressionNamespace)
+			if identifier.localPersonID {
+				namespaces = append(namespaces, legacy.PersonIDNamespaces...)
+			} else {
+				namespaces = append(namespaces, legacy.DeletionNamespaces...)
+			}
 		}
 		for _, namespace := range namespaces {
 			key := namespace + "\x00" + string(normalized.Class) + "\x00" + normalized.Value

@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/textimport"
+	"golang.org/x/text/unicode/norm"
 )
 
 type RequestInput struct {
@@ -194,24 +195,49 @@ func selectNameCandidate(candidates []IdentityCandidate, allowEmail, allowPhone 
 }
 
 func nameContainsEmail(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || !strings.Contains(trimmed, "@") {
-		return false
+	return len(extractEmbeddedEmails(raw)) > 0
+}
+
+func nameContainsPhone(raw string) bool {
+	return len(extractEmbeddedPhones(raw)) > 0
+}
+
+// extractEmbeddedEmails finds email addresses contained in a display name
+// after NFKC normalization so full-width punctuation (such as '＠') and
+// trailing sentence punctuation are caught consistently with egress formatting.
+func extractEmbeddedEmails(raw string) []string {
+	normalized := strings.TrimSpace(norm.NFKC.String(raw))
+	if normalized == "" || !strings.Contains(normalized, "@") {
+		return nil
 	}
-	if addr, err := mail.ParseAddress(trimmed); err == nil && strings.Contains(addr.Address, "@") {
-		return true
+	seen := make(map[string]struct{})
+	var found []string
+	add := func(addr string) {
+		addr = strings.ToLower(strings.TrimSpace(addr))
+		if addr == "" {
+			return
+		}
+		if _, dup := seen[addr]; dup {
+			return
+		}
+		seen[addr] = struct{}{}
+		found = append(found, addr)
 	}
-	for token := range strings.FieldsFuncSeq(trimmed, func(r rune) bool {
+	if addr, err := mail.ParseAddress(normalized); err == nil && strings.Contains(addr.Address, "@") {
+		add(addr.Address)
+	}
+	for token := range strings.FieldsFuncSeq(normalized, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune(`<>()[]{},;:"'`, r)
 	}) {
+		token = strings.Trim(token, ".,;:!?")
 		if len(token) >= len("mailto:") && strings.EqualFold(token[:len("mailto:")], "mailto:") {
-			token = token[len("mailto:"):]
+			token = strings.Trim(token[len("mailto:"):], ".,;:!?")
 		}
 		if looksLikeEmailToken(token) {
-			return true
+			add(token)
 		}
 	}
-	return false
+	return found
 }
 
 func looksLikeEmailToken(token string) bool {
@@ -223,71 +249,93 @@ func looksLikeEmailToken(token string) bool {
 	return dot > 0 && dot < len(domain)-1 && !strings.HasSuffix(domain, ".")
 }
 
-func nameContainsPhone(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return false
+// extractEmbeddedPhones finds phone numbers contained in a display name after
+// NFKC normalization (converting full-width digits/symbols and nonbreaking
+// spaces) without misclassifying ISO calendar dates such as 2026-05-01.
+func extractEmbeddedPhones(raw string) []string {
+	normalized := strings.TrimSpace(norm.NFKC.String(raw))
+	if normalized == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var found []string
+	add := func(rawPhone string) {
+		trimmed := strings.TrimSpace(rawPhone)
+		if looksLikeISODate(trimmed) {
+			return
+		}
+		phone, err := textimport.NormalizePhone(trimmed)
+		if err != nil {
+			return
+		}
+		if _, dup := seen[phone]; dup {
+			return
+		}
+		seen[phone] = struct{}{}
+		found = append(found, phone)
 	}
 	for _, prefix := range []string{"tel:", "sms:"} {
-		if len(trimmed) >= len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
-			if _, err := textimport.NormalizePhone(trimmed[len(prefix):]); err == nil {
-				return true
-			}
+		if len(normalized) >= len(prefix) && strings.EqualFold(normalized[:len(prefix)], prefix) {
+			add(normalized[len(prefix):])
 		}
 	}
-	if _, err := textimport.NormalizePhone(trimmed); err == nil {
-		return true
-	}
-	// Check maximal phone-like spans (not attached to letters) so a display
-	// name such as "Alex (415) 555-0123" does not leak a phone number when
-	// phone identifiers are disallowed.
-	for i := 0; i < len(trimmed); {
-		r, size := utf8.DecodeRuneInString(trimmed[i:])
+	add(normalized)
+
+	// Scan maximal phone-like spans not attached to letters so display names
+	// such as "Alex (+1 202-555-0100)" or "Alex +1\u00a0202\u00a0555\u00a00100"
+	// are caught even when embedded inside prose or parentheses.
+	for i := 0; i < len(normalized); {
+		r, size := utf8.DecodeRuneInString(normalized[i:])
 		if !isPhoneSpanRune(r) {
 			i += size
 			continue
 		}
 		start := i
-		for i < len(trimmed) {
-			next, nextSize := utf8.DecodeRuneInString(trimmed[i:])
+		for i < len(normalized) {
+			next, nextSize := utf8.DecodeRuneInString(normalized[i:])
 			if !isPhoneSpanRune(next) {
 				break
 			}
 			i += nextSize
 		}
-		span := trimmed[start:i]
-		leftTrimmed := strings.TrimLeft(span, " \t-.()")
-		leadOffset := len(span) - len(leftTrimmed)
-		rightTrimmed := strings.TrimRight(leftTrimmed, " \t-.()")
-		if rightTrimmed == "" {
+		span := normalized[start:i]
+		trimmedSpan := strings.TrimFunc(span, func(r rune) bool {
+			return unicode.IsSpace(r) || r == '-' || r == '.' || r == '(' || r == ')'
+		})
+		if trimmedSpan == "" {
 			continue
 		}
+		leadOffset := strings.Index(span, trimmedSpan)
 		spanStart := start + leadOffset
-		spanEnd := spanStart + len(rightTrimmed)
+		spanEnd := spanStart + len(trimmedSpan)
 		if spanStart > 0 {
-			prev, _ := utf8.DecodeLastRuneInString(trimmed[:spanStart])
+			prev, _ := utf8.DecodeLastRuneInString(normalized[:spanStart])
 			if unicode.IsLetter(prev) {
 				continue
 			}
 		}
-		if spanEnd < len(trimmed) {
-			next, _ := utf8.DecodeRuneInString(trimmed[spanEnd:])
+		if spanEnd < len(normalized) {
+			next, _ := utf8.DecodeRuneInString(normalized[spanEnd:])
 			if unicode.IsLetter(next) {
 				continue
 			}
 		}
-		candidate := strings.TrimLeft(span, " \t-.)")
-		candidate = strings.TrimRight(candidate, " \t-.(")
-		if _, err := textimport.NormalizePhone(candidate); err == nil {
-			return true
-		}
+		add(trimmedSpan)
 	}
-	return false
+	return found
+}
+
+func looksLikeISODate(value string) bool {
+	if len(value) != len(time.DateOnly) || value[4] != '-' || value[7] != '-' {
+		return false
+	}
+	_, err := time.Parse(time.DateOnly, value)
+	return err == nil
 }
 
 func isPhoneSpanRune(r rune) bool {
 	return (r >= '0' && r <= '9') || r == '+' || r == '-' || r == '.' ||
-		r == '(' || r == ')' || r == ' ' || r == '\t'
+		r == '(' || r == ')' || unicode.IsSpace(r)
 }
 
 type eligibleCandidate struct {

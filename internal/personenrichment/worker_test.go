@@ -3028,3 +3028,98 @@ func TestWorkerRevokingConsentMidBatchStopsRemainingLookupsAndDiscardsInFlightRe
 		})
 	}
 }
+
+func TestWorkerRevokeAndImmediateRegrantStillDiscardsRevokedInFlightAttempt(t *testing.T) {
+	for _, mode := range []string{"sync_complete", "async_pending", "rate_limited_retry"} {
+		t.Run(mode, func(t *testing.T) {
+			checks := assert.New(t)
+			requirements := require.New(t)
+			f := newWorkerFixture(t, "revoke-regrant-"+mode, nil)
+			f.enqueue(t)
+
+			started := make(chan struct{})
+			release := make(chan struct{})
+			const schemaHash = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+			provider := &functionProvider{
+				start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+					close(started)
+					<-release
+					switch mode {
+					case "async_pending":
+						return personenrichment.Attempt{
+							State: personenrichment.AttemptPending, RequestID: "regrant-async-req", JobID: "regrant-async-job",
+							PollAfter: time.Second, StartedAt: f.now,
+							AdapterVersion: "test-adapter-v1", SchemaVersion: "test-wire-v1",
+							GeneratedSchema: true, GeneratedSchemaHash: schemaHash,
+							ProgramFingerprint: workerProgramFingerprint(t, true, schemaHash),
+							Targets:            request.Targets,
+						}, nil
+					case "rate_limited_retry":
+						return personenrichment.Attempt{}, &personenrichment.ProviderError{
+							Provider: f.config.Name, Status: 429, Class: personenrichment.FailureRateLimited,
+						}
+					default:
+						result := workerResult(t, request, f.target, "regrant-sync-req", "", false, "", personenrichment.Cost{})
+						return personenrichment.Attempt{
+							State: personenrichment.AttemptComplete, RequestID: "regrant-sync-req",
+							AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+							ProgramFingerprint: workerProgramFingerprint(t, false, ""),
+							Result:             &result,
+						}, nil
+					}
+				},
+				poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
+					return personenrichment.Result{}, errors.New("unexpected poll")
+				},
+			}
+			sink := &recordingSink{Archive: f.store}
+			worker, err := personenrichment.NewWorker(
+				f.repo, sink,
+				f.gate(t, func(string) (string, bool) { return "test-key", true }),
+				map[string]personenrichment.ProviderFactory{
+					f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+						return provider, nil
+					},
+				},
+				f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+			)
+			requirements.NoError(err)
+
+			done := make(chan error, 1)
+			go func() {
+				_, runErr := worker.RunOnce(t.Context(), f.run.ID)
+				done <- runErr
+			}()
+
+			<-started
+			changed, err := f.repo.RevokePersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+			requirements.NoError(err)
+			requirements.True(changed)
+			// Re-grant the exact same fingerprint before the revoked call finishes.
+			_, created, err := f.repo.GrantPersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+			requirements.NoError(err)
+			requirements.True(created)
+			close(release)
+			requirements.NoError(<-done)
+
+			if mode == "sync_complete" {
+				sink.mu.Lock()
+				checks.Equal([]personenrichment.ClaimOutcomeStatus{personenrichment.ClaimPolicyRejected}, sink.statuses)
+				sink.mu.Unlock()
+			}
+			attempts, err := f.repo.ListPersonEnrichmentAttemptsContext(t.Context(), enrichment.PersonEnrichmentAttemptFilter{
+				PersonID: f.person.ID, RunID: f.run.ID, Limit: 10,
+			})
+			requirements.NoError(err)
+			requirements.Len(attempts, 1)
+			checks.Equal("terminal", attempts[0].State, "revoked attempt must never schedule follow-up or succeed after re-grant")
+			requirements.NotNil(attempts[0].FailureClass)
+			checks.Equal(string(personenrichment.FailurePolicy), *attempts[0].FailureClass)
+
+			var factClaims int64
+			requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+				`SELECT COUNT(*) FROM person_fact_claims`).Scan(&factClaims))
+			checks.Zero(factClaims)
+		})
+	}
+}

@@ -507,7 +507,7 @@ func (s *Store) recheckPersonEnrichmentCommitTx(
 	if err != nil {
 		return enrichmentCommitDisposition{}, fmt.Errorf("lock enrichment consent: %w", err)
 	}
-	if !active {
+	if !active || (attempt.FailureClass.Valid && attempt.FailureClass.String == string(personenrichment.FailurePolicy)) {
 		return enrichmentCommitDisposition{Status: personenrichment.ClaimPolicyRejected}, nil
 	}
 	digests, err := commit.VerifiedReturnedIdentifierDigests()
@@ -740,6 +740,9 @@ func (s *Store) completePersonEnrichmentRejectedAttemptTx(
 	if err := ledger.RequireOneLeaseRow(updated); err != nil {
 		return err
 	}
+	if failure == personenrichment.FailurePolicy {
+		return ledger.SettleTerminalWork(ctx, s.coreTx(tx), token, nil)
+	}
 	return ledger.DeleteTerminalWork(ctx, s.coreTx(tx), token)
 }
 
@@ -798,19 +801,19 @@ func (s *Store) lockPersonEnrichmentProviderIdentityOwnershipTx(
 }
 
 type personEnrichmentCommitAttempt struct {
-	ID, RunID, PersonID, PersonRevision, LeaseFence                        int64
-	ProfileFingerprint, TriggerKind, TriggerGeneration, RequestHash, State string
-	ProviderRequestID, ProviderJobID, AdapterVersion, SchemaVersion        sql.NullString
-	GeneratedSchema                                                        bool
-	GeneratedSchemaHash, ProgramFingerprint, LeaseOwner, FactGenerationKey sql.NullString
-	CompletedAt                                                            nullableTimestamp
+	ID, RunID, PersonID, PersonRevision, LeaseFence                                      int64
+	ProfileFingerprint, TriggerKind, TriggerGeneration, RequestHash, State               string
+	ProviderRequestID, ProviderJobID, AdapterVersion, SchemaVersion                      sql.NullString
+	GeneratedSchema                                                                      bool
+	GeneratedSchemaHash, ProgramFingerprint, LeaseOwner, FactGenerationKey, FailureClass sql.NullString
+	CompletedAt                                                                          nullableTimestamp
 }
 
 const personEnrichmentCommitAttemptSelect = `SELECT id, run_id, person_id,
 	profile_fingerprint, trigger_kind, trigger_generation, person_revision,
 	request_hash, state, provider_request_id, provider_job_id, adapter_version,
 	schema_version, generated_schema, generated_schema_hash, program_fingerprint,
-	lease_owner, lease_fence, fact_generation_key, completed_at
+	lease_owner, lease_fence, fact_generation_key, failure_class, completed_at
 	FROM person_enrichment_attempts WHERE id = ?`
 
 func (s *Store) loadPersonEnrichmentCommitAttempt(
@@ -828,7 +831,7 @@ func (s *Store) loadPersonEnrichmentCommitAttempt(
 		&attempt.ProviderJobID, &attempt.AdapterVersion, &attempt.SchemaVersion,
 		&attempt.GeneratedSchema, &attempt.GeneratedSchemaHash, &attempt.ProgramFingerprint,
 		&attempt.LeaseOwner, &attempt.LeaseFence, &attempt.FactGenerationKey,
-		&attempt.CompletedAt)
+		&attempt.FailureClass, &attempt.CompletedAt)
 	if err != nil {
 		return attempt, fmt.Errorf("load person enrichment result attempt: %w", err)
 	}

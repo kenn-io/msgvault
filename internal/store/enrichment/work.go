@@ -602,9 +602,13 @@ func (s *Store) BeginAttempt(
 				return nil
 			}
 			var requestHash string
-			if err := tx.QueryRowContext(ctx, `SELECT request_hash FROM person_enrichment_attempts WHERE id = ?`,
-				existing.ID).Scan(&requestHash); err != nil {
+			var failureClass sql.NullString
+			if err := tx.QueryRowContext(ctx, `SELECT request_hash, failure_class FROM person_enrichment_attempts WHERE id = ?`,
+				existing.ID).Scan(&requestHash, &failureClass); err != nil {
 				return fmt.Errorf("read active person enrichment request hash: %w", err)
+			}
+			if failureClass.Valid && failureClass.String == string(personenrichment.FailurePolicy) {
+				return personenrichment.ErrConsentRequired
 			}
 			if requestHash != start.RequestHash {
 				return ErrActiveAttemptConflict
@@ -965,17 +969,21 @@ func (s *Store) AuthorizeAttemptPoll(
 			return personenrichment.ErrConsentRequired
 		}
 		var attemptRevision int64
-		if err := tx.QueryRowContext(ctx, `SELECT person_revision
+		var failureClass sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT person_revision, failure_class
 			FROM person_enrichment_attempts
 			WHERE id = ? AND run_id = ? AND person_id = ? AND profile_fingerprint = ?
 			  AND lease_owner = ? AND lease_fence = ? AND state = 'pending'
 			  AND provider_job_id IS NOT NULL AND dispatch_authorized_at IS NULL`,
 			token.AttemptID, token.RunID, token.WorkPersonID, token.ProfileFingerprint,
-			token.Owner, token.Fence).Scan(&attemptRevision); err != nil {
+			token.Owner, token.Fence).Scan(&attemptRevision, &failureClass); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ledger.ErrStaleLease
 			}
 			return fmt.Errorf("load person enrichment poll revision: %w", err)
+		}
+		if failureClass.Valid && failureClass.String == string(personenrichment.FailurePolicy) {
+			return personenrichment.ErrConsentRequired
 		}
 		if attemptRevision != currentRevision {
 			return ledger.ErrStaleLease
@@ -1032,16 +1040,20 @@ func (s *Store) AuthorizeAttemptDispatch(
 			return personenrichment.ErrConsentRequired
 		}
 		var attemptRevision int64
-		if err := tx.QueryRowContext(ctx, `SELECT person_revision
+		var failureClass sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT person_revision, failure_class
 			FROM person_enrichment_attempts
 			WHERE id = ? AND run_id = ? AND person_id = ? AND profile_fingerprint = ?
 			  AND lease_owner = ? AND lease_fence = ? AND state = 'starting'`,
 			token.AttemptID, token.RunID, token.WorkPersonID, token.ProfileFingerprint,
-			token.Owner, token.Fence).Scan(&attemptRevision); err != nil {
+			token.Owner, token.Fence).Scan(&attemptRevision, &failureClass); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ledger.ErrStaleLease
 			}
 			return fmt.Errorf("load person enrichment dispatch revision: %w", err)
+		}
+		if failureClass.Valid && failureClass.String == string(personenrichment.FailurePolicy) {
+			return personenrichment.ErrConsentRequired
 		}
 		if attemptRevision != currentRevision {
 			now := s.runtime.Now()
@@ -1146,6 +1158,15 @@ func (s *Store) schedulePersonEnrichmentAction(
 			return fmt.Errorf("check person enrichment schedule consent: %w", err)
 		}
 		if !active {
+			return personenrichment.ErrConsentRequired
+		}
+		var existingFailure sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT failure_class
+			FROM person_enrichment_attempts WHERE id = ? AND run_id = ?`+tx.SelectForUpdate(),
+			token.AttemptID, token.RunID).Scan(&existingFailure); err != nil {
+			return fmt.Errorf("load person enrichment schedule attempt state: %w", err)
+		}
+		if existingFailure.Valid && existingFailure.String == string(personenrichment.FailurePolicy) {
 			return personenrichment.ErrConsentRequired
 		}
 		if pending != nil {

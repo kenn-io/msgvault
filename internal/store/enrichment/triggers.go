@@ -234,9 +234,11 @@ func (s *Store) cancelPersonEnrichmentTx(
 	ctx context.Context, tx dbcore.BoundTx, personID int64, fingerprint string,
 ) error {
 	// Revoking consent takes effect immediately: cancel all unleased or
-	// expired-lease work so no further lookups start, while any actively
-	// leased in-flight provider call is rejected when it attempts to schedule
-	// or commit its result.
+	// expired-lease work so no further lookups start, remove any leased work
+	// that has not begun an attempt yet, and stamp actively-leased in-flight
+	// attempts with failure_class='policy' so they are permanently invalidated
+	// and discarded on dispatch/poll/schedule/commit even if consent is later
+	// re-granted for the same policy fingerprint.
 	where := "person_id = ?"
 	args := []any{personID}
 	if fingerprint != "" {
@@ -283,7 +285,16 @@ func (s *Store) cancelPersonEnrichmentTx(
 		terminalArgs...); err != nil {
 		return fmt.Errorf("cancel person enrichment attempts: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM person_enrichment_work WHERE `+cancelableWhere,
+	activeRevokeArgs := append([]any{string(personenrichment.FailurePolicy)}, append(append([]any(nil), args...), now)...)
+	if _, err := tx.ExecContext(ctx, `UPDATE person_enrichment_attempts
+		SET failure_class = ?
+		WHERE state IN ('queued','starting','pending','retry_wait','uncertain_start') AND `+where+`
+		  AND lease_owner IS NOT NULL AND lease_until > ?`,
+		activeRevokeArgs...); err != nil {
+		return fmt.Errorf("mark active person enrichment attempts revoked: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM person_enrichment_work WHERE `+where+`
+		AND (active_attempt_id IS NULL OR lease_owner IS NULL OR lease_until <= ?)`,
 		cancelableArgs...); err != nil {
 		return fmt.Errorf("cancel person enrichment work: %w", err)
 	}

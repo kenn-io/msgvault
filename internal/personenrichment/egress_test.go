@@ -439,6 +439,72 @@ func TestEgressGateBlocksGlobalSuppressionAcrossNewAndReaddressedProviders(t *te
 	}
 }
 
+func TestEgressGateBlocksSuppressedEmailOrPhoneEmbeddedInName(t *testing.T) {
+	requirements := require.New(t)
+	hasher, err := personenrichment.NewSuppressionHasher(bytes.Repeat([]byte{0x45}, 32))
+	requirements.NoError(err)
+	profile := egressProfile(t, []personenrichment.IdentifierClass{
+		personenrichment.IdentifierName,
+		personenrichment.IdentifierCurrentCompany,
+		personenrichment.IdentifierEmail,
+		personenrichment.IdentifierPhone,
+	})
+
+	for _, tc := range []struct {
+		name       string
+		identity   personenrichment.Identity
+		class      personenrichment.SuppressionIdentifierClass
+		version    string
+		normalized string
+	}{
+		{
+			name: "embedded email in display name",
+			identity: personenrichment.Identity{
+				Name:           "Alex <other@example.test>",
+				CurrentCompany: "Example Labs",
+				Email:          "primary@example.test",
+			},
+			class:      personenrichment.SuppressionEmail,
+			version:    personenrichment.EmailNormalizationV1,
+			normalized: "other@example.test",
+		},
+		{
+			name: "embedded phone in display name",
+			identity: personenrichment.Identity{
+				Name:           "Alex (+1 202-555-0100)",
+				CurrentCompany: "Example Labs",
+				Phone:          "+14155550123",
+			},
+			class:      personenrichment.SuppressionPhone,
+			version:    personenrichment.PhoneNormalizationV1,
+			normalized: "+12025550100",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []string{}
+			blocked := hasher.Digest(personenrichment.GlobalSuppressionNamespace, tc.class, tc.version, tc.normalized)
+			suppressions := &recordingSuppressionChecker{
+				events: &events, keyIDs: []string{blocked.KeyID},
+				suppressed: map[string]bool{string(blocked.Digest): true},
+			}
+			gate, gateErr := personenrichment.NewEgressGate(
+				recordingConsentChecker{events: &events, active: true}, suppressions, hasher,
+				func(string) (string, bool) {
+					events = append(events, "credential")
+					return "secret", true
+				},
+			)
+			requirements.NoError(gateErr)
+			_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+				Request: personenrichment.Request{Identity: tc.identity},
+				Profile: profile,
+			})
+			requirements.ErrorIs(authErr, personenrichment.ErrSuppressed)
+			assert.NotContains(t, events, "credential")
+		})
+	}
+}
+
 func TestEgressGateResolvesCredentialsByStableProviderProfile(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)

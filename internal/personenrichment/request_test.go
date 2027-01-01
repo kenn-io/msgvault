@@ -613,10 +613,14 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		"2025550100",
 		"tel:+12025550100",
 		"Alex (415) 555-0123",
+		"Alex (+1 202-555-0100)",
+		"Alex +1\u00a0202\u00a0555\u00a00100",
 		"alex@example.com",
 		"Alex Example <alex@example.com>",
 		"mailto:alex@example.com",
 		"Alex (alex@example.com)",
+		"Alex alex@example.test.",
+		"Alex alex\uff20example.test",
 	} {
 		t.Run("disallowed/"+disallowed, func(t *testing.T) {
 			_, _, err := personenrichment.BuildRequest(
@@ -643,6 +647,7 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 	for _, allowedName := range []string{
 		"Alex-Marie O'Connor",
 		"Alex 2026",
+		"Alex 2026-05-01",
 		"X5551234567",
 	} {
 		t.Run("ordinary/"+allowedName, func(t *testing.T) {
