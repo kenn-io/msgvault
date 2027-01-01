@@ -379,7 +379,7 @@ func isPersonProfileValidationError(err error) bool {
 		store.ErrInvalidProfilePref, store.ErrInvalidProfileOrdinal, store.ErrInvalidPartialDate,
 		store.ErrInvalidPersonNameKind, store.ErrInvalidPersonNameText, store.ErrPersonNameValueMissing,
 		store.ErrInvalidContactAddressKind, store.ErrContactPointValueMissing,
-		store.ErrProviderIdentityNotExportable,
+		store.ErrContactPointURIMismatch, store.ErrProviderIdentityNotExportable,
 		store.ErrInvalidPersonAddressKind, store.ErrPersonAddressValueMissing,
 		store.ErrInvalidPersonAddressExtendedComponents,
 		store.ErrInvalidPersonDateKind, store.ErrPersonDateValueMissing,

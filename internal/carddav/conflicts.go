@@ -79,6 +79,7 @@ func (s *Service) GetConflictView(ctx context.Context, id int64) (*ConflictDetai
 		ReviewRevision: source.ReviewRevision, Status: source.Status, Resolution: source.Resolution, Base: base,
 		Local:              projectConflictContact(source.LocalBody, source.LocalTombstone),
 		Remote:             projectConflictContact(source.RemoteBody, source.RemoteTombstone),
+		Differences:        projectConflictDifferences(source.LocalBody, source.LocalTombstone, source.RemoteBody, source.RemoteTombstone),
 		AllowedResolutions: allowedConflictResolutions(source.Status),
 		CreatedAt:          source.CreatedAt, UpdatedAt: source.UpdatedAt, ResolvedAt: source.ResolvedAt,
 	}, nil
@@ -364,14 +365,17 @@ func (s *Service) prepareMappingConflict(
 		return carddavrecord.ConflictCapture{}, false, nil
 	}
 	var localEnvelope vcard.ResourceEnvelope
-	if snapshot != nil {
+	var localBody []byte
+	if unresolved && !localTombstone && existingConflict.LocalHash == localHash && len(existingConflict.LocalBody) > 0 {
+		localBody = append([]byte(nil), existingConflict.LocalBody...)
+	} else if snapshot != nil {
 		var err error
 		localEnvelope, err = s.renderMappingEnvelope(ctx, snapshot, book, &mapping)
 		if err != nil {
 			return carddavrecord.ConflictCapture{}, false, err
 		}
+		localBody = localEnvelope.StoredBody
 	}
-	localBody := localEnvelope.StoredBody
 	if !unresolved && !localTombstone && !remoteTombstone {
 		localSemanticHash, err := SemanticHash(localBody)
 		if err != nil {

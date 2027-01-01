@@ -1507,3 +1507,317 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 		})
 	}
 }
+
+func TestPublishNewPersonCreateConflictKeepLocalAndKeepRemote(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		syncFirst   bool
+		choice      ResolutionChoice
+		wantNote    bool
+		wantOrgOnce bool
+	}{
+		{name: "sync then keep_local does not double lines", syncFirst: true, choice: ResolutionKeepLocal, wantOrgOnce: true},
+		{name: "keep_remote before sync succeeds", syncFirst: false, choice: ResolutionKeepRemote, wantNote: true},
+		{name: "keep_remote after sync succeeds", syncFirst: true, choice: ResolutionKeepRemote, wantNote: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			ctx := t.Context()
+			fixture := &mutationFixture{
+				reportCurrent: true,
+				exactGet:      true,
+				rewritePut: strings.NewReplacer(
+					"END:VCARD\r\n", "NOTE:Added by server\r\nEND:VCARD\r\n",
+				),
+			}
+			server := httptest.NewServer(fixture.handler(t))
+			t.Cleanup(server.Close)
+			service, st, _ := newPullService(t, server, false)
+
+			person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "sam@example.com",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"home"}},
+			})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550802",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"cell"}},
+			})
+			require.NoError(err)
+			org, err := st.CreateOrganizationContext(ctx, store.OrganizationInput{Name: "Acme"})
+			require.NoError(err)
+			_, err = st.AddEmploymentContext(ctx, store.EmploymentInput{
+				PersonID: person.ID, OrganizationID: org.ID,
+				IsCurrent: new(true), IsPrimary: new(true), Source: store.ProvenanceUser,
+			})
+			require.NoError(err)
+
+			err = service.PublishPerson(ctx, person.ID)
+			require.ErrorIs(err, ErrCardDAVConflictPending)
+
+			if tc.syncFirst {
+				_, err = service.Sync(ctx, SyncOptions{Full: true})
+				require.NoError(err)
+			}
+
+			conflicts, err := service.ListConflicts(ctx)
+			require.NoError(err)
+			require.Len(conflicts, 1)
+
+			// Verify conflict detail exposes the differing NOTE property even though FN/EMAIL/TEL match.
+			view, err := service.GetConflictView(ctx, conflicts[0].ID)
+			require.NoError(err)
+			require.NotEmpty(view.Differences)
+			assert.Equal("NOTE", view.Differences[0].Property)
+			assert.Empty(view.Differences[0].Local)
+			assert.Equal([]string{"Added by server"}, view.Differences[0].Remote)
+
+			// Clear rewritePut before resolving keep_local so the server stores what keep_local sends.
+			fixture.mu.Lock()
+			fixture.rewritePut = nil
+			fixture.mu.Unlock()
+
+			require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, tc.choice))
+			remaining, err := service.ListConflicts(ctx)
+			require.NoError(err)
+			assert.Empty(remaining)
+
+			body := string(fixture.body)
+			assert.Equal(1, strings.Count(body, "sam@example.com"), "EMAIL must not be doubled:\n%s", body)
+			assert.Equal(1, strings.Count(body, "+12025550802"), "TEL must not be doubled:\n%s", body)
+			assert.Equal(1, strings.Count(body, "ORG:Acme"), "ORG must not be doubled:\n%s", body)
+			assert.Equal(1, strings.Count(body, "FN:Sam Low"), "FN must not be doubled:\n%s", body)
+			if tc.wantNote {
+				assert.Contains(body, "NOTE:Added by server")
+			}
+		})
+	}
+}
+
+func TestPublishNewPersonAcceptsLosslessServerCanonicalization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		version      string
+		email        string
+		phone        string
+		rewrite      *strings.Replacer
+		wantConflict bool
+		wantDiffProp string
+	}{
+		{
+			name:    "vCard 4.0 server adds matching N",
+			version: "4.0",
+			email:   "sam@example.com",
+			phone:   "+12025550802",
+			rewrite: strings.NewReplacer("END:VCARD\r\n", "N:Low;Sam;;;\r\nEND:VCARD\r\n"),
+		},
+		{
+			name:    "vCard 3.0 server splits generated N",
+			version: "3.0",
+			email:   "sam@example.com",
+			phone:   "+12025550802",
+			rewrite: strings.NewReplacer("N:;Sam Low;;;\r\n", "N:Low;Sam;;;\r\n"),
+		},
+		{
+			name:    "server lowercases email",
+			version: "4.0",
+			email:   "Sam@Example.COM",
+			phone:   "+12025550802",
+			rewrite: strings.NewReplacer("Sam@Example.COM", "sam@example.com"),
+		},
+		{
+			name:    "server reformats phone number losslessly",
+			version: "4.0",
+			email:   "sam@example.com",
+			phone:   "+1 (202) 555-0802",
+			rewrite: strings.NewReplacer("+1 (202) 555-0802", "+12025550802"),
+		},
+		{
+			name:         "server adds unrelated N triggers conflict with diff",
+			version:      "4.0",
+			email:        "sam@example.com",
+			phone:        "+12025550802",
+			rewrite:      strings.NewReplacer("END:VCARD\r\n", "N:Other;Person;;;\r\nEND:VCARD\r\n"),
+			wantConflict: true,
+			wantDiffProp: "N",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			ctx := t.Context()
+			fixture := &mutationFixture{
+				reportCurrent: true,
+				exactGet:      true,
+				rewritePut:    tc.rewrite,
+			}
+			server := httptest.NewServer(fixture.handler(t))
+			t.Cleanup(server.Close)
+			service, st, book := newPullService(t, server, false)
+			_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE carddav_address_books SET supported_vcard_versions = ? WHERE id = ?`),
+				`["`+tc.version+`"]`, book.ID)
+			require.NoError(err)
+
+			person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: tc.email,
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: tc.phone,
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(err)
+
+			err = service.PublishPerson(ctx, person.ID)
+			if !tc.wantConflict {
+				require.NoError(err)
+				conflicts, err := service.ListConflicts(ctx)
+				require.NoError(err)
+				assert.Empty(conflicts)
+				return
+			}
+			require.ErrorIs(err, ErrCardDAVConflictPending)
+			conflicts, err := service.ListConflicts(ctx)
+			require.NoError(err)
+			require.Len(conflicts, 1)
+			view, err := service.GetConflictView(ctx, conflicts[0].ID)
+			require.NoError(err)
+			require.NotEmpty(view.Differences)
+			assert.Equal(tc.wantDiffProp, view.Differences[0].Property)
+		})
+	}
+}
+
+func TestPublishReplacesImportedJobBirthdayAndNote(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	card := importedContactCard("4.0",
+		"FN:Ann Diaz\r\nORG:Acme\r\nTITLE:Lead\r\nBDAY;VALUE=date:19900101\r\nNOTE:Old note")
+	fixture, service, st, personID := publishedImportFixture(t, card)
+
+	org, err := st.CreateOrganizationContext(ctx, store.OrganizationInput{Name: "Globex"})
+	require.NoError(err)
+	_, err = st.AddEmploymentContext(ctx, store.EmploymentInput{
+		PersonID: personID, OrganizationID: org.ID, Title: new("Director"),
+		IsCurrent: new(true), IsPrimary: new(true), Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	_, err = st.AddPersonDateContext(ctx, personID, store.PersonDateInput{
+		DateKind: store.PersonDateBirthday,
+		Date:     store.PartialDate{Year: new(1991), Month: new(2), Day: new(2)},
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: personID, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("New note")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+
+	require.NoError(service.ReconcilePublications(ctx))
+	body := string(fixture.body)
+	assert.Contains(body, "ORG:Globex\r\n")
+	assert.NotContains(body, "ORG:Acme")
+	assert.Contains(body, "TITLE:Director\r\n")
+	assert.NotContains(body, "TITLE:Lead")
+	assert.Equal(1, strings.Count(body, "BDAY"))
+	assert.Contains(body, "19910202")
+	assert.NotContains(body, "19900101")
+	assert.Contains(body, "NOTE:New note\r\n")
+	assert.NotContains(body, "Old note")
+}
+
+func TestPublishRenameClearsStaleNAndV3AddsN(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	renameProfile := func(t *testing.T, st *store.Store, personID int64, nextName string) {
+		t.Helper()
+		require := require.New(t)
+		profile, err := st.GetPersonProfileContext(ctx, personID)
+		require.NoError(err)
+		var supersede []int64
+		for _, n := range profile.Names {
+			if n.NameKind == store.PersonNameFormatted {
+				supersede = append(supersede, n.Envelope.ID)
+			}
+		}
+		_, err = st.ApplyPersonProfilePatchContext(ctx, personID, profile.Person.Revision, store.PersonProfilePatch{
+			Names: &store.PersonNamePatch{
+				Add: []store.PersonNameInput{{
+					NameKind:      store.PersonNameFormatted,
+					Formatted:     &nextName,
+					OriginalValue: nextName,
+					Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+				}},
+				Supersede: supersede,
+			},
+		})
+		require.NoError(err)
+	}
+
+	t.Run("vCard 3.0 rename updates stale N", func(t *testing.T) {
+		t.Parallel()
+		require := require.New(t)
+		assert := assert.New(t)
+		card := importedContactCard("3.0", "FN:Ann Diaz\r\nN:Diaz;Ann;;;")
+		fixture, service, st, personID := publishedImportFixture(t, card)
+
+		renameProfile(t, st, personID, "Ann Smith")
+
+		require.NoError(service.ReconcilePublications(ctx))
+		body := string(fixture.body)
+		assert.Contains(body, "FN:Ann Smith\r\n")
+		assert.Contains(body, "N:;Ann Smith;;;\r\n")
+		assert.NotContains(body, "Diaz")
+	})
+
+	t.Run("vCard 4.0 rename removes stale N", func(t *testing.T) {
+		t.Parallel()
+		require := require.New(t)
+		assert := assert.New(t)
+		card := importedContactCard("4.0", "FN:Ann Diaz\r\nN:Diaz;Ann;;;")
+		fixture, service, st, personID := publishedImportFixture(t, card)
+
+		renameProfile(t, st, personID, "Ann Smith")
+
+		require.NoError(service.ReconcilePublications(ctx))
+		body := string(fixture.body)
+		assert.Contains(body, "FN:Ann Smith\r\n")
+		assert.NotContains(body, "Diaz")
+	})
+
+	t.Run("new vCard 3.0 card includes N", func(t *testing.T) {
+		t.Parallel()
+		require := require.New(t)
+		assert := assert.New(t)
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, book := newPullService(t, server, false)
+		_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE carddav_address_books SET supported_vcard_versions = '["3.0"]' WHERE id = ?`), book.ID)
+		require.NoError(err)
+
+		person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Ann Smith"})
+		require.NoError(err)
+		require.NoError(service.PublishPerson(ctx, person.ID))
+		body := string(fixture.body)
+		assert.Contains(body, "VERSION:3.0\r\n")
+		assert.Contains(body, "FN:Ann Smith\r\n")
+		assert.Contains(body, "N:;Ann Smith;;;\r\n")
+	})
+}

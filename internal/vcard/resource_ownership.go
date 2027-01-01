@@ -101,6 +101,15 @@ func RebindResourceOwnership(prepared, canonical ResourceEnvelope, requireAll bo
 				matches = []int{index}
 			}
 		}
+		if requireAll && len(matches) == 0 && (strings.EqualFold(occurrence.Property.Name, "EMAIL") || strings.EqualFold(occurrence.Property.Name, "TEL")) {
+			// On write confirmation, servers may lowercase EMAIL or reformat TEL
+			// without losing digits or URI parameters. Rebind only when unambiguous;
+			// inbound pulls (requireAll=false) keep exact matching so remote edits import.
+			if index := uniqueCanonicalContact(canonical, prepared.RenderMetadata.StoredVersion, occurrence.Property); index >= 0 &&
+				uniqueCanonicalContact(prepared, prepared.RenderMetadata.StoredVersion, occurrence.Property) >= 0 {
+				matches = []int{index}
+			}
+		}
 		if len(matches) != preparedCount[k] {
 			if requireAll {
 				return ResourceEnvelope{}, ErrResourceOwnershipMismatch

@@ -47,14 +47,18 @@ func (p PersonContactPoint) VCardValue() string {
 	value := strings.TrimSpace(p.OriginalValue)
 	uri := strings.TrimSpace(derefString(p.URI))
 	if uri != "" && p.AddressKind != ContactAddressPhone {
-		value = uri
+		if !contactPointURIRequiredKind(p.AddressKind) || !vcard.IsURIValue(value) || contactPointURIMatchesValue(p.AddressKind, value, uri) {
+			value = uri
+		}
 	}
 	switch p.AddressKind {
 	case ContactAddressEmail, ContactAddressSocial, ContactAddressLanguage:
 		return value
 	case ContactAddressPhone:
-		// Imported tel: text can contain spaces and carry an extension.
-		if vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") && vcard.TelephoneNumber(uri) == value {
+		// Imported tel: text can contain spaces and carry an extension. Ignore
+		// a stale URI that no longer matches the contact point's phone number.
+		if contactPointPhoneURIMatches(value, uri) &&
+			(vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") && vcard.TelephoneNumber(uri) == value) {
 			return uri
 		}
 		return strings.ReplaceAll(strings.ReplaceAll(value, `\,`, ","), `\;`, ";")
@@ -80,8 +84,7 @@ func (p PersonContactPoint) VCardProjection() (PersonContactPointVCardProjection
 		projection.Property, projection.Value = "EMAIL", vcard.EscapeText(value)
 	case ContactAddressPhone:
 		projection.Property = "TEL"
-		if p.URI != nil && vcard.IsURIValue(strings.TrimSpace(*p.URI)) ||
-			len(value) >= 4 && strings.EqualFold(value[:4], "tel:") && vcard.IsURIValue(value) {
+		if len(value) >= 4 && strings.EqualFold(value[:4], "tel:") && vcard.IsURIValue(value) {
 			projection.ValueType = new("uri")
 		} else {
 			if vcard.IsURIValue(value) {
@@ -147,9 +150,69 @@ type PersonContactPointInput struct {
 var (
 	ErrInvalidContactAddressKind     = errors.New("invalid contact address kind")
 	ErrContactPointValueMissing      = errors.New("contact point requires a non-empty value")
+	ErrContactPointURIMismatch       = errors.New("contact point uri does not match value")
 	ErrProviderIdentityNotExportable = errors.New(
 		"provider identity evidence cannot be exported as a contact point")
 )
+
+func contactPointURIRequiredKind(kind ContactAddressKind) bool {
+	switch kind {
+	case ContactAddressURL, ContactAddressIMPP, ContactAddressCalendar,
+		ContactAddressContactURI, ContactAddressOrgDirectory:
+		return true
+	default:
+		return false
+	}
+}
+
+func contactPointPhoneURIMatches(originalValue, uri string) bool {
+	uri = strings.TrimSpace(uri)
+	val := strings.TrimSpace(originalValue)
+	if len(uri) < 4 || !strings.EqualFold(uri[:4], "tel:") || val == "" {
+		return false
+	}
+	sub := strings.TrimSpace(vcard.TelephoneNumber(uri))
+	if sub == "" {
+		return false
+	}
+	if sub == val {
+		return true
+	}
+	normSub, errSub := NormalizeServiceValue(nil, ContactAddressPhone, sub)
+	normVal, errVal := NormalizeServiceValue(nil, ContactAddressPhone, val)
+	return errSub == nil && errVal == nil && normSub != "" && normSub == normVal
+}
+
+func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri string) bool {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return true
+	}
+	val := strings.TrimSpace(originalValue)
+	switch kind {
+	case ContactAddressPhone:
+		if len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") {
+			return contactPointPhoneURIMatches(val, uri)
+		}
+		return !vcard.IsURIValue(uri)
+	case ContactAddressURL, ContactAddressIMPP, ContactAddressCalendar,
+		ContactAddressContactURI, ContactAddressOrgDirectory:
+		if !vcard.IsURIValue(val) {
+			return true
+		}
+		return canonicalSchemeFoldURI(val) == canonicalSchemeFoldURI(uri)
+	default:
+		return true
+	}
+}
+
+func canonicalSchemeFoldURI(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if scheme, rest, ok := strings.Cut(raw, ":"); ok {
+		return strings.ToLower(scheme) + ":" + rest
+	}
+	return raw
+}
 
 func (s *Store) AddPersonContactPointContext(
 	ctx context.Context, personID int64, input PersonContactPointInput,
@@ -225,6 +288,10 @@ func (s *Store) addPersonContactPointTx(
 	}
 	if strings.TrimSpace(input.OriginalValue) == "" {
 		return nil, ErrContactPointValueMissing
+	}
+	if input.URI != nil && !contactPointURIMatchesValue(input.AddressKind, input.OriginalValue, *input.URI) {
+		return nil, fmt.Errorf("%w: %s value %q conflicts with uri %q",
+			ErrContactPointURIMismatch, input.AddressKind, strings.TrimSpace(input.OriginalValue), strings.TrimSpace(*input.URI))
 	}
 	input.ScopeKind = trimmedOrNil(input.ScopeKind)
 	input.ScopeValue = trimmedOrNil(input.ScopeValue)

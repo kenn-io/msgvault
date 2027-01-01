@@ -829,6 +829,12 @@ type CardDAVConflictResponse struct {
 	AllowedResolutions []carddav.ResolutionChoice         `json:"allowed_resolutions" enum:"keep_local,keep_remote"`
 	UpdatedAt          time.Time                          `json:"updated_at"`
 }
+type CardDAVConflictFieldDiffResponse struct {
+	Property string   `json:"property"`
+	Local    []string `json:"local"`
+	Remote   []string `json:"remote"`
+}
+
 type CardDAVConflictDetailResponse struct {
 	ID                 int64                              `json:"id" minimum:"1"`
 	AddressBook        CardDAVAddressBookIdentityResponse `json:"address_book"`
@@ -838,6 +844,7 @@ type CardDAVConflictDetailResponse struct {
 	Base               CardDAVContactSummaryResponse      `json:"base"`
 	Local              CardDAVContactSummaryResponse      `json:"local"`
 	Remote             CardDAVContactSummaryResponse      `json:"remote"`
+	Differences        []CardDAVConflictFieldDiffResponse `json:"differences,omitempty"`
 	AllowedResolutions []carddav.ResolutionChoice         `json:"allowed_resolutions" enum:"keep_local,keep_remote"`
 	CreatedAt          time.Time                          `json:"created_at"`
 	UpdatedAt          time.Time                          `json:"updated_at"`
@@ -1792,11 +1799,17 @@ func contactSummaryResponse(summary carddav.ContactSummary) CardDAVContactSummar
 	}
 }
 func conflictDetailResponse(c carddav.ConflictDetail) CardDAVConflictDetailResponse {
+	diffs := make([]CardDAVConflictFieldDiffResponse, 0, len(c.Differences))
+	for _, d := range c.Differences {
+		diffs = append(diffs, CardDAVConflictFieldDiffResponse{
+			Property: d.Property, Local: d.Local, Remote: d.Remote,
+		})
+	}
 	return CardDAVConflictDetailResponse{
 		ID: c.ID, AddressBook: addressBookIdentityResponse(c.AddressBook), ReviewRevision: c.ReviewRevision, Status: c.Status,
 		Resolution: c.Resolution, Base: contactSummaryResponse(c.Base),
 		Local: contactSummaryResponse(c.Local), Remote: contactSummaryResponse(c.Remote),
-		AllowedResolutions: c.AllowedResolutions, CreatedAt: c.CreatedAt,
+		Differences: diffs, AllowedResolutions: c.AllowedResolutions, CreatedAt: c.CreatedAt,
 		UpdatedAt: c.UpdatedAt, ResolvedAt: c.ResolvedAt,
 	}
 }

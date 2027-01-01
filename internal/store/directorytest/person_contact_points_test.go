@@ -133,3 +133,92 @@ func TestPublishLegacyEscapedPhone(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, `1800556\,\,123`, projection.Value)
 }
+
+func TestAddPersonContactPointRejectsMismatchedURI(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	st := storetest.New(t).Store
+	person := storetest.MustPromotedPerson(ctx, t, st, "uri-check@example.test", "Alex")
+
+	for _, tc := range []struct {
+		name string
+		in   store.PersonContactPointInput
+		ok   bool
+	}{
+		{
+			name: "mismatched phone tel URI rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550999",
+				URI: new("tel:+12025550111"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "matching phone tel URI with extension accepted",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+1 (202) 555-0111",
+				URI: new("tel:+12025550111;ext=5"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+			ok: true,
+		},
+		{
+			name: "mismatched URL URI rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressURL, OriginalValue: "https://new.example.test",
+				URI: new("https://old.example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "mismatched IMPP URI rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressIMPP, OriginalValue: "xmpp:new@example.test",
+				URI: new("xmpp:old@example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "matching URL URI accepted",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressURL, OriginalValue: "https://new.example.test",
+				URI: new("HTTPS://new.example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+			ok: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := st.AddPersonContactPointContext(ctx, person.ID, tc.in)
+			if tc.ok {
+				require.NoError(err)
+			} else {
+				require.ErrorIs(err, store.ErrContactPointURIMismatch)
+			}
+		})
+	}
+}
+
+func TestContactPointExportIgnoresPreExistingMismatchedURI(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	phone := store.PersonContactPoint{
+		AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550999",
+		URI: new("tel:+12025550111"),
+	}
+	assert.Equal("+12025550999", phone.VCardValue())
+	phoneProj, ok := phone.VCardProjection()
+	require.True(ok)
+	assert.Equal("TEL", phoneProj.Property)
+	assert.Equal("+12025550999", phoneProj.Value)
+	assert.Nil(phoneProj.ValueType, "ignored stale tel: URI must not emit VALUE=uri")
+
+	webLink := store.PersonContactPoint{
+		AddressKind: store.ContactAddressURL, OriginalValue: "https://new.example.test",
+		URI: new("https://old.example.test"),
+	}
+	assert.Equal("https://new.example.test", webLink.VCardValue())
+
+	impp := store.PersonContactPoint{
+		AddressKind: store.ContactAddressIMPP, OriginalValue: "xmpp:new@example.test",
+		URI: new("xmpp:old@example.test"),
+	}
+	assert.Equal("xmpp:new@example.test", impp.VCardValue())
+}

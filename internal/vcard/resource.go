@@ -814,6 +814,29 @@ func IsReservedProperty(name string) bool {
 	return isRuntimeProperty(name)
 }
 
+// IsManagedVCardProperty reports standard vCard properties that msgvault
+// already projects from dedicated profile, employment, or relationship fields
+// (or that CardDAV servers own). Custom attribute definitions must not bind
+// these properties because doing so can emit duplicate names or malformed
+// typed lines such as BDAY.
+func IsManagedVCardProperty(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "FN", "N", "NICKNAME",
+		"EMAIL", "TEL", "IMPP", "URL", "SOCIALPROFILE",
+		"CALURI", "CONTACT-URI", "ORG-DIRECTORY", "LANG",
+		"ADR", "BIRTHPLACE", "DEATHPLACE",
+		"BDAY", "ANNIVERSARY", "DEATHDATE",
+		"PHOTO", "LOGO", "SOUND", "KEY",
+		"CATEGORIES",
+		"ORG", "TITLE", "ROLE",
+		"RELATED",
+		"LAST-MODIFIED":
+		return true
+	default:
+		return false
+	}
+}
+
 func isRuntimeProperty(name string) bool {
 	switch strings.ToUpper(strings.TrimSpace(name)) {
 	case "VERSION", "UID", "PRODID", "REV", "CREATED", "SOURCE":

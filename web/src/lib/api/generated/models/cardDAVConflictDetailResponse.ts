@@ -5,6 +5,7 @@ import type { CardDAVAddressBookIdentityResponse } from "./cardDAVAddressBookIde
 import type { CardDAVConflictDetailResponseAllowedResolutionsItem } from "./cardDAVConflictDetailResponseAllowedResolutionsItem";
 import type { CardDAVConflictDetailResponseResolution } from "./cardDAVConflictDetailResponseResolution";
 import type { CardDAVConflictDetailResponseStatus } from "./cardDAVConflictDetailResponseStatus";
+import type { CardDAVConflictFieldDiffResponse } from "./cardDAVConflictFieldDiffResponse";
 import type { CardDAVContactSummaryResponse } from "./cardDAVContactSummaryResponse";
 
 export interface CardDAVConflictDetailResponse {
@@ -12,6 +13,7 @@ export interface CardDAVConflictDetailResponse {
   allowed_resolutions: CardDAVConflictDetailResponseAllowedResolutionsItem[];
   base: CardDAVContactSummaryResponse;
   created_at: string;
+  differences?: CardDAVConflictFieldDiffResponse[];
   /** @minimum 1 */
   id: number;
   local: CardDAVContactSummaryResponse;

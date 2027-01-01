@@ -123,6 +123,7 @@ func mergeProjectedProperties(
 		return vcard.ResourceEnvelope{}, err
 	}
 	stale := staleMappedOccurrences(envelope, bindings, retainedOwners)
+	stale = append(stale, staleUnclaimedStructuredNames(envelope, bindings, stale)...)
 	bindings = dropRedundantAppends(envelope.PropertyTree, bindings, stale)
 	edits, err := projectedEdits(envelope, bindings)
 	if err != nil {
@@ -174,7 +175,114 @@ func bindProjectedProperties(
 			claimed[identity.Key()] = struct{}{}
 		}
 	}
+	mapped := make(map[string]struct{}, len(envelope.NativeMappings))
+	for _, mapping := range envelope.NativeMappings {
+		mapped[mapping.Identity.Key()] = struct{}{}
+	}
+	for index := range bindings {
+		if !bindings[index].appended() {
+			continue
+		}
+		if !replacesUnclaimedResidueProperty(bindings[index].property.Property.Name) {
+			continue
+		}
+		identity := firstUnmappedOccurrence(envelope.PropertyTree, bindings[index].property.Property.Name, claimed, mapped)
+		if !identity.IsZero() {
+			bindings[index].identity = identity
+			claimed[identity.Key()] = struct{}{}
+		}
+	}
 	return bindings, nil
+}
+
+// replacesUnclaimedResidueProperty reports properties where publishing a local
+// value replaces an unmapped line already on the card instead of adding a
+// second line beside it (RFC 6350 singletons such as BDAY, primary employment
+// lines ORG/TITLE/ROLE, and NOTE).
+func replacesUnclaimedResidueProperty(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "ORG", "TITLE", "ROLE", "BDAY", "ANNIVERSARY", "DEATHDATE", "NOTE":
+		return true
+	default:
+		return false
+	}
+}
+
+func firstUnmappedOccurrence(
+	tree []vcard.PropertyOccurrence, propertyName string, claimed, mapped map[string]struct{},
+) vcard.PropertyIdentity {
+	for _, occurrence := range tree {
+		if !strings.EqualFold(occurrence.Property.Name, propertyName) {
+			continue
+		}
+		key := occurrence.Identity.Key()
+		if _, taken := claimed[key]; taken {
+			continue
+		}
+		if _, owned := mapped[key]; owned {
+			continue
+		}
+		return occurrence.Identity
+	}
+	return vcard.PropertyIdentity{}
+}
+
+// staleUnclaimedStructuredNames retires an unmapped structured N occurrence
+// when the card's FN is being renamed to a different name and no structured
+// name is projected locally, so the card does not keep the old name in N.
+func staleUnclaimedStructuredNames(
+	envelope vcard.ResourceEnvelope, bindings []projectedBinding, existingStale []vcard.PropertyIdentity,
+) []vcard.PropertyIdentity {
+	for _, binding := range bindings {
+		if strings.EqualFold(binding.property.Property.Name, "N") &&
+			len(binding.property.Property.ParametersNamed("PHONETIC")) == 0 {
+			return nil
+		}
+	}
+	newFN := ""
+	for _, binding := range bindings {
+		if !strings.EqualFold(binding.property.Property.Name, "FN") {
+			continue
+		}
+		if decoded, err := vcard.UnescapeText(binding.property.Property.RawValue); err == nil && strings.TrimSpace(decoded) != "" {
+			newFN = strings.TrimSpace(decoded)
+			break
+		}
+	}
+	if newFN == "" {
+		return nil
+	}
+	oldFN := ""
+	for _, occurrence := range envelope.PropertyTree {
+		if !strings.EqualFold(occurrence.Property.Name, "FN") || occurrence.GeneratedFullName {
+			continue
+		}
+		if decoded, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property); err == nil && strings.TrimSpace(decoded) != "" {
+			oldFN = strings.TrimSpace(decoded)
+			break
+		}
+	}
+	if oldFN == "" || strings.EqualFold(oldFN, newFN) {
+		return nil
+	}
+	taken := claimedKeys(bindings)
+	for _, identity := range existingStale {
+		taken[identity.Key()] = struct{}{}
+	}
+	var retired []vcard.PropertyIdentity
+	for _, occurrence := range envelope.PropertyTree {
+		if !strings.EqualFold(occurrence.Property.Name, "N") ||
+			len(occurrence.Property.ParametersNamed("PHONETIC")) > 0 {
+			continue
+		}
+		if _, used := taken[occurrence.Identity.Key()]; used {
+			continue
+		}
+		if !vcard.StructuredNameMatchesFullName(envelope.RenderMetadata.StoredVersion, occurrence.Property, newFN) {
+			retired = append(retired, occurrence.Identity)
+		}
+	}
+	return retired
 }
 
 // heldOccurrences lists the occurrence keys that mappings outside this

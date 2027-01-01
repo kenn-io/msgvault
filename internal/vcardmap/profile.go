@@ -841,7 +841,8 @@ func portableAttributeProperty(
 ) (vcard.Property, bool, error) {
 	if value.Type == store.AttributeValueJSON ||
 		value.Type == store.AttributeValueRecordReference ||
-		vcard.IsReservedProperty(name) {
+		vcard.IsReservedProperty(name) ||
+		vcard.IsManagedVCardProperty(name) {
 		return vcard.Property{}, false, nil
 	}
 	canonical, err := value.CanonicalString()

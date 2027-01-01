@@ -66,7 +66,7 @@ func (input CardDAVCanonicalMutation) confirmsWrite(current *carddavrecord.Publi
 		return false
 	}
 	prepared, err := vcard.UnmarshalResourceMetadata(current.OutgoingEnvelopeMetadata)
-	return err == nil && prepared.MatchesCardDAVChatRewrite(remote.RemoteBody, current.OutgoingSemanticHash)
+	return err == nil && prepared.MatchesCardDAVWriteConfirmation(remote.RemoteBody, current.OutgoingSemanticHash)
 }
 
 func (s *Store) PrepareCardDAVPublicationContext(
@@ -594,7 +594,14 @@ func (s *Store) FenceCardDAVCreateCollisionContext(
 			resource.MappingStatus != carddavrecord.MappingMapped {
 			return carddavrecord.ErrPublicationMismatch
 		}
-		if err := s.putCardDAVEnvelopeTx(ctx, tx, current.AddressBookID, current.PersonID, remote); err != nil {
+		if len(current.OutgoingEnvelopeMetadata) > 0 && len(current.OutgoingBody) > 0 {
+			if err := s.putCardDAVCollisionEnvelopeTx(
+				ctx, tx, current.AddressBookID, current.PersonID, remote,
+				current.OutgoingBody, current.OutgoingEnvelopeMetadata,
+			); err != nil {
+				return err
+			}
+		} else if err := s.putCardDAVEnvelopeTx(ctx, tx, current.AddressBookID, current.PersonID, remote); err != nil {
 			return err
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE carddav_publications SET
@@ -955,4 +962,32 @@ func copyCardDAVPublishOptOutsTx(ctx context.Context, tx *loggedTx, fromID, toID
 		SELECT address_book_id, ? FROM carddav_publication_optouts
 		WHERE person_id = ? ON CONFLICT DO NOTHING`, toID, fromID)
 	return err
+}
+
+// putCardDAVCollisionEnvelopeTx preserves ownership for every outgoing property
+// that still appears on the server's card after a create collision, so a later
+// keep_local or sync replaces those lines in place instead of doubling them.
+func (s *Store) putCardDAVCollisionEnvelopeTx(
+	ctx context.Context, tx *loggedTx, bookID, personID int64,
+	remote carddavrecord.RemoteResource, outgoingBody, metadata []byte,
+) error {
+	uid, err := vcardCanonicalUIDTx(ctx, tx, personID)
+	if err != nil {
+		return err
+	}
+	sourceRef := fmt.Sprintf("carddav:%d", bookID)
+	prepared, err := validateCardDAVPublicationMetadata(outgoingBody, metadata, sourceRef, remote.Href, uid)
+	if err != nil {
+		return s.putCardDAVEnvelopeTx(ctx, tx, bookID, personID, remote)
+	}
+	canonical, err := vcard.ParseResourceEnvelope(remote.RemoteBody)
+	if err != nil {
+		return err
+	}
+	canonical.SourceRef, canonical.SourceResourceUID, canonical.Href, canonical.CanonicalPersonUID = sourceRef, remote.Href, remote.Href, uid
+	rebound, err := vcard.RebindResourceOwnership(prepared, canonical, false)
+	if err != nil {
+		return s.putCardDAVEnvelopeTx(ctx, tx, bookID, personID, remote)
+	}
+	return s.putCardDAVPreparedEnvelopeTx(ctx, tx, bookID, personID, remote.Href, rebound)
 }

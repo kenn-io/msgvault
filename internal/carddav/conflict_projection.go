@@ -1,6 +1,7 @@
 package carddav
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -11,8 +12,9 @@ import (
 )
 
 const (
-	maxPublicCardDAVValueBytes = 256
-	maxPublicContactValues     = 8
+	maxPublicCardDAVValueBytes  = 256
+	maxPublicContactValues      = 8
+	maxPublicConflictFieldDiffs = 16
 )
 
 type ConflictSideState string
@@ -46,6 +48,12 @@ type ConflictListItem struct {
 	UpdatedAt          time.Time
 }
 
+type ConflictFieldDiff struct {
+	Property string   `json:"property"`
+	Local    []string `json:"local"`
+	Remote   []string `json:"remote"`
+}
+
 type ConflictDetail struct {
 	ID                 int64
 	AddressBook        AddressBookIdentity
@@ -55,6 +63,7 @@ type ConflictDetail struct {
 	Base               ContactSummary
 	Local              ContactSummary
 	Remote             ContactSummary
+	Differences        []ConflictFieldDiff
 	AllowedResolutions []ResolutionChoice
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
@@ -173,4 +182,103 @@ func normalizePublicCardDAVText(value string) string {
 func capPublicCardDAVText(value string) (string, bool) {
 	prefix := textcut.PrefixBytes(value, maxPublicCardDAVValueBytes)
 	return prefix, len(prefix) < len(value)
+}
+
+// projectConflictDifferences lists non-server-owned vCard properties whose
+// semantic representations differ between local and remote bodies, so callers
+// can see differences beyond FN/EMAIL/TEL (such as N, ORG, BDAY, NOTE, or
+// formatting/parameter differences).
+func projectConflictDifferences(localBody []byte, localTombstone bool, remoteBody []byte, remoteTombstone bool) []ConflictFieldDiff {
+	if localTombstone || remoteTombstone || len(localBody) == 0 || len(remoteBody) == 0 {
+		return nil
+	}
+	localProps := semanticPropertiesByName(localBody)
+	remoteProps := semanticPropertiesByName(remoteBody)
+	if localProps == nil || remoteProps == nil {
+		return nil
+	}
+	names := make([]string, 0, len(localProps)+len(remoteProps))
+	seen := make(map[string]struct{}, len(localProps)+len(remoteProps))
+	for name := range localProps {
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	for name := range remoteProps {
+		if _, ok := seen[name]; !ok {
+			seen[name] = struct{}{}
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	diffs := make([]ConflictFieldDiff, 0)
+	for _, name := range names {
+		left := localProps[name]
+		right := remoteProps[name]
+		if slices.EqualFunc(left.semantic, right.semantic, func(a, b vcard.SemanticProperty) bool {
+			return vcard.CompareSemanticProperties(a, b) == 0
+		}) {
+			continue
+		}
+		if len(diffs) == maxPublicConflictFieldDiffs {
+			break
+		}
+		diffs = append(diffs, ConflictFieldDiff{
+			Property: name,
+			Local:    boundedDisplayValues(left.display),
+			Remote:   boundedDisplayValues(right.display),
+		})
+	}
+	return diffs
+}
+
+type propertyDiffBucket struct {
+	semantic []vcard.SemanticProperty
+	display  []string
+}
+
+func semanticPropertiesByName(body []byte) map[string]propertyDiffBucket {
+	envelope, err := vcard.ParseResourceEnvelope(body)
+	if err != nil {
+		return nil
+	}
+	buckets := make(map[string]propertyDiffBucket)
+	for _, occurrence := range envelope.PropertyTree {
+		name := strings.ToUpper(occurrence.Property.Name)
+		if name == "VERSION" || vcard.IsCardDAVServerOwned(name) {
+			continue
+		}
+		sem := vcard.NormalizeSemanticProperty(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		bucket := buckets[name]
+		bucket.semantic = append(bucket.semantic, sem)
+		display, _ := capPublicCardDAVText(normalizePublicCardDAVText(formatConflictPropertyValue(sem)))
+		bucket.display = append(bucket.display, display)
+		buckets[name] = bucket
+	}
+	for name, bucket := range buckets {
+		slices.SortFunc(bucket.semantic, vcard.CompareSemanticProperties)
+		slices.Sort(bucket.display)
+		buckets[name] = bucket
+	}
+	return buckets
+}
+
+func formatConflictPropertyValue(prop vcard.SemanticProperty) string {
+	if len(prop.Parameters) == 0 {
+		return prop.RawValue
+	}
+	params := make([]string, 0, len(prop.Parameters))
+	for _, p := range prop.Parameters {
+		params = append(params, p.Name+"="+strings.Join(p.Values, ","))
+	}
+	return "[" + strings.Join(params, ";") + "] " + prop.RawValue
+}
+
+func boundedDisplayValues(values []string) []string {
+	if len(values) == 0 {
+		return []string{}
+	}
+	if len(values) > maxPublicContactValues {
+		return append([]string(nil), values[:maxPublicContactValues]...)
+	}
+	return append([]string(nil), values...)
 }
