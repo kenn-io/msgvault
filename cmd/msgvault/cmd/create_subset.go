@@ -89,12 +89,15 @@ The database can be used directly:
 				"--include-vcard-resources requires --include-profiles"))
 		}
 
-		srcDBPath := cfg.DatabaseDSN()
 		// store.CopySubset uses ATTACH DATABASE + SQLite-only file-stat
 		// semantics; refuse early on a PG DSN to mirror the equivalent
 		// guard in backupDatabase (cmd/msgvault/cmd/deduplicate.go).
-		if store.IsPostgresURL(srcDBPath) {
+		if store.IsPostgresURL(cfg.DatabaseDSN()) {
 			return errors.New("create-subset is SQLite-only (uses ATTACH DATABASE); not supported with PostgreSQL stores")
+		}
+		srcDBPath, err := cfg.DatabasePath()
+		if err != nil {
+			return err
 		}
 		if _, err := os.Stat(srcDBPath); os.IsNotExist(err) {
 			return fmt.Errorf(
