@@ -306,7 +306,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		return nil, fmt.Errorf("fbmessenger: seed self participant: %w", err)
 	}
 	meLocal := StripDomain(opts.Me)
-	archivedOwnerNames, err := loadArchivedOwnerDisplayNames(ctx, st, source.ID)
+	archivedOwnerNames, err := loadArchivedOwnerDisplayNames(ctx, st, source.ID, opts.Me)
 	if err != nil {
 		syncErr = err
 		return nil, fmt.Errorf("fbmessenger: load archived owner names: %w", err)
@@ -606,14 +606,17 @@ func findLegacyMessengerSource(ctx context.Context, st *store.Store, sourceIdent
 	return existingLegacy, legacyEmail, ownerName, nil
 }
 
-func loadArchivedOwnerDisplayNames(ctx context.Context, st *store.Store, sourceID int64) (map[string]bool, error) {
+func loadArchivedOwnerDisplayNames(ctx context.Context, st *store.Store, sourceID int64, meEmail string) (map[string]bool, error) {
 	rows, err := st.DB().QueryContext(ctx, st.Rebind(`
 		SELECT mr.display_name
 		FROM messages m
 		JOIN message_recipients mr ON mr.message_id = m.id
-		WHERE m.source_id = ? AND m.is_from_me = TRUE
-		  AND mr.recipient_type = 'from' AND mr.display_name <> ''
-	`), sourceID)
+		WHERE m.source_id = ? AND mr.display_name <> ''
+		  AND (
+		      (m.is_from_me = TRUE AND mr.recipient_type = 'from')
+		      OR (mr.recipient_type = 'to' AND LOWER(mr.email_address) = ?)
+		  )
+	`), sourceID, meEmail)
 	if err != nil {
 		return nil, err
 	}
@@ -630,13 +633,13 @@ func loadArchivedOwnerDisplayNames(ctx context.Context, st *store.Store, sourceI
 }
 
 // resolveThreadMeNames identifies which display names in thread belong to the
-// importing user. Exact Address(name) matches always win; when none exists and
-// --me is an unhashed legacy slug (for example alex@facebook.messenger for an
-// existing "Alex 王" owner), a single unambiguous mixed-script participant
-// matching legacyAddress(name) preserves existing source ownership — except in
-// message requests / filtered threads, where legacy fallback requires that
-// display name to have already been archived as this source's owner so a
-// stranger in a request can never bypass request isolation.
+// importing user. Exact Address(name) matches always win. For an unhashed
+// legacy --me on an existing archive, only mixed-script names already observed
+// as this source's owner match — so adding another contact with the same
+// legacy slug keeps the owner outgoing while preventing unrelated mixed-script
+// contacts from being misclassified as the owner. On a brand-new archive with
+// no prior owner evidence, a single unambiguous mixed-script participant in a
+// non-request thread is allowed.
 func resolveThreadMeNames(td ThreadDir, thread *Thread, meLocal string, archivedOwnerNames map[string]bool) map[string]bool {
 	exact := make(map[string]bool)
 	legacyCandidates := make(map[string]bool)
@@ -664,19 +667,19 @@ func resolveThreadMeNames(td ThreadDir, thread *Thread, meLocal string, archived
 	if len(exact) > 0 {
 		return exact
 	}
-	if len(legacyCandidates) == 1 {
+	if len(archivedOwnerNames) > 0 {
+		matched := make(map[string]bool)
 		for name := range legacyCandidates {
-			if isRequestSection(td.Section) && !archivedOwnerNames[name] {
-				return nil
-			}
-			// If this source already has an archived exact-ASCII owner name,
-			// do not treat a mixed-script contact as the owner.
-			for archived := range archivedOwnerNames {
-				if StripDomain(Address(archived).Email) == meLocal && archived != name {
-					return nil
-				}
+			if archivedOwnerNames[name] {
+				matched[name] = true
 			}
 		}
+		if len(matched) > 0 {
+			return matched
+		}
+		return nil
+	}
+	if !isRequestSection(td.Section) && len(legacyCandidates) == 1 {
 		return legacyCandidates
 	}
 	return nil

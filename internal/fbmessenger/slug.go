@@ -96,8 +96,7 @@ func legacyAddress(name string) mime.Address {
 }
 
 // legacyMixedScriptEmail returns the unhashed "<base>@facebook.messenger"
-// email if email has the form "<base>.<8-hex>@facebook.messenger" with a
-// non-empty base other than "user".
+// email if email has the form "<base>.<8-hex>@facebook.messenger".
 func legacyMixedScriptEmail(email string) (string, bool) {
 	local, ok := strings.CutSuffix(strings.ToLower(email), "@"+Domain)
 	if !ok {
@@ -108,7 +107,7 @@ func legacyMixedScriptEmail(email string) (string, bool) {
 		return "", false
 	}
 	base, suffix := local[:dot], local[dot+1:]
-	if base == "user" || len(suffix) != 8 {
+	if len(suffix) != 8 {
 		return "", false
 	}
 	for i := range len(suffix) {

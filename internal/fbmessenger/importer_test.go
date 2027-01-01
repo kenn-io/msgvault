@@ -2140,4 +2140,70 @@ func TestImportDYI_OwnerMigrationIdentityAndUppercaseMe(t *testing.T) {
 			WHERE m.snippet = 'From Li'`).Scan(&liSenderEmail))
 		assert.Equal("alex@facebook.messenger", liSenderEmail, "archived Alex Li message must not be collapsed into Alex Wang")
 	})
+
+	t.Run("adding a second mixed-script participant keeps archived owner outgoing and avoids misclassifying other contacts", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		// Step 1: Legacy archive owned by Alex 王 under alex@facebook.messenger.
+		root1 := t.TempDir()
+		chat1 := filepath.Join(root1, "your_activity_across_facebook", "messages", "inbox", "group_1")
+		require.NoError(os.MkdirAll(chat1, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chat1, "message_1.json"), []byte(`{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Owner message","type":"Generic"}
+		],"title":"Group"}`), 0600))
+		_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "alex@facebook.messenger", RootDir: root1, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+
+		// Step 2: Replay with Alex 李 added to the group and also in a separate thread without Alex 王.
+		root2 := t.TempDir()
+		chat2a := filepath.Join(root2, "your_activity_across_facebook", "messages", "inbox", "group_1")
+		chat2b := filepath.Join(root2, "your_activity_across_facebook", "messages", "inbox", "other_2")
+		require.NoError(os.MkdirAll(chat2a, 0755))
+		require.NoError(os.MkdirAll(chat2b, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chat2a, "message_1.json"), []byte(`{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Alex \u00e6\u009d\u008e"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Owner message","type":"Generic"},
+			{"sender_name":"Alex \u00e6\u009d\u008e","timestamp_ms":1600000060000,"content":"Li in group","type":"Generic"}
+		],"title":"Group"}`), 0600))
+		require.NoError(os.WriteFile(filepath.Join(chat2b, "message_1.json"), []byte(`{"participants":[{"name":"Alex \u00e6\u009d\u008e"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e6\u009d\u008e","timestamp_ms":1600000120000,"content":"Li elsewhere","type":"Generic"}
+		],"title":"Other"}`), 0600))
+
+		_, err = ImportDYI(t.Context(), st, ImportOptions{Me: "alex@facebook.messenger", RootDir: root2, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+
+		var ownerFromMe, liGroupFromMe, liOtherFromMe bool
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Owner message'`).Scan(&ownerFromMe))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Li in group'`).Scan(&liGroupFromMe))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Li elsewhere'`).Scan(&liOtherFromMe))
+		assert.True(ownerFromMe, "archived owner must remain outgoing when another mixed-script contact joins")
+		assert.False(liGroupFromMe)
+		assert.False(liOtherFromMe, "different mixed-script contact must not be classified as owner")
+
+		// Step 3: Switching --me to Alex 王's hashed address migrates cleanly without duplicating.
+		_, err = ImportDYI(t.Context(), st, ImportOptions{Me: Address("Alex 王").Email, RootDir: root2, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+		assert.Equal(3, countMessages(t, st, ""))
+	})
+
+	t.Run("mixed-script owner with base slug 'user' migrates cleanly", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "user_wang_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(`{"participants":[{"name":"User \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"User \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"From User Wang","type":"Generic"}
+		],"title":"Bob"}`), 0600))
+
+		_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+		_, err = ImportDYI(t.Context(), st, ImportOptions{Me: Address("User 王").Email, RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+
+		var srcCount int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&srcCount))
+		assert.Equal(1, srcCount)
+		assert.Equal(1, countMessages(t, st, ""))
+	})
 }
