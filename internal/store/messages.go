@@ -766,6 +766,14 @@ func (s *Store) StoredMessageContentMatchesContext(
 	return s.messageContentMatches(ctx, messageID, bodyText, nil, false)
 }
 
+// TolerantStoredMessageContentMatchesContext is StoredMessageContentMatchesContext
+// accepting omitted empty message_bodies rows from earlier imports.
+func (s *Store) TolerantStoredMessageContentMatchesContext(
+	ctx context.Context, messageID int64, bodyText sql.NullString,
+) (bool, error) {
+	return s.messageContentMatches(ctx, messageID, bodyText, nil, true)
+}
+
 // TolerantMessageContentMatchesContext accepts omitted empty bodies and rebuilt search documents.
 func (s *Store) TolerantMessageContentMatchesContext(
 	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc,

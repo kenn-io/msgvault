@@ -218,10 +218,25 @@ reject `--after` and `--before`.
 
 ### Format limits
 
-| Format                                         | Imported today                                                                                                                                            | Not included                                    |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| Android `msgstore.db` or `msgstore.db.crypt15` | Chats, messages, participants, reactions, attachment metadata, and available media from `--media-dir`                                                     | crypt12, crypt14, password, and passkey backups |
-| Apple `ChatStorage.sqlite`                     | Text and URL messages from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Media downloads and reactions                   |
+| Format | Imported today | Not included |
+| --- | --- | --- |
+| Android `msgstore.db` or `msgstore.db.crypt15` | Chats, messages, media captions, voice message transcripts, business templates and interactive button text, contact cards, shared locations, participants, reactions, reply links, stars, attachment metadata (including when files are missing), and available media from `--media-dir` | crypt12, crypt14, password, and passkey backups; skipped row types listed below |
+| Apple `ChatStorage.sqlite` | Text, URL, and captioned image, video, document, and GIF messages (recording missing-file attachment metadata) from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Uncaptioned media messages, voice notes, stickers, media file downloads, system notices, calls, and reactions |
+
+**Skipped Android message types.** Android imports skip non-message and
+unsupported row types and count them as skipped: system notices (type 7),
+missed calls and calls (types 10 and 90), statuses/stories (type 11), deleted
+messages (types 15 and 64), disappearing-message timer changes (types 36 and
+56), polls (type 66), albums (type 99), advanced chat privacy notices (type
+112), and hidden protocol rows (types 87 and 116). Any remaining imported
+message without text or attachment metadata is reported as an empty message in
+the summary.
+
+**Skipped Apple message types.** Apple `ChatStorage.sqlite` imports archive
+text (type 0), URLs (type 7), and captioned images, videos, documents, and GIFs
+(types 1, 2, 8, and 11). Uncaptioned media messages, voice notes (type 3), and
+stickers (type 15) are skipped and reported separately in the summary, along
+with system notices, calls, deleted rows, contact cards, and locations.
 
 When you use `--contacts` for name matching, vCard phone numbers must include a
 country code. msgvault does not guess a country for local numbers.

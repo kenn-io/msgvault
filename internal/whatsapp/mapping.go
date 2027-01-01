@@ -38,9 +38,54 @@ func mapConversation(chat waChat) (sourceConvID, convType, title string) {
 	return sourceConvID, convType, title
 }
 
+// composeAndroidMessageText builds the searchable plain-text body for an
+// Android WhatsApp message from text_data, media captions, voice transcripts,
+// business templates, interactive UI elements, contact cards, and locations.
+func composeAndroidMessageText(
+	waMsg waMessage,
+	media waMedia,
+	hasMedia bool,
+	templateText, uiText, vcardText, locationText string,
+) sql.NullString {
+	var parts []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || slices.Contains(parts, s) {
+			return
+		}
+		parts = append(parts, s)
+	}
+	hasTextData := waMsg.TextData.Valid && strings.TrimSpace(waMsg.TextData.String) != ""
+	if hasTextData {
+		add(waMsg.TextData.String)
+	}
+	if hasMedia {
+		if media.MediaCaption.Valid {
+			add(media.MediaCaption.String)
+		}
+		if media.RawTranscriptionText.Valid {
+			add(media.RawTranscriptionText.String)
+		}
+	}
+	// Always include contact card and location details even when a live
+	// location carries a text_data caption; deduplication keeps text clean.
+	add(vcardText)
+	add(locationText)
+	// Preserve message.text_data on type 62 (and any message with text_data),
+	// falling back to business template and UI element text when text_data is empty.
+	if !hasTextData {
+		add(templateText)
+		add(uiText)
+	}
+	if len(parts) == 0 {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: strings.Join(parts, "\n\n"), Valid: true}
+}
+
 // mapMessage maps a WhatsApp message to a msgvault Message struct.
 // The conversationID and sourceID must be resolved before calling.
-func mapMessage(msg waMessage, caption sql.NullString, conversationID, sourceID int64, senderID sql.NullInt64) store.Message {
+func mapMessage(msg waMessage, bodyText sql.NullString, conversationID, sourceID int64, senderID sql.NullInt64) store.Message {
 	sentAt := sql.NullTime{}
 	if msg.Timestamp > 0 {
 		// WhatsApp timestamps are in milliseconds since epoch.
@@ -54,8 +99,9 @@ func mapMessage(msg waMessage, caption sql.NullString, conversationID, sourceID 
 		}
 	}
 
-	text := cmp.Or(msg.TextData.String, caption.String)
-	snippet := sql.NullString{String: textcut.PrefixRunes(text, 100), Valid: text != ""}
+	snippetText := cmp.Or(msg.TextData.String, bodyText.String)
+	snippet := sql.NullString{String: textcut.PrefixRunes(snippetText, 100), Valid: snippetText != ""}
+	sizeText := cmp.Or(bodyText.String, msg.TextData.String)
 
 	return store.Message{
 		ConversationID:          conversationID,
@@ -66,6 +112,7 @@ func mapMessage(msg waMessage, caption sql.NullString, conversationID, sourceID 
 		SenderID:                senderID,
 		IsFromMe:                msg.FromMe == 1,
 		Snippet:                 snippet,
+		SizeEstimate:            int64(len(sizeText)),
 		PreserveAttachmentStats: true,
 		ArchivedAt:              time.Now(),
 	}
@@ -94,13 +141,19 @@ func mapMediaType(waMessageType int) string {
 
 // skippedTypes are the message types that the import does not archive.
 var skippedTypes = []int{
-	7,  // system message
-	10, // missed call
-	11, // status/story
-	15, // deleted message
-	64, // deleted message
-	66, // poll
-	99, // album
+	7,   // system message
+	10,  // missed call
+	11,  // status/story
+	15,  // deleted message
+	36,  // disappearing-message timer change
+	56,  // disappearing-message timer change
+	64,  // deleted message
+	66,  // poll
+	87,  // hidden/empty protocol row
+	90,  // call
+	99,  // album
+	112, // advanced chat privacy notice
+	116, // hidden/empty protocol row
 }
 
 // isSkippedType returns true if the message type should be skipped during import.
