@@ -266,7 +266,7 @@ func TestDeliveryPolicyApprovedChatsMigrationBackfill(t *testing.T) {
 	require.NoError(f.Store.InitSchemaContext(ctx))
 
 	_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!known-pre:example.test", func(context.Context) error { return nil })
-	assert.NoError(err, "pre-approval chat must be backfilled")
+	require.NoError(err, "pre-approval chat must be backfilled")
 
 	_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!later-post:example.test", func(context.Context) error { return nil })
 	admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
@@ -349,7 +349,7 @@ func TestChatProfileClaimDoesNotJoinSendApprovedPerson(t *testing.T) {
 
 			// Avery's own chat stays allowed; Sam's chat stays unverified and blocked.
 			_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!avery:example.test", func(context.Context) error { return nil })
-			assert.NoError(err)
+			require.NoError(err)
 
 			_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!sam:example.test", func(context.Context) error { return nil })
 			admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)

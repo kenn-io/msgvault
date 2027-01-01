@@ -130,7 +130,7 @@ func TestBeeperProfileSpoofDoesNotGainSendApproval(t *testing.T) {
 
 			// Avery's own chat stays allowed.
 			_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!avery-dm:example.test", func(context.Context) error { return nil })
-			assert.NoError(err)
+			require.NoError(err)
 
 			// Sam's chat must remain refused even though Sam's chat predated approval.
 			called := false
