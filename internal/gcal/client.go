@@ -372,6 +372,7 @@ func decodeEventsPage(body []byte) (*EventsPage, error) {
 		NextPageToken: wire.NextPageToken,
 		NextSyncToken: wire.NextSyncToken,
 		TimeZone:      wire.TimeZone,
+		AccessRole:    wire.AccessRole,
 	}
 	for _, raw := range wire.Items {
 		ev, err := gcalmodel.DecodeEvent(raw)

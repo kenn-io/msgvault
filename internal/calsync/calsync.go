@@ -304,6 +304,12 @@ func (s *Syncer) syncCalendarFull(
 		if err != nil {
 			return fail(fmt.Errorf("events.list: %w", err))
 		}
+		if page.AccessRole != "" && page.AccessRole != cal.AccessRole {
+			cal.AccessRole = page.AccessRole
+			if err := s.store.UpdateSourceSyncConfig(ctx, src.ID, s.sourceConfigJSON(cal)); err != nil {
+				return fail(fmt.Errorf("write sync config: %w", err))
+			}
+		}
 
 		for i := range page.Items {
 			if s.opts.Limit > 0 && ingested >= s.opts.Limit {
@@ -446,7 +452,7 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 			}
 		}
 	}
-	if exists && isReadOnlyCalendar(cal) && isRedactedPrivate(ev) {
+	if exists && redactsPrivateEvents(cal) && isRedactedPrivate(ev) {
 		if err := mergeRedactedPrivate(old.Raw, &ev); err != nil {
 			return false, false, err
 		}

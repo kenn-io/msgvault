@@ -162,6 +162,82 @@ func TestSyncAllowsOwnerToClearPrivateEventDetails(t *testing.T) {
 	assert.NotContains(body, "Room 1")
 }
 
+func TestSyncRespectsWriterWithoutPrivateAccessAndRoleChanges(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	// 1. writerWithoutPrivateAccess receives redacted private events and must preserve details.
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "shared@example.com", Summary: "Shared", AccessRole: "writerWithoutPrivateAccess"}}
+	ev := timedEvent("e1", "Confidential Review", gcal.Attendee{Email: "bob@example.com", DisplayName: "Bob"})
+	ev.Description = "Private agenda"
+	ev.Raw = []byte(`{"id":"e1","status":"confirmed","summary":"Confidential Review","description":"Private agenda","start":{"dateTime":"2026-04-19T16:00:00Z"},"end":{"dateTime":"2026-04-19T17:00:00Z"},"attendees":[{"email":"bob@example.com","displayName":"Bob"}]}`)
+	m.FullEvents["shared@example.com"] = [][]gcal.Event{{ev}}
+	m.FullSyncToken["shared@example.com"] = "T1"
+
+	s, st := newSyncer(t, m, Options{AllCalendars: true})
+	_, err := s.Full(t.Context())
+	require.NoError(err)
+
+	redacted := gcal.Event{
+		ID: "e1", Status: gcal.StatusConfirmed, Visibility: "private",
+		Start: ev.Start, End: ev.End,
+		Raw: []byte(`{"id":"e1","visibility":"private","status":"confirmed","start":{"dateTime":"2026-04-19T16:00:00Z"},"end":{"dateTime":"2026-04-19T17:00:00Z"}}`),
+	}
+	m.IncEvents["T1"] = [][]gcal.Event{{redacted}}
+	m.IncNextToken["T1"] = "T2"
+	_, err = s.Incremental(t.Context())
+	require.NoError(err)
+
+	srcs, err := st.GetSourcesByTypeAndAccountContext(t.Context(), gcal.SourceType, "alice@example.com")
+	require.NoError(err)
+	require.Len(srcs, 1)
+	msg, ok := getMsg(t, st, srcs[0].ID, "e1")
+	require.True(ok)
+	assert.Equal("Confidential Review", msg.subject.String)
+
+	// 2. Role promoted from writerWithoutPrivateAccess -> writer: clearing private
+	// details on the next incremental sync is now honored.
+	m.Calendars[0].AccessRole = "writer"
+	m.IncEvents["T2"] = [][]gcal.Event{{redacted}}
+	m.IncNextToken["T2"] = "T3"
+	_, err = s.Incremental(t.Context())
+	require.NoError(err)
+
+	msg, ok = getMsg(t, st, srcs[0].ID, "e1")
+	require.True(ok)
+	assert.Empty(msg.subject.String, "writer clearing private details must be applied")
+
+	// Restore details while still writer, then demote to reader and trigger a 410 resync.
+	ev2 := timedEvent("e2", "Board Sync", gcal.Attendee{Email: "carol@example.com", DisplayName: "Carol"})
+	ev2.Description = "Board notes"
+	ev2.Raw = []byte(`{"id":"e2","status":"confirmed","summary":"Board Sync","description":"Board notes","start":{"dateTime":"2026-04-20T16:00:00Z"},"end":{"dateTime":"2026-04-20T17:00:00Z"},"attendees":[{"email":"carol@example.com","displayName":"Carol"}]}`)
+	m.IncEvents["T3"] = [][]gcal.Event{{ev2}}
+	m.IncNextToken["T3"] = "T4"
+	_, err = s.Incremental(t.Context())
+	require.NoError(err)
+
+	m.Calendars[0].AccessRole = "reader"
+	m.GoneTokens["T4"] = true
+	redacted2 := gcal.Event{
+		ID: "e2", Status: gcal.StatusConfirmed, Visibility: "private",
+		Start: ev2.Start, End: ev2.End,
+		Raw: []byte(`{"id":"e2","visibility":"private","status":"confirmed","start":{"dateTime":"2026-04-20T16:00:00Z"},"end":{"dateTime":"2026-04-20T17:00:00Z"}}`),
+	}
+	m.FullEvents["shared@example.com"] = [][]gcal.Event{{redacted2}}
+	m.FullSyncToken["shared@example.com"] = "T5"
+	_, err = s.Incremental(t.Context())
+	require.NoError(err)
+
+	msg2, ok := getMsg(t, st, srcs[0].ID, "e2")
+	require.True(ok)
+	assert.Equal("Board Sync", msg2.subject.String, "demotion to reader before 410 resync must preserve archived private details")
+	body2, err := st.GetMessageBodyText(t.Context(), msg2.id)
+	require.NoError(err)
+	assert.Contains(body2, "Board notes")
+	assert.Contains(body2, "Carol")
+}
+
 func TestSyncStripsHTMLDescriptionAndPreservesLinks(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

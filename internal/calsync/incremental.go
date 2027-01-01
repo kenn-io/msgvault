@@ -171,6 +171,12 @@ func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal
 			}
 			return fail(fmt.Errorf("events.list: %w", err))
 		}
+		if page.AccessRole != "" && page.AccessRole != cal.AccessRole {
+			cal.AccessRole = page.AccessRole
+			if err := s.store.UpdateSourceSyncConfig(ctx, src.ID, s.sourceConfigJSON(cal)); err != nil {
+				return fail(fmt.Errorf("write sync config: %w", err))
+			}
+		}
 
 		for i := range page.Items {
 			ev := page.Items[i]

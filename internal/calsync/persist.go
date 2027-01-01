@@ -239,11 +239,16 @@ func (s *Syncer) flagCancelled(ctx context.Context, sourceID int64, cal gcal.Cal
 	return id, true, nil
 }
 
-// isReadOnlyCalendar reports whether Google redacts private event details on
-// cal for the syncing account. Owners and writers see private details, so empty
-// fields on those roles represent real edits rather than redaction.
-func isReadOnlyCalendar(cal gcal.Calendar) bool {
-	return cal.AccessRole == accessRoleReader || cal.AccessRole == "freeBusyReader"
+// redactsPrivateEvents reports whether Google redacts private event details on
+// cal for the syncing account. Owners and full writers see private details, so
+// empty fields on those roles represent real edits rather than redaction.
+func redactsPrivateEvents(cal gcal.Calendar) bool {
+	switch cal.AccessRole {
+	case accessRoleReader, "freeBusyReader", "writerWithoutPrivateAccess":
+		return true
+	default:
+		return false
+	}
 }
 
 // isRedactedPrivate reports whether Google returned a shared-calendar event
