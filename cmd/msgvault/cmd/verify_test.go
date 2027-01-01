@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -256,7 +257,7 @@ func TestDaemonVerifyAndRepairMessageNetworkFailureExitUnavailable(t *testing.T)
 			cmd.SetContext(remoteCtx)
 			cmd.SetOut(&bytes.Buffer{})
 			cmd.SetErr(&bytes.Buffer{})
-			cmd.SetArgs([]string{"gmail-net-1", "--source-id", fmt.Sprintf("%d", src.ID)})
+			cmd.SetArgs([]string{"gmail-net-1", "--source-id", strconv.FormatInt(src.ID, 10)})
 
 			err := cmd.Execute()
 			require.Error(t, err)
