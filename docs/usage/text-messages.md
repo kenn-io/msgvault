@@ -694,7 +694,7 @@ msgvault import-messenger --me test.user@facebook.messenger --format both ./dyi
 ```
 
 !!! note
-    Facebook DYI exports do not contain stable participant IDs. msgvault synthesizes participant identifiers from names as `<slug>@facebook.messenger`, and treats identical slugs as the same participant. Message requests and filtered messages are the exception: anybody can write one under any name, so their senders stay separate contacts.
+    Facebook DYI exports do not contain stable participant IDs. msgvault synthesizes participant identifiers from names as `<slug>@facebook.messenger`, appending a short hash when non-Latin letters or digits would be dropped by ASCII folding (or using `user.<hash>@facebook.messenger` when a name has no Latin characters) so distinct people stay separate. Message requests and filtered messages also keep per-thread addresses so strangers cannot merge into existing contacts.
 
 ## import-synctech-sms
 

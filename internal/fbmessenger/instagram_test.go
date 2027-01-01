@@ -942,3 +942,40 @@ func TestImportInstagramRequestPromotionConsistencyAndOlderReplay(t *testing.T) 
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages`).Scan(&afterOlderReplay))
 	assert.Equal(promotedSender, afterOlderReplay, "replaying an older request-only export must keep accepted contact promoted")
 }
+
+func TestImportInstagramPreFixInboxArchiveNotDemotedByOlderRequestExport(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	// Step 1: Import an inbox conversation with an owner reply (and clear
+	// conversation metadata to simulate an archive created by origin/main).
+	inboxRoot := t.TempDir()
+	pInbox := filepath.Join(inboxRoot, "your_instagram_activity", "messages", "inbox", "ann_legacy_1", "message_1.json")
+	require.NoError(os.MkdirAll(filepath.Dir(pInbox), 0755))
+	require.NoError(os.WriteFile(pInbox, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+		{"sender_name":"Ann Lee","timestamp_ms":1730500000000,"content":"Initial request","type":"Generic"},
+		{"sender_name":"Nova Example","timestamp_ms":1730500060000,"content":"Inbox reply from owner","type":"Generic"}
+	],"title":"Ann Lee","thread_path":"inbox/ann_legacy_1"}`), 0600))
+	opts := InstagramImportOptions{RootDir: inboxRoot, Account: "orbit.example", SelfName: "Nova Example"}
+	_, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET metadata = NULL`)
+	require.NoError(err)
+
+	var inboxSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Initial request'`).Scan(&inboxSender))
+
+	// Step 2: Replay an older request-only export containing only the initial request.
+	reqRoot := t.TempDir()
+	pReq := filepath.Join(reqRoot, "your_instagram_activity", "messages", "message_requests", "ann_legacy_1", "message_1.json")
+	require.NoError(os.MkdirAll(filepath.Dir(pReq), 0755))
+	require.NoError(os.WriteFile(pReq, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+		{"sender_name":"Ann Lee","timestamp_ms":1730500000000,"content":"Initial request","type":"Generic"}
+	],"title":"Ann Lee","thread_path":"message_requests/ann_legacy_1"}`), 0600))
+	_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: reqRoot, Account: "orbit.example", SelfName: "Nova Example"})
+	require.NoError(err)
+
+	var afterSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Initial request'`).Scan(&afterSender))
+	assert.Equal(inboxSender, afterSender, "older request-only export must not demote an existing inbox conversation")
+}

@@ -447,3 +447,59 @@ func TestParseHTMLThread_ParticipantsWithAndAcrossPages(t *testing.T) {
 	require.Len(th.Messages, 2)
 	assert.Equal("Ben and Jerry", th.Messages[1].SenderName)
 }
+
+func TestParseHTMLThread_PhotoReactionDateBodyEmojiSenderAndFlatReactions(t *testing.T) {
+	t.Run("photo with timestamped reaction, date in body, and emoji-prefixed sender all parse", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "messages", "inbox", "mixed_cases")
+		require.NoError(os.MkdirAll(chat, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(`<!DOCTYPE html><html><body>
+			<div>Participants: 🌟 Alice and Mira Example</div>
+			<div>
+				<div>🌟 Alice</div>
+				<div><img src="photos/sunset.jpg"/><ul><li><span>❤Mira Example</span><div>Jun 10, 2025, 1:05 PM</div></li></ul></div>
+				<div>Jun 10, 2025, 1:00 PM</div>
+			</div>
+			<div>
+				<div>Mira Example</div>
+				<div><div>Meet me at</div><div>Jun 11, 2025, 2:00 PM</div></div>
+				<div>Jun 10, 2025, 1:10 PM</div>
+			</div>
+		</body></html>`), 0644))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 2)
+		assert.Equal("🌟 Alice", th.Messages[0].SenderName)
+		assert.Equal("[photo]", th.Messages[0].Body)
+		assert.Equal([]Reaction{{Actor: "Mira Example", Reaction: "❤"}}, th.Messages[0].Reactions)
+		assert.Equal("Mira Example", th.Messages[1].SenderName)
+		assert.Equal("Meet me at\nJun 11, 2025, 2:00 PM", th.Messages[1].Body)
+	})
+
+	t.Run("flat HTML extracts trailing participant reactions from body text", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "messages", "inbox", "flat_react")
+		require.NoError(os.MkdirAll(chat, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(`<!DOCTYPE html><html><body>
+			<div>Participants: Ann Lee, Mira Example</div>
+			<div>
+				<div>Ann Lee</div>
+				<div>how are you?</div>
+				<div>❤Mira Example</div>
+				<div>Jun 10, 2025, 1:00 PM</div>
+				<div>Mira Example</div>
+				<div>Great!</div>
+				<div>Jun 10, 2025, 1:01 PM</div>
+			</div>
+		</body></html>`), 0644))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 2)
+		assert.Equal("how are you?", th.Messages[0].Body)
+		assert.Equal([]Reaction{{Actor: "Mira Example", Reaction: "❤"}}, th.Messages[0].Reactions)
+	})
+}

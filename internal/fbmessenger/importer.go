@@ -139,12 +139,16 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		return nil, fmt.Errorf("fbmessenger: unknown --format %q (valid: auto, json, html, both)", format)
 	}
 
-	// Validate --me.
+	// Validate --me. Preserve the caller's exact casing as the source
+	// identifier so replaying an unchanged uppercase --me reuses the existing
+	// source instead of creating a duplicate, while normalizing to lowercase
+	// for participant and slug matching.
 	if opts.Me == "" {
 		return nil, errors.New("fbmessenger: --me is required")
 	}
-	opts.Me = strings.ToLower(opts.Me)
-	if slug, ok := strings.CutSuffix(opts.Me, "@"+Domain); !ok || strings.TrimSpace(slug) == "" {
+	sourceIdentifier := opts.Me
+	meLower := strings.ToLower(opts.Me)
+	if slug, ok := strings.CutSuffix(meLower, "@"+Domain); !ok || strings.TrimSpace(slug) == "" {
 		return nil, fmt.Errorf("fbmessenger: --me must be a <slug>@%s address, got %q", Domain, opts.Me)
 	}
 
@@ -185,19 +189,19 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	// alex@facebook.messenger) to its new hashed address (alex.<hash>@...),
 	// migrate the existing source identifier in place when unambiguous so
 	// reimporting does not create a duplicate source or duplicate messages.
-	migratedLegacyMe, migratedOwnerName, err := maybeMigrateLegacyMessengerSource(ctx, st, opts.Me)
+	migratedLegacyMe, migratedOwnerName, err := maybeMigrateLegacyMessengerSource(ctx, st, sourceIdentifier, meLower)
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: migrate legacy source: %w", err)
 	}
 
 	// Create source and start sync run.
-	source, err := st.GetOrCreateSourceContext(ctx, "facebook_messenger", opts.Me)
+	source, err := st.GetOrCreateSourceContext(ctx, "facebook_messenger", sourceIdentifier)
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: source: %w", err)
 	}
 
 	if !opts.NoDefaultIdentity {
-		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, opts.Me, opts.Me, "account-identifier", logger)
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, sourceIdentifier, meLower, "account-identifier", logger)
 	}
 
 	// Resume only a checkpoint whose worker has stopped. StartSync rejects a
@@ -263,6 +267,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		}
 	}()
 
+	opts.Me = meLower
 	if migratedLegacyMe != "" {
 		if err := migrateSourceOwnerParticipant(ctx, st, source.ID, migratedLegacyMe, mime.Address{
 			Name:   migratedOwnerName,
@@ -271,6 +276,10 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		}); err != nil {
 			syncErr = err
 			return nil, fmt.Errorf("fbmessenger: migrate owner participant: %w", err)
+		}
+		if err := migrateSourceOwnerIdentity(ctx, st, source.ID, migratedLegacyMe, opts.Me); err != nil {
+			syncErr = err
+			return nil, fmt.Errorf("fbmessenger: migrate owner identity: %w", err)
 		}
 	}
 
@@ -515,12 +524,12 @@ func importThread(
 // to an existing pre-fix facebook_messenger source (alex@facebook.messenger)
 // whose sent messages belong to that display name, and updates the source's
 // identifier in place so switching --me does not duplicate the archive.
-func maybeMigrateLegacyMessengerSource(ctx context.Context, st *store.Store, meEmail string) (string, string, error) {
+func maybeMigrateLegacyMessengerSource(ctx context.Context, st *store.Store, sourceIdentifier, meEmail string) (string, string, error) {
 	legacyEmail, ok := legacyMixedScriptEmail(meEmail)
 	if !ok {
 		return "", "", nil
 	}
-	existingNew, err := st.GetSourceByIdentifier(ctx, meEmail)
+	existingNew, err := st.GetSourceByIdentifier(ctx, sourceIdentifier)
 	if err != nil && !errors.Is(err, store.ErrSourceNotFound) {
 		return "", "", err
 	}
@@ -534,12 +543,17 @@ func maybeMigrateLegacyMessengerSource(ctx context.Context, st *store.Store, meE
 	if existingLegacy == nil || existingLegacy.SourceType != "facebook_messenger" {
 		return "", "", nil
 	}
+	// Check sent-message sender display names via EXISTS (no DISTINCT with JOIN)
+	// to verify this legacy source unambiguously belongs to meEmail.
 	rows, err := st.DB().QueryContext(ctx, st.Rebind(`
-		SELECT DISTINCT COALESCE(NULLIF(mr.display_name, ''), p.display_name, '')
-		FROM messages m
-		LEFT JOIN participants p ON p.id = m.sender_id
-		LEFT JOIN message_recipients mr ON mr.message_id = m.id AND mr.recipient_type = 'from'
-		WHERE m.source_id = ? AND m.is_from_me = TRUE
+		SELECT mr.display_name
+		FROM message_recipients mr
+		WHERE mr.recipient_type = 'from'
+		  AND mr.display_name <> ''
+		  AND EXISTS (
+		      SELECT 1 FROM messages m
+		      WHERE m.id = mr.message_id AND m.source_id = ? AND m.is_from_me = TRUE
+		  )
 	`), existingLegacy.ID)
 	if err != nil {
 		return "", "", err
@@ -551,9 +565,6 @@ func maybeMigrateLegacyMessengerSource(ctx context.Context, st *store.Store, meE
 		var name string
 		if err := rows.Scan(&name); err != nil {
 			return "", "", err
-		}
-		if name == "" {
-			continue
 		}
 		if Address(name).Email != meEmail {
 			return "", "", nil
@@ -567,10 +578,42 @@ func maybeMigrateLegacyMessengerSource(ctx context.Context, st *store.Store, meE
 	if !matched {
 		return "", "", nil
 	}
-	if err := st.UpdateSourceIdentifier(ctx, existingLegacy.ID, meEmail); err != nil {
+	if err := st.UpdateSourceIdentifier(ctx, existingLegacy.ID, sourceIdentifier); err != nil {
 		return "", "", err
 	}
 	return legacyEmail, ownerName, nil
+}
+
+// migrateSourceOwnerIdentity replaces a confirmed legacy account identity with
+// the new hashed owner address and refreshes message attribution so replies
+// remain classified as inbound.
+func migrateSourceOwnerIdentity(ctx context.Context, st *store.Store, sourceID int64, legacyEmail, newEmail string) error {
+	existing, err := st.ListAccountIdentitiesContext(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	hasLegacy := false
+	hasNew := false
+	for _, ident := range existing {
+		if strings.EqualFold(ident.Address, legacyEmail) {
+			hasLegacy = true
+		}
+		if strings.EqualFold(ident.Address, newEmail) {
+			hasNew = true
+		}
+	}
+	if !hasLegacy {
+		return nil
+	}
+	if !hasNew {
+		if err := st.AddAccountIdentityAndRefreshMessageAttributionContext(ctx, sourceID, newEmail, "account-identifier", ""); err != nil {
+			return err
+		}
+	}
+	if _, err := st.RemoveAccountIdentityContext(ctx, sourceID, legacyEmail); err != nil {
+		return err
+	}
+	return nil
 }
 
 func migrateSourceOwnerParticipant(ctx context.Context, st *store.Store, sourceID int64, oldEmail string, newAddr mime.Address) error {

@@ -313,33 +313,40 @@ func hasExplicitMessageBoundary(n *html.Node, children []*html.Node) bool {
 	return explicitHeader && explicitFooter
 }
 
-func countNonReactionTimestamps(n *html.Node) int {
-	if n.Type != html.ElementNode || isReactionElement(n) {
-		return 0
-	}
-	if isLeafBlock(n) {
-		text := collapseWhitespace(textContent(n))
-		if isTimestampLeafText(text) {
-			return 1
-		}
-		return 0
-	}
-	total := 0
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		total += countNonReactionTimestamps(c)
-	}
-	return total
-}
-
-func startsWithReactionSymbol(s string) bool {
-	s = strings.TrimSpace(s)
-	if s == "" {
+func containsReactionOrMedia(n *html.Node) bool {
+	if n.Type != html.ElementNode {
 		return false
 	}
-	for _, r := range s {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	if isReactionElement(n) || htmlMediaSrc(n) != "" {
+		return true
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if containsReactionOrMedia(c) {
+			return true
+		}
 	}
 	return false
+}
+
+func isStandaloneTimestampNode(n *html.Node) bool {
+	if containsReactionOrMedia(n) {
+		return false
+	}
+	text, ok := singleLeafText(n)
+	return ok && isTimestampLeafText(text)
+}
+
+func isSymbolOnly(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return true
+	}
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // isHTMLMessageContainer reports whether n is a per-message wrapper element
@@ -363,7 +370,7 @@ func isHTMLMessageContainer(n *html.Node) bool {
 		return false
 	}
 	firstText, ok := singleLeafText(children[0])
-	if !ok || firstText == "" || strings.HasPrefix(firstText, "Participants:") || startsWithReactionSymbol(firstText) {
+	if !ok || firstText == "" || strings.HasPrefix(firstText, "Participants:") || isSymbolOnly(firstText) {
 		return false
 	}
 	if isTimestampLeafText(firstText) {
@@ -374,9 +381,9 @@ func isHTMLMessageContainer(n *html.Node) bool {
 		return false
 	}
 	// Reject flat wrappers that place multiple ungrouped messages (each ending
-	// in its own timestamp leaf) inside one parent element.
+	// in its own standalone timestamp leaf) inside one parent element.
 	for _, mid := range children[1 : len(children)-1] {
-		if midText, ok := singleLeafText(mid); ok && isTimestampLeafText(midText) {
+		if isStandaloneTimestampNode(mid) {
 			return false
 		}
 	}
@@ -391,7 +398,7 @@ func isHTMLMessageContainer(n *html.Node) bool {
 			return false
 		}
 	}
-	return countNonReactionTimestamps(n) == 1
+	return true
 }
 
 func containsMessageContainer(n *html.Node) bool {
@@ -608,6 +615,23 @@ func parseHTMLMessageBlocks(blocks []*html.Node, participantNames map[string]boo
 				Body:       strings.Join(legacyLines, "\n"),
 				SenderName: sender,
 			})
+			// Pre-fix flat scanning stopped at the first nested timestamp inside
+			// a reaction list and used that reaction timestamp as sent_at.
+			for idx, rline := range rawReactionLines {
+				if rts, ok := parseHTMLTimestamp(rline); ok {
+					prefixLines := append(append([]string(nil), bodyLines...), rawReactionLines[:idx]...)
+					legacyBody := strings.Join(prefixLines, "\n")
+					if legacyBody == "" && len(msg.Attachments) > 0 && msg.Attachments[0].Kind == "photo" {
+						legacyBody = "[photo]"
+					}
+					addLegacy(LegacyIdentity{
+						Body:         legacyBody,
+						SenderName:   sender,
+						LegacySentAt: rts,
+					})
+					break
+				}
+			}
 		}
 		// Recognize messages that pre-fix flat line scanning mis-split on a
 		// body line matching a participant name (for example a greeting line
@@ -737,12 +761,11 @@ func isReactionListNode(n *html.Node, participantNames map[string]bool) bool {
 	return items > 0
 }
 
-func parseHTMLReactionItem(text string, participantNames map[string]bool) (Reaction, bool) {
+func parseHTMLKnownParticipantReaction(text string, participantNames map[string]bool) (Reaction, bool) {
 	text = stripReactionTimestamp(text)
-	if text == "" {
+	if text == "" || len(participantNames) == 0 {
 		return Reaction{}, false
 	}
-	// Prefer exact match against a known participant name at the end of the item.
 	bestActor := ""
 	for name := range participantNames {
 		if len(name) > len(bestActor) && strings.HasSuffix(text, name) {
@@ -752,9 +775,20 @@ func parseHTMLReactionItem(text string, participantNames map[string]bool) (React
 			}
 		}
 	}
-	if bestActor != "" {
-		emoji := strings.TrimSpace(strings.TrimSuffix(text, bestActor))
-		return Reaction{Actor: bestActor, Reaction: emoji}, true
+	if bestActor == "" {
+		return Reaction{}, false
+	}
+	emoji := strings.TrimSpace(strings.TrimSuffix(text, bestActor))
+	return Reaction{Actor: bestActor, Reaction: emoji}, true
+}
+
+func parseHTMLReactionItem(text string, participantNames map[string]bool) (Reaction, bool) {
+	if r, ok := parseHTMLKnownParticipantReaction(text, participantNames); ok {
+		return r, true
+	}
+	text = stripReactionTimestamp(text)
+	if text == "" {
+		return Reaction{}, false
 	}
 	// Fallback for reactors not listed in Participants: leading non-letter/digit
 	// emoji cluster followed by the actor's display name.
@@ -1087,7 +1121,19 @@ func parseHTMLLinesWithParticipants(lines []string, media []htmlMediaRef, partic
 			}
 			continue
 		}
-		bodyLines := remaining[i+1 : end]
+		rawBodyLines := remaining[i+1 : end]
+		bodyEnd := len(rawBodyLines)
+		var flatReactions []Reaction
+		for bodyEnd > 0 {
+			if r, ok := parseHTMLKnownParticipantReaction(rawBodyLines[bodyEnd-1], participantNames); ok {
+				flatReactions = append(flatReactions, r)
+				bodyEnd--
+				continue
+			}
+			break
+		}
+		slices.Reverse(flatReactions)
+		bodyLines := rawBodyLines[:bodyEnd]
 		body := strings.Join(bodyLines, "\n")
 		ts, _ := parseHTMLTimestamp(remaining[end])
 
@@ -1095,6 +1141,7 @@ func parseHTMLLinesWithParticipants(lines []string, media []htmlMediaRef, partic
 			SenderName: sender,
 			SentAt:     ts,
 			Body:       body,
+			Reactions:  flatReactions,
 		}
 
 		// Attach files whose DOM position falls within this message
@@ -1102,6 +1149,15 @@ func parseHTMLLinesWithParticipants(lines []string, media []htmlMediaRef, partic
 		blockMedia := mediaInRange(remainingStart+i, remainingStart+end+1)
 		attachHTMLBlockMedia(&msg, blockMedia, absRoot, htmlDir)
 		msg.IdentityBody = msg.Body
+		if len(flatReactions) > 0 {
+			legacyBody := strings.Join(rawBodyLines, "\n")
+			if legacyBody != msg.IdentityBody {
+				msg.LegacyIdentities = append(msg.LegacyIdentities, LegacyIdentity{
+					Body:       legacyBody,
+					SenderName: sender,
+				})
+			}
+		}
 		// Named after IdentityBody is set, so messages archived before these
 		// files were read update in place.
 		if msg.Body == "" && len(msg.Attachments) > 0 {

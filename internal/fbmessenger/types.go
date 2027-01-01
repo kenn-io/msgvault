@@ -94,6 +94,7 @@ type LegacyIdentity struct {
 	Body          string
 	SenderName    string
 	RequireSender bool
+	LegacySentAt  time.Time
 }
 
 // Message is one message in a parsed DYI thread.

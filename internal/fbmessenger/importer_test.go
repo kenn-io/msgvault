@@ -2098,3 +2098,140 @@ func TestImportDYI_ExistingMixedScriptOwnerAndParticipantMigration(t *testing.T)
 		assert.Equal(1, reactions)
 	})
 }
+
+func TestImportDYI_PartialReplayChangedEmojiAndIdenticalAuthorReactions(t *testing.T) {
+	t.Run("partial replay of Robin Alex+OK does not claim Alex legitimate OK", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "robin_alex")
+		require.NoError(os.MkdirAll(chat, 0755))
+
+		both := `<!DOCTYPE html><html><body>
+			<div>Participants: Alex, Robin</div>
+			<div class="_a6-g"><div class="_a6-h">Robin</div><div class="_a6-p"><div>Alex</div><div>OK</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+			<div class="_a6-g"><div class="_a6-h">Alex</div><div class="_a6-p"><div>OK</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+		</body></html>`
+		onlyRobin := `<!DOCTYPE html><html><body>
+			<div>Participants: Alex, Robin</div>
+			<div class="_a6-g"><div class="_a6-h">Robin</div><div class="_a6-p"><div>Alex</div><div>OK</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+		</body></html>`
+
+		opts := ImportOptions{Me: "alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(both), 0600))
+		_, err := ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+		require.Equal(2, countMessages(t, st, ""))
+
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(onlyRobin), 0600))
+		_, err = ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(2, countMessages(t, st, ""))
+
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(both), 0600))
+		_, err = ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(2, countMessages(t, st, ""))
+	})
+
+	t.Run("two identical same-minute messages by one author keep distinct reactions", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "dup_author")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Alice, Bob, Carol</div>
+			<div class="_a6-g"><div class="_a6-h">Alice</div><div class="_a6-p"><div>OK</div><ul class="_a6-q"><li>👍Bob</li></ul></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+			<div class="_a6-g"><div class="_a6-h">Alice</div><div class="_a6-p"><div>OK</div><ul class="_a6-q"><li>❤Carol</li></ul></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+		opts := ImportOptions{Me: "alice@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+		for range 3 {
+			_, err := ImportDYI(t.Context(), st, opts)
+			require.NoError(err)
+		}
+		assert.Equal(2, countMessages(t, st, ""))
+		var rxCount int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&rxCount))
+		assert.Equal(2, rxCount)
+	})
+
+	t.Run("changed emoji before first upgraded import migrates without duplicating", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "emoji_change")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Ann Lee and Mira Example</div>
+			<div class="_a6-g"><div class="_a6-h">Ann Lee</div><div class="_a6-p"><div>how are you?</div><ul class="_a6-q"><li>❤Mira Example</li></ul></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+		opts := ImportOptions{Me: "ann.lee@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+		_, err := ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+
+		// Rewrite DB row to simulate pre-fix import with a different emoji 👍.
+		var msgID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&msgID))
+		oldBody := "how are you?\n👍Mira Example"
+		oldDigest := sha256.Sum256([]byte(oldBody))
+		oldKey := fmt.Sprintf("inbox/emoji_change__html_c%d-%x-0", time.Date(2025, 6, 10, 22, 15, 0, 0, time.UTC).UnixMilli(), oldDigest[:6])
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ?, snippet = ? WHERE id = ?`), oldKey, oldBody, msgID)
+		require.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`), oldBody, msgID)
+		require.NoError(err)
+		require.NoError(st.ReplaceReactionsContext(t.Context(), msgID, nil))
+
+		_, err = ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(1, countMessages(t, st, ""))
+	})
+}
+
+func TestImportDYI_OwnerMigrationIdentityAndUppercaseMe(t *testing.T) {
+	t.Run("switching Alex Wang to hashed --me preserves inbound reply direction", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "bob_dir")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Sent by Alex Wang","type":"Generic"},
+			{"sender_name":"Bob","timestamp_ms":1600000060000,"content":"Reply from Bob","type":"Generic"}
+		],"title":"Bob"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+		assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "Reply from Bob"))
+
+		_, err = ImportDYI(t.Context(), st, ImportOptions{Me: Address("Alex 王").Email, RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+		assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "Reply from Bob"))
+	})
+
+	t.Run("unchanged uppercase --me reuses existing source without duplicates", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "upper_me")
+		require.NoError(os.MkdirAll(chat, 0755))
+		payload := `{"participants":[{"name":"Test User"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Test User","timestamp_ms":1600000000000,"content":"Hello","type":"Generic"}
+		],"title":"Bob"}`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(payload), 0600))
+
+		// Pre-create source with uppercase identifier (as origin/main did).
+		opts := ImportOptions{Me: "Test.User@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+		_, err := ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+		_, err = ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+		var srcCount int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&srcCount))
+		assert.Equal(1, srcCount)
+		assert.Equal(1, countMessages(t, st, ""))
+	})
+}
