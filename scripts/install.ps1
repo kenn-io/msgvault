@@ -259,7 +259,7 @@ function Install-msgvault {
         }
         $first = Get-Command 'msgvault' -CommandType Application, ExternalScript -ErrorAction Ignore | Select-Object -First 1
         if ($first -and [IO.Path]::GetFullPath($first.Path) -ine [IO.Path]::GetFullPath($destination)) {
-            Write-WarningMessage "Warning: $($first.Path) is earlier in PATH and will run instead of $destination."
+            Write-WarningMessage "Warning: PATH finds msgvault at $($first.Path). The install path is $destination."
         }
         Write-Info 'Get started:'
         Write-Info '  msgvault database init'

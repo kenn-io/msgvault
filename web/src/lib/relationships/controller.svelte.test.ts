@@ -923,6 +923,7 @@ describe('RelationshipsController.openTarget', () => {
         detailCalls += 1;
         return Response.json({
           ...person(12),
+          last_at: `${currentYear}-01-02T00:00:00Z`,
           first_at: detailCalls === 1 ? '2018-01-02T00:00:00Z' : `${currentYear}-01-02T00:00:00Z`,
           cache_revision: `cache-rel-${detailCalls}`
         });

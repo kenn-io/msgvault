@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createAPIClient } from '../../api/client';
 import { requestOf } from '../../directory/entity-fixtures.test-support';
 import PersonFacts from './PersonFacts.svelte';
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+beforeEach(() => { vi.setSystemTime(new Date(2026, 11, 15)); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it('shows the field count and latest date in the closed header', async () => {
   const fetchFn = vi.fn<typeof fetch>(async input => {

@@ -88,6 +88,7 @@ test('the deleted mark takes no room from the subject on a phone', async ({ page
 });
 
 test('a collapsed deleted message shows its mark and keeps its date on a phone screen', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2027-01-01T12:00:00Z'));
   await page.locator('.data-row').first().getByText(subject).click();
   const collapsed = page.locator('.message-card--collapsed');
   await expect(collapsed).toBeVisible();
@@ -98,5 +99,37 @@ test('a collapsed deleted message shows its mark and keeps its date on a phone s
   expect(chip.y + chip.height).toBeLessThanOrEqual(bounds.y + bounds.height);
   expect(date.x + date.width).toBeLessThanOrEqual(390);
   expect(await collapsed.locator('.collapsed-sender').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  const who = (await collapsed.locator('.collapsed-sender').boundingBox())!;
+  const to = (await collapsed.locator('.collapsed-recipients').boundingBox())!;
+  expect(Math.abs(date.y + date.height / 2 - (who.y + who.height / 2))).toBeLessThanOrEqual(2);
+  expect(to.y).toBeGreaterThanOrEqual(who.y + who.height);
   await expect(collapsed).toHaveAccessibleName(/Deleted from source/);
+});
+
+test('a long sender on a draft keeps the dated time inside a wider card', async ({ page }) => {
+  await page.setViewportSize({ width: 500, height: 844 });
+  await page.clock.setFixedTime(new Date('2027-01-01T12:00:00Z'));
+  await page.route('**/api/v1/conversations/7?*', route => route.fulfill({
+    json: { id: 7, messages: [{ ...message(1), from: 'Alexandria Montgomery-Williams of the Northern Office', is_draft: true }, message(2)], anchor_id: 2, has_before: false, has_after: false, total: 2 }
+  }));
+  await page.locator('.data-row').first().getByText(subject).click();
+  const collapsed = page.locator('.message-card--collapsed');
+  const date = (await collapsed.locator('time').boundingBox())!;
+  const bounds = (await collapsed.boundingBox())!;
+  expect(date.x + date.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+});
+
+test('a collapsed message shortens the recipient before the sender in a wider card', async ({ page }) => {
+  await page.setViewportSize({ width: 500, height: 844 });
+  await page.clock.setFixedTime(new Date('2027-01-01T12:00:00Z'));
+  await page.locator('.data-row').first().getByText(subject).click();
+  const collapsed = page.locator('.message-card--collapsed');
+  await expect(collapsed).toBeVisible();
+  // scrollWidth rounds away a fraction of a pixel, which is enough to draw an ellipsis.
+  expect(await collapsed.locator('.collapsed-sender').evaluate(el => {
+    const text = document.createRange();
+    text.selectNodeContents(el);
+    return text.getBoundingClientRect().width - el.getBoundingClientRect().width;
+  })).toBeLessThanOrEqual(0);
+  expect(await collapsed.locator('.collapsed-recipients').evaluate(el => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
 });

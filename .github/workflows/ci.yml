@@ -88,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -189,7 +189,7 @@ jobs:
       # renovate: datasource=docker
       DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -233,7 +233,7 @@ jobs:
       # privileged container. msgvault itself runs as an ordinary user.
       options: --privileged
     steps:
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -299,7 +299,7 @@ jobs:
           trim: "true"
           extra-path: .git/golangci-lint-cache
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install SQLite development headers
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
@@ -371,7 +371,7 @@ jobs:
           group: linux-test
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       # Most test programs contain all of DuckDB, so linking takes much of the time.
       # mold's libexec directory holds an `ld`, which gcc finds through the PATH.
@@ -492,7 +492,7 @@ jobs:
         with:
           group: linux-test
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Set API contract base
         if: ${{ matrix.name == 'api' }}
@@ -593,7 +593,7 @@ jobs:
           group: macos
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Set API contract base
         shell: bash
@@ -630,7 +630,7 @@ jobs:
         with:
           bun-version-file: web/package.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install frontend dependencies
         run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
@@ -673,7 +673,7 @@ jobs:
         with:
           bun-version-file: web/package.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install frontend dependencies
         run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
@@ -773,7 +773,7 @@ jobs:
         with:
           bun-version-file: web/package.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install frontend dependencies
         run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
@@ -879,7 +879,7 @@ jobs:
           group: windows
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       # sqlite-vec's CGo bindings #include <sqlite3.h>, which isn't on
       # the default include path. Install it from MSYS2 and point
@@ -1005,7 +1005,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1083,7 +1083,7 @@ jobs:
           trim: "true"
           extra-path: ${{ env.GOLANGCI_LINT_CACHE }}
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1135,7 +1135,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Set API contract base
         shell: bash
@@ -1217,7 +1217,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1290,7 +1290,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1350,7 +1350,7 @@ jobs:
         with:
           group: linux-test
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1472,7 +1472,7 @@ jobs:
           group: linux-postgres
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1552,7 +1552,7 @@ jobs:
         with:
           group: linux-postgres
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
