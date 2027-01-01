@@ -79,10 +79,17 @@ type chatItem struct {
 	Standard        *standardMessage `json:"standardMessage"`
 }
 
+type bodyRange struct {
+	Start      int    `json:"start"`
+	Length     int    `json:"length"`
+	MentionACI []byte `json:"mentionAci"`
+	Style      any    `json:"style"`
+}
+
 type standardMessage struct {
 	Text *struct {
-		Body   string `json:"body"`
-		Ranges []any  `json:"bodyRanges"`
+		Body   string      `json:"body"`
+		Ranges []bodyRange `json:"bodyRanges"`
 	} `json:"text"`
 	Attachments []messageAttachment `json:"attachments"`
 	LongText    *filePointer        `json:"longText"`

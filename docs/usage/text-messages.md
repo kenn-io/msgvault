@@ -319,10 +319,12 @@ The unresolved reply count covers messages written in that run.
 
 If a backup marks an archived message as deleted for everyone, msgvault marks
 it as deleted from Signal and keeps its earlier archived text, attachments,
-reactions, and reply links. If you later import a backup that still has the
-original message, msgvault clears the deletion mark only when it can match both
-the conversation and the message in the archive.
+reactions, and reply links. Re-importing an older backup keeps the deletion
+mark and the latest archived revision (including text and removed link
+previews) so older backups do not restore deleted or superseded content.
 msgvault never marks a message as deleted just because it is missing from a backup.
+Use `msgvault deletion mark --ids <id> --undo` if you need to clear a manual
+deletion mark on a Signal message.
 
 ### Format limits
 
