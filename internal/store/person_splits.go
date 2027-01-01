@@ -372,12 +372,14 @@ func (s *Store) splitPersonMergeOnce(
 				return fmt.Errorf("finalize exact-split review candidates: %w", err)
 			}
 		}
-		// Clear exact-body approval on any pending CardDAV create for the split
-		// source so automatic recovery cannot upload a pre-split merged card
-		// after archived envelopes or participants moved to the restored person.
+		// Clear exact-body approval and bump mutation_revision on any pending
+		// CardDAV create for the split source so neither automatic recovery nor
+		// a pre-split pending approval token can upload a pre-split merged card.
 		if _, err := tx.ExecContext(ctx, `UPDATE carddav_publications
 			SET approved_body_sha256 = NULL, approved_inference_revision = NULL,
-			    approved_mutation_revision = NULL, updated_at = `+s.dialect.Now()+`
+			    approved_mutation_revision = NULL,
+			    mutation_revision = mutation_revision + 1,
+			    updated_at = `+s.dialect.Now()+`
 			WHERE person_id = ? AND pending_operation = ?`,
 			request.SourcePersonID, carddavrecord.MutationCreate); err != nil {
 			return fmt.Errorf("clear pending CardDAV create approval after split: %w", err)

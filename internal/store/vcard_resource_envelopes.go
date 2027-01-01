@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -572,7 +573,7 @@ func (s *Store) archiveCardDAVUnpublishedEnvelopeTx(
 	if len(priorIDs) > 0 {
 		parts := make([]string, len(priorIDs))
 		for i, priorID := range priorIDs {
-			parts[i] = fmt.Sprintf("%d", priorID)
+			parts[i] = strconv.FormatInt(priorID, 10)
 		}
 		archivedUID = fmt.Sprintf("carddav:%d:%d:supersedes=%s:%s", bookID, id, strings.Join(parts, ","), href)
 	} else {

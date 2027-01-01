@@ -377,15 +377,17 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		envelope.CanonicalPersonUID = person.VCardUID
 	}
 	var selectedPreserved []store.VCardResourceEnvelopeRecord
-	if resource == nil && len(source.PreservedEnvelopes) > 0 {
+	if (resource == nil || resource.Governance != carddavrecord.GovernanceLocal) && len(source.PreservedEnvelopes) > 0 {
 		selectedPreserved = selectPreservedUnpublishedEnvelopes(source.PreservedEnvelopes)
-		bookAllowsV4 := len(book.SupportedVCardVersions) == 0 ||
-			slices.Contains(book.SupportedVCardVersions, string(vcard.Version40))
-		if bookAllowsV4 {
-			for _, preserved := range selectedPreserved {
-				if preserved.RenderMetadata.StoredVersion == vcard.Version40 {
-					stored = vcard.Version40
-					break
+		if resource == nil {
+			bookAllowsV4 := len(book.SupportedVCardVersions) == 0 ||
+				slices.Contains(book.SupportedVCardVersions, string(vcard.Version40))
+			if bookAllowsV4 {
+				for _, preserved := range selectedPreserved {
+					if preserved.RenderMetadata.StoredVersion == vcard.Version40 {
+						stored = vcard.Version40
+						break
+					}
 				}
 			}
 		}

@@ -2029,7 +2029,17 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		assert.NotContains(t, string(fixture.body), "Before Remote Delete",
 			"remote deletion must clear earlier unpublished archives")
 
-		// 3. Unmapped grouped EMAIL copy must not resurrect after removing the saved email.
+		// 3. Genuine unmapped grouped EMAIL copy (matching an already-saved
+		// email so CardDAV sync leaves the duplicate unmapped in NativeMappings)
+		// must not resurrect after removing the saved email.
+		fixture.setRemote([]byte(strings.Replace(
+			string(fixture.body),
+			"END:VCARD\r\n",
+			"item9.EMAIL:legacy@example.test\r\nEND:VCARD\r\n",
+			1,
+		)), `"nonuuid-v5"`)
+		_, err = service.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
 		points, err := st.ListPersonContactPointsContext(ctx, personID, true)
 		require.NoError(t, err)
 		require.NoError(t, service.UnpublishPerson(ctx, personID))
@@ -2043,7 +2053,8 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		assert.NotContains(t, previewNoEmail.VCard, "legacy@example.test",
 			"removed email must not resurrect from an unmapped grouped copy")
 
-		// 4. Exact split invalidates approval on a frozen pending create carrying merged notes.
+		// 4. Exact split invalidates both automatic recovery AND a pre-split
+		// pending approval token on a frozen pending create.
 		fixture2 := &mutationFixture{reportCurrent: true, exactGet: true}
 		var failCreate bool
 		baseHandler := fixture2.handler(t)
@@ -2099,6 +2110,11 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		err = svc2.PublishReviewedPerson(ctx, perA.ID, previewMerged.ApprovalToken)
 		require.Error(t, err)
 
+		// Capture pending preview token BEFORE the split.
+		preSplitPending, err := svc2.PreviewPublication(ctx, perA.ID)
+		require.NoError(t, err)
+		require.Equal(t, PublicationReviewPending, preSplitPending.Kind)
+
 		// Split B back out while the merged create is pending.
 		perA, err = st2.GetPersonContext(ctx, perA.ID)
 		require.NoError(t, err)
@@ -2109,7 +2125,9 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		// Automatic sync recovery must NOT upload B's secret note; pending preview must require review.
+		// Pre-split pending token must be rejected as stale, automatic recovery
+		// must NOT upload B's note, and pending preview must require review.
+		require.ErrorIs(t, svc2.PublishReviewedPerson(ctx, perA.ID, preSplitPending.ApprovalToken), store.ErrCardDAVReviewStale)
 		_, _ = svc2.Sync(ctx, SyncOptions{Full: true})
 		assert.NotContains(t, string(fixture2.body), "Secret B Pending",
 			"automatic recovery after split must not upload pre-split pending create")
@@ -2117,5 +2135,55 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, PublicationReviewPending, pendingPrev.Kind)
 		assert.True(t, pendingPrev.ReviewRequired, "pending create after split must require review")
+
+		// 5. Merging an imported, still-mapped card A with unpublished B preserves
+		// B's archived note when publishing A and across a later unpublish/republish.
+		fixture3 := &mutationFixture{reportCurrent: true, exactGet: true}
+		server3 := httptest.NewServer(fixture3.handler(t))
+		t.Cleanup(server3.Close)
+		svc3, st3, book3 := newPullService(t, server3, false)
+
+		// Publish B with a note, sync, and unpublish B first so the single-card
+		// test server is free to hold imported card A afterward.
+		pImpB, err := st3.EnsureParticipant("imp-b@example.test", "Imported B", "example.test")
+		require.NoError(t, err)
+		perImpB, _, err := st3.CreatePersonFromParticipantContext(ctx, pImpB)
+		require.NoError(t, err)
+		require.NoError(t, svc3.PublishPerson(ctx, perImpB.ID))
+		fixture3.setRemote([]byte(strings.Replace(string(fixture3.body), "END:VCARD\r\n", "NOTE:Unpublished B Note\r\nEND:VCARD\r\n", 1)), `"imp-b-2"`)
+		_, err = svc3.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		require.NoError(t, svc3.UnpublishPerson(ctx, perImpB.ID))
+
+		// Import card A from the server (remote-governed, not yet published).
+		importedCard := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:imported-a-uid\r\nFN:Imported A\r\nN:A;Imported;;;\r\nEMAIL:imp-a@example.test\r\nEND:VCARD\r\n")
+		fixture3.mu.Lock()
+		fixture3.href, fixture3.etag, fixture3.body = "/books/personal/imported-a.vcf", `"imp-a-1"`, importedCard
+		fixture3.mu.Unlock()
+		_, err = svc3.Sync(ctx, SyncOptions{Full: true})
+		require.NoError(t, err)
+		resA, err := carddavrecord.FindResource(ctx, st3.Core(), book3.ID, server3.URL+"/books/personal/imported-a.vcf", "")
+		require.NoError(t, err)
+		require.NotNil(t, resA.PersonID)
+		importedAID := *resA.PersonID
+
+		curImpA, err := st3.GetPersonContext(ctx, importedAID)
+		require.NoError(t, err)
+		curImpB, err := st3.GetPersonContext(ctx, perImpB.ID)
+		require.NoError(t, err)
+		_, err = st3.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: curImpA.ID, AbsorbedID: curImpB.ID,
+			ExpectedSurvivorRevision: curImpA.Revision, ExpectedAbsorbedRevision: curImpB.Revision,
+			IdempotencyKey: "merge-imported-a-and-unpublished-b", Actor: "test",
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, svc3.PublishPerson(ctx, curImpA.ID))
+		assert.Contains(t, string(fixture3.body), "NOTE:Unpublished B Note",
+			"publishing merged imported card A must include unpublished B's archived note")
+		require.NoError(t, svc3.UnpublishPerson(ctx, curImpA.ID))
+		require.NoError(t, svc3.PublishPerson(ctx, curImpA.ID))
+		assert.Contains(t, string(fixture3.body), "NOTE:Unpublished B Note",
+			"unpublishing and republishing merged card A must preserve B's note")
 	})
 }

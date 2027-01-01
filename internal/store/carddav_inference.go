@@ -1180,10 +1180,10 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		if publication != nil {
-			href = publication.Href
-		}
+	} else if publication != nil {
+		href = publication.Href
+	}
+	if resource == nil || resource.Governance != carddavrecord.GovernanceLocal {
 		source.PreservedEnvelopes, err = s.listCardDAVUnpublishedEnvelopesTx(ctx, tx, personID, source.Book.ID)
 		if err != nil {
 			return nil, err
