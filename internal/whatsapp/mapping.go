@@ -48,34 +48,41 @@ func composeAndroidMessageText(
 	templateText, uiText, vcardText, locationText string,
 ) sql.NullString {
 	var parts []string
-	add := func(s string) {
+	addVerbatim := func(s string) {
+		if s == "" || slices.Contains(parts, s) {
+			return
+		}
+		parts = append(parts, s)
+	}
+	addTrimmed := func(s string) {
 		s = strings.TrimSpace(s)
 		if s == "" || slices.Contains(parts, s) {
 			return
 		}
 		parts = append(parts, s)
 	}
-	hasTextData := waMsg.TextData.Valid && strings.TrimSpace(waMsg.TextData.String) != ""
-	if hasTextData {
-		add(waMsg.TextData.String)
+	// Preserve text_data and media_caption verbatim so existing whitespace and
+	// indentation match prior imports byte-for-byte.
+	if waMsg.TextData.Valid && waMsg.TextData.String != "" {
+		addVerbatim(waMsg.TextData.String)
 	}
 	if hasMedia {
-		if media.MediaCaption.Valid {
-			add(media.MediaCaption.String)
+		if media.MediaCaption.Valid && media.MediaCaption.String != "" {
+			addVerbatim(media.MediaCaption.String)
 		}
 		if media.RawTranscriptionText.Valid {
-			add(media.RawTranscriptionText.String)
+			addTrimmed(media.RawTranscriptionText.String)
 		}
 	}
 	// Always include contact card and location details even when a live
 	// location carries a text_data caption; deduplication keeps text clean.
-	add(vcardText)
-	add(locationText)
+	addTrimmed(vcardText)
+	addTrimmed(locationText)
 	// Preserve message.text_data on type 62 (and any message with text_data),
 	// falling back to business template and UI element text when text_data is empty.
-	if !hasTextData {
-		add(templateText)
-		add(uiText)
+	if !waMsg.TextData.Valid || strings.TrimSpace(waMsg.TextData.String) == "" {
+		addTrimmed(templateText)
+		addTrimmed(uiText)
 	}
 	if len(parts) == 0 {
 		return sql.NullString{}

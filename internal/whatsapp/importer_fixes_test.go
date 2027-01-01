@@ -776,3 +776,148 @@ func TestParseUIElementContentAndQuotedPrintableVCard(t *testing.T) {
 	assert.Contains(t, got, "Contact: Alice Quill")
 	assert.Contains(t, got, "Phone: +15550109")
 }
+
+func TestImportAndroidOlderSchemaTextPlusMediaAndMissingTemplateTable(t *testing.T) {
+	ctx := t.Context()
+	waDBPath := createAndroidBaseDB(t, `
+		CREATE TABLE message_template (message_row_id INTEGER PRIMARY KEY, content_text_data TEXT, footer_text_data TEXT);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'text-plus-cap', 1, 1700000001000, 1, 'Intro', 0, 0),
+			(2, 10, 0, 'tpl-msg', 1, 1700000002000, 27, NULL, 0, 0),
+			(3, 10, 0, 'unrelated-edit', 1, 1700000003000, 0, 'Original text', 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 100, 'img.jpg', NULL, NULL, NULL, 'Caption survives', NULL, NULL);
+		INSERT INTO message_template VALUES
+			(2, 'Template body survives', 'Carrier');
+	`)
+	st := testutil.NewSQLiteTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), first.MessagesAdded)
+
+	// Replay an older schema lacking media_caption and message_template tables.
+	oldDBPath := filepath.Join(t.TempDir(), "older.db")
+	oldDB, err := sql.Open("sqlite3", oldDBPath)
+	require.NoError(t, err)
+	_, err = oldDB.ExecContext(ctx, `
+		CREATE TABLE jid (_id INTEGER PRIMARY KEY, user TEXT, server TEXT, raw_string TEXT);
+		CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER UNIQUE, hidden INTEGER, subject TEXT, group_type INTEGER DEFAULT 0, sort_timestamp INTEGER);
+		CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER, key_id TEXT, sender_jid_row_id INTEGER, timestamp INTEGER, message_type INTEGER, text_data TEXT, status INTEGER, starred INTEGER);
+		CREATE TABLE message_media (message_row_id INTEGER PRIMARY KEY, mime_type TEXT, file_size INTEGER, file_path TEXT, width INTEGER, height INTEGER, media_duration INTEGER);
+		INSERT INTO jid VALUES (1, '15555550101', 's.whatsapp.net', '15555550101@s.whatsapp.net');
+		INSERT INTO chat VALUES (10, 1, 0, NULL, 0, 1700000000000);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'text-plus-cap', 1, 1700000001000, 1, 'Intro', 0, 0),
+			(2, 10, 0, 'tpl-msg', 1, 1700000002000, 27, NULL, 0, 0),
+			(3, 10, 0, 'unrelated-edit', 1, 1700000003000, 0, 'Updated text', 0, 0);
+		INSERT INTO message_media VALUES (1, 'image/jpeg', 100, 'img.jpg', NULL, NULL, 'bad-duration');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, oldDB.Close())
+
+	_, err = imp.Import(ctx, oldDBPath, opts)
+	require.NoError(t, err)
+
+	body1, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "text-plus-cap"))
+	require.NoError(t, err)
+	assert.Equal(t, "Intro\n\nCaption survives", body1)
+
+	body2, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "tpl-msg"))
+	require.NoError(t, err)
+	assert.Equal(t, "Template body survives\nCarrier", body2)
+
+	// Unrelated edited text message in the same batch still updates its body and FTS.
+	body3, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "unrelated-edit"))
+	require.NoError(t, err)
+	assert.Equal(t, "Updated text", body3)
+}
+
+func TestImportAndroidLIDAliasNoOscillationSecondaryStarWhitespaceAndInvalidUTF8(t *testing.T) {
+	ctx := t.Context()
+	waDBPath := createAndroidBaseDB(t, `
+		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+		INSERT INTO jid_map VALUES (2, 1);
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1699999999000);
+		INSERT INTO message VALUES
+			(1, 10, 1, 'lid-shared', NULL, 1700000001000, 0, '  indented line' || char(10), 0, 0),
+			(2, 20, 1, 'lid-shared', NULL, 1700000001000, 0, '  indented line' || char(10), 0, 1),
+			(3, 10, 1, 'bad-utf8', NULL, 1700000002000, 0, CAST(X'6869FF' AS TEXT), 0, 0);
+	`)
+
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), first.MessagesAdded)
+	assert.Equal(t, int64(1), first.MessagesUpdated) // secondary copy added STARRED
+
+	// Indentation and trailing newline preserved verbatim.
+	body, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "lid-shared"))
+	require.NoError(t, err)
+	assert.Equal(t, "  indented line\n", body)
+
+	// Replaying is a complete no-op (no oscillation on LID alias or invalid UTF-8).
+	second, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, second.MessagesAdded)
+	assert.Zero(t, second.MessagesUpdated)
+	assert.Equal(t, int64(3), second.MessagesSkipped)
+}
+
+func TestImportAppleUncaptionedDoesNotClearAndroidOrMissingMediaItemAndFractionalDuration(t *testing.T) {
+	ctx := t.Context()
+	waDBPath := createAndroidBaseDB(t, `
+		INSERT INTO message VALUES (1, 10, 0, 'android-photo', 1, 1678307200000, 1, NULL, 0, 0);
+		INSERT INTO message_media VALUES (1, 'image/jpeg', 1000, 'img.jpg', 100, 100, NULL, 'Android caption', NULL, NULL);
+	`)
+	st := testutil.NewSQLiteTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+
+	applePath := createAppleChatFixture(t)
+	execAppleFixture(t, applePath, `
+		DELETE FROM ZWAMESSAGE;
+		ALTER TABLE ZWAMESSAGE ADD COLUMN ZMEDIAITEM INTEGER;
+		CREATE TABLE ZWAMEDIAITEM (
+			Z_PK INTEGER PRIMARY KEY, Z_OPT INTEGER DEFAULT 1,
+			ZTITLE TEXT, ZMEDIALOCALPATH TEXT, ZFILESIZE INTEGER, ZMOVIEDURATION REAL
+		);
+		INSERT INTO ZWAMEDIAITEM VALUES
+			(1, 1, NULL, 'Media/img.jpg', 1000, 0),
+			(2, 1, 'Fractional video', 'Media/vid.mp4', 5000, 12.5);
+		INSERT INTO ZWAMESSAGE VALUES
+			(1, 1, NULL, 'android-photo', 0, 700000000, NULL, 1, '15555550101@s.whatsapp.net', 1),
+			(2, 1, NULL, 'frac-vid', 0, 700000001, NULL, 2, '15555550101@s.whatsapp.net', 2);
+	`)
+
+	second, err := imp.Import(ctx, applePath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), second.MessagesAdded)
+	assert.Zero(t, second.MessagesUpdated)
+
+	// Android caption was NOT cleared by the uncaptioned Apple row.
+	androidBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "android-photo"))
+	require.NoError(t, err)
+	assert.Equal(t, "Android caption", androidBody)
+
+	// Missing ZWAMEDIAITEM row (ZMEDIAITEM = NULL) must NOT clear an archived Apple caption.
+	execAppleFixture(t, applePath, `UPDATE ZWAMESSAGE SET ZMEDIAITEM = NULL WHERE Z_PK = 2`)
+	third, err := imp.Import(ctx, applePath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, third.MessagesUpdated)
+	vidBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "frac-vid"))
+	require.NoError(t, err)
+	assert.Equal(t, "Fractional video", vidBody)
+}
