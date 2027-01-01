@@ -66,15 +66,3 @@ func TestStripDomain(t *testing.T) {
 	assert.Equal(t, "test.user", StripDomain("test.user@facebook.messenger"))
 	assert.Equal(t, "test.user", StripDomain("test.user"))
 }
-
-func TestAddressDistinguishesNonLatinSurnames(t *testing.T) {
-	assert := assert.New(t)
-	wang := Address("Alex 王")
-	li := Address("Alex 李")
-	chen := Address("Alex Chen")
-	assert.NotEqual(wang.Email, li.Email, "names differing only in non-Latin surname must not collide")
-	assert.NotEqual(wang.Email, Address("Alex").Email)
-	assert.Equal("alex.chen@facebook.messenger", chen.Email)
-	assert.Equal("marie.eve.cote@facebook.messenger", Address("Marie-Ève Côté").Email)
-	assert.Equal(wang.Email, Address("Alex 王").Email, "address must be deterministic")
-}

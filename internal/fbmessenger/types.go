@@ -10,8 +10,6 @@ const (
 	formatAuto = "auto"
 	// formatJSON is the Thread.Format value for JSON-sourced threads.
 	formatJSON = "json"
-	// formatHTML is the Thread.Format value for HTML-sourced threads.
-	formatHTML = "html"
 )
 
 // ErrCorruptJSON is returned by the JSON parser when a message_*.json file
@@ -53,10 +51,9 @@ type Thread struct {
 	// `message_<N>.json` pattern. The parser skips them and records them
 	// here so the importer can log and count them without aborting the
 	// rest of the thread.
-	BadSiblings           []string
-	UnreadDates           int
-	UnreadDateExample     string
-	UnknownSenderMessages int
+	BadSiblings       []string
+	UnreadDates       int
+	UnreadDateExample string
 }
 
 // Participant is a thread participant from the DYI export.
@@ -88,17 +85,6 @@ type Reaction struct {
 	Reaction string
 }
 
-// LegacyIdentity describes a pre-fix identity rendering of a message (for
-// example HTML messages that previously appended reactions into Body or split
-// on a participant name inside Body) so re-imports migrate the existing row in
-// place without duplicating.
-type LegacyIdentity struct {
-	Body          string
-	SenderName    string
-	RequireSender bool
-	LegacySentAt  time.Time
-}
-
 // Message is one message in a parsed DYI thread.
 type Message struct {
 	// Index is the message's 0-based position in this export.
@@ -114,9 +100,6 @@ type Message struct {
 	// IdentityBody is the body used to key the message across reimports. It
 	// omits reactions and stays fixed when the rendering of Body changes.
 	IdentityBody string
-	// LegacyIdentities holds older IdentityBody renderings so already-imported
-	// messages migrate in place without duplicating.
-	LegacyIdentities []LegacyIdentity
 	// Attachments are any files referenced from this message.
 	Attachments []Attachment
 	// Reactions are reactions applied to this message.

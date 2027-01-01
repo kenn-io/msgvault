@@ -559,11 +559,11 @@ func writeInstagramThread(
 	// request-only export must not demote its participants back to request-only.
 	// For archives created before acceptance metadata existed, also detect an
 	// already-accepted inbox thread when the archived conversation has an owner
-	// reply or more archived messages than this request-only export.
+	// reply.
 	if instagramRequestAccepted(existingMeta) {
 		thread.isRequestOnly = false
 	} else if existingConvID != 0 && thread.isRequestOnly {
-		accepted, err := instagramArchivedConversationLooksAccepted(ctx, st, sourceID, existingConvID, len(thread.messages))
+		accepted, err := instagramArchivedConversationLooksAccepted(ctx, st, sourceID, existingConvID)
 		if err != nil {
 			return fmt.Errorf("check archived Instagram conversation acceptance: %w", err)
 		}
@@ -691,7 +691,7 @@ func writeInstagramThread(
 			plainMsgs[i].Attachments[j].URI = instagramMediaKeyURI(att.URI)
 		}
 	}
-	assigned, preserve, _, err := assignMessageKeys(ctx, st, sourceID, convID, thread.key+"__", formatJSON, plainMsgs)
+	assigned, preserve, err := assignMessageKeys(ctx, st, sourceID, convID, thread.key+"__", "json", plainMsgs)
 	if err != nil {
 		return err
 	}
@@ -929,18 +929,17 @@ func withInstagramRequestAccepted(meta sql.NullString, accepted bool) (sql.NullS
 	return withInstagramMetaBool(meta, instagramRequestAcceptedKey, accepted)
 }
 
-func instagramArchivedConversationLooksAccepted(ctx context.Context, st *store.Store, sourceID, convID int64, incomingCount int) (bool, error) {
-	var total, fromMe int
+func instagramArchivedConversationLooksAccepted(ctx context.Context, st *store.Store, sourceID, convID int64) (bool, error) {
+	var fromMe int
 	err := st.DB().QueryRowContext(
 		ctx,
-		st.Rebind(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_from_me = TRUE THEN 1 ELSE 0 END), 0)
-		           FROM messages WHERE source_id = ? AND conversation_id = ?`),
+		st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_id = ? AND conversation_id = ? AND is_from_me = TRUE`),
 		sourceID, convID,
-	).Scan(&total, &fromMe)
+	).Scan(&fromMe)
 	if err != nil {
 		return false, err
 	}
-	return fromMe > 0 || total > incomingCount, nil
+	return fromMe > 0, nil
 }
 
 func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Root, messageID int64, atts []Attachment, opts InstagramImportOptions, summary *InstagramImportSummary) error {

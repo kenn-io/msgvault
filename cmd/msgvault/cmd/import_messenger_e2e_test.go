@@ -98,13 +98,13 @@ func TestImportMessenger_MissingDir(t *testing.T) {
 func TestImportMessenger_UnreadDates(t *testing.T) {
 	f := newDaemonImportFixture(t)
 	root := t.TempDir()
-	html := "<div>Participants: Alice, Bob</div><div>Alice</div><div>hello</div><div>6. Januar 2025 um 10:00</div>"
+	html := "<div>Participants: Alice, Bob</div><div>Alice</div><div>hello</div><div>Jan 06, 2025 10:00:15 am</div>"
 	for _, file := range []string{"message_1.html", "message_2.html"} {
 		testutil.WriteFile(t, root, "messages/inbox/alice_1/"+file, []byte(html))
 	}
 	out, stderr, err := f.run(t.Context(), "import-messenger", "--me=bob@facebook.messenger", root)
 	require.NoError(t, err, stderr)
-	assert.Contains(t, out, `Unread dates:   2 messages skipped, for example "6. Januar 2025 um 10:00"`)
+	assert.Contains(t, out, `Unread dates:   2 messages skipped, for example "Jan 06, 2025 10:00:15 am"`)
 }
 
 // The importer's own cleanup completes the run while a panic unwinds. The run

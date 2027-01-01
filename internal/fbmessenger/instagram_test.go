@@ -979,3 +979,48 @@ func TestImportInstagramPreFixInboxArchiveNotDemotedByOlderRequestExport(t *test
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Initial request'`).Scan(&afterSender))
 	assert.Equal(inboxSender, afterSender, "older request-only export must not demote an existing inbox conversation")
 }
+
+func TestImportInstagramShorterRequestExportDoesNotMergeStrangerWithFriend(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	// Step 1: Import an inbox chat with friend Ann Lee and a 2-message unaccepted
+	// message request from a stranger also named Ann Lee.
+	fullRoot := t.TempDir()
+	pFriend := filepath.Join(fullRoot, "your_instagram_activity", "messages", "inbox", "ann_friend_1", "message_1.json")
+	pStranger := filepath.Join(fullRoot, "your_instagram_activity", "messages", "message_requests", "ann_stranger_2", "message_1.json")
+	require.NoError(os.MkdirAll(filepath.Dir(pFriend), 0755))
+	require.NoError(os.MkdirAll(filepath.Dir(pStranger), 0755))
+	require.NoError(os.WriteFile(pFriend, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+		{"sender_name":"Ann Lee","timestamp_ms":1730600000000,"content":"Friend hello","type":"Generic"}
+	],"title":"Ann Lee","thread_path":"inbox/ann_friend_1"}`), 0600))
+	require.NoError(os.WriteFile(pStranger, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+		{"sender_name":"Ann Lee","timestamp_ms":1730600010000,"content":"Stranger first","type":"Generic"},
+		{"sender_name":"Ann Lee","timestamp_ms":1730600020000,"content":"Stranger follow-up","type":"Generic"}
+	],"title":"Ann Lee","thread_path":"message_requests/ann_stranger_2"}`), 0600))
+	_, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: fullRoot, Account: "orbit.example", SelfName: "Nova Example"})
+	require.NoError(err)
+
+	var friendSender, strangerSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Friend hello'`).Scan(&friendSender))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Stranger first'`).Scan(&strangerSender))
+	require.NotEqual(friendSender, strangerSender)
+
+	// Step 2: Re-import an older/shorter request-only export containing only the
+	// stranger's first message. Fewer incoming messages than archived must NOT
+	// falsely mark the unaccepted request as accepted or merge the stranger with
+	// the friend.
+	shorterRoot := t.TempDir()
+	pShort := filepath.Join(shorterRoot, "your_instagram_activity", "messages", "message_requests", "ann_stranger_2", "message_1.json")
+	require.NoError(os.MkdirAll(filepath.Dir(pShort), 0755))
+	require.NoError(os.WriteFile(pShort, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+		{"sender_name":"Ann Lee","timestamp_ms":1730600010000,"content":"Stranger first","type":"Generic"}
+	],"title":"Ann Lee","thread_path":"message_requests/ann_stranger_2"}`), 0600))
+	_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: shorterRoot, Account: "orbit.example", SelfName: "Nova Example"})
+	require.NoError(err)
+
+	var afterStrangerSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Stranger first'`).Scan(&afterStrangerSender))
+	assert.Equal(strangerSender, afterStrangerSender, "shorter request-only export must keep stranger thread-scoped")
+	assert.NotEqual(friendSender, afterStrangerSender, "shorter request-only export must never merge stranger with friend")
+}
