@@ -37,6 +37,7 @@ func TestIsPostgresDSN(t *testing.T) {
 		"mysql://user:secret@127.0.0.1/mail",
 		":memory:",
 		"user=alice/archive.db",
+		`user=alice\archive.db`,
 	} {
 		assert.False(t, IsPostgresDSN(dsn), "expected non-postgres DSN: %q", dsn)
 	}

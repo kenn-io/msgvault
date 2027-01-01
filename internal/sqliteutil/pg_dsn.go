@@ -126,11 +126,11 @@ func isPostgresKeywordDSN(s string) bool {
 	if !ok || len(pairs) == 0 {
 		return false
 	}
-	// A single key=path/to/file token (such as "user=alice/archive.db") is a
-	// relative filesystem path unless the keyword legitimately takes a path.
-	// Do not treat backslashes as path separators because libpq uses backslash
-	// escapes (e.g. "dbname=team\ mail").
-	if len(pairs) == 1 && strings.Contains(pairs[0].value, "/") {
+	// A single key=path/to/file token (such as "user=alice/archive.db" or
+	// Windows "user=alice\archive.db") is a relative filesystem path unless
+	// the keyword legitimately takes a path. Preserve libpq backslash escapes
+	// such as "dbname=team\ mail", "\'", and "\\".
+	if len(pairs) == 1 && hasUnescapedPathSeparator(pairs[0].value) {
 		switch strings.ToLower(pairs[0].key) {
 		case "host", "passfile", "sslcert", "sslkey", "sslrootcert":
 		default:
@@ -144,6 +144,22 @@ func isPostgresKeywordDSN(s string) bool {
 		}
 	}
 	return recognized
+}
+
+func hasUnescapedPathSeparator(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if v[i] == '/' {
+			return true
+		}
+		if v[i] == '\\' {
+			if i+1 < len(v) && (isASCIISpace(v[i+1]) || v[i+1] == '\'' || v[i+1] == '\\') {
+				i++
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 type keywordPair struct {
