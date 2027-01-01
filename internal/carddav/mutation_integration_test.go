@@ -1433,12 +1433,13 @@ func TestPublishedParticipantContactCanBeEditedRemotely(t *testing.T) {
 
 func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		uri  *string
-		want string
+		name     string
+		original string
+		uri      *string
+		want     string
 	}{
-		{name: "matching address", want: "EMAIL;TYPE=work:Alex@example.test"},
-		{name: "different exported address", uri: new("mailto:other@example.test"), want: "EMAIL;TYPE=work:mailto:other@example.test"},
+		{name: "matching address", original: "Alex@example.test", want: "EMAIL;TYPE=work:Alex@example.test"},
+		{name: "different exported address", original: "other@example.test", uri: new("mailto:other@example.test"), want: "EMAIL;TYPE=work:mailto:other@example.test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1454,7 +1455,7 @@ func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 			require.NoError(t, service.PublishPerson(ctx, person.ID))
 			require.Contains(t, string(fixture.body), "EMAIL:alex@example.test")
 			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-				AddressKind: store.ContactAddressEmail, OriginalValue: "Alex@example.test", URI: tc.uri,
+				AddressKind: store.ContactAddressEmail, OriginalValue: tc.original, URI: tc.uri,
 				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
 			})
 			require.NoError(t, err)
@@ -1820,4 +1821,242 @@ func TestPublishRenameClearsStaleNAndV3AddsN(t *testing.T) {
 		assert.Contains(body, "FN:Ann Smith\r\n")
 		assert.Contains(body, "N:;Ann Smith;;;\r\n")
 	})
+}
+
+func TestCardDAVKeepRemotePreservesUnimportedOrgAndNoteAcrossFullSync(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{
+		reportCurrent: true,
+		exactGet:      true,
+		rewritePut: strings.NewReplacer(
+			"ORG:Acme", "ORG:Globex",
+			"NOTE:Local note", "NOTE:Remote note",
+		),
+	}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
+	require.NoError(err)
+	acme, err := st.CreateOrganizationContext(ctx, store.OrganizationInput{Name: "Acme"})
+	require.NoError(err)
+	emp, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
+		PersonID: person.ID, OrganizationID: acme.ID,
+		IsCurrent: new(true), IsPrimary: new(true), Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Local note")},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+
+	err = service.PublishPerson(ctx, person.ID)
+	require.ErrorIs(err, ErrCardDAVConflictPending)
+	conflicts, err := service.ListConflicts(ctx)
+	require.NoError(err)
+	require.Len(conflicts, 1)
+
+	fixture.mu.Lock()
+	fixture.rewritePut = nil
+	putsBefore := fixture.puts
+	fixture.mu.Unlock()
+
+	require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+
+	fixture.mu.Lock()
+	bodyAfterSync := string(fixture.body)
+	putsAfterSync := fixture.puts
+	fixture.mu.Unlock()
+	assert.Equal(putsBefore, putsAfterSync, "keep_remote followed by full sync must not overwrite remote ORG/NOTE")
+	assert.Contains(bodyAfterSync, "ORG:Globex")
+	assert.Contains(bodyAfterSync, "NOTE:Remote note")
+	assert.NotContains(bodyAfterSync, "ORG:Acme")
+	assert.NotContains(bodyAfterSync, "NOTE:Local note")
+
+	// A later local edit to employment replaces the accepted remote ORG in place.
+	initech, err := st.CreateOrganizationContext(ctx, store.OrganizationInput{Name: "Initech"})
+	require.NoError(err)
+	_, err = st.UpdateEmploymentContext(ctx, emp.ID, emp.Revision, store.EmploymentInput{
+		PersonID: person.ID, OrganizationID: initech.ID,
+		IsCurrent: new(true), IsPrimary: new(true), Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	require.NoError(service.ReconcilePublications(ctx))
+
+	fixture.mu.Lock()
+	bodyAfterEdit := string(fixture.body)
+	fixture.mu.Unlock()
+	assert.Contains(bodyAfterEdit, "ORG:Initech")
+	assert.NotContains(bodyAfterEdit, "ORG:Globex")
+	assert.Equal(1, strings.Count(bodyAfterEdit, "ORG:"))
+	assert.Contains(bodyAfterEdit, "NOTE:Remote note")
+}
+
+func TestCardDAVMixedRewriteNoDuplicateEmailAndKeepLocalResolves(t *testing.T) {
+	t.Parallel()
+	for _, choice := range []ResolutionChoice{ResolutionKeepRemote, ResolutionKeepLocal} {
+		t.Run(string(choice), func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			ctx := t.Context()
+
+			fixture := &mutationFixture{
+				reportCurrent: true,
+				exactGet:      true,
+				rewritePut: strings.NewReplacer(
+					"Sam.Low@Example.COM", "sam.low@example.com",
+					"END:VCARD\r\n", "NOTE:Server tag\r\nEND:VCARD\r\n",
+				),
+			}
+			server := httptest.NewServer(fixture.handler(t))
+			t.Cleanup(server.Close)
+			service, st, _ := newPullService(t, server, false)
+
+			person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "Sam.Low@Example.COM",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
+			})
+			require.NoError(err)
+
+			err = service.PublishPerson(ctx, person.ID)
+			require.ErrorIs(err, ErrCardDAVConflictPending)
+			conflicts, err := service.ListConflicts(ctx)
+			require.NoError(err)
+			require.Len(conflicts, 1)
+
+			// Keep lowercasing email on subsequent writes, stop appending NOTE.
+			fixture.mu.Lock()
+			fixture.rewritePut = strings.NewReplacer("Sam.Low@Example.COM", "sam.low@example.com")
+			fixture.mu.Unlock()
+
+			require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, choice))
+			remaining, err := service.ListConflicts(ctx)
+			require.NoError(err)
+			assert.Empty(remaining)
+
+			_, err = service.Sync(ctx, SyncOptions{Full: true})
+			require.NoError(err)
+			fixture.mu.Lock()
+			body := string(fixture.body)
+			fixture.mu.Unlock()
+			assert.Equal(1, strings.Count(strings.ToLower(body), "sam.low@example.com"), "EMAIL must not duplicate:\n%s", body)
+		})
+	}
+}
+
+func TestCardDAVCreateConflictLocalEditDoesNotAbsorbRemoteNote(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{
+		reportCurrent: true,
+		exactGet:      true,
+		rewritePut: strings.NewReplacer(
+			"END:VCARD\r\n", "NOTE:Server only residue\r\nEND:VCARD\r\n",
+		),
+	}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
+	require.NoError(err)
+	err = service.PublishPerson(ctx, person.ID)
+	require.ErrorIs(err, ErrCardDAVConflictPending)
+
+	// Make an unrelated local edit during the unresolved create conflict.
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressURL, OriginalValue: "https://sam.example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+
+	conflicts, err := service.ListConflicts(ctx)
+	require.NoError(err)
+	require.Len(conflicts, 1)
+
+	fixture.mu.Lock()
+	fixture.rewritePut = nil
+	fixture.mu.Unlock()
+
+	require.NoError(service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepLocal))
+	fixture.mu.Lock()
+	body := string(fixture.body)
+	fixture.mu.Unlock()
+	assert.Contains(body, "https://sam.example.test")
+	assert.NotContains(body, "Server only residue", "keep_local after local edit during create conflict must not absorb remote-only NOTE")
+}
+
+func TestCardDAVAcceptedCanonicalizationsDoNotRepeatPutsAcrossSyncs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		rewrite *strings.Replacer
+	}{
+		{
+			name:    "lowercased email",
+			rewrite: strings.NewReplacer("Sam.Low@Example.COM", "sam.low@example.com"),
+		},
+		{
+			name:    "reformatted phone",
+			rewrite: strings.NewReplacer("+1 202 555 0100", "+1-202-555-0100"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			ctx := t.Context()
+
+			fixture := &mutationFixture{
+				reportCurrent: true,
+				exactGet:      true,
+				rewritePut:    tc.rewrite,
+			}
+			server := httptest.NewServer(fixture.handler(t))
+			t.Cleanup(server.Close)
+			service, st, _ := newPullService(t, server, false)
+
+			person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Sam Low"})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "Sam.Low@Example.COM",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+1 202 555 0100",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(err)
+
+			require.NoError(service.PublishPerson(ctx, person.ID))
+			_, err = service.Sync(ctx, SyncOptions{Full: true})
+			require.NoError(err)
+			_, err = service.Sync(ctx, SyncOptions{Full: true})
+			require.NoError(err)
+
+			fixture.mu.Lock()
+			puts := fixture.puts
+			fixture.mu.Unlock()
+			assert.Equal(1, puts, "accepted canonicalization must not trigger repeat PUTs on subsequent full syncs")
+		})
+	}
 }

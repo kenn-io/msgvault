@@ -104,3 +104,23 @@ func TestProjectConflictContactDecodesLegacyValues(t *testing.T) {
 	assert.Equal([]string{"alex@example.test"}, got.Emails)
 	assert.Equal([]string{"+1 202 555 0100"}, got.Phones)
 }
+
+func TestProjectConflictDifferencesDistinguishesGroupAndExplicitValueType(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	localGroup := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nitem1.EMAIL:alice@example.test\r\nEND:VCARD\r\n")
+	remoteGroup := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nitem2.EMAIL:alice@example.test\r\nEND:VCARD\r\n")
+	groupDiffs := projectConflictDifferences(localGroup, false, remoteGroup, false)
+	require.Len(groupDiffs, 1)
+	assert.Equal("EMAIL", groupDiffs[0].Property)
+	assert.NotEqual(groupDiffs[0].Local, groupDiffs[0].Remote)
+
+	localDate := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nBDAY;VALUE=date:19900514\r\nEND:VCARD\r\n")
+	remoteText := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nBDAY;VALUE=text:19900514\r\nEND:VCARD\r\n")
+	valueDiffs := projectConflictDifferences(localDate, false, remoteText, false)
+	require.Len(valueDiffs, 1)
+	assert.Equal("BDAY", valueDiffs[0].Property)
+	assert.NotEqual(valueDiffs[0].Local, valueDiffs[0].Remote)
+}

@@ -1760,6 +1760,11 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 	if err := s.addCardDAVImportedProjectionTx(ctx, tx, bookID, personID, input, incoming, skipped); err != nil {
 		return false, err
 	}
+	if mode == cardDAVRebaseAcceptRemote {
+		if err := s.preserveAcceptedRemoteUnimportedFieldsTx(ctx, tx, bookID, personID, input.Href, sourceRef, incoming); err != nil {
+			return false, err
+		}
+	}
 	displayChanged := false
 	if remoteOwnsDisplay || clearLocalFullName {
 		acceptedDisplayName := strings.TrimSpace(input.DisplayName)
@@ -1797,6 +1802,132 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 		}
 	}
 	return remoteOwnsDisplay, s.invalidateInferenceFullNameExposureChangesTx(ctx, tx, inferenceBefore)
+}
+
+// preserveAcceptedRemoteUnimportedFieldsTx records remote-accepted ownership
+// for local unimported fields (ORG, TITLE, ROLE, BDAY, ANNIVERSARY, DEATHDATE,
+// NOTE) whose current local value was overridden by a keep_remote conflict
+// resolution. Future syncs leave the accepted remote occurrence untouched
+// until the user edits or replaces that local row.
+func (s *Store) preserveAcceptedRemoteUnimportedFieldsTx(
+	ctx context.Context, tx *loggedTx, bookID, personID int64, href, sourceRef string,
+	incoming *vcard.ResourceEnvelope,
+) error {
+	snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID, bookID, href)
+	if err != nil {
+		return err
+	}
+	type localField struct {
+		propName        string
+		table           string
+		rowID           int64
+		field           string
+		suppressedValue string
+	}
+	var candidates []localField
+	for _, item := range snapshot.Employments {
+		if !item.Employment.IsCurrent || !item.Employment.IsPrimary {
+			continue
+		}
+		var dept, title, role string
+		if item.Employment.Department != nil {
+			dept = *item.Employment.Department
+		}
+		if item.Employment.Title != nil {
+			title = *item.Employment.Title
+		}
+		if item.Employment.Role != nil {
+			role = *item.Employment.Role
+		}
+		if org := vcard.JoinStructuredText(vcard.OrganizationComponents(item.Organization.Organization.Name, dept)); org != "" {
+			candidates = append(candidates, localField{
+				propName: "ORG", table: "employments", rowID: item.Employment.ID,
+				field: "organization_id", suppressedValue: org,
+			})
+		}
+		if t := vcard.EscapeText(strings.TrimSpace(title)); t != "" {
+			candidates = append(candidates, localField{
+				propName: "TITLE", table: "employments", rowID: item.Employment.ID,
+				field: "title", suppressedValue: t,
+			})
+		}
+		if r := vcard.EscapeText(strings.TrimSpace(role)); r != "" {
+			candidates = append(candidates, localField{
+				propName: "ROLE", table: "employments", rowID: item.Employment.ID,
+				field: "role", suppressedValue: r,
+			})
+		}
+	}
+	for _, date := range snapshot.Profile.Dates {
+		propName := map[PersonDateKind]string{
+			PersonDateBirthday:    "BDAY",
+			PersonDateAnniversary: "ANNIVERSARY",
+			PersonDateDeath:       "DEATHDATE",
+		}[date.DateKind]
+		if propName == "" {
+			continue
+		}
+		candidates = append(candidates, localField{
+			propName: propName, table: "person_dates", rowID: date.Envelope.ID, field: "date",
+		})
+	}
+	for _, attr := range snapshot.Attributes {
+		if attr.Definition.VCardProperty == nil || !strings.EqualFold(strings.TrimSpace(*attr.Definition.VCardProperty), "NOTE") {
+			continue
+		}
+		for _, val := range attr.Values {
+			var suppressed string
+			if val.Value.Type == AttributeValueText && val.Value.Text != nil {
+				suppressed = vcard.EscapeText(*val.Value.Text)
+			}
+			candidates = append(candidates, localField{
+				propName: "NOTE", table: "person_attribute_values", rowID: val.ID,
+				field: "value", suppressedValue: suppressed,
+			})
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	mappedOwners := make(map[string]struct{}, len(incoming.NativeMappings))
+	mappedOccurrences := make(map[string]struct{}, len(incoming.NativeMappings))
+	for _, m := range incoming.NativeMappings {
+		rawTable := strings.TrimPrefix(m.Table, vcard.RemoteAcceptedTablePrefix)
+		mappedOwners[fmt.Sprintf("%s\x1f%s\x1f%d\x1f%s", m.SourceRef, rawTable, m.RowID, m.Field)] = struct{}{}
+		mappedOccurrences[m.Identity.Key()] = struct{}{}
+	}
+	changed := false
+	for _, c := range candidates {
+		ownerKey := fmt.Sprintf("%s\x1f%s\x1f%d\x1f%s", sourceRef, c.table, c.rowID, c.field)
+		if _, exists := mappedOwners[ownerKey]; exists {
+			continue
+		}
+		for _, occ := range incoming.PropertyTree {
+			if !strings.EqualFold(occ.Property.Name, c.propName) {
+				continue
+			}
+			if _, taken := mappedOccurrences[occ.Identity.Key()]; taken {
+				continue
+			}
+			incoming.NativeMappings = append(incoming.NativeMappings, vcard.NativeMapping{
+				Identity:        occ.Identity,
+				SourceRef:       sourceRef,
+				Table:           vcard.RemoteAcceptedTablePrefix + c.table,
+				RowID:           c.rowID,
+				Field:           c.field,
+				Kind:            vcard.HandlingPreserve,
+				SuppressedValue: c.suppressedValue,
+			})
+			mappedOwners[ownerKey] = struct{}{}
+			mappedOccurrences[occ.Identity.Key()] = struct{}{}
+			changed = true
+			break
+		}
+	}
+	if changed {
+		incoming.Residue = vcard.ResidueWithMappings(incoming.PropertyTree, incoming.NativeMappings)
+	}
+	return nil
 }
 
 // legacyCardDAVPublicationFullNameTx protects an unchanged, unowned FN from

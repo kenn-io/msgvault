@@ -344,7 +344,7 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 	var err error
 	var envelope vcard.ResourceEnvelope
 	var stored vcard.Version
-	if resource != nil {
+	if resource != nil && (source.Envelope == nil || !source.Envelope.ResourceEnvelope.CreateCollision) {
 		if source.Envelope == nil {
 			return vcard.ResourceEnvelope{}, store.ErrVCardResourceNotFound
 		}

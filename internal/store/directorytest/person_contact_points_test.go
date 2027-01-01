@@ -182,6 +182,42 @@ func TestAddPersonContactPointRejectsMismatchedURI(t *testing.T) {
 			},
 			ok: true,
 		},
+		{
+			name: "phone dialing pause mismatch rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "1800556,,123",
+				URI: new("tel:1800556123"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "phone invented US country code rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "2025550100",
+				URI: new("tel:+12025550100"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "mismatched email mailto URI rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "new@example.test",
+				URI: new("mailto:old@example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "matching email mailto URI accepted",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "match@example.test",
+				URI: new("MAILTO:Match@example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+			ok: true,
+		},
+		{
+			name: "mismatched username URI rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressUsername, OriginalValue: "xmpp:new@example.test",
+				URI: new("xmpp:old@example.test"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := st.AddPersonContactPointContext(ctx, person.ID, tc.in)
@@ -221,4 +257,16 @@ func TestContactPointExportIgnoresPreExistingMismatchedURI(t *testing.T) {
 		URI: new("xmpp:old@example.test"),
 	}
 	assert.Equal("xmpp:new@example.test", impp.VCardValue())
+
+	email := store.PersonContactPoint{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "new@example.test",
+		URI: new("mailto:old@example.test"),
+	}
+	assert.Equal("new@example.test", email.VCardValue())
+
+	username := store.PersonContactPoint{
+		AddressKind: store.ContactAddressUsername, OriginalValue: "xmpp:new@example.test",
+		URI: new("xmpp:old@example.test"),
+	}
+	assert.Equal("xmpp:new@example.test", username.VCardValue())
 }

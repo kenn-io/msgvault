@@ -118,13 +118,15 @@ func mergeProjectedProperties(
 		}
 		retainedOwners[ownerKey(envelope.SourceRef, entry.Owner)] = struct{}{}
 	}
-	bindings, err := bindProjectedProperties(envelope, desired, retainedOwners)
+	activeSuppressed := activeRemoteAcceptedKeys(envelope, desired)
+	desired = suppressRemoteAcceptedDesired(envelope, desired, activeSuppressed)
+	bindings, err := bindProjectedProperties(envelope, desired, retainedOwners, activeSuppressed)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
 	}
 	stale := staleMappedOccurrences(envelope, bindings, retainedOwners)
-	stale = append(stale, staleUnclaimedStructuredNames(envelope, bindings, stale)...)
 	bindings = dropRedundantAppends(envelope.PropertyTree, bindings, stale)
+	stale = append(stale, staleUnclaimedStructuredNames(envelope, bindings, stale)...)
 	edits, err := projectedEdits(envelope, bindings)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
@@ -158,9 +160,9 @@ func mergeProjectedProperties(
 // mapping points to.
 func bindProjectedProperties(
 	envelope vcard.ResourceEnvelope, desired []projectedProperty,
-	retainedOwners map[string]struct{},
+	retainedOwners map[string]struct{}, activeSuppressed map[string]struct{},
 ) ([]projectedBinding, error) {
-	claimed := heldOccurrences(envelope, desired, retainedOwners)
+	claimed := heldOccurrences(envelope, desired, retainedOwners, activeSuppressed)
 	bindings, err := bindPersistedMappings(envelope, desired, claimed)
 	if err != nil {
 		return nil, err
@@ -175,15 +177,41 @@ func bindProjectedProperties(
 			claimed[identity.Key()] = struct{}{}
 		}
 	}
+	for index := range bindings {
+		if !bindings[index].appended() {
+			continue
+		}
+		if !replacesUnclaimedResidueProperty(bindings[index].property.Property.Name) {
+			continue
+		}
+		// Pass 2.5: when a local edit supersedes a previously keep_remote-
+		// accepted row, reclaim that accepted remote occurrence in place.
+		identity := firstStaleRemoteAcceptedOccurrence(envelope, bindings[index].property, activeSuppressed, claimed)
+		if !identity.IsZero() {
+			bindings[index].identity = identity
+			claimed[identity.Key()] = struct{}{}
+		}
+	}
 	mapped := make(map[string]struct{}, len(envelope.NativeMappings))
 	for _, mapping := range envelope.NativeMappings {
 		mapped[mapping.Identity.Key()] = struct{}{}
+	}
+	desiredOwners := make(map[string]struct{}, len(desired))
+	for _, prop := range desired {
+		desiredOwners[ownerKey(envelope.SourceRef, prop.Owner)] = struct{}{}
 	}
 	for index := range bindings {
 		if !bindings[index].appended() {
 			continue
 		}
 		if !replacesUnclaimedResidueProperty(bindings[index].property.Property.Name) {
+			continue
+		}
+		// When this (table, field) already has a stale managed mapping on the
+		// card (for example, an edited local NOTE or replaced primary ORG),
+		// let the stale occurrence retire and append the replacement cleanly
+		// rather than overwriting an unrelated unmapped occurrence.
+		if hasStaleManagedMappingForField(envelope, bindings[index].property, desiredOwners, retainedOwners, claimed) {
 			continue
 		}
 		identity := firstUnmappedOccurrence(envelope.PropertyTree, bindings[index].property.Property.Name, claimed, mapped)
@@ -193,6 +221,141 @@ func bindProjectedProperties(
 		}
 	}
 	return bindings, nil
+}
+
+// activeRemoteAcceptedKeys identifies keep_remote-accepted mappings whose
+// remote occurrence is still present on the card AND whose original local row
+// still projects the same overridden value. While active, the local row is
+// suppressed so the accepted remote value survives future syncs; once the user
+// edits or replaces the local row, the mapping stops suppressing and Pass 2.5
+// reclaims the occurrence in place.
+func activeRemoteAcceptedKeys(
+	envelope vcard.ResourceEnvelope, desired []projectedProperty,
+) map[string]struct{} {
+	present := occurrencesByKey(envelope.PropertyTree)
+	desiredByOwner := make(map[string]projectedProperty, len(desired))
+	for _, prop := range desired {
+		desiredByOwner[ownerKey(envelope.SourceRef, prop.Owner)] = prop
+	}
+	active := make(map[string]struct{})
+	for _, mapping := range envelope.NativeMappings {
+		if mapping.SourceRef != envelope.SourceRef || !strings.HasPrefix(mapping.Table, vcard.RemoteAcceptedTablePrefix) {
+			continue
+		}
+		if _, ok := present[mapping.Identity.Key()]; !ok {
+			continue
+		}
+		origTable := strings.TrimPrefix(mapping.Table, vcard.RemoteAcceptedTablePrefix)
+		key := ownerKey(envelope.SourceRef, projectedOwner{Table: origTable, RowID: mapping.RowID, Field: mapping.Field})
+		prop, stillPresent := desiredByOwner[key]
+		if !stillPresent {
+			continue
+		}
+		if mapping.SuppressedValue != "" && prop.Property.RawValue != mapping.SuppressedValue {
+			continue
+		}
+		active[mapping.Identity.Key()] = struct{}{}
+	}
+	return active
+}
+
+// suppressRemoteAcceptedDesired skips desired properties whose exact local row
+// is actively overridden by a keep_remote conflict resolution.
+func suppressRemoteAcceptedDesired(
+	envelope vcard.ResourceEnvelope, desired []projectedProperty, activeSuppressed map[string]struct{},
+) []projectedProperty {
+	if len(activeSuppressed) == 0 {
+		return desired
+	}
+	accepted := make(map[string]struct{}, len(activeSuppressed))
+	for _, mapping := range envelope.NativeMappings {
+		if _, ok := activeSuppressed[mapping.Identity.Key()]; !ok {
+			continue
+		}
+		if mapping.SourceRef != envelope.SourceRef || !strings.HasPrefix(mapping.Table, vcard.RemoteAcceptedTablePrefix) {
+			continue
+		}
+		origTable := strings.TrimPrefix(mapping.Table, vcard.RemoteAcceptedTablePrefix)
+		accepted[ownerKey(envelope.SourceRef, projectedOwner{Table: origTable, RowID: mapping.RowID, Field: mapping.Field})] = struct{}{}
+	}
+	if len(accepted) == 0 {
+		return desired
+	}
+	filtered := make([]projectedProperty, 0, len(desired))
+	for _, prop := range desired {
+		if _, skip := accepted[ownerKey(envelope.SourceRef, prop.Owner)]; skip {
+			continue
+		}
+		filtered = append(filtered, prop)
+	}
+	return filtered
+}
+
+func firstStaleRemoteAcceptedOccurrence(
+	envelope vcard.ResourceEnvelope,
+	prop projectedProperty,
+	activeSuppressed map[string]struct{},
+	claimed map[string]struct{},
+) vcard.PropertyIdentity {
+	occurrences := occurrencesByKey(envelope.PropertyTree)
+	for _, mapping := range envelope.NativeMappings {
+		if mapping.SourceRef != envelope.SourceRef || !strings.HasPrefix(mapping.Table, vcard.RemoteAcceptedTablePrefix) {
+			continue
+		}
+		if mapping.Field != prop.Owner.Field {
+			continue
+		}
+		if strings.TrimPrefix(mapping.Table, vcard.RemoteAcceptedTablePrefix) != prop.Owner.Table {
+			continue
+		}
+		key := mapping.Identity.Key()
+		if _, stillSuppressed := activeSuppressed[key]; stillSuppressed {
+			continue
+		}
+		if _, taken := claimed[key]; taken {
+			continue
+		}
+		occ, ok := occurrences[key]
+		if !ok || !strings.EqualFold(occ.Property.Name, prop.Property.Name) {
+			continue
+		}
+		return mapping.Identity
+	}
+	return vcard.PropertyIdentity{}
+}
+
+func hasStaleManagedMappingForField(
+	envelope vcard.ResourceEnvelope,
+	prop projectedProperty,
+	desiredOwners map[string]struct{},
+	retainedOwners map[string]struct{},
+	claimed map[string]struct{},
+) bool {
+	occurrences := occurrencesByKey(envelope.PropertyTree)
+	for _, mapping := range envelope.NativeMappings {
+		if mapping.SourceRef != envelope.SourceRef ||
+			mapping.Table != prop.Owner.Table ||
+			mapping.Field != prop.Owner.Field {
+			continue
+		}
+		owner := ownerKey(mapping.SourceRef, mappingOwner(mapping))
+		if _, stillDesired := desiredOwners[owner]; stillDesired {
+			continue
+		}
+		if _, keep := retainedOwners[owner]; keep {
+			continue
+		}
+		key := mapping.Identity.Key()
+		if _, taken := claimed[key]; taken {
+			continue
+		}
+		occ, ok := occurrences[key]
+		if !ok || !strings.EqualFold(occ.Property.Name, prop.Property.Name) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // replacesUnclaimedResidueProperty reports properties where publishing a local
@@ -252,22 +415,27 @@ func staleUnclaimedStructuredNames(
 	if newFN == "" {
 		return nil
 	}
+	taken := claimedKeys(bindings)
+	for _, identity := range existingStale {
+		taken[identity.Key()] = struct{}{}
+	}
 	oldFN := ""
+	oldFNChanged := false
 	for _, occurrence := range envelope.PropertyTree {
 		if !strings.EqualFold(occurrence.Property.Name, "FN") || occurrence.GeneratedFullName {
 			continue
 		}
 		if decoded, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property); err == nil && strings.TrimSpace(decoded) != "" {
-			oldFN = strings.TrimSpace(decoded)
-			break
+			if oldFN == "" {
+				oldFN = strings.TrimSpace(decoded)
+			}
+			if _, modified := taken[occurrence.Identity.Key()]; modified {
+				oldFNChanged = true
+			}
 		}
 	}
-	if oldFN == "" || strings.EqualFold(oldFN, newFN) {
+	if oldFN == "" || !oldFNChanged || strings.EqualFold(oldFN, newFN) {
 		return nil
-	}
-	taken := claimedKeys(bindings)
-	for _, identity := range existingStale {
-		taken[identity.Key()] = struct{}{}
 	}
 	var retired []vcard.PropertyIdentity
 	for _, occurrence := range envelope.PropertyTree {
@@ -292,7 +460,7 @@ func staleUnclaimedStructuredNames(
 // desired owner may not bind to their occurrences; it is appended instead.
 func heldOccurrences(
 	envelope vcard.ResourceEnvelope, desired []projectedProperty,
-	retainedOwners map[string]struct{},
+	retainedOwners map[string]struct{}, activeSuppressed map[string]struct{},
 ) map[string]struct{} {
 	desiredOwners := make(map[string]struct{}, len(desired))
 	for _, projected := range desired {
@@ -300,6 +468,12 @@ func heldOccurrences(
 	}
 	held := make(map[string]struct{})
 	for _, mapping := range envelope.NativeMappings {
+		if mapping.SourceRef == envelope.SourceRef && strings.HasPrefix(mapping.Table, vcard.RemoteAcceptedTablePrefix) {
+			if _, stillSuppressed := activeSuppressed[mapping.Identity.Key()]; stillSuppressed {
+				held[mapping.Identity.Key()] = struct{}{}
+			}
+			continue
+		}
 		owner := ownerKey(mapping.SourceRef, mappingOwner(mapping))
 		if _, replaced := desiredOwners[owner]; replaced {
 			continue
@@ -577,11 +751,15 @@ func survivingMappings(
 	bindings []projectedBinding, retainedOwners map[string]struct{},
 ) []vcard.NativeMapping {
 	desired := desiredOwnerKeys(envelope.SourceRef, bindings)
+	boundKeys := claimedKeys(bindings)
 	present := occurrencesByKey(tree)
 	mappings := make([]vcard.NativeMapping, 0, len(envelope.NativeMappings)+len(bindings))
 	for _, mapping := range envelope.NativeMappings {
 		owner := ownerKey(mapping.SourceRef, mappingOwner(mapping))
 		if _, replaced := desired[owner]; replaced {
+			continue
+		}
+		if _, reclaimed := boundKeys[mapping.Identity.Key()]; reclaimed {
 			continue
 		}
 		if _, exists := present[mapping.Identity.Key()]; !exists {

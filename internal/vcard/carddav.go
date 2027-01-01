@@ -235,6 +235,31 @@ func uniqueCanonicalContact(envelope ResourceEnvelope, wantVersion Version, want
 	return index
 }
 
+// CanonicalCosmeticPhone removes only purely visual formatting separators
+// (spaces, tabs, non-breaking spaces, hyphens, parentheses, and dots) while
+// preserving dialing pauses (',' and ';'), DTMF symbols ('*' and '#'), leading
+// '+', and without inventing a country code.
+func CanonicalCosmeticPhone(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for _, r := range trimmed {
+		switch r {
+		case ' ', '\t', '\u00a0', '-', '(', ')', '.':
+			continue
+		default:
+			if r >= 'A' && r <= 'Z' {
+				r += 'a' - 'A'
+			}
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func sameCanonicalContact(leftVersion Version, left Property, rightVersion Version, right Property) bool {
 	if !strings.EqualFold(left.Name, right.Name) {
 		return false
@@ -263,8 +288,8 @@ func sameCanonicalContact(leftVersion Version, left Property, rightVersion Versi
 		if lerr != nil || rerr != nil {
 			return false
 		}
-		lNorm := normalizePhone(lv)
-		rNorm := normalizePhone(rv)
+		lNorm := CanonicalCosmeticPhone(lv)
+		rNorm := CanonicalCosmeticPhone(rv)
 		if lNorm == "" || lNorm != rNorm {
 			return false
 		}

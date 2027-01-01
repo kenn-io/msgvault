@@ -250,7 +250,8 @@ func semanticPropertiesByName(body []byte) map[string]propertyDiffBucket {
 		sem := vcard.NormalizeSemanticProperty(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 		bucket := buckets[name]
 		bucket.semantic = append(bucket.semantic, sem)
-		display, _ := capPublicCardDAVText(normalizePublicCardDAVText(formatConflictPropertyValue(sem)))
+		explicitValueType := len(occurrence.Property.ParametersNamed("VALUE")) > 0
+		display, _ := capPublicCardDAVText(normalizePublicCardDAVText(formatConflictPropertyValue(sem, explicitValueType)))
 		bucket.display = append(bucket.display, display)
 		buckets[name] = bucket
 	}
@@ -262,15 +263,21 @@ func semanticPropertiesByName(body []byte) map[string]propertyDiffBucket {
 	return buckets
 }
 
-func formatConflictPropertyValue(prop vcard.SemanticProperty) string {
-	if len(prop.Parameters) == 0 {
+func formatConflictPropertyValue(prop vcard.SemanticProperty, explicitValueType bool) string {
+	parts := make([]string, 0, len(prop.Parameters)+2)
+	if prop.Group != "" {
+		parts = append(parts, "GROUP="+prop.Group)
+	}
+	if explicitValueType && prop.ValueType != "" {
+		parts = append(parts, "VALUE="+prop.ValueType)
+	}
+	for _, p := range prop.Parameters {
+		parts = append(parts, p.Name+"="+strings.Join(p.Values, ","))
+	}
+	if len(parts) == 0 {
 		return prop.RawValue
 	}
-	params := make([]string, 0, len(prop.Parameters))
-	for _, p := range prop.Parameters {
-		params = append(params, p.Name+"="+strings.Join(p.Values, ","))
-	}
-	return "[" + strings.Join(params, ";") + "] " + prop.RawValue
+	return "[" + strings.Join(parts, ";") + "] " + prop.RawValue
 }
 
 func boundedDisplayValues(values []string) []string {

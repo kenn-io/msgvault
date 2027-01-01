@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -47,7 +48,7 @@ func (p PersonContactPoint) VCardValue() string {
 	value := strings.TrimSpace(p.OriginalValue)
 	uri := strings.TrimSpace(derefString(p.URI))
 	if uri != "" && p.AddressKind != ContactAddressPhone {
-		if !contactPointURIRequiredKind(p.AddressKind) || !vcard.IsURIValue(value) || contactPointURIMatchesValue(p.AddressKind, value, uri) {
+		if contactPointURIMatchesValue(p.AddressKind, value, uri) {
 			value = uri
 		}
 	}
@@ -155,16 +156,6 @@ var (
 		"provider identity evidence cannot be exported as a contact point")
 )
 
-func contactPointURIRequiredKind(kind ContactAddressKind) bool {
-	switch kind {
-	case ContactAddressURL, ContactAddressIMPP, ContactAddressCalendar,
-		ContactAddressContactURI, ContactAddressOrgDirectory:
-		return true
-	default:
-		return false
-	}
-}
-
 func contactPointPhoneURIMatches(originalValue, uri string) bool {
 	uri = strings.TrimSpace(uri)
 	val := strings.TrimSpace(originalValue)
@@ -178,9 +169,38 @@ func contactPointPhoneURIMatches(originalValue, uri string) bool {
 	if sub == val {
 		return true
 	}
-	normSub, errSub := NormalizeServiceValue(nil, ContactAddressPhone, sub)
-	normVal, errVal := NormalizeServiceValue(nil, ContactAddressPhone, val)
-	return errSub == nil && errVal == nil && normSub != "" && normSub == normVal
+	normSub := vcard.CanonicalCosmeticPhone(sub)
+	normVal := vcard.CanonicalCosmeticPhone(val)
+	return normSub != "" && normSub == normVal
+}
+
+func stripMailtoAddress(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= len("mailto:") && strings.EqualFold(trimmed[:len("mailto:")], "mailto:") {
+		rest := trimmed[len("mailto:"):]
+		if addr, _, hasQuery := strings.Cut(rest, "?"); hasQuery {
+			rest = addr
+		}
+		if decoded, err := url.PathUnescape(rest); err == nil {
+			rest = decoded
+		}
+		return strings.TrimSpace(rest)
+	}
+	return trimmed
+}
+
+func contactPointEmailURIMatches(originalValue, uri string) bool {
+	uri = strings.TrimSpace(uri)
+	val := strings.TrimSpace(originalValue)
+	if val == "" {
+		return false
+	}
+	if strings.EqualFold(val, uri) {
+		return true
+	}
+	uriAddr := stripMailtoAddress(uri)
+	valAddr := stripMailtoAddress(val)
+	return uriAddr != "" && valAddr != "" && strings.EqualFold(uriAddr, valAddr)
 }
 
 func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri string) bool {
@@ -195,7 +215,12 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 			return contactPointPhoneURIMatches(val, uri)
 		}
 		return !vcard.IsURIValue(uri)
-	case ContactAddressURL, ContactAddressIMPP, ContactAddressCalendar,
+	case ContactAddressEmail:
+		if len(uri) >= len("mailto:") && strings.EqualFold(uri[:len("mailto:")], "mailto:") {
+			return contactPointEmailURIMatches(val, uri)
+		}
+		return !vcard.IsURIValue(uri)
+	case ContactAddressUsername, ContactAddressURL, ContactAddressIMPP, ContactAddressCalendar,
 		ContactAddressContactURI, ContactAddressOrgDirectory:
 		if !vcard.IsURIValue(val) {
 			return true

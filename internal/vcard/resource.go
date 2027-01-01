@@ -102,12 +102,13 @@ type PropertyEdit struct {
 // envelope stores the mapping, while the typed profile tables remain the
 // semantic source of truth.
 type NativeMapping struct {
-	Identity  PropertyIdentity `json:"identity"`
-	SourceRef string           `json:"source_ref,omitempty"`
-	Table     string           `json:"table,omitempty"`
-	RowID     int64            `json:"row_id,omitzero"`
-	Field     string           `json:"field,omitempty"`
-	Kind      HandlingStrategy `json:"kind,omitempty"`
+	Identity        PropertyIdentity `json:"identity"`
+	SourceRef       string           `json:"source_ref,omitempty"`
+	Table           string           `json:"table,omitempty"`
+	RowID           int64            `json:"row_id,omitzero"`
+	Field           string           `json:"field,omitempty"`
+	Kind            HandlingStrategy `json:"kind,omitempty"`
+	SuppressedValue string           `json:"suppressed_value,omitempty"`
 }
 
 // RenderMetadata describes the stored and canonical wire versions. A view
@@ -139,6 +140,9 @@ type ResourceEnvelope struct {
 	// NextOccurrenceOrdinal is a high-water mark. It prevents a deleted final
 	// occurrence's identity from being reused by a later appended property.
 	NextOccurrenceOrdinal int `json:"next_occurrence_ordinal"`
+	// CreateCollision marks an envelope fenced from an unresolved create
+	// collision so local conflict re-renders do not absorb remote-only residue.
+	CreateCollision bool `json:"create_collision,omitzero"`
 
 	ContentHash string `json:"content_hash"`
 	ETag        string `json:"etag"`

@@ -37,7 +37,18 @@ func semanticKeys(envelope ResourceEnvelope) ([]string, error) {
 // canonical bytes. Unknown and changed properties remain residue. requireAll is
 // used for confirmation of an outgoing artifact; an inbound refresh may drop
 // ownership whose original value is no longer present or distinguishable.
+// RemoteAcceptedTablePrefix marks a NativeMapping on a remote occurrence whose
+// remote value was explicitly accepted via keep_remote for a local row that
+// CardDAV rebase does not import back (such as ORG/TITLE/ROLE/BDAY/NOTE).
+// While the local row keeps that RowID, publication preserves the remote line;
+// a later local edit creates a new RowID and reclaims the occurrence in place.
+const RemoteAcceptedTablePrefix = "carddav_remote_accepted:"
+
 func RebindResourceOwnership(prepared, canonical ResourceEnvelope, requireAll bool) (ResourceEnvelope, error) {
+	return RebindResourceOwnershipWithOptions(prepared, canonical, requireAll, requireAll)
+}
+
+func RebindResourceOwnershipWithOptions(prepared, canonical ResourceEnvelope, requireAll, matchCanonicalContacts bool) (ResourceEnvelope, error) {
 	preparedKeys, err := semanticKeys(prepared)
 	if err != nil {
 		return ResourceEnvelope{}, err
@@ -101,10 +112,11 @@ func RebindResourceOwnership(prepared, canonical ResourceEnvelope, requireAll bo
 				matches = []int{index}
 			}
 		}
-		if requireAll && len(matches) == 0 && (strings.EqualFold(occurrence.Property.Name, "EMAIL") || strings.EqualFold(occurrence.Property.Name, "TEL")) {
-			// On write confirmation, servers may lowercase EMAIL or reformat TEL
-			// without losing digits or URI parameters. Rebind only when unambiguous;
-			// inbound pulls (requireAll=false) keep exact matching so remote edits import.
+		if matchCanonicalContacts && len(matches) == 0 && (strings.EqualFold(occurrence.Property.Name, "EMAIL") || strings.EqualFold(occurrence.Property.Name, "TEL")) {
+			// On write confirmation and collision fencing, servers may lowercase
+			// EMAIL or cosmetically reformat TEL without losing pauses, digits,
+			// or URI parameters. Rebind only when unambiguous; inbound pulls keep
+			// exact matching so remote edits import.
 			if index := uniqueCanonicalContact(canonical, prepared.RenderMetadata.StoredVersion, occurrence.Property); index >= 0 &&
 				uniqueCanonicalContact(prepared, prepared.RenderMetadata.StoredVersion, occurrence.Property) >= 0 {
 				matches = []int{index}
