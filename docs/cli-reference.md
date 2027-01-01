@@ -3820,8 +3820,9 @@ msgvault import instagram --account <handle> --self-name "<export display name>"
 | Flag | Default | Description |
 |---|---|---|
 | `--account` | (required) | Account handle; lowercased with a leading `@` removed |
-| `--self-name` | (required) | Exact decoded export display name used to mark sent messages; does not confirm identity |
+| `--self-name` | (required) | Exact decoded export display name used to mark sent messages |
 | `--limit` | `0` | Maximum new messages per run; zero imports all; negatives rejected |
+| `--no-default-identity` | `false` | Do not auto-confirm the account owner's default identity for this source |
 
 Each run rereads the export with content-derived message keys, adding missing
 messages and media without deleting archived rows or stored blobs. Only

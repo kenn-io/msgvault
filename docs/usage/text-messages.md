@@ -637,8 +637,14 @@ unexported history cannot be recovered.
 
 `--account` and `--self-name` are required. Handles are lowercased with any
 leading `@` removed so refreshed downloads for the same account share one
-source (`instagram_export`). `--self-name` marks sent messages only on an exact
-decoded display-name match and does not confirm a contact identity.
+source (`instagram_export`). `--self-name` marks sent messages on an exact
+decoded display-name match, and the importer automatically confirms the account
+owner's default identity for the source unless you pass `--no-default-identity`.
+
+Senders of unaccepted `message_requests` threads get a per-thread synthetic
+address so a stranger using a friend's display name is not merged into that
+friend's contact. Once a request is accepted and appears in `inbox`, its
+messages promote to the standard inbox contact.
 
 Instagram names every deleted account "Instagram User", so each chat with one
 gets its own person. Import the same export again to separate deleted accounts
