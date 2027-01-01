@@ -32,11 +32,11 @@ func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID i
 		if state.InheritanceSource != "person_default" {
 			return states, nil, nil
 		}
-		later, err := s.chatsAfterDeliveryApprovalTx(ctx, tx, uid, "c.id = ?", conversationID)
+		covered, err := s.deliveryApprovalCoversChatTx(ctx, tx, state.PersonID, conversationID)
 		if err != nil {
 			return nil, nil, err
 		}
-		if later {
+		if !covered {
 			states[0].EffectivePolicy, states[0].Reason = DeliveryDraftOnly, "approval_predates_chat"
 			return states, deliveryBlocked(ctx, states[0].Reason, nil, nil), nil
 		}
@@ -44,25 +44,99 @@ func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID i
 	})
 }
 
-// chatsAfterDeliveryApprovalTx reports whether a conversation that matches where
-// was archived after the latest person-wide decision. The owner has not seen
-// such a chat, and another person can bring it to the profile by using the
-// address of someone who is approved.
-func (s *Store) chatsAfterDeliveryApprovalTx(ctx context.Context, tx *loggedTx, personUID, where string, args ...any) (bool, error) {
-	later := "c.created_at > approval.created_at"
-	if !s.IsPostgreSQL() {
-		// SQLite records the chat only to the second. A chat from the second of
-		// the approval counts as later, because the order is not known.
-		later = "unixepoch(c.created_at) >= unixepoch(approval.created_at)"
-	}
-	var found bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM conversations c,
-		(SELECT created_at FROM delivery_policy_audit WHERE person_uid=? AND scope=? ORDER BY revision DESC LIMIT 1) approval
-		WHERE `+where+` AND `+later+`)`, append([]any{personUID, DeliveryPersonAllRoutes}, args...)...).Scan(&found)
+const deliveryDirectChatForPersonSQL = `c.conversation_type = 'direct_chat' AND EXISTS (
+	SELECT 1 FROM conversation_participants cp
+	JOIN person_participants pp ON pp.participant_id = cp.participant_id
+	WHERE cp.conversation_id = c.id AND cp.left_at IS NULL AND pp.person_id = ?
+)`
+
+// deliveryApprovalCoversChatTx reports whether conversationID was explicitly
+// snapshotted under personID's current person-wide send_allowed approval.
+func (s *Store) deliveryApprovalCoversChatTx(ctx context.Context, tx *loggedTx, personID, conversationID int64) (bool, error) {
+	var covered bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM delivery_policy_approved_chats
+		WHERE person_id=? AND conversation_id=?
+	)`, personID, conversationID).Scan(&covered)
 	if err != nil {
-		return false, fmt.Errorf("compare chat with delivery approval: %w", err)
+		return false, fmt.Errorf("check approved chat delivery policy: %w", err)
 	}
-	return found, nil
+	return covered, nil
+}
+
+func (s *Store) hasUncoveredDeliveryChatsTx(ctx context.Context, tx *loggedTx, personID int64) (bool, error) {
+	var uncovered bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM conversations c
+		WHERE `+deliveryDirectChatForPersonSQL+`
+		  AND NOT EXISTS (
+			SELECT 1 FROM delivery_policy_approved_chats dpac
+			WHERE dpac.person_id=? AND dpac.conversation_id=c.id
+		  )
+	)`, personID, personID).Scan(&uncovered)
+	if err != nil {
+		return false, fmt.Errorf("check uncovered direct chats for delivery approval: %w", err)
+	}
+	return uncovered, nil
+}
+
+func (s *Store) replaceDeliveryApprovedChatsTx(ctx context.Context, tx *loggedTx, personID int64, snapshotCurrent bool) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM delivery_policy_approved_chats WHERE person_id=?`, personID); err != nil {
+		return fmt.Errorf("clear approved chats for delivery policy: %w", err)
+	}
+	if !snapshotCurrent {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO delivery_policy_approved_chats (person_id, conversation_id)
+		SELECT ?, c.id FROM conversations c
+		WHERE `+deliveryDirectChatForPersonSQL, personID, personID)
+	if err != nil {
+		return fmt.Errorf("snapshot approved chats for delivery policy: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) pruneDeliveryApprovedChatsTx(ctx context.Context, tx *loggedTx, personID int64) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM delivery_policy_approved_chats
+		WHERE person_id=? AND NOT EXISTS (
+			SELECT 1 FROM conversations c
+			WHERE c.id = delivery_policy_approved_chats.conversation_id
+			  AND `+deliveryDirectChatForPersonSQL+`
+		)`, personID, personID)
+	if err != nil {
+		return fmt.Errorf("prune approved chats for delivery policy: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) backfillDeliveryPolicyApprovedChats(ctx context.Context) error {
+	later := "c.created_at > a.created_at"
+	if !s.IsPostgreSQL() {
+		later = "unixepoch(c.created_at) >= unixepoch(a.created_at)"
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO delivery_policy_approved_chats (person_id, conversation_id)
+		SELECT dp.person_id, c.id
+		FROM delivery_policies dp
+		JOIN persons p ON p.id = dp.person_id
+		JOIN conversations c ON c.conversation_type = 'direct_chat'
+		WHERE dp.mailbox = ''
+		  AND dp.policy = ?
+		  AND EXISTS (
+			SELECT 1 FROM conversation_participants cp
+			JOIN person_participants pp ON pp.participant_id = cp.participant_id
+			WHERE cp.conversation_id = c.id AND cp.left_at IS NULL AND pp.person_id = dp.person_id
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM delivery_policy_audit a
+			WHERE a.id = (
+				SELECT a2.id FROM delivery_policy_audit a2
+				WHERE a2.person_uid = p.vcard_uid AND a2.scope = ?
+				ORDER BY a2.revision DESC, a2.id DESC LIMIT 1
+			)
+			AND `+later+`
+		  )
+		ON CONFLICT (person_id, conversation_id) DO NOTHING`, DeliverySendAllowed, DeliveryPersonAllRoutes)
+	return err
 }
 
 // chatDeliveryPersonTx returns the one person for whom the chat is an

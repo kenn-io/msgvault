@@ -5561,7 +5561,8 @@ first one that applies to the recipient:
 
 1. A saved email address, selected by `<person-uid> --endpoint <email>`.
 2. A person, selected by `<person-uid>`. Approving all routes requires
-   `--person-all-routes`, and addresses added later need fresh approval.
+   `--person-all-routes`, and addresses or direct chats added or linked later
+   need fresh approval.
 3. An exact lowercase ASCII email domain, selected by `--domain`. For
    international names, use the IDNA ASCII spelling (`xn--`), which accepts only
    `draft_only`. List subdomains separately, including `www`.

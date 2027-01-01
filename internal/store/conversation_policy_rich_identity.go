@@ -301,6 +301,27 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		} else if err != nil {
 			return err
 		}
+		// Never let an unverified chat profile email or phone silently fold a
+		// different participant into someone covered by send_allowed. Keep the
+		// chat participant separate and record the claimed address as an
+		// observation only.
+		if target != 0 && target != previous && (input.Phone != "" || input.Email != "") {
+			protected, err := s.participantProtectedByDeliveryApprovalTx(ctx, tx, target, room)
+			if err != nil {
+				return err
+			}
+			if protected {
+				if previous != 0 {
+					result = ConversationParticipantResolution{ParticipantID: previous, ByPhone: previousPhone != ""}
+				} else {
+					result.ParticipantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, input.IdentifierType, input.IdentifierValue, input.DisplayName)
+					if err != nil {
+						return err
+					}
+				}
+				return recordAdmittedObservations()
+			}
+		}
 		// Repeated sightings can still restore exact-room email support. Once the
 		// mapping is stable and no profile write is needed, skip historical capture.
 		if input.Phone == "" && previous != 0 && target == previous {
@@ -418,6 +439,21 @@ func (s *Store) canLinkChatEmailTx(ctx context.Context, tx *loggedTx, input Conv
 		previous, next, previous, input.Email, input.Email, input.Email, input.Email,
 		previous, input.IdentifierType, input.IdentifierValue).Scan(&link)
 	return link, err
+}
+
+func (s *Store) participantProtectedByDeliveryApprovalTx(ctx context.Context, tx *loggedTx, participantID, room int64) (bool, error) {
+	var protected bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM person_participants pp
+		JOIN delivery_policies dp ON dp.person_id = pp.person_id
+		WHERE pp.participant_id = ? AND dp.policy = ?
+	) OR EXISTS (
+		SELECT 1 FROM person_participants pp
+		JOIN conversations c ON c.id = ?
+		JOIN delivery_source_policies dsp ON dsp.source_id = c.source_id
+		WHERE pp.participant_id = ? AND dsp.policy = ?
+	)`, participantID, DeliverySendAllowed, room, participantID, DeliverySendAllowed).Scan(&protected)
+	return protected, err
 }
 
 func conversationParticipantFastPathEligible(

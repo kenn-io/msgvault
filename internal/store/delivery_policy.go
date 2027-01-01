@@ -688,9 +688,7 @@ func (s *Store) writeDeliveryPolicy(ctx context.Context, w DeliveryPolicyWrite, 
 			}
 			approvedThrough.Valid = true
 			if !uncovered && before.StoredPolicy != nil {
-				uncovered, err = s.chatsAfterDeliveryApprovalTx(ctx, tx, q.PersonUID, `c.conversation_type = 'direct_chat' AND EXISTS (
-					SELECT 1 FROM conversation_participants cp JOIN person_participants pp ON pp.participant_id = cp.participant_id
-					WHERE cp.conversation_id = c.id AND pp.person_id = ?)`, before.PersonID)
+				uncovered, err = s.hasUncoveredDeliveryChatsTx(ctx, tx, before.PersonID)
 				if err != nil {
 					return err
 				}
@@ -729,6 +727,11 @@ func (s *Store) applyDeliveryPolicyTx(ctx context.Context, tx *loggedTx, w Deliv
 	}
 	if err != nil {
 		return nil, err
+	}
+	if mailbox == "" {
+		if err = s.replaceDeliveryApprovedChatsTx(ctx, tx, before.PersonID, !reset && w.Policy == DeliverySendAllowed); err != nil {
+			return nil, err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE persons SET delivery_revision = delivery_revision + 1 WHERE id=?`, before.PersonID); err != nil {
 		return nil, err
@@ -825,6 +828,9 @@ func (s *Store) mergeSurvivorDeliveryPoliciesTx(ctx context.Context, tx *loggedT
 // (person-wide and per-address, never an allow) to the person a split creates,
 // because a split cannot tell which side a restriction protected.
 func (s *Store) splitDeliveryRestrictionsTx(ctx context.Context, tx *loggedTx, sourceID int64, newUID, actor string) error {
+	if err := s.pruneDeliveryApprovedChatsTx(ctx, tx, sourceID); err != nil {
+		return err
+	}
 	mailboxes, err := deliveryDraftOnlyMailboxesTx(ctx, tx, sourceID)
 	if err != nil {
 		return err
@@ -895,6 +901,11 @@ func (s *Store) endDeliveryPoliciesTx(ctx context.Context, tx *loggedTx, owner *
 	if len(ended) > 0 {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM delivery_policies WHERE person_id=?`+scopeFilter, owner.ID); err != nil {
 			return err
+		}
+		if slices.ContainsFunc(ended, func(row deliveryAuditRow) bool { return row.Scope == DeliveryPersonAllRoutes }) {
+			if err := s.replaceDeliveryApprovedChatsTx(ctx, tx, owner.ID, false); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

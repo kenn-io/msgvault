@@ -3188,6 +3188,10 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return fmt.Errorf("classify Google Chat direct messages: %w", err)
 	}
 
+	if err := s.runOnceMigration(ctx, migrationDeliveryPolicyApprovedChatsV1, 1, false, s.backfillDeliveryPolicyApprovedChats); err != nil {
+		return fmt.Errorf("backfill approved chats for delivery policies: %w", err)
+	}
+
 	// Reconcile the system relationship type catalog on every open: insert
 	// missing seeds, repair structural drift, and leave user-owned labels,
 	// vCard mappings, colours, icons, and descriptions alone. See

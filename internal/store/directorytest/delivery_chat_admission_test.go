@@ -172,3 +172,189 @@ func TestChatDeliveryAdmissionReportsUncertainAttempt(t *testing.T) {
 	require.Len(admission.Policies, 1)
 	assert.Equal(person.VCardUID, admission.Policies[0].PersonUID)
 }
+
+func TestOlderChatLinkedAfterApprovalNeedsNewApproval(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	avery, averyPeer := messagingPerson(t, f.Store, "avery-older-chat")
+	samPeer, err := f.Store.EnsureParticipantByIdentifierContext(ctx, "beeper", "beeper:account:@sam:example.test", "Sam Example")
+	require.NoError(err)
+
+	setChatTime := func(conversationID int64, ago time.Duration) {
+		t.Helper()
+		_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE conversations SET created_at=? WHERE id=?`),
+			time.Now().Add(-ago).UTC().Truncate(time.Second), conversationID)
+		require.NoError(err)
+	}
+	send := func(sourceID int64, chat string) string {
+		t.Helper()
+		states, err := f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, chat, func(context.Context) error { return nil })
+		if err == nil {
+			return "sent"
+		}
+		admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+		require.True(ok, "error: %v", err)
+		require.Len(states, 1)
+		assert.Equal(store.DeliveryDraftOnly, states[0].EffectivePolicy)
+		assert.Equal(admission.Reason, states[0].Reason)
+		return admission.Reason
+	}
+
+	sourceID, averyConvID := messagingConversation(t, f.Store, "account", "!avery-chat:example.test", "direct_chat", averyPeer)
+	setChatTime(averyConvID, 4*time.Hour)
+	_, samConvID := messagingConversation(t, f.Store, "account", "!sam-older-chat:example.test", "direct_chat", samPeer)
+	// Sam's chat predates Avery's approval by days, yet was not linked to Avery when approved.
+	setChatTime(samConvID, 48*time.Hour)
+
+	setPersonDeliveryDefault(t, f.Store, avery, store.DeliverySendAllowed)
+	assert.Equal("sent", send(sourceID, "!avery-chat:example.test"))
+
+	// Even if Sam's participant is later folded into Avery's participant,
+	// Sam's pre-existing chat must not inherit Avery's earlier person-wide approval.
+	require.NoError(f.Store.MergeParticipantsContext(ctx, samPeer, averyPeer))
+	writeMessagingEvidence(t, f.Store, samConvID, store.MessagingRouteEvidence{
+		ChatID: "!sam-older-chat:example.test", AccountID: "account", Network: "whatsapp",
+		ProviderType: "single", ObservedAt: time.Now().UTC(), MembershipComplete: true,
+		ParticipantIDs: []int64{averyPeer},
+	})
+	assert.Equal("sent", send(sourceID, "!avery-chat:example.test"))
+	assert.Equal("approval_predates_chat", send(sourceID, "!sam-older-chat:example.test"))
+
+	// Explicitly re-approving Avery must not be treated as a no-op and now covers Sam's chat.
+	receipt := storetest.SetDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{PersonUID: avery.VCardUID}, store.DeliverySendAllowed)
+	require.NotNil(receipt.Audit, "re-approval must record a new audit entry for the newly linked chat")
+	assert.Equal("sent", send(sourceID, "!sam-older-chat:example.test"))
+
+	// Clearing or switching to draft_only drops the approved-chat snapshot.
+	storetest.SetDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{PersonUID: avery.VCardUID}, store.DeliveryDraftOnly)
+	var remaining int
+	require.NoError(f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(`SELECT COUNT(*) FROM delivery_policy_approved_chats WHERE person_id=?`), avery.ID).Scan(&remaining))
+	assert.Zero(remaining)
+}
+
+func TestDeliveryPolicyApprovedChatsMigrationBackfill(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	person, peer := messagingPerson(t, f.Store, "migration-backfill")
+	sourceID, knownConvID := messagingConversation(t, f.Store, "account", "!known-pre:example.test", "direct_chat", peer)
+	_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE conversations SET created_at=? WHERE id=?`),
+		time.Now().Add(-4*time.Hour).UTC().Truncate(time.Second), knownConvID)
+	require.NoError(err)
+
+	setPersonDeliveryDefault(t, f.Store, person, store.DeliverySendAllowed)
+	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE delivery_policy_audit SET created_at=? WHERE person_uid=?`),
+		time.Now().Add(-2*time.Hour).UTC().Truncate(time.Second), person.VCardUID)
+	require.NoError(err)
+
+	_, laterConvID := messagingConversation(t, f.Store, "account", "!later-post:example.test", "direct_chat", peer)
+	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE conversations SET created_at=? WHERE id=?`),
+		time.Now().Add(-time.Hour).UTC().Truncate(time.Second), laterConvID)
+	require.NoError(err)
+
+	// Simulate an archive upgrading from SchemaVersion 90 before the table was populated.
+	_, err = f.Store.DB().ExecContext(ctx, `DELETE FROM delivery_policy_approved_chats`)
+	require.NoError(err)
+	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`DELETE FROM applied_migrations WHERE name=?`), "delivery_policy_approved_chats_v1")
+	require.NoError(err)
+	_, err = f.Store.DB().ExecContext(ctx, `UPDATE archive_metadata SET value='90' WHERE key='schema_version'`)
+	require.NoError(err)
+
+	require.NoError(f.Store.InitSchemaContext(ctx))
+
+	_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!known-pre:example.test", func(context.Context) error { return nil })
+	assert.NoError(err, "pre-approval chat must be backfilled")
+
+	_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!later-post:example.test", func(context.Context) error { return nil })
+	admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+	require.True(ok, "error: %v", err)
+	assert.Equal("approval_predates_chat", admission.Reason)
+}
+
+func TestChatProfileClaimDoesNotJoinSendApprovedPerson(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		accountAllow bool
+		usePhone     bool
+		existingSam  bool
+	}{
+		{name: "person_default email existing participant", existingSam: true},
+		{name: "person_default phone existing participant", usePhone: true, existingSam: true},
+		{name: "person_default email new participant", existingSam: false},
+		{name: "account send_allowed email existing participant", accountAllow: true, existingSam: true},
+		{name: "account send_allowed phone new participant", accountAllow: true, usePhone: true, existingSam: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			f := storetest.New(t)
+			ctx := t.Context()
+
+			var averyPeer int64
+			var err error
+			if tc.usePhone {
+				averyPeer, err = f.Store.EnsureParticipantByPhone(ctx, "+12025550101", "Avery Example", "beeper")
+			} else {
+				averyPeer, err = f.Store.EnsureParticipantContext(ctx, "avery@example.test", "Avery Example", "example.test")
+			}
+			require.NoError(err)
+			avery, _, err := f.Store.CreatePersonFromParticipantContext(ctx, averyPeer)
+			require.NoError(err)
+
+			sourceID, averyConvID := messagingConversation(t, f.Store, "account", "!avery:example.test", "direct_chat", averyPeer)
+			var samPeer int64
+			if tc.existingSam {
+				samPeer, err = f.Store.EnsureParticipantByIdentifierContext(ctx, "beeper", "beeper:account:@sam:example.test", "Sam Example")
+				require.NoError(err)
+			}
+			samConvID, err := f.Store.EnsureConversationWithType(sourceID, "!sam:example.test", "direct_chat", "Sam Example")
+			require.NoError(err)
+			if tc.existingSam {
+				require.NoError(f.Store.EnsureConversationParticipant(samConvID, samPeer, "member"))
+			}
+
+			if tc.accountAllow {
+				storetest.SetDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{SourceID: sourceID}, store.DeliverySendAllowed)
+			} else {
+				setPersonDeliveryDefault(t, f.Store, avery, store.DeliverySendAllowed)
+			}
+			_ = averyConvID
+
+			identity := store.ConversationParticipantIdentity{
+				IdentifierType:  "beeper",
+				IdentifierValue: "beeper:account:@sam:example.test",
+				DisplayName:     "Sam Example",
+			}
+			if tc.usePhone {
+				identity.Phone = "+12025550101"
+			} else {
+				identity.Email = "avery@example.test"
+			}
+			resolved, err := f.Store.ResolveConversationParticipantContext(ctx, samConvID, identity)
+			require.NoError(err)
+			assert.NotEqual(averyPeer, resolved.ParticipantID, "claimed contact detail must not bind Sam to send-approved Avery")
+			assert.Zero(resolved.MergedParticipantID)
+			if tc.existingSam {
+				assert.Equal(samPeer, resolved.ParticipantID)
+			}
+
+			require.NoError(f.Store.EnsureConversationParticipant(samConvID, resolved.ParticipantID, "member"))
+			writeMessagingEvidence(t, f.Store, samConvID, store.MessagingRouteEvidence{
+				ChatID: "!sam:example.test", AccountID: "account", Network: "whatsapp",
+				ProviderType: "single", ObservedAt: time.Now().UTC(), MembershipComplete: true,
+				ParticipantIDs: []int64{resolved.ParticipantID},
+			})
+
+			// Avery's own chat stays allowed; Sam's chat stays unverified and blocked.
+			_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!avery:example.test", func(context.Context) error { return nil })
+			assert.NoError(err)
+
+			_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!sam:example.test", func(context.Context) error { return nil })
+			admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+			require.True(ok, "error: %v", err)
+			assert.Equal("chat_route_unverified", admission.Reason)
+		})
+	}
+}
