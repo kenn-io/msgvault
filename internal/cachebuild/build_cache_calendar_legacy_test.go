@@ -141,10 +141,16 @@ func addLegacyCalendarRows(t *testing.T, st *store.Store, cases []legacyCalendar
 	require.NoError(t, tx.Commit())
 }
 
-var scannerProbe struct {
-	once sync.Once
-	err  error
-}
+// scannerUnavailable reports why the SQLite extension cannot load. The answer
+// is the same for every test.
+var scannerUnavailable = sync.OnceValue(func() error {
+	probe, err := sql.Open("duckdb", smallDuckDB)
+	if err != nil {
+		return err
+	}
+	_, err = probe.Exec("INSTALL sqlite; LOAD sqlite;") //nolint:noctx // The probe is shared by every test, so no test's context fits it.
+	return errors.Join(err, probe.Close())
+})
 
 func configureCacheSnapshotPath(t *testing.T, forceCSV bool) {
 	t.Helper()
@@ -157,17 +163,8 @@ func configureCacheSnapshotPath(t *testing.T, forceCSV bool) {
 		return
 	}
 	t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
-	scannerProbe.once.Do(func() {
-		probe, err := sql.Open("duckdb", smallDuckDB)
-		if err != nil {
-			scannerProbe.err = err
-			return
-		}
-		_, err = probe.ExecContext(t.Context(), "INSTALL sqlite; LOAD sqlite;")
-		scannerProbe.err = errors.Join(err, probe.Close())
-	})
-	if scannerProbe.err != nil {
-		t.Skipf("DuckDB sqlite extension unavailable: %v", scannerProbe.err)
+	if err := scannerUnavailable(); err != nil {
+		t.Skipf("DuckDB sqlite extension unavailable: %v", err)
 	}
 }
 
