@@ -532,6 +532,18 @@ func (s *Store) recordCardDAVConflictTx(
 	if existingErr != nil && !errors.Is(existingErr, sql.ErrNoRows) {
 		return nil, existingErr
 	}
+	if !options.allowIntentTombstone && personID.Valid {
+		pub, pubErr := carddavrecord.GetPublication(ctx, tx, personID.Int64, s.dialect.SelectForUpdate())
+		if pubErr != nil && !errors.Is(pubErr, carddavrecord.ErrPublicationNotFound) {
+			return nil, pubErr
+		}
+		if pub != nil && pub.PendingOperation != "" &&
+			pub.AddressBookID == capture.AddressBookID && pub.Href == capture.Href {
+			// Keep the sync token and mapping revision unchanged until recovery
+			// settles this pending publication mutation.
+			return nil, carddavrecord.ErrPublicationPending
+		}
+	}
 	if revision != capture.ExpectedMappingRevision || baseLocalHash != capture.BaseLocalHash ||
 		baseRemoteHash != capture.BaseRemoteHash || baseRemoteETag != capture.BaseRemoteETag ||
 		mappingStatus != carddavrecord.MappingMapped {

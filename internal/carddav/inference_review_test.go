@@ -1599,6 +1599,126 @@ func TestInferenceReviewInvalidatesV3ApprovalWhenBookRediscoveredAsV4(t *testing
 	fixture.mu.Unlock()
 }
 
+func TestInferenceReviewFenceAndPendingCreateApprovalPreventV3ToV4Bypass(t *testing.T) {
+	t.Run("rediscovery to v4 between preview and reviewed publish is stale", func(t *testing.T) {
+		require := require.New(t)
+		fixture := &mutationFixture{exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+
+		service, st, book := newPullService(t, server, false)
+		discovery := store.CardDAVDiscoveryInput{
+			BaseURL: server.URL, Username: "alice",
+			PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/",
+			Books: []store.CardDAVDiscoveredBook{{
+				CanonicalURL:           book.CanonicalURL,
+				SupportedVCardVersions: []string{"3.0"},
+				CanCreate:              new(true), CanUpdate: new(true), CanDelete: new(true),
+			}},
+		}
+		_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), discovery)
+		require.NoError(err)
+
+		partID, err := st.EnsureParticipantContext(t.Context(), "fence-v3-v4@example.test", "Fence V3 V4", "example.test")
+		require.NoError(err)
+		person, _, err := st.CreatePersonFromParticipantContext(t.Context(), partID)
+		require.NoError(err)
+		_, err = st.AddPersonDateContext(t.Context(), person.ID, store.PersonDateInput{
+			DateKind:      store.PersonDateAnniversary,
+			Date:          store.PartialDate{Year: new(2020), Month: new(6), Day: new(15)},
+			OriginalValue: "2020-06-15",
+			Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceExtraction},
+		})
+		require.NoError(err)
+
+		preview, err := service.PreviewPublication(t.Context(), person.ID)
+		require.NoError(err)
+		require.Contains(preview.VCard, "VERSION:3.0\r\n")
+
+		// Rediscover book as vCard 4.0 before committing the v3 reviewed token.
+		discovery.Books[0].SupportedVCardVersions = []string{"4.0"}
+		_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), discovery)
+		require.NoError(err)
+
+		require.ErrorIs(service.PublishReviewedPerson(t.Context(), person.ID, preview.ApprovalToken), store.ErrCardDAVReviewStale)
+		fixture.mu.Lock()
+		assert.Zero(t, fixture.puts)
+		fixture.mu.Unlock()
+	})
+
+	t.Run("approving frozen v3 pending create after v4 rediscovery does not approve v4 plain publish", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		fixture := &mutationFixture{exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+
+		service, st, book := newPullService(t, server, false)
+		discovery := store.CardDAVDiscoveryInput{
+			BaseURL: server.URL, Username: "alice",
+			PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/",
+			Books: []store.CardDAVDiscoveredBook{{
+				CanonicalURL:           book.CanonicalURL,
+				SupportedVCardVersions: []string{"3.0"},
+				CanCreate:              new(true), CanUpdate: new(true), CanDelete: new(true),
+			}},
+		}
+		_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), discovery)
+		require.NoError(err)
+
+		partID, err := st.EnsureParticipantContext(t.Context(), "pending-v3-v4@example.test", "Pending V3 V4", "example.test")
+		require.NoError(err)
+		person, _, err := st.CreatePersonFromParticipantContext(t.Context(), partID)
+		require.NoError(err)
+		_, err = st.AddPersonDateContext(t.Context(), person.ID, store.PersonDateInput{
+			DateKind:      store.PersonDateAnniversary,
+			Date:          store.PartialDate{Year: new(2020), Month: new(6), Day: new(15)},
+			OriginalValue: "2020-06-15",
+			Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceExtraction},
+		})
+		require.NoError(err)
+
+		// Create an ambiguous pending vCard 3.0 create, then clear its approval
+		// (as a migration would) and rediscover the book as vCard 4.0 only.
+		preview, err := service.PreviewPublication(t.Context(), person.ID)
+		require.NoError(err)
+		fixture.mu.Lock()
+		fixture.putFailures = 1
+		fixture.mu.Unlock()
+		require.Error(service.PublishReviewedPerson(t.Context(), person.ID, preview.ApprovalToken))
+
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_publications
+			SET approved_body_sha256 = NULL, approved_inference_revision = NULL, approved_mutation_revision = NULL
+			WHERE person_id = ?`), person.ID)
+		require.NoError(err)
+		discovery.Books[0].SupportedVCardVersions = []string{"4.0"}
+		_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), discovery)
+		require.NoError(err)
+
+		// Approving the frozen v3 pending create (which then fails with HTTP 400
+		// and rolls back) must NOT promote approval to the person's v4 state on
+		// the rediscovered book.
+		pendingPreview, err := service.PreviewPublication(t.Context(), person.ID)
+		require.NoError(err)
+		require.Equal(PublicationReviewPending, pendingPreview.Kind)
+		require.Contains(pendingPreview.VCard, "VERSION:3.0\r\n")
+		require.NotContains(pendingPreview.VCard, "ANNIVERSARY")
+		fixture.mu.Lock()
+		fixture.putStatus = http.StatusBadRequest
+		fixture.mu.Unlock()
+		require.Error(service.PublishReviewedPerson(t.Context(), person.ID, pendingPreview.ApprovalToken))
+
+		fixture.mu.Lock()
+		fixture.putStatus = 0
+		putsBefore := fixture.puts
+		fixture.mu.Unlock()
+		require.ErrorIs(service.PublishPerson(t.Context(), person.ID), store.ErrCardDAVInferenceReviewRequired)
+		fixture.mu.Lock()
+		assert.Equal(putsBefore, fixture.puts)
+		fixture.mu.Unlock()
+	})
+}
+
 func TestKeepLocalCreateRecoveredAfterApprovalClearedAllowsFreshConflictReview(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1638,6 +1758,11 @@ func TestKeepLocalCreateRecoveredAfterApprovalClearedAllowsFreshConflictReview(t
 		SET approved_body_sha256 = NULL, approved_inference_revision = NULL, approved_mutation_revision = NULL
 		WHERE person_id = ?`), personID)
 	require.NoError(err)
+
+	// An intervening full Sync must not advance conflict/resource revisions out
+	// from under the pending keep_local create and strand it.
+	_, syncErr := service.Sync(t.Context(), SyncOptions{Full: true})
+	require.ErrorIs(syncErr, carddavrecord.ErrPublicationPending)
 
 	// Confirm canonical absence (404): retry releases the pending create and
 	// restores the mapping fence instead of stranding the conflict.

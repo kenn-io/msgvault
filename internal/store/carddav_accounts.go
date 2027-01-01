@@ -275,7 +275,7 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 				return nil, nil, fmt.Errorf("update discovered CardDAV address book: %w", err)
 			}
 			if publicationVersionChanged {
-				if err := s.clearCardDAVInferenceApprovalsForBooksTx(ctx, logged, matched.ID); err != nil {
+				if err := s.clearCardDAVInferenceApprovalsForBookVersionChangeTx(ctx, logged, matched.ID); err != nil {
 					return nil, nil, err
 				}
 			}

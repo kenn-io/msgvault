@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 type CardDAVPendingCreateApprovalPlan struct {
@@ -148,7 +149,22 @@ func (s *Store) ApprovePendingCardDAVCreateContext(ctx context.Context, plan Car
 		if current.ApprovedInferenceRevision != nil {
 			approvedInferenceRevision = *current.ApprovedInferenceRevision
 		}
-		if current.LocalHash == source.Snapshot.Fingerprint {
+		var storedVersion vcard.Version
+		if source.Envelope != nil {
+			storedVersion = source.Envelope.RenderMetadata.StoredVersion
+		}
+		var pendingVersion vcard.Version
+		if len(current.OutgoingEnvelopeMetadata) > 0 {
+			if envelope, parseErr := vcard.UnmarshalResourceMetadata(current.OutgoingEnvelopeMetadata); parseErr == nil {
+				pendingVersion = envelope.RenderMetadata.StoredVersion
+			}
+		} else if len(current.OutgoingBody) > 0 {
+			if envelope, parseErr := vcard.ParseResourceEnvelope(current.OutgoingBody); parseErr == nil {
+				pendingVersion = envelope.RenderMetadata.StoredVersion
+			}
+		}
+		if current.LocalHash == source.Snapshot.Fingerprint &&
+			pendingVersion != "" && pendingVersion == source.Book.PublicationVersion(storedVersion) {
 			if err := s.approveCardDAVInferenceTx(ctx, tx, source.Inference, source.ConnectionGeneration, source.Book.ID); err != nil {
 				return err
 			}

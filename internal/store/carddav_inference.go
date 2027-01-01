@@ -34,6 +34,7 @@ type CardDAVReviewArtifactFence struct {
 	ConnectionGeneration int64                     `json:"connection_generation"`
 	AddressBookID        int64                     `json:"address_book_id"`
 	BookSyncRevision     int64                     `json:"book_sync_revision"`
+	PublicationVersion   vcard.Version             `json:"publication_version,omitzero"`
 	Href                 string                    `json:"href"`
 	MappingRevision      *int64                    `json:"mapping_revision"`
 	RemoteETag           *string                   `json:"remote_etag"`
@@ -1515,6 +1516,36 @@ func (s *Store) clearCardDAVInferenceApprovalsForBooksTx(
 	return nil
 }
 
+func (s *Store) clearCardDAVInferenceApprovalsForBookVersionChangeTx(
+	ctx context.Context, tx *loggedTx, bookID int64,
+) error {
+	sourceRef := fmt.Sprintf("carddav:%d", bookID)
+	// Existing cards on this book keep their stored vCard version, so only
+	// people without a stored envelope on this book change rendered version.
+	if _, err := tx.ExecContext(ctx, `UPDATE person_carddav_inference_state
+		SET approved_revision = 0, approved_connection_generation = NULL,
+		approved_address_book_id = NULL
+		WHERE approved_address_book_id = ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM vcard_resource_envelopes e
+			WHERE e.person_id = person_carddav_inference_state.person_id
+			  AND e.source_ref = ?
+		  )`, bookID, sourceRef); err != nil {
+		return fmt.Errorf("clear CardDAV inference approvals for book version change: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE carddav_conflicts
+		SET approved_local_body_sha256 = NULL, approved_local_inference_revision = NULL,
+		approved_conflict_revision = NULL
+		WHERE status = ? AND address_book_id = ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM vcard_resource_envelopes e
+			WHERE e.source_ref = ? AND e.source_resource_uid = carddav_conflicts.href
+		  )`, carddavrecord.ConflictUnresolved, bookID, sourceRef); err != nil {
+		return fmt.Errorf("clear CardDAV conflict inference approvals for book version change: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) clearCardDAVInferenceApprovalForPersonBookTx(
 	ctx context.Context, tx *loggedTx, personID, bookID int64, href string,
 ) error {
@@ -1676,11 +1707,16 @@ func CardDAVReviewToken(fence CardDAVReviewArtifactFence) (string, error) {
 }
 
 func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []byte, href string) (CardDAVReviewArtifactFence, error) {
+	var storedVersion vcard.Version
+	if source.Envelope != nil {
+		storedVersion = source.Envelope.RenderMetadata.StoredVersion
+	}
 	fence := CardDAVReviewArtifactFence{
 		Kind: CardDAVReviewCurrent, PersonID: source.Person.ID, BodySHA256: carddavrecord.BodySHA256(body),
 		PersonFingerprint: source.Snapshot.Fingerprint, InferenceRevision: source.Inference.InferenceRevision,
 		ConnectionGeneration: source.ConnectionGeneration, AddressBookID: source.Book.ID,
-		BookSyncRevision: source.Book.SyncRevision, Href: href,
+		BookSyncRevision: source.Book.SyncRevision, PublicationVersion: source.Book.PublicationVersion(storedVersion),
+		Href: href,
 	}
 	if len(source.InitialContacts) != 0 {
 		// The prepare transaction checks the proposed body, so fence its
