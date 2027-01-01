@@ -784,7 +784,7 @@ func (s *Store) applyCardDAVResourceTx(
 		bytes.Equal(current.RemoteBody, input.RemoteBody)
 	bindingNeedsReconcile := !created && (current.MappingStatus == carddavrecord.MappingUnbound ||
 		current.MappingStatus == carddavrecord.MappingAmbiguous)
-	if unchangedRemote && mode != cardDAVRebaseAcceptRemote && (!reconcileBinding || !bindingNeedsReconcile) {
+	if unchangedRemote && (!reconcileBinding || !bindingNeedsReconcile) {
 		return false, false, nil
 	}
 
@@ -2356,7 +2356,7 @@ func (s *Store) dropCardDAVBookResourcesWithModeTx(
 			return err
 		}
 	}
-	return nil
+	return s.deleteCardDAVUnpublishedEnvelopesForBookTx(ctx, tx, bookID)
 }
 
 func (s *Store) deleteUntouchedCardDAVImportedPersonTx(

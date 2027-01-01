@@ -13,28 +13,6 @@ import (
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
-const (
-	// CardDAVUnpublishedEnvelopeSourcePrefix namespaces vCard envelopes
-	// retained locally after unpublishing a person from a specific address book
-	// ("carddav-unpublished:<bookID>"), so extra address-book details survive
-	// unpublish/merge/republish workflows on that book without leaking across
-	// address books or colliding with active hrefs.
-	CardDAVUnpublishedEnvelopeSourcePrefix = "carddav-unpublished:"
-
-	// CardDAVUnpublishedConsumedSourcePrefix marks archived unpublished
-	// envelopes that were already applied to a post-merge publication but must
-	// remain intact until any referencing person merge is split.
-	CardDAVUnpublishedConsumedSourcePrefix = "carddav-unpublished-consumed:"
-)
-
-func cardDAVUnpublishedSourceRef(bookID int64) string {
-	return fmt.Sprintf("%s%d", CardDAVUnpublishedEnvelopeSourcePrefix, bookID)
-}
-
-func cardDAVUnpublishedConsumedSourceRef(bookID int64) string {
-	return fmt.Sprintf("%s%d", CardDAVUnpublishedConsumedSourcePrefix, bookID)
-}
-
 var (
 	ErrVCardResourceNotFound       = errors.New("vCard resource envelope not found")
 	ErrVCardResourceInvalid        = errors.New("invalid vCard resource envelope")
@@ -524,24 +502,8 @@ func (s *Store) findVCardResourceEnvelopeTx(
 	return record, nil
 }
 
-// LoadCardDAVMappingPreservedStateContext returns book-scoped archived
-// unpublished envelopes and initial participant contacts for a mapped person
-// so conflict refresh renders the exact same local body as conflict review.
-func (s *Store) LoadCardDAVMappingPreservedStateContext(
-	ctx context.Context, personID, bookID int64, contactPoints []PersonContactPoint,
-) ([]VCardResourceEnvelopeRecord, []CardDAVParticipantContact, error) {
-	var preserved []VCardResourceEnvelopeRecord
-	var initialContacts []CardDAVParticipantContact
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		var loadErr error
-		preserved, loadErr = s.listCardDAVUnpublishedEnvelopesTx(ctx, tx, personID, bookID)
-		if loadErr != nil || len(preserved) == 0 {
-			return loadErr
-		}
-		initialContacts, loadErr = s.initialCardDAVContactsTx(ctx, tx, personID, contactPoints)
-		return loadErr
-	})
-	return preserved, initialContacts, err
+func cardDAVUnpublishedSourceRef(bookID int64) string {
+	return fmt.Sprintf("carddav-unpublished:%d", bookID)
 }
 
 func (s *Store) listCardDAVUnpublishedEnvelopesTx(
@@ -552,27 +514,31 @@ func (s *Store) listCardDAVUnpublishedEnvelopesTx(
 	}
 	rows, err := tx.QueryContext(
 		ctx, vcardResourceEnvelopeSelect+
-			` WHERE person_id = ? AND source_ref = ? ORDER BY updated_at ASC, id ASC`,
+			` WHERE person_id = ? AND source_ref = ? ORDER BY id ASC`,
 		personID, cardDAVUnpublishedSourceRef(bookID),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("list preserved unpublished CardDAV envelopes: %w", err)
+		return nil, fmt.Errorf("list archived unpublished CardDAV envelopes: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	records := make([]VCardResourceEnvelopeRecord, 0)
 	for rows.Next() {
 		record, scanErr := s.scanVCardResourceEnvelope(rows)
 		if scanErr != nil {
-			return nil, fmt.Errorf("scan preserved unpublished CardDAV envelope: %w", scanErr)
+			return nil, fmt.Errorf("scan archived unpublished CardDAV envelope: %w", scanErr)
 		}
 		records = append(records, *record)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate preserved unpublished CardDAV envelopes: %w", err)
+		return nil, fmt.Errorf("iterate archived unpublished CardDAV envelopes: %w", err)
 	}
 	return records, nil
 }
 
+// archiveCardDAVUnpublishedEnvelopeTx moves a live CardDAV envelope into an
+// immutable book-scoped unpublished archive so republishing (or merging two
+// unpublished people) can restore synced address-book details without losing
+// merge-reversal ownership.
 func (s *Store) archiveCardDAVUnpublishedEnvelopeTx(
 	ctx context.Context, tx *loggedTx, bookID int64, href string,
 ) error {
@@ -598,39 +564,12 @@ func (s *Store) archiveCardDAVUnpublishedEnvelopeTx(
 	return nil
 }
 
-// consumeCardDAVUnpublishedEnvelopesTx retires archived unpublished envelopes
-// for bookID once a fresh publication commits. Envelopes referenced by an
-// unsplit person merge are moved to the consumed namespace rather than deleted
-// so reversing the merge can still restore each side's original card residue.
-func (s *Store) consumeCardDAVUnpublishedEnvelopesTx(
-	ctx context.Context, tx *loggedTx, personID, bookID int64,
+func (s *Store) deleteCardDAVUnpublishedEnvelopesForBookTx(
+	ctx context.Context, tx *loggedTx, bookID int64,
 ) error {
-	sourceRef := cardDAVUnpublishedSourceRef(bookID)
-	consumedRef := cardDAVUnpublishedConsumedSourceRef(bookID)
-	var hasUnsplitMerge bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM person_merges pm
-		WHERE pm.current_person_id = ?
-		  AND NOT EXISTS (
-			SELECT 1 FROM person_splits ps
-			WHERE ps.merge_id = pm.id AND ps.is_exact_reversal = TRUE
-		  )
-	)`, personID).Scan(&hasUnsplitMerge); err != nil {
-		return fmt.Errorf("check unsplit person merges for CardDAV envelope consumption: %w", err)
-	}
-	if hasUnsplitMerge {
-		if _, err := tx.ExecContext(ctx, `UPDATE vcard_resource_envelopes
-			SET source_ref = ?, revision = revision + 1, updated_at = `+s.dialect.Now()+`
-			WHERE person_id = ? AND source_ref = ?`,
-			consumedRef, personID, sourceRef); err != nil {
-			return fmt.Errorf("retain merge-referenced unpublished CardDAV envelopes: %w", err)
-		}
-		return nil
-	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM vcard_resource_envelopes
-		WHERE person_id = ? AND source_ref = ?`,
-		personID, sourceRef); err != nil {
-		return fmt.Errorf("clear consumed unpublished CardDAV envelopes: %w", err)
+		WHERE source_ref = ?`, cardDAVUnpublishedSourceRef(bookID)); err != nil {
+		return fmt.Errorf("delete archived unpublished CardDAV envelopes: %w", err)
 	}
 	return nil
 }

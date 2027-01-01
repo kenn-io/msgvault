@@ -1180,12 +1180,14 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 		if err != nil {
 			return nil, err
 		}
-	} else if publication != nil {
-		href = publication.Href
-	}
-	source.PreservedEnvelopes, err = s.listCardDAVUnpublishedEnvelopesTx(ctx, tx, personID, source.Book.ID)
-	if err != nil {
-		return nil, err
+	} else {
+		if publication != nil {
+			href = publication.Href
+		}
+		source.PreservedEnvelopes, err = s.listCardDAVUnpublishedEnvelopesTx(ctx, tx, personID, source.Book.ID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if href != "" {
 		conflict, err := carddavrecord.ScanConflict(tx.QueryRowContext(ctx,

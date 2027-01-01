@@ -11,42 +11,6 @@ import (
 // edit cannot import it as a declared contact. Subsequent publications preserve
 // the original occurrences without reading new addresses from the archive.
 func appendParticipantContacts(envelope vcard.ResourceEnvelope, contacts []store.CardDAVParticipantContact) (vcard.ResourceEnvelope, error) {
-	type address struct {
-		kind  store.ContactAddressKind
-		value string
-	}
-	existing := make(map[address]bool)
-	for _, occurrence := range envelope.PropertyTree {
-		var kind store.ContactAddressKind
-		switch occurrence.Property.Name {
-		case "EMAIL":
-			kind = store.ContactAddressEmail
-		case "TEL":
-			kind = store.ContactAddressPhone
-		default:
-			continue
-		}
-		if value, _, err := vcard.ContactPointValue(vcard.Version40, occurrence.Property); err == nil && value != "" {
-			existingPoint := store.PersonContactPoint{AddressKind: kind, OriginalValue: value, NormalizedValue: value}
-			if normalized, ok := existingPoint.NormalizedVCardAddress(); ok {
-				existing[address{kind, normalized}] = true
-			} else {
-				existing[address{kind, value}] = true
-			}
-		}
-	}
-	missing := make([]store.CardDAVParticipantContact, 0, len(contacts))
-	for _, contact := range contacts {
-		point := store.PersonContactPoint{AddressKind: contact.Kind, OriginalValue: contact.Value, NormalizedValue: contact.Value}
-		if normalized, ok := point.NormalizedVCardAddress(); ok && existing[address{contact.Kind, normalized}] {
-			continue
-		}
-		missing = append(missing, contact)
-	}
-	if len(missing) == 0 {
-		return envelope, nil
-	}
-	contacts = missing
 	edits := make([]vcard.PropertyEdit, 0, len(contacts))
 	for _, contact := range contacts {
 		point := store.PersonContactPoint{AddressKind: contact.Kind, OriginalValue: contact.Value, NormalizedValue: contact.Value}

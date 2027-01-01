@@ -340,12 +340,6 @@ func (s *Service) renderMappingEnvelope(
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
 	}
-	source.PreservedEnvelopes, source.InitialContacts, err = s.store.LoadCardDAVMappingPreservedStateContext(
-		ctx, person.ID, book.ID, snapshot.Profile.ContactPoints,
-	)
-	if err != nil {
-		return vcard.ResourceEnvelope{}, err
-	}
 	return s.preparePublicationEnvelope(source)
 }
 
@@ -382,15 +376,17 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		envelope.Href = envelope.SourceResourceUID
 		envelope.CanonicalPersonUID = person.VCardUID
 	}
-	bookAllowsV4 := len(book.SupportedVCardVersions) == 0 ||
-		slices.Contains(book.SupportedVCardVersions, string(vcard.Version40))
-	if !bookAllowsV4 && len(source.PreservedEnvelopes) > 0 {
-		stored = vcard.Version30
-	} else if stored != vcard.Version40 && bookAllowsV4 {
-		for _, preserved := range source.PreservedEnvelopes {
-			if preserved.RenderMetadata.StoredVersion == vcard.Version40 {
-				stored = vcard.Version40
-				break
+	var selectedPreserved []store.VCardResourceEnvelopeRecord
+	if resource == nil && len(source.PreservedEnvelopes) > 0 {
+		selectedPreserved = selectPreservedUnpublishedEnvelopes(source.PreservedEnvelopes)
+		bookAllowsV4 := len(book.SupportedVCardVersions) == 0 ||
+			slices.Contains(book.SupportedVCardVersions, string(vcard.Version40))
+		if bookAllowsV4 {
+			for _, preserved := range selectedPreserved {
+				if preserved.RenderMetadata.StoredVersion == vcard.Version40 {
+					stored = vcard.Version40
+					break
+				}
 			}
 		}
 	}
@@ -418,8 +414,8 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 			return vcard.ResourceEnvelope{}, err
 		}
 	}
-	if len(source.PreservedEnvelopes) > 0 {
-		prepared, err = appendPreservedUnpublishedProperties(prepared, source.PreservedEnvelopes)
+	if len(selectedPreserved) > 0 {
+		prepared, err = appendPreservedUnpublishedProperties(prepared, selectedPreserved)
 		if err != nil {
 			return vcard.ResourceEnvelope{}, err
 		}
@@ -427,272 +423,109 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 	return prepared.PrepareWireRender(version)
 }
 
+// selectPreservedUnpublishedEnvelopes keeps the newest immutable archive for
+// each original card UID so repeated unpublish/republish cycles follow the
+// latest card while merged people retain archives from each merged card.
+func selectPreservedUnpublishedEnvelopes(
+	preserved []store.VCardResourceEnvelopeRecord,
+) []store.VCardResourceEnvelopeRecord {
+	if len(preserved) <= 1 {
+		return preserved
+	}
+	latestByUID := make(map[string]int, len(preserved))
+	for i, record := range preserved {
+		latestByUID[preservedEnvelopeOriginUID(record)] = i
+	}
+	selected := make([]store.VCardResourceEnvelopeRecord, 0, len(latestByUID))
+	for i, record := range preserved {
+		if latestByUID[preservedEnvelopeOriginUID(record)] == i {
+			selected = append(selected, record)
+		}
+	}
+	return selected
+}
+
+func preservedEnvelopeOriginUID(record store.VCardResourceEnvelopeRecord) string {
+	for _, occ := range record.PropertyTree {
+		if strings.EqualFold(occ.Property.Name, "UID") {
+			if uid := strings.TrimSpace(occ.Property.RawValue); uid != "" {
+				return uid
+			}
+		}
+	}
+	return "id:" + strconv.FormatInt(record.ID, 10)
+}
+
 // appendPreservedUnpublishedProperties restores non-native card residue (such
-// as birthdays, postal addresses, photos, notes, and custom properties added in
-// an address book) from envelopes archived when this person—or a person later
-// merged into them—was unpublished. Native-mapped occurrences are skipped so
-// the person's current local profile remains authoritative and removed profile
-// values do not reappear.
+// as birthdays, postal addresses, photos, notes, and custom properties synced
+// from an address book) from immutable archives kept on unpublish. Native-mapped
+// occurrences are skipped so the current local profile stays authoritative.
 func appendPreservedUnpublishedProperties(
 	target vcard.ResourceEnvelope, preserved []store.VCardResourceEnvelopeRecord,
 ) (vcard.ResourceEnvelope, error) {
 	seen := make(map[string]struct{}, len(target.PropertyTree))
-	usedGroups := make(map[string]struct{})
 	presentSingletons := make(map[string]bool)
-	usedPropIDs := make(map[string]map[string]struct{})
-
-	targetOccByOrdinal := make(map[int]vcard.PropertyOccurrence, len(target.PropertyTree))
 	for _, occ := range target.PropertyTree {
-		targetOccByOrdinal[occ.Identity.Ordinal] = occ
-		if key, err := semanticPropertyKey(vcard.Version40, occ.Property); err == nil {
+		if key, err := preservedPropertySemanticKey(target.RenderMetadata.StoredVersion, occ.Property); err == nil {
 			seen[key] = struct{}{}
 		}
-		if g := strings.ToLower(strings.TrimSpace(occ.Property.Group)); g != "" {
-			usedGroups[g] = struct{}{}
-		}
-		upperName := strings.ToUpper(occ.Property.Name)
-		if isSingletonV4Property(upperName) {
-			presentSingletons[upperName] = true
-		}
-		if propID := propertyParamValue(occ.Property, "PROP-ID"); propID != "" {
-			if usedPropIDs[upperName] == nil {
-				usedPropIDs[upperName] = make(map[string]struct{})
-			}
-			usedPropIDs[upperName][strings.ToLower(propID)] = struct{}{}
+		upper := strings.ToUpper(strings.TrimSpace(occ.Property.Name))
+		if isSingletonPreservedProperty(upper) {
+			presentSingletons[upper] = true
 		}
 	}
-
-	nativeOwnerKey := func(m vcard.NativeMapping) string {
-		return m.Table + "\x00" + strconv.FormatInt(m.RowID, 10) + "\x00" + m.Field
-	}
-	targetNativeOccByOwner := make(map[string]vcard.PropertyOccurrence, len(target.NativeMappings))
-	targetGroupOwnerCount := make(map[string]int)
-	for _, m := range target.NativeMappings {
-		if occ, ok := targetOccByOrdinal[m.Identity.Ordinal]; ok {
-			owner := nativeOwnerKey(m)
-			targetNativeOccByOwner[owner] = occ
-			if g := strings.ToLower(strings.TrimSpace(occ.Property.Group)); g != "" {
-				targetGroupOwnerCount[g]++
-			}
-		}
-	}
-	claimedTargetGroup := make(map[string]string)
-
-	nextGroupIndex := 1
-	allocateGroup := func(incomingGroups map[string]struct{}) string {
-		for {
-			candidate := "item" + strconv.Itoa(nextGroupIndex)
-			nextGroupIndex++
-			if _, exists := usedGroups[candidate]; exists {
-				continue
-			}
-			if _, inCard := incomingGroups[candidate]; inCard {
-				continue
-			}
-			usedGroups[candidate] = struct{}{}
-			return candidate
-		}
-	}
-
 	var edits []vcard.PropertyEdit
-	regroupTargetOrdinal := make(map[int]string)
 	for _, record := range preserved {
-		canonical := record.ResourceEnvelope
-		if canonical.RenderMetadata.StoredVersion != vcard.Version40 {
-			var err error
-			canonical, err = canonical.PrepareCanonicalRender()
-			if err != nil {
-				return vcard.ResourceEnvelope{}, fmt.Errorf("canonicalize preserved CardDAV envelope: %w", err)
-			}
+		nativeOrdinals := make(map[int]bool, len(record.NativeMappings))
+		for _, mapping := range record.NativeMappings {
+			nativeOrdinals[mapping.Identity.Ordinal] = true
 		}
-		canonicalOccByOrdinal := make(map[int]vcard.PropertyOccurrence, len(canonical.PropertyTree))
-		incomingGroups := make(map[string]struct{})
-		for _, occ := range canonical.PropertyTree {
-			canonicalOccByOrdinal[occ.Identity.Ordinal] = occ
-			if g := strings.ToLower(strings.TrimSpace(occ.Property.Group)); g != "" {
-				incomingGroups[g] = struct{}{}
-			}
-		}
-		mapped := make(map[int]bool, len(canonical.NativeMappings))
-		for _, m := range canonical.NativeMappings {
-			mapped[m.Identity.Ordinal] = true
-		}
-		// Only link a native group when the preserved card actually carries a
-		// non-native companion (such as X-ABLabel) in that group.
-		incomingCompanionGroups := make(map[string]bool)
-		for _, occ := range canonical.PropertyTree {
-			if mapped[occ.Identity.Ordinal] || isExcludedPreservedProperty(occ.Property.Name) {
+		for _, occ := range record.PropertyTree {
+			if nativeOrdinals[occ.Identity.Ordinal] {
 				continue
 			}
-			if g := strings.ToLower(strings.TrimSpace(occ.Property.Group)); g != "" {
-				incomingCompanionGroups[g] = true
-			}
-		}
-
-		groupRemap := make(map[string]string)
-		// Preserve group associations between retained native properties and
-		// their non-native companions (such as item1.EMAIL + item1.X-ABLabel),
-		// splitting shared target groups so two native properties never share
-		// each other's labels.
-		for _, m := range canonical.NativeMappings {
-			occ, ok := canonicalOccByOrdinal[m.Identity.Ordinal]
-			if !ok {
+			upper := strings.ToUpper(strings.TrimSpace(occ.Property.Name))
+			if vcard.IsReservedProperty(upper) || vcard.IsCardDAVServerOwned(upper) || upper == "FN" || upper == "N" {
 				continue
 			}
-			cg := strings.ToLower(strings.TrimSpace(occ.Property.Group))
-			if cg == "" || !incomingCompanionGroups[cg] {
+			if isSingletonPreservedProperty(upper) && presentSingletons[upper] {
 				continue
 			}
-			if _, already := groupRemap[cg]; already {
-				continue
-			}
-			owner := nativeOwnerKey(m)
-			targetOcc, retained := targetNativeOccByOwner[owner]
-			if !retained {
-				continue
-			}
-			tg := strings.TrimSpace(targetOcc.Property.Group)
-			lowerTG := strings.ToLower(tg)
-			needsSplit := tg == "" ||
-				(claimedTargetGroup[lowerTG] != "" && claimedTargetGroup[lowerTG] != owner) ||
-				targetGroupOwnerCount[lowerTG] > 1
-			if needsSplit {
-				newGroup := allocateGroup(incomingGroups)
-				regroupTargetOrdinal[targetOcc.Identity.Ordinal] = newGroup
-				targetOcc.Property.Group = newGroup
-				targetNativeOccByOwner[owner] = targetOcc
-				claimedTargetGroup[strings.ToLower(newGroup)] = owner
-				groupRemap[cg] = newGroup
-			} else {
-				claimedTargetGroup[lowerTG] = owner
-				usedGroups[lowerTG] = struct{}{}
-				groupRemap[cg] = tg
-			}
-		}
-
-		cardSingletonALTID := make(map[string]string)
-		for _, occ := range canonical.PropertyTree {
-			if mapped[occ.Identity.Ordinal] || isExcludedPreservedProperty(occ.Property.Name) {
-				continue
-			}
-			prop := occ.Property
-			upperName := strings.ToUpper(prop.Name)
-			if isSingletonV4Property(upperName) {
-				if presentSingletons[upperName] {
-					continue
-				}
-				altID := propertyParamValue(prop, "ALTID")
-				if prevALTID, seenInCard := cardSingletonALTID[upperName]; seenInCard {
-					if altID == "" || prevALTID == "" || !strings.EqualFold(altID, prevALTID) {
-						continue
-					}
-				} else {
-					cardSingletonALTID[upperName] = altID
-				}
-			}
-			if g := strings.ToLower(strings.TrimSpace(prop.Group)); g != "" {
-				remapped, ok := groupRemap[g]
-				if !ok {
-					if _, taken := usedGroups[g]; taken {
-						remapped = allocateGroup(incomingGroups)
-					} else {
-						remapped = prop.Group
-						usedGroups[g] = struct{}{}
-					}
-					groupRemap[g] = remapped
-				}
-				prop.Group = remapped
-			}
-			if propID := propertyParamValue(prop, "PROP-ID"); propID != "" {
-				lowerID := strings.ToLower(propID)
-				if usedPropIDs[upperName] == nil {
-					usedPropIDs[upperName] = make(map[string]struct{})
-				}
-				if _, dup := usedPropIDs[upperName][lowerID]; dup {
-					prop = withoutPropertyParam(prop, "PROP-ID")
-				} else {
-					usedPropIDs[upperName][lowerID] = struct{}{}
-				}
-			}
-			key, err := semanticPropertyKey(vcard.Version40, prop)
+			key, err := preservedPropertySemanticKey(record.RenderMetadata.StoredVersion, occ.Property)
 			if err != nil {
 				return vcard.ResourceEnvelope{}, err
 			}
-			if _, duplicate := seen[key]; duplicate {
+			if _, dup := seen[key]; dup {
 				continue
 			}
 			seen[key] = struct{}{}
-			edits = append(edits, vcard.PropertyEdit{Property: prop})
-		}
-		for upperName := range cardSingletonALTID {
-			presentSingletons[upperName] = true
+			if isSingletonPreservedProperty(upper) {
+				presentSingletons[upper] = true
+			}
+			edits = append(edits, vcard.PropertyEdit{Property: occ.Property})
 		}
 	}
-	if len(edits) == 0 && len(regroupTargetOrdinal) == 0 {
+	if len(edits) == 0 {
 		return target, nil
 	}
-	merged, err := target.MergeProperties(edits)
+	return target.MergeProperties(edits)
+}
+
+func preservedPropertySemanticKey(version vcard.Version, property vcard.Property) (string, error) {
+	encoded, err := json.Marshal(vcard.NormalizeSemanticProperty(version, property), json.Deterministic(true))
 	if err != nil {
-		return vcard.ResourceEnvelope{}, err
-	}
-	if len(regroupTargetOrdinal) > 0 {
-		for i := range merged.PropertyTree {
-			if newGroup, ok := regroupTargetOrdinal[merged.PropertyTree[i].Identity.Ordinal]; ok {
-				merged.PropertyTree[i].Property.Group = newGroup
-			}
-		}
-		merged.Residue = vcard.ResidueWithMappings(merged.PropertyTree, merged.NativeMappings)
-		merged.RenderMetadata.RenderRequired = true
-	}
-	return merged, nil
-}
-
-func isSingletonV4Property(upperName string) bool {
-	switch upperName {
-	case "BDAY", "ANNIVERSARY", "GENDER":
-		return true
-	}
-	return false
-}
-
-func propertyParamValue(prop vcard.Property, name string) string {
-	for _, param := range prop.Parameters {
-		if strings.EqualFold(param.Name, name) && len(param.Values) > 0 {
-			return strings.TrimSpace(param.Values[0].Decoded)
-		}
-	}
-	return ""
-}
-
-func withoutPropertyParam(prop vcard.Property, name string) vcard.Property {
-	filtered := make([]vcard.Parameter, 0, len(prop.Parameters))
-	for _, param := range prop.Parameters {
-		if !strings.EqualFold(param.Name, name) {
-			filtered = append(filtered, param)
-		}
-	}
-	prop.Parameters = filtered
-	return prop
-}
-
-func isExcludedPreservedProperty(name string) bool {
-	if vcard.IsCardDAVServerOwned(name) {
-		return true
-	}
-	switch strings.ToUpper(name) {
-	case "BEGIN", "END", "VERSION", "UID", "KIND", "FN", "N":
-		return true
-	}
-	return false
-}
-
-func semanticPropertyKey(version vcard.Version, property vcard.Property) (string, error) {
-	normalized := vcard.NormalizeSemanticProperty(version, property)
-	encoded, err := json.Marshal(normalized, json.Deterministic(true))
-	if err != nil {
-		return "", fmt.Errorf("encode semantic vCard property: %w", err)
+		return "", fmt.Errorf("encode preserved vCard property: %w", err)
 	}
 	return string(encoded), nil
+}
+
+func isSingletonPreservedProperty(upperName string) bool {
+	switch upperName {
+	case "BDAY", "ANNIVERSARY", "DEATHDATE", "GENDER", "KIND", "BIRTHPLACE", "DEATHPLACE":
+		return true
+	default:
+		return false
+	}
 }
 
 func stripServerOwnedProperties(body []byte, version vcard.Version) ([]byte, error) {

@@ -832,11 +832,6 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 				return carddavrecord.ErrConflictStale
 			}
 		}
-		if publicationPersonID != nil {
-			if err := s.consumeCardDAVUnpublishedEnvelopesTx(ctx, tx, *publicationPersonID, conflict.AddressBookID); err != nil {
-				return err
-			}
-		}
 		resolved, err = s.resolveCardDAVConflictAuditTx(ctx, tx, s.dialect, conflict.ID,
 			carddavrecord.ResolutionKeepRemote)
 		return err

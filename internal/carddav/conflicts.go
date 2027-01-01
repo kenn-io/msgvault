@@ -541,33 +541,14 @@ func (s *Service) conflictLocalEnvelopeMetadata(ctx context.Context, conflict *c
 	if err != nil {
 		return nil, err
 	}
-	if source.Publication != nil && len(source.Publication.OutgoingEnvelopeMetadata) > 0 &&
-		bytes.Equal(source.Publication.OutgoingBody, conflict.LocalBody) {
-		return append([]byte(nil), source.Publication.OutgoingEnvelopeMetadata...), nil
-	}
 	envelope, err := s.preparePublicationEnvelope(source)
 	if err != nil {
 		return nil, err
 	}
-	if bytes.Equal(envelope.StoredBody, conflict.LocalBody) {
-		return vcard.MarshalResourceMetadata(envelope)
+	if !bytes.Equal(envelope.StoredBody, conflict.LocalBody) {
+		return nil, nil
 	}
-	// A republish create collision captures conflict.LocalBody before the
-	// colliding remote card is stored as source.Envelope. Re-render without
-	// source.Envelope so the native mappings for the captured body are kept.
-	if source.Envelope != nil && len(source.PreservedEnvelopes) > 0 {
-		fresh := *source
-		fresh.Resource = nil
-		fresh.Envelope = nil
-		envelope, err = s.preparePublicationEnvelope(&fresh)
-		if err != nil {
-			return nil, err
-		}
-		if bytes.Equal(envelope.StoredBody, conflict.LocalBody) {
-			return vcard.MarshalResourceMetadata(envelope)
-		}
-	}
-	return nil, nil
+	return vcard.MarshalResourceMetadata(envelope)
 }
 
 func conflictGuardPersonID(ctx context.Context) int64 {

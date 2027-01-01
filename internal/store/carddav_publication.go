@@ -296,9 +296,6 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 						return err
 					}
 				}
-				if err := s.consumeCardDAVUnpublishedEnvelopesTx(ctx, tx, plan.PersonID, plan.AddressBookID); err != nil {
-					return err
-				}
 				if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET
 					local_hash = ?, updated_at = `+s.dialect.Now()+` WHERE id = ?`,
 					snapshot.Fingerprint, resource.ID); err != nil {
@@ -769,9 +766,6 @@ func (s *Store) CommitCardDAVPublicationContext(
 				return err
 			}
 		} else if err := s.putCardDAVEnvelopeTx(ctx, tx, current.AddressBookID, current.PersonID, input.Remote); err != nil {
-			return err
-		}
-		if err := s.consumeCardDAVUnpublishedEnvelopesTx(ctx, tx, current.PersonID, current.AddressBookID); err != nil {
 			return err
 		}
 

@@ -4770,7 +4770,6 @@ func TestCopySubsetExcludesCardDAVUnpublishedEnvelopes(t *testing.T) {
 	}
 	put("address-book", "source-active", "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Bob Example\r\nEND:VCARD\r\n")
 	put("carddav-unpublished:1", "source-unpublished", "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Bob Example\r\nNOTE:Private archived note\r\nEND:VCARD\r\n")
-	put("carddav-unpublished-consumed:1", "source-consumed", "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Bob Example\r\nNOTE:Private consumed note\r\nEND:VCARD\r\n")
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "resources-no-attrs")
@@ -4787,9 +4786,6 @@ func TestCopySubsetExcludesCardDAVUnpublishedEnvelopes(t *testing.T) {
 	_, err = subset.GetVCardResourceEnvelopeContext(ctx, "carddav-unpublished:1", "source-unpublished")
 	require.ErrorIs(err, store.ErrVCardResourceNotFound,
 		"unpublished CardDAV archives must not leak excluded attributes into subsets")
-	_, err = subset.GetVCardResourceEnvelopeContext(ctx, "carddav-unpublished-consumed:1", "source-consumed")
-	require.ErrorIs(err, store.ErrVCardResourceNotFound,
-		"consumed unpublished CardDAV archives must not be copied into subsets")
 }
 
 func TestCopySubsetCopiesRelationshipsFromSourcesWithoutResourceColumn(t *testing.T) {
