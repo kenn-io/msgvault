@@ -905,3 +905,62 @@ func TestCardDAVInferenceV4BackfillInvalidatesSplitPendingCreate(t *testing.T) {
 	require.NoError(err)
 	assert.Positive(source.Inference.InferenceRevision)
 }
+
+func TestCardDAVInferenceV4BackfillLeavesUnprovenV4ApprovalPendingAndHandlesDuplicateCards(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st, book, generation := newBoundRetiredContactStore(t)
+	ctx := t.Context()
+
+	// 1. Unmapped person approved on a schema-90 archive whose book is now
+	// vCard 4.0-only (e.g., approved v3 create failed 400, book rediscovered as
+	// v4-only before upgrading). Without a proven local v4 resource, upgrade
+	// must NOT backfill approved_vcard_version = '4.0'.
+	unmapped := inferenceMigrationPerson(t, st, "legacy-v4-unproven")
+	inferenceNote(t, st, unmapped, ProvenanceExtraction, "Approved note")
+	_, err := st.db.ExecContext(ctx, st.Rebind(`UPDATE carddav_address_books SET supported_vcard_versions = `+st.dialect.JSONBindExpr()+` WHERE id = ?`), `["4.0"]`, book.ID)
+	require.NoError(err)
+	_, err = st.db.ExecContext(ctx, st.Rebind(`UPDATE person_carddav_inference_state
+		SET approved_revision = inference_revision, approved_connection_generation = ?,
+		    approved_address_book_id = ?, approved_vcard_version = NULL
+		WHERE person_id = ?`), generation, book.ID, unmapped)
+	require.NoError(err)
+
+	// 2. Duplicate cards mapped to one approved person must not fail upgrade,
+	// and a duplicate-mapped person without inferred data must still report
+	// publication state cleanly.
+	dupApproved := inferenceMigrationPerson(t, st, "dup-approved")
+	inferenceNote(t, st, dupApproved, ProvenanceExtraction, "Dup note")
+	_, err = st.db.ExecContext(ctx, st.Rebind(`UPDATE person_carddav_inference_state
+		SET approved_revision = inference_revision, approved_connection_generation = ?,
+		    approved_address_book_id = ?, approved_vcard_version = NULL
+		WHERE person_id = ?`), generation, book.ID, dupApproved)
+	require.NoError(err)
+	dupPlain := inferenceMigrationPerson(t, st, "dup-plain")
+	for _, personID := range []int64{dupApproved, dupPlain} {
+		for _, suffix := range []string{"a.vcf", "b.vcf"} {
+			href := fmt.Sprintf("%sdup-%d-%s", book.CanonicalURL, personID, suffix)
+			body := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:dup\r\nFN:Dup\r\nEND:VCARD\r\n")
+			_, err = st.db.ExecContext(ctx, st.Rebind(`INSERT INTO carddav_resources
+				(address_book_id, href, remote_etag, remote_body, remote_semantic_hash, local_hash, mapping_status, governance, person_id)
+				VALUES (?, ?, '"e"', ?, 'h', 'l', 'mapped', 'local', ?)`),
+				book.ID, href, body, personID)
+			require.NoError(err)
+		}
+	}
+
+	require.NoError(rerunInferenceMigration(t, st, migrationCardDAVInferenceExportStateV4))
+
+	unmappedSource, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, unmapped)
+	require.NoError(err)
+	assert.Empty(unmappedSource.Inference.ApprovedVCardVersion, "unproven v4 approval must stay unversioned")
+	assert.True(unmappedSource.Inference.ReviewRequired(generation, book.ID, unmappedSource.PublicationVersion()))
+
+	dupApprovedState, err := st.GetCardDAVPublicationStateSourceContext(ctx, dupApproved)
+	require.NoError(err)
+	assert.True(dupApprovedState.InferenceReviewRequired)
+
+	dupPlainState, err := st.GetCardDAVPublicationStateSourceContext(ctx, dupPlain)
+	require.NoError(err)
+	assert.False(dupPlainState.InferenceReviewRequired)
+}

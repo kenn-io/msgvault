@@ -773,7 +773,7 @@ func (s *Store) backfillCardDAVInferenceExportStateV3(ctx context.Context) error
 
 func (s *Store) backfillCardDAVInferenceExportStateV4(ctx context.Context) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		inferred, existing, err := s.loadAllDetailRowInferenceStateTx(ctx, tx)
+		detailState, err := s.loadAllDetailRowInferenceStateTx(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -789,7 +789,7 @@ func (s *Store) backfillCardDAVInferenceExportStateV4(ctx context.Context) error
 			return err
 		}
 		for _, personID := range ids {
-			if err := s.backfillPersonCardDAVInferenceV4Tx(ctx, tx, personID, inferred, existing); err != nil {
+			if err := s.backfillPersonCardDAVInferenceV4Tx(ctx, tx, personID, detailState); err != nil {
 				return err
 			}
 		}
@@ -824,7 +824,7 @@ func (s *Store) backfillCardDAVApprovedVCardVersionsTx(ctx context.Context, tx *
 		return err
 	}
 	for _, item := range targets {
-		version, err := s.effectiveCardDAVPublicationVersionTx(ctx, tx, item.personID, item.bookID)
+		version, err := s.provenLegacyCardDAVApprovalVersionTx(ctx, tx, item.personID, item.bookID)
 		if err != nil {
 			return err
 		}
@@ -839,39 +839,138 @@ func (s *Store) backfillCardDAVApprovedVCardVersionsTx(ctx context.Context, tx *
 	return nil
 }
 
+// provenLegacyCardDAVApprovalVersionTx returns the vCard version only when a
+// pre-91 approval can be proven not to widen rendered fields: either the
+// effective target is vCard 3.0 (which omits v4-only properties) or a unique
+// locally-published vCard 4.0 resource already exists on that book. Unmapped
+// or ambiguous approvals on v4-only books stay NULL so they require review.
+func (s *Store) provenLegacyCardDAVApprovalVersionTx(
+	ctx context.Context, tx *loggedTx, personID, bookID int64,
+) (vcard.Version, error) {
+	if bookID <= 0 {
+		return "", nil
+	}
+	var rawVersions []byte
+	err := tx.QueryRowContext(ctx, `SELECT supported_vcard_versions FROM carddav_address_books WHERE id = ?`, bookID).Scan(&rawVersions)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load CardDAV address book versions: %w", err)
+	}
+	var book carddavrecord.AddressBook
+	if err := json.Unmarshal(rawVersions, &book.SupportedVCardVersions); err != nil {
+		return "", fmt.Errorf("decode CardDAV address book versions: %w", err)
+	}
+	resource, err := carddavrecord.FindResourceForPerson(ctx, tx, bookID, personID, "")
+	if errors.Is(err, carddavrecord.ErrResourceAmbiguous) {
+		return "", nil
+	}
+	if err != nil && !errors.Is(err, carddavrecord.ErrResourceNotFound) {
+		return "", err
+	}
+	var stored vcard.Version
+	if resource != nil {
+		envelope, envErr := s.findVCardResourceEnvelopeTx(ctx, tx, fmt.Sprintf("carddav:%d", bookID), resource.Href)
+		if envErr != nil && !errors.Is(envErr, ErrVCardResourceNotFound) {
+			return "", envErr
+		}
+		if envelope != nil {
+			stored = envelope.RenderMetadata.StoredVersion
+		}
+	}
+	effective := book.PublicationVersion(stored)
+	if effective == vcard.Version30 {
+		return vcard.Version30, nil
+	}
+	if effective == vcard.Version40 && resource != nil &&
+		resource.Governance == carddavrecord.GovernanceLocal && stored == vcard.Version40 {
+		return vcard.Version40, nil
+	}
+	return "", nil
+}
+
+type detailBackfillInferenceState struct {
+	inferred                map[string]map[int64]bool
+	existing                map[string]map[int64]bool
+	inferredDatesOrMedia    map[int64]bool
+	inferredCurrentCategory map[int64]bool
+	inferredHistoryCategory map[int64]bool
+}
+
 func (s *Store) loadAllDetailRowInferenceStateTx(
 	ctx context.Context, tx *loggedTx,
-) (inferred, existing map[string]map[int64]bool, err error) {
-	inferred = make(map[string]map[int64]bool, 3)
-	existing = make(map[string]map[int64]bool, 3)
-	for _, table := range []string{"person_dates", "person_categories", "person_media"} {
-		inferred[table] = make(map[int64]bool)
-		existing[table] = make(map[int64]bool)
-		rows, queryErr := tx.QueryContext(ctx, `SELECT id, source FROM `+table)
+) (*detailBackfillInferenceState, error) {
+	state := &detailBackfillInferenceState{
+		inferred:                make(map[string]map[int64]bool, 3),
+		existing:                make(map[string]map[int64]bool, 3),
+		inferredDatesOrMedia:    make(map[int64]bool),
+		inferredCurrentCategory: make(map[int64]bool),
+		inferredHistoryCategory: make(map[int64]bool),
+	}
+	for _, table := range []string{"person_dates", "person_media"} {
+		state.inferred[table] = make(map[int64]bool)
+		state.existing[table] = make(map[int64]bool)
+		rows, queryErr := tx.QueryContext(ctx, `SELECT id, person_id, source FROM `+table)
 		if queryErr != nil {
-			return nil, nil, fmt.Errorf("load %s inference state for CardDAV backfill: %w", table, queryErr)
+			return nil, fmt.Errorf("load %s inference state for CardDAV backfill: %w", table, queryErr)
 		}
 		for rows.Next() {
-			var id int64
+			var id, personID int64
 			var source Provenance
-			if scanErr := rows.Scan(&id, &source); scanErr != nil {
+			if scanErr := rows.Scan(&id, &personID, &source); scanErr != nil {
 				_ = rows.Close()
-				return nil, nil, fmt.Errorf("scan %s inference state for CardDAV backfill: %w", table, scanErr)
+				return nil, fmt.Errorf("scan %s inference state for CardDAV backfill: %w", table, scanErr)
 			}
-			existing[table][id] = true
+			state.existing[table][id] = true
 			if provenanceIsInferred(source) {
-				inferred[table][id] = true
+				state.inferred[table][id] = true
+				state.inferredDatesOrMedia[personID] = true
 			}
 		}
 		if rowsErr := rows.Err(); rowsErr != nil {
 			_ = rows.Close()
-			return nil, nil, rowsErr
+			return nil, rowsErr
 		}
 		if closeErr := rows.Close(); closeErr != nil {
-			return nil, nil, closeErr
+			return nil, closeErr
 		}
 	}
-	return inferred, existing, nil
+	// Load person_categories in one pass so backfill does not full-scan
+	// person_categories once per person (its indexes are partial on active rows).
+	state.inferred["person_categories"] = make(map[int64]bool)
+	state.existing["person_categories"] = make(map[int64]bool)
+	catRows, err := tx.QueryContext(ctx, `SELECT id, person_id, original_value, normalized_value, source, active_until, superseded_at FROM person_categories`)
+	if err != nil {
+		return nil, fmt.Errorf("load person_categories inference state for CardDAV backfill: %w", err)
+	}
+	for catRows.Next() {
+		var id, personID int64
+		var originalValue, normalizedValue string
+		var source Provenance
+		var activeUntil, supersededAt sql.NullString
+		if scanErr := catRows.Scan(&id, &personID, &originalValue, &normalizedValue, &source, &activeUntil, &supersededAt); scanErr != nil {
+			_ = catRows.Close()
+			return nil, fmt.Errorf("scan person_categories inference state for CardDAV backfill: %w", scanErr)
+		}
+		state.existing["person_categories"][id] = true
+		if !provenanceIsInferred(source) {
+			continue
+		}
+		state.inferred["person_categories"][id] = true
+		cat := PersonCategory{OriginalValue: originalValue, NormalizedValue: normalizedValue}
+		if _, ok := cat.VCardProjection(); !ok {
+			continue
+		}
+		state.inferredHistoryCategory[personID] = true
+		if !activeUntil.Valid && !supersededAt.Valid {
+			state.inferredCurrentCategory[personID] = true
+		}
+	}
+	if err := errors.Join(catRows.Err(), catRows.Close()); err != nil {
+		return nil, err
+	}
+	return state, nil
 }
 
 func detailMappingNeedsReview(
@@ -903,39 +1002,91 @@ func envelopeMetadataHasInferredDetail(
 
 func (s *Store) backfillPersonCardDAVInferenceV4Tx(
 	ctx context.Context, tx *loggedTx, personID int64,
-	inferred, existing map[string]map[int64]bool,
+	detailState *detailBackfillInferenceState,
 ) error {
-	var current, history personInferenceExportProjection
-	if err := s.loadPersonInferenceExportDetailsTx(ctx, tx, personID, true, &current); err != nil {
-		return err
+	needsReview := detailState.inferredCurrentCategory[personID]
+	hasHistory := detailState.inferredHistoryCategory[personID]
+	if detailState.inferredDatesOrMedia[personID] {
+		var current, history personInferenceExportProjection
+		if err := s.loadPersonInferenceExportDatesAndMediaTx(ctx, tx, personID, true, &current); err != nil {
+			return err
+		}
+		needsReview = needsReview || inferenceExportProjectionHasInferred(current)
+		if err := s.loadPersonInferenceExportDatesAndMediaTx(ctx, tx, personID, false, &history); err != nil {
+			return err
+		}
+		hasHistory = hasHistory || inferenceExportProjectionHasInferred(history)
 	}
-	needsReview := inferenceExportProjectionHasInferred(current)
-	if err := s.loadPersonInferenceExportDetailsTx(ctx, tx, personID, false, &history); err != nil {
-		return err
-	}
-	hasHistory := inferenceExportProjectionHasInferred(history)
 
 	if !needsReview {
 		var err error
-		needsReview, err = s.personPublishedEnvelopesNeedDetailReviewTx(ctx, tx, personID, inferred, existing)
+		needsReview, err = s.personPublishedEnvelopesNeedDetailReviewTx(ctx, tx, personID, detailState.inferred, detailState.existing)
 		if err != nil {
 			return err
 		}
 	}
-	pendingCreate, err := s.invalidateLegacyCardDAVPendingCreateV4Tx(ctx, tx, personID, hasHistory, inferred, existing)
+	pendingCreate, err := s.invalidateLegacyCardDAVPendingCreateV4Tx(ctx, tx, personID, hasHistory, detailState.inferred, detailState.existing)
 	if err != nil {
 		return err
 	}
-	conflictCreate, err := s.invalidateLegacyCardDAVConflictCreatesV4Tx(ctx, tx, personID, hasHistory, inferred, existing)
+	conflictCreate, err := s.invalidateLegacyCardDAVConflictCreatesV4Tx(ctx, tx, personID, hasHistory, detailState.inferred, detailState.existing)
 	if err != nil {
 		return err
 	}
-	updateIntent, err := s.personHasPendingUpdateDetailInferenceTx(ctx, tx, personID, inferred, existing)
+	updateIntent, err := s.personHasPendingUpdateDetailInferenceTx(ctx, tx, personID, detailState.inferred, detailState.existing)
 	if err != nil {
 		return err
 	}
 	if needsReview || pendingCreate || conflictCreate || updateIntent {
 		return s.advancePersonInferenceExportRevisionTx(ctx, tx, personID)
+	}
+	return nil
+}
+
+func (s *Store) loadPersonInferenceExportDatesAndMediaTx(
+	ctx context.Context,
+	tx *loggedTx,
+	personID int64,
+	currentOnly bool,
+	projection *personInferenceExportProjection,
+) error {
+	dates, err := s.listPersonDatesTx(ctx, tx, personID, currentOnly)
+	if err != nil {
+		return err
+	}
+	projection.Dates = make([]personInferenceExportComponent, 0, len(dates))
+	for _, date := range dates {
+		if !provenanceIsInferred(date.Envelope.Source) {
+			continue
+		}
+		rendered, ok := date.VCardProjection()
+		if !ok {
+			continue
+		}
+		component, err := newInferenceExportComponent(rendered, date.Envelope)
+		if err != nil {
+			return err
+		}
+		projection.Dates = append(projection.Dates, component)
+	}
+	mediaItems, err := s.listPersonMediaTx(ctx, tx, personID, currentOnly)
+	if err != nil {
+		return err
+	}
+	projection.Media = make([]personInferenceExportComponent, 0, len(mediaItems))
+	for _, media := range mediaItems {
+		if !provenanceIsInferred(media.Envelope.Source) {
+			continue
+		}
+		rendered, ok := media.VCardProjection()
+		if !ok {
+			continue
+		}
+		component, err := newInferenceExportComponent(rendered, media.Envelope)
+		if err != nil {
+			return err
+		}
+		projection.Media = append(projection.Media, component)
 	}
 	return nil
 }
@@ -1607,6 +1758,9 @@ func (s *Store) effectiveCardDAVPublicationVersionTx(
 	}
 	var stored vcard.Version
 	resource, err := carddavrecord.FindResourceForPerson(ctx, tx, bookID, personID, "")
+	if errors.Is(err, carddavrecord.ErrResourceAmbiguous) {
+		return "", nil
+	}
 	if err != nil && !errors.Is(err, carddavrecord.ErrResourceNotFound) {
 		return "", err
 	}
