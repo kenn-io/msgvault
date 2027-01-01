@@ -515,7 +515,11 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							}
 						}
 					}
-					if bodyText.Valid {
+					// Only merge a missing body/caption from a secondary copy that
+					// belongs to the same conversation (e.g. a phone/@lid alias
+					// chat), never across distinct conversations where one chat
+					// may be excluded/cold.
+					if bodyText.Valid && archived.ConversationID == conversationID {
 						priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID)
 						if bodyErr == nil && priorBody == "" {
 							updatedMsg := mapMessage(waMsg, bodyText, archived.ConversationID, source.ID, archived.SenderID)
@@ -569,7 +573,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				// may hold the media caption.
 				if exists && !androidTextDataChanged(archived.Raw, waMsg.TextData) {
 					mediaSourceIncomplete := mediaFetchErr ||
-						(inOtherChat && !hasMedia) ||
+						(inOtherChat && !bodyText.Valid) ||
 						(hasMedia && (!hasMediaCaptionCol || (waMsg.MessageType == 2 && !hasTranscriptionCol)))
 					auxSourceIncomplete := androidAuxSourceIncomplete(
 						waMsg.MessageType, hasMedia,
@@ -581,7 +585,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					if mediaSourceIncomplete || auxSourceIncomplete {
 						if priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID); bodyErr == nil && priorBody != "" {
 							wouldLoseText := !bodyText.Valid ||
-								(bodyText.String != priorBody && strings.HasPrefix(priorBody, bodyText.String))
+								(bodyText.String != priorBody && (strings.HasPrefix(priorBody, bodyText.String) || strings.HasSuffix(priorBody, bodyText.String)))
 							if wouldLoseText {
 								bodyText = sql.NullString{String: priorBody, Valid: true}
 								msg = mapMessage(waMsg, bodyText, msg.ConversationID, source.ID, senderID)

@@ -888,7 +888,7 @@ func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *te
 			(1, 10, 1, 'shared-media-key', NULL, 1700000001000, 1, NULL, 0, 0),
 			(2, 20, 1, 'shared-media-key', NULL, 1700000001000, 1, NULL, 0, 0);
 		INSERT INTO message_media VALUES
-			(2, 'image/jpeg', 11, 'second-only.jpg', 100, 100, NULL, 'Secondary caption', NULL, NULL);
+			(2, 'image/jpeg', 11, 'second-only.jpg', 100, 100, NULL, NULL, NULL, NULL);
 	`)
 
 	st := testutil.NewSQLiteTestStore(t)
@@ -905,22 +905,48 @@ func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *te
 	assert.Equal(t, int64(1), first.MediaCopied)
 
 	msgID := messageIDByKey(t, st, first.SourceID, "shared-media-key")
-	body, err := st.GetMessageBodyText(ctx, msgID)
-	require.NoError(t, err)
-	assert.Equal(t, "Secondary caption", body)
-
 	atts, err := st.MessageAttachmentsByPartKeyContext(ctx, msgID, "whatsapp:media")
 	require.NoError(t, err)
 	require.Len(t, atts, 1)
 	assert.Equal(t, "second-only.jpg", atts[0].Filename)
 	assert.NotEmpty(t, atts[0].ContentHash)
 
-	// Replay is a no-op and preserves the secondary caption.
+	// Replay is a no-op.
 	second, err := imp.Import(ctx, waDBPath, opts)
 	require.NoError(t, err)
 	assert.Zero(t, second.MessagesAdded)
 	assert.Zero(t, second.MessagesUpdated)
 	assert.Equal(t, int64(2), second.MessagesSkipped)
+
+	// Same-conversation alias copy (phone + @lid) merges a secondary caption without oscillating.
+	aliasPath := createAndroidBaseDB(t, `
+		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+		INSERT INTO jid_map VALUES (2, 1);
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1699999999000);
+		INSERT INTO message VALUES
+			(1, 10, 1, 'alias-cap-key', NULL, 1700000001000, 1, NULL, 0, 0),
+			(2, 20, 1, 'alias-cap-key', NULL, 1700000001000, 1, NULL, 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 11, 'first.jpg', 100, 100, NULL, NULL, NULL, NULL),
+			(2, 'image/jpeg', 11, 'second.jpg', 100, 100, NULL, 'Alias caption', NULL, NULL);
+	`)
+	stAlias := testutil.NewSQLiteTestStore(t)
+	impAlias := NewImporter(stAlias, nil)
+	noMediaOpts := DefaultOptions()
+	noMediaOpts.Phone = "+15555550100"
+	a1, err := impAlias.Import(ctx, aliasPath, noMediaOpts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), a1.MessagesAdded)
+	assert.Equal(t, int64(1), a1.MessagesUpdated)
+	aliasBody, err := stAlias.GetMessageBodyText(ctx, messageIDByKey(t, stAlias, a1.SourceID, "alias-cap-key"))
+	require.NoError(t, err)
+	assert.Equal(t, "Alias caption", aliasBody)
+	a2, err := impAlias.Import(ctx, aliasPath, noMediaOpts)
+	require.NoError(t, err)
+	assert.Zero(t, a2.MessagesAdded)
+	assert.Zero(t, a2.MessagesUpdated)
+	assert.Equal(t, int64(2), a2.MessagesSkipped)
 
 	// Two copies with different filenames and no --media-dir do not oscillate on replay.
 	diffPath := createAndroidBaseDB(t, `
@@ -935,8 +961,6 @@ func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *te
 	`)
 	stDiff := testutil.NewTestStore(t)
 	impDiff := NewImporter(stDiff, nil)
-	noMediaOpts := DefaultOptions()
-	noMediaOpts.Phone = "+15555550100"
 	d1, err := impDiff.Import(ctx, diffPath, noMediaOpts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), d1.MessagesAdded)
