@@ -147,8 +147,9 @@ func savedObservationWhere() string {
      WHERE dsp.source_id=src.id AND dsp.policy='` + string(DeliverySendAllowed) + `'
    ) OR EXISTS (
      SELECT 1 FROM delivery_policies dp
-     JOIN person_contact_points cp ON cp.person_id=dp.person_id
-     WHERE dp.mailbox='' AND dp.policy='` + string(DeliverySendAllowed) + `'
+     CROSS JOIN person_contact_points cp
+     WHERE cp.person_id=dp.person_id
+       AND dp.mailbox='' AND dp.policy='` + string(DeliverySendAllowed) + `'
        AND cp.address_kind=o.address_kind
        AND cp.active_until IS NULL AND cp.superseded_at IS NULL
        AND (cp.normalized_value=o.normalized_value

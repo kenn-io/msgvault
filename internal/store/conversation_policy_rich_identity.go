@@ -484,14 +484,15 @@ func (s *Store) addressProtectedByDeliveryApprovalTx(
 		}
 		return false, err
 	}
-	checkContactPoint := func(matchPredicate string) (bool, error) {
+	checkContactPoint := func(extraJoin, matchPredicate string) (bool, error) {
 		var protected bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1 FROM conversations c
-			JOIN sources src ON src.id = c.source_id
-			JOIN person_contact_points cp ON `+matchPredicate+`
-			  AND cp.active_until IS NULL AND cp.superseded_at IS NULL
+			JOIN sources src ON src.id = c.source_id`+extraJoin+`
+			CROSS JOIN person_contact_points cp
 			WHERE c.id = ? AND src.source_type = ?
+			  AND `+matchPredicate+`
+			  AND cp.active_until IS NULL AND cp.superseded_at IS NULL
 			  AND (? = 0 OR NOT EXISTS (
 				SELECT 1 FROM person_participants pp0
 				WHERE pp0.person_id = cp.person_id AND pp0.participant_id = ?
@@ -506,20 +507,22 @@ func (s *Store) addressProtectedByDeliveryApprovalTx(
 					WHERE dsp.source_id = c.source_id AND dsp.policy = ?
 				)
 			  )
-		)`, normalized, room, sourceTypeBeeper, previous, previous, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
+		)`, room, sourceTypeBeeper, normalized, previous, previous, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
 		return protected, err
 	}
 	if kind == ContactAddressEmail {
 		// Literal address_kind='email' matches partial index idx_person_contact_points_email_mailbox.
-		return checkContactPoint(`cp.address_kind = 'email' AND cp.normalized_value = ?`)
+		return checkContactPoint("", `cp.address_kind = 'email' AND cp.normalized_value = ?`)
 	}
 	// Match all 5 leading columns of idx_person_contact_points_current_lookup first.
-	protected, err := checkContactPoint(`cp.address_kind = 'phone' AND cp.service_id IS NULL AND cp.scope_kind IS NULL AND cp.scope_value IS NULL AND cp.normalized_value = ?`)
+	protected, err := checkContactPoint("", `cp.address_kind = 'phone' AND cp.service_id IS NULL AND cp.scope_kind IS NULL AND cp.scope_value IS NULL AND cp.normalized_value = ?`)
 	if err != nil || protected {
 		return protected, err
 	}
-	// Also cover service-scoped phone points via partial index idx_person_contact_points_service.
-	return checkContactPoint(`cp.service_id IS NOT NULL AND cp.address_kind = 'phone' AND cp.scope_kind IS NULL AND cp.scope_value IS NULL AND cp.normalized_value = ?`)
+	// Enumerate communication_services so service-scoped phones also probe all
+	// 5 columns of idx_person_contact_points_current_lookup instead of scanning
+	// every row for a service.
+	return checkContactPoint("\n\t\t\tCROSS JOIN communication_services cs", `cp.address_kind = 'phone' AND cp.service_id = cs.id AND cp.scope_kind IS NULL AND cp.scope_value IS NULL AND cp.normalized_value = ?`)
 }
 
 func conversationParticipantFastPathEligible(
