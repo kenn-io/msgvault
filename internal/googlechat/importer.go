@@ -123,7 +123,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	}
 	var ids []string
 	var existing map[string]store.StoredMessage
-	exportNames := map[string]bool{}
+	var mediaPlan *conversationMediaPlan
 	knownEmails := map[string]bool{}
 	var peerEmail string
 	for i := range info.Members {
@@ -145,8 +145,8 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			return false, errors.New("googlechat: messages JSON needs a messages array")
 		}
 		// Batch lookup stays bounded by one JSON file, without archive-wide ID maps.
+		mediaPlan = buildConversationMediaPlan(envelope.Messages)
 		for _, record := range envelope.Messages {
-			claimExportNames(exportNames, record)
 			var m message
 			if json.Unmarshal(record, &m) == nil && m.ID != "" {
 				ids = append(ids, m.ID)
@@ -188,6 +188,22 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	if err != nil {
 		return false, err
 	}
+	if kind == "group_chat" {
+		// When a DM becomes a group chat, remove any 'to' recipients inferred
+		// solely from an earlier two-person roster so to: searches stay accurate.
+		staleToMsgIDs, err := st.ListConversationMessageIDsWithRecipientTypeContext(ctx, sourceID, conversationID, "to")
+		if err != nil {
+			return false, err
+		}
+		for _, msgID := range staleToMsgIDs {
+			if err := st.ReplaceMessageRecipientSetContext(ctx, msgID, store.RecipientSet{Type: "to"}); err != nil {
+				return false, err
+			}
+			if err := st.RefreshStoredMessageFTSContext(ctx, msgID); err != nil {
+				return false, err
+			}
+		}
+	}
 	summary.Conversations++
 	var (
 		ownerID   int64
@@ -212,9 +228,21 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	if raw == nil {
 		return false, nil
 	}
+	quotes, err := buildQuoteIndex(ctx, st, sourceID, conversationID, envelope.Messages)
+	if err != nil {
+		return false, err
+	}
+	type pendingReply struct {
+		childID               int64
+		targetSourceMessageID string
+		restoreBody           bool
+		plainText             string
+	}
+	var pendingReplies []pendingReply
+
 	summary.MessagesSupplied += len(envelope.Messages)
 	seen := map[string]jsontext.Value{}
-	for _, record := range envelope.Messages {
+	for recordIdx, record := range envelope.Messages {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
@@ -246,6 +274,49 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			if err := json.Unmarshal(original, &archived); err != nil {
 				return false, fmt.Errorf("googlechat: read archived media references: %w", err)
 			}
+			if !stored.SentAt.Valid {
+				sent, _ := archived.resolvedDate()
+				if sent.IsZero() {
+					sent, _ = m.resolvedDate()
+				}
+				if !sent.IsZero() {
+					if err := st.RepairMessageSentAtContext(ctx, id, sent); err != nil {
+						return false, err
+					}
+					stored.SentAt = sql.NullTime{Time: sent, Valid: true}
+				}
+			}
+			if hasQuotedContent(archived.Quoted) && !stored.ReplyToMessageID.Valid {
+				targetSourceID, targetDBID, matched := quotes.matchUnique(m.ID, archived.Quoted)
+				if matched {
+					if targetDBID != 0 {
+						if err := st.SetMessageReplyContext(ctx, id, targetDBID); err != nil {
+							return false, err
+						}
+						stored.ReplyToMessageID = sql.NullInt64{Int64: targetDBID, Valid: true}
+						if body, err := st.GetMessageBodyText(ctx, id); err == nil && body == formatQuotedBody(archived.Quoted, archived.Text) {
+							snippet := textcut.PrefixRunes(strings.TrimSpace(archived.Text), 200)
+							if err := st.RepairMessageBodyContext(ctx, id, sql.NullString{String: archived.Text, Valid: archived.Text != ""}, sql.NullString{String: snippet, Valid: snippet != ""}); err != nil {
+								return false, err
+							}
+						}
+					} else {
+						pendingReplies = append(pendingReplies, pendingReply{
+							childID:               id,
+							targetSourceMessageID: targetSourceID,
+							restoreBody:           true,
+							plainText:             archived.Text,
+						})
+					}
+				} else if formatted := formatQuotedBody(archived.Quoted, archived.Text); formatted != archived.Text {
+					if body, err := st.GetMessageBodyText(ctx, id); err == nil && body == archived.Text {
+						snippet := textcut.PrefixRunes(strings.TrimSpace(formatted), 200)
+						if err := st.RepairMessageBodyContext(ctx, id, sql.NullString{String: formatted, Valid: formatted != ""}, sql.NullString{String: snippet, Valid: snippet != ""}); err != nil {
+							return false, err
+						}
+					}
+				}
+			}
 			reactions, err := m.reactionRefs(resolve)
 			if err != nil {
 				return false, err
@@ -257,7 +328,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 				summary.ReactionsSupplied++
 			}
 			var mediaSummary ImportSummary
-			writes, err := mediaWrites(ctx, st, reader, group, id, &archived, m.Files, exportNames, opts, &mediaSummary)
+			writes, err := mediaWrites(ctx, st, reader, group, id, recordIdx, &archived, m.Files, mediaPlan, opts, &mediaSummary)
 			if err != nil {
 				return false, err
 			}
@@ -282,7 +353,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if sender == 0 {
 			summary.UnknownSenders++
 		}
-		sent := parseDate(m.Created)
+		sent, rawDate := m.resolvedDate()
 		if sent.IsZero() {
 			summary.DatesUnparsed++
 		}
@@ -300,12 +371,12 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			Group   string `json:"group_id"`
 			Topic   string `json:"topic_id"`
 			Created string `json:"created_date"`
-		}{group, m.Topic, m.Created})
+		}{group, m.Topic, rawDate})
 		if err != nil {
 			return false, err
 		}
 		var mediaSummary ImportSummary
-		writes, err := mediaWrites(ctx, st, reader, group, 0, &m, nil, nil, opts, &mediaSummary)
+		writes, err := mediaWrites(ctx, st, reader, group, 0, recordIdx, &m, nil, mediaPlan, opts, &mediaSummary)
 		if err != nil {
 			return false, err
 		}
@@ -317,15 +388,34 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if len(reactions) > 0 {
 			snapshot = &reactions
 		}
-		snippet := textcut.PrefixRunes(strings.TrimSpace(m.Text), 200)
+		bodyText := m.Text
+		var replyTo sql.NullInt64
+		var deferTarget string
+		if hasQuotedContent(m.Quoted) {
+			targetSourceID, targetDBID, matched := quotes.matchUnique(m.ID, m.Quoted)
+			if matched {
+				if targetDBID != 0 {
+					replyTo = sql.NullInt64{Int64: targetDBID, Valid: true}
+				} else {
+					deferTarget = targetSourceID
+				}
+			} else {
+				bodyText = formatQuotedBody(m.Quoted, m.Text)
+			}
+		}
+		snippet := textcut.PrefixRunes(strings.TrimSpace(bodyText), 200)
 		id, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
 			Reactions:    snapshot,
-			Message:      &store.Message{SourceID: sourceID, SourceMessageID: m.ID, MessageType: store.MessageTypeGoogleChat, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: sender != 0 && email == owner, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(record))},
+			Message:      &store.Message{SourceID: sourceID, SourceMessageID: m.ID, MessageType: store.MessageTypeGoogleChat, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: sender != 0 && email == owner, ReplyToMessageID: replyTo, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(record))},
 			Conversation: &store.ConversationPersistData{SourceConversationID: group, ConversationType: kind, Title: info.Name, Participants: refs, PreserveExistingParticipants: true, PreserveExistingType: kind != "group_chat"},
-			RawMIME:      record, RawFormat: "google_chat_json", BodyText: sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(metadata), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, IndexStoredFTS: true,
+			RawMIME:      record, RawFormat: "google_chat_json", BodyText: sql.NullString{String: bodyText, Valid: bodyText != ""}, Metadata: &sql.NullString{String: string(metadata), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, IndexStoredFTS: true,
 		})
 		if err != nil {
 			return false, fmt.Errorf("googlechat: persist message: %w", err)
+		}
+		quotes.recordPersisted(m.ID, id)
+		if deferTarget != "" {
+			pendingReplies = append(pendingReplies, pendingReply{childID: id, targetSourceMessageID: deferTarget})
 		}
 		summary.addMediaOutcomes(mediaSummary)
 		for _, write := range writes {
@@ -333,9 +423,24 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 				summary.AttachmentsStored++
 			}
 		}
-		existing[m.ID] = store.StoredMessage{ID: id, ConversationID: conversationID, Raw: record}
+		existing[m.ID] = store.StoredMessage{ID: id, ConversationID: conversationID, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, ReplyToMessageID: replyTo, Raw: record}
 		summary.MessagesAdded++
 		summary.ReactionsSupplied += len(reactions)
+	}
+	for _, pr := range pendingReplies {
+		targetDBID := quotes.dbID(pr.targetSourceMessageID)
+		if targetDBID == 0 {
+			continue
+		}
+		if err := st.SetMessageReplyContext(ctx, pr.childID, targetDBID); err != nil {
+			return false, err
+		}
+		if pr.restoreBody {
+			snippet := textcut.PrefixRunes(strings.TrimSpace(pr.plainText), 200)
+			if err := st.RepairMessageBodyContext(ctx, pr.childID, sql.NullString{String: pr.plainText, Valid: pr.plainText != ""}, sql.NullString{String: snippet, Valid: snippet != ""}); err != nil {
+				return false, err
+			}
+		}
 	}
 	return len(envelope.Messages) > 0, nil
 }
@@ -469,6 +574,7 @@ func (summary *ImportSummary) addMediaOutcomes(media ImportSummary) {
 	summary.AttachmentsMissing += media.AttachmentsMissing
 	summary.AttachmentsUnsupported += media.AttachmentsUnsupported
 	summary.AttachmentsOversized += media.AttachmentsOversized
+	summary.AttachmentsAmbiguous += media.AttachmentsAmbiguous
 }
 
 func (m *message) reactionRefs(resolve func(person) (int64, error)) ([]store.ReactionRef, error) {

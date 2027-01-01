@@ -19,12 +19,12 @@ type ImportOptions struct {
 }
 
 type ImportSummary struct {
-	SourceID                                                                            int64
-	Duration                                                                            time.Duration
-	Conversations, MembershipWithoutMessages, MessagesSupplied, ReactionsSupplied       int
-	Duplicates, Unsupported, DatesUnparsed, UnknownSenders, UnknownMembers              int
-	AttachmentsStored, AttachmentsMissing, AttachmentsUnsupported, AttachmentsOversized int
-	MessagesAdded                                                                       int64
+	SourceID                                                                                                  int64
+	Duration                                                                                                  time.Duration
+	Conversations, MembershipWithoutMessages, MessagesSupplied, ReactionsSupplied                             int
+	Duplicates, Unsupported, DatesUnparsed, UnknownSenders, UnknownMembers                                    int
+	AttachmentsStored, AttachmentsMissing, AttachmentsUnsupported, AttachmentsOversized, AttachmentsAmbiguous int
+	MessagesAdded                                                                                             int64
 }
 
 type person struct {
@@ -32,14 +32,28 @@ type person struct {
 	Email string `json:"email"`
 }
 
+type messageVersion struct {
+	Created string `json:"created_date"`
+	Updated string `json:"updated_date"`
+}
+
+type quotedMessage struct {
+	Creator person         `json:"creator"`
+	Text    string         `json:"text"`
+	Files   []attachedFile `json:"attached_files"`
+}
+
 type message struct {
-	ID        string         `json:"message_id"`
-	Topic     string         `json:"topic_id"`
-	Creator   person         `json:"creator"`
-	Created   string         `json:"created_date"`
-	Text      string         `json:"text"`
-	Reactions jsontext.Value `json:"reactions"`
-	Files     []attachedFile `json:"attached_files"`
+	ID               string           `json:"message_id"`
+	Topic            string           `json:"topic_id"`
+	Creator          person           `json:"creator"`
+	Created          string           `json:"created_date"`
+	Updated          string           `json:"updated_date"`
+	PreviousVersions []messageVersion `json:"previous_message_versions"`
+	Text             string           `json:"text"`
+	Quoted           *quotedMessage   `json:"quoted_message_metadata"`
+	Reactions        jsontext.Value   `json:"reactions"`
+	Files            []attachedFile   `json:"attached_files"`
 }
 
 type reaction struct {
@@ -88,4 +102,38 @@ func parseDate(value string) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// resolvedDate returns the message's send time and raw date label. Edited
+// Google Chat messages omit created_date and keep the original timestamp in
+// previous_message_versions, falling back to updated_date when absent.
+func (m *message) resolvedDate() (time.Time, string) {
+	if t := parseDate(m.Created); !t.IsZero() {
+		return t, m.Created
+	}
+	var earliest time.Time
+	var earliestRaw string
+	for _, v := range m.PreviousVersions {
+		if t := parseDate(v.Created); !t.IsZero() && (earliest.IsZero() || t.Before(earliest)) {
+			earliest, earliestRaw = t, v.Created
+		}
+	}
+	if !earliest.IsZero() {
+		return earliest, earliestRaw
+	}
+	for _, v := range m.PreviousVersions {
+		if t := parseDate(v.Updated); !t.IsZero() && (earliest.IsZero() || t.Before(earliest)) {
+			earliest, earliestRaw = t, v.Updated
+		}
+	}
+	if !earliest.IsZero() {
+		return earliest, earliestRaw
+	}
+	if t := parseDate(m.Updated); !t.IsZero() {
+		return t, m.Updated
+	}
+	if m.Created != "" {
+		return time.Time{}, m.Created
+	}
+	return time.Time{}, m.Updated
 }
