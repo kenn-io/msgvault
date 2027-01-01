@@ -993,8 +993,19 @@ func (s *Store) RecordProviderStarted(
 func (s *Store) AuthorizeAttemptPoll(
 	ctx context.Context, token personenrichment.LeaseToken,
 ) error {
+	return s.AuthorizeAttemptPollWithLegacyDeletions(ctx, token, nil)
+}
+
+func (s *Store) AuthorizeAttemptPollWithLegacyDeletions(
+	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests []personenrichment.SuppressionDigest,
+) error {
 	if token.AttemptID <= 0 {
 		return errors.New("person enrichment poll authorization requires an active attempt")
+	}
+	for i, digest := range legacyDeletionDigests {
+		if err := ledger.ValidateSuppressionLookup(digest); err != nil {
+			return fmt.Errorf("validate legacy deletion poll identifier %d: %w", i, err)
+		}
 	}
 	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		if err := ledger.LockAuthority(ctx, tx); err != nil {
@@ -1046,6 +1057,9 @@ func (s *Store) AuthorizeAttemptPoll(
 		if err := ledger.RecheckSuppressions(ctx, tx, digests); err != nil {
 			return err
 		}
+		if err := ledger.RecheckDeletionSuppressions(ctx, tx, legacyDeletionDigests); err != nil {
+			return err
+		}
 		result, err := tx.ExecContext(ctx, `UPDATE person_enrichment_attempts
 			SET dispatch_authorized_at = ?
 			WHERE id = ? AND run_id = ? AND person_id = ? AND profile_fingerprint = ?
@@ -1063,8 +1077,19 @@ func (s *Store) AuthorizeAttemptPoll(
 func (s *Store) AuthorizeAttemptDispatch(
 	ctx context.Context, token personenrichment.LeaseToken,
 ) error {
+	return s.AuthorizeAttemptDispatchWithLegacyDeletions(ctx, token, nil)
+}
+
+func (s *Store) AuthorizeAttemptDispatchWithLegacyDeletions(
+	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests []personenrichment.SuppressionDigest,
+) error {
 	if token.AttemptID <= 0 {
 		return errors.New("person enrichment dispatch authorization requires an active attempt")
+	}
+	for i, digest := range legacyDeletionDigests {
+		if err := ledger.ValidateSuppressionLookup(digest); err != nil {
+			return fmt.Errorf("validate legacy deletion dispatch identifier %d: %w", i, err)
+		}
 	}
 	staleRevision := false
 	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
@@ -1143,6 +1168,9 @@ func (s *Store) AuthorizeAttemptDispatch(
 			return err
 		}
 		if err := ledger.RecheckSuppressions(ctx, tx, digests); err != nil {
+			return err
+		}
+		if err := ledger.RecheckDeletionSuppressions(ctx, tx, legacyDeletionDigests); err != nil {
 			return err
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE person_enrichment_attempts

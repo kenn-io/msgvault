@@ -55,6 +55,14 @@ type WorkStore interface {
 	MarkTerminal(ctx context.Context, token LeaseToken, failure SafeFailure) error
 }
 
+// LegacyDeletionDispatchAuthorizer is an optional WorkStore extension that
+// rechecks historical provider-scoped deletion suppressions inside the same
+// locked dispatch and poll authorization transactions.
+type LegacyDeletionDispatchAuthorizer interface {
+	AuthorizeAttemptDispatchWithLegacyDeletions(ctx context.Context, token LeaseToken, legacyDeletionDigests []SuppressionDigest) error
+	AuthorizeAttemptPollWithLegacyDeletions(ctx context.Context, token LeaseToken, legacyDeletionDigests []SuppressionDigest) error
+}
+
 // Archive reads identity data and applies results alongside person facts.
 type Archive interface {
 	ClaimSink

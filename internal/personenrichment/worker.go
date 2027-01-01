@@ -503,16 +503,24 @@ func (w *Worker) startAttempt(
 	authorization Authorization,
 	knownIDs []string,
 ) error {
-	if err := w.work.AuthorizeAttemptDispatch(lease.held, lease.Token); err != nil {
-		if errors.Is(err, ErrSuppressed) {
+	var authErr error
+	if ext, ok := w.work.(LegacyDeletionDispatchAuthorizer); ok {
+		authErr = ext.AuthorizeAttemptDispatchWithLegacyDeletions(
+			lease.held, lease.Token, authorization.LegacyDeletionCheckedIdentifiers,
+		)
+	} else {
+		authErr = w.work.AuthorizeAttemptDispatch(lease.held, lease.Token)
+	}
+	if authErr != nil {
+		if errors.Is(authErr, ErrSuppressed) {
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, "", "enrichment suppressed before dispatch"))
 		}
-		if errors.Is(err, ErrConsentRequired) {
+		if errors.Is(authErr, ErrConsentRequired) {
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailurePolicy, 0, "", "enrichment consent revoked before dispatch"))
 		}
-		return fmt.Errorf("authorize person enrichment dispatch: %w", err)
+		return fmt.Errorf("authorize person enrichment dispatch: %w", authErr)
 	}
 	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	started, err := provider.Start(callCtx, request)
@@ -620,16 +628,24 @@ func (w *Worker) pollAttempt(
 		GeneratedSchemaHash: active.GeneratedSchemaHash,
 		ProgramFingerprint:  active.ProgramFingerprint, Targets: cloneDurableAttemptTargets(active.Targets),
 	}
-	if err := w.work.AuthorizeAttemptPoll(lease.held, lease.Token); err != nil {
+	var pollAuthErr error
+	if ext, ok := w.work.(LegacyDeletionDispatchAuthorizer); ok {
+		pollAuthErr = ext.AuthorizeAttemptPollWithLegacyDeletions(
+			lease.held, lease.Token, authorization.LegacyDeletionCheckedIdentifiers,
+		)
+	} else {
+		pollAuthErr = w.work.AuthorizeAttemptPoll(lease.held, lease.Token)
+	}
+	if pollAuthErr != nil {
 		switch {
-		case errors.Is(err, ErrSuppressed):
+		case errors.Is(pollAuthErr, ErrSuppressed):
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, active.RequestID, "enrichment suppressed before poll"))
-		case errors.Is(err, ErrConsentRequired):
+		case errors.Is(pollAuthErr, ErrConsentRequired):
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailurePolicy, 0, active.RequestID, "enrichment consent revoked before poll"))
 		default:
-			return fmt.Errorf("authorize person enrichment poll: %w", err)
+			return fmt.Errorf("authorize person enrichment poll: %w", pollAuthErr)
 		}
 	}
 	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)

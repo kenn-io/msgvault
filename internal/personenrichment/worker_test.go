@@ -694,6 +694,31 @@ func (s *workerHookStore) AuthorizeAttemptDispatch(
 	return nil
 }
 
+func (s *workerHookStore) AuthorizeAttemptDispatchWithLegacyDeletions(
+	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests []personenrichment.SuppressionDigest,
+) error {
+	if ext, ok := s.WorkStore.(personenrichment.LegacyDeletionDispatchAuthorizer); ok {
+		if err := ext.AuthorizeAttemptDispatchWithLegacyDeletions(ctx, token, legacyDeletionDigests); err != nil {
+			return err
+		}
+	} else if err := s.WorkStore.AuthorizeAttemptDispatch(ctx, token); err != nil {
+		return err
+	}
+	if s.afterAuthorize != nil {
+		return s.afterAuthorize()
+	}
+	return nil
+}
+
+func (s *workerHookStore) AuthorizeAttemptPollWithLegacyDeletions(
+	ctx context.Context, token personenrichment.LeaseToken, legacyDeletionDigests []personenrichment.SuppressionDigest,
+) error {
+	if ext, ok := s.WorkStore.(personenrichment.LegacyDeletionDispatchAuthorizer); ok {
+		return ext.AuthorizeAttemptPollWithLegacyDeletions(ctx, token, legacyDeletionDigests)
+	}
+	return s.WorkStore.AuthorizeAttemptPoll(ctx, token)
+}
+
 func (s *workerHookStore) BeginAttempt(
 	ctx context.Context, token personenrichment.LeaseToken, start personenrichment.AttemptStart,
 ) (*personenrichment.DurableAttempt, bool, error) {
@@ -3424,6 +3449,149 @@ func TestWorkerLateLegacyDeletionBlocksDispatchAndCommit(t *testing.T) {
 		var claims int64
 		requirements.NoError(f.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_fact_claims`).Scan(&claims))
 		checks.Zero(claims)
+	})
+
+	t.Run("legacy deletion after BeginAttempt blocks provider Start", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "late-legacy-after-begin", nil)
+
+		legacyCfg := f.config
+		legacyCfg.Name = "exa-legacy-after-begin"
+		legacyCfg.Endpoint = "https://legacy-after-begin.exa.example.test/search"
+		legacyProfile, err := legacyCfg.Profile(personfacts.Catalog{Targets: []personfacts.TargetDescriptor{f.target}})
+		requirements.NoError(err)
+		_, err = f.repo.EnsurePersonEnrichmentProfile(t.Context(), legacyProfile)
+		requirements.NoError(err)
+		legacyNamespace := legacyProfile.ProviderNamespace
+
+		normEmail, err := personenrichment.NormalizeSuppressionIdentifier(
+			personenrichment.SuppressionEmail, []string{"worker-person@example.test"})
+		requirements.NoError(err)
+		delDigest := f.hasher.Digest(legacyNamespace, normEmail.Class, normEmail.NormalizationVersion, normEmail.Value)
+
+		f.enqueue(t)
+		var starts atomic.Int64
+		work := &workerHookStore{
+			WorkStore: f.repo,
+			afterBegin: func() error {
+				return f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+					t.Context(), delDigest.KeyID, []ledger.SuppressionInput{{
+						ProviderNamespace:    delDigest.ProviderNamespace,
+						IdentifierClass:      delDigest.IdentifierClass,
+						NormalizationVersion: delDigest.NormalizationVersion,
+						KeyID:                delDigest.KeyID,
+						Digest:               delDigest.Digest,
+						Reason:               ledger.SuppressionDeletion,
+						Actor:                "post-begin-legacy-delete",
+					}},
+				)
+			},
+		}
+		provider := &functionProvider{
+			start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+				starts.Add(1)
+				return personenrichment.Attempt{}, errors.New("provider must not start after post-BeginAttempt legacy deletion")
+			},
+		}
+		worker, err := personenrichment.NewWorker(
+			work, f.store,
+			f.gate(t, func(string) (string, bool) { return "test-key", true }),
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return provider, nil
+				},
+			},
+			f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+		)
+		requirements.NoError(err)
+
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+		checks.Zero(starts.Load(), "legacy deletion after BeginAttempt must block AuthorizeAttemptDispatch before provider.Start")
+	})
+
+	t.Run("legacy deletion during poll credential lookup blocks provider Poll", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "late-legacy-before-poll", nil)
+
+		legacyCfg := f.config
+		legacyCfg.Name = "exa-legacy-before-poll"
+		legacyCfg.Endpoint = "https://legacy-before-poll.exa.example.test/search"
+		legacyProfile, err := legacyCfg.Profile(personfacts.Catalog{Targets: []personfacts.TargetDescriptor{f.target}})
+		requirements.NoError(err)
+		_, err = f.repo.EnsurePersonEnrichmentProfile(t.Context(), legacyProfile)
+		requirements.NoError(err)
+		legacyNamespace := legacyProfile.ProviderNamespace
+
+		normEmail, err := personenrichment.NormalizeSuppressionIdentifier(
+			personenrichment.SuppressionEmail, []string{"worker-person@example.test"})
+		requirements.NoError(err)
+		delDigest := f.hasher.Digest(legacyNamespace, normEmail.Class, normEmail.NormalizationVersion, normEmail.Value)
+
+		f.enqueue(t)
+		var credCalls atomic.Int64
+		var polls atomic.Int64
+		clockNow := time.Now().UTC()
+		gate := f.gate(t, func(string) (string, bool) {
+			if credCalls.Add(1) == 2 {
+				requirements.NoError(f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+					t.Context(), delDigest.KeyID, []ledger.SuppressionInput{{
+						ProviderNamespace:    delDigest.ProviderNamespace,
+						IdentifierClass:      delDigest.IdentifierClass,
+						NormalizationVersion: delDigest.NormalizationVersion,
+						KeyID:                delDigest.KeyID,
+						Digest:               delDigest.Digest,
+						Reason:               ledger.SuppressionDeletion,
+						Actor:                "poll-cred-legacy-delete",
+					}},
+				))
+			}
+			return "test-key", true
+		})
+		provider := &functionProvider{
+			start: func(_ context.Context, _ personenrichment.Request) (personenrichment.Attempt, error) {
+				return personenrichment.Attempt{
+					State: personenrichment.AttemptPending, RequestID: "poll-req-1", JobID: "poll-job-1",
+					PollAfter: time.Millisecond, StartedAt: f.now,
+					AdapterVersion: "test-adapter-v1", SchemaVersion: "test-wire-v1",
+					ProgramFingerprint: workerProgramFingerprint(t, false, ""),
+				}, nil
+			},
+			poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
+				polls.Add(1)
+				return personenrichment.Result{}, errors.New("provider must not poll after legacy deletion")
+			},
+		}
+		opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+		opts.Clock = func() time.Time { return clockNow }
+		worker, err := personenrichment.NewWorker(
+			f.repo, f.store, gate,
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return provider, nil
+				},
+			},
+			opts,
+		)
+		requirements.NoError(err)
+
+		// First RunOnce starts pending job.
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+
+		// Advance clock past PollAfter so the second RunOnce claims the pending
+		// job, triggers legacy deletion during poll credential lookup, and blocks
+		// AuthorizeAttemptPoll before calling provider.Poll.
+		clockNow = clockNow.Add(time.Minute)
+		processed, err = worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+		checks.Equal(int64(2), credCalls.Load())
+		checks.Zero(polls.Load(), "legacy deletion during poll credential lookup must block provider.Poll")
 	})
 }
 
