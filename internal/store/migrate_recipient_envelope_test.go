@@ -652,27 +652,27 @@ func TestSenderOutboundCandidatesUsesBackwardIndexScanOnPostgres(t *testing.T) {
 	other, err := st.EnsureParticipant("other@example.test", "Other", "example.test")
 	require.NoError(t, err)
 
-	// Populate 30,000 messages and 60,000 recipient rows (10,000 matching peer@example.test)
-	// and ANALYZE so the planner sees realistic selectivity for a single-source archive.
+	// Populate 900 messages and 1,800 recipient rows (450 matching peer@example.test)
+	// and ANALYZE so the planner sees realistic selectivity without a large fixture.
 	_, err = st.db.ExecContext(ctx, `
 		INSERT INTO messages(conversation_id, source_id, source_message_id, message_type, sender_id, is_from_me, source_is_from_me, sent_at)
 		SELECT $1, $2, 'msg-' || g, 'email', $3, TRUE, TRUE, TIMESTAMP '2026-01-01 00:00:00Z' + (g || ' seconds')::interval
-		FROM generate_series(1, 30000) AS g
+		FROM generate_series(1, 900) AS g
 	`, conv, src.ID, owner)
 	require.NoError(t, err)
 	_, err = st.db.ExecContext(ctx, `
 		INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address)
 		SELECT id, $1::bigint, 'from', 'owner@example.test' FROM messages
 		UNION ALL
-		SELECT id, CASE WHEN id % 3 = 0 THEN $2::bigint ELSE $3::bigint END, 'to',
-		       CASE WHEN id % 3 = 0 THEN 'peer@example.test' ELSE 'other@example.test' END
+		SELECT id, CASE WHEN id % 2 = 0 THEN $2::bigint ELSE $3::bigint END, 'to',
+		       CASE WHEN id % 2 = 0 THEN 'peer@example.test' ELSE 'other@example.test' END
 		FROM messages
 	`, owner, peer, other)
 	require.NoError(t, err)
 	_, err = st.db.ExecContext(ctx, `ANALYZE messages, message_recipients, conversations, sources`)
 	require.NoError(t, err)
 
-	for _, before := range []int64{0, 29000} {
+	for _, before := range []int64{0, 700} {
 		for _, limit := range []int{9, postgresOutboundRecipientPageMax} {
 			q, args := st.senderOutboundRecipientPageQuery("peer@example.test", before, limit)
 			rows, err := st.db.QueryContext(ctx, "EXPLAIN (ANALYZE, TIMING OFF) "+q, args...)

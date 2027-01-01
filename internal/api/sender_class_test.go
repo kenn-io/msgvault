@@ -58,6 +58,7 @@ func TestSenderClassHidesRelationshipFromIncomingRestrictedReads(t *testing.T) {
 
 type countingSenderEvidenceStore struct {
 	*store.Store
+
 	calls atomic.Int64
 }
 
