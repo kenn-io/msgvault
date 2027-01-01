@@ -1837,8 +1837,12 @@ func (c *Config) applySynctechSMSDefaults() {
 
 // DatabaseDSN returns the database connection string or file path.
 func (c *Config) DatabaseDSN() string {
-	if dsn := strings.TrimSpace(c.Data.DatabaseURL); dsn != "" {
-		return dsn
+	if trimmed := strings.TrimSpace(c.Data.DatabaseURL); trimmed != "" {
+		if sqliteutil.IsPostgresDSN(trimmed) || sqliteutil.ValidateSQLiteDSN(trimmed) != nil ||
+			strings.Contains(trimmed, "://") || strings.HasPrefix(trimmed, "file:") || strings.HasPrefix(trimmed, ":memory:") {
+			return trimmed
+		}
+		return c.Data.DatabaseURL
 	}
 	path := filepath.Join(c.Data.DataDir, "msgvault.db")
 	if strings.ContainsAny(path, "?#") {

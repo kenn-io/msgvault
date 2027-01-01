@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -138,13 +137,15 @@ type keywordPair struct {
 	value string
 }
 
+// isASCIISpace matches PostgreSQL libpq / pgx conninfo whitespace delimiters.
+// Non-ASCII whitespace such as U+00A0 is valid inside unquoted values.
+func isASCIISpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
+}
+
 func skipSpace(s string, i int) int {
-	for i < len(s) {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if !unicode.IsSpace(r) {
-			break
-		}
-		i += size
+	for i < len(s) && isASCIISpace(s[i]) {
+		i++
 	}
 	return i
 }
@@ -159,15 +160,12 @@ func parseKeywordPairs(s string) ([]keywordPair, bool) {
 			break
 		}
 		keyStart := i
-		for i < n && s[i] != '=' {
-			r, size := utf8.DecodeRuneInString(s[i:])
-			if unicode.IsSpace(r) {
-				break
-			}
-			if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' {
+		for i < n && s[i] != '=' && !isASCIISpace(s[i]) {
+			ch := s[i]
+			if (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') && ch != '_' && ch != '.' {
 				return nil, false
 			}
-			i += size
+			i++
 		}
 		if i == keyStart {
 			return nil, false
@@ -201,16 +199,13 @@ func parseKeywordPairs(s string) ([]keywordPair, bool) {
 				return nil, false
 			}
 		} else {
-			for i < n {
+			for i < n && !isASCIISpace(s[i]) {
 				if s[i] == '\\' && i+1 < n {
 					_, escSize := utf8.DecodeRuneInString(s[i+1:])
 					i += 1 + escSize
 					continue
 				}
-				r, size := utf8.DecodeRuneInString(s[i:])
-				if unicode.IsSpace(r) {
-					break
-				}
+				_, size := utf8.DecodeRuneInString(s[i:])
 				i += size
 			}
 		}
@@ -228,12 +223,7 @@ func hasStandalonePasswordParam(s string) bool {
 			return false
 		}
 		abs := idx + pos
-		atBoundary := abs == 0
-		if !atBoundary {
-			prev, _ := utf8.DecodeLastRuneInString(lower[:abs])
-			atBoundary = unicode.IsSpace(prev)
-		}
-		if atBoundary {
+		if abs == 0 || isASCIISpace(lower[abs-1]) {
 			j := skipSpace(lower, abs+len("password"))
 			if j < len(lower) && lower[j] == '=' {
 				return true

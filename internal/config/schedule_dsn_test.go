@@ -120,4 +120,13 @@ database_url = "password=EXAMPLE host=localhost dbname=mail"
 		cfg.Data.DatabaseURL = "   \t  "
 		assert.Equal(t, filepath.Join(dir, "msgvault.db"), cfg.DatabaseDSN())
 	})
+
+	t.Run("non-empty SQLite filename with trailing space is preserved", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := NewDefaultConfig()
+		cfg.HomeDir = dir
+		cfg.Data.DataDir = dir
+		cfg.Data.DatabaseURL = filepath.Join(dir, "archive.db ")
+		assert.Equal(t, filepath.Join(dir, "archive.db "), cfg.DatabaseDSN())
+	})
 }

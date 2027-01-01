@@ -847,6 +847,9 @@ func openSQLiteEmbeddingIndex(ctx context.Context, cfg *config.Config, mainStore
 }
 
 func sqliteDSNWithBusyTimeout(path string) string {
+	if resolved, _, err := sqliteutil.ResolveDSN(path); err == nil {
+		path = resolved
+	}
 	sep := "?"
 	if strings.Contains(path, "?") {
 		sep = "&"

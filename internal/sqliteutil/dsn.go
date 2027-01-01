@@ -226,9 +226,10 @@ func isSQLiteQueryString(q string) bool {
 		return false
 	}
 	parts := strings.Split(q, "&")
+	seenParam := false
 	for _, part := range parts {
 		if part == "" {
-			return false
+			continue
 		}
 		key, val, hasEq := strings.Cut(part, "=")
 		lowerKey := strings.ToLower(key)
@@ -241,9 +242,10 @@ func isSQLiteQueryString(q string) bool {
 		if strings.Contains(val, "\\") {
 			return false
 		}
-		if strings.Contains(val, "/") && lowerKey != "_loc" && lowerKey != "vfs" && lowerKey != "modeof" {
+		if strings.Contains(val, "/") && lowerKey != "_loc" {
 			return false
 		}
+		seenParam = true
 	}
-	return true
+	return seenParam
 }
