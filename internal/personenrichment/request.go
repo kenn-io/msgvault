@@ -266,20 +266,21 @@ func ExtractEmbeddedPhones(raw string) []string {
 	}
 	seen := make(map[string]struct{})
 	var found []string
-	add := func(rawPhone string) {
+	add := func(rawPhone string) bool {
 		trimmed := strings.TrimSpace(rawPhone)
 		if looksLikeISODate(trimmed) {
-			return
+			return false
 		}
 		phone, err := textimport.NormalizePhone(trimmed)
 		if err != nil {
-			return
+			return false
 		}
 		if _, dup := seen[phone]; dup {
-			return
+			return true
 		}
 		seen[phone] = struct{}{}
 		found = append(found, phone)
+		return true
 	}
 	for _, prefix := range []string{"tel:", "sms:"} {
 		if len(normalized) >= len(prefix) && strings.EqualFold(normalized[:len(prefix)], prefix) {
@@ -306,9 +307,7 @@ func ExtractEmbeddedPhones(raw string) []string {
 			i += nextSize
 		}
 		span := normalized[start:i]
-		trimmedSpan := strings.TrimFunc(span, func(r rune) bool {
-			return unicode.IsSpace(r) || r == '-' || r == '.' || r == '(' || r == ')'
-		})
+		trimmedSpan := trimPhoneSpan(span)
 		if trimmedSpan == "" {
 			continue
 		}
@@ -327,12 +326,57 @@ func ExtractEmbeddedPhones(raw string) []string {
 				continue
 			}
 		}
-		add(trimmedSpan)
+		if add(trimmedSpan) || looksLikeISODate(trimmedSpan) {
+			continue
+		}
+		// When multiple numbers appear inside one span separated by spaces or
+		// spaced dashes (e.g. "202-555-0100 - 202-555-0101" or
+		// "202-555-0100 202-555-0101"), check each delimited segment so they
+		// cannot merge into a single invalid phone span.
+		for _, segment := range splitSpacedDashSegments(trimmedSpan) {
+			seg := trimPhoneSpan(segment)
+			if seg == "" || add(seg) || looksLikeISODate(seg) {
+				continue
+			}
+			for field := range strings.FieldsSeq(seg) {
+				add(trimPhoneSpan(field))
+			}
+		}
 	}
 	return found
 }
 
+func trimPhoneSpan(span string) string {
+	return strings.TrimFunc(span, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '-' || r == '.' || r == '(' || r == ')'
+	})
+}
+
+func splitSpacedDashSegments(span string) []string {
+	var segments []string
+	segStart := 0
+	for i := 0; i < len(span); {
+		if span[i] == '-' && i > 0 && i+1 < len(span) {
+			prev, _ := utf8.DecodeLastRuneInString(span[:i])
+			next, _ := utf8.DecodeRuneInString(span[i+1:])
+			if unicode.IsSpace(prev) && unicode.IsSpace(next) {
+				segments = append(segments, span[segStart:i])
+				segStart = i + 1
+			}
+		}
+		_, size := utf8.DecodeRuneInString(span[i:])
+		i += size
+	}
+	segments = append(segments, span[segStart:])
+	return segments
+}
+
 func isPhoneDash(r rune) bool {
+	// Keep em-dash and horizontal bar as prose separators so two phone numbers
+	// such as "202-555-0100 — 202-555-0101" stay distinct spans.
+	if r == '\u2014' || r == '\u2015' {
+		return false
+	}
 	return r == '-' || r == '\u2212' || unicode.Is(unicode.Dash, r)
 }
 

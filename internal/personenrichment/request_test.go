@@ -624,6 +624,9 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		"Alex alex@example.test.",
 		"Alex alex\uff20example.test",
 		"Alex o'connor@example.test",
+		"Alex 202-555-0100 — 202-555-0101",
+		"Alex 202-555-0100 - 202-555-0101",
+		"Alex 202-555-0100 202-555-0101",
 	} {
 		t.Run("disallowed/"+disallowed, func(t *testing.T) {
 			_, _, err := personenrichment.BuildRequest(
@@ -651,6 +654,8 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		"Alex-Marie O'Connor",
 		"Alex 2026",
 		"Alex 2026-05-01",
+		"Alex 2026-05-01 — 2026-05-02",
+		"Alex 2026-05-01 - 2026-05-02",
 		"X5551234567",
 	} {
 		t.Run("ordinary/"+allowedName, func(t *testing.T) {
@@ -686,5 +691,9 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 			personenrichment.ExtractEmbeddedEmails("Alex 'o'connor@example.test'"))
 		assert.Equal(t, []string{"+12025550100"},
 			personenrichment.ExtractEmbeddedPhones("Alex +1\u2011202\u2011555\u20110100"))
+		assert.Equal(t, []string{"+12025550100", "+12025550101"},
+			personenrichment.ExtractEmbeddedPhones("Alex 202-555-0100 — 202-555-0101"))
+		assert.Equal(t, []string{"+12025550100", "+12025550101"},
+			personenrichment.ExtractEmbeddedPhones("Alex 202-555-0100 - 202-555-0101"))
 	})
 }

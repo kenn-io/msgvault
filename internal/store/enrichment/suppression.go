@@ -392,10 +392,20 @@ func (s *Store) ListLegacyPersonEnrichmentSuppressionNamespacesContext(
 		return personenrichment.LegacySuppressionNamespaces{}, err
 	}
 	deletions, err := loadNamespaces(`
-		SELECT provider_namespace FROM person_enrichment_suppressions
-		WHERE provider_namespace <> ? AND reason = ?
-		GROUP BY provider_namespace ORDER BY provider_namespace`,
-		personenrichment.GlobalSuppressionNamespace, ledger.SuppressionDeletion)
+		SELECT provider_namespace FROM (
+			SELECT provider_namespace FROM person_enrichment_suppressions
+			WHERE provider_namespace <> ? AND reason = ?
+			UNION
+			SELECT provider_namespace FROM person_enrichment_attempt_identifiers
+			WHERE provider_namespace <> ?
+			UNION
+			SELECT provider_namespace FROM person_enrichment_profiles
+			WHERE provider_namespace <> ?
+		) legacy_deletion_namespaces
+		ORDER BY provider_namespace`,
+		personenrichment.GlobalSuppressionNamespace, ledger.SuppressionDeletion,
+		personenrichment.GlobalSuppressionNamespace,
+		personenrichment.GlobalSuppressionNamespace)
 	if err != nil {
 		return personenrichment.LegacySuppressionNamespaces{}, err
 	}

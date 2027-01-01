@@ -121,6 +121,31 @@ func NewClaimCommit(input ClaimCommitInput, result Result, hasher *SuppressionHa
 	if err != nil {
 		return ClaimCommit{}, err
 	}
+	if len(input.LegacyDeletionCheckedIdentifiers) > 0 {
+		seenLegacy := make(map[string]struct{}, len(legacyDeletionDigests)+len(input.LegacyDeletionCheckedIdentifiers))
+		for _, digest := range legacyDeletionDigests {
+			key := digest.ProviderNamespace + "\x00" + string(digest.IdentifierClass) + "\x00" +
+				digest.NormalizationVersion + "\x00" + digest.KeyID + "\x00" + string(digest.Digest)
+			seenLegacy[key] = struct{}{}
+		}
+		for _, digest := range input.LegacyDeletionCheckedIdentifiers {
+			if digest.ProviderNamespace == "" ||
+				digest.ProviderNamespace == GlobalSuppressionNamespace ||
+				digest.ProviderNamespace == input.ProviderNamespace ||
+				!validSuppressionIdentifierClass(digest.IdentifierClass) ||
+				strings.TrimSpace(digest.NormalizationVersion) == "" ||
+				digest.KeyID != hasher.keyID || len(digest.Digest) != sha256.Size {
+				return ClaimCommit{}, errors.New("claim commit legacy deletion checked identifier is invalid")
+			}
+			key := digest.ProviderNamespace + "\x00" + string(digest.IdentifierClass) + "\x00" +
+				digest.NormalizationVersion + "\x00" + digest.KeyID + "\x00" + string(digest.Digest)
+			if _, dup := seenLegacy[key]; !dup {
+				seenLegacy[key] = struct{}{}
+				legacyDeletionDigests = append(legacyDeletionDigests, digest)
+			}
+		}
+		sortSuppressionDigests(legacyDeletionDigests)
+	}
 	manifest := verifiedReturnedIdentifierManifest{
 		verificationVersion:   returnedIdentifierVerificationVersion,
 		providerNamespace:     input.ProviderNamespace,
@@ -183,7 +208,7 @@ func (c ClaimCommit) validateReturnedIdentifierManifest() error {
 		}
 	}
 	for _, digest := range manifest.legacyDeletionDigests {
-		if digest.IdentifierClass != SuppressionPublicProfileURL ||
+		if !validSuppressionIdentifierClass(digest.IdentifierClass) ||
 			digest.ProviderNamespace == "" ||
 			digest.ProviderNamespace == GlobalSuppressionNamespace ||
 			digest.ProviderNamespace == manifest.providerNamespace ||
@@ -471,9 +496,10 @@ type LegacyDeletionSuppressionChecker interface {
 }
 
 type Authorization struct {
-	Credential           string
-	DisclosedIdentifiers []SuppressionDigest
-	CheckedIdentifiers   []SuppressionDigest
+	Credential                       string
+	DisclosedIdentifiers             []SuppressionDigest
+	CheckedIdentifiers               []SuppressionDigest
+	LegacyDeletionCheckedIdentifiers []SuppressionDigest
 }
 
 type EgressGate struct {
@@ -616,8 +642,10 @@ func (g EgressGate) Authorize(ctx context.Context, input EgressInput) (Authoriza
 		return Authorization{}, ErrCredentialUnavailable
 	}
 	return Authorization{
-		Credential: credential, DisclosedIdentifiers: cloneSuppressionDigests(disclosed),
-		CheckedIdentifiers: cloneSuppressionDigests(checked),
+		Credential:                       credential,
+		DisclosedIdentifiers:             cloneSuppressionDigests(disclosed),
+		CheckedIdentifiers:               cloneSuppressionDigests(checked),
+		LegacyDeletionCheckedIdentifiers: cloneSuppressionDigests(legacyDeletionChecked),
 	}, nil
 }
 

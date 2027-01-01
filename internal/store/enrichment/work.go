@@ -405,6 +405,17 @@ func (s *Store) ReleaseWork(
 		return fmt.Errorf("invalid person enrichment work release outcome %q", release.Outcome)
 	}
 	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		if release.Outcome == "retry" {
+			if err := ledger.LockAuthority(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := ledger.LockPerson(ctx, tx, token.WorkPersonID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return ledger.ErrStaleLease
+				}
+				return err
+			}
+		}
 		if err := ledger.VerifyLease(ctx, tx, token); err != nil {
 			return err
 		}
@@ -413,7 +424,24 @@ func (s *Store) ReleaseWork(
 			if release.NextActionAt == nil || !release.NextActionAt.After(s.runtime.Now()) {
 				return errors.New("person enrichment retry release requires a future next action")
 			}
+			active, err := providerconsent.LockActive(ctx, tx, tx.SelectForUpdate(),
+				providerconsent.PersonEnrichment, token.ProfileFingerprint)
+			if err != nil {
+				return fmt.Errorf("check person enrichment retry consent: %w", err)
+			}
+			if !active {
+				return personenrichment.ErrConsentRequired
+			}
 			if token.AttemptID != 0 {
+				var existingFailure sql.NullString
+				if err := tx.QueryRowContext(ctx, `SELECT failure_class
+					FROM person_enrichment_attempts WHERE id = ? AND run_id = ?`+tx.SelectForUpdate(),
+					token.AttemptID, token.RunID).Scan(&existingFailure); err != nil {
+					return fmt.Errorf("load person enrichment retry attempt state: %w", err)
+				}
+				if existingFailure.Valid && existingFailure.String == string(personenrichment.FailurePolicy) {
+					return personenrichment.ErrConsentRequired
+				}
 				if release.Failure == nil {
 					return errors.New("active person enrichment retry release requires a safe failure")
 				}
@@ -553,6 +581,16 @@ func (s *Store) BeginAttempt(
 		if err != nil {
 			return err
 		}
+		if start.RequireActiveConsent {
+			active, consentErr := providerconsent.LockActive(ctx, tx, tx.SelectForUpdate(),
+				providerconsent.PersonEnrichment, start.ProfileFingerprint)
+			if consentErr != nil {
+				return fmt.Errorf("check person enrichment begin consent: %w", consentErr)
+			}
+			if !active {
+				return personenrichment.ErrConsentRequired
+			}
+		}
 		if work.ActiveID.Valid {
 			activeToken := token
 			activeToken.AttemptID = work.ActiveID.Int64
@@ -617,6 +655,10 @@ func (s *Store) BeginAttempt(
 				ctx, tx, start.CheckedIdentifiers); err != nil {
 				return err
 			}
+			if err := ledger.RecheckDeletionSuppressions(
+				ctx, tx, start.LegacyDeletionCheckedIdentifiers); err != nil {
+				return err
+			}
 			if err := bindPersonEnrichmentAttemptIdentifiersTx(
 				ctx, tx, existing.ID, start.CheckedIdentifiers); err != nil {
 				return err
@@ -675,6 +717,10 @@ func (s *Store) BeginAttempt(
 		}
 		if err := ledger.RecheckSuppressions(
 			ctx, tx, start.CheckedIdentifiers); err != nil {
+			return err
+		}
+		if err := ledger.RecheckDeletionSuppressions(
+			ctx, tx, start.LegacyDeletionCheckedIdentifiers); err != nil {
 			return err
 		}
 		if s.runtime.Hooks.Tx != nil {
@@ -791,6 +837,11 @@ func validateAttemptStart(token personenrichment.LeaseToken, start personenrichm
 	for i, digest := range start.CheckedIdentifiers {
 		if err := ledger.ValidateSuppressionLookup(digest); err != nil {
 			return fmt.Errorf("validate checked person enrichment identifier %d: %w", i, err)
+		}
+	}
+	for i, digest := range start.LegacyDeletionCheckedIdentifiers {
+		if err := ledger.ValidateSuppressionLookup(digest); err != nil {
+			return fmt.Errorf("validate legacy deletion checked person enrichment identifier %d: %w", i, err)
 		}
 	}
 	return nil

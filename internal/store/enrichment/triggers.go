@@ -297,5 +297,11 @@ func (s *Store) cancelPersonEnrichmentTx(
 		cancelableArgs...); err != nil {
 		return fmt.Errorf("cancel person enrichment work: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE person_enrichment_work
+		SET has_fresh_trigger = FALSE
+		WHERE `+where+` AND lease_owner IS NOT NULL AND lease_until > ?`,
+		cancelableArgs...); err != nil {
+		return fmt.Errorf("clear fresh trigger on revoked active person enrichment work: %w", err)
+	}
 	return nil
 }

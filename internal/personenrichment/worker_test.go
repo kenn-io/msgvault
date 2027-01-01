@@ -3273,3 +3273,294 @@ func TestWorkerLegacyDeletionNamespaceBlocksReturnedURLWithoutLeakingProviderOpt
 	}, sink.statuses, "provider-scoped opt-out URL in legacy namespace must stay scoped to that provider")
 	sink.mu.Unlock()
 }
+
+type hookArchive struct {
+	personenrichment.Archive
+	beforeCommit func() error
+}
+
+func (a *hookArchive) CommitEnrichmentClaims(
+	ctx context.Context, commit personenrichment.ClaimCommit,
+) (*personenrichment.ClaimOutcome, error) {
+	if a.beforeCommit != nil {
+		if err := a.beforeCommit(); err != nil {
+			return nil, err
+		}
+	}
+	return a.Archive.CommitEnrichmentClaims(ctx, commit)
+}
+
+func TestWorkerLateLegacyDeletionBlocksDispatchAndCommit(t *testing.T) {
+	t.Run("late legacy deletion during credential lookup blocks dispatch", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "late-legacy-dispatch", nil)
+
+		// Persist a second (historical) provider profile with NO deletion
+		// suppression rows yet.
+		legacyCfg := f.config
+		legacyCfg.Name = "exa-legacy"
+		legacyCfg.Endpoint = "https://legacy.exa.example.test/search"
+		legacyProfile, err := legacyCfg.Profile(personfacts.Catalog{Targets: []personfacts.TargetDescriptor{f.target}})
+		requirements.NoError(err)
+		_, err = f.repo.EnsurePersonEnrichmentProfile(t.Context(), legacyProfile)
+		requirements.NoError(err)
+		legacyNamespace := legacyProfile.ProviderNamespace
+
+		f.enqueue(t)
+		var starts atomic.Int64
+		normEmail, err := personenrichment.NormalizeSuppressionIdentifier(
+			personenrichment.SuppressionEmail, []string{"worker-person@example.test"})
+		requirements.NoError(err)
+		delDigest := f.hasher.Digest(legacyNamespace, normEmail.Class, normEmail.NormalizationVersion, normEmail.Value)
+
+		// Insert the historical provider's FIRST deletion suppression AFTER
+		// EgressGate's pre-check, during late credential lookup.
+		gate := f.gate(t, func(string) (string, bool) {
+			requirements.NoError(f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+				t.Context(), delDigest.KeyID, []ledger.SuppressionInput{{
+					ProviderNamespace:    delDigest.ProviderNamespace,
+					IdentifierClass:      delDigest.IdentifierClass,
+					NormalizationVersion: delDigest.NormalizationVersion,
+					KeyID:                delDigest.KeyID,
+					Digest:               delDigest.Digest,
+					Reason:               ledger.SuppressionDeletion,
+					Actor:                "late-legacy-delete",
+				}},
+			))
+			return "test-key", true
+		})
+		provider := &functionProvider{
+			start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+				starts.Add(1)
+				return personenrichment.Attempt{}, errors.New("provider must not start after late legacy deletion")
+			},
+		}
+		worker, err := personenrichment.NewWorker(
+			f.repo, f.store, gate,
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return provider, nil
+				},
+			},
+			f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+		)
+		requirements.NoError(err)
+
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+		checks.Zero(starts.Load(), "late legacy deletion must block BeginAttempt before provider dispatch")
+	})
+
+	t.Run("first historical deletion arriving before commit suppresses returned URL", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "late-legacy-commit", nil)
+
+		legacyCfg := f.config
+		legacyCfg.Name = "exa-legacy-commit"
+		legacyCfg.Endpoint = "https://legacy-commit.exa.example.test/search"
+		legacyProfile, err := legacyCfg.Profile(personfacts.Catalog{Targets: []personfacts.TargetDescriptor{f.target}})
+		requirements.NoError(err)
+		_, err = f.repo.EnsurePersonEnrichmentProfile(t.Context(), legacyProfile)
+		requirements.NoError(err)
+		legacyNamespace := legacyProfile.ProviderNamespace
+
+		deletedURL := "https://profiles.example.test/first-concurrent-deletion"
+		normURL, err := personenrichment.NormalizeSuppressionIdentifier(
+			personenrichment.SuppressionPublicProfileURL, []string{deletedURL})
+		requirements.NoError(err)
+		delDigest := f.hasher.Digest(legacyNamespace, normURL.Class, normURL.NormalizationVersion, normURL.Value)
+
+		f.enqueue(t)
+		sink := &recordingSink{Archive: f.store}
+		hooked := &hookArchive{
+			Archive: sink,
+			beforeCommit: func() error {
+				return f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+					t.Context(), delDigest.KeyID, []ledger.SuppressionInput{{
+						ProviderNamespace:    delDigest.ProviderNamespace,
+						IdentifierClass:      delDigest.IdentifierClass,
+						NormalizationVersion: delDigest.NormalizationVersion,
+						KeyID:                delDigest.KeyID,
+						Digest:               delDigest.Digest,
+						Reason:               ledger.SuppressionDeletion,
+						Actor:                "first-concurrent-delete",
+					}},
+				)
+			},
+		}
+		provider := &functionProvider{
+			start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+				result := workerResult(t, request, f.target, "late-commit-req", "", false, "", personenrichment.Cost{})
+				result.CanonicalPublicURLs = []string{deletedURL}
+				return personenrichment.Attempt{
+					State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+					AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+					ProgramFingerprint: workerProgramFingerprint(t, false, ""),
+					Result:             &result,
+				}, nil
+			},
+		}
+		worker, err := personenrichment.NewWorker(
+			f.repo, hooked,
+			f.gate(t, func(string) (string, bool) { return "test-key", true }),
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return provider, nil
+				},
+			},
+			f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+		)
+		requirements.NoError(err)
+
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+		sink.mu.Lock()
+		checks.Equal([]personenrichment.ClaimOutcomeStatus{personenrichment.ClaimSuppressed}, sink.statuses)
+		sink.mu.Unlock()
+		var claims int64
+		requirements.NoError(f.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_fact_claims`).Scan(&claims))
+		checks.Zero(claims)
+	})
+}
+
+func TestWorkerPreAttemptRevocationEdges(t *testing.T) {
+	t.Run("revoke and immediate re-grant before BeginAttempt detaches cleanly without ErrStaleLease", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "revoke-regrant-pre-begin", nil)
+		f.enqueue(t)
+
+		var credCalls atomic.Int64
+		var starts atomic.Int64
+		gate := f.gate(t, func(string) (string, bool) {
+			if credCalls.Add(1) == 1 {
+				changed, revokeErr := f.repo.RevokePersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+				requirements.NoError(revokeErr)
+				requirements.True(changed)
+				_, created, grantErr := f.repo.GrantPersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+				requirements.NoError(grantErr)
+				requirements.True(created)
+			}
+			return "test-key", true
+		})
+		provider := &functionProvider{
+			start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+				starts.Add(1)
+				result := workerResult(t, request, f.target, "regrant-req", "", false, "", personenrichment.Cost{})
+				return personenrichment.Attempt{
+					State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+					AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+					ProgramFingerprint: workerProgramFingerprint(t, false, ""),
+					Result:             &result,
+				}, nil
+			},
+		}
+		worker, err := personenrichment.NewWorker(
+			f.repo, f.store, gate,
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return provider, nil
+				},
+			},
+			f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+		)
+		requirements.NoError(err)
+
+		// First RunOnce detaches the stale pre-revocation work item cleanly.
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err, "revoke+re-grant before BeginAttempt must not abort with ErrStaleLease")
+		checks.True(processed)
+		checks.Zero(starts.Load(), "revoked pre-attempt lease must not start a provider call")
+
+		var startedRequests int64
+		requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+			`SELECT COALESCE(SUM(requests_started), 0) FROM person_enrichment_run_counters`).Scan(&startedRequests))
+		checks.Zero(startedRequests, "detached pre-attempt work must not consume request budget")
+
+		// Next RunOnce claims the freshly re-granted work item and completes cleanly.
+		processed, err = worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+		checks.Equal(int64(1), starts.Load())
+	})
+
+	t.Run("revocation during unsuccessful credential lookup settles work so run completes", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "revoke-missing-cred", nil)
+		f.enqueue(t)
+
+		gate := f.gate(t, func(string) (string, bool) {
+			changed, revokeErr := f.repo.RevokePersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+			requirements.NoError(revokeErr)
+			requirements.True(changed)
+			return "", false
+		})
+		worker, err := personenrichment.NewWorker(
+			f.repo, f.store, gate,
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return nil, errors.New("provider must not be built")
+				},
+			},
+			f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+		)
+		requirements.NoError(err)
+
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+
+		var remainingWork int64
+		requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM person_enrichment_work`).Scan(&remainingWork))
+		checks.Zero(remainingWork)
+		requirements.NoError(f.repo.CompleteRun(t.Context(), f.run.ID, personenrichment.RunCompletion{
+			CompletedAt: f.now.Add(time.Second),
+		}), "run must complete cleanly after revocation during credential resolution")
+	})
+
+	t.Run("revocation right before BeginAttempt consumes zero request allowance", func(t *testing.T) {
+		checks := assert.New(t)
+		requirements := require.New(t)
+		f := newWorkerFixture(t, "revoke-no-budget", nil)
+		f.enqueue(t)
+
+		var starts atomic.Int64
+		gate := f.gate(t, func(string) (string, bool) {
+			changed, revokeErr := f.repo.RevokePersonEnrichmentConsent(t.Context(), f.profile.Fingerprint, "privacy-test")
+			requirements.NoError(revokeErr)
+			requirements.True(changed)
+			return "test-key", true
+		})
+		worker, err := personenrichment.NewWorker(
+			f.repo, f.store, gate,
+			map[string]personenrichment.ProviderFactory{
+				f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return &functionProvider{
+						start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+							starts.Add(1)
+							return personenrichment.Attempt{}, errors.New("unexpected start")
+						},
+					}, nil
+				},
+			},
+			f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config}),
+		)
+		requirements.NoError(err)
+
+		processed, err := worker.RunOnce(t.Context(), f.run.ID)
+		requirements.NoError(err)
+		checks.True(processed)
+		checks.Zero(starts.Load())
+
+		var startedRequests int64
+		requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+			`SELECT COALESCE(SUM(requests_started), 0) FROM person_enrichment_run_counters`).Scan(&startedRequests))
+		checks.Zero(startedRequests, "revocation before BeginAttempt must not consume request budget")
+	})
+}

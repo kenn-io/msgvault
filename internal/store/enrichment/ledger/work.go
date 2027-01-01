@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	ErrStaleLease                = errors.New("person enrichment lease is stale")
+	ErrStaleLease                = personenrichment.ErrStaleLease
 	ErrProviderCostBoundExceeded = errors.New("person enrichment provider cost exceeded guaranteed maximum")
 )
 

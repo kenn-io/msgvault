@@ -309,15 +309,16 @@ type ClaimCommit struct {
 }
 
 type ClaimCommitInput struct {
-	AttemptID                int64
-	RunID                    int64
-	PersonID                 int64
-	LeaseFence               int64
-	ProfileFingerprint       string
-	ProviderNamespace        string
-	RequestHash              string
-	IdentityAssessment       IdentityAssessment
-	LegacyDeletionNamespaces []string
+	AttemptID                        int64
+	RunID                            int64
+	PersonID                         int64
+	LeaseFence                       int64
+	ProfileFingerprint               string
+	ProviderNamespace                string
+	RequestHash                      string
+	IdentityAssessment               IdentityAssessment
+	LegacyDeletionNamespaces         []string
+	LegacyDeletionCheckedIdentifiers []SuppressionDigest
 }
 
 type verifiedReturnedIdentifierManifest struct {
