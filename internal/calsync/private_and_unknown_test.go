@@ -3,9 +3,11 @@ package calsync
 import (
 	"encoding/json/v2"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/gcal"
 )
 
@@ -18,7 +20,7 @@ func TestSyncPreservesArchivedDetailsWhenSharedEventBecomesPrivate(t *testing.T)
 	ev := timedEvent("e1", "Quarterly roadmap", gcal.Attendee{Email: "bob@example.com", DisplayName: "Bob"})
 	ev.Description = "Discuss budget and hiring"
 	ev.Location = "Room 4B"
-	ev.Raw = []byte(`{"id":"e1","summary":"Quarterly roadmap","description":"Discuss budget and hiring","location":"Room 4B"}`)
+	ev.Raw = []byte(`{"id":"e1","status":"confirmed","summary":"Quarterly roadmap","description":"Discuss budget and hiring","location":"Room 4B","start":{"dateTime":"2026-04-19T16:00:00Z"},"end":{"dateTime":"2026-04-19T17:00:00Z"},"attendees":[{"email":"bob@example.com","displayName":"Bob"}]}`)
 	m.FullEvents["colleague@example.com"] = [][]gcal.Event{{ev}}
 	m.FullSyncToken["colleague@example.com"] = "T1"
 
@@ -34,7 +36,7 @@ func TestSyncPreservesArchivedDetailsWhenSharedEventBecomesPrivate(t *testing.T)
 		Visibility: "private",
 		Start:      ev.Start,
 		End:        ev.End,
-		Raw:        []byte(`{"id":"e1","visibility":"private","status":"confirmed"}`),
+		Raw:        []byte(`{"id":"e1","visibility":"private","status":"confirmed","start":{"dateTime":"2026-04-19T16:00:00Z"},"end":{"dateTime":"2026-04-19T17:00:00Z"}}`),
 	}
 	m.IncEvents["T1"] = [][]gcal.Event{{redacted}}
 	m.IncNextToken["T1"] = "T2"
@@ -73,6 +75,91 @@ func TestSyncPreservesArchivedDetailsWhenSharedEventBecomesPrivate(t *testing.T)
 	res3, err := s.Incremental(t.Context())
 	require.NoError(err)
 	assert.Equal(0, res3.EventsUpdated)
+
+	// Cancelling and then reconfirming the private event at a new time (19:00)
+	// must update schedule, status, body, and calendar projection while keeping
+	// the archived title, notes, location, and attendees.
+	m.IncEvents["T3"] = [][]gcal.Event{{{ID: "e1", Status: gcal.StatusCancelled}}}
+	m.IncNextToken["T3"] = "T4"
+	resCancel, err := s.Incremental(t.Context())
+	require.NoError(err)
+	assert.Equal(1, resCancel.EventsCancelled)
+
+	movedStart := time.Date(2026, 4, 19, 19, 0, 0, 0, time.UTC)
+	movedEnd := time.Date(2026, 4, 19, 20, 0, 0, 0, time.UTC)
+	moved := gcal.Event{
+		ID:         "e1",
+		Status:     gcal.StatusConfirmed,
+		Visibility: "private",
+		Start:      gcal.EventDateTime{DateTime: movedStart},
+		End:        gcal.EventDateTime{DateTime: movedEnd},
+		Raw:        []byte(`{"id":"e1","visibility":"private","status":"confirmed","start":{"dateTime":"2026-04-19T19:00:00Z"},"end":{"dateTime":"2026-04-19T20:00:00Z"}}`),
+	}
+	m.IncEvents["T4"] = [][]gcal.Event{{moved}}
+	m.IncNextToken["T4"] = "T5"
+	resMoved, err := s.Incremental(t.Context())
+	require.NoError(err)
+	assert.Equal(1, resMoved.EventsUpdated)
+
+	msg, ok = getMsg(t, st, srcs[0].ID, "e1")
+	require.True(ok)
+	assert.Equal("Quarterly roadmap", msg.subject.String)
+	assert.Equal(movedStart, msg.sentAt.Time.UTC())
+	body, err = st.GetMessageBodyText(t.Context(), msg.id)
+	require.NoError(err)
+	assert.Contains(body, "Discuss budget and hiring")
+	assert.Contains(body, "19:00")
+
+	raw, err = st.GetMessageRawContext(t.Context(), msg.id)
+	require.NoError(err)
+	metaRow, err = st.GetMessageMetadataContext(t.Context(), msg.id)
+	require.NoError(err)
+	decoded, present, err := calevent.Decode(gcal.RawFormat, raw, []byte(metaRow.String), "UTC")
+	require.NoError(err)
+	require.True(present)
+	assert.Equal("confirmed", decoded.Status)
+	require.NotNil(decoded.Start)
+	assert.Equal(movedStart, decoded.Start.UTC())
+	require.Len(decoded.Attendees, 1)
+	assert.Equal("bob@example.com", decoded.Attendees[0].Email)
+}
+
+func TestSyncAllowsOwnerToClearPrivateEventDetails(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", Summary: "Primary", AccessRole: "owner"}}
+	ev := timedEvent("e1", "Private Draft", gcal.Attendee{Email: "bob@example.com", DisplayName: "Bob"})
+	ev.Description = "Temporary notes"
+	ev.Location = "Room 1"
+	m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+	m.FullSyncToken["primary"] = "T1"
+
+	s, st := newSyncer(t, m, Options{})
+	_, err := s.Full(t.Context())
+	require.NoError(err)
+
+	cleared := gcal.Event{
+		ID:         "e1",
+		Status:     gcal.StatusConfirmed,
+		Visibility: "private",
+		Start:      ev.Start,
+		End:        ev.End,
+	}
+	m.IncEvents["T1"] = [][]gcal.Event{{cleared}}
+	m.IncNextToken["T1"] = "T2"
+	res, err := s.Incremental(t.Context())
+	require.NoError(err)
+	assert.Equal(1, res.EventsUpdated)
+
+	msg, ok := getMsg(t, st, primarySource(t, st).ID, "e1")
+	require.True(ok)
+	assert.Empty(msg.subject.String)
+	body, err := st.GetMessageBodyText(t.Context(), msg.id)
+	require.NoError(err)
+	assert.NotContains(body, "Temporary notes")
+	assert.NotContains(body, "Room 1")
 }
 
 func TestSyncStripsHTMLDescriptionAndPreservesLinks(t *testing.T) {
@@ -119,8 +206,7 @@ func TestSyncErrorsOnUnknownCalendarIDsWhileSyncingValidOnes(t *testing.T) {
 		Calendars: []string{"team@group.calendar.google.com", "taem@group.calendar.google.com"},
 	})
 	res, err := s.Full(t.Context())
-	require.Error(err)
-	assert.ErrorContains(err, "taem@group.calendar.google.com")
+	require.ErrorContains(err, "taem@group.calendar.google.com")
 	assert.Equal(1, res.CalendarsSynced)
 	assert.Equal(1, res.EventsAdded)
 
@@ -132,8 +218,7 @@ func TestSyncErrorsOnUnknownCalendarIDsWhileSyncingValidOnes(t *testing.T) {
 	m.IncEvents["T1"] = nil
 	m.IncNextToken["T1"] = "T2"
 	resInc, err := sInc.Incremental(t.Context())
-	require.Error(err)
-	assert.ErrorContains(err, "missing@group.calendar.google.com")
+	require.ErrorContains(err, "missing@group.calendar.google.com")
 	assert.Equal(1, resInc.CalendarsSynced)
 
 	// RegisterCalendars also rejects unknown IDs.
@@ -141,6 +226,5 @@ func TestSyncErrorsOnUnknownCalendarIDsWhileSyncingValidOnes(t *testing.T) {
 		AccountEmail: "alice@example.com",
 		Calendars:    []string{"nope@group.calendar.google.com"},
 	}).RegisterCalendars(t.Context())
-	require.Error(err)
-	assert.ErrorContains(err, "nope@group.calendar.google.com")
+	require.ErrorContains(err, "nope@group.calendar.google.com")
 }

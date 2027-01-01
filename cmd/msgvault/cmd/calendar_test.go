@@ -56,6 +56,40 @@ func TestCalendarAccountOutcomes(t *testing.T) {
 	assert.Equal(2, events, "source success clears the outage despite cache failure")
 }
 
+func TestCalendarScheduledSyncRefreshesCacheOnPartialUnknownCalendarError(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Analytics.AutoBuildCache = true
+	ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
+
+	cacheRefreshes := 0
+	oldBuild := runScheduledBuildCacheSubprocess
+	runScheduledBuildCacheSubprocess = func(context.Context) error {
+		cacheRefreshes++
+		return nil
+	}
+	t.Cleanup(func() { runScheduledBuildCacheSubprocess = oldBuild })
+
+	client := gcal.NewMockAPI()
+	client.Calendars = []gcal.Calendar{{ID: "team@example.com", Summary: "Team", AccessRole: "owner"}}
+	client.FullEvents["team@example.com"] = [][]gcal.Event{{
+		{ID: "ev1", Status: gcal.StatusConfirmed, Summary: "Standup"},
+	}}
+	client.FullSyncToken["team@example.com"] = "T1"
+
+	err := runConfiguredGCalSyncWithClientBuilder(ctx, st, config.GCalSource{
+		Name:      "work",
+		Email:     "user@example.com",
+		Calendars: []string{"team@example.com", "typo@example.com"},
+	}, func(context.Context, string, string, bool, ...bool) (gcal.API, error) {
+		return client, nil
+	})
+	require.ErrorContains(err, "typo@example.com")
+	assert.Equal(1, cacheRefreshes, "committed partial calendar sync must still refresh the cache")
+}
+
 func TestCalendarDateBounds(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SilenceUsage = true

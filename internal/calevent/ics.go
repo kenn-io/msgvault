@@ -280,7 +280,7 @@ func propText(props ical.Props, name string) (string, error) {
 	}
 	text := parts[0]
 	switch name {
-	case "UID", "SUMMARY", "LOCATION", "DESCRIPTION":
+	case "UID", "SUMMARY", "LOCATION", "DESCRIPTION", "X-ALT-DESC":
 		// These fields contain one string, even when the sender left commas unescaped.
 		text = strings.Join(parts, ",")
 	}
@@ -391,6 +391,13 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 			return ICSComponent{}, err
 		}
 		*target = text
+	}
+	if strings.TrimSpace(c.Description) == "" {
+		alt, err := propText(p, "X-ALT-DESC")
+		if err != nil {
+			return ICSComponent{}, err
+		}
+		c.Description = alt
 	}
 
 	e := Event{Kind: "single", Status: "confirmed", CalendarTimeZone: loc.String()}

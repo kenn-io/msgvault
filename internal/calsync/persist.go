@@ -3,6 +3,7 @@ package calsync
 import (
 	"context"
 	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"strings"
@@ -238,6 +239,13 @@ func (s *Syncer) flagCancelled(ctx context.Context, sourceID int64, cal gcal.Cal
 	return id, true, nil
 }
 
+// isReadOnlyCalendar reports whether Google redacts private event details on
+// cal for the syncing account. Owners and writers see private details, so empty
+// fields on those roles represent real edits rather than redaction.
+func isReadOnlyCalendar(cal gcal.Calendar) bool {
+	return cal.AccessRole == accessRoleReader || cal.AccessRole == "freeBusyReader"
+}
+
 // isRedactedPrivate reports whether Google returned a shared-calendar event
 // marked private whose details have been stripped for a read-only viewer.
 func isRedactedPrivate(ev gcal.Event) bool {
@@ -248,41 +256,73 @@ func isRedactedPrivate(ev gcal.Event) bool {
 		len(ev.Attendees) == 0
 }
 
-// preserveRedactedPrivate keeps previously archived title, notes, location,
-// attendees, and raw original when a shared-calendar event is later marked
-// private and synced without details, recording metadata.visibility="private".
-// Returns (id, changed, preserved, err); preserved is false when no prior row
-// exists so the caller archives the new private block normally.
-func (s *Syncer) preserveRedactedPrivate(ctx context.Context, sourceID int64, ev gcal.Event) (int64, bool, bool, error) {
-	smid := deriveSourceMessageID(ev)
-	existing, err := s.store.MessageExistsBatchContext(ctx, sourceID, []string{smid})
+// mergeRedactedPrivate overlays previously archived descriptive fields onto an
+// incoming redacted private event while keeping the incoming event's current
+// schedule, status, and visibility. Both the Go struct and stored raw JSON are
+// updated so search text and calendar projections stay aligned.
+func mergeRedactedPrivate(priorRaw []byte, ev *gcal.Event) error {
+	if len(priorRaw) == 0 {
+		return nil
+	}
+	oldEv, err := gcalmodel.DecodeEvent(priorRaw)
 	if err != nil {
-		return 0, false, false, fmt.Errorf("lookup existing event: %w", err)
+		return fmt.Errorf("decode archived private event: %w", err)
 	}
-	id, ok := existing[smid]
-	if !ok {
-		return 0, false, false, nil
+	if strings.TrimSpace(oldEv.Summary) == "" &&
+		strings.TrimSpace(oldEv.Description) == "" &&
+		strings.TrimSpace(oldEv.Location) == "" &&
+		len(oldEv.Attendees) == 0 {
+		return nil
 	}
-	metaRow, err := s.store.GetMessageMetadataContext(ctx, id)
+	ev.Summary = oldEv.Summary
+	ev.Description = oldEv.Description
+	ev.Location = oldEv.Location
+	ev.Attendees = oldEv.Attendees
+	if ev.Organizer.Email == "" {
+		ev.Organizer = oldEv.Organizer
+	}
+	if ev.HangoutLink == "" {
+		ev.HangoutLink = oldEv.HangoutLink
+	}
+	if ev.HTMLLink == "" {
+		ev.HTMLLink = oldEv.HTMLLink
+	}
+	if ev.ICalUID == "" {
+		ev.ICalUID = oldEv.ICalUID
+	}
+
+	incomingRaw, err := eventRaw(*ev)
 	if err != nil {
-		return 0, false, false, fmt.Errorf("read metadata: %w", err)
+		return err
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(metaRow.String), &m); err != nil || m == nil {
-		m = map[string]any{}
+	var priorFields, incomingFields map[string]jsontext.Value
+	if err := json.Unmarshal(priorRaw, &priorFields); err != nil {
+		return fmt.Errorf("decode archived private event raw: %w", err)
 	}
-	if m["visibility"] == "private" {
-		return id, false, true, nil
+	if err := json.Unmarshal(incomingRaw, &incomingFields); err != nil {
+		return fmt.Errorf("decode incoming private event raw: %w", err)
 	}
-	m["visibility"] = "private"
-	b, err := json.Marshal(m, json.Deterministic(true))
+	if incomingFields == nil {
+		incomingFields = make(map[string]jsontext.Value)
+	}
+	for _, key := range []string{"summary", "description", "location", "attendees"} {
+		if val, ok := priorFields[key]; ok {
+			incomingFields[key] = val
+		}
+	}
+	for _, key := range []string{"organizer", "hangoutLink", "htmlLink", "iCalUID", "conferenceData", "attachments"} {
+		if _, hasNew := incomingFields[key]; !hasNew {
+			if val, ok := priorFields[key]; ok {
+				incomingFields[key] = val
+			}
+		}
+	}
+	merged, err := json.Marshal(incomingFields, json.Deterministic(true))
 	if err != nil {
-		return 0, false, false, fmt.Errorf("marshal merged metadata: %w", err)
+		return fmt.Errorf("marshal merged private event raw: %w", err)
 	}
-	if err := s.store.SetMessageMetadataContext(ctx, id, sql.NullString{String: string(b), Valid: true}); err != nil {
-		return 0, false, false, fmt.Errorf("flag private visibility metadata: %w", err)
-	}
-	return id, true, true, nil
+	ev.Raw = merged
+	return nil
 }
 
 // deriveSourceMessageID is the idempotency key: a standalone event or series

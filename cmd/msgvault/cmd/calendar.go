@@ -1073,9 +1073,16 @@ func runConfiguredGoogleCalendarSync(ctx context.Context, st *store.Store, src c
 	if err != nil {
 		return err
 	}
-	if _, err := env.GoogleCalendars(ctx, googleCalendarRun(st, activeExisting, calsync.Options{
+	res, err := env.GoogleCalendars(ctx, googleCalendarRun(st, activeExisting, calsync.Options{
 		AccountEmail: email, OAuthApp: src.OAuthApp, OAuthAppSet: src.OAuthApp != "", Calendars: src.Calendars,
-	}, false, buildClient)); err != nil {
+	}, false, buildClient))
+	if err != nil {
+		if res.CalendarsSynced > 0 || res.EventsAdded > 0 || res.EventsUpdated > 0 || res.EventsCancelled > 0 {
+			if refreshed != nil {
+				*refreshed = true
+			}
+			return errors.Join(err, rebuildCacheAfterScheduledSync(ctx, "gcal:"+src.Name))
+		}
 		return err
 	}
 	if refreshed != nil {

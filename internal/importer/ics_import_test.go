@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -74,4 +75,61 @@ func TestImportICSStripsHTMLAndAttachesSavedContacts(t *testing.T) {
 	require.NoError(err)
 	require.NotNil(linked)
 	assert.Equal(person.ID, linked.ID)
+}
+
+func TestImportICSFallsBackToXAltDescAndRederivesExistingHTMLArchive(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	icsPath := filepath.Join(t.TempDir(), "xalt.ics")
+	icsContent := "BEGIN:VCALENDAR\r\n" +
+		"VERSION:2.0\r\n" +
+		"PRODID:-//Example//Test//EN\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"UID:xalt-1@example.org\r\n" +
+		"DTSTAMP:20270501T090000Z\r\n" +
+		"DTSTART:20270501T100000Z\r\n" +
+		"DTEND:20270501T110000Z\r\n" +
+		"SUMMARY:Outlook HTML Invite\r\n" +
+		"X-ALT-DESC;FMTTYPE=text/html:<p>Join <a href=\"https://x.example/meet\">meeting room</a>, bring notes</p>\r\n" +
+		"END:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+	require.NoError(os.WriteFile(icsPath, []byte(icsContent), 0o600))
+
+	_, err := ImportICS(ctx, slog.New(slog.DiscardHandler), st, icsPath, "outlook-ics")
+	require.NoError(err)
+
+	var msgID int64
+	var body string
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+		SELECT m.id, mb.body_text
+		FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id
+		WHERE m.subject = ?`), "Outlook HTML Invite").Scan(&msgID, &body))
+	assert.Contains(body, "Join meeting room")
+	assert.Contains(body, "https://x.example/meet")
+	assert.Contains(body, "bring notes")
+	assert.NotContains(body, "<p>")
+
+	// Simulate an archive created under ics-text-v2 that still holds raw HTML in
+	// message_bodies and verify re-importing triggers ics-text-v3 repair.
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM applied_migrations WHERE name = ?`),
+		rederive.LedgerKey("ics", "outlook-ics", "ics-text-v3"))
+	require.NoError(err)
+	require.NoError(st.MarkMigrationAppliedContext(ctx, rederive.LedgerKey("ics", "outlook-ics", "ics-text-v2"), 1))
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`
+		UPDATE message_bodies SET body_text = ? WHERE message_id = ?`),
+		"Outlook HTML Invite\n<p>Join meeting room</p>", msgID)
+	require.NoError(err)
+
+	_, err = ImportICS(ctx, slog.New(slog.DiscardHandler), st, icsPath, "outlook-ics")
+	require.NoError(err)
+
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+		SELECT body_text FROM message_bodies WHERE message_id = ?`), msgID).Scan(&body))
+	assert.Contains(body, "Join meeting room")
+	assert.NotContains(body, "<p>")
 }

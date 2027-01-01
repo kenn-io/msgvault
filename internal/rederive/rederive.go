@@ -88,7 +88,7 @@ func emailEntry(sourceType, identifier string, retry bool) entry {
 }
 
 func passes(sourceType, identifier string, retry bool) []entry {
-	ics := entry{fn: icsText, version: "ics-text-v2"}
+	ics := entry{fn: icsText, version: "ics-text-v3"}
 	email := emailEntry(sourceType, identifier, retry)
 	if fn, version, ok := Lookup(sourceType); ok {
 		return []entry{{fn: fn, version: version}, email, ics}

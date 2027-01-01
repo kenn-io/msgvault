@@ -429,23 +429,27 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 		}
 		return false, changed, nil
 	}
-	if isRedactedPrivate(ev) {
-		id, changed, preserved, err := s.preserveRedactedPrivate(ctx, sourceID, ev)
-		if err != nil {
-			return false, false, err
-		}
-		if preserved {
-			if changed {
-				result.EventsUpdated++
-				result.InsertedIDs = append(result.InsertedIDs, id)
-			}
-			return false, changed, nil
-		}
-	}
 	key := deriveSourceMessageID(ev)
 	stored, err := s.store.StoredMessagesContext(ctx, sourceID, gcal.RawFormat, []string{key})
 	if err != nil {
 		return false, false, err
+	}
+	old, exists := stored[key]
+	statusChanged := false
+	if exists {
+		if metaRow, merr := s.store.GetMessageMetadataContext(ctx, old.ID); merr == nil && metaRow.Valid {
+			var priorMeta struct {
+				Status string `json:"status"`
+			}
+			if json.Unmarshal([]byte(metaRow.String), &priorMeta) == nil && priorMeta.Status == gcal.StatusCancelled {
+				statusChanged = true
+			}
+		}
+	}
+	if exists && isReadOnlyCalendar(cal) && isRedactedPrivate(ev) {
+		if err := mergeRedactedPrivate(old.Raw, &ev); err != nil {
+			return false, false, err
+		}
 	}
 	ev.Raw, err = eventRaw(ev)
 	if err != nil {
@@ -456,8 +460,7 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 		return false, false, err
 	}
 	result.InsertedIDs = append(result.InsertedIDs, id)
-	old, exists := stored[key]
-	changed := exists && !meetingarchive.JSONEvidenceEqual(old.Raw, ev.Raw)
+	changed := exists && (statusChanged || !meetingarchive.JSONEvidenceEqual(old.Raw, ev.Raw))
 	if !exists {
 		result.EventsAdded++
 	} else if changed {
