@@ -10,6 +10,8 @@ const (
 	formatAuto = "auto"
 	// formatJSON is the Thread.Format value for JSON-sourced threads.
 	formatJSON = "json"
+	// formatHTML is the Thread.Format value for HTML-sourced threads.
+	formatHTML = "html"
 )
 
 // ErrCorruptJSON is returned by the JSON parser when a message_*.json file

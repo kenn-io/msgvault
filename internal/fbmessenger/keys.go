@@ -170,35 +170,10 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 		}
 	}
 	if hasMultiBase {
-		rRows, err := st.DB().QueryContext(ctx, st.Rebind(`
-			SELECT r.message_id, r.reaction_value, COALESCE(p.display_name, '')
-			FROM reactions r
-			JOIN participants p ON p.id = r.participant_id
-			WHERE EXISTS (
-				SELECT 1 FROM messages m
-				WHERE m.id = r.message_id AND m.source_id = ? AND m.conversation_id = ?
-			)
-		`), sourceID, convID)
+		var err error
+		storedReactionSig, err = loadStoredReactionSignatures(ctx, st, sourceID, convID)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read message reactions for keys: %w", err)
-		}
-		byMsg := make(map[int64][]Reaction)
-		for rRows.Next() {
-			var mid int64
-			var rx Reaction
-			if err := rRows.Scan(&mid, &rx.Reaction, &rx.Actor); err != nil {
-				_ = rRows.Close()
-				return nil, nil, nil, fmt.Errorf("scan reaction for keys: %w", err)
-			}
-			byMsg[mid] = append(byMsg[mid], rx)
-		}
-		rErr := rRows.Err()
-		_ = rRows.Close()
-		if rErr != nil {
-			return nil, nil, nil, fmt.Errorf("iterate reactions for keys: %w", rErr)
-		}
-		for mid, list := range byMsg {
-			storedReactionSig[mid] = reactionSignature(list)
+			return nil, nil, nil, err
 		}
 	}
 
@@ -218,7 +193,7 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 		}
 		digest := sha256.Sum256([]byte(identity.String()))
 		family := ""
-		if format == "html" {
+		if format == formatHTML {
 			family = "html_"
 		}
 		return fmt.Sprintf("%s%sc%d-%x-", prefix, family, messageStamp(at), digest[:6])
@@ -382,7 +357,7 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 				break
 			}
 		}
-		if matched[i] || format != "html" || m.SenderName == "" || len(m.Reactions) == 0 {
+		if matched[i] || format != formatHTML || m.SenderName == "" || len(m.Reactions) == 0 {
 			continue
 		}
 		// Fallback for pre-fix HTML reaction rows whose emoji changed before
@@ -516,4 +491,37 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 		}
 	}
 	return keys, preserve, rekeys, nil
+}
+
+func loadStoredReactionSignatures(ctx context.Context, st *store.Store, sourceID, convID int64) (map[int64]string, error) {
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`
+		SELECT r.message_id, r.reaction_value, COALESCE(p.display_name, '')
+		FROM reactions r
+		JOIN participants p ON p.id = r.participant_id
+		WHERE EXISTS (
+			SELECT 1 FROM messages m
+			WHERE m.id = r.message_id AND m.source_id = ? AND m.conversation_id = ?
+		)
+	`), sourceID, convID)
+	if err != nil {
+		return nil, fmt.Errorf("read message reactions for keys: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	byMsg := make(map[int64][]Reaction)
+	for rows.Next() {
+		var mid int64
+		var rx Reaction
+		if err := rows.Scan(&mid, &rx.Reaction, &rx.Actor); err != nil {
+			return nil, fmt.Errorf("scan reaction for keys: %w", err)
+		}
+		byMsg[mid] = append(byMsg[mid], rx)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate reactions for keys: %w", err)
+	}
+	sigs := make(map[int64]string, len(byMsg))
+	for mid, list := range byMsg {
+		sigs[mid] = reactionSignature(list)
+	}
+	return sigs, nil
 }

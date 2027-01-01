@@ -81,7 +81,7 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 	}
 
 	var thread Thread
-	thread.Format = "html"
+	thread.Format = formatHTML
 	thread.DirName = filepath.Base(threadDir)
 	absThreadDir, _ := filepath.Abs(threadDir)
 
@@ -382,10 +382,8 @@ func isHTMLMessageContainer(n *html.Node) bool {
 	}
 	// Reject flat wrappers that place multiple ungrouped messages (each ending
 	// in its own standalone timestamp leaf) inside one parent element.
-	for _, mid := range children[1 : len(children)-1] {
-		if isStandaloneTimestampNode(mid) {
-			return false
-		}
+	if slices.ContainsFunc(children[1:len(children)-1], isStandaloneTimestampNode) {
+		return false
 	}
 	if hasExplicitMessageBoundary(n, children) {
 		return true
