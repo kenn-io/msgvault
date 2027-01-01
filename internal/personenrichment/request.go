@@ -329,14 +329,7 @@ func ExtractEmbeddedPhones(raw string) []string {
 			}
 			i += nextSize
 		}
-		rawEnd := i
-		// Do not glue clock hours (e.g. "12" in "202-555-0100 — 12:30" or
-		// "2026-05-01 12:30") onto a preceding phone number or date.
-		if rawEnd < len(nfkc) && nfkc[rawEnd] == ':' {
-			for rawEnd > start && nfkc[rawEnd-1] >= '0' && nfkc[rawEnd-1] <= '9' {
-				rawEnd--
-			}
-		}
+		rawEnd := trimTrailingClockHour(nfkc, start, i)
 		rawSpan := nfkc[start:rawEnd]
 		trimmedRaw := trimPhoneSpan(rawSpan)
 		if trimmedRaw == "" {
@@ -486,6 +479,41 @@ func trimPhoneSpan(span string) string {
 func isPhoneSpanRune(r rune) bool {
 	return (r >= '0' && r <= '9') || r == '+' || isPhoneDashRune(r) || r == '.' ||
 		r == '(' || r == ')' || unicode.IsSpace(r)
+}
+
+// trimTrailingClockHour backs up past a trailing 1-2 digit clock hour (0..23)
+// immediately before ":MM" (00..59) when preceded by whitespace or a dash so
+// "202-555-0100 — 12:30" and "2026-05-01 12:30" drop "12", while colon-labeled
+// phones such as "202-555-0100: mobile" or "+44 20 7946 0958: work" stay intact.
+func trimTrailingClockHour(s string, start, end int) int {
+	if end+2 >= len(s) || s[end] != ':' {
+		return end
+	}
+	m1, m2 := s[end+1], s[end+2]
+	if m1 < '0' || m1 > '5' || m2 < '0' || m2 > '9' {
+		return end
+	}
+	if end+3 < len(s) && s[end+3] >= '0' && s[end+3] <= '9' {
+		return end
+	}
+	hourStart := end
+	for hourStart > start && s[hourStart-1] >= '0' && s[hourStart-1] <= '9' {
+		hourStart--
+	}
+	hourLen := end - hourStart
+	if hourLen < 1 || hourLen > 2 {
+		return end
+	}
+	if hourLen == 2 && (s[hourStart] > '2' || (s[hourStart] == '2' && s[hourStart+1] > '3')) {
+		return end
+	}
+	if hourStart > start {
+		prev, _ := utf8.DecodeLastRuneInString(s[start:hourStart])
+		if !unicode.IsSpace(prev) && !isPhoneDashRune(prev) {
+			return end
+		}
+	}
+	return hourStart
 }
 
 type eligibleCandidate struct {
