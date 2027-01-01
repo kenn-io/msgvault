@@ -384,7 +384,9 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 	}
 	bookAllowsV4 := len(book.SupportedVCardVersions) == 0 ||
 		slices.Contains(book.SupportedVCardVersions, string(vcard.Version40))
-	if stored != vcard.Version40 && bookAllowsV4 {
+	if !bookAllowsV4 && len(source.PreservedEnvelopes) > 0 {
+		stored = vcard.Version30
+	} else if stored != vcard.Version40 && bookAllowsV4 {
 		for _, preserved := range source.PreservedEnvelopes {
 			if preserved.RenderMetadata.StoredVersion == vcard.Version40 {
 				stored = vcard.Version40

@@ -2257,7 +2257,7 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, service.PublishPerson(ctx, personC.ID))
-		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "item1.ADR;TYPE=home:;;300 Exact Surv St;Chicago;IL;60601;USA\r\nEND:VCARD\r\n", 1)), `"pm-c2"`)
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "item1.ADR;TYPE=home:;;300 Exact Surv St;Chicago;IL;60601;USA\r\nitem1.X-ABLabel:Office\r\nEND:VCARD\r\n", 1)), `"pm-c2"`)
 		_, err = service.Sync(ctx, SyncOptions{Full: true})
 		require.NoError(t, err)
 		require.NoError(t, service.UnpublishPerson(ctx, personC.ID))
@@ -2280,7 +2280,7 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, service.PublishPerson(ctx, personC.ID))
-		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "NOTE:Post-Merge Conference Note\r\nEND:VCARD\r\n", 1)), `"pm-cd-v2"`)
+		fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD\r\n", "NOTE:Post-Merge Conference Note\r\nitem9.ADR;TYPE=work:;;500 New Post-Merge Plaza;Denver;CO;80202;USA\r\nitem9.X-ABLabel:Office\r\nEND:VCARD\r\n", 1)), `"pm-cd-v2"`)
 		_, err = service.Sync(ctx, SyncOptions{Full: true})
 		require.NoError(t, err)
 		require.NoError(t, service.UnpublishPerson(ctx, personC.ID))
@@ -2301,6 +2301,9 @@ func TestUnpublishPreservesPhoneDetailsAcrossRepublishAndMerge(t *testing.T) {
 		assert.Contains(t, previewC.VCard, "300 Exact Surv St")
 		assert.Contains(t, previewC.VCard, "Post-Merge Conference Note",
 			"exact split must preserve newly synced post-merge notes on survivor")
+		assert.Contains(t, previewC.VCard, "500 New Post-Merge Plaza")
+		assert.Equal(t, 2, strings.Count(previewC.VCard, "X-ABLabel:Office"),
+			"exact split must preserve the shared label on the new post-merge address")
 		assert.NotContains(t, previewC.VCard, "400 Exact Abs Rd",
 			"exact split must not leak absorbed pre-merge address onto survivor")
 

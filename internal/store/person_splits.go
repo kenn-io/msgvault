@@ -1342,8 +1342,12 @@ func (s *Store) prunePostMergeUnpublishedEnvelopeTx(
 	for _, m := range canonical.NativeMappings {
 		mapped[m.Identity.Ordinal] = true
 	}
-	var deleteEdits []vcard.PropertyEdit
-	remainingNew := 0
+	type residueEntry struct {
+		occ      vcard.PropertyOccurrence
+		preMerge bool
+	}
+	entries := make([]residueEntry, 0, len(canonical.PropertyTree))
+	retainedGroups := make(map[string]bool)
 	for _, occ := range canonical.PropertyTree {
 		if mapped[occ.Identity.Ordinal] || isStructuralUnpublishedVCardProperty(occ.Property.Name) {
 			continue
@@ -1352,8 +1356,21 @@ func (s *Store) prunePostMergeUnpublishedEnvelopeTx(
 		if err != nil {
 			return err
 		}
-		if _, preMerge := preMergeKeys[key]; preMerge {
-			deleteEdits = append(deleteEdits, vcard.PropertyEdit{Identity: occ.Identity, Delete: true})
+		_, preMerge := preMergeKeys[key]
+		entries = append(entries, residueEntry{occ: occ, preMerge: preMerge})
+		if !preMerge && !strings.EqualFold(occ.Property.Name, "X-ABLabel") {
+			if g := strings.ToLower(strings.TrimSpace(occ.Property.Group)); g != "" {
+				retainedGroups[g] = true
+			}
+		}
+	}
+	var deleteEdits []vcard.PropertyEdit
+	remainingNew := 0
+	for _, entry := range entries {
+		g := strings.ToLower(strings.TrimSpace(entry.occ.Property.Group))
+		keepCompanion := g != "" && retainedGroups[g]
+		if entry.preMerge && !keepCompanion {
+			deleteEdits = append(deleteEdits, vcard.PropertyEdit{Identity: entry.occ.Identity, Delete: true})
 		} else {
 			remainingNew++
 		}
