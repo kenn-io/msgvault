@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1811,27 +1812,44 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		assert.Equal(phonePID, rows[0].ParticipantID)
 	})
 
-	t.Run("nested extra sibling and exact plus sanitized sibling are ambiguous", func(t *testing.T) {
+	t.Run("nested extra sibling is ambiguous", func(t *testing.T) {
 		assert, require := assert.New(t), require.New(t)
 		st := testutil.NewTestStore(t)
 		root := t.TempDir()
 		write(t, root, "Groups/DM nested/messages.json", `{"messages":[
 			{"message_id":"n/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"pic.jpg","export_name":"sub/File-pic.jpg"}]},
-			{"message_id":"n/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"pic.jpg","export_name":"sub/File-pic.jpg"}]},
-			{"message_id":"q/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.jpg","export_name":"File-a?b.jpg"}]},
-			{"message_id":"q/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.jpg","export_name":"File-a?b.jpg"}]}
+			{"message_id":"n/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"pic.jpg","export_name":"sub/File-pic.jpg"}]}
 		]}`)
 		write(t, root, "Groups/DM nested/sub/File-pic.jpg", "n1")
 		write(t, root, "Groups/DM nested/sub/File-pic(1).jpg", "n2")
 		write(t, root, "Groups/DM nested/sub/File-pic(3).jpg", "n3")
-		write(t, root, "Groups/DM nested/File-a?b.jpg", "q1")
-		write(t, root, "Groups/DM nested/File-a_b.jpg", "q1-san")
-		write(t, root, "Groups/DM nested/File-a?b(1).jpg", "q2")
 
 		opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
 		s, err := Import(t.Context(), st, opts)
 		require.NoError(err)
 		assert.Zero(s.AttachmentsStored)
-		assert.Equal(4, s.AttachmentsAmbiguous)
+		assert.Equal(2, s.AttachmentsAmbiguous)
+	})
+
+	t.Run("exact plus sanitized sibling is ambiguous", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows filesystems cannot create filenames containing '?'")
+		}
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		write(t, root, "Groups/DM exactsan/messages.json", `{"messages":[
+			{"message_id":"q/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.jpg","export_name":"File-a?b.jpg"}]},
+			{"message_id":"q/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.jpg","export_name":"File-a?b.jpg"}]}
+		]}`)
+		write(t, root, "Groups/DM exactsan/File-a?b.jpg", "q1")
+		write(t, root, "Groups/DM exactsan/File-a_b.jpg", "q1-san")
+		write(t, root, "Groups/DM exactsan/File-a?b(1).jpg", "q2")
+
+		opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+		s, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s.AttachmentsStored)
+		assert.Equal(2, s.AttachmentsAmbiguous)
 	})
 }

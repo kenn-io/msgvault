@@ -121,48 +121,22 @@ func (r *exportReader) openMedia(ctx context.Context, group, name string) (file 
 	return file, nil
 }
 
-// statMedia checks whether name exists uniquely as a regular file inside group.
-func (r *exportReader) statMedia(ctx context.Context, group, name string) (bool, error) {
-	found := false
-	for _, candidate := range r.groups[group] {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		root, err := candidate.part.root.OpenRoot(candidate.dir)
-		if err != nil {
-			return false, err
-		}
-		info, statErr := root.Stat(name)
-		closeErr := root.Close()
-		if closeErr != nil {
-			return false, closeErr
-		}
-		if statErr != nil {
-			if errors.Is(statErr, fs.ErrNotExist) {
-				continue
-			}
-			return false, statErr
-		}
-		if !info.Mode().IsRegular() {
-			return false, &os.PathError{Op: "stat", Path: name, Err: fs.ErrInvalid}
-		}
-		if found {
-			return false, fmt.Errorf("googlechat: ambiguous media %q in %s across supplied parts", name, group)
-		}
-		found = true
-	}
-	return found, nil
+type dirEntryInfo struct {
+	regularCount int
+	nonRegular   bool
 }
 
-// listRegularMediaNamesInDir lists regular files directly inside relDir under
-// group across all supplied parts, returning slash-normalized paths relative to
-// the group directory.
-func (r *exportReader) listRegularMediaNamesInDir(ctx context.Context, group, relDir string) (map[string]bool, error) {
-	names := map[string]bool{}
+// listDirEntries lists entries directly inside relDir under group across all
+// supplied parts, returning slash-normalized paths relative to the group
+// directory. Using directory listings rather than calling Stat on raw
+// export_name strings avoids Windows invalid-filename errors on characters
+// such as '?' before falling back to Takeout's sanitized '_' name.
+func (r *exportReader) listDirEntries(ctx context.Context, group, relDir string) (map[string]dirEntryInfo, error) {
+	entriesByPath := map[string]dirEntryInfo{}
 	cleanDir := path.Clean(filepath.ToSlash(relDir))
 	osDir := filepath.FromSlash(cleanDir)
 	if !filepath.IsLocal(osDir) && osDir != "." {
-		return names, nil
+		return entriesByPath, nil
 	}
 	for _, candidate := range r.groups[group] {
 		if err := ctx.Err(); err != nil {
@@ -201,10 +175,14 @@ func (r *exportReader) listRegularMediaNamesInDir(ctx context.Context, group, re
 				if cleanDir != "." {
 					rel = cleanDir + "/" + name
 				}
+				cur := entriesByPath[rel]
 				info, statErr := root.Stat(filepath.FromSlash(rel))
 				if statErr == nil && info.Mode().IsRegular() {
-					names[rel] = true
+					cur.regularCount++
+				} else {
+					cur.nonRegular = true
 				}
+				entriesByPath[rel] = cur
 			}
 			if readErr != nil || errors.Is(err, io.EOF) {
 				break
@@ -222,7 +200,7 @@ func (r *exportReader) listRegularMediaNamesInDir(ctx context.Context, group, re
 			return nil, closeErr
 		}
 	}
-	return names, nil
+	return entriesByPath, nil
 }
 
 type slotKey struct {
@@ -249,7 +227,7 @@ type conversationMediaPlan struct {
 	sanitizedNames  map[string]map[string]bool // sanitized name -> distinct raw export_names that map to it
 	ordinals        map[slotKey]int
 	duplicateGroups map[string]duplicateResolution
-	dirFiles        map[string]map[string]bool
+	dirFiles        map[string]map[string]dirEntryInfo
 	reservations    map[slotKey]slotResolution
 	missingByMsg    map[int64]map[string]bool
 }
@@ -274,7 +252,7 @@ func buildConversationMediaPlan(
 		sanitizedNames:  map[string]map[string]bool{},
 		ordinals:        map[slotKey]int{},
 		duplicateGroups: map[string]duplicateResolution{},
-		dirFiles:        map[string]map[string]bool{},
+		dirFiles:        map[string]map[string]dirEntryInfo{},
 		reservations:    map[slotKey]slotResolution{},
 		missingByMsg:    map[int64]map[string]bool{},
 	}
@@ -426,9 +404,11 @@ func buildConversationMediaPlan(
 		if res.ambiguous {
 			sanitized := sanitizeTakeoutExportName(claim.export)
 			if sanitized != claim.export && filepath.IsLocal(sanitized) {
-				if exists, err := reader.statMedia(ctx, group, sanitized); err == nil && exists {
+				if entries, err := plan.dirFilesFor(ctx, reader, group, sanitized); err == nil {
 					norm := path.Clean(filepath.ToSlash(sanitized))
-					diskPassiveCount[norm]++
+					if info, ok := entries[norm]; ok && info.regularCount > 0 {
+						diskPassiveCount[norm]++
+					}
 				}
 			}
 		}
@@ -447,12 +427,12 @@ func buildConversationMediaPlan(
 	return plan, nil
 }
 
-func (p *conversationMediaPlan) dirFilesFor(ctx context.Context, reader *exportReader, group, name string) (map[string]bool, error) {
+func (p *conversationMediaPlan) dirFilesFor(ctx context.Context, reader *exportReader, group, name string) (map[string]dirEntryInfo, error) {
 	relDir := path.Dir(path.Clean(filepath.ToSlash(name)))
 	if cached, ok := p.dirFiles[relDir]; ok {
 		return cached, nil
 	}
-	files, err := reader.listRegularMediaNamesInDir(ctx, group, relDir)
+	files, err := reader.listDirEntries(ctx, group, relDir)
 	if err != nil {
 		return nil, err
 	}
@@ -486,9 +466,12 @@ func (p *conversationMediaPlan) resolveSlotCandidate(ctx context.Context, reader
 		}
 	}
 
-	disk, found, ambiguous, err := p.resolveSingleDiskName(ctx, reader, group, name)
+	disk, found, ambiguous, unsupported, err := p.resolveSingleDiskName(ctx, reader, group, name)
 	if err != nil {
 		return slotResolution{err: err}
+	}
+	if unsupported {
+		return slotResolution{unsupported: true}
 	}
 	if ambiguous {
 		return slotResolution{ambiguous: true}
@@ -499,19 +482,43 @@ func (p *conversationMediaPlan) resolveSlotCandidate(ctx context.Context, reader
 	return slotResolution{diskName: disk}
 }
 
-// resolveSingleDiskName tries the exact Takeout filename first, then falls back
-// to replacing ? and ' with _ when Takeout sanitized the on-disk name and no
-// other distinct export_name maps to that sanitized name.
-func (p *conversationMediaPlan) resolveSingleDiskName(ctx context.Context, reader *exportReader, group, candidate string) (string, bool, bool, error) {
+// resolveSingleDiskName checks the directory listing for the exact Takeout
+// filename first, then falls back to replacing ? and ' with _ when Takeout
+// sanitized the on-disk name and no other distinct export_name maps to that
+// sanitized name. Checking directory entries avoids calling Stat on invalid
+// Windows filenames such as '?'.
+func (p *conversationMediaPlan) resolveSingleDiskName(ctx context.Context, reader *exportReader, group, candidate string) (disk string, found, ambiguous, unsupported bool, err error) {
 	if !filepath.IsLocal(candidate) {
-		return "", false, false, nil
+		return "", false, false, true, nil
 	}
-	exists, err := reader.statMedia(ctx, group, candidate)
+	check := func(name string) (ok, nonRegular bool, checkErr error) {
+		entries, listErr := p.dirFilesFor(ctx, reader, group, name)
+		if listErr != nil {
+			return false, false, listErr
+		}
+		norm := path.Clean(filepath.ToSlash(name))
+		entry, present := entries[norm]
+		if !present {
+			return false, false, nil
+		}
+		if entry.nonRegular {
+			return false, true, nil
+		}
+		if entry.regularCount > 1 {
+			return false, false, fmt.Errorf("googlechat: ambiguous media %q in %s across supplied parts", name, group)
+		}
+		return entry.regularCount == 1, false, nil
+	}
+
+	exists, nonReg, err := check(candidate)
 	if err != nil {
-		return "", false, false, err
+		return "", false, false, false, err
+	}
+	if nonReg {
+		return "", false, false, true, nil
 	}
 	if exists {
-		return candidate, true, false, nil
+		return candidate, true, false, false, nil
 	}
 	sanitized := sanitizeTakeoutExportName(candidate)
 	if sanitized != candidate && filepath.IsLocal(sanitized) {
@@ -519,22 +526,25 @@ func (p *conversationMediaPlan) resolveSingleDiskName(ctx context.Context, reade
 		// fall back to it; treat candidate as missing so the explicit claimant
 		// keeps its file.
 		if p.exportNames[sanitized] > 0 {
-			return "", false, false, nil
+			return "", false, false, false, nil
 		}
-		exists, err = reader.statMedia(ctx, group, sanitized)
+		exists, nonReg, err = check(sanitized)
 		if err != nil {
-			return "", false, false, err
+			return "", false, false, false, err
+		}
+		if nonReg {
+			return "", false, false, true, nil
 		}
 		if exists {
 			// If multiple distinct raw export_names (such as img?1.jpg and
 			// img'1.jpg) sanitize to the same on-disk file, mark ambiguous.
 			if len(p.sanitizedNames[sanitized]) > 1 {
-				return "", false, true, nil
+				return "", false, true, false, nil
 			}
-			return sanitized, true, false, nil
+			return sanitized, true, false, false, nil
 		}
 	}
-	return "", false, false, nil
+	return "", false, false, false, nil
 }
 
 func (p *conversationMediaPlan) resolveDuplicateGroup(ctx context.Context, reader *exportReader, group, name string) (duplicateResolution, error) {
@@ -566,16 +576,20 @@ func (p *conversationMediaPlan) resolveDuplicateGroup(ctx context.Context, reade
 	}
 	sanitizedBase := sanitizeTakeoutExportName(name)
 	allDirFiles := map[string]bool{}
-	for f := range dirFiles {
-		allDirFiles[f] = true
+	for f, info := range dirFiles {
+		if info.regularCount > 0 {
+			allDirFiles[f] = true
+		}
 	}
 	if sanitizedBase != name && path.Dir(path.Clean(filepath.ToSlash(sanitizedBase))) != path.Dir(path.Clean(filepath.ToSlash(name))) {
 		sanFiles, err := p.dirFilesFor(ctx, reader, group, sanitizedBase)
 		if err != nil {
 			return duplicateResolution{}, err
 		}
-		for f := range sanFiles {
-			allDirFiles[f] = true
+		for f, info := range sanFiles {
+			if info.regularCount > 0 {
+				allDirFiles[f] = true
+			}
 		}
 	}
 
@@ -604,7 +618,7 @@ func (p *conversationMediaPlan) resolveDuplicateGroup(ctx context.Context, reade
 	foundCount := 0
 	anyAmbiguous := false
 	for k := range count {
-		disk, found, amb, err := p.resolveSingleDiskName(ctx, reader, group, numberedExportName(name, k))
+		disk, found, amb, unsup, err := p.resolveSingleDiskName(ctx, reader, group, numberedExportName(name, k))
 		if err != nil {
 			if ctx.Err() != nil {
 				return duplicateResolution{}, err
@@ -612,6 +626,9 @@ func (p *conversationMediaPlan) resolveDuplicateGroup(ctx context.Context, reade
 			if _, ok := errors.AsType[*os.PathError](err); !ok && !errors.Is(err, fs.ErrNotExist) {
 				return duplicateResolution{}, err
 			}
+			continue
+		}
+		if unsup {
 			continue
 		}
 		if amb {

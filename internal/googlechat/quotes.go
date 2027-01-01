@@ -1,6 +1,7 @@
 package googlechat
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
@@ -39,100 +40,11 @@ func hasQuotedContent(q *quotedMessage) bool {
 	return strings.TrimSpace(q.Text) != "" || len(q.Files) > 0
 }
 
-func buildQuoteIndexForImport(
-	ctx context.Context,
-	st *store.Store,
-	sourceID, conversationID int64,
-	records []jsontext.Value,
-	existing map[string]store.StoredMessage,
-) (*quoteIndex, error) {
-	needQuotes := false
-	for _, record := range records {
-		var m message
-		if json.Unmarshal(record, &m) == nil && hasQuotedContent(m.Quoted) {
-			needQuotes = true
-			break
-		}
-	}
-	if !needQuotes {
-		return &quoteIndex{}, nil
-	}
-	archivedRows, err := st.ListConversationArchivedMessagesRawContext(ctx, sourceID, conversationID, "google_chat_json")
-	if err != nil {
-		return nil, err
-	}
-	idx := &quoteIndex{byID: make(map[string]*quoteCandidate, len(archivedRows)+len(records))}
-	for _, row := range archivedRows {
-		if len(row.Raw) == 0 {
-			continue
-		}
-		var m message
-		if json.Unmarshal(row.Raw, &m) != nil || m.ID == "" {
-			continue
-		}
-		email, _ := NormalizeOwner(m.Creator.Email)
-		sent, _ := m.resolvedDate()
-		if row.SentAt.Valid {
-			sent = row.SentAt.Time.UTC()
-		}
-		c := &quoteCandidate{
-			sourceMessageID: m.ID,
-			dbID:            row.MessageID,
-			replyTo:         row.ReplyToMessageID,
-			email:           email,
-			name:            strings.TrimSpace(m.Creator.Name),
-			text:            m.Text,
-			files:           m.Files,
-			quoted:          m.Quoted,
-			sent:            sent,
-		}
-		idx.byID[m.ID] = c
-		idx.ordered = append(idx.ordered, c)
-	}
-	seenIncoming := map[string]bool{}
-	for order, record := range records {
-		var m message
-		if json.Unmarshal(record, &m) != nil || m.ID == "" {
-			continue
-		}
-		if seenIncoming[m.ID] {
-			continue
-		}
-		seenIncoming[m.ID] = true
-		// Exclude records belonging to a different conversation (skipped as unsupported).
-		if stMsg := existing[m.ID]; stMsg.ID != 0 && stMsg.ConversationID != conversationID {
-			continue
-		}
-		if existingCand, ok := idx.byID[m.ID]; ok {
-			if !existingCand.inExport {
-				existingCand.inExport = true
-				existingCand.order = order
-			}
-			continue
-		}
-		email, _ := NormalizeOwner(m.Creator.Email)
-		sent, _ := m.resolvedDate()
-		c := &quoteCandidate{
-			sourceMessageID: m.ID,
-			email:           email,
-			name:            strings.TrimSpace(m.Creator.Name),
-			text:            m.Text,
-			files:           m.Files,
-			quoted:          m.Quoted,
-			sent:            sent,
-			inExport:        true,
-			order:           order,
-		}
-		idx.byID[m.ID] = c
-		idx.ordered = append(idx.ordered, c)
-	}
-	return idx, nil
-}
-
 // reconcileConversationQuotes recomputes heuristic quote links and inline quote
 // fallbacks across every archived message in conversationID so reply linking
 // does not depend on import order and never retains newly ambiguous links or
-// links to skipped parents.
+// links to skipped parents. When no archived message in the conversation
+// carries quoted metadata, it skips decoding archived payloads altogether.
 func reconcileConversationQuotes(
 	ctx context.Context,
 	st *store.Store,
@@ -144,6 +56,16 @@ func reconcileConversationQuotes(
 		return err
 	}
 	if len(archivedRows) == 0 {
+		return nil
+	}
+	hasRawQuote := false
+	for _, row := range archivedRows {
+		if bytes.Contains(row.Raw, []byte(`"quoted_message_metadata"`)) {
+			hasRawQuote = true
+			break
+		}
+	}
+	if !hasRawQuote {
 		return nil
 	}
 	exportOrder := map[string]int{}
@@ -260,15 +182,6 @@ func reconcileConversationQuotes(
 		}
 	}
 	return nil
-}
-
-func (idx *quoteIndex) recordPersisted(sourceMessageID string, dbID int64) {
-	if idx == nil {
-		return
-	}
-	if c, ok := idx.byID[sourceMessageID]; ok {
-		c.dbID = dbID
-	}
 }
 
 // matchUnique returns the optional dbID of the single earlier message in the

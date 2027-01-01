@@ -224,10 +224,6 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	if err != nil {
 		return false, err
 	}
-	quotes, err := buildQuoteIndexForImport(ctx, st, sourceID, conversationID, envelope.Messages, existing)
-	if err != nil {
-		return false, err
-	}
 
 	summary.MessagesSupplied += len(envelope.Messages)
 	seen := map[string]jsontext.Value{}
@@ -351,33 +347,28 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			snapshot = &reactions
 		}
 		bodyText := m.Text
-		var replyTo sql.NullInt64
 		if hasQuotedContent(m.Quoted) {
-			targetDBID, matched := quotes.matchUnique(m.ID, m.Quoted)
-			if matched && targetDBID != 0 {
-				replyTo = sql.NullInt64{Int64: targetDBID, Valid: true}
-			} else if !matched {
-				bodyText = formatQuotedBody(m.Quoted, m.Text)
-			}
+			// Always persist quoted context inline first; reconcileConversationQuotes
+			// links unambiguous parents and strips the inline prefix atomically.
+			bodyText = formatQuotedBody(m.Quoted, m.Text)
 		}
 		snippet := textcut.PrefixRunes(strings.TrimSpace(bodyText), 200)
 		id, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
 			Reactions:    snapshot,
-			Message:      &store.Message{SourceID: sourceID, SourceMessageID: m.ID, MessageType: store.MessageTypeGoogleChat, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: sender != 0 && email == owner, ReplyToMessageID: replyTo, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(record))},
+			Message:      &store.Message{SourceID: sourceID, SourceMessageID: m.ID, MessageType: store.MessageTypeGoogleChat, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: sender != 0 && email == owner, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(record))},
 			Conversation: &store.ConversationPersistData{SourceConversationID: group, ConversationType: kind, Title: info.Name, Participants: refs, PreserveExistingParticipants: true, PreserveExistingType: kind != "group_chat"},
 			RawMIME:      record, RawFormat: "google_chat_json", BodyText: sql.NullString{String: bodyText, Valid: bodyText != ""}, Metadata: &sql.NullString{String: string(metadata), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, IndexStoredFTS: true,
 		})
 		if err != nil {
 			return false, fmt.Errorf("googlechat: persist message: %w", err)
 		}
-		quotes.recordPersisted(m.ID, id)
 		summary.addMediaOutcomes(mediaSummary)
 		for _, write := range writes {
 			if write.ContentHash != "" {
 				summary.AttachmentsStored++
 			}
 		}
-		existing[m.ID] = store.StoredMessage{ID: id, ConversationID: conversationID, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, ReplyToMessageID: replyTo, Raw: record}
+		existing[m.ID] = store.StoredMessage{ID: id, ConversationID: conversationID, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, Raw: record}
 		summary.MessagesAdded++
 		summary.ReactionsSupplied += len(reactions)
 	}
