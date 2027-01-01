@@ -2206,4 +2206,81 @@ func TestImportDYI_OwnerMigrationIdentityAndUppercaseMe(t *testing.T) {
 		assert.Equal(1, srcCount)
 		assert.Equal(1, countMessages(t, st, ""))
 	})
+
+	t.Run("separate chats for two colliding mixed-script contacts migrate cleanly without leftover members or doubled reactions", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chatWang := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "alex_wang_sep")
+		chatLi := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "alex_li_sep")
+		require.NoError(os.MkdirAll(chatWang, 0755))
+		require.NoError(os.MkdirAll(chatLi, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chatWang, "message_1.json"), []byte(`{"participants":[{"name":"Test User"},{"name":"Alex \u00e7\u008e\u008b"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Wang chat","type":"Generic","reactions":[{"reaction":"\u00e2\u009d\u00a4","actor":"Alex \u00e7\u008e\u008b"}]}
+		],"title":"Alex \u00e7\u008e\u008b"}`), 0600))
+		require.NoError(os.WriteFile(filepath.Join(chatLi, "message_1.json"), []byte(`{"participants":[{"name":"Test User"},{"name":"Alex \u00e6\u009d\u008e"}],"messages":[
+			{"sender_name":"Alex \u00e6\u009d\u008e","timestamp_ms":1600000060000,"content":"Li chat","type":"Generic","reactions":[{"reaction":"\u00e2\u009d\u00a4","actor":"Alex \u00e6\u009d\u008e"}]}
+		],"title":"Alex \u00e6\u009d\u008e"}`), 0600))
+
+		importFixture(t, st, root)
+
+		// Simulate pre-hash archive where both chats shared one global
+		// alex@facebook.messenger participant whose display_name is Alex 王.
+		legacyPID, err := st.EnsureParticipant("alex@facebook.messenger", "Alex 王", Domain)
+		require.NoError(err)
+		for _, name := range []string{"Alex 王", "Alex 李"} {
+			var pid int64
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM participants WHERE email_address = ?`), Address(name).Email).Scan(&pid))
+			for _, q := range []string{
+				`UPDATE messages SET sender_id = ? WHERE sender_id = ?`,
+				`UPDATE message_recipients SET participant_id = ?, email_address = 'alex@facebook.messenger' WHERE participant_id = ?`,
+				`UPDATE conversation_participants SET participant_id = ? WHERE participant_id = ?`,
+				`UPDATE reactions SET participant_id = ? WHERE participant_id = ?`,
+			} {
+				_, err := st.DB().ExecContext(t.Context(), st.Rebind(q), legacyPID, pid)
+				require.NoError(err)
+			}
+		}
+
+		// Re-importing must migrate BOTH chats to their hashed participants with
+		// 2 members per chat (4 total) and 1 reaction per chat (2 total).
+		importFixture(t, st, root)
+		var members, reactions, leftover int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversation_participants`).Scan(&members))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&reactions))
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`), legacyPID).Scan(&leftover))
+		assert.Equal(4, members)
+		assert.Equal(2, reactions)
+		assert.Zero(leftover)
+	})
+
+	t.Run("archived mixed-script owner stays outgoing in a chat with a plain ASCII namesake", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		// Step 1: Seed archived owner evidence for Alex 王 under legacy --me alex@facebook.messenger.
+		root1 := t.TempDir()
+		chatBob := filepath.Join(root1, "your_activity_across_facebook", "messages", "inbox", "bob_1")
+		require.NoError(os.MkdirAll(chatBob, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chatBob, "message_1.json"), []byte(`{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000000000,"content":"Owner to Bob","type":"Generic"}
+		],"title":"Bob"}`), 0600))
+		_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "alex@facebook.messenger", RootDir: root1, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+
+		// Step 2: Import a chat between owner Alex 王 and a friend named plain Alex.
+		root2 := t.TempDir()
+		chatPlain := filepath.Join(root2, "your_activity_across_facebook", "messages", "inbox", "plain_alex_1")
+		require.NoError(os.MkdirAll(chatPlain, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chatPlain, "message_1.json"), []byte(`{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Alex"}],"messages":[
+			{"sender_name":"Alex \u00e7\u008e\u008b","timestamp_ms":1600000060000,"content":"Owner to plain Alex","type":"Generic"},
+			{"sender_name":"Alex","timestamp_ms":1600000120000,"content":"Reply from plain Alex","type":"Generic"}
+		],"title":"Alex"}`), 0600))
+		_, err = ImportDYI(t.Context(), st, ImportOptions{Me: "alex@facebook.messenger", RootDir: root2, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+
+		var ownerFromMe bool
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Owner to plain Alex'`).Scan(&ownerFromMe))
+		assert.True(ownerFromMe, "archived mixed-script owner must remain outgoing in a chat with plain Alex")
+	})
 }

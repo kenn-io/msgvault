@@ -652,6 +652,10 @@ func resolveThreadMeNames(td ThreadDir, thread *Thread, meLocal string, archived
 			return
 		}
 		if StripDomain(legacyAddress(name).Email) == meLocal {
+			if archivedOwnerNames[name] {
+				exact[name] = true
+				return
+			}
 			legacyCandidates[name] = true
 		}
 	}
@@ -668,15 +672,6 @@ func resolveThreadMeNames(td ThreadDir, thread *Thread, meLocal string, archived
 		return exact
 	}
 	if len(archivedOwnerNames) > 0 {
-		matched := make(map[string]bool)
-		for name := range legacyCandidates {
-			if archivedOwnerNames[name] {
-				matched[name] = true
-			}
-		}
-		if len(matched) > 0 {
-			return matched
-		}
 		return nil
 	}
 	if !isRequestSection(td.Section) && len(legacyCandidates) == 1 {
@@ -689,7 +684,10 @@ func resolveThreadMeNames(td ThreadDir, thread *Thread, meLocal string, archived
 // participants (such as "Alex 王" stored under alex@facebook.messenger) in this
 // conversation to their hashed address only when both the incoming thread and
 // archived message evidence in the conversation unambiguously map that legacy
-// address to one person.
+// address to one person. When one legacy group conversation already mixes two
+// colliding people under the same legacy address, migration is intentionally
+// skipped so historical rows are not collapsed; re-importing such a group adds
+// new per-person reactions alongside the unmigrated legacy reaction rows.
 func migrateLegacyMixedScriptPeople(
 	ctx context.Context,
 	st *store.Store,
@@ -726,21 +724,17 @@ func migrateLegacyMixedScriptPeople(
 	if err != nil {
 		return fmt.Errorf("migrate mixed-script participants: %w", err)
 	}
-	archivedByEmail := make(map[string]string, len(people))
+	archivedEmails := make(map[string]bool, len(people))
 	for _, p := range people {
-		archivedByEmail[p.Email] = p.Name
+		archivedEmails[p.Email] = true
 	}
 	for oldEmail, names := range namesByLegacyEmail {
-		archivedName, exists := archivedByEmail[oldEmail]
-		if oldEmail == meEmail || len(names) != 1 || !exists {
+		if oldEmail == meEmail || len(names) != 1 || !archivedEmails[oldEmail] {
 			continue
 		}
 		name := names[0]
 		newAddr := threadAddress(td, name, meLocal)
 		if newAddr.Email == oldEmail {
-			continue
-		}
-		if archivedName != "" && threadAddress(td, archivedName, meLocal).Email != newAddr.Email {
 			continue
 		}
 		unambiguous, err := archivedConversationEmailMatchesTarget(ctx, st, convID, oldEmail, td, meLocal, newAddr.Email)
