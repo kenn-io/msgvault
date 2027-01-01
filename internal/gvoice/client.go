@@ -186,6 +186,7 @@ func (c *Client) Import(
 		return nil, fmt.Errorf("resolve owner: %w", err)
 	}
 
+	claimedIDs := make(map[string]bool, len(c.index))
 	for _, entry := range c.index {
 		if err := ctx.Err(); err != nil {
 			return summary, err
@@ -199,7 +200,7 @@ func (c *Client) Import(
 			n, err := c.importTextEntry(
 				ctx, s, sourceID, &entry, ownerID,
 				labelIDs, phoneCache, nameEvidenceCache, convCache, summary,
-				maxMessageID,
+				maxMessageID, claimedIDs,
 			)
 			if err != nil {
 				c.logger.Warn(
@@ -210,6 +211,7 @@ func (c *Client) Import(
 				summary.Skipped++
 				continue
 			}
+			claimedIDs[entry.ID] = true
 			imported += n
 
 		default:
@@ -268,6 +270,7 @@ func (c *Client) importTextEntry(
 	convCache map[string]int64,
 	summary *ImportSummary,
 	maxMessageID int64,
+	claimedIDs map[string]bool,
 ) (int, error) {
 	messages, groupParticipants, err := c.getCachedMessages(
 		entry.FilePath,
@@ -386,7 +389,7 @@ func (c *Client) importTextEntry(
 
 	hasAttachments := len(msg.Attachments) > 0
 
-	if err := c.archived.rekeyEarlierText(ctx, s, sourceID, entry.ID, msg, maxMessageID); err != nil {
+	if err := c.archived.rekeyEarlierText(ctx, s, sourceID, entry.ID, msg, maxMessageID, claimedIDs); err != nil {
 		return 0, err
 	}
 
@@ -401,7 +404,7 @@ func (c *Client) importTextEntry(
 		IsFromMe:                isFromMe,
 		HasAttachments:          hasAttachments,
 		SizeEstimate:            int64(len(msg.Body)),
-		PreserveAttachmentStats: true,
+		PreserveAttachmentStats: hasAttachments,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
@@ -557,6 +560,7 @@ func (pages archivedPages) rekeyEarlierText(
 	id string,
 	msg textMessage,
 	maxMessageID int64,
+	claimedIDs map[string]bool,
 ) error {
 	ids := []string{id}
 	sender := msg.SenderPhone
@@ -584,22 +588,20 @@ func (pages archivedPages) rekeyEarlierText(
 		return nil
 	}
 	for _, legacyID := range ids[1:] {
+		if claimedIDs[legacyID] {
+			continue
+		}
 		earlier, ok := stored[legacyID]
 		if !ok || earlier.ID > maxMessageID {
 			continue
 		}
-		if hasAttachments {
-			if !earlier.HasAttachments {
-				continue
+		if hasAttachments && len(earlier.Raw) != 0 {
+			matched, err := archivedRawMatchesMMS(earlier.Raw, msg)
+			if err != nil {
+				return fmt.Errorf("parse earlier MMS import: %w", err)
 			}
-			if len(earlier.Raw) != 0 {
-				matched, err := archivedRawMatchesMMS(earlier.Raw, msg)
-				if err != nil {
-					return fmt.Errorf("parse earlier MMS import: %w", err)
-				}
-				if !matched {
-					continue
-				}
+			if !matched {
+				continue
 			}
 		}
 		if isShortCode && len(earlier.Raw) != 0 {

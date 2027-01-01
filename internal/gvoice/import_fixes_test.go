@@ -280,6 +280,83 @@ func TestImportPlainTextAndMMSWithSameSenderTimeBodyDoNotCollapse(t *testing.T) 
 	require.NoError(err)
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&msgCount))
 	assert.Equal(2, msgCount)
+
+	// Upgrade check 1: when an older archive stored only the shared legacy ID
+	// (with has_attachments=true) for matching SMS + MMS, the first upgrade
+	// import must keep both rows instead of letting MMS steal the SMS row.
+	stUpgrade := testutil.NewTestStore(t)
+	attUp := t.TempDir()
+	srcUp, err := stUpgrade.GetOrCreateSource("google_voice", testOwnerGV)
+	require.NoError(err)
+	convUp, err := stUpgrade.EnsureConversationWithTypeContext(t.Context(), srcUp.ID, computeThreadID(fileTypeText, "+15550101111", nil), "direct_chat", "")
+	require.NoError(err)
+	ts := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	sharedLegacyID := legacyTextMessageID("+15550101111", textMessage{Timestamp: ts, Body: "See attached", idBody: "See attached"})
+	oldRowID, err := stUpgrade.UpsertMessageContext(t.Context(), &store.Message{
+		SourceID:        srcUp.ID,
+		SourceMessageID: sharedLegacyID,
+		ConversationID:  convUp,
+		MessageType:     "google_voice_text",
+		HasAttachments:  true,
+		SizeEstimate:    int64(len("See attached")),
+	})
+	require.NoError(err)
+	require.NoError(stUpgrade.UpsertMessageBodyContext(t.Context(), oldRowID, nullStr("See attached"), nullStr("")))
+	require.NoError(stUpgrade.UpsertMessageRawWithFormatContext(t.Context(), oldRowID, chatHTML, "gvoice_html"))
+
+	cUp, err := NewClient(voice, WithAttachmentsDir(attUp))
+	require.NoError(err)
+	_, err = cUp.Import(t.Context(), stUpgrade, srcUp.ID)
+	require.NoError(err)
+	var upCount int
+	require.NoError(stUpgrade.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&upCount))
+	assert.Equal(2, upCount, "upgrade import must separate matching SMS and MMS on the first run")
+
+	// Upgrade check 2: a vCard-only message archived by an older importer with
+	// has_attachments=false must rekey in place instead of duplicating.
+	vcardBytes := []byte("BEGIN:VCARD\nVERSION:3.0\nFN:Dana Kim\nTEL:+15550109999\nEND:VCARD\n")
+	vcardHTML := []byte(`<html><body><div class="hChatLog hfeed">
+		<div class="message"><abbr class="dt" title="2026-01-02T10:02:00Z">Jan 2</abbr>:
+		<cite class="sender vcard"><a class="tel" href="tel:+15550101111"><span class="fn">Alex</span></a></cite>:
+		<q>Contact card</q>
+		<div><a class="vcard" href="Alex - Text - 2026-01-02T10_02_00Z-1-1">Contact card</a></div></div>
+		</div></body></html>`)
+	vcardVoice := makeGVoiceExport(t, map[string][]byte{
+		"Alex - Text - 2026-01-02T10_02_00Z.html":    vcardHTML,
+		"Alex - Text - 2026-01-02T10_02_00Z-1-1.vcf": vcardBytes,
+	})
+	stVCard := testutil.NewTestStore(t)
+	attVCard := t.TempDir()
+	srcVC, err := stVCard.GetOrCreateSource("google_voice", testOwnerGV)
+	require.NoError(err)
+	convVC, err := stVCard.EnsureConversationWithTypeContext(t.Context(), srcVC.ID, computeThreadID(fileTypeText, "+15550101111", nil), "direct_chat", "")
+	require.NoError(err)
+	vcTS := time.Date(2026, 1, 2, 10, 2, 0, 0, time.UTC)
+	vcLegacyID := legacyTextMessageID("+15550101111", textMessage{Timestamp: vcTS, Body: "Contact card", idBody: "Contact card"})
+	vcOldID, err := stVCard.UpsertMessageContext(t.Context(), &store.Message{
+		SourceID:        srcVC.ID,
+		SourceMessageID: vcLegacyID,
+		ConversationID:  convVC,
+		MessageType:     "google_voice_text",
+		HasAttachments:  false,
+		SizeEstimate:    int64(len("Contact card")),
+	})
+	require.NoError(err)
+	require.NoError(stVCard.UpsertMessageBodyContext(t.Context(), vcOldID, nullStr("Contact card"), nullStr("")))
+	require.NoError(stVCard.UpsertMessageRawWithFormatContext(t.Context(), vcOldID, vcardHTML, "gvoice_html"))
+
+	cVC, err := NewClient(vcardVoice, WithAttachmentsDir(attVCard))
+	require.NoError(err)
+	_, err = cVC.Import(t.Context(), stVCard, srcVC.ID)
+	require.NoError(err)
+	var vcCount int
+	var vcID int64
+	var vcHasAtt bool
+	require.NoError(stVCard.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), MIN(id) FROM messages`).Scan(&vcCount, &vcID))
+	require.NoError(stVCard.DB().QueryRowContext(t.Context(), stVCard.Rebind(`SELECT has_attachments FROM messages WHERE id = ?`), vcID).Scan(&vcHasAtt))
+	assert.Equal(1, vcCount, "legacy vCard-only message must rekey in place instead of duplicating")
+	assert.Equal(vcOldID, vcID)
+	assert.True(vcHasAtt)
 }
 
 func TestImportHyphenatedContactNamePreservedInNameOnlyAndTruncatedFiles(t *testing.T) {
