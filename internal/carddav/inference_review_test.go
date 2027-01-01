@@ -78,6 +78,7 @@ func TestInferredDatesCategoriesAndMediaRequireReviewOnPublishAndSync(t *testing
 			name:      "birthday",
 			wantVCard: "BDAY;VALUE=date:--0520",
 			add: func(t *testing.T, st *store.Store, personID int64) {
+				t.Helper()
 				person, err := st.GetPersonContext(t.Context(), personID)
 				require.NoError(t, err)
 				_, err = st.ApplyPersonProfilePatchContext(t.Context(), personID, person.Revision, store.PersonProfilePatch{
@@ -94,6 +95,7 @@ func TestInferredDatesCategoriesAndMediaRequireReviewOnPublishAndSync(t *testing
 			name:      "category",
 			wantVCard: "CATEGORIES:Investors",
 			add: func(t *testing.T, st *store.Store, personID int64) {
+				t.Helper()
 				person, err := st.GetPersonContext(t.Context(), personID)
 				require.NoError(t, err)
 				_, err = st.ApplyPersonProfilePatchContext(t.Context(), personID, person.Revision, store.PersonProfilePatch{
@@ -109,6 +111,7 @@ func TestInferredDatesCategoriesAndMediaRequireReviewOnPublishAndSync(t *testing
 			name:      "photo_uri",
 			wantVCard: "PHOTO;TYPE=JPEG;VALUE=uri:https://photos.example.test/alex.jpg",
 			add: func(t *testing.T, st *store.Store, personID int64) {
+				t.Helper()
 				person, err := st.GetPersonContext(t.Context(), personID)
 				require.NoError(t, err)
 				_, err = st.ApplyPersonProfilePatchContext(t.Context(), personID, person.Revision, store.PersonProfilePatch{
