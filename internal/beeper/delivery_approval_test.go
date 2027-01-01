@@ -337,6 +337,80 @@ func TestBeeperDualPhoneAndEmailAttachesToSavedEmailWithoutDeliveryApproval(t *t
 	assert.Len(after.ParticipantIDs, 1, "ordinary Beeper contact with phone+email should attach to saved email when no delivery approval applies")
 }
 
+func TestBeeperRetiringUnrelatedPhoneKeepsApprovedSecondaryEmailLink(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	f := beepertest.New(t)
+	f.AddAccount(map[string]any{
+		"accountID": "signal",
+		"bridge":    map[string]any{"type": "signal"},
+		"status":    "connected",
+	})
+	f.AddChat(&beepertest.Chat{
+		ID: "!keep-link-dm:example.test", AccountID: "signal", Network: "Signal",
+		Type: "single", LastActivity: base,
+		Participants: []map[string]any{
+			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+			{
+				"id":          "@pat-keep:example.test",
+				"fullName":    "Pat Keep",
+				"phoneNumber": "+12025550142",
+				"email":       "pat-keep@example.test",
+			},
+		},
+		Msgs: []beepertest.Message{
+			{ID: "m-keep-1", ChatID: "!keep-link-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@pat-keep:example.test"},
+		},
+	})
+
+	imp, st, closeServer := newTestImporter(t, f)
+	t.Cleanup(closeServer)
+
+	pat, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{
+		Name:   "Pat Keep",
+		Emails: []store.PersonCreateContact{{Value: "pat-keep@example.test"}},
+		Phones: []store.PersonCreateContact{{Value: "+12025550199"}},
+	})
+	require.NoError(err)
+
+	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+	st.AttachSavedContacts(ctx)
+
+	linked, err := st.GetPersonContext(ctx, pat.ID)
+	require.NoError(err)
+	require.Len(linked.ParticipantIDs, 1, "Beeper contact should auto-link through saved secondary email before approval")
+
+	storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{PersonUID: pat.VCardUID}, store.DeliverySendAllowed)
+
+	// Retire the unrelated phone number; the existing secondary-email link and
+	// delivery approval must both remain intact.
+	points, err := st.ListPersonContactPointsContext(ctx, pat.ID, true)
+	require.NoError(err)
+	var phoneID int64
+	for _, pt := range points {
+		if pt.AddressKind == store.ContactAddressPhone {
+			phoneID = pt.Envelope.ID
+		}
+	}
+	require.NotZero(phoneID)
+	require.NoError(st.SupersedePersonContactPointContext(ctx, pat.ID, phoneID, nil))
+
+	after, err := st.GetPersonContext(ctx, pat.ID)
+	require.NoError(err)
+	assert.Len(after.ParticipantIDs, 1, "retiring an unrelated phone must not drop an approved secondary-email link")
+
+	called := false
+	_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!keep-link-dm:example.test", func(context.Context) error {
+		called = true
+		return nil
+	})
+	require.NoError(err)
+	assert.True(called, "retiring an unrelated phone must not revoke delivery approval for the surviving link")
+}
+
 func TestBeeperDualPhoneAndSpoofedSavedEmailBlockedUnderDeliveryApproval(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()

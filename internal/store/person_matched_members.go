@@ -78,7 +78,7 @@ func (s *Store) supportedMember(ctx context.Context, tx *loggedTx, person int64,
 	if err != nil || connected {
 		return connected, err
 	}
-	points, err := s.normalizedMemberContacts(ctx, tx, members)
+	points, err := s.normalizedMemberContacts(ctx, tx, members, savedObservationWhere())
 	if err != nil {
 		return false, err
 	}
