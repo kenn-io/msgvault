@@ -111,6 +111,7 @@ type instagramParsedMessage struct {
 type instagramParsedThread struct {
 	key, title, convType string
 	isRequestOnly        bool
+	headerRead           bool
 	participants         []Participant
 	messages             []instagramParsedMessage
 }
@@ -354,10 +355,11 @@ func normalizeInstagramThreadKey(threadPath, relDir string) string {
 
 // instagramInboxThreadKeys collects the normalized conversation keys present in
 // inbox so message_requests threads are marked accepted only when an inbox
-// thread carries the exact same conversation key (not merely the same folder
-// basename).
+// thread has at least one valid JSON shard and all valid shards agree on the
+// same conversation key without conflicting across directories.
 func instagramInboxThreadKeys(ctx context.Context, root *os.Root, inboxThreads []string) (map[string]bool, error) {
 	keys := make(map[string]bool, len(inboxThreads))
+	seenByKey := make(map[string]string, len(inboxThreads))
 	for _, relDir := range inboxThreads {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -384,6 +386,8 @@ func instagramInboxThreadKeys(ctx context.Context, root *os.Root, inboxThreads [
 			}
 		}
 		sort.Slice(files, func(i, j int) bool { return files[i].num < files[j].num })
+		threadKey := ""
+		conflict := false
 		for _, f := range files {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -401,9 +405,22 @@ func instagramInboxThreadKeys(ctx context.Context, root *os.Root, inboxThreads [
 			if json.Unmarshal(data, &decoded) != nil || decoded.Messages == nil {
 				continue
 			}
-			keys[normalizeInstagramThreadKey(decoded.ThreadPath, relDir)] = true
-			break
+			key := normalizeInstagramThreadKey(decoded.ThreadPath, relDir)
+			if threadKey != "" && threadKey != key {
+				conflict = true
+				break
+			}
+			threadKey = key
 		}
+		if conflict || threadKey == "" {
+			continue
+		}
+		if prev, ok := seenByKey[threadKey]; ok && prev != path.Base(relDir) {
+			delete(keys, threadKey)
+			continue
+		}
+		seenByKey[threadKey] = path.Base(relDir)
+		keys[threadKey] = true
 	}
 	return keys, nil
 }
@@ -512,6 +529,7 @@ func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, sum
 			parsed.messages = append(parsed.messages, instagramParsedMessage{Message: msg, raw: raw})
 		}
 	}
+	parsed.headerRead = headerRead
 	if parsed.key == "" {
 		parsed.key = normalizeInstagramThreadKey("", relDir)
 	}
@@ -601,6 +619,9 @@ func writeInstagramThread(
 	ctx context.Context, st *store.Store, root *os.Root, sourceID int64, account string,
 	thread *instagramParsedThread, opts InstagramImportOptions, existingIDs map[string]bool, summary *InstagramImportSummary,
 ) error {
+	if !thread.headerRead {
+		return nil
+	}
 	var existingConvID int64
 	var priorTitle string
 	var existingMeta sql.NullString

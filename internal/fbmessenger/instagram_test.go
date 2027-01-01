@@ -1109,4 +1109,47 @@ func TestImportInstagramRequestEdgeCases(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Original request'`).Scan(&afterReplay))
 		assert.Equal(promotedSender, afterReplay)
 	})
+
+	t.Run("corrupt inbox files or conflicting inbox shards do not promote unaccepted request", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		// Establish friend Ann Lee in inbox and stranger Ann Lee in message_requests.
+		root := t.TempDir()
+		pFriend := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "ann_friend", "message_1.json")
+		pReqCorrupt := filepath.Join(root, "your_instagram_activity", "messages", "message_requests", "ann_corrupt_1", "message_1.json")
+		pInboxCorrupt := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "ann_corrupt_1", "message_1.json")
+		pReqConflict := filepath.Join(root, "your_instagram_activity", "messages", "message_requests", "ann_conflict_2", "message_1.json")
+		pInboxConf1 := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "ann_conflict_2", "message_1.json")
+		pInboxConf2 := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "ann_conflict_2", "message_2.json")
+		for _, p := range []string{pFriend, pReqCorrupt, pInboxCorrupt, pReqConflict, pInboxConf1, pInboxConf2} {
+			require.NoError(os.MkdirAll(filepath.Dir(p), 0755))
+		}
+		require.NoError(os.WriteFile(pFriend, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730730000000,"content":"Friend msg","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"inbox/ann_friend"}`), 0600))
+		require.NoError(os.WriteFile(pReqCorrupt, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730730010000,"content":"Corrupt inbox stranger","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"message_requests/ann_corrupt_1"}`), 0600))
+		require.NoError(os.WriteFile(pInboxCorrupt, []byte(`{not valid json`), 0600))
+		require.NoError(os.WriteFile(pReqConflict, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730730020000,"content":"Conflicting inbox stranger","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"message_requests/ann_conflict_2"}`), 0600))
+		require.NoError(os.WriteFile(pInboxConf1, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730730030000,"content":"Shard 1","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"inbox/ann_conflict_2"}`), 0600))
+		require.NoError(os.WriteFile(pInboxConf2, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+			{"sender_name":"Ann Lee","timestamp_ms":1730730040000,"content":"Shard 2","type":"Generic"}
+		],"title":"Ann Lee","thread_path":"inbox/other_thread"}`), 0600))
+
+		_, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: root, Account: "orbit.example", SelfName: "Nova Example"})
+		require.NoError(err)
+
+		var friendSender, corruptStranger, conflictStranger int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Friend msg'`).Scan(&friendSender))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Corrupt inbox stranger'`).Scan(&corruptStranger))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Conflicting inbox stranger'`).Scan(&conflictStranger))
+		assert.NotEqual(friendSender, corruptStranger, "corrupt inbox file must not promote stranger into friend")
+		assert.NotEqual(friendSender, conflictStranger, "conflicting inbox shards must not promote stranger into friend")
+	})
 }
