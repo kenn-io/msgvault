@@ -1100,7 +1100,7 @@ func (s *Store) backfillCardDAVApprovedVCardVersionsTx(ctx context.Context, tx *
 	return nil
 }
 
-// provenLegacyCardDAVApprovalVersionTx returns vCard 3.0 only when a pre-92
+// provenLegacyCardDAVApprovalVersionTx returns vCard 3.0 only when a pre-91
 // approval's effective publication target is vCard 3.0 (which omits v4-only
 // inferred properties). Approvals whose effective target is vCard 4.0—even
 // with an existing v4 resource—and ambiguous mappings stay NULL so they

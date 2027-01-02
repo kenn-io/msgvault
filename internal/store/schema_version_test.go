@@ -169,6 +169,121 @@ func TestSchemaVersionIndexUpgrade(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
+func TestCardDAVInferenceV4ArchiveUpgrade(t *testing.T) {
+	ctx := t.Context()
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	st := f.Store
+
+	allowed := true
+	account, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
+		BaseURL: "https://contacts.example.test/dav", Username: "upgrade-user",
+		PrincipalURL: "https://contacts.example.test/principal/",
+		HomeURL:      "https://contacts.example.test/books/",
+		Books: []store.CardDAVDiscoveredBook{
+			{
+				CanonicalURL: "https://contacts.example.test/books/v3/",
+				DisplayName:  "V3 Book", CanCreate: &allowed,
+				SupportedVCardVersions: []string{"3.0"},
+			},
+			{
+				CanonicalURL: "https://contacts.example.test/books/v4/",
+				DisplayName:  "V4 Book", CanCreate: &allowed,
+				SupportedVCardVersions: []string{"4.0"},
+			},
+		},
+	})
+	require.NoError(err)
+	require.Len(books, 2)
+	v3Book, v4Book := books[0], books[1]
+
+	makePerson := func(email, name string) int64 {
+		t.Helper()
+		pid, pErr := st.EnsureParticipantContext(ctx, email, name, "example.test")
+		require.NoError(pErr)
+		person, _, pErr := st.CreatePersonFromParticipantContext(ctx, pid)
+		require.NoError(pErr)
+		_, pErr = st.SetPersonTrackingContext(ctx, person.ID, true)
+		require.NoError(pErr)
+		return person.ID
+	}
+
+	// Person 1: pre-91 approved extraction note in a vCard 3.0-only book.
+	legacyV3 := makePerson("legacy-v3@example.test", "Legacy V3")
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: legacyV3, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Approved note")},
+		Source: store.ProvenanceExtraction,
+	})
+	require.NoError(err)
+
+	// Person 2: pre-91 approved extraction note in a vCard 4.0-only book (unproven).
+	legacyV4 := makePerson("legacy-v4@example.test", "Legacy V4")
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: legacyV4, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Approved note")},
+		Source: store.ProvenanceExtraction,
+	})
+	require.NoError(err)
+
+	// Person 3: inferred birthday added before v4 started tracking dates.
+	inferredBday := makePerson("inferred-bday@example.test", "Inferred Bday")
+	_, err = st.AddPersonDateContext(ctx, inferredBday, store.PersonDateInput{
+		DateKind: store.PersonDateBirthday,
+		Date:     store.PartialDate{Month: new(5), Day: new(12)},
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
+	})
+	require.NoError(err)
+
+	// Simulate an existing schema-90 archive: drop the new column, remove the
+	// v4 migration ledger entry, reset schema_version to 90, and leave legacy
+	// unversioned approvals and a pre-v4 unbumped birthday row.
+	_, err = st.DB().ExecContext(ctx, `ALTER TABLE person_carddav_inference_state DROP COLUMN approved_vcard_version`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE person_carddav_inference_state
+		SET approved_revision = inference_revision, approved_connection_generation = ?,
+		    approved_address_book_id = ?
+		WHERE person_id = ?`), account.ConnectionGeneration, v3Book.ID, legacyV3)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE person_carddav_inference_state
+		SET approved_revision = inference_revision, approved_connection_generation = ?,
+		    approved_address_book_id = ?
+		WHERE person_id = ?`), account.ConnectionGeneration, v4Book.ID, legacyV4)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM person_carddav_inference_state WHERE person_id = ?`), inferredBday)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = 'carddav_inference_export_state_v4'`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = '90' WHERE key = 'schema_version'`)
+	require.NoError(err)
+
+	// Run the real existing-archive upgrade path and verify idempotency.
+	require.NoError(st.InitSchemaUnlessCurrentContext(ctx))
+	require.NoError(st.ValidateSchemaContext(ctx))
+	version, err := st.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+
+	v3Src, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, legacyV3)
+	require.NoError(err)
+	assert.Equal("3.0", string(v3Src.Inference.ApprovedVCardVersion))
+	assert.False(v3Src.Inference.ReviewRequired(account.ConnectionGeneration, v3Book.ID, "3.0"))
+
+	v4Src, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, legacyV4)
+	require.NoError(err)
+	assert.Empty(v4Src.Inference.ApprovedVCardVersion)
+	assert.True(v4Src.Inference.ReviewRequired(account.ConnectionGeneration, v4Book.ID, "4.0"))
+
+	bdaySrc, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, inferredBday)
+	require.NoError(err)
+	assert.Positive(bdaySrc.Inference.InferenceRevision)
+	assert.True(bdaySrc.Inference.ReviewRequired(account.ConnectionGeneration, v3Book.ID, "3.0"))
+
+	require.NoError(st.InitSchemaUnlessCurrentContext(ctx))
+	require.NoError(st.ValidateSchemaContext(ctx))
+}
+
 func TestSchemaVersionSyncRunIndexUpgrade(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
@@ -548,7 +663,7 @@ var (
 		88: "472c63760df55c0cf8999c4642ae8f4f0160a28ab96eb3f0c83cca404c5ac295",
 		89: "91e5447b8834648eba5f7033d34f771c83e9c2c9aac95095414f18037485fb8b",
 		90: "b98fbcbcf02ec039ac99cb2090a330de40d13cd3b5533b0106c6cd0d6f99dcdf",
-		92: "320c7e122cce06e60ecc4e10c917017c67a9dd14b8b931a1c6246cfac248300f",
+		91: "320c7e122cce06e60ecc4e10c917017c67a9dd14b8b931a1c6246cfac248300f",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -636,7 +751,7 @@ var (
 		88: "2501592b5fc2a1b5255334289181fe484dd88a480f3d89b12e4c581a26ee05d1",
 		89: "6b9f6d9b97e05d13e96e90cfeff574cf00b55400b40fa75b2fe521d1eed24256",
 		90: "ac25ef5c468ffd899994184b67403319370bdbe9f816924c92264b04f3291eb8",
-		92: "76f4505bda599cfc650df03508e7fb23b6e8713df1170025a840246a3ac0a11a",
+		91: "76f4505bda599cfc650df03508e7fb23b6e8713df1170025a840246a3ac0a11a",
 	}
 )
 
