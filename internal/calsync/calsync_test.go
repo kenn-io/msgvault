@@ -1328,3 +1328,68 @@ func TestFullDescriptionJoinsWordBreaks(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, total)
 }
+
+func TestIncremental_410FullResyncMarksUnreturnedEventsDeleted(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "First"), timedEvent("e2", "Second")}}
+	m.FullSyncToken["primary"] = "T1"
+
+	s, st := newSyncer(t, m, Options{})
+	assert := assert.New(t)
+	require := require.New(t)
+	_, err := s.Full(t.Context())
+	require.NoError(err)
+	src := primarySource(t, st)
+
+	m.GoneTokens["T1"] = true
+	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "First")}}
+	m.FullSyncToken["primary"] = "T2"
+	_, err = s.Incremental(t.Context())
+	require.NoError(err)
+
+	kept, _ := getMsg(t, st, src.ID, "e1")
+	gone, _ := getMsg(t, st, src.ID, "e2")
+	assert.False(kept.deletedFromSource.Valid, "returned event stays confirmed")
+	assert.True(gone.deletedFromSource.Valid, "event missing from the complete listing is marked deleted")
+	assert.Equal(2, countMessages(t, st, src.ID), "the archive keeps the deleted event")
+}
+
+func TestFull_EventReturningAfterDeletionIsCurrentAgain(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "First"), timedEvent("e2", "Second")}}
+	m.FullSyncToken["primary"] = "T1"
+
+	s, st := newSyncer(t, m, Options{})
+	require := require.New(t)
+	_, err := s.Full(t.Context())
+	require.NoError(err)
+	src := primarySource(t, st)
+
+	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "First")}}
+	m.FullSyncToken["primary"] = "T2"
+	_, err = s.Full(t.Context())
+	require.NoError(err)
+	gone, _ := getMsg(t, st, src.ID, "e2")
+	require.True(gone.deletedFromSource.Valid, "event missing from the complete listing is marked deleted")
+
+	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "First"), timedEvent("e2", "Second")}}
+	m.FullSyncToken["primary"] = "T3"
+	_, err = s.Full(t.Context())
+	require.NoError(err)
+	back, _ := getMsg(t, st, src.ID, "e2")
+	assert.False(t, back.deletedFromSource.Valid, "event returned by a later sync is no longer marked deleted")
+
+	// The same holds for an event msgvault writes through before the next sync.
+	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "First")}}
+	m.FullSyncToken["primary"] = "T4"
+	_, err = s.Full(t.Context())
+	require.NoError(err)
+	gone, _ = getMsg(t, st, src.ID, "e2")
+	require.True(gone.deletedFromSource.Valid)
+	_, err = s.PersistEvent(t.Context(), gcal.Calendar{ID: "primary", AccessRole: "owner"}, timedEvent("e2", "Second, restored"))
+	require.NoError(err)
+	restored, _ := getMsg(t, st, src.ID, "e2")
+	assert.False(t, restored.deletedFromSource.Valid, "event written through after a deletion mark is current again")
+}
