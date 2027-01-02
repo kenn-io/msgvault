@@ -578,15 +578,20 @@ func contentHashConflictsWithMessageIDGroup(
 	group DuplicateGroup, messageIDSurvivors map[int64]bool,
 ) bool {
 	midSurvivors := 0
+	midSurvivorIsDraft := false
 	hasSentOrphan := false
+	hasNonDraftOrphan := false
 	for _, message := range group.Messages {
 		if messageIDSurvivors[message.ID] {
 			midSurvivors++
+			midSurvivorIsDraft = midSurvivorIsDraft || message.IsDraft
 			continue
 		}
 		hasSentOrphan = hasSentOrphan || message.IsSentCopy()
+		hasNonDraftOrphan = hasNonDraftOrphan || !message.IsDraft
 	}
-	return midSurvivors > 1 || midSurvivors == 1 && hasSentOrphan
+	return midSurvivors > 1 ||
+		midSurvivors == 1 && (hasSentOrphan || (midSurvivorIsDraft && hasNonDraftOrphan))
 }
 
 func preserveMessageIDSurvivor(group *DuplicateGroup, messageIDSurvivors map[int64]bool) {
@@ -1652,7 +1657,7 @@ func (e *Engine) FormatReport(r *Report) string {
 	if sentGroups := countSentGroups(r.Groups); sentGroups > 0 {
 		fmt.Fprintf(&sb,
 			"\nSent-copy groups detected: %d "+
-				"(survivor forced to a sent copy)\n",
+				"(sent copies preferred over received copies when eligible)\n",
 			sentGroups)
 	}
 	formatSampleGroups(&sb, r.SampleGroups)
@@ -1857,7 +1862,7 @@ func (e *Engine) formatSurvivorMethodology(sb *strings.Builder) {
 	for i, sourceType := range e.config.SourcePreference {
 		fmt.Fprintf(sb, "  %d. %s\n", i+1, sourceType)
 	}
-	sb.WriteString("  Non-draft copies always beat drafts; sent copies beat received copies.\n")
+	sb.WriteString("  Non-draft copies always beat drafts. Among non-drafts, copies still present in the source beat archive-only copies from merged sources, and sent copies beat received copies.\n")
 	sb.WriteString("  Tiebreakers: has raw MIME > for Message-ID groups whose preferred-source copies parse and match " +
 		"outside placeholders, fewer X-Apple-Content-Length placeholders > when all eligible copies have matching normalized MIME, " +
 		"more attachments > attachment signal > for Message-ID groups with any remaining copy in a conversation with several messages, " +

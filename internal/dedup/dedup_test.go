@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -2100,19 +2101,36 @@ func TestEngine_ContentHashIgnoresGoogleVoiceHTML(t *testing.T) {
 
 func TestEngine_MaildirDraftNeverBeatsSentAndReportMarksDraft(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		draftFile string
+		name        string
+		draftFolder string
+		draftFile   string
+		sentFile    string
+		skipWindows bool
 	}{
-		{name: "with Maildir D flag", draftFile: "1700000001.M1:2,DS"},
-		{name: "without Maildir D flag", draftFile: "1700000001.M1:2,S"},
+		{
+			name:        "in Drafts folder",
+			draftFolder: ".Drafts",
+			draftFile:   "1700000001.M1",
+			sentFile:    "1700000002.M2",
+		},
+		{
+			name:        "with Maildir D flag in neutral folder",
+			draftFolder: ".Archive",
+			draftFile:   "1700000001.M1:2,DS",
+			sentFile:    "1700000002.M2:2,S",
+			skipWindows: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.skipWindows && runtime.GOOS == "windows" {
+				t.Skip("Maildir flag filenames with ':' select NTFS alternate data streams on Windows")
+			}
 			require := require.New(t)
 			assert := assert.New(t)
 			f := storetest.New(t)
 
 			root := t.TempDir()
-			for _, box := range []string{".Drafts", ".Sent"} {
+			for _, box := range []string{tc.draftFolder, ".Sent"} {
 				for _, sub := range []string{"cur", "new", "tmp"} {
 					require.NoError(os.MkdirAll(filepath.Join(root, box, sub), 0o755))
 				}
@@ -2125,8 +2143,8 @@ func TestEngine_MaildirDraftNeverBeatsSentAndReportMarksDraft(t *testing.T) {
 				"Message-ID: <offer-1@example.test>\r\n\r\n"
 			draftBody := "Offer for Ann.\r\n"
 			sentBody := "Offer for Ann. The price is 500 euros.\r\n"
-			require.NoError(os.WriteFile(filepath.Join(root, ".Drafts", "cur", tc.draftFile), []byte(headers+draftBody), 0o644))
-			require.NoError(os.WriteFile(filepath.Join(root, ".Sent", "cur", "1700000002.M2:2,S"), []byte(headers+sentBody), 0o644))
+			require.NoError(os.WriteFile(filepath.Join(root, tc.draftFolder, "cur", tc.draftFile), []byte(headers+draftBody), 0o644))
+			require.NoError(os.WriteFile(filepath.Join(root, ".Sent", "cur", tc.sentFile), []byte(headers+sentBody), 0o644))
 
 			summary, err := importer.ImportMaildir(t.Context(), f.Store, root, importer.MaildirImportOptions{
 				Identifier: "me@example.test",
@@ -2268,5 +2286,232 @@ func TestEngine_DraftNeverWinsOverNonDraftAcrossSignalsAndPasses(t *testing.T) {
 		require.NoError(err)
 		require.Len(report.Groups, 1)
 		assert.Equal(sentSurvivorID, report.Groups[0].Messages[report.Groups[0].Survivor].ID)
+	})
+
+	t.Run("sender-recognized sent survivor does not inherit draft labels across reruns", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		const mid = "sender-only-sent@example.test"
+		pMe, err := f.Store.EnsureParticipant("me@example.test", "Me", "example.test")
+		require.NoError(err)
+
+		// Sent copy recognized only by From: address (no Sent label, is_from_me = false).
+		sentID := addMessage(t, f.Store, f.Source, "sent-by-sender", mid, false)
+		require.NoError(f.Store.ReplaceMessageRecipients(sentID, "from", []int64{pMe}, []string{"Me"}))
+
+		draft1ID := addMessage(t, f.Store, f.Source, "draft-1", mid, false)
+		require.NoError(f.Store.ReplaceMessageRecipients(draft1ID, "from", []int64{pMe}, []string{"Me"}))
+		linkLabel(t, f.Store, f.Source.ID, draft1ID, "Drafts", "Drafts", "user")
+		linkLabel(t, f.Store, f.Source.ID, draft1ID, "Work", "Work", "user")
+
+		engine := dedup.NewEngine(f.Store, dedup.Config{
+			AccountSourceIDs: []int64{f.Source.ID},
+			IdentityAddressesBySource: map[int64]map[string]struct{}{
+				f.Source.ID: {"me@example.test": {}},
+			},
+		}, nil)
+		report1, err := engine.Scan(t.Context())
+		require.NoError(err)
+		require.Len(report1.Groups, 1)
+		require.Equal(sentID, report1.Groups[0].Messages[report1.Groups[0].Survivor].ID)
+
+		_, err = engine.Execute(t.Context(), report1, "merge-1")
+		require.NoError(err)
+
+		// Unrelated user label transferred; Drafts label did not poison survivor.
+		rows, err := f.Store.DB().QueryContext(t.Context(), f.Store.Rebind(`
+			SELECT l.name FROM message_labels ml
+			JOIN labels l ON l.id = ml.label_id
+			WHERE ml.message_id = ? ORDER BY l.name`), sentID)
+		require.NoError(err)
+		defer func() { _ = rows.Close() }()
+		var survivorLabels []string
+		for rows.Next() {
+			var name string
+			require.NoError(rows.Scan(&name))
+			survivorLabels = append(survivorLabels, name)
+		}
+		require.NoError(rows.Err())
+		assert.Equal([]string{"Work"}, survivorLabels)
+
+		// Import another draft with more labels and scan again; sent survivor must still win.
+		draft2ID := addMessage(t, f.Store, f.Source, "draft-2", mid, false)
+		require.NoError(f.Store.ReplaceMessageRecipients(draft2ID, "from", []int64{pMe}, []string{"Me"}))
+		linkLabel(t, f.Store, f.Source.ID, draft2ID, "Drafts", "Drafts", "user")
+		linkLabel(t, f.Store, f.Source.ID, draft2ID, "FollowUp", "FollowUp", "user")
+		linkLabel(t, f.Store, f.Source.ID, draft2ID, "Urgent", "Urgent", "user")
+
+		report2, err := engine.Scan(t.Context())
+		require.NoError(err)
+		require.Len(report2.Groups, 1)
+		survivor := report2.Groups[0].Messages[report2.Groups[0].Survivor]
+		assert.Equal(sentID, survivor.ID)
+		assert.False(survivor.IsDraft)
+		assert.True(survivor.IsSentCopy())
+	})
+
+	t.Run("moved IMAP draft with saved drafts origin loses to sent copy", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		const mid = "moved-imap-draft@example.test"
+		pMe, err := f.Store.EnsureParticipant("me@example.test", "Me", "example.test")
+		require.NoError(err)
+
+		// Draft moved out of Drafts: no Drafts label, no \Draft flag, not deleted,
+		// but metadata retains imap_content_origin = "drafts". Give it lower ID and
+		// more labels so it would win if drafts origin were ignored.
+		movedDraftID := addMessage(t, f.Store, f.Source, "moved-draft", mid, false)
+		require.NoError(f.Store.ReplaceMessageRecipients(movedDraftID, "from", []int64{pMe}, []string{"Me"}))
+		require.NoError(f.Store.SetMessageMetadata(movedDraftID, sql.NullString{
+			String: `{"imap_content_origin":"drafts"}`, Valid: true,
+		}))
+		linkLabel(t, f.Store, f.Source.ID, movedDraftID, "Archive", "Archive", "user")
+		linkLabel(t, f.Store, f.Source.ID, movedDraftID, "Extra1", "Extra1", "user")
+		linkLabel(t, f.Store, f.Source.ID, movedDraftID, "Extra2", "Extra2", "user")
+
+		sentID := addMessage(t, f.Store, f.Source, "sent-copy", mid, false)
+		require.NoError(f.Store.ReplaceMessageRecipients(sentID, "from", []int64{pMe}, []string{"Me"}))
+		linkLabel(t, f.Store, f.Source.ID, sentID, "Sent", "Sent", "user")
+
+		engine := dedup.NewEngine(f.Store, dedup.Config{
+			AccountSourceIDs: []int64{f.Source.ID},
+			IdentityAddressesBySource: map[int64]map[string]struct{}{
+				f.Source.ID: {"me@example.test": {}},
+			},
+		}, nil)
+		report, err := engine.Scan(t.Context())
+		require.NoError(err)
+		require.Len(report.Groups, 1)
+		assert.Equal(sentID, report.Groups[0].Messages[report.Groups[0].Survivor].ID)
+		for _, m := range report.Groups[0].Messages {
+			if m.ID == movedDraftID {
+				assert.True(m.IsDraft)
+				assert.False(m.IsSentCopy())
+			}
+		}
+	})
+
+	t.Run("archived IMAP sent origin beats richer received copy in both passes", func(t *testing.T) {
+		for _, contentHash := range []bool{false, true} {
+			t.Run(fmt.Sprintf("content_hash_%t", contentHash), func(t *testing.T) {
+				require := require.New(t)
+				assert := assert.New(t)
+				f := storetest.New(t)
+
+				raw := []byte("From: alias@example.test\r\nTo: peer@example.test\r\nSubject: Archived Sent\r\n\r\nBody\r\n")
+				mid := "archived-imap-sent@example.test"
+				if contentHash {
+					mid = ""
+				} else {
+					raw = []byte("Message-ID: <" + mid + ">\r\n" + string(raw))
+				}
+
+				// Received copy has lower ID and more labels, so it wins unless
+				// saved Sent-folder history marks the archived copy as sent.
+				receivedID := addMessage(t, f.Store, f.Source, "received-rich", mid, false)
+				linkLabel(t, f.Store, f.Source.ID, receivedID, "INBOX", "INBOX", "user")
+				linkLabel(t, f.Store, f.Source.ID, receivedID, "Starred", "Starred", "user")
+				linkLabel(t, f.Store, f.Source.ID, receivedID, "Work", "Work", "user")
+				require.NoError(f.Store.UpsertMessageRaw(receivedID, raw))
+
+				archivedSentID := addMessage(t, f.Store, f.Source, "archived-sent", mid, false)
+				require.NoError(f.Store.SetMessageMetadata(archivedSentID, sql.NullString{
+					String: `{"imap_content_origin":"sent"}`, Valid: true,
+				}))
+				linkLabel(t, f.Store, f.Source.ID, archivedSentID, "Archive", "Archive", "user")
+				require.NoError(f.Store.UpsertMessageRaw(archivedSentID, raw))
+
+				engine := dedup.NewEngine(f.Store, dedup.Config{
+					AccountSourceIDs:    []int64{f.Source.ID},
+					ContentHashFallback: contentHash,
+				}, nil)
+				report, err := engine.Scan(t.Context())
+				require.NoError(err)
+				require.Len(report.Groups, 1)
+				survivor := report.Groups[0].Messages[report.Groups[0].Survivor]
+				assert.Equal(archivedSentID, survivor.ID)
+				assert.True(survivor.IsSentCopy())
+				assert.Contains(engine.FormatReport(report), "[sent]")
+			})
+		}
+	})
+
+	t.Run("nested sent folder with inherited draft label beats received copy", func(t *testing.T) {
+		for _, folder := range []string{"Archive/Sent Items", "[Gmail]/Sent Mail", "INBOX/Sent Messages"} {
+			t.Run(folder, func(t *testing.T) {
+				require := require.New(t)
+				assert := assert.New(t)
+				f := storetest.New(t)
+
+				const mid = "nested-sent@example.test"
+				receivedID := addMessage(t, f.Store, f.Source, "received", mid, false)
+				linkLabel(t, f.Store, f.Source.ID, receivedID, "INBOX", "INBOX", "user")
+				linkLabel(t, f.Store, f.Source.ID, receivedID, "Extra1", "Extra1", "user")
+				linkLabel(t, f.Store, f.Source.ID, receivedID, "Extra2", "Extra2", "user")
+
+				sentID := addMessage(t, f.Store, f.Source, "nested-sent", mid, false)
+				linkLabel(t, f.Store, f.Source.ID, sentID, folder, folder, "user")
+				linkLabel(t, f.Store, f.Source.ID, sentID, "Drafts", "Drafts", "user")
+
+				engine := dedup.NewEngine(f.Store, dedup.Config{
+					AccountSourceIDs: []int64{f.Source.ID},
+				}, nil)
+				report, err := engine.Scan(t.Context())
+				require.NoError(err)
+				require.Len(report.Groups, 1)
+				survivor := report.Groups[0].Messages[report.Groups[0].Survivor]
+				assert.Equal(sentID, survivor.ID)
+				assert.False(survivor.IsDraft)
+				assert.True(survivor.IsSentCopy())
+			})
+		}
+	})
+
+	t.Run("content-hash pass does not let all-draft message-id survivor displace received orphan", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		const mid = "draft-group-mid@example.test"
+		raw := []byte("Message-ID: <" + mid + ">\r\nFrom: alice@example.test\r\nTo: bob@example.test\r\nSubject: Shared MIME\r\n\r\nBody\r\n")
+
+		draft1ID := addMessage(t, f.Store, f.Source, "draft-1", mid, false)
+		linkLabel(t, f.Store, f.Source.ID, draft1ID, "Drafts", "Drafts", "user")
+		require.NoError(f.Store.UpsertMessageRaw(draft1ID, raw))
+
+		draft2ID := addMessage(t, f.Store, f.Source, "draft-2", mid, false)
+		linkLabel(t, f.Store, f.Source.ID, draft2ID, "Drafts", "Drafts", "user")
+		require.NoError(f.Store.UpsertMessageRaw(draft2ID, raw))
+
+		receivedOrphanID := addMessage(t, f.Store, f.Source, "received-orphan", "", false)
+		linkLabel(t, f.Store, f.Source.ID, receivedOrphanID, "INBOX", "INBOX", "user")
+		require.NoError(f.Store.UpsertMessageRaw(receivedOrphanID, raw))
+
+		engine := dedup.NewEngine(f.Store, dedup.Config{
+			AccountSourceIDs:    []int64{f.Source.ID},
+			ContentHashFallback: true,
+		}, nil)
+		report, err := engine.Scan(t.Context())
+		require.NoError(err)
+		require.Len(report.Groups, 1, "conflicting content-hash group must be skipped")
+		assert.Equal("message-id", report.Groups[0].KeyType)
+		for _, m := range report.Groups[0].Messages {
+			assert.NotEqual(receivedOrphanID, m.ID)
+		}
+
+		// After backfill populates the missing Message-ID, rescanning joins all
+		// three into one group with the received copy as survivor.
+		_, err = engine.Execute(t.Context(), report, "draft-orphan-conflict")
+		require.ErrorIs(err, dedup.ErrPlanChangedAfterRFC822Backfill)
+		assertSoftDeleted(t, f.Store, receivedOrphanID, false)
+
+		rescan, err := engine.Scan(t.Context())
+		require.NoError(err)
+		require.Len(rescan.Groups, 1)
+		assert.Equal(receivedOrphanID, rescan.Groups[0].Messages[rescan.Groups[0].Survivor].ID)
 	})
 }

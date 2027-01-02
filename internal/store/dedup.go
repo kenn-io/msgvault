@@ -350,27 +350,62 @@ const dedupSentLabelConditionSQL = `(
 	OR l.system_role = '` + LabelSystemRoleSent + `'
 	OR UPPER(l.name) IN ('SENT', 'SENT ITEMS', 'SENT MESSAGES', 'SENT MAIL')
 	OR UPPER(l.name) LIKE '%/SENT'
+	OR UPPER(l.name) LIKE '%/SENT ITEMS'
+	OR UPPER(l.name) LIKE '%/SENT MESSAGES'
+	OR UPPER(l.name) LIKE '%/SENT MAIL'
 )`
 
+// dedupDraftLabelConditionSQL matches labels that identify a draft copy across
+// Gmail, IMAP/MS Mail (system_role = 'drafts'), and file imports (Maildir,
+// mbox, PST, EMLX).
+func dedupDraftLabelConditionSQL(alias string) string {
+	return `(` + alias + `.system_role = '` + LabelSystemRoleDrafts + `'
+		OR UPPER(` + alias + `.source_label_id) IN ('DRAFT', 'DRAFTS')
+		OR UPPER(` + alias + `.name) IN ('DRAFT', 'DRAFTS')
+		OR UPPER(` + alias + `.name) LIKE '%/DRAFT'
+		OR UPPER(` + alias + `.name) LIKE '%/DRAFTS')`
+}
+
+// copyMergedNonDraftLabelsSQL copies labels from a hidden duplicate onto a
+// non-draft survivor without transferring draft labels, so merging a hidden
+// draft cannot reclassify a non-draft survivor (such as a sent copy recognized
+// only by its sender address) as a draft. Unrelated labels still transfer and
+// the hidden draft retains its draft labels as history.
+var copyMergedNonDraftLabelsSQL = copyMergedLabelsBodySQL + `
+ AND NOT EXISTS (
+ SELECT 1 FROM labels l_draft
+ WHERE l_draft.id = ml.label_id AND ` + dedupDraftLabelConditionSQL("l_draft") + `)
+ ON CONFLICT (message_id, label_id) DO NOTHING`
+
+// dedupHasSentSQL reports whether message alias m has Sent evidence (a Sent
+// label/role or saved IMAP Sent-folder origin) and is not explicitly unsent.
+func dedupHasSentSQL(dialect Dialect, m string) string {
+	return `CASE WHEN COALESCE(` + m + `.is_sent, TRUE) AND (
+		` + imapContentOriginSQL(dialect, m) + ` = 'sent'
+		OR EXISTS (
+			SELECT 1 FROM message_labels ml2
+			JOIN labels l ON l.id = ml2.label_id
+			WHERE ml2.message_id = ` + m + `.id
+			  AND ` + dedupSentLabelConditionSQL + `
+		)
+	) THEN 1 ELSE 0 END AS has_sent_label`
+}
+
 // dedupDraftSQL identifies unsent drafts across synced providers and file
-// imports (Maildir .Drafts folder and D flag, mbox/PST/EMLX Drafts folders).
-// Confirmed sent evidence overrides label-based draft evidence so a Sent
-// survivor that previously inherited draft labels during a merge is not
-// reclassified as a draft.
+// imports (Maildir .Drafts folder and D flag, mbox/PST/EMLX Drafts folders,
+// and saved IMAP Drafts-folder history). Confirmed sent evidence overrides
+// draft-folder/label evidence so a Sent survivor that previously inherited
+// draft labels during a merge is not reclassified as a draft; explicitly
+// unsent rows (is_sent = FALSE) remain drafts regardless.
 func dedupDraftSQL(dialect Dialect, m, src string) string {
 	deletedDraft := `(` + m + `.draft_authored AND ` + m + `.deleted_from_source_at IS NOT NULL
 		AND ` + src + `.source_type <> 'msmail' AND ` + imapContentOriginSQL(dialect, m) + ` <> 'outgoing')`
+	draftOrigin := imapContentOriginSQL(dialect, m) + ` = 'drafts'`
 	draftLabel := `EXISTS (
 		SELECT 1 FROM message_labels ml_draft
 		JOIN labels l_draft ON l_draft.id = ml_draft.label_id
 		WHERE ml_draft.message_id = ` + m + `.id
-		  AND (
-			l_draft.system_role = '` + LabelSystemRoleDrafts + `'
-			OR UPPER(l_draft.source_label_id) IN ('DRAFT', 'DRAFTS')
-			OR UPPER(l_draft.name) IN ('DRAFT', 'DRAFTS')
-			OR UPPER(l_draft.name) LIKE '%/DRAFT'
-			OR UPPER(l_draft.name) LIKE '%/DRAFTS'
-		  )
+		  AND ` + dedupDraftLabelConditionSQL("l_draft") + `
 	)`
 	sentOverride := `(` + SentConfirmedSQL(dialect, "", m, src) + `
 		OR EXISTS (
@@ -382,7 +417,7 @@ func dedupDraftSQL(dialect Dialect, m, src string) string {
 	)`
 	return `CASE WHEN (
 		NOT COALESCE(` + m + `.is_sent, TRUE)
-		OR ((` + deletedDraft + ` OR ` + draftEvidenceInSchemaSQL("", m, src) + ` OR ` + draftLabel + `)
+		OR ((` + deletedDraft + ` OR ` + draftOrigin + ` OR ` + draftEvidenceInSchemaSQL("", m, src) + ` OR ` + draftLabel + `)
 			AND NOT ` + sentOverride + `)
 	) THEN 1 ELSE 0 END AS is_draft`
 }
@@ -412,12 +447,7 @@ func (s *Store) duplicateGroupMessageColumns() string {
 		       (SELECT COUNT(*) FROM message_labels ml
 		          WHERE ml.message_id = m.id) AS label_count,
 		       CASE WHEN COALESCE(m.is_from_me, FALSE) THEN 1 ELSE 0 END AS is_from_me,
-		       CASE WHEN EXISTS (
-		           SELECT 1 FROM message_labels ml2
-		           JOIN labels l ON l.id = ml2.label_id
-		           WHERE ml2.message_id = m.id
-		             AND ` + dedupSentLabelConditionSQL + `
-		       ) THEN 1 ELSE 0 END AS has_sent_label,
+		       ` + dedupHasSentSQL(s.dialect, "m") + `,
 		       ` + dedupDraftSQL(s.dialect, "m", "s") + `,
 		       COALESCE((
 		           SELECT ` + identityindex.SenderAddressExpr("mr_from", "p_from") + `
@@ -669,8 +699,23 @@ func (s *Store) MergeDuplicates(
 		if !preserved {
 			return fmt.Errorf("duplicate merge into %d would hide historical content", survivorID)
 		}
+		var survivorIsDraft int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT `+dedupDraftSQL(s.dialect, "m", "s")+`
+			 FROM messages m
+			 JOIN sources s ON s.id = m.source_id
+			 WHERE m.id = ?`,
+			survivorID,
+		).Scan(&survivorIsDraft); err != nil {
+			return fmt.Errorf("check survivor draft status: %w", err)
+		}
+		copyLabelsSQL := copyMergedLabelsSQL
+		if survivorIsDraft == 0 {
+			copyLabelsSQL = copyMergedNonDraftLabelsSQL
+		}
 		for _, dupID := range duplicateIDs {
-			res, err := tx.ExecContext(ctx, copyMergedLabelsSQL, survivorID, dupID)
+			res, err := tx.ExecContext(ctx, copyLabelsSQL, survivorID, dupID)
 			if err != nil {
 				return fmt.Errorf("union labels from %d: %w", dupID, err)
 			}
@@ -772,12 +817,7 @@ func (s *Store) GetAllRawMIMECandidates(
 		       (SELECT COUNT(*) FROM message_labels ml
 		          WHERE ml.message_id = m.id) AS label_count,
 		       CASE WHEN COALESCE(m.is_from_me, FALSE) THEN 1 ELSE 0 END AS is_from_me,
-		       CASE WHEN EXISTS (
-		           SELECT 1 FROM message_labels ml2
-		           JOIN labels l ON l.id = ml2.label_id
-		           WHERE ml2.message_id = m.id
-		             AND ` + dedupSentLabelConditionSQL + `
-		       ) THEN 1 ELSE 0 END AS has_sent_label,
+		       ` + dedupHasSentSQL(s.dialect, "m") + `,
 		       ` + dedupDraftSQL(s.dialect, "m", "s") + `,
 		       COALESCE((
 		           SELECT ` + identityindex.SenderAddressExpr("mr_from", "p_from") + `
