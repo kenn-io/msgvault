@@ -15,6 +15,9 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"go.kenn.io/kit/search/textmatch"
+	"golang.org/x/text/unicode/norm"
 )
 
 // RebindPostgreSQL converts `?` placeholders in query to PostgreSQL
@@ -41,9 +44,9 @@ func RebindPostgreSQL(query string) string {
 	return b.String()
 }
 
-// CanonicalFTSText prepares text for collation-independent phrase matching.
+// CanonicalFTSText prepares text for accent- and collation-independent phrase matching.
 func CanonicalFTSText(s string) string {
-	return strings.ToLower(strings.Join(EscapeTSQueryTerm(s), " "))
+	return strings.Join(EscapeTSQueryTerm(s), " ")
 }
 
 // PostgreSQLSearchPredicate narrows unordered candidates to ordered phrases.
@@ -179,18 +182,20 @@ func PostgreSQLSearchExcludeClauses(terms []string, bodyOnly bool, bind func(any
 	return clauses
 }
 
-// EscapeTSQueryTerm tokenizes a single user-supplied search term into
-// PostgreSQL `to_tsquery`-safe lexemes. The input is split on every
-// rune that isn't a Unicode letter or digit, so inputs that previously
-// produced invalid tsquery fragments — `---` (parse error), `foo-bar`
-// (the `-` is the NOT operator), `user@example.com`, `a.b.c` — now
-// decompose into their component lexemes that to_tsquery accepts.
+// EscapeTSQueryTerm folds accents and case, then tokenizes a single
+// user-supplied search term into PostgreSQL `to_tsquery`-safe lexemes.
+// The folded input is split on every rune that isn't a Unicode letter or
+// digit, so inputs that previously produced invalid tsquery fragments —
+// `---` (parse error), `foo-bar` (the `-` is the NOT operator),
+// `user@example.com`, `a.b.c` — decompose into their component lexemes that
+// to_tsquery accepts, and accented letters match unaccented queries.
 //
 // Returns an empty slice when the input collapses to nothing usable
 // (whitespace-only, all punctuation, or all metacharacters). Each
 // returned lexeme is safe to suffix with `:*` for prefix matching and
 // join with ` & `.
 func EscapeTSQueryTerm(s string) []string {
+	s = textmatch.Fold(s)
 	var lexemes []string
 	var cur strings.Builder
 	flush := func() {
@@ -210,28 +215,57 @@ func EscapeTSQueryTerm(s string) []string {
 	return lexemes
 }
 
-// FoldFTSText maps each output byte boundary back to the original text.
+// FoldFTSText folds accents and case while mapping each output byte boundary
+// back to the original text.
 func FoldFTSText(s string) (string, []int) {
 	var b strings.Builder
 	b.Grow(len(s))
 	offsets := make([]int, 1, len(s)+1)
-	for i, r := range s {
-		end := i + utf8.RuneLen(r)
-		length := end - i
-		if ftsTokenRune(r) {
-			length, _ = b.WriteRune(unicode.ToLower(r))
-		} else {
-			for range length {
+	for i := 0; i < len(s); {
+		if s[i] < utf8.RuneSelf && (i+1 == len(s) || s[i+1] < utf8.RuneSelf) {
+			c := s[i]
+			switch {
+			case c >= 'A' && c <= 'Z':
+				b.WriteByte(c + 'a' - 'A')
+			case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
+				b.WriteByte(c)
+			default:
+				b.WriteByte(' ')
+			}
+			i++
+			offsets = append(offsets, i)
+			continue
+		}
+		segLen := norm.NFC.NextBoundaryInString(s[i:], true)
+		if segLen <= 0 {
+			_, segLen = utf8.DecodeRuneInString(s[i:])
+		}
+		end := i + segLen
+		for end < len(s) {
+			r, size := utf8.DecodeRuneInString(s[end:])
+			if !unicode.Is(unicode.M, r) {
+				break
+			}
+			end += size
+		}
+		folded := textmatch.Fold(s[i:end])
+		before := b.Len()
+		for _, r := range folded {
+			if ftsTokenRune(r) {
+				b.WriteRune(r)
+			} else {
 				b.WriteByte(' ')
 			}
 		}
-		for j := 1; j <= length; j++ {
-			if j == length {
-				offsets = append(offsets, end)
-			} else {
-				offsets = append(offsets, i)
-			}
+		if b.Len() == before {
+			b.WriteByte(' ')
 		}
+		written := b.Len() - before
+		for j := 1; j < written; j++ {
+			offsets = append(offsets, i)
+		}
+		offsets = append(offsets, end)
+		i = end
 	}
 	return b.String(), offsets
 }
@@ -240,7 +274,7 @@ func FoldFTSText(s string) (string, []int) {
 func TSQuery(terms []string, weight, separator string) string {
 	var groups []string
 	for _, term := range terms {
-		parts := EscapeTSQueryTerm(strings.ToLower(term))
+		parts := EscapeTSQueryTerm(term)
 		for i := range parts {
 			if i == len(parts)-1 {
 				parts[i] += ":*" + weight

@@ -331,13 +331,13 @@ func (e *Reader) Extract(
 		if !ok {
 			return fmt.Errorf("message %d body context references an unknown chunk", item.messageID)
 		}
-		searchChunk := chunk
+		searchBody := chunk.body
 		var offsets []int
 		if e.Dialect.BodyContextBackend() == querydialect.BodyContextPostgreSQL {
-			searchChunk.body, offsets = sqldialect.FoldFTSText(chunk.body)
+			searchBody, offsets = sqldialect.FoldFTSText(chunk.body)
 		}
 		fragmentStart := bodyContextFragmentStart(
-			searchChunk, plain, spans, states[item.messageID],
+			chunk, searchBody, offsets, plain, spans, states[item.messageID],
 		)
 		if fragmentStart < 0 {
 			return fmt.Errorf("message %d backend-native body context does not align with its source chunk", item.messageID)
@@ -760,18 +760,20 @@ func (item parsedBodyContext) spanInChunk(span bodyContextSpan) bodyContextSpan 
 // so any safe occurrence is equivalent for context purposes.
 func bodyContextFragmentStart(
 	chunk bodyContextChunk,
+	searchBody string,
+	offsets []int,
 	plain string,
 	spans []bodyContextSpan,
 	state bodyContextSourceState,
 ) int {
-	if plain == "" || len(spans) == 0 || len(plain) > len(chunk.body) {
+	if plain == "" || len(spans) == 0 || len(plain) > len(searchBody) {
 		return -1
 	}
 	first := -1
 	searchFrom := 0
 	outer := bodyContextSpan{start: spans[0].start, end: spans[len(spans)-1].end}
-	for searchFrom <= len(chunk.body)-len(plain) {
-		relative := strings.Index(chunk.body[searchFrom:], plain)
+	for searchFrom <= len(searchBody)-len(plain) {
+		relative := strings.Index(searchBody[searchFrom:], plain)
 		if relative < 0 {
 			break
 		}
@@ -779,10 +781,15 @@ func bodyContextFragmentStart(
 		if first < 0 {
 			first = offset
 		}
-		if bodyContextSpanIsSafe(chunk, bodyContextSpan{
+		span := bodyContextSpan{
 			start: offset + outer.start,
 			end:   offset + outer.end,
-		}, state) {
+		}
+		if offsets != nil {
+			span.start = offsets[span.start]
+			span.end = offsets[span.end]
+		}
+		if bodyContextSpanIsSafe(chunk, span, state) {
 			return offset
 		}
 		searchFrom = offset + 1

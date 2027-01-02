@@ -836,8 +836,10 @@ func (d *PostgreSQLDialect) EnsureFTSIndex(q querier) error {
 	); err != nil {
 		return fmt.Errorf("create %s: %w", staleIndexName, err)
 	}
-	if _, err := q.Exec("DROP INDEX IF EXISTS idx_messages_search_fts_stale_v2"); err != nil {
-		return fmt.Errorf("drop idx_messages_search_fts_stale_v2: %w", err)
+	for _, legacy := range []string{"idx_messages_search_fts_stale_v2", "idx_messages_search_fts_stale_v3"} {
+		if _, err := q.Exec("DROP INDEX IF EXISTS " + legacy); err != nil {
+			return fmt.Errorf("drop %s: %w", legacy, err)
+		}
 	}
 	return nil
 }

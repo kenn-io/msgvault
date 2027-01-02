@@ -835,3 +835,98 @@ func TestQueryEngineRelevancePages(t *testing.T) {
 		assert.NotEmpty(t, rows)
 	}
 }
+
+func TestQueryEngine_FTSAccentFolding(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "accents@example.test")
+	require.NoError(err)
+	convID, err := st.EnsureConversation(ctx, src.ID, "accent-thread", "Accents")
+	require.NoError(err)
+
+	addMsg := func(sourceMsgID, subject, body string, ts time.Time) int64 {
+		t.Helper()
+		id, err := st.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: sourceMsgID,
+			MessageType:     "email",
+			Subject:         sql.NullString{String: subject, Valid: true},
+			Snippet:         sql.NullString{String: body, Valid: true},
+			SentAt:          sql.NullTime{Time: ts, Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(st.UpsertMessageBody(id, sql.NullString{String: body, Valid: true}, sql.NullString{}))
+		require.NoError(st.UpsertFTS(id, subject, body, "sender@example.test", "", ""))
+		return id
+	}
+
+	base := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	nfcID := addMsg("accent-nfc", "Réunion planning", "Please review the updated résumé before Friday.", base)
+	nfdID := addMsg("accent-nfd", "Notes", "Re\u0301union re\u0301sume\u0301 draft attached.", base.Add(time.Hour))
+	asciiID := addMsg("accent-ascii", "Plain resume", "Nothing accented here.", base.Add(2*time.Hour))
+	longBody := strings.Repeat("Café résumé ", 400) + "target final résumé note"
+	longID := addMsg("accent-long", "Long accented thread", longBody, base.Add(3*time.Hour))
+
+	eng := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+	idsOf := func(rows []query.MessageSummary) []int64 {
+		out := make([]int64, len(rows))
+		for i, r := range rows {
+			out[i] = r.ID
+		}
+		return out
+	}
+
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  []int64
+	}{
+		{"unaccented_reunion", "reunion", []int64{nfcID, nfdID}},
+		{"accented_reunion", "Réunion", []int64{nfcID, nfdID}},
+		{"unaccented_resume", "resume", []int64{nfcID, nfdID, asciiID, longID}},
+		{"accented_resume", "résumé", []int64{nfcID, nfdID, asciiID, longID}},
+		{"unaccented_phrase", `"reunion resume"`, []int64{nfdID}},
+		{"unaccented_exclusion", "reunion -resume", []int64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := eng.Search(ctx, search.Parse(tc.query), 20, 0)
+			require.NoError(err)
+			assert.ElementsMatch(tc.want, idsOf(rows), "query %q", tc.query)
+		})
+	}
+
+	storeRows, _, err := st.SearchMessagesContext(ctx, "reunion", 0, 10)
+	require.NoError(err)
+	storeIDs := make([]int64, len(storeRows))
+	for i, r := range storeRows {
+		storeIDs[i] = r.ID
+	}
+	assert.ElementsMatch([]int64{nfcID, nfdID}, storeIDs)
+
+	bodySearcher, ok := eng.(query.MessageBodySearcher)
+	require.True(ok, "query engine must implement MessageBodySearcher")
+	bodyRes, err := bodySearcher.SearchMessageBodies(ctx, search.Parse("resume"), 20, 0)
+	require.NoError(err)
+	assert.ElementsMatch([]int64{nfcID, nfdID, longID}, idsOf(bodyRes.Messages))
+	byID := make(map[int64]query.MessageSummary, len(bodyRes.Messages))
+	for _, m := range bodyRes.Messages {
+		byID[m.ID] = m
+	}
+	require.NotEmpty(byID[nfcID].BodyContextSnippets)
+	assert.Contains(strings.Join(byID[nfcID].BodyContextSnippets, " "), "résumé")
+	require.NotEmpty(byID[nfdID].BodyContextSnippets)
+	assert.Contains(strings.Join(byID[nfdID].BodyContextSnippets, " "), "re\u0301sume\u0301")
+
+	longBodyRes, err := bodySearcher.SearchMessageBodies(ctx, search.Parse(`"target final resume"`), 10, 0)
+	require.NoError(err)
+	require.Len(longBodyRes.Messages, 1)
+	assert.Equal(longID, longBodyRes.Messages[0].ID)
+	require.NotEmpty(longBodyRes.Messages[0].BodyContextSnippets)
+	assert.Contains(strings.Join(longBodyRes.Messages[0].BodyContextSnippets, " "), "final résumé")
+}
