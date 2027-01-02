@@ -140,6 +140,10 @@ func normalizeAttributeValue(
 		if value.Integer == nil {
 			return invalid("integer value is required")
 		}
+		if definition.UniversalID == AttributeUniversalIDContactFrequency &&
+			(*value.Integer < 1 || *value.Integer > 3660) {
+			return invalid("contact_frequency must be between 1 and 3660 days, got %d", *value.Integer)
+		}
 	case AttributeValueReal:
 		if value.Real == nil {
 			return invalid("real value is required")
