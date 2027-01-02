@@ -94,6 +94,14 @@ func newRootCommand() *cobra.Command {
 			if err := inv.start(cmd); err != nil {
 				return err
 			}
+			// Child processes get these flags and can run in another
+			// directory, so pass on the paths that were loaded.
+			if inv.options.cfgFile != "" {
+				inv.options.cfgFile = inv.cfg.ConfigFilePath()
+			}
+			if inv.options.homeDir != "" {
+				inv.options.homeDir = inv.cfg.HomeDir
+			}
 
 			// Startup header: one structured line per run that
 			// captures everything you'd want to correlate later.
