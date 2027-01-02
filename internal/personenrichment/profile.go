@@ -333,7 +333,7 @@ func (c ProviderConfig) ConsentedProfile(resolved ProviderProfile, active []Prov
 		if match {
 			restored, err := c.Profile(personfacts.Catalog{Targets: old.Targets})
 			if err == nil && restored.Fingerprint == old.Fingerprint {
-				return old
+				return restored
 			}
 		}
 	}

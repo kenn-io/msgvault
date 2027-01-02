@@ -143,7 +143,6 @@ func TestPersonEnrichmentConsentRejectsImmutableProfileCollisions(t *testing.T) 
 		name   string
 		mutate func(*personenrichment.ProviderProfile)
 	}{
-		{"provider name", func(p *personenrichment.ProviderProfile) { p.Name = "different" }},
 		{"fingerprint", func(p *personenrichment.ProviderProfile) { p.Fingerprint = "invalid" }},
 		{"provider kind", func(p *personenrichment.ProviderProfile) { p.Kind = personenrichment.ProviderSixtyfour }},
 		{"provider namespace", func(p *personenrichment.ProviderProfile) { p.ProviderNamespace = "exa:different" }},
@@ -182,6 +181,63 @@ func TestPersonEnrichmentConsentRejectsImmutableProfileCollisions(t *testing.T) 
 			require.Error(t, collisionErr)
 		})
 	}
+}
+
+func TestPersonEnrichmentProfileRenamePreservesConsentAndUpdatesName(t *testing.T) {
+	requirements := require.New(t)
+	checks := assert.New(t)
+	st := testutil.NewTestStore(t)
+	repo := enrichment.New(st)
+
+	initial := enrichmentTestProfile(t)
+	created, err := repo.EnsurePersonEnrichmentProfile(t.Context(), initial)
+	requirements.NoError(err)
+	checks.True(created)
+	consent, created, err := repo.GrantPersonEnrichmentConsent(t.Context(), initial.Fingerprint, "cli")
+	requirements.NoError(err)
+	checks.True(created)
+
+	catalog := personfacts.Catalog{Version: "1", Targets: initial.Targets}
+	renamedCfg := personenrichment.ProviderConfig{
+		Name:               "exa-renamed",
+		Kind:               personenrichment.ProviderExa,
+		Enabled:            true,
+		Endpoint:           "https://api.example.test/search",
+		APIKeyEnv:          "PROVIDER_API_KEY",
+		Mode:               "deep",
+		NumResults:         1,
+		AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierEmail},
+		TargetKeys:         []string{"attribute:bio"},
+		RetentionPosture:   "zero_retention",
+		TrainingPosture:    "no_training",
+		RefreshInterval:    24 * time.Hour,
+		RequestTimeout:     time.Minute,
+		PollInterval:       30 * time.Second,
+		MaxJobAge:          15 * time.Minute,
+		MaxRetries:         5,
+		MaxRequestsPerRun:  10,
+		MaxRequestsPerDay:  100,
+	}
+	resolved, err := repo.ResolveSavedPersonEnrichmentProfile(t.Context(), renamedCfg, catalog)
+	requirements.NoError(err)
+	checks.Equal(initial.Fingerprint, resolved.Fingerprint)
+	checks.Equal("exa-renamed", resolved.Name)
+
+	created, err = repo.EnsurePersonEnrichmentProfile(t.Context(), resolved)
+	requirements.NoError(err)
+	checks.False(created)
+
+	loaded, err := repo.LoadProviderProfile(t.Context(), initial.Fingerprint)
+	requirements.NoError(err)
+	checks.Equal("exa-renamed", loaded.Name)
+
+	active, err := repo.HasActivePersonEnrichmentConsent(t.Context(), initial.Fingerprint)
+	requirements.NoError(err)
+	checks.True(active)
+	status, err := repo.PersonEnrichmentConsentStatus(t.Context(), initial.Fingerprint)
+	requirements.NoError(err)
+	requirements.NotNil(status.Consent)
+	checks.Equal(consent.ID, status.Consent.ID)
 }
 
 func TestPersonEnrichmentConsentConcurrentGrantAndRevoke(t *testing.T) {

@@ -17,7 +17,9 @@ import (
 )
 
 // EnsurePersonEnrichmentProfile inserts one immutable canonical policy or
-// verifies that the row already stored under its fingerprint is identical.
+// verifies that the row already stored under its fingerprint has the same
+// immutable policy, updating provider_name when a configured provider is
+// renamed.
 func (s *Store) EnsurePersonEnrichmentProfile(
 	ctx context.Context,
 	profile personenrichment.ProviderProfile,
@@ -25,48 +27,65 @@ func (s *Store) EnsurePersonEnrichmentProfile(
 	if err := profile.Validate(); err != nil {
 		return false, err
 	}
-	result, err := s.db.ExecContext(ctx, `
-		INSERT INTO person_enrichment_profiles
-			(fingerprint, provider_name, provider_kind, provider_namespace,
-			 endpoint, api_key_env, policy_json)
-		VALUES (?, ?, ?, ?, ?, ?, `+s.db.JSONBindExpr()+`)
-		ON CONFLICT (fingerprint) DO NOTHING`,
-		profile.Fingerprint, profile.Name, profile.Kind, profile.ProviderNamespace,
-		profile.Endpoint, profile.APIKeyEnv, string(profile.PolicyJSON),
-	)
-	if err != nil {
-		return false, fmt.Errorf("insert person enrichment profile: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("read person enrichment profile insert result: %w", err)
-	}
-	if err := s.verifyPersonEnrichmentProfile(ctx, profile); err != nil {
-		return false, err
-	}
-	return rows == 1, nil
+	var created bool
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		result, err := tx.ExecContext(ctx, `
+			INSERT INTO person_enrichment_profiles
+				(fingerprint, provider_name, provider_kind, provider_namespace,
+				 endpoint, api_key_env, policy_json)
+			VALUES (?, ?, ?, ?, ?, ?, `+s.db.JSONBindExpr()+`)
+			ON CONFLICT (fingerprint) DO NOTHING`,
+			profile.Fingerprint, profile.Name, profile.Kind, profile.ProviderNamespace,
+			profile.Endpoint, profile.APIKeyEnv, string(profile.PolicyJSON),
+		)
+		if err != nil {
+			return fmt.Errorf("insert person enrichment profile: %w", err)
+		}
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("read person enrichment profile insert result: %w", err)
+		}
+		storedName, err := verifyPersonEnrichmentProfileQuery(ctx, tx, profile, tx.SelectForUpdate())
+		if err != nil {
+			return err
+		}
+		if rows == 0 && storedName != profile.Name {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE person_enrichment_profiles
+				SET provider_name = ? WHERE fingerprint = ?`,
+				profile.Name, profile.Fingerprint,
+			); err != nil {
+				return fmt.Errorf("rename person enrichment profile: %w", err)
+			}
+		}
+		created = rows == 1
+		return nil
+	})
+	return created, err
 }
 
-func (s *Store) verifyPersonEnrichmentProfile(
+func verifyPersonEnrichmentProfileQuery(
 	ctx context.Context,
+	queryer dbcore.Querier,
 	profile personenrichment.ProviderProfile,
-) error {
+	lock string,
+) (string, error) {
 	var fingerprint, name, kind, namespace, endpoint, apiKeyEnv, policyJSON string
-	err := s.db.QueryRowContext(ctx, `
+	err := queryer.QueryRowContext(ctx, `
 		SELECT fingerprint, provider_name, provider_kind, provider_namespace,
 		       endpoint, api_key_env, CAST(policy_json AS TEXT)
-		FROM person_enrichment_profiles WHERE fingerprint = ?`, profile.Fingerprint).Scan(
+		FROM person_enrichment_profiles WHERE fingerprint = ?`+lock, profile.Fingerprint).Scan(
 		&fingerprint, &name, &kind, &namespace, &endpoint, &apiKeyEnv, &policyJSON,
 	)
 	if err != nil {
-		return fmt.Errorf("read person enrichment profile: %w", err)
+		return "", fmt.Errorf("read person enrichment profile: %w", err)
 	}
-	if fingerprint != profile.Fingerprint || name != profile.Name || kind != profile.Kind ||
+	if fingerprint != profile.Fingerprint || kind != profile.Kind ||
 		namespace != profile.ProviderNamespace || endpoint != profile.Endpoint ||
 		apiKeyEnv != profile.APIKeyEnv || !dbcore.EqualJSON([]byte(policyJSON), profile.PolicyJSON) {
-		return errors.New("person enrichment profile fingerprint already has different immutable policy")
+		return "", errors.New("person enrichment profile fingerprint already has different immutable policy")
 	}
-	return nil
+	return name, nil
 }
 
 // ResolveSavedPersonEnrichmentProfile resolves a configured provider's profile
@@ -76,7 +95,7 @@ func (s *Store) ResolveSavedPersonEnrichmentProfile(ctx context.Context, provide
 	if err != nil {
 		return profile, err
 	}
-	if err := s.verifyPersonEnrichmentProfile(ctx, profile); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if _, err := verifyPersonEnrichmentProfileQuery(ctx, s.db, profile, ""); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return profile, err
 	}
 	return profile, nil
