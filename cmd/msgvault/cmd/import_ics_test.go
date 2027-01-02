@@ -55,4 +55,12 @@ func TestImportICSCommandImportsFile(t *testing.T) {
 	requirements.Error(err)
 	_, err = st.GetSourceByTypeAndIdentifier(t.Context(), "ics", "oversized-export")
 	requirements.ErrorIs(err, store.ErrSourceNotFound)
+
+	mixed := filepath.Join(t.TempDir(), "mixed.ics")
+	mixedRaw := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:good@example.com\r\nDTSTART:20270302T120000Z\r\nSUMMARY:Good event\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20270303T120000Z\r\nSUMMARY:Broken event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	requirements.NoError(os.WriteFile(mixed, []byte(mixedRaw), 0600))
+	stdout, _, err = f.run(t.Context(), "import-ics", "--identifier=mixed-export", mixed)
+	requirements.NoError(err)
+	assertions.Contains(stdout, "Events: 1 updated, 0 not updated, 1 skipped\n")
+	assertions.Contains(stdout, `skipped event 2 ("Broken event"): event has no UID`)
 }

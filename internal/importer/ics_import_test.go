@@ -133,3 +133,26 @@ func TestImportICSFallsBackToXAltDescAndRederivesExistingHTMLArchive(t *testing.
 	assert.Contains(body, "Join meeting room")
 	assert.NotContains(body, "<p>")
 }
+
+func TestImportICSSkipsUnreadableEventsAndImportsRest(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	icsPath := filepath.Join(t.TempDir(), "mixed.ics")
+	icsContent := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:ok-1@example.org\r\nDTSTART:20270501T100000Z\r\nSUMMARY:Valid\\: kickoff\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nDTSTART:20270502T100000Z\r\nSUMMARY:Broken missing UID\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:ok-2@example.org\r\nDTSTART;VALUE=DATE:20270503\r\nDTEND;VALUE=DATE:20270503\r\nSUMMARY:All-day equal end\r\nEND:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+	require.NoError(os.WriteFile(icsPath, []byte(icsContent), 0o600))
+
+	summary, err := ImportICS(ctx, slog.New(slog.DiscardHandler), st, icsPath, "mixed-cal")
+	require.NoError(err)
+	assert.Equal(2, summary.Changed)
+	require.Len(summary.Skipped, 1)
+	assert.Equal("Broken missing UID", summary.Skipped[0].Summary)
+	assert.Contains(summary.Skipped[0].Reason, "no UID")
+}

@@ -37,3 +37,13 @@ func TestDecodeEventDateTime(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeEventAttendeesOmitted(t *testing.T) {
+	ev, err := DecodeEvent([]byte(`{"id":"omitted","attendeesOmitted":true,"attendees":[{"email":"guest@example.com"}]}`))
+	require.NoError(t, err)
+	assert.True(t, ev.AttendeesOmitted)
+
+	plain, err := DecodeEvent([]byte(`{"id":"complete","attendees":[{"email":"guest@example.com"}]}`))
+	require.NoError(t, err)
+	assert.False(t, plain.AttendeesOmitted)
+}

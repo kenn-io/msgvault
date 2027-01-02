@@ -229,7 +229,7 @@ func prepareEmailCalendarParts(ctx context.Context, parts []mime.CalendarPart) (
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		items, err := prepareICalendar(part.Content, part.Method, true)
+		items, skipped, err := prepareICalendarLenient(part.Content, part.Method, "", true)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
@@ -240,6 +240,9 @@ func prepareEmailCalendarParts(ctx context.Context, parts []mime.CalendarPart) (
 			}
 			diagnostics = append(diagnostics, invalid.Error())
 			continue
+		}
+		for _, s := range skipped {
+			diagnostics = append(diagnostics, s.Label()+": "+s.Reason)
 		}
 		prepared = append(prepared, items...)
 	}

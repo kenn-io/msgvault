@@ -436,12 +436,128 @@ func TestICalendarSizeLimitAppliesPerEvent(t *testing.T) {
 func TestICalendarRejectsInvalidZoneAtomically(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	source := icsSource(t, st)
-	raw := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/Test\r\nBEGIN:STANDARD\r\nDTSTART:20270101T000000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:sibling@example.com\r\nDTSTAMP:20260701T120000Z\r\nDTSTART:20270706T090000Z\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:old@example.com\r\nDTSTAMP:20260701T120000Z\r\nDTSTART;TZID=Custom/Test:20260706T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	raw := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nBEGIN:VEVENT\r\nUID:sibling@example.com\r\nDTSTAMP:20260701T120000Z\r\nDTSTART:20270706T090000Z\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:old@example.com\r\nDTSTAMP:20260701T120000Z\r\nDTSTART;TZID=Unknown/Zone:20260706T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
 	_, err := importICalendarForTest(t, st, source, raw)
-	require.ErrorContains(t, err, "Custom/Test")
+	require.ErrorContains(t, err, "Unknown/Zone")
 	var count int
 	require.NoError(t, st.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_id=?`, source).Scan(&count))
 	require.Zero(t, count)
+}
+
+func TestICalendarCustomizedZoneRecurrenceAndBody(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	// Outlook-style Customized Time Zone with DST spanning spring-forward in March 2027.
+	raw := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Customized Time Zone\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:16011101T020000\r\nRRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=11\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n" +
+		"BEGIN:DAYLIGHT\r\nDTSTART:16010301T020000\r\nRRULE:FREQ=YEARLY;BYDAY=2SU;BYMONTH=3\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nEND:DAYLIGHT\r\n" +
+		"END:VTIMEZONE\r\n" +
+		"BEGIN:VEVENT\r\nUID:custom-series@example.com\r\nDTSTAMP:20270301T000000Z\r\n" +
+		"DTSTART;TZID=Customized Time Zone:20270313T090000\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Custom zone standup\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n")
+	_, err := importICalendarForTest(t, st, source, raw)
+	requirements.NoError(err)
+	ids := emailEvents(t, st, source)
+	requirements.Len(ids, 1)
+	var body string
+	requirements.NoError(st.db.QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id=?`, ids[0]).Scan(&body))
+	assertions.Contains(body, "When: 2027-03-13 09:00 -05")
+	from := time.Date(2027, 3, 13, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 3))
+	requirements.NoError(err)
+	requirements.Empty(page.Unexpandable)
+	requirements.Len(page.Occurrences, 2)
+	// March 13 is standard (-05), March 14 is DST (-04): 09:00 local stays 09:00 local.
+	assertions.Equal("2027-03-13T14:00:00Z", page.Occurrences[0].Start.UTC().Format(time.RFC3339))
+	assertions.Equal("2027-03-14T13:00:00Z", page.Occurrences[1].Start.UTC().Format(time.RFC3339))
+}
+
+func TestICalendarCancellationMergeBothOrders(t *testing.T) {
+	invite := calendarDocument("REQUEST",
+		"SEQUENCE:0\r\nDTSTAMP:20270301T120000Z\r\n"+
+			"DTSTART:20270305T140000Z\r\nDURATION:PT1H\r\n"+
+			"SUMMARY:Workshop booking\r\n"+
+			"LOCATION:Building B\r\n"+
+			"DESCRIPTION:Pay at reception\r\n"+
+			"ORGANIZER:mailto:host@example.com\r\n"+
+			"ATTENDEE:mailto:guest@example.org")
+	cancelWithNote := calendarDocument("CANCEL",
+		"STATUS:CANCELLED\r\nSEQUENCE:1\r\nDTSTAMP:20270302T120000Z\r\n"+
+			"DESCRIPTION:Request reimbursement by Friday\r\n"+
+			"ORGANIZER:mailto:host@example.com")
+
+	for _, order := range []string{"invite-then-cancel", "cancel-then-invite"} {
+		t.Run(order, func(t *testing.T) {
+			assertions, requirements := assert.New(t), require.New(t)
+			st := newRFC822IDBackfillBackendStore(t)
+			source := icsSource(t, st)
+			first, second := invite, cancelWithNote
+			if order == "cancel-then-invite" {
+				first, second = cancelWithNote, invite
+			}
+			_, err := importICalendarForTest(t, st, source, first)
+			requirements.NoError(err)
+			summary, err := importICalendarForTest(t, st, source, second)
+			requirements.NoError(err)
+			assertions.Equal(1, summary.Changed)
+
+			ids := emailEvents(t, st, source)
+			requirements.Len(ids, 1)
+			row := calendarRows(t, st, ids[0])[0]
+			assertions.Equal("cancelled", row.Event.Status)
+			assertions.Equal("Workshop booking", row.Subject)
+			requirements.NotNil(row.Event.Start)
+			assertions.Equal("2027-03-05T14:00:00Z", row.Event.Start.UTC().Format(time.RFC3339))
+			var emails []string
+			for _, a := range row.Event.Attendees {
+				emails = append(emails, a.Email)
+			}
+			assertions.ElementsMatch([]string{"host@example.com", "guest@example.org"}, emails)
+
+			// Cancellation instructions are retained and searchable, while details
+			// omitted by the sparse cancellation (location, time, attendees) survive.
+			var body string
+			requirements.NoError(st.db.QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id=?`, ids[0]).Scan(&body))
+			assertions.Contains(body, "Request reimbursement by Friday")
+			assertions.Contains(body, "Building B")
+			assertions.NotContains(body, "Pay at reception")
+
+			_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("reimbursement"), 0, 10)
+			requirements.NoError(err)
+			assertions.EqualValues(1, total)
+
+			// Cancelled visit appears in calendar history in both import orders.
+			from := time.Date(2027, 3, 5, 0, 0, 0, 0, time.UTC)
+			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+			requirements.NoError(err)
+			requirements.Len(page.Occurrences, 1)
+			assertions.Equal("cancelled", page.Occurrences[0].Status)
+			assertions.Equal("Workshop booking", page.Occurrences[0].Subject)
+
+			// Re-importing the older invitation is idempotent.
+			repeat, err := importICalendarForTest(t, st, source, invite)
+			requirements.NoError(err)
+			assertions.Zero(repeat.Changed)
+			assertions.Equal(1, repeat.Unchanged)
+		})
+	}
+}
+
+func TestICalendarPrepareImportSkipsUnreadableAndOversizedEvents(t *testing.T) {
+	raw := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:good@example.com\r\nDTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nSUMMARY:Good event\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nDTSTAMP:20270301T120000Z\r\nDTSTART:20270303T120000Z\r\nSUMMARY:No UID\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:huge@example.com\r\nDTSTAMP:20270301T120000Z\r\nDTSTART:20270304T120000Z\r\nSUMMARY:Too big\r\nX-PAD:" + strings.Repeat("a", maxMeetingRawBytes) + "\r\nEND:VEVENT\r\n" +
+		"END:VCALENDAR\r\n")
+	prepared, skipped, err := PrepareICalendarImport(raw)
+	require.NoError(t, err)
+	require.Len(t, prepared, 1)
+	assert.Equal(t, "Good event", prepared[0].component.Summary)
+	require.Len(t, skipped, 2)
+	assert.Equal(t, "No UID", skipped[0].Summary)
+	assert.Equal(t, "huge@example.com", skipped[1].UID)
 }
 
 func TestICalendarCancelledAllDayOccurrence(t *testing.T) {

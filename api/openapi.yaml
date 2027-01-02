@@ -7029,6 +7029,8 @@ components:
           items:
             $ref: "#/components/schemas/GCalAttendee"
           type: array
+        attendeesOmitted:
+          type: boolean
         created:
           format: date-time
           type: string

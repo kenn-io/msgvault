@@ -25,6 +25,7 @@ const rawFormatICS = "ics"
 // ICalendarImportSummary counts revision decisions, not generated occurrences.
 type ICalendarImportSummary struct {
 	Changed, Unchanged int
+	Skipped            []calevent.SkippedICSEvent
 }
 
 // icsInterpretationError distinguishes unreadable calendars from archive failures.
@@ -126,9 +127,15 @@ func (s *Store) SupersedeICalendarEditContext(ctx context.Context, sourceID int6
 	})
 }
 
-// PrepareICalendar parses a calendar and checks retained event sizes.
+// PrepareICalendar parses a calendar strictly and checks retained event sizes.
 func PrepareICalendar(raw []byte) ([]PreparedICS, error) {
 	return prepareICalendar(raw, "", false)
+}
+
+// PrepareICalendarImport parses a local calendar export leniently, skipping
+// individual unreadable or oversized VEVENTs while retaining valid ones.
+func PrepareICalendarImport(raw []byte) ([]PreparedICS, []calevent.SkippedICSEvent, error) {
+	return prepareICalendarLenient(raw, "", "", false)
 }
 
 // PersistICalendarContext imports prepared events atomically under the same
@@ -197,6 +204,38 @@ var (
 
 func prepareICalendar(raw []byte, method string, fromEmail bool) ([]PreparedICS, error) {
 	return prepareICalendarIn(raw, method, "", fromEmail)
+}
+
+func prepareICalendarLenient(raw []byte, method, calendarZone string, fromEmail bool) ([]PreparedICS, []calevent.SkippedICSEvent, error) {
+	components, skipped, err := calevent.ParseICSLenient(raw, method, calendarZone)
+	if err != nil {
+		return nil, skipped, &icsInterpretationError{err}
+	}
+	if fromEmail && len(components) > maxEmailCalendarEvents {
+		return nil, skipped, &icsInterpretationError{fmt.Errorf("invitation has %d events, more than %d", len(components), maxEmailCalendarEvents)}
+	}
+	out := make([]PreparedICS, 0, len(components))
+	attendees := 0
+	for i, c := range components {
+		attendees += len(c.Event.Attendees)
+		if fromEmail && attendees > maxEmailCalendarAttendees {
+			return nil, skipped, &icsInterpretationError{fmt.Errorf("invitation has more than %d attendees in all its events", maxEmailCalendarAttendees)}
+		}
+		if len(c.Raw) > maxMeetingRawBytes {
+			skipped = append(skipped, calevent.SkippedICSEvent{
+				Index:   i + 1,
+				UID:     c.UID,
+				Summary: c.Summary,
+				Reason:  errMeetingRawTooLarge.Error(),
+			})
+			continue
+		}
+		out = append(out, PreparedICS{component: c, fromEmail: fromEmail, meta: calevent.ICSMetadata{Sequence: c.Sequence, Stamp: c.Stamp, Status: c.Event.Status, AllDay: c.Event.AllDay}})
+	}
+	if len(out) == 0 && len(skipped) > 0 {
+		return nil, skipped, &icsInterpretationError{fmt.Errorf("no valid VEVENT in calendar (%d skipped; first: %s: %s)", len(skipped), skipped[0].Label(), skipped[0].Reason)}
+	}
+	return out, skipped, nil
 }
 
 func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool) ([]PreparedICS, error) {
@@ -428,24 +467,71 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			families[familyKey] = true
 		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
-		if relink && !apply {
+		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
+			merged, ok, err := s.mergeICSCancellationWith(ctx, tx, id, item.component.Raw, false)
+			if err != nil {
+				return err
+			}
+			if ok {
+				mergedItem := item
+				mergedItem.component = merged
+				mergedItem.meta.Status = SyncStatusCancelled
+				mergedItem.meta.AllDay = merged.Event.AllDay
+				mergedItem.meta.Superseded = false
+				mergedItem.meta.Organizer = organizer
+				if err := s.persistICSDetailsWith(ctx, tx, sourceID, sourceMessageID, familyKey, mergedItem); err != nil {
+					return err
+				}
+			} else {
+				old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
+				old.Superseded = false
+				old.Organizer = organizer
+				if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
+					return err
+				}
+			}
+		} else if !apply && exists && old.Status == SyncStatusCancelled && !item.current {
+			merged, ok, err := s.mergeICSCancellationWith(ctx, tx, id, item.component.Raw, true)
+			if err != nil {
+				return err
+			}
+			if ok {
+				mergedItem := item
+				mergedItem.component = merged
+				mergedItem.meta = old
+				mergedItem.meta.Status = SyncStatusCancelled
+				mergedItem.meta.AllDay = merged.Event.AllDay
+				if relink {
+					mergedItem.meta.Organizer = organizer
+				}
+				if err := s.persistICSDetailsWith(ctx, tx, sourceID, sourceMessageID, familyKey, mergedItem); err != nil {
+					return err
+				}
+				if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+					return err
+				}
+				summary.Changed++
+				continue
+			}
+			if relink {
+				old.Organizer = organizer
+				if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
+					return err
+				}
+				if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+					return err
+				}
+			}
+		} else if apply {
+			if err := s.persistICSDetailsWith(ctx, tx, sourceID, sourceMessageID, familyKey, item); err != nil {
+				return err
+			}
+		} else if relink {
 			old.Organizer = organizer
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err
 			}
 			if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
-				return err
-			}
-		}
-		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
-			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
-			old.Superseded = false
-			old.Organizer = organizer
-			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
-				return err
-			}
-		} else if apply {
-			if err := s.persistICSDetailsWith(ctx, tx, sourceID, sourceMessageID, familyKey, item); err != nil {
 				return err
 			}
 		}
@@ -555,6 +641,37 @@ func (s *Store) icsFamily(ctx context.Context, tx *loggedTx, sourceID, retainedI
 		return existing.String, true, nil
 	}
 	return familyKey, false, nil
+}
+
+func (s *Store) mergeICSCancellationWith(ctx context.Context, tx *loggedTx, id int64, incomingRaw []byte, storedIsNewer bool) (calevent.ICSComponent, bool, error) {
+	var raw []byte
+	var compression sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT raw_data, compression FROM message_raw WHERE message_id = ?`, id).Scan(&raw, &compression)
+	if err != nil {
+		return calevent.ICSComponent{}, false, fmt.Errorf("read stored ICS for cancellation merge: %w", err)
+	}
+	storedRaw, err := rawmessage.DecodeArchived(id, raw, compression)
+	if err != nil {
+		slog.Warn("skipping ICS cancellation merge: cannot decode stored raw", "message_id", id, "error", err)
+		return calevent.ICSComponent{}, false, nil
+	}
+	newerRaw, olderRaw := incomingRaw, storedRaw
+	if storedIsNewer {
+		newerRaw, olderRaw = storedRaw, incomingRaw
+	}
+	merged, changed, err := calevent.MergeICSCancellation(newerRaw, olderRaw, "", storedIsNewer)
+	if err != nil {
+		slog.Warn("skipping ICS cancellation merge: cannot merge components", "message_id", id, "error", err)
+		return calevent.ICSComponent{}, false, nil
+	}
+	if !changed {
+		return calevent.ICSComponent{}, false, nil
+	}
+	if len(merged.Raw) > maxMeetingRawBytes {
+		slog.Warn("skipping ICS cancellation merge: merged event exceeds size limit", "message_id", id, "bytes", len(merged.Raw))
+		return calevent.ICSComponent{}, false, nil
+	}
+	return merged, true, nil
 }
 
 func (s *Store) setICSMetadataWith(ctx context.Context, tx *loggedTx, id int64, meta calevent.ICSMetadata) error {
