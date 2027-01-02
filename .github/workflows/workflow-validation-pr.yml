@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - ".github/workflows/**"
+      - "mise.toml"
+      - "mise.lock"
+      - "docs/screenshots/mise.*"
 
 permissions:
   contents: read

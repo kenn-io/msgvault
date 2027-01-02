@@ -1,0 +1,11 @@
+# Tools for the screenshot image. Oldest mise release tested that reads this
+# lockfile format.
+min_version = "2026.11.16"
+
+[settings]
+locked = true
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64"]
+
+[tools]
+"github:charmbracelet/freeze" = "0.2.2"

@@ -83,7 +83,6 @@ jobs:
     timeout-minutes: ${{ matrix.goarch == 'arm64' && 13 || 27 }}
     env:
       # Build against the oldest runtime exercised below, matching the Dockerfile.
-      # renovate: datasource=docker
       DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
       - uses: actions/checkout@v7.0.1
@@ -186,7 +185,6 @@ jobs:
     runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
-      # renovate: datasource=docker
       DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
@@ -307,8 +305,9 @@ jobs:
       - name: Check store imports
         run: make store-imports-check
 
-      - name: Fetch Go checkers
-        run: GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make huma-check lint-workflow-retries
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install: false
 
       - name: Check Huma API contracts
         run: make huma-check
@@ -527,18 +526,16 @@ jobs:
 
       - name: Test PID namespaces in a container
         if: env.PID_NAMESPACE_TESTS != ''
-        env:
-          # renovate: datasource=docker
-          UBUNTU_IMAGE: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
         run: |
+          image="$(docker compose -f docker-compose.ci.yml config --images ubuntu)"
           mkdir -p dist/pidns
           go test -c -tags "fts5 sqlite_vec" -o dist/pidns/cmd.test ./cmd/msgvault/cmd
-          kit-retry 3 5 docker pull "$UBUNTU_IMAGE"
+          kit-retry 3 5 docker pull "$image"
           docker run -d --name pidns \
             --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE/cmd/msgvault/cmd" \
             -v "$(go env GOROOT):/usr/local/go:ro" -v "$(command -v kit-retry):/usr/local/bin/kit-retry:ro" \
-            -e CI -e PID_NAMESPACE_TESTS "$UBUNTU_IMAGE" sleep infinity
+            -e CI -e PID_NAMESPACE_TESTS "$image" sleep infinity
           docker exec -e DEBIAN_FRONTEND=noninteractive pidns bash -e -c '
             kit-retry 3 5 apt-get -o APT::Update::Error-Mode=any update
             kit-retry 3 5 apt-get install -y --no-install-recommends bubblewrap libstdc++6'
@@ -1019,6 +1016,10 @@ jobs:
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: go build -tags "fts5 sqlite_vec" -o msgvault.exe ./cmd/msgvault
 
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install: false
+
       # The bundled Windows DuckDB library runs x86-64-v3 instructions from
       # C++ constructors, before Go starts. internal/cpucheck must name the
       # missing features and exit instead of crashing. Intel SDE emulates a
@@ -1026,30 +1027,7 @@ jobs:
       - name: Check the unsupported-CPU message under emulation
         shell: bash
         timeout-minutes: 5
-        run: |
-          sde_dir="$(cygpath -u "$RUNNER_TEMP")/sde"
-          mkdir -p "$sde_dir"
-          # workflowretry: allow Cap each attempt so a slow transfer leaves time to retry.
-          kit-retry 6 1 curl -fsSL --connect-timeout 30 --max-time 300 -o "$sde_dir/sde.tar.xz" \
-            https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-win.tar.xz
-          echo "3d1e79e3c3506664eedcddd7d7c107a6806beb25ed5d21ec10a389af19f25c487cabd1d722dfeafac0741578b28a94dd7af178fe5bc837363cf4ada29b17104f  $sde_dir/sde.tar.xz" | sha512sum -c -
-          /c/msys64/usr/bin/xz.exe -dc "$sde_dir/sde.tar.xz" | tar -xf - -C "$sde_dir"
-          sde="$sde_dir/sde-external-10.17.0-2026-12-02-win/sde.exe"
-          check() {
-            chip="$1"
-            want="$2"
-            code=0
-            "$sde" "-$chip" -- ./msgvault.exe --help > "$sde_dir/$chip.out" 2> "$sde_dir/$chip.err" || code=$?
-            got="$(tr -d '\r' < "$sde_dir/$chip.err")"
-            if [ "$code" -ne 1 ] || [ "$got" != "$want" ]; then
-              echo "::error::sde -$chip: exit $code, stderr: $got"
-              cat "$sde_dir/$chip.out"
-              exit 1
-            fi
-            echo "sde -$chip: $got"
-          }
-          check pnr "msgvault: this CPU is not supported. Missing: AVX, AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE."
-          check snb "msgvault: this CPU is not supported. Missing: AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE."
+        run: mise run test-unsupported-cpu
 
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -1087,23 +1065,25 @@ jobs:
 
       - name: Install SQLite development headers
         shell: bash
-        run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed mingw-w64-x86_64-sqlite3
+        run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed mingw-w64-x86_64-make mingw-w64-x86_64-sqlite3
 
-      # Build the same custom linter as `make custom-gcl` from PowerShell.
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install: false
+
       # Two runs lost their runner inside this work with no log. GitHub still
       # records when each step starts, so separate steps show whether the
       # runner went silent while building or while linting.
+      # Use the native Windows make. MSYS2's own make has a different runtime from
+      # Git Bash, and most environment variables are lost between the two.
       - name: Build custom linter
-        shell: pwsh
+        shell: bash
         env: &windows-lint-env
           CGO_ENABLED: "1"
           CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
           GOFLAGS: "-buildvcs=false -trimpath"
-        run: |
-          $version = (Select-String -Path Makefile -Pattern '^FASTGCL_VERSION := (\S+)').Matches[0].Groups[1].Value
-          bash -c 'kit-retry 3 5 go run "go.kenn.io/fastgcl@$1" -destination "$2" -name custom-gcl' -- "$version" "$env:RUNNER_TEMP"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: kit-retry 3 5 C:/msys64/mingw64/bin/mingw32-make.exe custom-gcl CI_TOOLS_BIN="$(cygpath -m "$RUNNER_TEMP")"
 
       - name: Lint
         shell: pwsh
@@ -1332,8 +1312,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 109
     env:
-      # renovate: datasource=docker
-      PG_IMAGE: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+      PG_SERVICE: pgvector
       PG_PASSWORD: testpw
       PG_TMPFS: "/var/lib/postgresql/data:rw,size=4g,uid=999,gid=999,mode=0700"
       MSGVAULT_TEST_DB: postgres://msgvault_test:testpw@localhost:5432/msgvault_test
@@ -1357,7 +1336,8 @@ jobs:
       - name: Start PostgreSQL
         id: postgres
         run: &start-postgres |
-          kit-retry 3 5 docker pull "$PG_IMAGE"
+          image="$(docker compose -f docker-compose.ci.yml config --images "$PG_SERVICE")"
+          kit-retry 3 5 docker pull "$image"
           tmpfs=()
           if [ -n "$PG_TMPFS" ]; then
             tmpfs=(--tmpfs "$PG_TMPFS")
@@ -1370,7 +1350,7 @@ jobs:
             "${tmpfs[@]}" \
             --health-cmd "pg_isready -h 127.0.0.1 -U msgvault_test -d msgvault_test" \
             --health-interval 5s --health-timeout 5s --health-retries 10 \
-            "$PG_IMAGE"
+            "$image"
           for ((i = 0; i <= 24; i++)); do
             if [ "$(docker inspect -f '{{.State.Running}}' postgres)" != true ]; then
               break
@@ -1452,8 +1432,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
-      # renovate: datasource=docker
-      PG_IMAGE: postgres:18
+      PG_SERVICE: postgres
       TEST_PART: ${{ matrix.part }}/${{ matrix.parts }}
       PG_PASSWORD: msgvault_test
       PG_TMPFS: "/var/lib/postgresql:rw,size=4g,uid=999,gid=999,mode=0700"
@@ -1532,8 +1511,7 @@ jobs:
     runs-on: *linux-runner
     timeout-minutes: ${{ startsWith(matrix.name, 'store') && 40 || 36 }}
     env:
-      # renovate: datasource=docker
-      PG_IMAGE: postgres:18
+      PG_SERVICE: postgres
       PG_PASSWORD: msgvault_test
       # Store stays on disk: tmpfs slowed its tests in paired CI runs.
       PG_TMPFS: "${{ !startsWith(matrix.name, 'store') && '/var/lib/postgresql:rw,size=4g,uid=999,gid=999,mode=0700' || '' }}"

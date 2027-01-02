@@ -17,13 +17,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: step-security/jactionlint@v2.2.0
+      - uses: jdx/mise-action@v5.6.2
         with:
-          version: 2.3.0
-          profile: correctness
-          online: "false"
-          args: --shellcheck= --pyflakes=
-          working-directory: ${{ github.workspace }}
+          install: false
+      - name: Lint workflows
+        run: mise run lint-actions
 
   # The organization requires SHA-pinned actions. actions.lock pins every
   # action, including ones that other actions call, so a stale lockfile fails

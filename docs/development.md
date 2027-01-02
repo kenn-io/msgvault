@@ -102,18 +102,21 @@ Install the compiler for your Windows architecture:
 C:\msys64\usr\bin\pacman.exe -S --needed mingw-w64-x86_64-toolchain
 ```
 
-For Windows ARM64, install CMake and Ninja from an MSYS2 CLANGARM64 shell:
+For Windows ARM64, install [mise](https://mise.jdx.dev/), which provides the
+compiler, and install CMake and Ninja from an MSYS2 CLANGARM64 shell:
 
 ```bash
 pacman -S --needed mingw-w64-clang-aarch64-cmake \
   mingw-w64-clang-aarch64-ninja
 ```
 
-The first ARM64 build downloads a checksum-verified LLVM-MinGW toolchain,
-compiles the pinned DuckDB native library, and caches both under
-`%LOCALAPPDATA%\msgvault\build-cache`; subsequent builds reuse them. Set
-`MSGVAULT_BUILD_CACHE` to use another cache location, or pass `-RebuildDuckDB`
-to rebuild the cached library.
+The first ARM64 build installs a checksum-verified LLVM-MinGW toolchain with
+mise, compiles the pinned DuckDB native library, and caches the library under
+`%LOCALAPPDATA%\msgvault\build-cache`; subsequent builds reuse both. Set
+`MSGVAULT_BUILD_CACHE` to use another location for the library, or pass
+`-RebuildDuckDB` to rebuild it. The toolchain stays in mise's own data
+directory, so you can delete an old `toolchains` directory from the msgvault
+build cache.
 
 ### Container builds
 
@@ -541,11 +544,21 @@ explains the format and how to audit it.
 
 ## Lint & Format
 
+[mise](https://mise.jdx.dev/) installs the tools that these checks need.
+`mise.toml` lists the tools for each task and `mise.lock` holds their versions
+and checksums. After editing the tools in `mise.toml`, run `mise lock` and
+commit both files.
+
+If your personal mise config lists a tool with no lockfile entry, every
+`mise run` here fails, even if the tool is installed. To exempt your own tools,
+run `mise settings set locked_scopes project` once. This changes your global mise
+settings, so it applies in every repository.
+
 ```bash
 # Format code
 make fmt
 
-# Run linter (builds the pinned golangci-lint with Kit's plugin; needs git)
+# Run linter (builds the pinned golangci-lint with Kit's plugin; needs git and mise)
 make lint
 
 # Check for issues

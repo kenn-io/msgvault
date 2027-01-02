@@ -97,38 +97,6 @@ function Get-WindowsHostArchitecture {
     }
 }
 
-function Invoke-WebRequestCompat {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Uri,
-
-        [Parameter(Mandatory = $true)]
-        [string]$OutFile
-    )
-
-    $parameters = @{
-        Uri = $Uri
-        OutFile = $OutFile
-    }
-    $isWindowsPowerShell = $PSVersionTable.PSVersion.Major -lt 6
-    $originalSecurityProtocol = $null
-    if ($isWindowsPowerShell) {
-        # Windows PowerShell 5 can default to TLS 1.0 and its web cmdlet can
-        # require the Internet Explorer parser unless basic parsing is set.
-        $originalSecurityProtocol = [Net.ServicePointManager]::SecurityProtocol
-        [Net.ServicePointManager]::SecurityProtocol = $originalSecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $parameters.UseBasicParsing = $true
-    }
-
-    try {
-        Invoke-WebRequest @parameters | Out-Null
-    } finally {
-        if ($isWindowsPowerShell) {
-            [Net.ServicePointManager]::SecurityProtocol = $originalSecurityProtocol
-        }
-    }
-}
-
 function Add-CgoFlag {
     param(
         [Parameter(Mandatory = $true)]
@@ -206,55 +174,13 @@ function Initialize-SqliteHeader {
 }
 
 function Initialize-Arm64Toolchain {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$CacheRoot
-    )
-
-    # Match the verified toolchain used by the Windows ARM64 release job.
-    # After an update, change the name and the checksum below too.
-    # renovate: datasource=github-releases depName=mstorsjo/llvm-mingw versioning=loose
-    $toolchainVersion = '20260602'
-    $toolchainName = 'llvm-mingw-20260602-ucrt-aarch64'
-    $toolchainSha256 = 'cb5c20fbe1808e31ada5cbe4efd9daa2fee19c91dac6ec5ca1ac46a9c7247e37'
-    $toolchainRoot = Join-Path $CacheRoot 'toolchains'
-    $toolchain = Join-Path $toolchainRoot $toolchainName
-    $compilerDirectory = Join-Path $toolchain 'bin'
-    $compilerTools = @(
-        (Join-Path $compilerDirectory 'aarch64-w64-mingw32-clang.exe'),
-        (Join-Path $compilerDirectory 'aarch64-w64-mingw32-clang++.exe'),
-        (Join-Path $compilerDirectory 'llvm-ar.exe'),
-        (Join-Path $compilerDirectory 'llvm-ranlib.exe')
-    )
-    if (-not ($compilerTools | Where-Object { -not (Test-Path -LiteralPath $_) })) {
-        return $compilerDirectory
+    if (-not (Get-Command mise -ErrorAction SilentlyContinue)) {
+        throw 'Windows ARM64 needs mise to install the compiler in mise.lock. Install it from https://mise.jdx.dev and retry.'
     }
-
-    New-Item -ItemType Directory -Path $toolchainRoot -Force | Out-Null
-    $archive = Join-Path $toolchainRoot "$toolchainName.zip"
-    $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$toolchainVersion/$toolchainName.zip"
-    if (-not (Test-Path -LiteralPath $archive)) {
-        $download = "$archive.download"
-        Write-Host "Downloading the Windows ARM64 LLVM-MinGW toolchain (one-time setup)..."
-        try {
-            Invoke-WebRequestCompat -Uri $url -OutFile $download
-            Move-Item -LiteralPath $download -Destination $archive -Force
-        } finally {
-            Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    $actualSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualSha256 -ne $toolchainSha256) {
-        throw "Checksum mismatch for $archive`n  expected $toolchainSha256`n  actual   $actualSha256`nDelete the archive and retry."
-    }
-
-    Expand-Archive -LiteralPath $archive -DestinationPath $toolchainRoot -Force
-    $missingTools = $compilerTools | Where-Object { -not (Test-Path -LiteralPath $_) }
-    if ($missingTools) {
-        throw "ARM64 compiler tools were not found after extracting $archive`n  missing: $($missingTools -join ', ')"
-    }
-    return $compilerDirectory
+    # mise verifies the checksum in mise.lock. Name the tool, because a bare
+    # install also covers the tools in the user's own mise config.
+    Invoke-Checked mise install 'github:mstorsjo/llvm-mingw' | Out-Host
+    return Split-Path -Parent (Invoke-Checked mise which aarch64-w64-mingw32-clang | Out-String).Trim()
 }
 
 function Initialize-Arm64DuckDB {
@@ -318,13 +244,8 @@ Then rerun this command. The compiled library will be cached at:
 
     $cc = Join-Path $CompilerDirectory 'aarch64-w64-mingw32-clang.exe'
     $cxx = Join-Path $CompilerDirectory 'aarch64-w64-mingw32-clang++.exe'
-    $ar = Find-Executable 'llvm-ar.exe' @((Join-Path $CompilerDirectory 'llvm-ar.exe'))
-    $ranlib = Find-Executable 'llvm-ranlib.exe' @((Join-Path $CompilerDirectory 'llvm-ranlib.exe'))
-    foreach ($tool in @($cc, $cxx, $ar, $ranlib)) {
-        if (-not $tool -or -not (Test-Path -LiteralPath $tool)) {
-            throw "Required Windows ARM64 compiler tool not found: $tool"
-        }
-    }
+    $ar = Join-Path $CompilerDirectory 'llvm-ar.exe'
+    $ranlib = Join-Path $CompilerDirectory 'llvm-ranlib.exe'
 
     Write-Host "Building DuckDB $duckdbVersion for Windows ARM64 (one-time setup)..."
     Invoke-Checked $cmake -S $source -B $build -G Ninja `
@@ -448,7 +369,7 @@ try {
     Add-CgoFlag 'CGO_LDFLAGS' '-Wl,--allow-multiple-definition'
 
     if ($Architecture -eq 'arm64') {
-        $compilerDirectory = Initialize-Arm64Toolchain $cacheRoot
+        $compilerDirectory = Initialize-Arm64Toolchain
         $cc = Join-Path $compilerDirectory 'aarch64-w64-mingw32-clang.exe'
         $env:PATH = "$compilerDirectory;$env:PATH"
         $env:CC = Format-GoCompilerCommand $cc

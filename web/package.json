@@ -14,7 +14,9 @@
     "test": "vitest run",
     "test:browser": "playwright test --project=browser --project=virtualizer",
     "bench:messages": "MSGVAULT_BENCH_MESSAGES=1 playwright test --project=virtualizer --no-deps --grep @messages-scale",
-    "test:e2e": "playwright test --project=e2e"
+    "test:e2e": "playwright test --project=e2e",
+    "preview": "vite preview",
+    "capture:docs": "playwright test tests/docs-fixture-screenshots.spec.ts --config ../docs/screenshots/playwright-fixture.config.ts"
   },
   "dependencies": {
     "@kenn-io/kit-ui": "github:kenn-io/kit-ui#88d7d5993a3d867c3d2437a2993e343753b8dd74",

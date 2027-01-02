@@ -66,17 +66,10 @@ TEST_PROFILE ?= auto
 SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query ./internal/query/analytics)
 SQLITE_SHARD_TARGETS := $(addprefix test-sqlite-shard/,$(SQLITE_SHARDED_TEST_PKGS))
 # fastgcl builds custom-gcl: golangci-lint with Kit's plugin and a faster engine.
-# .custom-gcl.yml pins the golangci-lint version, and each fastgcl release
-# supports exactly one, so update both together.
-FASTGCL_VERSION := v0.0.6
-# renovate: datasource=go depName=golang.org/x/vuln
-GOVULNCHECK_VERSION ?= v1.7.0
-# renovate: datasource=go depName=go.kenn.io/kit
-HUMA_CHECK_VERSION := v0.86.0
+# .custom-gcl.yml sets the golangci-lint version and mise.toml the fastgcl version.
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
 GOEXE := $(shell go env GOEXE)
 CUSTOM_GCL_BIN := $(CI_TOOLS_BIN)/custom-gcl$(GOEXE)
-GOVULNCHECK_BIN := $(CI_TOOLS_BIN)/govulncheck
 
 # Compile without absolute source paths so every checkout and worktree shares
 # one Go build cache instead of each compiling its own copy of every package.
@@ -117,7 +110,7 @@ export GOLANGCI_LINT_CACHE
 # serialize one another while duplicate runners in one worktree can wait.
 GOLANGCI_LINT_TMP ?= $(GOLANGCI_LINT_CACHE)/tmp
 
-.PHONY: build build-release homebrew install clean test test-unsharded test-shards test-v test-pg test-pg-shipped test-pg-shipped-unsharded test-pg-packages test-pg-both store-imports-check pg-shipped-only-check require-test-db fmt lint-tools custom-gcl lint lint-ci lint-ci-golangci vuln-tools vulncheck tidy openapi api-generate openapi-check api-check web-install web-generate web-check web-test web-browser-install web-test-browser web-e2e web-build web-embed web-assets-check smoke-web-release shootout run-shootout install-hooks bench vcard-registry-check vcard-registry-update docs-install docs-build docs-serve docs-check docs-fixture-test docs-fixture-check docs-fixture-smoke docs-web-screenshots docs-screenshots docs-assets-branch docs-generated-assets-branch help
+.PHONY: build build-release homebrew install clean test test-unsharded test-shards test-v test-pg test-pg-shipped test-pg-shipped-unsharded test-pg-packages test-pg-both store-imports-check pg-shipped-only-check require-test-db fmt lint-tools custom-gcl lint lint-ci lint-ci-golangci vulncheck tidy openapi api-generate openapi-check api-check web-install web-generate web-check web-test web-browser-install web-test-browser web-e2e web-build web-embed web-assets-check smoke-web-release shootout run-shootout install-hooks bench vcard-registry-check vcard-registry-update docs-install docs-build docs-serve docs-check docs-fixture-test docs-fixture-check docs-fixture-smoke docs-web-screenshots docs-screenshots docs-assets-branch docs-generated-assets-branch help
 
 .PHONY: agent-guide agent-guide-check
 
@@ -448,14 +441,13 @@ lint-tools: custom-gcl
 # Build golangci-lint with the plugins in .custom-gcl.yml into the
 # repository-owned tool path. Strip repo-local Git variables so a build run
 # from the commit hook does not inherit GIT_DIR. An existing binary is reused
-# while it comes from fastgcl and is newer than .custom-gcl.yml and this file,
-# which pin all versions.
+# while it comes from fastgcl and is newer than .custom-gcl.yml and mise.toml,
+# which set all versions.
 custom-gcl:
-	@if [ -x "$(CUSTOM_GCL_BIN)" ] && [ "$(CUSTOM_GCL_BIN)" -nt .custom-gcl.yml ] && [ "$(CUSTOM_GCL_BIN)" -nt Makefile ]; then case "$$("$(CUSTOM_GCL_BIN)" version --short 2>/dev/null)" in *-custom-gcl-fast-*) exit 0;; esac; fi; \
+	@if [ -x "$(CUSTOM_GCL_BIN)" ] && [ "$(CUSTOM_GCL_BIN)" -nt .custom-gcl.yml ] && [ "$(CUSTOM_GCL_BIN)" -nt mise.toml ]; then case "$$("$(CUSTOM_GCL_BIN)" version --short 2>/dev/null)" in *-custom-gcl-fast-*) exit 0;; esac; fi; \
 	mkdir -p "$(CI_TOOLS_BIN)"; \
 	unset_args=$$(git rev-parse --local-env-vars 2>/dev/null | sed 's/^/-u /' | tr '\n' ' '); \
-	env $$unset_args GOFLAGS=-buildvcs=false $(DOWNLOAD_RETRY) go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) \
-		-destination "$(CI_TOOLS_BIN)" -name custom-gcl
+	env $$unset_args GOFLAGS=-buildvcs=false GOOS= GOARCH= $(DOWNLOAD_RETRY) mise run custom-gcl -- "$(CI_TOOLS_BIN)"
 
 # Run linter (auto-fix)
 lint: custom-gcl
@@ -464,8 +456,7 @@ lint: custom-gcl
 
 # Check the shared Huma API contract.
 huma-check:
-	@go run go.kenn.io/kit/cmd/huma-check@$(HUMA_CHECK_VERSION) -h >/dev/null 2>&1 || :; \
-	go run go.kenn.io/kit/cmd/huma-check@$(HUMA_CHECK_VERSION) ./...
+	mise run huma-check
 
 .PHONY: huma-check
 
@@ -478,19 +469,9 @@ lint-ci-golangci: custom-gcl lint-workflow-retries install-scripts-check
 	@mkdir -p "$(GOLANGCI_LINT_TMP)"
 	TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run ./...
 	CGO_ENABLED=0 TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run $(NOCGO_LINT_PKGS)
-	@if [ -n "$$GITHUB_PATH" ]; then \
-		$(MAKE) --no-print-directory vuln-tools; \
-		printf '%s\n' "$(CI_TOOLS_BIN)" >> "$$GITHUB_PATH"; \
-	fi
 
-# Install and run the scanner from a repository-owned path so a stale tool
-# installed by the base branch's pull-request workflow cannot replace it.
-vuln-tools:
-	@mkdir -p "$(CI_TOOLS_BIN)"
-	GOBIN="$(CI_TOOLS_BIN)" $(DOWNLOAD_RETRY) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
-
-vulncheck: vuln-tools
-	"$(GOVULNCHECK_BIN)" -tags "$(BUILD_TAGS)" ./...
+vulncheck:
+	mise run govulncheck -- -tags "$(BUILD_TAGS)" ./...
 
 # Install pre-commit and pre-push hooks via prek
 install-hooks:
@@ -637,7 +618,7 @@ help:
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.86.0 workflow-retries
+	GOOS= GOARCH= mise run lint-workflow-retries
 
 # Workflow actions run at the commits in .github/workflows/actions.lock,
 # including actions that other actions call. The organization requires
