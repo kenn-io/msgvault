@@ -284,8 +284,33 @@ func (m *Maintenance) runAutomaticRepack(ctx context.Context, emitWarning func(s
 }
 
 func (m *Maintenance) runPostRemovalRepack(ctx context.Context, emitWarning func(string) error) error {
+	if !m.packCreationEnabled {
+		m.log().Debug("automatic attachment repacking disabled")
+		if emitWarning == nil {
+			return nil
+		}
+		remaining, remErr := m.RemainingDeadPacks(ctx)
+		if remErr != nil {
+			m.log().Warn("failed to inspect remaining dead packs after removal", "error", remErr)
+			return nil
+		}
+		if !remaining.HasDeadData() {
+			return nil
+		}
+		packs := remaining.EmptyPacks + remaining.SparsePacks + remaining.MajorityLivePacks
+		entries := remaining.EmptyDeadEntries + remaining.SparseDeadEntries + remaining.MajorityLiveDeadEntries
+		bytes := remaining.EmptyDeadBytes + remaining.SparseDeadBytes + remaining.MajorityLiveDeadBytes
+		notice := fmt.Sprintf(
+			"Left %d pack(s) with %d dead blob(s) (%s) because [data].loose_attachments disables pack maintenance; stop the daemon and run `msgvault unpack-attachments` on the archive host to remove dead bytes from existing packs.\n",
+			packs, entries, clioutput.FormatSize(bytes),
+		)
+		if emitErr := emitWarning(notice); emitErr != nil {
+			m.log().Warn("failed to emit loose-attachments dead pack notice", "error", emitErr)
+		}
+		return nil
+	}
 	stats, err := m.runAutomaticRepackWithSelection(ctx, immediateRepackSelection(), emitWarning)
-	if err != nil || !m.packCreationEnabled || emitWarning == nil {
+	if err != nil || emitWarning == nil {
 		return err
 	}
 	remaining, remErr := m.RemainingDeadPacks(ctx)
@@ -489,22 +514,24 @@ func Ingest(
 	return err
 }
 
-// Remove runs bounded physical GC only after a successful removal.
-// Repack and warning-stream failures never replace the
-// already committed removal result.
+// Remove runs bounded physical GC after a committed removal, including when
+// post-commit follow-up work returns an error implementing RemovalCommitted.
+// Repack and warning-stream failures never replace the committed removal result.
 func Remove(
 	ctx context.Context,
 	maintenance *Maintenance,
 	remove func(context.Context) error,
 	emitWarning func(string) error,
 ) error {
-	if err := WithMutation(ctx, maintenance, remove); err != nil {
+	err := WithMutation(ctx, maintenance, remove)
+	var postCommit interface{ RemovalCommitted() bool }
+	if err != nil && (!errors.As(err, &postCommit) || !postCommit.RemovalCommitted()) {
 		return err
 	}
 	if maintenance != nil {
 		_ = maintenance.runPostRemovalRepack(ctx, emitWarning)
 	}
-	return nil
+	return err
 }
 
 // WithMutation runs an operation that writes attachments. The daemon recovers a

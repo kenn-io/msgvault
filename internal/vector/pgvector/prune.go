@@ -63,6 +63,16 @@ func PruneOrphanEmbeddings(ctx context.Context, db *sql.DB, schema string) (int6
 		if n, rowsErr := res.RowsAffected(); rowsErr == nil && n > 0 {
 			orphanDocsTombstoned = true
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_checkpoints c
+			WHERE c.owner LIKE 'context:%'
+			  AND EXISTS (
+				SELECT 1 FROM embedding_documents d
+				WHERE d.generation_id = c.generation_id
+				  AND d.state = 'tombstoned'
+				  AND 'context:' || d.document_key = c.owner
+			  )`); err != nil {
+			return 0, fmt.Errorf("delete tombstoned contextual embedding checkpoints: %w", err)
+		}
 		orphanWhere = `(NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id) OR EXISTS (
 			SELECT 1 FROM embedding_document_members dm
 			JOIN embedding_documents d

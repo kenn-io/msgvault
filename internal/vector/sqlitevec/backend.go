@@ -2118,7 +2118,11 @@ func (b *Backend) pruneEmbeddingBatch(ctx context.Context, policy, resetProgress
 	if !policy {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM vec.embedding_checkpoints
 			WHERE owner LIKE 'message:%'
-			  AND NOT EXISTS (SELECT 1 FROM messages m WHERE 'message:' || m.id = owner)`); err != nil {
+			  AND NOT EXISTS (
+				SELECT 1 FROM messages m
+				WHERE m.id = CAST(substr(owner, 9) AS INTEGER)
+				  AND 'message:' || m.id = owner
+			  )`); err != nil {
 			return 0, 0, fmt.Errorf("delete orphan embedding checkpoints: %w", err)
 		}
 		tombstoneRes, err := tx.ExecContext(ctx, `UPDATE vec.embedding_documents
@@ -2135,6 +2139,16 @@ func (b *Backend) pruneEmbeddingBatch(ctx context.Context, policy, resetProgress
 		}
 		if n, rowsErr := tombstoneRes.RowsAffected(); rowsErr == nil && n > 0 {
 			orphanDocsTombstoned = true
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vec.embedding_checkpoints
+			WHERE owner LIKE 'context:%'
+			  AND EXISTS (
+				SELECT 1 FROM vec.embedding_documents d
+				WHERE d.generation_id = vec.embedding_checkpoints.generation_id
+				  AND d.state = 'tombstoned'
+				  AND 'context:' || d.document_key = vec.embedding_checkpoints.owner
+			  )`); err != nil {
+			return 0, 0, fmt.Errorf("delete tombstoned contextual embedding checkpoints: %w", err)
 		}
 		orphanWhere = `(NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id) OR EXISTS (
 			SELECT 1 FROM vec.embedding_document_members dm

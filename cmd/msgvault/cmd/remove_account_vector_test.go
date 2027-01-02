@@ -113,7 +113,9 @@ func TestRemoveAccountPrunesVectorsAndPreventsReusedIDMatch(t *testing.T) {
 	fusedHits, _, err := verifyBackend.FusedSearch(t.Context(), vector.FusedRequest{
 		Generation: gen,
 		QueryVec:   removedVec,
+		KPerSignal: 10,
 		Limit:      10,
+		RRFK:       60,
 	})
 	require.NoError(err)
 	assert.Empty(fusedHits, "fused search must return no hits for removed account's vector")

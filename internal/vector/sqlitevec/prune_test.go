@@ -135,13 +135,13 @@ func TestBackend_PruneOrphanEmbeddingsClearsCheckpointsDocumentsAndWatermark(t *
 
 	_, err = backend.db.ExecContext(t.Context(), `
 		INSERT INTO embedding_checkpoints (generation_id, owner, revision, input_key, vectors)
-		VALUES (?, 'message:1', 'r1', 'k1', '[]'), (?, 'message:2', 'r2', 'k2', '[]');
+		VALUES (?, 'message:1', 'r1', 'k1', '[]'), (?, 'message:2', 'r2', 'k2', '[]'), (?, 'context:doc:1', 'r3', 'k3', '[]');
 		INSERT INTO embedding_documents (generation_id, document_key, kind, scope_key, state, published_revision, source_sequence, updated_at)
 		VALUES (?, 'doc:1', 'thread', 'scope:1', 'current', 'r1', 1, 100);
 		INSERT INTO embedding_document_members (generation_id, message_id, document_key, member_ordinal)
 		VALUES (?, 2, 'doc:1', 0), (?, 3, 'doc:1', 1);
 		INSERT INTO embed_watermark (generation_id, watermark_id) VALUES (?, 3);`,
-		int64(gen), int64(gen), int64(gen), int64(gen), int64(gen), int64(gen))
+		int64(gen), int64(gen), int64(gen), int64(gen), int64(gen), int64(gen), int64(gen))
 	require.NoError(t, err)
 
 	_, err = mainDB.ExecContext(t.Context(), `DELETE FROM messages WHERE id = 2`)
@@ -151,9 +151,23 @@ func TestBackend_PruneOrphanEmbeddingsClearsCheckpointsDocumentsAndWatermark(t *
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), pruned, "orphan message and its tombstoned contextual sibling are pruned")
 
+	rows, err := backend.db.QueryContext(t.Context(), `SELECT message_id FROM embeddings WHERE generation_id = ? ORDER BY message_id`, int64(gen))
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var remainingIDs []int64
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		remainingIDs = append(remainingIDs, id)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []int64{1}, remainingIDs, "only live non-grouped message embedding remains")
+
 	var checkpoints int
 	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_checkpoints WHERE owner = 'message:2'`).Scan(&checkpoints))
 	assert.Zero(t, checkpoints, "orphan checkpoint removed")
+	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_checkpoints WHERE owner = 'context:doc:1'`).Scan(&checkpoints))
+	assert.Zero(t, checkpoints, "tombstoned contextual document checkpoint removed")
 	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_checkpoints WHERE owner = 'message:1'`).Scan(&checkpoints))
 	assert.Equal(t, 1, checkpoints, "live checkpoint preserved")
 

@@ -466,13 +466,17 @@ func (op removeAccountOperation) remove(cmd *cobra.Command, args []string, crede
 		}
 	}
 
-	prunedVectors, vectorPruneErr := pruneOrphanVectorsAfterAccountRemoval(cmd.Context(), s, cfg)
+	// Once the source cascade has committed, vector pruning must finish even if
+	// the caller cancels so stale vectors cannot match later reused SQLite IDs.
+	vectorPruneCtx, cancelVectorPrune := context.WithTimeout(context.WithoutCancel(cmd.Context()), 5*time.Minute)
+	prunedVectors, vectorPruneErr := pruneOrphanVectorsAfterAccountRemoval(vectorPruneCtx, s, cfg)
+	cancelVectorPrune()
 	cacheRefreshErr := refreshCache()
 	if vectorPruneErr != nil || cacheRefreshErr != nil {
 		var postErr error
 		if vectorPruneErr != nil {
 			postErr = errors.Join(postErr, fmt.Errorf(
-				"account was removed, but vector cleanup failed: %w",
+				"account was removed, but vector cleanup failed (run `msgvault embeddings prune` to retry): %w",
 				vectorPruneErr,
 			))
 		}
@@ -482,7 +486,7 @@ func (op removeAccountOperation) remove(cmd *cobra.Command, args []string, crede
 				cacheRefreshErr,
 			))
 		}
-		return postErr
+		return postRemovalError{err: postErr}
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nAccount %s removed.\n", email)
@@ -506,6 +510,14 @@ func (op removeAccountOperation) remove(cmd *cobra.Command, args []string, crede
 	}
 	return nil
 }
+
+type postRemovalError struct {
+	err error
+}
+
+func (e postRemovalError) Error() string          { return e.err.Error() }
+func (e postRemovalError) Unwrap() error          { return e.err }
+func (e postRemovalError) RemovalCommitted() bool { return true }
 
 // pruneOrphanVectorsAfterAccountRemoval deletes vectors whose messages were
 // removed from the archive. It opens only an existing vector store so archives
