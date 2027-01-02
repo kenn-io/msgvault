@@ -383,6 +383,9 @@ func (w *Worker) beginAndStart(
 		if errors.Is(err, ErrAccountingDisabled) {
 			return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 		}
+		if errors.Is(err, ErrRequestAlreadyAttempted) {
+			return w.work.ReleaseWork(ctx, lease.Token, WorkRelease{Outcome: "complete"})
+		}
 		return fmt.Errorf("begin person enrichment attempt: %w", err)
 	}
 	lease.Token = attempt.Token

@@ -417,40 +417,113 @@ func (s *Store) RecoverPersonEnrichmentRunsContext(ctx context.Context, recovere
 			return fmt.Errorf("close person enrichment runs for recovery: %w", err)
 		}
 		for _, runID := range ids {
-			var resumable, invalid int64
-			err := tx.QueryRowContext(ctx, `SELECT
-				COALESCE(SUM(CASE WHEN a.state IN ('pending','retry_wait')
-					AND EXISTS (SELECT 1 FROM person_enrichment_work w
-						WHERE w.run_id = a.run_id AND w.active_attempt_id = a.id
-						  AND w.person_id = a.person_id
-						  AND w.profile_fingerprint = a.profile_fingerprint)
-					THEN 1 ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN a.state IN ('queued','starting','pending','retry_wait')
-					AND NOT (a.state IN ('pending','retry_wait')
-					AND EXISTS (SELECT 1 FROM person_enrichment_work w
-						WHERE w.run_id = a.run_id AND w.active_attempt_id = a.id
-						  AND w.person_id = a.person_id
-						  AND w.profile_fingerprint = a.profile_fingerprint))
-					THEN 1 ELSE 0 END), 0)
-			FROM person_enrichment_attempts a WHERE a.run_id = ?`, runID).
-				Scan(&resumable, &invalid)
+			type invalidAttempt struct {
+				id                 int64
+				personID           int64
+				profileFingerprint string
+				triggerKind        personenrichment.TriggerKind
+				triggerGeneration  string
+			}
+			attemptRows, err := tx.QueryContext(ctx, `SELECT a.id, a.person_id, a.profile_fingerprint,
+				a.trigger_kind, a.trigger_generation
+				FROM person_enrichment_attempts a
+				WHERE a.run_id = ?
+				  AND a.state IN ('queued','starting','pending','retry_wait')
+				  AND NOT (a.state IN ('pending','retry_wait')
+				    AND EXISTS (SELECT 1 FROM person_enrichment_work w
+				        WHERE w.run_id = a.run_id AND w.active_attempt_id = a.id
+				          AND w.person_id = a.person_id
+				          AND w.profile_fingerprint = a.profile_fingerprint))
+				ORDER BY a.id`, runID)
 			if err != nil {
-				return fmt.Errorf("validate person enrichment run recovery: %w", err)
+				return fmt.Errorf("list invalid person enrichment attempts for recovery: %w", err)
+			}
+			invalidAttempts := make([]invalidAttempt, 0)
+			for attemptRows.Next() {
+				var inv invalidAttempt
+				if err := attemptRows.Scan(&inv.id, &inv.personID, &inv.profileFingerprint,
+					&inv.triggerKind, &inv.triggerGeneration); err != nil {
+					_ = attemptRows.Close()
+					return fmt.Errorf("scan invalid person enrichment attempt for recovery: %w", err)
+				}
+				invalidAttempts = append(invalidAttempts, inv)
+			}
+			if err := attemptRows.Err(); err != nil {
+				_ = attemptRows.Close()
+				return fmt.Errorf("iterate invalid person enrichment attempts for recovery: %w", err)
+			}
+			if err := attemptRows.Close(); err != nil {
+				return fmt.Errorf("close invalid person enrichment attempts for recovery: %w", err)
+			}
+			for _, inv := range invalidAttempts {
+				if _, err := ledger.ReconcileCost(ctx, tx, inv.id,
+					personenrichment.Cost{}, true, recoveredAt); err != nil {
+					return fmt.Errorf("reconcile invalid person enrichment attempt cost: %w", err)
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE person_enrichment_attempts
+					SET state = 'uncertain_start', failure_class = 'uncertain_start',
+						completed_at = ?, lease_owner = NULL, lease_until = NULL
+					WHERE id = ?`, recoveredAt, inv.id); err != nil {
+					return fmt.Errorf("terminalize invalid person enrichment attempt: %w", err)
+				}
+				mask, err := ledger.TriggerMask(inv.triggerKind)
+				if err != nil {
+					return err
+				}
+				deleteResult, err := tx.ExecContext(ctx, `DELETE FROM person_enrichment_work
+					WHERE person_id = ? AND profile_fingerprint = ? AND run_id = ?
+					  AND (active_attempt_id = ? OR active_attempt_id IS NULL)
+					  AND trigger_mask = ? AND trigger_generation = ? AND NOT has_fresh_trigger`,
+					inv.personID, inv.profileFingerprint, runID, inv.id, mask, inv.triggerGeneration)
+				if err != nil {
+					return fmt.Errorf("settle invalid person enrichment work: %w", err)
+				}
+				deleted, err := deleteResult.RowsAffected()
+				if err != nil {
+					return fmt.Errorf("count settled person enrichment work: %w", err)
+				}
+				if deleted == 0 {
+					if _, err := tx.ExecContext(ctx, `UPDATE person_enrichment_work
+						SET run_id = NULL, active_attempt_id = NULL,
+							lease_owner = NULL, lease_until = NULL, has_fresh_trigger = FALSE
+						WHERE person_id = ? AND profile_fingerprint = ? AND run_id = ?
+						  AND (active_attempt_id = ? OR active_attempt_id IS NULL)`,
+						inv.personID, inv.profileFingerprint, runID, inv.id); err != nil {
+						return fmt.Errorf("release invalid person enrichment work with fresh trigger: %w", err)
+					}
+				}
 			}
 			// ClaimWork binds the run before BeginAttempt creates its attempt.
-			// Check ownership from the work side too: an absent or mismatched
-			// pointer must not turn unfinished work into a successful empty run.
-			var unaccountedWork int64
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM person_enrichment_work w
-				WHERE w.run_id = ? AND NOT EXISTS (
+			// Release any work row owned by this run that does not belong to a
+			// remaining resumable attempt so unstarted work stays queued without
+			// turning the interrupted run into a successful empty run.
+			releaseResult, err := tx.ExecContext(ctx, `UPDATE person_enrichment_work
+				SET run_id = NULL, active_attempt_id = NULL,
+					lease_owner = NULL, lease_until = NULL, has_fresh_trigger = FALSE
+				WHERE run_id = ? AND NOT EXISTS (
 					SELECT 1 FROM person_enrichment_attempts a
-					WHERE a.id = w.active_attempt_id AND a.run_id = w.run_id
-					  AND a.person_id = w.person_id
-					  AND a.profile_fingerprint = w.profile_fingerprint)`, runID).Scan(&unaccountedWork); err != nil {
-				return fmt.Errorf("validate person enrichment work recovery: %w", err)
+					WHERE a.id = person_enrichment_work.active_attempt_id
+					  AND a.run_id = person_enrichment_work.run_id
+					  AND a.person_id = person_enrichment_work.person_id
+					  AND a.profile_fingerprint = person_enrichment_work.profile_fingerprint
+					  AND a.state IN ('pending','retry_wait'))`, runID)
+			if err != nil {
+				return fmt.Errorf("release unaccounted person enrichment work: %w", err)
 			}
-			invalid += unaccountedWork
-			if resumable > 0 && invalid == 0 {
+			unaccountedWork, err := releaseResult.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("count unaccounted person enrichment work: %w", err)
+			}
+			var resumable int64
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM person_enrichment_attempts a
+				WHERE a.run_id = ? AND a.state IN ('pending','retry_wait')
+				  AND EXISTS (SELECT 1 FROM person_enrichment_work w
+				      WHERE w.run_id = a.run_id AND w.active_attempt_id = a.id
+				        AND w.person_id = a.person_id
+				        AND w.profile_fingerprint = a.profile_fingerprint)`, runID).Scan(&resumable); err != nil {
+				return fmt.Errorf("count resumable person enrichment attempts: %w", err)
+			}
+			if resumable > 0 {
 				if _, err := tx.ExecContext(ctx, `UPDATE person_enrichment_work
 					SET lease_owner = NULL, lease_until = NULL WHERE run_id = ?`, runID); err != nil {
 					return fmt.Errorf("release resumable person enrichment work: %w", err)
@@ -466,45 +539,6 @@ func (s *Store) RecoverPersonEnrichmentRunsContext(ctx context.Context, recovere
 				}
 				recovered++
 				continue
-			}
-			attemptRows, err := tx.QueryContext(ctx, `SELECT id FROM person_enrichment_attempts
-				WHERE run_id = ? AND state IN ('queued','starting','pending','retry_wait') ORDER BY id`, runID)
-			if err != nil {
-				return fmt.Errorf("list invalid person enrichment attempt costs: %w", err)
-			}
-			attemptIDs := make([]int64, 0)
-			for attemptRows.Next() {
-				var attemptID int64
-				if err := attemptRows.Scan(&attemptID); err != nil {
-					_ = attemptRows.Close()
-					return fmt.Errorf("scan invalid person enrichment attempt cost: %w", err)
-				}
-				attemptIDs = append(attemptIDs, attemptID)
-			}
-			if err := attemptRows.Err(); err != nil {
-				_ = attemptRows.Close()
-				return fmt.Errorf("iterate invalid person enrichment attempt costs: %w", err)
-			}
-			if err := attemptRows.Close(); err != nil {
-				return fmt.Errorf("close invalid person enrichment attempt costs: %w", err)
-			}
-			for _, attemptID := range attemptIDs {
-				if _, err := ledger.ReconcileCost(ctx, tx, attemptID,
-					personenrichment.Cost{}, true, recoveredAt); err != nil {
-					return fmt.Errorf("reconcile invalid person enrichment attempt cost: %w", err)
-				}
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE person_enrichment_attempts
-				SET state = 'uncertain_start', failure_class = 'uncertain_start',
-					completed_at = ?, lease_owner = NULL, lease_until = NULL
-				WHERE run_id = ? AND state IN ('queued','starting','pending','retry_wait')`,
-				recoveredAt, runID); err != nil {
-				return fmt.Errorf("terminalize invalid person enrichment attempts: %w", err)
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE person_enrichment_work
-				SET run_id = NULL, active_attempt_id = NULL, lease_owner = NULL, lease_until = NULL
-				WHERE run_id = ?`, runID); err != nil {
-				return fmt.Errorf("release invalid person enrichment work: %w", err)
 			}
 			outcome, err := derivePersonEnrichmentRunOutcomeTx(ctx, tx, runID)
 			if err != nil {

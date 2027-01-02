@@ -42,7 +42,8 @@ type AttemptCompletion struct {
 const WorkConflictClause = `
 	ON CONFLICT (person_id, profile_fingerprint) DO UPDATE SET
 		trigger_mask = CASE
-			WHEN person_enrichment_work.lease_owner IS NOT NULL
+			WHEN (person_enrichment_work.lease_owner IS NOT NULL
+			      OR person_enrichment_work.active_attempt_id IS NOT NULL)
 			 AND NOT person_enrichment_work.has_fresh_trigger
 			 AND (person_enrichment_work.trigger_mask <> excluded.trigger_mask
 			      OR person_enrichment_work.trigger_generation <> excluded.trigger_generation)
@@ -50,7 +51,8 @@ const WorkConflictClause = `
 			ELSE person_enrichment_work.trigger_mask | excluded.trigger_mask
 		END,
 		trigger_generation = CASE
-			WHEN person_enrichment_work.lease_owner IS NOT NULL
+			WHEN (person_enrichment_work.lease_owner IS NOT NULL
+			      OR person_enrichment_work.active_attempt_id IS NOT NULL)
 			 AND NOT person_enrichment_work.has_fresh_trigger
 			 AND (person_enrichment_work.trigger_mask <> excluded.trigger_mask
 			      OR person_enrichment_work.trigger_generation <> excluded.trigger_generation)
