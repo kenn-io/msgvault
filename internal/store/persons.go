@@ -30,6 +30,74 @@ var (
 	ErrDirectoryProjectionStale  = errors.New("directory projection is stale")
 )
 
+// PersonReference describes one concrete record blocking person deletion.
+type PersonReference struct {
+	Kind        string
+	OwnerID     int64
+	OwnerName   string
+	FieldSlug   string
+	Ordinal     *int
+	CandidateID int64
+	MergeID     int64
+}
+
+// PersonReferencedError wraps ErrPersonReferenced with up to five concrete
+// referencing profiles, organizations, or pending merge review candidates.
+// Error stays generic so internal transaction logs do not record private names
+// or field slugs; callers returning user-facing messages use DetailMessage.
+type PersonReferencedError struct {
+	PersonID   int64
+	Total      int
+	References []PersonReference
+}
+
+func (e *PersonReferencedError) Unwrap() error {
+	return ErrPersonReferenced
+}
+
+func (e *PersonReferencedError) Error() string {
+	if e.Total <= 0 {
+		return ErrPersonReferenced.Error()
+	}
+	return fmt.Sprintf("delete person %d: %s (%d referencing)", e.PersonID, ErrPersonReferenced, e.Total)
+}
+
+// DetailMessage formats a human-readable conflict message naming up to five
+// referencing records and any remaining count.
+func (e *PersonReferencedError) DetailMessage() string {
+	if len(e.References) == 0 {
+		return ErrPersonReferenced.Error()
+	}
+	parts := make([]string, 0, len(e.References))
+	for _, ref := range e.References {
+		ownerLabel := ""
+		if strings.TrimSpace(ref.OwnerName) != "" {
+			ownerLabel = fmt.Sprintf(" (%q)", strings.TrimSpace(ref.OwnerName))
+		}
+		fieldLabel := fmt.Sprintf("field %q", ref.FieldSlug)
+		if ref.Ordinal != nil {
+			fieldLabel = fmt.Sprintf("field %q[%d]", ref.FieldSlug, *ref.Ordinal)
+		}
+		switch ref.Kind {
+		case "organization":
+			parts = append(parts, fmt.Sprintf("organization %d%s %s", ref.OwnerID, ownerLabel, fieldLabel))
+		case "merge_review_candidate":
+			parts = append(parts, fmt.Sprintf(
+				"pending merge review candidate %d (merge %d) on person %d%s %s",
+				ref.CandidateID, ref.MergeID, ref.OwnerID, ownerLabel, fieldLabel,
+			))
+		default:
+			parts = append(parts, fmt.Sprintf("person %d%s %s", ref.OwnerID, ownerLabel, fieldLabel))
+		}
+	}
+	suffix := ""
+	if remaining := e.Total - len(e.References); remaining > 0 {
+		suffix = fmt.Sprintf(", and %d more", remaining)
+	}
+	return fmt.Sprintf("Cannot delete person %d: still referenced by %s%s",
+		e.PersonID, strings.Join(parts, ", "), suffix)
+}
+
 // PersonBindingConflictError reports the curated people that would be
 // combined by a participant link, merge, or promotion. Callers can use
 // errors.Is(err, ErrPersonBindingConflict) or errors.As for the person IDs.
@@ -444,47 +512,10 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 		if err := ledger.InsertSuppressions(ctx, s.coreTx(tx), suppressions); err != nil {
 			return err
 		}
+		if err := s.checkPersonDeleteReferencesTx(ctx, tx, id); err != nil {
+			return err
+		}
 		var references int
-		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*)
-			FROM person_attribute_values
-			WHERE value_record_type = 'person' AND value_record_id = ?
-			  AND person_id <> ?
-			  AND active_until IS NULL AND superseded_at IS NULL
-		`, id, id).Scan(&references); err != nil {
-			return fmt.Errorf("check references to person %d: %w", id, err)
-		}
-		if references > 0 {
-			return fmt.Errorf("delete person %d: %w", id, ErrPersonReferenced)
-		}
-		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*)
-			FROM organization_attribute_values
-			WHERE value_record_type = 'person' AND value_record_id = ?
-			  AND active_until IS NULL AND superseded_at IS NULL
-		`, id).Scan(&references); err != nil {
-			return fmt.Errorf("check organization references to person %d: %w", id, err)
-		}
-		if references > 0 {
-			return fmt.Errorf("delete person %d: %w", id, ErrPersonReferenced)
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)
-			FROM person_merge_review_candidates candidate
-			WHERE candidate.state = 'pending' AND EXISTS (
-				SELECT 1 FROM person_attribute_values value
-				WHERE value.id IN (
-					candidate.survivor_value_id,
-					candidate.absorbed_value_id,
-					candidate.resolution_value_id
-				)
-				  AND value.value_record_type = 'person'
-				  AND value.value_record_id = ?
-			)`, id).Scan(&references); err != nil {
-			return fmt.Errorf("check merge-review references to person %d: %w", id, err)
-		}
-		if references > 0 {
-			return fmt.Errorf("delete person %d: %w", id, ErrPersonReferenced)
-		}
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM person_merges
 			WHERE current_person_id = ?`, id).Scan(&references); err != nil {
 			return fmt.Errorf("check active merge lineage for person %d: %w", id, err)
@@ -546,6 +577,186 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 		_, err = s.bumpIdentityRevisionContext(ctx, tx)
 		return err
 	})
+}
+
+const maxPersonDeleteReferences = 5
+
+func (s *Store) checkPersonDeleteReferencesTx(
+	ctx context.Context, tx *loggedTx, id int64,
+) error {
+	var personCount, orgCount, candCount int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM person_attribute_values
+		WHERE value_record_type = 'person' AND value_record_id = ?
+		  AND person_id <> ?
+		  AND active_until IS NULL AND superseded_at IS NULL`, id, id).Scan(&personCount); err != nil {
+		return fmt.Errorf("check references to person %d: %w", id, err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM organization_attribute_values
+		WHERE definition_id IN (
+			SELECT id FROM attribute_definitions
+			WHERE object_type = 'organization' AND value_type = 'record_reference'
+		)
+		  AND active_until IS NULL AND superseded_at IS NULL
+		  AND value_record_type = 'person' AND value_record_id = ?`, id).Scan(&orgCount); err != nil {
+		return fmt.Errorf("check organization references to person %d: %w", id, err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM person_merge_review_candidates candidate
+		WHERE candidate.state = 'pending' AND EXISTS (
+			SELECT 1 FROM person_attribute_values value
+			WHERE value.id IN (
+				candidate.survivor_value_id,
+				candidate.absorbed_value_id,
+				candidate.resolution_value_id
+			)
+			  AND value.value_record_type = 'person'
+			  AND value.value_record_id = ?
+		)`, id).Scan(&candCount); err != nil {
+		return fmt.Errorf("check merge-review references to person %d: %w", id, err)
+	}
+	total := personCount + orgCount + candCount
+	if total == 0 {
+		return nil
+	}
+
+	refs := make([]PersonReference, 0, min(total, maxPersonDeleteReferences))
+
+	if personCount > 0 && len(refs) < maxPersonDeleteReferences {
+		limit := maxPersonDeleteReferences - len(refs)
+		personRows, err := tx.QueryContext(ctx, `
+			SELECT pav.person_id, p.display_name, ad.slug, ad.cardinality, pav.ordinal
+			FROM person_attribute_values pav
+			JOIN persons p ON p.id = pav.person_id
+			JOIN attribute_definitions ad ON ad.id = pav.definition_id
+			WHERE pav.value_record_type = 'person' AND pav.value_record_id = ?
+			  AND pav.person_id <> ?
+			  AND pav.active_until IS NULL AND pav.superseded_at IS NULL
+			ORDER BY pav.person_id, ad.slug, pav.ordinal, pav.id
+			LIMIT ?`, id, id, limit)
+		if err != nil {
+			return fmt.Errorf("load person references to person %d: %w", id, err)
+		}
+		for personRows.Next() {
+			var ownerID int64
+			var ownerName sql.NullString
+			var slug, cardinality string
+			var ordinal int
+			if err := personRows.Scan(&ownerID, &ownerName, &slug, &cardinality, &ordinal); err != nil {
+				_ = personRows.Close()
+				return fmt.Errorf("scan person reference to person %d: %w", id, err)
+			}
+			ref := PersonReference{
+				Kind: "person", OwnerID: ownerID, OwnerName: ownerName.String, FieldSlug: slug,
+			}
+			if cardinality == string(AttributeCardinalityMulti) {
+				ref.Ordinal = new(ordinal)
+			}
+			refs = append(refs, ref)
+		}
+		if err := personRows.Err(); err != nil {
+			_ = personRows.Close()
+			return fmt.Errorf("iterate person references to person %d: %w", id, err)
+		}
+		if err := personRows.Close(); err != nil {
+			return fmt.Errorf("close person references to person %d: %w", id, err)
+		}
+	}
+
+	if orgCount > 0 && len(refs) < maxPersonDeleteReferences {
+		limit := maxPersonDeleteReferences - len(refs)
+		orgRows, err := tx.QueryContext(ctx, `
+			SELECT oav.organization_id, o.name, ad.slug, ad.cardinality, oav.ordinal
+			FROM organization_attribute_values oav
+			JOIN organizations o ON o.id = oav.organization_id
+			JOIN attribute_definitions ad ON ad.id = oav.definition_id
+			WHERE oav.definition_id IN (
+				SELECT id FROM attribute_definitions
+				WHERE object_type = 'organization' AND value_type = 'record_reference'
+			)
+			  AND oav.active_until IS NULL AND oav.superseded_at IS NULL
+			  AND oav.value_record_type = 'person' AND oav.value_record_id = ?
+			ORDER BY oav.organization_id, ad.slug, oav.ordinal, oav.id
+			LIMIT ?`, id, limit)
+		if err != nil {
+			return fmt.Errorf("load organization references to person %d: %w", id, err)
+		}
+		for orgRows.Next() {
+			var ownerID int64
+			var ownerName sql.NullString
+			var slug, cardinality string
+			var ordinal int
+			if err := orgRows.Scan(&ownerID, &ownerName, &slug, &cardinality, &ordinal); err != nil {
+				_ = orgRows.Close()
+				return fmt.Errorf("scan organization reference to person %d: %w", id, err)
+			}
+			ref := PersonReference{
+				Kind: "organization", OwnerID: ownerID, OwnerName: ownerName.String, FieldSlug: slug,
+			}
+			if cardinality == string(AttributeCardinalityMulti) {
+				ref.Ordinal = new(ordinal)
+			}
+			refs = append(refs, ref)
+		}
+		if err := orgRows.Err(); err != nil {
+			_ = orgRows.Close()
+			return fmt.Errorf("iterate organization references to person %d: %w", id, err)
+		}
+		if err := orgRows.Close(); err != nil {
+			return fmt.Errorf("close organization references to person %d: %w", id, err)
+		}
+	}
+
+	if candCount > 0 && len(refs) < maxPersonDeleteReferences {
+		limit := maxPersonDeleteReferences - len(refs)
+		candRows, err := tx.QueryContext(ctx, `
+			SELECT candidate.id, candidate.merge_id, candidate.survivor_person_id,
+			       p.display_name, ad.slug
+			FROM person_merge_review_candidates candidate
+			JOIN persons p ON p.id = candidate.survivor_person_id
+			JOIN attribute_definitions ad ON ad.id = candidate.definition_id
+			WHERE candidate.state = 'pending' AND EXISTS (
+				SELECT 1 FROM person_attribute_values value
+				WHERE value.id IN (
+					candidate.survivor_value_id,
+					candidate.absorbed_value_id,
+					candidate.resolution_value_id
+				)
+				  AND value.value_record_type = 'person'
+				  AND value.value_record_id = ?
+			)
+			ORDER BY candidate.id
+			LIMIT ?`, id, limit)
+		if err != nil {
+			return fmt.Errorf("load merge-review references to person %d: %w", id, err)
+		}
+		for candRows.Next() {
+			var candidateID, mergeID, ownerID int64
+			var ownerName sql.NullString
+			var slug string
+			if err := candRows.Scan(&candidateID, &mergeID, &ownerID, &ownerName, &slug); err != nil {
+				_ = candRows.Close()
+				return fmt.Errorf("scan merge-review reference to person %d: %w", id, err)
+			}
+			refs = append(refs, PersonReference{
+				Kind: "merge_review_candidate", OwnerID: ownerID, OwnerName: ownerName.String,
+				FieldSlug: slug, CandidateID: candidateID, MergeID: mergeID,
+			})
+		}
+		if err := candRows.Err(); err != nil {
+			_ = candRows.Close()
+			return fmt.Errorf("iterate merge-review references to person %d: %w", id, err)
+		}
+		if err := candRows.Close(); err != nil {
+			return fmt.Errorf("close merge-review references to person %d: %w", id, err)
+		}
+	}
+
+	return &PersonReferencedError{PersonID: id, Total: total, References: refs}
 }
 
 // retireDeletedPersonUIDTx reserves a deleted person's UID so no later
