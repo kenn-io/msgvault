@@ -658,8 +658,10 @@ owner's default identity for the source unless you pass `--no-default-identity`.
 
 Senders of unaccepted `message_requests` threads get a per-thread synthetic
 address so a stranger using a friend's display name is not merged into that
-friend's contact. Once a request is accepted and appears in `inbox`, its
-messages promote to the standard inbox contact.
+friend's contact. Saved conversation profiles are kept across later imports, so
+accepting a request keeps its history on its own profile instead of moving it
+onto a same-named friend, and replaying an older message request keeps an
+existing inbox conversation's profile intact.
 
 Instagram names every deleted account "Instagram User", so each chat with one
 gets its own person. Import the same export again to separate deleted accounts

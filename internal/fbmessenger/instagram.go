@@ -184,10 +184,8 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 		return summary, fmt.Errorf("instagram: source: %w", err)
 	}
 	summary.SourceID = source.ID
-	if !opts.NoDefaultIdentity {
-		selfAddr := instagramAddress(account, "", opts.SelfName)
-		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, account, selfAddr.Email, "account-identifier", opts.Logger)
-	}
+	baseStore := st
+	defaultIdentitySynced := opts.NoDefaultIdentity
 	syncID, err := st.StartSyncContext(ctx, source.ID, "import-instagram")
 	if err != nil {
 		return summary, fmt.Errorf("instagram: start sync: %w", err)
@@ -238,6 +236,10 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 			if !isReq && parsed.headerRead && conflictedInboxKeys[parsed.key] {
 				err = errors.New("conflicting thread_path across directories")
 			} else {
+				if !defaultIdentitySynced && instagramThreadMentionsName(parsed, opts.SelfName) {
+					syncInstagramDefaultIdentity(ctx, baseStore, source.ID, account, opts.SelfName, true, opts.Logger)
+					defaultIdentitySynced = true
+				}
 				parsed.isRequestOnly = isReq && !inboxKeys[parsed.key]
 				err = writeInstagramThread(ctx, st, root, source.ID, account, parsed, opts, existingIDs, summary)
 			}
@@ -256,6 +258,9 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 			summary.Incomplete = true
 			opts.Logger.Warn("instagram: thread failed", "thread", threadName, "err", err)
 		}
+	}
+	if !defaultIdentitySynced {
+		syncInstagramDefaultIdentity(ctx, baseStore, source.ID, account, opts.SelfName, false, opts.Logger)
 	}
 	return summary, nil
 }
@@ -647,47 +652,22 @@ func writeInstagramThread(
 	}
 	existed := err == nil
 	ftsTitlePending := instagramFTSTitlePending(existingMeta)
-	// Once a conversation has been accepted into inbox, replaying an older
-	// request-only export must not demote its participants back to request-only.
-	// Newly imported requests explicitly persist instagram_request_accepted=false;
-	// reserve the archived owner-reply heuristic for legacy archives that lack
-	// the acceptance key altogether.
-	accepted, acceptedKnown := instagramRequestAcceptedState(existingMeta)
-	if acceptedKnown && accepted {
-		thread.isRequestOnly = false
-	} else if !acceptedKnown && existingConvID != 0 && thread.isRequestOnly {
-		looksAccepted, err := instagramArchivedConversationLooksAccepted(ctx, st, sourceID, existingConvID)
-		if err != nil {
-			return fmt.Errorf("check archived Instagram conversation acceptance: %w", err)
-		}
-		if looksAccepted {
-			thread.isRequestOnly = false
-		}
-	}
-	wantAccepted := !thread.isRequestOnly
 	titleChanged := existed && thread.title != "" && thread.title != priorTitle
+	ownerEmails := loadInstagramOwnerEmails(ctx, st, sourceID, account, opts.SelfName)
+	var savedAddrByName map[string]mime.Address
 	if existingConvID != 0 {
-		// Persist acceptance state before promoting participants or returning
-		// on an empty inbox export so replay or interruption never rolls back
-		// an accepted conversation.
-		if !acceptedKnown || (!accepted && wantAccepted) {
-			updated, err := withInstagramRequestAccepted(existingMeta, wantAccepted)
-			if err != nil {
-				return err
-			}
-			if err := st.SetConversationMetadataContext(ctx, existingConvID, updated); err != nil {
-				return err
-			}
-			existingMeta = updated
-			accepted, acceptedKnown = wantAccepted, true
-		}
 		legacy := instagramAddress(account, "", instagramDeletedName)
 		deleted := instagramAddress(account, thread.key, instagramDeletedName)
 		if err := st.SplitConversationParticipantContext(ctx, sourceID, existingConvID, legacy.Email, deleted); err != nil {
 			return fmt.Errorf("separate deleted Instagram account: %w", err)
 		}
-		if err := reconcileInstagramRequestPeople(ctx, st, sourceID, existingConvID, account, thread.key, opts.SelfName, thread.isRequestOnly); err != nil {
+		var savedHasInboxNonOwner, savedHasRequestNonOwner bool
+		savedAddrByName, savedHasInboxNonOwner, savedHasRequestNonOwner, err = loadInstagramSavedPeopleByName(ctx, st, existingConvID, ownerEmails)
+		if err != nil {
 			return err
+		}
+		if savedHasInboxNonOwner && !savedHasRequestNonOwner {
+			thread.isRequestOnly = false
 		}
 	}
 	if len(thread.messages) == 0 && len(thread.participants) == 0 && !titleChanged && !ftsTitlePending {
@@ -714,7 +694,7 @@ func writeInstagramThread(
 	sort.Strings(names)
 	addrs := make([]mime.Address, 0, len(names))
 	for _, name := range names {
-		addrs = append(addrs, instagramThreadAddress(account, thread.key, name, opts.SelfName, thread.isRequestOnly))
+		addrs = append(addrs, resolveInstagramThreadAddress(account, thread.key, name, opts.SelfName, ownerEmails, thread.isRequestOnly, savedAddrByName))
 	}
 	var partIDs map[string]int64
 	if len(addrs) > 0 {
@@ -760,17 +740,6 @@ func writeInstagramThread(
 		if err := st.SetConversationMetadataContext(ctx, convID, cleared); err != nil {
 			return err
 		}
-		existingMeta = cleared
-	}
-	if !acceptedKnown || (!accepted && wantAccepted) {
-		updated, err := withInstagramRequestAccepted(existingMeta, wantAccepted)
-		if err != nil {
-			return err
-		}
-		if err := st.SetConversationMetadataContext(ctx, convID, updated); err != nil {
-			return err
-		}
-		existingMeta = updated
 	}
 	archivedMembers, err := st.ConversationParticipantsContext(ctx, convID)
 	if err != nil {
@@ -824,7 +793,7 @@ func writeInstagramThread(
 		if pid := nameToID[senderName]; pid != 0 {
 			senderID = sql.NullInt64{Int64: pid, Valid: true}
 		}
-		isFromMe := senderName != "" && senderName == opts.SelfName
+		isFromMe := senderName != "" && (senderName == opts.SelfName || ownerEmails[strings.ToLower(senderEmail)])
 		if alreadyExists && !senderID.Valid {
 			var priorID sql.NullInt64
 			var priorName, priorEmail sql.NullString
@@ -937,7 +906,7 @@ func writeInstagramThread(
 		if err := writeInstagramAttachments(ctx, st, root, messageID, m.Attachments, opts, summary); err != nil {
 			return err
 		}
-		if err := writeInstagramReactions(ctx, st, account, thread.key, opts.SelfName, thread.isRequestOnly, messageID, m.SentAt, newReactions, summary); err != nil {
+		if err := writeInstagramReactions(ctx, st, account, thread.key, opts.SelfName, ownerEmails, thread.isRequestOnly, savedAddrByName, messageID, m.SentAt, newReactions, summary); err != nil {
 			return err
 		}
 	}
@@ -984,8 +953,6 @@ func refreshInstagramConversationFTS(ctx context.Context, st *store.Store, sourc
 	}
 	return nil
 }
-
-const instagramRequestAcceptedKey = "instagram_request_accepted"
 
 func instagramMetaBoolState(meta sql.NullString, key string) (bool, bool) {
 	if !meta.Valid || strings.TrimSpace(meta.String) == "" {
@@ -1034,25 +1001,96 @@ func withInstagramFTSTitlePending(meta sql.NullString, pending bool) (sql.NullSt
 	return withInstagramMetaBool(meta, instagramFTSTitleKey, pending, false)
 }
 
-func instagramRequestAcceptedState(meta sql.NullString) (bool, bool) {
-	return instagramMetaBoolState(meta, instagramRequestAcceptedKey)
-}
-
-func withInstagramRequestAccepted(meta sql.NullString, accepted bool) (sql.NullString, error) {
-	return withInstagramMetaBool(meta, instagramRequestAcceptedKey, accepted, true)
-}
-
-func instagramArchivedConversationLooksAccepted(ctx context.Context, st *store.Store, sourceID, convID int64) (bool, error) {
-	var hasFromMe bool
-	err := st.DB().QueryRowContext(
-		ctx,
-		st.Rebind(`SELECT EXISTS (SELECT 1 FROM messages WHERE source_id = ? AND conversation_id = ? AND is_from_me = TRUE)`),
-		sourceID, convID,
-	).Scan(&hasFromMe)
-	if err != nil {
-		return false, err
+func instagramThreadMentionsName(thread *instagramParsedThread, name string) bool {
+	if thread == nil || name == "" {
+		return false
 	}
-	return hasFromMe, nil
+	for _, p := range thread.participants {
+		if p.Name == name {
+			return true
+		}
+	}
+	for _, m := range thread.messages {
+		if m.SenderName == name {
+			return true
+		}
+	}
+	return false
+}
+
+// syncInstagramDefaultIdentity confirms the owner's default identity on a new
+// source and adds a new auto-confirmed Instagram identity when the owner
+// renames their profile and the new display name appears in the export, keeping
+// every previously confirmed owner identity. Manually confirmed identities,
+// opt-outs, and addresses previously archived as another person's incoming
+// sender are never confirmed or overwritten.
+func syncInstagramDefaultIdentity(ctx context.Context, st *store.Store, sourceID int64, account, selfName string, seenInExport bool, logger *slog.Logger) {
+	selfAddr := instagramAddress(account, "", selfName)
+	src, err := st.GetSourceByIDContext(ctx, sourceID)
+	var cfg struct {
+		NoDefaultIdentity bool `json:"no_default_identity"`
+	}
+	if err == nil && src.SyncConfig.Valid {
+		err = json.Unmarshal([]byte(src.SyncConfig.String), &cfg)
+	}
+	if err != nil || cfg.NoDefaultIdentity {
+		return
+	}
+	existing, err := st.ListAccountIdentitiesContext(ctx, sourceID)
+	if err != nil {
+		return
+	}
+	for _, id := range existing {
+		if strings.EqualFold(id.Address, selfAddr.Email) {
+			return
+		}
+	}
+	if len(existing) > 0 {
+		if !seenInExport {
+			return
+		}
+		for _, id := range existing {
+			if id.SourceSignal != "account-identifier" || !strings.HasSuffix(id.Address, "@instagram.messages") {
+				return
+			}
+		}
+	}
+	var seenAsNonOwner bool
+	if err := st.DB().QueryRowContext(
+		ctx,
+		st.Rebind(`SELECT EXISTS (
+			SELECT 1
+			FROM messages m
+			JOIN participants p ON p.id = m.sender_id
+			WHERE m.source_id = ?
+			  AND p.email_address = ?
+			  AND COALESCE(m.source_is_from_me, FALSE) = FALSE
+		)`),
+		sourceID, selfAddr.Email,
+	).Scan(&seenAsNonOwner); err != nil || seenAsNonOwner {
+		return
+	}
+	if len(existing) == 0 {
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, sourceID, account, selfAddr.Email, "account-identifier", logger)
+		return
+	}
+	if err := st.AddAccountIdentityContext(ctx, sourceID, selfAddr.Email, "account-identifier"); err != nil {
+		logger.Warn("instagram: add default identity failed", "source_id", sourceID, "account", account, "error", err.Error())
+	}
+}
+
+func loadInstagramOwnerEmails(ctx context.Context, st *store.Store, sourceID int64, account, selfName string) map[string]bool {
+	owners := map[string]bool{
+		strings.ToLower(instagramAddress(account, "", selfName).Email): true,
+	}
+	if ids, err := st.ListAccountIdentitiesContext(ctx, sourceID); err == nil {
+		for _, id := range ids {
+			if addr := strings.ToLower(strings.TrimSpace(id.Address)); addr != "" {
+				owners[addr] = true
+			}
+		}
+	}
+	return owners
 }
 
 func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Root, messageID int64, atts []Attachment, opts InstagramImportOptions, summary *InstagramImportSummary) error {
@@ -1208,12 +1246,12 @@ func mergeInstagramReactions(archived, incoming []Reaction) ([]Reaction, []React
 	return merged, added
 }
 
-func writeInstagramReactions(ctx context.Context, st *store.Store, account, threadKey, selfName string, isRequestOnly bool, messageID int64, sentAt time.Time, raw []Reaction, summary *InstagramImportSummary) error {
+func writeInstagramReactions(ctx context.Context, st *store.Store, account, threadKey, selfName string, ownerEmails map[string]bool, isRequestOnly bool, savedByName map[string]mime.Address, messageID int64, sentAt time.Time, raw []Reaction, summary *InstagramImportSummary) error {
 	for _, r := range raw {
 		if r.Actor == "" {
 			continue
 		}
-		addr := instagramThreadAddress(account, threadKey, r.Actor, selfName, isRequestOnly)
+		addr := resolveInstagramThreadAddress(account, threadKey, r.Actor, selfName, ownerEmails, isRequestOnly, savedByName)
 		ids, err := st.EnsureParticipantsBatch(ctx, []mime.Address{addr})
 		if err != nil {
 			return err
@@ -1249,51 +1287,58 @@ func instagramAddress(account, threadKey, name string) mime.Address {
 
 // instagramThreadAddress scopes non-owner senders of unaccepted message
 // requests to their own thread so a stranger using a friend's display name is
-// never merged into the friend's contact. Accepted requests (present in inbox)
-// share the standard inbox contact address.
-func instagramThreadAddress(account, threadKey, name, selfName string, isRequestOnly bool) mime.Address {
-	if !isRequestOnly || name == selfName || name == instagramDeletedName || threadKey == "" {
+// never merged into the friend's contact.
+func instagramThreadAddress(account, threadKey, name, selfName string, ownerEmails map[string]bool, isRequestOnly bool) mime.Address {
+	if !isRequestOnly || name == selfName || name == instagramDeletedName || threadKey == "" || ownerEmails[strings.ToLower(instagramAddress(account, "", name).Email)] {
 		return instagramAddress(account, threadKey, name)
 	}
 	local := instagramRequestPrefix + instagramHash(account+"\x00"+threadKey+"\x00"+name)
 	return mime.Address{Name: name, Email: local + "@instagram.messages", Domain: "instagram.messages"}
 }
 
-// reconcileInstagramRequestPeople separates previously name-shared people in
-// unaccepted message requests and promotes thread-scoped request contacts back
-// to the standard inbox contact once a request has been accepted into inbox.
-func reconcileInstagramRequestPeople(ctx context.Context, st *store.Store, sourceID, convID int64, account, threadKey, selfName string, isRequestOnly bool) error {
+// resolveInstagramThreadAddress reuses any profile already saved for name in
+// this conversation so later imports never detach an inbox conversation's
+// history or move an accepted request onto a same-named friend's profile.
+func resolveInstagramThreadAddress(account, threadKey, name, selfName string, ownerEmails map[string]bool, isRequestOnly bool, savedByName map[string]mime.Address) mime.Address {
+	if name == instagramDeletedName {
+		return instagramAddress(account, threadKey, name)
+	}
+	if saved, ok := savedByName[name]; ok {
+		return saved
+	}
+	return instagramThreadAddress(account, threadKey, name, selfName, ownerEmails, isRequestOnly)
+}
+
+func loadInstagramSavedPeopleByName(ctx context.Context, st *store.Store, convID int64, ownerEmails map[string]bool) (saved map[string]mime.Address, hasInboxNonOwner, hasRequestNonOwner bool, err error) {
 	people, err := st.ConversationPeopleContext(ctx, convID)
 	if err != nil {
-		return fmt.Errorf("reconcile Instagram request senders: %w", err)
+		return nil, false, false, fmt.Errorf("load saved Instagram conversation people: %w", err)
 	}
-	selfEmail := instagramAddress(account, "", selfName).Email
-	for _, person := range people {
-		if person.Email == selfEmail || !strings.HasSuffix(person.Email, "@instagram.messages") || strings.HasPrefix(person.Email, "deleted-") {
+	if len(people) == 0 {
+		return nil, false, false, nil
+	}
+	ids := make([]int64, 0, len(people))
+	for id := range people {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	saved = make(map[string]mime.Address, len(people))
+	for _, id := range ids {
+		person := people[id]
+		if person.Name == "" || !strings.HasSuffix(person.Email, "@instagram.messages") || strings.HasPrefix(person.Email, "deleted-") {
 			continue
 		}
-		isReqEmail := strings.HasPrefix(person.Email, instagramRequestPrefix)
-		var target mime.Address
-		switch {
-		case isRequestOnly && !isReqEmail:
-			if person.Name == "" {
-				continue
-			}
-			target = instagramThreadAddress(account, threadKey, person.Name, selfName, true)
-		case !isRequestOnly && isReqEmail:
-			if person.Name == "" {
-				continue
-			}
-			target = instagramAddress(account, threadKey, person.Name)
-		default:
+		if _, exists := saved[person.Name]; !exists {
+			saved[person.Name] = mime.Address{Name: person.Name, Email: person.Email, Domain: "instagram.messages"}
+		}
+		if ownerEmails[strings.ToLower(person.Email)] {
 			continue
 		}
-		if target.Email == person.Email {
-			continue
-		}
-		if err := st.SplitConversationParticipantContext(ctx, sourceID, convID, person.Email, target); err != nil {
-			return fmt.Errorf("reconcile Instagram request senders: %w", err)
+		if strings.HasPrefix(person.Email, instagramRequestPrefix) {
+			hasRequestNonOwner = true
+		} else {
+			hasInboxNonOwner = true
 		}
 	}
-	return nil
+	return saved, hasInboxNonOwner, hasRequestNonOwner, nil
 }
