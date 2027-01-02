@@ -23,6 +23,11 @@ const Domain = "facebook.messenger"
 // collapse to a single dot; leading and trailing dots are trimmed.
 // Returns an empty string when no ASCII-foldable letters or digits remain.
 func Slug(name string) string {
+	slug, _ := slugAndDropped(name)
+	return slug
+}
+
+func slugAndDropped(name string) (string, bool) {
 	t := transform.Chain(norm.NFKD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
 	folded, _, err := transform.String(t, name)
 	if err != nil {
@@ -30,6 +35,7 @@ func Slug(name string) string {
 	}
 	var b strings.Builder
 	prevDot := true
+	droppedNonLatin := false
 	for _, r := range folded {
 		switch {
 		case r >= 'A' && r <= 'Z':
@@ -39,30 +45,78 @@ func Slug(name string) string {
 			b.WriteRune(r)
 			prevDot = false
 		default:
+			if r > 0x7F && (unicode.IsLetter(r) || unicode.IsDigit(r)) && !unicode.Is(unicode.Latin, r) {
+				droppedNonLatin = true
+			}
 			if !prevDot {
 				b.WriteByte('.')
 				prevDot = true
 			}
 		}
 	}
-	return strings.Trim(b.String(), ".")
+	return strings.Trim(b.String(), "."), droppedNonLatin
 }
 
 // Address returns a deterministic synthetic mime.Address for the given
 // Facebook display name. The name is preserved verbatim; the email
-// local-part is Slug(name), falling back to "user.<8-hex-sha1>" when the
-// slug is empty so callers never see an address without a local-part.
+// local-part is Slug(name), appending a short deterministic hash when
+// non-Latin letters or digits were discarded by ASCII folding, or falling
+// back to "user.<8-hex-sha1>" when the slug is empty.
 func Address(name string) mime.Address {
-	local := Slug(name)
-	if local == "" {
+	local, droppedNonLatin := slugAndDropped(name)
+	switch {
+	case local == "":
 		sum := sha1.Sum([]byte(name)) //nolint:gosec // deterministic synthetic suffix, not authentication
 		local = "user." + hex.EncodeToString(sum[:4])
+	case droppedNonLatin:
+		normalized := strings.TrimSpace(norm.NFC.String(name))
+		sum := sha1.Sum([]byte(normalized)) //nolint:gosec // deterministic synthetic suffix, not authentication
+		local = local + "." + hex.EncodeToString(sum[:4])
 	}
 	return mime.Address{
 		Name:   name,
 		Email:  local + "@" + Domain,
 		Domain: Domain,
 	}
+}
+
+// legacyAddress returns the pre-hash synthetic address for mixed-script names
+// (where non-Latin letters/digits were dropped by ASCII folding without a hash
+// suffix). For names without dropped non-Latin characters it equals Address.
+func legacyAddress(name string) mime.Address {
+	local, droppedNonLatin := slugAndDropped(name)
+	if local == "" || !droppedNonLatin {
+		return Address(name)
+	}
+	return mime.Address{
+		Name:   name,
+		Email:  local + "@" + Domain,
+		Domain: Domain,
+	}
+}
+
+// legacyMixedScriptEmail returns the unhashed "<base>@facebook.messenger"
+// email if email has the form "<base>.<8-hex>@facebook.messenger".
+func legacyMixedScriptEmail(email string) (string, bool) {
+	local, ok := strings.CutSuffix(strings.ToLower(email), "@"+Domain)
+	if !ok {
+		return "", false
+	}
+	dot := strings.LastIndexByte(local, '.')
+	if dot <= 0 {
+		return "", false
+	}
+	base, suffix := local[:dot], local[dot+1:]
+	if len(suffix) != 8 {
+		return "", false
+	}
+	for i := range len(suffix) {
+		c := suffix[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return "", false
+		}
+	}
+	return base + "@" + Domain, true
 }
 
 func isRequestSection(section string) bool {
@@ -75,7 +129,7 @@ func isRequestSection(section string) bool {
 // the export has to tell that two threads are with the same person.
 func threadAddress(td ThreadDir, name, meLocal string) mime.Address {
 	address := Address(name)
-	if Slug(name) == meLocal || !isRequestSection(td.Section) {
+	if StripDomain(address.Email) == meLocal || !isRequestSection(td.Section) {
 		return address
 	}
 	address.Email = requestEmail(td, address.Email)

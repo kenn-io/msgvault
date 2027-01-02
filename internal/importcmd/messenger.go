@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/clioutput"
@@ -80,12 +81,14 @@ func (a Archive) Messenger(ctx context.Context, opts MessengerOptions) error {
 		a.printf(`
   Warning: no messages matched --me %q (slug: %q).
   The --me value must match the slug of your display name in the export.
+  Names with non-Latin characters use a hashed address (<slug>.<8-hex>@facebook.messenger,
+  or user.<8-hex>@facebook.messenger when no Latin letters remain).
   If it doesn't, find this account's ID with 'msgvault account list' and run
   'msgvault account remove --source-id <ID>' before importing your exports again,
   both with this import's --home, --config, or --local flags, if any.
   Otherwise every message will be saved twice.
   Keep the account if --me is right or matched messages in an earlier import.
-`, opts.Me, fbmessenger.Slug(fbmessenger.StripDomain(opts.Me)))
+`, opts.Me, fbmessenger.StripDomain(strings.ToLower(opts.Me)))
 	}
 	return a.RefreshCache(ctx)
 }

@@ -292,11 +292,11 @@ func detectFormat(threadPath string) (string, bool) {
 	}
 	switch {
 	case hasJSON && hasHTML:
-		return "both", true
+		return formatBoth, true
 	case hasJSON:
 		return formatJSON, true
 	case hasHTML:
-		return "html", true
+		return formatHTML, true
 	}
 	return "", false
 }

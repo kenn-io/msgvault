@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
@@ -2547,6 +2548,136 @@ func (s *Store) UpdateSourceIdentifier(ctx context.Context, sourceID int64, iden
 			return err
 		}
 		renamed = oldIdentifier != identifier
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.deriveAccountAttributionAfterCommit(ctx, sourceID, pending)
+	if renamed {
+		return s.refreshSourceConversationPolicies(ctx, sourceID)
+	}
+	return nil
+}
+
+// MigrateSourceOwnerAddressContext atomically renames a source identifier,
+// moves the source's archived owner participant references from oldEmail to
+// newAddr across all conversations of that source, and replaces any confirmed
+// account identity for oldEmail with newAddr.Email in one transaction.
+func (s *Store) MigrateSourceOwnerAddressContext(
+	ctx context.Context,
+	sourceID int64,
+	newIdentifier, oldEmail string,
+	newAddr mime.Address,
+	signal string,
+) error {
+	var pending []int64
+	var renamed bool
+	oldMatch := newIdentifierMatch(oldEmail)
+	newMatch := newIdentifierMatch(newAddr.Email)
+	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
+		pending = nil
+		renamed = false
+		var oldIdentifier string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(identifier, '') FROM sources WHERE id = ?`, sourceID).Scan(&oldIdentifier); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read source %d identifier: %w", sourceID, err)
+		}
+		if err := s.updateSourceIdentifierTx(ctx, tx, sourceID, newIdentifier, &pending); err != nil {
+			return err
+		}
+		renamed = oldIdentifier != newIdentifier
+
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM conversations WHERE source_id = ? ORDER BY id`, sourceID)
+		if err != nil {
+			return fmt.Errorf("list conversations for source %d: %w", sourceID, err)
+		}
+		convIDs, err := scanInt64Rows(rows)
+		if closeErr := rows.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return fmt.Errorf("list conversations for source %d: %w", sourceID, err)
+		}
+		for _, convID := range convIDs {
+			if err := s.splitConversationParticipantTx(ctx, tx, convID, oldEmail, newAddr); err != nil {
+				return err
+			}
+		}
+
+		identRows, err := tx.QueryContext(ctx,
+			`SELECT address, source_signal, confirmed_at FROM account_identities WHERE source_id = ? AND `+oldMatch.WhereClause("address"),
+			sourceID, oldMatch.BindValue(),
+		)
+		if err != nil {
+			return fmt.Errorf("read legacy account identity: %w", err)
+		}
+		type legacyIdentity struct {
+			address, signals string
+			confirmed        time.Time
+		}
+		var legacyIdents []legacyIdentity
+		for identRows.Next() {
+			var li legacyIdentity
+			if err := identRows.Scan(&li.address, &li.signals, &li.confirmed); err != nil {
+				_ = identRows.Close()
+				return fmt.Errorf("scan legacy account identity: %w", err)
+			}
+			legacyIdents = append(legacyIdents, li)
+		}
+		if err := errors.Join(identRows.Err(), identRows.Close()); err != nil {
+			return fmt.Errorf("read legacy account identity: %w", err)
+		}
+		if len(legacyIdents) > 0 {
+			signals := []string{signal}
+			var earliest time.Time
+			removedAddresses := make([]string, 0, len(legacyIdents))
+			for _, li := range legacyIdents {
+				removedAddresses = append(removedAddresses, li.address)
+				for sig := range strings.SplitSeq(li.signals, ",") {
+					if sig = strings.TrimSpace(sig); sig != "" {
+						signals = append(signals, sig)
+					}
+				}
+				if !li.confirmed.IsZero() && (earliest.IsZero() || li.confirmed.Before(earliest)) {
+					earliest = li.confirmed
+				}
+			}
+			if _, err := s.mergeAccountIdentitySignalsTx(ctx, tx, sourceID, newAddr.Email, signals, newMatch); err != nil {
+				return err
+			}
+			if !earliest.IsZero() {
+				confirmed := s.dialect.TimestampParam(earliest)
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE account_identities SET confirmed_at = ? WHERE source_id = ? AND address_key = ? AND confirmed_at > ?`,
+					confirmed, sourceID, NormalizeIdentifierForCompare(newAddr.Email), confirmed,
+				); err != nil {
+					return fmt.Errorf("preserve account identity confirmed_at: %w", err)
+				}
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM account_identities WHERE source_id = ? AND `+oldMatch.WhereClause("address"),
+				sourceID, oldMatch.BindValue(),
+			); err != nil {
+				return fmt.Errorf("remove legacy account identity: %w", err)
+			}
+			if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+				return err
+			}
+			if err := s.bumpAccountIdentityRevisionContext(ctx, tx); err != nil {
+				return err
+			}
+			changed := make([]string, 0, len(removedAddresses)+1)
+			changed = append(changed, newAddr.Email)
+			changed = append(changed, removedAddresses...)
+			if err := refreshIdentityMessageAttributionContext(ctx, tx, sourceID, changed, ""); err != nil {
+				return err
+			}
+			identPending, err := s.markAccountAttributionPendingForAddressesTx(ctx, tx, sourceID, changed)
+			if err != nil {
+				return err
+			}
+			pending = append(pending, identPending...)
+		}
 		return nil
 	})
 	if err != nil {
