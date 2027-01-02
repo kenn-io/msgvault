@@ -836,7 +836,7 @@ func TestStageDeleteLiveSearchFallbackPolicy(t *testing.T) {
 							"has_more":    true,
 						})
 					case "/api/v1/deletions":
-						require.NoError(t, json.NewDecoder(r.Body).Decode(&gotStageReq))
+						assert.NoError(t, json.NewDecoder(r.Body).Decode(&gotStageReq))
 						writeStageDeleteJSON(t, w, http.StatusCreated, map[string]any{
 							"id":            "batch-live-1",
 							"status":        "pending",
