@@ -91,6 +91,8 @@ func redundantParticipantContacts(envelope vcard.ResourceEnvelope, points []stor
 					savedPlainPhones[plainE164] = true
 				}
 			}
+		default:
+			continue
 		}
 	}
 	var edits []vcard.PropertyEdit
@@ -121,6 +123,8 @@ func redundantParticipantContacts(envelope vcard.ResourceEnvelope, points []stor
 			if !matched && plainE164 != "" {
 				matched = savedPlainPhones[plainE164]
 			}
+		default:
+			continue
 		}
 		if matched {
 			edits = append(edits, vcard.PropertyEdit{Identity: occurrence.Identity, Delete: true})
