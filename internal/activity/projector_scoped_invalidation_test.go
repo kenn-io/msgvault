@@ -16,6 +16,7 @@ import (
 
 type recordingSourceProjectorStore struct {
 	projectorStore
+
 	projectedMessageIDs []int64
 	recomputedPersons   []int64
 }
