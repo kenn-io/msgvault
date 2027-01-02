@@ -829,7 +829,7 @@ func importPstWithBatchSize(
 				break
 			}
 
-			// Don't reserve this archive if even its folders are unreadable.
+			// Save the initial checkpoint when the iterator yields the first message.
 			if cp.PageToken == "" {
 				if err := savePstCheckpoint(ctx, st, syncID, cpFile, archiveID, 0, "", 0, &cp); err != nil {
 					log.Warn("failed to save initial checkpoint", "error", err)
