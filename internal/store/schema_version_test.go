@@ -375,6 +375,45 @@ func TestSchemaVersionFactOutcomeUpgradeFrom45(t *testing.T) {
 	assert.Zero(t, count)
 }
 
+func TestSchemaVersionPersonMergeUpgradeFrom90(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	for _, stmt := range []string{
+		"DROP INDEX idx_person_merge_rows_replaced_by",
+		"ALTER TABLE person_merge_rows DROP COLUMN replaced_by_row_id",
+		"ALTER TABLE persons DROP COLUMN display_name_source_merge_id",
+		"UPDATE archive_metadata SET value='90' WHERE key='schema_version'",
+	} {
+		_, err := f.Store.DB().ExecContext(ctx, stmt)
+		require.NoError(err, stmt)
+	}
+
+	require.Error(f.Store.ValidateSchemaContext(ctx))
+	require.NoError(f.Store.InitSchemaUnlessCurrentContext(ctx))
+	require.NoError(f.Store.ValidateSchemaContext(ctx))
+
+	version, err := f.Store.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+
+	var mergeOwnerCount, replacedByCount int
+	require.NoError(f.Store.DB().QueryRowContext(ctx, "SELECT COUNT(display_name_source_merge_id) FROM persons").Scan(&mergeOwnerCount))
+	require.NoError(f.Store.DB().QueryRowContext(ctx, "SELECT COUNT(replaced_by_row_id) FROM person_merge_rows").Scan(&replacedByCount))
+	assert.Zero(mergeOwnerCount)
+	assert.Zero(replacedByCount)
+
+	indexQuery := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_person_merge_rows_replaced_by'`
+	if f.Store.IsPostgreSQL() {
+		indexQuery = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_person_merge_rows_replaced_by'`
+	}
+	var indexCount int
+	require.NoError(f.Store.DB().QueryRowContext(ctx, indexQuery).Scan(&indexCount))
+	assert.Equal(1, indexCount)
+}
+
 func TestSchemaVersionAddsDisplayNameOwnerOnUpgrade(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -664,7 +703,7 @@ var (
 		89: "91e5447b8834648eba5f7033d34f771c83e9c2c9aac95095414f18037485fb8b",
 		90: "b98fbcbcf02ec039ac99cb2090a330de40d13cd3b5533b0106c6cd0d6f99dcdf",
 		91: "320c7e122cce06e60ecc4e10c917017c67a9dd14b8b931a1c6246cfac248300f",
-		94: "pending",
+		94: "350951d9f8e3eee6efbccfab4d36ec94b64728c993bcb8c9ec521386ea0e07ee",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -753,7 +792,7 @@ var (
 		89: "6b9f6d9b97e05d13e96e90cfeff574cf00b55400b40fa75b2fe521d1eed24256",
 		90: "ac25ef5c468ffd899994184b67403319370bdbe9f816924c92264b04f3291eb8",
 		91: "76f4505bda599cfc650df03508e7fb23b6e8713df1170025a840246a3ac0a11a",
-		94: "pending",
+		94: "813529157f454d5df297b14a91423b727b425b5b944edf83e2631f9a50f8870a",
 	}
 )
 

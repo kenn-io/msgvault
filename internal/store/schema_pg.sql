@@ -2824,9 +2824,6 @@ CREATE INDEX IF NOT EXISTS idx_person_merge_rows_current_id
 CREATE INDEX IF NOT EXISTS idx_person_merge_rows_current_key
     ON person_merge_rows(table_name, current_row_key)
     WHERE current_row_key IS NOT NULL AND split_id IS NULL;
-CREATE INDEX IF NOT EXISTS idx_person_merge_rows_replaced_by
-    ON person_merge_rows(table_name, replaced_by_row_id)
-    WHERE replaced_by_row_id IS NOT NULL AND split_id IS NULL;
 
 CREATE TABLE IF NOT EXISTS person_merge_row_person_refs (
     merge_id        BIGINT NOT NULL,

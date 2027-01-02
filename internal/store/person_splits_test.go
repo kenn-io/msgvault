@@ -3639,3 +3639,191 @@ func TestSplitPersonMerge_PostMergeAttributeEditFlagsAmbiguity(t *testing.T) {
 	require.Len(survValues, 1)
 	assert.Equal("email", *survValues[0].Value.Text)
 }
+
+func TestSplitPersonMerge_DoesNotCloseUnrelatedParticipantlessMerge(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+
+	// Unnamed survivor with participant 1, named participantless profile B,
+	// and a later participant-bearing profile C.
+	p1, err := st.EnsureParticipant("p1-keep-empty@example.test", "", "example.test")
+	require.NoError(err)
+	survivor, _, err := st.CreatePersonFromParticipantContext(ctx, p1)
+	require.NoError(err)
+	survivor, err = st.UpdatePersonDisplayNameContext(ctx, survivor.ID, survivor.Revision, nil)
+	require.NoError(err)
+
+	standaloneB, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Standalone B"})
+	require.NoError(err)
+
+	mergeB, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: survivor.ID, AbsorbedID: standaloneB.ID,
+		ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: standaloneB.Revision,
+		IdempotencyKey: "merge-empty-b", Actor: "test",
+	})
+	require.NoError(err)
+	require.Equal(new("Standalone B"), mergeB.Person.DisplayName)
+
+	personC := storetest.MustPromotedPerson(ctx, t, st, "c-split-later@example.test", "Person C")
+	mergeC, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: mergeB.Person.ID, AbsorbedID: personC.ID,
+		ExpectedSurvivorRevision: mergeB.Person.Revision, ExpectedAbsorbedRevision: personC.Revision,
+		IdempotencyKey: "merge-with-c", Actor: "test",
+	})
+	require.NoError(err)
+
+	// Splitting C out must NOT close the unrelated participantless mergeB or
+	// clear the display name inherited from standaloneB.
+	splitC, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: mergeC.Person.ID, MergeID: mergeC.Merge.ID,
+		ParticipantIDs:         personC.ParticipantIDs,
+		ExpectedSourceRevision: mergeC.Person.Revision,
+		IdempotencyKey:         "split-out-c", Actor: "test",
+	})
+	require.NoError(err)
+	assert.Equal(new("Standalone B"), splitC.SourcePerson.DisplayName,
+		"splitting an unrelated participant-bearing merge must preserve display name inherited from a participantless merge")
+
+	// mergeB must still be open and reversible.
+	splitB, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: splitC.SourcePerson.ID, MergeID: mergeB.Merge.ID,
+		ParticipantIDs:         nil,
+		ExpectedSourceRevision: splitC.SourcePerson.Revision,
+		IdempotencyKey:         "split-out-b", Actor: "test",
+	})
+	require.NoError(err)
+	assert.Nil(splitB.SourcePerson.DisplayName)
+	assert.Equal(new("Standalone B"), splitB.NewPerson.DisplayName)
+}
+
+func TestSplitPersonMerge_SavingUnchangedInheritedEnrichmentNameReleasesLinksCleanly(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+
+	p1, err := st.EnsureParticipant("surv-enrich@example.test", "", "example.test")
+	require.NoError(err)
+	survivor, _, err := st.CreatePersonFromParticipantContext(ctx, p1)
+	require.NoError(err)
+	survivor, err = st.UpdatePersonDisplayNameContext(ctx, survivor.ID, survivor.Revision, nil)
+	require.NoError(err)
+
+	p2, err := st.EnsureParticipant("abs-enrich@example.test", "", "example.test")
+	require.NoError(err)
+	absorbed, _, err := st.CreatePersonFromParticipantContext(ctx, p2)
+	require.NoError(err)
+	absorbed, err = st.UpdatePersonDisplayNameContext(ctx, absorbed.ID, absorbed.Revision, nil)
+	require.NoError(err)
+
+	// Give absorbed an enrichment-owned display name (sets display_name_source_name_id).
+	nameRow, err := st.AddPersonNameContext(ctx, absorbed.ID, store.PersonNameInput{
+		NameKind:      store.PersonNameFormatted,
+		Formatted:     new("Enriched Alice"),
+		OriginalValue: "Enriched Alice",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
+	})
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE persons SET display_name = ?, display_name_source_name_id = ? WHERE id = ?`),
+		"Enriched Alice", nameRow.Envelope.ID, absorbed.ID)
+	require.NoError(err)
+	absorbed, err = st.GetPersonContext(ctx, absorbed.ID)
+	require.NoError(err)
+
+	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey: "merge-enrich-name", Actor: "test",
+	})
+	require.NoError(err)
+	require.Equal(new("Enriched Alice"), merged.Person.DisplayName)
+
+	// Explicitly save the unchanged inherited name on the survivor.
+	saved, err := st.UpdatePersonDisplayNameContext(ctx, merged.Person.ID, merged.Person.Revision, new("Enriched Alice"))
+	require.NoError(err)
+
+	var sourceNameID, sourceMergeID sql.NullInt64
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT display_name_source_name_id, display_name_source_merge_id FROM persons WHERE id = ?`),
+		saved.ID).Scan(&sourceNameID, &sourceMergeID))
+	assert.False(sourceNameID.Valid, "saving an unchanged merge-inherited name must release display_name_source_name_id")
+	assert.False(sourceMergeID.Valid, "saving an unchanged merge-inherited name must release display_name_source_merge_id")
+
+	// Splitting must keep the survivor's saved name AND restore the absorbed enrichment name row cleanly.
+	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: saved.ID, MergeID: merged.Merge.ID,
+		ParticipantIDs:         absorbed.ParticipantIDs,
+		ExpectedSourceRevision: saved.Revision,
+		IdempotencyKey:         "split-enrich-name", Actor: "test",
+	})
+	require.NoError(err)
+	assert.Equal(new("Enriched Alice"), split.SourcePerson.DisplayName)
+	assert.Equal(new("Enriched Alice"), split.NewPerson.DisplayName)
+	restoredNames, err := st.ListPersonNamesContext(ctx, split.NewPerson.ID, false)
+	require.NoError(err)
+	require.Len(restoredNames, 1)
+	assert.Equal(new("Enriched Alice"), restoredNames[0].Formatted)
+}
+
+func TestSplitPersonMerge_SequentialPartialSplitsPreserveUnassignedDisplayName(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+
+	p1, err := st.EnsureParticipant("surv-partial@example.test", "", "example.test")
+	require.NoError(err)
+	survivor, _, err := st.CreatePersonFromParticipantContext(ctx, p1)
+	require.NoError(err)
+	survivor, err = st.UpdatePersonDisplayNameContext(ctx, survivor.ID, survivor.Revision, nil)
+	require.NoError(err)
+
+	p2, err := st.EnsureParticipant("abs-partial-1@example.test", "Shared Bob", "example.test")
+	require.NoError(err)
+	p3, err := st.EnsureParticipant("abs-partial-2@example.test", "Shared Bob", "example.test")
+	require.NoError(err)
+	_, err = st.LinkParticipants(p2, p3)
+	require.NoError(err)
+	absorbed, _, err := st.CreatePersonFromParticipantContext(ctx, p2)
+	require.NoError(err)
+	absorbed, err = st.UpdatePersonDisplayNameContext(ctx, absorbed.ID, absorbed.Revision, new("Shared Bob"))
+	require.NoError(err)
+	require.Len(absorbed.ParticipantIDs, 2)
+
+	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey: "merge-two-part-bob", Actor: "test",
+	})
+	require.NoError(err)
+	require.Equal(new("Shared Bob"), merged.Person.DisplayName)
+
+	// First partial split removes p2; neither split restores the absorbed root.
+	split1, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: merged.Person.ID, MergeID: merged.Merge.ID,
+		ParticipantIDs:         []int64{p2},
+		ExpectedSourceRevision: merged.Person.Revision,
+		IdempotencyKey:         "split-two-part-bob-1", Actor: "test",
+	})
+	require.NoError(err)
+	assert.Equal(new("Shared Bob"), split1.SourcePerson.DisplayName)
+	assert.Nil(split1.NewPerson.DisplayName)
+
+	// Second partial split removes p3 and closes the merge; source must retain
+	// the unassigned display name instead of losing it on all three profiles.
+	split2, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: split1.SourcePerson.ID, MergeID: merged.Merge.ID,
+		ParticipantIDs:         []int64{p3},
+		ExpectedSourceRevision: split1.SourcePerson.Revision,
+		IdempotencyKey:         "split-two-part-bob-2", Actor: "test",
+	})
+	require.NoError(err)
+	assert.Equal(new("Shared Bob"), split2.SourcePerson.DisplayName)
+	assert.Nil(split2.NewPerson.DisplayName)
+
+	var mergeOwner sql.NullInt64
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT display_name_source_merge_id FROM persons WHERE id = ?`),
+		split2.SourcePerson.ID).Scan(&mergeOwner))
+	assert.False(mergeOwner.Valid, "closed merge ownership must be cleared when retaining unassigned name")
+}

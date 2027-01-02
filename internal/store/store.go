@@ -2072,6 +2072,15 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	`); err != nil {
 		return fmt.Errorf("create sync operation index: %w", err)
 	}
+	// Created after LegacyColumnMigrations adds person_merge_rows.replaced_by_row_id
+	// so upgrading existing SQLite and PostgreSQL archives succeeds.
+	if _, err := s.db.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_person_merge_rows_replaced_by
+		ON person_merge_rows(table_name, replaced_by_row_id)
+		WHERE replaced_by_row_id IS NOT NULL AND split_id IS NULL
+	`); err != nil {
+		return fmt.Errorf("create person merge replacement index: %w", err)
+	}
 	if err := s.ensureCardDAVConflictPendingInvariant(ctx); err != nil {
 		return fmt.Errorf("migrate CardDAV conflict pending state: %w", err)
 	}

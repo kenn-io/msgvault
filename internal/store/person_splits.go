@@ -434,16 +434,32 @@ func (s *Store) splitPersonMergeOnce(
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE person_merges
 				SET current_person_id = NULL
-				WHERE current_person_id = ? AND NOT EXISTS (
+				WHERE current_person_id = ?
+				  AND EXISTS (
+					SELECT 1 FROM person_merge_participants lineage
+					WHERE lineage.merge_id = person_merges.id
+					  AND lineage.origin_side = 'absorbed'
+				  )
+				  AND NOT EXISTS (
 					SELECT 1 FROM person_merge_participants lineage
 					WHERE lineage.merge_id = person_merges.id
 					  AND lineage.origin_side = 'absorbed'
 					  AND lineage.split_id IS NULL
-				)`, request.SourcePersonID); err != nil {
+				  )`, request.SourcePersonID); err != nil {
 				return fmt.Errorf("close fully split merge lineage: %w", err)
 			}
 		}
-		if err := s.reconcileSplitSourceDisplayNameTx(ctx, tx, request.SourcePersonID); err != nil {
+		reassignedMergeIDs := make(map[int64]struct{}, 1+len(ancestorRestorations)+len(transferredMergeIDs))
+		if selection.restoresAbsorbed {
+			reassignedMergeIDs[request.MergeID] = struct{}{}
+		}
+		for _, ancestor := range ancestorRestorations {
+			reassignedMergeIDs[ancestor.merge.ID] = struct{}{}
+		}
+		for _, mergeID := range transferredMergeIDs {
+			reassignedMergeIDs[mergeID] = struct{}{}
+		}
+		if err := s.reconcileSplitSourceDisplayNameTx(ctx, tx, request.SourcePersonID, reassignedMergeIDs); err != nil {
 			return err
 		}
 		identityRevision, err := s.bumpIdentityRevisionContext(ctx, tx)
@@ -1226,7 +1242,7 @@ func (s *Store) resolveRestoredDisplayNameMergeOwnerTx(
 }
 
 func (s *Store) reconcileSplitSourceDisplayNameTx(
-	ctx context.Context, tx *loggedTx, sourceID int64,
+	ctx context.Context, tx *loggedTx, sourceID int64, reassignedMergeIDs map[int64]struct{},
 ) error {
 	var sourceMergeID sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
@@ -1244,6 +1260,14 @@ func (s *Store) reconcileSplitSourceDisplayNameTx(
 		return fmt.Errorf("check split source display-name merge %d: %w", sourceMergeID.Int64, err)
 	}
 	if stillActive {
+		return nil
+	}
+	if _, reassigned := reassignedMergeIDs[sourceMergeID.Int64]; !reassigned {
+		if _, err := tx.ExecContext(ctx, `UPDATE persons
+			SET display_name_source_merge_id = NULL
+			WHERE id = ?`, sourceID); err != nil {
+			return fmt.Errorf("clear closed split source display-name merge owner: %w", err)
+		}
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE persons
