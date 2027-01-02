@@ -1483,3 +1483,22 @@ func TestRemoveSourceHiddenCopiesWithDifferentStoredID(t *testing.T) {
 		})
 	}
 }
+
+func TestStore_GetAllRawMIMECandidatesExcludesNonMIMEFormats(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+
+	mimeID := newRFC822Message(t, f, "email-mime", "")
+	require.NoError(f.Store.UpsertMessageRawWithFormat(mimeID, []byte("Subject: Mail\r\n\r\nBody"), "mime"))
+
+	for _, format := range []string{"gvoice_html", "ics", "beeper_json", "whatsapp_json"} {
+		id := newRFC822Message(t, f, "non-mime-"+format, "")
+		require.NoError(f.Store.UpsertMessageRawWithFormat(id, []byte("shared payload"), format))
+	}
+
+	candidates, err := f.Store.GetAllRawMIMECandidates(t.Context(), f.Source.ID)
+	require.NoError(err)
+	require.Len(candidates, 1)
+	assert.Equal(mimeID, candidates[0].ID)
+}

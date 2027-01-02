@@ -13,7 +13,7 @@ Over time, an archive gathers overlapping sources such as a current Gmail sync, 
 Detection runs in two passes:
 
 1. **Message-ID pass.** msgvault groups messages by their RFC 822 `Message-ID` header, so each distinct ID forms one duplicate group. This pass is the default and works reliably for email. Different emails can share an ID, because the sender chooses it and some scanners use one ID for everything. msgvault keeps such emails apart, as described below.
-2. **Content-hash pass.** When you pass `--content-hash`, msgvault also groups messages by a normalized hash of their raw MIME content. This catches duplicates whose `Message-ID` headers were stripped or rewritten in transit, as well as messages that never had a `Message-ID`. Some mail files add line breaks at the end of a message, so those do not count unless they can belong to an attachment.
+2. **Content-hash pass.** When you pass `--content-hash`, msgvault also groups messages whose stored raw payload is email MIME (`raw_format = 'mime'`) by a normalized hash of their raw MIME content. Non-MIME sources (such as Google Voice HTML or calendar ICS payloads) are excluded. This catches duplicates whose `Message-ID` headers were stripped or rewritten in transit, as well as messages that never had a `Message-ID`. Some mail files add line breaks at the end of a message, so those do not count unless they can belong to an attachment.
 
 Messages with the same `Message-ID` count as copies of one email unless their content contradicts:
 
@@ -29,7 +29,7 @@ The two passes run in sequence and do not merge into one transitive set. If a co
 
 Survivor selection is deterministic and explainable, and dry-run output prints the reasoning. Selection runs in two stages.
 
-**Stage 1, sent-copy eligibility.** If any message in a group looks like a copy you sent, only sent copies are eligible to survive, and received copies drop out before tie-breaking. A message looks sent when it carries a Gmail `SENT` label, when ingest metadata flagged it as from you, or when its `From` address matches a confirmed [identity](/docs/usage/multi-account/#identities) for that account. Because "I sent this" is harder to recover from data than "I received this," a richer received copy is never allowed to silently win.
+**Stage 1, draft and sent-copy eligibility.** Unsent drafts (recognized from draft roles, flags, `Drafts`/`DRAFT` labels, or `is_sent = false`) never win over a copy that is not a draft, and are marked `[draft]` in dry-run reports. Among remaining copies, if any looks like a copy you sent, only sent copies are eligible to survive, and received copies drop out before tie-breaking. A message looks sent when it carries a Sent label or role, when ingest metadata flagged it as from you, or when its `From` address matches a confirmed [identity](/docs/usage/multi-account/#identities) for that account. Because "I sent this" is harder to recover from data than "I received this," a richer received copy is never allowed to silently win.
 
 **Stage 2, priority list.** Among the eligible copies, msgvault prefers, in order:
 

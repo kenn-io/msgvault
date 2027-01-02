@@ -117,18 +117,6 @@ func (opts *Options) BindFlags(cmd *cobra.Command) {
 
 // RunLocal runs after the daemon subprocess has acquired the appropriate archive access.
 func (opts *Options) RunLocal(cmd *cobra.Command, st *store.Store, cfg *config.Config, logger *slog.Logger) error {
-	var err error
-	// dbPath is the on-disk filesystem path used by VACUUM INTO
-	// backup; resolving it now also rejects non-file DSNs (e.g.
-	// postgres://) up-front rather than at the first backup attempt.
-	var dbPath string
-	if len(opts.undo) == 0 && (!opts.AcrossConversations || (!opts.DryRun && !opts.noBackup)) {
-		dbPath, err = cfg.DatabasePath()
-		if err != nil {
-			return fmt.Errorf("resolve database path: %w", err)
-		}
-	}
-
 	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
 
 	// --undo operates on a recorded batch ID; scope is captured in the
@@ -168,7 +156,7 @@ func (opts *Options) RunLocal(cmd *cobra.Command, st *store.Store, cfg *config.C
 		if err != nil {
 			return err
 		}
-		return opts.runChat(cmd, st, dbPath, sourceID)
+		return opts.runChat(cmd, st, cfg, sourceID)
 	}
 
 	preferenceWarnings := cmd.ErrOrStderr()
@@ -215,13 +203,13 @@ func (opts *Options) RunLocal(cmd *cobra.Command, st *store.Store, cfg *config.C
 	if len(scope.SourceIDs) == 0 {
 		// Per-source path constructs its own scoped engines per
 		// source, so no top-level engine is needed here.
-		return opts.runPerSource(cmd, cmd.OutOrStdout(), st, dbPath, config, logger)
+		return opts.runPerSource(cmd, cmd.OutOrStdout(), st, cfg, config, logger)
 	}
 
 	// Single-account/single-collection path uses one engine shared
 	// across the whole scope.
 	engine := dedup.NewEngine(st, config, logger)
-	return opts.runOnce(cmd, cmd.OutOrStdout(), st, dbPath, config, engine)
+	return opts.runOnce(cmd, cmd.OutOrStdout(), st, cfg, config, engine)
 }
 
 // CanUseDaemonRunner reports whether execution needs no interactive plan.
@@ -718,11 +706,36 @@ func validateDeduplicatePlanFingerprint(
 	return nil
 }
 
+func backupDatabaseBeforeDedup(
+	ctx context.Context, out io.Writer, st *store.Store, cfg *config.Config,
+) error {
+	if st.IsPostgreSQL() {
+		return fmt.Errorf("backup database: %w", st.BackupDatabaseContext(ctx, ""))
+	}
+	if cfg == nil {
+		return errors.New("configuration is unavailable")
+	}
+	dbPath, err := cfg.DatabasePath()
+	if err != nil {
+		return fmt.Errorf("resolve database path: %w", err)
+	}
+	backupPath := fmt.Sprintf(
+		"%s.dedup-backup-%s", dbPath,
+		time.Now().Format("20060102-150405"),
+	)
+	_, _ = fmt.Fprintf(out, "Backing up database to %s...\n",
+		filepath.Base(backupPath))
+	if err := st.BackupDatabaseContext(ctx, backupPath); err != nil {
+		return fmt.Errorf("backup database: %w", err)
+	}
+	return nil
+}
+
 func (opts *Options) runPerSource(
 	cmd *cobra.Command,
 	out io.Writer,
 	st *store.Store,
-	dbPath string,
+	cfg *config.Config,
 	cfgBase dedup.Config,
 	logger *slog.Logger,
 ) error {
@@ -831,14 +844,8 @@ func (opts *Options) runPerSource(
 
 		if !backedUp && !opts.noBackup {
 			backedUp = true
-			backupPath := fmt.Sprintf(
-				"%s.dedup-backup-%s", dbPath,
-				time.Now().Format("20060102-150405"),
-			)
-			_, _ = fmt.Fprintf(out, "Backing up database to %s...\n",
-				filepath.Base(backupPath))
-			if err := st.BackupDatabaseContext(cmd.Context(), backupPath); err != nil {
-				return fmt.Errorf("backup database: %w", err)
+			if err := backupDatabaseBeforeDedup(cmd.Context(), out, st, cfg); err != nil {
+				return err
 			}
 		}
 
@@ -924,7 +931,7 @@ func (opts *Options) runOnce(
 	cmd *cobra.Command,
 	out io.Writer,
 	st *store.Store,
-	dbPath string,
+	cfg *config.Config,
 	cfgScoped dedup.Config,
 	engine *dedup.Engine,
 ) error {
@@ -973,14 +980,8 @@ func (opts *Options) runOnce(
 	}
 
 	if !opts.noBackup {
-		backupPath := fmt.Sprintf(
-			"%s.dedup-backup-%s", dbPath,
-			time.Now().Format("20060102-150405"),
-		)
-		_, _ = fmt.Fprintf(out, "Backing up database to %s...\n",
-			filepath.Base(backupPath))
-		if err := st.BackupDatabaseContext(cmd.Context(), backupPath); err != nil {
-			return fmt.Errorf("backup database: %w", err)
+		if err := backupDatabaseBeforeDedup(cmd.Context(), out, st, cfg); err != nil {
+			return err
 		}
 	}
 

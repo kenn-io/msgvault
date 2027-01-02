@@ -2042,3 +2042,231 @@ func checkThread(t *testing.T, tc threadCase) {
 	assert.Equal(t, 2, messages)
 	assert.Equal(t, 1, conversations)
 }
+
+func TestEngine_ContentHashIgnoresGoogleVoiceHTML(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+
+	gvoiceSrc, err := f.Store.GetOrCreateSource("gvoice", "voice@example.test")
+	require.NoError(err)
+	convID, err := f.Store.EnsureConversation(t.Context(), gvoiceSrc.ID, "gvoice-thread", "Lunch")
+	require.NoError(err)
+
+	// Google Takeout stores a multi-message exchange in one HTML file; the
+	// importer stores that same HTML payload for every message in the file.
+	sharedHTML := []byte(`<html><body><div class="hChatLog">` +
+		`<q>lunch tomorrow?</q><q>sure, where</q><q>the corner cafe</q><q>yes, noon</q>` +
+		`</div></body></html>`)
+	texts := []string{"lunch tomorrow?", "sure, where", "the corner cafe", "yes, noon"}
+	for i, body := range texts {
+		id, err := f.Store.UpsertMessage(&store.Message{
+			ConversationID:  convID,
+			SourceID:        gvoiceSrc.ID,
+			SourceMessageID: fmt.Sprintf("gv-%d", i),
+			MessageType:     "sms",
+		})
+		require.NoError(err)
+		require.NoError(f.Store.UpsertMessageBody(id, sql.NullString{String: body, Valid: true}, sql.NullString{}))
+		require.NoError(f.Store.UpsertMessageRawWithFormat(id, sharedHTML, "gvoice_html"))
+	}
+
+	gvoiceEngine := dedup.NewEngine(f.Store, dedup.Config{
+		AccountSourceIDs:    []int64{gvoiceSrc.ID},
+		ContentHashFallback: true,
+	}, nil)
+	report, err := gvoiceEngine.Scan(t.Context())
+	require.NoError(err)
+	assert.Equal(0, report.DuplicateGroups, "non-MIME Google Voice messages must not be grouped by content hash")
+	assert.Equal(0, report.DuplicateMessages)
+
+	// MIME emails without Message-IDs in an email source still deduplicate.
+	rawMIME := []byte("From: alice@example.test\r\nSubject: Copy\r\n\r\nSame MIME body\r\n")
+	m1 := addMessage(t, f.Store, f.Source, "mime-1", "", false)
+	m2 := addMessage(t, f.Store, f.Source, "mime-2", "", false)
+	require.NoError(f.Store.UpsertMessageRaw(m1, rawMIME))
+	require.NoError(f.Store.UpsertMessageRaw(m2, rawMIME))
+
+	mailEngine := dedup.NewEngine(f.Store, dedup.Config{
+		AccountSourceIDs:    []int64{f.Source.ID},
+		ContentHashFallback: true,
+	}, nil)
+	mailReport, err := mailEngine.Scan(t.Context())
+	require.NoError(err)
+	assert.Equal(1, mailReport.DuplicateGroups)
+	assert.Equal(1, mailReport.ContentHashGroups)
+	assert.Equal(1, mailReport.DuplicateMessages)
+}
+
+func TestEngine_MaildirDraftNeverBeatsSentAndReportMarksDraft(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		draftFile string
+	}{
+		{name: "with Maildir D flag", draftFile: "1700000001.M1:2,DS"},
+		{name: "without Maildir D flag", draftFile: "1700000001.M1:2,S"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			f := storetest.New(t)
+
+			root := t.TempDir()
+			for _, box := range []string{".Drafts", ".Sent"} {
+				for _, sub := range []string{"cur", "new", "tmp"} {
+					require.NoError(os.MkdirAll(filepath.Join(root, box, sub), 0o755))
+				}
+			}
+
+			const headers = "From: me@example.test\r\n" +
+				"To: ann@example.test\r\n" +
+				"Subject: Offer\r\n" +
+				"Date: Tue, 15 Jun 2026 10:00:00 +0000\r\n" +
+				"Message-ID: <offer-1@example.test>\r\n\r\n"
+			draftBody := "Offer for Ann.\r\n"
+			sentBody := "Offer for Ann. The price is 500 euros.\r\n"
+			require.NoError(os.WriteFile(filepath.Join(root, ".Drafts", "cur", tc.draftFile), []byte(headers+draftBody), 0o644))
+			require.NoError(os.WriteFile(filepath.Join(root, ".Sent", "cur", "1700000002.M2:2,S"), []byte(headers+sentBody), 0o644))
+
+			summary, err := importer.ImportMaildir(t.Context(), f.Store, root, importer.MaildirImportOptions{
+				Identifier: "me@example.test",
+			})
+			require.NoError(err)
+			require.Equal(int64(2), summary.MessagesAdded)
+
+			src, err := f.Store.GetSourceByIdentifier(t.Context(), "me@example.test")
+			require.NoError(err)
+			require.NotNil(src)
+
+			engine := dedup.NewEngine(f.Store, dedup.Config{
+				AccountSourceIDs: []int64{src.ID},
+				IdentityAddressesBySource: map[int64]map[string]struct{}{
+					src.ID: {"me@example.test": {}},
+				},
+			}, nil)
+			report, err := engine.Scan(t.Context())
+			require.NoError(err)
+			require.Len(report.Groups, 1)
+
+			group := report.Groups[0]
+			survivor := group.Messages[group.Survivor]
+			assert.False(survivor.IsDraft, "survivor must not be the draft")
+			assert.True(survivor.IsSentCopy(), "survivor must be the sent copy")
+
+			var draftCount, sentCount int
+			for _, m := range group.Messages {
+				if m.IsDraft {
+					draftCount++
+					assert.False(m.IsSentCopy(), "draft must not be classified as sent")
+				} else if m.IsSentCopy() {
+					sentCount++
+				}
+			}
+			assert.Equal(1, draftCount)
+			assert.Equal(1, sentCount)
+
+			formatted := engine.FormatReport(report)
+			assert.Contains(formatted, "[draft] Offer")
+			assert.Contains(formatted, "[sent] Offer")
+
+			_, err = engine.Execute(t.Context(), report, "maildir-draft-test")
+			require.NoError(err)
+
+			var visibleBody string
+			require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
+				SELECT mb.body_text
+				FROM messages m
+				JOIN message_bodies mb ON mb.message_id = m.id
+				WHERE m.source_id = ? AND m.deleted_at IS NULL`), src.ID).Scan(&visibleBody))
+			assert.Contains(visibleBody, "The price is 500 euros.")
+		})
+	}
+}
+
+func TestEngine_DraftNeverWinsOverNonDraftAcrossSignalsAndPasses(t *testing.T) {
+	t.Run("non-draft without sent label beats draft from own address", func(t *testing.T) {
+		for _, contentHash := range []bool{false, true} {
+			t.Run(fmt.Sprintf("content_hash_%t", contentHash), func(t *testing.T) {
+				require := require.New(t)
+				assert := assert.New(t)
+				f := storetest.New(t)
+
+				raw := []byte("From: me@example.test\r\nSubject: Draft vs Copy\r\n\r\nSame body\r\n")
+				rfc822ID := "draft-vs-copy@example.test"
+				if contentHash {
+					rfc822ID = ""
+				} else {
+					raw = []byte("Message-ID: <" + rfc822ID + ">\r\n" + string(raw))
+				}
+				// Draft is inserted first (lower ID) and gets extra labels so every
+				// tie-breaker would pick it if draft status were ignored.
+				draftID := addMessage(t, f.Store, f.Source, "draft-first", rfc822ID, true)
+				linkLabel(t, f.Store, f.Source.ID, draftID, "DRAFT", "DRAFT", "system")
+				linkLabel(t, f.Store, f.Source.ID, draftID, "Drafts", "Drafts", "user")
+				linkLabel(t, f.Store, f.Source.ID, draftID, "Extra", "Extra", "user")
+				require.NoError(f.Store.UpsertMessageRaw(draftID, raw))
+
+				nonDraftID := addMessage(t, f.Store, f.Source, "received-second", rfc822ID, false)
+				linkLabel(t, f.Store, f.Source.ID, nonDraftID, "Archive", "Archive", "user")
+				require.NoError(f.Store.UpsertMessageRaw(nonDraftID, raw))
+
+				engine := dedup.NewEngine(f.Store, dedup.Config{
+					AccountSourceIDs:    []int64{f.Source.ID},
+					ContentHashFallback: contentHash,
+					IdentityAddressesBySource: map[int64]map[string]struct{}{
+						f.Source.ID: {"me@example.test": {}},
+					},
+				}, nil)
+				report, err := engine.Scan(t.Context())
+				require.NoError(err)
+				require.Len(report.Groups, 1)
+				assert.Equal(nonDraftID, report.Groups[0].Messages[report.Groups[0].Survivor].ID)
+			})
+		}
+	})
+
+	t.Run("is_sent false loses to non-draft", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		draftID := addMessage(t, f.Store, f.Source, "unsent-first", "unsent-vs-sent@example.test", true)
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET is_sent = FALSE WHERE id = ?`), draftID)
+		require.NoError(err)
+		linkLabel(t, f.Store, f.Source.ID, draftID, "Extra1", "Extra1", "user")
+		linkLabel(t, f.Store, f.Source.ID, draftID, "Extra2", "Extra2", "user")
+
+		sentID := addMessage(t, f.Store, f.Source, "sent-second", "unsent-vs-sent@example.test", true)
+
+		engine := dedup.NewEngine(f.Store, dedup.Config{
+			AccountSourceIDs: []int64{f.Source.ID},
+		}, nil)
+		report, err := engine.Scan(t.Context())
+		require.NoError(err)
+		require.Len(report.Groups, 1)
+		assert.Equal(sentID, report.Groups[0].Messages[report.Groups[0].Survivor].ID)
+		assert.Contains(engine.FormatReport(report), "[draft]")
+	})
+
+	t.Run("sent survivor with retained draft label still beats fresh draft", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		freshDraftID := addMessage(t, f.Store, f.Source, "fresh-draft", "retained-draft@example.test", true)
+		linkLabel(t, f.Store, f.Source.ID, freshDraftID, "Drafts", "Drafts", "user")
+		linkLabel(t, f.Store, f.Source.ID, freshDraftID, "DRAFT", "DRAFT", "system")
+
+		sentSurvivorID := addMessage(t, f.Store, f.Source, "sent-survivor", "retained-draft@example.test", true)
+		linkLabel(t, f.Store, f.Source.ID, sentSurvivorID, "Sent", "Sent", "user")
+		linkLabel(t, f.Store, f.Source.ID, sentSurvivorID, "Drafts", "Drafts", "user")
+
+		engine := dedup.NewEngine(f.Store, dedup.Config{
+			AccountSourceIDs: []int64{f.Source.ID},
+		}, nil)
+		report, err := engine.Scan(t.Context())
+		require.NoError(err)
+		require.Len(report.Groups, 1)
+		assert.Equal(sentSurvivorID, report.Groups[0].Messages[report.Groups[0].Survivor].ID)
+	})
+}
