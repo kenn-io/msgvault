@@ -608,4 +608,64 @@ describe('CardDAVConflicts', () => {
     expect(focus).toHaveBeenCalledTimes(focusCallsAfterDestroy);
     expect(document.body.textContent).not.toContain('Contact conflict resolved');
   });
+
+  it('warns about unsaved card details on keep_local deletion, pins review_revision, and refreshes on 409', async () => {
+    let detailReads = 0;
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = requestOf(input);
+      const path = new URL(request.url).pathname;
+      if (request.method === 'POST') {
+        const body = await request.json() as Record<string, unknown>;
+        bodies.push(body);
+        if (body.expected_review_revision === 3) {
+          return Response.json({
+            error: 'carddav_unsaved_card_details',
+            message: 'The synced card changed. Review the details that will be deleted and confirm again.'
+          }, { status: 409 });
+        }
+        return Response.json({ id: 41, status: 'resolved', resolution: 'keep_local' });
+      }
+      if (path.endsWith('/41')) {
+        detailReads += 1;
+        return Response.json(conflictDetail(41, {
+          local: contactSummary('deleted'),
+          remote: contactSummary('present', { display_name: 'Remote Contact' }),
+          allowed_resolutions: ['keep_local', 'keep_remote'],
+          review_revision: detailReads === 1 ? 3 : 4,
+          unsaved_card_details: detailReads === 1 ? ['birthday', 'note'] : ['birthday', 'note', 'photo']
+        }));
+      }
+      return Response.json({ conflicts: [listItem(41, { local_state: 'deleted', remote_state: 'present' })] });
+    });
+    const controller = new CardDAVConflictsController(createAPIClient(fetchFn));
+    await controller.load();
+    render(CardDAVConflicts, { controller });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Review conflict 41 in Synthetic contacts' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Use msgvault version' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Delete from address book' });
+    expect(dialog.textContent).toContain('birthday and note');
+    expect(dialog.textContent).toContain('Publishing again will not restore them.');
+
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete from address book' }));
+
+    let confirmAgain!: HTMLElement;
+    await waitFor(() => {
+      const refreshedDialog = screen.getByRole('dialog', { name: 'Delete from address book' });
+      expect(refreshedDialog.textContent).toContain('birthday, note, and photo');
+      expect(refreshedDialog.textContent).toContain('The synced card changed.');
+      confirmAgain = within(refreshedDialog).getByRole('button', { name: 'Delete from address book' });
+    });
+
+    await fireEvent.click(confirmAgain);
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(bodies).toEqual([
+      { choice: 'keep_local', expected_review_revision: 3, discard_unsaved_details: true },
+      { choice: 'keep_local', expected_review_revision: 4, discard_unsaved_details: true }
+    ]);
+    controller.destroy();
+  });
 });

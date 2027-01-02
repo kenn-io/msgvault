@@ -88,15 +88,15 @@ func (m *cardDAVManagerOperations) PublishReviewedPerson(ctx context.Context, id
 	return service.PublishReviewedPerson(ctx, id, token)
 }
 
-func (m *cardDAVManagerOperations) UnpublishPersonFromBook(ctx context.Context, id, expectedBookID int64) error {
+func (m *cardDAVManagerOperations) UnpublishPersonWithOptions(ctx context.Context, id int64, options carddav.UnpublishOptions) error {
 	service, err := m.forPerson(ctx, id)
 	if err != nil {
 		return err
 	}
-	return service.UnpublishPersonFromBook(ctx, id, expectedBookID)
+	return service.UnpublishPersonWithOptions(ctx, id, options)
 }
 
-func (m *cardDAVManagerOperations) ResolveConflictAtRevision(ctx context.Context, id int64, choice carddav.ResolutionChoice, expectedRevision *int64) error {
+func (m *cardDAVManagerOperations) ResolveConflictWithOptions(ctx context.Context, id int64, choice carddav.ResolutionChoice, options carddav.ResolveConflictOptions) error {
 	conflict, err := m.controller.repo().GetConflict(ctx, id)
 	if err != nil {
 		return err
@@ -105,5 +105,5 @@ func (m *cardDAVManagerOperations) ResolveConflictAtRevision(ctx context.Context
 	if err != nil {
 		return err
 	}
-	return service.ResolveConflictAtRevision(ctx, id, choice, expectedRevision)
+	return service.ResolveConflictWithOptions(ctx, id, choice, options)
 }

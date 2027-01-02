@@ -254,6 +254,7 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 				publish()
 				pending, err := st.PrepareCardDAVPublicationContext(ctx, store.CardDAVPublicationPlan{
 					PersonID: id, AddressBookID: target.ID, Href: plan.Href, Desired: false,
+					DiscardUnsavedDetails: true, ExpectedCardETag: "one",
 				})
 				require.NoError(t, err)
 				require.NoError(t, st.CommitCardDAVPublicationContext(ctx, store.CardDAVCanonicalMutation{Publication: *pending, Tombstone: true}))

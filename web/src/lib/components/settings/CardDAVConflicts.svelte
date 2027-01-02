@@ -74,9 +74,16 @@
 
   async function confirmDecision(): Promise<void> {
     const choice = activeChoice;
-    const id = controller.selectedDetail?.id;
+    const selected = controller.selectedDetail;
+    const id = selected?.id;
     if (!choice || id === undefined) return;
-    const outcome = await controller.resolve(id, choice);
+    const discardUnsavedDetails =
+      choice === 'keep_local' && (selected?.unsaved_card_details?.length ?? 0) > 0;
+    const outcome = await controller.resolve(
+      id,
+      choice,
+      discardUnsavedDetails ? { discardUnsavedDetails: true } : undefined,
+    );
     if (outcome.kind === 'error' || outcome.kind === 'ignored') return;
     activeChoice = undefined;
     await tick();
@@ -280,6 +287,7 @@
       addressBookName={controller.selectedDetail.address_book.name}
       localState={controller.selectedDetail.local.state}
       remoteState={controller.selectedDetail.remote.state}
+      unsavedCardDetails={controller.selectedDetail.unsaved_card_details ?? []}
       choice={activeChoice}
       pending={controller.pendingResolutionID === controller.selectedDetail.id}
       error={controller.resolutionError}

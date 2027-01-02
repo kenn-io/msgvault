@@ -541,10 +541,23 @@ To publish a person in the Web UI, open their saved profile in **People**,
 choose **More actions → Publish to address book**, and turn on
 **Publish person to CardDAV**. A contact UID tracks that published person
 across syncs, and later profile changes reconcile to the write target. Turning
-publication off removes the remote card while keeping the local profile.
-Deleting a published card in the address book does the same: the next sync
-unpublishes the person, keeps their profile, and does not recreate the card.
-To restore the card, publish the person again.
+publication off deletes both the remote card and msgvault's local copy of it
+while keeping the local profile. Deleting a published card in the address book
+does the same: the next sync unpublishes the person, keeps their profile, and
+does not recreate the card.
+
+Publishing the person again creates a new card from the saved msgvault profile
+and linked identities. It does **not** restore details that existed only on
+the deleted card (such as a birthday, postal address, photo, note, or custom
+email/phone labels added on your phone). When the synced card has details
+msgvault does not keep in the profile, both the Web UI and
+`msgvault person unpublish` list them and ask for confirmation before deleting
+the card, so you can export the contact from your address book first.
+Non-interactive CLI runs require `--yes`. API callers must pass
+`discard_unsaved_details=true` together with `expected_card_etag` matching
+`unsaved_card_details_etag` from `GET /api/v1/carddav/publications/{person_id}`
+so a concurrent sync that added new details cannot be deleted unseen (requires
+API schema 9.1.0 or newer).
 
 The first time you publish a promoted person to a new card, msgvault sends
 eligible primary email addresses and international phone numbers from the
@@ -562,8 +575,10 @@ field on sync.
 
 Sync does not add linked identities to existing cards. Unlinking a participant
 or excluding a conversation does not retract an address already sent. Remove it
-from the remote card to retract it. Unpublishing deletes the remote card.
-Publishing again uses the identities linked at that time.
+from the remote card to retract it. Unpublishing deletes the remote card and
+msgvault's local copy of it. Publishing again creates a new card from the
+saved profile and the identities linked at that time, without unsaved
+card-only details from the removed card.
 
 When a card uses the person's display name, changing that display name updates
 the card on the next publish or sync. A formatted or structured profile name
@@ -591,6 +606,7 @@ You can run the same publish and unpublish actions from the CLI:
 ```bash
 msgvault person publish 7
 msgvault person unpublish 7
+msgvault person unpublish 7 --yes   # confirm deleting unsaved card details without a prompt
 ```
 
 You can create and publish someone you have never messaged in a single command:
@@ -613,11 +629,11 @@ For integrations, the publication API exposes these endpoints:
 
 | Request | Effect |
 |---|---|
-| `GET /api/v1/carddav/publications/{person_id}` | Read publication state |
+| `GET /api/v1/carddav/publications/{person_id}` | Read publication state, including `unsaved_card_details` and `unsaved_card_details_etag` when the synced card holds details not stored in the profile |
 | `POST /api/v1/carddav/publications/{person_id}` | Publish the saved person |
 | `GET /api/v1/carddav/publications/{person_id}/preview` | Return the exact vCard the next write would send and its approval token |
 | `POST /api/v1/carddav/publications/{person_id}/approve` | Publish with a reviewed `approval_token` |
-| `DELETE /api/v1/carddav/publications/{person_id}` | Remove their publication |
+| `DELETE /api/v1/carddav/publications/{person_id}` | Remove their publication; returns `409` (`carddav_unsaved_card_details`) when unsaved card details would be lost unless `discard_unsaved_details=true` and matching `expected_card_etag` are passed |
 
 Publication state is `unpublished`, `published`, `pending`, or `conflict`. A
 `pending` state means the operation has not settled yet; sync recovers pending
@@ -766,6 +782,14 @@ or retry replaces what the conflict compares. An API client can send it as
 the client read it, the daemon makes no change and returns
 `409 carddav_conflict_stale`. This needs API schema 5.59.0 or newer.
 
+When a conflict's `local` side is a deletion (`deleted`) and the remote card
+holds details msgvault does not keep in the profile, the conflict detail also
+reports `unsaved_card_details`. Resolving with `keep_local` deletes that remote
+card, so the Web UI and `msgvault carddav conflicts resolve <id> keep_local`
+list those details and ask for confirmation first. Non-interactive CLI runs
+require `--yes`, and API callers must send `discard_unsaved_details: true` with
+the matching `expected_review_revision` (requires API schema 9.1.0 or newer).
+
 `DELETE /api/v1/carddav/publications/{person_id}` likewise accepts
 `expected_address_book_id`. For a person who hasn't been published yet, naming
 the current write target records an exclusion from automatic publication.
@@ -794,6 +818,10 @@ Typed local profile names remain protected.
 You cannot merge a saved person who has an active CardDAV publication with
 another profile. Unpublish both people and settle pending work before the
 [merge](/docs/usage/people/#merge-duplicate-profiles-and-reverse-a-merge).
-Because you unpublished them, later syncs keep the merged person off that book,
-even under `all`, until you run `msgvault person publish <person-id>`. If you
-split the merge first, both people stay off the book until you publish each one.
+Before unpublishing either person, export any card-only details (such as a
+birthday, postal address, photo, or note added on another device) from your
+address book: unpublishing deletes those details and publishing the merged
+person again will not restore them. Because you unpublished them, later syncs
+keep the merged person off that book, even under `all`, until you run
+`msgvault person publish <person-id>`. If you split the merge first, both
+people stay off the book until you publish each one.

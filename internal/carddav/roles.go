@@ -35,6 +35,8 @@ type PublicationView struct {
 	PendingOperation        carddavrecord.MutationOperation
 	AddressBook             *AddressBookIdentity
 	ConflictID              *int64
+	UnsavedCardDetails      []string
+	UnsavedCardDetailsETag  string
 }
 
 func (s *Service) ListBooks(ctx context.Context) ([]carddavrecord.AddressBook, error) {
@@ -92,6 +94,8 @@ func publicationViewFromSource(source *store.CardDAVPublicationStateSource) *Pub
 	}
 	view.Desired = source.Desired
 	view.PendingOperation = source.PendingOperation
+	view.UnsavedCardDetails = source.UnsavedCardDetails
+	view.UnsavedCardDetailsETag = source.UnsavedCardDetailsETag
 	book := publicAddressBookIdentity(source.AddressBookID, source.AddressBookName)
 	view.AddressBook = &book
 	switch {

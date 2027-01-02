@@ -2077,6 +2077,10 @@ components:
           x-enum-names:
             - CardDAVConflictDetailResponseStatusUnresolved
             - CardDAVConflictDetailResponseStatusResolved
+        unsaved_card_details:
+          items:
+            type: string
+          type: array
         updated_at:
           format: date-time
           type: string
@@ -2474,6 +2478,12 @@ components:
             - CardDAVPublicationResponseStatePublished
             - CardDAVPublicationResponseStatePending
             - CardDAVPublicationResponseStateConflict
+        unsaved_card_details:
+          items:
+            type: string
+          type: array
+        unsaved_card_details_etag:
+          type: string
       required:
         - person_id
         - state
@@ -2487,6 +2497,8 @@ components:
             - keep_local
             - keep_remote
           type: string
+        discard_unsaved_details:
+          type: boolean
         expected_review_revision:
           format: int64
           minimum: 0
@@ -20158,7 +20170,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 9.0.0
+  version: 9.1.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -22069,6 +22081,17 @@ paths:
             format: int64
             minimum: 1
             type: integer
+        - description: Confirm deleting synced card details that msgvault does not store in the person profile (required with expected_card_etag when unsaved_card_details is non-empty).
+          in: query
+          name: discard_unsaved_details
+          schema:
+            type: boolean
+        - description: Exact card version token from unsaved_card_details_etag (required with discard_unsaved_details=true when unsaved_card_details is non-empty).
+          in: query
+          name: expected_card_etag
+          schema:
+            minLength: 1
+            type: string
       responses:
         "200":
           content:

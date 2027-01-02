@@ -24,6 +24,7 @@ export interface CardDAVConflictDetailResponse {
    */
   review_revision: number;
   status: CardDAVConflictDetailResponseStatus;
+  unsaved_card_details?: string[];
   updated_at: string;
   [key: string]: unknown;
 }

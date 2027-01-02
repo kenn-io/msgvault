@@ -159,9 +159,9 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 			caps := apiprotocol.MCPCapabilities{Version: 1, Routes: []apiprotocol.MCPRouteDescriptor{
 				{OperationID: "listCardDAVBooks", Method: "GET", Path: "/api/v1/carddav/books", QueryParameters: []string{"connection"}},
 				{OperationID: "getCardDAVConflict", Method: "GET", Path: "/api/v1/carddav/conflicts/{id}"},
-				{OperationID: "resolveCardDAVConflict", Method: "POST", Path: "/api/v1/carddav/conflicts/{id}/resolve", RequestProperties: []string{"choice", "expected_review_revision"}},
+				{OperationID: "resolveCardDAVConflict", Method: "POST", Path: "/api/v1/carddav/conflicts/{id}/resolve", RequestProperties: []string{"choice", "expected_review_revision", "discard_unsaved_details"}},
 				{OperationID: "getCardDAVPublication", Method: "GET", Path: "/api/v1/carddav/publications/{person_id}"},
-				{OperationID: "unpublishCardDAVPerson", Method: "DELETE", Path: "/api/v1/carddav/publications/{person_id}", QueryParameters: []string{"expected_address_book_id"}},
+				{OperationID: "unpublishCardDAVPerson", Method: "DELETE", Path: "/api/v1/carddav/publications/{person_id}", QueryParameters: []string{"expected_address_book_id", "discard_unsaved_details", "expected_card_etag"}},
 			}}
 			data, err := json.Marshal(caps)
 			if !assert.NoError(t, err) {
@@ -476,6 +476,7 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		{"unpublish_carddav_person", "carddav_upstream_failed", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "server_busy", "server_busy", map[string]any{"person_id": 1}, false},
 		{"unpublish_carddav_person", "carddav_paused_for_upgrade", "carddav_paused_for_upgrade", map[string]any{"person_id": 1}, false},
+		{"unpublish_carddav_person", "carddav_unsaved_card_details", "carddav_unsaved_card_details", map[string]any{"person_id": 1}, false},
 		{"unpublish_carddav_person", "google_authorization_required", "google_authorization_required", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "microsoft_authorization_required", "microsoft_authorization_required", map[string]any{"person_id": 1}, true},
 		{"resolve_carddav_conflict", "server_busy", "server_busy", map[string]any{"conflict_id": 1, "choice": "keep_local"}, false},
@@ -490,6 +491,7 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 			"carddav_conflict_pending":                             "carddav_conflict_pending: Resolve the existing CardDAV conflict before trying again.",
 			"carddav_review_stale":                                 "carddav_review_stale: CardDAV publication review is stale; preview the publication and approve it again before retrying.",
 			"carddav_inference_review_required":                    "carddav_inference_review_required: Inferred profile changes need review; preview the publication and approve it with the returned token before retrying.",
+			"carddav_unsaved_card_details":                         "carddav_unsaved_card_details: Unpublishing deletes card details msgvault does not keep in this profile; confirm discarding those details and retry with discard_unsaved_details=true.",
 		}[tc.want]
 		if tc.want == "carddav_review_stale" && tc.args["choice"] == "keep_remote" {
 			wantText = "carddav_review_stale: CardDAV conflict ownership changed; reread the conflict before retrying."
@@ -567,6 +569,160 @@ func TestCardDAVUnpublishDisclosesOwnerAndKeepsPersonOnUnavailableConnection(t *
 	assert.Equal(false, failure["operation_may_have_completed"])
 }
 
+func TestCardDAVUnpublishMCPDisclosesUnsavedDetailsAndForwardsDiscardFlag(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	var seenDiscard, seenETag string
+	fake := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/mcp/capabilities":
+			caps := apiprotocol.MCPCapabilities{Version: 1, Routes: []apiprotocol.MCPRouteDescriptor{
+				{OperationID: "listCardDAVBooks", Method: "GET", Path: "/api/v1/carddav/books", QueryParameters: []string{"connection"}},
+				{OperationID: "getCardDAVPublication", Method: "GET", Path: "/api/v1/carddav/publications/{person_id}"},
+				{OperationID: "unpublishCardDAVPerson", Method: "DELETE", Path: "/api/v1/carddav/publications/{person_id}", QueryParameters: []string{"expected_address_book_id", "discard_unsaved_details", "expected_card_etag"}},
+			}}
+			data, err := json.Marshal(caps)
+			if !assert.NoError(t, err) {
+				return
+			}
+			_, _ = w.Write(data)
+		case "GET /api/v1/carddav/books":
+			_, _ = w.Write([]byte(`{"books":[{"id":9,"account_id":1,"connection":"work","name":"Personal","url":"https://contacts.example/books/personal/","write_target":true,"subscribed":true,"lookup_source":true,"needs_full_reconcile":false,"publish_policy":"manual"}]}`))
+		case "GET /api/v1/carddav/publications/11":
+			_, _ = w.Write([]byte(`{"person_id":11,"state":"published","desired":true,"address_book":{"id":9,"name":"Personal"},"unsaved_card_details":["birthday","photo"],"unsaved_card_details_etag":"\"etag-mcp-1\""}`))
+		case "DELETE /api/v1/carddav/publications/11":
+			seenDiscard = r.URL.Query().Get("discard_unsaved_details")
+			seenETag = r.URL.Query().Get("expected_card_etag")
+			if seenDiscard != "true" || seenETag != `"etag-mcp-1"` {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"carddav_unsaved_card_details","message":"Unpublishing deletes card details that msgvault does not keep in this profile: birthday, photo. Export or copy them from your address book first, or read unsaved_card_details_etag and retry with discard_unsaved_details=true and expected_card_etag."}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"person_id":11,"state":"unpublished","desired":false,"address_book":{"id":9,"name":"Personal"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	backend := &daemonMCPOperations{client: fake, supported: []string{"list_carddav_books", "unpublish_carddav_person"}}
+	var disclosure string
+	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyCardDAV}, &sdkmcp.ClientOptions{
+		ElicitationHandler: func(_ context.Context, request *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
+			disclosure = request.Params.Message
+			return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+		},
+	})
+	refused, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{
+		Name:      "unpublish_carddav_person",
+		Arguments: map[string]any{"person_id": 11},
+	})
+	requirements.NoError(err)
+	requirements.True(refused.IsError)
+	structuredBytes, err := json.Marshal(refused.StructuredContent)
+	requirements.NoError(err)
+	var failure map[string]any
+	requirements.NoError(json.Unmarshal(structuredBytes, &failure))
+	assertions.Equal("carddav_unsaved_card_details", failure["error"])
+	assertions.Equal(false, failure["operation_may_have_completed"])
+	requirements.Len(refused.Content, 1)
+	refusedText, ok := refused.Content[0].(*sdkmcp.TextContent)
+	requirements.True(ok)
+	assertions.Contains(refusedText.Text, "carddav_unsaved_card_details")
+	assertions.Contains(refusedText.Text, "discard_unsaved_details=true")
+	assertions.Contains(disclosure, `"unsaved_card_details":["birthday","photo"]`)
+	assertions.Contains(disclosure, "permanently deletes card details msgvault does not keep in the profile (birthday, photo)")
+
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{
+		Name:      "unpublish_carddav_person",
+		Arguments: map[string]any{"person_id": 11, "discard_unsaved_details": true},
+	})
+	requirements.NoError(err)
+	requirements.False(result.IsError)
+	assertions.Equal("true", seenDiscard)
+	assertions.Equal(`"etag-mcp-1"`, seenETag)
+}
+
+func TestCardDAVResolveKeepLocalMCPDisclosesUnsavedDetailsAndForwardsDiscardFlag(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	var seenDiscard bool
+	var seenRevision int64
+	fake := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/mcp/capabilities":
+			caps := apiprotocol.MCPCapabilities{Version: 1, Routes: []apiprotocol.MCPRouteDescriptor{
+				{OperationID: "listCardDAVBooks", Method: "GET", Path: "/api/v1/carddav/books", QueryParameters: []string{"connection"}},
+				{OperationID: "getCardDAVConflict", Method: "GET", Path: "/api/v1/carddav/conflicts/{id}"},
+				{OperationID: "resolveCardDAVConflict", Method: "POST", Path: "/api/v1/carddav/conflicts/{id}/resolve", RequestProperties: []string{"choice", "expected_review_revision", "discard_unsaved_details"}},
+			}}
+			data, err := json.Marshal(caps)
+			if !assert.NoError(t, err) {
+				return
+			}
+			_, _ = w.Write(data)
+		case "GET /api/v1/carddav/books":
+			_, _ = w.Write([]byte(`{"books":[{"id":9,"account_id":1,"connection":"work","name":"Personal","url":"https://contacts.example/books/personal/","write_target":true,"subscribed":true,"lookup_source":true,"needs_full_reconcile":false,"publish_policy":"manual"}]}`))
+		case "GET /api/v1/carddav/conflicts/7":
+			_, _ = w.Write([]byte(`{"id":7,"address_book":{"id":9,"name":"Personal"},"review_revision":4,"status":"unresolved","base":{"state":"unavailable","emails":[],"phones":[]},"local":{"state":"deleted","emails":[],"phones":[]},"remote":{"state":"present","display_name":"Remote Example","emails":[],"phones":[]},"allowed_resolutions":["keep_local","keep_remote"],"unsaved_card_details":["birthday","note"],"created_at":"2026-08-28T09:10:11Z","updated_at":"2026-08-28T10:11:12Z"}`))
+		case "POST /api/v1/carddav/conflicts/7/resolve":
+			var body struct {
+				Choice                 string `json:"choice"`
+				ExpectedReviewRevision int64  `json:"expected_review_revision"`
+				DiscardUnsavedDetails  bool   `json:"discard_unsaved_details"`
+			}
+			if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
+				return
+			}
+			seenDiscard = body.DiscardUnsavedDetails
+			seenRevision = body.ExpectedReviewRevision
+			if !body.DiscardUnsavedDetails {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"carddav_unsaved_card_details","message":"Keeping the local version deletes card details that msgvault does not keep in this profile: birthday, note."}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":7,"status":"resolved","resolution":"keep_local"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	backend := &daemonMCPOperations{client: fake, supported: []string{"list_carddav_books", "get_carddav_conflict", "resolve_carddav_conflict"}}
+	var disclosure string
+	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyCardDAV}, &sdkmcp.ClientOptions{
+		ElicitationHandler: func(_ context.Context, request *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
+			disclosure = request.Params.Message
+			return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+		},
+	})
+	refused, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{
+		Name:      "resolve_carddav_conflict",
+		Arguments: map[string]any{"conflict_id": 7, "choice": "keep_local"},
+	})
+	requirements.NoError(err)
+	requirements.True(refused.IsError)
+	structuredBytes, err := json.Marshal(refused.StructuredContent)
+	requirements.NoError(err)
+	var failure map[string]any
+	requirements.NoError(json.Unmarshal(structuredBytes, &failure))
+	assertions.Equal("carddav_unsaved_card_details", failure["error"])
+	assertions.Equal(false, failure["operation_may_have_completed"])
+	requirements.Len(refused.Content, 1)
+	refusedText, ok := refused.Content[0].(*sdkmcp.TextContent)
+	requirements.True(ok)
+	assertions.Contains(refusedText.Text, "Keeping the local version deletes card details")
+	assertions.Contains(disclosure, `"unsaved_card_details":["birthday","note"]`)
+	assertions.Contains(disclosure, "permanently deletes card details msgvault does not keep in the profile (birthday, note)")
+
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{
+		Name:      "resolve_carddav_conflict",
+		Arguments: map[string]any{"conflict_id": 7, "choice": "keep_local", "discard_unsaved_details": true},
+	})
+	requirements.NoError(err)
+	requirements.False(result.IsError)
+	assertions.True(seenDiscard)
+	assertions.Equal(int64(4), seenRevision)
+}
+
 func TestCardDAVResolveKeepLocalContactTooLargeReturnsPublicGuidance(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -577,7 +733,7 @@ func TestCardDAVResolveKeepLocalContactTooLargeReturnsPublicGuidance(t *testing.
 			caps := apiprotocol.MCPCapabilities{Version: 1, Routes: []apiprotocol.MCPRouteDescriptor{
 				{OperationID: "listCardDAVBooks", Method: "GET", Path: "/api/v1/carddav/books", QueryParameters: []string{"connection"}},
 				{OperationID: "getCardDAVConflict", Method: "GET", Path: "/api/v1/carddav/conflicts/{id}"},
-				{OperationID: "resolveCardDAVConflict", Method: "POST", Path: "/api/v1/carddav/conflicts/{id}/resolve", RequestProperties: []string{"choice", "expected_review_revision"}},
+				{OperationID: "resolveCardDAVConflict", Method: "POST", Path: "/api/v1/carddav/conflicts/{id}/resolve", RequestProperties: []string{"choice", "expected_review_revision", "discard_unsaved_details"}},
 			}}
 			data, err := json.Marshal(caps)
 			if !assert.NoError(t, err) {

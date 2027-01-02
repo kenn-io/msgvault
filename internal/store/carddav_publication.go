@@ -29,6 +29,27 @@ type CardDAVPublicationPlan struct {
 	// ExpectedAddressBookID, when nonzero, refuses the plan unless both the
 	// person's publication and the plan's write-target book are that book.
 	ExpectedAddressBookID int64
+	// DiscardUnsavedDetails confirms deleting synced card details not kept in
+	// the person profile when unpublishing.
+	DiscardUnsavedDetails bool
+	// ExpectedCardETag pins DiscardUnsavedDetails to the exact card version
+	// whose unsaved details the caller confirmed.
+	ExpectedCardETag string
+}
+
+// CardDAVUnsavedCardDetailsError reports that unpublishing would delete synced
+// card details not kept in the person profile, or that the caller's ETag
+// confirmation no longer matches the current synced card version.
+type CardDAVUnsavedCardDetailsError struct {
+	Details  []string
+	CardETag string
+}
+
+func (e *CardDAVUnsavedCardDetailsError) Error() string {
+	if len(e.Details) == 0 {
+		return "CardDAV card has details not saved in the person profile"
+	}
+	return "CardDAV card has details not saved in the person profile: " + strings.Join(e.Details, ", ")
 }
 
 // CardDAVPublicationStateSource contains only the safe fields needed to derive
@@ -45,6 +66,8 @@ type CardDAVPublicationStateSource struct {
 	ConflictID              int64
 	ProspectiveBookID       int64
 	ProspectiveName         string
+	UnsavedCardDetails      []string
+	UnsavedCardDetailsETag  string
 }
 
 type CardDAVCanonicalMutation struct {
@@ -295,6 +318,17 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 			if etag := strings.TrimSpace(resource.RemoteETag); etag == "" || etag == "*" {
 				return carddavrecord.ErrInvalidPlan
 			}
+			if !plan.Desired && current != nil && current.AddressBookID == plan.AddressBookID {
+				details, cardETag, unsavedErr := s.cardDAVUnsavedDetailsTx(
+					ctx, tx, plan.AddressBookID, plan.PersonID, resource.Href, resource.RemoteETag,
+				)
+				if unsavedErr != nil {
+					return unsavedErr
+				}
+				if len(details) > 0 && (!plan.DiscardUnsavedDetails || strings.TrimSpace(plan.ExpectedCardETag) != cardETag) {
+					return &CardDAVUnsavedCardDetailsError{Details: details, CardETag: cardETag}
+				}
+			}
 			if plan.Desired && plan.OutgoingSemanticHash == resource.RemoteSemanticHash {
 				if len(plan.OutgoingEnvelopeMetadata) > 0 {
 					if err := s.putCardDAVPublicationEnvelopeTx(ctx, tx, plan.AddressBookID, plan.PersonID, resource.Href,
@@ -452,6 +486,30 @@ func (s *Store) GetCardDAVPublicationStateSourceContext(
 				current.AddressBookID, publicationHref).Scan(&current.ConflictID)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("get CardDAV publication conflict: %w", err)
+			}
+			if current.Desired {
+				envelopeHref := publicationHref
+				var resourceHref, resourceETag string
+				resErr := tx.QueryRowContext(ctx, `SELECT href, remote_etag FROM carddav_resources
+					WHERE address_book_id = ? AND person_id = ?`,
+					current.AddressBookID, personID).Scan(&resourceHref, &resourceETag)
+				if resErr == nil && resourceHref != "" {
+					envelopeHref = resourceHref
+				} else if resErr != nil && !errors.Is(resErr, sql.ErrNoRows) {
+					return fmt.Errorf("get CardDAV publication resource href: %w", resErr)
+				}
+				if envelopeHref != "" {
+					details, cardETag, envErr := s.cardDAVUnsavedDetailsTx(
+						ctx, tx, current.AddressBookID, personID, envelopeHref, resourceETag,
+					)
+					if envErr != nil {
+						return fmt.Errorf("get CardDAV publication envelope: %w", envErr)
+					}
+					if len(details) > 0 {
+						current.UnsavedCardDetails = details
+						current.UnsavedCardDetailsETag = cardETag
+					}
+				}
 			}
 			source = current
 			return s.loadCardDAVPublicationReviewRequiredTx(ctx, tx, current)
@@ -894,6 +952,29 @@ func (s *Store) rollbackCardDAVPublicationContext(
 		desired := true
 		if retryAfter != nil {
 			desired = current.Desired
+			// If a throttled unpublish still has a live card with unsaved
+			// details, restore desired=true so the card is not reported as
+			// unpublished and sync does not wedge on an unconfirmed delete.
+			if !desired && current.PendingOperation == carddavrecord.MutationDelete {
+				var resourceETag string
+				resErr := tx.QueryRowContext(ctx, `SELECT remote_etag FROM carddav_resources
+					WHERE address_book_id = ? AND person_id = ? AND href = ?`,
+					current.AddressBookID, current.PersonID, current.Href).Scan(&resourceETag)
+				if resErr != nil && !errors.Is(resErr, sql.ErrNoRows) {
+					return resErr
+				}
+				if resErr == nil {
+					details, _, unsavedErr := s.cardDAVUnsavedDetailsTx(
+						ctx, tx, current.AddressBookID, current.PersonID, current.Href, resourceETag,
+					)
+					if unsavedErr != nil {
+						return unsavedErr
+					}
+					if len(details) > 0 {
+						desired = true
+					}
+				}
+			}
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE carddav_publications SET
 			desired = ?,
@@ -961,4 +1042,130 @@ func copyCardDAVPublishOptOutsTx(ctx context.Context, tx *loggedTx, fromID, toID
 		SELECT address_book_id, ? FROM carddav_publication_optouts
 		WHERE person_id = ? ON CONFLICT DO NOTHING`, toID, fromID)
 	return err
+}
+
+func cardDAVCardVersionToken(remoteETag string, storedBody []byte) string {
+	if etag := strings.TrimSpace(remoteETag); etag != "" {
+		return etag
+	}
+	if len(storedBody) == 0 {
+		return ""
+	}
+	return "sha256:" + carddavrecord.BodySHA256(storedBody)
+}
+
+func (s *Store) cardDAVUnsavedDetailsTx(
+	ctx context.Context, tx *loggedTx, bookID, personID int64, href, remoteETag string,
+) ([]string, string, error) {
+	envelope, err := s.findVCardResourceEnvelopeTx(ctx, tx, fmt.Sprintf("carddav:%d", bookID), href)
+	if errors.Is(err, ErrVCardResourceNotFound) || envelope == nil {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	savedTypes, err := s.loadPersonContactPointTypeTokensTx(ctx, tx, personID)
+	if err != nil {
+		return nil, "", err
+	}
+	var displayName sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT display_name FROM persons WHERE id = ?`, personID).Scan(&displayName); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, "", fmt.Errorf("load person display name for unsaved CardDAV details: %w", err)
+	}
+	details := vcard.UnsavedCardDetailsWithSaved(envelope.ResourceEnvelope, vcard.SavedCardDetails{
+		ContactPointTypes: savedTypes,
+		DisplayName:       displayName.String,
+	})
+	if len(details) == 0 {
+		return nil, "", nil
+	}
+	return details, cardDAVCardVersionToken(remoteETag, envelope.StoredBody), nil
+}
+
+func (s *Store) loadPersonContactPointTypeTokensTx(
+	ctx context.Context, tx *loggedTx, personID int64,
+) (map[int64][]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, type_tokens
+		FROM person_contact_points
+		WHERE person_id = ? AND superseded_at IS NULL AND type_tokens IS NOT NULL`, personID)
+	if err != nil {
+		return nil, fmt.Errorf("load person contact point type tokens: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	result := make(map[int64][]string)
+	for rows.Next() {
+		var id int64
+		var raw sql.NullString
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, fmt.Errorf("scan person contact point type tokens: %w", err)
+		}
+		if tokens := splitTypeTokens(nullStringPtr(raw)); len(tokens) > 0 {
+			result[id] = tokens
+		}
+	}
+	return result, rows.Err()
+}
+
+// GetPersonContactPointSavedTypeLabelsContext returns saved TYPE tokens for a
+// person's active email and phone contact points keyed by
+// "EMAIL\x00<lowercased-value>" or "TEL\x00<lowercased-value>".
+func (s *Store) GetPersonContactPointSavedTypeLabelsContext(
+	ctx context.Context, personID int64,
+) (map[string][]string, error) {
+	if personID <= 0 {
+		return map[string][]string{}, nil
+	}
+	result := make(map[string][]string)
+	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT address_kind, original_value, uri, type_tokens
+			FROM person_contact_points
+			WHERE person_id = ? AND superseded_at IS NULL AND type_tokens IS NOT NULL
+			  AND address_kind IN (?, ?)`, personID, ContactAddressEmail, ContactAddressPhone)
+		if err != nil {
+			return fmt.Errorf("load person contact point saved labels: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var kind ContactAddressKind
+			var originalValue string
+			var uri, rawTokens sql.NullString
+			if err := rows.Scan(&kind, &originalValue, &uri, &rawTokens); err != nil {
+				return fmt.Errorf("scan person contact point saved labels: %w", err)
+			}
+			tokens := splitTypeTokens(nullStringPtr(rawTokens))
+			if len(tokens) == 0 {
+				continue
+			}
+			prop := "EMAIL"
+			if kind == ContactAddressPhone {
+				prop = "TEL"
+			}
+			val := strings.TrimSpace(originalValue)
+			if uri.Valid && strings.TrimSpace(uri.String) != "" {
+				u := strings.TrimSpace(uri.String)
+				if kind == ContactAddressPhone {
+					u = strings.TrimPrefix(u, "tel:")
+				}
+				key := prop + "\x00" + strings.ToLower(strings.TrimSpace(u))
+				result[key] = append(result[key], tokens...)
+			}
+			if val != "" {
+				key := prop + "\x00" + strings.ToLower(val)
+				result[key] = append(result[key], tokens...)
+			}
+		}
+		return rows.Err()
+	})
+	return result, err
+}
+
+// RestoreCardDAVPublicationDesiredContext restores desired=true on a settled
+// unpublish intent when the live card gained unsaved details before retry.
+func (s *Store) RestoreCardDAVPublicationDesiredContext(ctx context.Context, personID int64) error {
+	return s.withCardDAVWrite(ctx, "restore CardDAV publication desired", nil, func(tx *loggedTx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE carddav_publications
+			SET desired = TRUE, updated_at = `+s.dialect.Now()+`
+			WHERE person_id = ? AND desired = FALSE AND pending_operation IS NULL`, personID)
+		return err
+	})
 }

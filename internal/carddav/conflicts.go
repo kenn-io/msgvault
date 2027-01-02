@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -74,12 +75,22 @@ func (s *Service) GetConflictView(ctx context.Context, id int64) (*ConflictDetai
 	if source.BaseAvailable {
 		base = projectConflictContact(source.BaseBody, false)
 	}
+	var unsavedDetails []string
+	if source.Status == carddavrecord.ConflictUnresolved && source.LocalTombstone && !source.RemoteTombstone {
+		unsavedDetails, err = s.conflictKeepLocalUnsavedDetails(
+			ctx, source.RemoteBody, source.PersonID,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &ConflictDetail{
 		ID: source.ID, AddressBook: publicAddressBookIdentity(source.AddressBookID, source.AddressBookName),
 		ReviewRevision: source.ReviewRevision, Status: source.Status, Resolution: source.Resolution, Base: base,
 		Local:              projectConflictContact(source.LocalBody, source.LocalTombstone),
 		Remote:             projectConflictContact(source.RemoteBody, source.RemoteTombstone),
 		AllowedResolutions: allowedConflictResolutions(source.Status),
+		UnsavedCardDetails: unsavedDetails,
 		CreatedAt:          source.CreatedAt, UpdatedAt: source.UpdatedAt, ResolvedAt: source.ResolvedAt,
 	}, nil
 }
@@ -107,14 +118,29 @@ func allowedConflictResolutions(status carddavrecord.ConflictStatus) []Resolutio
 	return []ResolutionChoice{}
 }
 
+// ResolveConflictOptions configures explicit CardDAV conflict resolution.
+type ResolveConflictOptions struct {
+	ExpectedReviewRevision *int64
+	DiscardUnsavedDetails  bool
+}
+
 func (s *Service) ResolveConflict(ctx context.Context, id int64, choice ResolutionChoice) error {
-	return s.ResolveConflictAtRevision(ctx, id, choice, nil)
+	return s.ResolveConflictWithOptions(ctx, id, choice, ResolveConflictOptions{})
 }
 
 // ResolveConflictAtRevision also refuses with carddavrecord.ErrConflictStale when
 // expectedRevision is set and the conflict's contents were replaced under the
 // same ID, so no choice is applied to a version the caller did not approve.
 func (s *Service) ResolveConflictAtRevision(ctx context.Context, id int64, choice ResolutionChoice, expectedRevision *int64) error {
+	return s.ResolveConflictWithOptions(ctx, id, choice, ResolveConflictOptions{
+		ExpectedReviewRevision: expectedRevision,
+	})
+}
+
+// ResolveConflictWithOptions resolves a conflict with optional review-revision
+// fencing and explicit confirmation for discarding unsaved card details.
+func (s *Service) ResolveConflictWithOptions(ctx context.Context, id int64, choice ResolutionChoice, options ResolveConflictOptions) error {
+	expectedRevision := options.ExpectedReviewRevision
 	if choice != ResolutionKeepLocal && choice != ResolutionKeepRemote {
 		return ErrInvalidResolutionChoice
 	}
@@ -159,7 +185,7 @@ func (s *Service) ResolveConflictAtRevision(ctx context.Context, id int64, choic
 		_, err = s.repo.SweepResolvedConflicts(operationCtx, time.Now())
 		return err
 	}
-	return s.resolveConflictKeepLocal(ctx, conflict, expectedRevision)
+	return s.resolveConflictKeepLocal(ctx, conflict, options)
 }
 
 func (s *Service) prepareSyncConflicts(
@@ -413,8 +439,9 @@ func (s *Service) prepareMappingConflict(
 }
 
 func (s *Service) resolveConflictKeepLocal(
-	ctx context.Context, conflict *carddavrecord.Conflict, expectedRevision *int64,
+	ctx context.Context, conflict *carddavrecord.Conflict, options ResolveConflictOptions,
 ) error {
+	expectedRevision := options.ExpectedReviewRevision
 	operationCtx, cancel := context.WithTimeout(ctx, s.operationTimeout())
 	defer cancel()
 	if len(conflict.LocalMutationIntent) > 0 {
@@ -463,6 +490,24 @@ func (s *Service) resolveConflictKeepLocal(
 			return carddavrecord.ErrConflictStale
 		}
 		if !tombstone {
+			var personID *int64
+			if resource, resErr := s.repo.GetResource(operationCtx, conflict.AddressBookID, conflict.Href); resErr == nil && resource != nil {
+				personID = resource.PersonID
+			} else if resErr != nil && !errors.Is(resErr, carddavrecord.ErrResourceNotFound) {
+				return resErr
+			}
+			details, unsavedErr := s.conflictKeepLocalUnsavedDetails(
+				operationCtx, remote.RemoteBody, personID,
+			)
+			if unsavedErr != nil {
+				return unsavedErr
+			}
+			if len(details) > 0 && (!options.DiscardUnsavedDetails || expectedRevision == nil) {
+				return &UnsavedCardDetailsError{
+					Details:  details,
+					CardETag: conflictCardVersionToken(remote.RemoteETag, remote.RemoteBody),
+				}
+			}
 			pending, prepareErr := s.repo.PrepareConflictTombstone(
 				operationCtx, conflict.ID, conflict.MappingRevision, expectedRevision, remote)
 			if prepareErr != nil {
@@ -554,4 +599,32 @@ func (s *Service) conflictLocalEnvelopeMetadata(ctx context.Context, conflict *c
 func conflictGuardPersonID(ctx context.Context) int64 {
 	id, _ := ctx.Value(conflictGuardKey{}).(int64)
 	return id
+}
+
+func (s *Service) conflictKeepLocalUnsavedDetails(
+	ctx context.Context,
+	remoteBody []byte,
+	personID *int64,
+) ([]string, error) {
+	if len(remoteBody) == 0 {
+		return nil, nil
+	}
+	if personID != nil && *personID > 0 {
+		saved, err := s.store.GetPersonContactPointSavedTypeLabelsContext(ctx, *personID)
+		if err != nil {
+			return nil, err
+		}
+		return vcard.UnsavedRawCardDetailsWithSaved(remoteBody, saved), nil
+	}
+	return vcard.UnsavedRawCardDetails(remoteBody), nil
+}
+
+func conflictCardVersionToken(remoteETag string, body []byte) string {
+	if etag := strings.TrimSpace(remoteETag); etag != "" {
+		return etag
+	}
+	if len(body) == 0 {
+		return ""
+	}
+	return "sha256:" + carddavrecord.BodySHA256(body)
 }

@@ -5269,7 +5269,7 @@ book; see the [CardDAV guide](/docs/usage/people-carddav/).
 | `carddav authorize-microsoft <email> [--headless]` | Sign in to Microsoft for contacts without saving a connection |
 | `sync-carddav [--connection <name>] [--full]` | Synchronize all enabled connections, or the selected connection; `--full` reconciles complete books |
 | `carddav connections` | List connection names, enablement, runtime availability and orphaned accounts |
-| `person publish <person-id>` / `person unpublish <person-id>` | Publish a saved profile or remove its remote card |
+| `person publish <person-id>` / `person unpublish <person-id> [--yes]` | Publish a saved profile or remove its remote card; prompts (or requires `--yes` when non-interactive) if the synced card has details msgvault does not keep in the profile |
 | `person publish <person-id> --preview` | Print the exact vCard and approval token as JSON without publishing |
 | `person publish <person-id> --approve <token>` | Approve reviewed changes; conflict previews also need explicit `keep_local` resolution |
 | `carddav books [--connection <name>]` | List discovered books, owning connection names, roles, and publish policies |
@@ -5277,7 +5277,7 @@ book; see the [CardDAV guide](/docs/usage/people-carddav/).
 | `carddav bind-participants [--dry-run] [--undo] [--json]` | Reconcile exact archived email/phone matches from retained subscribed cards; preview counts without writes, or undo only automatic memberships |
 | `carddav conflicts list` | List unresolved conflicts |
 | `carddav conflicts show <conflict-id>` | Compare bounded base, local, and remote summaries |
-| `carddav conflicts resolve <conflict-id> <keep_local\|keep_remote>` | Choose the local or remote side explicitly |
+| `carddav conflicts resolve <conflict-id> <keep_local\|keep_remote> [--yes]` | Choose the local or remote side explicitly; `keep_local` on a local deletion prompts (or requires `--yes` when non-interactive) if the remote card has unsaved details |
 
 The default policy is `manual`. `all` publishes every eligible saved person on
 each sync, including their Private Notes; read
