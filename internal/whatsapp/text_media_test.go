@@ -110,3 +110,97 @@ func TestTextImportReplayChecksArchivedMedia(t *testing.T) {
 		})
 	}
 }
+
+func TestTextImportLocalizedMedia(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := textOptions()
+	opts.AttachmentsDir = t.TempDir()
+	opts.MediaDir = t.TempDir()
+
+	files := map[string]string{
+		"IMG-1.jpg":             "german android photo",
+		"00000002-PHOTO.jpg":    "german ios photo",
+		"00000010-Rechnung.pdf": "german ios edited document",
+		"photo-fr.jpg":          "french ios photo",
+		"IMG-2.jpg":             "japanese android photo",
+		"rtl.jpg":               "rtl ios photo",
+		"photo (1).jpg":         "filename with parens",
+		"rtl-android.jpg":       "rtl android photo",
+		"00000011-Edited.pdf":   "android edited photo",
+	}
+	for name, body := range files {
+		require.NoError(os.WriteFile(filepath.Join(opts.MediaDir, name), []byte(body), 0600))
+	}
+
+	chat := textFile(t, ""+
+		"13/6/26, 10:00 - Mira: IMG-1.jpg (Datei angehängt)\n"+
+		"13/6/26, 10:01 - Mira: <Anhang: 00000002-PHOTO.jpg>\n"+
+		"13/6/26, 10:02 - Mira: \u200eRechnung.pdf • \u200e2 Seiten \u200e<Anhang: 00000010-Rechnung.pdf> \u200e<Diese Nachricht wurde bearbeitet>\n"+
+		"13/6/26, 10:03 - Mira: \u200e<pièce jointe : photo-fr.jpg>\n"+
+		"13/6/26, 10:04 - Mira: IMG-2.jpg（ファイルが添付されました）\n"+
+		"13/6/26, 10:05 - Mira: \u200f<مرفق: \u200ertl.jpg>\u200f\n"+
+		"13/6/26, 10:06 - Mira: photo (1).jpg (Datei angehängt)\n"+
+		"13/6/26, 10:07 - Mira: \u200frtl-android.jpg \u200f(تم إرفاق الملف)\u200f\n"+
+		"13/6/26, 10:08 - Mira: 00000011-Edited.pdf (Datei angehängt) \u200e<Diese Nachricht wurde bearbeitet>\n"+
+		"13/6/26, 10:09 - Mira: See you soon (maybe)\n"+
+		"13/6/26, 10:10 - Mira: <note: hello>\n"+
+		"13/6/26, 10:11 - Mira: <https://example.com>\n"+
+		"13/6/26, 10:12 - Mira: . (dot)\n"+
+		"13/6/26, 10:13 - Mira: I typed <Anhang: 00000002-PHOTO.jpg>\n")
+
+	s, err := importTextForTest(t.Context(), imp, chat, opts)
+	require.NoError(err)
+	assert.Equal(len(files), s.MediaStored)
+	assert.Zero(s.MediaMissing)
+	assert.Zero(s.MediaSkipped)
+	assert.Zero(s.MediaOversized)
+	assert.Equal(len(files), textCount(t, st, "attachments"))
+
+	// Replaying without --media-dir still recognizes archived localized media.
+	replayOpts := opts
+	replayOpts.MediaDir = ""
+	s, err = importTextForTest(t.Context(), imp, chat, replayOpts)
+	require.NoError(err)
+	assert.Equal(len(files), s.MediaStored)
+	assert.Zero(s.MediaMissing)
+	assert.Zero(s.MediaSkipped)
+}
+
+func TestTextImportLocalizedMediaContainment(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := textOptions()
+	opts.AttachmentsDir = t.TempDir()
+	opts.MediaDir = t.TempDir()
+
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	require.NoError(os.WriteFile(outside, []byte("secret"), 0600))
+	require.NoError(os.Symlink(outside, filepath.Join(opts.MediaDir, "escape.txt")))
+	require.NoError(os.Mkdir(filepath.Join(opts.MediaDir, "folder"), 0700))
+	large, err := os.Create(filepath.Join(opts.MediaDir, "large.bin"))
+	require.NoError(err)
+	require.NoError(large.Truncate((100 << 20) + 1)) //nolint:kennlint // benchtest: sparse file above the size limit
+	require.NoError(large.Close())
+
+	chat := textFile(t, ""+
+		"13/6/26, 10:00 - Mira: <Anhang: ../outside.txt>\n"+
+		"13/6/26, 10:01 - Mira: ../outside.txt (Datei angehängt)\n"+
+		"13/6/26, 10:02 - Mira: escape.txt (Datei angehängt)\n"+
+		"13/6/26, 10:03 - Mira: folder (Datei angehängt)\n"+
+		"13/6/26, 10:04 - Mira: large.bin (Datei angehängt)\n")
+
+	s, err := importTextForTest(t.Context(), imp, chat, opts)
+	require.NoError(err)
+	assert.Zero(s.MediaStored)
+	assert.Zero(s.MediaMissing)
+	assert.Equal(2, s.MediaSkipped)
+	assert.Equal(1, s.MediaOversized)
+	assert.Zero(textCount(t, st, "attachments"))
+	count, items := testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(3, count)
+	assert.Contains(items, "folder: not a regular file")
+	assert.Contains(items, "large.bin: exceeds 100 MiB")
+}
