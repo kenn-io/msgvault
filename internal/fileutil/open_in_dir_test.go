@@ -19,7 +19,8 @@ func TestOpenRegularInDir(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(parent, "secret.txt"), []byte("secret"), 0o600))
 	for link, target := range map[string]string{
 		"inside": "files", "absolute": filepath.Join(dir, "files"), "outside": "..", "secret.jpg": filepath.Join(parent, "secret.txt"),
-		"files/self": ".", "files/back": "../files",
+		"files/dangling": "no-such-file.jpg",
+		"files/self":     ".", "files/back": "../files",
 		"files/missing-parent": "missing/..", "files/photo-parent": "photo.jpg/..",
 	} {
 		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
@@ -55,6 +56,9 @@ func TestOpenRegularInDir(t *testing.T) {
 			assert.ErrorIs(t, err, ErrNotRegularFile, name)
 		}
 	}
+	_, _, err = OpenRegularInDir(dir, "files/dangling")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.NotErrorIs(t, err, ErrNotRegularFile)
 	_, _, err = OpenRegularInDir(dir, "files/other.jpg")
 	require.ErrorIs(t, err, os.ErrNotExist)
 }

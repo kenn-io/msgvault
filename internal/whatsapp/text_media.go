@@ -90,7 +90,7 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 			summary.MediaMissing++
 			continue
 		}
-		info, err := root.Stat(ref)
+		info, err := fileutil.StatInRoot(root, ref)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				summary.MediaMissing++

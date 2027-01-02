@@ -85,7 +85,7 @@ func (r *exportReader) openMedia(ctx context.Context, group, name string) (file 
 		if err != nil {
 			return file, err
 		}
-		info, statErr := root.Stat(name)
+		info, statErr := fileutil.StatInRoot(root, name)
 		if statErr == nil && !info.Mode().IsRegular() {
 			statErr = &os.PathError{Op: "stat", Path: name, Err: fs.ErrInvalid}
 		}
@@ -177,8 +177,8 @@ func (r *exportReader) listDirEntries(ctx context.Context, group, relDir string)
 					rel = cleanDir + "/" + name
 				}
 				cur := entriesByPath[rel]
-				f, _, openErr := fileutil.OpenRegularInDir(filepath.Join(candidate.part.path, candidate.dir), rel)
-				if openErr == nil && f.Close() == nil {
+				info, statErr := fileutil.StatInRoot(root, filepath.FromSlash(rel))
+				if statErr == nil && info.Mode().IsRegular() {
 					cur.regularCount++
 				} else {
 					cur.nonRegular = true

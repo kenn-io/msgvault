@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/fileutil"
@@ -33,7 +32,7 @@ func openMediaRoot(directory, filename string, strict bool) (*os.Root, string, e
 // statMedia stats name inside root. os.Root reports a symlink that leaves the tree with an
 // error that is neither "not found" nor "permission", so a symlink there marks an escape.
 func statMedia(root *os.Root, name string) (os.FileInfo, error) {
-	info, err := root.Stat(name)
+	info, err := fileutil.StatInRoot(root, name)
 	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return info, err
 	}
@@ -86,13 +85,6 @@ func openAttachment(directory, filename string, rebase bool) (*os.File, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	if runtime.GOOS == "windows" {
-		if target, ok := fileutil.ResolveInDir(root.Name(), filename); ok {
-			filename = target
-		} else if info, err := root.Lstat(filename); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-			return nil, errOutsideAttachmentRoot
-		}
-	}
 	info, err := statMedia(root, filename)
 	if err != nil {
 		return nil, err
