@@ -491,7 +491,7 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 			"carddav_conflict_pending":                             "carddav_conflict_pending: Resolve the existing CardDAV conflict before trying again.",
 			"carddav_review_stale":                                 "carddav_review_stale: CardDAV publication review is stale; preview the publication and approve it again before retrying.",
 			"carddav_inference_review_required":                    "carddav_inference_review_required: Inferred profile changes need review; preview the publication and approve it with the returned token before retrying.",
-			"carddav_unsaved_card_details":                         "carddav_unsaved_card_details: Unpublishing deletes card details msgvault does not keep in this profile; read get_carddav_publication for unsaved_card_details and retry with discard_unsaved_details=true after confirmation.",
+			"carddav_unsaved_card_details":                         "carddav_unsaved_card_details: Unpublishing deletes card details msgvault does not keep in this profile; confirm discarding those details and retry with discard_unsaved_details=true.",
 		}[tc.want]
 		if tc.want == "carddav_review_stale" && tc.args["choice"] == "keep_remote" {
 			wantText = "carddav_review_stale: CardDAV conflict ownership changed; reread the conflict before retrying."
@@ -616,9 +616,18 @@ func TestCardDAVUnpublishMCPDisclosesUnsavedDetailsAndForwardsDiscardFlag(t *tes
 		Arguments: map[string]any{"person_id": 11},
 	})
 	requirements.NoError(err)
-	failure := loopToolFailure(t, refused)
+	requirements.True(refused.IsError)
+	structuredBytes, err := json.Marshal(refused.StructuredContent)
+	requirements.NoError(err)
+	var failure map[string]any
+	requirements.NoError(json.Unmarshal(structuredBytes, &failure))
 	assertions.Equal("carddav_unsaved_card_details", failure["error"])
 	assertions.Equal(false, failure["operation_may_have_completed"])
+	requirements.Len(refused.Content, 1)
+	refusedText, ok := refused.Content[0].(*sdkmcp.TextContent)
+	requirements.True(ok)
+	assertions.Contains(refusedText.Text, "carddav_unsaved_card_details")
+	assertions.Contains(refusedText.Text, "discard_unsaved_details=true")
 	assertions.Contains(disclosure, `"unsaved_card_details":["birthday","photo"]`)
 	assertions.Contains(disclosure, "permanently deletes card details msgvault does not keep in the profile (birthday, photo)")
 

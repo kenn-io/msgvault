@@ -131,7 +131,7 @@ func cardDAVRefusalText(code, choice string) string {
 	case "carddav_inference_review_required":
 		return code + ": Inferred profile changes need review; preview the publication and approve it with the returned token before retrying."
 	case "carddav_unsaved_card_details":
-		return code + ": Unpublishing deletes card details msgvault does not keep in this profile; read get_carddav_publication for unsaved_card_details and retry with discard_unsaved_details=true after confirmation."
+		return code + ": Unpublishing deletes card details msgvault does not keep in this profile; confirm discarding those details and retry with discard_unsaved_details=true."
 	default:
 		return ""
 	}
