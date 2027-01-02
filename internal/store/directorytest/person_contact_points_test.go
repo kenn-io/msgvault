@@ -350,6 +350,21 @@ func TestAddPersonContactPointRejectsMismatchedURI(t *testing.T) {
 				URI: new("https://stale.example.test/other"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 			},
 		},
+		{
+			name: "host and port web link matches https URI",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressURL, OriginalValue: "example.test:8443/profile",
+				URI: new("https://example.test:8443/profile"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+			ok: true,
+		},
+		{
+			name: "host and port web link with mismatched URI rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressURL, OriginalValue: "example.test:8443/profile",
+				URI: new("https://other.example.test:8443/profile"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := st.AddPersonContactPointContext(ctx, person.ID, tc.in)
@@ -443,4 +458,18 @@ func TestContactPointExportIgnoresPreExistingMismatchedURI(t *testing.T) {
 	}
 	assert.Equal("tel:+12025550100;123", importedPausePhone.VCardValue(),
 		"imported tel: URI with bare dialing pause must preserve the pause on export")
+
+	hostPortLink := store.PersonContactPoint{
+		AddressKind: store.ContactAddressURL, OriginalValue: "example.test:8443/profile",
+		URI: new("https://example.test:8443/profile"),
+	}
+	assert.Equal("https://example.test:8443/profile", hostPortLink.VCardValue(),
+		"bare host:port link must preserve its https URI on export")
+
+	hostPortMismatched := store.PersonContactPoint{
+		AddressKind: store.ContactAddressURL, OriginalValue: "example.test:8443/profile",
+		URI: new("https://stale.example.test:8443/profile"),
+	}
+	assert.Empty(hostPortMismatched.VCardValue(),
+		"bare host:port link with mismatched URI must not export a scheme-less URL")
 }

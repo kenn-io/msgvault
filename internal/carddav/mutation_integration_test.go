@@ -1542,3 +1542,32 @@ func TestPublishAddingEmailKeepsImportedPhoneDialingPause(t *testing.T) {
 	assert.Contains(t, published, "TEL;VALUE=uri:tel:+12025550100;123")
 	assert.Contains(t, published, "EMAIL:ann.work@example.test")
 }
+
+func TestPublishAddingEmailKeepsHostPortURLScheme(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	body := importedContactCard("4.0", "FN:Ann Diaz\r\nURL:https://example.test:8443/profile")
+	fixture, service, st, personID := publishedImportFixture(t, body)
+
+	// Simulate an existing row whose original_value omitted the scheme while
+	// uri preserved the full URL (or a user-saved bare host:port with URI).
+	_, err := st.AddPersonContactPointContext(ctx, personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressURL, OriginalValue: "example.test:8443/docs",
+		URI:      new("https://example.test:8443/docs"),
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	_, err = st.AddPersonContactPointContext(ctx, personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "ann.work@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	require.NoError(t, service.ReconcilePublications(ctx))
+
+	published := string(fixture.body)
+	assert.Contains(t, published, "URL:https://example.test:8443/profile")
+	assert.Contains(t, published, "URL:https://example.test:8443/docs")
+	assert.NotContains(t, published, "URL:example.test:8443/profile")
+	assert.NotContains(t, published, "URL:example.test:8443/docs")
+	assert.Contains(t, published, "EMAIL:ann.work@example.test")
+}

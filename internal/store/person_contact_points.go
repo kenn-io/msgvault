@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,7 +79,7 @@ func (p PersonContactPoint) VCardValue() string {
 		return ""
 	case ContactAddressUsername, ContactAddressIMPP, ContactAddressURL,
 		ContactAddressCalendar, ContactAddressContactURI, ContactAddressOrgDirectory:
-		if !vcard.IsURIValue(value) {
+		if !isAbsoluteContactURI(value) {
 			return ""
 		}
 	}
@@ -111,7 +112,7 @@ func (p PersonContactPoint) VCardProjection() (PersonContactPointVCardProjection
 	case ContactAddressSocial:
 		projection.Property = "SOCIALPROFILE"
 		projection.ServiceType = vcardProjectionParameterValue(p.ServiceSlug)
-		if !vcard.IsURIValue(value) {
+		if !isAbsoluteContactURI(value) {
 			projection.Value = vcard.EscapeText(value)
 			projection.ValueType = new("text")
 		}
@@ -223,12 +224,12 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 	case ContactAddressEmail:
 		return contactPointEmailURIMatches(val, uri)
 	case ContactAddressSocial:
-		if !vcard.IsURIValue(val) {
+		if !isAbsoluteContactURI(val) {
 			return true
 		}
 		return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
 	case ContactAddressUsername:
-		if vcard.IsURIValue(val) {
+		if isAbsoluteContactURI(val) {
 			return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
 		}
 		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" && !strings.HasPrefix(rest, "//") {
@@ -236,7 +237,7 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 		}
 		return true
 	case ContactAddressIMPP:
-		if vcard.IsURIValue(val) {
+		if isAbsoluteContactURI(val) {
 			return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
 		}
 		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" {
@@ -248,13 +249,40 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 		return strings.EqualFold(val, uri)
 	case ContactAddressURL, ContactAddressCalendar,
 		ContactAddressContactURI, ContactAddressOrgDirectory:
-		if vcard.IsURIValue(val) {
+		if isAbsoluteContactURI(val) {
 			return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
 		}
 		return plainWebLinkMatchesURI(val, uri)
 	default:
 		return true
 	}
+}
+
+// isBareHostPortLink reports whether raw looks like a scheme-less host:port
+// web address (for example "example.test:8443/profile" or "localhost:8080")
+// that url.Parse would otherwise misread as a URI scheme.
+func isBareHostPortLink(raw string) bool {
+	if raw == "" || strings.Contains(raw, "://") || !strings.Contains(raw, ":") {
+		return false
+	}
+	parsed, err := url.Parse("https://" + raw)
+	if err != nil || parsed.User != nil {
+		return false
+	}
+	host := parsed.Hostname()
+	port := parsed.Port()
+	if host == "" || port == "" {
+		return false
+	}
+	portNum, err := strconv.Atoi(port)
+	if err != nil || portNum < 1 || portNum > 65535 {
+		return false
+	}
+	return strings.Contains(host, ".") || strings.EqualFold(host, "localhost")
+}
+
+func isAbsoluteContactURI(raw string) bool {
+	return vcard.IsURIValue(raw) && !isBareHostPortLink(raw)
 }
 
 func normalizeHierarchicalURI(raw string) (scheme, hostAndRest string, ok bool) {
