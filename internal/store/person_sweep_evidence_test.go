@@ -1097,7 +1097,8 @@ func BenchmarkPersonSweepHistoricalContext(b *testing.B) {
 			}
 
 			retriever := peoplesweep.NewContextRetriever(st)
-			multiRetriever := retriever.(peoplesweep.MultiTargetContextRetriever)
+			multiRetriever, ok := retriever.(peoplesweep.MultiTargetContextRetriever)
+			require.True(b, ok)
 			classes := []peoplesweep.SourceClass{peoplesweep.SourceConversationText}
 
 			b.Run("per_target", func(b *testing.B) {
