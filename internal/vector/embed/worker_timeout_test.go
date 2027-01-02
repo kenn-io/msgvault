@@ -19,7 +19,7 @@ import (
 func workerTimeoutTransport(t *testing.T, stall func(int) bool) http.RoundTripper {
 	t.Helper()
 	return embeddingRoundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 		size := len(decodeRequest(t, r).Input)
 		if stall(size) {
 			<-r.Context().Done()
