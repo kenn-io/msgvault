@@ -227,7 +227,7 @@ describe('TimelineWorkspace', () => {
             person_id: 7, name: 'Alex Example', address: 'alex@example.test', interaction_count: 1200,
             inferred_channel: 'chat', last_contact_at: '2026-10-21T02:00:00Z',
             cadence_status: 'overdue', cadence_due_at: '2026-10-15T00:00:00Z',
-            brief: { text: 'Leads the survey', truncated: true }, agenda: ['Confirm dates'],
+            brief: { text: 'Leads the survey', truncated: true }, agenda: ['Confirm dates'], agenda_truncated: true,
           },
           history: [entries[1]!],
         })
@@ -245,7 +245,9 @@ describe('TimelineWorkspace', () => {
     const page = document.querySelector('main')!.textContent!;
     for (const raw of ['America/Chicago', 'default timezone', 'primary:', 'overdue ·', '2026-10-']) expect(page).not.toContain(raw);
     expect(within(screen.getByRole('region', { name: 'Brief' })).getByText('Leads the survey…')).toBeTruthy();
-    expect(within(screen.getByRole('region', { name: 'Agenda' })).getByText('Confirm dates')).toBeTruthy();
+    const agendaRegion = within(screen.getByRole('region', { name: 'Agenda' }));
+    expect(agendaRegion.getByText('Confirm dates')).toBeTruthy();
+    expect(agendaRegion.getByText('More agenda items exist.')).toBeTruthy();
   });
 
   it('names the zone the times are in when it is not the browser zone', async () => {

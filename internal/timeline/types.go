@@ -18,6 +18,7 @@ const (
 	maxNotesPerDay    = 15
 	maxOpenLoops      = 15
 	maxUpcoming       = 10
+	maxAgendaItems    = 10
 	maxHistoryBursts  = 40
 	maxSnippetRunes   = 240
 	maxBriefRunes     = 400
@@ -156,6 +157,7 @@ type PersonHeader struct {
 	CadenceDueAt     *time.Time     `json:"cadence_due_at,omitempty"`
 	Brief            *UntrustedText `json:"brief,omitempty"`
 	Agenda           []string       `json:"agenda,omitempty"`
+	AgendaTruncated  bool           `json:"agenda_truncated,omitempty"`
 }
 
 // Anchor describes the resolved center of an anchor view.

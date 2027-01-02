@@ -74,7 +74,8 @@
       || (result.upcoming?.length ?? 0) > 0
       || (result.open_loops?.length ?? 0) > 0
       || Boolean(result.person?.brief?.text)
-      || (result.person?.agenda?.length ?? 0) > 0;
+      || (result.person?.agenda?.length ?? 0) > 0
+      || Boolean(result.person?.agenda_truncated);
   });
   // Meetings a calendar series could not produce are absent, not known to be none.
   const meetingsMissing = $derived((result?.calendar_warnings?.length ?? 0) > 0);
@@ -357,11 +358,16 @@
             {#if result.person?.brief?.text}
               <DetailSection title="Brief"><p class="prose">{result.person.brief.text}{result.person.brief.truncated ? '…' : ''}</p></DetailSection>
             {/if}
-            {#if result.person?.agenda?.length}
+            {#if result.person?.agenda?.length || result.person?.agenda_truncated}
               <DetailSection title="Agenda">
-                <ul class="agenda">
-                  {#each result.person.agenda as item, index (index)}<li class="prose">{item}</li>{/each}
-                </ul>
+                {#if result.person.agenda?.length}
+                  <ul class="agenda">
+                    {#each result.person.agenda as item, index (index)}<li class="prose">{item}</li>{/each}
+                  </ul>
+                {/if}
+                {#if result.person.agenda_truncated}
+                  <p class="summary">More agenda items exist.</p>
+                {/if}
               </DetailSection>
             {/if}
             {#if result.open_loops?.length}
