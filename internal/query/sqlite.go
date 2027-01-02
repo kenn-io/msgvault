@@ -2264,7 +2264,7 @@ func (e *SQLiteEngine) buildSearchCriteriaWithFTS(ctx context.Context, q *search
 		(e.narrowSenderCandidates(ctx, "", conditions[dateStart:], args[dateArgStart:]) ||
 			expr != "" && e.narrowSenderCandidates(ctx, ftsJoin, conditions, args)) {
 		for _, address := range q.FromAddrs {
-			condition, _, senderArgs := search.SenderLookup(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", store.SenderEligibility)
+			condition, _, senderArgs := search.SenderLookup(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", store.OwnerParticipantIDsSQL, store.SenderEligibility)
 			conditions = append(conditions, condition)
 			args = append(args, senderArgs...)
 		}
@@ -2490,11 +2490,15 @@ func (e *SQLiteEngine) frequentSenders(ctx context.Context, addresses []string) 
 		return false
 	}
 	for _, address := range addresses {
+		if address == search.Me {
+			// from:me has one form, so counting could not choose a faster one.
+			return false
+		}
 		if search.SenderReadsEveryRow(address) {
 			continue
 		}
 		indexed := true
-		matching, args := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", func(fragment string) (recipients, participants string, arg any, ok bool) {
+		matching, args := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", store.OwnerParticipantIDsSQL, func(fragment string) (recipients, participants string, arg any, ok bool) {
 			recipients, participants, arg, indexed = e.senderIndex(ctx)(fragment)
 			return recipients, participants, arg, indexed
 		}, store.SenderEligibility)
@@ -2550,8 +2554,12 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	}
 	if recipientType == "from" {
 		for _, address := range addresses {
-			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SenderEligibility)
-			conditions = append(conditions, "m.id "+membership+" ("+matching+")")
+			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", store.OwnerParticipantIDsSQL, e.senderIndex(ctx), store.SenderEligibility)
+			condition := search.SenderCondition(address, "m", matching)
+			if exclude {
+				condition = "NOT " + condition
+			}
+			conditions = append(conditions, condition)
 			args = append(args, senderArgs...)
 		}
 		return conditions, args
@@ -2563,7 +2571,9 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	missing := search.MissingEmail("participants", "mr_addr.participant_id")
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address, e.dialect.UnicodeLowerExpression); ok {
+		if address == search.Me {
+			parts = append(parts, "p_addr.id IN ("+store.OwnerParticipantIDsSQL()+")")
+		} else if condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address, e.dialect.UnicodeLowerExpression); ok {
 			parts = append(parts, "("+condition+" AND "+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+")")
 			matchArgs = append(matchArgs, pattern)
 			condition, _, _ = search.DottedAddressMatch("TRIM(mr_addr.email_address)", address, e.dialect.UnicodeLowerExpression)
@@ -2578,20 +2588,22 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 			matchArgs = append(matchArgs, address, address)
 		}
 	}
-	conditions = append(conditions, fmt.Sprintf(`m.id %s (
-		SELECT mr_addr.message_id FROM message_recipients mr_addr
+	matching := fmt.Sprintf(`SELECT mr_addr.message_id FROM message_recipients mr_addr
 		WHERE mr_addr.recipient_type = ?
 		  AND mr_addr.participant_id IN (
 			SELECT p_addr.id FROM participants p_addr WHERE %s
-		  )
-		UNION ALL SELECT mr_addr.message_id FROM message_recipients mr_addr
-		WHERE mr_addr.recipient_type = ? AND mr_addr.email_address IS NOT NULL AND TRIM(mr_addr.email_address) <> ''
-		  AND (%s) AND %s
-	)`, membership, strings.Join(parts, " OR "), strings.Join(stored, " OR "), missing))
+		  )`, strings.Join(parts, " OR "))
 	args = append(args, recipientType)
 	args = append(args, matchArgs...)
-	args = append(args, recipientType)
-	return conditions, append(args, storedArgs...)
+	if len(stored) > 0 {
+		matching += fmt.Sprintf(`
+		UNION ALL SELECT mr_addr.message_id FROM message_recipients mr_addr
+		WHERE mr_addr.recipient_type = ? AND mr_addr.email_address IS NOT NULL AND TRIM(mr_addr.email_address) <> ''
+		  AND (%s) AND %s`, strings.Join(stored, " OR "), missing)
+		args = append(args, recipientType)
+		args = append(args, storedArgs...)
+	}
+	return append(conditions, "m.id "+membership+" ("+matching+")"), args
 }
 
 func (e *SQLiteEngine) Search(ctx context.Context, q *search.Query, limit, offset int) ([]MessageSummary, error) {

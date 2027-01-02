@@ -97,7 +97,12 @@ func TestVectorRelayedSenderDrilldowns(t *testing.T) {
 	_, err := b.mainDB.ExecContext(ctx, `CREATE TABLE participants(id INTEGER PRIMARY KEY,email_address TEXT,phone_number TEXT,display_name TEXT,domain TEXT);
  ALTER TABLE message_recipients ADD COLUMN display_name TEXT;
  ALTER TABLE message_recipients ADD COLUMN email_address TEXT;
- INSERT INTO participants VALUES(10,NULL,NULL,'Alice',NULL),(11,'other@github.com',NULL,'Other','github.com');
+ ALTER TABLE messages ADD COLUMN is_from_me BOOLEAN DEFAULT FALSE;
+ UPDATE messages SET source_id=1;
+ CREATE TABLE account_identities(source_id INTEGER,address TEXT);
+ CREATE TABLE participant_identifiers(participant_id INTEGER,identifier_type TEXT,identifier_value TEXT);
+ INSERT INTO account_identities VALUES(2,'other@github.com');
+ INSERT INTO participants VALUES(10,NULL,NULL,'James Hall',NULL),(11,'other@github.com',NULL,'Other','github.com');
  INSERT INTO message_recipients(message_id,participant_id,recipient_type,email_address,is_relayed) VALUES(1,10,'from','notifications@github.com',TRUE),(2,11,'from','old@old.test',FALSE);
  UPDATE messages SET sender_id=11 WHERE id=3;`)
 	require.NoError(t, err)
@@ -105,6 +110,7 @@ func TestVectorRelayedSenderDrilldowns(t *testing.T) {
 		filter vector.Filter
 		want   []int64
 	}{
+		{vector.Filter{SenderTerms: []string{"me"}}, []int64{2, 3}},
 		{vector.Filter{SenderTerms: []string{"notifications@github.com"}}, []int64{1}},
 		{vector.Filter{SenderTerms: []string{"old@old.test"}}, nil},
 		{vector.Filter{SenderTerms: []string{"@old.test"}}, nil},

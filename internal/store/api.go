@@ -964,8 +964,14 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	// Operators come last so a condition before them identifies a search
 	// already narrowed by another filter.
 	var operators []searchOperator
+	var fromMe string
 	for _, address := range q.FromAddrs {
-		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", OwnerParticipantIDsSQL, SenderEligibility)
+		if matching == "" {
+			// Keep lookup operators first so to: can still drive the search.
+			fromMe = condition
+			continue
+		}
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: senderArgs})
 		}
@@ -977,7 +983,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
-			condition, matching, recipientArgs := search.RecipientLookup(group.role, addr, recipientEligibility, s.dialect.UnicodeLowerExpression, s.IsPostgreSQL())
+			condition, matching, recipientArgs := search.RecipientLookup(group.role, addr, recipientEligibility, OwnerParticipantIDsSQL, s.dialect.UnicodeLowerExpression, s.IsPostgreSQL())
 			if !rowIDs && matching != "" {
 				operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: recipientArgs})
 			}
@@ -1007,6 +1013,10 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			AND LOWER(l2.name) = LOWER(?)
 		)`)
 		args = append(args, lbl)
+	}
+
+	if fromMe != "" {
+		conditions = append(conditions, fromMe)
 	}
 
 	// Excluded criteria (-word, -op:value). Placed after positive operators so
@@ -1109,7 +1119,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, q.Exclude.BeforeDate.UTC())
 	}
 	for _, address := range q.Exclude.FromAddrs {
-		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", OwnerParticipantIDsSQL, SenderEligibility)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
@@ -1118,7 +1128,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
 		for _, addr := range group.addrs {
-			condition, recipientArgs := search.RecipientExclusion(group.role, addr, recipientEligibility, s.dialect.UnicodeLowerExpression)
+			condition, recipientArgs := search.RecipientExclusion(group.role, addr, recipientEligibility, OwnerParticipantIDsSQL, s.dialect.UnicodeLowerExpression)
 			conditions = append(conditions, condition)
 			args = append(args, recipientArgs...)
 		}

@@ -959,11 +959,11 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 		conditions, args, "msg.conversation_id", q.ConversationIDs,
 	)
 
-	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
+	conditions, args = e.appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", false)
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", false)
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", false)
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", false)
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", false)
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", false)
 
 	// subject: filter
 	for _, subj := range q.SubjectTerms {
@@ -1085,10 +1085,10 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 		conditions = append(conditions, "(msg.conversation_id IS NULL OR msg.conversation_id NOT IN ("+strings.Join(placeholders, ",")+"))")
 	}
 
-	conditions, args = appendDuckDBExcludeSenderConditions(conditions, args, excl.FromAddrs)
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.ToAddrs, "to", true)
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc", true)
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc", true)
+	conditions, args = e.appendDuckDBExcludeSenderConditions(conditions, args, excl.FromAddrs)
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, excl.ToAddrs, "to", true)
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc", true)
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc", true)
 
 	for _, subj := range excl.SubjectTerms {
 		conditions = append(conditions, `NOT (`+parquetviews.FoldExpression("COALESCE(msg.subject, '')")+` LIKE msgvault_fold(?) ESCAPE '\')`)
@@ -3151,11 +3151,11 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 		args = append(args, termArgs...)
 	}
 
-	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
+	conditions, args = e.appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", false)
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", false)
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", false)
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", false)
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", false)
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", false)
 
 	// Subject filter
 	if len(q.SubjectTerms) > 0 {
@@ -3253,7 +3253,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	return conditions, args
 }
 
-func appendDuckDBRecipientSearchCondition(
+func (e *DuckDBEngine) appendDuckDBRecipientSearchCondition(
 	conditions []string,
 	args []any,
 	addresses []string,
@@ -3268,7 +3268,9 @@ func appendDuckDBRecipientSearchCondition(
 	recipientArgs := []any{recipientType}
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address, duckLower); ok {
+		if address == search.Me {
+			addressParts = append(addressParts, "p_recipient.id IN ("+e.ownerParticipantIDsSQL()+")")
+		} else if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address, duckLower); ok {
 			stored, _, _ := search.DottedAddressMatch("TRIM(mr_recipient.envelope_address)", address, duckLower)
 			addressParts = append(addressParts, "("+condition+" OR (NULLIF(p_recipient.email_address, '') IS NULL AND "+stored+"))")
 			recipientArgs = append(recipientArgs, pattern, pattern)
@@ -3324,18 +3326,22 @@ func (e *DuckDBEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 const duckDBSenderRecipients = `(SELECT message_id, participant_id, recipient_type, display_name,
 	is_relayed, envelope_address AS email_address FROM mr)`
 
-func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
+func (e *DuckDBEngine) ownerParticipantIDsSQL() string {
+	return "SELECT participant_id FROM read_parquet('" + parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetOwnerParticipants)) + "')"
+}
+
+func (e *DuckDBEngine) appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", duckDBSenderRecipients, "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", duckDBSenderRecipients, "p", "msg", e.ownerParticipantIDsSQL, nil)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
 	return conditions, args
 }
 
-func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
+func (e *DuckDBEngine) appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", duckDBSenderRecipients, "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", duckDBSenderRecipients, "p", "msg", e.ownerParticipantIDsSQL, nil)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}

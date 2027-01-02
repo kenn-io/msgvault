@@ -7,7 +7,13 @@ import (
 
 // RecipientLookup returns the message condition and an optional SQLite lookup
 // for a trusted to, cc, or bcc role. Both use the same arguments.
-func RecipientLookup(role, addr, eligible string, lower func(string) string, postgres bool) (condition, matching string, args []any) {
+func RecipientLookup(role, addr, eligible string, owners func() string, lower func(string) string, postgres bool) (condition, matching string, args []any) {
+	if strings.ToLower(addr) == Me {
+		if postgres {
+			return "m.id = ANY(ARRAY(" + ownerRecipientRows(role, "", owners) + "))", "", nil
+		}
+		return ownerRecipientCondition(role, owners), ownerRecipientRows(role, " INDEXED BY idx_message_recipients_participant", owners), nil
+	}
 	match, storedMatch, exact, arg := recipientAddressMatch(role, addr, lower)
 	args = []any{arg, arg}
 	matching = recipientLookup(role, match, eligible, storedMatch, exact, postgres)
@@ -23,7 +29,10 @@ func RecipientLookup(role, addr, eligible string, lower func(string) string, pos
 }
 
 // RecipientExclusion excludes matches from either recipient address source.
-func RecipientExclusion(role, addr, eligible string, lower func(string) string) (string, []any) {
+func RecipientExclusion(role, addr, eligible string, owners func() string, lower func(string) string) (string, []any) {
+	if strings.ToLower(addr) == Me {
+		return "NOT " + ownerRecipientCondition(role, owners), nil
+	}
 	match, storedMatch, _, arg := recipientAddressMatch(role, addr, lower)
 	storedRows := "SELECT mr2.message_id FROM message_recipients mr2 WHERE " + storedMatch
 	return "(" + fmt.Sprintf(`NOT EXISTS (
@@ -34,6 +43,16 @@ func RecipientExclusion(role, addr, eligible string, lower func(string) string) 
 			AND %s
 			AND %s
 		)`, role, match, eligible) + " AND m.id NOT IN (" + storedRows + "))", []any{arg, arg}
+}
+
+// ownerRecipientRows selects the messages addressed to the archive owner in one role.
+func ownerRecipientRows(role, index string, owners func() string) string {
+	return "SELECT mr2.message_id FROM message_recipients mr2" + index + " WHERE mr2.recipient_type = '" + role + "' AND mr2.participant_id IN (" + owners() + ")"
+}
+
+// ownerRecipientCondition tests whether message m is addressed to the archive owner.
+func ownerRecipientCondition(role string, owners func() string) string {
+	return "EXISTS (" + ownerRecipientRows(role, "", owners) + " AND mr2.message_id = m.id)"
 }
 
 // recipientLookup combines message IDs from both address sources.

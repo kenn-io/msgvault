@@ -441,6 +441,9 @@ func TestFusedSearchSenderFiltersWithPolicyStore(t *testing.T) {
 	}
 	zoe := addMessage("zoe@example.net", "Zoe Heating", []int64{kim})
 	raj := addMessage("raj@example.net", "Raj Plumbing", nil)
+	// The source marks Zoe's message as sent without a confirmed sender identity.
+	_, err = st.DB().ExecContext(ctx, "UPDATE messages SET is_from_me = TRUE WHERE id = ?", zoe)
+	require.NoError(t, err)
 	admitted, err := st.CaptureConversationPolicyWork(ctx)
 	require.NoError(t, err)
 	require.NoError(t, b.Upsert(admitted, gen, chunks))
@@ -459,6 +462,7 @@ func TestFusedSearchSenderFiltersWithPolicyStore(t *testing.T) {
 		filter vector.Filter
 		want   []int64
 	}{
+		{"from me", vector.Filter{SenderTerms: []string{"me"}}, []int64{zoe}},
 		{"address", vector.Filter{SenderTerms: []string{"zoe@example.net"}}, []int64{zoe}},
 		{"domain", vector.Filter{SenderTerms: []string{"@example.net"}}, []int64{zoe, raj}},
 		{"name", vector.Filter{SenderTerms: []string{"plumbing"}}, []int64{raj}},
