@@ -43,16 +43,14 @@ type waMessage struct {
 
 // waMedia represents media metadata from the message_media table.
 type waMedia struct {
-	MessageRowID         int64          // message_media.message_row_id
-	MimeType             sql.NullString // message_media.mime_type
-	MediaCaption         sql.NullString // message_media.media_caption
-	FileSize             sql.NullInt64  // message_media.file_size
-	FilePath             sql.NullString // message_media.file_path
-	Width                sql.NullInt64  // message_media.width
-	Height               sql.NullInt64  // message_media.height
-	MediaDuration        sql.NullInt64  // message_media.media_duration (seconds)
-	RawTranscriptionText sql.NullString // message_media.raw_transcription_text
-	MediaName            sql.NullString // message_media.media_name
+	MessageRowID  int64          // message_media.message_row_id
+	MimeType      sql.NullString // message_media.mime_type
+	MediaCaption  sql.NullString // message_media.media_caption
+	FileSize      sql.NullInt64  // message_media.file_size
+	FilePath      sql.NullString // message_media.file_path
+	Width         sql.NullInt64  // message_media.width
+	Height        sql.NullInt64  // message_media.height
+	MediaDuration sql.NullInt64  // message_media.media_duration (seconds)
 }
 
 // waReaction represents a reaction from the message_add_on table.
@@ -141,23 +139,21 @@ func DefaultOptions() ImportOptions {
 
 // ImportSummary holds statistics from a completed import.
 type ImportSummary struct {
-	failures             []store.ImportError
-	Duration             time.Duration
-	SourceID             int64
-	ChatsProcessed       int64
-	MessagesProcessed    int64
-	MessagesAdded        int64
-	MessagesUpdated      int64
-	MessagesSkipped      int64
-	EmptyMessages        int64
-	MediaMessagesSkipped int64
-	ReactionsAdded       int64
-	AttachmentsFound     int64
-	MediaCopied          int64
-	MediaMissing         int64
-	MediaOversized       int64
-	Participants         int64
-	Errors               int64
+	failures          []store.ImportError
+	Duration          time.Duration
+	SourceID          int64
+	ChatsProcessed    int64
+	MessagesProcessed int64
+	MessagesAdded     int64
+	MessagesUpdated   int64
+	MessagesSkipped   int64
+	ReactionsAdded    int64
+	AttachmentsFound  int64
+	MediaCopied       int64
+	MediaMissing      int64
+	MediaOversized    int64
+	Participants      int64
+	Errors            int64
 }
 
 // ImportProgress provides callbacks for import progress reporting.

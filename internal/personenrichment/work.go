@@ -46,8 +46,8 @@ type WorkStore interface {
 	// after it has released the lease and deferred the work to the next UTC
 	// day of the store's clock.
 	BeginAttempt(ctx context.Context, token LeaseToken, start AttemptStart) (*DurableAttempt, bool, error)
-	AuthorizeAttemptDispatch(ctx context.Context, token LeaseToken) error
-	AuthorizeAttemptPoll(ctx context.Context, token LeaseToken) error
+	AuthorizeAttemptDispatch(ctx context.Context, token LeaseToken, legacyDeletionDigests ...SuppressionDigest) error
+	AuthorizeAttemptPoll(ctx context.Context, token LeaseToken, checkedIdentifiers []SuppressionDigest, legacyDeletionDigests ...SuppressionDigest) error
 	RecordProviderStarted(ctx context.Context, token LeaseToken, attempt Attempt) error
 	SchedulePoll(ctx context.Context, token LeaseToken, result Result) error
 	ScheduleRetry(ctx context.Context, token LeaseToken, retry RetryUpdate) error
@@ -93,16 +93,18 @@ type WorkLease struct {
 }
 
 type AttemptStart struct {
-	RunID              int64
-	PersonID           int64
-	ProfileFingerprint string
-	PayloadHash        string
-	RequestHash        string
-	PersonRevision     int64
-	Trigger            Trigger
-	HardCostCap        bool
-	GuaranteedMaxCost  Cost
-	CheckedIdentifiers []SuppressionDigest
+	RunID                            int64
+	PersonID                         int64
+	ProfileFingerprint               string
+	PayloadHash                      string
+	RequestHash                      string
+	PersonRevision                   int64
+	Trigger                          Trigger
+	HardCostCap                      bool
+	GuaranteedMaxCost                Cost
+	RequireActiveConsent             bool
+	CheckedIdentifiers               []SuppressionDigest
+	LegacyDeletionCheckedIdentifiers []SuppressionDigest
 }
 
 type DurableAttempt struct {

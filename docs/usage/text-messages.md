@@ -52,7 +52,7 @@ You must pass `--phone` in E.164 format (for example, `+447700900000`).
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
 | `--contacts` | No | Path to contacts `.vcf` file for name resolution |
 | `--key-file` | Encrypted backup | File containing the 64-digit key for a `msgstore.db.crypt15` backup |
-| `--media-dir` | No | Android Media folder or unpacked TXT export media directory; Apple database imports do not download media files |
+| `--media-dir` | No | Android Media folder or unpacked TXT export media directory; Apple import is text-only |
 | `--limit` | No | Limit number of messages (for testing) |
 | `--display-name` | No | Display name for the phone owner |
 | `--no-default-identity` | No | Do not auto-confirm the phone number as this source's "me" identity |
@@ -218,25 +218,10 @@ reject `--after` and `--before`.
 
 ### Format limits
 
-| Format | Imported today | Not included |
-| --- | --- | --- |
-| Android `msgstore.db` or `msgstore.db.crypt15` | Chats, messages, media captions, voice message transcripts, business templates and interactive button text, contact cards, shared locations, participants, reactions, reply links, stars, attachment metadata (including when files are missing), and available media from `--media-dir` | crypt12, crypt14, password, and passkey backups; skipped row types listed below |
-| Apple `ChatStorage.sqlite` | Text, URL, and captioned image, video, document, and GIF messages (recording missing-file attachment metadata) from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Uncaptioned media messages, voice notes, stickers, media file downloads, system notices, calls, and reactions |
-
-**Skipped Android message types.** Android imports skip non-message and
-unsupported row types and count them as skipped: system notices (type 7),
-missed calls and calls (types 10 and 90), statuses/stories (type 11), deleted
-messages (types 15 and 64), disappearing-message timer changes (types 36 and
-56), polls (type 66), albums (type 99), advanced chat privacy notices (type
-112), and hidden protocol rows (types 87 and 116). Any remaining imported
-message without text or attachment metadata is reported as an empty message in
-the summary.
-
-**Skipped Apple message types.** Apple `ChatStorage.sqlite` imports archive
-text (type 0), URLs (type 7), and captioned images, videos, documents, and GIFs
-(types 1, 2, 8, and 11). Uncaptioned media messages, voice notes (type 3), and
-stickers (type 15) are skipped and reported separately in the summary, along
-with system notices, calls, deleted rows, contact cards, and locations.
+| Format                                         | Imported today                                                                                                                                            | Not included                                    |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Android `msgstore.db` or `msgstore.db.crypt15` | Chats, messages, participants, reactions, attachment metadata, and available media from `--media-dir`                                                     | crypt12, crypt14, password, and passkey backups |
+| Apple `ChatStorage.sqlite`                     | Text and URL messages from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Media downloads and reactions                   |
 
 When you use `--contacts` for name matching, vCard phone numbers must include a
 country code. msgvault does not guess a country for local numbers.
@@ -652,14 +637,8 @@ unexported history cannot be recovered.
 
 `--account` and `--self-name` are required. Handles are lowercased with any
 leading `@` removed so refreshed downloads for the same account share one
-source (`instagram_export`). `--self-name` marks sent messages on an exact
-decoded display-name match, and the importer automatically confirms the account
-owner's default identity for the source unless you pass `--no-default-identity`.
-
-Senders of unaccepted `message_requests` threads get a per-thread synthetic
-address so a stranger using a friend's display name is not merged into that
-friend's contact. Once a request is accepted and appears in `inbox`, its
-messages promote to the standard inbox contact.
+source (`instagram_export`). `--self-name` marks sent messages only on an exact
+decoded display-name match and does not confirm a contact identity.
 
 Instagram names every deleted account "Instagram User", so each chat with one
 gets its own person. Import the same export again to separate deleted accounts

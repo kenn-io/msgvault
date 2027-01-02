@@ -233,20 +233,46 @@ func (s *Store) EnqueueDuePersonEnrichmentContext(
 func (s *Store) cancelPersonEnrichmentTx(
 	ctx context.Context, tx dbcore.BoundTx, personID int64, fingerprint string,
 ) error {
-	if err := ledger.RejectDispatchInProgress(ctx, tx, s.runtime.Now, personID, fingerprint); err != nil {
-		return err
-	}
+	// Revoking consent takes effect immediately: cancel all unleased or
+	// expired-lease work so no further lookups start, remove any leased work
+	// that has not begun an attempt yet, and stamp actively-leased in-flight
+	// attempts with failure_class='policy' so they are permanently invalidated
+	// and discarded on dispatch/poll/schedule/commit even if consent is later
+	// re-granted for the same policy fingerprint.
 	where := "person_id = ?"
 	args := []any{personID}
 	if fingerprint != "" {
 		where += " AND profile_fingerprint = ?"
 		args = append(args, fingerprint)
 	}
+	// Lock person_enrichment_work before person_enrichment_attempts to match
+	// RenewLease and other lease holders and avoid PostgreSQL deadlocks.
+	workRows, err := tx.QueryContext(ctx, `SELECT profile_fingerprint
+		FROM person_enrichment_work WHERE `+where+`
+		ORDER BY profile_fingerprint`+tx.SelectForUpdate(), args...)
+	if err != nil {
+		return fmt.Errorf("lock canceled person enrichment work: %w", err)
+	}
+	for workRows.Next() {
+		var lockedFingerprint string
+		if err := workRows.Scan(&lockedFingerprint); err != nil {
+			_ = workRows.Close()
+			return fmt.Errorf("scan canceled person enrichment work: %w", err)
+		}
+	}
+	if err := workRows.Err(); err != nil {
+		_ = workRows.Close()
+		return fmt.Errorf("iterate canceled person enrichment work: %w", err)
+	}
+	if err := workRows.Close(); err != nil {
+		return fmt.Errorf("close canceled person enrichment work: %w", err)
+	}
 	now := s.runtime.Now()
 	cancelableWhere := where + " AND (lease_owner IS NULL OR lease_until <= ?)"
 	cancelableArgs := append(append([]any(nil), args...), now)
 	attemptRows, err := tx.QueryContext(ctx, `SELECT id FROM person_enrichment_attempts
-		WHERE state IN ('queued','starting','pending','retry_wait','uncertain_start') AND `+cancelableWhere,
+		WHERE state IN ('queued','starting','pending','retry_wait','uncertain_start') AND `+cancelableWhere+`
+		ORDER BY id`+tx.SelectForUpdate(),
 		cancelableArgs...)
 	if err != nil {
 		return fmt.Errorf("list canceled person enrichment attempts: %w", err)
@@ -282,9 +308,23 @@ func (s *Store) cancelPersonEnrichmentTx(
 		terminalArgs...); err != nil {
 		return fmt.Errorf("cancel person enrichment attempts: %w", err)
 	}
+	activeRevokeArgs := append([]any{string(personenrichment.FailurePolicy)}, append(append([]any(nil), args...), now)...)
+	if _, err := tx.ExecContext(ctx, `UPDATE person_enrichment_attempts
+		SET failure_class = ?
+		WHERE state IN ('queued','starting','pending','retry_wait','uncertain_start') AND `+where+`
+		  AND lease_owner IS NOT NULL AND lease_until > ?`,
+		activeRevokeArgs...); err != nil {
+		return fmt.Errorf("mark active person enrichment attempts revoked: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM person_enrichment_work WHERE `+cancelableWhere,
 		cancelableArgs...); err != nil {
 		return fmt.Errorf("cancel person enrichment work: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE person_enrichment_work
+		SET has_fresh_trigger = FALSE
+		WHERE `+where+` AND lease_owner IS NOT NULL AND lease_until > ?`,
+		cancelableArgs...); err != nil {
+		return fmt.Errorf("clear fresh trigger on revoked active person enrichment work: %w", err)
 	}
 	return nil
 }

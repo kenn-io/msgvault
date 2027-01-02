@@ -107,6 +107,10 @@ const savedPoint = `c.scope_kind IS NULL AND c.scope_value IS NULL
 // and current observations, with each value as its index stores it. Eligible
 // keeps the evidence that discovery, ownership, and retention may use.
 func (s *Store) observedContacts(eligible bool) string {
+	return s.observedContactsWith(eligible, savedObservationWhere())
+}
+
+func (s *Store) observedContactsWith(eligible bool, observationWhere string) string {
 	only := func(where string) string {
 		if !eligible {
 			return ""
@@ -122,7 +126,7 @@ func (s *Store) observedContacts(eligible bool) string {
  LOWER(i.identifier_value) FROM participant_identifiers i WHERE TRUE` + only(s.fullParticipantIdentifierWhere("i")) + `
  UNION ALL SELECT o.participant_id, 'observation', o.address_kind, o.normalized_value
  FROM participant_contact_observations o
- WHERE o.address_kind IN ('email','phone') AND o.active_until IS NULL AND o.superseded_at IS NULL` + only(savedObservationWhere())
+ WHERE o.address_kind IN ('email','phone') AND o.active_until IS NULL AND o.superseded_at IS NULL` + only(observationWhere)
 }
 
 // Teams imports keep unverified claims without a source reference.
@@ -134,6 +138,38 @@ func savedObservationWhere() string {
  WHERE src.id=o.source_id AND src.source_type='teams' AND COALESCE(LOWER(member.email_address),'')<>o.normalized_value))`
 }
 
+// attachSavedObservationWhere additionally excludes secondary Beeper profile
+// claims when attaching new senders onto a delivery-approved source or person,
+// so unverified claims cannot gain send approval through saved-contact
+// attachment. Already-linked members keep savedObservationWhere() during
+// retention checks so retiring an unrelated contact does not drop them.
+func attachSavedObservationWhere() string {
+	return savedObservationWhere() + `
+ AND NOT (EXISTS (
+ SELECT 1 FROM sources src JOIN participants member ON member.id=o.participant_id
+ WHERE src.id=o.source_id AND src.source_type='beeper'
+   AND ((o.address_kind='email' AND COALESCE(LOWER(member.email_address),'')<>o.normalized_value)
+     OR (o.address_kind='phone' AND COALESCE(member.phone_number,'')<>o.normalized_value))
+   AND (EXISTS (
+     SELECT 1 FROM delivery_source_policies dsp
+     JOIN sources dsp_src ON dsp_src.id=dsp.source_id
+     LEFT JOIN source_settings dsp_ss ON dsp_ss.source_id=dsp.source_id
+     WHERE dsp.policy='` + string(DeliverySendAllowed) + `'
+       AND dsp_src.source_type='beeper'
+       AND dsp_ss.merged_into_source_id IS NULL
+       AND dsp_ss.retired_at IS NULL
+   ) OR EXISTS (
+     SELECT 1 FROM delivery_policies dp
+     CROSS JOIN person_contact_points cp
+     WHERE cp.person_id=dp.person_id
+       AND dp.mailbox='' AND dp.policy='` + string(DeliverySendAllowed) + `'
+       AND cp.address_kind=o.address_kind
+       AND cp.active_until IS NULL AND cp.superseded_at IS NULL
+       AND (cp.normalized_value=o.normalized_value
+         OR (o.address_kind='phone' AND ` + StrippedPhoneSQL("cp.normalized_value") + `=` + StrippedPhoneSQL("o.normalized_value") + `))
+   ))))`
+}
+
 // cardDAVIMessageCloudPhone returns the number in a Beeper iMessage user ID,
 // or "" for any other ID.
 func cardDAVIMessageCloudPhone(user string) string {
@@ -143,9 +179,9 @@ func cardDAVIMessageCloudPhone(user string) string {
 	return ""
 }
 
-func (s *Store) normalizedMemberContacts(ctx context.Context, q *loggedTx, members []int64) ([]personCreateContactPoint, error) {
+func (s *Store) normalizedMemberContacts(ctx context.Context, q *loggedTx, members []int64, observationWhere string) ([]personCreateContactPoint, error) {
 	placeholders, args := sortedIDPlaceholders(members)
-	rows, err := q.QueryContext(ctx, `SELECT kind, value, CAST(NULL AS TEXT) FROM (`+s.observedContacts(true)+`) o
+	rows, err := q.QueryContext(ctx, `SELECT kind, value, CAST(NULL AS TEXT) FROM (`+s.observedContactsWith(true, observationWhere)+`) o
 		WHERE participant_id IN (`+placeholders+`)
 		UNION ALL SELECT 'phone', '', `+s.cardDAVIMessageCloudUserSQL()+` FROM participant_identifiers pi
 		WHERE pi.participant_id IN (`+placeholders+`) AND pi.identifier_type = 'beeper'
@@ -231,9 +267,10 @@ func (s *Store) formattedPhoneHeldElsewhere(ctx context.Context, q *loggedTx, ow
 }
 
 // savedContactOwner returns a single owner across the whole component.
-// Imported points can rule out a match but cannot establish one on their own.
+// Imported points and excluded secondary Beeper observations can rule out a
+// match, but cannot establish one on their own.
 func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []int64, formatted *serviceFormattedContactOwners) (int64, error) {
-	points, err := s.normalizedMemberContacts(ctx, q, members)
+	points, err := s.normalizedMemberContacts(ctx, q, members, savedObservationWhere())
 	if err != nil {
 		return 0, err
 	}
@@ -245,7 +282,11 @@ func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []in
 		return 0, err
 	}
 	owner := slices.Collect(maps.Keys(matches.people))[0]
-	saved, err := savedByPerson(ctx, q, owner, points)
+	attachPoints, err := s.normalizedMemberContacts(ctx, q, members, attachSavedObservationWhere())
+	if err != nil {
+		return 0, err
+	}
+	saved, err := savedByPerson(ctx, q, owner, attachPoints)
 	if err != nil || !saved {
 		return 0, err
 	}
