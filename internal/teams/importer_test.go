@@ -111,6 +111,39 @@ func TestImportChatsEndToEnd(t *testing.T) {
 	assert.Equal(1, cnt)
 }
 
+func TestImportMarksEditedChatMessages(t *testing.T) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[{"id":"19:x@thread.v2","chatType":"group","topic":"Garden"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{"value":[
+			  {"id":"edited","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-02T00:00:00Z",
+			   "lastEditedDateTime":"2025-01-02T00:00:00Z","body":{"contentType":"text","content":"Plant the beans on Friday"}},
+			  {"id":"reacted","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-02T00:00:00Z",
+			   "lastEditedDateTime":null,"body":{"contentType":"text","content":"Sounds good"}}
+			]}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
+	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(t, err)
+	for id, want := range map[string]bool{"edited": true, "reacted": false} {
+		var edited bool
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT is_edited FROM messages WHERE source_message_id = ?`),
+			chatSourceMessageID("19:x@thread.v2", id)).Scan(&edited))
+		assert.Equal(t, want, edited, id)
+	}
+}
+
 func TestImportNamesUntitledChatsWithSignInAlias(t *testing.T) {
 	var onlySelf atomic.Bool
 	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
@@ -2133,7 +2166,7 @@ func TestChannelDeltaPrimeMessageReplacesBackfilledVersion(t *testing.T) {
 		case strings.Contains(r.URL.Path, "/replies"):
 			_, _ = w.Write([]byte(`{"value":[]}`))
 		case strings.HasSuffix(r.URL.Path, "/messages/delta"):
-			_, _ = w.Write([]byte(`{"value":[{"id":"root","createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:02Z","body":{"contentType":"text","content":"edited root"}}],"@odata.deltaLink":"` + serverURL + `/delta?token=next"}`))
+			_, _ = w.Write([]byte(`{"value":[{"id":"root","createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:02Z","lastEditedDateTime":"2025-02-01T00:00:02Z","body":{"contentType":"text","content":"edited root"}}],"@odata.deltaLink":"` + serverURL + `/delta?token=next"}`))
 		case strings.HasSuffix(r.URL.Path, "/messages"):
 			_, _ = w.Write([]byte(`{"value":[{"id":"root","createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"original root"}}]}`))
 		default:
@@ -2149,13 +2182,15 @@ func TestChannelDeltaPrimeMessageReplacesBackfilledVersion(t *testing.T) {
 	require.NoError(err)
 
 	var bodyText string
+	var edited bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
-		SELECT mb.body_text
+		SELECT mb.body_text, m.is_edited
 		FROM message_bodies mb
 		JOIN messages m ON m.id = mb.message_id
 		WHERE m.source_message_id = ?
-	`), channelSourceMessageID("team1", "chanA", "root")).Scan(&bodyText))
+	`), channelSourceMessageID("team1", "chanA", "root")).Scan(&bodyText, &edited))
 	assert.Equal("edited root", bodyText)
+	assert.True(edited)
 }
 
 // TestReplyBeforeRoot verifies that channel reply threading is preserved even

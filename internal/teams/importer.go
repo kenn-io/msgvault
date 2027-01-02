@@ -1291,6 +1291,12 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 			return messageID, !exists, fmt.Errorf("archive teams message raw: %w", err)
 		}
 	}
+	// LastModifiedDateTime also moves for reactions, so it can't show an edit.
+	if gm.LastEditedDateTime != nil {
+		if err := imp.store.SetMessageEditedContext(ctx, messageID); err != nil {
+			return messageID, !exists, fmt.Errorf("mark teams message edited: %w", err)
+		}
+	}
 
 	// Capture the sender participant ID for filtering "to" rows.
 	senderPID := msg.SenderID.Int64 // 0 if not set
