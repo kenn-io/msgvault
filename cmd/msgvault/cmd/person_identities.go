@@ -18,8 +18,8 @@ func newPersonIdentitiesCommand() *cobra.Command {
 		Use:   "identities <person-id>",
 		Short: "List or unbind a person's archived email addresses, phone numbers, and chat IDs",
 		Long: `List the email addresses, phone numbers, and chat IDs archived for a
-durable person. JSON has person_id and identities (kind, value,
-supported); supported means the value can be a draft recipient.
+durable person. JSON has person_id and identities (participant_id, kind,
+value, supported); supported means the value can be a draft recipient.
 
 Use 'person identities remove <person-id> <participant-id>' (alias: unbind)
 to detach one archived participant from a person profile.`,
@@ -114,13 +114,14 @@ func writePersonIdentities(w io.Writer, page *generated.PersonIdentitiesResponse
 		return nil
 	}
 	writer := newTableWriter(w)
-	_, _ = fmt.Fprintln(writer, "KIND\tVALUE\tDRAFTS")
+	_, _ = fmt.Fprintln(writer, "PARTICIPANT\tKIND\tVALUE\tDRAFTS")
 	for _, identity := range page.Identities {
 		drafts := "unsupported"
 		if identity.Supported {
 			drafts = "supported"
 		}
-		_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\n",
+		_, _ = fmt.Fprintf(writer, "%d\t%s\t%s\t%s\n",
+			identity.ParticipantID,
 			textutil.SanitizeTerminal(identity.Kind), textutil.SanitizeTerminal(identity.Value), drafts)
 	}
 	if err := writer.Flush(); err != nil {

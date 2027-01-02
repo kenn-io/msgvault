@@ -777,7 +777,9 @@ func TestUnbindPersonParticipantBlocksSystemMatchAndFullChatSyncMerge(t *testing
 		Source:          store.ProvenanceArchiveObservation,
 	})
 	require.NoError(err)
-	systemCandidate, _, err := f.Store.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
+	_, _, err = f.Store.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
+	require.ErrorIs(err, store.ErrIdentityMatchDetachmentSuppressed)
+	systemCandidate, err := f.Store.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	require.NoError(err)
 	assert.Equal(store.IdentityMatchStateConflict, systemCandidate.State, "system-decided match must not reattach detached participant")
 
@@ -792,4 +794,127 @@ func TestUnbindPersonParticipantBlocksSystemMatchAndFullChatSyncMerge(t *testing
 	afterUserMatch, err := f.Store.GetPersonContext(ctx, person.ID)
 	require.NoError(err)
 	assert.ElementsMatch([]int64{emailP, member2, chatP}, afterUserMatch.ParticipantIDs)
+}
+
+func TestResolveConversationParticipantMovesEmailBetweenSavedPeople(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	oldEmail := f.EnsureParticipant("old-owner@example.test", "Old Owner", "example.test")
+	newEmail := f.EnsureParticipant("new-owner@example.test", "New Owner", "example.test")
+	_, _, err := f.Store.CreatePersonFromParticipantContext(ctx, oldEmail)
+	require.NoError(err)
+	_, _, err = f.Store.CreatePersonFromParticipantContext(ctx, newEmail)
+	require.NoError(err)
+
+	source, err := f.Store.GetOrCreateSourceContext(ctx, "slack", "workspace-move")
+	require.NoError(err)
+	roomID, err := f.Store.EnsureConversationWithTypeContext(ctx, source.ID, "D-move", "direct_chat", "Move")
+	require.NoError(err)
+
+	// Initial resolution binds the chat account to oldEmail (person A).
+	first, err := f.Store.ResolveConversationParticipantContext(ctx, roomID, store.ConversationParticipantIdentity{
+		IdentifierType:  "slack",
+		IdentifierValue: "T1:UMOVE",
+		Email:           "old-owner@example.test",
+		DisplayName:     "Old Owner",
+	})
+	require.NoError(err)
+	require.Equal(oldEmail, first.ParticipantID)
+
+	// When the chat account changes its email to newEmail (person B) without
+	// any unbind suppression between them, it must move to newEmail.
+	second, err := f.Store.ResolveConversationParticipantContext(ctx, roomID, store.ConversationParticipantIdentity{
+		IdentifierType:  "slack",
+		IdentifierValue: "T1:UMOVE",
+		Email:           "new-owner@example.test",
+		DisplayName:     "New Owner",
+	})
+	require.NoError(err)
+	assert.Equal(newEmail, second.ParticipantID)
+	assert.Zero(second.MergedParticipantID)
+	ownerID, _, err := f.Store.ParticipantByIdentifierContext(ctx, "slack", "T1:UMOVE")
+	require.NoError(err)
+	assert.Equal(newEmail, ownerID)
+}
+
+func TestManualRelinkClearsUnbindRejectionForFutureAutomaticMatches(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	primary := f.EnsureParticipant("relink-primary@example.test", "Primary", "example.test")
+	detached := f.EnsureParticipant("relink-detached@example.test", "Detached", "example.test")
+	unrelated := f.EnsureParticipant("relink-unrelated@example.test", "Unrelated", "example.test")
+
+	_, err := f.Store.LinkParticipants(primary, detached)
+	require.NoError(err)
+	person, _, err := f.Store.CreatePersonFromParticipantContext(ctx, primary)
+	require.NoError(err)
+
+	// Unbind detached, then manually relink it back to primary.
+	person, err = f.Store.UnbindPersonParticipantContext(ctx, person.ID, detached, person.Revision)
+	require.NoError(err)
+	require.Equal([]int64{primary}, person.ParticipantIDs)
+
+	_, err = f.Store.LinkParticipants(primary, detached)
+	require.NoError(err)
+	person, err = f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	require.ElementsMatch([]int64{primary, detached}, person.ParticipantIDs)
+
+	// An unrelated automatic match for the same person must now succeed instead
+	// of being refused by the cleared unbind suppression.
+	_, err = f.Store.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "relink-unrelated@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	f.Store.AttachSavedContacts(ctx)
+
+	after, err := f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	assert.ElementsMatch([]int64{primary, detached, unrelated}, after.ParticipantIDs)
+
+	// System-accepted provider matches on the person must also work again.
+	otherAuto := f.EnsureParticipant("relink-auto-provider@example.test", "Auto Provider", "example.test")
+	cand, _, err := f.Store.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
+		LeftKind: store.IdentityMatchParticipant, LeftID: primary,
+		RightKind: store.IdentityMatchParticipant, RightID: otherAuto,
+		Basis: store.IdentityMatchStableProviderID, NormalizedValue: new("provider:after-relink"),
+		State: store.IdentityMatchStateCandidate, Source: store.ProvenanceArchiveObservation,
+	})
+	require.NoError(err)
+	accepted, _, err := f.Store.AcceptIdentityMatchCandidateContext(ctx, cand.ID, "system", nil)
+	require.NoError(err)
+	assert.Equal(store.IdentityMatchStateAccepted, accepted.State)
+}
+
+func TestMergeParticipantsBlocksDetachedParticipantReattachment(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	phoneP, err := f.Store.EnsurePhoneParticipantContext(ctx, "+12025550199", "Alice")
+	require.NoError(err)
+	aciP, err := f.Store.EnsureParticipantByIdentifierContext(ctx, "signal_aci", "01010101-0101-4000-8000-010101010101", "Alice Signal")
+	require.NoError(err)
+	_, err = f.Store.LinkParticipants(phoneP, aciP)
+	require.NoError(err)
+	person, _, err := f.Store.CreatePersonFromParticipantContext(ctx, phoneP)
+	require.NoError(err)
+
+	_, err = f.Store.UnbindPersonParticipantContext(ctx, person.ID, aciP, person.Revision)
+	require.NoError(err)
+
+	err = f.Store.MergeParticipantsContext(ctx, aciP, phoneP)
+	require.ErrorIs(err, store.ErrIdentityMatchDetachmentSuppressed)
+	assert.Equal(int64(1), participantCount(t, f.Store, aciP))
+	got, err := f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	assert.Equal([]int64{phoneP}, got.ParticipantIDs)
 }

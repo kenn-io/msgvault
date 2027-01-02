@@ -272,6 +272,7 @@ func (a *Archiver) linkPair(
 			result.Linked++
 		}
 	case errors.Is(err, store.ErrPersonBindingConflict),
+		errors.Is(err, store.ErrIdentityMatchDetachmentSuppressed),
 		errors.Is(err, store.ErrIdentityMatchReviewStale):
 		sqltrace.FromContext(ctx).Logger.Warn("meeting attendee identity match left for review",
 			"candidate_id", candidate.ID, "error", err)

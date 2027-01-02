@@ -15031,6 +15031,10 @@ components:
         kind:
           description: Identity kind, such as email, phone, or a chat service
           type: string
+        participant_id:
+          description: Bound participant ID holding this identity
+          format: int64
+          type: integer
         supported:
           description: Whether the value can be a draft recipient
           type: boolean
@@ -15038,6 +15042,7 @@ components:
           description: Archived value; a supported email is ready to pass as a draft recipient
           type: string
       required:
+        - participant_id
         - kind
         - value
         - supported

@@ -311,3 +311,33 @@ func TestLinkIdentitiesAcrossSourcesIsNotAContradiction(t *testing.T) {
 	assert.Equal(0, result.Conflicts, "another source's anchor is independent evidence")
 	assert.True(f.linked(t, f.emailParticipant(t, "lee@example.com"), f.phoneParticipant(t, "+16045550112")))
 }
+
+func TestLinkIdentitiesCountsDetachedParticipantAsConflict(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	ctx := t.Context()
+	f := newLinkFixture(t)
+
+	emailA := f.emailParticipant(t, "detach-a@example.test")
+	emailB := f.emailParticipant(t, "detach-b@example.test")
+	detachedPhone := f.phoneParticipant(t, "+16045550199")
+	_, err := f.st.LinkParticipants(emailA, emailB)
+	require.NoError(err)
+	_, err = f.st.LinkParticipants(emailA, detachedPhone)
+	require.NoError(err)
+	person, _, err := f.st.CreatePersonFromParticipantContext(ctx, emailA)
+	require.NoError(err)
+	_, err = f.st.UnbindPersonParticipantContext(ctx, person.ID, detachedPhone, person.Revision)
+	require.NoError(err)
+
+	result, err := f.archiver.LinkIdentities(ctx, f.sourceID, []Person{
+		{Email: "detach-b@example.test", Phone: "+16045550199", Anchor: Anchor("meeting-import", "crm", "detached")},
+	})
+	require.NoError(err)
+	assert.Equal(0, result.Linked, "refused detachment match must not count as linked")
+	assert.Equal(1, result.Conflicts, "refused detachment match must count as a conflict")
+	assert.False(f.linked(t, emailB, detachedPhone))
+	got, err := f.st.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	assert.ElementsMatch([]int64{emailA, emailB}, got.ParticipantIDs)
+}

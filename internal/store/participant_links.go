@@ -385,7 +385,10 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 	return revision, linked, err
 }
 
-var errIdentityMatchDetachmentSuppressed = errors.New("automatic match would restore detached person participant")
+// ErrIdentityMatchDetachmentSuppressed reports that an automatic participant
+// link or merge was refused because it would reattach a participant previously
+// detached from the durable person profile.
+var ErrIdentityMatchDetachmentSuppressed = errors.New("automatic match would restore detached person participant")
 
 func (s *Store) linkParticipantsTx(
 	ctx context.Context, tx *loggedTx, a, b, ownerCandidateID int64, automatic bool,
@@ -429,7 +432,7 @@ func (s *Store) linkParticipantsTx(
 			}
 			if rejected {
 				if ownerCandidateID != 0 {
-					return errIdentityMatchDetachmentSuppressed
+					return ErrIdentityMatchDetachmentSuppressed
 				}
 				revision, err = s.currentIdentityRevisionTxContext(ctx, tx)
 				return err

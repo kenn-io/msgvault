@@ -7,12 +7,37 @@ import (
 )
 
 // confirmPersonMembersTx makes automatic members permanent, because the user
-// confirmed them.
+// confirmed them, and clears any prior person-participant unbind suppression
+// for those confirmed members so future unrelated automatic matches on the
+// person are not blocked by stale rejections.
 func confirmPersonMembersTx(ctx context.Context, tx *loggedTx, personID int64, members []int64) error {
 	if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
 		return err
 	}
+	if err := clearPersonParticipantRejectionTx(ctx, tx, personID, members); err != nil {
+		return err
+	}
 	return confirmMatchedMembersTx(ctx, tx, members)
+}
+
+func clearPersonParticipantRejectionTx(ctx context.Context, tx *loggedTx, personID int64, members []int64) error {
+	marks, idArgs := sortedIDPlaceholders(members)
+	if marks == "" {
+		return nil
+	}
+	args := make([]any, 0, 2*len(idArgs)+6)
+	args = append(args, IdentityMatchStateRejected, IdentityMatchParticipant)
+	args = append(args, idArgs...)
+	args = append(args, IdentityMatchPerson, personID, IdentityMatchPerson, personID, IdentityMatchParticipant)
+	args = append(args, idArgs...)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM identity_match_candidates
+		WHERE state = ?
+		  AND ((left_kind = ? AND left_id IN (`+marks+`) AND right_kind = ? AND right_id = ?)
+		    OR (left_kind = ? AND left_id = ? AND right_kind = ? AND right_id IN (`+marks+`)))`,
+		args...); err != nil {
+		return fmt.Errorf("clear person-participant unbind suppression for person %d: %w", personID, err)
+	}
+	return nil
 }
 
 func confirmMatchedMembersTx(ctx context.Context, tx *loggedTx, members []int64) error {

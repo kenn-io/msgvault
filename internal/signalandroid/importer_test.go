@@ -100,6 +100,36 @@ func TestImportSearchByRecipientEmail(t *testing.T) {
 	assert.Equal("signal:aci:"+signalfixture.AliceACI+":self:"+ms(signalfixture.TReply), messages[0].SourceMessageID)
 }
 
+func TestImportDoesNotMergeDetachedSignalParticipantBackIntoPerson(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+
+	phoneID, err := st.EnsureParticipantByPhone(ctx, signalfixture.AlicePhone, "Alice Example", SourceType)
+	require.NoError(err)
+	aciID, err := st.EnsureParticipantByIdentifierContext(ctx, ACIIdentifierType, signalfixture.AliceACI, "Alice Signal")
+	require.NoError(err)
+	_, err = st.LinkParticipants(phoneID, aciID)
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, phoneID)
+	require.NoError(err)
+	_, err = st.UnbindPersonParticipantContext(ctx, person.ID, aciID, person.Revision)
+	require.NoError(err)
+
+	summary := runImport(t, st, dir, t.TempDir())
+	assert.Zero(summary.Errors, "detachment suppression must keep participants separate without failing import")
+
+	aciOwner, _, err := st.ParticipantByIdentifierContext(ctx, ACIIdentifierType, signalfixture.AliceACI)
+	require.NoError(err)
+	assert.Equal(aciID, aciOwner, "detached Signal ACI participant must stay separate and retain its ACI")
+
+	got, err := st.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	assert.Equal([]int64{phoneID}, got.ParticipantIDs, "detached Signal participant must not merge back into the person")
+}
+
 func TestImportMapsSignalDatabase(t *testing.T) {
 	for name, layout := range map[string]signalfixture.Layout{"current": signalfixture.Current, "v215": signalfixture.V215, "v185": signalfixture.V185} {
 		t.Run(name, func(t *testing.T) {

@@ -19,9 +19,10 @@ type PersonIdentityStore interface {
 // PersonIdentity is one archived identity of a person. Only email addresses
 // are supported draft recipients.
 type PersonIdentity struct {
-	Kind      string `json:"kind" doc:"Identity kind, such as email, phone, or a chat service"`
-	Value     string `json:"value" doc:"Archived value; a supported email is ready to pass as a draft recipient"`
-	Supported bool   `json:"supported" doc:"Whether the value can be a draft recipient"`
+	ParticipantID int64  `json:"participant_id" doc:"Bound participant ID holding this identity"`
+	Kind          string `json:"kind" doc:"Identity kind, such as email, phone, or a chat service"`
+	Value         string `json:"value" doc:"Archived value; a supported email is ready to pass as a draft recipient"`
+	Supported     bool   `json:"supported" doc:"Whether the value can be a draft recipient"`
 }
 
 type PersonIdentitiesResponse struct {

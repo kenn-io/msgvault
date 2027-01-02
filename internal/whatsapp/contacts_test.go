@@ -185,6 +185,34 @@ func TestImportContactsLegacyMobilePreservesSeparatePeople(t *testing.T) {
 	assert.Equal(t, []int64{old}, members)
 }
 
+func TestImportContactsLegacyMobileRespectsPersonUnbind(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	saved, err := st.EnsureParticipantByPhone(ctx, "+525512345678", "Ana", "imessage")
+	require.NoError(err)
+	old, err := st.EnsureParticipantByPhone(ctx, "+5215512345678", "", "whatsapp")
+	require.NoError(err)
+	_, err = st.LinkParticipants(saved, old)
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, saved)
+	require.NoError(err)
+	_, err = st.UnbindPersonParticipantContext(ctx, person.ID, old, person.Revision)
+	require.NoError(err)
+
+	path := filepath.Join(t.TempDir(), "contacts.vcf")
+	require.NoError(os.WriteFile(path, []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nTEL:+525512345678\r\nEND:VCARD\r\n"), 0o600))
+	matched, _, err := ImportContacts(ctx, st, path)
+	require.NoError(err)
+	assert.Zero(matched, "detachment-suppressed legacy mobile link must not count as matched or rename the chat")
+	names, err := st.ParticipantDisplayNamesContext(ctx, []int64{old})
+	require.NoError(err)
+	assert.Empty(names)
+	members, err := st.ClusterMembers(old)
+	require.NoError(err)
+	assert.Equal([]int64{old}, members)
+}
+
 func TestImportContactsMakesSendersSearchableByName(t *testing.T) {
 	t.Run("first run", func(t *testing.T) { testContactsNameSearch(t, false, 1) })
 	t.Run("retry after an interrupted run", func(t *testing.T) { testContactsNameSearch(t, true, 0) })

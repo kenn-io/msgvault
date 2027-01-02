@@ -339,8 +339,11 @@ func (s *Store) savedContactOwnerRejectedTx(
 }
 
 // participantsDetachmentSuppressedTx reports whether combining participant a
-// and participant b would violate an active person-participant or
-// participant-participant rejection recorded by an explicit detach/unbind.
+// and participant b would violate an active person-participant rejection
+// recorded by an explicit detach/unbind. Clusters belonging to two different
+// durable people (or unbound participants) without any person-participant
+// detachment rejection between them are NOT suppressed here so callers keep
+// ordinary cross-person updates and participant merges working.
 func (s *Store) participantsDetachmentSuppressedTx(
 	ctx context.Context, tx *loggedTx, a, b int64,
 ) (bool, error) {
@@ -348,43 +351,38 @@ func (s *Store) participantsDetachmentSuppressedTx(
 	if err != nil {
 		return false, err
 	}
-	personID, unionMembers, err := s.personForClusterUnionTx(ctx, tx, a, b, edges)
+	compA := sortedComponentMembers(a, edges)
+	compB := sortedComponentMembers(b, edges)
+	if len(compA) == 0 || len(compB) == 0 {
+		return false, nil
+	}
+	personsA, err := personIDsForParticipantsTx(ctx, tx, compA)
 	if err != nil {
-		if errors.Is(err, ErrPersonBindingConflict) {
-			return true, nil
-		}
 		return false, err
 	}
-	if personID != 0 {
-		rejected, err := s.savedContactOwnerRejectedTx(ctx, tx, personID, unionMembers)
+	personsB, err := personIDsForParticipantsTx(ctx, tx, compB)
+	if err != nil {
+		return false, err
+	}
+	for _, personID := range personsB {
+		if slices.Contains(personsA, personID) {
+			continue
+		}
+		rejected, err := s.savedContactOwnerRejectedTx(ctx, tx, personID, compA)
 		if err != nil || rejected {
 			return rejected, err
 		}
 	}
-	compA := slices.Collect(maps.Keys(componentOf(a, edges)))
-	compB := slices.Collect(maps.Keys(componentOf(b, edges)))
-	if len(compA) == 0 || len(compB) == 0 {
-		return false, nil
+	for _, personID := range personsA {
+		if slices.Contains(personsB, personID) {
+			continue
+		}
+		rejected, err := s.savedContactOwnerRejectedTx(ctx, tx, personID, compB)
+		if err != nil || rejected {
+			return rejected, err
+		}
 	}
-	marksA := placeholders(len(compA))
-	marksB := placeholders(len(compB))
-	args := make([]any, 0, 2*(len(compA)+len(compB))+5)
-	args = append(args, IdentityMatchStateRejected, IdentityMatchParticipant, IdentityMatchParticipant)
-	args = appendInt64Args(args, compA)
-	args = appendInt64Args(args, compB)
-	args = appendInt64Args(args, compB)
-	args = appendInt64Args(args, compA)
-	var rejected bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM identity_match_candidates
-		WHERE state = ? AND left_kind = ? AND right_kind = ?
-		  AND ((left_id IN (`+marksA+`) AND right_id IN (`+marksB+`))
-		    OR (left_id IN (`+marksB+`) AND right_id IN (`+marksA+`)))
-	)`, args...).Scan(&rejected)
-	if err != nil {
-		return false, fmt.Errorf("check participant detachment suppression (%d, %d): %w", a, b, err)
-	}
-	return rejected, nil
+	return false, nil
 }
 
 // AttachSavedContacts retries unmatched senders after each successful import.
