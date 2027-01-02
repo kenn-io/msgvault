@@ -29,39 +29,139 @@ func (s *Store) EnsurePersonEnrichmentProfile(
 	}
 	var created bool
 	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
-		result, err := tx.ExecContext(ctx, `
-			INSERT INTO person_enrichment_profiles
-				(fingerprint, provider_name, provider_kind, provider_namespace,
-				 endpoint, api_key_env, policy_json)
-			VALUES (?, ?, ?, ?, ?, ?, `+s.db.JSONBindExpr()+`)
-			ON CONFLICT (fingerprint) DO NOTHING`,
-			profile.Fingerprint, profile.Name, profile.Kind, profile.ProviderNamespace,
-			profile.Endpoint, profile.APIKeyEnv, string(profile.PolicyJSON),
-		)
-		if err != nil {
-			return fmt.Errorf("insert person enrichment profile: %w", err)
-		}
-		rows, err := result.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("read person enrichment profile insert result: %w", err)
-		}
-		storedName, err := verifyPersonEnrichmentProfileQuery(ctx, tx, profile, tx.SelectForUpdate())
-		if err != nil {
-			return err
-		}
-		if rows == 0 && storedName != profile.Name {
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE person_enrichment_profiles
-				SET provider_name = ? WHERE fingerprint = ?`,
-				profile.Name, profile.Fingerprint,
-			); err != nil {
-				return fmt.Errorf("rename person enrichment profile: %w", err)
-			}
-		}
-		created = rows == 1
-		return nil
+		var err error
+		created, err = s.ensurePersonEnrichmentProfileTx(ctx, tx, profile, true)
+		return err
 	})
 	return created, err
+}
+
+// EnsurePersonEnrichmentProfiles inserts or verifies all configured profiles in
+// one transaction. Existing profiles are updated before new ones are inserted
+// so renaming a provider while reusing its old name for a new provider keeps
+// their cost history separate.
+func (s *Store) EnsurePersonEnrichmentProfiles(
+	ctx context.Context,
+	profiles []personenrichment.ProviderProfile,
+) error {
+	for _, profile := range profiles {
+		if err := profile.Validate(); err != nil {
+			return err
+		}
+	}
+	if len(profiles) == 0 {
+		return nil
+	}
+	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		existing := make(map[string]string, len(profiles))
+		existingNames := make(map[string]struct{}, len(profiles))
+		keptNames := make(map[string]struct{}, len(profiles))
+		for _, profile := range profiles {
+			storedName, err := verifyPersonEnrichmentProfileQuery(ctx, tx, profile, tx.SelectForUpdate())
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			existing[profile.Fingerprint] = storedName
+			existingNames[storedName] = struct{}{}
+			if storedName == profile.Name {
+				keptNames[storedName] = struct{}{}
+			}
+		}
+		for _, profile := range profiles {
+			storedName, ok := existing[profile.Fingerprint]
+			if !ok || storedName == profile.Name {
+				continue
+			}
+			_, oldNameKept := keptNames[storedName]
+			_, targetWasExisting := existingNames[profile.Name]
+			if err := renamePersonEnrichmentProfileTx(ctx, tx, profile, storedName, !oldNameKept && !targetWasExisting); err != nil {
+				return err
+			}
+		}
+		for _, profile := range profiles {
+			if _, ok := existing[profile.Fingerprint]; ok {
+				continue
+			}
+			if _, err := s.ensurePersonEnrichmentProfileTx(ctx, tx, profile, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) ensurePersonEnrichmentProfileTx(
+	ctx context.Context,
+	tx dbcore.BoundTx,
+	profile personenrichment.ProviderProfile,
+	carryHistory bool,
+) (bool, error) {
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO person_enrichment_profiles
+			(fingerprint, provider_name, provider_kind, provider_namespace,
+			 endpoint, api_key_env, policy_json)
+		VALUES (?, ?, ?, ?, ?, ?, `+s.db.JSONBindExpr()+`)
+		ON CONFLICT (fingerprint) DO NOTHING`,
+		profile.Fingerprint, profile.Name, profile.Kind, profile.ProviderNamespace,
+		profile.Endpoint, profile.APIKeyEnv, string(profile.PolicyJSON),
+	)
+	if err != nil {
+		return false, fmt.Errorf("insert person enrichment profile: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("read person enrichment profile insert result: %w", err)
+	}
+	storedName, err := verifyPersonEnrichmentProfileQuery(ctx, tx, profile, tx.SelectForUpdate())
+	if err != nil {
+		return false, err
+	}
+	if rows == 0 && storedName != profile.Name {
+		if err := renamePersonEnrichmentProfileTx(ctx, tx, profile, storedName, carryHistory); err != nil {
+			return false, err
+		}
+	}
+	return rows == 1, nil
+}
+
+func renamePersonEnrichmentProfileTx(
+	ctx context.Context,
+	tx dbcore.BoundTx,
+	profile personenrichment.ProviderProfile,
+	storedName string,
+	carryHistory bool,
+) error {
+	if carryHistory {
+		var targetNameUsed bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM person_enrichment_profiles
+				WHERE provider_name = ? AND fingerprint <> ?
+			)`, profile.Name, profile.Fingerprint).Scan(&targetNameUsed); err != nil {
+			return fmt.Errorf("check person enrichment profile target name: %w", err)
+		}
+		if !targetNameUsed {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE person_enrichment_profiles
+				SET provider_name = ? WHERE provider_name = ?`,
+				profile.Name, storedName,
+			); err != nil {
+				return fmt.Errorf("rename person enrichment profile history: %w", err)
+			}
+			return nil
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE person_enrichment_profiles
+		SET provider_name = ? WHERE fingerprint = ?`,
+		profile.Name, profile.Fingerprint,
+	); err != nil {
+		return fmt.Errorf("rename person enrichment profile: %w", err)
+	}
+	return nil
 }
 
 func verifyPersonEnrichmentProfileQuery(
@@ -364,7 +464,7 @@ func (s *Store) ResolvePersonEnrichmentProfile(ctx context.Context, provider per
 	if err != nil || profile.Kind != personenrichment.ProviderExa || profile.Mode != "people" {
 		return profile, err
 	}
-	active, err := s.activeEnrichmentProfiles(ctx, provider.Name)
+	active, err := s.activeEnrichmentProfilesForKind(ctx, profile.Kind, provider.Name)
 	if err != nil {
 		return profile, err
 	}
@@ -372,7 +472,28 @@ func (s *Store) ResolvePersonEnrichmentProfile(ctx context.Context, provider per
 }
 
 func (s *Store) activeEnrichmentProfiles(ctx context.Context, name string) ([]personenrichment.ProviderProfile, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.fingerprint FROM person_enrichment_profiles p JOIN `+providerconsent.ActiveSQL(providerconsent.PersonEnrichment)+` c ON c.fingerprint=p.fingerprint WHERE p.provider_name=? ORDER BY c.id DESC`, name)
+	return s.loadActiveEnrichmentProfiles(
+		ctx,
+		`SELECT p.fingerprint FROM person_enrichment_profiles p JOIN `+
+			providerconsent.ActiveSQL(providerconsent.PersonEnrichment)+
+			` c ON c.fingerprint=p.fingerprint WHERE p.provider_name=? ORDER BY c.id DESC`,
+		name,
+	)
+}
+
+func (s *Store) activeEnrichmentProfilesForKind(ctx context.Context, kind, preferredName string) ([]personenrichment.ProviderProfile, error) {
+	return s.loadActiveEnrichmentProfiles(
+		ctx,
+		`SELECT p.fingerprint FROM person_enrichment_profiles p JOIN `+
+			providerconsent.ActiveSQL(providerconsent.PersonEnrichment)+
+			` c ON c.fingerprint=p.fingerprint WHERE p.provider_kind=?
+			ORDER BY CASE WHEN p.provider_name=? THEN 0 ELSE 1 END, c.id DESC`,
+		kind, preferredName,
+	)
+}
+
+func (s *Store) loadActiveEnrichmentProfiles(ctx context.Context, query string, args ...any) ([]personenrichment.ProviderProfile, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -454,6 +575,16 @@ func (s *Store) PersonEnrichmentProviderStateContext(ctx context.Context, profil
 
 func (s *Store) enrichmentUsage(ctx context.Context, state *PersonEnrichmentProviderState) error {
 	now := s.runtime.Now().UTC()
+	usageName := state.Name
+	var storedName string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT provider_name FROM person_enrichment_profiles WHERE fingerprint = ?`,
+		state.Fingerprint,
+	).Scan(&storedName); err == nil && storedName != "" {
+		usageName = storedName
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN utc_day=? THEN requests_started ELSE 0 END),0),
  (SELECT COALESCE(SUM(d.cost_charged_usd_micros),0)
  FROM person_enrichment_day_counters d JOIN person_enrichment_profiles p ON p.fingerprint=d.profile_fingerprint
@@ -464,7 +595,7 @@ func (s *Store) enrichmentUsage(ctx context.Context, state *PersonEnrichmentProv
  WHERE p.provider_name=? AND p.provider_kind=? AND a.actual_cost_usd_micros IS NOT NULL AND a.adapter_version IS NOT NULL),
  (SELECT COUNT(*) FROM person_enrichment_work w WHERE w.profile_fingerprint=? AND
  (w.trigger_mask<>8 OR w.active_attempt_id IS NOT NULL OR w.due_at<=? OR (w.due_at=? AND EXISTS (SELECT 1 FROM person_enrichment_day_counters c WHERE c.profile_fingerprint=w.profile_fingerprint AND c.utc_day=? AND c.requests_started>=?))))
- FROM person_enrichment_day_counters WHERE profile_fingerprint=?`, now.Format(time.DateOnly), state.Name, state.Name, personenrichment.ProviderExa, state.Name, personenrichment.ProviderExa, state.Fingerprint, now, now.Truncate(24*time.Hour).Add(24*time.Hour), now.Format(time.DateOnly), state.MaxRequestsPerDay, state.Fingerprint).Scan(&state.RequestsToday, &state.CostUSDMicros, &state.CostEstimated, &state.Waiting)
+ FROM person_enrichment_day_counters WHERE profile_fingerprint=?`, now.Format(time.DateOnly), usageName, usageName, personenrichment.ProviderExa, usageName, personenrichment.ProviderExa, state.Fingerprint, now, now.Truncate(24*time.Hour).Add(24*time.Hour), now.Format(time.DateOnly), state.MaxRequestsPerDay, state.Fingerprint).Scan(&state.RequestsToday, &state.CostUSDMicros, &state.CostEstimated, &state.Waiting)
 	if err != nil {
 		return err
 	}

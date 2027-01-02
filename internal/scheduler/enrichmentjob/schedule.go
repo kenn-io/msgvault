@@ -197,14 +197,20 @@ func Register(
 	providerConfigs := make(map[string]personenrichment.ProviderConfig)
 	providerFingerprints := make(map[string]string)
 	activeFingerprints := make([]string, 0, len(enrichmentConfig.Providers))
+	orderedProfiles := make([]personenrichment.ProviderProfile, 0, len(enrichmentConfig.Providers))
+	for _, configured := range enrichmentConfig.Providers {
+		if profile, ok := profiles[configured.Name]; ok {
+			orderedProfiles = append(orderedProfiles, profile)
+		}
+	}
+	if err := repo.EnsurePersonEnrichmentProfiles(ctx, orderedProfiles); err != nil {
+		return fmt.Errorf("ensure person enrichment profiles: %w", err)
+	}
 	for _, configured := range enrichmentConfig.Providers {
 		provider := configured
 		profile, ok := profiles[provider.Name]
 		if !ok {
 			continue
-		}
-		if _, err := repo.EnsurePersonEnrichmentProfile(ctx, profile); err != nil {
-			return fmt.Errorf("ensure person enrichment profile %q: %w", provider.Name, err)
 		}
 		activeFingerprints = append(activeFingerprints, profile.Fingerprint)
 		providerConfigs[provider.Name] = provider

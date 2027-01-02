@@ -240,6 +240,61 @@ func TestPersonEnrichmentProfileRenamePreservesConsentAndUpdatesName(t *testing.
 	checks.Equal(consent.ID, status.Consent.ID)
 }
 
+func TestEnsurePersonEnrichmentProfilesSwapsNamesWithoutCombiningHistory(t *testing.T) {
+	requirements := require.New(t)
+	checks := assert.New(t)
+	st := testutil.NewTestStore(t)
+	repo := enrichment.New(st)
+	ctx := t.Context()
+
+	alpha := enrichmentTestProfile(t)
+	alpha.Name = "alpha"
+	betaCfg := personenrichment.ProviderConfig{
+		Name: "beta", Kind: personenrichment.ProviderExa, Enabled: true,
+		Endpoint: "https://api.example.test/search", APIKeyEnv: "PROVIDER_API_KEY",
+		Mode: "deep", NumResults: 1,
+		AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierEmail},
+		TargetKeys:         []string{"attribute:bio"},
+		RetentionPosture:   "zero_retention", TrainingPosture: "no_training",
+		RefreshInterval: 24 * time.Hour, RequestTimeout: time.Minute,
+		PollInterval: 30 * time.Second, MaxJobAge: 15 * time.Minute,
+		MaxRetries: 5, MaxRequestsPerRun: 10, MaxRequestsPerDay: 200,
+	}
+	beta, err := betaCfg.Profile(personfacts.Catalog{Version: "1", Targets: alpha.Targets})
+	requirements.NoError(err)
+
+	requirements.NoError(repo.EnsurePersonEnrichmentProfiles(ctx, []personenrichment.ProviderProfile{alpha, beta}))
+	today := time.Now().UTC().Format(time.DateOnly)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`
+		INSERT INTO person_enrichment_day_counters
+			(profile_fingerprint, utc_day, requests_started, cost_reserved_usd_micros, cost_charged_usd_micros)
+		VALUES (?, ?, 1, 0, 100), (?, ?, 2, 0, 400)`),
+		alpha.Fingerprint, today, beta.Fingerprint, today)
+	requirements.NoError(err)
+
+	alphaSwapped := alpha
+	alphaSwapped.Name = "beta"
+	betaSwapped := beta
+	betaSwapped.Name = "alpha"
+	requirements.NoError(repo.EnsurePersonEnrichmentProfiles(ctx, []personenrichment.ProviderProfile{alphaSwapped, betaSwapped}))
+
+	loadedAlpha, err := repo.LoadProviderProfile(ctx, alpha.Fingerprint)
+	requirements.NoError(err)
+	loadedBeta, err := repo.LoadProviderProfile(ctx, beta.Fingerprint)
+	requirements.NoError(err)
+	checks.Equal("beta", loadedAlpha.Name)
+	checks.Equal("alpha", loadedBeta.Name)
+
+	alphaState, err := repo.PersonEnrichmentProviderStateContext(ctx, loadedAlpha)
+	requirements.NoError(err)
+	betaState, err := repo.PersonEnrichmentProviderStateContext(ctx, loadedBeta)
+	requirements.NoError(err)
+	checks.Equal(int64(100), alphaState.CostUSDMicros)
+	checks.Equal(int64(1), alphaState.RequestsToday)
+	checks.Equal(int64(400), betaState.CostUSDMicros)
+	checks.Equal(int64(2), betaState.RequestsToday)
+}
+
 func TestPersonEnrichmentConsentConcurrentGrantAndRevoke(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
