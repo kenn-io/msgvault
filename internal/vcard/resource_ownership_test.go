@@ -200,4 +200,73 @@ func TestStructuredNameMatchesFullNameAndEmailValueType(t *testing.T) {
 	require.NoError(t, err)
 	_, err = RebindResourceOwnership(emailPrep, binaryRemote, true)
 	require.ErrorIs(t, err, ErrResourceOwnershipMismatch)
+
+	// Server-added mailto: prefix on a text EMAIL must be rejected (only case folding is canonical).
+	mailtoRemote, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Alice\r\nEMAIL:mailto:alice@example.test\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	_, err = RebindResourceOwnership(emailPrep, mailtoRemote, true)
+	require.ErrorIs(t, err, ErrResourceOwnershipMismatch)
+
+	// A revision-only refresh (matchCanonicalContacts=false) after server-split N
+	// must retain GeneratedName ownership until FN or N actually changes.
+	refreshed, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p\r\nREV:20260102T000000Z\r\nFN:Alice Example\r\nN;CHARSET=UTF-8:Example;Alice;;;\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	afterRefresh, err := RebindResourceOwnershipWithOptions(rebound, refreshed, false, false)
+	require.NoError(t, err)
+	keptAfterRefresh := false
+	for _, occ := range afterRefresh.PropertyTree {
+		if occ.Property.Name == "N" {
+			keptAfterRefresh = occ.GeneratedName
+		}
+	}
+	assert.True(t, keptAfterRefresh, "revision-only refresh must preserve GeneratedName on server-split N")
+
+	// When the server changes N or FN on refresh, ownership drops to the provider.
+	editedNRemote, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p\r\nFN:Alice Example\r\nN:Smith;Alice;;;\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	afterEditedN, err := RebindResourceOwnershipWithOptions(rebound, editedNRemote, false, false)
+	require.NoError(t, err)
+	for _, occ := range afterEditedN.PropertyTree {
+		if occ.Property.Name == "N" {
+			assert.False(t, occ.GeneratedName, "provider-edited N must drop GeneratedName ownership")
+		}
+	}
+
+	// vCard 4.0 server-added matching N when none was sent claims GeneratedName,
+	// while a pre-existing provider-owned N does not.
+	v4NoN, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Alice Example\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	v4WithN, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Alice Example\r\nN:Example;Alice;;;\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	v4Rebound, err := RebindResourceOwnership(v4NoN, v4WithN, true)
+	require.NoError(t, err)
+	v4Generated := false
+	for _, occ := range v4Rebound.PropertyTree {
+		if occ.Property.Name == "N" {
+			v4Generated = occ.GeneratedName
+		}
+	}
+	assert.True(t, v4Generated, "vCard 4.0 server-synthesized N must be marked GeneratedName")
+
+	providerOwned, err := RebindResourceOwnership(v4WithN, v4WithN, true)
+	require.NoError(t, err)
+	for _, occ := range providerOwned.PropertyTree {
+		if occ.Property.Name == "N" {
+			assert.False(t, occ.GeneratedName, "provider-owned N sent by caller must remain non-generated")
+		}
+	}
+
+	// Generated FN (unnamed contact) accepts matching server-synthesized N.
+	unnamedPrep, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Unnamed Contact\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	for i := range unnamedPrep.PropertyTree {
+		if unnamedPrep.PropertyTree[i].Property.Name == "FN" {
+			unnamedPrep.PropertyTree[i].GeneratedFullName = true
+		}
+	}
+	outgoingHash, err := unnamedPrep.CardDAVSemanticHash()
+	require.NoError(t, err)
+	unnamedBody := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Unnamed Contact\r\nN:Contact;Unnamed;;;\r\nEND:VCARD\r\n")
+	assert.True(t, unnamedPrep.MatchesCardDAVWriteConfirmation(unnamedBody, outgoingHash),
+		"generated FN must match server-synthesized N on write confirmation")
 }

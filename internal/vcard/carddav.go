@@ -109,7 +109,7 @@ func (envelope ResourceEnvelope) MatchesCardDAVWriteConfirmation(body []byte, ou
 			}
 		}
 	}
-	outgoingFN := ownFullName(envelope.PropertyTree)
+	outgoingFN := cardFullName(envelope.PropertyTree)
 	if !envelopeHasStructuredName(envelope) {
 		if synthIdx := uniqueSynthesizedStructuredName(canonical, outgoingFN); synthIdx >= 0 {
 			canonical.PropertyTree = slices.Delete(canonical.PropertyTree, synthIdx, synthIdx+1)
@@ -235,31 +235,6 @@ func uniqueCanonicalContact(envelope ResourceEnvelope, wantVersion Version, want
 	return index
 }
 
-// CanonicalCosmeticPhone removes only purely visual formatting separators
-// (spaces, tabs, non-breaking spaces, hyphens, parentheses, and dots) while
-// preserving dialing pauses (',' and ';'), DTMF symbols ('*' and '#'), leading
-// '+', and without inventing a country code.
-func CanonicalCosmeticPhone(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(trimmed))
-	for _, r := range trimmed {
-		switch r {
-		case ' ', '\t', '\u00a0', '-', '(', ')', '.':
-			continue
-		default:
-			if r >= 'A' && r <= 'Z' {
-				r += 'a' - 'A'
-			}
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
 const propTEL = "TEL"
 
 func sameCanonicalContact(leftVersion Version, left Property, rightVersion Version, right Property) bool {
@@ -284,8 +259,8 @@ func sameCanonicalContact(leftVersion Version, left Property, rightVersion Versi
 		if leftSem.ValueType != rightSem.ValueType {
 			return false
 		}
-		lv, _, lerr := ContactPointValue(leftVersion, left)
-		rv, _, rerr := ContactPointValue(rightVersion, right)
+		lv, lerr := PropertyValue(leftVersion, left)
+		rv, rerr := PropertyValue(rightVersion, right)
 		return lerr == nil && rerr == nil && lv != "" && strings.EqualFold(lv, rv)
 	case propTEL:
 		isTelValueType := func(vt string) bool {

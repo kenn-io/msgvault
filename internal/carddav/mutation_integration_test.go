@@ -1726,8 +1726,14 @@ func TestCardDAVAcceptedCanonicalizationsDoNotRepeatPutsAcrossSyncs(t *testing.T
 			require.NoError(service.PublishPerson(ctx, person.ID))
 			_, err = service.Sync(ctx, SyncOptions{Full: true})
 			require.NoError(err)
+			conflicts, err := service.ListConflicts(ctx)
+			require.NoError(err)
+			assert.Empty(conflicts)
 			_, err = service.Sync(ctx, SyncOptions{Full: true})
 			require.NoError(err)
+			conflicts, err = service.ListConflicts(ctx)
+			require.NoError(err)
+			assert.Empty(conflicts)
 
 			fixture.mu.Lock()
 			puts := fixture.puts
@@ -1735,6 +1741,49 @@ func TestCardDAVAcceptedCanonicalizationsDoNotRepeatPutsAcrossSyncs(t *testing.T
 			assert.Equal(1, puts, "accepted canonicalization must not trigger repeat PUTs on subsequent full syncs")
 		})
 	}
+}
+
+func TestCardDAVSplitGeneratedNameSurvivesRefreshBeforeRename(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{
+		reportCurrent: true,
+		exactGet:      true,
+		rewritePut:    strings.NewReplacer("N:;Alice Example;;;", "N:Example;Alice;;;"),
+	}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, book := newPullService(t, server, false)
+	_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE carddav_address_books SET supported_vcard_versions = '["3.0"]' WHERE id = ?`), book.ID)
+	require.NoError(err)
+
+	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Alice Example"})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(ctx, person.ID))
+	require.Contains(string(fixture.body), "N:Example;Alice;;;")
+
+	// Simulate an unrelated server REV-only bump and full refresh.
+	fixture.mu.Lock()
+	fixture.body = []byte(strings.Replace(string(fixture.body), "END:VCARD", "REV:20260102T000000Z\r\nEND:VCARD", 1))
+	fixture.etag = `"rev-bump"`
+	fixture.mu.Unlock()
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(err)
+
+	// Renaming locally must replace the server-split N instead of publishing stale components.
+	person, err = st.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	_, err = st.UpdatePersonDisplayNameContext(ctx, person.ID, person.Revision, new("Carol Vance"))
+	require.NoError(err)
+	require.NoError(service.ReconcilePublications(ctx))
+
+	body := string(fixture.body)
+	assert.Contains(body, "FN:Carol Vance")
+	assert.Contains(body, "N:;Carol Vance;;;")
+	assert.NotContains(body, "N:Example;Alice;;;")
 }
 
 func TestCardDAVReformattedParticipantPhoneDeduplicatedBySavedPhone(t *testing.T) {

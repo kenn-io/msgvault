@@ -83,10 +83,13 @@ func RebindResourceOwnershipWithOptions(prepared, canonical ResourceEnvelope, re
 	}
 	// A derived N stays ours only while the card still has it next to the FN it
 	// came from. After any other edit to the name it belongs to the provider.
+	fn := cardFullName(canonical.PropertyTree)
+	preparedFN := cardFullName(prepared.PropertyTree)
 	if derived := slices.IndexFunc(prepared.PropertyTree, func(occurrence PropertyOccurrence) bool { return occurrence.GeneratedName }); derived >= 0 {
 		name := prepared.PropertyTree[derived]
-		fn := ownFullName(canonical.PropertyTree)
-		current := name.Property.RawValue == givenNameOnly(fn)
+		current := fn != "" && strings.EqualFold(preparedFN, fn) &&
+			(name.Property.RawValue == givenNameOnly(fn) ||
+				StructuredNameMatchesFullName(canonical.RenderMetadata.StoredVersion, name.Property, fn))
 		matched := false
 		for index, k := range canonicalKeys {
 			if current && k == preparedKeys[derived] {
@@ -97,20 +100,16 @@ func RebindResourceOwnershipWithOptions(prepared, canonical ResourceEnvelope, re
 			}
 		}
 		if !matched && matchCanonicalContacts && fn != "" {
-			matchIdx := -1
-			nCount := 0
-			for index, occurrence := range canonical.PropertyTree {
-				if !isStructuredName(occurrence.Property) {
-					continue
-				}
-				nCount++
-				if StructuredNameMatchesFullName(canonical.RenderMetadata.StoredVersion, occurrence.Property, fn) {
-					matchIdx = index
-				}
-			}
-			if nCount == 1 && matchIdx >= 0 {
+			if matchIdx := uniqueSynthesizedStructuredName(canonical, fn); matchIdx >= 0 {
 				canonical.PropertyTree[matchIdx].GeneratedName = true
 			}
+		}
+	} else if matchCanonicalContacts && !envelopeHasStructuredName(prepared) && fn != "" {
+		// On write confirmation (for example vCard 4.0 where no N was sent),
+		// claim a unique server-synthesized N matching FN so later local
+		// renames replace or remove it instead of leaving stale components.
+		if matchIdx := uniqueSynthesizedStructuredName(canonical, fn); matchIdx >= 0 {
+			canonical.PropertyTree[matchIdx].GeneratedName = true
 		}
 	}
 	canonical.NativeMappings = nil

@@ -485,12 +485,10 @@ func isPronunciation(property Property) bool {
 
 // ownFullName returns the first non-empty FN that the card carries itself,
 // rather than one the renderer derived.
-func ownFullName(tree []PropertyOccurrence) string {
+func cardFullName(tree []PropertyOccurrence) string {
 	properties := make([]Property, 0, len(tree))
 	for _, occurrence := range tree {
-		if !occurrence.GeneratedFullName {
-			properties = append(properties, occurrence.Property)
-		}
+		properties = append(properties, occurrence.Property)
 	}
 	return firstFullName(properties)
 }
