@@ -339,6 +339,31 @@ func TelephoneNumber(raw string) string {
 	return normalizeLegacyPhone(strings.TrimSpace(raw), func(value string) string { return value })
 }
 
+// CanonicalCosmeticPhone removes only purely visual formatting separators
+// (spaces, tabs, non-breaking spaces, hyphens, parentheses, and dots) while
+// preserving dialing pauses (',' and ';'), DTMF symbols ('*' and '#'), and
+// leading '+', without inventing a country code.
+func CanonicalCosmeticPhone(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for _, r := range trimmed {
+		switch r {
+		case ' ', '\t', '\u00a0', '-', '(', ')', '.':
+			continue
+		default:
+			if r >= 'A' && r <= 'Z' {
+				r += 'a' - 'A'
+			}
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func (c Card) structuredName() string {
 	for _, property := range c.PropertiesNamed("N") {
 		if name := structuredNameText(fallbackComponents(property)); name != "" {

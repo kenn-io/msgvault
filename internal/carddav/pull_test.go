@@ -636,6 +636,7 @@ func TestSyncKeepsGoingPastAnUnusableContact(t *testing.T) {
 		{"line break in a name parameter", "FN;SORT-AS=\"a^nb\":Alice New", true},
 		{"control character", "FN:Alice New\r\nNOTE:page\fbreak", true},
 		{"control character reference", "FN:Alice New\r\nNOTE:page&#12;break", true},
+		{"punctuation-only tel URI", "FN:Alice New\r\nTEL;VALUE=uri:tel:---", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

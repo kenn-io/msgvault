@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +40,17 @@ type PersonContactPointVCardProjection struct {
 	XUser       *string `json:"-"`
 }
 
+// HasMismatchedURI reports whether a stored URI conflicts with OriginalValue.
+// Such legacy rows must not retain stale CardDAV properties when their value
+// cannot otherwise be projected.
+func (p PersonContactPoint) HasMismatchedURI() bool {
+	uri := strings.TrimSpace(derefString(p.URI))
+	if uri == "" {
+		return false
+	}
+	return !contactPointURIMatchesValue(p.AddressKind, p.OriginalValue, uri)
+}
+
 // VCardValue returns the unescaped export value, or empty when the contact
 // cannot render. Projection and inference review must use the same rules.
 func (p PersonContactPoint) VCardValue() string {
@@ -47,14 +60,18 @@ func (p PersonContactPoint) VCardValue() string {
 	value := strings.TrimSpace(p.OriginalValue)
 	uri := strings.TrimSpace(derefString(p.URI))
 	if uri != "" && p.AddressKind != ContactAddressPhone {
-		value = uri
+		if contactPointURIMatchesValue(p.AddressKind, value, uri) {
+			value = uri
+		}
 	}
 	switch p.AddressKind {
 	case ContactAddressEmail, ContactAddressSocial, ContactAddressLanguage:
 		return value
 	case ContactAddressPhone:
-		// Imported tel: text can contain spaces and carry an extension.
-		if vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") && vcard.TelephoneNumber(uri) == value {
+		// Imported tel: text can contain spaces and carry an extension or
+		// dialing pause. Ignore a stale URI that no longer matches the
+		// contact point's phone number.
+		if contactPointPhoneURIMatches(value, uri) {
 			return uri
 		}
 		return strings.ReplaceAll(strings.ReplaceAll(value, `\,`, ","), `\;`, ";")
@@ -62,7 +79,7 @@ func (p PersonContactPoint) VCardValue() string {
 		return ""
 	case ContactAddressUsername, ContactAddressIMPP, ContactAddressURL,
 		ContactAddressCalendar, ContactAddressContactURI, ContactAddressOrgDirectory:
-		if !vcard.IsURIValue(value) {
+		if !isAbsoluteContactURI(value) {
 			return ""
 		}
 	}
@@ -80,8 +97,7 @@ func (p PersonContactPoint) VCardProjection() (PersonContactPointVCardProjection
 		projection.Property, projection.Value = "EMAIL", vcard.EscapeText(value)
 	case ContactAddressPhone:
 		projection.Property = "TEL"
-		if p.URI != nil && vcard.IsURIValue(strings.TrimSpace(*p.URI)) ||
-			len(value) >= 4 && strings.EqualFold(value[:4], "tel:") && vcard.IsURIValue(value) {
+		if len(value) >= 4 && strings.EqualFold(value[:4], "tel:") && vcard.IsURIValue(value) {
 			projection.ValueType = new("uri")
 		} else {
 			if vcard.IsURIValue(value) {
@@ -96,7 +112,7 @@ func (p PersonContactPoint) VCardProjection() (PersonContactPointVCardProjection
 	case ContactAddressSocial:
 		projection.Property = "SOCIALPROFILE"
 		projection.ServiceType = vcardProjectionParameterValue(p.ServiceSlug)
-		if !vcard.IsURIValue(value) {
+		if !isAbsoluteContactURI(value) {
 			projection.Value = vcard.EscapeText(value)
 			projection.ValueType = new("text")
 		}
@@ -147,9 +163,201 @@ type PersonContactPointInput struct {
 var (
 	ErrInvalidContactAddressKind     = errors.New("invalid contact address kind")
 	ErrContactPointValueMissing      = errors.New("contact point requires a non-empty value")
+	ErrContactPointURIMismatch       = errors.New("contact point uri does not match value")
 	ErrProviderIdentityNotExportable = errors.New(
 		"provider identity evidence cannot be exported as a contact point")
 )
+
+func contactPointPhoneURIMatches(originalValue, uri string) bool {
+	uri = strings.TrimSpace(uri)
+	val := strings.TrimSpace(originalValue)
+	if len(uri) < 4 || !strings.EqualFold(uri[:4], "tel:") || val == "" || strings.ContainsAny(uri, "\r\n\x00") {
+		return false
+	}
+	normVal := vcard.CanonicalCosmeticPhone(val)
+	if normVal == "" {
+		return false
+	}
+	if vcard.CanonicalCosmeticPhone(uri[4:]) == normVal {
+		return true
+	}
+	normSub := vcard.CanonicalCosmeticPhone(vcard.TelephoneNumber(uri))
+	return normSub != "" && normSub == normVal
+}
+
+func stripMailtoAddress(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= len("mailto:") && strings.EqualFold(trimmed[:len("mailto:")], "mailto:") {
+		return strings.TrimSpace(trimmed[len("mailto:"):])
+	}
+	return trimmed
+}
+
+func contactPointEmailURIMatches(originalValue, uri string) bool {
+	uri = strings.TrimSpace(uri)
+	val := strings.TrimSpace(originalValue)
+	if val == "" {
+		return false
+	}
+	if strings.EqualFold(val, uri) {
+		return true
+	}
+	uriAddr := stripMailtoAddress(uri)
+	valAddr := stripMailtoAddress(val)
+	return uriAddr != "" && valAddr != "" && strings.EqualFold(uriAddr, valAddr)
+}
+
+func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri string) bool {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return true
+	}
+	val := strings.TrimSpace(originalValue)
+	switch kind {
+	case ContactAddressPhone:
+		if len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") {
+			return contactPointPhoneURIMatches(val, uri)
+		}
+		normVal := vcard.CanonicalCosmeticPhone(val)
+		normURI := vcard.CanonicalCosmeticPhone(uri)
+		return normVal != "" && normVal == normURI
+	case ContactAddressEmail:
+		return contactPointEmailURIMatches(val, uri)
+	case ContactAddressSocial:
+		if !isAbsoluteContactURI(val) {
+			return true
+		}
+		return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
+	case ContactAddressUsername:
+		if isAbsoluteContactURI(val) {
+			return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
+		}
+		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" && !strings.HasPrefix(rest, "//") {
+			return opaqueURITargetMatches(scheme, val, rest)
+		}
+		return true
+	case ContactAddressIMPP:
+		if isAbsoluteContactURI(val) {
+			return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
+		}
+		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" {
+			if strings.HasPrefix(rest, "//") {
+				return plainWebLinkMatchesURI(val, uri)
+			}
+			return opaqueURITargetMatches(scheme, val, rest)
+		}
+		return strings.EqualFold(val, uri)
+	case ContactAddressURL, ContactAddressCalendar,
+		ContactAddressContactURI, ContactAddressOrgDirectory:
+		if isAbsoluteContactURI(val) {
+			return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
+		}
+		return plainWebLinkMatchesURI(val, uri)
+	default:
+		return true
+	}
+}
+
+// isBareHostPortLink reports whether raw looks like a scheme-less host:port
+// web address (for example "example.test:8443/profile" or "localhost:8080")
+// that url.Parse would otherwise misread as a URI scheme.
+func isBareHostPortLink(raw string) bool {
+	if raw == "" || strings.Contains(raw, "://") || !strings.Contains(raw, ":") {
+		return false
+	}
+	parsed, err := url.Parse("https://" + raw)
+	if err != nil || parsed.User != nil {
+		return false
+	}
+	host := parsed.Hostname()
+	port := parsed.Port()
+	if host == "" || port == "" {
+		return false
+	}
+	portNum, err := strconv.Atoi(port)
+	if err != nil || portNum < 1 || portNum > 65535 {
+		return false
+	}
+	return strings.Contains(host, ".") || strings.EqualFold(host, "localhost")
+}
+
+func isAbsoluteContactURI(raw string) bool {
+	return vcard.IsURIValue(raw) && !isBareHostPortLink(raw)
+}
+
+func normalizeHierarchicalURI(raw string) (scheme, hostAndRest string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	s, rest, hasScheme := strings.Cut(raw, ":")
+	if !hasScheme || s == "" || !strings.HasPrefix(rest, "//") {
+		return "", "", false
+	}
+	authorityAndRest := strings.TrimPrefix(rest, "//")
+	var authority, suffix string
+	if idx := strings.IndexAny(authorityAndRest, "/?#"); idx >= 0 {
+		authority = authorityAndRest[:idx]
+		suffix = authorityAndRest[idx:]
+	} else {
+		authority = authorityAndRest
+	}
+	if authority == "" {
+		return "", "", false
+	}
+	if userinfo, host, hasUser := strings.Cut(authority, "@"); hasUser {
+		authority = userinfo + "@" + strings.ToLower(host)
+	} else {
+		authority = strings.ToLower(authority)
+	}
+	if suffix == "/" {
+		suffix = ""
+	} else if strings.HasPrefix(suffix, "/?") || strings.HasPrefix(suffix, "/#") {
+		suffix = suffix[1:]
+	}
+	return strings.ToLower(s), authority + suffix, true
+}
+
+func plainWebLinkMatchesURI(originalValue, uri string) bool {
+	val := strings.TrimSpace(originalValue)
+	if val == "" {
+		return false
+	}
+	_, targetHostAndRest, ok := normalizeHierarchicalURI(uri)
+	if !ok {
+		return false
+	}
+	_, valHostAndRest, ok := normalizeHierarchicalURI("https://" + val)
+	return ok && valHostAndRest == targetHostAndRest
+}
+
+func opaqueURITargetMatches(scheme, originalValue, rest string) bool {
+	if addr, _, hasQuery := strings.Cut(rest, "?"); hasQuery {
+		rest = addr
+	}
+	if decoded, err := url.PathUnescape(rest); err == nil {
+		rest = decoded
+	}
+	rest = strings.TrimSpace(rest)
+	val := strings.TrimSpace(originalValue)
+	if rest == "" || val == "" {
+		return false
+	}
+	if strings.EqualFold(scheme, "xmpp") {
+		restBare, restRes, restHasRes := strings.Cut(rest, "/")
+		valBare, valRes, valHasRes := strings.Cut(val, "/")
+		return restHasRes == valHasRes && strings.EqualFold(restBare, valBare) && restRes == valRes
+	}
+	return rest == val
+}
+
+func canonicalURIForComparison(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if scheme, hostAndRest, ok := normalizeHierarchicalURI(raw); ok {
+		return scheme + "://" + hostAndRest
+	}
+	if scheme, rest, ok := strings.Cut(raw, ":"); ok {
+		return strings.ToLower(scheme) + ":" + rest
+	}
+	return raw
+}
 
 func (s *Store) AddPersonContactPointContext(
 	ctx context.Context, personID int64, input PersonContactPointInput,
@@ -238,6 +446,9 @@ func (s *Store) addPersonContactPointTx(
 	normalized, err := NormalizeServiceValue(service, input.AddressKind, input.OriginalValue)
 	if err != nil {
 		return nil, err
+	}
+	if input.URI != nil && !contactPointURIMatchesValue(input.AddressKind, input.OriginalValue, *input.URI) {
+		return nil, fmt.Errorf("%w (%s)", ErrContactPointURIMismatch, input.AddressKind)
 	}
 	normalization := fallbackContactNormalization(input.AddressKind)
 	version := 1

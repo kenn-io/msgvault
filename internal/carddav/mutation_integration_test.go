@@ -1433,12 +1433,13 @@ func TestPublishedParticipantContactCanBeEditedRemotely(t *testing.T) {
 
 func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		uri  *string
-		want string
+		name     string
+		original string
+		uri      *string
+		want     string
 	}{
-		{name: "matching address", want: "EMAIL;TYPE=work:Alex@example.test"},
-		{name: "different exported address", uri: new("mailto:other@example.test"), want: "EMAIL;TYPE=work:mailto:other@example.test"},
+		{name: "matching address", original: "Alex@example.test", want: "EMAIL;TYPE=work:Alex@example.test"},
+		{name: "different exported address", original: "other@example.test", uri: new("mailto:other@example.test"), want: "EMAIL;TYPE=work:mailto:other@example.test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1454,7 +1455,7 @@ func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 			require.NoError(t, service.PublishPerson(ctx, person.ID))
 			require.Contains(t, string(fixture.body), "EMAIL:alex@example.test")
 			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-				AddressKind: store.ContactAddressEmail, OriginalValue: "Alex@example.test", URI: tc.uri,
+				AddressKind: store.ContactAddressEmail, OriginalValue: tc.original, URI: tc.uri,
 				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
 			})
 			require.NoError(t, err)
@@ -1473,9 +1474,10 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 		phones      []string
 		input, want []string
 	}{
-		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}, []string{"TEL:020 7946 0018;ext=5"}, []string{`TEL:02079460018\;ext=5`}},
+		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345", `TEL:+12025550100\;123`}, []string{"TEL:020 7946 0018;ext=5"}, []string{`TEL:02079460018\;ext=5`}},
 		{"4.0", []string{
 			"TEL;VALUE=uri:tel:+16045550009", "TEL:+16045550008",
+			"TEL;VALUE=uri:tel:+12025550100;123",
 			`TEL;VALUE=text:1800555\,\,123`, `TEL:1800556\,\,123`,
 			"TEL;VALUE=text:office:1234", `TEL;VALUE=text:1800557\\\,123`,
 			`TEL;VALUE=text:tel:020 7946 0018\;ext=5`,
@@ -1506,4 +1508,66 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 			assert.ElementsMatch(t, append(tc.phones, tc.want...), got)
 		})
 	}
+}
+
+func TestPublishAddingEmailKeepsImportedPhoneDialingPause(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	body := importedContactCard("4.0", "FN:Ann Diaz\r\nTEL;VALUE=uri:tel:+12025550100;123")
+	fixture, service, st, personID := publishedImportFixture(t, body)
+
+	points, err := st.ListPersonContactPointsContext(ctx, personID, true)
+	require.NoError(t, err)
+	var phone *store.PersonContactPoint
+	for i := range points {
+		if points[i].AddressKind == store.ContactAddressPhone {
+			phone = &points[i]
+			break
+		}
+	}
+	require.NotNil(t, phone)
+	assert.Equal(t, "+12025550100", phone.OriginalValue)
+	assert.Equal(t, "+12025550100", phone.NormalizedValue)
+	require.NotNil(t, phone.URI)
+	assert.Equal(t, "tel:+12025550100;123", *phone.URI)
+
+	_, err = st.AddPersonContactPointContext(ctx, personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "ann.work@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	require.NoError(t, service.ReconcilePublications(ctx))
+
+	published := string(fixture.body)
+	assert.Contains(t, published, "TEL;VALUE=uri:tel:+12025550100;123")
+	assert.Contains(t, published, "EMAIL:ann.work@example.test")
+}
+
+func TestPublishAddingEmailKeepsHostPortURLScheme(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	body := importedContactCard("4.0", "FN:Ann Diaz\r\nURL:https://example.test:8443/profile")
+	fixture, service, st, personID := publishedImportFixture(t, body)
+
+	// Simulate an existing row whose original_value omitted the scheme while
+	// uri preserved the full URL (or a user-saved bare host:port with URI).
+	_, err := st.AddPersonContactPointContext(ctx, personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressURL, OriginalValue: "example.test:8443/docs",
+		URI:      new("https://example.test:8443/docs"),
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	_, err = st.AddPersonContactPointContext(ctx, personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "ann.work@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	require.NoError(t, service.ReconcilePublications(ctx))
+
+	published := string(fixture.body)
+	assert.Contains(t, published, "URL:https://example.test:8443/profile")
+	assert.Contains(t, published, "URL:https://example.test:8443/docs")
+	assert.NotContains(t, published, "URL:example.test:8443/profile")
+	assert.NotContains(t, published, "URL:example.test:8443/docs")
+	assert.Contains(t, published, "EMAIL:ann.work@example.test")
 }
