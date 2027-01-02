@@ -1771,20 +1771,22 @@ func downgradeArchiveToLegacy(t *testing.T, st *store.Store, sourceID int64, v02
 	t.Helper()
 	ctx := t.Context()
 
-	rows, err := st.DB().QueryContext(
-		ctx,
-		st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ?`),
-		sourceID,
-	)
-	require.NoError(t, err)
 	var keys []string
-	for rows.Next() {
-		var k string
-		require.NoError(t, rows.Scan(&k))
-		keys = append(keys, k)
-	}
-	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
+	func() {
+		rows, err := st.DB().QueryContext(
+			ctx,
+			st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ?`),
+			sourceID,
+		)
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var k string
+			require.NoError(t, rows.Scan(&k))
+			keys = append(keys, k)
+		}
+		require.NoError(t, rows.Err())
+	}()
 
 	stored, err := st.StoredMessagesContext(ctx, sourceID, "whatsapp_json", keys)
 	require.NoError(t, err)
