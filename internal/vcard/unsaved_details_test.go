@@ -171,13 +171,28 @@ func TestUnsavedCardDetails(t *testing.T) {
 		}
 
 		assert.Equal(t, []string{"email label", "phone label"}, UnsavedCardDetails(envelope))
-		assert.Equal(t, []string{"phone label"}, UnsavedCardDetailsWithSaved(envelope, map[int64][]string{
-			10: {"home"},
+		assert.Equal(t, []string{"phone label"}, UnsavedCardDetailsWithSaved(envelope, SavedCardDetails{
+			ContactPointTypes: map[int64][]string{10: {"home"}},
 		}))
-		assert.Empty(t, UnsavedCardDetailsWithSaved(envelope, map[int64][]string{
-			10: {"HOME"},
-			11: {"work"},
+		assert.Empty(t, UnsavedCardDetailsWithSaved(envelope, SavedCardDetails{
+			ContactPointTypes: map[int64][]string{
+				10: {"HOME"},
+				11: {"work"},
+			},
 		}))
 		assert.Equal(t, []string{"email label", "phone label"}, UnsavedRawCardDetails(raw))
+	})
+
+	t.Run("ignores legacy unmapped plain FN matching display name while warning on different or parameterized FN", func(t *testing.T) {
+		plain := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:ann-legacy\r\nFN:Ann Example\r\nEND:VCARD\r\n")
+		envelope, err := ParseResourceEnvelope(plain)
+		require.NoError(t, err)
+		assert.Empty(t, UnsavedCardDetailsWithSaved(envelope, SavedCardDetails{DisplayName: "Ann Example"}))
+		assert.Equal(t, []string{"name"}, UnsavedCardDetailsWithSaved(envelope, SavedCardDetails{DisplayName: "Other Name"}))
+
+		parameterized := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:ann-legacy-param\r\nFN;LANGUAGE=fr:Ann Example\r\nEND:VCARD\r\n")
+		paramEnvelope, err := ParseResourceEnvelope(parameterized)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"name"}, UnsavedCardDetailsWithSaved(paramEnvelope, SavedCardDetails{DisplayName: "Ann Example"}))
 	})
 }

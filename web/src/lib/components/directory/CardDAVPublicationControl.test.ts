@@ -583,4 +583,45 @@ describe('CardDAVPublicationControl', () => {
     expect(await screen.findByRole('switch', { name: 'Publish person to CardDAV' })).toBeDefined();
     expect(deletes).toEqual(['', '?discard_unsaved_details=true']);
   });
+
+  it('closes the unpublish dialog and reconciles state after a network error on confirmation', async () => {
+    for (const refreshSucceeds of [true, false]) {
+      let reads = 0;
+      const fetchFn = vi.fn<typeof fetch>(async (input) => {
+        const request = input instanceof Request ? input : new Request(input);
+        if (request.method === 'DELETE') {
+          throw new TypeError('synthetic connection reset');
+        }
+        reads += 1;
+        if (reads === 1) {
+          return Response.json(state('published', {
+            unsaved_card_details: ['note'],
+            unsaved_card_details_etag: '"etag-1"'
+          }));
+        }
+        if (refreshSucceeds) {
+          return Response.json(state('unpublished'));
+        }
+        throw new TypeError('synthetic refresh failure');
+      });
+      const { unmount } = render(CardDAVPublicationControl, {
+        client: createAPIClient(fetchFn), personID: 7
+      });
+
+      await fireEvent.click(await screen.findByRole('switch', { name: 'Remove person from CardDAV' }));
+      await screen.findByRole('dialog', { name: 'Unpublish contact' });
+      await fireEvent.click(screen.getByRole('button', { name: 'Remove card' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Unpublish contact' })).toBeNull());
+      if (refreshSucceeds) {
+        expect(await screen.findByRole('switch', { name: 'Publish person to CardDAV' })).toBeDefined();
+      } else {
+        await waitFor(() => {
+          expect(screen.getByRole('alert').textContent).toContain('Current CardDAV publication state is unknown.');
+        });
+        expect(screen.getByRole('button', { name: 'Retry CardDAV publication state' })).toBeDefined();
+      }
+      unmount();
+    }
+  });
 });

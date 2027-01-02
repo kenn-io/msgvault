@@ -30,17 +30,25 @@ var unsavedDetailPriority = map[string]int{
 	"custom field":    99,
 }
 
+// SavedCardDetails describes profile values already stored for a person so
+// contact-point labels already kept in the profile and legacy unmapped FN
+// values matching the person's display name are not reported as unsaved.
+type SavedCardDetails struct {
+	ContactPointTypes map[int64][]string
+	DisplayName       string
+}
+
 // UnsavedCardDetails returns the plain-language names of non-empty details on a
 // synced vCard envelope that are not mapped to msgvault person profile records
 // and would be lost if the card is deleted on unpublish.
 func UnsavedCardDetails(envelope ResourceEnvelope) []string {
-	return UnsavedCardDetailsWithSaved(envelope, nil)
+	return UnsavedCardDetailsWithSaved(envelope, SavedCardDetails{})
 }
 
-// UnsavedCardDetailsWithSaved is like UnsavedCardDetails, using saved contact
-// point TYPE tokens (keyed by person_contact_points row ID) so labels already
-// stored in the person profile are not reported as unsaved.
-func UnsavedCardDetailsWithSaved(envelope ResourceEnvelope, savedContactPointTypes map[int64][]string) []string {
+// UnsavedCardDetailsWithSaved is like UnsavedCardDetails, using saved profile
+// details so values already stored in the person profile are not reported as
+// unsaved.
+func UnsavedCardDetailsWithSaved(envelope ResourceEnvelope, saved SavedCardDetails) []string {
 	seen := make(map[string]struct{})
 	var details []string
 	add := func(label string) {
@@ -54,8 +62,12 @@ func UnsavedCardDetailsWithSaved(envelope ResourceEnvelope, savedContactPointTyp
 		details = append(details, label)
 	}
 
+	savedDisplayName := strings.TrimSpace(saved.DisplayName)
 	residue := ResidueWithMappings(envelope.PropertyTree, envelope.NativeMappings)
 	for _, occurrence := range residue {
+		if savedDisplayName != "" && isSavedPlainFullName(envelope.RenderMetadata.StoredVersion, occurrence.Property, savedDisplayName) {
+			continue
+		}
 		if label, ok := unsavedCardDetail(occurrence.Property); ok {
 			add(label)
 		}
@@ -76,12 +88,23 @@ func UnsavedCardDetailsWithSaved(envelope ResourceEnvelope, savedContactPointTyp
 		if !mapped {
 			continue
 		}
-		if hasUnsavedTypeLabel(occurrence.Property, savedContactPointTypes[rowID]) {
+		if hasUnsavedTypeLabel(occurrence.Property, saved.ContactPointTypes[rowID]) {
 			add(contactLabelName(name))
 		}
 	}
 
 	return sortUnsavedCardDetails(details)
+}
+
+func isSavedPlainFullName(version Version, property Property, savedDisplayName string) bool {
+	if !strings.EqualFold(strings.TrimSpace(property.Name), "FN") || property.Group != "" || len(property.Parameters) > 0 {
+		return false
+	}
+	value, err := FullNameValue(version, property)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(value) == savedDisplayName
 }
 
 // UnsavedRawCardDetails returns plain-language names of details on a raw vCard

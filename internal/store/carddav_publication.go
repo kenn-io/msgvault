@@ -1068,7 +1068,14 @@ func (s *Store) cardDAVUnsavedDetailsTx(
 	if err != nil {
 		return nil, "", err
 	}
-	details := vcard.UnsavedCardDetailsWithSaved(envelope.ResourceEnvelope, savedTypes)
+	var displayName sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT display_name FROM persons WHERE id = ?`, personID).Scan(&displayName); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, "", fmt.Errorf("load person display name for unsaved CardDAV details: %w", err)
+	}
+	details := vcard.UnsavedCardDetailsWithSaved(envelope.ResourceEnvelope, vcard.SavedCardDetails{
+		ContactPointTypes: savedTypes,
+		DisplayName:       displayName.String,
+	})
 	if len(details) == 0 {
 		return nil, "", nil
 	}

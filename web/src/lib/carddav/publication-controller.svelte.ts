@@ -275,6 +275,7 @@ export class CardDAVPublicationController {
     } catch {
       if (!this.currentMutation(context, mutation, personID, controller.signal)) return { kind: 'ignored' };
       this.review = undefined;
+      this.unpublishConfirm = undefined;
       return await this.reconcileMutation(personID, action, context, mutation);
     } finally {
       if (this.currentMutation(context, mutation, personID)) {
