@@ -412,9 +412,9 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 		expected.ConversationID = convID
 	}
 	if len(participantIDs) == 2 && name != "" {
-		owner := canonicalAddress(i.opts.OwnerPhone)
+		owner := i.canonicalAddress(i.opts.OwnerPhone)
 		for _, addr := range mms.Addresses {
-			address := canonicalAddress(addr.Address)
+			address := i.canonicalAddress(addr.Address)
 			if address == "" || addr.Address == "insert-address-token" || address == owner {
 				continue
 			}
@@ -510,7 +510,7 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call, ba
 	if unchanged {
 		return nil, isNew, i.recordNativeContactName(ctx, sourceID, expected.ConversationID, remoteID, name)
 	}
-	convID, err := i.ensureConversation(ctx, sourceID, "calls:"+canonicalAddress(remoteAddress), name)
+	convID, err := i.ensureConversation(ctx, sourceID, "calls:"+i.canonicalAddress(remoteAddress), name)
 	if err != nil {
 		return nil, false, err
 	}
@@ -714,11 +714,23 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 }
 
 func (i *Importer) participantID(ctx context.Context, address, displayName string) (int64, error) {
-	n := textimport.NormalizeAddress(address)
+	n := i.normalizeAddress(address)
 	if n.Kind == textimport.AddressPhone {
 		return i.store.EnsureParticipantByPhone(ctx, n.Value, displayName, ParticipantIdentifierType)
 	}
 	return i.store.EnsureParticipantByIdentifierContext(ctx, ParticipantIdentifierType, n.Value, displayName)
+}
+
+func (i *Importer) ownerCallingCode() string {
+	return textimport.CallingCodeFromE164(i.opts.OwnerPhone)
+}
+
+func (i *Importer) normalizeAddress(address string) textimport.AddressNormalization {
+	return textimport.NormalizeAddressWithCallingCode(address, i.ownerCallingCode())
+}
+
+func (i *Importer) canonicalAddress(address string) string {
+	return i.normalizeAddress(address).Value
 }
 
 func contactName(address, value string) string {
@@ -751,7 +763,7 @@ func (i *Importer) titleUnnamedConversations(ctx context.Context, sourceID int64
 	if err != nil {
 		return err
 	}
-	for id, title := range fallbackTitles(members, canonicalAddress(i.opts.OwnerPhone)) {
+	for id, title := range fallbackTitles(members, i.canonicalAddress(i.opts.OwnerPhone)) {
 		if err := i.store.SetConversationTitle(ctx, sourceID, id, title); err != nil {
 			return err
 		}
@@ -831,11 +843,6 @@ func stableID(parts ...string) string {
 		_, _ = h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-func canonicalAddress(address string) string {
-	n := textimport.NormalizeAddress(address)
-	return n.Value
 }
 
 func callParticipantAddress(call Call) string {
@@ -962,14 +969,14 @@ func (i *Importer) tooLarge(part MMSPart) bool {
 }
 
 func (i *Importer) attachmentLabel(mms MMS) string {
-	owner := canonicalAddress(i.opts.OwnerPhone)
+	owner := i.canonicalAddress(i.opts.OwnerPhone)
 	sent := MMSFromOwner(mms.MessageBox)
 	var numbers []string
 	for _, addr := range mms.Addresses {
 		if sent == (addr.Type == MMSAddressFrom) || addr.Address == "insert-address-token" {
 			continue
 		}
-		n := textimport.NormalizeAddress(addr.Address)
+		n := i.normalizeAddress(addr.Address)
 		if n.Value == "" || (sent && n.Value == owner) || slices.Contains(numbers, n.Value) {
 			continue
 		}

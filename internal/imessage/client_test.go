@@ -2046,3 +2046,54 @@ func TestImportLaterSharedMessageKeepsOtherChatFull(t *testing.T) {
 		})
 	}
 }
+
+func TestImportUsesHandleCountryForNationalPhoneNumbers(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `
+		DELETE FROM chat_message_join;
+		DELETE FROM chat_handle_join;
+		DELETE FROM message;
+		DELETE FROM chat;
+		DELETE FROM handle;
+		ALTER TABLE handle ADD COLUMN country TEXT;
+		INSERT INTO handle (ROWID, id, country) VALUES
+			(1, '+447700900123', 'gb'),
+			(2, '07700900123', 'gb'),
+			(3, '7700900123', 'gb');
+		INSERT INTO chat (ROWID, guid, chat_identifier) VALUES
+			(1, 'SMS;-;+447700900123', '+447700900123'),
+			(2, 'SMS;-;07700900123', '07700900123');
+		INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 1), (2, 2);
+		INSERT INTO message (ROWID, guid, text, handle_id, date, is_from_me, service) VALUES
+			(1, 'm-1', 'from E.164', 1, 700000000, 0, 'SMS'),
+			(2, 'm-2', 'from leading zero', 2, 700000001, 0, 'SMS'),
+			(3, 'm-3', 'from bare national', 3, 700000002, 0, 'SMS');
+		INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1), (2, 2), (2, 3);
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "uk-fixture")
+	require.NoError(t, err)
+
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 3, summary.MessagesAdded)
+
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT phone_number FROM participants WHERE COALESCE(phone_number, '') != ''`)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var phones []string
+	for rows.Next() {
+		var p string
+		require.NoError(t, rows.Scan(&p))
+		phones = append(phones, p)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []string{"+447700900123"}, phones)
+}

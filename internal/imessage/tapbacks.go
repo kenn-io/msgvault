@@ -20,14 +20,19 @@ import (
 )
 
 func (c *Client) prepareMessageColumns(ctx context.Context) error {
-	if c.messageColumns != nil {
+	if c.messageColumns != nil && c.handleColumns != nil {
 		return nil
 	}
 	columns, err := c.sourceColumns(ctx, "message")
 	if err != nil {
 		return err
 	}
+	handleColumns, err := c.sourceColumns(ctx, "handle")
+	if err != nil {
+		return err
+	}
 	c.messageColumns = columns
+	c.handleColumns = handleColumns
 	return nil
 }
 
@@ -74,8 +79,8 @@ func tapbackHash(value string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func tapbackActor(handle string) string {
-	phone, email, name := resolveHandle(handle)
+func tapbackActor(handle, country string) string {
+	phone, email, name := resolveHandleWithCountry(handle, country)
 	identity := "name:" + name
 	if phone != "" {
 		identity = "phone:" + phone
@@ -125,8 +130,8 @@ func (c *Client) flushTapbacks(
 		if msg.HandleID == nil {
 			return "", 0, nil
 		}
-		pid, err := c.resolveImportedParticipant(ctx, s, sourceID, *msg.HandleID, phones, emails, summary)
-		return tapbackActor(*msg.HandleID), pid, err
+		pid, err := c.resolveImportedParticipant(ctx, s, sourceID, *msg.HandleID, msg.HandleCountry, phones, emails, summary)
+		return tapbackActor(*msg.HandleID, msg.HandleCountry), pid, err
 	}
 	for targets := range slices.Chunk(slices.Collect(maps.Keys(groups)), sqliteBindChunkSize) {
 		rowIDs, keys, stored, err := c.storedTargets(ctx, s, sourceID, targets)
@@ -244,7 +249,7 @@ func tapbackAliases(ctx context.Context, s *store.Store, selected map[int64]bool
 		if handle == "" {
 			return
 		}
-		key := tapbackActor(handle)
+		key := tapbackActor(handle, "")
 		if previous, ok := aliases[key]; ok && previous != id {
 			id = 0
 		}
@@ -306,7 +311,7 @@ func (data *tapbackMetadata) apply(
 	owner := e.Owner
 	ownerID := actors[""]
 	if ownerID != 0 {
-		owner = tapbackActor(cmp.Or(ownerHandle, defaultOwnerEmail))
+		owner = tapbackActor(cmp.Or(ownerHandle, defaultOwnerEmail), "")
 	}
 	retained := e.Events[:previous]
 	var oldState *store.ReactionRef
