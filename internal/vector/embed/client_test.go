@@ -367,16 +367,34 @@ func TestClient_Embed_Success(t *testing.T) {
 	assert.InDelta(float32(0.6), vecs[1][2], 1e-6)
 }
 
-func TestClient_Embed_DimensionMismatch(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeEmbeddings(t, w, [][]float32{{0.1, 0.2}})
-	}))
-	defer srv.Close()
+func TestClient_Embed_InvalidProviderVector(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		bad  []float32
+	}{
+		{"dimension mismatch", []float32{0.1, 0.2}},
+		{"zero vector", []float32{0, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				req := decodeRequest(t, r)
+				vecs := make([][]float32, len(req.Input))
+				for i, input := range req.Input {
+					vecs[i] = []float32{1, 0, 0}
+					if input == "bad" {
+						vecs[i] = tc.bad
+					}
+				}
+				writeEmbeddings(t, w, vecs)
+			}))
+			defer srv.Close()
 
-	c := NewClient(Config{Endpoint: srv.URL, Model: "m", Dimension: 3})
-	_, err := c.Embed(t.Context(), []string{"a"})
-	require.Error(t, err, "expected dimension mismatch error")
-	assert.ErrorIs(t, err, vector.ErrInvalidProviderVector)
+			c := NewClient(Config{Endpoint: srv.URL, Model: "m", Dimension: 3})
+			_, err := c.Embed(t.Context(), []string{"bad"})
+			require.Error(t, err, "expected %s error", tc.name)
+			assert.ErrorIs(t, err, vector.ErrInvalidProviderVector)
+		})
+	}
 }
 
 func TestClient_Embed_Retries5xx(t *testing.T) {
