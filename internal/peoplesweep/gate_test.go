@@ -521,7 +521,7 @@ func TestWorkerRejectsExtractionApplyWhenSourceChanges(t *testing.T) {
 
 	_, err := h.worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
 	required.ErrorIs(err, ErrPersonSweepSourceChanged)
-	checks.Equal(int32(2), h.driver.calls.Load())
+	checks.Equal(int32(1), h.driver.calls.Load(), "stale extraction must stop before spending a brief call")
 	checks.Empty(h.rawSink.requests, "stale extraction must not be applied or advance cursors")
 	required.Len(h.rawStore.finalized, 1)
 	checks.Equal(FailureInvalidOutput, h.rawStore.finalized[0].Class)

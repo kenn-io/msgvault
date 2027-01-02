@@ -1064,6 +1064,10 @@ func (w *Worker) runPerson(
 			} else {
 				parsed, parseErr := ParseExtraction(response.Output, call.batch, profile)
 				if parseErr == nil {
+					if verifyErr := w.verifyPacketSources(ctx, lease.PersonID, primary.batch.Packet); verifyErr != nil {
+						return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
+							accounting.completedUsage, verifyErr, resolvedAt)
+					}
 					claims = append(claims, parsed...)
 					break
 				}
@@ -1190,9 +1194,15 @@ func (w *Worker) runPerson(
 	applyErr := w.withOperationGate(ctx, func() error {
 		// Verify under the operation gate that no sent source changed during
 		// the provider call before committing extraction or brief results.
-		for _, batch := range admitted {
-			if err := w.verifyPacketSources(ctx, lease.PersonID, batch.batch.Packet); err != nil {
-				return err
+		// When a brief ran after extraction, extraction batches were already
+		// verified when their calls finished and ApplyPersonSweep aligns every
+		// claim citation under the gate, so a change during the brief call
+		// drops only the brief rather than rolling back completed extraction.
+		if !plan.run {
+			for _, batch := range admitted {
+				if err := w.verifyPacketSources(ctx, lease.PersonID, batch.batch.Packet); err != nil {
+					return err
+				}
 			}
 		}
 		if applyRequest.Brief != nil {
