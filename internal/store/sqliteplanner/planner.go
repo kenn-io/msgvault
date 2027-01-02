@@ -75,7 +75,7 @@ func Reload(ctx context.Context, db *sql.DB) {
 	LogError("child exit", maintain(ctx, db, Timeout, false, true))
 }
 
-func refreshSampled(ctx context.Context, db *sql.DB, timeout time.Duration) (committed bool, result error) {
+func refreshSampled(ctx context.Context, db *sql.DB, timeout time.Duration) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -98,7 +98,6 @@ func refreshSampled(ctx context.Context, db *sql.DB, timeout time.Duration) (com
 	if err := RefreshSampledConnection(ctx, conn0); err != nil {
 		return false, fmt.Errorf("refresh SQLite planner statistics: %w", err)
 	}
-	committed = true
 
 	if err := reloadSQLiteConnection(ctx, conn0); err != nil {
 		return true, fmt.Errorf("reload SQLite planner statistics: %w", err)
