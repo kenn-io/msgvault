@@ -1530,3 +1530,36 @@ func TestImportLegacyAllSMSRootFile(t *testing.T) {
 	assert.Equal(t, 1, summary.MMSImported)
 	assertMessageCount(t, st, 2)
 }
+
+func TestImportMMSNationalOwnerPhoneMatchesOwnerCallingCode(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="2">
+  <sms address="+447700900456" date="1717214400000" type="1" body="hello" read="1" status="-1" contact_name="Peer" />
+  <mms date="1717214460000" msg_box="1" m_id="uk-mms-1" contact_name="Peer">
+    <parts><part seq="0" ct="text/plain" text="picture note" /></parts>
+    <addrs>
+      <addr address="+447700900456" type="137" />
+      <addr address="07700900123" type="151" />
+    </addrs>
+  </mms>
+</smses>`)
+
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+447700900123", IncludeSMS: true, IncludeMMS: true})
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.SMSImported)
+	assert.Equal(t, 1, summary.MMSImported)
+
+	var convCount int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversations`).Scan(&convCount))
+	assert.Equal(t, 1, convCount, "SMS and MMS with national owner phone must stay in one conversation")
+
+	var memberCount int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversation_participants`).Scan(&memberCount))
+	assert.Equal(t, 2, memberCount, "conversation must have only owner and peer, not a bogus +07700900123 member")
+
+	var bogusCount int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE phone_number LIKE '+0%'`).Scan(&bogusCount))
+	assert.Zero(t, bogusCount)
+}

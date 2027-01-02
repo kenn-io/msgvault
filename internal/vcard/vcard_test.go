@@ -29,12 +29,11 @@ func TestNormalizePhone(t *testing.T) {
 		{"2025551234", "+12025551234"},
 		{"(202) 555-1234", "+12025551234"},
 		{"202-555-1234", "+12025551234"},
-		// Non-US numbers without explicit country code are E.164-shaped but
-		// won't correspond to real handles — iMessage's importer applies the
-		// same defaulting, so within one archive the keys remain consistent.
 		{"447700900000", "+447700900000"},
-		{"07738006043", "+07738006043"},
-		{"011-585-73843", "+01158573843"},
+		// National numbers with a leading 0 lack a country code and cannot
+		// form a valid E.164 number.
+		{"07738006043", ""},
+		{"011-585-73843", ""},
 		// Empty / too-short / non-numeric — rejected.
 		{"", ""},
 		{"   ", ""},
@@ -92,7 +91,7 @@ END:VCARD
 	assert.Equal([]string{"+447984959428"}, contacts[0].Phones, "contact 0 phones")
 
 	assert.Equal("Claire Mohacek - Amazon Studios", contacts[2].FullName, "contact 2 name")
-	assert.Equal([]string{"+07738006043"}, contacts[2].Phones, "contact 2 phones")
+	assert.Empty(contacts[2].Phones, "contact 2 phones")
 
 	assert.Equal("Multi Phone Person", contacts[3].FullName, "contact 3 name")
 	assert.Len(contacts[3].Phones, 2, "contact 3 phone count")

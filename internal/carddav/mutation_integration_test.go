@@ -878,13 +878,13 @@ func TestPublishPersonUsesV4ForV4OnlyWriteTarget(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
-		AddressKind: store.ContactAddressPhone, OriginalValue: "020 7946 0018",
+		AddressKind: store.ContactAddressPhone, OriginalValue: "+44 20 7946 0018",
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(t, err)
 	require.NoError(t, service.PublishPerson(t.Context(), personID))
 	assert.Contains(t, string(fixture.body), "VERSION:4.0")
-	assert.Contains(t, string(fixture.body), "TEL:020 7946 0018\r\n")
+	assert.Contains(t, string(fixture.body), "TEL:+44 20 7946 0018\r\n")
 }
 
 func TestPublishPersonRejectsWildcardStoredETagBeforeNetwork(t *testing.T) {
@@ -1473,7 +1473,7 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 		phones      []string
 		input, want []string
 	}{
-		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}, []string{"TEL:020 7946 0018;ext=5"}, []string{`TEL:02079460018\;ext=5`}},
+		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:020 7946 0018;ext=5", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}, []string{"TEL:+44 20 7946 0018;ext=5"}, []string{`TEL:+442079460018\;ext=5`}},
 		{"4.0", []string{
 			"TEL;VALUE=uri:tel:+16045550009", "TEL:+16045550008",
 			`TEL;VALUE=text:1800555\,\,123`, `TEL:1800556\,\,123`,

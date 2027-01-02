@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textimport"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -47,6 +48,7 @@ type Client struct {
 	attachmentQuery   string
 	participantCounts map[int64]int
 	messageColumns    map[string]bool
+	handleColumns     map[string]bool
 	// archiveHasMessages is false for a first import, which has no earlier
 	// conversation to look for.
 	archiveHasMessages bool
@@ -215,6 +217,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	summary = &ImportSummary{LastROWID: c.afterROWID, LastGUID: c.afterGUID}
 	// Refresh optional columns in case chat.db's schema changed between imports.
 	c.messageColumns = nil
+	c.handleColumns = nil
 	if err := c.prepareMessageColumns(ctx); err != nil {
 		return summary, fmt.Errorf("read message schema: %w", err)
 	}
@@ -265,6 +268,11 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	var ownerPID int64
 	if c.ownerHandle != "" {
 		phone, email, _ := resolveHandle(c.ownerHandle)
+		if phone == "" && email == "" {
+			if _, err := textimport.NormalizePhone(c.ownerHandle); errors.Is(err, textimport.ErrMissingCountryCode) {
+				return nil, fmt.Errorf("resolve owner handle %q: %w", c.ownerHandle, err)
+			}
+		}
 		pid, err := c.resolveParticipant(
 			ctx,
 			s, phone, email,
@@ -387,7 +395,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				// Keep only the event fields while later pages import its target.
 				tapbacks[target] = append(tapbacks[target], messageRow{
 					ROWID: msg.ROWID, GUID: msg.GUID, Date: msg.Date, IsFromMe: msg.IsFromMe, ChatROWID: msg.ChatROWID, ChatGUID: msg.ChatGUID,
-					HandleID: msg.HandleID, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji,
+					HandleID: msg.HandleID, HandleCountry: msg.HandleCountry, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji,
 				})
 				continue
 			}
@@ -495,12 +503,13 @@ func (c *Client) fetchPage(
 		optionalColumn(c.messageColumns, "m", "date_retracted", "0"),
 		optionalColumn(c.messageColumns, "m", "message_summary_info", "x''"),
 	}, ", ")
+	handleCountry := optionalColumn(c.handleColumns, "h", "country", "''")
 	sqlQuery := `
 		SELECT
 			m.ROWID, m.guid, m.text, m.attributedBody,
 			m.date, m.is_from_me, m.service,
 			m.cache_has_attachments,
-			h.id,
+			h.id, ` + handleCountry + `,
 			c.ROWID, c.guid, c.display_name, c.chat_identifier,
 			` + assocType + `, ` + assocGUID + `, ` + assocEmoji + `,
 			` + optionalColumns + `
@@ -538,7 +547,7 @@ func (c *Client) fetchPage(
 			&msg.ROWID, &msg.GUID, &msg.Text, &msg.AttributedBody,
 			&msg.Date, &msg.IsFromMe, &msg.Service,
 			&msg.HasAttachments,
-			&msg.HandleID,
+			&msg.HandleID, &msg.HandleCountry,
 			&msg.ChatROWID, &msg.ChatGUID, &msg.ChatDisplayName,
 			&msg.ChatIdentifier,
 			&msg.AssocType, &msg.AssocGUID, &msg.AssocEmoji,
@@ -661,7 +670,7 @@ func (c *Client) importMessage(
 		}
 	} else if msg.HandleID != nil {
 		pid, err := c.resolveImportedParticipant(
-			ctx, s, sourceID, *msg.HandleID, phoneCache, emailCache, summary,
+			ctx, s, sourceID, *msg.HandleID, msg.HandleCountry, phoneCache, emailCache, summary,
 		)
 		if err != nil {
 			return fmt.Errorf("resolve message sender: %w", err)
@@ -898,7 +907,7 @@ func (c *Client) getChatParticipantIDs(
 		// No chat info; fall back to handle if available
 		if msg.HandleID != nil {
 			pid, err := c.resolveImportedParticipant(
-				ctx, s, sourceID, *msg.HandleID,
+				ctx, s, sourceID, *msg.HandleID, msg.HandleCountry,
 				phoneCache, emailCache, summary,
 			)
 			if err != nil {
@@ -912,7 +921,7 @@ func (c *Client) getChatParticipantIDs(
 	}
 
 	rows, err := c.db.QueryContext(ctx, `
-		SELECT h.id
+		SELECT h.id, `+optionalColumn(c.handleColumns, "h", "country", "''")+`
 		FROM chat_handle_join chj
 		JOIN handle h ON h.ROWID = chj.handle_id
 		WHERE chj.chat_id = ?
@@ -925,12 +934,12 @@ func (c *Client) getChatParticipantIDs(
 	var pids []int64
 	var emails []string
 	for rows.Next() {
-		var handleID string
-		if err := rows.Scan(&handleID); err != nil {
+		var handleID, country string
+		if err := rows.Scan(&handleID, &country); err != nil {
 			return nil, nil, fmt.Errorf("scan chat participant handle: %w", err)
 		}
 		pid, err := c.resolveImportedParticipant(
-			ctx, s, sourceID, handleID, phoneCache, emailCache, summary,
+			ctx, s, sourceID, handleID, country, phoneCache, emailCache, summary,
 		)
 		if err != nil {
 			return nil, nil, err
@@ -1158,11 +1167,16 @@ func (c *Client) ensureConversation(
 	} else if convType == "direct_chat" {
 		// An outgoing first message may have no sender handle.
 		handle := msg.HandleID
+		country := msg.HandleCountry
 		if handle == nil || *handle == "" {
 			handle = msg.ChatIdentifier
+			country = ""
+			if handle != nil && *handle != "" && msg.ChatROWID != nil {
+				country = c.chatHandleCountry(ctx, *msg.ChatROWID, *handle)
+			}
 		}
 		if handle != nil {
-			phone, email, name := resolveHandle(*handle)
+			phone, email, name := resolveHandleWithCountry(*handle, country)
 			if name != "" {
 				title = name
 			} else if phone != "" {
@@ -1281,6 +1295,27 @@ func (c *Client) buildGroupTitle(
 	return strings.Join(names, ", ")
 }
 
+// chatHandleCountry returns the country recorded on the chat handle matching
+// handleID, or "" when unavailable.
+func (c *Client) chatHandleCountry(ctx context.Context, chatROWID int64, handleID string) string {
+	if !c.handleColumns["country"] {
+		return ""
+	}
+	var country string
+	err := c.db.QueryRowContext(ctx, `
+		SELECT COALESCE(h.country, '')
+		FROM chat_handle_join chj
+		JOIN handle h ON h.ROWID = chj.handle_id
+		WHERE chj.chat_id = ? AND h.id = ?
+		ORDER BY h.ROWID
+		LIMIT 1
+	`, chatROWID, handleID).Scan(&country)
+	if err != nil {
+		return ""
+	}
+	return country
+}
+
 // linkChatParticipants resolves all handles in a chat and links them
 // as conversation participants.
 func (c *Client) linkChatParticipants(
@@ -1293,7 +1328,7 @@ func (c *Client) linkChatParticipants(
 	summary *ImportSummary,
 ) error {
 	rows, err := c.db.QueryContext(ctx, `
-		SELECT h.id
+		SELECT h.id, `+optionalColumn(c.handleColumns, "h", "country", "''")+`
 		FROM chat_handle_join chj
 		JOIN handle h ON h.ROWID = chj.handle_id
 		WHERE chj.chat_id = ?
@@ -1304,12 +1339,12 @@ func (c *Client) linkChatParticipants(
 	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
-		var handleID string
-		if err := rows.Scan(&handleID); err != nil {
+		var handleID, country string
+		if err := rows.Scan(&handleID, &country); err != nil {
 			return fmt.Errorf("scan chat participant handle: %w", err)
 		}
 		pid, err := c.resolveImportedParticipant(
-			ctx, s, sourceID, handleID, phoneCache, emailCache, summary,
+			ctx, s, sourceID, handleID, country, phoneCache, emailCache, summary,
 		)
 		if err != nil {
 			return fmt.Errorf("resolve chat participant: %w", err)
@@ -1408,11 +1443,12 @@ func (c *Client) resolveImportedParticipant(
 	s *store.Store,
 	sourceID int64,
 	handleID string,
+	country string,
 	phoneCache map[string]int64,
 	emailCache map[string]int64,
 	summary *ImportSummary,
 ) (int64, error) {
-	phone, email, name := resolveHandle(handleID)
+	phone, email, name := resolveHandleWithCountry(handleID, country)
 	if phone == "" && email == "" {
 		name = strings.TrimSpace(name)
 		if name == "" {

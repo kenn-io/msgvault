@@ -61,10 +61,14 @@ func timeToAppleTimestamp(t time.Time, useNano bool) int64 {
 // system identifiers). chat.db carries no contact names — UI layers
 // fall back to phone/email when display_name is empty.
 func resolveHandle(handleID string) (phone, email, displayName string) {
+	return resolveHandleWithCountry(handleID, "")
+}
+
+func resolveHandleWithCountry(handleID, country string) (phone, email, displayName string) {
 	if handleID == "" {
 		return "", "", ""
 	}
-	normalized, err := textimport.NormalizePhone(handleID)
+	normalized, err := textimport.NormalizePhoneForCountry(handleID, country)
 	if err == nil {
 		return normalized, "", ""
 	}

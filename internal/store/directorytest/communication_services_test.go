@@ -253,6 +253,7 @@ func TestNormalizeServiceValuePerStrategy(t *testing.T) {
 	}{
 		{"whatsapp", store.ContactAddressPhone, "+1 (202) 555-0123", "+12025550123", false},
 		{"signal", store.ContactAddressPhone, "202-555-0123", "+12025550123", false},
+		{"whatsapp", store.ContactAddressPhone, "020 7946 0958", "", true},
 		{"whatsapp", store.ContactAddressPhone, "alice@example.com", "", true},
 		{"x", store.ContactAddressUsername, "@Alice", "alice", false},
 		{"bluesky", store.ContactAddressUsername, "@Alice.bsky.social", "alice.bsky.social", false},

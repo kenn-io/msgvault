@@ -30,6 +30,7 @@ type messageRow struct {
 	Service         *string // "iMessage", "RCS", "SMS", or NULL for system messages
 	HasAttachments  int
 	HandleID        *string // handle.id (phone or email), NULL for is_from_me
+	HandleCountry   string  // handle.country (ISO alpha-2, e.g. "gb"), empty when absent
 	ChatROWID       *int64  // chat.ROWID for participant lookup
 	ChatGUID        *string // chat.guid, used as conversation/thread ID
 	ChatDisplayName *string // chat.display_name (set for group chats)
