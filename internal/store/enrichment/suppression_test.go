@@ -276,3 +276,55 @@ func TestPersonEnrichmentGlobalOptOutArchiveUpgrade(t *testing.T) {
 	requirements.NoError(f.Store.InitSchemaUnlessCurrentContext(ctx))
 	requirements.NoError(f.Store.ValidateSchemaContext(ctx))
 }
+
+func TestPersonEnrichmentGlobalSuppressionRefusedBeforeSchema93(t *testing.T) {
+	requirements := require.New(t)
+	checks := assert.New(t)
+	ctx := t.Context()
+	f := storetest.New(t)
+	repo := enrichment.New(f.Store)
+
+	participantID, err := f.Store.EnsureParticipantContext(
+		ctx, "preupgrade@example.com", "Pre Upgrade", "example.com")
+	requirements.NoError(err)
+	person, created, err := f.Store.CreatePersonFromParticipantContext(ctx, participantID)
+	requirements.NoError(err)
+	checks.True(created)
+	_, err = f.Store.DB().ExecContext(ctx,
+		f.Store.Rebind(`UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'`),
+		strconv.Itoa(store.SchemaVersion-1))
+	requirements.NoError(err)
+
+	global := enrichmentSuppressionInput()
+	global.ProviderNamespace = personenrichment.GlobalSuppressionNamespace
+	global.Reason = ledger.SuppressionDeletion
+	global.Digest = bytes.Repeat([]byte{0x44}, sha256.Size)
+
+	err = f.Store.DeletePersonWithEnrichmentSuppressionsContext(ctx, store.DeletePersonEnrichmentInput{
+		PersonID: person.ID, ExpectedRevision: person.Revision,
+		Actor: "api", Reason: ledger.SuppressionDeletion,
+		ConfiguredKeyID: global.KeyID, CurrentIdentifiers: []ledger.SuppressionInput{global},
+	})
+	requirements.ErrorContains(err, "schema version 93")
+
+	// The failed deletion must roll back completely without deleting the person
+	// or writing a global suppression row that an older build would ignore.
+	stillThere, err := f.Store.GetPersonContext(ctx, person.ID)
+	requirements.NoError(err)
+	checks.Equal(person.ID, stillThere.ID)
+	found, err := repo.HasPersonEnrichmentSuppressionContext(ctx, suppressionLookup(global))
+	requirements.NoError(err)
+	checks.False(found)
+
+	// Once schema 93 is committed, the same deletion succeeds and persists the
+	// global suppression row.
+	requirements.NoError(f.Store.InitSchemaUnlessCurrentContext(ctx))
+	requirements.NoError(f.Store.DeletePersonWithEnrichmentSuppressionsContext(ctx, store.DeletePersonEnrichmentInput{
+		PersonID: person.ID, ExpectedRevision: person.Revision,
+		Actor: "api", Reason: ledger.SuppressionDeletion,
+		ConfiguredKeyID: global.KeyID, CurrentIdentifiers: []ledger.SuppressionInput{global},
+	}))
+	found, err = repo.HasPersonEnrichmentSuppressionContext(ctx, suppressionLookup(global))
+	requirements.NoError(err)
+	checks.True(found)
+}

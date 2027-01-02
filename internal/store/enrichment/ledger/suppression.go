@@ -3,15 +3,19 @@ package ledger
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 )
+
+const minGlobalSuppressionSchemaVersion = 93
 
 type SuppressionReason string
 
@@ -209,6 +213,14 @@ func InsertSuppressions(
 	tx dbcore.BoundTx,
 	inputs []SuppressionInput,
 ) error {
+	for i := range inputs {
+		if inputs[i].ProviderNamespace == personenrichment.GlobalSuppressionNamespace {
+			if err := requireGlobalSuppressionSchemaVersion(ctx, tx); err != nil {
+				return err
+			}
+			break
+		}
+	}
 	sort.Slice(inputs, func(i, j int) bool {
 		return personEnrichmentSuppressionLockKey(
 			inputs[i].ProviderNamespace, inputs[i].IdentifierClass,
@@ -243,6 +255,30 @@ func InsertSuppressions(
 		); err != nil {
 			return fmt.Errorf("insert person enrichment suppression %d: %w", i, err)
 		}
+	}
+	return nil
+}
+
+func requireGlobalSuppressionSchemaVersion(
+	ctx context.Context, tx dbcore.BoundTx,
+) error {
+	var raw string
+	err := tx.QueryRowContext(ctx,
+		`SELECT value FROM archive_metadata WHERE key = 'schema_version'`,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf(
+			"global person enrichment suppressions require archive schema version %d; finish the archive upgrade first",
+			minGlobalSuppressionSchemaVersion)
+	}
+	if err != nil {
+		return fmt.Errorf("check archive schema version before global person enrichment suppression: %w", err)
+	}
+	version, err := strconv.Atoi(raw)
+	if err != nil || version < minGlobalSuppressionSchemaVersion {
+		return fmt.Errorf(
+			"global person enrichment suppressions require archive schema version %d (found %q); finish the archive upgrade first",
+			minGlobalSuppressionSchemaVersion, raw)
 	}
 	return nil
 }
