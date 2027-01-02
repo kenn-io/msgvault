@@ -891,3 +891,209 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 		})
 	}
 }
+
+func TestIngestRefreshesSQLitePlannerStatisticsDuringLargeImport(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	s.db.SetMaxOpenConns(2)
+	s.db.SetMaxIdleConns(2)
+	s.ingestPlannerMinGrowth = 20
+
+	var refreshes int
+	s.ingestPlannerHook = func() { refreshes++ }
+
+	src, err := s.GetOrCreateSourceContext(t.Context(), "mbox", "import@example.com")
+	require.NoError(err)
+	convID, err := s.EnsureConversation(t.Context(), src.ID, "thread-1", "Thread")
+	require.NoError(err)
+
+	makePersistData := func(seq int) *MessagePersistData {
+		sentAt := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(seq) * 24 * time.Hour)
+		return &MessagePersistData{
+			Message: &Message{
+				SourceID:        src.ID,
+				ConversationID:  convID,
+				SourceMessageID: fmt.Sprintf("msg-%d", seq),
+				MessageType:     "email",
+				Subject:         sql.NullString{String: fmt.Sprintf("Subject %d", seq), Valid: true},
+				Snippet:         sql.NullString{String: "body snippet", Valid: true},
+				SentAt:          sql.NullTime{Time: sentAt, Valid: true},
+			},
+			BodyText: sql.NullString{String: fmt.Sprintf("Message body %d", seq), Valid: true},
+		}
+	}
+
+	// Simulate an initial 1-message test import whose sync completion writes
+	// 1-row sqlite_stat1 statistics.
+	syncID, err := s.StartSyncContext(t.Context(), src.ID, "full")
+	require.NoError(err)
+	_, err = s.PersistMessageContext(t.Context(), makePersistData(0))
+	require.NoError(err)
+	require.NoError(s.CompleteSyncAndUpdateSourceCursorContext(t.Context(), syncID, src.ID, "cursor-1"))
+	assert.Zero(refreshes, "a 1-message import must not trigger mid-import refresh")
+
+	statRows, present, err := s.sqliteMessagesStatRows(t.Context())
+	require.NoError(err)
+	require.True(present)
+	assert.Equal(int64(1), statRows)
+
+	const rangeQuery = `EXPLAIN QUERY PLAN
+		SELECT id FROM messages
+		WHERE source_id = ? AND sent_at >= ? AND sent_at < ?`
+	queryArgs := []any{src.ID, "2020-01-10 00:00:00", "2020-01-12 00:00:00"}
+	planFor := func(conn *sql.Conn) string {
+		rows, queryErr := conn.QueryContext(t.Context(), rangeQuery, queryArgs...)
+		require.NoError(queryErr)
+		defer func() { require.NoError(rows.Close()) }()
+		var details strings.Builder
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			require.NoError(rows.Scan(&id, &parent, &unused, &detail))
+			details.WriteString(detail)
+			details.WriteByte('\n')
+		}
+		require.NoError(rows.Err())
+		return details.String()
+	}
+
+	// Prime both pooled connections with the stale 1-row statistics, which
+	// causes SQLite to plan a full table scan instead of using idx_messages_sent_at.
+	first, err := s.db.Conn(t.Context())
+	require.NoError(err)
+	second, err := s.db.Conn(t.Context())
+	require.NoError(err)
+	for _, conn := range []*sql.Conn{first, second} {
+		assert.Contains(planFor(conn), "SCAN messages")
+	}
+	require.NoError(first.Close())
+	require.NoError(second.Close())
+
+	// Persist 25 new messages in a batch (simulating a large import still in
+	// progress, without completing the sync).
+	batch := make([]*MessagePersistData, 25)
+	for i := range batch {
+		batch[i] = makePersistData(i + 1)
+	}
+	_, err = s.PersistMessagesContext(t.Context(), batch)
+	require.NoError(err)
+	assert.Equal(1, refreshes, "growing past the initial threshold must trigger a sampled refresh")
+
+	statRows, present, err = s.sqliteMessagesStatRows(t.Context())
+	require.NoError(err)
+	require.True(present)
+	assert.Equal(int64(26), statRows, "mid-import refresh must update sqlite_stat1")
+
+	// FTS5 _data shadow tables must remain without planner statistics.
+	var ftsDataStats int
+	require.NoError(s.db.QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM sqlite_stat1
+		WHERE stat IS NOT NULL AND tbl LIKE '%_fts_data'
+	`).Scan(&ftsDataStats))
+	assert.Zero(ftsDataStats, "mid-import refresh must keep planner statistics off FTS5 _data tables")
+
+	// Every pooled connection must immediately pick up the refreshed plan.
+	first, err = s.db.Conn(t.Context())
+	require.NoError(err)
+	second, err = s.db.Conn(t.Context())
+	require.NoError(err)
+	for _, conn := range []*sql.Conn{first, second} {
+		assert.Contains(planFor(conn), "idx_messages_sent_at",
+			"serving connections must reload refreshed statistics during an ongoing import")
+	}
+	require.NoError(first.Close())
+	require.NoError(second.Close())
+
+	// Re-importing existing messages (updates, not inserts) must not advance the counter.
+	_, err = s.PersistMessagesContext(t.Context(), batch)
+	require.NoError(err)
+	assert.Equal(1, refreshes, "updating existing messages must not trigger another refresh")
+
+	// Geometric throttling: with 26 analyzed rows, the next refresh waits for
+	// 26*3 = 78 new messages rather than refreshing every 20 messages.
+	nextBatch := make([]*MessagePersistData, 40)
+	for i := range nextBatch {
+		nextBatch[i] = makePersistData(100 + i)
+	}
+	_, err = s.PersistMessagesContext(t.Context(), nextBatch)
+	require.NoError(err)
+	assert.Equal(1, refreshes, "growth below the geometric multiplier must not refresh yet")
+
+	finalBatch := make([]*MessagePersistData, 40)
+	for i := range finalBatch {
+		finalBatch[i] = makePersistData(200 + i)
+	}
+	_, err = s.PersistMessagesContext(t.Context(), finalBatch)
+	require.NoError(err)
+	assert.Equal(2, refreshes, "crossing the geometric threshold must trigger the next refresh")
+
+	statRows, present, err = s.sqliteMessagesStatRows(t.Context())
+	require.NoError(err)
+	require.True(present)
+	assert.Equal(int64(106), statRows)
+}
+
+func TestIngestPlannerRefreshRetriesReloadWhenConnectionBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+		s.db.SetMaxOpenConns(2)
+		s.db.SetMaxIdleConns(2)
+		s.ingestPlannerMinGrowth = 10
+
+		src, err := s.GetOrCreateSourceContext(t.Context(), "mbox", "busy@example.com")
+		require.NoError(err)
+		convID, err := s.EnsureConversation(t.Context(), src.ID, "thread-1", "Thread")
+		require.NoError(err)
+
+		makePersistData := func(seq int) *MessagePersistData {
+			return &MessagePersistData{
+				Message: &Message{
+					SourceID:        src.ID,
+					ConversationID:  convID,
+					SourceMessageID: fmt.Sprintf("busy-%d", seq),
+					MessageType:     "email",
+					Subject:         sql.NullString{String: fmt.Sprintf("Subject %d", seq), Valid: true},
+					SentAt:          sql.NullTime{Time: time.Date(2020, 1, 1, seq, 0, 0, 0, time.UTC), Valid: true},
+				},
+			}
+		}
+
+		syncID, err := s.StartSyncContext(t.Context(), src.ID, "full")
+		require.NoError(err)
+		_, err = s.PersistMessageContext(t.Context(), makePersistData(0))
+		require.NoError(err)
+		require.NoError(s.CompleteSyncAndUpdateSourceCursorContext(t.Context(), syncID, src.ID, "cursor-1"))
+
+		// Hold one pooled connection busy (simulating a long-running search)
+		// while the importer persists a batch on the other connection.
+		busy, err := s.db.Conn(t.Context())
+		require.NoError(err)
+		t.Cleanup(func() { _ = busy.Close() })
+
+		batch1 := make([]*MessagePersistData, 10)
+		for i := range batch1 {
+			batch1[i] = makePersistData(i + 1)
+		}
+		_, err = s.PersistMessagesContext(t.Context(), batch1)
+		require.NoError(err, "busy serving connection must not fail message persistence")
+
+		// Even though reloading the busy connection timed out, sqlite_stat1 was
+		// still refreshed on disk and a reload is marked pending.
+		statRows, present, err := s.sqliteMessagesStatRows(t.Context())
+		require.NoError(err)
+		require.True(present)
+		assert.Equal(int64(11), statRows)
+		assert.True(s.ingestStatsReloadPending.Load())
+
+		// Release the busy connection; the next threshold check reloads it.
+		require.NoError(busy.Close())
+		batch2 := make([]*MessagePersistData, 10)
+		for i := range batch2 {
+			batch2[i] = makePersistData(100 + i)
+		}
+		_, err = s.PersistMessagesContext(t.Context(), batch2)
+		require.NoError(err)
+		assert.False(s.ingestStatsReloadPending.Load(), "pending reload must complete once connections are idle")
+	})
+}

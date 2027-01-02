@@ -47,9 +47,75 @@ func (p *Pool) Optimize(ctx context.Context, db *sql.DB, timeout time.Duration, 
 	return maintain(ctx, db, timeout, full, false)
 }
 
+// RefreshSampled runs a bounded sampled ANALYZE across regular archive tables
+// and reloads persistent statistics on every open pooled connection.
+// It returns committed=true if updated statistics were written to sqlite_stat1,
+// even if reloading a busy connection timed out afterward.
+func (p *Pool) RefreshSampled(ctx context.Context, db *sql.DB, timeout time.Duration) (bool, error) {
+	// Maintenance is best-effort. Skip duplicates while another call is active.
+	if !p.mu.TryLock() {
+		return false, nil
+	}
+	defer p.mu.Unlock()
+	return refreshSampled(ctx, db, timeout)
+}
+
+// Reload reloads persistent statistics on every open pooled connection.
+// It returns skipped=true if another planner operation already holds the pool lock.
+func (p *Pool) Reload(ctx context.Context, db *sql.DB, timeout time.Duration) (bool, error) {
+	if !p.mu.TryLock() {
+		return true, nil
+	}
+	defer p.mu.Unlock()
+	return false, maintain(ctx, db, timeout, false, true)
+}
+
 // Reload picks up statistics committed by another process on every open connection.
 func Reload(ctx context.Context, db *sql.DB) {
 	LogError("child exit", maintain(ctx, db, Timeout, false, true))
+}
+
+func refreshSampled(ctx context.Context, db *sql.DB, timeout time.Duration) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var connections []*sql.Conn
+	defer func() {
+		for _, conn := range connections {
+			_ = conn.Close()
+		}
+	}()
+
+	conn0, err := db.Conn(ctx)
+	if err != nil {
+		return false, fmt.Errorf("reserve SQLite connection for sampled planner statistics: %w", err)
+	}
+	connections = append(connections, conn0)
+
+	if _, err := conn0.ExecContext(ctx, SampleLimitPragma()); err != nil {
+		return false, fmt.Errorf("limit SQLite planner statistics analysis: %w", err)
+	}
+	if err := RefreshSampledConnection(ctx, conn0); err != nil {
+		return false, fmt.Errorf("refresh SQLite planner statistics: %w", err)
+	}
+
+	if err := reloadSQLiteConnection(ctx, conn0); err != nil {
+		return true, fmt.Errorf("reload SQLite planner statistics: %w", err)
+	}
+
+	// Reload every other open pooled connection so serving queries pick up
+	// the new statistics without waiting for an ongoing import to finish.
+	for len(connections) < max(1, db.Stats().OpenConnections) {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return true, fmt.Errorf("reserve SQLite connection pool to reload planner statistics: %w", err)
+		}
+		connections = append(connections, conn)
+		if err := reloadSQLiteConnection(ctx, conn); err != nil {
+			return true, fmt.Errorf("reload SQLite planner statistics: %w", err)
+		}
+	}
+	return true, nil
 }
 
 func maintain(ctx context.Context, db *sql.DB, timeout time.Duration, full, reloadOnly bool) (result error) {
@@ -149,6 +215,52 @@ func OptimizeConnection(ctx context.Context, conn *sql.Conn) error {
 			SELECT printf('ANALYZE "main"."%w_data"', name) FROM sqlite_master
 			WHERE `+sqliteFTS5TablePredicate+`
 		)`).Scan(&statements)
+	if err == nil && statements != "" {
+		_, err = conn.ExecContext(ctx, statements)
+	}
+	if err != nil {
+		return err
+	}
+	if err := dropFTSDataStatistics(ctx, conn); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
+}
+
+// RefreshSampledConnection runs a bounded sampled ANALYZE across all regular
+// archive tables in one transaction, excluding FTS5 virtual tables and their
+// shadow tables. Unlike OptimizeConnection, which relies on PRAGMA optimize's
+// per-connection change heuristics, this refreshes stale sqlite_stat1 entries
+// even when another pooled connection performed the inserts.
+func RefreshSampledConnection(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Release the transaction even if maintenance was canceled.
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+	}()
+
+	var statements string
+	err = conn.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(printf('ANALYZE "main"."%w"', name), ';'), '')
+		FROM sqlite_master
+		WHERE type = 'table'
+		  AND name NOT LIKE 'sqlite_%'
+		  AND UPPER(COALESCE(sql, '')) NOT LIKE 'CREATE VIRTUAL TABLE %'
+		  AND name NOT IN (
+			SELECT name || suffix
+			FROM sqlite_master
+			CROSS JOIN (
+				SELECT '_data' AS suffix
+				UNION ALL SELECT '_idx'
+				UNION ALL SELECT '_content'
+				UNION ALL SELECT '_docsize'
+				UNION ALL SELECT '_config'
+			)
+			WHERE `+sqliteFTS5TablePredicate+`
+		  )`).Scan(&statements)
 	if err == nil && statements != "" {
 		_, err = conn.ExecContext(ctx, statements)
 	}
