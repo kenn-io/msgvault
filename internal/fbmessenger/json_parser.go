@@ -67,7 +67,21 @@ var reMessageFile = regexp.MustCompile(`^message_(\d+)\.json$`)
 // directory and returns a populated Thread. rootDir is the DYI export
 // root; threadDir is the thread path returned by Discover.
 func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
-	entries, err := os.ReadDir(threadDir)
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("fbmessenger: abs root: %w", err)
+	}
+	absThreadDir, err := filepath.Abs(threadDir)
+	if err != nil {
+		return nil, fmt.Errorf("fbmessenger: abs thread dir: %w", err)
+	}
+	exportRoot, err := os.OpenRoot(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("fbmessenger: open root: %w", err)
+	}
+	defer func() { _ = exportRoot.Close() }()
+
+	entries, err := readExportDir(exportRoot, absRoot, absThreadDir)
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: read thread dir: %w", err)
 	}
@@ -79,7 +93,7 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 	var files []numbered
 	var badSiblings []string
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
 			continue
 		}
 		name := e.Name()
@@ -118,10 +132,12 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 	var rawConcat []rawJSONMessage
 	var title string
 	var participants []Participant
+	var rawBuf strings.Builder
+	rawBuf.WriteByte('[')
 
 	for i, f := range files {
-		full := filepath.Join(threadDir, f.name)
-		data, err := os.ReadFile(full)
+		full := filepath.Join(absThreadDir, f.name)
+		data, err := readExportRegularFile(exportRoot, absRoot, full)
 		if err != nil {
 			return nil, fmt.Errorf("fbmessenger: read %s: %w", f.name, err)
 		}
@@ -129,6 +145,10 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 		if err := json.Unmarshal(data, &decoded); err != nil {
 			return nil, fmt.Errorf("%w: %s: %w", ErrCorruptJSON, f.name, err)
 		}
+		if i > 0 {
+			rawBuf.WriteByte(',')
+		}
+		rawBuf.Write(data)
 		if i == 0 {
 			title = DecodeMojibake(decoded.Title)
 			for _, p := range decoded.Participants {
@@ -167,26 +187,10 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 	// JSON array so the stored raw is a self-contained round-trippable
 	// payload. Callers that want the exact per-file text can still read
 	// from disk.
-	var rawBuf strings.Builder
-	rawBuf.WriteByte('[')
-	for i, f := range files {
-		if i > 0 {
-			rawBuf.WriteByte(',')
-		}
-		data, err := os.ReadFile(filepath.Join(threadDir, f.name))
-		if err != nil {
-			return nil, err
-		}
-		rawBuf.Write(data)
-	}
 	rawBuf.WriteByte(']')
 	thread.RawBytes = []byte(rawBuf.String())
 
 	// Render each message.
-	absRoot, err := filepath.Abs(rootDir)
-	if err != nil {
-		return nil, fmt.Errorf("fbmessenger: abs root: %w", err)
-	}
 	thread.Messages = make([]Message, 0, len(rawConcat))
 	for idx, m := range rawConcat {
 		msg := Message{
@@ -406,20 +410,27 @@ func resolveAttachmentURI(absRoot, uri string, dirs ...string) string {
 		filepath.Join(absRoot, "your_facebook_activity", cleaned),
 		filepath.Join(absRoot, cleaned),
 	)
+	exportRoot, _ := os.OpenRoot(absRoot)
+	if exportRoot != nil {
+		defer func() { _ = exportRoot.Close() }()
+	}
 	var firstInside string
 	for _, full := range candidates {
 		absFull, err := filepath.Abs(full)
 		if err != nil {
 			continue
 		}
-		if !strings.HasPrefix(absFull, absRoot+string(filepath.Separator)) && absFull != absRoot {
+		rel, err := filepath.Rel(absRoot, absFull)
+		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
 		if firstInside == "" {
 			firstInside = absFull
 		}
-		if _, err := os.Stat(absFull); err == nil {
-			return absFull
+		if exportRoot != nil {
+			if info, err := exportRoot.Lstat(rel); err == nil && info.Mode().IsRegular() {
+				return absFull
+			}
 		}
 	}
 	// No candidate existed on disk; return the first inside-root candidate

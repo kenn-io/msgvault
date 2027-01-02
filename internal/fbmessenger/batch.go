@@ -3,6 +3,7 @@ package fbmessenger
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -102,10 +103,10 @@ func writeAttachment(ctx context.Context, st *store.Store, messageID int64, att 
 
 // prepareAttachments stores the message's attachment files and builds their
 // rows.
-func prepareAttachments(ctx context.Context, attachments []Attachment, attachmentsDir string) []pendingAttachment {
+func prepareAttachments(ctx context.Context, exportRoot *os.Root, absRoot string, attachments []Attachment, attachmentsDir string) []pendingAttachment {
 	prepared := make([]pendingAttachment, len(attachments))
 	for i, att := range attachments {
-		storagePath, contentHash, size := handleAttachment(ctx, att, attachmentsDir)
+		storagePath, contentHash, size := handleAttachment(ctx, exportRoot, absRoot, att, attachmentsDir)
 		partKey := fbAttachmentHash(att, i)
 		role, roleSource := store.AttachmentRoleStandalone, store.AttachmentRoleSourceImporterSemantics
 		if att.Kind == "sticker" {
@@ -124,7 +125,7 @@ func prepareAttachments(ctx context.Context, attachments []Attachment, attachmen
 		if p.stored() {
 			p.write.ContentHash = contentHash
 		} else if contentHash == "" {
-			p.existingHash = hashAttachmentSource(att)
+			p.existingHash = hashAttachmentSource(exportRoot, absRoot, att)
 		}
 		prepared[i] = p
 	}

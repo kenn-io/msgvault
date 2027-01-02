@@ -64,17 +64,27 @@ func Discover(root string) ([]ThreadDir, error) {
 		return nil, fmt.Errorf("fbmessenger: root is not a directory: %s", absRoot)
 	}
 
+	exportRoot, err := os.OpenRoot(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("fbmessenger: open root: %w", err)
+	}
+	defer func() { _ = exportRoot.Close() }()
+
 	var out []ThreadDir
 	scannedE2EE := make(map[string]bool)
 	for _, candidate := range messagesRootCandidates(absRoot) {
-		info, err := os.Stat(candidate)
+		relCandidate, err := filepath.Rel(absRoot, candidate)
+		if err != nil || (relCandidate != "." && !filepath.IsLocal(relCandidate)) {
+			continue
+		}
+		info, err := exportRoot.Stat(relCandidate)
 		if err != nil || !info.IsDir() {
 			continue
 		}
 		// Check for DYI section subdirectories.
 		for _, section := range knownSections {
 			sectionDir := filepath.Join(candidate, section)
-			entries, err := os.ReadDir(sectionDir)
+			entries, err := readExportDir(exportRoot, absRoot, sectionDir)
 			if err != nil {
 				continue
 			}
@@ -87,7 +97,7 @@ func Discover(root string) ([]ThreadDir, error) {
 					continue
 				}
 				threadPath := filepath.Join(sectionDir, name)
-				format, ok := detectFormat(threadPath)
+				format, ok := detectFormat(exportRoot, absRoot, threadPath)
 				if !ok {
 					continue
 				}
@@ -103,14 +113,14 @@ func Discover(root string) ([]ThreadDir, error) {
 		// messages root (no section subdirectories).
 		if !scannedE2EE[candidate] {
 			scannedE2EE[candidate] = true
-			out = append(out, discoverE2EEFlat(candidate)...)
+			out = append(out, discoverE2EEFlat(exportRoot, absRoot, candidate)...)
 		}
 	}
 
 	// Also check if absRoot itself is an E2EE flat export directory
 	// (user passed the messages dir directly).
 	if !scannedE2EE[absRoot] {
-		out = append(out, discoverE2EEFlat(absRoot)...)
+		out = append(out, discoverE2EEFlat(exportRoot, absRoot, absRoot)...)
 	}
 
 	sort.Slice(out, func(i, j int) bool {
@@ -126,14 +136,14 @@ func Discover(root string) ([]ThreadDir, error) {
 // files like "Name_N.json" sitting directly in the directory (not inside
 // section subdirectories). Each file becomes one ThreadDir with Format
 // "e2ee_json".
-func discoverE2EEFlat(dir string) []ThreadDir {
-	entries, err := os.ReadDir(dir)
+func discoverE2EEFlat(exportRoot *os.Root, absRoot, dir string) []ThreadDir {
+	entries, err := readExportDir(exportRoot, absRoot, dir)
 	if err != nil {
 		return nil
 	}
 	var out []ThreadDir
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if !entry.Type().IsRegular() {
 			continue
 		}
 		name := entry.Name()
@@ -158,7 +168,7 @@ func discoverE2EEFlat(dir string) []ThreadDir {
 		// and include the file so ParseE2EEJSONFile can classify it
 		// (corrupt files still raise ErrCorruptJSON instead of being
 		// silently dropped at discovery).
-		if shape := probeE2EEShape(full); shape == e2eeShapeNotThread {
+		if shape := probeE2EEShape(exportRoot, absRoot, full); shape == e2eeShapeNotThread {
 			continue
 		}
 		threadName := strings.TrimSuffix(name, ".json")
@@ -194,8 +204,8 @@ const (
 // flat-export JSON file without decoding the entire body. It streams
 // tokens with json.Decoder and stops as soon as both "participants"
 // and "messages" keys have been seen.
-func probeE2EEShape(filePath string) e2eeShape {
-	f, err := os.Open(filePath)
+func probeE2EEShape(exportRoot *os.Root, absRoot, filePath string) e2eeShape {
+	f, err := openExportRegularFile(exportRoot, absRoot, filePath)
 	if err != nil {
 		return e2eeShapeUnknown
 	}
@@ -270,14 +280,14 @@ func isKnownMetadataFile(name string) bool {
 // ParseJSONThread's regex so a thread with only an unnumbered JSON
 // sibling (e.g. message_final.json) is not misclassified as JSON and
 // does not crowd out a sibling HTML file.
-func detectFormat(threadPath string) (string, bool) {
-	entries, err := os.ReadDir(threadPath)
+func detectFormat(exportRoot *os.Root, absRoot, threadPath string) (string, bool) {
+	entries, err := readExportDir(exportRoot, absRoot, threadPath)
 	if err != nil {
 		return "", false
 	}
 	hasJSON, hasHTML := false, false
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
 			continue
 		}
 		name := e.Name()

@@ -682,6 +682,106 @@ func TestImportDYI_AttachmentSymlinkRejected(t *testing.T) {
 	})
 }
 
+// TestImportDYI_AttachmentSymlinkDirRejected verifies that a symlinked parent
+// directory (e.g. photos -> /outside/dir) pointing outside the export root is
+// never followed to copy or hash files outside the export, while regular files
+// inside the export root are still archived normally.
+func TestImportDYI_AttachmentSymlinkDirRejected(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	tmp := t.TempDir()
+	outside := t.TempDir()
+	secretBytes := []byte("private-outside-secret")
+	require.NoError(os.WriteFile(filepath.Join(outside, "private.png"), secretBytes, 0600))
+
+	threadPath := filepath.Join(tmp, "your_activity_across_facebook", "messages", "inbox", "evil_DIR")
+	require.NoError(os.MkdirAll(threadPath, 0755))
+	if err := os.Symlink(outside, filepath.Join(threadPath, "photos")); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	insideFiles := filepath.Join(threadPath, "files")
+	require.NoError(os.MkdirAll(insideFiles, 0755))
+	insideBytes := []byte("legit-inside-file")
+	require.NoError(os.WriteFile(filepath.Join(insideFiles, "ok.txt"), insideBytes, 0600))
+
+	body := `{"participants":[{"name":"A"},{"name":"B"}],"messages":[
+{"sender_name":"A","timestamp_ms":1600000000000,"type":"Generic","photos":[{"uri":"messages/inbox/evil_DIR/photos/private.png"}],"files":[{"uri":"messages/inbox/evil_DIR/files/ok.txt"}]}
+],"title":"x"}`
+	require.NoError(os.WriteFile(filepath.Join(threadPath, "message_1.json"), []byte(body), 0644))
+
+	attachmentsDir := t.TempDir()
+	summary, err := ImportDYI(t.Context(), st, ImportOptions{
+		Me:             "test.user@facebook.messenger",
+		RootDir:        tmp,
+		AttachmentsDir: attachmentsDir,
+	})
+	require.NoError(err)
+	assert.False(summary.HardErrors, "HardErrors")
+	assert.Equal(1, summary.AttachmentsStored, "only the inside-root attachment should be stored")
+
+	rows, err := st.DB().QueryContext(t.Context(), "SELECT filename, storage_path, content_hash FROM attachments ORDER BY filename")
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	type attRow struct {
+		filename, storagePath, contentHash string
+	}
+	var got []attRow
+	for rows.Next() {
+		var r attRow
+		require.NoError(rows.Scan(&r.filename, &r.storagePath, &r.contentHash))
+		got = append(got, r)
+	}
+	require.NoError(rows.Err())
+	require.Len(got, 2)
+
+	// Inside file stored normally.
+	assert.Equal("ok.txt", got[0].filename)
+	assert.NotEmpty(got[0].storagePath)
+	assert.Equal(fmt.Sprintf("%x", sha256.Sum256(insideBytes)), got[0].contentHash)
+
+	// Escaping symlinked folder rejected for both storage and hashing.
+	assert.Equal("private.png", got[1].filename)
+	assert.Empty(got[1].storagePath, "attachment inside symlinked outside dir must not be stored")
+	assertSyntheticAttachmentKey(t, got[1].contentHash)
+	leak := fmt.Sprintf("%x", sha256.Sum256(secretBytes))
+	assert.NotEqual(leak, got[1].contentHash)
+
+	// Hash-only fallback (no AttachmentsDir) must also refuse the outside dir.
+	assert.Empty(hashAttachmentSource(nil, tmp, Attachment{AbsPath: filepath.Join(threadPath, "photos", "private.png")}))
+	assert.Equal(fmt.Sprintf("%x", sha256.Sum256(insideBytes)), hashAttachmentSource(nil, tmp, Attachment{AbsPath: filepath.Join(insideFiles, "ok.txt")}))
+
+	_ = filepath.Walk(attachmentsDir, func(p string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return nil //nolint:nilerr // best-effort walk
+		}
+		data, _ := os.ReadFile(p)
+		assert.NotContains(string(data), "private-outside-secret", "outside file leaked into attachments store at %s", p)
+		return nil
+	})
+}
+
+// TestDiscover_SymlinkedSectionDirOutsideRootSkipped verifies that a symlinked
+// section or ancestor directory pointing outside the export root is not walked.
+func TestDiscover_SymlinkedSectionDirOutsideRootSkipped(t *testing.T) {
+	require := require.New(t)
+	tmp := t.TempDir()
+	outside := t.TempDir()
+	outsideThread := filepath.Join(outside, "alice_OUT")
+	require.NoError(os.MkdirAll(outsideThread, 0755))
+	require.NoError(os.WriteFile(filepath.Join(outsideThread, "message_1.json"), []byte(`{"participants":[{"name":"A"}],"messages":[],"title":"Outside"}`), 0644))
+
+	messagesDir := filepath.Join(tmp, "your_activity_across_facebook", "messages")
+	require.NoError(os.MkdirAll(messagesDir, 0755))
+	if err := os.Symlink(outside, filepath.Join(messagesDir, "inbox")); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	threads, err := Discover(tmp)
+	require.NoError(err)
+	assert.Empty(t, threads, "Discover must not follow a symlinked inbox directory outside the export root")
+}
+
 func TestImportDYI_MissingAttachment(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

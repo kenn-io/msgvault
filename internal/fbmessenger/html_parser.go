@@ -40,13 +40,27 @@ func parseHTMLTimestamp(s string) (time.Time, bool) {
 
 // ParseHTMLThread parses a DYI HTML thread directory and returns a Thread.
 func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
-	entries, err := os.ReadDir(threadDir)
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("fbmessenger: abs root: %w", err)
+	}
+	absThreadDir, err := filepath.Abs(threadDir)
+	if err != nil {
+		return nil, fmt.Errorf("fbmessenger: abs thread dir: %w", err)
+	}
+	exportRoot, err := os.OpenRoot(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("fbmessenger: open root: %w", err)
+	}
+	defer func() { _ = exportRoot.Close() }()
+
+	entries, err := readExportDir(exportRoot, absRoot, absThreadDir)
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: read html thread dir: %w", err)
 	}
 	var files []string
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
 			continue
 		}
 		name := e.Name()
@@ -59,17 +73,12 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 	}
 	sort.Strings(files)
 
-	absRoot, err := filepath.Abs(rootDir)
-	if err != nil {
-		return nil, fmt.Errorf("fbmessenger: abs root: %w", err)
-	}
-
 	var thread Thread
 	thread.Format = "html"
 	thread.DirName = filepath.Base(threadDir)
 
 	for _, name := range files {
-		data, err := os.ReadFile(filepath.Join(threadDir, name))
+		data, err := readExportRegularFile(exportRoot, absRoot, filepath.Join(absThreadDir, name))
 		if err != nil {
 			return nil, fmt.Errorf("fbmessenger: read %s: %w", name, err)
 		}
@@ -82,7 +91,6 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 			thread.Title = title
 		}
 		lines, media := collectHTMLLines(doc)
-		absThreadDir, _ := filepath.Abs(threadDir)
 		participants, msgs := parseHTMLLines(lines, media, absRoot, absThreadDir, &thread)
 		if len(thread.Participants) == 0 {
 			thread.Participants = participants
