@@ -490,7 +490,7 @@ func TestSearchMessageBodies_PostgreSQLPhraseContexts(t *testing.T) {
 	searcher, ok := query.NewEngine(f.Store.DB(), true).(query.MessageBodySearcher)
 	require.True(ok)
 	// Each excerpt appears in only one body, so it also identifies the hit.
-	for term, excerpt := range map[string]string{"alice@exam": "alice@exam", `"cafe teria"`: "cafe\u0301teria", "foo.bar": "foo.bar", "shared": "shared body marker"} {
+	for term, excerpt := range map[string]string{"alice@exam": "alice@exam", "cafeteria": "cafe\u0301teria", "foo.bar": "foo.bar", "shared": "shared body marker"} {
 		result, err := searcher.SearchMessageBodies(t.Context(), search.Parse(term), 10, 0)
 		require.NoError(err, term)
 		require.Len(result.Messages, 1, term)
@@ -499,8 +499,9 @@ func TestSearchMessageBodies_PostgreSQLPhraseContexts(t *testing.T) {
 	result, err := searcher.SearchMessageBodies(t.Context(), search.Parse("resume marker"), 10, 0)
 	require.NoError(err)
 	require.Len(result.Messages, 1)
-	assert.Contains(strings.Join(result.Messages[0].BodyContextSnippets, " "), "resume marker")
-	assert.NotContains(strings.Join(result.Messages[0].BodyContextSnippets, " "), "résumé")
+	snippets := strings.Join(result.Messages[0].BodyContextSnippets, " ")
+	assert.Contains(snippets, "resume marker")
+	assert.Contains(snippets, "résumé")
 	result, err = searcher.SearchMessageBodies(t.Context(), &search.Query{TextTerms: []string{"alpha", "needle"}}, 10, 0)
 	require.NoError(err)
 	require.Len(result.Messages, 1)
