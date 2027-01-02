@@ -78,9 +78,10 @@ func TestPersonDaysContext_RecurringMeetings(t *testing.T) {
 		"END:VEVENT\r\n"
 
 	cases := []struct {
-		name      string
-		ics       string
-		wantDates []string
+		name        string
+		ics         string
+		wantDates   []string
+		absentDates []string
 	}{
 		{
 			name:      "unchanged three-week series lists all three dates",
@@ -101,7 +102,8 @@ func TestPersonDaysContext_RecurringMeetings(t *testing.T) {
 				"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
 				"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
 				"END:VEVENT\r\n" + baseFooter,
-			wantDates: []string{"2024-03-19", "2024-03-12"},
+			wantDates:   []string{"2024-03-19", "2024-03-12"},
+			absentDates: []string{"2024-03-05"},
 		},
 		{
 			name: "moved first date appears on new date only",
@@ -116,7 +118,8 @@ func TestPersonDaysContext_RecurringMeetings(t *testing.T) {
 				"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
 				"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
 				"END:VEVENT\r\n" + baseFooter,
-			wantDates: []string{"2024-03-19", "2024-03-12", "2024-03-07"},
+			wantDates:   []string{"2024-03-19", "2024-03-12", "2024-03-07"},
+			absentDates: []string{"2024-03-05"},
 		},
 		{
 			name: "exdate first date is omitted",
@@ -132,7 +135,8 @@ func TestPersonDaysContext_RecurringMeetings(t *testing.T) {
 				"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
 				"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
 				"END:VEVENT\r\n" + baseFooter,
-			wantDates: []string{"2024-03-19", "2024-03-12"},
+			wantDates:   []string{"2024-03-19", "2024-03-12"},
+			absentDates: []string{"2024-03-05"},
 		},
 		{
 			name: "exception moved outside series bounds is still included",
@@ -227,6 +231,27 @@ func TestPersonDaysContext_RecurringMeetings(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, page.TotalCount, bounded.TotalCount)
 			assert.Equal(t, tc.wantDates, personDayDates(bounded.Days))
+
+			// PersonDayContext agrees with PersonDaysContext on every listed and omitted date.
+			for _, date := range tc.wantDates {
+				detail, err := f.Store.PersonDayContext(t.Context(), store.PersonDayRequest{
+					PersonID:  personID,
+					LocalDate: date,
+				})
+				require.NoError(t, err)
+				assert.Equal(t, int64(1), detail.ActivityTotalCount, "detail count for %s", date)
+				require.Len(t, detail.Activity, 1, "detail items for %s", date)
+				assert.Equal(t, date, detail.Activity[0].LocalDate)
+			}
+			for _, date := range tc.absentDates {
+				detail, err := f.Store.PersonDayContext(t.Context(), store.PersonDayRequest{
+					PersonID:  personID,
+					LocalDate: date,
+				})
+				require.NoError(t, err)
+				assert.Zero(t, detail.ActivityTotalCount, "absent detail count for %s", date)
+				assert.Empty(t, detail.Activity, "absent detail items for %s", date)
+			}
 		})
 	}
 }
@@ -306,6 +331,195 @@ func TestPersonDaysContext_RecurringMeetingsMergeCountsFilterAndPagination(t *te
 	assert.Equal(t, int64(2), page2.Days[0].EventCount)
 	assert.Equal(t, int64(2), page2.Days[0].DirectCount)
 	assert.Equal(t, int64(1), page2.Days[0].EntryCount)
+
+	// PersonDayContext on March 12 returns both the recurring meeting and the email.
+	mar12, err := f.Store.PersonDayContext(ctx, store.PersonDayRequest{
+		PersonID:  personID,
+		LocalDate: "2024-03-12",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), mar12.ActivityTotalCount)
+	require.Len(t, mar12.Activity, 2)
+	assert.Equal(t, int64(1), mar12.EntryTotalCount)
+}
+
+func TestPersonDaysContext_EndlessSeriesCapsAtThirtyDaysAhead(t *testing.T) {
+	now := time.Now().UTC().Truncate(24 * time.Hour)
+	// Start 14 days ago at 15:00 UTC so occurrences fall cleanly on weekly UTC dates.
+	start := now.AddDate(0, 0, -14).Add(15 * time.Hour)
+	end := start.Add(30 * time.Minute)
+	// Move the occurrence 10 weeks after start (+56 days from now) to +90 days from now.
+	distantOrig := start.AddDate(0, 0, 70)
+	distantNew := start.AddDate(0, 0, 104)
+
+	fmtICS := func(ts time.Time) string {
+		return ts.UTC().Format("20060102T150405Z")
+	}
+
+	ics := "" +
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//demo//EN\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"UID:endless@example.test\r\n" +
+		"DTSTAMP:20240201T000000Z\r\n" +
+		"SUMMARY:Endless sync\r\n" +
+		"DTSTART:" + fmtICS(start) + "\r\n" +
+		"DTEND:" + fmtICS(end) + "\r\n" +
+		"RRULE:FREQ=WEEKLY\r\n" +
+		"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
+		"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
+		"END:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"UID:endless@example.test\r\n" +
+		"DTSTAMP:20240201T000000Z\r\n" +
+		"SUMMARY:Endless sync (moved)\r\n" +
+		"RECURRENCE-ID:" + fmtICS(distantOrig) + "\r\n" +
+		"DTSTART:" + fmtICS(distantNew) + "\r\n" +
+		"DTEND:" + fmtICS(distantNew.Add(30*time.Minute)) + "\r\n" +
+		"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
+		"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
+		"END:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+
+	f, personID := importRecurringICSAndProject(t, ics, "UTC", false)
+	capDate := time.Now().UTC().AddDate(0, 0, 30).Format(time.DateOnly)
+
+	var expectedDates []string
+	for d := start; d.Format(time.DateOnly) <= capDate; d = d.AddDate(0, 0, 7) {
+		expectedDates = append(expectedDates, d.Format(time.DateOnly))
+	}
+
+	page, err := f.Store.PersonDaysContext(t.Context(), store.PersonDaysRequest{
+		PersonID: personID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(len(expectedDates)), page.TotalCount)
+	require.NotEmpty(t, page.Days)
+	assert.LessOrEqual(t, page.Days[0].LocalDate, capDate,
+		"endless series without To must not return dates more than 30 days ahead")
+	assert.Equal(t, expectedDates[len(expectedDates)-1], page.Days[0].LocalDate)
+
+	// An explicit bounded request beyond 30 days still returns the distant override.
+	bounded, err := f.Store.PersonDaysContext(t.Context(), store.PersonDaysRequest{
+		PersonID: personID,
+		From:     distantNew.Format(time.DateOnly),
+		To:       distantNew.Format(time.DateOnly),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{distantNew.Format(time.DateOnly)}, personDayDates(bounded.Days))
+
+	// A complete finite series ending more than 30 days ahead still returns all dates when To is empty.
+	finiteStart := now.AddDate(0, 0, 45).Add(15 * time.Hour)
+	finiteICS := "" +
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//demo//EN\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"UID:finite-future@example.test\r\n" +
+		"DTSTAMP:20240201T000000Z\r\n" +
+		"SUMMARY:Future finite\r\n" +
+		"DTSTART:" + fmtICS(finiteStart) + "\r\n" +
+		"DTEND:" + fmtICS(finiteStart.Add(30*time.Minute)) + "\r\n" +
+		"RRULE:FREQ=WEEKLY;COUNT=3\r\n" +
+		"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
+		"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
+		"END:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+	fFinite, finitePersonID := importRecurringICSAndProject(t, finiteICS, "UTC", false)
+	finitePage, err := fFinite.Store.PersonDaysContext(t.Context(), store.PersonDaysRequest{
+		PersonID: finitePersonID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), finitePage.TotalCount)
+	assert.Equal(t, []string{
+		finiteStart.AddDate(0, 0, 14).Format(time.DateOnly),
+		finiteStart.AddDate(0, 0, 7).Format(time.DateOnly),
+		finiteStart.Format(time.DateOnly),
+	}, personDayDates(finitePage.Days))
+}
+
+func TestPersonDaysContext_UnsupportedRuleAndWorkLimitRespectExclusions(t *testing.T) {
+	t.Run("unsupported RRULE with EXDATE on first date omits first date and preserves explicit edit", func(t *testing.T) {
+		ics := "" +
+			"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//demo//EN\r\n" +
+			"BEGIN:VEVENT\r\n" +
+			"UID:hourly-exdate@example.test\r\n" +
+			"DTSTAMP:20240201T000000Z\r\n" +
+			"SUMMARY:Hourly check\r\n" +
+			"DTSTART:20240305T160000Z\r\n" +
+			"DTEND:20240305T163000Z\r\n" +
+			"RRULE:FREQ=HOURLY;COUNT=3\r\n" +
+			"EXDATE:20240305T160000Z\r\n" +
+			"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
+			"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
+			"END:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\n" +
+			"UID:hourly-exdate@example.test\r\n" +
+			"DTSTAMP:20240201T000000Z\r\n" +
+			"SUMMARY:Hourly check (moved)\r\n" +
+			"RECURRENCE-ID:20240305T170000Z\r\n" +
+			"DTSTART:20240308T160000Z\r\n" +
+			"DTEND:20240308T163000Z\r\n" +
+			"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
+			"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
+			"END:VEVENT\r\n" +
+			"END:VCALENDAR\r\n"
+
+		f, personID := importRecurringICSAndProject(t, ics, "UTC", false)
+		page, err := f.Store.PersonDaysContext(t.Context(), store.PersonDaysRequest{
+			PersonID: personID,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"2024-03-08"}, personDayDates(page.Days))
+
+		excludedDetail, err := f.Store.PersonDayContext(t.Context(), store.PersonDayRequest{
+			PersonID:  personID,
+			LocalDate: "2024-03-05",
+		})
+		require.NoError(t, err)
+		assert.Zero(t, excludedDetail.ActivityTotalCount)
+
+		movedDetail, err := f.Store.PersonDayContext(t.Context(), store.PersonDayRequest{
+			PersonID:  personID,
+			LocalDate: "2024-03-08",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), movedDetail.ActivityTotalCount)
+	})
+
+	t.Run("work-limit daily series omits excluded first date and preserves explicit edits", func(t *testing.T) {
+		// 175+ years of daily occurrences (> 64,000 steps) exceeds SeriesReadBudget (50,000).
+		ics := "" +
+			"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//demo//EN\r\n" +
+			"BEGIN:VEVENT\r\n" +
+			"UID:ancient-daily@example.test\r\n" +
+			"DTSTAMP:20240201T000000Z\r\n" +
+			"SUMMARY:Ancient daily\r\n" +
+			"DTSTART:18500101T160000Z\r\n" +
+			"DTEND:18500101T163000Z\r\n" +
+			"RRULE:FREQ=DAILY\r\n" +
+			"EXDATE:18500101T160000Z\r\n" +
+			"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
+			"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
+			"END:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\n" +
+			"UID:ancient-daily@example.test\r\n" +
+			"DTSTAMP:20240201T000000Z\r\n" +
+			"SUMMARY:Ancient daily (explicit edit)\r\n" +
+			"RECURRENCE-ID:20240306T160000Z\r\n" +
+			"DTSTART:20240309T160000Z\r\n" +
+			"DTEND:20240309T163000Z\r\n" +
+			"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
+			"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
+			"END:VEVENT\r\n" +
+			"END:VCALENDAR\r\n"
+
+		f, personID := importRecurringICSAndProject(t, ics, "UTC", false)
+		page, err := f.Store.PersonDaysContext(t.Context(), store.PersonDaysRequest{
+			PersonID: personID,
+		})
+		require.NoError(t, err)
+		dates := personDayDates(page.Days)
+		assert.Equal(t, []string{"2024-03-09"}, dates,
+			"work-limit fallback must omit excluded first date and preserve explicit edit")
+	})
 }
 
 func TestPersonDaysContext_RecurringMeetingsRespectActivityTimezone(t *testing.T) {

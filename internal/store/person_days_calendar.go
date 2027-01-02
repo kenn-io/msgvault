@@ -9,14 +9,13 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/calendarwindow"
+	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 type personRecurringCalendarLink struct {
-	messageID       int64
-	localDate       string
-	isDirect        bool
+	ref             ActivityRef
 	recurrenceEndAt *time.Time
 }
 
@@ -26,16 +25,23 @@ func (s *Store) listPersonRecurringCalendarLinksTx(
 	personID int64,
 ) ([]personRecurringCalendarLink, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT aep.message_id,
-		       aep.local_date,
-		       CASE WHEN aep.evidence = 'direct' THEN 1 ELSE 0 END AS is_direct,
-		       ce.recurrence_end_at
-		FROM activity_event_persons aep
-		JOIN calendar_events ce ON ce.message_id = aep.message_id
-		WHERE aep.person_id = ?
-		  AND ce.kind IN (?, ?)
-		  AND `+FullActivityEventWhere("aep")+`
-		ORDER BY aep.message_id`,
+		WITH links AS (
+			SELECT aep.message_id,
+			       MIN(aep.role) AS role,
+			       CASE WHEN MAX(CASE WHEN aep.evidence = 'direct' THEN 1 ELSE 0 END) = 1
+			            THEN 'direct' ELSE 'co_presence' END AS evidence
+			FROM activity_event_persons aep
+			JOIN calendar_events ce ON ce.message_id = aep.message_id
+			WHERE aep.person_id = ?
+			  AND ce.kind IN (?, ?)
+			  AND `+FullActivityEventWhere("aep")+`
+			GROUP BY aep.message_id
+		)
+		SELECT `+activityRefEventColumns+`, links.role, links.evidence, ce.recurrence_end_at
+		FROM links
+		JOIN activity_events ae ON ae.message_id = links.message_id
+		JOIN calendar_events ce ON ce.message_id = links.message_id
+		ORDER BY ae.message_id`,
 		personID, calendarwindow.SeriesKind, calendarwindow.ExceptionKind,
 	)
 	if err != nil {
@@ -45,13 +51,15 @@ func (s *Store) listPersonRecurringCalendarLinksTx(
 
 	var links []personRecurringCalendarLink
 	for rows.Next() {
-		var link personRecurringCalendarLink
-		var isDirect int
 		var recEnd nullableTimestamp
-		if scanErr := rows.Scan(&link.messageID, &link.localDate, &isDirect, &recEnd); scanErr != nil {
+		ref, present, scanErr := scanActivityRefRow(rows, nil, &recEnd)
+		if scanErr != nil {
 			return nil, fmt.Errorf("scan person recurring calendar link: %w", scanErr)
 		}
-		link.isDirect = isDirect != 0
+		if !present {
+			continue
+		}
+		link := personRecurringCalendarLink{ref: ref}
 		if recEnd.Valid {
 			t := recEnd.Time.UTC()
 			link.recurrenceEndAt = &t
@@ -152,6 +160,57 @@ func (s *Store) listPersonNonRecurringDaysTx(
 	return byDate, nil
 }
 
+func (s *Store) listPersonDayNonRecurringActivityTx(
+	ctx context.Context,
+	tx *loggedTx,
+	personID int64,
+	localDate string,
+) ([]ActivityRef, error) {
+	rows, err := tx.QueryContext(ctx, `
+		WITH links AS (
+			SELECT aep.message_id,
+			       MIN(aep.role) AS role,
+			       CASE WHEN MAX(CASE WHEN aep.evidence = 'direct' THEN 1 ELSE 0 END) = 1
+			            THEN 'direct' ELSE 'co_presence' END AS evidence
+			FROM activity_event_persons aep
+			WHERE aep.person_id = ?
+			  AND aep.local_date = ?
+			  AND `+FullActivityEventWhere("aep")+`
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM calendar_events ce
+				WHERE ce.message_id = aep.message_id
+				  AND ce.kind IN (?, ?)
+			  )
+			GROUP BY aep.message_id
+		)
+		SELECT `+activityRefEventColumns+`, links.role, links.evidence
+		FROM links
+		JOIN activity_events ae ON ae.message_id = links.message_id
+		ORDER BY ae.occurred_at DESC, ae.message_id DESC`,
+		personID, localDate, calendarwindow.SeriesKind, calendarwindow.ExceptionKind,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list person day non-recurring activity: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	refs := make([]ActivityRef, 0)
+	for rows.Next() {
+		ref, present, scanErr := scanActivityRefRow(rows, nil)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if present {
+			refs = append(refs, ref)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate person day non-recurring activity: %w", err)
+	}
+	return refs, nil
+}
+
 func (s *Store) activitySpineLocationTx(ctx context.Context, tx *loggedTx) (*time.Location, error) {
 	transition, err := activityrecord.ReadTimezoneTransition(ctx, tx)
 	if err != nil {
@@ -174,20 +233,43 @@ func (s *Store) mergePersonRecurringCalendarDays(
 	links []personRecurringCalendarLink,
 	byDate map[string]PersonDay,
 ) error {
-	loc, err := s.activitySpineLocationTx(ctx, tx)
+	refs, err := s.expandPersonRecurringCalendarActivityTx(ctx, tx, links, request.From, request.To)
 	if err != nil {
 		return err
+	}
+	for _, ref := range refs {
+		day := byDate[ref.LocalDate]
+		day.LocalDate = ref.LocalDate
+		day.EventCount++
+		if ref.Evidence == activityrecord.EvidenceDirect {
+			day.DirectCount++
+		}
+		byDate[ref.LocalDate] = day
+	}
+	return nil
+}
+
+func (s *Store) expandPersonRecurringCalendarActivityTx(
+	ctx context.Context,
+	tx *loggedTx,
+	links []personRecurringCalendarLink,
+	fromDate string,
+	toDate string,
+) ([]ActivityRef, error) {
+	loc, err := s.activitySpineLocationTx(ctx, tx)
+	if err != nil {
+		return nil, err
 	}
 	now := time.Now().UTC()
 
 	linkByID := make(map[int64]personRecurringCalendarLink, len(links))
 	calIDs := make([]int64, 0, len(links))
 	for _, link := range links {
-		linkByID[link.messageID] = link
-		calIDs = append(calIDs, link.messageID)
+		linkByID[link.ref.MessageID] = link
+		calIDs = append(calIDs, link.ref.MessageID)
 	}
 
-	budget := calrecur.RequestReadBudget
+	rowBudget := calrecur.RequestReadBudget
 	seedRows := make([]calendarwindow.Row, 0, len(calIDs))
 	for start := 0; start < len(calIDs); start += activityrecord.CandidateIDChunk {
 		chunk := calIDs[start:min(start+activityrecord.CandidateIDChunk, len(calIDs))]
@@ -195,170 +277,306 @@ func (s *Store) mergePersonRecurringCalendarDays(
 		for i, id := range chunk {
 			args[i] = id
 		}
-		rows, loadErr := s.meetingEventRows(ctx, "e.message_id IN ("+placeholders(len(chunk))+")", args, &budget)
+		rows, loadErr := s.meetingEventRows(ctx, "e.message_id IN ("+placeholders(len(chunk))+")", args, &rowBudget)
 		if loadErr != nil {
-			return loadErr
+			return nil, loadErr
 		}
 		seedRows = append(seedRows, rows...)
 	}
 	if len(seedRows) == 0 {
-		return nil
+		return nil, nil
 	}
 
-	rowByID := make(map[int64]calendarwindow.Row, len(seedRows))
+	type seriesGroupKey struct {
+		sourceID int64
+		id       string
+		orphanID int64
+	}
+	groupOrder := make([]seriesGroupKey, 0, len(seedRows))
+	groups := make(map[seriesGroupKey][]calendarwindow.Row, len(seedRows))
 	for _, row := range seedRows {
-		rowByID[row.MessageID] = row
+		groupID := row.Event.ProviderEventID
+		if row.Event.Kind == calendarwindow.ExceptionKind {
+			groupID = row.Event.SeriesProviderID
+		}
+		key := seriesGroupKey{sourceID: row.SourceID, id: groupID}
+		if groupID == "" {
+			key.orphanID = row.MessageID
+		}
+		if _, exists := groups[key]; !exists {
+			groupOrder = append(groupOrder, key)
+		}
+		groups[key] = append(groups[key], row)
 	}
 
-	var occurrences []calendarwindow.CalendarOccurrence
-	var unexpandable []calendarwindow.CalendarUnexpandable
+	expandBudget := calrecur.RequestReadBudget
+	seenRefs := make(map[string]bool)
+	var result []ActivityRef
 
-	if request.From != "" && request.To != "" {
-		expandFrom, expandTo := personCalendarExpansionWindow(request.From, request.To, loc, now)
-		relatedRows, loadErr := s.meetingRelatedRows(ctx, seedRows, expandFrom, expandTo, &budget)
-		if loadErr != nil {
-			return loadErr
-		}
-		sub, expandErr := s.calendarExpander().Expand(ctx, relatedRows, expandFrom, expandTo, false, &budget)
-		if expandErr != nil {
-			return expandErr
-		}
-		occurrences = append(occurrences, sub.Occurrences...)
-		unexpandable = append(unexpandable, sub.Unexpandable...)
-	} else {
-		type seriesGroupKey struct {
-			sourceID int64
-			id       string
-			orphanID int64
-		}
-		groupOrder := make([]seriesGroupKey, 0, len(seedRows))
-		groups := make(map[seriesGroupKey][]calendarwindow.Row, len(seedRows))
-		for _, row := range seedRows {
-			groupID := row.Event.ProviderEventID
-			if row.Event.Kind == calendarwindow.ExceptionKind {
-				groupID = row.Event.SeriesProviderID
-			}
-			key := seriesGroupKey{sourceID: row.SourceID, id: groupID}
-			if groupID == "" {
-				key.orphanID = row.MessageID
-			}
-			if _, exists := groups[key]; !exists {
-				groupOrder = append(groupOrder, key)
-			}
-			groups[key] = append(groups[key], row)
-		}
+	for _, key := range groupOrder {
+		groupSeeds := groups[key]
+		groupRows := groupSeeds
 
-		for _, key := range groupOrder {
-			groupSeeds := groups[key]
-			groupRows := groupSeeds
+		var sFrom, sTo time.Time
+		var maxReturnedDate string
+		var ok bool
+
+		if fromDate != "" && toDate != "" {
+			sFrom, sTo = personCalendarExpansionWindow(fromDate, toDate, loc, now)
+			maxReturnedDate = toDate
+			ok = true
+			if key.id != "" {
+				related, loadErr := s.meetingRelatedEventRows(ctx, key.sourceID, key.id, sFrom, sTo, &rowBudget)
+				if loadErr != nil {
+					return nil, loadErr
+				}
+				groupRows = mergeCalendarGroupRows(groupSeeds, related)
+			}
+		} else {
 			if key.id != "" {
 				related, loadErr := s.meetingEventRows(
 					ctx,
 					`m.source_id = ? AND (e.provider_event_id = ? OR e.series_provider_id = ?)`,
 					[]any{key.sourceID, key.id, key.id},
-					&budget,
+					&rowBudget,
 				)
 				if loadErr != nil {
-					return loadErr
+					return nil, loadErr
 				}
-				all := make(map[int64]calendarwindow.Row, len(groupSeeds)+len(related))
-				for _, row := range groupSeeds {
-					all[row.MessageID] = row
-				}
-				for _, row := range related {
-					all[row.MessageID] = row
-				}
-				groupRows = make([]calendarwindow.Row, 0, len(all))
-				for _, row := range all {
-					groupRows = append(groupRows, row)
-				}
-				slices.SortFunc(groupRows, func(a, b calendarwindow.Row) int {
-					return cmp.Compare(a.MessageID, b.MessageID)
-				})
+				groupRows = mergeCalendarGroupRows(groupSeeds, related)
 			}
-
-			sFrom, sTo, ok := personDaysSeriesWindow(groupRows, linkByID, request.From, request.To, loc, now)
-			if !ok {
-				continue
-			}
-			sub, expandErr := s.calendarExpander().Expand(ctx, groupRows, sFrom, sTo, false, &budget)
-			if expandErr != nil {
-				return expandErr
-			}
-			occurrences = append(occurrences, sub.Occurrences...)
-			unexpandable = append(unexpandable, sub.Unexpandable...)
+			sFrom, sTo, maxReturnedDate, ok = personDaysSeriesWindow(groupRows, linkByID, fromDate, toDate, loc, now)
 		}
-	}
-
-	seenRefs := make(map[string]bool, len(occurrences))
-	producedByID := make(map[int64]bool, len(links))
-	for _, occ := range occurrences {
-		producedByID[occ.MessageID] = true
-		if occ.SeriesMessageID != 0 {
-			producedByID[occ.SeriesMessageID] = true
-		}
-		if strings.EqualFold(occ.Status, calendarwindow.CancelledStatus) || occ.DeletedFromSource || occ.Start.IsZero() {
-			continue
-		}
-		link, ok := linkByID[occ.MessageID]
 		if !ok {
 			continue
 		}
-		refKey := occ.Ref
-		if refKey == "" {
-			refKey = fmt.Sprintf("evt:%d@%s", occ.MessageID, occ.Start.UTC().Format(time.RFC3339))
-		}
-		if seenRefs[refKey] {
-			continue
-		}
-		seenRefs[refKey] = true
 
-		localDate, _ := calendarOccurrenceDateBounds(occ, loc)
-		if request.From != "" && localDate < request.From {
-			continue
+		// Clamp the shared expansion budget at zero so one long-running series
+		// hitting the work limit still allows subsequent series to emit valid
+		// explicit edits and report work-limit status without failing the call.
+		if expandBudget < 0 {
+			expandBudget = 0
 		}
-		if request.To != "" && localDate > request.To {
-			continue
+		sub, expandErr := s.calendarExpander().Expand(ctx, groupRows, sFrom, sTo, false, &expandBudget)
+		if expandErr != nil {
+			return nil, expandErr
 		}
-		day := byDate[localDate]
-		day.LocalDate = localDate
-		day.EventCount++
-		if link.isDirect {
-			day.DirectCount++
-		}
-		byDate[localDate] = day
-	}
 
-	for _, u := range unexpandable {
-		if producedByID[u.MessageID] {
-			continue
+		groupRowByID := make(map[int64]calendarwindow.Row, len(groupRows))
+		for _, row := range groupRows {
+			groupRowByID[row.MessageID] = row
 		}
-		link, ok := linkByID[u.MessageID]
-		if !ok {
-			continue
+
+		emittedOriginals := make(map[int64]map[string]bool)
+		recordOriginal := func(seriesID int64, key string) {
+			if seriesID == 0 || key == "" {
+				return
+			}
+			if emittedOriginals[seriesID] == nil {
+				emittedOriginals[seriesID] = make(map[string]bool)
+			}
+			emittedOriginals[seriesID][key] = true
 		}
-		if row, exists := rowByID[u.MessageID]; exists {
-			if strings.EqualFold(row.Event.Status, calendarwindow.CancelledStatus) || row.DeletedFromSource {
+
+		for _, occ := range sub.Occurrences {
+			if occ.SeriesMessageID != 0 {
+				if occ.Original != (calrecur.Identity{}) {
+					recordOriginal(occ.SeriesMessageID, occ.Original.Key())
+				} else if occ.MessageID == occ.SeriesMessageID && !occ.Start.IsZero() {
+					if occ.AllDay && occ.StartDate != "" {
+						recordOriginal(occ.SeriesMessageID, (calrecur.Identity{AllDay: true, Date: occ.StartDate}).Key())
+					} else {
+						recordOriginal(occ.SeriesMessageID, (calrecur.Identity{Instant: occ.Start.UTC()}).Key())
+					}
+				}
+			}
+			if strings.EqualFold(occ.Status, calendarwindow.CancelledStatus) || occ.DeletedFromSource || occ.Start.IsZero() {
 				continue
 			}
+			link, exists := linkByID[occ.MessageID]
+			if !exists {
+				continue
+			}
+			refKey := occ.Ref
+			if refKey == "" {
+				refKey = fmt.Sprintf("evt:%d@%s", occ.MessageID, occ.Start.UTC().Format(time.RFC3339))
+			}
+			if seenRefs[refKey] {
+				continue
+			}
+
+			localDate, _ := calendarOccurrenceDateBounds(occ, loc)
+			if fromDate != "" && localDate < fromDate {
+				continue
+			}
+			if maxReturnedDate != "" && localDate > maxReturnedDate {
+				continue
+			}
+			seenRefs[refKey] = true
+			result = append(result, recurringOccurrenceActivityRef(link.ref, occ, localDate, loc))
 		}
-		if request.From != "" && link.localDate < request.From {
-			continue
+
+		for _, u := range sub.Unexpandable {
+			row, exists := groupRowByID[u.MessageID]
+			if !exists || row.Event.Kind != calendarwindow.SeriesKind {
+				continue
+			}
+			link, linked := linkByID[u.MessageID]
+			if !linked {
+				continue
+			}
+			firstID, verified := verifyUnexpandableMasterFirstDate(row, groupRows)
+			if !verified {
+				continue
+			}
+			if emittedOriginals[row.MessageID][firstID.Key()] {
+				continue
+			}
+
+			firstOcc := calendarwindow.CalendarOccurrence{
+				MessageID:       row.MessageID,
+				SeriesMessageID: row.MessageID,
+				Start:           *row.Event.Start,
+				End:             *row.Event.End,
+				AllDay:          row.Event.AllDay,
+				StartDate:       row.Event.StartDate,
+				EndDate:         row.Event.EndDate,
+				Status:          row.Event.Status,
+			}
+			localDate, _ := calendarOccurrenceDateBounds(firstOcc, loc)
+			if fromDate != "" && localDate < fromDate {
+				continue
+			}
+			if maxReturnedDate != "" && localDate > maxReturnedDate {
+				continue
+			}
+			refKey := fmt.Sprintf("evt:%d@%s", row.MessageID, firstID.Key())
+			if seenRefs[refKey] {
+				continue
+			}
+			seenRefs[refKey] = true
+			recordOriginal(row.MessageID, firstID.Key())
+			result = append(result, recurringOccurrenceActivityRef(link.ref, firstOcc, localDate, loc))
 		}
-		if request.To != "" && link.localDate > request.To {
-			continue
-		}
-		producedByID[u.MessageID] = true
-		day := byDate[link.localDate]
-		day.LocalDate = link.localDate
-		day.EventCount++
-		if link.isDirect {
-			day.DirectCount++
-		}
-		byDate[link.localDate] = day
 	}
 
-	return nil
+	return result, nil
+}
+
+func mergeCalendarGroupRows(seeds, related []calendarwindow.Row) []calendarwindow.Row {
+	all := make(map[int64]calendarwindow.Row, len(seeds)+len(related))
+	for _, row := range seeds {
+		all[row.MessageID] = row
+	}
+	for _, row := range related {
+		all[row.MessageID] = row
+	}
+	merged := make([]calendarwindow.Row, 0, len(all))
+	for _, row := range all {
+		merged = append(merged, row)
+	}
+	slices.SortFunc(merged, func(a, b calendarwindow.Row) int {
+		return cmp.Compare(a.MessageID, b.MessageID)
+	})
+	return merged
+}
+
+func recurringOccurrenceActivityRef(
+	base ActivityRef,
+	occ calendarwindow.CalendarOccurrence,
+	localDate string,
+	loc *time.Location,
+) ActivityRef {
+	occurredAt := occ.Start.UTC()
+	_, offsetSeconds := occurredAt.In(loc).Zone()
+	if occ.AllDay && occ.StartDate != "" {
+		if d, err := time.ParseInLocation(time.DateOnly, occ.StartDate, loc); err == nil {
+			_, offsetSeconds = d.Zone()
+		}
+	}
+	ref := base
+	ref.OccurredAt = occurredAt
+	ref.LocalDate = localDate
+	ref.Timezone = loc.String()
+	ref.UTCOffsetMinutes = offsetSeconds / 60
+	return ref
+}
+
+// verifyUnexpandableMasterFirstDate checks whether an unexpandable series
+// master's stored first date can be positively verified as active after
+// EXDATE exclusions and exception overrides. Any unparseable exclusion,
+// unidentified override, or RANGE=THISANDFUTURE edit returns false.
+func verifyUnexpandableMasterFirstDate(
+	master calendarwindow.Row,
+	groupRows []calendarwindow.Row,
+) (calrecur.Identity, bool) {
+	e := master.Event
+	if strings.EqualFold(e.Status, calendarwindow.CancelledStatus) || master.DeletedFromSource {
+		return calrecur.Identity{}, false
+	}
+	if e.Start == nil || e.End == nil {
+		return calrecur.Identity{}, false
+	}
+	var firstID calrecur.Identity
+	if e.AllDay {
+		if e.StartDate == "" {
+			return calrecur.Identity{}, false
+		}
+		firstID = calrecur.Identity{AllDay: true, Date: e.StartDate}
+	} else {
+		firstID = calrecur.Identity{Instant: e.Start.UTC()}
+	}
+	firstKey := firstID.Key()
+	if firstKey == "" {
+		return calrecur.Identity{}, false
+	}
+
+	for _, row := range groupRows {
+		if row.Event.Kind != calendarwindow.ExceptionKind {
+			continue
+		}
+		if slices.ContainsFunc(row.Event.Recurrence, func(line string) bool {
+			return strings.HasPrefix(line, "RECURRENCE-ID;RANGE=THISANDFUTURE:")
+		}) {
+			return calrecur.Identity{}, false
+		}
+		if row.Event.Original == nil {
+			return calrecur.Identity{}, false
+		}
+		if row.Event.Original.Key() == firstKey {
+			return calrecur.Identity{}, false
+		}
+	}
+
+	zoneName := e.EventTimeZone
+	if zoneName == "" {
+		zoneName = e.CalendarTimeZone
+	}
+	zone := time.UTC
+	if zoneName != "" {
+		var err error
+		zone, err = calevent.LoadZone(zoneName)
+		if err != nil {
+			return calrecur.Identity{}, false
+		}
+	}
+	nonRuleLines := make([]string, 0, len(e.Recurrence))
+	for _, line := range e.Recurrence {
+		if strings.HasPrefix(line, "RRULE:") {
+			continue
+		}
+		nonRuleLines = append(nonRuleLines, line)
+	}
+	set, err := calrecur.ParseSet(*e.Start, e.AllDay, e.StartDate, zone, nonRuleLines)
+	if err != nil {
+		return calrecur.Identity{}, false
+	}
+	for _, ex := range set.ExDates {
+		if ex.Key() == firstKey {
+			return calrecur.Identity{}, false
+		}
+	}
+	return firstID, true
 }
 
 func personDaysSeriesWindow(
@@ -367,7 +585,7 @@ func personDaysSeriesWindow(
 	fromDate, toDate string,
 	loc *time.Location,
 	now time.Time,
-) (time.Time, time.Time, bool) {
+) (time.Time, time.Time, string, bool) {
 	var minStart, maxEnd time.Time
 	hasMaster := false
 	hasUnboundedMaster := false
@@ -425,6 +643,7 @@ func personDaysSeriesWindow(
 	}
 
 	var sFrom, sTo time.Time
+	var maxReturnedDate string
 	if fromDate != "" {
 		startDay, _ := time.ParseInLocation(time.DateOnly, fromDate, loc)
 		sFrom = startDay.Add(-24 * time.Hour).UTC()
@@ -437,26 +656,26 @@ func personDaysSeriesWindow(
 	if toDate != "" {
 		endDay, _ := time.ParseInLocation(time.DateOnly, toDate, loc)
 		sTo = endDay.AddDate(0, 0, 1).Add(24 * time.Hour).UTC()
+		maxReturnedDate = toDate
 	} else if hasMaster && hasUnboundedMaster {
-		sTo = now.AddDate(0, 0, 30).UTC()
-		if !minStart.IsZero() {
-			if future := minStart.AddDate(1, 0, 0); future.After(sTo) {
-				sTo = future
-			}
-		}
+		maxReturnedDate = now.In(loc).AddDate(0, 0, 30).Format(time.DateOnly)
+		capEndDay, _ := time.ParseInLocation(time.DateOnly, maxReturnedDate, loc)
+		sTo = capEndDay.AddDate(0, 0, 1).Add(24 * time.Hour).UTC()
 		if !maxEnd.IsZero() && maxEnd.Add(48*time.Hour).After(sTo) {
 			sTo = maxEnd.Add(48 * time.Hour)
 		}
 	} else if !maxEnd.IsZero() {
 		sTo = maxEnd.Add(48 * time.Hour)
 	} else {
-		sTo = now.AddDate(0, 0, 30).UTC()
+		maxReturnedDate = now.In(loc).AddDate(0, 0, 30).Format(time.DateOnly)
+		capEndDay, _ := time.ParseInLocation(time.DateOnly, maxReturnedDate, loc)
+		sTo = capEndDay.AddDate(0, 0, 1).Add(24 * time.Hour).UTC()
 	}
 
 	if sFrom.After(sTo) {
-		return time.Time{}, time.Time{}, false
+		return time.Time{}, time.Time{}, "", false
 	}
-	return sFrom, sTo, true
+	return sFrom, sTo, maxReturnedDate, true
 }
 
 func paginatePersonDaysMap(byDate map[string]PersonDay, limit, offset int) ([]PersonDay, int64) {

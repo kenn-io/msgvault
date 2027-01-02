@@ -1,10 +1,12 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -319,7 +321,7 @@ func (s *Store) PersonDayContext(
 		if err := requirePersonTxContext(ctx, tx, request.PersonID); err != nil {
 			return err
 		}
-		activity, total, err := listPersonDayActivityTx(
+		activity, total, err := s.listPersonDayActivityTx(
 			ctx, tx, request.PersonID, request.LocalDate,
 			activityLimit, request.Offset,
 		)
@@ -345,7 +347,7 @@ func (s *Store) PersonDayContext(
 	return page, nil
 }
 
-func listPersonDayActivityTx(
+func (s *Store) listPersonDayActivityTx(
 	ctx context.Context,
 	tx *loggedTx,
 	personID int64,
@@ -353,6 +355,36 @@ func listPersonDayActivityTx(
 	limit int,
 	offset int,
 ) ([]ActivityRef, int64, error) {
+	recurringLinks, err := s.listPersonRecurringCalendarLinksTx(ctx, tx, personID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(recurringLinks) > 0 {
+		refs, err := s.listPersonDayNonRecurringActivityTx(ctx, tx, personID, localDate)
+		if err != nil {
+			return nil, 0, err
+		}
+		recurringRefs, err := s.expandPersonRecurringCalendarActivityTx(ctx, tx, recurringLinks, localDate, localDate)
+		if err != nil {
+			return nil, 0, err
+		}
+		refs = append(refs, recurringRefs...)
+		slices.SortFunc(refs, func(a, b ActivityRef) int {
+			if c := b.OccurredAt.Compare(a.OccurredAt); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(b.MessageID, a.MessageID); c != 0 {
+				return c
+			}
+			return strings.Compare(b.Ref, a.Ref)
+		})
+		total := int64(len(refs))
+		if offset >= len(refs) {
+			return []ActivityRef{}, total, nil
+		}
+		return refs[offset:min(offset+limit, len(refs))], total, nil
+	}
+
 	rows, err := tx.QueryContext(ctx, `
 		WITH links AS (
 			SELECT aep.message_id,
