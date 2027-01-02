@@ -963,6 +963,8 @@ export * from "./personSearchResult";
 export * from "./personSenderClassCeiling";
 export * from "./personSenderClassCeilingBasis";
 export * from "./personSplit";
+export * from "./personSplitLinkRef";
+export * from "./personSplitLinkRefOwnerKind";
 export * from "./personSplitResult";
 export * from "./personSplitResultCacheState";
 export * from "./personSummary";

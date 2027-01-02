@@ -27,12 +27,11 @@ const (
 	organizationAttributeValuesTableName = "organization_attribute_values"
 )
 
-type deferredReferenceReactivation struct {
-	mergeID      int64
-	tableName    string
-	ownerID      int64
-	definitionID int64
-	targetID     int64
+type personSplitExistingOutcome struct {
+	skipped       bool
+	unrestoredRef PersonMergeRowRef
+	hasConflict   bool
+	conflictRef   PersonMergeRowRef
 }
 
 type personSplitLineage struct {
@@ -259,11 +258,10 @@ func (s *Store) splitPersonMergeOnce(
 		}
 
 		unrestored := []PersonMergeRowRef{}
-		deferredReactivations := []deferredReferenceReactivation{}
 		ambiguous, err := s.restorePersonSplitRowsTx(
 			ctx, tx, request.MergeID, splitID, request.SourcePersonID,
 			newPersonID, snapshot.Persons[0].ID, absorbedRoot.ID, sourceUID, newUID,
-			request.ParticipantIDs, selection, snapshot, &unrestored, &deferredReactivations,
+			request.ParticipantIDs, selection, snapshot, &unrestored,
 		)
 		if err != nil {
 			return err
@@ -289,7 +287,7 @@ func (s *Store) splitPersonMergeOnce(
 				ctx, tx, ancestor.merge.ID, splitID, request.SourcePersonID,
 				newPersonID, ancestor.snapshot.Persons[0].ID, ancestor.absorbedRoot.ID,
 				sourceUID, newUID, ancestor.participantIDs, ancestor.selection, ancestor.snapshot,
-				&unrestored, &deferredReactivations,
+				&unrestored,
 			)
 			if err != nil {
 				return err
@@ -434,11 +432,6 @@ func (s *Store) splitPersonMergeOnce(
 				)`, request.SourcePersonID); err != nil {
 				return fmt.Errorf("close fully split merge lineage: %w", err)
 			}
-		}
-		if err := s.runDeferredReferenceReactivationsTx(
-			ctx, tx, deferredReactivations, selection, &unrestored,
-		); err != nil {
-			return err
 		}
 		identityRevision, err := s.bumpIdentityRevisionContext(ctx, tx)
 		if err != nil {
@@ -942,7 +935,6 @@ func (s *Store) restorePersonSplitRowsTx(
 	selection personSplitLineageSelection,
 	snapshot personmerge.Snapshot,
 	unrestored *[]PersonMergeRowRef,
-	deferredReactivations *[]deferredReferenceReactivation,
 ) ([]PersonMergeRowRef, error) {
 	journal, err := loadPersonSplitJournalTx(ctx, tx, mergeID)
 	if err != nil {
@@ -1174,17 +1166,23 @@ func (s *Store) restorePersonSplitRowsTx(
 			}
 			continue
 		}
-		conflictRef, hasConflict, err := s.restoreExistingPersonSplitRowTx(
-			ctx, tx, mergeID, row, snapshotRow, sourceID, newPersonID,
+		outcome, err := s.restoreExistingPersonSplitRowTx(
+			ctx, tx, mergeID, splitID, row, snapshotRow, sourceID, newPersonID,
 			survivorSnapshotID, absorbedSnapshotID, sourceUID, newUID,
-			deferredReactivations,
 		)
 		if err != nil {
 			return nil, err
 		}
-		if hasConflict {
-			ambiguous = append(ambiguous, conflictRef)
-			appendPersonSplitUnrestoredRow(unrestored, selection, row)
+		if outcome.skipped {
+			*unrestored = append(*unrestored, outcome.unrestoredRef)
+			if err := markPersonSplitJournalRowTx(ctx, tx, mergeID, splitID, row); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if outcome.hasConflict {
+			ambiguous = append(ambiguous, outcome.conflictRef)
+			appendPersonSplitUnrestoredRowWithLink(unrestored, selection, row, outcome.unrestoredRef.Link)
 		}
 		if err := s.rebasePriorPersonMergeRowsAfterSplitTx(
 			ctx, tx, mergeID, row, snapshotRow, sourceID, newPersonID,
@@ -1228,19 +1226,22 @@ func (s *Store) clearPersonSplitDisplayNameOwnerTx(
 func appendPersonSplitUnrestoredRow(
 	rows *[]PersonMergeRowRef, selection personSplitLineageSelection, row personSplitJournalRow,
 ) {
+	appendPersonSplitUnrestoredRowWithLink(rows, selection, row, nil)
+}
+
+func appendPersonSplitUnrestoredRowWithLink(
+	rows *[]PersonMergeRowRef,
+	selection personSplitLineageSelection,
+	row personSplitJournalRow,
+	link *PersonSplitLinkRef,
+) {
 	if !selection.exact &&
 		(!selection.restoresAbsorbed || row.originSide != personmerge.Absorbed) {
 		return
 	}
-	var originalID *int64
-	if row.originalRowID.Valid {
-		id := row.originalRowID.Int64
-		originalID = &id
-	}
-	*rows = append(*rows, PersonMergeRowRef{
-		TableName: row.tableName, OriginalRowID: originalID,
-		OriginalKey: row.originalKey, Action: row.action,
-	})
+	ref := personSplitJournalRef(row)
+	ref.Link = link
+	*rows = append(*rows, ref)
 }
 
 func (s *Store) personSplitUnsupportedGeneratedCandidatesTx(
@@ -1721,56 +1722,49 @@ func personSplitRestorePriority(table string) int {
 func (s *Store) restoreExistingPersonSplitRowTx(
 	ctx context.Context,
 	tx *loggedTx,
-	mergeID int64,
+	mergeID, splitID int64,
 	journal personSplitJournalRow,
 	row personmerge.Row,
 	sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID int64,
 	sourceUID, newUID string,
-	deferredReactivations *[]deferredReferenceReactivation,
-) (PersonMergeRowRef, bool, error) {
+) (personSplitExistingOutcome, error) {
 	spec, ok := personmerge.Lookup(row.TableName)
 	if !ok {
-		return PersonMergeRowRef{}, false, fmt.Errorf("%w: unregistered split table %q", personmerge.ErrInvalid, row.TableName)
+		return personSplitExistingOutcome{}, fmt.Errorf("%w: unregistered split table %q", personmerge.ErrInvalid, row.TableName)
 	}
 	where, whereArgs, err := personmerge.CurrentRowWhere(spec, journal.currentRowID, journal.currentKey)
 	if err != nil {
-		return PersonMergeRowRef{}, false, err
+		return personSplitExistingOutcome{}, err
 	}
 	currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
 		`SELECT * FROM `+dbschema.QuoteIdentifier(row.TableName)+` WHERE `+where,
 		whereArgs, absorbedSnapshotID)
 	if err != nil {
-		return PersonMergeRowRef{}, false, err
+		return personSplitExistingOutcome{}, err
 	}
 	if len(currentRows) == 0 {
 		// A supported post-merge deletion is user state, not merge damage.
 		// Leave the row absent and close its journal entry below.
-		return PersonMergeRowRef{}, false, nil
+		return personSplitExistingOutcome{}, nil
 	}
 	if len(currentRows) != 1 {
-		return PersonMergeRowRef{}, false, fmt.Errorf("%w: current %s row is missing", personmerge.ErrSplitParticipants, row.TableName)
+		return personSplitExistingOutcome{}, fmt.Errorf("%w: current %s row is missing", personmerge.ErrSplitParticipants, row.TableName)
 	}
 	recordTargetPresent, err := s.personSplitSnapshotRecordTargetPresentTx(
 		ctx, tx, row, sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID,
 	)
 	if err != nil {
-		return PersonMergeRowRef{}, false, err
+		return personSplitExistingOutcome{}, err
 	}
 	currentByName := personSplitSnapshotColumnsByName(currentRows[0].Columns)
 	postByName := map[string]personmerge.Value{}
 	if journal.postMergeJSON.Valid {
 		var post personmerge.Row
 		if err := json.Unmarshal([]byte(journal.postMergeJSON.String), &post); err != nil {
-			return PersonMergeRowRef{}, false, fmt.Errorf("%w: decode %s post-merge row: %w",
+			return personSplitExistingOutcome{}, fmt.Errorf("%w: decode %s post-merge row: %w",
 				personmerge.ErrSnapshotCorrupt, row.TableName, err)
 		}
 		postByName = personSplitSnapshotColumnsByName(post.Columns)
-	}
-	closedByLaterMergeDedup, err := s.rowClosedByLaterMergeDeduplicationTx(
-		ctx, tx, mergeID, row.TableName, journal.currentRowID, currentByName,
-	)
-	if err != nil {
-		return PersonMergeRowRef{}, false, err
 	}
 	keyColumns := make(map[string]struct{}, len(spec.KeyNames()))
 	for _, name := range spec.KeyNames() {
@@ -1793,7 +1787,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 			survivorSnapshotID, absorbedSnapshotID,
 		)
 		if err != nil {
-			return PersonMergeRowRef{}, false, err
+			return personSplitExistingOutcome{}, err
 		}
 		if !dependencyPresent {
 			continue
@@ -1803,7 +1797,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 			survivorSnapshotID, absorbedSnapshotID, sourceUID, newUID,
 		)
 		if err != nil {
-			return PersonMergeRowRef{}, false, err
+			return personSplitExistingOutcome{}, err
 		}
 		if restore && personReference && journal.postMergeJSON.Valid {
 			postValue, hasPost := postByName[column.Name]
@@ -1836,23 +1830,6 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 				value = personmerge.SQLValue(column.Value)
 				restore = true
 			}
-			// If a later enclosing merge closed this reference row solely as a
-			// self-reference or duplicate inbound reference, or an earlier
-			// split transferred deduplication ownership to this merge,
-			// reactivate it when splitting separates the two people again.
-			isPersonRefTable := row.TableName == personmerge.PersonAttributeValuesTableName ||
-				row.TableName == organizationAttributeValuesTableName
-			transferredDedup := isPersonRefTable &&
-				journal.action == personMergeActionDeduplicated &&
-				personSplitEffectiveRecordType(currentByName, assignedValues) == "person" &&
-				hasPost && (reflect.DeepEqual(currentValue, postValue) || postValue.Kind == personmerge.Null)
-			if !restore && recordTargetPresent &&
-				(column.Name == "active_until" || column.Name == "superseded_at") &&
-				hasCurrent && currentValue.Kind != personmerge.Null &&
-				((closedByLaterMergeDedup && column.Value.Kind == personmerge.Null) || transferredDedup) {
-				value = nil
-				restore = true
-			}
 		}
 		if !restore || (row.TableName == "carddav_resources" && column.Name == "local_hash") {
 			continue
@@ -1861,28 +1838,29 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 		args = append(args, value)
 		assignedValues[column.Name] = value
 	}
-	// Guard person-reference attribute reactivation: never reactivate a
-	// self-reference, never resurrect a deduplicated link whose surviving
-	// merged link was deliberately cleared, and never create a duplicate active
-	// link when another active merge still keeps both links colliding. For
-	// multi-value attributes whose ordinal slot is already occupied on the
-	// owner, move the reactivated row to the next free ordinal.
-	deferredDueToDuplicate := false
-	if row.TableName == personmerge.PersonAttributeValuesTableName ||
-		row.TableName == organizationAttributeValuesTableName {
-		assignments, args, deferredDueToDuplicate, err = s.reconcileSplitReferenceReactivationTx(
-			ctx, tx, row.TableName, journal.currentRowID, currentByName,
-			assignments, args, assignedValues, deferredReactivations,
+	isPersonRefAttr := (row.TableName == personmerge.PersonAttributeValuesTableName ||
+		row.TableName == organizationAttributeValuesTableName) &&
+		journal.currentRowID.Valid &&
+		personSplitIsPersonReferenceRow(currentByName, assignedValues)
+	if isPersonRefAttr {
+		touched, linkRef, err := s.checkOverlappingMergeLinkTouchTx(
+			ctx, tx, mergeID, splitID, row.TableName, journal.currentRowID.Int64,
+			currentByName, assignedValues,
 		)
 		if err != nil {
-			return PersonMergeRowRef{}, false, err
+			return personSplitExistingOutcome{}, err
 		}
-	}
-	if deferredDueToDuplicate && journal.currentRowID.Valid {
-		if err := s.transferDeduplicatedReferenceToActiveMergesTx(
-			ctx, tx, mergeID, row.TableName, journal.currentRowID.Int64,
-		); err != nil {
-			return PersonMergeRowRef{}, false, err
+		if touched {
+			ref := personSplitJournalRef(journal)
+			ref.Link = linkRef
+			return personSplitExistingOutcome{skipped: true, unrestoredRef: ref}, nil
+		}
+		assignments, args, err = s.reconcileSplitReferenceReactivationTx(
+			ctx, tx, row.TableName, journal.currentRowID, currentByName,
+			assignments, args, assignedValues,
+		)
+		if err != nil {
+			return personSplitExistingOutcome{}, err
 		}
 	}
 	if personSplitRevisionedTable(row.TableName) {
@@ -1890,33 +1868,38 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 			"revision = revision + 1", "updated_at = "+s.dialect.Now())
 	}
 	if len(assignments) == 0 {
-		return PersonMergeRowRef{}, false, nil
+		return personSplitExistingOutcome{}, nil
 	}
 	if conflictRef, hasConflict, err := s.findActiveAttributeSlotConflictTx(
 		ctx, tx, row.TableName, journal.currentRowID, currentByName, assignedValues,
 	); err != nil {
-		return PersonMergeRowRef{}, false, err
+		return personSplitExistingOutcome{}, err
 	} else if hasConflict {
-		return conflictRef, true, nil
+		var linkRef *PersonSplitLinkRef
+		if isPersonRefAttr {
+			linkRef, err = s.loadCurrentPersonSplitLinkRefTx(ctx, tx, row.TableName, currentByName)
+			if err != nil {
+				return personSplitExistingOutcome{}, err
+			}
+		}
+		return personSplitExistingOutcome{
+			hasConflict:   true,
+			conflictRef:   conflictRef,
+			unrestoredRef: PersonMergeRowRef{Link: linkRef},
+		}, nil
 	}
 	args = append(args, whereArgs...)
 	result, err := tx.ExecContext(ctx, `UPDATE `+dbschema.QuoteIdentifier(row.TableName)+
 		` SET `+strings.Join(assignments, ", ")+` WHERE `+where, args...)
 	if err != nil {
-		return PersonMergeRowRef{}, false, fmt.Errorf("restore split row %s: %w", row.TableName, err)
+		return personSplitExistingOutcome{}, fmt.Errorf("restore split row %s: %w", row.TableName, err)
 	}
 	if changed, err := result.RowsAffected(); err != nil {
-		return PersonMergeRowRef{}, false, fmt.Errorf("count restored split row %s: %w", row.TableName, err)
+		return personSplitExistingOutcome{}, fmt.Errorf("count restored split row %s: %w", row.TableName, err)
 	} else if changed != 1 {
-		return PersonMergeRowRef{}, false, fmt.Errorf("%w: current %s row is missing", personmerge.ErrSplitParticipants, row.TableName)
+		return personSplitExistingOutcome{}, fmt.Errorf("%w: current %s row is missing", personmerge.ErrSplitParticipants, row.TableName)
 	}
-	if deferredReactivations != nil &&
-		(row.TableName == personmerge.PersonAttributeValuesTableName || row.TableName == organizationAttributeValuesTableName) {
-		if item, ok := buildDeferredReferenceReactivation(mergeID, row.TableName, currentByName, assignedValues); ok {
-			*deferredReactivations = append(*deferredReactivations, item)
-		}
-	}
-	return PersonMergeRowRef{}, false, nil
+	return personSplitExistingOutcome{}, nil
 }
 
 func personSplitEffectiveInt64(
@@ -1994,6 +1977,145 @@ func (s *Store) activePersonReferenceExistsTx(
 	return exists, nil
 }
 
+func personSplitIsPersonReferenceRow(
+	currentByName map[string]personmerge.Value, assignedValues map[string]any,
+) bool {
+	if personSplitEffectiveRecordType(currentByName, assignedValues) == "person" {
+		return true
+	}
+	if v, ok := currentByName["value_record_type"]; ok && v.Text != nil && *v.Text == "person" {
+		return true
+	}
+	return false
+}
+
+// checkOverlappingMergeLinkTouchTx reports whether another overlapping merge
+// has touched this person-reference link row or any link in its current or
+// restored (owner, definition, target) group. When true, the split leaves the
+// link untouched and returns a link summary so users and agents can repair it
+// by hand instead of guessing across overlapping merges.
+func (s *Store) checkOverlappingMergeLinkTouchTx(
+	ctx context.Context,
+	tx *loggedTx,
+	mergeID, splitID int64,
+	tableName string,
+	currentRowID int64,
+	currentByName map[string]personmerge.Value,
+	assignedValues map[string]any,
+) (bool, *PersonSplitLinkRef, error) {
+	ownerCol := "person_id"
+	if tableName == organizationAttributeValuesTableName {
+		ownerCol = "organization_id"
+	}
+	curOwnerVal, hasCurOwner := currentByName[ownerCol]
+	curDefVal, hasCurDef := currentByName["definition_id"]
+	curTargetVal, hasCurTarget := currentByName["value_record_id"]
+	if !hasCurOwner || curOwnerVal.Integer == nil ||
+		!hasCurDef || curDefVal.Integer == nil ||
+		!hasCurTarget || curTargetVal.Integer == nil {
+		return false, nil, nil
+	}
+	curOwner := *curOwnerVal.Integer
+	curDef := *curDefVal.Integer
+	curTarget := *curTargetVal.Integer
+	effOwner, okEffOwner := personSplitEffectiveInt64(currentByName, assignedValues, ownerCol)
+	if !okEffOwner {
+		effOwner = curOwner
+	}
+	effTarget, okEffTarget := personSplitEffectiveInt64(currentByName, assignedValues, "value_record_id")
+	if !okEffTarget {
+		effTarget = curTarget
+	}
+	quotedTable := dbschema.QuoteIdentifier(tableName)
+	var touched bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1
+		FROM person_merge_rows r
+		LEFT JOIN person_splits ps ON ps.id = r.split_id
+		WHERE r.table_name = ?
+		  AND r.merge_id <> ?
+		  AND (r.split_id IS NULL OR r.split_id <> ?)
+		  AND (
+			(r.merge_id > ? AND (r.split_id IS NULL OR NOT ps.is_exact_reversal))
+			OR (r.merge_id < ? AND r.split_id IS NOT NULL)
+		  )
+		  AND (
+			r.current_row_id = ?
+			OR EXISTS (
+				SELECT 1 FROM `+quotedTable+` v
+				WHERE v.id = r.current_row_id
+				  AND v.definition_id = ?
+				  AND v.value_record_type = 'person'
+				  AND (
+					(v.`+ownerCol+` = ? AND v.value_record_id = ?)
+					OR (v.`+ownerCol+` = ? AND v.value_record_id = ?)
+				  )
+			)
+		  )
+	)`,
+		tableName, mergeID, splitID,
+		mergeID, mergeID,
+		currentRowID, curDef,
+		curOwner, curTarget,
+		effOwner, effTarget,
+	).Scan(&touched)
+	if err != nil {
+		return false, nil, fmt.Errorf("check overlapping merge link touch on %s row %d: %w", tableName, currentRowID, err)
+	}
+	if !touched {
+		return false, nil, nil
+	}
+	linkRef, err := s.loadCurrentPersonSplitLinkRefTx(ctx, tx, tableName, currentByName)
+	if err != nil {
+		return false, nil, err
+	}
+	return true, linkRef, nil
+}
+
+func (s *Store) loadCurrentPersonSplitLinkRefTx(
+	ctx context.Context,
+	tx *loggedTx,
+	tableName string,
+	currentByName map[string]personmerge.Value,
+) (*PersonSplitLinkRef, error) {
+	ownerKind := "person"
+	ownerCol := "person_id"
+	ownerQuery := `SELECT COALESCE(display_name, '') FROM persons WHERE id = ?`
+	if tableName == organizationAttributeValuesTableName {
+		ownerKind = "organization"
+		ownerCol = "organization_id"
+		ownerQuery = `SELECT COALESCE(name, '') FROM organizations WHERE id = ?`
+	}
+	curOwnerVal, hasCurOwner := currentByName[ownerCol]
+	curDefVal, hasCurDef := currentByName["definition_id"]
+	curTargetVal, hasCurTarget := currentByName["value_record_id"]
+	if !hasCurOwner || curOwnerVal.Integer == nil ||
+		!hasCurDef || curDefVal.Integer == nil ||
+		!hasCurTarget || curTargetVal.Integer == nil {
+		return nil, nil
+	}
+	link := &PersonSplitLinkRef{
+		OwnerKind:      ownerKind,
+		OwnerID:        *curOwnerVal.Integer,
+		TargetPersonID: *curTargetVal.Integer,
+		Active:         !personSplitRowCurrentlyClosed(currentByName),
+	}
+	if err := tx.QueryRowContext(ctx, ownerQuery, link.OwnerID).Scan(&link.OwnerLabel); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("load %s owner label %d for split link: %w", ownerKind, link.OwnerID, err)
+	}
+	if err := tx.QueryRowContext(ctx,
+		`SELECT slug, label FROM attribute_definitions WHERE id = ?`, *curDefVal.Integer,
+	).Scan(&link.FieldSlug, &link.FieldLabel); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("load attribute definition %d for split link: %w", *curDefVal.Integer, err)
+	}
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(display_name, '') FROM persons WHERE id = ?`, link.TargetPersonID,
+	).Scan(&link.TargetLabel); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("load target person label %d for split link: %w", link.TargetPersonID, err)
+	}
+	return link, nil
+}
+
 func (s *Store) reconcileSplitReferenceReactivationTx(
 	ctx context.Context,
 	tx *loggedTx,
@@ -2003,17 +2125,16 @@ func (s *Store) reconcileSplitReferenceReactivationTx(
 	assignments []string,
 	args []any,
 	assignedValues map[string]any,
-	deferredReactivations *[]deferredReferenceReactivation,
-) ([]string, []any, bool, error) {
+) ([]string, []any, error) {
 	if !currentRowID.Valid || personSplitEffectiveRecordType(currentByName, assignedValues) != "person" {
-		return assignments, args, false, nil
+		return assignments, args, nil
 	}
 	if !personSplitRowCurrentlyClosed(currentByName) {
-		return assignments, args, false, nil
+		return assignments, args, nil
 	}
 	if !personSplitEffectiveNil(currentByName, assignedValues, "active_until") ||
 		!personSplitEffectiveNil(currentByName, assignedValues, "superseded_at") {
-		return assignments, args, false, nil
+		return assignments, args, nil
 	}
 	ownerCol := "person_id"
 	if tableName == organizationAttributeValuesTableName {
@@ -2023,11 +2144,11 @@ func (s *Store) reconcileSplitReferenceReactivationTx(
 	effectiveTarget, okEffTarget := personSplitEffectiveInt64(currentByName, assignedValues, "value_record_id")
 	effectiveDef, okEffDef := personSplitEffectiveInt64(currentByName, assignedValues, "definition_id")
 	if !okEffOwner || !okEffTarget || !okEffDef {
-		return assignments, args, false, nil
+		return assignments, args, nil
 	}
 	if tableName == personmerge.PersonAttributeValuesTableName && effectiveOwner == effectiveTarget {
 		assignments, args = dropSplitAssignments(assignments, args, assignedValues, "active_until", "superseded_at")
-		return assignments, args, false, nil
+		return assignments, args, nil
 	}
 	curOwnerVal, hasCurOwner := currentByName[ownerCol]
 	curTargetVal, hasCurTarget := currentByName["value_record_id"]
@@ -2038,23 +2159,16 @@ func (s *Store) reconcileSplitReferenceReactivationTx(
 		isSelfRefClosure := tableName == personmerge.PersonAttributeValuesTableName &&
 			*curOwnerVal.Integer == *curTargetVal.Integer
 		if !isSelfRefClosure {
-			survivingActive := hasDeferredReferenceReactivation(
-				deferredReactivations, tableName,
-				*curOwnerVal.Integer, *curDefVal.Integer, *curTargetVal.Integer,
+			survivingActive, err := s.activePersonReferenceExistsTx(
+				ctx, tx, tableName, *curOwnerVal.Integer, *curDefVal.Integer,
+				*curTargetVal.Integer, currentRowID.Int64,
 			)
-			if !survivingActive {
-				var err error
-				survivingActive, err = s.activePersonReferenceExistsTx(
-					ctx, tx, tableName, *curOwnerVal.Integer, *curDefVal.Integer,
-					*curTargetVal.Integer, currentRowID.Int64,
-				)
-				if err != nil {
-					return nil, nil, false, err
-				}
+			if err != nil {
+				return nil, nil, err
 			}
 			if !survivingActive {
 				assignments, args = dropSplitAssignments(assignments, args, assignedValues, "active_until", "superseded_at")
-				return assignments, args, false, nil
+				return assignments, args, nil
 			}
 		}
 	}
@@ -2062,15 +2176,15 @@ func (s *Store) reconcileSplitReferenceReactivationTx(
 		ctx, tx, tableName, effectiveOwner, effectiveDef, effectiveTarget, currentRowID.Int64,
 	)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, err
 	}
 	if restoredDuplicate {
 		assignments, args = dropSplitAssignments(assignments, args, assignedValues, "active_until", "superseded_at")
-		return assignments, args, true, nil
+		return assignments, args, nil
 	}
 	effectiveOrd, okOrd := personSplitEffectiveInt64(currentByName, assignedValues, "ordinal")
 	if !okOrd {
-		return assignments, args, false, nil
+		return assignments, args, nil
 	}
 	quotedTable := dbschema.QuoteIdentifier(tableName)
 	var slotTaken bool
@@ -2079,78 +2193,33 @@ func (s *Store) reconcileSplitReferenceReactivationTx(
 		WHERE `+ownerCol+` = ? AND definition_id = ? AND ordinal = ?
 		  AND active_until IS NULL AND superseded_at IS NULL AND id <> ?
 	)`, effectiveOwner, effectiveDef, effectiveOrd, currentRowID.Int64).Scan(&slotTaken); err != nil {
-		return nil, nil, false, fmt.Errorf("check reactivation slot in %s: %w", tableName, err)
+		return nil, nil, fmt.Errorf("check reactivation slot in %s: %w", tableName, err)
 	}
 	if !slotTaken {
-		return assignments, args, false, nil
+		return assignments, args, nil
 	}
 	var cardinality string
 	if err := tx.QueryRowContext(ctx,
 		`SELECT cardinality FROM attribute_definitions WHERE id = ?`, effectiveDef,
 	).Scan(&cardinality); err != nil {
-		return nil, nil, false, fmt.Errorf("load attribute cardinality for %s reactivation: %w", tableName, err)
+		return nil, nil, fmt.Errorf("load attribute cardinality for %s reactivation: %w", tableName, err)
 	}
 	if cardinality != string(AttributeCardinalityMulti) {
-		return assignments, args, false, nil
+		return assignments, args, nil
 	}
 	var maxOrd int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(ordinal), -1) FROM `+quotedTable+`
 		WHERE `+ownerCol+` = ? AND definition_id = ?
 		  AND active_until IS NULL AND superseded_at IS NULL`,
 		effectiveOwner, effectiveDef).Scan(&maxOrd); err != nil {
-		return nil, nil, false, fmt.Errorf("read max ordinal for %s reactivation: %w", tableName, err)
+		return nil, nil, fmt.Errorf("read max ordinal for %s reactivation: %w", tableName, err)
 	}
 	nextOrd := maxOrd + 1
 	assignments, args = dropSplitAssignments(assignments, args, assignedValues, "ordinal")
 	assignments = append(assignments, dbschema.QuoteIdentifier("ordinal")+" = ?")
 	args = append(args, nextOrd)
 	assignedValues["ordinal"] = nextOrd
-	return assignments, args, false, nil
-}
-
-func hasDeferredReferenceReactivation(
-	items *[]deferredReferenceReactivation,
-	tableName string, ownerID, definitionID, targetID int64,
-) bool {
-	if items == nil {
-		return false
-	}
-	for _, item := range *items {
-		if item.tableName == tableName &&
-			item.ownerID == ownerID &&
-			item.definitionID == definitionID &&
-			item.targetID == targetID {
-			return true
-		}
-	}
-	return false
-}
-
-// transferDeduplicatedReferenceToActiveMergesTx hands deduplication ownership
-// for a closed person-reference row to any still-active unsplit merges that
-// also touched that row, when the current split kept it closed solely because
-// another active merge still keeps its restored endpoints colliding with an
-// active link.
-func (s *Store) transferDeduplicatedReferenceToActiveMergesTx(
-	ctx context.Context, tx *loggedTx, splitMergeID int64, tableName string, currentRowID int64,
-) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE person_merge_rows
-		SET action = ?
-		WHERE table_name = ?
-		  AND current_row_id = ?
-		  AND split_id IS NULL
-		  AND merge_id <> ?
-		  AND action <> ?
-		  AND merge_id IN (
-			SELECT id FROM person_merges WHERE current_person_id IS NOT NULL
-		  )`,
-		personMergeActionDeduplicated, tableName, currentRowID,
-		splitMergeID, personMergeActionDeduplicated,
-	); err != nil {
-		return fmt.Errorf("transfer deduplicated %s row %d to active merges: %w",
-			tableName, currentRowID, err)
-	}
-	return nil
+	return assignments, args, nil
 }
 
 func dropSplitAssignments(
@@ -2171,188 +2240,6 @@ func dropSplitAssignments(
 		keptArgs = append(keptArgs, args[i])
 	}
 	return keptAssign, keptArgs
-}
-
-// buildDeferredReferenceReactivation returns a deferred reactivation request
-// when an active person-reference attribute moved off its pre-split
-// (owner, target) pair during this split (either because its owner moved or its
-// target repointed). Closed/cleared references must never resurrect
-// deduplicated copies.
-func buildDeferredReferenceReactivation(
-	mergeID int64,
-	tableName string,
-	currentByName map[string]personmerge.Value,
-	assignedValues map[string]any,
-) (deferredReferenceReactivation, bool) {
-	if personSplitEffectiveRecordType(currentByName, assignedValues) != "person" {
-		return deferredReferenceReactivation{}, false
-	}
-	if personSplitRowCurrentlyClosed(currentByName) {
-		return deferredReferenceReactivation{}, false
-	}
-	ownerCol := "person_id"
-	if tableName == organizationAttributeValuesTableName {
-		ownerCol = "organization_id"
-	}
-	curOwner, okCurOwner := currentByName[ownerCol]
-	curTarget, okCurTarget := currentByName["value_record_id"]
-	curDef, okCurDef := currentByName["definition_id"]
-	if !okCurOwner || curOwner.Integer == nil ||
-		!okCurTarget || curTarget.Integer == nil ||
-		!okCurDef || curDef.Integer == nil {
-		return deferredReferenceReactivation{}, false
-	}
-	effOwner, okEffOwner := personSplitEffectiveInt64(currentByName, assignedValues, ownerCol)
-	effTarget, okEffTarget := personSplitEffectiveInt64(currentByName, assignedValues, "value_record_id")
-	if !okEffOwner || !okEffTarget {
-		return deferredReferenceReactivation{}, false
-	}
-	if effOwner == *curOwner.Integer && effTarget == *curTarget.Integer {
-		return deferredReferenceReactivation{}, false
-	}
-	return deferredReferenceReactivation{
-		mergeID:      mergeID,
-		tableName:    tableName,
-		ownerID:      *curOwner.Integer,
-		definitionID: *curDef.Integer,
-		targetID:     *curTarget.Integer,
-	}, true
-}
-
-func (s *Store) runDeferredReferenceReactivationsTx(
-	ctx context.Context,
-	tx *loggedTx,
-	items []deferredReferenceReactivation,
-	selection personSplitLineageSelection,
-	unrestored *[]PersonMergeRowRef,
-) error {
-	type dedupKey struct {
-		tableName    string
-		ownerID      int64
-		definitionID int64
-		targetID     int64
-	}
-	seen := make(map[dedupKey]struct{}, len(items))
-	for _, item := range items {
-		key := dedupKey{
-			tableName:    item.tableName,
-			ownerID:      item.ownerID,
-			definitionID: item.definitionID,
-			targetID:     item.targetID,
-		}
-		if _, done := seen[key]; done {
-			continue
-		}
-		seen[key] = struct{}{}
-		if err := s.reactivateDeduplicatedReferenceTx(ctx, tx, item, selection, unrestored); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// reactivateDeduplicatedReferenceTx restores a closed person-reference row
-// from another still-active merge (on either end of the link) after split
-// restorations and merge transfers complete, provided no active reference
-// remains for (owner, definition, target), the restored link would not be a
-// self-reference, and no other active merge still suppresses that row.
-func (s *Store) reactivateDeduplicatedReferenceTx(
-	ctx context.Context,
-	tx *loggedTx,
-	item deferredReferenceReactivation,
-	selection personSplitLineageSelection,
-	unrestored *[]PersonMergeRowRef,
-) error {
-	if item.tableName == personmerge.PersonAttributeValuesTableName && item.ownerID == item.targetID {
-		return nil
-	}
-	ownerCol := "person_id"
-	selfGuard := " AND v.person_id <> v.value_record_id"
-	if item.tableName == organizationAttributeValuesTableName {
-		ownerCol = "organization_id"
-		selfGuard = ""
-	}
-	quotedTable := dbschema.QuoteIdentifier(item.tableName)
-	var alreadyActive bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM `+quotedTable+`
-		WHERE `+ownerCol+` = ? AND definition_id = ?
-		  AND value_record_type = 'person' AND value_record_id = ?
-		  AND active_until IS NULL AND superseded_at IS NULL
-	)`, item.ownerID, item.definitionID, item.targetID).Scan(&alreadyActive); err != nil {
-		return fmt.Errorf("check remaining person reference on %s: %w", item.tableName, err)
-	}
-	if alreadyActive {
-		return nil
-	}
-	var candidateID int64
-	var candidateOrd int64
-	err := tx.QueryRowContext(ctx, `SELECT v.id, v.ordinal
-		FROM `+quotedTable+` v
-		JOIN person_merge_rows r ON r.table_name = ? AND r.current_row_id = v.id
-		JOIN person_merges m ON m.id = r.merge_id
-		WHERE m.current_person_id IS NOT NULL
-		  AND m.id <> ?
-		  AND r.action = 'deduplicated'
-		  AND r.split_id IS NULL
-		  AND v.`+ownerCol+` = ?
-		  AND v.definition_id = ?
-		  AND v.value_record_type = 'person'
-		  AND v.value_record_id = ?
-		  AND (v.active_until IS NOT NULL OR v.superseded_at IS NOT NULL)`+selfGuard+`
-		ORDER BY m.id ASC, v.id ASC
-		LIMIT 1`,
-		item.tableName, item.mergeID,
-		item.ownerID, item.definitionID, item.targetID,
-	).Scan(&candidateID, &candidateOrd)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("find deduplicated person reference in %s: %w", item.tableName, err)
-	}
-	var slotTaken bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM `+quotedTable+`
-		WHERE `+ownerCol+` = ? AND definition_id = ? AND ordinal = ?
-		  AND active_until IS NULL AND superseded_at IS NULL
-	)`, item.ownerID, item.definitionID, candidateOrd).Scan(&slotTaken); err != nil {
-		return fmt.Errorf("check slot for reactivated person reference in %s: %w", item.tableName, err)
-	}
-	if slotTaken {
-		var cardinality string
-		if err := tx.QueryRowContext(ctx,
-			`SELECT cardinality FROM attribute_definitions WHERE id = ?`, item.definitionID,
-		).Scan(&cardinality); err != nil {
-			return fmt.Errorf("load cardinality for reactivated person reference in %s: %w", item.tableName, err)
-		}
-		if cardinality != string(AttributeCardinalityMulti) {
-			if selection.exact && unrestored != nil {
-				id := candidateID
-				*unrestored = append(*unrestored, PersonMergeRowRef{
-					TableName:     item.tableName,
-					OriginalRowID: &id,
-					OriginalKey:   strconv.FormatInt(candidateID, 10),
-					Action:        personMergeActionDeduplicated,
-				})
-			}
-			return nil
-		}
-		var maxOrd int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(ordinal), -1) FROM `+quotedTable+`
-			WHERE `+ownerCol+` = ? AND definition_id = ?
-			  AND active_until IS NULL AND superseded_at IS NULL`,
-			item.ownerID, item.definitionID).Scan(&maxOrd); err != nil {
-			return fmt.Errorf("read max ordinal for reactivated person reference in %s: %w", item.tableName, err)
-		}
-		candidateOrd = maxOrd + 1
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE `+quotedTable+`
-		SET ordinal = ?, active_until = NULL, superseded_at = NULL
-		WHERE id = ?`, candidateOrd, candidateID); err != nil {
-		return fmt.Errorf("reactivate deduplicated person reference %d in %s: %w", candidateID, item.tableName, err)
-	}
-	return nil
 }
 
 // findActiveAttributeSlotConflictTx detects when reactivating a closed
@@ -2414,57 +2301,6 @@ func (s *Store) findActiveAttributeSlotConflictTx(
 		OriginalKey:   strconv.FormatInt(conflictID, 10),
 		Action:        "post_merge_edit",
 	}, true, nil
-}
-
-func (s *Store) rowClosedByLaterMergeDeduplicationTx(
-	ctx context.Context,
-	tx *loggedTx,
-	mergeID int64,
-	tableName string,
-	currentRowID sql.NullInt64,
-	currentByName map[string]personmerge.Value,
-) (bool, error) {
-	if !currentRowID.Valid ||
-		(tableName != personmerge.PersonAttributeValuesTableName && tableName != organizationAttributeValuesTableName) {
-		return false, nil
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT r.post_merge_row_json
-		FROM person_merge_rows r
-		JOIN person_merges m ON m.id = r.merge_id
-		WHERE m.current_person_id IS NOT NULL
-		  AND m.id > ?
-		  AND r.table_name = ?
-		  AND r.current_row_id = ?
-		  AND r.action = 'deduplicated'
-		  AND r.split_id IS NULL
-		ORDER BY m.id ASC`, mergeID, tableName, currentRowID.Int64)
-	if err != nil {
-		return false, fmt.Errorf("check later merge deduplication for %s row %d: %w", tableName, currentRowID.Int64, err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var postJSON sql.NullString
-		if err := rows.Scan(&postJSON); err != nil {
-			return false, fmt.Errorf("scan later merge deduplication for %s row %d: %w", tableName, currentRowID.Int64, err)
-		}
-		if !postJSON.Valid || postJSON.String == "" {
-			return true, nil
-		}
-		var post personmerge.Row
-		if err := json.Unmarshal([]byte(postJSON.String), &post); err != nil {
-			return false, fmt.Errorf("%w: decode later deduplication %s post-merge row: %w",
-				personmerge.ErrSnapshotCorrupt, tableName, err)
-		}
-		laterPostByName := personSplitSnapshotColumnsByName(post.Columns)
-		if reflect.DeepEqual(currentByName["active_until"], laterPostByName["active_until"]) &&
-			reflect.DeepEqual(currentByName["superseded_at"], laterPostByName["superseded_at"]) {
-			return true, nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("iterate later merge deduplication for %s row %d: %w", tableName, currentRowID.Int64, err)
-	}
-	return false, nil
 }
 
 func personSplitSnapshotColumnsByName(

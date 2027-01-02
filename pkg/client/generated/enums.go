@@ -3021,6 +3021,23 @@ func (p PersonMergeResultCacheState) Validate() error {
 	}
 }
 
+type PersonSplitLinkRefOwnerKind string
+
+const (
+	PersonSplitLinkRefOwnerKindOrganization PersonSplitLinkRefOwnerKind = "organization"
+	PersonSplitLinkRefOwnerKindPerson       PersonSplitLinkRefOwnerKind = "person"
+)
+
+// Validate checks if the PersonSplitLinkRefOwnerKind value is valid
+func (p PersonSplitLinkRefOwnerKind) Validate() error {
+	switch p {
+	case PersonSplitLinkRefOwnerKindOrganization, PersonSplitLinkRefOwnerKindPerson:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonSplitLinkRefOwnerKind value, got: %v", p))
+	}
+}
+
 type PersonSplitResultCacheState string
 
 const (

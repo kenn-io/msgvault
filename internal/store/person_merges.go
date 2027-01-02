@@ -174,13 +174,27 @@ type PersonSplit struct {
 	CreatedAt            time.Time `json:"created_at"`
 }
 
+// PersonSplitLinkRef identifies a person-reference attribute link that a split
+// left as it is so users and agents can inspect and repair it by hand.
+type PersonSplitLinkRef struct {
+	OwnerKind      string `json:"owner_kind" enum:"person,organization"`
+	OwnerID        int64  `json:"owner_id"`
+	OwnerLabel     string `json:"owner_label,omitzero"`
+	FieldSlug      string `json:"field_slug,omitzero"`
+	FieldLabel     string `json:"field_label,omitzero"`
+	TargetPersonID int64  `json:"target_person_id"`
+	TargetLabel    string `json:"target_label,omitzero"`
+	Active         bool   `json:"active"`
+}
+
 // PersonMergeRowRef identifies an operation-journal row without exposing its
 // snapshot payload.
 type PersonMergeRowRef struct {
-	TableName     string `json:"table_name"`
-	OriginalRowID *int64 `json:"original_row_id,omitzero" nullable:"false"`
-	OriginalKey   string `json:"original_row_key"`
-	Action        string `json:"action"`
+	TableName     string              `json:"table_name"`
+	OriginalRowID *int64              `json:"original_row_id,omitzero" nullable:"false"`
+	OriginalKey   string              `json:"original_row_key"`
+	Action        string              `json:"action"`
+	Link          *PersonSplitLinkRef `json:"link,omitzero" nullable:"false"`
 }
 
 // PersonSplitResult is the committed split plus both resulting people and

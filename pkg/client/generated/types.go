@@ -15309,14 +15309,35 @@ func (p PersonMergeRow) Validate() error {
 }
 
 type PersonMergeRowRef struct {
-	Action         string `json:"action" validate:"required"`
-	OriginalRowID  *int64 `json:"original_row_id,omitempty"`
-	OriginalRowKey string `json:"original_row_key" validate:"required"`
-	TableName      string `json:"table_name" validate:"required"`
+	Action         string              `json:"action" validate:"required"`
+	Link           *PersonSplitLinkRef `json:"link,omitempty"`
+	OriginalRowID  *int64              `json:"original_row_id,omitempty"`
+	OriginalRowKey string              `json:"original_row_key" validate:"required"`
+	TableName      string              `json:"table_name" validate:"required"`
 }
 
 func (p PersonMergeRowRef) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(p.Action, "required"); err != nil {
+		errors = errors.Append("Action", err)
+	}
+	if p.Link != nil {
+		if v, ok := any(p.Link).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Link", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(p.OriginalRowKey, "required"); err != nil {
+		errors = errors.Append("OriginalRowKey", err)
+	}
+	if err := typesValidator.Var(p.TableName, "required"); err != nil {
+		errors = errors.Append("TableName", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type PersonMergeSnapshotResponse struct {
@@ -15940,6 +15961,30 @@ type PersonSplit struct {
 
 func (p PersonSplit) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}
+
+type PersonSplitLinkRef struct {
+	Active         bool                        `json:"active"`
+	FieldLabel     *string                     `json:"field_label,omitzero"`
+	FieldSlug      *string                     `json:"field_slug,omitzero"`
+	OwnerID        int64                       `json:"owner_id"`
+	OwnerKind      PersonSplitLinkRefOwnerKind `json:"owner_kind" validate:"required"`
+	OwnerLabel     *string                     `json:"owner_label,omitzero"`
+	TargetLabel    *string                     `json:"target_label,omitzero"`
+	TargetPersonID int64                       `json:"target_person_id"`
+}
+
+func (p PersonSplitLinkRef) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(p.OwnerKind).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("OwnerKind", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type PersonSplitResult struct {
