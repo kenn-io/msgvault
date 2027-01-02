@@ -1151,32 +1151,19 @@ func TestInferenceReviewTracksEmploymentRenderedFullNameFallback(t *testing.T) {
 	}
 }
 
-func TestInferenceReviewTracksDeclaredOrganizationFullNameFallback(t *testing.T) {
-	t.Run("supersede", func(t *testing.T) {
-		require := require.New(t)
-		assert := assert.New(t)
-		fixture := &mutationFixture{}
-		service, st, personID, _ := seededMutationService(t, fixture)
-		person, err := st.GetPersonContext(t.Context(), personID)
-		require.NoError(err)
-		_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, nil)
-		require.NoError(err)
-		_, err = st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
-			AddressKind: store.ContactAddressEmail, OriginalValue: "agent@example.test",
-			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
-		})
-		require.NoError(err)
-		preview, err := service.PreviewPublication(t.Context(), personID)
-		require.NoError(err)
-		require.Contains(preview.VCard, "FN:agent@example.test\r\n")
-		require.True(preview.ReviewRequired)
-		require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
-
-		definition, err := st.CreateAttributeDefinitionContext(t.Context(), store.AttributeDefinitionInput{
-			UniversalID:   "test-person-organization-fallback",
+// Custom attributes cannot bind managed properties like ORG, FN, EMAIL, or N,
+// so only dedicated profile/employment fields participate in FN fallback.
+func TestInferenceReviewRejectsManagedAttributeVCardProperties(t *testing.T) {
+	require := require.New(t)
+	fixture := &mutationFixture{}
+	_, st, personID, _ := seededMutationService(t, fixture)
+	_ = personID
+	for _, prop := range []string{"FN", "N", "ORG", "EMAIL", "BDAY", "TEL", "TITLE"} {
+		_, err := st.CreateAttributeDefinitionContext(t.Context(), store.AttributeDefinitionInput{
+			UniversalID:   "test-managed-" + strings.ToLower(prop),
 			ObjectType:    store.AttributeObjectPerson,
-			Slug:          "organization",
-			Label:         "Organization",
+			Slug:          "test_managed_" + strings.ToLower(prop),
+			Label:         prop,
 			ValueType:     store.AttributeValueText,
 			FieldType:     store.AttributeFieldText,
 			Cardinality:   store.AttributeCardinalitySingle,
@@ -1186,35 +1173,10 @@ func TestInferenceReviewTracksDeclaredOrganizationFullNameFallback(t *testing.T)
 			APIMutable:    true,
 			IsAudited:     true,
 			IsDeletable:   true,
-			VCardProperty: new("ORG"),
+			VCardProperty: new(prop),
 		})
-		require.NoError(err)
-		organization := "Example Company"
-		_, err = st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
-			PersonID: personID, DefinitionSlug: definition.Slug,
-			Value:  store.AttributeValue{Type: store.AttributeValueText, Text: &organization},
-			Source: store.ProvenanceUser,
-		})
-		require.NoError(err)
-		preview, err = service.PreviewPublication(t.Context(), personID)
-		require.NoError(err)
-		assert.Contains(preview.VCard, "FN:Example Company\r\n")
-		assert.False(preview.ReviewRequired, "declaring ORG removes the inferred email name fallback")
-		require.NoError(service.PublishPerson(t.Context(), personID))
-
-		_, err = st.SupersedePersonAttributeValueContext(t.Context(), store.PersonAttributeSupersedeInput{
-			PersonID: personID, DefinitionSlug: definition.Slug,
-		})
-		require.NoError(err)
-		preview, err = service.PreviewPublication(t.Context(), personID)
-		require.NoError(err)
-		assert.Contains(preview.VCard, "FN:agent@example.test\r\n")
-		assert.True(preview.ReviewRequired, "removing ORG exposes the inferred email as FN again")
-		require.ErrorIs(service.PublishPerson(t.Context(), personID), store.ErrCardDAVInferenceReviewRequired)
-		fixture.mu.Lock()
-		assert.Equal(2, fixture.puts)
-		fixture.mu.Unlock()
-	})
+		require.ErrorIs(err, store.ErrAttributeDefinitionInvalid, "property %s must be rejected", prop)
+	}
 }
 
 func TestSupersededEnrichmentNameCannotBypassReviewAfterMergeAndSplit(t *testing.T) {
@@ -1262,7 +1224,9 @@ func TestSupersededEnrichmentNameCannotBypassReviewAfterMergeAndSplit(t *testing
 	assert.NotContains(string(fixture.body), "FN:Alex Agent Copy\r\n")
 }
 
-func TestInferenceReviewTracksRemovingAttributeFullNameBeforeEmailFallback(t *testing.T) {
+// Removing a declared formatted name exposes an inferred email as FN, which
+// requires a fresh publication review.
+func TestInferenceReviewTracksRemovingFormattedNameBeforeEmailFallback(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	fixture := &mutationFixture{}
@@ -1276,20 +1240,9 @@ func TestInferenceReviewTracksRemovingAttributeFullNameBeforeEmailFallback(t *te
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
 	})
 	require.NoError(err)
-	definition, err := st.CreateAttributeDefinitionContext(t.Context(), store.AttributeDefinitionInput{
-		UniversalID: "test-person-fullname-attribute", ObjectType: store.AttributeObjectPerson,
-		Slug: "test_fullname_attribute", Label: "Preferred full name",
-		ValueType: store.AttributeValueText, FieldType: store.AttributeFieldText,
-		Cardinality: store.AttributeCardinalitySingle, Ownership: store.AttributeOwnershipUser,
-		UICreatable: true, UIEditable: true, APIMutable: true, IsAudited: true,
-		IsDeletable: true, VCardProperty: new("FN"),
-	})
-	require.NoError(err)
-	preferredName := "Curated Name"
-	_, err = st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
-		PersonID: personID, DefinitionSlug: definition.Slug,
-		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: &preferredName},
-		Source: store.ProvenanceUser,
+	name, err := st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+		NameKind: store.PersonNameFormatted, Formatted: new("Curated Name"),
+		OriginalValue: "Curated Name", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(err)
 	preview, err := service.PreviewPublication(t.Context(), personID)
@@ -1298,10 +1251,7 @@ func TestInferenceReviewTracksRemovingAttributeFullNameBeforeEmailFallback(t *te
 	require.True(preview.ReviewRequired)
 	require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
 
-	_, err = st.SupersedePersonAttributeValueContext(t.Context(), store.PersonAttributeSupersedeInput{
-		PersonID: personID, DefinitionSlug: definition.Slug,
-	})
-	require.NoError(err)
+	require.NoError(st.SupersedePersonNameContext(t.Context(), personID, name.Envelope.ID, nil))
 	preview, err = service.PreviewPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Contains(preview.VCard, "FN:agent@example.test\r\n")
@@ -1429,59 +1379,9 @@ func TestInferenceReviewTracksFallbackReplacementOrder(t *testing.T) {
 	}
 }
 
-// An attribute mapped to EMAIL renders as an EMAIL occurrence, so the renderer
-// can derive FN from it once a declared ORG no longer supplies the name.
-func TestInferenceReviewTracksAttributeEmailFallback(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	fixture := &mutationFixture{}
-	service, st, personID, _ := seededMutationService(t, fixture)
-	person, err := st.GetPersonContext(t.Context(), personID)
-	require.NoError(err)
-	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, nil)
-	require.NoError(err)
-	setAttribute := func(slug, property, value string, source store.Provenance) {
-		t.Helper()
-		definition, err := st.CreateAttributeDefinitionContext(t.Context(), store.AttributeDefinitionInput{
-			UniversalID: "test-" + slug, ObjectType: store.AttributeObjectPerson,
-			Slug: slug, Label: slug,
-			ValueType: store.AttributeValueText, FieldType: store.AttributeFieldText,
-			Cardinality: store.AttributeCardinalitySingle, Ownership: store.AttributeOwnershipUser,
-			UICreatable: true, UIEditable: true, APIMutable: true, IsAudited: true,
-			IsDeletable: true, VCardProperty: new(property),
-		})
-		require.NoError(err)
-		_, err = st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
-			PersonID: personID, DefinitionSlug: definition.Slug,
-			Value:  store.AttributeValue{Type: store.AttributeValueText, Text: &value},
-			Source: source,
-		})
-		require.NoError(err)
-	}
-	setAttribute("test_org_attribute", "ORG", "Example Org", store.ProvenanceUser)
-	setAttribute("test_email_attribute", "EMAIL", "agent@example.test", store.ProvenanceEnrichment)
-
-	preview, err := service.PreviewPublication(t.Context(), personID)
-	require.NoError(err)
-	require.Contains(preview.VCard, "FN:Example Org\r\n")
-	require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
-
-	_, err = st.SupersedePersonAttributeValueContext(t.Context(), store.PersonAttributeSupersedeInput{
-		PersonID: personID, DefinitionSlug: "test_org_attribute",
-	})
-	require.NoError(err)
-	preview, err = service.PreviewPublication(t.Context(), personID)
-	require.NoError(err)
-	assert.Contains(preview.VCard, "FN:agent@example.test\r\n")
-	assert.True(preview.ReviewRequired, "revealing an inferred EMAIL attribute as FN requires fresh review")
-	require.ErrorIs(service.PublishPerson(t.Context(), personID), store.ErrCardDAVInferenceReviewRequired)
-	assert.Equal(1, fixture.puts)
-}
-
-// The renderer derives a missing FN from the first ORG before EMAIL or TEL.
-// Deleting a declared employment can therefore expose an inferred ORG
-// attribute as FN.
-func TestInferenceReviewTracksOrganizationFallback(t *testing.T) {
+// Dedicated employments supply ORG, so deleting a declared employment can
+// expose an inferred email as the fallback FN.
+func TestInferenceReviewTracksOrganizationEmploymentFallback(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	fixture := &mutationFixture{}
@@ -1497,20 +1397,9 @@ func TestInferenceReviewTracksOrganizationFallback(t *testing.T) {
 		IsCurrent: new(true), IsPrimary: new(true), Source: store.ProvenanceUser,
 	})
 	require.NoError(err)
-	definition, err := st.CreateAttributeDefinitionContext(t.Context(), store.AttributeDefinitionInput{
-		UniversalID: "test-org-attribute", ObjectType: store.AttributeObjectPerson,
-		Slug: "test_org_attribute", Label: "Organization",
-		ValueType: store.AttributeValueText, FieldType: store.AttributeFieldText,
-		Cardinality: store.AttributeCardinalitySingle, Ownership: store.AttributeOwnershipUser,
-		UICreatable: true, UIEditable: true, APIMutable: true, IsAudited: true,
-		IsDeletable: true, VCardProperty: new("ORG"),
-	})
-	require.NoError(err)
-	inferredOrg := "Inferred Org"
-	_, err = st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
-		PersonID: personID, DefinitionSlug: definition.Slug,
-		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: &inferredOrg},
-		Source: store.ProvenanceEnrichment,
+	_, err = st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "agent@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
 	})
 	require.NoError(err)
 
@@ -1522,8 +1411,8 @@ func TestInferenceReviewTracksOrganizationFallback(t *testing.T) {
 	require.NoError(st.DeleteEmploymentContext(t.Context(), employment.ID, employment.Revision))
 	preview, err = service.PreviewPublication(t.Context(), personID)
 	require.NoError(err)
-	assert.Contains(preview.VCard, "FN:Inferred Org\r\n")
-	assert.True(preview.ReviewRequired, "revealing an inferred ORG as FN requires fresh review")
+	assert.Contains(preview.VCard, "FN:agent@example.test\r\n")
+	assert.True(preview.ReviewRequired, "revealing an inferred email as FN requires fresh review")
 	require.ErrorIs(service.PublishPerson(t.Context(), personID), store.ErrCardDAVInferenceReviewRequired)
 	assert.Equal(1, fixture.puts)
 }

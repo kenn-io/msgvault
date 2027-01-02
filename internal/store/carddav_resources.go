@@ -784,7 +784,7 @@ func (s *Store) applyCardDAVResourceTx(
 		bytes.Equal(current.RemoteBody, input.RemoteBody)
 	bindingNeedsReconcile := !created && (current.MappingStatus == carddavrecord.MappingUnbound ||
 		current.MappingStatus == carddavrecord.MappingAmbiguous)
-	if unchangedRemote && (!reconcileBinding || !bindingNeedsReconcile) {
+	if mode != cardDAVRebaseAcceptRemote && unchangedRemote && (!reconcileBinding || !bindingNeedsReconcile) {
 		return false, false, nil
 	}
 
@@ -1760,6 +1760,11 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 	if err := s.addCardDAVImportedProjectionTx(ctx, tx, bookID, personID, input, incoming, skipped); err != nil {
 		return false, err
 	}
+	if mode == cardDAVRebaseAcceptRemote {
+		if err := s.recordKeepRemoteSuppressionsTx(ctx, tx, bookID, personID, input.Href, sourceRef, incoming); err != nil {
+			return false, err
+		}
+	}
 	displayChanged := false
 	if remoteOwnsDisplay || clearLocalFullName {
 		acceptedDisplayName := strings.TrimSpace(input.DisplayName)
@@ -1797,6 +1802,441 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 		}
 	}
 	return remoteOwnsDisplay, s.invalidateInferenceFullNameExposureChangesTx(ctx, tx, inferenceBefore)
+}
+
+// recordKeepRemoteSuppressionsTx releases stale local-owner mappings on the
+// accepted remote envelope and records SuppressedOwners for every active local
+// profile field whose value was rejected (replaced or removed) by keep_remote.
+// Future syncs leave the accepted remote card intact without touching
+// unrelated lines, and any later local edit automatically lifts suppression.
+func (s *Store) recordKeepRemoteSuppressionsTx(
+	ctx context.Context, tx *loggedTx, bookID, personID int64, href, sourceRef string,
+	incoming *vcard.ResourceEnvelope,
+) error {
+	snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID, bookID, href)
+	if err != nil {
+		return err
+	}
+	var (
+		conflictLocalHash      sql.NullString
+		conflictLocalBody      []byte
+		conflictLocalTombstone bool
+		conflictLocalMetadata  []byte
+		hasConflict            bool
+	)
+	err = tx.QueryRowContext(ctx, `SELECT local_hash, local_body, local_tombstone, local_envelope_metadata
+		FROM carddav_conflicts
+		WHERE address_book_id = ? AND href = ? AND resolution IS NULL`,
+		bookID, href).Scan(&conflictLocalHash, &conflictLocalBody, &conflictLocalTombstone, &conflictLocalMetadata)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return fmt.Errorf("load unresolved conflict for keep_remote suppression: %w", err)
+	default:
+		hasConflict = true
+	}
+
+	type activeOwner struct {
+		table        string
+		rowID        int64
+		field        string
+		propertyName string
+		rawValue     string
+		matchValue   string
+	}
+	keyFor := func(table string, rowID int64, field string) string {
+		return fmt.Sprintf("%s\x1f%d\x1f%s", table, rowID, field)
+	}
+	managedTables := map[string]struct{}{
+		personNamesTableName:                       {},
+		personmerge.PersonContactPointsTableName:   {},
+		personAddressesTableName:                   {},
+		"person_dates":                             {},
+		"person_categories":                        {},
+		"person_media":                             {},
+		personmerge.PersonAttributeValuesTableName: {},
+		"employments":                              {},
+	}
+	active := make(map[string]activeOwner)
+	addActive := func(owner activeOwner) {
+		owner.propertyName = strings.ToUpper(strings.TrimSpace(owner.propertyName))
+		active[keyFor(owner.table, owner.rowID, owner.field)] = owner
+	}
+	for _, name := range snapshot.Profile.Names {
+		proj, renders := name.VCardProjection()
+		if !renders {
+			continue
+		}
+		var field string
+		switch name.NameKind {
+		case PersonNameFormatted:
+			field = "formatted"
+		case PersonNameStructured:
+			field = "structured"
+		case PersonNamePhonetic:
+			field = "phonetic"
+		case PersonNameNickname:
+			field = "nickname"
+		default:
+			continue
+		}
+		addActive(activeOwner{
+			table:        personNamesTableName,
+			rowID:        name.Envelope.ID,
+			field:        field,
+			propertyName: proj.Property,
+			matchValue:   proj.Value,
+		})
+		if name.NameKind == PersonNameStructured {
+			addActive(activeOwner{
+				table:        personNamesTableName,
+				rowID:        name.Envelope.ID,
+				field:        "derived_fn",
+				propertyName: "FN",
+				matchValue:   vcard.EscapeText(strings.TrimSpace(name.OriginalValue)),
+			})
+		}
+	}
+	for _, point := range snapshot.Profile.ContactPoints {
+		proj, ok := point.VCardProjection()
+		if !ok {
+			continue
+		}
+		addActive(activeOwner{
+			table:        personmerge.PersonContactPointsTableName,
+			rowID:        point.Envelope.ID,
+			field:        "original_value",
+			propertyName: proj.Property,
+			matchValue:   proj.Value,
+		})
+	}
+	for _, address := range snapshot.Profile.Addresses {
+		proj, ok, projErr := address.VCardProjection()
+		if projErr != nil || !ok {
+			continue
+		}
+		addActive(activeOwner{
+			table:        personAddressesTableName,
+			rowID:        address.Envelope.ID,
+			field:        "value",
+			propertyName: proj.Property,
+			matchValue:   proj.Value,
+		})
+	}
+	for _, date := range snapshot.Profile.Dates {
+		var propName string
+		switch date.DateKind {
+		case PersonDateBirthday:
+			propName = "BDAY"
+		case PersonDateAnniversary:
+			propName = "ANNIVERSARY"
+		case PersonDateDeath:
+			propName = "DEATHDATE"
+		default:
+			continue
+		}
+		matchVal := strings.TrimSpace(date.OriginalValue)
+		if matchVal == "" && date.DateText != nil {
+			matchVal = vcard.EscapeText(strings.TrimSpace(*date.DateText))
+		}
+		addActive(activeOwner{
+			table:        "person_dates",
+			rowID:        date.Envelope.ID,
+			field:        "date",
+			propertyName: propName,
+			matchValue:   matchVal,
+		})
+	}
+	for _, cat := range snapshot.Profile.Categories {
+		addActive(activeOwner{
+			table:        "person_categories",
+			rowID:        cat.Envelope.ID,
+			field:        "value",
+			propertyName: "CATEGORIES",
+			matchValue:   vcard.EscapeText(strings.TrimSpace(cat.OriginalValue)),
+		})
+	}
+	for _, media := range snapshot.Profile.Media {
+		var propName string
+		switch media.MediaKind {
+		case PersonMediaPhoto:
+			propName = "PHOTO"
+		case PersonMediaLogo:
+			propName = "LOGO"
+		case PersonMediaSound:
+			propName = "SOUND"
+		case PersonMediaKey:
+			propName = "KEY"
+		default:
+			continue
+		}
+		addActive(activeOwner{
+			table:        "person_media",
+			rowID:        media.Envelope.ID,
+			field:        "value",
+			propertyName: propName,
+			matchValue:   strings.TrimSpace(derefString(media.URI)),
+		})
+	}
+	for _, attr := range snapshot.Attributes {
+		if attr.Definition.VCardProperty == nil {
+			continue
+		}
+		prop := strings.TrimSpace(*attr.Definition.VCardProperty)
+		if prop == "" || vcard.IsReservedProperty(prop) || vcard.IsManagedVCardProperty(prop) {
+			continue
+		}
+		for _, val := range attr.Values {
+			if val.Value.Type == AttributeValueJSON || val.Value.Type == AttributeValueRecordReference {
+				continue
+			}
+			matchVal := ""
+			if canonical, canonErr := val.Value.CanonicalString(); canonErr == nil {
+				switch val.Value.Type {
+				case AttributeValueText:
+					matchVal = vcard.EscapeText(canonical)
+				case AttributeValueDate:
+					matchVal = strings.ReplaceAll(canonical, "-", "")
+				case AttributeValueTimestamp:
+					if val.Value.Timestamp != nil {
+						matchVal = val.Value.Timestamp.UTC().Format("20060102T150405Z")
+					}
+				default:
+					matchVal = canonical
+				}
+			}
+			addActive(activeOwner{
+				table:        personmerge.PersonAttributeValuesTableName,
+				rowID:        val.ID,
+				field:        "value",
+				propertyName: prop,
+				matchValue:   matchVal,
+			})
+		}
+	}
+	for _, item := range snapshot.Employments {
+		if !item.Employment.IsCurrent || !item.Employment.IsPrimary {
+			continue
+		}
+		var dept, title, role string
+		if item.Employment.Department != nil {
+			dept = *item.Employment.Department
+		}
+		if item.Employment.Title != nil {
+			title = *item.Employment.Title
+		}
+		if item.Employment.Role != nil {
+			role = *item.Employment.Role
+		}
+		if org := vcard.JoinStructuredText(vcard.OrganizationComponents(item.Organization.Organization.Name, dept)); org != "" {
+			addActive(activeOwner{
+				table: "employments", rowID: item.Employment.ID,
+				field: "organization_id", propertyName: "ORG", rawValue: org, matchValue: org,
+			})
+		}
+		if t := vcard.EscapeText(strings.TrimSpace(title)); t != "" {
+			addActive(activeOwner{
+				table: "employments", rowID: item.Employment.ID,
+				field: "title", propertyName: "TITLE", rawValue: t, matchValue: t,
+			})
+		}
+		if r := vcard.EscapeText(strings.TrimSpace(role)); r != "" {
+			addActive(activeOwner{
+				table: "employments", rowID: item.Employment.ID,
+				field: "role", propertyName: "ROLE", rawValue: r, matchValue: r,
+			})
+		}
+	}
+
+	occByKey := make(map[string]vcard.PropertyOccurrence, len(incoming.PropertyTree))
+	for _, occ := range incoming.PropertyTree {
+		occByKey[occ.Identity.Key()] = occ
+	}
+	keptMappings := make([]vcard.NativeMapping, 0, len(incoming.NativeMappings))
+	mappedActive := make(map[string]struct{}, len(incoming.NativeMappings))
+	releasedByField := make(map[string][]vcard.PropertyIdentity)
+	mappingsChanged := false
+	for _, m := range incoming.NativeMappings {
+		if m.SourceRef != sourceRef {
+			keptMappings = append(keptMappings, m)
+			continue
+		}
+		if _, managed := managedTables[m.Table]; !managed {
+			keptMappings = append(keptMappings, m)
+			continue
+		}
+		k := keyFor(m.Table, m.RowID, m.Field)
+		owner, isActive := active[k]
+		occ, hasOcc := occByKey[m.Identity.Key()]
+		propKey := ""
+		if hasOcc {
+			propKey = strings.ToUpper(strings.TrimSpace(occ.Property.Name))
+		}
+		if !isActive {
+			// Release mappings to superseded/inactive local rows so the
+			// accepted remote occurrence stays as preserved remote data
+			// instead of being deleted on the next sync. Remember the exact
+			// occurrence keyed by property name so a later local edit reclaims
+			// it instead of an unrelated line or custom attribute.
+			fieldKey := m.Table + "\x1f" + m.Field + "\x1f" + propKey
+			releasedByField[fieldKey] = append(releasedByField[fieldKey], m.Identity)
+			mappingsChanged = true
+			continue
+		}
+		if owner.rawValue != "" {
+			if !hasOcc || occ.Property.RawValue != owner.rawValue {
+				// In-place local edit (such as employment ORG/TITLE/ROLE)
+				// diverged from the accepted remote line; release ownership
+				// and suppress the rejected local value below.
+				fieldKey := m.Table + "\x1f" + m.Field + "\x1f" + propKey
+				releasedByField[fieldKey] = append(releasedByField[fieldKey], m.Identity)
+				mappingsChanged = true
+				continue
+			}
+		}
+		keptMappings = append(keptMappings, m)
+		mappedActive[k] = struct{}{}
+	}
+	if mappingsChanged {
+		incoming.NativeMappings = keptMappings
+		incoming.Residue = vcard.ResidueWithMappings(incoming.PropertyTree, incoming.NativeMappings)
+	}
+
+	// Only suppress local owners that were actually part of the reviewed
+	// conflict. If the user made additional local edits after the conflict was
+	// captured, those unreviewed edits must remain unsuppressed so the next
+	// sync publishes them.
+	if hasConflict && conflictLocalTombstone {
+		return nil
+	}
+	var reviewedMappedOwners map[string]string
+	var reviewedProps map[string][]string
+	filterByReviewed := false
+	if hasConflict && conflictLocalHash.Valid && conflictLocalHash.String != "" && snapshot.Fingerprint != conflictLocalHash.String {
+		if len(conflictLocalMetadata) > 0 {
+			if reviewedEnv, parseErr := vcard.UnmarshalResourceMetadata(conflictLocalMetadata); parseErr == nil {
+				filterByReviewed = true
+				reviewedMappedOwners = make(map[string]string, len(reviewedEnv.NativeMappings))
+				reviewedOcc := make(map[string]vcard.PropertyOccurrence, len(reviewedEnv.PropertyTree))
+				for _, occ := range reviewedEnv.PropertyTree {
+					reviewedOcc[occ.Identity.Key()] = occ
+				}
+				for _, m := range reviewedEnv.NativeMappings {
+					raw := ""
+					if occ, ok := reviewedOcc[m.Identity.Key()]; ok {
+						raw = occ.Property.RawValue
+					}
+					reviewedMappedOwners[keyFor(m.Table, m.RowID, m.Field)] = raw
+				}
+			}
+		}
+		if !filterByReviewed && len(conflictLocalBody) > 0 {
+			if reviewedCard, parseErr := vcard.ParseResourceEnvelope(conflictLocalBody); parseErr == nil {
+				filterByReviewed = true
+				reviewedProps = make(map[string][]string)
+				for _, occ := range reviewedCard.PropertyTree {
+					name := strings.ToUpper(strings.TrimSpace(occ.Property.Name))
+					reviewedProps[name] = append(reviewedProps[name], occ.Property.RawValue)
+				}
+			}
+		}
+	}
+	ownerInReviewedConflict := func(k string, owner activeOwner) bool {
+		if !filterByReviewed {
+			return true
+		}
+		if reviewedMappedOwners != nil {
+			raw, ok := reviewedMappedOwners[k]
+			if !ok {
+				return false
+			}
+			return owner.rawValue == "" || raw == owner.rawValue
+		}
+		candidates := reviewedProps[owner.propertyName]
+		if len(candidates) == 0 {
+			return false
+		}
+		if owner.matchValue == "" {
+			return true
+		}
+		for _, candidate := range candidates {
+			if candidate == owner.matchValue || strings.EqualFold(candidate, owner.matchValue) {
+				return true
+			}
+			if owner.propertyName == "CATEGORIES" {
+				for token := range strings.SplitSeq(candidate, ",") {
+					if strings.EqualFold(strings.TrimSpace(token), owner.matchValue) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+
+	suppressedKey := func(s vcard.SuppressedOwner) string {
+		return fmt.Sprintf("%s\x1f%d\x1f%s\x1f%s\x1f%s", s.Table, s.RowID, s.Field, s.PropertyName, s.RawValue)
+	}
+	existingSuppressed := make(map[string]int, len(incoming.SuppressedOwners))
+	for i, s := range incoming.SuppressedOwners {
+		existingSuppressed[suppressedKey(s)] = i
+	}
+	// Deterministic iteration order so released occurrences bind stably.
+	activeKeys := make([]string, 0, len(active))
+	for k := range active {
+		activeKeys = append(activeKeys, k)
+	}
+	slices.Sort(activeKeys)
+	for _, k := range activeKeys {
+		owner := active[k]
+		if _, matched := mappedActive[k]; matched {
+			continue
+		}
+		if !ownerInReviewedConflict(k, owner) {
+			continue
+		}
+		entry := vcard.SuppressedOwner{
+			Table:        owner.table,
+			RowID:        owner.rowID,
+			Field:        owner.field,
+			PropertyName: owner.propertyName,
+			RawValue:     owner.rawValue,
+		}
+		fieldKey := owner.table + "\x1f" + owner.field + "\x1f" + owner.propertyName
+		if released := releasedByField[fieldKey]; len(released) > 0 {
+			id := released[0]
+			entry.ReleasedIdentity = &id
+			releasedByField[fieldKey] = released[1:]
+		}
+		sk := suppressedKey(entry)
+		if idx, exists := existingSuppressed[sk]; exists {
+			if incoming.SuppressedOwners[idx].ReleasedIdentity == nil && entry.ReleasedIdentity != nil {
+				incoming.SuppressedOwners[idx].ReleasedIdentity = entry.ReleasedIdentity
+			}
+		} else {
+			existingSuppressed[sk] = len(incoming.SuppressedOwners)
+			incoming.SuppressedOwners = append(incoming.SuppressedOwners, entry)
+		}
+	}
+	slices.SortFunc(incoming.SuppressedOwners, func(a, b vcard.SuppressedOwner) int {
+		if c := strings.Compare(a.Table, b.Table); c != 0 {
+			return c
+		}
+		if a.RowID != b.RowID {
+			if a.RowID < b.RowID {
+				return -1
+			}
+			return 1
+		}
+		if c := strings.Compare(a.Field, b.Field); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.PropertyName, b.PropertyName); c != 0 {
+			return c
+		}
+		return strings.Compare(a.RawValue, b.RawValue)
+	})
+	return nil
 }
 
 // legacyCardDAVPublicationFullNameTx protects an unchanged, unowned FN from

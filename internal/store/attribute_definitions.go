@@ -354,6 +354,9 @@ func validateAttributeDefinitionInput(
 		if vcard.IsReservedProperty(property) {
 			return invalid("vcard_property %q is reserved for card framing or runtime metadata", property)
 		}
+		if vcard.IsManagedVCardProperty(property) {
+			return invalid("vcard_property %q is managed by a dedicated profile field; use an X- property or an unmanaged vCard property", property)
+		}
 		input.VCardProperty = &property
 	}
 	if input.DerivedSource != nil {

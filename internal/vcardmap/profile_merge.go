@@ -118,12 +118,14 @@ func mergeProjectedProperties(
 		}
 		retainedOwners[ownerKey(envelope.SourceRef, entry.Owner)] = struct{}{}
 	}
-	bindings, err := bindProjectedProperties(envelope, desired, retainedOwners)
+	desired, survivingSuppressed, releasedByField := filterSuppressedOwners(desired, envelope.SuppressedOwners)
+	bindings, err := bindProjectedProperties(envelope, desired, retainedOwners, releasedByField)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
 	}
 	stale := staleMappedOccurrences(envelope, bindings, retainedOwners)
 	bindings = dropRedundantAppends(envelope.PropertyTree, bindings, stale)
+	stale = append(stale, staleUnclaimedStructuredNames(envelope, bindings, stale)...)
 	edits, err := projectedEdits(envelope, bindings)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
@@ -142,6 +144,7 @@ func mergeProjectedProperties(
 		return vcard.ResourceEnvelope{}, err
 	}
 	merged.NativeMappings = rebuildMappings(envelope, merged.PropertyTree, bindings, retainedOwners)
+	merged.SuppressedOwners = survivingSuppressed
 	merged.Residue = vcard.ResidueWithMappings(merged.PropertyTree, merged.NativeMappings)
 	return merged.PrepareCanonicalRender()
 }
@@ -157,7 +160,7 @@ func mergeProjectedProperties(
 // mapping points to.
 func bindProjectedProperties(
 	envelope vcard.ResourceEnvelope, desired []projectedProperty,
-	retainedOwners map[string]struct{},
+	retainedOwners map[string]struct{}, releasedByField map[string][]vcard.PropertyIdentity,
 ) ([]projectedBinding, error) {
 	claimed := heldOccurrences(envelope, desired, retainedOwners)
 	bindings, err := bindPersistedMappings(envelope, desired, claimed)
@@ -174,7 +177,307 @@ func bindProjectedProperties(
 			claimed[identity.Key()] = struct{}{}
 		}
 	}
+	occurrences := occurrencesByKey(envelope.PropertyTree)
+	mapped := make(map[string]struct{}, len(envelope.NativeMappings))
+	for _, mapping := range envelope.NativeMappings {
+		mapped[mapping.Identity.Key()] = struct{}{}
+	}
+	// Pass 2.5: when a local edit lifts a keep_remote suppression that had
+	// released a previously mapped occurrence, bind back to that exact
+	// occurrence first so unrelated unmapped lines (such as a second NOTE)
+	// are never overwritten.
+	for index := range bindings {
+		if !bindings[index].appended() {
+			continue
+		}
+		propName := strings.ToUpper(bindings[index].property.Property.Name)
+		fieldKey := bindings[index].property.Owner.Table + "\x1f" + bindings[index].property.Owner.Field + "\x1f" + propName
+		candidates := releasedByField[fieldKey]
+		if len(candidates) == 0 {
+			legacyKey := bindings[index].property.Owner.Table + "\x1f" + bindings[index].property.Owner.Field
+			candidates = releasedByField[legacyKey]
+		}
+		for _, candidate := range candidates {
+			key := candidate.Key()
+			if _, taken := claimed[key]; taken {
+				continue
+			}
+			if _, owned := mapped[key]; owned {
+				continue
+			}
+			occ, ok := occurrences[key]
+			if !ok || !strings.EqualFold(occ.Property.Name, bindings[index].property.Property.Name) {
+				continue
+			}
+			bindings[index].identity = candidate
+			claimed[key] = struct{}{}
+			break
+		}
+	}
+	desiredOwners := make(map[string]struct{}, len(desired))
+	for _, prop := range desired {
+		desiredOwners[ownerKey(envelope.SourceRef, prop.Owner)] = struct{}{}
+	}
+	for index := range bindings {
+		if !bindings[index].appended() {
+			continue
+		}
+		if !replacesUnclaimedResidueProperty(bindings[index].property.Property.Name) {
+			continue
+		}
+		// When this (table, field) already has a stale managed mapping on the
+		// card (for example, an edited local NOTE or replaced primary ORG),
+		// let the stale occurrence retire and append the replacement cleanly
+		// rather than overwriting an unrelated unmapped occurrence.
+		if hasStaleManagedMappingForField(envelope, bindings[index].property, desiredOwners, retainedOwners, claimed) {
+			continue
+		}
+		identity := firstUnmappedOccurrence(envelope.PropertyTree, bindings[index].property.Property.Name, claimed, mapped)
+		if !identity.IsZero() {
+			bindings[index].identity = identity
+			claimed[identity.Key()] = struct{}{}
+		}
+	}
 	return bindings, nil
+}
+
+// filterSuppressedOwners removes desired properties whose exact local owner
+// and value were rejected by a keep_remote conflict resolution. Entries whose
+// owner was later edited or deleted locally are pruned so new edits publish,
+// and any ReleasedIdentity they recorded is returned so the replacement binds
+// back to the previously owned occurrence instead of an unrelated line.
+func filterSuppressedOwners(
+	desired []projectedProperty, suppressed []vcard.SuppressedOwner,
+) ([]projectedProperty, []vcard.SuppressedOwner, map[string][]vcard.PropertyIdentity) {
+	if len(suppressed) == 0 {
+		return desired, nil, nil
+	}
+	used := make([]bool, len(suppressed))
+	filtered := make([]projectedProperty, 0, len(desired))
+	for _, prop := range desired {
+		matched := false
+		for i, entry := range suppressed {
+			if entry.Table != prop.Owner.Table || entry.RowID != prop.Owner.RowID || entry.Field != prop.Owner.Field {
+				continue
+			}
+			if entry.RawValue != "" && entry.RawValue != prop.Property.RawValue {
+				continue
+			}
+			used[i] = true
+			matched = true
+			break
+		}
+		if !matched {
+			filtered = append(filtered, prop)
+		}
+	}
+	var surviving []vcard.SuppressedOwner
+	var releasedByField map[string][]vcard.PropertyIdentity
+	for i, entry := range suppressed {
+		if used[i] {
+			surviving = append(surviving, entry)
+			continue
+		}
+		if entry.ReleasedIdentity != nil {
+			if releasedByField == nil {
+				releasedByField = make(map[string][]vcard.PropertyIdentity)
+			}
+			fieldKey := entry.Table + "\x1f" + entry.Field
+			if propName := strings.ToUpper(strings.TrimSpace(entry.PropertyName)); propName != "" {
+				fieldKey += "\x1f" + propName
+			}
+			releasedByField[fieldKey] = append(releasedByField[fieldKey], *entry.ReleasedIdentity)
+		}
+	}
+	return filtered, surviving, releasedByField
+}
+
+func hasStaleManagedMappingForField(
+	envelope vcard.ResourceEnvelope,
+	prop projectedProperty,
+	desiredOwners map[string]struct{},
+	retainedOwners map[string]struct{},
+	claimed map[string]struct{},
+) bool {
+	occurrences := occurrencesByKey(envelope.PropertyTree)
+	for _, mapping := range envelope.NativeMappings {
+		if mapping.SourceRef != envelope.SourceRef ||
+			mapping.Table != prop.Owner.Table ||
+			mapping.Field != prop.Owner.Field {
+			continue
+		}
+		owner := ownerKey(mapping.SourceRef, mappingOwner(mapping))
+		if _, stillDesired := desiredOwners[owner]; stillDesired {
+			continue
+		}
+		if _, keep := retainedOwners[owner]; keep {
+			continue
+		}
+		key := mapping.Identity.Key()
+		if _, taken := claimed[key]; taken {
+			continue
+		}
+		occ, ok := occurrences[key]
+		if !ok || !strings.EqualFold(occ.Property.Name, prop.Property.Name) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// replacesUnclaimedResidueProperty reports properties where publishing a local
+// value replaces an unmapped line already on the card instead of adding a
+// second line beside it (RFC 6350 singletons such as BDAY and primary
+// employment lines ORG/TITLE/ROLE). Multi-valued properties such as NOTE are
+// excluded so publishing a local note never overwrites unrelated remote notes.
+func replacesUnclaimedResidueProperty(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "ORG", "TITLE", "ROLE", "BDAY", "ANNIVERSARY", "DEATHDATE":
+		return true
+	default:
+		return false
+	}
+}
+
+func firstUnmappedOccurrence(
+	tree []vcard.PropertyOccurrence, propertyName string, claimed, mapped map[string]struct{},
+) vcard.PropertyIdentity {
+	for _, occurrence := range tree {
+		if !strings.EqualFold(occurrence.Property.Name, propertyName) {
+			continue
+		}
+		key := occurrence.Identity.Key()
+		if _, taken := claimed[key]; taken {
+			continue
+		}
+		if _, owned := mapped[key]; owned {
+			continue
+		}
+		return occurrence.Identity
+	}
+	return vcard.PropertyIdentity{}
+}
+
+// staleUnclaimedStructuredNames retires an unmapped structured N occurrence
+// when the card's FN is being renamed to a different name and no structured
+// name is projected locally, so the card does not keep the old name in N.
+func staleUnclaimedStructuredNames(
+	envelope vcard.ResourceEnvelope, bindings []projectedBinding, existingStale []vcard.PropertyIdentity,
+) []vcard.PropertyIdentity {
+	for _, binding := range bindings {
+		if strings.EqualFold(binding.property.Property.Name, "N") &&
+			len(binding.property.Property.ParametersNamed("PHONETIC")) == 0 {
+			return nil
+		}
+	}
+	newFNs := make([]string, 0, 1)
+	boundFNValues := make(map[string]string)
+	for _, binding := range bindings {
+		if !strings.EqualFold(binding.property.Property.Name, "FN") {
+			continue
+		}
+		if decoded, err := vcard.UnescapeText(binding.property.Property.RawValue); err == nil && strings.TrimSpace(decoded) != "" {
+			trimmed := strings.TrimSpace(decoded)
+			newFNs = append(newFNs, trimmed)
+			if !binding.appended() {
+				boundFNValues[binding.identity.Key()] = trimmed
+			}
+		}
+	}
+	if len(newFNs) == 0 {
+		return nil
+	}
+	taken := claimedKeys(bindings)
+	staleKeys := make(map[string]struct{}, len(existingStale))
+	for _, identity := range existingStale {
+		taken[identity.Key()] = struct{}{}
+		staleKeys[identity.Key()] = struct{}{}
+	}
+	oldFNChanged := false
+	for _, occurrence := range envelope.PropertyTree {
+		if !strings.EqualFold(occurrence.Property.Name, "FN") || occurrence.GeneratedFullName {
+			continue
+		}
+		decoded, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		if err != nil || strings.TrimSpace(decoded) == "" {
+			continue
+		}
+		oldVal := strings.TrimSpace(decoded)
+		key := occurrence.Identity.Key()
+		if _, retired := staleKeys[key]; retired {
+			oldFNChanged = true
+			continue
+		}
+		if boundVal, bound := boundFNValues[key]; bound && !strings.EqualFold(boundVal, oldVal) {
+			oldFNChanged = true
+		}
+	}
+	if !oldFNChanged {
+		return nil
+	}
+	var retired []vcard.PropertyIdentity
+	for _, occurrence := range envelope.PropertyTree {
+		if !strings.EqualFold(occurrence.Property.Name, "N") ||
+			len(occurrence.Property.ParametersNamed("PHONETIC")) > 0 {
+			continue
+		}
+		if _, used := taken[occurrence.Identity.Key()]; used {
+			continue
+		}
+		matchesAny := false
+		for _, fn := range newFNs {
+			if structuredNameMatchesFullName(occurrence.Property, fn) {
+				matchesAny = true
+				break
+			}
+		}
+		if !matchesAny {
+			retired = append(retired, occurrence.Identity)
+		}
+	}
+	return retired
+}
+
+func structuredNameMatchesFullName(property vcard.Property, fn string) bool {
+	fn = strings.TrimSpace(fn)
+	if fn == "" {
+		return false
+	}
+	raw, err := vcard.DecodeLegacyRawValue(property)
+	if err != nil {
+		return false
+	}
+	parts, err := vcard.SplitStructuredText(raw)
+	if err != nil || len(parts) > 5 {
+		return false
+	}
+	fnTokens := normalizedNameTokens(fn)
+	if len(fnTokens) == 0 {
+		return false
+	}
+	nTokens := make([]string, 0, len(parts))
+	for _, part := range parts {
+		nTokens = append(nTokens, normalizedNameTokens(part)...)
+	}
+	if len(nTokens) == 0 {
+		return false
+	}
+	slices.Sort(fnTokens)
+	slices.Sort(nTokens)
+	return slices.Equal(fnTokens, nTokens)
+}
+
+func normalizedNameTokens(value string) []string {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(value)))
+	tokens := make([]string, 0, len(fields))
+	for _, field := range fields {
+		trimmed := strings.Trim(field, ",;.")
+		if trimmed != "" {
+			tokens = append(tokens, trimmed)
+		}
+	}
+	return tokens
 }
 
 // heldOccurrences lists the occurrence keys that mappings outside this
@@ -469,11 +772,15 @@ func survivingMappings(
 	bindings []projectedBinding, retainedOwners map[string]struct{},
 ) []vcard.NativeMapping {
 	desired := desiredOwnerKeys(envelope.SourceRef, bindings)
+	boundKeys := claimedKeys(bindings)
 	present := occurrencesByKey(tree)
 	mappings := make([]vcard.NativeMapping, 0, len(envelope.NativeMappings)+len(bindings))
 	for _, mapping := range envelope.NativeMappings {
 		owner := ownerKey(mapping.SourceRef, mappingOwner(mapping))
 		if _, replaced := desired[owner]; replaced {
+			continue
+		}
+		if _, reclaimed := boundKeys[mapping.Identity.Key()]; reclaimed {
 			continue
 		}
 		if _, exists := present[mapping.Identity.Key()]; !exists {

@@ -104,3 +104,65 @@ func TestProjectConflictContactDecodesLegacyValues(t *testing.T) {
 	assert.Equal([]string{"alex@example.test"}, got.Emails)
 	assert.Equal([]string{"+1 202 555 0100"}, got.Phones)
 }
+
+func TestProjectConflictDifferencesDistinguishesGroupAndExplicitValueType(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	localGroup := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nitem1.EMAIL:alice@example.test\r\nEND:VCARD\r\n")
+	remoteGroup := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nitem2.EMAIL:alice@example.test\r\nEND:VCARD\r\n")
+	groupDiffs := projectConflictDifferences(localGroup, false, remoteGroup, false)
+	require.Len(groupDiffs, 1)
+	assert.Equal("EMAIL", groupDiffs[0].Property)
+	assert.NotEqual(groupDiffs[0].Local, groupDiffs[0].Remote)
+
+	localDate := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nBDAY;VALUE=date:19900514\r\nEND:VCARD\r\n")
+	remoteText := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nBDAY;VALUE=text:19900514\r\nEND:VCARD\r\n")
+	valueDiffs := projectConflictDifferences(localDate, false, remoteText, false)
+	require.Len(valueDiffs, 1)
+	assert.Equal("BDAY", valueDiffs[0].Property)
+	assert.NotEqual(valueDiffs[0].Local, valueDiffs[0].Remote)
+
+	// Difference after the 8th occurrence must still produce distinct sides.
+	var sharedNotes strings.Builder
+	for i := range 8 {
+		sharedNotes.WriteString("NOTE:Shared note ")
+		sharedNotes.WriteByte(byte('1' + i))
+		sharedNotes.WriteString("\r\n")
+	}
+	localNine := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\n" + sharedNotes.String() + "NOTE:Local ninth\r\nEND:VCARD\r\n")
+	remoteNine := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\n" + sharedNotes.String() + "NOTE:Remote ninth\r\nEND:VCARD\r\n")
+	nineDiffs := projectConflictDifferences(localNine, false, remoteNine, false)
+	require.Len(nineDiffs, 1)
+	assert.Equal([]string{"Local ninth"}, nineDiffs[0].Local)
+	assert.Equal([]string{"Remote ninth"}, nineDiffs[0].Remote)
+
+	// Difference past byte 256 must still produce distinct bounded excerpts.
+	longPrefix := strings.Repeat("a", 280)
+	localLong := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nNOTE:" + longPrefix + "local-tail\r\nEND:VCARD\r\n")
+	remoteLong := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nNOTE:" + longPrefix + "remote-tail\r\nEND:VCARD\r\n")
+	longDiffs := projectConflictDifferences(localLong, false, remoteLong, false)
+	require.Len(longDiffs, 1)
+	assert.NotEqual(longDiffs[0].Local, longDiffs[0].Remote)
+	require.Len(longDiffs[0].Local, 1)
+	require.Len(longDiffs[0].Remote, 1)
+	assert.Contains(longDiffs[0].Local[0], "local-tail")
+	assert.Contains(longDiffs[0].Remote[0], "remote-tail")
+
+	// Whitespace-only differences must still produce distinct displayed values.
+	localWS := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nNOTE:Hello  world\r\nEND:VCARD\r\n")
+	remoteWS := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nNOTE:Hello world\r\nEND:VCARD\r\n")
+	wsDiffs := projectConflictDifferences(localWS, false, remoteWS, false)
+	require.Len(wsDiffs, 1)
+	assert.Equal("NOTE", wsDiffs[0].Property)
+	assert.NotEqual(wsDiffs[0].Local, wsDiffs[0].Remote)
+
+	// Implicit value-type differences across vCard 3 and 4 must remain visible.
+	localV3 := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:1234\r\nFN:Alice\r\nN:;Alice;;;\r\nEND:VCARD\r\n")
+	remoteV4 := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:1234\r\nFN:Alice\r\nN:;Alice;;;\r\nEND:VCARD\r\n")
+	versionDiffs := projectConflictDifferences(localV3, false, remoteV4, false)
+	for _, diff := range versionDiffs {
+		assert.NotEqual(diff.Local, diff.Remote, "effective value-type diff for %s must show distinct sides", diff.Property)
+	}
+}

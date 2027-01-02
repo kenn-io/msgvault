@@ -2050,6 +2050,10 @@ components:
         created_at:
           format: date-time
           type: string
+        differences:
+          items:
+            $ref: "#/components/schemas/CardDAVConflictFieldDiffResponse"
+          type: array
         id:
           format: int64
           minimum: 1
@@ -2090,6 +2094,24 @@ components:
         - allowed_resolutions
         - created_at
         - updated_at
+      type: object
+    CardDAVConflictFieldDiffResponse:
+      additionalProperties: true
+      properties:
+        local:
+          items:
+            type: string
+          type: array
+        property:
+          type: string
+        remote:
+          items:
+            type: string
+          type: array
+      required:
+        - property
+        - local
+        - remote
       type: object
     CardDAVConflictResolutionResponse:
       additionalProperties: true

@@ -1301,3 +1301,40 @@ func mappedOccurrence(
 	mapping := mappingByOwner(t, envelope.NativeMappings, table, rowID, field)
 	return projectOccurrenceByIdentity(t, envelope, mapping.Identity)
 }
+
+func TestProjectPersonSkipsManagedPropertiesOnCustomAttributes(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+	envelope := parseProjectEnvelope(t, []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:u1\r\nFN:Alice\r\nEND:VCARD\r\n"))
+	snapshot := store.PersonVCardSnapshot{
+		Profile: store.PersonProfile{Person: store.Person{ID: 1, DisplayName: new("Alice")}},
+		Attributes: []store.PersonVCardAttribute{
+			{
+				Definition: store.AttributeDefinition{ID: 1, Slug: "bad_fn", VCardProperty: new("FN")},
+				Values:     []store.PersonAttributeValue{{ID: 11, Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("Tall one")}}},
+			},
+			{
+				Definition: store.AttributeDefinition{ID: 2, Slug: "bad_bday", VCardProperty: new("BDAY")},
+				Values:     []store.PersonAttributeValue{{ID: 12, Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("spring")}}},
+			},
+			{
+				Definition: store.AttributeDefinition{ID: 3, Slug: "notes", VCardProperty: new("NOTE")},
+				Values:     []store.PersonAttributeValue{{ID: 13, Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("Hello")}}},
+			},
+			{
+				Definition: store.AttributeDefinition{ID: 4, Slug: "hobby", VCardProperty: new("X-HOBBY")},
+				Values:     []store.PersonAttributeValue{{ID: 14, Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("Chess")}}},
+			},
+		},
+	}
+
+	projected, err := ProjectPersonEnvelope(snapshot, envelope)
+	require.NoError(err)
+	body := string(projected.StoredBody)
+	assert.Equal(1, strings.Count(body, "FN:"), "custom FN attribute must not emit a duplicate FN")
+	assert.NotContains(body, "Tall one")
+	assert.NotContains(body, "BDAY:")
+	assert.Contains(body, "NOTE:Hello\r\n")
+	assert.Contains(body, "X-HOBBY:Chess\r\n")
+}

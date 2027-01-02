@@ -110,6 +110,20 @@ type NativeMapping struct {
 	Kind      HandlingStrategy `json:"kind,omitempty"`
 }
 
+// SuppressedOwner records a local profile owner whose projected value was
+// rejected by a keep_remote conflict resolution. While the local owner still
+// projects the same value (or row ID when RawValue is empty), projection skips
+// it so the accepted remote card remains intact across future syncs until a
+// later local edit changes or replaces the owner.
+type SuppressedOwner struct {
+	Table            string            `json:"table"`
+	RowID            int64             `json:"row_id"`
+	Field            string            `json:"field"`
+	PropertyName     string            `json:"property_name,omitempty"`
+	RawValue         string            `json:"raw_value,omitempty"`
+	ReleasedIdentity *PropertyIdentity `json:"released_identity,omitempty"`
+}
+
 // RenderMetadata describes the stored and canonical wire versions. A view
 // render never changes these fields; PrepareCanonicalRender does.
 type RenderMetadata struct {
@@ -139,6 +153,10 @@ type ResourceEnvelope struct {
 	// NextOccurrenceOrdinal is a high-water mark. It prevents a deleted final
 	// occurrence's identity from being reused by a later appended property.
 	NextOccurrenceOrdinal int `json:"next_occurrence_ordinal"`
+	// CreateCollision marks an envelope fenced from an unresolved create
+	// collision so local conflict re-renders do not absorb remote-only residue.
+	CreateCollision  bool              `json:"create_collision,omitzero"`
+	SuppressedOwners []SuppressedOwner `json:"suppressed_owners,omitempty"`
 
 	ContentHash string `json:"content_hash"`
 	ETag        string `json:"etag"`
@@ -814,6 +832,29 @@ func IsReservedProperty(name string) bool {
 	return isRuntimeProperty(name)
 }
 
+// IsManagedVCardProperty reports standard vCard properties that msgvault
+// already projects from dedicated profile, employment, or relationship fields
+// (or that CardDAV servers own). Custom attribute definitions must not bind
+// these properties because doing so can emit duplicate names or malformed
+// typed lines such as BDAY.
+func IsManagedVCardProperty(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "FN", "N", "NICKNAME",
+		"EMAIL", "TEL", "IMPP", "URL", "SOCIALPROFILE",
+		"CALURI", "CONTACT-URI", "ORG-DIRECTORY", "LANG",
+		"ADR", "BIRTHPLACE", "DEATHPLACE",
+		"BDAY", "ANNIVERSARY", "DEATHDATE",
+		"PHOTO", "LOGO", "SOUND", "KEY",
+		"CATEGORIES",
+		"ORG", "TITLE", "ROLE",
+		"RELATED",
+		"LAST-MODIFIED":
+		return true
+	default:
+		return false
+	}
+}
+
 func isRuntimeProperty(name string) bool {
 	switch strings.ToUpper(strings.TrimSpace(name)) {
 	case "VERSION", "UID", "PRODID", "REV", "CREATED", "SOURCE":
@@ -988,6 +1029,17 @@ func cloneResourceEnvelope(e ResourceEnvelope) ResourceEnvelope {
 			mappings[index] = mapping
 		}
 		e.NativeMappings = mappings
+	}
+	if e.SuppressedOwners != nil {
+		suppressed := make([]SuppressedOwner, len(e.SuppressedOwners))
+		for index, entry := range e.SuppressedOwners {
+			if entry.ReleasedIdentity != nil {
+				cloned := clonePropertyIdentity(*entry.ReleasedIdentity)
+				entry.ReleasedIdentity = &cloned
+			}
+			suppressed[index] = entry
+		}
+		e.SuppressedOwners = suppressed
 	}
 	return e
 }

@@ -1805,6 +1805,7 @@ type CardDAVConflictDetailResponse struct {
 	AllowedResolutions []CardDAVConflictDetailResponseAllowedResolutions `json:"allowed_resolutions" validate:"required"`
 	Base               CardDAVContactSummaryResponse                     `json:"base"`
 	CreatedAt          time.Time                                         `json:"created_at" validate:"required"`
+	Differences        []CardDAVConflictFieldDiffResponse                `json:"differences,omitempty"`
 	ID                 int64                                             `json:"id" validate:"gte=1"`
 	Local              CardDAVContactSummaryResponse                     `json:"local"`
 	Remote             CardDAVContactSummaryResponse                     `json:"remote"`
@@ -1842,6 +1843,13 @@ func (c CardDAVConflictDetailResponse) Validate() error {
 	if err := typesValidator.Var(c.CreatedAt, "required"); err != nil {
 		errors = errors.Append("CreatedAt", err)
 	}
+	for i, item := range c.Differences {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Differences[%d]", i), err)
+			}
+		}
+	}
 	if err := typesValidator.Var(c.ID, "gte=1"); err != nil {
 		errors = errors.Append("ID", err)
 	}
@@ -1877,6 +1885,16 @@ func (c CardDAVConflictDetailResponse) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type CardDAVConflictFieldDiffResponse struct {
+	Local    []string `json:"local" validate:"required"`
+	Property string   `json:"property" validate:"required"`
+	Remote   []string `json:"remote" validate:"required"`
+}
+
+func (c CardDAVConflictFieldDiffResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
 type CardDAVConflictResolutionResponse struct {

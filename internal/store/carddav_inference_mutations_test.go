@@ -678,62 +678,20 @@ func TestInferenceExportSupportedSystemRetirement(t *testing.T) {
 	}
 }
 
-// Accepting a declared merge candidate replaces the survivor's value with a
-// new row, and the merged card appends that row after existing occurrences.
-// When the value maps to N, the replacement can hand FN to an inferred
-// phonetic name, so the acceptance must require a new review.
-func TestInferenceExportDeclaredMergeCandidateReviewsFallbackName(t *testing.T) {
+// Custom attributes cannot bind managed vCard properties such as N, FN, or
+// BDAY, so declared merge candidates on custom attributes cannot forge
+// structured names or fallback FN lines.
+func TestInferenceExportDeclaredMergeCandidateRejectsManagedProperty(t *testing.T) {
 	require := require.New(t)
-	assert := assert.New(t)
-	st, id, _ := newPersonFactProjectionStore(t)
-	definition, err := st.CreateAttributeDefinitionContext(t.Context(), AttributeDefinitionInput{
+	st, _, _ := newPersonFactProjectionStore(t)
+	_, err := st.CreateAttributeDefinitionContext(t.Context(), AttributeDefinitionInput{
 		UniversalID: "inference-structured-name", ObjectType: AttributeObjectPerson,
 		Slug: "inference_structured_name", Label: "Structured name",
 		ValueType: AttributeValueText, FieldType: AttributeFieldText,
 		Cardinality: AttributeCardinalitySingle, Ownership: AttributeOwnershipUser,
 		APIMutable: true, UICreatable: true, UIEditable: true, VCardProperty: new("N"),
 	})
-	require.NoError(err)
-	setName := func(personID int64, value string) {
-		t.Helper()
-		_, err := st.SetPersonAttributeValueContext(t.Context(), PersonAttributeValueInput{
-			PersonID: personID, DefinitionSlug: definition.Slug,
-			Value: AttributeValue{Type: AttributeValueText, Text: &value}, Source: ProvenanceUser,
-		})
-		require.NoError(err)
-	}
-	absorbed := inferencePerson(t, st, "candidate@example.com")
-	setName(id, "Survivor")
-	setName(absorbed.ID, "Absorbed")
-	_, err = st.AddPersonNameContext(t.Context(), id, PersonNameInput{
-		NameKind: PersonNamePhonetic, GivenName: new("Inferred"), FamilyName: new("Example"),
-		OriginalValue: "Inferred;Example", Envelope: ValueEnvelopeInput{Source: ProvenanceEnrichment},
-	})
-	require.NoError(err)
-	survivor, err := st.GetPersonContext(t.Context(), id)
-	require.NoError(err)
-	absorbed, err = st.GetPersonContext(t.Context(), absorbed.ID)
-	require.NoError(err)
-	merged, err := st.MergePersonsContext(t.Context(), PersonMergeRequest{
-		SurvivorID: id, AbsorbedID: absorbed.ID,
-		ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
-		IdempotencyKey: "declared-name-candidate-merge", Actor: "test",
-	})
-	require.NoError(err)
-	renamed, err := st.UpdatePersonDisplayNameContext(t.Context(), id, merged.Person.Revision, nil)
-	require.NoError(err)
-	before := inferenceRevision(t, st, id)
-
-	var candidateID int64
-	require.NoError(st.db.QueryRow(`SELECT id FROM person_merge_review_candidates
-		WHERE merge_id=? AND state='pending'`, merged.Merge.ID).Scan(&candidateID))
-	_, err = st.DecidePersonMergeCandidateContext(t.Context(), PersonMergeCandidateDecisionRequest{
-		PersonID: id, CandidateID: candidateID, ExpectedPersonRevision: renamed.Revision,
-		Decision: PersonMergeCandidateAccept, Actor: "test",
-	})
-	require.NoError(err)
-	assert.Greater(inferenceRevision(t, st, id), before,
-		"a declared replacement can reorder the fallback N candidates")
+	require.ErrorIs(err, ErrAttributeDefinitionInvalid)
 }
 
 func TestInferenceExportDatesCategoriesAndMedia(t *testing.T) {

@@ -785,6 +785,13 @@ func projectAttributes(
 		if attribute.Definition.VCardProperty == nil {
 			continue
 		}
+		if vcard.IsReservedProperty(*attribute.Definition.VCardProperty) ||
+			vcard.IsManagedVCardProperty(*attribute.Definition.VCardProperty) {
+			// Never project or retain custom attributes that collide with
+			// reserved or managed vCard properties, so previously published
+			// lines (such as a custom BDAY) retire cleanly.
+			continue
+		}
 		for _, value := range attribute.Values {
 			property, supported, err := portableAttributeProperty(
 				*attribute.Definition.VCardProperty, value.Value,
@@ -814,7 +821,8 @@ func portableAttributeProperty(
 ) (vcard.Property, bool, error) {
 	if value.Type == store.AttributeValueJSON ||
 		value.Type == store.AttributeValueRecordReference ||
-		vcard.IsReservedProperty(name) {
+		vcard.IsReservedProperty(name) ||
+		vcard.IsManagedVCardProperty(name) {
 		return vcard.Property{}, false, nil
 	}
 	canonical, err := value.CanonicalString()

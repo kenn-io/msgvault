@@ -875,3 +875,134 @@ func TestProjectPersonEnvelopeRetainsEmploymentResidueOnlyInItsOwnResource(t *te
 		"an employment imported from another resource retains nothing here")
 	assert.NotContains(string(demoted.StoredBody), "TITLE:Engineer")
 }
+
+func TestProjectPersonEnvelopeSuccessiveNoteEditsKeepUnrelatedNotes(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	envelope := parseProjectEnvelope(t, []byte(
+		"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\n"+
+			"NOTE:Imported one\r\nNOTE:Imported two\r\nNOTE:Imported three\r\nEND:VCARD\r\n",
+	))
+	noteDef := store.AttributeDefinition{ID: 3, Slug: "notes", VCardProperty: new("NOTE")}
+	for i, text := range []string{"Local v1", "Local v2", "Local v3"} {
+		note := text
+		snapshot := store.PersonVCardSnapshot{
+			Profile: store.PersonProfile{Person: store.Person{ID: 1, DisplayName: new("Alice")}},
+			Attributes: []store.PersonVCardAttribute{{
+				Definition: noteDef,
+				Values: []store.PersonAttributeValue{{
+					ID: int64(10 + i), Value: store.AttributeValue{Type: store.AttributeValueText, Text: &note},
+				}},
+			}},
+		}
+		var err error
+		envelope, err = ProjectPersonEnvelope(snapshot, envelope)
+		require.NoError(err)
+		body := string(envelope.StoredBody)
+		assert.Equal(4, strings.Count(body, "NOTE:"), "edit %d must preserve all three unmapped imported notes alongside the local note:\n%s", i+1, body)
+		assert.Contains(body, "NOTE:"+text+"\r\n")
+		assert.Contains(body, "NOTE:Imported one\r\n")
+		assert.Contains(body, "NOTE:Imported two\r\n")
+		assert.Contains(body, "NOTE:Imported three\r\n")
+	}
+}
+
+func TestProjectPersonEnvelopeDisplayNameFallbackPreservesUnmappedStructuredName(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	envelope := parseProjectEnvelope(t, []byte(
+		"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:u-1\r\nFN:Ann Diaz\r\nN:Diaz;Ann;;;\r\nEND:VCARD\r\n",
+	))
+	snapshot := store.PersonVCardSnapshot{
+		Profile: store.PersonProfile{Person: store.Person{ID: 1, DisplayName: new("Ann D.")}},
+	}
+	projected, err := ProjectPersonEnvelope(snapshot, envelope)
+	require.NoError(err)
+	body := string(projected.StoredBody)
+	assert.Contains(body, "FN:Ann Diaz\r\n")
+	assert.Contains(body, "N:Diaz;Ann;;;\r\n", "dropping redundant display-name fallback must not delete N")
+}
+
+func TestProjectPersonEnvelopeRetiresPreviouslyPublishedManagedCustomAttribute(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	envelope := parseProjectEnvelope(t, []byte(
+		"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nBDAY:spring\r\nEND:VCARD\r\n",
+	))
+	bdayOcc := projectOccurrence(t, envelope, "BDAY", 0)
+	envelope.NativeMappings = []vcard.NativeMapping{{
+		Identity: bdayOcc.Identity, SourceRef: envelope.SourceRef,
+		Table: "person_attribute_values", RowID: 99, Field: "value", Kind: vcard.HandlingNative,
+	}}
+	year, month, day := 1990, 5, 14
+	spring := "spring"
+	snapshot := store.PersonVCardSnapshot{
+		Profile: store.PersonProfile{
+			Person: store.Person{ID: 1, DisplayName: new("Alice")},
+			Dates: []store.PersonDate{{
+				Envelope: store.ValueEnvelope{ID: 7, Source: store.ProvenanceUser},
+				DateKind: store.PersonDateBirthday,
+				Date:     store.PartialDate{Year: &year, Month: &month, Day: &day},
+			}},
+		},
+		Attributes: []store.PersonVCardAttribute{{
+			Definition: store.AttributeDefinition{ID: 50, Slug: "custom_bday", VCardProperty: new("BDAY")},
+			Values: []store.PersonAttributeValue{{
+				ID: 99, Value: store.AttributeValue{Type: store.AttributeValueText, Text: &spring},
+			}},
+		}},
+	}
+	projected, err := ProjectPersonEnvelope(snapshot, envelope)
+	require.NoError(err)
+	body := string(projected.StoredBody)
+	assert.NotContains(body, "spring", "previously mapped custom BDAY must retire")
+	assert.Contains(body, "19900514")
+	assert.Equal(1, strings.Count(body, "BDAY"))
+}
+
+func TestProjectPersonEnvelopeAddingPreferredTranslatedFNPreservesStructuredName(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	envelope := parseProjectEnvelope(t, []byte(
+		"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:u-1\r\nFN:Alice Smith\r\nN:Smith;Alice;;;\r\nEND:VCARD\r\n",
+	))
+	fnOcc := projectOccurrence(t, envelope, "FN", 0)
+	envelope.NativeMappings = []vcard.NativeMapping{{
+		Identity: fnOcc.Identity, SourceRef: envelope.SourceRef,
+		Table: "person_names", RowID: 1, Field: "formatted", Kind: vcard.HandlingNative,
+	}}
+	pref1 := 1
+	snapshot := store.PersonVCardSnapshot{
+		Profile: store.PersonProfile{
+			Person: store.Person{ID: 1, DisplayName: new("Alice Smith")},
+			Names: []store.PersonName{
+				{
+					Envelope:      store.ValueEnvelope{ID: 2, Source: store.ProvenanceUser, Pref: &pref1},
+					NameKind:      store.PersonNameFormatted,
+					Formatted:     new("Alicia Smith"),
+					OriginalValue: "Alicia Smith",
+				},
+				{
+					Envelope:      store.ValueEnvelope{ID: 1, Source: store.ProvenanceUser},
+					NameKind:      store.PersonNameFormatted,
+					Formatted:     new("Alice Smith"),
+					OriginalValue: "Alice Smith",
+				},
+			},
+		},
+	}
+	projected, err := ProjectPersonEnvelope(snapshot, envelope)
+	require.NoError(err)
+	body := string(projected.StoredBody)
+	assert.Contains(body, "FN;PREF=1:Alicia Smith\r\n")
+	assert.Contains(body, "FN:Alice Smith\r\n")
+	assert.Contains(body, "N:Smith;Alice;;;\r\n", "unchanged bound FN must not retire matching unmapped N")
+}

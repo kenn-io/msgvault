@@ -42,6 +42,8 @@ type resourceMetadata struct {
 	NativeMappings        []NativeMapping      `json:"native_mappings"`
 	Residue               []PropertyOccurrence `json:"residue"`
 	Render                RenderMetadata       `json:"render"`
+	CreateCollision       bool                 `json:"create_collision,omitzero"`
+	SuppressedOwners      []SuppressedOwner    `json:"suppressed_owners,omitempty"`
 }
 
 // MarshalResourceMetadata serializes only the normalized envelope state using
@@ -57,6 +59,8 @@ func MarshalResourceMetadata(envelope ResourceEnvelope) ([]byte, error) {
 		NativeMappings:        envelope.NativeMappings,
 		Residue:               envelope.Residue,
 		Render:                envelope.RenderMetadata,
+		CreateCollision:       envelope.CreateCollision,
+		SuppressedOwners:      envelope.SuppressedOwners,
 	}, json.Deterministic(true))
 	if err != nil {
 		return nil, fmt.Errorf("marshal vCard resource metadata: %w", err)
@@ -83,6 +87,8 @@ func UnmarshalResourceMetadata(data []byte) (ResourceEnvelope, error) {
 		NativeMappings:        metadata.NativeMappings,
 		Residue:               metadata.Residue,
 		RenderMetadata:        metadata.Render,
+		CreateCollision:       metadata.CreateCollision,
+		SuppressedOwners:      metadata.SuppressedOwners,
 	}
 	if err := validateResourceMetadata(envelope); err != nil {
 		return ResourceEnvelope{}, err

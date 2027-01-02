@@ -94,6 +94,7 @@ export * from "./cardDAVConflictDetailResponse";
 export * from "./cardDAVConflictDetailResponseAllowedResolutionsItem";
 export * from "./cardDAVConflictDetailResponseResolution";
 export * from "./cardDAVConflictDetailResponseStatus";
+export * from "./cardDAVConflictFieldDiffResponse";
 export * from "./cardDAVConflictResolutionResponse";
 export * from "./cardDAVConflictResolutionResponseResolution";
 export * from "./cardDAVConflictResolutionResponseStatus";
