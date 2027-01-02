@@ -9,6 +9,7 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -55,6 +56,7 @@ nothing), or --person-id from 'msgvault person list'.`,
 		Example: `  msgvault export-messages --start 2026-09-01T00:00:00Z --end 2026-10-01T00:00:00Z > sept.jsonl
   msgvault export-messages --start 2026-09-01T00:00:00Z --end 2026-10-01T00:00:00Z --source mbox:you@example.com`,
 		Args:         cobra.NoArgs,
+		PreRunE:      refuseBlankFlags("source", "message-type"),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runExportMessages(cmd, deps, opts)
@@ -106,8 +108,8 @@ func exportMessagesRequestFromFlags(cmd *cobra.Command) (export.MessagesRequest,
 	format, _ := flags.GetString("format")
 	start, _ := flags.GetString("start")
 	end, _ := flags.GetString("end")
-	messageTypes, _ := flags.GetStringArray("message-type")
-	sources, _ := flags.GetStringArray("source")
+	messageTypes := stringArrayFlag(flags, "message-type")
+	sources := stringArrayFlag(flags, "source")
 	var personID *int64
 	if flags.Changed("person-id") {
 		id, _ := flags.GetInt64("person-id")
@@ -121,6 +123,20 @@ func exportMessagesRequestFromFlags(cmd *cobra.Command) (export.MessagesRequest,
 		return export.MessagesRequest{}, fmt.Errorf("unsupported --format %q (expected jsonl)", format)
 	}
 	return request, nil
+}
+
+// stringArrayFlag reads a StringArray flag's actual slice without pflag's
+// GetStringArray round-trip through Value.String(), which turns [""] into [].
+func stringArrayFlag(flags *pflag.FlagSet, name string) []string {
+	flag := flags.Lookup(name)
+	if flag == nil {
+		return nil
+	}
+	if slice, ok := flag.Value.(pflag.SliceValue); ok {
+		return slice.GetSlice()
+	}
+	values, _ := flags.GetStringArray(name)
+	return values
 }
 
 // runExportMessagesHTTP streams the export from the local daemon or a remote.

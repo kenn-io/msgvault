@@ -218,3 +218,51 @@ func TestMCPPersonExportCapsEncodedSDKResponse(t *testing.T) {
 	assertions.True(result.IsError)
 	assertions.Contains(string(encoded), "export_limit_exceeded")
 }
+
+func TestMCPPersonExportRefusesBlankFilters(t *testing.T) {
+	const (
+		start = "2026-07-20T00:00:00Z"
+		end   = "2026-07-21T00:00:00Z"
+	)
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{
+			name: "blank message type",
+			args: map[string]any{"person_id": int64(42), "start": start, "end": end, "message_types": []string{""}},
+		},
+		{
+			name: "whitespace message type",
+			args: map[string]any{"person_id": int64(42), "start": start, "end": end, "message_types": []string{" "}},
+		},
+		{
+			name: "mixed valid and blank message type",
+			args: map[string]any{"person_id": int64(42), "start": start, "end": end, "message_types": []string{"email", ""}},
+		},
+		{
+			name: "blank source",
+			args: map[string]any{"person_id": int64(42), "start": start, "end": end, "sources": []string{""}},
+		},
+		{
+			name: "mixed valid and blank source",
+			args: map[string]any{"person_id": int64(42), "start": start, "end": end, "sources": []string{"text:archive", ""}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+			server, requests := newDaemonCLIRunnerTestServer(t, nil)
+			client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
+			requirements.NoError(err)
+			backend := &daemonMCPOperations{client: client, supported: []string{"export_person_messages"}}
+			result, err := backend.ExecuteOperation(t.Context(), "export_person_messages", tc.args)
+			requirements.NoError(err)
+			requirements.True(result.IsError)
+			assertions.Zero(requests.Load(), "invalid filters must fail before invoking the CLI")
+			encoded, err := json.Marshal(result.Output)
+			requirements.NoError(err)
+			assertions.JSONEq(`{"error":"invalid_arguments","operation_may_have_completed":false}`, string(encoded))
+		})
+	}
+}

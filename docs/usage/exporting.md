@@ -81,8 +81,18 @@ message `id`, and includes full normalized text, a nullable normalized author,
 - `reply_to_id`: the parent's message `id`, or `null` when there is no visible
   parent. A parent deleted at the source keeps its ID.
 - `edited`: `true` when the sender edited the message.
+- `unsent`: `true` when the archive records that the message did not leave the
+  sender (draft, outbox, failed, or queued). `false` does not imply delivery.
 - `reactions`: current reactions, each with `type` and `value`.
 - `attachment_names`: attached file names.
+- `calendar`: present on `calendar_event` messages with the normalized event
+  `status` (for example `confirmed` or `cancelled`), `sequence`, `start`, `end`,
+  `all_day`, `time_zone`, and `ical_uid`.
+
+Time bounds compare effective message timestamps as UTC instants even when
+stored timestamps carry non-UTC offsets. Within a conversation, WhatsApp
+messages with tied timestamps keep their archived chat sequence instead of
+sorting by message ID. Blank `--source` and `--message-type` values are refused.
 
 Downstream consumers should require one manifest first, the phase order above,
 one completion record last, and completion counts that match the observed record

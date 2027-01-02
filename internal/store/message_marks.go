@@ -96,13 +96,34 @@ func (s *Store) loadMessageMarks(ctx context.Context, db SQLReader, ids []int64,
 }
 
 func deletedDraftSQL(dialect Dialect) string {
-	return `(m.draft_authored AND m.deleted_from_source_at IS NOT NULL
- AND src.source_type <> 'msmail' AND ` + imapContentOriginSQL(dialect, "m") + ` <> 'outgoing')`
+	return deletedDraftSQLFor(dialect, "m", "src")
+}
+
+func deletedDraftSQLFor(dialect Dialect, m, src string) string {
+	return `(` + m + `.draft_authored AND ` + m + `.deleted_from_source_at IS NOT NULL
+ AND ` + src + `.source_type <> 'msmail' AND ` + imapContentOriginSQL(dialect, m) + ` <> 'outgoing')`
 }
 
 // maildirDraftSQL matches a message whose Maildir file has the draft flag.
 const maildirDraftSQL = `(src.source_type='maildir' AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id=ml.label_id
  WHERE ml.message_id=m.id AND l.source_id=m.source_id AND l.label_type='system' AND l.source_label_id='DRAFT'))`
+
+func maildirDraftSQLFor(m, src string) string {
+	return `(` + src + `.source_type='maildir' AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id=ml.label_id
+ WHERE ml.message_id=` + m + `.id AND l.source_id=` + m + `.source_id AND l.label_type='system' AND l.source_label_id='DRAFT'))`
+}
+
+// MessageUnsentSQL returns a boolean SQL expression that is true when the
+// archive has evidence that message alias m from source alias src has not left
+// the sender (explicit is_sent = FALSE, such as outgoing draft, outbox, failed,
+// or queued messages, or email draft evidence without Sent confirmation).
+func (s *Store) MessageUnsentSQL(m, src string) string {
+	return `(NOT COALESCE(` + m + `.is_sent, TRUE) OR (` + src + `.source_type NOT IN ('signal', 'synctech_sms') AND (` +
+		deletedDraftSQLFor(s.dialect, m, src) + ` OR ` +
+		draftEvidenceInSchemaSQL("", m, src) + ` OR ` +
+		maildirDraftSQLFor(m, src) + `) AND NOT ` +
+		SentConfirmedSQL(s.dialect, "", m, src) + `))`
+}
 
 func draftColumnsSQL(dialect Dialect) string {
 	const text = "src.source_type = 'synctech_sms' AND m.is_sent = FALSE"

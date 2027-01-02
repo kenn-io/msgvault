@@ -19,7 +19,7 @@ func TestMessageExportConversationsQuerySeeksBySourceSQLite(t *testing.T) {
 	query, args := messageConversationsQuery(messageFilter{
 		start: start, end: start.Add(time.Hour),
 		sourceIDs: []int64{1}, messageTypes: []string{"wanted"},
-	})
+	}, st.IsPostgreSQL())
 	plan := dbtest.ExplainQueryPlan(t, st.DB(), query, args...)
 	assert.Contains(plan, "SEARCH c USING")
 	assert.NotContains(plan, "SCAN c")

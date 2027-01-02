@@ -27,7 +27,9 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/whatsapp"
 )
 
 func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
@@ -177,6 +179,40 @@ func TestExportMessagesCommandRejectsPreflightErrorsWithoutOutput(t *testing.T) 
 				"--start", "2026-07-20T00:00:00Z",
 				"--end", "2026-07-21T00:00:00Z",
 				"--message-type", " ",
+			},
+		},
+		{
+			name: "blank message type",
+			args: []string{
+				"--start", "2026-07-20T00:00:00Z",
+				"--end", "2026-07-21T00:00:00Z",
+				"--message-type", "",
+			},
+		},
+		{
+			name: "mixed valid and blank message type",
+			args: []string{
+				"--start", "2026-07-20T00:00:00Z",
+				"--end", "2026-07-21T00:00:00Z",
+				"--message-type", "email",
+				"--message-type", "",
+			},
+		},
+		{
+			name: "blank source",
+			args: []string{
+				"--start", "2026-07-20T00:00:00Z",
+				"--end", "2026-07-21T00:00:00Z",
+				"--source", "",
+			},
+		},
+		{
+			name: "mixed valid and blank source",
+			args: []string{
+				"--start", "2026-07-20T00:00:00Z",
+				"--end", "2026-07-21T00:00:00Z",
+				"--source", "text:archive",
+				"--source", "",
 			},
 		},
 		{
@@ -598,4 +634,106 @@ func TestExportMessagesUnicodeThroughDaemonCLI(t *testing.T) {
 	records := decodeExportMessageRecords(t, received.Bytes())
 	require.GreaterOrEqual(t, len(records), 4)
 	assert.Equal(t, body, records[3]["text"])
+}
+
+func TestExportMessagesGrammarRefusesBlankFilters(t *testing.T) {
+	home := t.TempDir()
+	for _, flag := range []string{"--source", "--message-type"} {
+		t.Run(flag, func(t *testing.T) {
+			var stdout bytes.Buffer
+			err := executeRootForTest(t.Context(), strings.NewReader(""), &stdout, io.Discard,
+				"--home", home, "export", "messages",
+				"--start", "2026-07-20T00:00:00Z",
+				"--end", "2026-07-21T00:00:00Z",
+				flag, "",
+			)
+			require.ErrorContains(t, err, "invalid "+flag+": blank value")
+			assert.Equal(t, 2, ExitCode(err))
+			assert.Empty(t, stdout.String())
+		})
+	}
+}
+
+func TestExportMessagesImportersPreserveSentStateAndWhatsAppOrder(t *testing.T) {
+	t.Run("whatsapp tied minute preserves chat sequence in both directions", func(t *testing.T) {
+		for _, pair := range [][2]string{
+			{"Hold the shipment", "Release the shipment"},
+			{"Release the shipment", "Hold the shipment"},
+		} {
+			st := testutil.NewSQLiteTestStore(t)
+			chatPath := filepath.Join(t.TempDir(), "chat.txt")
+			content := "13/6/26, 10:00 - Mira: " + pair[0] + "\n13/6/26, 10:00 - Mira: " + pair[1] + "\n"
+			require.NoError(t, os.WriteFile(chatPath, []byte(content), 0o600))
+			input, err := whatsapp.LoadText(t.Context(), chatPath, whatsapp.TextOptions{
+				Phone: "+12025550123", ChatID: "dispatch", ChatType: "direct", DateOrder: "dmy", Timezone: "UTC",
+			})
+			require.NoError(t, err)
+			_, err = whatsapp.NewImporter(st, nil).ImportText(t.Context(), input)
+			require.NoError(t, err)
+
+			cmd := newExportMessagesLocalCmd(exportMessagesDeps{
+				openStore: func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil },
+			})
+			var output bytes.Buffer
+			cmd.SetOut(&output)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{"--start", "2026-06-13T00:00:00Z", "--end", "2026-06-14T00:00:00Z"})
+			require.NoError(t, cmd.ExecuteContext(t.Context()))
+
+			var texts []string
+			for _, rec := range decodeExportMessageRecords(t, output.Bytes()) {
+				if rec["record_type"] == "message" {
+					text, ok := rec["text"].(string)
+					require.True(t, ok)
+					texts = append(texts, text)
+				}
+			}
+			assert.Equal(t, []string{pair[0], pair[1]}, texts)
+		}
+	})
+
+	t.Run("synctech mms outbox and failed export as unsent until sent retry", func(t *testing.T) {
+		st := testutil.NewSQLiteTestStore(t)
+		dir := t.TempDir()
+		imp := synctechsms.NewImporter(st, synctechsms.ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+		const tsMillis = "1784505600000" // 2026-07-20T00:00:00Z
+		run := func(msgBox, text string) (string, map[string]any) {
+			xml := `<smses><mms date="` + tsMillis + `" msg_box="` + msgBox + `" m_id="gate-mms">` +
+				`<parts><part seq="0" ct="text/plain" text="` + text + `" /></parts>` +
+				`<addrs><addr address="+15550000001" type="137" /><addr address="+15551234567" type="151" /></addrs>` +
+				`</mms></smses>`
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "mms.xml"), []byte(xml), 0o600))
+			_, err := imp.ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+
+			cmd := newExportMessagesLocalCmd(exportMessagesDeps{
+				openStore: func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil },
+			})
+			var output bytes.Buffer
+			cmd.SetOut(&output)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{"--start", "2026-07-19T00:00:00Z", "--end", "2026-07-21T00:00:00Z"})
+			require.NoError(t, cmd.ExecuteContext(t.Context()))
+			for _, rec := range decodeExportMessageRecords(t, output.Bytes()) {
+				if rec["record_type"] == "message" {
+					return output.String(), rec
+				}
+			}
+			require.FailNow(t, "expected one exported message")
+			return "", nil
+		}
+
+		_, outbox := run("4", "Meet at gate one")
+		assert.Equal(t, "Meet at gate one", outbox["text"])
+		assert.Equal(t, true, outbox["unsent"])
+
+		failedJSONL, failed := run("5", "Meet at gate two")
+		assert.Equal(t, "Meet at gate two", failed["text"])
+		assert.Equal(t, true, failed["unsent"])
+
+		sentJSONL, sent := run("2", "Meet at gate two")
+		assert.Equal(t, "Meet at gate two", sent["text"])
+		assert.Equal(t, false, sent["unsent"])
+		assert.NotEqual(t, failedJSONL, sentJSONL)
+	})
 }

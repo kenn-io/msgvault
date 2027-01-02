@@ -17,6 +17,7 @@ func TestBlankFiltersAreRefused(t *testing.T) {
 	// "_" is a blank selector argument, refused under the name in blank.
 	tests := []struct{ command, blank string }{
 		{"deduplicate", "--account,--collection,--prefer"}, {"delete-staged", "--account"}, {"delete-staged _", "batch ID"},
+		{"export-messages --start=2026-07-20T00:00:00Z --end=2026-07-21T00:00:00Z", "--source,--message-type"},
 		{"backup restore _ --target=out", "snapshot ID"},
 		{"sync", "--skip-folder"}, {"sync _", "account"}, {"sync-full _", "account"},
 		{"sync-full", "--query,--after,--before,--skip-folder"},

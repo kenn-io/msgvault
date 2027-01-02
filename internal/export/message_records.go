@@ -75,7 +75,7 @@ func writeRecord(encoder *jsontext.Encoder, record any) error {
 func writeSourceRecords(
 	ctx context.Context, st *store.Store, filter messageFilter, encoder *jsontext.Encoder, counts *messagesCounts,
 ) error {
-	messagePredicate, messageArgs := messageFilterPredicate("m", filter)
+	messagePredicate, messageArgs := messageFilterPredicate("m", filter, st.IsPostgreSQL())
 	var query string
 	var args []any
 	if len(filter.sourceIDs) > 0 && filter.personScope == nil {
@@ -149,8 +149,8 @@ func writeSourceRecords(
 	return nil
 }
 
-func messageConversationsQuery(filter messageFilter) (string, []any) {
-	predicate, args := messageFilterPredicate("m", filter)
+func messageConversationsQuery(filter messageFilter, postgres bool) (string, []any) {
+	predicate, args := messageFilterPredicate("m", filter, postgres)
 	var sourcePredicate string
 	if len(filter.sourceIDs) > 0 {
 		clause, sourceArgs := dbcore.InClause("c.source_id", filter.sourceIDs)
@@ -175,7 +175,7 @@ func messageConversationsQuery(filter messageFilter) (string, []any) {
 func writeConversationRecords(
 	ctx context.Context, st *store.Store, filter messageFilter, encoder *jsontext.Encoder, counts *messagesCounts,
 ) error {
-	query, args := messageConversationsQuery(filter)
+	query, args := messageConversationsQuery(filter, st.IsPostgreSQL())
 	rows, err := st.Core().QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("query message export conversations: %w", err)
@@ -213,12 +213,20 @@ func writeConversationRecords(
 func writeMessageRows(
 	ctx context.Context, st *store.Store, filter messageFilter, encoder *jsontext.Encoder, counts *messagesCounts,
 ) error {
-	predicate, args := messageFilterPredicate("m", filter)
+	postgres := st.IsPostgreSQL()
+	predicate, args := messageFilterPredicate("m", filter, postgres)
+	effectiveTimestamp := "COALESCE(m.sent_at, m.received_at, m.internal_date)"
+	occurredAtKey := dbcore.TimeKey(postgres, effectiveTimestamp)
 	// The window makes SQLite sort metadata before evaluating the body subquery.
 	// Match the final order so both backends emit that order without another sort.
+	// WhatsApp messages with tied timestamps preserve archived chat sequence
+	// rather than sorting by content-derived or random source message IDs.
+	const messageOrder = `metadata.source_type, metadata.identifier, metadata.source_conversation_id,
+		         metadata.occurred_at_key, metadata.sequence_order,
+		         metadata.source_message_id, metadata.export_message_id`
 	reactionArray := "json_group_array(json_object('type',r.reaction_type,'value',r.reaction_value) ORDER BY r.id)"
 	fileArray := "json_group_array(a.filename ORDER BY a.id)"
-	if st.IsPostgreSQL() {
+	if postgres {
 		reactionArray = "json_agg(json_build_object('type',r.reaction_type,'value',r.reaction_value) ORDER BY r.id)"
 		fileArray = "json_agg(a.filename ORDER BY a.id)"
 	}
@@ -226,19 +234,25 @@ func writeMessageRows(
 	rows, err := st.Core().QueryContext(ctx, `
 		SELECT metadata.*,
 		       ROW_NUMBER() OVER (
-		           ORDER BY metadata.source_type, metadata.identifier, metadata.source_conversation_id,
-		                    metadata.occurred_at, metadata.source_message_id, metadata.export_message_id
+		           ORDER BY `+messageOrder+`
 		       ),
 		       (SELECT body_text FROM message_bodies WHERE message_id = metadata.export_message_id)
 		FROM (
 		SELECT m.id AS export_message_id, s.source_type, s.identifier, m.source_message_id,
 		       c.source_conversation_id, m.message_type,
 		       COALESCE(m.subject, ''), COALESCE(m.metadata, '{}'),
-		       COALESCE(m.sent_at, m.received_at, m.internal_date) AS occurred_at,
+		       `+effectiveTimestamp+` AS occurred_at,
+		       `+occurredAtKey+` AS occurred_at_key,
+		       CASE WHEN s.source_type = 'whatsapp' OR m.message_type = 'whatsapp' THEN m.id ELSE 0 END AS sequence_order,
 		       m.deleted_from_source_at, p_sender.id,
 		       (SELECT parent.source_message_id FROM messages parent WHERE parent.id = m.reply_to_message_id
 		       AND parent.source_id = m.source_id AND parent.deleted_at IS NULL) AS reply_to_id,
 		       COALESCE(m.is_edited, FALSE),
+		       `+st.MessageUnsentSQL("m", "s")+`,
+		       CASE WHEN m.message_type = 'calendar_event'
+		            THEN COALESCE((SELECT original_start_date FROM calendar_events WHERE message_id = m.id), '')
+		            ELSE ''
+		       END,
 		       COALESCE((SELECT `+reactionArray+` FROM reactions r WHERE r.message_id = m.id AND r.removed_at IS NULL),'[]'),
 		       COALESCE((SELECT `+fileArray+` FROM attachments a WHERE a.message_id = m.id AND a.filename <> ''),'[]'),
 		       CASE
@@ -264,9 +278,7 @@ func writeMessageRows(
 		       ON p_sender.id = COALESCE(m.sender_id, mr_from.participant_id)
 		WHERE `+predicate+`
 		) metadata
-		ORDER BY metadata.source_type, metadata.identifier, metadata.source_conversation_id,
-		         metadata.occurred_at, metadata.source_message_id, metadata.export_message_id
-	`, args...)
+		ORDER BY `+messageOrder, args...)
 	if err != nil {
 		return fmt.Errorf("query message export messages: %w", err)
 	}
@@ -291,17 +303,21 @@ func writeMessageRows(
 func scanMessageRecord(row dbcore.Scanner) (messagesMessageRecord, error) {
 	record := messagesMessageRecord{RecordType: "message"}
 	var (
-		messageID, position      int64
-		id, conversationID, text sql.NullString
-		occurredAt               sqliteutil.NullableTimestamp
-		deletedFromSource        sql.NullTime
-		reactionJSON, fileJSON   []byte
-		sender                   messageSender
+		messageID, sequenceOrder, position int64
+		id, conversationID, text           sql.NullString
+		occurredAt                         sqliteutil.NullableTimestamp
+		occurredAtKey                      any
+		deletedFromSource                  sql.NullTime
+		originalStartDate                  string
+		reactionJSON, fileJSON             []byte
+		sender                             messageSender
 	)
 	if err := row.Scan(
 		&messageID, &record.SourceType, &record.SourceIdentifier, &id,
 		&conversationID, &record.MessageType, &record.Subject, &sender.metadata,
-		&occurredAt, &deletedFromSource, &sender.id, &record.ReplyToID, &record.Edited, &reactionJSON, &fileJSON,
+		&occurredAt, &occurredAtKey, &sequenceOrder,
+		&deletedFromSource, &sender.id, &record.ReplyToID, &record.Edited, &record.Unsent, &originalStartDate,
+		&reactionJSON, &fileJSON,
 		&sender.recipientName, &sender.personName, &sender.participantName, &sender.address,
 		&position, &text,
 	); err != nil {
@@ -319,6 +335,9 @@ func scanMessageRecord(row dbcore.Scanner) (messagesMessageRecord, error) {
 	record.ID, record.ConversationID, record.Text = id.String, conversationID.String, text.String
 	record.OccurredAt = occurredAt.Time.UTC()
 	record.DeletedFromSource = deletedFromSource.Valid
+	if record.MessageType == "calendar_event" {
+		record.Calendar = store.ParseCalendarProjection(sender.metadata, originalStartDate)
+	}
 	var err error
 	if record.Author, err = sender.author(record.SourceType); err != nil {
 		return record, fmt.Errorf("normalize message export author: %w", err)
@@ -326,15 +345,17 @@ func scanMessageRecord(row dbcore.Scanner) (messagesMessageRecord, error) {
 	return record, nil
 }
 
-func messageFilterPredicate(alias string, filter messageFilter) (string, []any) {
+func messageFilterPredicate(alias string, filter messageFilter, postgres bool) (string, []any) {
 	effectiveTimestamp := fmt.Sprintf(
 		"COALESCE(%[1]s.sent_at, %[1]s.received_at, %[1]s.internal_date)",
 		alias,
 	)
+	effectiveInstant := dbcore.TimeKey(postgres, effectiveTimestamp)
+	bound := dbcore.TimeKey(postgres, "?")
 	parts := []string{
 		alias + ".deleted_at IS NULL",
-		effectiveTimestamp + " >= ?",
-		effectiveTimestamp + " < ?",
+		effectiveInstant + " >= " + bound,
+		effectiveInstant + " < " + bound,
 	}
 	args := []any{filter.start, filter.end}
 	if len(filter.sourceIDs) > 0 {
