@@ -861,10 +861,19 @@ func TestContactStateHandlesMissingProjectionAndMalformedCadence(t *testing.T) {
 	require.NoError(err)
 	empty, err := f.Store.ContactStateContext(t.Context(), emptyPerson.ID, last)
 	require.NoError(err)
-	assert.True(empty.Stale,
-		"a missing contact row is stale until the activity epoch is reconciled")
+	assert.False(empty.Stale,
+		"creating one empty person on a reconciled archive keeps contact state fresh")
 	assert.Empty(empty.InferredChannel)
 	assert.Zero(empty.InteractionCount)
+
+	otherParticipant := f.EnsureParticipant(
+		"empty-linked@example.com", "Empty Linked", "example.com")
+	_, err = f.Store.LinkParticipants(emptyParticipant, otherParticipant)
+	require.NoError(err)
+	empty, err = f.Store.ContactStateContext(t.Context(), emptyPerson.ID, last)
+	require.NoError(err)
+	assert.True(empty.Stale,
+		"a missing contact row is stale until the activity epoch is reconciled")
 }
 
 func TestContactStateInfersOnlyDirectEvidenceWithDeterministicChannelTie(t *testing.T) {

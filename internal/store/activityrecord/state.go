@@ -187,7 +187,7 @@ const (
 	GlobalIdentityRevisionKey     = "activity_spine_global_identity_revision"
 	GlobalAccountRevisionKey      = "activity_spine_global_account_identity_revision"
 	SourceAccountRevisionPrefix   = "activity_spine_source_account_revision:"
-	SourceAccountRevisionUpper    = "activity_spine_source_account_revision;"
+	SourceAccountRevisionLike     = `activity\_spine\_source\_account\_revision:%`
 )
 
 // SourceAccountRevisionKey returns the archive_metadata key tracking the
@@ -321,9 +321,9 @@ func ReadRequirement(
 	rows, err := q.QueryContext(ctx, `
 		SELECT key, value
 		FROM archive_metadata
-		WHERE key >= ? AND key < ?
+		WHERE key LIKE ? ESCAPE '\'
 		ORDER BY key
-	`, SourceAccountRevisionPrefix, SourceAccountRevisionUpper)
+	`, SourceAccountRevisionLike)
 	if err != nil {
 		return Requirement{}, fmt.Errorf("read source activity account revisions: %w", err)
 	}
@@ -332,6 +332,9 @@ func ReadRequirement(
 		var key, value string
 		if err := rows.Scan(&key, &value); err != nil {
 			return Requirement{}, fmt.Errorf("scan source activity account revision: %w", err)
+		}
+		if !strings.HasPrefix(key, SourceAccountRevisionPrefix) {
+			continue
 		}
 		rawSourceID := strings.TrimPrefix(key, SourceAccountRevisionPrefix)
 		sourceID, parseErr := strconv.ParseInt(rawSourceID, 10, 64)

@@ -292,16 +292,20 @@ func (r *Repository) CompareAndSetActivityReconciledRevisionsContext(
 			strconv.FormatInt(account, 10)); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM archive_metadata
-			WHERE key >= ? AND key < ?
-			  AND CAST(value AS BIGINT) <= ?
-		`,
-			activityrecord.SourceAccountRevisionPrefix,
-			activityrecord.SourceAccountRevisionUpper,
-			account,
-		); err != nil {
-			return fmt.Errorf("clear reconciled source account revisions: %w", err)
+		req, err := activityrecord.ReadRequirement(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, entry := range req.SourceAccountRevisions {
+			if entry.Revision > account {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM archive_metadata WHERE key = ?`,
+				activityrecord.SourceAccountRevisionKey(entry.SourceID),
+			); err != nil {
+				return fmt.Errorf("clear reconciled source account revision: %w", err)
+			}
 		}
 		return nil
 	})

@@ -65,9 +65,8 @@ func (s *Store) bumpAccountIdentityRevisionContext(ctx context.Context, tx *logg
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM archive_metadata WHERE key >= ? AND key < ?`,
-		activityrecord.SourceAccountRevisionPrefix,
-		activityrecord.SourceAccountRevisionUpper); err != nil {
+		`DELETE FROM archive_metadata WHERE key LIKE ? ESCAPE '\'`,
+		activityrecord.SourceAccountRevisionLike); err != nil {
 		return fmt.Errorf("clear subsumed source activity account revisions: %w", err)
 	}
 	return nil
