@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
@@ -23,6 +24,35 @@ const peopleSweepJobName = "people-sweep"
 // peopleSweepMaxStartDelay keeps an overnight sweep that was missed while the
 // computer slept from starting local-model work during the day.
 const peopleSweepMaxStartDelay = time.Hour
+
+// peopleSweepGateWait and personBriefGateWait bound how long local store writes
+// wait for the daemon operation gate. Variables only so tests can shorten them.
+var (
+	peopleSweepGateWait = 30 * time.Second
+	personBriefGateWait = 10 * time.Second
+)
+
+func peopleSweepScheduledGate(gate api.LabeledOperationGate) func(context.Context) (func(), bool) {
+	if gate == nil {
+		return nil
+	}
+	return func(ctx context.Context) (func(), bool) {
+		waitCtx, cancel := context.WithTimeout(ctx, peopleSweepGateWait)
+		defer cancel()
+		return gate.BeginLabeledWorkContext(waitCtx, "People sweep")
+	}
+}
+
+func personBriefManualGate(gate api.LabeledOperationGate) func(context.Context) (func(), bool) {
+	if gate == nil {
+		return nil
+	}
+	return func(ctx context.Context) (func(), bool) {
+		waitCtx, cancel := context.WithTimeout(ctx, personBriefGateWait)
+		defer cancel()
+		return gate.BeginRequestWorkContext(waitCtx, "Person brief generation")
+	}
+}
 
 func addPeopleSweepJob(
 	s *scheduler.Scheduler,
@@ -39,13 +69,14 @@ func addPeopleSweepJob(
 }
 
 func newPeopleSweepScheduledRun(
-	cfg *config.Config, st *store.Store,
+	cfg *config.Config, st *store.Store, gate api.LabeledOperationGate,
 ) func(context.Context) error {
 	return func(ctx context.Context) error {
 		worker, err := newProductionPersonSweepWorker(cfg, st, os.LookupEnv)
 		if err != nil {
 			return err
 		}
+		worker.OperationGate = peopleSweepScheduledGate(gate)
 		_, err = worker.Run(ctx, peoplesweep.RunRequest{
 			Kind: peoplesweep.RunScheduled, Mode: peoplesweep.RunIncremental,
 			Limit: cfg.People.Sweep.WorkBatchSize,
@@ -59,13 +90,14 @@ func newPeopleSweepScheduledRun(
 // uses. It still requires enrollment, consent, and budget; it bypasses only the
 // minimum interval and the new-activity check.
 func newPersonBriefManualRun(
-	cfg *config.Config, st *store.Store,
+	cfg *config.Config, st *store.Store, gate api.LabeledOperationGate,
 ) func(context.Context, int64) (directory.PersonBriefRun, error) {
 	return func(ctx context.Context, personID int64) (directory.PersonBriefRun, error) {
 		worker, err := newProductionPersonSweepWorker(cfg, st, os.LookupEnv)
 		if err != nil {
 			return directory.PersonBriefRun{}, err
 		}
+		worker.OperationGate = personBriefManualGate(gate)
 		result, err := worker.Run(ctx, peoplesweep.RunRequest{
 			Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 			PersonID: personID, Limit: 1, Brief: peoplesweep.BriefModeForce,

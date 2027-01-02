@@ -1497,7 +1497,8 @@ func isLongDaemonRequest(path string) bool {
 // isPersonBriefGeneratePath matches POST /api/v1/people/{id}/brief/generate.
 // A manual brief runs a provider call (and, when the person's cursors are
 // already caught up, one bounded extraction page), so it must not be cut off
-// by the standard per-request deadline. The operation gate still serializes it.
+// by the standard per-request deadline. The worker takes the operation gate
+// only around its local writes, not while waiting on the model provider.
 func isPersonBriefGeneratePath(path string) bool {
 	const prefix = "/api/v1/people/"
 	const suffix = "/brief/generate"

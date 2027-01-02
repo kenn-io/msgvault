@@ -748,7 +748,7 @@ func registerServeMaintenance(ctx context.Context, in serveInputs) error {
 		}
 	}
 	if err := addPeopleSweepJob(
-		sched, cfg.People.Sweep, newPeopleSweepScheduledRun(cfg, s),
+		mediaSched, cfg.People.Sweep, newPeopleSweepScheduledRun(cfg, s, operationGate),
 	); err != nil {
 		return fmt.Errorf("schedule people sweep: %w", err)
 	}
@@ -1467,7 +1467,7 @@ func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs, start
 		// The daemon owns the people sweep worker, so it owns manual brief
 		// generation: POST /api/v1/people/{id}/brief/generate reports
 		// unavailable in every process that does not.
-		apiServer.SetPersonBriefGenerator(newPersonBriefManualRun(cfg, s))
+		apiServer.SetPersonBriefGenerator(newPersonBriefManualRun(cfg, s, operationGate))
 	}
 
 	r := &serveRuntime{

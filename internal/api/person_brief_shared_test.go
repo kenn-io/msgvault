@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -106,4 +108,84 @@ func TestPersonBriefGenerateHTTPExplainsSharedProviderRecovery(t *testing.T) {
 			assert.Zero(t, calls.Load(), "nothing is sent to the old provider")
 		})
 	}
+}
+
+func TestPersonBriefGenerateAllowsConcurrentSavesWhileWaitingOnProvider(t *testing.T) {
+	restore := api.SetOperationGateWaitLimitForTest(200 * time.Millisecond)
+	t.Cleanup(restore)
+
+	f := brieftest.New(t, "brief-concurrent-save")
+	st, person := f.Journal.Store, f.Journal.AlicePersonID
+	gate := api.NewSerialOperationGate()
+	server := api.NewServerWithOptions(api.ServerOptions{
+		Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler),
+		OperationGate: gate,
+	})
+	t.Cleanup(func() { require.NoError(t, server.Shutdown(context.WithoutCancel(t.Context()))) })
+
+	inProvider := make(chan struct{})
+	releaseProvider := make(chan struct{})
+	server.SetPersonBriefGenerator(func(ctx context.Context, personID int64) (directory.PersonBriefRun, error) {
+		close(inProvider)
+		select {
+		case <-releaseProvider:
+			return directory.PersonBriefRun{RunID: "run-1", AttemptID: "attempt-1", BriefVersion: 1}, nil
+		case <-ctx.Done():
+			return directory.PersonBriefRun{}, ctx.Err()
+		}
+	})
+
+	briefDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		server.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+			fmt.Sprintf("/api/v1/people/%d/brief/generate", person), nil))
+		briefDone <- rec
+	}()
+
+	<-inProvider
+	getRec := httptest.NewRecorder()
+	server.Router().ServeHTTP(getRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		fmt.Sprintf("/api/v1/people/%d", person), nil))
+	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+	etag := getRec.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+
+	// While brief generation waits on the provider, another mutating request
+	// must acquire the operation gate and succeed instead of failing with 503.
+	saveRec := httptest.NewRecorder()
+	saveReq := httptest.NewRequestWithContext(t.Context(), http.MethodPatch,
+		fmt.Sprintf("/api/v1/people/%d", person),
+		bytes.NewBufferString(`{"display_name":"Alice Updated"}`))
+	saveReq.Header.Set("Content-Type", "application/json")
+	saveReq.Header.Set("If-Match", etag)
+	server.Router().ServeHTTP(saveRec, saveReq)
+	require.Equal(t, http.StatusOK, saveRec.Code, saveRec.Body.String())
+
+	close(releaseProvider)
+	briefRec := <-briefDone
+	require.Equal(t, http.StatusOK, briefRec.Code, briefRec.Body.String())
+}
+
+func TestPersonBriefGenerateReturns503WhenOperationGateBusy(t *testing.T) {
+	f := brieftest.New(t, "brief-gate-busy")
+	st, person := f.Journal.Store, f.Journal.AlicePersonID
+	server := api.NewServerWithOptions(api.ServerOptions{
+		Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler),
+		OperationGate: api.NewSerialOperationGate(),
+	})
+	t.Cleanup(func() { require.NoError(t, server.Shutdown(context.WithoutCancel(t.Context()))) })
+	server.SetPersonBriefGenerator(func(context.Context, int64) (directory.PersonBriefRun, error) {
+		return directory.PersonBriefRun{}, peoplesweep.ErrOperationGateBusy
+	})
+
+	rec := httptest.NewRecorder()
+	server.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+		fmt.Sprintf("/api/v1/people/%d/brief/generate", person), nil))
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	var body struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.Equal(t, "operation_in_progress", body.Error)
 }

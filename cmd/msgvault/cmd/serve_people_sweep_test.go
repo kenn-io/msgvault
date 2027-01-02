@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/directory"
 	configpkg "go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -82,7 +84,7 @@ func TestProductionPersonSweepCodexUsesReleasedIsolationGate(t *testing.T) {
 		checks.NoFileExists(marker)
 	}
 
-	err = newPeopleSweepScheduledRun(fullConfig, st)(t.Context())
+	err = newPeopleSweepScheduledRun(fullConfig, st, nil)(t.Context())
 	must.ErrorIs(err, peoplesweep.ErrCodexIsolationUnreleased)
 	if marker != "" {
 		checks.NoFileExists(marker)
@@ -278,7 +280,7 @@ func TestPeopleSweepSchedulerRecoversJournalGap(t *testing.T) {
 	fullConfig := configpkg.NewDefaultConfig()
 	fullConfig.Data.DataDir = t.TempDir()
 	fullConfig.People.Sweep = config
-	run := newPeopleSweepScheduledRun(fullConfig, st)
+	run := newPeopleSweepScheduledRun(fullConfig, st, nil)
 	must.NoError(run(t.Context()))
 	var cursorHighWater int64
 	must.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
@@ -370,4 +372,93 @@ func TestProductionSharedRunnerReadsCurrentOffer(t *testing.T) {
 	require.NoError(t, err)
 	_, err = restarted.Check(t.Context())
 	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+}
+
+func TestPeopleSweepScheduledRunAllowsSavesAndRejectsChangedSource(t *testing.T) {
+	must := require.New(t)
+	inProvider := make(chan struct{})
+	releaseProvider := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(inProvider)
+		<-releaseProvider
+		w.Header().Set("Content-Type", "application/json")
+		_, err := io.WriteString(w, `{"id":"resp-1","model":"test-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":4}}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(provider.Close)
+
+	st, _, sweepCfg := newPersonSweepCommandStore(t, true)
+	mutateConfiguredPersonProvider(&sweepCfg, func(p *peoplesweep.ProviderConfig) {
+		p.Endpoint = provider.URL + "/v1"
+		p.Model = "test-model"
+		p.AllowSensitive = true
+		p.RequestTimeout = 10 * time.Second
+	})
+	sweepCfg.ApplyDefaults()
+	profile, err := sweepCfg.Profile()
+	must.NoError(err)
+	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
+	must.NoError(err)
+	must.NoError(st.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{
+		ProfileFingerprint: profile.Fingerprint,
+		CheckedAt:          time.Date(2026, 8, 26, 10, 0, 0, 0, time.UTC),
+		DriverVersion:      profile.DriverVersion,
+		OutputMode:         profile.OutputMode,
+		ModelVersion:       "test-model",
+	}))
+	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "test-owner")
+	must.NoError(err)
+	t.Setenv(sweepCfg.Providers[sweepCfg.Provider.Name].CredentialEnv, "test-key")
+
+	// Insert an eligible chat message authored by the tracked person so the
+	// scheduled sweep sends a real extraction call to the fake provider.
+	participantID, err := st.EnsureParticipant("sweep@example.test", "Sweep Person", "example.test")
+	must.NoError(err)
+	source, err := st.GetOrCreateSource("slack", "sweep-gate-fixture")
+	must.NoError(err)
+	convID, err := st.EnsureConversationWithType(source.ID, "sweep-gate-chat", "direct_chat", "Direct chat")
+	must.NoError(err)
+	msgID, err := st.UpsertMessage(&store.Message{
+		SourceID: source.ID, SourceMessageID: "sweep-gate-msg-1",
+		ConversationID: convID, MessageType: "chat",
+		SenderID: sql.NullInt64{Int64: participantID, Valid: true},
+		SentAt:   sql.NullTime{Time: time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC), Valid: true},
+	})
+	must.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
+		`INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?)`),
+		msgID, "I work at Example Corp in Chicago.")
+	must.NoError(err)
+
+	fullConfig := configpkg.NewDefaultConfig()
+	fullConfig.Data.DataDir = t.TempDir()
+	fullConfig.People.Sweep = sweepCfg
+	gate := api.NewSerialOperationGate()
+
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- newPeopleSweepScheduledRun(fullConfig, st, gate)(t.Context())
+	}()
+
+	select {
+	case <-inProvider:
+	case err := <-runErr:
+		must.Failf("scheduled sweep exited before calling provider", "err=%v", err)
+	}
+	// While the scheduled sweep waits on the provider, another mutating request
+	// must acquire the operation gate immediately and edit the source message.
+	waitCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done, ok := gate.BeginRequestWorkContext(waitCtx, "concurrent save")
+	must.True(ok, "other saves must acquire the operation gate while scheduled people sweep waits on provider")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
+		`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`),
+		"I actually moved to Denver.", msgID)
+	must.NoError(err)
+	done()
+
+	close(releaseProvider)
+	err = <-runErr
+	must.ErrorIs(err, peoplesweep.ErrPersonSweepSourceChanged,
+		"sweep must not save stale extraction after the sent message changed during the provider call")
 }
