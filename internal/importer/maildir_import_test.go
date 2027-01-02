@@ -324,6 +324,8 @@ func TestImportMaildirCompressedFailuresDoNotStoreGarbage(t *testing.T) {
 	}{
 		{"corrupt gzip", []byte{0x1f, 0x8b, 0x08, 0x00, 0xff, 0xff, 0xff}},
 		{"corrupt zstd", []byte{0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00, 0x00}},
+		{"truncated bzip2", []byte("BZh9")},
+		{"corrupt bzip2", []byte{'B', 'Z', 'h', '9', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
 		{"unsupported xz", []byte{0xfd, '7', 'z', 'X', 'Z', 0x00, 0x01, 0x02}},
 		{"unsupported lz4", []byte{0x04, 0x22, 0x4d, 0x18, 0x01, 0x02}},
 	} {
@@ -342,4 +344,20 @@ func TestImportMaildirCompressedFailuresDoNotStoreGarbage(t *testing.T) {
 			assert.Zero(t, result.MessagesAdded)
 		})
 	}
+
+	t.Run("ordinary header starting with BZh9 is not mistaken for bzip2", func(t *testing.T) {
+		st, tmp := openTestStore(t)
+		root := filepath.Join(tmp, "mail")
+		email.Maildir(t, root)
+		raw := []byte("BZh9: custom-header\r\nFrom: alice@example.com\r\nSubject: Plain BZh9 header\r\n\r\nBody.\r\n")
+		require.NoError(t, os.WriteFile(filepath.Join(root, "cur", "plain-bzh"), raw, 0o600))
+
+		result, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{
+			Identifier: "bob@example.com",
+		})
+		require.NoError(t, err)
+		assert.False(t, result.HardErrors)
+		assert.Zero(t, result.Errors)
+		assert.Equal(t, int64(1), result.MessagesAdded)
+	})
 }

@@ -36,11 +36,12 @@ func isISO88591Charset(charset string) bool {
 	}
 }
 
-var rfc2047ISO88591 = regexp.MustCompile(`(?i)(=\?)(?:iso-8859-1|iso8859-1|iso8859_1|iso88591|iso_8859-1|iso_8859-1:1987)((?:\*[^?\s]+)?\?[bq]\?)`)
+var rfc2047ISO88591 = regexp.MustCompile(`(?i)(=\?)(?:iso-8859-1|iso8859-1|iso8859_1|iso88591|iso_8859-1|iso_8859-1:1987|us-ascii|ascii)((?:\*[^?\s]+)?\?[bq]\?)`)
 
-// normalizeISO88591EncodedWords rewrites ISO-8859-1 RFC 2047 encoded-word
-// labels to Windows-1252 per WHATWG, so enmime does not turn Windows-1252
-// punctuation (0x80-0x9F) into C1 control characters.
+// normalizeISO88591EncodedWords rewrites ISO-8859-1 and US-ASCII RFC 2047
+// encoded-word labels to Windows-1252 per WHATWG, so MIME word decoders do not
+// turn Windows-1252 punctuation (0x80-0x9F) into C1 control characters or
+// replacement characters while keeping valid ASCII unchanged.
 func normalizeISO88591EncodedWords(value string) string {
 	if !strings.Contains(value, "=?") {
 		return value

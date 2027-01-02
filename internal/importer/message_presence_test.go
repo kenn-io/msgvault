@@ -1,6 +1,8 @@
 package importer
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha1" //nolint:gosec // notmuch names messages without a usable ID by SHA-1
 	"fmt"
 	"math"
@@ -392,4 +394,55 @@ func TestPlanMissingPlainListingKeepsLiteralIDPrefix(t *testing.T) {
 	assert.Equal(t, 1, plan.Live)
 	assert.Zero(t, plan.Unverifiable)
 	assert.Empty(t, plan.Missing)
+}
+
+func TestPlanMissingNotmuchCompressedAndBOMMaildir(t *testing.T) {
+	require := require.New(t)
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "mail")
+	email.Maildir(t, root)
+
+	// 1. Uncompressed BOM-prefixed message without Message-ID: raw bytes stay
+	// unchanged on import, so notmuch's file SHA-1 matches the original file.
+	bomNoID := append([]byte{0xef, 0xbb, 0xbf}, []byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: bom-no-id\r\n\r\nBody.\r\n")...)
+	require.NoError(os.WriteFile(filepath.Join(root, "new", "01-bom"), bomNoID, 0o600))
+
+	// 2. Gzip-compressed message without Message-ID: decompressed bytes differ
+	// from the on-disk compressed file, so mark-missing must treat it as
+	// unverifiable rather than falsely marking it deleted.
+	gzNoIDPlain := []byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: gz-no-id\r\n\r\nBody.\r\n")
+	var gzNoIDBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzNoIDBuf)
+	_, err := gzw.Write(gzNoIDPlain)
+	require.NoError(err)
+	require.NoError(gzw.Close())
+	require.NoError(os.WriteFile(filepath.Join(root, "new", "02-gz-no-id"), gzNoIDBuf.Bytes(), 0o600))
+
+	// 3. Gzip-compressed message with a normal Message-ID: verified via header.
+	gzWithIDPlain := []byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: gz-with-id\r\nMessage-ID: <gz-id@example.com>\r\n\r\nBody.\r\n")
+	var gzWithIDBuf bytes.Buffer
+	gzw2 := gzip.NewWriter(&gzWithIDBuf)
+	_, err = gzw2.Write(gzWithIDPlain)
+	require.NoError(err)
+	require.NoError(gzw2.Close())
+	require.NoError(os.WriteFile(filepath.Join(root, "new", "03-gz-with-id"), gzWithIDBuf.Bytes(), 0o600))
+
+	_, err = ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "alice@example.com"})
+	require.NoError(err)
+	src, err := st.GetOrCreateSource("maildir", "alice@example.com")
+	require.NoError(err)
+
+	// Complete notmuch listing using original on-disk file hashes.
+	complete, err := ReadMessageIDs(strings.NewReader(strings.Join([]string{
+		testNotmuchSHA1(bomNoID),
+		testNotmuchSHA1(gzNoIDBuf.Bytes()),
+		"id:gz-id@example.com",
+	}, "\n")), true)
+	require.NoError(err)
+
+	plan, err := PlanMissingByMessageID(t.Context(), st, src.ID, complete, 1)
+	require.NoError(err)
+	assert.Equal(t, 3, plan.Live)
+	assert.Equal(t, 1, plan.Unverifiable, "compressed Maildir without Message-ID must be unverifiable")
+	assert.Empty(t, plan.Missing, "present compressed and BOM-prefixed mail must not be marked missing")
 }

@@ -255,10 +255,25 @@ func TestParse_ISO88591TreatedAsWindows1252(t *testing.T) {
 		assert.Contains(t, string(msg.CalendarParts[0].Content), wantText)
 	})
 
-	t.Run("salvageHeaders RFC 2047", func(t *testing.T) {
-		raw := []byte("Subject: =?ISO-8859-1?Q?=93Salvaged=94_=805?=\r\n\r\nbody")
+	t.Run("salvageHeaders RFC 2047 subjects and addresses", func(t *testing.T) {
+		raw := []byte(strings.Join([]string{
+			"From: =?ISO-8859-1?Q?O=92Connor?= <oconnor@example.com>, =?us-ascii?Q?Don=92s_Team?= <team@example.com>",
+			"Subject: =?ISO-8859-1?Q?=93Salvaged=94_=805?= =?us-ascii?Q?_=96_Don=92t?=",
+			"",
+			"body",
+		}, "\r\n"))
 		msg := salvageHeaders(raw)
-		assert.Equal(t, "\u201cSalvaged\u201d \u20ac5", msg.Subject)
+		assert.Equal(t, "\u201cSalvaged\u201d \u20ac5 \u2013 Don\u2019t", msg.Subject)
+		require.Len(t, msg.From, 2)
+		assert.Equal(t, "O\u2019Connor", msg.From[0].Name)
+		assert.Equal(t, "oconnor@example.com", msg.From[0].Email)
+		assert.Equal(t, "Don\u2019s Team", msg.From[1].Name)
+		assert.Equal(t, "team@example.com", msg.From[1].Email)
+	})
+
+	t.Run("US-ASCII RFC 2047 Gmail labels", func(t *testing.T) {
+		raw := []byte("X-Gmail-Labels: =?us-ascii?Q?Don=92t_Archive?=,=?ISO-8859-1?Q?=93Important=94?=\r\nFrom: alice@example.com\r\n\r\nbody")
+		assert.Equal(t, []string{"Don\u2019t Archive", "\u201cImportant\u201d"}, ParseGmailLabels(raw))
 	})
 }
 

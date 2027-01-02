@@ -764,5 +764,14 @@ func TestImportEMLDirPreservesFirstHeaderAfterUTF8BOM(t *testing.T) {
 
 	storedRaw, err := st.GetMessageRaw(messageID)
 	require.NoError(t, err)
-	assert.Equal(t, plain, storedRaw)
+	assert.Equal(t, withBOM, storedRaw, "original raw bytes including BOM are preserved for stable hashing")
+
+	// Reimporting the same BOM-prefixed file deduplicates cleanly without creating a second row.
+	second, err := ImportEMLDir(t.Context(), st, root, EMLImportOptions{
+		Identifier: "bob@example.com",
+		NoResume:   true,
+	})
+	require.NoError(t, err)
+	assert.Zero(t, second.MessagesAdded)
+	assert.Equal(t, int64(1), second.MessagesSkipped)
 }

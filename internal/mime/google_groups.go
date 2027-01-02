@@ -1,6 +1,7 @@
 package mime
 
 import (
+	"bytes"
 	"encoding/csv"
 	"regexp"
 	"strconv"
@@ -58,6 +59,7 @@ func ParseGoogleGroupsHeaders(raw []byte, fallbackGroup string) GoogleGroupsHead
 // Takeout writes the header above the original message. A sender can add one as
 // well, but it is below the headers that mail servers put on top on delivery.
 func ParseGmailLabels(raw []byte) []string {
+	raw = bytes.TrimPrefix(raw, utf8BOM)
 	raw = raw[:min(len(raw), maxRecoveryHeaderBytes)]
 	if delivery := deliveryHeader.FindIndex(raw); delivery != nil {
 		raw = raw[:delivery[0]]

@@ -364,11 +364,13 @@ func decodeHeader(value string) string {
 	return decoded
 }
 
+var salvageAddressParser = mail.AddressParser{WordDecoder: &salvageWordDecoder}
+
 func parseSalvagedAddressList(value string) []Address {
 	if value == "" {
 		return nil
 	}
-	list, err := mail.ParseAddressList(value)
+	list, err := salvageAddressParser.ParseList(normalizeISO88591EncodedWords(value))
 	if err != nil {
 		return fallbackAddressList(value)
 	}

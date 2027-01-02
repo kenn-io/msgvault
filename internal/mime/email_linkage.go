@@ -52,6 +52,7 @@ func ExtractEmailLinkage(raw []byte) EmailLinkage {
 		result.Outcome = "size_limit"
 		return result
 	}
+	raw = bytes.TrimPrefix(raw, utf8BOM)
 	header, size, err := emailLinkageHeader(bytes.NewReader(raw))
 	if err != nil {
 		result.Outcome = err.Error()

@@ -391,9 +391,9 @@ func TestDirectoryArchivedReads(t *testing.T) {
 		discover: func(string) ([]directoryMailbox, error) {
 			return []directoryMailbox{{Path: root, Label: "Inbox", Files: files}}, nil
 		},
-		read: func(name string, _ int64) ([]byte, error) {
+		read: func(name string, _ int64) ([]byte, bool, error) {
 			reads++
-			return []byte("Subject: " + name + "\r\n\r\nbody"), nil
+			return []byte("Subject: " + name + "\r\n\r\nbody"), false, nil
 		},
 	}
 	for range 2 {

@@ -21,7 +21,6 @@ import (
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const defaultMaxEMLMessageBytes int64 = 128 << 20
@@ -104,7 +103,7 @@ type rawDirectoryLayout struct {
 	sourceType string
 	discover   func(string) ([]directoryMailbox, error)
 	labels     func(string) []string
-	read       func(string, int64) ([]byte, error)
+	read       func(string, int64) ([]byte, bool, error)
 }
 
 // importRawDirectory owns the shared source lease, checkpoint, and ingestion
@@ -337,7 +336,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 					failSync(file.labelErr.Error())
 					return nil, file.labelErr
 				}
-				outcome, fileErr, err = saver.save(ctx, filename, file.raw, file.labels)
+				outcome, fileErr, err = saver.save(ctx, filename, file.raw, file.transformed, file.labels)
 			}
 			if err != nil {
 				return nil, err
@@ -422,9 +421,26 @@ type directorySaver struct {
 
 type directoryFile struct {
 	committed         bool
+	transformed       bool
 	raw               []byte
 	labels            []int64
 	readErr, labelErr error
+}
+
+// directorySourceMessageID computes the source_message_id and rawHash for a
+// directory file. Transformed files (such as decompressed Dovecot Maildir
+// messages) use a domain-separated hash so mark-missing does not assume the
+// stored MIME matches the on-disk file byte-for-byte.
+func directorySourceMessageID(sourceType string, raw []byte, transformed bool) (string, string) {
+	sum := sha256.Sum256(raw)
+	rawHash := hex.EncodeToString(sum[:])
+	if !transformed {
+		return sourceType + "-" + rawHash, rawHash
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte("maildir-decompressed:"))
+	_, _ = h.Write(raw)
+	return sourceType + "-" + hex.EncodeToString(h.Sum(nil)), rawHash
 }
 
 // readGroup keeps the input for individual retries if a batch fails.
@@ -440,7 +456,7 @@ func (d *directorySaver) readGroup(ctx context.Context, names []string, layout r
 	for i, size := 0, 0; i < n && size < mailBatchBytes; i++ {
 		name := names[i]
 		var file directoryFile
-		file.raw, file.readErr = layout.read(name, d.opts.MaxMessageBytes)
+		file.raw, file.transformed, file.readErr = layout.read(name, d.opts.MaxMessageBytes)
 		if file.readErr == nil {
 			file.labels, file.labelErr = labelsFor(name)
 		}
@@ -448,14 +464,14 @@ func (d *directorySaver) readGroup(ctx context.Context, names []string, layout r
 		if file.readErr != nil || file.labelErr != nil || ctx.Err() != nil || d.pending[name] != "" || d.pending[name+"#saving"] != "" || n == 1 {
 			break
 		}
-		id := fmt.Sprintf("%s-%x", d.sourceType, sha256.Sum256(file.raw))
+		id, rawHash := directorySourceMessageID(d.sourceType, file.raw, file.transformed)
 		existing, err := d.st.MessageExistsBatchContext(ctx, d.sourceID, []string{id})
 		if _, archived := existing[id]; err != nil || archived || seen[id] {
 			break
 		}
 		size += len(file.raw)
 		seen[id] = true
-		data, err := prepareMailSnapshot(ctx, d.st, d.sourceID, d.opts.Identifier, d.opts.AttachmentsDir, file.labels, id, strings.TrimPrefix(id, d.sourceType+"-"), file.raw, time.Time{}, d.log, "", d.opts.RelayedSenders)
+		data, err := prepareMailSnapshot(ctx, d.st, d.sourceID, d.opts.Identifier, d.opts.AttachmentsDir, file.labels, id, rawHash, file.raw, time.Time{}, d.log, "", d.opts.RelayedSenders)
 		if err != nil {
 			break
 		}
@@ -474,10 +490,8 @@ func (d *directorySaver) readGroup(ctx context.Context, names []string, layout r
 }
 
 // save returns a failure of this file as fileErr and a fatal one as err.
-func (d *directorySaver) save(ctx context.Context, filename string, raw []byte, labelIDs []int64) (outcome directoryOutcome, fileErr, err error) {
-	hash := sha256.Sum256(raw)
-	rawHash := hex.EncodeToString(hash[:])
-	sourceMessageID := d.sourceType + "-" + rawHash
+func (d *directorySaver) save(ctx context.Context, filename string, raw []byte, transformed bool, labelIDs []int64) (outcome directoryOutcome, fileErr, err error) {
+	sourceMessageID, rawHash := directorySourceMessageID(d.sourceType, raw, transformed)
 	fatal := func(what string, err error) (directoryOutcome, error, error) {
 		d.failSync(err.Error())
 		return outcome, nil, fmt.Errorf("%s: %w", what, err)
@@ -558,17 +572,18 @@ func finishRawDirectory(ctx context.Context, st *store.Store, syncID int64, summ
 
 var errMessageTooLarge = errors.New("message exceeds the size limit")
 
-func readEMLFile(path string, maxBytes int64) ([]byte, error) {
+func readEMLFile(path string, maxBytes int64) ([]byte, bool, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = file.Close() }()
-	return readBoundedRawMessage(file, maxBytes)
+	raw, err := readBoundedRawMessage(file, maxBytes)
+	return raw, false, err
 }
 
 func readBoundedRawMessage(r io.Reader, maxBytes int64) ([]byte, error) {
-	raw, err := io.ReadAll(io.LimitReader(textutil.WithoutUTF8BOM(r), maxBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
