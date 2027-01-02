@@ -1694,8 +1694,8 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		require.NoError(err)
 		assert.Equal("Done", body)
 
-		// Import 3: a second matching earlier parent arrives later; the already-saved
-		// reply link is preserved instead of being cleared.
+		// Import 3: a second matching earlier parent arrives later -> link becomes
+		// ambiguous, clears reply_to_message_id, and restores inline quote fallback.
 		r3 := t.TempDir()
 		write(t, r3, "Groups/Space order/messages.json", `{"messages":[
 			{"message_id":"o/t/p0","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:01:00 PM UTC","text":"Please check"}
@@ -1705,11 +1705,10 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		require.NoError(err)
 
 		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), replyID).Scan(&replyTo))
-		require.True(replyTo.Valid)
-		assert.Equal(p1ID, replyTo.Int64)
+		assert.False(replyTo.Valid)
 		body, err = st.GetMessageBodyText(t.Context(), replyID)
 		require.NoError(err)
-		assert.Equal("Done", body)
+		assert.Equal("> Ann: Please check\n\nDone", body)
 	})
 
 	t.Run("skipped cross-conversation parent preserves inline quote fallback", func(t *testing.T) {
@@ -1976,5 +1975,101 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		body, err := st.GetMessageBodyText(t.Context(), replyID)
 		require.NoError(err)
 		assert.Equal("Quick answer", body)
+	})
+
+	t.Run("stored real disk name does not reserve underscore counterpart in either order", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			completeFirst bool
+		}{
+			{name: "partial then complete", completeFirst: false},
+			{name: "complete then partial", completeFirst: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assert, require := assert.New(t), require.New(t)
+				st := testutil.NewTestStore(t)
+				opts := ImportOptions{Me: "owner@example.com", AttachmentsDir: t.TempDir()}
+
+				partial := t.TempDir()
+				write(t, partial, "Groups/Space apostrophe/messages.json", `{"messages":[
+					{"message_id":"ap/1","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:00:00 PM UTC","attached_files":[{"original_name":"Jo's.jpg","export_name":"Jo's.jpg"}]}
+				]}`)
+				write(t, partial, "Groups/Space apostrophe/Jo's.jpg", "real-apostrophe-bytes")
+
+				complete := t.TempDir()
+				write(t, complete, "Groups/Space apostrophe/messages.json", `{"messages":[
+					{"message_id":"ap/1","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:00:00 PM UTC","attached_files":[{"original_name":"Jo's.jpg","export_name":"Jo's.jpg"}]},
+					{"message_id":"ap/2","creator":{"name":"Ben","email":"ben@example.com"},"created_date":"Monday, January 18, 2021 at 1:01:00 PM UTC","attached_files":[{"original_name":"Jo_s.jpg","export_name":"Jo_s.jpg"}]}
+				]}`)
+				write(t, complete, "Groups/Space apostrophe/Jo's.jpg", "real-apostrophe-bytes")
+				write(t, complete, "Groups/Space apostrophe/Jo_s.jpg", "real-underscore-bytes")
+
+				order := []string{partial, complete}
+				if tc.completeFirst {
+					order = []string{complete, partial}
+				}
+				for _, root := range order {
+					opts.Roots = []string{root}
+					_, err := Import(t.Context(), st, opts)
+					require.NoError(err)
+				}
+
+				assert.Equal(map[string]string{
+					"ap/1/file:0": "real-apostrophe-bytes",
+					"ap/2/file:0": "real-underscore-bytes",
+				}, storedMedia(t, st, opts.AttachmentsDir))
+			})
+		}
+	})
+
+	t.Run("complete export showing two earlier identical messages clears guessed reply link in either order", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			completeFirst bool
+		}{
+			{name: "partial then complete", completeFirst: false},
+			{name: "complete then partial", completeFirst: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assert, require := assert.New(t), require.New(t)
+				st := testutil.NewTestStore(t)
+				opts := ImportOptions{Me: "owner@example.com"}
+
+				partial := t.TempDir()
+				write(t, partial, "Groups/Space ambigquote/messages.json", `{"messages":[
+					{"message_id":"aq/1","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:00:00 PM UTC","text":"Same note"},
+					{"message_id":"aq/3","creator":{"name":"Owner","email":"owner@example.com"},"created_date":"Monday, January 18, 2021 at 1:02:00 PM UTC","text":"Got it","quoted_message_metadata":{"creator":{"name":"Ann","email":"ann@example.com"},"text":"Same note"}}
+				]}`)
+
+				complete := t.TempDir()
+				write(t, complete, "Groups/Space ambigquote/messages.json", `{"messages":[
+					{"message_id":"aq/1","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:00:00 PM UTC","text":"Same note"},
+					{"message_id":"aq/2","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:01:00 PM UTC","text":"Same note"},
+					{"message_id":"aq/3","creator":{"name":"Owner","email":"owner@example.com"},"created_date":"Monday, January 18, 2021 at 1:02:00 PM UTC","text":"Got it","quoted_message_metadata":{"creator":{"name":"Ann","email":"ann@example.com"},"text":"Same note"}}
+				]}`)
+
+				order := []string{partial, complete}
+				if tc.completeFirst {
+					order = []string{complete, partial}
+				}
+				for _, root := range order {
+					opts.Roots = []string{root}
+					_, err := Import(t.Context(), st, opts)
+					require.NoError(err)
+				}
+
+				var replyID int64
+				var replyTo sql.NullInt64
+				require.NoError(st.DB().QueryRowContext(
+					t.Context(),
+					`SELECT id, reply_to_message_id FROM messages WHERE source_message_id = 'aq/3'`,
+				).Scan(&replyID, &replyTo))
+				assert.False(replyTo.Valid, "ambiguous reply link should be cleared")
+				body, err := st.GetMessageBodyText(t.Context(), replyID)
+				require.NoError(err)
+				assert.Contains(body, "Same note")
+				assert.Contains(body, "Got it")
+			})
+		}
 	})
 }

@@ -124,12 +124,13 @@ func reconcileConversationQuotes(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// Keep saved reply links: a partial export can omit a same-second
-		// parent or sibling, which must not erase an already-saved link.
-		if c.replyTo.Valid {
+		targetDBID, matched, ambiguous := idx.matchUnique(c.sourceMessageID, c.quoted)
+		// Keep saved reply links unless archived messages prove two earlier
+		// candidates match, so a partial export omitting a same-second parent
+		// never erases an already-saved link.
+		if c.replyTo.Valid && !ambiguous {
 			continue
 		}
-		targetDBID, matched := idx.matchUnique(c.sourceMessageID, c.quoted)
 		formatted := formatQuotedBody(c.quoted, c.text)
 		if matched && targetDBID != 0 {
 			body, err := st.GetMessageBodyText(ctx, c.dbID)
@@ -152,17 +153,28 @@ func reconcileConversationQuotes(
 				return err
 			}
 		} else {
+			needClearLink := c.replyTo.Valid
 			body, err := st.GetMessageBodyText(ctx, c.dbID)
 			if err != nil {
 				return err
 			}
 			needInlineBody := formatted != c.text && body == c.text
-			if !needInlineBody {
+			if !needClearLink && !needInlineBody {
 				continue
 			}
 			if err := st.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
-				snippet := textcut.PrefixRunes(strings.TrimSpace(formatted), 200)
-				return st.RepairMessageBodyContext(ctx, c.dbID, sql.NullString{String: formatted, Valid: formatted != ""}, sql.NullString{String: snippet, Valid: snippet != ""})
+				if needClearLink {
+					if err := st.ClearMessageRepliesContext(ctx, sourceID, []int64{c.dbID}); err != nil {
+						return err
+					}
+				}
+				if needInlineBody {
+					snippet := textcut.PrefixRunes(strings.TrimSpace(formatted), 200)
+					if err := st.RepairMessageBodyContext(ctx, c.dbID, sql.NullString{String: formatted, Valid: formatted != ""}, sql.NullString{String: snippet, Valid: snippet != ""}); err != nil {
+						return err
+					}
+				}
+				return nil
 			}); err != nil {
 				return err
 			}
@@ -171,21 +183,21 @@ func reconcileConversationQuotes(
 	return nil
 }
 
-// matchUnique returns the optional dbID of the single earlier message in the
-// conversation matching q. Returns ok=false when zero or multiple earlier
-// messages match.
-func (idx *quoteIndex) matchUnique(sourceMessageID string, q *quotedMessage) (int64, bool) {
+// matchUnique returns the dbID of the single earlier message in the
+// conversation matching q, whether a unique match was found, and whether at
+// least two definitely earlier messages matched (proving the quote ambiguous).
+func (idx *quoteIndex) matchUnique(sourceMessageID string, q *quotedMessage) (int64, bool, bool) {
 	if idx == nil || !hasQuotedContent(q) {
-		return 0, false
+		return 0, false, false
 	}
 	cur, ok := idx.byID[sourceMessageID]
 	if !ok {
-		return 0, false
+		return 0, false, false
 	}
 	qEmail, _ := NormalizeOwner(q.Creator.Email)
 	qName := strings.TrimSpace(q.Creator.Name)
 	if qEmail == "" && qName == "" {
-		return 0, false
+		return 0, false, false
 	}
 	var definite *quoteCandidate
 	definiteCount := 0
@@ -219,15 +231,15 @@ func (idx *quoteIndex) matchUnique(sourceMessageID string, q *quotedMessage) (in
 		if defEarlier {
 			definite = cand
 			definiteCount++
-		}
-		if possibleCount > 1 {
-			return 0, false
+			if definiteCount > 1 {
+				return 0, false, true
+			}
 		}
 	}
 	if definite == nil || definiteCount != 1 || possibleCount != 1 {
-		return 0, false
+		return 0, false, false
 	}
-	return definite.dbID, true
+	return definite.dbID, true, false
 }
 
 // candidateOrder reports whether cand is definitely earlier than cur, and

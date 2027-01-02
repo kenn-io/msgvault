@@ -237,22 +237,15 @@ func loadArchivedStoredAttachmentOwners(
 	sourceID, conversationID int64,
 	archivedStoredOwners map[string]map[string]bool,
 ) error {
-	addStoredOwner := func(exportName, msgID string) {
-		if exportName == "" || !filepath.IsLocal(exportName) {
+	addStoredOwner := func(name, msgID string) {
+		if name == "" || !filepath.IsLocal(name) {
 			return
 		}
-		norm := path.Clean(filepath.ToSlash(exportName))
+		norm := path.Clean(filepath.ToSlash(name))
 		if archivedStoredOwners[norm] == nil {
 			archivedStoredOwners[norm] = map[string]bool{}
 		}
 		archivedStoredOwners[norm][msgID] = true
-		if sanitized := sanitizeTakeoutExportName(exportName); sanitized != exportName && filepath.IsLocal(sanitized) {
-			normSan := path.Clean(filepath.ToSlash(sanitized))
-			if archivedStoredOwners[normSan] == nil {
-				archivedStoredOwners[normSan] = map[string]bool{}
-			}
-			archivedStoredOwners[normSan][msgID] = true
-		}
 	}
 	rows, err := st.DB().QueryContext(
 		ctx,
@@ -278,8 +271,11 @@ func loadArchivedStoredAttachmentOwners(
 		}
 		var meta attachmentMetadata
 		if json.Unmarshal([]byte(metaText), &meta) == nil {
-			addStoredOwner(meta.Export, msgID)
-			addStoredOwner(meta.DiskName, msgID)
+			diskName := meta.DiskName
+			if diskName == "" {
+				diskName = meta.Export
+			}
+			addStoredOwner(diskName, msgID)
 		}
 	}
 	return rows.Err()
