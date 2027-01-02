@@ -67,11 +67,10 @@ func (p PersonContactPoint) VCardValue() string {
 	case ContactAddressEmail, ContactAddressSocial, ContactAddressLanguage:
 		return value
 	case ContactAddressPhone:
-		// Imported tel: text can contain spaces and carry an extension. Ignore
-		// a stale URI that no longer matches the contact point's phone number.
-		if contactPointPhoneURIMatches(value, uri) &&
-			(vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") &&
-				vcard.CanonicalCosmeticPhone(vcard.TelephoneDialValue(uri)) == vcard.CanonicalCosmeticPhone(value)) {
+		// Imported tel: text can contain spaces and carry an extension or
+		// dialing pause. Ignore a stale URI that no longer matches the
+		// contact point's phone number.
+		if contactPointPhoneURIMatches(value, uri) {
 			return uri
 		}
 		return strings.ReplaceAll(strings.ReplaceAll(value, `\,`, ","), `\;`, ";")
@@ -171,7 +170,7 @@ var (
 func contactPointPhoneURIMatches(originalValue, uri string) bool {
 	uri = strings.TrimSpace(uri)
 	val := strings.TrimSpace(originalValue)
-	if len(uri) < 4 || !strings.EqualFold(uri[:4], "tel:") || val == "" {
+	if len(uri) < 4 || !strings.EqualFold(uri[:4], "tel:") || val == "" || strings.ContainsAny(uri, "\r\n\x00") {
 		return false
 	}
 	normVal := vcard.CanonicalCosmeticPhone(val)
@@ -181,8 +180,8 @@ func contactPointPhoneURIMatches(originalValue, uri string) bool {
 	if vcard.CanonicalCosmeticPhone(uri[4:]) == normVal {
 		return true
 	}
-	normDial := vcard.CanonicalCosmeticPhone(vcard.TelephoneDialValue(uri))
-	return normDial != "" && normDial == normVal
+	normSub := vcard.CanonicalCosmeticPhone(vcard.TelephoneNumber(uri))
+	return normSub != "" && normSub == normVal
 }
 
 func stripMailtoAddress(raw string) string {
@@ -407,9 +406,6 @@ func (s *Store) addPersonContactPointTx(
 	if strings.TrimSpace(input.OriginalValue) == "" {
 		return nil, ErrContactPointValueMissing
 	}
-	if input.URI != nil && !contactPointURIMatchesValue(input.AddressKind, input.OriginalValue, *input.URI) {
-		return nil, fmt.Errorf("%w (%s)", ErrContactPointURIMismatch, input.AddressKind)
-	}
 	input.ScopeKind = trimmedOrNil(input.ScopeKind)
 	input.ScopeValue = trimmedOrNil(input.ScopeValue)
 	service, hasService, err := resolveCommunicationServiceTx(ctx, tx, input.ServiceSlug)
@@ -422,6 +418,9 @@ func (s *Store) addPersonContactPointTx(
 	normalized, err := NormalizeServiceValue(service, input.AddressKind, input.OriginalValue)
 	if err != nil {
 		return nil, err
+	}
+	if input.URI != nil && !contactPointURIMatchesValue(input.AddressKind, input.OriginalValue, *input.URI) {
+		return nil, fmt.Errorf("%w (%s)", ErrContactPointURIMismatch, input.AddressKind)
 	}
 	normalization := fallbackContactNormalization(input.AddressKind)
 	version := 1

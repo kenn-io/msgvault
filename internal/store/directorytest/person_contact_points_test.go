@@ -307,10 +307,18 @@ func TestAddPersonContactPointRejectsMismatchedURI(t *testing.T) {
 			},
 		},
 		{
-			name: "phone bare semicolon pause mismatch rejected",
+			name: "phone matching subscriber with bare semicolon pause accepted",
 			in: store.PersonContactPointInput{
 				AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550100",
 				URI: new("tel:+12025550100;123"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+			ok: true,
+		},
+		{
+			name: "phone conflicting bare semicolon pause rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550100;123",
+				URI: new("tel:+12025550100;999"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 			},
 		},
 		{
@@ -428,4 +436,11 @@ func TestContactPointExportIgnoresPreExistingMismatchedURI(t *testing.T) {
 	}
 	assert.Equal("tel:+1 202 555 0111;ext=5", spacedPhoneExt.VCardValue(),
 		"cosmetically spaced tel: URI with extension must preserve the extension on export")
+
+	importedPausePhone := store.PersonContactPoint{
+		AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550100",
+		URI: new("tel:+12025550100;123"),
+	}
+	assert.Equal("tel:+12025550100;123", importedPausePhone.VCardValue(),
+		"imported tel: URI with bare dialing pause must preserve the pause on export")
 }

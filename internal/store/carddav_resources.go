@@ -1546,7 +1546,8 @@ func (s *Store) addCardDAVImportedProjectionTx(
 		}
 		added, err := s.addPersonContactPointTx(ctx, tx, personID, point)
 		if err != nil {
-			if point.AddressKind == ContactAddressPhone && errors.Is(err, ErrNormalizationRejected) {
+			if errors.Is(err, ErrContactPointURIMismatch) ||
+				(point.AddressKind == ContactAddressPhone && errors.Is(err, ErrNormalizationRejected)) {
 				continue
 			}
 			return err

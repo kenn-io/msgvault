@@ -328,51 +328,6 @@ func TelephoneNumber(raw string) string {
 	return normalizeLegacyPhone(strings.TrimSpace(raw), func(value string) string { return value })
 }
 
-// TelephoneDialValue extracts the subscriber and numeric phone context along
-// with any bare semicolon dialing-pause segments (parts without '='), while
-// omitting RFC 3966 key=value parameters such as ext.
-func TelephoneDialValue(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if len(raw) < len("tel:") || !strings.EqualFold(raw[:len("tel:")], "tel:") {
-		return raw
-	}
-	parts := strings.Split(raw[len("tel:"):], ";")
-	subscriber, err := url.PathUnescape(parts[0])
-	if err != nil {
-		return ""
-	}
-	var pauses strings.Builder
-	for _, part := range parts[1:] {
-		name, value, found := strings.Cut(part, "=")
-		if !found {
-			decoded, err := url.PathUnescape(part)
-			if err != nil {
-				decoded = part
-			}
-			pauses.WriteByte(';')
-			pauses.WriteString(decoded)
-			continue
-		}
-		decoded, err := url.PathUnescape(value)
-		if err != nil {
-			if strings.EqualFold(name, "phone-context") && !strings.HasPrefix(subscriber, "+") {
-				return ""
-			}
-			decoded = value
-		}
-		if strings.EqualFold(name, "phone-context") {
-			if strings.HasPrefix(decoded, "+") {
-				if !strings.HasPrefix(subscriber, "+") {
-					subscriber = decoded + subscriber
-				}
-			} else if !strings.HasPrefix(subscriber, "+") {
-				return ""
-			}
-		}
-	}
-	return subscriber + pauses.String()
-}
-
 // CanonicalCosmeticPhone removes only purely visual formatting separators
 // (spaces, tabs, non-breaking spaces, hyphens, parentheses, and dots) while
 // preserving dialing pauses (',' and ';'), DTMF symbols ('*' and '#'), and

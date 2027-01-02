@@ -1509,3 +1509,36 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 		})
 	}
 }
+
+func TestPublishAddingEmailKeepsImportedPhoneDialingPause(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	body := importedContactCard("4.0", "FN:Ann Diaz\r\nTEL;VALUE=uri:tel:+12025550100;123")
+	fixture, service, st, personID := publishedImportFixture(t, body)
+
+	points, err := st.ListPersonContactPointsContext(ctx, personID, true)
+	require.NoError(t, err)
+	var phone *store.PersonContactPoint
+	for i := range points {
+		if points[i].AddressKind == store.ContactAddressPhone {
+			phone = &points[i]
+			break
+		}
+	}
+	require.NotNil(t, phone)
+	assert.Equal(t, "+12025550100", phone.OriginalValue)
+	assert.Equal(t, "+12025550100", phone.NormalizedValue)
+	require.NotNil(t, phone.URI)
+	assert.Equal(t, "tel:+12025550100;123", *phone.URI)
+
+	_, err = st.AddPersonContactPointContext(ctx, personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "ann.work@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	require.NoError(t, service.ReconcilePublications(ctx))
+
+	published := string(fixture.body)
+	assert.Contains(t, published, "TEL;VALUE=uri:tel:+12025550100;123")
+	assert.Contains(t, published, "EMAIL:ann.work@example.test")
+}
