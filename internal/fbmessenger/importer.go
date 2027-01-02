@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -158,6 +160,11 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: abs root: %w", err)
 	}
+	exportRoot, err := os.OpenRoot(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("fbmessenger: open root: %w", err)
+	}
+	defer func() { _ = exportRoot.Close() }()
 
 	// Discover threads.
 	threads, err := Discover(absRoot)
@@ -314,7 +321,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		if !retry {
 			summary.resumeFrom = checkpointAt(threadIdx, prefixes, summary)
 		}
-		err := importThread(ctx, st, source.ID, td, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, &cp)
+		err := importThread(ctx, st, source.ID, td, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, exportRoot, absRoot, &cp)
 		retry = retry || err != nil || summary.MessagesSkipped > skippedBefore
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -390,6 +397,7 @@ func importThread(
 	logger *slog.Logger,
 	summary *ImportSummary,
 	syncID int64,
+	exportRoot *os.Root,
 	absRoot string,
 	cp *store.Checkpoint,
 ) error {
@@ -479,7 +487,7 @@ func importThread(
 			}
 			summary.UnreadDates += pair.thread.UnreadDates
 		}()
-		if err := writeThreadToStore(ctx, st, sourceID, td, pair.thread, pair.prefix, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, cp); err != nil {
+		if err := writeThreadToStore(ctx, st, sourceID, td, pair.thread, pair.prefix, opts, labelIDs, meLocal, logger, summary, syncID, exportRoot, absRoot, cp); err != nil {
 			return err
 		}
 	}
@@ -525,6 +533,7 @@ func writeThreadToStore(
 	logger *slog.Logger,
 	summary *ImportSummary,
 	syncID int64,
+	exportRoot *os.Root,
 	absRoot string,
 	cp *store.Checkpoint,
 ) error {
@@ -764,7 +773,7 @@ func writeThreadToStore(
 		}
 		return pendingMessage{
 			data: data, reactions: reactions,
-			attachments: prepareAttachments(ctx, m.Attachments, opts.AttachmentsDir),
+			attachments: prepareAttachments(ctx, exportRoot, absRoot, m.Attachments, opts.AttachmentsDir),
 		}, nil
 	}
 
@@ -906,18 +915,102 @@ func buildSnippet(body string) string {
 	return textcut.PrefixRunes(strings.TrimSpace(body), 200)
 }
 
+// openExportRegularFile opens absPath confined to absRoot, rejecting symlinks
+// at the file itself and any symlinked parent folder that escapes absRoot.
+func openExportRegularFile(root *os.Root, absRoot, absPath string) (*os.File, error) {
+	if absRoot == "" || absPath == "" {
+		return nil, fs.ErrInvalid
+	}
+	rel, err := filepath.Rel(absRoot, absPath)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, fs.ErrInvalid
+	}
+	if root == nil {
+		var err error
+		root, err = os.OpenRoot(absRoot)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = root.Close() }()
+	}
+	linfo, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, fileutil.ErrNotRegularFile
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		if err == nil {
+			err = fileutil.ErrNotRegularFile
+		}
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
+}
+
+func readExportRegularFile(root *os.Root, absRoot, absPath string) ([]byte, error) {
+	f, err := openExportRegularFile(root, absRoot, absPath)
+	if err != nil {
+		return nil, err
+	}
+	data, readErr := io.ReadAll(f)
+	closeErr := f.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	return data, closeErr
+}
+
+func readExportDir(root *os.Root, absRoot, absDir string) ([]os.DirEntry, error) {
+	if absRoot == "" || absDir == "" {
+		return nil, fs.ErrInvalid
+	}
+	rel, err := filepath.Rel(absRoot, absDir)
+	if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
+		return nil, fs.ErrInvalid
+	}
+	if root == nil {
+		var err error
+		root, err = os.OpenRoot(absRoot)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = root.Close() }()
+	}
+	dir, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	entries, readErr := dir.ReadDir(-1)
+	closeErr := dir.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	return entries, closeErr
+}
+
 // handleAttachment copies an attachment file into content-addressed
 // storage and returns (storagePath, contentHash, size). All zero values
 // when the file is missing, unreadable, or no AttachmentsDir is configured.
-// Symlinks and non-regular files (devices, sockets, named pipes) are
-// rejected: a malicious DYI export could plant a symlink pointing at a
-// sensitive local file (e.g. ~/.ssh/id_rsa) and we would otherwise copy
-// the target into the attachment store.
-func handleAttachment(ctx context.Context, att Attachment, attachmentsDir string) (string, string, int) {
+// Symlinks, symlinked directories escaping absRoot, and non-regular files
+// (devices, sockets, named pipes) are rejected so a crafted export cannot
+// archive files outside the export root.
+func handleAttachment(ctx context.Context, exportRoot *os.Root, absRoot string, att Attachment, attachmentsDir string) (string, string, int) {
 	if attachmentsDir == "" || att.AbsPath == "" {
 		return "", "", 0
 	}
-	rel, contentHash, size, err := export.StoreAttachmentFromPath(ctx, attachmentsDir, att.AbsPath, 0)
+	f, err := openExportRegularFile(exportRoot, absRoot, att.AbsPath)
+	if err != nil {
+		return "", "", 0
+	}
+	defer func() { _ = f.Close() }()
+	rel, contentHash, size, err := export.StoreAttachmentFromFile(ctx, attachmentsDir, f, 0)
 	if err != nil {
 		// contentHash is set when hashing succeeded but storage failed —
 		// preserved so the caller's failed-store bookkeeping still works.
@@ -926,23 +1019,15 @@ func handleAttachment(ctx context.Context, att Attachment, attachmentsDir string
 	return rel, contentHash, int(size)
 }
 
-func hashAttachmentSource(att Attachment) string {
+func hashAttachmentSource(exportRoot *os.Root, absRoot string, att Attachment) string {
 	if att.AbsPath == "" {
 		return ""
 	}
-	linfo, err := os.Lstat(att.AbsPath)
-	if err != nil || !linfo.Mode().IsRegular() {
-		return ""
-	}
-	f, err := os.Open(att.AbsPath)
+	f, err := openExportRegularFile(exportRoot, absRoot, att.AbsPath)
 	if err != nil {
 		return ""
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return ""
