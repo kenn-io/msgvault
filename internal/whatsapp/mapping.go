@@ -151,6 +151,41 @@ func mergeAndroidBodyParts(saved, incoming map[string]string) map[string]string 
 	return out
 }
 
+// fillAndroidPartsFromAlias adds non-empty alias fields into dst only where dst
+// lacks them. Alias text_data is only added when dst has no text of any kind
+// (so alias fallback text cannot hide a primary template or UI message or
+// overwrite an archived caption), and alias template/UI fields are skipped when
+// dst already has text_data.
+func fillAndroidPartsFromAlias(dst, alias map[string]string) map[string]string {
+	if len(alias) == 0 {
+		return dst
+	}
+	out := make(map[string]string, len(dst)+len(alias))
+	for k, v := range dst {
+		if v != "" {
+			out[k] = v
+		}
+	}
+	dstHasText := len(out) > 0
+	dstHasTextData := out[partTextData] != ""
+	for k, v := range alias {
+		if v == "" || out[k] != "" {
+			continue
+		}
+		if k == partTextData && dstHasText {
+			continue
+		}
+		if (k == partTplContent || k == partTplFooter || k == partTplButtons || k == partUI) && dstHasTextData {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func androidLegacyMainFieldPresent(incoming map[string]string) bool {
 	return incoming[partTextData] != "" ||
 		incoming[partMediaCaption] != "" ||

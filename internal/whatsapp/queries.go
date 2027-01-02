@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -119,12 +120,15 @@ func fetchChats(ctx context.Context, db *sql.DB) ([]waChat, error) {
 	return chats, rows.Err()
 }
 
-// fetchSharedMessages returns the messages that the import can archive from more
-// than one chat.
-func fetchSharedMessages(ctx context.Context, db *sql.DB) (map[messageKey]struct{}, error) {
+// fetchCrossConversationSharedMessages returns the messages that the import
+// can archive from more than one resolved conversation. Two copies in a phone
+// chat and its mapped @lid alias chat share one resolved conversation and are
+// folded before writing rather than treated as cross-conversation duplicates.
+func fetchCrossConversationSharedMessages(ctx context.Context, db *sql.DB, chatToConv map[int64]string) (map[messageKey]struct{}, error) {
 	skipped := strings.Trim(fmt.Sprint(skippedTypes), "[]")
 	rows, err := db.QueryContext(ctx, `
-		SELECT key_id, COALESCE(from_me, 0) = 1, timestamp / 1000 FROM message
+		SELECT key_id, COALESCE(from_me, 0) = 1, timestamp / 1000, GROUP_CONCAT(DISTINCT chat_row_id)
+		FROM message
 		WHERE COALESCE(key_id, '') <> '' AND timestamp > 0
 		  AND COALESCE(message_type, 0) NOT IN (`+strings.ReplaceAll(skipped, " ", ", ")+`)
 		GROUP BY 1, 2, 3
@@ -136,12 +140,126 @@ func fetchSharedMessages(ctx context.Context, db *sql.DB) (map[messageKey]struct
 	shared := make(map[messageKey]struct{})
 	for rows.Next() {
 		var key messageKey
-		if err := rows.Scan(&key.id, &key.fromMe, &key.second); err != nil {
+		var chatIDsCSV string
+		if err := rows.Scan(&key.id, &key.fromMe, &key.second, &chatIDsCSV); err != nil {
 			return nil, fmt.Errorf("scan shared message: %w", err)
 		}
-		shared[key] = struct{}{}
+		var firstConv string
+		crossConv := false
+		for part := range strings.SplitSeq(chatIDsCSV, ",") {
+			chatID, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
+			if err != nil {
+				continue
+			}
+			convID, ok := chatToConv[chatID]
+			if !ok {
+				continue // hidden or unimported chat
+			}
+			if firstConv == "" {
+				firstConv = convID
+			} else if convID != firstConv {
+				crossConv = true
+				break
+			}
+		}
+		if crossConv {
+			shared[key] = struct{}{}
+		}
 	}
 	return shared, rows.Err()
+}
+
+func waMessageKey(m waMessage) messageKey {
+	return messageKey{id: m.KeyID, fromMe: m.FromMe == 1, second: m.Timestamp / 1000}
+}
+
+// fetchAliasMessagesByKeys returns non-skipped messages from the given sibling
+// chat_row_ids whose key_id is in keyIDs, keyed by (key_id, from_me, timestamp/1000).
+func fetchAliasMessagesByKeys(ctx context.Context, db *sql.DB, chatRowIDs []int64, keyIDs []string) (map[messageKey][]waMessage, error) {
+	result := make(map[messageKey][]waMessage)
+	if len(chatRowIDs) == 0 || len(keyIDs) == 0 {
+		return result, nil
+	}
+
+	uniqueKeys := make([]string, 0, len(keyIDs))
+	seenKeys := make(map[string]struct{}, len(keyIDs))
+	for _, k := range keyIDs {
+		if k == "" {
+			continue
+		}
+		if _, ok := seenKeys[k]; !ok {
+			seenKeys[k] = struct{}{}
+			uniqueKeys = append(uniqueKeys, k)
+		}
+	}
+	if len(uniqueKeys) == 0 {
+		return result, nil
+	}
+
+	chatPlaceholders, chatArgs := sqlInPlaceholders(chatRowIDs)
+	const chunkSize = 400
+	for i := 0; i < len(uniqueKeys); i += chunkSize {
+		chunk := uniqueKeys[i:min(i+chunkSize, len(uniqueKeys))]
+		keyPlaceholders := make([]string, len(chunk))
+		args := make([]any, 0, len(chatArgs)+len(chunk))
+		args = append(args, chatArgs...)
+		for j, k := range chunk {
+			keyPlaceholders[j] = "?"
+			args = append(args, k)
+		}
+
+		query := fmt.Sprintf(`
+			SELECT
+				m._id,
+				m.chat_row_id,
+				COALESCE(m.from_me, 0),
+				COALESCE(m.key_id, ''),
+				m.sender_jid_row_id,
+				sj.raw_string,
+				sj.user,
+				sj.server,
+				COALESCE(m.timestamp, 0),
+				COALESCE(m.message_type, 0),
+				m.text_data,
+				COALESCE(m.status, 0),
+				COALESCE(m.starred, 0)
+			FROM message m
+			LEFT JOIN jid sj ON m.sender_jid_row_id = sj._id
+			WHERE m.chat_row_id IN (%s)
+			  AND m.key_id IN (%s)
+			ORDER BY m._id ASC
+		`, chatPlaceholders, strings.Join(keyPlaceholders, ","))
+
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("fetch alias messages: %w", err)
+		}
+		if err := scanAliasMessageChunk(rows, result); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func scanAliasMessageChunk(rows *sql.Rows, result map[messageKey][]waMessage) error {
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var m waMessage
+		if err := rows.Scan(
+			&m.RowID, &m.ChatRowID, &m.FromMe, &m.KeyID,
+			&m.SenderJIDRowID, &m.SenderRawString, &m.SenderUser, &m.SenderServer,
+			&m.Timestamp, &m.MessageType, &m.TextData,
+			&m.Status, &m.Starred,
+		); err != nil {
+			return fmt.Errorf("scan alias message: %w", err)
+		}
+		if isSkippedType(m.MessageType) || m.KeyID == "" {
+			continue
+		}
+		key := waMessageKey(m)
+		result[key] = append(result[key], m)
+	}
+	return rows.Err()
 }
 
 // chatMessagesNewestFirst lists the messages of an Android chat that the import

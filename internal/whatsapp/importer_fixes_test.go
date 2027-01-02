@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json/v2"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -944,7 +945,7 @@ func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *te
 	a1, err := impAlias.Import(ctx, aliasPath, noMediaOpts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), a1.MessagesAdded)
-	assert.Equal(t, int64(1), a1.MessagesUpdated)
+	assert.Zero(t, a1.MessagesUpdated)
 	aliasBody, err := stAlias.GetMessageBodyText(ctx, messageIDByKey(t, stAlias, a1.SourceID, "alias-cap-key"))
 	require.NoError(t, err)
 	assert.Equal(t, "Alias caption", aliasBody)
@@ -954,8 +955,8 @@ func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *te
 	assert.Zero(t, a2.MessagesUpdated)
 	assert.Equal(t, int64(2), a2.MessagesSkipped)
 
-	// Same-conversation alias copy where primary already has text_data ignores
-	// alias text (alias text counts only when primary and archive have no text).
+	// Same-conversation alias copy where both copies share text_data and only
+	// the alias copy has media_caption folds both fields into one write.
 	aliasHasPrimaryPath := createAndroidBaseDB(t, `
 		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
 		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
@@ -977,7 +978,7 @@ func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *te
 	primaryID := messageIDByKey(t, stPrimary, e1.SourceID, "alias-primary-text")
 	primaryBody, err := stPrimary.GetMessageBodyText(ctx, primaryID)
 	require.NoError(t, err)
-	assert.Equal(t, "Base text", primaryBody)
+	assert.Equal(t, "Base text\n\nExtra caption", primaryBody)
 
 	e2, err := impPrimary.Import(ctx, aliasHasPrimaryPath, noMediaOpts)
 	require.NoError(t, err)
@@ -1030,7 +1031,7 @@ func TestImportAndroidLIDAliasNoOscillationSecondaryStarWhitespaceAndInvalidUTF8
 	first, err := imp.Import(ctx, waDBPath, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), first.MessagesAdded)
-	assert.Equal(t, int64(1), first.MessagesUpdated) // secondary copy added STARRED
+	assert.Zero(t, first.MessagesUpdated) // alias star folded into single insert
 
 	// Indentation and trailing newline preserved verbatim.
 	body, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, "lid-shared"))
@@ -2286,6 +2287,232 @@ func TestImportAndroidAliasTextDoesNotHideTemplateAndOnlyFillsEmpty(t *testing.T
 			assertBodies(t, st, engine, first.SourceID, "Saved archive caption")
 
 			replay, err := imp.Import(ctx, primaryOnlyDB, opts)
+			require.NoError(t, err)
+			assert.Zero(t, replay.MessagesUpdated)
+		})
+	}
+}
+
+func TestImportAndroidSharedTextWithAliasCaptionPreserved(t *testing.T) {
+	ctx := t.Context()
+
+	phoneOnlyDDL := `
+		INSERT INTO message VALUES
+			(1, 10, 0, 'shared-txt-cap', 1, 1700000001000, 1, 'Base text', 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 1024, 'Media/WhatsApp Images/first.jpg', 800, 600, NULL, NULL, NULL, NULL);
+	`
+	phoneAndAliasDDL := func(lidSortTS int64) string {
+		return fmt.Sprintf(`
+			CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+			INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+			INSERT INTO jid_map VALUES (2, 1);
+			INSERT INTO chat VALUES (20, 2, 0, NULL, 0, %d);
+			INSERT INTO message VALUES
+				(1, 10, 0, 'shared-txt-cap', 1, 1700000001000, 1, 'Base text', 0, 0),
+				(2, 20, 0, 'shared-txt-cap', 2, 1700000001000, 1, 'Base text', 0, 0);
+			INSERT INTO message_media VALUES
+				(1, 'image/jpeg', 1024, 'Media/WhatsApp Images/first.jpg', 800, 600, NULL, NULL, NULL, NULL),
+				(2, 'image/jpeg', 1024, 'Media/WhatsApp Images/second.jpg', 800, 600, NULL, 'Extra caption', NULL, NULL);
+		`, lidSortTS)
+	}
+
+	assertCombined := func(t *testing.T, st *store.Store, engine query.Engine, sourceID int64) {
+		t.Helper()
+		body, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "shared-txt-cap"))
+		require.NoError(t, err)
+		assert.Equal(t, "Base text\n\nExtra caption", body)
+		for _, term := range []string{"Base", "Extra"} {
+			hits, err := engine.Search(ctx, &search.Query{TextTerms: []string{term}}, 10, 0)
+			require.NoError(t, err)
+			assert.Len(t, hits, 1, "expected search hit for %q", term)
+		}
+	}
+
+	for _, archiveShape := range []struct {
+		name string
+		v029 bool
+	}{
+		{name: "v0.29.0", v029: true},
+		{name: "main", v029: false},
+	} {
+		t.Run(archiveShape.name+"/phone-and-alias then phone-only", func(t *testing.T) {
+			phoneOnlyDB := createAndroidBaseDB(t, phoneOnlyDDL)
+			bothDB := createAndroidBaseDB(t, phoneAndAliasDDL(1699999999000))
+
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, nil)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+			engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+			first, err := imp.Import(ctx, bothDB, opts)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), first.MessagesAdded)
+			assert.Zero(t, first.MessagesUpdated)
+			downgradeArchiveToLegacy(t, st, first.SourceID, archiveShape.v029)
+
+			// Re-importing the database with both copies keeps the saved caption
+			// and records body_parts.
+			_, err = imp.Import(ctx, bothDB, opts)
+			require.NoError(t, err)
+			assertCombined(t, st, engine, first.SourceID)
+
+			// Subsequent phone-only import keeps the alias-sourced caption intact.
+			_, err = imp.Import(ctx, phoneOnlyDB, opts)
+			require.NoError(t, err)
+			assertCombined(t, st, engine, first.SourceID)
+
+			replay, err := imp.Import(ctx, bothDB, opts)
+			require.NoError(t, err)
+			assert.Zero(t, replay.MessagesUpdated)
+		})
+
+		t.Run(archiveShape.name+"/phone-only then phone-and-alias", func(t *testing.T) {
+			phoneOnlyDB := createAndroidBaseDB(t, phoneOnlyDDL)
+			bothDB := createAndroidBaseDB(t, phoneAndAliasDDL(1700000099000)) // @lid chat newer than phone chat
+
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, nil)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+			engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+			first, err := imp.Import(ctx, phoneOnlyDB, opts)
+			require.NoError(t, err)
+			downgradeArchiveToLegacy(t, st, first.SourceID, archiveShape.v029)
+
+			// Importing both copies folds the alias caption onto the shared text_data
+			// even when the @lid chat has a higher sort_timestamp than the phone chat.
+			_, err = imp.Import(ctx, bothDB, opts)
+			require.NoError(t, err)
+			assertCombined(t, st, engine, first.SourceID)
+
+			replay, err := imp.Import(ctx, bothDB, opts)
+			require.NoError(t, err)
+			assert.Zero(t, replay.MessagesUpdated)
+		})
+	}
+}
+
+func TestImportAndroidV029EmptyLidAliasUpgradesWhenPhoneMappingAppears(t *testing.T) {
+	ctx := t.Context()
+
+	// Pre-mapping backup: phone chat 10 and unmapped @lid chat 20 are separate
+	// conversations; chat 20 holds empty messages before captions/mapping arrive.
+	unmappedEmptyDDL := `
+		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1700000050000);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'phone-seed', 1, 1700000000000, 0, 'Existing direct chat seed', 0, 0),
+			(2, 20, 0, 'empty-lid-alias-cap', 2, 1700000001000, 1, NULL, 0, 0),
+			(3, 20, 0, 'empty-lid-phone-cap', 2, 1700000002000, 1, NULL, 0, 0);
+	`
+	// Later backup adds jid_map and has both phone and @lid copies of each message,
+	// with one caption on the @lid copy and one caption on the phone copy.
+	mappedBothDDL := `
+		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+		INSERT INTO jid_map VALUES (2, 1);
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1700000050000);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'phone-seed', 1, 1700000000000, 0, 'Existing direct chat seed', 0, 0),
+			(10, 10, 0, 'empty-lid-alias-cap', 1, 1700000001000, 1, NULL, 0, 0),
+			(20, 20, 0, 'empty-lid-alias-cap', 2, 1700000001000, 1, NULL, 0, 0),
+			(11, 10, 0, 'empty-lid-phone-cap', 1, 1700000002000, 1, NULL, 0, 0),
+			(21, 20, 0, 'empty-lid-phone-cap', 2, 1700000002000, 1, NULL, 0, 0);
+		INSERT INTO message_media VALUES
+			(20, 'image/jpeg', 1024, 'Media/WhatsApp Images/alias.jpg', 800, 600, NULL, 'Alias restored caption', NULL, NULL),
+			(11, 'image/jpeg', 1024, 'Media/WhatsApp Images/phone.jpg', 800, 600, NULL, 'Phone restored caption', NULL, NULL);
+	`
+
+	assertUpgraded := func(t *testing.T, st *store.Store, engine query.Engine, sourceID int64) {
+		t.Helper()
+		phoneConvID, ok, err := st.LookupConversationIDContext(ctx, sourceID, "15555550101@s.whatsapp.net")
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		stored, err := st.StoredMessagesContext(ctx, sourceID, "whatsapp_json", []string{"empty-lid-alias-cap", "empty-lid-phone-cap"})
+		require.NoError(t, err)
+		require.Contains(t, stored, "empty-lid-alias-cap")
+		require.Contains(t, stored, "empty-lid-phone-cap")
+		assert.Equal(t, phoneConvID, stored["empty-lid-alias-cap"].ConversationID)
+		assert.Equal(t, phoneConvID, stored["empty-lid-phone-cap"].ConversationID)
+
+		aliasBody, err := st.GetMessageBodyText(ctx, stored["empty-lid-alias-cap"].ID)
+		require.NoError(t, err)
+		assert.Equal(t, "Alias restored caption", aliasBody)
+
+		phoneBody, err := st.GetMessageBodyText(ctx, stored["empty-lid-phone-cap"].ID)
+		require.NoError(t, err)
+		assert.Equal(t, "Phone restored caption", phoneBody)
+
+		for _, term := range []string{"Alias", "Phone"} {
+			hits, err := engine.Search(ctx, &search.Query{TextTerms: []string{term}}, 10, 0)
+			require.NoError(t, err)
+			assert.Len(t, hits, 1, "expected search hit for %q", term)
+		}
+	}
+
+	for _, archiveShape := range []struct {
+		name string
+		v029 bool
+	}{
+		{name: "v0.29.0", v029: true},
+		{name: "main", v029: false},
+	} {
+		t.Run(archiveShape.name+"/empty-lid then mapped-both", func(t *testing.T) {
+			unmappedDB := createAndroidBaseDB(t, unmappedEmptyDDL)
+			mappedDB := createAndroidBaseDB(t, mappedBothDDL)
+
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, nil)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+			engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+			first, err := imp.Import(ctx, unmappedDB, opts)
+			require.NoError(t, err)
+			downgradeArchiveToLegacy(t, st, first.SourceID, archiveShape.v029)
+
+			// Both previously empty @lid messages must upgrade onto the phone
+			// conversation with their restored captions rather than being skipped
+			// (phone-seed also records body_parts after legacy downgrade).
+			second, err := imp.Import(ctx, mappedDB, opts)
+			require.NoError(t, err)
+			assert.Equal(t, int64(3), second.MessagesUpdated)
+			assertUpgraded(t, st, engine, first.SourceID)
+
+			replay, err := imp.Import(ctx, mappedDB, opts)
+			require.NoError(t, err)
+			assert.Zero(t, replay.MessagesUpdated)
+		})
+
+		t.Run(archiveShape.name+"/mapped-both then empty-lid", func(t *testing.T) {
+			unmappedDB := createAndroidBaseDB(t, unmappedEmptyDDL)
+			mappedDB := createAndroidBaseDB(t, mappedBothDDL)
+
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, nil)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+			engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+			first, err := imp.Import(ctx, mappedDB, opts)
+			require.NoError(t, err)
+			downgradeArchiveToLegacy(t, st, first.SourceID, archiveShape.v029)
+
+			// Re-importing an older unmapped empty backup preserves the captions.
+			_, err = imp.Import(ctx, unmappedDB, opts)
+			require.NoError(t, err)
+
+			// Re-importing the mapped backup keeps everything on the phone
+			// conversation with zero oscillation on replay.
+			_, err = imp.Import(ctx, mappedDB, opts)
+			require.NoError(t, err)
+			assertUpgraded(t, st, engine, first.SourceID)
+
+			replay, err := imp.Import(ctx, mappedDB, opts)
 			require.NoError(t, err)
 			assert.Zero(t, replay.MessagesUpdated)
 		})
