@@ -106,6 +106,18 @@ test('finds a person, resolves an ambiguous name, and links to People', async ({
 
 test('opens a row in Messages and returns to the same view', async ({ page }) => {
   await installTimeline(page);
+  await page.route('**/api/v1/sources/status', (route) => route.fulfill({ json: {
+    sources: [{ id: 1, source_type: 'gmail', identifier: 'owner@example.test', message_count: 1 }],
+  } }));
+  const noteEmail = {
+    id: 19, conversation_id: 5, subject: 'Thanks for the notes', message_type: 'email',
+    from: 'Alex Example <alex@example.test>', to: ['owner@example.test'],
+    sent_at: '2026-10-21T20:10:00Z', body: 'Thanks for sending over the survey notes.', attachments: [],
+  };
+  await page.route('**/api/v1/messages/19', (route) => route.fulfill({ json: noteEmail }));
+  await page.route('**/api/v1/conversations/5**', (route) => route.fulfill({ json: {
+    id: 5, anchor_id: 19, has_before: false, has_after: false, total: 1, messages: [noteEmail],
+  } }));
   await page.goto('/?workspace=timeline');
   const view = timeline(page);
   await view.getByRole('tab', { name: 'Person' }).click();
@@ -114,7 +126,8 @@ test('opens a row in Messages and returns to the same view', async ({ page }) =>
   await expect(row.getByRole('link', { name: 'Thanks for the notes' })).toHaveAttribute('href', '/messages/19');
   await row.getByRole('link', { name: 'Thanks for the notes' }).click();
   await expect(view).toBeHidden();
-  expect(await exploreHistoryState(page)).toMatchObject({ workspace: 'everything', selectedRow: 'message:19' });
+  expect(await exploreHistoryState(page)).toMatchObject({ workspace: 'everything', selectedRow: 'recording:19' });
+  await expect(page.getByText('Thanks for sending over the survey notes.', { exact: true })).toBeVisible();
 
   await page.goBack();
   await expect(view.getByRole('tab', { name: 'Person' })).toHaveAttribute('aria-selected', 'true');

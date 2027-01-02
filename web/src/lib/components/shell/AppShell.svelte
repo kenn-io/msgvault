@@ -1459,7 +1459,7 @@
       {:else if exploreState.current.workspace === 'timeline'}
         <TimelineWorkspace
           controller={timelineController}
-          onOpenMessage={(id) => openFileItem(`message:${id}`)}
+          onOpenMessage={(id) => openFileItem(recordingSelection(id))}
           onOpenConversation={(id, anchor) => commitRestorableNavigation({
             workspace: 'everything',
             presentation: 'table',
