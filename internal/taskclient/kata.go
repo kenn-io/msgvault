@@ -144,18 +144,44 @@ func (c *KataClient) resolveProject(ctx context.Context, name string) (int64, er
 	if name == c.project {
 		return c.projectID, nil
 	}
-	transport := *c.transport
-	transport.maxResponseBytes = max(transport.maxResponseBytes, issueListMaxResponseBytes)
-	var response kata.ListProjectsResponseBody
-	if err := transport.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, nil, &response, http.StatusOK); err != nil {
+	projects, err := c.listProjects(ctx)
+	if err != nil {
 		return 0, err
 	}
-	for _, project := range response.Projects {
+	for _, project := range projects {
 		if project.Name == name && project.Active && project.DeletedAt == nil {
 			return project.ID, nil
 		}
 	}
 	return 0, ErrWrongProject
+}
+
+func (c *KataClient) resolveProjectName(ctx context.Context, id int64, uid string) (string, bool, error) {
+	if id != 0 && id == c.projectID && c.project != "" {
+		return c.project, true, nil
+	}
+	projects, err := c.listProjects(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	for _, project := range projects {
+		if (id != 0 && project.ID == id) || (uid != "" && project.UID == uid) {
+			if project.Name != "" {
+				return project.Name, true, nil
+			}
+		}
+	}
+	return "", false, nil
+}
+
+func (c *KataClient) listProjects(ctx context.Context) ([]kata.ProjectOut, error) {
+	transport := *c.transport
+	transport.maxResponseBytes = max(transport.maxResponseBytes, issueListMaxResponseBytes)
+	var response kata.ListProjectsResponseBody
+	if err := transport.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, nil, &response, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return response.Projects, nil
 }
 
 func (c *KataClient) issuePath(ctx context.Context, project, suffix string) (string, error) {
@@ -202,7 +228,7 @@ func (c *KataClient) SearchOpenIssues(ctx context.Context, project, query string
 		if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrInvalidRef) {
 			return nil, false, err
 		}
-		if err == nil {
+		if err == nil && issue.Project == project {
 			exact = &issue
 		}
 	}
@@ -292,19 +318,36 @@ func (c *KataClient) GetTask(ctx context.Context, project, taskID string) (KataT
 	if err := validatePathSegment(taskID); err != nil {
 		return KataTask{}, fmt.Errorf("%w: invalid path identity", ErrInvalidRef)
 	}
-	path, err := c.issuePath(ctx, project, "/"+taskID)
+	requestedID, err := c.resolveProject(ctx, project)
 	if err != nil {
 		return KataTask{}, err
 	}
+	path := "/api/v1/projects/" + strconv.FormatInt(requestedID, 10) + "/issues/" + taskID
 	var response kata.ShowIssueResponseBody
 	if err := c.transport.doJSON(ctx, http.MethodGet, path, nil, nil, &response, http.StatusOK); err != nil {
 		return KataTask{}, err
+	}
+	actualProject := project
+	if response.Issue.ProjectID != 0 && response.Issue.ProjectID != requestedID {
+		projectUID := ""
+		if response.Issue.ProjectUID != nil {
+			projectUID = *response.Issue.ProjectUID
+		}
+		resolved, found, err := c.resolveProjectName(ctx, response.Issue.ProjectID, projectUID)
+		if err != nil {
+			return KataTask{}, err
+		}
+		if found {
+			actualProject = resolved
+		} else {
+			actualProject = ""
+		}
 	}
 	labels := make([]string, 0, len(response.Labels))
 	for _, label := range response.Labels {
 		labels = append(labels, label.Label)
 	}
-	task := taskFromKataIssue(project, response.Issue, labels, response.WebURL)
+	task := taskFromKataIssue(actualProject, response.Issue, labels, response.WebURL)
 	for _, comment := range response.Comments {
 		task.CommentBodies = append(task.CommentBodies, comment.Body)
 	}
@@ -355,7 +398,11 @@ func (c *KataClient) patchMetadata(ctx context.Context, project, taskID string, 
 }
 
 func taskFromKataIssue(project string, issue kata.ShowIssueOut, labels []string, webURL *string) KataTask {
-	task := KataTask{UID: issue.UID, Ref: issue.ShortID, QualifiedRef: project + "#" + issue.ShortID, Project: project, Title: issue.Title, Body: issue.Body, Revision: strconv.FormatInt(issue.Revision, 10), Metadata: issue.Metadata, Status: issue.Status, PriorityValue: issue.Priority, Labels: labels}
+	qualifiedRef := ""
+	if project != "" && issue.ShortID != "" {
+		qualifiedRef = project + "#" + issue.ShortID
+	}
+	task := KataTask{UID: issue.UID, Ref: issue.ShortID, QualifiedRef: qualifiedRef, Project: project, Title: issue.Title, Body: issue.Body, Revision: strconv.FormatInt(issue.Revision, 10), Metadata: issue.Metadata, Status: issue.Status, PriorityValue: issue.Priority, Labels: labels}
 	if issue.Owner != nil {
 		task.Owner = *issue.Owner
 	}

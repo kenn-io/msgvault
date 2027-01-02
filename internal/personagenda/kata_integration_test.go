@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kata"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/testutil/katatest"
 )
@@ -199,5 +200,47 @@ func TestPersonAgendaAgainstPinnedKataService(t *testing.T) {
 		assert.NotNil(empty.Items)
 		assert.Empty(empty.Items)
 		assert.False(empty.Truncated)
+	})
+
+	t.Run("issue moved to another project", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		_, err := native.Service.EnsureProject(t.Context(), kata.ProjectSpec{UID: "01HZNQ7VFPK1XGD8R5MABCD4EY", Name: "clients"})
+		require.NoError(err)
+
+		unlinked, err := client.CreateTask(t.Context(), "msgvault", "moved-unlinked", taskclient.KataCreate{Title: "Moved unlinked task"})
+		require.NoError(err)
+		native.Endpoint(server).MoveIssue(t, unlinked.UID, unlinked.Revision, "01HZNQ7VFPK1XGD8R5MABCD4EY")
+		movedUnlinked, err := client.GetTask(t.Context(), "clients", unlinked.UID)
+		require.NoError(err)
+		assert.Equal("clients", movedUnlinked.Project)
+
+		for _, ref := range []string{
+			unlinked.QualifiedRef,
+			unlinked.Ref,
+			unlinked.UID,
+			movedUnlinked.QualifiedRef,
+		} {
+			_, err = agenda.Link(t.Context(), 1, ref, "work")
+			require.ErrorIs(err, ErrOutsideProject, ref)
+		}
+		afterUnlinked, err := client.GetTask(t.Context(), "clients", unlinked.UID)
+		require.NoError(err)
+		assert.Equal(movedUnlinked.Revision, afterUnlinked.Revision)
+		assert.NotContains(afterUnlinked.Metadata, PersonMetadataKey)
+
+		linked, err := agenda.Create(t.Context(), 1, "moved-linked", CreateInput{Title: "Moved linked task"})
+		require.NoError(err)
+		native.Endpoint(server).MoveIssue(t, linked.UID, linked.Revision, "01HZNQ7VFPK1XGD8R5MABCD4EY")
+		movedLinked, err := client.GetTask(t.Context(), "clients", linked.UID)
+		require.NoError(err)
+
+		_, err = agenda.Update(t.Context(), 1, linked.Ref, UpdateInput{List: new("work")})
+		require.ErrorIs(err, ErrOutsideProject)
+		_, err = agenda.Unlink(t.Context(), 1, linked.UID)
+		require.ErrorIs(err, ErrOutsideProject)
+		afterLinked, err := client.GetTask(t.Context(), "clients", linked.UID)
+		require.NoError(err)
+		assert.Equal(movedLinked.Revision, afterLinked.Revision)
 	})
 }

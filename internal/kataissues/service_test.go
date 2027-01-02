@@ -304,13 +304,30 @@ func TestCreateRetryUnderTheSameKey(t *testing.T) {
 		require.Equal(created.Issue.UID, again.Issue.UID)
 		require.Equal("other", again.Issue.Project)
 
-		// Link writes only to the configured project, so the moved issue and
-		// any other project are out of reach, and Kata sees no write.
+		// Context reports the issue's current project for every ref form.
+		for _, ref := range []string{
+			again.Issue.QualifiedRef,
+			created.Issue.QualifiedRef,
+			created.Issue.Ref,
+			created.Issue.UID,
+		} {
+			got, err := f.service.Context(t.Context(), ref, 0)
+			require.NoError(err, ref)
+			assert.Equal(t, "other", got.Issue.Project, ref)
+			assert.Equal(t, again.Issue.QualifiedRef, got.Issue.QualifiedRef, ref)
+		}
+
+		// Link writes only to the configured project, so the moved issue (by
+		// new ref, old qualified ref, bare short ID, or UID) and any other
+		// project are out of reach, and Kata sees no write.
 		for _, tc := range []struct {
 			ref string
 			err error
 		}{
 			{again.Issue.QualifiedRef, kataissues.ErrOutsideProject},
+			{created.Issue.QualifiedRef, kataissues.ErrOutsideProject},
+			{created.Issue.Ref, kataissues.ErrOutsideProject},
+			{created.Issue.UID, kataissues.ErrOutsideProject},
 			{"missing#abcd", kataissues.ErrOutsideProject},
 			{"#abcd", taskclient.ErrInvalidRef},
 		} {

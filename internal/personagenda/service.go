@@ -23,6 +23,7 @@ const (
 
 var (
 	ErrAlreadyLinked        = errors.New("task is already linked to another person")
+	ErrOutsideProject       = errors.New("kata issue is outside the configured project")
 	ErrUnsafePersonMetadata = errors.New("person metadata cannot be preserved safely")
 	ErrUnsafeListMetadata   = errors.New("list metadata cannot be read safely")
 	ErrPersonIdentity       = errors.New("person has no stable vCard UID for task linking")
@@ -159,7 +160,7 @@ func (s Service) Link(ctx context.Context, personID int64, taskID, listName stri
 	if err != nil {
 		return Item{}, err
 	}
-	task, err := s.Tasks.GetTask(ctx, s.Project, taskID)
+	task, err := s.projectTask(ctx, taskID)
 	if err != nil {
 		return Item{}, err
 	}
@@ -205,7 +206,7 @@ func (s Service) Update(ctx context.Context, personID int64, taskID string, inpu
 	if err != nil {
 		return Item{}, err
 	}
-	task, err := s.Tasks.GetTask(ctx, s.Project, taskID)
+	task, err := s.projectTask(ctx, taskID)
 	if err != nil {
 		return Item{}, err
 	}
@@ -232,7 +233,7 @@ func (s Service) Unlink(ctx context.Context, personID int64, taskID string) (Ite
 	if err != nil {
 		return Item{}, err
 	}
-	task, err := s.Tasks.GetTask(ctx, s.Project, taskID)
+	task, err := s.projectTask(ctx, taskID)
 	if err != nil {
 		return Item{}, err
 	}
@@ -252,6 +253,34 @@ func (s Service) Unlink(ctx context.Context, personID int64, taskID string) (Ite
 		return Item{}, err
 	}
 	return itemFromTask(task)
+}
+
+func (s Service) projectTask(ctx context.Context, taskID string) (taskclient.KataTask, error) {
+	project, ref, err := s.splitRef(taskID)
+	if err != nil {
+		return taskclient.KataTask{}, err
+	}
+	if project != s.Project {
+		return taskclient.KataTask{}, ErrOutsideProject
+	}
+	task, err := s.Tasks.GetTask(ctx, s.Project, ref)
+	if err != nil {
+		return taskclient.KataTask{}, err
+	}
+	if task.Project != s.Project {
+		return taskclient.KataTask{}, ErrOutsideProject
+	}
+	return task, nil
+}
+
+func (s Service) splitRef(taskID string) (string, string, error) {
+	if named, short, qualified := strings.Cut(strings.TrimSpace(taskID), "#"); qualified {
+		if named == "" {
+			return "", "", taskclient.ErrInvalidRef
+		}
+		return named, short, nil
+	}
+	return s.Project, taskID, nil
 }
 
 func (s Service) personUIDs(ctx context.Context, personID int64) ([]string, error) {

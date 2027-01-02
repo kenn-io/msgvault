@@ -150,6 +150,58 @@ func TestKataRejectsIssueIdentifiersWithPathDelimiters(t *testing.T) {
 	assert.Zero(t, requestCount.Load())
 }
 
+func TestKataGetTaskResolvesMovedIssueProject(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/projects":
+			writeTestJSON(t, w, map[string]any{"projects": []any{
+				map[string]any{"id": 1, "uid": "proj-msgvault", "name": "msgvault", "active": true},
+				map[string]any{"id": 2, "uid": "proj-clients", "name": "clients", "active": true},
+			}})
+		case "/api/v1/projects/1/issues/ab12":
+			writeTestJSON(t, w, map[string]any{
+				"issue": map[string]any{
+					"uid": "01MOVED", "short_id": "ab12", "project_id": 2, "project_uid": "proj-clients",
+					"title": "Moved issue", "body": "", "status": "open", "revision": 3,
+				},
+				"labels":   []any{},
+				"comments": []any{},
+			})
+		case "/api/v1/projects/1/issues/unlisted":
+			writeTestJSON(t, w, map[string]any{
+				"issue": map[string]any{
+					"uid": "01UNLISTED", "short_id": "unlisted", "project_id": 99, "project_uid": "proj-hidden",
+					"title": "Hidden project issue", "body": "", "status": "open", "revision": 1,
+				},
+				"labels":   []any{},
+				"comments": []any{},
+			})
+		case "/api/v1/projects/1/search":
+			writeTestJSON(t, w, map[string]any{"results": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := &KataClient{transport: newLoopbackClient(t, server.URL, "test-key", nil), project: "msgvault", projectID: 1}
+
+	moved, err := client.GetTask(t.Context(), "msgvault", "ab12")
+	require.NoError(t, err)
+	assert.Equal(t, "clients", moved.Project)
+	assert.Equal(t, "clients#ab12", moved.QualifiedRef)
+
+	unlisted, err := client.GetTask(t.Context(), "msgvault", "unlisted")
+	require.NoError(t, err)
+	assert.Empty(t, unlisted.Project)
+	assert.Empty(t, unlisted.QualifiedRef)
+
+	hits, truncated, err := client.SearchOpenIssues(t.Context(), "msgvault", "msgvault#ab12", 10)
+	require.NoError(t, err)
+	assert.False(t, truncated)
+	assert.Empty(t, hits)
+}
+
 func TestKataWithoutLocalDaemon(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Setenv("KATA_HOME", t.TempDir())

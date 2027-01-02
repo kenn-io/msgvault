@@ -183,6 +183,9 @@ func (s *Service) Link(ctx context.Context, issueRef string, evidence []kataevid
 		if err != nil {
 			return taskclient.KataTask{}, err
 		}
+		if current.Project != s.Project {
+			return taskclient.KataTask{}, ErrOutsideProject
+		}
 		// passageOf holds every recorded evidence ID's passage; recorded marks
 		// every passage the issue already quotes.
 		passageOf, recorded := map[string]string{}, map[string]bool{}
@@ -319,6 +322,9 @@ func (s *Service) issueEvidence(ctx context.Context, project, issueRef string) (
 // guard compares, so another link's entries survive it.
 func (s *Service) postPending(ctx context.Context, project string, current taskclient.KataTask) (taskclient.KataTask, error) {
 	for range maxLinkAttempts {
+		if current.Project != s.Project {
+			return taskclient.KataTask{}, ErrOutsideProject
+		}
 		value, ok := current.Metadata[EvidenceMetadataKey]
 		if !ok {
 			return current, nil
