@@ -393,8 +393,11 @@ func (s *Handler) writePersonError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrPersonBindingConflict):
 		apiwire.WriteError(w, http.StatusConflict, "person_binding_conflict", "The identity clusters belong to different person profiles")
 	case errors.Is(err, store.ErrPersonReferenced):
-		apiwire.WriteError(w, http.StatusConflict, "person_referenced",
-			"Another profile still references this person")
+		message := "Another profile still references this person"
+		if refErr, ok := errors.AsType[*store.PersonReferencedError](err); ok {
+			message = refErr.DetailMessage()
+		}
+		apiwire.WriteError(w, http.StatusConflict, "person_referenced", message)
 	case errors.Is(err, store.ErrPersonCardDAVPublished):
 		apiwire.WriteError(w, http.StatusConflict, "person_carddav_published",
 			"Unpublish this person from CardDAV before deleting it")

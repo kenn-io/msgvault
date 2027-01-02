@@ -794,17 +794,9 @@ func TestContextResumeDiagnosticsVisibleDuringFirstCoverageWrite(t *testing.T) {
 	f.worker.deps.Store = blocked
 	done := make(chan error, 1)
 	go func() { _, err := f.worker.RunOnce(t.Context(), f.gen, testEmbeddingPassScope()); done <- err }()
-	// The write phase can be saved before the worker reaches the store.
-	select {
-	case <-blocked.started:
-	case err := <-done:
-		require.NoError(err)
-		require.FailNow("worker exited before starting the coverage write")
-	case <-time.After(10 * time.Second):
-		require.FailNow("worker did not start the coverage write")
-	}
+	// The write phase can be saved before the worker reaches the store, so wait for both.
 	snapshot := capture.waitFor(t, func(d vector.EmbeddingDiagnostics) bool {
-		return d.CurrentBatch != nil && d.CurrentBatch.Phase == "write"
+		return len(blocked.started) == 1 && d.CurrentBatch != nil && d.CurrentBatch.Phase == "write"
 	})
 	assert.Zero(snapshot.CurrentBatch.Completed)
 	release.Do(func() { close(blocked.release) })

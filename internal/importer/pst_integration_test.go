@@ -144,6 +144,20 @@ func TestImportPst_String8RecipientAddress(t *testing.T) {
 	assert.Len(t, hits, 1)
 }
 
+func TestImportPst_EmptyFileDoesNotBlockNextImport(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "me@example.com"}
+	empty := filepath.Join(t.TempDir(), "empty.pst")
+	require.NoError(t, os.WriteFile(empty, nil, 0o600))
+	_, err := ImportPst(t.Context(), st, empty, opts)
+	require.ErrorContains(t, err, "open pst")
+
+	keepPstEmails(t, pstDraft)
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, summary.MessagesAdded)
+}
+
 // TestImportPst_SupportPST imports the real support.pst fixture and asserts
 // the expected message counts and deduplication behaviour.
 func TestImportPst_SupportPST(t *testing.T) {
@@ -1958,6 +1972,8 @@ func TestImportPst_UnreadableFolderTreeIsOmission(t *testing.T) {
 	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true}
 	summary, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.Error(err)
+	_, err = st.GetLatestCheckpointedSyncByType(t.Context(), summary.SourceID, "import-pst")
+	require.ErrorIs(err, store.ErrSyncRunNotFound)
 	require.Equal([]string{"support.pst: couldn't read its folders"}, summary.NotImported)
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)

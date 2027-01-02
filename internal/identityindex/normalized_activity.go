@@ -53,8 +53,8 @@ WITH message_facts AS (
 	       m.sender_id::BIGINT AS sender_id,
 	       m.owner_participant_id::BIGINT AS owner_participant_id
 	FROM %s m
-	JOIN read_parquet('%s') s ON s.id = m.source_id
-	LEFT JOIN read_parquet('%s') c ON c.id = m.conversation_id
+	JOIN read_parquet('%s', hive_partitioning=false) s ON s.id = m.source_id
+	LEFT JOIN read_parquet('%s', hive_partitioning=false) c ON c.id = m.conversation_id
 	LEFT JOIN %s u ON u.message_id = m.id
 	WHERE year(m.sent_at) = %d
 ), canon AS (
@@ -111,8 +111,8 @@ FROM message_facts m`, EntryKindSQL("m.message_type"),
 		calevent.EmailInviteSQL("m.message_type", "s.source_type", "COALESCE(m.archive_only, FALSE)"),
 		messages, quoteSQLString(path("sources")),
 		quoteSQLString(path("conversations")), unsentMessages, occurredYear,
-		CanonicalParticipantsSQL(fmt.Sprintf("read_parquet('%s')", quoteSQLString(path("participants"))), fmt.Sprintf("read_parquet('%s')", quoteSQLString(path("participant_clusters")))),
-		OwnerCanonicalsSQL(fmt.Sprintf("read_parquet('%s')", quoteSQLString(path("owner_participants"))), "canon"), recipients,
+		CanonicalParticipantsSQL(fmt.Sprintf("read_parquet('%s', hive_partitioning=false)", quoteSQLString(path("participants"))), fmt.Sprintf("read_parquet('%s', hive_partitioning=false)", quoteSQLString(path("participant_clusters")))),
+		OwnerCanonicalsSQL(fmt.Sprintf("read_parquet('%s', hive_partitioning=false)", quoteSQLString(path("owner_participants"))), "canon"), recipients,
 		SenderEnvelopeDomainExpr("mr.email_address"), recipients)
 }
 

@@ -24154,6 +24154,11 @@ paths:
           required: true
           schema:
             type: string
+        - description: Include sender authentication and sender class metadata (default true)
+          in: query
+          name: include_sender_class
+          schema:
+            type: boolean
       responses:
         "200":
           content:

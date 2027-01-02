@@ -3,11 +3,13 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -112,6 +114,7 @@ func streamDaemonCLICommand(ctx context.Context, cmd *cobra.Command, args []stri
 	}
 	var sendFailureReported, paused, interrupted bool
 	var wroteStdout bool
+	var childExitCode int
 	isSend := api.IsCLIRunMessageSend(args)
 	stderr := &childStderr{w: cmd.ErrOrStderr()}
 	runErr := st.RunCLICommand(ctx, daemonclient.CLIRunRequest{
@@ -122,6 +125,10 @@ func streamDaemonCLICommand(ctx context.Context, cmd *cobra.Command, args []stri
 		case "outcome":
 			paused = paused || data == "paused"
 			interrupted = interrupted || data == "interrupted"
+		case "exit_code":
+			if parsed := parseStreamExitCode(data); parsed > 0 {
+				childExitCode = parsed
+			}
 		case cliStreamStdout:
 			wroteStdout = wroteStdout || data != ""
 			if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
@@ -145,18 +152,68 @@ func streamDaemonCLICommand(ctx context.Context, cmd *cobra.Command, args []stri
 	if runErr == nil && !paused && manualSyncCLICommand(args) {
 		reportCLISyncFinished(cmd, st)
 	}
-	return daemonCLIResult(cmd, stderr, runErr)
+	return daemonCLIResultWithExit(cmd, stderr, runErr, childExitCode)
 }
 
-func daemonCLIResult(cmd *cobra.Command, stderr *childStderr, runErr error) error {
-	if runErr != nil && strings.Contains(runErr.Error(), cliSubprocessExitSentinel) {
+func parseStreamExitCode(data string) int {
+	if parsed, err := strconv.Atoi(strings.TrimSpace(data)); err == nil && parsed > 0 && parsed <= 255 {
+		return parsed
+	}
+	return 0
+}
+
+func daemonCLIResultWithExit(cmd *cobra.Command, stderr *childStderr, runErr error, exitCode int) error {
+	if runErr == nil {
+		return nil
+	}
+	if strings.Contains(runErr.Error(), cliSubprocessExitSentinel) {
 		// The daemon subprocess already streamed its real error to our
 		// stderr and exited non-zero. Propagate a non-zero exit without
 		// letting cobra print a second, redundant error line.
 		cmd.SilenceErrors = true
-		return proxiedChildError{stderr: stderr}
+		if exitCode <= 0 && stderr != nil {
+			exitCode = stderrJSONExitCode(stderr.tail)
+		}
+		return proxiedChildError{stderr: stderr, exitCode: exitCode}
+	}
+	if exitCode > 0 && exitCode <= 255 {
+		return daemonStreamExitError{err: runErr, exitCode: exitCode}
 	}
 	return runErr
+}
+
+// daemonStreamExitError preserves a daemon-streamed exit code alongside the
+// original daemon error message when the daemon ran an in-process command
+// handler (rather than a subprocess whose stderr was already printed).
+type daemonStreamExitError struct {
+	err      error
+	exitCode int
+}
+
+func (e daemonStreamExitError) Error() string { return e.err.Error() }
+
+func (e daemonStreamExitError) Unwrap() error { return e.err }
+
+func (e daemonStreamExitError) ExitCode() int { return e.exitCode }
+
+func stderrJSONExitCode(tail []byte) int {
+	trimmed := bytes.TrimSpace(tail)
+	if len(trimmed) == 0 {
+		return 0
+	}
+	if idx := bytes.LastIndexByte(trimmed, '\n'); idx >= 0 {
+		trimmed = bytes.TrimSpace(trimmed[idx+1:])
+	}
+	var payload struct {
+		Error cliErrorRecord `json:"error"`
+	}
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return 0
+	}
+	if payload.Error.ExitCode > 0 && payload.Error.ExitCode <= 255 {
+		return payload.Error.ExitCode
+	}
+	return 0
 }
 
 func reportMailImportInterrupt(cmd *cobra.Command, reported bool) error {
@@ -190,12 +247,18 @@ func (s *childStderr) Write(p []byte) (int, error) {
 }
 
 // proxiedChildError is errCLISubprocessProxied plus the stderr the child
-// streamed, so the parent can tell which errors the child already showed.
-type proxiedChildError struct{ stderr *childStderr }
+// streamed and its exit code, so the parent preserves the child's exit status
+// and can tell which errors the child already showed.
+type proxiedChildError struct {
+	stderr   *childStderr
+	exitCode int
+}
 
 func (e proxiedChildError) Error() string { return errCLISubprocessProxied.Error() }
 
 func (e proxiedChildError) Unwrap() error { return errCLISubprocessProxied }
+
+func (e proxiedChildError) ExitCode() int { return e.exitCode }
 
 // reported reports whether the child's streamed stderr named err's setting.
 // It matches only the text before the first ": ", which names the setting,

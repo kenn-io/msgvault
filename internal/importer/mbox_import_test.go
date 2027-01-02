@@ -431,27 +431,28 @@ func TestParseFromLineDate_NamedTimezone(t *testing.T) {
 }
 
 func TestImportMbox_InvalidInput_ReturnsErrorAndFailsSync(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	tmp := t.TempDir()
 
-	dbPath := filepath.Join(tmp, "msgvault.db")
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	st := testutil.NewTestStore(t)
 
 	mboxPath := filepath.Join(tmp, "not-mbox.txt")
 	require.NoError(os.WriteFile(mboxPath, []byte("this is not an mbox file\n"), 0600), "write file")
 
-	_, err := ImportMbox(t.Context(), st, mboxPath, MboxImportOptions{
-		SourceType:         "mbox",
-		Identifier:         "me@example.com",
-		NoResume:           true,
-		CheckpointInterval: 1,
-	})
-	require.Error(err)
+	opts := MboxImportOptions{Identifier: "me@example.com"}
+	_, err := ImportMbox(t.Context(), st, mboxPath, opts)
+	require.ErrorContains(err, "separators")
 
 	var status string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status), "select status")
 	require.Equal(store.SyncStatusFailed, status)
+
+	inbox := filepath.Join(tmp, "Inbox")
+	message := "From a@example.com Mon Jan 1 00:00:00 2024\nFrom: a@example.com\nSubject: Hello\n\nBody\n"
+	require.NoError(os.WriteFile(inbox, []byte(message), 0o600))
+	summary, err := ImportMbox(t.Context(), st, inbox, opts)
+	require.NoError(err)
+	require.EqualValues(1, summary.MessagesAdded)
 }
 
 func TestImportMbox_IdenticalRawMessagesAreImportedOnce(t *testing.T) {

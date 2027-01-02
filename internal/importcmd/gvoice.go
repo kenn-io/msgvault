@@ -99,5 +99,11 @@ func (a Archive) printGvoiceSummary(summary *gvoice.ImportSummary, startTime tim
 	if summary.Skipped > 0 {
 		a.printf("  Skipped:          %d\n", summary.Skipped)
 	}
+	if len(summary.SkippedFiles) > 0 {
+		a.printf("  Skipped files (%d): %s\n", len(summary.SkippedFiles), strings.Join(summary.SkippedFiles, ", "))
+	}
+	if summary.SentWithoutRecipient > 0 {
+		a.printf("  Sent without recipient: %d\n", summary.SentWithoutRecipient)
+	}
 	a.printRate(summary.MessagesImported, elapsed)
 }

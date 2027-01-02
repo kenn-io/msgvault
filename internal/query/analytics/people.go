@@ -128,7 +128,7 @@ func (e *Engine) indexedPersonSummary(ctx context.Context, id int64, memberIDs [
 	}
 	candidates := `
 		SELECT d.*, d.canonical_id AS person_id
-		FROM read_parquet('` + directory + `') d
+		FROM read_parquet('` + directory + `', hive_partitioning=false) d
 		WHERE d.canonical_id = ?
 	`
 	queryText := e.unfilteredPeopleSQL(candidates, "person_id ASC")
@@ -173,7 +173,7 @@ func (e *Engine) indexedPersonClusterMatches(
 	var membersJSON string
 	err := e.DB().QueryRowContext(ctx, `
 		SELECT CAST(to_json(member_ids) AS VARCHAR)
-		FROM read_parquet('`+directory+`')
+		FROM read_parquet('`+directory+`', hive_partitioning=false)
 		WHERE canonical_id = ?
 	`, id).Scan(&membersJSON)
 	switch {
@@ -321,7 +321,7 @@ func (e *Engine) searchPeopleLegacy(
 		}
 		curatedMatch := foldedContains("COALESCE(person_display_name, '')")
 		if exactID == nil {
-			curatedMatch = "EXISTS (SELECT 1 FROM read_parquet('" + personDisplayNamesGlob + "') pnq JOIN canon cq2 ON cq2.participant_id = pnq.participant_id WHERE cq2.canonical_id = person_population.person_id AND " + foldedContains("pnq.display_name") + ")"
+			curatedMatch = "EXISTS (SELECT 1 FROM read_parquet('" + personDisplayNamesGlob + "', hive_partitioning=false) pnq JOIN canon cq2 ON cq2.participant_id = pnq.participant_id WHERE cq2.canonical_id = person_population.person_id AND " + foldedContains("pnq.display_name") + ")"
 		}
 		matchExpr = "(" + matchExpr + " OR " + curatedMatch + ")"
 		personWhere = append(personWhere, matchExpr)
@@ -371,7 +371,7 @@ func (e *Engine) searchPeopleLegacy(
 		COALESCE(SUM(pe.attachment_count), 0)::BIGINT AS file_count,
 		MIN(pe.occurred_at) AS first_at, MAX(pe.occurred_at) AS last_at
 	` + populationFrom + `
-	LEFT JOIN read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups)) + `') g ON g.message_id = pe.anchor_message_id
+	LEFT JOIN read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups)) + `', hive_partitioning=false) g ON g.message_id = pe.anchor_message_id
 	GROUP BY p.id, p.display_name, p.email_address, p.phone_number
 ), filtered_people AS (
 	SELECT *, COALESCE(person_display_name, best_display_name, fallback_label) AS display_label,
@@ -384,11 +384,11 @@ SELECT person_id, display_label, display_name,
 	partial_label,
 	` + observedIdentifiersJSONSQL("participants", "participant_identifiers", identifierFilter) + `,
 	activity_count, meeting_count, file_count,
-	COALESCE((SELECT rp.current_temperature FROM read_parquet('` + peopleRollup + `') rp
+	COALESCE((SELECT rp.current_temperature FROM read_parquet('` + peopleRollup + `', hive_partitioning=false) rp
 		WHERE rp.canonical_id = ` + relationshipPersonExpr + `), 0),
-	COALESCE((SELECT rp.peak_temperature FROM read_parquet('` + peopleRollup + `') rp
+	COALESCE((SELECT rp.peak_temperature FROM read_parquet('` + peopleRollup + `', hive_partitioning=false) rp
 		WHERE rp.canonical_id = ` + relationshipPersonExpr + `), 0),
-	COALESCE((SELECT rp.peak_year FROM read_parquet('` + peopleRollup + `') rp
+	COALESCE((SELECT rp.peak_year FROM read_parquet('` + peopleRollup + `', hive_partitioning=false) rp
 		WHERE rp.canonical_id = ` + relationshipPersonExpr + `), 0),
 	COALESCE(CAST((SELECT to_json(list(struct_pack(source_type := source_type, count := source_count)
 		ORDER BY source_type)) FROM (SELECT source_type, COUNT(*)::BIGINT AS source_count
@@ -448,7 +448,7 @@ func personEntriesCTE(exactID *int64, memberIDs []int64, clustersGlob string) (s
 	if exactID == nil {
 		return fmt.Sprintf(`
 ), clusters AS (
-	SELECT participant_id, canonical_id FROM read_parquet('%s')
+	SELECT participant_id, canonical_id FROM read_parquet('%s', hive_partitioning=false)
 ), canon AS (
 	SELECT p.id AS participant_id, COALESCE(c.canonical_id, p.id) AS canonical_id
 	FROM participants p LEFT JOIN clusters c ON c.participant_id = p.id

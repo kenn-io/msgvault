@@ -199,10 +199,125 @@ func validateMessage(m *Message) error {
 	}
 	if len(m.TextEntities) > 0 {
 		m.Text = joinEntities(m.TextEntities)
-		return nil
+	} else {
+		m.Text, err = decodeText(m.RawText)
+		if err != nil {
+			return err
+		}
 	}
-	m.Text, err = decodeText(m.RawText)
-	return err
+	return appendStructuredText(m)
+}
+
+func appendStructuredText(m *Message) error {
+	var parts []string
+	if strings.TrimSpace(m.Text) != "" {
+		parts = append(parts, m.Text)
+	}
+	if m.TodoList.Kind() == '{' {
+		if text, err := renderTodoList(m.TodoList); err != nil {
+			return err
+		} else if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if m.InvoiceInformation.Kind() == '{' || m.InvoiceInformation.Kind() == '"' {
+		if text := renderInvoice(m.InvoiceInformation); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if m.GameTitle != "" || m.GameDescription != "" {
+		var game []string
+		if title := strings.TrimSpace(m.GameTitle); title != "" {
+			game = append(game, title)
+		}
+		if desc := strings.TrimSpace(m.GameDescription); desc != "" && desc != strings.TrimSpace(m.GameTitle) {
+			game = append(game, desc)
+		}
+		if len(game) > 0 {
+			parts = append(parts, strings.Join(game, "\n"))
+		}
+	}
+	if len(parts) > 0 {
+		m.Text = strings.Join(parts, "\n\n")
+	}
+	return nil
+}
+
+func renderTodoList(raw jsontext.Value) (string, error) {
+	var todo struct {
+		Title   jsontext.Value `json:"title"`
+		Answers []struct {
+			Text jsontext.Value `json:"text"`
+		} `json:"answers"`
+		Items []struct {
+			Text jsontext.Value `json:"text"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &todo); err != nil {
+		return "", fmt.Errorf("todo_list: %w", err)
+	}
+	title, err := decodeText(todo.Title)
+	if err != nil {
+		return "", err
+	}
+	title = strings.TrimSpace(title)
+	var lines []string
+	if title != "" {
+		lines = append(lines, title)
+	}
+	entries := todo.Answers
+	if len(entries) == 0 {
+		entries = todo.Items
+	}
+	for _, item := range entries {
+		text, err := decodeText(item.Text)
+		if err != nil {
+			return "", err
+		}
+		if text = strings.TrimSpace(text); text != "" {
+			lines = append(lines, "- "+text)
+		}
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func renderInvoice(raw jsontext.Value) string {
+	decodeObj := func(data []byte) string {
+		var inv struct {
+			Title       string `json:"title"`
+			Description string `json:"description"`
+		}
+		if err := json.Unmarshal(data, &inv); err != nil {
+			return ""
+		}
+		title := strings.TrimSpace(inv.Title)
+		desc := strings.TrimSpace(inv.Description)
+		switch {
+		case title != "" && desc != "" && desc != title:
+			return title + "\n" + desc
+		case title != "":
+			return title
+		default:
+			return desc
+		}
+	}
+	if raw.Kind() == '"' {
+		var encoded string
+		if err := json.Unmarshal(raw, &encoded); err != nil {
+			return ""
+		}
+		encoded = strings.TrimSpace(encoded)
+		if encoded == "" {
+			return ""
+		}
+		if strings.HasPrefix(encoded, "{") {
+			if rendered := decodeObj([]byte(encoded)); rendered != "" {
+				return rendered
+			}
+		}
+		return encoded
+	}
+	return decodeObj(raw)
 }
 
 func joinEntities(entities []textEntity) string {

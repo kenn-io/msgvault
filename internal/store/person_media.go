@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 type PersonMediaKind string
@@ -43,6 +45,53 @@ type PersonMedia struct {
 	OriginalValue string          `json:"original_value"`
 }
 
+// PersonMediaVCardProjection describes the vCard property rendered from a
+// stored media row without loading inline payload bytes. CardDAV inference
+// review uses the same projection.
+type PersonMediaVCardProjection struct {
+	Property    string  `json:"property"`
+	URI         *string `json:"uri,omitempty"`
+	Inline      bool    `json:"inline,omitempty"`
+	ContentHash *string `json:"content_hash,omitempty"`
+	ByteSize    *int64  `json:"byte_size,omitempty"`
+	MediaType   *string `json:"media_type,omitempty"`
+}
+
+func (media PersonMedia) VCardProjection() (PersonMediaVCardProjection, bool) {
+	var property string
+	switch media.MediaKind {
+	case PersonMediaPhoto:
+		property = "PHOTO"
+	case PersonMediaLogo:
+		property = "LOGO"
+	case PersonMediaSound:
+		property = "SOUND"
+	case PersonMediaKey:
+		property = "KEY"
+	default:
+		return PersonMediaVCardProjection{}, false
+	}
+	mediaType := vcardProjectionParameterValue(media.MediaType)
+	if media.HasData && (media.ByteSize == nil || *media.ByteSize > 0) {
+		return PersonMediaVCardProjection{
+			Property:    property,
+			Inline:      true,
+			ContentHash: media.ContentHash,
+			ByteSize:    media.ByteSize,
+			MediaType:   mediaType,
+		}, true
+	}
+	uri := strings.TrimSpace(derefString(media.URI))
+	if !vcard.IsURIValue(uri) {
+		return PersonMediaVCardProjection{}, false
+	}
+	return PersonMediaVCardProjection{
+		Property:  property,
+		URI:       &uri,
+		MediaType: mediaType,
+	}, true
+}
+
 type PersonMediaInput struct {
 	MediaKind     PersonMediaKind    `json:"media_kind"`
 	MediaType     *string            `json:"media_type,omitzero" nullable:"false"`
@@ -67,13 +116,20 @@ func (s *Store) AddPersonMediaContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := ensureProfilePersonTx(ctx, tx, personID); err != nil {
+		if err := s.lockEmploymentPeopleTx(ctx, tx, personID); err != nil {
 			return err
 		}
 		var err error
 		result, err = s.addPersonMediaTx(ctx, tx, personID, input)
 		if err != nil {
 			return err
+		}
+		if result.Envelope.ActiveUntil == nil && result.Envelope.SupersededAt == nil && provenanceIsInferred(result.Envelope.Source) {
+			if _, ok := result.VCardProjection(); ok {
+				if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+					return err
+				}
+			}
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
 			return err
@@ -123,8 +179,25 @@ func (s *Store) SupersedePersonMediaContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
+		if err := s.lockEmploymentPeopleTx(ctx, tx, personID); err != nil {
+			if errors.Is(err, ErrPersonNotFound) {
+				return ErrProfileValueNotFound
+			}
+			return err
+		}
+		before, err := getPersonMediaTx(ctx, tx, personID, mediaID)
+		if err != nil {
+			return err
+		}
 		if err := s.supersedePersonMediaTx(ctx, tx, personID, mediaID, activeUntil); err != nil {
 			return err
+		}
+		if before.Envelope.ActiveUntil == nil && before.Envelope.SupersededAt == nil && provenanceIsInferred(before.Envelope.Source) {
+			if _, ok := before.VCardProjection(); ok {
+				if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+					return err
+				}
+			}
 		}
 		return s.bumpPersonRevisionsTx(ctx, tx, personID)
 	})

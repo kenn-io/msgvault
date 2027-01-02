@@ -54,7 +54,7 @@ func (e cacheExport) compareAndStage(ctx context.Context, db sqlRunner, dataset,
 		previous := "SELECT * FROM read_parquet(?, hive_partitioning=false, union_by_name=true)"
 		diff := duckdbutil.ParquetDifferenceSQL(projected, previous)
 		var equal bool
-		if err := db.QueryRowContext(ctx, "SELECT NOT EXISTS ("+diff+")", filepath.Join(prior, "*.parquet")).Scan(&equal); err != nil {
+		if err := db.QueryRowContext(ctx, "SELECT NOT EXISTS ("+diff+")", duckdbutil.ParquetGlob(prior, "*.parquet")).Scan(&equal); err != nil {
 			return fmt.Errorf("compare %s with committed cache: %w", dataset, err)
 		}
 		if equal {

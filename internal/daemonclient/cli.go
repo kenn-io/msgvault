@@ -927,7 +927,7 @@ func (c *Client) runCLIStream(
 
 	return decodeCLIStream(resp.Body, operation, func(event cliStreamEvent) (bool, error) {
 		switch event.Type {
-		case "stdout", "stderr", "outcome":
+		case "stdout", "stderr", "outcome", "exit_code":
 			if output != nil && event.Data != "" {
 				if err := output(event.Type, event.Data); err != nil {
 					return false, err
@@ -1522,11 +1522,19 @@ func (c *Client) RebuildCLIFTS(
 }
 
 func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDetail, error) {
+	return c.GetCLIMessageWithOptions(ctx, id, true)
+}
+
+func (c *Client) GetCLIMessageWithOptions(ctx context.Context, id string, includeSenderClass bool) (*query.MessageDetail, error) {
+	q := &generated.GetCLIMessageQuery{ID: id}
+	if !includeSenderClass {
+		q.IncludeSenderClass = &includeSenderClass
+	}
 	resp, err := APIResponseWithNotFound(
 		c,
 		func(client *apiclient.Client) (*generated.GetCLIMessageResp, error) {
 			return client.GetCLIMessageWithResponse(ctx, &generated.GetCLIMessageRequestOptions{
-				Query: &generated.GetCLIMessageQuery{ID: id},
+				Query: q,
 			})
 		},
 		func(resp *generated.GetCLIMessageResp) error {

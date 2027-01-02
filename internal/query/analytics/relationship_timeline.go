@@ -161,7 +161,7 @@ func (e *Engine) ResolveCanonicalParticipant(ctx context.Context, participantID 
 	}
 	defer release()
 
-	queryText := fmt.Sprintf("SELECT canonical_id FROM read_parquet('%s') WHERE participant_id = ?", e.ParquetPath(parquetviews.DatasetParticipantClusters))
+	queryText := fmt.Sprintf("SELECT canonical_id FROM read_parquet('%s', hive_partitioning=false) WHERE participant_id = ?", parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetParticipantClusters)))
 	var canonicalID int64
 	err = e.DB().QueryRowContext(ctx, queryText, participantID).Scan(&canonicalID)
 	switch {
@@ -309,7 +309,7 @@ SELECT
     p.message_count, p.has_attachments, p.total_count
 FROM page p
 LEFT JOIN read_parquet('` + messagesGlob + `',
-    hive_partitioning=true, union_by_name=true) m ON m.id = p.anchor_message_id
-LEFT JOIN read_parquet('` + conversationsGlob + `') c ON c.id = p.conversation_id
+    hive_partitioning=false, union_by_name=true) m ON m.id = p.anchor_message_id
+LEFT JOIN read_parquet('` + conversationsGlob + `', hive_partitioning=false) c ON c.id = p.conversation_id
 ORDER BY p.occurred_at DESC, p.entry_key ASC`
 }

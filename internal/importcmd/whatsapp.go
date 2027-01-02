@@ -149,6 +149,12 @@ func (a Archive) WhatsApp(ctx context.Context, opts WhatsAppOptions) error {
 	a.printf("  Chats:          %d\n", summary.ChatsProcessed)
 	a.printf("  Messages:       %d processed, %d added, %d updated, %d skipped\n",
 		summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped)
+	if summary.EmptyMessages > 0 {
+		a.printf("  Empty messages: %d (imported without text or attachment)\n", summary.EmptyMessages)
+	}
+	if summary.MediaMessagesSkipped > 0 {
+		a.printf("  Media skipped:  %d (uncaptioned media messages not imported)\n", summary.MediaMessagesSkipped)
+	}
 	a.printf("  Participants:   %d\n", summary.Participants)
 	a.printf("  Reactions:      %d\n", summary.ReactionsAdded)
 	a.printf("  Attachments:    %d found", summary.AttachmentsFound)

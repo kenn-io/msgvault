@@ -48,7 +48,7 @@ SELECT c.source_id, c.source_type, s.account_email,
 	   MAX(c.occurred_at) FILTER (WHERE c.is_from_me),
 	   MAX(c.occurred_at)
 FROM contact_chat c
-JOIN read_parquet('%s') s ON s.id = c.source_id
+JOIN read_parquet('%s', hive_partitioning=false) s ON s.id = c.source_id
 GROUP BY c.source_id, c.source_type, s.account_email
 ORDER BY MAX(c.occurred_at) DESC, c.source_id`,
 		parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetSources)))

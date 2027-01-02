@@ -522,3 +522,55 @@ func TestOutputMessageShowsCalendar(t *testing.T) {
 	require.NoError(t, outputMessageJSON(&encoded, msg))
 	assert.Contains(t, encoded.String(), `"calendar": {`)
 }
+
+func TestShowMessageRequestsSenderClassOnlyForJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		asJSON    bool
+		wantQuery string
+	}{
+		{name: "text skips sender class", asJSON: false, wantQuery: "false"},
+		{name: "json includes sender class", asJSON: true, wantQuery: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldJSON, oldBodyOnly, oldStripQuoted := showMessageJSON, showMessageBodyOnly, showMessageStripQuoted
+			t.Cleanup(func() {
+				showMessageJSON, showMessageBodyOnly, showMessageStripQuoted = oldJSON, oldBodyOnly, oldStripQuoted
+			})
+			showMessageJSON, showMessageBodyOnly, showMessageStripQuoted = tc.asJSON, false, false
+
+			var gotQuery string
+			mux := http.NewServeMux()
+			mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+				Service: daemonService,
+				Version: Version,
+			}))
+			registerStatsProbeHandler(mux)
+			mux.HandleFunc("/api/v1/cli/message", func(w http.ResponseWriter, r *http.Request) {
+				gotQuery = r.URL.Query().Get("include_sender_class")
+				w.Header().Set("Content-Type", "application/json")
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+					"id":                42,
+					"source_message_id": "remote-42",
+					"subject":           "Hello",
+					"body_text":         "World",
+				}))
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+
+			dataDir := t.TempDir()
+			writeStatsHTTPDaemonRuntime(t, dataDir, server)
+			cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+
+			cmd := &cobra.Command{Use: "show-message", RunE: showMessageCmd.RunE, Args: showMessageCmd.Args}
+			cmd.SetContext(ctx)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{"42"})
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, tc.wantQuery, gotQuery)
+		})
+	}
+}

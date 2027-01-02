@@ -43,19 +43,26 @@ func newRequestFixture(t *testing.T) requestFixture {
 }
 
 type requestResult struct {
-	stdout, stderr, outcome string
-	err                     error
+	stdout, stderr, outcome, exitCode string
+	err                               error
 }
 
 // request runs "msgvault example" with args for one caller.
 func (f requestFixture) request(ctx context.Context, run func(*cobra.Command) error, args ...string) requestResult {
-	var out, errOut, outcome strings.Builder
-	streams := map[string]*strings.Builder{cliStreamStdout: &out, cliStreamStderr: &errOut, "outcome": &outcome}
+	var out, errOut, outcome, exitCode strings.Builder
+	streams := map[string]*strings.Builder{
+		cliStreamStdout: &out,
+		cliStreamStderr: &errOut,
+		"outcome":       &outcome,
+		"exit_code":     &exitCode,
+	}
 	err := f.requestTo(ctx, func(stream, data string) error {
-		_, _ = streams[stream].WriteString(data)
+		if target := streams[stream]; target != nil {
+			_, _ = target.WriteString(data)
+		}
 		return nil
 	}, run, args...)
-	return requestResult{out.String(), errOut.String(), outcome.String(), err}
+	return requestResult{out.String(), errOut.String(), outcome.String(), exitCode.String(), err}
 }
 
 func (f requestFixture) requestTo(ctx context.Context, emit func(stream, data string) error, run func(*cobra.Command) error, args ...string) error {
@@ -182,8 +189,10 @@ func TestRequestCancellation(t *testing.T) {
 		defer cancel()
 		noted := make(chan struct{})
 		var output strings.Builder
-		err := newRequestFixture(t).requestTo(ctx, func(_, data string) error {
-			output.WriteString(data)
+		err := newRequestFixture(t).requestTo(ctx, func(stream, data string) error {
+			if stream == cliStreamStdout || stream == cliStreamStderr {
+				output.WriteString(data)
+			}
 			if data == "Saving...\n" {
 				close(noted)
 			}

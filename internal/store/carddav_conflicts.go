@@ -170,7 +170,11 @@ func (s *Store) PrepareCardDAVConflictLocalContext(
 			return err
 		}
 		if conflict.HasExactLocalApproval(source.Inference, generation, book.SyncRevision) {
-			if err := s.approveCardDAVInferenceTx(ctx, tx, source.Inference, generation, book.ID); err != nil {
+			approvedVersion := cardDAVBodyVCardVersion(conflict.LocalBody, conflict.LocalEnvelopeMetadata)
+			if approvedVersion == "" {
+				approvedVersion = source.PublicationVersion()
+			}
+			if err := s.approveCardDAVInferenceTx(ctx, tx, source.Inference, generation, book.ID, approvedVersion); err != nil {
 				return err
 			}
 		}
@@ -531,6 +535,18 @@ func (s *Store) recordCardDAVConflictTx(
 	}
 	if existingErr != nil && !errors.Is(existingErr, sql.ErrNoRows) {
 		return nil, existingErr
+	}
+	if !options.allowIntentTombstone && personID.Valid {
+		pub, pubErr := carddavrecord.GetPublication(ctx, tx, personID.Int64, s.dialect.SelectForUpdate())
+		if pubErr != nil && !errors.Is(pubErr, carddavrecord.ErrPublicationNotFound) {
+			return nil, pubErr
+		}
+		if pub != nil && pub.PendingOperation != "" &&
+			pub.AddressBookID == capture.AddressBookID && pub.Href == capture.Href {
+			// Keep the sync token and mapping revision unchanged until recovery
+			// settles this pending publication mutation.
+			return nil, carddavrecord.ErrPublicationPending
+		}
 	}
 	if revision != capture.ExpectedMappingRevision || baseLocalHash != capture.BaseLocalHash ||
 		baseRemoteHash != capture.BaseRemoteHash || baseRemoteETag != capture.BaseRemoteETag ||

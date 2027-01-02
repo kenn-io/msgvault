@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -97,6 +98,9 @@ func (a *storeAPIAdapter) runRequest(ctx context.Context, req commandRequest, co
 	// Some commands print their own result for a failure.
 	if executed == tree || !executed.SilenceErrors {
 		renderCLIError(executed.ErrOrStderr(), diagnostic, cliJSONRequested(executed, req.Args))
+	}
+	if diagnostic.ExitCode > 0 {
+		_ = out.write("exit_code", strconv.Itoa(diagnostic.ExitCode))
 	}
 	if failure := out.failure(); failure != nil {
 		return failure

@@ -224,12 +224,61 @@ type duplicateResolution struct {
 
 type conversationMediaPlan struct {
 	exportNames     map[string]int
-	sanitizedNames  map[string]map[string]bool // sanitized name -> distinct raw export_names that map to it
 	ordinals        map[slotKey]int
 	duplicateGroups map[string]duplicateResolution
 	dirFiles        map[string]map[string]dirEntryInfo
 	reservations    map[slotKey]slotResolution
 	missingByMsg    map[int64]map[string]bool
+}
+
+func loadArchivedStoredAttachmentOwners(
+	ctx context.Context,
+	st *store.Store,
+	sourceID, conversationID int64,
+	archivedStoredOwners map[string]map[string]bool,
+) error {
+	addStoredOwner := func(name, msgID string) {
+		if name == "" || !filepath.IsLocal(name) {
+			return
+		}
+		norm := path.Clean(filepath.ToSlash(name))
+		if archivedStoredOwners[norm] == nil {
+			archivedStoredOwners[norm] = map[string]bool{}
+		}
+		archivedStoredOwners[norm][msgID] = true
+	}
+	rows, err := st.DB().QueryContext(
+		ctx,
+		st.Rebind(`
+			SELECT m.source_message_id, COALESCE(CAST(a.attachment_metadata AS TEXT), '')
+			FROM attachments a
+			JOIN messages m ON m.id = a.message_id
+			WHERE m.source_id = ? AND m.conversation_id = ? AND a.storage_path != ''
+		`),
+		sourceID, conversationID,
+	)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var msgID, metaText string
+		if err := rows.Scan(&msgID, &metaText); err != nil {
+			return err
+		}
+		if metaText == "" {
+			continue
+		}
+		var meta attachmentMetadata
+		if json.Unmarshal([]byte(metaText), &meta) == nil {
+			diskName := meta.DiskName
+			if diskName == "" {
+				diskName = meta.Export
+			}
+			addStoredOwner(diskName, msgID)
+		}
+	}
+	return rows.Err()
 }
 
 // buildConversationMediaPlan tracks every export_name claimed in a conversation's
@@ -241,6 +290,7 @@ func buildConversationMediaPlan(
 	ctx context.Context,
 	st *store.Store,
 	reader *exportReader,
+	sourceID int64,
 	group string,
 	conversationID int64,
 	records []jsontext.Value,
@@ -249,7 +299,6 @@ func buildConversationMediaPlan(
 ) (*conversationMediaPlan, error) {
 	plan := &conversationMediaPlan{
 		exportNames:     map[string]int{},
-		sanitizedNames:  map[string]map[string]bool{},
 		ordinals:        map[slotKey]int{},
 		duplicateGroups: map[string]duplicateResolution{},
 		dirFiles:        map[string]map[string]dirEntryInfo{},
@@ -260,11 +309,6 @@ func buildConversationMediaPlan(
 		ord := plan.exportNames[exportName]
 		plan.exportNames[exportName] = ord + 1
 		plan.ordinals[slotKey{recordIdx: recIdx, fileIdx: fileIdx}] = ord
-		sanitized := sanitizeTakeoutExportName(exportName)
-		if plan.sanitizedNames[sanitized] == nil {
-			plan.sanitizedNames[sanitized] = map[string]bool{}
-		}
-		plan.sanitizedNames[sanitized][exportName] = true
 	}
 
 	type rawSlotClaim struct {
@@ -312,6 +356,16 @@ func buildConversationMediaPlan(
 		return plan, nil
 	}
 
+	// Track filenames already archived (stored on disk) for messages in this
+	// conversation so a later or partial export can never assign another
+	// message's archived filename to a new or missing slot.
+	archivedStoredOwners := map[string]map[string]bool{}
+	if conversationID != 0 {
+		if err := loadArchivedStoredAttachmentOwners(ctx, st, sourceID, conversationID, archivedStoredOwners); err != nil {
+			return nil, err
+		}
+	}
+
 	// Track which (recordIdx, currentFileIdx) entries belong to active slots
 	// vs passive slots (already-filled, conflicting duplicate, unreadable, or
 	// cross-conversation records). Passive slots still occupy their disk path so
@@ -319,6 +373,15 @@ func buildConversationMediaPlan(
 	activeCurrentSlots := map[slotKey]bool{}
 	diskActiveClaimants := map[string][]slotKey{}
 	diskPassiveCount := map[string]int{}
+	archivedForOtherMsg := func(diskName, msgID string) bool {
+		owners := archivedStoredOwners[path.Clean(filepath.ToSlash(diskName))]
+		for ownerID := range owners {
+			if ownerID != msgID {
+				return true
+			}
+		}
+		return false
+	}
 
 	seenValid := map[string]jsontext.Value{}
 	for recIdx, record := range records {
@@ -362,6 +425,9 @@ func buildConversationMediaPlan(
 					activeCurrentSlots[slotKey{recordIdx: recIdx, fileIdx: curIdx}] = true
 				}
 				res := plan.resolveSlotCandidate(ctx, reader, group, recIdx, curIdx, name)
+				if res.diskName != "" && res.err == nil && !res.ambiguous && !res.unsupported && !res.missing && archivedForOtherMsg(res.diskName, m.ID) {
+					res = slotResolution{ambiguous: true}
+				}
 				plan.reservations[sk] = res
 				if res.diskName != "" && res.err == nil && !res.ambiguous && !res.unsupported && !res.missing {
 					norm := path.Clean(filepath.ToSlash(res.diskName))
@@ -375,6 +441,9 @@ func buildConversationMediaPlan(
 			sk := slotKey{recordIdx: recIdx, fileIdx: fileIdx}
 			activeCurrentSlots[sk] = true
 			res := plan.resolveSlotCandidate(ctx, reader, group, recIdx, fileIdx, att.Export)
+			if res.diskName != "" && res.err == nil && !res.ambiguous && !res.unsupported && !res.missing && archivedForOtherMsg(res.diskName, m.ID) {
+				res = slotResolution{ambiguous: true}
+			}
 			plan.reservations[sk] = res
 			if res.diskName != "" && res.err == nil && !res.ambiguous && !res.unsupported && !res.missing {
 				norm := path.Clean(filepath.ToSlash(res.diskName))
@@ -482,11 +551,31 @@ func (p *conversationMediaPlan) resolveSlotCandidate(ctx context.Context, reader
 	return slotResolution{diskName: disk}
 }
 
+func (p *conversationMediaPlan) hasUnclaimedNumberedSibling(ctx context.Context, reader *exportReader, group, base string) (bool, error) {
+	entries, err := p.dirFilesFor(ctx, reader, group, base)
+	if err != nil {
+		return false, err
+	}
+	normBase := path.Clean(filepath.ToSlash(base))
+	for diskFile, info := range entries {
+		if info.regularCount == 0 || diskFile == normBase {
+			continue
+		}
+		if p.exportNames[diskFile] > 0 {
+			continue
+		}
+		if ord, ok := siblingOrdinal(base, diskFile); ok && ord > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // resolveSingleDiskName checks the directory listing for the exact Takeout
-// filename first, then falls back to replacing ? and ' with _ when Takeout
-// sanitized the on-disk name and no other distinct export_name maps to that
-// sanitized name. Checking directory entries avoids calling Stat on invalid
-// Windows filenames such as '?'.
+// filename. When '?' or '\” was sanitized to '_' on disk and the exact name is
+// absent, it reports the file as ambiguous instead of guessing which message
+// owns the sanitized disk file. Checking directory entries avoids calling Stat
+// on invalid Windows filenames such as '?'.
 func (p *conversationMediaPlan) resolveSingleDiskName(ctx context.Context, reader *exportReader, group, candidate string) (disk string, found, ambiguous, unsupported bool, err error) {
 	if !filepath.IsLocal(candidate) {
 		return "", false, false, true, nil
@@ -522,9 +611,8 @@ func (p *conversationMediaPlan) resolveSingleDiskName(ctx context.Context, reade
 	}
 	sanitized := sanitizeTakeoutExportName(candidate)
 	if sanitized != candidate && filepath.IsLocal(sanitized) {
-		// If another message explicitly claims the sanitized filename, do not
-		// fall back to it; treat candidate as missing so the explicit claimant
-		// keeps its file.
+		// If another message explicitly claims the sanitized filename, treat
+		// candidate as missing so the explicit claimant keeps its file.
 		if p.exportNames[sanitized] > 0 {
 			return "", false, false, false, nil
 		}
@@ -536,12 +624,14 @@ func (p *conversationMediaPlan) resolveSingleDiskName(ctx context.Context, reade
 			return "", false, false, true, nil
 		}
 		if exists {
-			// If multiple distinct raw export_names (such as img?1.jpg and
-			// img'1.jpg) sanitize to the same on-disk file, mark ambiguous.
-			if len(p.sanitizedNames[sanitized]) > 1 {
-				return "", false, true, false, nil
-			}
-			return sanitized, true, false, false, nil
+			return "", false, true, false, nil
+		}
+		hasSibling, err := p.hasUnclaimedNumberedSibling(ctx, reader, group, sanitized)
+		if err != nil {
+			return "", false, false, false, err
+		}
+		if hasSibling {
+			return "", false, true, false, nil
 		}
 	}
 	return "", false, false, false, nil
@@ -690,6 +780,7 @@ func repairSlot(archived, current []attachedFile, index int, exportNames map[str
 type attachmentMetadata struct {
 	Original  string `json:"original_name"`
 	Export    string `json:"export_name"`
+	DiskName  string `json:"disk_name,omitempty"`
 	Ambiguous bool   `json:"ambiguous,omitempty"`
 }
 
@@ -772,6 +863,8 @@ func mediaWrites(ctx context.Context, st *store.Store, reader *exportReader, gro
 							summary.AttachmentsOversized++
 							write.SkipReason = attachmentpolicy.SkipSizeCap
 							err = nil
+						} else if err == nil && res.diskName != att.Export {
+							meta.DiskName = res.diskName
 						}
 					}
 					err = errors.Join(err, file.Close())
