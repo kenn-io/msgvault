@@ -209,7 +209,8 @@ func (r *participantResolver) mergeInto(ctx context.Context, loser, winner int64
 	case err == nil:
 		r.forgetMerged(loser)
 		return winner, nil
-	case errors.Is(err, store.ErrIdentifierAddressConflict):
+	case errors.Is(err, store.ErrIdentifierAddressConflict),
+		errors.Is(err, store.ErrIdentityMatchDetachmentSuppressed):
 		return loser, nil
 	case errors.Is(err, store.ErrPersonBindingConflict):
 		logging.FromContext(ctx).Warn("skipping Beeper participant merge across durable persons",

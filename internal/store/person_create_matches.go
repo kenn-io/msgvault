@@ -2,12 +2,14 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 type PersonIfExists string
@@ -253,7 +255,134 @@ func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []in
 	if err != nil || held {
 		return 0, err
 	}
+	rejected, err := s.savedContactOwnerRejectedTx(ctx, q, owner, members)
+	if err != nil || rejected {
+		return 0, err
+	}
 	return owner, nil
+}
+
+func (s *Store) suppressPersonParticipantMatchTx(
+	ctx context.Context, tx *loggedTx, personID, participantID int64,
+) error {
+	leftKind, leftID, rightKind, rightID, err := canonicalMatchEndpoints(
+		IdentityMatchParticipant, participantID, IdentityMatchPerson, personID,
+	)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE identity_match_candidates
+		SET state = ?, application_pending = FALSE, decided_by = 'user',
+		    decided_at = `+s.dialect.Now()+`, updated_at = `+s.dialect.Now()+`
+		WHERE left_kind = ? AND left_id = ? AND right_kind = ? AND right_id = ?
+		  AND state <> ?`,
+		IdentityMatchStateRejected, leftKind, leftID, rightKind, rightID, IdentityMatchStateRejected,
+	); err != nil {
+		return fmt.Errorf("reject person-participant match candidates on unbind: %w", err)
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM identity_match_candidates
+		WHERE left_kind = ? AND left_id = ? AND right_kind = ? AND right_id = ?
+		  AND state = ?
+	)`, leftKind, leftID, rightKind, rightID, IdentityMatchStateRejected).Scan(&exists); err != nil {
+		return fmt.Errorf("check person-participant unbind suppression: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	basis := IdentityMatchEmail
+	var email, phone sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT email_address, phone_number FROM participants WHERE id = ?`,
+		participantID,
+	).Scan(&email, &phone); err == nil {
+		if strings.TrimSpace(email.String) == "" && strings.TrimSpace(phone.String) != "" {
+			basis = IdentityMatchPhone
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO identity_match_candidates (
+		left_kind, left_id, right_kind, right_id, basis, state,
+		source, source_ref, application_pending, decided_by, decided_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, 'person_unbind', FALSE, 'user', `+s.dialect.Now()+`)`,
+		leftKind, leftID, rightKind, rightID,
+		basis, IdentityMatchStateRejected, ProvenanceUser,
+	); err != nil {
+		return fmt.Errorf("record person-participant unbind suppression: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) savedContactOwnerRejectedTx(
+	ctx context.Context, tx *loggedTx, owner int64, members []int64,
+) (bool, error) {
+	if len(members) == 0 {
+		return false, nil
+	}
+	marks := placeholders(len(members))
+	args := make([]any, 0, 2*len(members)+6)
+	args = append(args, IdentityMatchStateRejected, IdentityMatchParticipant)
+	args = appendInt64Args(args, members)
+	args = append(args, IdentityMatchPerson, owner, IdentityMatchPerson, owner, IdentityMatchParticipant)
+	args = appendInt64Args(args, members)
+	var rejected bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM identity_match_candidates
+		WHERE state = ?
+		  AND ((left_kind = ? AND left_id IN (`+marks+`) AND right_kind = ? AND right_id = ?)
+		    OR (left_kind = ? AND left_id = ? AND right_kind = ? AND right_id IN (`+marks+`)))
+	)`, args...).Scan(&rejected)
+	if err != nil {
+		return false, fmt.Errorf("check rejected saved-contact owner %d: %w", owner, err)
+	}
+	return rejected, nil
+}
+
+// participantsDetachmentSuppressedTx reports whether combining participant a
+// and participant b would violate an active person-participant rejection
+// recorded by an explicit detach/unbind. Clusters belonging to two different
+// durable people (or unbound participants) without any person-participant
+// detachment rejection between them are NOT suppressed here so callers keep
+// ordinary cross-person updates and participant merges working.
+func (s *Store) participantsDetachmentSuppressedTx(
+	ctx context.Context, tx *loggedTx, a, b int64,
+) (bool, error) {
+	edges, err := s.loadComponentEdgesTxContext(ctx, tx, a, b)
+	if err != nil {
+		return false, err
+	}
+	compA := sortedComponentMembers(a, edges)
+	compB := sortedComponentMembers(b, edges)
+	if len(compA) == 0 || len(compB) == 0 {
+		return false, nil
+	}
+	personsA, err := personIDsForParticipantsTx(ctx, tx, compA)
+	if err != nil {
+		return false, err
+	}
+	personsB, err := personIDsForParticipantsTx(ctx, tx, compB)
+	if err != nil {
+		return false, err
+	}
+	for _, personID := range personsB {
+		if slices.Contains(personsA, personID) {
+			continue
+		}
+		rejected, err := s.savedContactOwnerRejectedTx(ctx, tx, personID, compA)
+		if err != nil || rejected {
+			return rejected, err
+		}
+	}
+	for _, personID := range personsA {
+		if slices.Contains(personsB, personID) {
+			continue
+		}
+		rejected, err := s.savedContactOwnerRejectedTx(ctx, tx, personID, compB)
+		if err != nil || rejected {
+			return rejected, err
+		}
+	}
+	return false, nil
 }
 
 // AttachSavedContacts retries unmatched senders after each successful import.

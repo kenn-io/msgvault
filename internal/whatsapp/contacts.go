@@ -169,7 +169,8 @@ func linkLegacyMobile(ctx context.Context, s *store.Store, phone string, wa int6
 		return false, err
 	}
 	_, _, err = s.AcceptIdentityMatchCandidateContext(ctx, match.ID, "system", nil)
-	if errors.Is(err, store.ErrPersonBindingConflict) || errors.Is(err, store.ErrIdentityMatchRejected) ||
+	if errors.Is(err, store.ErrPersonBindingConflict) || errors.Is(err, store.ErrIdentityMatchDetachmentSuppressed) ||
+		errors.Is(err, store.ErrIdentityMatchRejected) ||
 		errors.Is(err, store.ErrIdentityMatchNotAccepted) || errors.Is(err, store.ErrIdentityMatchNotAcceptable) {
 		return false, nil
 	}

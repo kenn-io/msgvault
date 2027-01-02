@@ -652,18 +652,24 @@ func resolveParticipant(ctx context.Context, st *store.Store, p peer, selfPhone 
 		}
 		return clearConflictHolder(existing, p.phone)
 	}
-	bindACI := func(target int64, aci string) error {
+	bindACI := func(target int64, aci string) (int64, error) {
 		if aci == "" {
-			return nil
+			return target, nil
 		}
 		existing, _, err := st.ParticipantByIdentifierContext(ctx, signalandroid.ACIIdentifierType, aci)
 		if err != nil {
-			return fmt.Errorf("look up Signal ACI: %w", err)
+			return 0, fmt.Errorf("look up Signal ACI: %w", err)
 		}
 		if err := mergeInto(existing, target); err != nil {
-			return err
+			if errors.Is(err, store.ErrIdentityMatchDetachmentSuppressed) {
+				return existing, nil
+			}
+			return 0, err
 		}
-		return st.SetParticipantIdentifierContext(ctx, target, signalandroid.ACIIdentifierType, aci)
+		if err := st.SetParticipantIdentifierContext(ctx, target, signalandroid.ACIIdentifierType, aci); err != nil {
+			return 0, err
+		}
+		return target, nil
 	}
 	bindPNI := func(target int64, pni, aci, phone string) error {
 		if pni == "" {
@@ -720,6 +726,9 @@ func resolveParticipant(ctx context.Context, st *store.Store, p peer, selfPhone 
 				return nil
 			}
 			if err := mergeInto(existing, target); err != nil {
+				if errors.Is(err, store.ErrIdentityMatchDetachmentSuppressed) {
+					return nil
+				}
 				return err
 			}
 		}
@@ -819,14 +828,16 @@ func resolveParticipant(ctx context.Context, st *store.Store, p peer, selfPhone 
 				return pniPID, merged, err
 			}
 		}
-		if p.name != "" {
+		phonePID := pid
+		pid, err = bindACI(phonePID, p.aci)
+		if err != nil {
+			return 0, merged, err
+		}
+		if p.name != "" && pid == phonePID {
 			pid, err = st.EnsureParticipantByPhone(ctx, p.phone, p.name, signalandroid.SourceType)
 			if err != nil {
-				return 0, false, err
+				return 0, merged, err
 			}
-		}
-		if err := bindACI(pid, p.aci); err != nil {
-			return 0, false, err
 		}
 		return pid, merged, bindPNI(pid, p.pni, p.aci, p.phone)
 	}

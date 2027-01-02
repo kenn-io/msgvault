@@ -150,6 +150,15 @@ func (c CreatePersonAgendaItemHeaders) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
+type UnbindPersonIdentityHeaders struct {
+	// IfMatch Strong ETag returned by the latest person profile read. Must be the exact single tag from that read; the RFC 7232 forms `*` and comma-separated tag lists are not supported.
+	IfMatch string `json:"If-Match" validate:"required"`
+}
+
+func (u UnbindPersonIdentityHeaders) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(u))
+}
+
 type MergePersonsHeaders struct {
 	// IfMatch Exactly two comma-separated strong person revision tags, one for each profile
 	IfMatch string `json:"If-Match" validate:"required"`

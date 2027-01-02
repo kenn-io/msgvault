@@ -301,6 +301,22 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		} else if err != nil {
 			return err
 		}
+		// Never undo an explicit participant detach/unbind by auto-merging or
+		// reassigning the detached chat participant's identifier into the
+		// profile it was separated from.
+		if previous != 0 && target != 0 && target != previous {
+			suppressed, suppErr := s.participantsDetachmentSuppressedTx(ctx, tx, previous, target)
+			if suppErr != nil {
+				return suppErr
+			}
+			if suppressed {
+				input.Email = ""
+				input.UnverifiedEmail = ""
+				input.Phone = ""
+				result = ConversationParticipantResolution{ParticipantID: previous}
+				return recordAdmittedObservations()
+			}
+		}
 		// Repeated sightings can still restore exact-room email support. Once the
 		// mapping is stable and no profile write is needed, skip historical capture.
 		if input.Phone == "" && previous != 0 && target == previous {

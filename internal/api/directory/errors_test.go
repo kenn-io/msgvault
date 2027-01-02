@@ -71,17 +71,20 @@ func TestPersonProfileHTTPDeleteReportsConflicts(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		err        error
+		status     int
 		code       string
 		wantSubstr string
 	}{
-		{name: "CardDAV publication", err: store.ErrPersonCardDAVPublished, code: "person_carddav_published"},
-		{name: "enrichment dispatch", err: ledger.ErrDispatchInProgress, code: "person_enrichment_dispatch_in_progress"},
+		{name: "CardDAV publication", err: store.ErrPersonCardDAVPublished, status: http.StatusConflict, code: "person_carddav_published"},
+		{name: "enrichment dispatch", err: ledger.ErrDispatchInProgress, status: http.StatusConflict, code: "person_enrichment_dispatch_in_progress"},
+		{name: "participant not bound", err: store.ErrPersonParticipantNotBound, status: http.StatusNotFound, code: "person_identity_not_found"},
 		{
 			name: "referenced with details",
 			err: &store.PersonReferencedError{
 				PersonID: 9, Total: 1,
 				References: []store.PersonReference{{Kind: "person", OwnerID: 4, OwnerName: "Bob", FieldSlug: "mentor"}},
 			},
+			status:     http.StatusConflict,
 			code:       "person_referenced",
 			wantSubstr: `person 4 (\"Bob\") field \"mentor\"`,
 		},
@@ -89,7 +92,7 @@ func TestPersonProfileHTTPDeleteReportsConflicts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
 			srv.writePersonError(response, test.err)
-			assert.Equal(t, http.StatusConflict, response.Code)
+			assert.Equal(t, test.status, response.Code)
 			assert.Contains(t, response.Body.String(), `"`+test.code+`"`)
 			if test.wantSubstr != "" {
 				assert.Contains(t, response.Body.String(), test.wantSubstr)

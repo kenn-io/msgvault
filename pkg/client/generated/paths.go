@@ -805,6 +805,14 @@ type ListPersonIdentitiesPath struct {
 	ID int64 `json:"id"`
 }
 
+type UnbindPersonIdentityPath struct {
+	// ID Durable person ID
+	ID int64 `json:"id"`
+
+	// ParticipantID Bound participant ID
+	ParticipantID int64 `json:"participant_id"`
+}
+
 type MergePersonsPath struct {
 	// ID Durable person ID
 	ID int64 `json:"id"`

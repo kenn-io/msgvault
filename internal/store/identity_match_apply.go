@@ -337,6 +337,14 @@ func (s *Store) applyAcceptedIdentityMatchCandidateContext(
 		if err != nil {
 			return nil, 0, false, err
 		}
+	case errors.Is(err, ErrIdentityMatchDetachmentSuppressed):
+		conflictNote := "automatic match would restore a detached person participant; not applied"
+		if _, decideErr := s.DecideIdentityMatchCandidateContext(
+			ctx, current.ID, IdentityMatchStateConflict, decidedBy, &conflictNote,
+		); decideErr != nil {
+			return nil, 0, false, errors.Join(err, decideErr)
+		}
+		return nil, 0, false, err
 	case errors.Is(err, ErrPersonBindingConflict):
 		conflictNote := "accepted match spans two durable person profiles; not applied"
 		if _, decideErr := s.DecideIdentityMatchCandidateContext(
@@ -386,6 +394,7 @@ func (s *Store) ApplyAcceptedIdentityMatchesContext(ctx context.Context, limit i
 			case errors.Is(err, ErrIdentityMatchNotAccepted):
 				continue
 			case errors.Is(err, ErrPersonBindingConflict),
+				errors.Is(err, ErrIdentityMatchDetachmentSuppressed),
 				errors.Is(err, ErrIdentityMatchReviewStale):
 				slog.Warn("accepted identity match could not be applied",
 					"candidate_id", candidate.ID, "error", err)

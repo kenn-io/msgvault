@@ -488,7 +488,8 @@ func (m *identityMatcher) matchStableProviderID(
 			if linked {
 				outcome.AutoResolved = append(outcome.AutoResolved, accepted.ID)
 			}
-		case errors.Is(err, store.ErrPersonBindingConflict):
+		case errors.Is(err, store.ErrPersonBindingConflict),
+			errors.Is(err, store.ErrIdentityMatchDetachmentSuppressed):
 			logging.FromContext(ctx).Warn("skipping automatic identity match across durable persons",
 				"candidate_id", candidate.ID,
 				"left_participant_id", candidate.LeftID,

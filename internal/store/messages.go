@@ -6717,6 +6717,13 @@ func (s *Store) mergeParticipantsTx(ctx context.Context, tx *loggedTx, oldID, ne
 	if err != nil {
 		return err
 	}
+	suppressed, err := s.participantsDetachmentSuppressedTx(ctx, tx, oldID, newID)
+	if err != nil {
+		return err
+	}
+	if suppressed {
+		return ErrIdentityMatchDetachmentSuppressed
+	}
 	personRevisionBumped := false
 	if personID != 0 {
 		changed, err := s.mergePersonBindingsTx(

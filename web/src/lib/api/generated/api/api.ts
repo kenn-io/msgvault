@@ -525,6 +525,7 @@ import type {
   TriggerSyncParams,
   TriggerSyncPathParameters,
   TriggerSyncResponse,
+  UnbindPersonIdentityPathParameters,
   UnlinkMessageTaskPathParameters,
   UnlinkPersonAgendaItemPathParameters,
   UnpublishCardDAVPersonParams,
@@ -3943,6 +3944,22 @@ export const listPersonIdentities = (
     {
       url: `/api/v1/people/${encodeURIComponent(String(id))}/identities`,
       method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * Detaches one participant from the person profile, cuts its identity links to the remaining participants without splitting the remaining cluster, and rejects accepted match candidates across the cut so future sweeps do not re-link it automatically.
+ * @summary Unbind an archived participant from a durable person
+ */
+export const unbindPersonIdentity = (
+  { id, participantId }: UnbindPersonIdentityPathParameters,
+  options?: SecondParameter<typeof orvalFetch<Person>>,
+) => {
+  return orvalFetch<Person>(
+    {
+      url: `/api/v1/people/${encodeURIComponent(String(id))}/identities/${encodeURIComponent(String(participantId))}`,
+      method: "DELETE",
     },
     options,
   );

@@ -269,16 +269,25 @@ func (r *run) mergeParticipant(ctx context.Context, existing, target int64) erro
 	return nil
 }
 
-// bindACI merges earlier ACI-only history into the phone participant.
-func (r *run) bindACI(ctx context.Context, phoneParticipant int64, aci string) error {
+// bindACI merges earlier ACI-only history into the phone participant and
+// returns the participant that keeps the Signal ACI. When a prior person unbind
+// suppresses merging existing into phoneParticipant, existing stays separate
+// and keeps its ACI.
+func (r *run) bindACI(ctx context.Context, phoneParticipant int64, aci string) (int64, error) {
 	existing, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, ACIIdentifierType, aci)
 	if err != nil {
-		return fmt.Errorf("look up Signal identity: %w", err)
+		return 0, fmt.Errorf("look up Signal identity: %w", err)
 	}
 	if err := r.mergeParticipant(ctx, existing, phoneParticipant); err != nil {
-		return err
+		if errors.Is(err, store.ErrIdentityMatchDetachmentSuppressed) {
+			return existing, nil
+		}
+		return 0, err
 	}
-	return r.imp.store.SetParticipantIdentifierContext(ctx, phoneParticipant, ACIIdentifierType, aci)
+	if err := r.imp.store.SetParticipantIdentifierContext(ctx, phoneParticipant, ACIIdentifierType, aci); err != nil {
+		return 0, err
+	}
+	return phoneParticipant, nil
 }
 
 // bindPNI merges earlier PNI-only history into target and records pni on it,
@@ -332,6 +341,9 @@ func (r *run) bindPNI(ctx context.Context, target int64, pni, aci, phone string)
 			return nil
 		}
 		if err := r.mergeParticipant(ctx, existing, target); err != nil {
+			if errors.Is(err, store.ErrIdentityMatchDetachmentSuppressed) {
+				return nil
+			}
 			return err
 		}
 	}
@@ -426,14 +438,16 @@ func (r *run) phoneParticipant(ctx context.Context, recipient sigRecipient) (int
 			}
 		}
 	}
-	if recipient.Name != "" {
-		pid, err = r.imp.store.EnsureParticipantByPhone(ctx, recipient.E164, recipient.Name, SourceType)
+	phonePID := pid
+	if recipient.ACI != "" {
+		pid, err = r.bindACI(ctx, phonePID, recipient.ACI)
 		if err != nil {
 			return 0, err
 		}
 	}
-	if recipient.ACI != "" {
-		if err := r.bindACI(ctx, pid, recipient.ACI); err != nil {
+	if recipient.Name != "" && pid == phonePID {
+		pid, err = r.imp.store.EnsureParticipantByPhone(ctx, recipient.E164, recipient.Name, SourceType)
+		if err != nil {
 			return 0, err
 		}
 	}

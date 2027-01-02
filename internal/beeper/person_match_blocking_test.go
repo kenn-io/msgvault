@@ -60,3 +60,47 @@ func TestPersonMatchBlockingPreservesBeeperConflictAndAdvances(t *testing.T) {
 	require.NoError(err)
 	assert.Zero(created)
 }
+
+func TestBeeperMatcherCountsDetachedParticipantAsConflict(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	recorder, matcher := newObservationRecorder(st), newIdentityMatcher(st)
+
+	firstAccount := captureContext{
+		SourceID: newBeeperTestSource(t, st, "telegram"), AccountID: "telegram", Network: "Telegram",
+	}
+	secondAccount := captureContext{
+		SourceID: newBeeperTestSource(t, st, "telegram"), AccountID: "telegram", Network: "Telegram",
+	}
+	member, err := st.EnsureParticipantByIdentifier(
+		participantIdentifierType, "@telegram_member:beeper.local", "Member Example")
+	require.NoError(err)
+	detached, err := st.EnsureParticipantByIdentifier(
+		participantIdentifierType, "@telegram_detached:beeper.local", "Detached Example")
+	require.NoError(err)
+	_, err = st.LinkParticipants(member, detached)
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, member)
+	require.NoError(err)
+	_, err = st.UnbindPersonParticipantContext(ctx, person.ID, detached, person.Revision)
+	require.NoError(err)
+
+	captureAndMatch(t, recorder, matcher, member, &wire.User{
+		ID: "@telegram_member:beeper.local", Username: "@member",
+		Raw: []byte(`{"id":"@telegram_member:beeper.local","providerID":"tg-detach-1"}`),
+	}, firstAccount)
+	outcome := captureAndMatch(t, recorder, matcher, detached, &wire.User{
+		ID: "@telegram_detached:beeper.local", Username: "@member",
+		Raw: []byte(`{"id":"@telegram_detached:beeper.local","providerID":"tg-detach-1"}`),
+	}, secondAccount)
+
+	assert.Empty(outcome.AutoResolved, "refused detachment match must not be counted as AutoResolved")
+	require.Len(outcome.Conflicts, 1, "refused detachment match must be recorded as a conflict")
+	assert.False(linked(t, st, member, detached))
+	got, err := st.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	assert.Equal([]int64{member}, got.ParticipantIDs)
+}

@@ -14711,6 +14711,9 @@ type PersonIdentity struct {
 	// Kind Identity kind, such as email, phone, or a chat service
 	Kind string `json:"kind" validate:"required"`
 
+	// ParticipantID Bound participant ID holding this identity
+	ParticipantID int64 `json:"participant_id"`
+
 	// Supported Whether the value can be a draft recipient
 	Supported bool `json:"supported"`
 

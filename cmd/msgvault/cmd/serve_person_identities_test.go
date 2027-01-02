@@ -98,13 +98,29 @@ func TestPersonIdentitiesListsArchivedIdentities(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	fixture, personID := newPersonIdentityFixture(t)
+	person, err := fixture.store.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	identitiesByKindValue := make(map[[2]string]int64, len(person.ParticipantIDs))
+	rawIdentity, err := fixture.store.GetParticipantIdentityContext(t.Context(), person.ParticipantIDs)
+	require.NoError(err)
+	for _, member := range rawIdentity.Members {
+		if member.Email != "" {
+			identitiesByKindValue[[2]string{"email", member.Email}] = member.ParticipantID
+		}
+		if member.Phone != "" {
+			identitiesByKindValue[[2]string{"phone", member.Phone}] = member.ParticipantID
+		}
+	}
+	for _, identifier := range rawIdentity.Identifiers {
+		identitiesByKindValue[[2]string{identifier.Type, identifier.Value}] = identifier.ParticipantID
+	}
 
 	assert.ElementsMatch([]directory.PersonIdentity{
-		{Kind: "email", Value: "carol@example.com", Supported: true},
-		{Kind: "email", Value: "carol.alt@example.com", Supported: true},
-		{Kind: "phone", Value: "+15555550100"},
-		{Kind: "imessage", Value: "carol-chat@example.org"},
-		{Kind: "matrix", Value: personIdentitySanitizedValue},
+		{ParticipantID: identitiesByKindValue[[2]string{"email", "carol@example.com"}], Kind: "email", Value: "carol@example.com", Supported: true},
+		{ParticipantID: identitiesByKindValue[[2]string{"email", "carol.alt@example.com"}], Kind: "email", Value: "carol.alt@example.com", Supported: true},
+		{ParticipantID: identitiesByKindValue[[2]string{"phone", "+15555550100"}], Kind: "phone", Value: "+15555550100"},
+		{ParticipantID: identitiesByKindValue[[2]string{"imessage", "carol-chat@example.org"}], Kind: "imessage", Value: "carol-chat@example.org"},
+		{ParticipantID: identitiesByKindValue[[2]string{"matrix", personIdentitySanitizedValue}], Kind: "matrix", Value: personIdentitySanitizedValue},
 	}, listPersonIdentitiesJSON(t, fixture, personID))
 
 	output, err := runPersonIdentitiesCommand(t, fixture, strconv.FormatInt(personID, 10))
@@ -114,13 +130,13 @@ func TestPersonIdentitiesListsArchivedIdentities(t *testing.T) {
 		rows = append(rows, strings.Fields(line))
 	}
 	require.NotEmpty(rows)
-	assert.Equal([]string{"KIND", "VALUE", "DRAFTS"}, rows[0])
+	assert.Equal([]string{"PARTICIPANT", "KIND", "VALUE", "DRAFTS"}, rows[0])
 	assert.ElementsMatch([][]string{
-		{"email", "carol@example.com", "supported"},
-		{"email", "carol.alt@example.com", "supported"},
-		{"phone", "+15555550100", "unsupported"},
-		{"imessage", "carol-chat@example.org", "unsupported"},
-		{"matrix", "@carol:example.org", "unsupported"},
+		{strconv.FormatInt(identitiesByKindValue[[2]string{"email", "carol@example.com"}], 10), "email", "carol@example.com", "supported"},
+		{strconv.FormatInt(identitiesByKindValue[[2]string{"email", "carol.alt@example.com"}], 10), "email", "carol.alt@example.com", "supported"},
+		{strconv.FormatInt(identitiesByKindValue[[2]string{"phone", "+15555550100"}], 10), "phone", "+15555550100", "unsupported"},
+		{strconv.FormatInt(identitiesByKindValue[[2]string{"imessage", "carol-chat@example.org"}], 10), "imessage", "carol-chat@example.org", "unsupported"},
+		{strconv.FormatInt(identitiesByKindValue[[2]string{"matrix", personIdentitySanitizedValue}], 10), "matrix", "@carol:example.org", "unsupported"},
 	}, rows[1:])
 	assert.NotContains(output, "\x1b")
 }
@@ -154,8 +170,8 @@ func TestPersonIdentitiesKeepsCaseDistinctIdentifiers(t *testing.T) {
 	identities, err := fixture.grantedAdapter().ListPersonIdentitiesContext(t.Context(), personID)
 	require.NoError(err)
 	assert.Subset(t, identities, []directory.PersonIdentity{
-		{Kind: "matrix", Value: "@Carol:example.org"},
-		{Kind: "matrix", Value: "@carol:example.org"},
+		{ParticipantID: upperID, Kind: "matrix", Value: "@Carol:example.org"},
+		{ParticipantID: lowerID, Kind: "matrix", Value: "@carol:example.org"},
 	})
 }
 
@@ -202,7 +218,7 @@ func TestPersonIdentitiesListImportedQuotedMailbox(t *testing.T) {
 			require.NoError(err)
 
 			identities := listPersonIdentitiesJSON(t, fixture, person.ID)
-			require.Equal([]directory.PersonIdentity{{Kind: "email", Value: mailbox, Supported: true}}, identities)
+			require.Equal([]directory.PersonIdentity{{ParticipantID: participantID, Kind: "email", Value: mailbox, Supported: true}}, identities)
 
 			var events []api.CLIRunEvent
 			err = fixture.grantedAdapter().RunDraft(t.Context(), testDraftRequest(t, []string{
@@ -229,4 +245,24 @@ func countParticipants(t *testing.T, st *store.Store) int {
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM participants").Scan(&count))
 	return count
+}
+
+func TestPersonIdentitiesRemoveUnbindsSingleParticipant(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	fixture, personID := newPersonIdentityFixture(t)
+	before, err := fixture.store.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	require.Len(before.ParticipantIDs, 5)
+	removedID := before.ParticipantIDs[2]
+
+	output, err := runPersonIdentitiesCommand(t, fixture, "remove",
+		strconv.FormatInt(personID, 10), strconv.FormatInt(removedID, 10), "--json")
+	require.NoError(err)
+	var updated store.Person
+	require.NoError(json.Unmarshal([]byte(output), &updated))
+	assert.Equal(personID, updated.ID)
+	assert.Equal(before.Revision+1, updated.Revision)
+	assert.NotContains(updated.ParticipantIDs, removedID)
+	assert.Len(updated.ParticipantIDs, 4)
 }

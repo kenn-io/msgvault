@@ -5,6 +5,8 @@
 export interface PersonIdentity {
   /** Identity kind, such as email, phone, or a chat service */
   kind: string;
+  /** Bound participant ID holding this identity */
+  participant_id: number;
   /** Whether the value can be a draft recipient */
   supported: boolean;
   /** Archived value; a supported email is ready to pass as a draft recipient */
