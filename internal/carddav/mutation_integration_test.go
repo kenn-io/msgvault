@@ -1769,9 +1769,24 @@ func TestCardDAVSplitGeneratedNameSurvivesRefreshBeforeRename(t *testing.T) {
 	fixture.mu.Lock()
 	fixture.body = []byte(strings.Replace(string(fixture.body), "END:VCARD", "REV:20260102T000000Z\r\nEND:VCARD", 1))
 	fixture.etag = `"rev-bump"`
+	// Stop rewriting N on subsequent PUTs so we verify msgvault itself preserves
+	// the server-split N across an unrelated edit until FN actually changes.
+	fixture.rewritePut = nil
 	fixture.mu.Unlock()
 	_, err = service.Sync(ctx, SyncOptions{Full: true})
 	require.NoError(err)
+
+	// An unrelated email edit must keep the server-split N intact.
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind:   store.ContactAddressEmail,
+		OriginalValue: "alice@example.test",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.ReconcilePublications(ctx))
+	bodyAfterEmail := string(fixture.body)
+	assert.Contains(bodyAfterEmail, "EMAIL:alice@example.test")
+	assert.Contains(bodyAfterEmail, "N:Example;Alice;;;", "unrelated email edit must keep server-split N")
 
 	// Renaming locally must replace the server-split N instead of publishing stale components.
 	person, err = st.GetPersonContext(ctx, person.ID)
@@ -1784,6 +1799,49 @@ func TestCardDAVSplitGeneratedNameSurvivesRefreshBeforeRename(t *testing.T) {
 	assert.Contains(body, "FN:Carol Vance")
 	assert.Contains(body, "N:;Carol Vance;;;")
 	assert.NotContains(body, "N:Example;Alice;;;")
+}
+
+func TestCardDAVRenamingUnnamedV3ContactFillsStructuredName(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{
+		reportCurrent: true,
+		exactGet:      true,
+	}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, book := newPullService(t, server, false)
+	_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE carddav_address_books SET supported_vcard_versions = '["3.0"]' WHERE id = ?`), book.ID)
+	require.NoError(err)
+
+	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Temporary"})
+	require.NoError(err)
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind:   store.ContactAddressEmail,
+		OriginalValue: "unnamed@example.test",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	person, err = st.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	_, err = st.UpdatePersonDisplayNameContext(ctx, person.ID, person.Revision, nil)
+	require.NoError(err)
+	require.NoError(service.PublishPerson(ctx, person.ID))
+	require.Contains(string(fixture.body), "N:;;;;")
+
+	person, err = st.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	_, err = st.UpdatePersonDisplayNameContext(ctx, person.ID, person.Revision, new("Carol Vance"))
+	require.NoError(err)
+	require.NoError(service.ReconcilePublications(ctx))
+
+	body := string(fixture.body)
+	assert.Contains(body, "FN:Carol Vance")
+	assert.Contains(body, "N:;Carol Vance;;;")
+	assert.NotContains(body, "N:;;;;")
 }
 
 func TestCardDAVReformattedParticipantPhoneDeduplicatedBySavedPhone(t *testing.T) {
@@ -1820,4 +1878,49 @@ func TestCardDAVReformattedParticipantPhoneDeduplicatedBySavedPhone(t *testing.T
 	body := string(fixture.body)
 	assert.Contains(body, "TEL;TYPE=work:+1 202 555 0100")
 	assert.Equal(1, strings.Count(body, "TEL"), "saved phone must replace server-reformatted participant phone instead of duplicating it")
+}
+
+func TestCardDAVSavedPhoneWithDialingWaitDoesNotRemoveReformattedParticipantPhone(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	fixture := &mutationFixture{
+		reportCurrent: true,
+		exactGet:      true,
+		rewritePut:    strings.NewReplacer("TEL:+12025550100123", "TEL:+1 (202) 555-0100-123"),
+	}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	pid, err := st.EnsureParticipantByPhone(ctx, "+12025550100123", "Pat Dial", "phone")
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+	require.NoError(err)
+
+	require.NoError(service.PublishPerson(ctx, person.ID))
+	require.Contains(string(fixture.body), "TEL:+1 (202) 555-0100-123")
+
+	// Saving a phone with the same digits separated by a dialing wait (',' or ';')
+	// must NOT remove the reformatted participant phone without that wait.
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind:   store.ContactAddressPhone,
+		OriginalValue: "+12025550100,123",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
+	})
+	require.NoError(err)
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind:   store.ContactAddressPhone,
+		OriginalValue: "+12025550100;123",
+		URI:           new("tel:+12025550100;123"),
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"home"}},
+	})
+	require.NoError(err)
+	require.NoError(service.ReconcilePublications(ctx))
+
+	body := string(fixture.body)
+	assert.Contains(body, "TEL:+1 (202) 555-0100-123", "reformatted participant phone without dialing wait must remain")
+	assert.Equal(3, strings.Count(body, "TEL"), "distinct dialing sequences must not deduplicate each other")
 }

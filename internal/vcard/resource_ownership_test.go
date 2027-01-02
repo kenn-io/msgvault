@@ -269,4 +269,39 @@ func TestStructuredNameMatchesFullNameAndEmailValueType(t *testing.T) {
 	unnamedBody := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Unnamed Contact\r\nN:Contact;Unnamed;;;\r\nEND:VCARD\r\n")
 	assert.True(t, unnamedPrep.MatchesCardDAVWriteConfirmation(unnamedBody, outgoingHash),
 		"generated FN must match server-synthesized N on write confirmation")
+
+	// Unnamed vCard 3.0 contact with GeneratedFullName + empty GeneratedName (N:;;;;)
+	// must keep GeneratedName ownership across confirmation so renaming fills in N.
+	unnamedV3, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p\r\nEMAIL:alice@example.test\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	unnamedV3.RenderMetadata.RenderRequired = true
+	unnamedV3, err = unnamedV3.PrepareWireRender(Version30)
+	require.NoError(t, err)
+	require.Contains(t, string(unnamedV3.StoredBody), "\r\nN:;;;;\r\n")
+	unnamedV3Canon, err := ParseResourceEnvelope(unnamedV3.StoredBody)
+	require.NoError(t, err)
+	unnamedV3Rebound, err := RebindResourceOwnership(unnamedV3, unnamedV3Canon, true)
+	require.NoError(t, err)
+	v3EmptyGenerated := false
+	for _, occ := range unnamedV3Rebound.PropertyTree {
+		if occ.Property.Name == "N" {
+			v3EmptyGenerated = occ.GeneratedName
+		}
+	}
+	assert.True(t, v3EmptyGenerated, "unnamed vCard 3.0 N:;;;; must retain GeneratedName ownership")
+
+	// Server-split GeneratedName survives an unrelated EMAIL edit and drops on FN rename.
+	emailProp, err := NewProperty("", "EMAIL", "alice@example.test")
+	require.NoError(t, err)
+	withEmail, err := rebound.MergeProperties([]PropertyEdit{{Property: emailProp}})
+	require.NoError(t, err)
+	renderedEmailEdit, err := withEmail.RenderView(Version30)
+	require.NoError(t, err)
+	assert.Contains(t, string(renderedEmailEdit), "N:Example;Alice;;;")
+
+	v4WithEmail, err := v4Rebound.MergeProperties([]PropertyEdit{{Property: emailProp}})
+	require.NoError(t, err)
+	renderedV4EmailEdit, err := v4WithEmail.RenderView(Version40)
+	require.NoError(t, err)
+	assert.Contains(t, string(renderedV4EmailEdit), "N:Example;Alice;;;")
 }
