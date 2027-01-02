@@ -319,3 +319,105 @@ func coldSearchIDs(rows []query.MessageSummary) []int64 {
 	}
 	return ids
 }
+
+func TestConversationPolicyQueryIncludeColdMatchesAndDisplaysColdSenders(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	ctx := t.Context()
+	source, err := s.GetOrCreateSource("slack", "synthetic:query-cold-senders")
+	requirements.NoError(err)
+	coldRoom, err := s.EnsureConversation(ctx, source.ID, "C1", "Cold Channel")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationPolicyOverride(ctx, source.ID, "C1", conversationpolicy.Full))
+
+	bob, err := s.ResolveConversationParticipantContext(ctx, coldRoom, store.ConversationParticipantIdentity{
+		IdentifierType: "slack", IdentifierValue: "U_BOB",
+		Email: "bob@x.example", DisplayName: "Bob",
+	})
+	requirements.NoError(err)
+	alice, err := s.ResolveConversationParticipantContext(ctx, coldRoom, store.ConversationParticipantIdentity{
+		IdentifierType: "slack", IdentifierValue: "U_ALICE",
+		Email: "alice@x.example", DisplayName: "Alice",
+	})
+	requirements.NoError(err)
+
+	when := time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)
+	bobMsgID, err := s.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: coldRoom, SourceMessageID: "m-bob",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: bob.ParticipantID, Valid: true},
+		Subject: sql.NullString{String: "zebra reply", Valid: true},
+		SentAt:  sql.NullTime{Time: when, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(ctx, bobMsgID, "from", []int64{bob.ParticipantID}, []string{"Bob"}))
+	requirements.NoError(s.ReplaceMessageRecipientsContext(ctx, bobMsgID, "to", []int64{alice.ParticipantID}, []string{"Alice"}))
+	requirements.NoError(s.UpsertMessageBody(bobMsgID, sql.NullString{String: "zebra reply", Valid: true}, sql.NullString{}))
+	requirements.NoError(s.UpsertFTS(bobMsgID, "zebra reply", "zebra reply", "bob@x.example", "alice@x.example", ""))
+
+	aliceMsgID, err := s.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: coldRoom, SourceMessageID: "m-alice",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: alice.ParticipantID, Valid: true},
+		Subject: sql.NullString{String: "zebra budget", Valid: true},
+		SentAt:  sql.NullTime{Time: when.Add(-time.Hour), Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(ctx, aliceMsgID, "from", []int64{alice.ParticipantID}, []string{"Alice"}))
+	requirements.NoError(s.ReplaceMessageRecipientsContext(ctx, aliceMsgID, "to", []int64{bob.ParticipantID}, []string{"Bob"}))
+	requirements.NoError(s.UpsertMessageBody(aliceMsgID, sql.NullString{String: "zebra budget", Valid: true}, sql.NullString{}))
+	requirements.NoError(s.UpsertFTS(aliceMsgID, "zebra budget", "zebra budget", "alice@x.example", "bob@x.example", ""))
+
+	requirements.NoError(s.SetConversationPolicyOverride(ctx, source.ID, "C1", conversationpolicy.Cold))
+
+	e := query.NewEngine(s.DB(), s.IsPostgreSQL())
+
+	for _, tc := range []struct {
+		query string
+		want  []int64
+	}{
+		{"zebra include:cold", []int64{bobMsgID, aliceMsgID}},
+		{"zebra from:bob@x.example include:cold", []int64{bobMsgID}},
+		{"zebra -from:bob@x.example include:cold", []int64{aliceMsgID}},
+		{"zebra to:alice@x.example include:cold", []int64{bobMsgID}},
+		{"zebra -to:alice@x.example include:cold", []int64{aliceMsgID}},
+		{"zebra from:bob@x.example | zebra from:alice@x.example include:cold", []int64{bobMsgID, aliceMsgID}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			req := require.New(t)
+			asrt := assert.New(t)
+			q := search.ParseOR(tc.query)
+
+			rows, err := e.Search(ctx, q, 10, 0)
+			req.NoError(err)
+			asrt.ElementsMatch(tc.want, coldSearchIDs(rows))
+			for _, row := range rows {
+				asrt.NotEmpty(row.FromEmail, "Search with include:cold must display sender email")
+				asrt.NotEmpty(row.FromName, "Search with include:cold must display sender name")
+			}
+
+			fastRows, err := e.SearchFast(ctx, q, query.MessageFilter{}, 10, 0)
+			req.NoError(err)
+			asrt.ElementsMatch(tc.want, coldSearchIDs(fastRows))
+			for _, row := range fastRows {
+				asrt.NotEmpty(row.FromEmail, "SearchFast with include:cold must display sender email")
+				asrt.NotEmpty(row.FromName, "SearchFast with include:cold must display sender name")
+			}
+		})
+	}
+
+	// Conversation grouping with include:cold displays cold participant labels and sender.
+	grouped, ok := e.(query.ConversationSearcher)
+	requirements.True(ok)
+	res, err := grouped.SearchFastConversations(ctx, search.Parse("zebra from:bob@x.example include:cold"), query.MessageFilter{}, 10, 0)
+	requirements.NoError(err)
+	requirements.Len(res.Conversations, 1)
+	assertions.Equal(bobMsgID, res.Conversations[0].ID)
+	assertions.Equal("bob@x.example", res.Conversations[0].FromEmail)
+	assertions.Contains(res.Conversations[0].Participants, "bob@x.example")
+
+	// Metadata free-text search with include:cold also matches cold sender identity.
+	bobMeta, err := e.SearchFast(ctx, search.Parse("bob@x.example include:cold"), query.MessageFilter{}, 10, 0)
+	requirements.NoError(err)
+	assertions.ElementsMatch([]int64{bobMsgID, aliceMsgID}, coldSearchIDs(bobMeta))
+}
