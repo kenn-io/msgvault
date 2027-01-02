@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mailrecords"
@@ -47,7 +48,11 @@ func defaultsToEmail(q *search.Query, filter *MessageFilter, accountScopes []sea
 }
 
 func parseAnalyticsSearch(raw string, defaultEmail bool) *search.Query {
-	q := search.ParseOR(raw)
+	return parseAnalyticsSearchInLocation(raw, defaultEmail, time.UTC)
+}
+
+func parseAnalyticsSearchInLocation(raw string, defaultEmail bool, loc *time.Location) *search.Query {
+	q := search.ParseORInLocation(raw, loc)
 	if defaultEmail && q.HasOR() {
 		for _, branch := range q.Alternatives {
 			if defaultsToEmail(branch, nil, nil) {

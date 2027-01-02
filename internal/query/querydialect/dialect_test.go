@@ -34,6 +34,11 @@ func TestSQLiteBuildFTSTerm(t *testing.T) {
 			wantArg: `"a""b"*`,
 		},
 		{
+			name:    "multi-word phrase matches exact whole tokens",
+			terms:   []string{"annual plan"},
+			wantArg: `"annual plan"`,
+		},
+		{
 			name:    "stray star stripped",
 			terms:   []string{"a*b"},
 			wantArg: `"ab"*`,
@@ -64,7 +69,7 @@ func TestSQLiteBuildFTSExclude(t *testing.T) {
 
 	exclExpr, exclArgs := d.BuildFTSExclude([]string{"sam", "weekly digest", "---"})
 	assert.Equal(t, "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)", exclExpr)
-	assert.Equal(t, []any{`"sam"* OR "weekly digest"*`}, exclArgs)
+	assert.Equal(t, []any{`"sam"* OR "weekly digest"`}, exclArgs)
 
 	emptyExpr, emptyArgs := d.BuildFTSExclude([]string{"---", "!!!"})
 	assert.Empty(t, emptyExpr)

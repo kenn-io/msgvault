@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -504,7 +505,6 @@ func TestParseListIDOperators(t *testing.T) {
 		{name: "list id alias", query: "list-id:alerts.example.test", want: []string{"alerts.example.test"}},
 		{name: "quoted value", query: `list:"alerts.example.test"`, want: []string{"alerts.example.test"}},
 		{name: "repeated values retain order", query: "list:first list-id:second list:third", want: []string{"first", "second", "third"}},
-		{name: "empty value is ignored", query: `list: list-id:""`, want: nil},
 	}
 
 	for _, tc := range cases {
@@ -588,6 +588,14 @@ func TestParse_InvalidOperatorValues(t *testing.T) {
 		{"empty to with text", `receipt to:""`, "non-empty address", "to:"},
 		{"whitespace cc", `cc:"   "`, "non-empty address", "cc:"},
 		{"empty bcc", "bcc:", "non-empty address", "bcc:"},
+		{"empty subject with space", "subject: plan", "non-empty subject", "subject:"},
+		{"empty quoted subject", `subject:""`, "non-empty subject", "subject:"},
+		{"empty label with space", "label: work", "non-empty label", "label:"},
+		{"empty l alias", "l:", "non-empty label", "l:"},
+		{"empty filename", `filename:"   "`, "non-empty filename", "filename:"},
+		{"empty list", "list:", "non-empty list", "list:"},
+		{"empty list-id", `list-id:""`, "non-empty list", "list-id:"},
+		{"empty message_type", "message_type:", "non-empty message type", "message_type:"},
 		{"has bad value", "has:banana", "banana", "has:"},
 	}
 	for _, tc := range cases {
@@ -613,8 +621,6 @@ func TestParse_ValidOperatorValues_NoError(t *testing.T) {
 		"older_than:7d newer_than:1w",
 		"has:attachment",
 		"has:attachments",
-		"subject:", // empty value: intentional no-op, not an error
-		"label:",   // empty value: intentional no-op, not an error
 		`"is:unread"`,
 		`-"in:spam"`,
 		`is:" "`,
@@ -893,13 +899,6 @@ func TestParseNegation(t *testing.T) {
 				Exclude: Exclusions{TextTerms: []string{"foo:bar", "10:30"}},
 			},
 		},
-		{
-			name:  "empty negated label and subject are no-ops",
-			query: `hello -label: -subject:""`,
-			want: Query{
-				TextTerms: []string{"hello"},
-			},
-		},
 	}
 
 	for _, tt := range tests {
@@ -920,6 +919,11 @@ func TestParseNegationErrors(t *testing.T) {
 		{"negated include cold", "-include:cold", "cannot be negated"},
 		{"negated empty from", "-from:", "non-empty address"},
 		{"negated empty to", `-to:""`, "non-empty address"},
+		{"negated empty subject", `-subject:""`, "non-empty subject"},
+		{"negated empty label", "-label:", "non-empty label"},
+		{"negated empty filename", "-filename:", "non-empty filename"},
+		{"negated empty list", "-list:", "non-empty list"},
+		{"negated empty message_type", "-message_type:", "non-empty message type"},
 		{"negated bad date", "-before:2025-13-45", "before:"},
 		{"negated bad size", "-larger:5X", "larger:"},
 		{"negated bad has", "-has:banana", "has:"},
@@ -927,7 +931,7 @@ func TestParseNegationErrors(t *testing.T) {
 		{"negated sentinel conversation id", "-conversation_id:__none__", "conversation_id:"},
 		{"negated bad account", "-account:not-an-email", "account:"},
 		{"negated parenthesized list", "-list:(alerts)", "parenthesized"},
-		{"empty negated branch in OR", "alpha | -label:", "every pipe"},
+		{"empty negated branch in OR", `alpha | -""`, "every pipe"},
 	}
 
 	for _, tc := range cases {
@@ -1127,10 +1131,92 @@ func TestParseUnsupportedOperators(t *testing.T) {
 }
 
 func TestTypographicQuotes(t *testing.T) {
-	for _, phrase := range []string{"‘annual | plan’", "“annual | plan”", "„annual | plan“", "„annual | plan”", "«annual | plan»"} {
-		assert.Equal(t, []string{"annual | plan"}, ParseOR(phrase).TextTerms)
-		assert.Equal(t, []string{"annual | plan"}, ParseOR("from:"+phrase).FromAddrs)
+	for _, phrase := range []string{"‘annual | plan’", "“annual | plan”", "”annual | plan”", "„annual | plan“", "„annual | plan”", "«annual | plan»", "»annual | plan«"} {
+		assert.Equal(t, []string{"annual | plan"}, ParseOR(phrase).TextTerms, phrase)
+		assert.Equal(t, []string{"annual | plan"}, ParseOR("from:"+phrase).FromAddrs, phrase)
+		assert.Equal(t, []string{"annual | plan"}, ParseOR("-"+phrase).Exclude.TextTerms, phrase)
 	}
+}
+
+func TestRepeatedPositiveBoundsKeepTighterCutoff(t *testing.T) {
+	t.Run("before", func(t *testing.T) {
+		q1 := Parse("before:2026-02-01 before:2026-04-01")
+		q2 := Parse("before:2026-04-01 before:2026-02-01")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		want := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+		require.NotNil(t, q1.BeforeDate)
+		require.NotNil(t, q2.BeforeDate)
+		assert.Equal(t, want, *q1.BeforeDate)
+		assert.Equal(t, want, *q2.BeforeDate)
+	})
+
+	t.Run("after", func(t *testing.T) {
+		q1 := Parse("after:2026-02-01 after:2026-04-01")
+		q2 := Parse("after:2026-04-01 after:2026-02-01")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		want := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+		require.NotNil(t, q1.AfterDate)
+		require.NotNil(t, q2.AfterDate)
+		assert.Equal(t, want, *q1.AfterDate)
+		assert.Equal(t, want, *q2.AfterDate)
+	})
+
+	t.Run("relative dates", func(t *testing.T) {
+		fixedNow := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+		p := &Parser{Now: func() time.Time { return fixedNow }, Location: time.UTC}
+		q1 := p.Parse("older_than:30d older_than:7d")
+		q2 := p.Parse("older_than:7d older_than:30d")
+		wantBefore := fixedNow.AddDate(0, 0, -30)
+		require.NotNil(t, q1.BeforeDate)
+		require.NotNil(t, q2.BeforeDate)
+		assert.Equal(t, wantBefore, *q1.BeforeDate)
+		assert.Equal(t, wantBefore, *q2.BeforeDate)
+
+		q3 := p.Parse("newer_than:30d newer_than:7d")
+		q4 := p.Parse("newer_than:7d newer_than:30d")
+		wantAfter := fixedNow.AddDate(0, 0, -7)
+		require.NotNil(t, q3.AfterDate)
+		require.NotNil(t, q4.AfterDate)
+		assert.Equal(t, wantAfter, *q3.AfterDate)
+		assert.Equal(t, wantAfter, *q4.AfterDate)
+	})
+
+	t.Run("sizes", func(t *testing.T) {
+		q1 := Parse("larger:1M larger:5M smaller:10M smaller:2M")
+		q2 := Parse("larger:5M larger:1M smaller:2M smaller:10M")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		require.NotNil(t, q1.LargerThan)
+		require.NotNil(t, q2.LargerThan)
+		require.NotNil(t, q1.SmallerThan)
+		require.NotNil(t, q2.SmallerThan)
+		assert.Equal(t, int64(5*1024*1024), *q1.LargerThan)
+		assert.Equal(t, int64(5*1024*1024), *q2.LargerThan)
+		assert.Equal(t, int64(2*1024*1024), *q1.SmallerThan)
+		assert.Equal(t, int64(2*1024*1024), *q2.SmallerThan)
+	})
+}
+
+func TestParseInLocationUsesConfiguredZoneForPlainDates(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+
+	q := ParseInLocation("after:2026-06-03 before:2026-06-04", ny)
+	require.NoError(t, q.Err())
+	require.NotNil(t, q.AfterDate)
+	require.NotNil(t, q.BeforeDate)
+	assert.True(t, time.Date(2026, 6, 3, 0, 0, 0, 0, ny).Equal(*q.AfterDate))
+	assert.True(t, time.Date(2026, 6, 4, 0, 0, 0, 0, ny).Equal(*q.BeforeDate))
+
+	// Explicit RFC3339 offsets override the configured location.
+	explicit := ParseInLocation("after:2026-06-03T00:00:00Z before:2026-06-04T00:00:00+09:00", ny)
+	require.NoError(t, explicit.Err())
+	require.NotNil(t, explicit.AfterDate)
+	require.NotNil(t, explicit.BeforeDate)
+	assert.True(t, time.Date(2026, 6, 3, 0, 0, 0, 0, time.UTC).Equal(*explicit.AfterDate))
+	assert.True(t, time.Date(2026, 6, 3, 15, 0, 0, 0, time.UTC).Equal(*explicit.BeforeDate))
 }
 
 func TestSingleQuoteBoundaries(t *testing.T) {

@@ -323,6 +323,9 @@ func buildDaemonMCPServeOptions(st *daemonclient.Client, cfg *config.Config, cap
 	if cfg != nil {
 		opts.AttachmentsDir = cfg.AttachmentsDir()
 		opts.DataDir = cfg.Data.DataDir
+		if loc, err := time.LoadLocation(cfg.Activity.Timezone); err == nil {
+			opts.SearchLocation = loc
+		}
 	}
 	if capabilities != nil {
 		opts.CollectionScopesAvailable = mcpCollectionScopesAvailable(capabilities)

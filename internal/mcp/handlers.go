@@ -323,7 +323,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req contract.Request) (*co
 
 	if hasQuery {
 		// Query-based search
-		q := search.ParseOR(queryStr)
+		q := search.ParseORInLocation(queryStr, h.SearchLocation)
 		if err := q.Err(); err != nil {
 			return contract.ErrorResult(err.Error()), nil
 		}

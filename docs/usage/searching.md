@@ -94,8 +94,8 @@ Terms shorter than three Unicode characters, terms containing NUL or invalid UTF
 
 msgvault supports a local subset of Gmail-like search syntax.
 
-Sender names, subjects, attachment filenames, and labels match in any letter case, with or without Latin and Greek accents, including in exclusions.
-For example, `from:zoe` finds Zoë, and `subject:cafe` finds Café.
+Sender names, subjects, attachment filenames, and labels match in any letter case, with or without Latin and Greek accents, and treat straight and curly apostrophes as the same, including in exclusions.
+For example, `from:zoe` finds Zoë, `subject:cafe` finds Café, and `from:O'Neil` finds O’Neil.
 
 `ё` also matches `е`, `ø` matches `o`, `đ` matches `d`, `ł` matches `l`, `ß` matches `ss`, and full-width letters and digits match ordinary ones. Accents in other scripts still count: `и` doesn't find `й`, and `か` doesn't find `が`. Full-text message body search is unchanged. On PostgreSQL, non-`UTF8` databases match by case only, and `UTF8` databases without ICU fold Latin accents only.
 
@@ -138,15 +138,15 @@ Bare words and `"quoted phrases"` run a full-text search across message subjects
 
 ### Quotes, dates, and pasted addresses
 
-- Curly quotes (`“annual plan”`, `‘annual plan’`, `„annual plan“`), angle quotes (`«annual plan»`), and paired single quotes (`'annual plan'`) work like straight double quotes, including after a filter such as `subject:`. Paired quotes keep `subject:'2026 | budget'` together as one phrase. Apostrophes inside words and unmatched single quotes stay literal, as in `O’Neil` or `the '26 plan`.
+- Curly quotes (`“annual plan”`, `”annual plan”`, `‘annual plan’`, `„annual plan“`), angle quotes (`«annual plan»`, `»annual plan«`), and paired single quotes (`'annual plan'`) work like straight double quotes, including after a filter such as `subject:`. Multi-word quoted phrases match whole words rather than prefixes, so `"annual plan"` doesn't match `annual planning`. Paired quotes keep `subject:'2026 | budget'` together as one phrase. Apostrophes inside words and unmatched single quotes stay literal, as in `O’Neil` or `the '26 plan`.
 - Write dates as `YYYY-MM-DD`. Slash dates work only when they have one reading: `after:20/05/2026` is May 20, while `after:02/05/2026` could be February 5 or May 2 and returns an error.
-- `after:` includes its boundary and `before:` excludes it. A plain date means midnight UTC, while search tables show mail and chat dates in your [display time zone](../configuration.md#activity). In New York, an email sent June 30 at 8:15 PM shows as June 30 but matches `after:2026-07-01`. To search a local date, give both boundaries as RFC3339 times with your UTC offset. This finds mail from June 30 in New York:
+- `after:` includes its boundary and `before:` excludes it. A plain date means midnight in your configured `[activity] timezone` (UTC by default). To search a different offset, give an RFC3339 timestamp with an explicit UTC offset:
 
   ```bash
   msgvault search "after:2026-06-30T00:00:00-04:00 before:2026-07-01T00:00:00-04:00"
   ```
 
-  Use the offset in effect at each boundary, since daylight saving time changes it.
+  Repeating `before:`, `after:`, `older_than:`, `newer_than:`, `larger:`, or `smaller:` keeps the tighter bound regardless of order.
 - `from:`, `to:`, `cc:`, and `bcc:` accept an address pasted from a mail header, such as `from:"Example, Alice <alice@example.com>"`, and ignore a comma or semicolon at the end. The display name can contain `@`, as in `from:"@alice <alice@example.com>"`. Use one address per filter. To exclude two senders, write `-from:alice@example.com -from:bob@example.com`.
 
 ### Words and symbols that don't combine terms

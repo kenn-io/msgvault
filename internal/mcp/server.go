@@ -127,6 +127,7 @@ type ServeOptions struct {
 	legacyHTTP             bool
 	downloads              *download.Cache
 	Engine                 query.Engine
+	SearchLocation         *time.Location
 	AttachmentsDir         string
 	AttachmentReader       AttachmentReader
 	ManifestSaver          DeletionManifestSaver
@@ -546,6 +547,7 @@ func newMCPServerWithPolicy(
 	h := &handlers{
 		DelegatedOnly:        opts.DelegatedOnly,
 		Engine:               opts.Engine,
+		SearchLocation:       opts.SearchLocation,
 		HybridSearcher:       opts.HybridSearcher,
 		SimilarSearcher:      opts.SimilarSearcher,
 		PersonFileSearcher:   opts.PersonFileSearcher,

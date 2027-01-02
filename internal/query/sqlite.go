@@ -756,7 +756,7 @@ func (e *SQLiteEngine) SubAggregate(ctx context.Context, filter MessageFilter, g
 	}
 
 	searchJoins, searchConds, searchArgs :=
-		e.buildAggregateSearchParts(ctx, parseAnalyticsSearch(opts.SearchQuery, defaultsToEmail(nil, &filter, opts.AccountScopes)), groupBy, false)
+		e.buildAggregateSearchParts(ctx, parseAnalyticsSearchInLocation(opts.SearchQuery, defaultsToEmail(nil, &filter, opts.AccountScopes), opts.SearchLocation), groupBy, false)
 	filterConditions = append(filterConditions, searchConds...)
 	args = append(args, searchArgs...)
 	if searchJoins != "" {
@@ -774,7 +774,7 @@ func (e *SQLiteEngine) Aggregate(ctx context.Context, groupBy ViewType, opts Agg
 	}
 
 	searchJoins, searchConds, searchArgs :=
-		e.buildAggregateSearchParts(ctx, parseAnalyticsSearch(opts.SearchQuery, defaultsToEmail(nil, nil, opts.AccountScopes)), groupBy, false)
+		e.buildAggregateSearchParts(ctx, parseAnalyticsSearchInLocation(opts.SearchQuery, defaultsToEmail(nil, nil, opts.AccountScopes), opts.SearchLocation), groupBy, false)
 	conditions = append(conditions, searchConds...)
 	args = append(args, searchArgs...)
 
@@ -1057,7 +1057,7 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 
 // executeAggregate is the shared implementation for Aggregate and SubAggregate.
 func (e *SQLiteEngine) executeAggregate(ctx context.Context, groupBy ViewType, opts AggregateOptions, filterJoins string, filterConditions []string, args []any) ([]AggregateRow, error) {
-	filterConditions, args = e.appendSearchScope(ctx, filterConditions, args, search.ParseOR(opts.SearchQuery))
+	filterConditions, args = e.appendSearchScope(ctx, filterConditions, args, search.ParseORInLocation(opts.SearchQuery, opts.SearchLocation))
 	dim, err := aggDimensionForView(e.dialect, groupBy, opts.TimeGranularity)
 	if err != nil {
 		return nil, err
@@ -1617,7 +1617,7 @@ func (e *SQLiteEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 	var searchFTSJoin string
 	if opts.SearchQuery != "" {
 		searchConditions, searchArgs, searchFTSJoin =
-			e.buildAggregateStatsSearchParts(ctx, parseAnalyticsSearch(opts.SearchQuery, !opts.SearchScope && defaultsToEmail(nil, opts.Filter, nil)), opts.GroupBy, false)
+			e.buildAggregateStatsSearchParts(ctx, parseAnalyticsSearchInLocation(opts.SearchQuery, !opts.SearchScope && defaultsToEmail(nil, opts.Filter, nil), opts.SearchLocation), opts.GroupBy, false)
 	}
 
 	// Build WHERE clause for messages — always use m. prefix since we alias
@@ -1646,7 +1646,7 @@ func (e *SQLiteEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 		}
 	}
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
-	conditions, args = e.appendSearchScope(ctx, conditions, args, search.ParseOR(opts.SearchQuery))
+	conditions, args = e.appendSearchScope(ctx, conditions, args, search.ParseORInLocation(opts.SearchQuery, opts.SearchLocation))
 	// Merge search conditions
 	conditions = append(conditions, searchConditions...)
 	args = append(args, searchArgs...)

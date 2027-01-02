@@ -187,14 +187,12 @@ func (SQLite) FTSJoin() string {
 	return "JOIN messages_fts fts ON fts.rowid = m.id"
 }
 
-// BuildFTSTerm for SQLite FTS5: quote each term and add "*" for prefix match,
-// AND them together. Escaping double-quotes prevents injection of FTS5 operators.
+// BuildFTSTerm for SQLite FTS5: quote each term (exact whole-token match for
+// multi-word phrases, prefix match for single tokens) and AND them together.
 func (SQLite) BuildFTSTerm(terms []string) (expr string, arg string) {
 	ftsTerms := make([]string, len(terms))
 	for i, term := range terms {
-		term = strings.ReplaceAll(term, "\"", "\"\"")
-		term = strings.ReplaceAll(term, "*", "")
-		ftsTerms[i] = fmt.Sprintf("\"%s\"*", term)
+		ftsTerms[i] = sqldialect.QuoteSQLiteFTSTerm(term)
 	}
 	return "messages_fts MATCH ?", strings.Join(ftsTerms, " ")
 }

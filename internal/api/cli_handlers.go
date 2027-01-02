@@ -2494,7 +2494,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	offset := max(parseCLISearchInt(r.URL.Query().Get("offset"), 0), 0)
 
 	queryStr := r.URL.Query().Get("q")
-	parsed := search.ParseOR(queryStr)
+	parsed := search.ParseORInLocation(queryStr, s.searchLocation())
 	if err := parsed.Err(); err != nil {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return

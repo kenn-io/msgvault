@@ -15,12 +15,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx driver for database/sql
 	"go.kenn.io/kit/search/postgres"
-	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store/dbschema"
 
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store/personmerge"
+	"go.kenn.io/msgvault/internal/textfold"
 )
 
 // PostgreSQLDialect implements Dialect for PostgreSQL.
@@ -57,11 +57,16 @@ func (d *PostgreSQLDialect) FoldExpression(expr string) string {
 	return "msgvault_fold(" + expr + ")"
 }
 
+const (
+	pgApostropheTranslateFrom = `E'\u2019\u2018\u02bc\uff07'`
+	pgApostropheTranslateTo   = `E'\x27\x27\x27\x27'`
+)
+
 var pgLatinAccentTranslation = sync.OnceValue(func() string {
 	var from, to strings.Builder
 	for _, span := range unicode.Latin.R16 {
 		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			if folded := textmatch.Fold(string(r)); folded != string(r) && utf8.RuneCountInString(folded) == 1 {
+			if folded := textfold.Fold(string(r)); folded != string(r) && utf8.RuneCountInString(folded) == 1 {
 				from.WriteRune(r)
 				to.WriteString(folded)
 			}
@@ -76,9 +81,9 @@ func postgresFoldFunctionSQL(encoding string, hasICU bool) string {
 	case encoding != "UTF8":
 		body = "lower(value)"
 	case hasICU:
-		body = postgres.FoldBody("value")
+		body = `CASE WHEN octet_length(value) = char_length(value) THEN lower(value COLLATE "und-x-icu") COLLATE "default" ELSE translate(` + postgres.FoldBody("value") + ", " + pgApostropheTranslateFrom + ", " + pgApostropheTranslateTo + ") END"
 	default:
-		folded := "regexp_replace(translate(lower(value), " + pgLatinAccentTranslation() + "), '([a-zß-ɏ])[\u0300-\u036f]+', E'\\\\1', 'g')"
+		folded := "translate(regexp_replace(translate(lower(value), " + pgLatinAccentTranslation() + "), '([a-zß-ɏ])[\u0300-\u036f]+', E'\\\\1', 'g'), " + pgApostropheTranslateFrom + ", " + pgApostropheTranslateTo + ")"
 		body = "CASE WHEN octet_length(value) = char_length(value) THEN lower(value) ELSE " + folded + " END"
 	}
 	return "CREATE OR REPLACE FUNCTION msgvault_fold(value text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE RETURN " + body

@@ -12,7 +12,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/search/textmatch/textmatchtest"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/filenamediscovery"
@@ -23,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
+	"go.kenn.io/msgvault/internal/textfold"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -40,6 +40,10 @@ func TestTextFoldExamples(t *testing.T) {
 		textmatchtest.Example{Query: "eee", Text: norm.NFD.String("ÉÉÉ"), Match: true},
 		textmatchtest.Example{Query: "^-]\\", Text: "a^-]\\b", Match: true},
 		textmatchtest.Example{Query: "a한", Text: "A한", Match: true},
+		textmatchtest.Example{Query: "Pat's plan", Text: "Pat\u2019s plan", Match: true},
+		textmatchtest.Example{Query: "O\u2019Neil", Text: "Pat O'Neil", Match: true},
+		textmatchtest.Example{Query: "O'Neil", Text: "Pat O\u2018Neil", Match: true},
+		textmatchtest.Example{Query: "O'Neil", Text: "Pat O\u02bcNeil", Match: true},
 	)
 
 	st := testutil.NewTestStore(t)
@@ -112,10 +116,10 @@ func TestPostgreSQLFoldInCLocaleDatabase(t *testing.T) {
 
 	dialect := &store.PostgreSQLDialect{}
 	stmt := `SELECT ` + dialect.FoldExpression("body") + ` FROM (SELECT $1::text AS body) AS input`
-	for _, text := range []string{"ОТЧЁТ", "Отчет", "Øyvind", "ΑΘΉΝΑ"} {
+	for _, text := range []string{"ОТЧЁТ", "Отчет", "Øyvind", "ΑΘΉΝΑ", "Pat\u2019s", "O\u2018Neil"} {
 		var folded string
 		require.NoError(db.QueryRowContext(ctx, stmt, text).Scan(&folded))
-		assert.Equal(t, textmatch.Fold(text), folded, "%q", text)
+		assert.Equal(t, textfold.Fold(text), folded, "%q", text)
 	}
 }
 
@@ -387,11 +391,11 @@ func createNamedPerson(t *testing.T, st *store.Store, text string) *store.Person
 func TestTextFoldResultsMatchStoredVersion(t *testing.T) {
 	hash := sha256.New()
 	for r := range rune(0x10000) {
-		hash.Write([]byte(textmatch.Fold(string(r))))
+		hash.Write([]byte(textfold.Fold(string(r))))
 		hash.Write([]byte{0})
 	}
-	assert.Equal(t, "8169b9d106af92dc4ea35189a813a28d861e1e59e38f05551398fdac1131b1c7", hex.EncodeToString(hash.Sum(nil)),
-		"textmatch.Fold changed its results: raise TextFoldVersion and SchemaVersion, then update this hash")
+	assert.Equal(t, "6e5f7be1a7cf8785eb3f0db0a75486c916be763e6088da7866bdcbd47fdcdc71", hex.EncodeToString(hash.Sum(nil)),
+		"textfold.Fold changed its results: raise TextFoldVersion and SchemaVersion, then update this hash")
 }
 
 // An archive written under the previous folding kept ё in stored filenames.

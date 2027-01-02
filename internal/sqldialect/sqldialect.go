@@ -46,6 +46,19 @@ func CanonicalFTSText(s string) string {
 	return strings.ToLower(strings.Join(EscapeTSQueryTerm(s), " "))
 }
 
+// IsExactPhrase reports whether s is a multi-word phrase whose tokens should
+// match whole words rather than matching the last token as a prefix.
+func IsExactPhrase(s string) bool {
+	return strings.ContainsFunc(strings.TrimSpace(s), unicode.IsSpace)
+}
+
+func postgresCanonicalMatchExpr(column, canonical string, exact bool) string {
+	if exact {
+		return "strpos(' ' || " + column + " || ' ', ' " + canonical + " ') > 0"
+	}
+	return "strpos(' ' || " + column + ", ' " + canonical + "') > 0"
+}
+
 // PostgreSQLSearchPredicate narrows unordered candidates to ordered phrases.
 func PostgreSQLSearchPredicate(arg string, terms []string) string {
 	clauses := []string{"m.search_fts @@ to_tsquery('simple', " + arg + ")"}
@@ -55,7 +68,8 @@ func PostgreSQLSearchPredicate(arg string, terms []string) string {
 		}
 		phrase := TSQuery([]string{term}, "", " <-> ")
 		canonical := CanonicalFTSText(term)
-		clauses = append(clauses, "((m.search_fts_fields IS NULL AND m.search_fts @@ to_tsquery('simple', '"+phrase+"')) OR (m.search_fts_fields IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(m.search_fts_fields) AS f(value) WHERE strpos(' ' || f.value, ' "+canonical+"') > 0)))")
+		matchExpr := postgresCanonicalMatchExpr("f.value", canonical, IsExactPhrase(term))
+		clauses = append(clauses, "((m.search_fts_fields IS NULL AND m.search_fts @@ to_tsquery('simple', '"+phrase+"')) OR (m.search_fts_fields IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(m.search_fts_fields) AS f(value) WHERE "+matchExpr+")))")
 	}
 	return strings.Join(clauses, " AND ")
 }
@@ -66,7 +80,7 @@ func PostgreSQLBodyPredicate(arg string, terms []string) string {
 	for _, term := range terms {
 		canonical := CanonicalFTSText(term)
 		if canonical != "" {
-			checks = append(checks, "strpos(' ' || m.search_fts_fields[5], ' "+canonical+"') > 0")
+			checks = append(checks, postgresCanonicalMatchExpr("m.search_fts_fields[5]", canonical, IsExactPhrase(term)))
 		}
 	}
 	return "(m.search_fts @@ to_tsquery('simple', " + arg + ") AND ((m.search_fts_fields IS NULL AND m.search_fts @@ to_tsquery('simple', '" + TSQuery(terms, "D", " <-> ") + "')) OR (m.search_fts_fields IS NOT NULL AND " + strings.Join(checks, " AND ") + ")))"
@@ -78,7 +92,8 @@ func PostgreSQLSubjectBodyPredicate(arg string, terms []string) string {
 	for _, term := range terms {
 		canonical := CanonicalFTSText(term)
 		if canonical != "" {
-			checks = append(checks, "(strpos(' ' || m.search_fts_fields[1], ' "+canonical+"') > 0 OR strpos(' ' || m.search_fts_fields[5], ' "+canonical+"') > 0)")
+			exact := IsExactPhrase(term)
+			checks = append(checks, "("+postgresCanonicalMatchExpr("m.search_fts_fields[1]", canonical, exact)+" OR "+postgresCanonicalMatchExpr("m.search_fts_fields[5]", canonical, exact)+")")
 		}
 	}
 	return "(m.search_fts @@ to_tsquery('simple', " + arg + ") AND ((m.search_fts_fields IS NULL AND m.search_fts @@ to_tsquery('simple', '" + TSQuery(terms, "AD", " <-> ") + "')) OR (m.search_fts_fields IS NOT NULL AND " + strings.Join(checks, " AND ") + ")))"
@@ -121,9 +136,15 @@ func hasSQLiteExcludeCandidate(s string) bool {
 	return false
 }
 
-func quoteSQLiteFTSTerm(t string) string {
+// QuoteSQLiteFTSTerm escapes a search term for SQLite FTS5 MATCH. Multi-word
+// phrases match exact whole tokens; single tokens keep prefix matching.
+func QuoteSQLiteFTSTerm(t string) string {
+	exact := IsExactPhrase(t)
 	t = strings.ReplaceAll(t, `"`, `""`)
 	t = strings.ReplaceAll(t, "*", "")
+	if exact {
+		return `"` + t + `"`
+	}
 	return `"` + t + `"*`
 }
 
@@ -136,7 +157,7 @@ func SQLiteFTSExpr(terms []string, separator string) string {
 		if !HasFTSToken(t) {
 			continue
 		}
-		quoted = append(quoted, quoteSQLiteFTSTerm(t))
+		quoted = append(quoted, QuoteSQLiteFTSTerm(t))
 	}
 	return strings.Join(quoted, separator)
 }
@@ -152,7 +173,7 @@ func SQLiteFTSExcludeExpr(terms []string) string {
 		if !hasSQLiteExcludeCandidate(t) {
 			continue
 		}
-		quoted = append(quoted, quoteSQLiteFTSTerm(t))
+		quoted = append(quoted, QuoteSQLiteFTSTerm(t))
 	}
 	return strings.Join(quoted, " OR ")
 }
@@ -236,13 +257,15 @@ func FoldFTSText(s string) (string, []int) {
 	return b.String(), offsets
 }
 
-// TSQuery builds token groups with a prefix on each final token.
+// TSQuery builds token groups with a prefix on each final token, except for
+// multi-word exact phrases which require whole-token matches.
 func TSQuery(terms []string, weight, separator string) string {
 	var groups []string
 	for _, term := range terms {
+		exact := IsExactPhrase(term)
 		parts := EscapeTSQueryTerm(strings.ToLower(term))
 		for i := range parts {
-			if i == len(parts)-1 {
+			if i == len(parts)-1 && !exact {
 				parts[i] += ":*" + weight
 			} else if weight != "" {
 				parts[i] += ":" + weight

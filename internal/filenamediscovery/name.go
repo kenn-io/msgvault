@@ -9,8 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/msgvault/internal/namematch"
+	"go.kenn.io/msgvault/internal/textfold"
 )
 
 const (
@@ -48,7 +48,7 @@ var (
 // ParseQuery retains token order and repetitions, counting limits before any
 // candidate retrieval. It rejects rather than truncates an oversized query.
 func ParseQuery(raw string) (Query, error) {
-	normalized := textmatch.Fold(raw)
+	normalized := textfold.Fold(raw)
 	if utf8.RuneCountInString(normalized) > MaxQueryRunes {
 		return Query{}, ErrInvalidQuery
 	}
@@ -62,7 +62,7 @@ func ParseQuery(raw string) (Query, error) {
 // ProjectName excludes an oversized name as a whole. Within-limit names with
 // no tokens remain valid projection entries but cannot match a valid query.
 func ProjectName(raw string) (Name, bool) {
-	normalized := textmatch.Fold(raw)
+	normalized := textfold.Fold(raw)
 	if utf8.RuneCountInString(normalized) > MaxNameRunes {
 		return Name{}, false
 	}

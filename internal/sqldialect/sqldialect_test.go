@@ -67,7 +67,7 @@ func TestSQLiteFTSExpr(t *testing.T) {
 		want      string
 	}{
 		{"and_terms", []string{"security", "alert"}, " ", `"security"* "alert"*`},
-		{"or_terms", []string{"sam", "weekly digest"}, " OR ", `"sam"* OR "weekly digest"*`},
+		{"or_terms", []string{"sam", "weekly digest"}, " OR ", `"sam"* OR "weekly digest"`},
 		{"drops_tokenless_and_non_indexed_symbols", []string{"hello", "-", "!!!", "---", "©", "world"}, " ", `"hello"* "world"*`},
 		{"all_tokenless_returns_empty", []string{"-", "---", "!!!", "©", "   \t\u00a0"}, " OR ", ""},
 		{"escapes_quotes_and_strips_stars", []string{`a"b*c`}, " ", `"a""bc"*`},
@@ -85,7 +85,7 @@ func TestSQLiteFTSExcludeExpr(t *testing.T) {
 		terms []string
 		want  string
 	}{
-		{"or_terms", []string{"sam", "weekly digest"}, `"sam"* OR "weekly digest"*`},
+		{"or_terms", []string{"sam", "weekly digest"}, `"sam"* OR "weekly digest"`},
 		{"drops_ascii_punctuation_and_whitespace", []string{"-", "---", "!!!", "   \t\u00a0"}, ""},
 		{"preserves_unicode61_post61_emoji", []string{"🫨"}, `"🫨"*`},
 		{"preserves_unicode61_emoji_with_ascii_punct", []string{"!!!", "🫨", "sam"}, `"🫨"* OR "sam"*`},
@@ -105,9 +105,10 @@ func TestPostgreSQLSearchExcludeClauses(t *testing.T) {
 		return "?"
 	})
 	assert.Len(t, clauses, 2)
-	assert.Equal(t, []any{"sam:*", "weekly & digest:*"}, args)
+	assert.Equal(t, []any{"sam:*", "weekly & digest"}, args)
 	assert.Contains(t, clauses[0], "NOT COALESCE(")
-	assert.Contains(t, clauses[1], "weekly <-> digest:*")
+	assert.Contains(t, clauses[1], "weekly <-> digest)")
+	assert.Contains(t, clauses[1], "strpos(' ' || f.value || ' ', ' weekly digest ') > 0")
 
 	// Body-only exclusions scope to weight D / search_fts_fields[5].
 	var bodyArgs []any

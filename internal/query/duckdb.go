@@ -1307,7 +1307,7 @@ func (e *DuckDBEngine) buildWhereClause(opts AggregateOptions, keyColumns ...str
 	}
 
 	// Text search filter for aggregates - filter on view's key columns
-	searchConds, searchArgs := e.buildAggregateSearchConditions(parseAnalyticsSearch(opts.SearchQuery, defaultsToEmail(nil, nil, opts.AccountScopes)), keyColumns...)
+	searchConds, searchArgs := e.buildAggregateSearchConditions(parseAnalyticsSearchInLocation(opts.SearchQuery, defaultsToEmail(nil, nil, opts.AccountScopes), opts.SearchLocation), keyColumns...)
 	conditions = append(conditions, searchConds...)
 	args = append(args, searchArgs...)
 
@@ -1811,7 +1811,7 @@ func (e *DuckDBEngine) SubAggregate(ctx context.Context, filter MessageFilter, g
 	}
 
 	// Add search query conditions using the view's key columns
-	searchConds, searchArgs := e.buildAggregateSearchConditions(parseAnalyticsSearch(opts.SearchQuery, defaultsToEmail(nil, &filter, opts.AccountScopes)), def.keyColumns...)
+	searchConds, searchArgs := e.buildAggregateSearchConditions(parseAnalyticsSearchInLocation(opts.SearchQuery, defaultsToEmail(nil, &filter, opts.AccountScopes), opts.SearchLocation), def.keyColumns...)
 	var whereSb1064 strings.Builder
 	for _, cond := range searchConds {
 		whereSb1064.WriteString(" AND " + cond)
@@ -1907,7 +1907,7 @@ func (e *DuckDBEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 	// For 1:N views (Recipients, RecipientNames, Labels), filter on the
 	// grouping key columns so stats match the visible aggregate rows.
 	if opts.SearchQuery != "" {
-		searchConds, searchArgs := e.buildStatsSearchConditions(parseAnalyticsSearch(opts.SearchQuery, !opts.SearchScope && defaultsToEmail(nil, opts.Filter, nil)), opts.GroupBy)
+		searchConds, searchArgs := e.buildStatsSearchConditions(parseAnalyticsSearchInLocation(opts.SearchQuery, !opts.SearchScope && defaultsToEmail(nil, opts.Filter, nil), opts.SearchLocation), opts.GroupBy)
 		conditions = append(conditions, searchConds...)
 		args = append(args, searchArgs...)
 	}

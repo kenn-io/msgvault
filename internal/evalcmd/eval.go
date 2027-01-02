@@ -657,13 +657,12 @@ func (e *evaluator) ranked(mode, qstr string, q *search.Query) ([]string, error)
 // headline numbers.
 //
 // Parsing cleanly is not enough, though: a topic can be non-empty text and
-// still parse to no search criteria at all. `subject:""` is the plain case —
-// the parser drops an empty operator value rather than building a `LIKE '%%'`
-// that matches everything — and the widest possible query is what is left
-// behind. That is the same corruption one step further along, and it is worse,
-// because the fts path answers an empty query by listing the whole live corpus
-// in its default order: the topic scores whatever the archive's date
-// distribution happens to give it. Production rejects the identical query
+// still parse to no search criteria at all. `""` (empty quotes) is the plain
+// case — the tokenizer produces no terms — and the widest possible query is
+// what is left behind. That is the same corruption one step further along, and
+// it is worse, because the fts path answers an empty query by listing the whole
+// live corpus in its default order: the topic scores whatever the archive's
+// date distribution happens to give it. Production rejects the identical query
 // (cmd/search.go and the /cli/search handler both test Query.IsEmpty), so it
 // is skipped and reported here too.
 func parseTopic(t eval.Topic, diag *runDiagnostics) (*search.Query, bool) {

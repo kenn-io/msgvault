@@ -1022,7 +1022,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("mode must be one of fts|vector|hybrid|auto, got %q", mode))
 		return
 	}
-	parsedQuery := parseSearchQueryRequest(r, searchText)
+	parsedQuery := s.parseSearchQueryRequest(r, searchText)
 	if err := parsedQuery.Err(); err != nil {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
@@ -1382,7 +1382,7 @@ func (s *Server) handleAutoSearch(
 		return
 	}
 
-	ftsQuery := parseSearchQueryWithOR(r, searchText, true)
+	ftsQuery := s.parseSearchQueryWithOR(r, searchText, true)
 	if err := ftsQuery.Err(); err != nil {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
@@ -1459,14 +1459,29 @@ func (s *Server) executeFTSSearch(
 	})
 }
 
-func parseSearchQueryRequest(r *http.Request, queryText string) *search.Query {
-	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
-	allowOR := mode != searchModeVector && mode != exploreSearchModeHybrid && mode != searchModeAuto
-	return parseSearchQueryWithOR(r, queryText, allowOR)
+func (s *Server) searchLocation() *time.Location {
+	cfg := s.cfg
+	if current, ok := s.currentConfig(); ok {
+		cfg = current
+	}
+	if cfg == nil || strings.TrimSpace(cfg.Activity.Timezone) == "" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(cfg.Activity.Timezone)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
 }
 
-func parseSearchQueryWithOR(r *http.Request, queryText string, allowOR bool) *search.Query {
-	parsed := search.ParseWithOR(queryText, allowOR)
+func (s *Server) parseSearchQueryRequest(r *http.Request, queryText string) *search.Query {
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	allowOR := mode != searchModeVector && mode != exploreSearchModeHybrid && mode != searchModeAuto
+	return s.parseSearchQueryWithOR(r, queryText, allowOR)
+}
+
+func (s *Server) parseSearchQueryWithOR(r *http.Request, queryText string, allowOR bool) *search.Query {
+	parsed := search.ParseWithORInLocation(queryText, allowOR, s.searchLocation())
 	for _, raw := range r.URL.Query()["message_type"] {
 		for typ := range strings.SplitSeq(raw, ",") {
 			typ = strings.TrimSpace(strings.ToLower(typ))
@@ -3734,7 +3749,7 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		}
 		targets, err = engine.GetDeletionTargetsByFilter(r.Context(), filter)
 	} else {
-		parsed := search.ParseOR(searchQuery)
+		parsed := search.ParseORInLocation(searchQuery, s.searchLocation())
 		if parseErr := parsed.Err(); parseErr != nil {
 			apiwire.WriteError(w, http.StatusBadRequest, "invalid_search", parseErr.Error())
 			return
@@ -4153,7 +4168,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		apiwire.RejectBadParam(w, err)
 		return
 	}
-	q := search.ParseOR(queryStr)
+	q := search.ParseORInLocation(queryStr, s.searchLocation())
 	if err := q.Err(); err != nil {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
@@ -4267,7 +4282,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		apiwire.RejectBadParam(w, err)
 		return
 	}
-	q := search.ParseWithOR(queryStr, scope != bodyScope)
+	q := search.ParseWithORInLocation(queryStr, scope != bodyScope, s.searchLocation())
 	if err := q.Err(); err != nil {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return

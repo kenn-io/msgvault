@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -14,4 +15,5 @@ type Handler struct {
 	WriteIfInitializing func(context.Context, http.ResponseWriter) bool
 	IndexState          func(*http.Request) string
 	Logger              *slog.Logger
+	SearchLocation      *time.Location
 }

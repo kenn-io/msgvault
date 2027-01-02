@@ -107,6 +107,7 @@ type parsedBodyContext struct {
 type postgresBodyContextCandidate struct {
 	parsedIndex int
 	query       string
+	exact       bool
 	fragment    string
 	spans       []bodyContextSpan
 }
@@ -651,17 +652,18 @@ func (e *Reader) canonicalBodyContextMatches(
 	}
 	queryValues := make([]string, len(terms))
 	for group, term := range terms {
-		queryValues[group] = fmt.Sprintf("(%d, ?::text)", group)
-		args = append(args, sqldialect.CanonicalFTSText(term))
+		queryValues[group] = fmt.Sprintf("(%d, ?::text, ?::boolean)", group)
+		args = append(args, sqldialect.CanonicalFTSText(term), sqldialect.IsExactPhrase(term))
 	}
 	rows, err := e.QueryContext(ctx, fmt.Sprintf(`
 		WITH
 		canonical_bodies(message_id, body) AS (VALUES %s),
-		query_groups(group_id, query) AS (VALUES %s)
+		query_groups(group_id, query, exact) AS (VALUES %s)
 		SELECT b.message_id, q.group_id
 		FROM canonical_bodies b
 		CROSS JOIN query_groups q
-		WHERE strpos(' ' || b.body, ' ' || q.query) > 0
+		WHERE (NOT q.exact AND strpos(' ' || b.body, ' ' || q.query) > 0)
+		   OR (q.exact AND strpos(' ' || b.body || ' ', ' ' || q.query || ' ') > 0)
 	`, strings.Join(sourceValues, ", "), strings.Join(queryValues, ", ")), args...)
 	if err != nil {
 		return nil, fmt.Errorf("query PostgreSQL canonical body-context probe: %w", err)
@@ -879,8 +881,8 @@ func (e *Reader) postgresBodyContexts(
 		if arg == "" {
 			continue
 		}
-		queryValues = append(queryValues, fmt.Sprintf("(%d, to_tsquery('simple', ?), ?::text)", group))
-		args = append(args, arg, sqldialect.CanonicalFTSText(term))
+		queryValues = append(queryValues, fmt.Sprintf("(%d, to_tsquery('simple', ?), ?::text, ?::boolean)", group))
+		args = append(args, arg, sqldialect.CanonicalFTSText(term), sqldialect.IsExactPhrase(term))
 	}
 	if len(queryValues) == 0 {
 		return nil, errors.New("message body context query has no searchable terms")
@@ -893,12 +895,13 @@ func (e *Reader) postgresBodyContexts(
 	rows, err := e.QueryContext(ctx, fmt.Sprintf(`
 		WITH
 		chunks(chunk_id, message_id, body, canonical) AS (VALUES %s),
-		query_groups(group_id, query, pattern) AS (VALUES %s)
+		query_groups(group_id, query, pattern, exact) AS (VALUES %s)
 		SELECT c.message_id, q.group_id, c.chunk_id,
 			ts_headline('simple', c.body, q.query, ?) AS marked
 		FROM chunks c
 		CROSS JOIN query_groups q
-		WHERE strpos(' ' || c.canonical, ' ' || q.pattern) > 0
+		WHERE (NOT q.exact AND strpos(' ' || c.canonical, ' ' || q.pattern) > 0)
+		   OR (q.exact AND strpos(' ' || c.canonical || ' ', ' ' || q.pattern || ' ') > 0)
 		ORDER BY c.message_id, q.group_id, c.chunk_id
 	`, strings.Join(chunkValues, ", "), strings.Join(queryValues, ", ")), args...)
 	if err != nil {
@@ -959,6 +962,7 @@ func (e *Reader) validatePostgresBodyContextCandidates(
 			continue
 		}
 		queryArg := sqldialect.CanonicalFTSText(terms[item.group])
+		exactPhrase := sqldialect.IsExactPhrase(terms[item.group])
 		foundBudget := false
 		for start := range item.spans {
 			for width := 1; width <= lexemeCount && start+width <= len(item.spans); width++ {
@@ -990,6 +994,7 @@ func (e *Reader) validatePostgresBodyContextCandidates(
 				candidates = append(candidates, postgresBodyContextCandidate{
 					parsedIndex: parsedIndex,
 					query:       queryArg,
+					exact:       exactPhrase,
 					fragment:    fragment,
 					spans:       componentSpans,
 				})
@@ -1004,16 +1009,17 @@ func (e *Reader) validatePostgresBodyContextCandidates(
 	}
 
 	values := make([]string, len(candidates))
-	args := make([]any, 0, 3*len(candidates))
+	args := make([]any, 0, 4*len(candidates))
 	for i, candidate := range candidates {
-		values[i] = "(?::integer, ?::text, ?::text)"
-		args = append(args, i, sqldialect.CanonicalFTSText(candidate.fragment), candidate.query)
+		values[i] = "(?::integer, ?::text, ?::text, ?::boolean)"
+		args = append(args, i, sqldialect.CanonicalFTSText(candidate.fragment), candidate.query, candidate.exact)
 	}
 	rows, err := e.QueryContext(ctx, fmt.Sprintf(`
-		WITH candidates(candidate_id, fragment, query_text) AS (VALUES %s)
+		WITH candidates(candidate_id, fragment, query_text, exact) AS (VALUES %s)
 		SELECT candidate_id
 		FROM candidates
-		WHERE strpos(' ' || fragment, ' ' || query_text) > 0
+		WHERE (NOT exact AND strpos(' ' || fragment, ' ' || query_text) > 0)
+		   OR (exact AND strpos(' ' || fragment || ' ', ' ' || query_text || ' ') > 0)
 		ORDER BY candidate_id
 	`, strings.Join(values, ", ")), args...)
 	if err != nil {

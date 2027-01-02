@@ -117,6 +117,7 @@ type Handlers struct {
 	Marks              *store.Store
 	DelegatedOnly      bool
 	Engine             query.Engine
+	SearchLocation     *time.Location
 	HybridSearcher     searchapi.HybridSearcher
 	SimilarSearcher    searchapi.SimilarSearcher
 	PersonFileSearcher searchapi.PersonFileSearcher
@@ -582,7 +583,7 @@ func (h *Handlers) SearchMetadata(ctx context.Context, req contract.Request) (*c
 		return contract.ErrorResult("query parameter is required"), nil
 	}
 
-	q := search.ParseOR(queryStr)
+	q := search.ParseORInLocation(queryStr, h.SearchLocation)
 	if err := q.Err(); err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -667,7 +668,7 @@ func (h *Handlers) SearchMessageBodies(ctx context.Context, req contract.Request
 		), nil
 	}
 
-	q := search.Parse(queryStr)
+	q := search.ParseInLocation(queryStr, h.SearchLocation)
 	if err := q.Err(); err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -779,7 +780,7 @@ func (h *Handlers) SemanticSearchMessages(ctx context.Context, req contract.Requ
 	}
 	explain, _ := args["explain"].(bool)
 
-	q := search.Parse(queryStr)
+	q := search.ParseInLocation(queryStr, h.SearchLocation)
 	if err := q.Err(); err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}

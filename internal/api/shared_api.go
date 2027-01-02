@@ -35,6 +35,7 @@ func withQueryHandler(handle func(*queryapi.Handler, http.ResponseWriter, *http.
 			WriteIfInitializing: s.writeIfAnalyticsInitializing,
 			IndexState:          agentIndexState,
 			Logger:              s.logger,
+			SearchLocation:      s.searchLocation(),
 		}, w, r)
 	})
 }

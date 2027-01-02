@@ -899,7 +899,7 @@ func (s *Server) handleExploreMatchCounts(w http.ResponseWriter, r *http.Request
 	}
 	cacheRequest := predicate.request
 	cacheRequest.Query = ""
-	canonicalQueryHash := exploreCanonicalQueryHash(predicate.request.Query, predicate.request.SearchMode)
+	canonicalQueryHash := exploreCanonicalQueryHashInLocation(predicate.request.Query, predicate.request.SearchMode, s.searchLocation())
 	cacheKey := canonicalExploreHash(cacheRequest) + "|" + canonicalQueryHash + "|" + revisionProbe.CacheRevision + "|" + searchSpec.LexicalIndexRevision + "|" + hashCanonicalValue(request.RowKeys, false)
 	if cached, found := state.getMatchCounts(cacheKey); found {
 		counts := make([]ExploreRowMatchCount, len(request.RowKeys))
@@ -935,7 +935,11 @@ func (s *Server) handleExploreMatchCounts(w http.ResponseWriter, r *http.Request
 }
 
 func exploreCanonicalQueryHash(queryText, mode string) string {
-	parsed := search.ParseWithOR(queryText, mode == exploreSearchModeFullText)
+	return exploreCanonicalQueryHashInLocation(queryText, mode, time.UTC)
+}
+
+func exploreCanonicalQueryHashInLocation(queryText, mode string, loc *time.Location) string {
+	parsed := search.ParseWithORInLocation(queryText, mode == exploreSearchModeFullText, loc)
 	if parsed.Err() != nil {
 		return ""
 	}
@@ -1391,10 +1395,16 @@ var errExploreIncludeColdUnsupported = &exploreSearchDefinitionError{
 func validateExploreSearchDefinition(
 	request ExploreHTTPRequest, context query.Context,
 ) (*search.Query, *exploreSearchDefinitionError) {
+	return validateExploreSearchDefinitionInLocation(request, context, time.UTC)
+}
+
+func validateExploreSearchDefinitionInLocation(
+	request ExploreHTTPRequest, context query.Context, loc *time.Location,
+) (*search.Query, *exploreSearchDefinitionError) {
 	if request.SearchMode == "" {
 		return nil, nil
 	}
-	parsed := search.ParseWithOR(request.Query, request.SearchMode == exploreSearchModeFullText)
+	parsed := search.ParseWithORInLocation(request.Query, request.SearchMode == exploreSearchModeFullText, loc)
 	if err := parsed.Err(); err != nil {
 		return nil, &exploreSearchDefinitionError{code: "invalid_query", message: err.Error()}
 	}
@@ -1628,7 +1638,7 @@ func (s *Server) resolveExploreSearchWith(
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
 	}
-	parsed, failure := validateExploreSearchDefinition(request, filters)
+	parsed, failure := validateExploreSearchDefinitionInLocation(request, filters, s.searchLocation())
 	if failure != nil {
 		apiwire.WriteError(w, http.StatusBadRequest, failure.code, failure.message)
 		return query.SearchSpec{}, "", false
@@ -1767,7 +1777,7 @@ func (s *Server) resolveExploreVectorSearch(
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
 	}
-	parsed, failure := validateExploreSearchDefinition(request, exploreCtx)
+	parsed, failure := validateExploreSearchDefinitionInLocation(request, exploreCtx, s.searchLocation())
 	if failure != nil {
 		apiwire.WriteError(w, http.StatusBadRequest, failure.code, failure.message)
 		return query.SearchSpec{}, "", false

@@ -9,10 +9,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textfold"
 )
 
 // hasMetadataFTS reads the readiness marker on every search, so the engine
@@ -50,7 +50,7 @@ func metadataTermCandidate(term string) (string, bool) {
 	if !utf8.ValidString(term) || strings.ContainsRune(term, 0) {
 		return "", false
 	}
-	folded := textmatch.Fold(term)
+	folded := textfold.Fold(term)
 	if utf8.RuneCountInString(folded) < 3 {
 		return "", false
 	}

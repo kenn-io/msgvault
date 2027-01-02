@@ -40,11 +40,10 @@ func runEvalForReport(t *testing.T, cmd *cobra.Command, out *evalTopicReport) {
 // that is non-empty text, parses without error, and still carries no search
 // criteria.
 //
-// `subject:""` is the plain case: the parser drops an empty operator value
-// rather than building a `LIKE '%%'` that matches everything, so Query.Err() is
-// nil and Query.IsEmpty() is true. Scoring it does not measure retrieval at
-// all — the fts path answers an empty query by listing the whole live corpus,
-// newest first — so the topic collects whatever the archive's date
+// `""` (empty quotes) is the plain case: the tokenizer produces no terms, so
+// Query.Err() is nil and Query.IsEmpty() is true. Scoring it does not measure
+// retrieval at all — the fts path answers an empty query by listing the whole
+// live corpus, newest first — so the topic collects whatever the archive's date
 // distribution hands it. Here that is a spurious MRR of 0.5 for q2: its judged
 // message is the archive's oldest, so the corpus listing puts it second, and
 // the run reported a headline 0.75 over "two" topics.
@@ -59,7 +58,7 @@ func TestRunEval_SkipsATopicThatParsedToAnEmptyQuery(t *testing.T) {
 	cmd, _ := newEvalCommand(t, dir,
 		"q1 0 <m1@example.com> 1\n"+
 			"q2 0 <m1@example.com> 1\n",
-		"q1\trenewal\nq2\tsubject:\"\"\n")
+		"q1\trenewal\nq2\t\"\"\n")
 
 	var report evalTopicReport
 	runEvalForReport(t, cmd, &report)

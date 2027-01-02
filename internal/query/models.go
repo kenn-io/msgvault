@@ -393,7 +393,8 @@ type AggregateOptions struct {
 	HideDeletedFromSource bool
 
 	// Text search filter (filters aggregates to only include messages matching search)
-	SearchQuery string
+	SearchQuery    string
+	SearchLocation *time.Location
 }
 
 // DefaultAggregateOptions returns sensible defaults.
@@ -430,6 +431,7 @@ type StatsOptions struct {
 	WithAttachmentsOnly   bool           // only count messages with attachments
 	HideDeletedFromSource bool           // exclude messages where deleted_from_source_at IS NOT NULL
 	SearchQuery           string         // when set, stats reflect only messages matching this search
+	SearchLocation        *time.Location // zone for date-only before:/after: bounds in SearchQuery (nil defaults to UTC)
 	SearchScope           bool           // include all message types when SearchQuery has no explicit message_type
 	GroupBy               ViewType       // when set, search filters on this view's key columns instead of subject+sender
 }

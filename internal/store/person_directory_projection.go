@@ -12,9 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store/personmerge"
+	"go.kenn.io/msgvault/internal/textfold"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -571,11 +571,11 @@ func normalizeDirectoryText(value string) string {
 
 // directoryFilterText is the compared form of a category or organization name.
 func directoryFilterText(value string) string {
-	return strings.Join(strings.Fields(textmatch.Fold(value)), " ")
+	return strings.Join(strings.Fields(textfold.Fold(value)), " ")
 }
 
 func directoryTokens(value string) []string {
-	value = textmatch.Fold(value)
+	value = textfold.Fold(value)
 	return strings.FieldsFunc(value, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
 	})

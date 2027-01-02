@@ -10,7 +10,7 @@ import (
 	"fmt"
 
 	"github.com/duckdb/duckdb-go/v2"
-	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/msgvault/internal/textfold"
 
 	// Exit with a message instead of crashing on CPUs DuckDB cannot run on.
 	_ "go.kenn.io/msgvault/internal/cpucheck"
@@ -83,7 +83,7 @@ func (duckTextFold) Executor() duckdb.ScalarFuncExecutor {
 		if !ok {
 			return nil, fmt.Errorf("msgvault_fold: expected string, got %T", values[0])
 		}
-		return textmatch.Fold(value), nil
+		return textfold.Fold(value), nil
 	}}
 }
 

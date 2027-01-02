@@ -36,6 +36,7 @@ func (s *Handler) Aggregates(w http.ResponseWriter, r *http.Request) {
 		apiwire.RejectBadParam(w, err)
 		return
 	}
+	opts.SearchLocation = s.SearchLocation
 
 	rows, err := engine.Aggregate(r.Context(), viewType, opts)
 	if err != nil {
@@ -100,6 +101,7 @@ func (s *Handler) SubAggregates(w http.ResponseWriter, r *http.Request) {
 		apiwire.RejectBadParam(w, err)
 		return
 	}
+	opts.SearchLocation = s.SearchLocation
 
 	rows, err := engine.SubAggregate(r.Context(), filter, viewType, opts)
 	if err != nil {
@@ -168,12 +170,13 @@ func (s *Handler) TotalStats(w http.ResponseWriter, r *http.Request) {
 	opts.WithAttachmentsOnly = filter.WithAttachmentsOnly
 	opts.HideDeletedFromSource = filter.HideDeletedFromSource
 	if v := r.URL.Query().Get("search_query"); v != "" {
-		q := search.ParseOR(v)
+		q := search.ParseORInLocation(v, s.SearchLocation)
 		if err := q.Err(); err != nil {
 			apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 			return
 		}
 		opts.SearchQuery = v
+		opts.SearchLocation = s.SearchLocation
 	}
 	if enabled, ok, err := apiwire.QueryBool(r, "search_scope"); err != nil {
 		apiwire.RejectBadParam(w, err)

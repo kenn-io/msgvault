@@ -372,7 +372,7 @@ func (q *Query) TestsContent() bool {
 // operatorFn handles a parsed operator:value pair by applying it to the query.
 // It returns a non-nil error when the value is invalid for a known operator
 // (e.g. an unparseable date or size); Parse records the error on the Query.
-type operatorFn func(q *Query, value string, now time.Time) error
+type operatorFn func(q *Query, value string, now time.Time, loc *time.Location) error
 
 const conversationIDMatchNone = "__none__"
 
@@ -458,64 +458,66 @@ const (
 )
 
 var operators = map[string]operatorFn{
-	"include": func(q *Query, v string, _ time.Time) error {
+	"include": func(q *Query, v string, _ time.Time, _ *time.Location) error {
 		if strings.ToLower(v) != "cold" {
 			return operatorValueError("include", v, "want cold")
 		}
 		q.IncludeCold = true
 		return nil
 	},
-	"from": func(q *Query, v string, _ time.Time) error {
+	"from": func(q *Query, v string, _ time.Time, _ *time.Location) error {
 		q.FromAddrs = append(q.FromAddrs, normalizeAddr(v))
 		return nil
 	},
-	"to": func(q *Query, v string, _ time.Time) error {
+	"to": func(q *Query, v string, _ time.Time, _ *time.Location) error {
 		q.ToAddrs = append(q.ToAddrs, normalizeAddr(v))
 		return nil
 	},
-	"cc": func(q *Query, v string, _ time.Time) error {
+	"cc": func(q *Query, v string, _ time.Time, _ *time.Location) error {
 		q.CcAddrs = append(q.CcAddrs, normalizeAddr(v))
 		return nil
 	},
-	"bcc": func(q *Query, v string, _ time.Time) error {
+	"bcc": func(q *Query, v string, _ time.Time, _ *time.Location) error {
 		q.BccAddrs = append(q.BccAddrs, normalizeAddr(v))
 		return nil
 	},
-	"subject": func(q *Query, v string, _ time.Time) error {
-		// Drop empty/whitespace-only values (e.g. `subject:` or `subject:""`).
-		// Otherwise the store builds `LOWER(subject) LIKE '%%'`, which matches
-		// every message instead of being a no-op. Mirrors the label handlers.
-		// Non-empty punctuation (e.g. `subject:"!!!"`) is a valid literal
-		// substring search and is preserved. An empty value is a no-op rather
-		// than an error: the operator takes free text, not a typed value.
-		if v = strings.TrimSpace(v); v != "" {
-			q.SubjectTerms = append(q.SubjectTerms, v)
+	"subject": func(q *Query, v string, _ time.Time, _ *time.Location) error {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return operatorValueError("subject", v, "expected a non-empty subject filter")
 		}
+		q.SubjectTerms = append(q.SubjectTerms, v)
 		return nil
 	},
-	"filename": func(q *Query, v string, _ time.Time) error {
-		if v = strings.TrimSpace(v); v != "" {
-			q.Filenames = append(q.Filenames, v)
+	"filename": func(q *Query, v string, _ time.Time, _ *time.Location) error {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return operatorValueError("filename", v, "expected a non-empty filename filter")
 		}
+		q.Filenames = append(q.Filenames, v)
 		return nil
 	},
-	"label": func(q *Query, v string, _ time.Time) error {
-		if v = strings.TrimSpace(v); v != "" {
-			q.Labels = append(q.Labels, v)
+	"label": func(q *Query, v string, _ time.Time, _ *time.Location) error {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return operatorValueError("label", v, "expected a non-empty label filter")
 		}
+		q.Labels = append(q.Labels, v)
 		return nil
 	},
-	"l": func(q *Query, v string, _ time.Time) error {
-		if v = strings.TrimSpace(v); v != "" {
-			q.Labels = append(q.Labels, v)
+	"l": func(q *Query, v string, _ time.Time, _ *time.Location) error {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return operatorValueError("l", v, "expected a non-empty label filter")
 		}
+		q.Labels = append(q.Labels, v)
 		return nil
 	},
 	"list":     listIDOperator("list"),
 	"list-id":  listIDOperator("list-id"),
 	"account":  accountAddressOperator("account", func(q *Query) *[]string { return &q.AccountAddrs }),
 	"received": accountAddressOperator("received", func(q *Query) *[]string { return &q.ReceivedAddrs }),
-	"has": func(q *Query, v string, _ time.Time) error {
+	"has": func(q *Query, v string, _ time.Time, _ *time.Location) error {
 		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "attachment", "attachments":
 			b := true
@@ -525,61 +527,75 @@ var operators = map[string]operatorFn{
 			return operatorValueError("has", v, hasFormatHint)
 		}
 	},
-	"before": func(q *Query, v string, _ time.Time) error {
-		t := parseDate(v)
+	"before": func(q *Query, v string, _ time.Time, loc *time.Location) error {
+		t := parseDate(v, loc)
 		if t == nil {
 			return operatorValueError("before", v, dateFormatHint)
 		}
-		q.BeforeDate = t
+		if q.BeforeDate == nil || t.Before(*q.BeforeDate) {
+			q.BeforeDate = t
+		}
 		return nil
 	},
-	"after": func(q *Query, v string, _ time.Time) error {
-		t := parseDate(v)
+	"after": func(q *Query, v string, _ time.Time, loc *time.Location) error {
+		t := parseDate(v, loc)
 		if t == nil {
 			return operatorValueError("after", v, dateFormatHint)
 		}
-		q.AfterDate = t
+		if q.AfterDate == nil || t.After(*q.AfterDate) {
+			q.AfterDate = t
+		}
 		return nil
 	},
-	"older_than": func(q *Query, v string, now time.Time) error {
+	"older_than": func(q *Query, v string, now time.Time, _ *time.Location) error {
 		t := parseRelativeDate(v, now)
 		if t == nil {
 			return operatorValueError("older_than", v, ageFormatHint)
 		}
-		q.BeforeDate = t
+		if q.BeforeDate == nil || t.Before(*q.BeforeDate) {
+			q.BeforeDate = t
+		}
 		return nil
 	},
-	"newer_than": func(q *Query, v string, now time.Time) error {
+	"newer_than": func(q *Query, v string, now time.Time, _ *time.Location) error {
 		t := parseRelativeDate(v, now)
 		if t == nil {
 			return operatorValueError("newer_than", v, ageFormatHint)
 		}
-		q.AfterDate = t
+		if q.AfterDate == nil || t.After(*q.AfterDate) {
+			q.AfterDate = t
+		}
 		return nil
 	},
-	"larger": func(q *Query, v string, _ time.Time) error {
+	"larger": func(q *Query, v string, _ time.Time, _ *time.Location) error {
 		size := parseSize(v)
 		if size == nil {
 			return operatorValueError("larger", v, sizeFormatHint)
 		}
-		q.LargerThan = size
+		if q.LargerThan == nil || *size > *q.LargerThan {
+			q.LargerThan = size
+		}
 		return nil
 	},
-	"smaller": func(q *Query, v string, _ time.Time) error {
+	"smaller": func(q *Query, v string, _ time.Time, _ *time.Location) error {
 		size := parseSize(v)
 		if size == nil {
 			return operatorValueError("smaller", v, sizeFormatHint)
 		}
-		q.SmallerThan = size
-		return nil
-	},
-	"message_type": func(q *Query, v string, _ time.Time) error {
-		if v = strings.TrimSpace(strings.ToLower(v)); v != "" {
-			q.MessageTypes = append(q.MessageTypes, v)
+		if q.SmallerThan == nil || *size < *q.SmallerThan {
+			q.SmallerThan = size
 		}
 		return nil
 	},
-	"conversation_id": func(q *Query, v string, _ time.Time) error {
+	"message_type": func(q *Query, v string, _ time.Time, _ *time.Location) error {
+		v = strings.TrimSpace(strings.ToLower(v))
+		if v == "" {
+			return operatorValueError("message_type", v, "expected a non-empty message type")
+		}
+		q.MessageTypes = append(q.MessageTypes, v)
+		return nil
+	},
+	"conversation_id": func(q *Query, v string, _ time.Time, _ *time.Location) error {
 		value := strings.TrimSpace(v)
 		if value == conversationIDMatchNone {
 			if q.ConversationIDs == nil {
@@ -597,22 +613,23 @@ var operators = map[string]operatorFn{
 }
 
 func listIDOperator(name string) operatorFn {
-	return func(q *Query, value string, _ time.Time) error {
+	return func(q *Query, value string, _ time.Time, _ *time.Location) error {
 		value = strings.TrimSpace(value)
+		if value == "" {
+			return operatorValueError(name, value, "expected a non-empty list filter")
+		}
 		if strings.HasPrefix(value, "(") || strings.HasSuffix(value, ")") {
 			return operatorValueError(name, value,
 				"parenthesized values are not supported; repeat the operator for multiple values")
 		}
-		if value != "" {
-			q.ListIDs = append(q.ListIDs, value)
-		}
+		q.ListIDs = append(q.ListIDs, value)
 		return nil
 	}
 }
 
 // accountAddressOperator accepts one exact email address, lowercased.
 func accountAddressOperator(name string, field func(*Query) *[]string) operatorFn {
-	return func(q *Query, value string, _ time.Time) error {
+	return func(q *Query, value string, _ time.Time, _ *time.Location) error {
 		address, err := ParseAccountAddress(value)
 		if err != nil {
 			return operatorValueError(name, strings.ToLower(strings.TrimSpace(value)), err.Error())
@@ -624,7 +641,8 @@ func accountAddressOperator(name string, field func(*Query) *[]string) operatorF
 
 // Parser holds configuration for query parsing.
 type Parser struct {
-	Now func() time.Time // Time source (mockable for testing)
+	Now      func() time.Time // Time source (mockable for testing)
+	Location *time.Location   // Zone for date-only before:/after: bounds (nil defaults to UTC)
 }
 
 // MaxORBranches limits the number of alternatives in a message search.
@@ -632,7 +650,18 @@ const MaxORBranches = 8
 
 // NewParser creates a Parser with default settings.
 func NewParser() *Parser {
-	return &Parser{Now: func() time.Time { return time.Now().UTC() }}
+	return NewParserInLocation(time.UTC)
+}
+
+// NewParserInLocation creates a Parser whose date-only bounds use loc (nil defaults to UTC).
+func NewParserInLocation(loc *time.Location) *Parser {
+	if loc == nil {
+		loc = time.UTC
+	}
+	return &Parser{
+		Now:      func() time.Time { return time.Now().In(loc) },
+		Location: loc,
+	}
 }
 
 // Parse parses a Gmail-like search query string into a Query object.
@@ -660,13 +689,17 @@ func (p *Parser) ParseOR(queryStr string) *Query {
 }
 
 func (p *Parser) parse(queryStr string, pipeOR bool) *Query {
-	now := time.Now().UTC()
+	loc := p.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+	now := time.Now().In(loc)
 	if p.Now != nil {
 		now = p.Now()
 	}
 	tokens, pipes, _ := tokenize(queryStr, pipeOR)
 	if !pipeOR {
-		return parseConjunction(tokens, now)
+		return parseConjunction(tokens, now, loc)
 	}
 	var groups [][]string
 	start := 0
@@ -675,7 +708,7 @@ func (p *Parser) parse(queryStr string, pipeOR bool) *Query {
 		start = i + 1
 	}
 	if len(groups) == 0 {
-		return parseConjunction(tokens, now)
+		return parseConjunction(tokens, now, loc)
 	}
 	groups = append(groups, tokens[start:])
 	q := &Query{}
@@ -683,7 +716,7 @@ func (p *Parser) parse(queryStr string, pipeOR bool) *Query {
 		q.parseErrs = append(q.parseErrs, fmt.Errorf("invalid OR query: at most %d alternatives are allowed", MaxORBranches))
 	}
 	for _, tokens := range groups {
-		branch := parseConjunction(tokens, now)
+		branch := parseConjunction(tokens, now, loc)
 		if branch.IsEmpty() && branch.Err() == nil {
 			branch.parseErrs = append(branch.parseErrs, errors.New("invalid OR query: every pipe must separate two non-empty searches"))
 		}
@@ -694,7 +727,7 @@ func (p *Parser) parse(queryStr string, pipeOR bool) *Query {
 	return q
 }
 
-func parseConjunction(tokens []string, now time.Time) *Query {
+func parseConjunction(tokens []string, now time.Time, loc *time.Location) *Query {
 	q := &Query{}
 	for _, token := range tokens {
 		if isQuotedPhrase(token) {
@@ -705,7 +738,7 @@ func parseConjunction(tokens []string, now time.Time) *Query {
 		// Leading single '-' negates the following operator or text term.
 		// Bare "-", "--", and "--flag" stay literal text terms.
 		if len(token) > 1 && token[0] == '-' && token[1] != '-' {
-			parseNegatedToken(q, token[1:], now)
+			parseNegatedToken(q, token[1:], now, loc)
 			continue
 		}
 
@@ -724,7 +757,7 @@ func parseConjunction(tokens []string, now time.Time) *Query {
 				}
 			}
 			if handler, ok := operators[op]; ok {
-				if err := handler(q, value, now); err != nil {
+				if err := handler(q, value, now, loc); err != nil {
 					q.parseErrs = append(q.parseErrs, err)
 				}
 			} else {
@@ -740,7 +773,7 @@ func parseConjunction(tokens []string, now time.Time) *Query {
 	return q
 }
 
-func parseNegatedToken(q *Query, body string, now time.Time) {
+func parseNegatedToken(q *Query, body string, now time.Time, loc *time.Location) {
 	if isQuotedPhrase(body) {
 		q.Exclude.TextTerms = append(q.Exclude.TextTerms, unquote(body))
 		return
@@ -768,7 +801,7 @@ func parseNegatedToken(q *Query, body string, now time.Time) {
 		}
 		if handler, ok := operators[op]; ok {
 			var scratch Query
-			if err := handler(&scratch, value, now); err != nil {
+			if err := handler(&scratch, value, now, loc); err != nil {
 				q.parseErrs = append(q.parseErrs, err)
 				return
 			}
@@ -834,17 +867,33 @@ func Parse(queryStr string) *Query {
 	return NewParser().Parse(queryStr)
 }
 
+// ParseInLocation parses queryStr using loc for date-only before:/after: bounds.
+func ParseInLocation(queryStr string, loc *time.Location) *Query {
+	return NewParserInLocation(loc).Parse(queryStr)
+}
+
 // ParseOR parses pipe alternatives for message search.
 func ParseOR(queryStr string) *Query {
 	return NewParser().ParseOR(queryStr)
 }
 
+// ParseORInLocation parses pipe alternatives using loc for date-only bounds.
+func ParseORInLocation(queryStr string, loc *time.Location) *Query {
+	return NewParserInLocation(loc).ParseOR(queryStr)
+}
+
 // ParseWithOR enables pipe alternatives when allowOR is true.
 func ParseWithOR(queryStr string, allowOR bool) *Query {
+	return ParseWithORInLocation(queryStr, allowOR, time.UTC)
+}
+
+// ParseWithORInLocation enables pipe alternatives when allowOR is true and uses
+// loc for date-only before:/after: bounds.
+func ParseWithORInLocation(queryStr string, allowOR bool, loc *time.Location) *Query {
 	if allowOR {
-		return ParseOR(queryStr)
+		return ParseORInLocation(queryStr, loc)
 	}
-	return Parse(queryStr)
+	return ParseInLocation(queryStr, loc)
 }
 
 // BodySearchWarnings reports alternatives that body search treats as text.
@@ -1023,7 +1072,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 		} else if inQuotes && char == '\\' {
 			current.WriteRune(char)
 			escaped = true
-		} else if !inQuotes && (strings.ContainsRune(`"“„«‘`, char) || char == '\'') {
+		} else if !inQuotes && (strings.ContainsRune(`"“”„«»‘`, char) || char == '\'') {
 			currentToken := current.String()
 			if char == '\'' && !afterColon && currentToken != "" && currentToken != "-" {
 				current.WriteRune(char)
@@ -1037,6 +1086,8 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 				quoteChar = '”'
 			case '«':
 				quoteChar = '»'
+			case '»':
+				quoteChar = '«'
 			}
 			if char == '\'' || char == '‘' {
 				start := i + utf8.RuneLen(char)
@@ -1125,11 +1176,16 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 	return tokens, pipes, literalOR
 }
 
-// parseDate parses exact RFC3339 timestamps and date-only forms.
-func parseDate(value string) *time.Time {
-	formats := []string{
+// parseDate parses exact RFC3339 timestamps and date-only forms in loc.
+func parseDate(value string, loc *time.Location) *time.Time {
+	if loc == nil {
+		loc = time.UTC
+	}
+	exactFormats := []string{
 		time.RFC3339Nano,
 		time.RFC3339,
+	}
+	dateFormats := []string{
 		"2006-01-02",
 		"2006/01/02",
 		"01/02/2006",
@@ -1137,9 +1193,14 @@ func parseDate(value string) *time.Time {
 	}
 
 	value = strings.TrimSpace(value)
-	var result *time.Time
-	for _, format := range formats {
+	for _, format := range exactFormats {
 		if t, err := time.Parse(format, value); err == nil {
+			return &t
+		}
+	}
+	var result *time.Time
+	for _, format := range dateFormats {
+		if t, err := time.ParseInLocation(format, value, loc); err == nil {
 			if result != nil && !result.Equal(t) {
 				return nil
 			}
