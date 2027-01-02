@@ -10,6 +10,10 @@ const (
 	formatAuto = "auto"
 	// formatJSON is the Thread.Format value for JSON-sourced threads.
 	formatJSON = "json"
+	// formatHTML is the Thread.Format value for HTML-sourced threads.
+	formatHTML = "html"
+	// formatBoth imports both JSON and HTML copies when present.
+	formatBoth = "both"
 )
 
 // ErrCorruptJSON is returned by the JSON parser when a message_*.json file
@@ -107,4 +111,8 @@ type Message struct {
 	// Type is the DYI "type" string (e.g. "Generic", "Share", "Call",
 	// "Unsubscribe"). Empty for HTML imports.
 	Type string
+	// UpdateExistingBody allows an explicit in-place body update for formats
+	// whose rendered Body intentionally upgrades an older IdentityBody
+	// (answered calls and untyped shares).
+	UpdateExistingBody bool
 }

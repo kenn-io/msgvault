@@ -136,15 +136,6 @@ func threadAddress(td ThreadDir, name, meLocal string) mime.Address {
 	return address
 }
 
-func legacyThreadAddress(td ThreadDir, name string) mime.Address {
-	address := legacyAddress(name)
-	if !isRequestSection(td.Section) {
-		return address
-	}
-	address.Email = requestEmail(td, address.Email)
-	return address
-}
-
 // requestMark separates the name from the thread. A slug never contains a dash.
 const requestMark = ".request-"
 

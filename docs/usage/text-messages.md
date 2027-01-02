@@ -690,6 +690,8 @@ msgvault import-messenger --me test.user@facebook.messenger --format both ./dyi
 !!! note
     Facebook DYI exports do not contain stable participant IDs. msgvault synthesizes participant identifiers from names as `<slug>@facebook.messenger`, appending a short hash when non-Latin letters or digits would be dropped by ASCII folding (or using `user.<hash>@facebook.messenger` when a name has no Latin characters) so distinct people stay separate. Message requests and filtered messages also keep per-thread addresses so strangers cannot merge into existing contacts.
 
+    Re-imports match existing messages on conversation, sender, timestamp, and text without rewriting archived rows. Archives in which an earlier version of msgvault already joined two people stay joined; import into a fresh archive for a clean split. Reactions are purely additive per message, person, and emoji, so a changed or removed reaction leaves the old one in the archive.
+
 ## import-synctech-sms
 
 Use `import-synctech-sms` to import XML or ZIP backups created by

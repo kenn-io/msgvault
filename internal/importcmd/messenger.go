@@ -81,6 +81,8 @@ func (a Archive) Messenger(ctx context.Context, opts MessengerOptions) error {
 		a.printf(`
   Warning: no messages matched --me %q (slug: %q).
   The --me value must match the slug of your display name in the export.
+  Names with non-Latin characters use a hashed address (<slug>.<8-hex>@facebook.messenger,
+  or user.<8-hex>@facebook.messenger when no Latin letters remain).
   If it doesn't, find this account's ID with 'msgvault account list' and run
   'msgvault account remove --source-id <ID>' before importing your exports again,
   both with this import's --home, --config, or --local flags, if any.
