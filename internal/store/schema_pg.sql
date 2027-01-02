@@ -4184,6 +4184,13 @@ CREATE TABLE IF NOT EXISTS delivery_policies (
     approved_through_contact_point_id BIGINT,
     PRIMARY KEY (person_id, mailbox)
 );
+CREATE TABLE IF NOT EXISTS delivery_policy_approved_chats (
+    person_id BIGINT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    PRIMARY KEY (person_id, conversation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_policy_approved_chats_conversation
+    ON delivery_policy_approved_chats(conversation_id);
 CREATE TABLE IF NOT EXISTS delivery_source_policies (
     source_id BIGINT PRIMARY KEY NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
     policy TEXT NOT NULL

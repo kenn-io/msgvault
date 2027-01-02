@@ -695,7 +695,10 @@ runs through these checks in order, stopping at the first failure:
    sending. If this route or policy check fails, msgvault returns
    `draft_required` before contacting Beeper. When the chat was archived after
    you approved the person, the reason is `approval_predates_chat`; review the
-   chat and approve the person again.
+   chat and approve the person again. When a first Beeper chat claims a phone
+   number or email held by a saved or SMS contact while any active Beeper
+   account has `send_allowed`, sync leaves the new chat participant unlinked so
+   sending returns `chat_route_unverified`.
 6. Beeper must still report a direct chat for the same account, and the archived
    `--reply-to` message must still match Beeper's by ID, chat, and time. If the
    chat has become a group since the last sync, msgvault returns
@@ -703,9 +706,30 @@ runs through these checks in order, stopping at the first failure:
 
 When the archive verifies a recipient, both accepted and refused sends report
 `person_uid` and the deciding `policy_scope` (`person_default`, `source`, or
-`system_default`), and a refusal also includes the `reason`. If account sending
-is `off`, even an unverified or group chat reports `source_off` with scope
-`source` and no person UID.
+`system_default`), and a refusal also includes the `reason` (plus
+`conflict_person_uids` when another person holds the same address and the reason
+is `chat_address_conflict`). If account sending is `off`, even an unverified or
+group chat reports `source_off` with scope `source` and no person UID.
+
+To link an unverified first Beeper direct chat to an existing saved or SMS
+contact from the CLI so account-wide `send_allowed` can send to it:
+
+```bash
+msgvault query --fresh "SELECT DISTINCT p.id, p.display_name FROM conversations c JOIN messages m ON m.conversation_id = c.id JOIN participants p ON p.id = m.sender_id WHERE c.source_conversation_id = '<chat-id>'"
+msgvault person promote <participant-id> --json
+msgvault person directory --query '<name>' --json
+msgvault person get <saved-person-id> --json
+msgvault person merge <saved-person-id> <promoted-person-id> \
+  --survivor-revision <saved-revision> --absorbed-revision <promoted-revision> \
+  --idempotency-key <key>
+```
+
+Then run `msgvault message send` again. Promoting the chat participant alone
+without merging returns `chat_address_conflict` because the existing contact
+still holds the same phone number or email. If the existing contact is published
+to CardDAV, unpublish it before running `person merge`; if the peer has not sent
+a message in that chat yet, wait for a message from them or link the chat in the
+web UI.
 
 | Flag | Contract |
 |---|---|
@@ -5561,7 +5585,8 @@ first one that applies to the recipient:
 
 1. A saved email address, selected by `<person-uid> --endpoint <email>`.
 2. A person, selected by `<person-uid>`. Approving all routes requires
-   `--person-all-routes`, and addresses added later need fresh approval.
+   `--person-all-routes`, and addresses or direct chats added or linked later
+   need fresh approval.
 3. An exact lowercase ASCII email domain, selected by `--domain`. For
    international names, use the IDNA ASCII spelling (`xn--`), which accepts only
    `draft_only`. List subdomains separately, including `www`.

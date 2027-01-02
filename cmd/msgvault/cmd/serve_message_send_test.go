@@ -316,6 +316,92 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 	}
 }
 
+func TestMessageSendReportsSharedAddressConflictAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		otherDraftOnly bool
+		wantScope      string
+	}{
+		{name: "conflicting send_allowed person", otherDraftOnly: false, wantScope: "source"},
+		{name: "conflicting draft_only person", otherDraftOnly: true, wantScope: "person_default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			f := newMessageSendFixture(t, "direct_chat")
+			ctx := t.Context()
+
+			// Switch Avery to inherit account-level send_allowed so Bob's
+			// person_default draft_only scope is visibly distinct from source.
+			averyState, err := f.store.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{PersonUID: f.person.VCardUID})
+			require.NoError(err)
+			_, err = f.store.ClearDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{
+				PersonUID: f.person.VCardUID, ExpectedRevision: averyState.Revision, Actor: "owner", Reason: "inherit",
+			})
+			require.NoError(err)
+			_, err = f.store.SetDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{
+				SourceID: f.source.ID, ExpectedRevision: 1, Policy: store.DeliverySendAllowed, Actor: "owner", Reason: "allow",
+			})
+			require.NoError(err)
+
+			otherPeer, err := f.store.EnsureParticipantByPhone(ctx, "+12025550199", "Bob Conflict", "beeper")
+			require.NoError(err)
+			other, _, err := f.store.CreatePersonFromParticipantContext(ctx, otherPeer)
+			require.NoError(err)
+			if tc.otherDraftOnly {
+				otherState, err := f.store.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{PersonUID: other.VCardUID})
+				require.NoError(err)
+				_, err = f.store.SetDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{
+					PersonUID: other.VCardUID, ExpectedRevision: otherState.Revision,
+					Policy: store.DeliveryDraftOnly, Actor: "owner", Reason: "veto",
+				})
+				require.NoError(err)
+			}
+
+			// Give Avery's chat peer an active observation for Bob's phone number.
+			require.NoError(f.store.SetConversationPolicyOverride(ctx, f.source.ID, messageSendTestChat, "full"))
+			var averyPeer int64
+			require.NoError(f.store.DB().QueryRowContext(ctx, f.store.Rebind(`SELECT participant_id FROM person_participants WHERE person_id=?`), f.person.ID).Scan(&averyPeer))
+			_, err = f.store.RecordContactObservationContext(ctx, averyPeer, store.ParticipantContactObservationInput{
+				SourceID: &f.source.ID, ConversationID: &f.conversationID,
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550199",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+			})
+			require.NoError(err)
+
+			// JSON output reports verified recipient, conflict person, reason, and deciding scope.
+			output, events, err := f.run(t, api.CLIRunRequest{}, "--body", "Hello")
+			assertBeeperDraftCode(t, err, "draft_required")
+			assert.Equal("draft_required", output.Status)
+			assert.Equal("chat_address_conflict", output.Reason)
+			assert.Equal(f.person.VCardUID, output.PersonUID)
+			assert.Equal([]string{other.VCardUID}, output.ConflictPersonUIDs)
+			assert.Equal(tc.wantScope, output.PolicyScope)
+			require.NotEmpty(events)
+			assert.Equal(cliStreamStderr, events[len(events)-1].Type)
+			assert.Empty(f.beeper.requests)
+
+			// Plain text output reports the same attribution and conflict.
+			var textEvents []api.CLIRunEvent
+			err = f.adapter.runCLIMessageSend(ctx, api.CLIRunRequest{
+				Args: []string{"message", "send", "--source-id", strconv.FormatInt(f.source.ID, 10), "--to", messageSendTestChat, "--body", "Hello"},
+			}, func(event api.CLIRunEvent) error {
+				textEvents = append(textEvents, event)
+				return nil
+			})
+			assertBeeperDraftCode(t, err, "draft_required")
+			require.Len(textEvents, 1)
+			assert.Equal(cliStreamStderr, textEvents[0].Type)
+			text := textEvents[0].Data
+			assert.Contains(text, "status: draft_required\n")
+			assert.Contains(text, "reason: chat_address_conflict\n")
+			assert.Contains(text, "person: "+f.person.VCardUID+"\n")
+			assert.Contains(text, "conflict person: "+other.VCardUID+"\n")
+			assert.Contains(text, "policy: "+tc.wantScope+"\n")
+			assert.Empty(f.beeper.requests)
+		})
+	}
+}
+
 // messageSendReplyOutsideChat returns the ID of an archived message that the
 // sent chat cannot reply to: one in another chat of the same source, one in
 // the same chat ID under another source, or an ID that was never archived.

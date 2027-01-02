@@ -31,16 +31,17 @@ type messageSendIntent struct {
 }
 
 type messageSendOutput struct {
-	Status           string              `json:"status"`
-	Reason           string              `json:"reason,omitempty"`
-	SourceID         int64               `json:"source_id"`
-	ChatID           string              `json:"chat_id"`
-	PolicyScope      string              `json:"policy_scope,omitempty"`
-	PersonUID        string              `json:"person_uid,omitempty"`
-	PendingMessageID string              `json:"pending_message_id,omitempty"`
-	ReplyToMessageID string              `json:"reply_to_message_id,omitempty"`
-	FileName         string              `json:"file_name,omitempty"`
-	Warnings         []draftlint.Warning `json:"warnings,omitempty"`
+	Status             string              `json:"status"`
+	Reason             string              `json:"reason,omitempty"`
+	SourceID           int64               `json:"source_id"`
+	ChatID             string              `json:"chat_id"`
+	PolicyScope        string              `json:"policy_scope,omitempty"`
+	PersonUID          string              `json:"person_uid,omitempty"`
+	ConflictPersonUIDs []string            `json:"conflict_person_uids,omitempty"`
+	PendingMessageID   string              `json:"pending_message_id,omitempty"`
+	ReplyToMessageID   string              `json:"reply_to_message_id,omitempty"`
+	FileName           string              `json:"file_name,omitempty"`
+	Warnings           []draftlint.Warning `json:"warnings,omitempty"`
 }
 
 func invalidMessageSendArgs(format string, args ...any) (messageSendIntent, error) {
@@ -203,9 +204,7 @@ func (a *storeAPIAdapter) runCLIMessageSend(ctx context.Context, req api.CLIRunR
 		return sendBeeperMessage(ctx, client, source, intent, replyTo, file, &output)
 	})
 	admission, _ := errors.AsType[*store.DeliveryAdmissionError](err)
-	if len(states) == 1 {
-		output.PersonUID, output.PolicyScope = states[0].PersonUID, states[0].InheritanceSource
-	}
+	applyMessageSendPolicyStates(&output, states)
 	stream := cliStreamStdout
 	switch {
 	case err == nil:
@@ -311,6 +310,43 @@ func beeperSendFailureCode(err error, posting bool) string {
 	return "provider_unavailable"
 }
 
+func applyMessageSendPolicyStates(output *messageSendOutput, states []store.DeliveryPolicyState) {
+	if len(states) == 0 {
+		return
+	}
+	output.PersonUID, output.PolicyScope = states[0].PersonUID, states[0].InheritanceSource
+	if len(states) == 1 {
+		return
+	}
+	bestRank := 0
+	for _, other := range states[1:] {
+		if other.PersonUID != "" {
+			output.ConflictPersonUIDs = append(output.ConflictPersonUIDs, other.PersonUID)
+		}
+		if other.EffectivePolicy == store.DeliverySendAllowed || other.InheritanceSource == "" {
+			continue
+		}
+		rank := messageSendPolicyScopeRank(other.InheritanceSource)
+		if rank > bestRank {
+			bestRank = rank
+			output.PolicyScope = other.InheritanceSource
+		}
+	}
+}
+
+func messageSendPolicyScopeRank(scope string) int {
+	switch scope {
+	case "person_default":
+		return 3
+	case store.DeliveryScopeSource:
+		return 2
+	case "system_default":
+		return 1
+	default:
+		return 1
+	}
+}
+
 func emitMessageSend(emit func(api.CLIRunEvent) error, stream string, asJSON bool, output messageSendOutput) error {
 	if emit == nil {
 		return nil
@@ -330,6 +366,13 @@ func emitMessageSend(emit func(api.CLIRunEvent) error, stream string, asJSON boo
 	fmt.Fprintf(&b, "beeper chat: %s\n", textutil.SanitizeTerminal(output.ChatID))
 	if output.PersonUID != "" {
 		fmt.Fprintf(&b, "person: %s\n", textutil.SanitizeTerminal(output.PersonUID))
+	}
+	if len(output.ConflictPersonUIDs) > 0 {
+		sanitized := make([]string, len(output.ConflictPersonUIDs))
+		for i, uid := range output.ConflictPersonUIDs {
+			sanitized[i] = textutil.SanitizeTerminal(uid)
+		}
+		fmt.Fprintf(&b, "conflict person: %s\n", strings.Join(sanitized, ", "))
 	}
 	if output.PolicyScope != "" {
 		fmt.Fprintf(&b, "policy: %s\n", textutil.SanitizeTerminal(output.PolicyScope))

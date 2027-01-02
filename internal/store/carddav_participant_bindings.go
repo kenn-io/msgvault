@@ -254,6 +254,9 @@ func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *logge
 		if _, err := tx.ExecContext(ctx, `DELETE FROM person_participants WHERE person_id = ? AND participant_id = ? AND carddav_owned = TRUE`, binding.personID, binding.participantID); err != nil {
 			return fmt.Errorf("release CardDAV participant binding: %w", err)
 		}
+		if err := s.pruneDeliveryApprovedChatsTx(ctx, tx, binding.personID); err != nil {
+			return err
+		}
 		changed[binding.personID] = struct{}{}
 	}
 	for _, binding := range plan.add {
