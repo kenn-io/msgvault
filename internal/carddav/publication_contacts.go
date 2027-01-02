@@ -101,7 +101,7 @@ func redundantParticipantContacts(envelope vcard.ResourceEnvelope, points []stor
 		if !ok {
 			continue
 		}
-		matched := false
+		var matched bool
 		switch kind {
 		case store.ContactAddressEmail:
 			value, _, err := vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
