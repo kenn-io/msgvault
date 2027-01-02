@@ -490,54 +490,50 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							}
 						}
 					}
-					// An alias copy in the same conversation may fill in text parts
-					// that both the primary copy and the archive lack, and never
-					// replaces or clears saved text.
-					if archived.ConversationID == conversationID && len(incomingParts) > 0 {
-						if freshRows, freshErr := imp.store.StoredMessagesContext(ctx, source.ID, "whatsapp_json", []string{msg.SourceMessageID}); freshErr == nil {
-							if fresh, ok := freshRows[msg.SourceMessageID]; ok {
-								archived = fresh
-							}
-						}
+					// Alias text counts only when the primary copy and the archive
+					// have no text of any kind.
+					if archived.ConversationID == conversationID && bodyText.Valid {
 						priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID)
-						if bodyErr == nil {
+						if bodyErr == nil && priorBody == "" {
+							if freshRows, freshErr := imp.store.StoredMessagesContext(ctx, source.ID, "whatsapp_json", []string{msg.SourceMessageID}); freshErr == nil {
+								if fresh, ok := freshRows[msg.SourceMessageID]; ok {
+									archived = fresh
+								}
+							}
 							var priorRaw waMessage
 							hasPriorRaw := len(archived.Raw) > 0 && json.Unmarshal(archived.Raw, &priorRaw) == nil
-							nextBody, nextParts := resolveAndroidBodyForArchived(waMsg.MessageType, priorRaw, hasPriorRaw, priorBody, incomingParts, true)
-							if nextBody.Valid && nextBody.String != priorBody {
-								updatedWaMsg := waMsg
-								if hasPriorRaw {
-									updatedWaMsg = priorRaw
-								}
-								updatedWaMsg.BodyParts = nextParts
-								if td := nextParts[partTextData]; td != "" {
-									updatedWaMsg.TextData = sql.NullString{String: td, Valid: true}
-								}
-								updatedMsg := mapMessage(updatedWaMsg, nextBody, archived.ConversationID, source.ID, archived.SenderID)
-								updatedMsg.SourceMessageID = msg.SourceMessageID
-								if _, _, upsertErr := imp.store.UpsertMessageWithInsertStatusContext(ctx, &updatedMsg); upsertErr != nil {
-									summary.Errors++
-									imp.progress.OnError(fmt.Errorf("upsert secondary message %s: %w", waMsg.KeyID, upsertErr))
-								} else if bodyUpsertErr := imp.store.UpsertMessageBodyContext(ctx, archived.ID, nextBody, sql.NullString{}); bodyUpsertErr != nil {
-									summary.Errors++
-									imp.progress.OnError(fmt.Errorf("upsert secondary body for message %s: %w", waMsg.KeyID, bodyUpsertErr))
-								} else {
-									if updatedRaw, rawMarshalErr := marshalWhatsAppRaw(updatedWaMsg); rawMarshalErr == nil {
-										if err := imp.store.UpsertMessageRawWithFormatContext(ctx, archived.ID, updatedRaw, "whatsapp_json"); err != nil {
-											summary.Errors++
-											imp.progress.OnError(fmt.Errorf("upsert secondary raw for message %s: %w", waMsg.KeyID, err))
-										}
-									}
-									if err := imp.store.IndexStoredMessageContext(ctx, archived.ID); err != nil {
-										summary.Errors++
-										imp.progress.OnError(fmt.Errorf("upsert secondary FTS for message %s: %w", waMsg.KeyID, err))
-									}
-									mergedChange = true
-								}
+							updatedWaMsg := waMsg
+							if hasPriorRaw {
+								updatedWaMsg = priorRaw
 							}
-							if nextBody.Valid && countedEmptyMsgIDs[archived.ID] {
-								summary.EmptyMessages--
-								delete(countedEmptyMsgIDs, archived.ID)
+							updatedWaMsg.BodyParts = incomingParts
+							if td := incomingParts[partTextData]; td != "" {
+								updatedWaMsg.TextData = sql.NullString{String: td, Valid: true}
+							}
+							updatedMsg := mapMessage(updatedWaMsg, bodyText, archived.ConversationID, source.ID, archived.SenderID)
+							updatedMsg.SourceMessageID = msg.SourceMessageID
+							if _, _, upsertErr := imp.store.UpsertMessageWithInsertStatusContext(ctx, &updatedMsg); upsertErr != nil {
+								summary.Errors++
+								imp.progress.OnError(fmt.Errorf("upsert secondary message %s: %w", waMsg.KeyID, upsertErr))
+							} else if bodyUpsertErr := imp.store.UpsertMessageBodyContext(ctx, archived.ID, bodyText, sql.NullString{}); bodyUpsertErr != nil {
+								summary.Errors++
+								imp.progress.OnError(fmt.Errorf("upsert secondary body for message %s: %w", waMsg.KeyID, bodyUpsertErr))
+							} else {
+								if updatedRaw, rawMarshalErr := marshalWhatsAppRaw(updatedWaMsg); rawMarshalErr == nil {
+									if err := imp.store.UpsertMessageRawWithFormatContext(ctx, archived.ID, updatedRaw, "whatsapp_json"); err != nil {
+										summary.Errors++
+										imp.progress.OnError(fmt.Errorf("upsert secondary raw for message %s: %w", waMsg.KeyID, err))
+									}
+								}
+								if err := imp.store.IndexStoredMessageContext(ctx, archived.ID); err != nil {
+									summary.Errors++
+									imp.progress.OnError(fmt.Errorf("upsert secondary FTS for message %s: %w", waMsg.KeyID, err))
+								}
+								mergedChange = true
+								if countedEmptyMsgIDs[archived.ID] {
+									summary.EmptyMessages--
+									delete(countedEmptyMsgIDs, archived.ID)
+								}
 							}
 						}
 					}
@@ -600,12 +596,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					if bodyErr == nil {
 						var priorRaw waMessage
 						hasPriorRaw := len(archived.Raw) > 0 && json.Unmarshal(archived.Raw, &priorRaw) == nil
-						mergedBody, mergedParts := resolveAndroidBodyForArchived(waMsg.MessageType, priorRaw, hasPriorRaw, priorBody, incomingParts, false)
+						mergedBody, mergedParts := resolveAndroidBodyForArchived(priorRaw, hasPriorRaw, priorBody, incomingParts)
 						bodyText = mergedBody
 						waMsg.BodyParts = mergedParts
 						if td := mergedParts[partTextData]; td != "" {
 							waMsg.TextData = sql.NullString{String: td, Valid: true}
-						} else if hasPriorRaw && priorRaw.TextData.Valid && priorRaw.TextData.String != "" && (!waMsg.TextData.Valid || waMsg.TextData.String == "") {
+						} else if len(mergedParts) == 0 && hasPriorRaw && priorRaw.TextData.Valid && priorRaw.TextData.String != "" {
 							waMsg.TextData = priorRaw.TextData
 						}
 						msg = mapMessage(waMsg, bodyText, msg.ConversationID, source.ID, senderID)
@@ -1223,29 +1219,24 @@ func marshalWhatsAppRaw(waMsg waMessage) ([]byte, error) {
 }
 
 func resolveAndroidBodyForArchived(
-	messageType int,
 	priorRaw waMessage,
 	hasPriorRaw bool,
 	priorBody string,
 	incoming map[string]string,
-	aliasOnly bool,
 ) (sql.NullString, map[string]string) {
 	if hasPriorRaw && len(priorRaw.BodyParts) > 0 {
-		merged := mergeAndroidBodyParts(priorRaw.BodyParts, incoming, aliasOnly)
+		merged := mergeAndroidBodyParts(priorRaw.BodyParts, incoming)
 		return composeAndroidBodyParts(merged), merged
 	}
 	// Legacy archive where parts were stored only as one combined body.
 	if priorBody == "" {
 		return composeAndroidBodyParts(incoming), incoming
 	}
-	if aliasOnly {
-		return sql.NullString{String: priorBody, Valid: true}, nil
-	}
 	incomingBody := composeAndroidBodyParts(incoming)
 	if !incomingBody.Valid {
 		return sql.NullString{String: priorBody, Valid: true}, nil
 	}
-	if incomingBody.String == priorBody || androidAllLegacyPartsPresent(messageType, priorRaw.TextData.String, incoming) {
+	if incomingBody.String == priorBody || androidLegacyMainFieldPresent(incoming) {
 		return incomingBody, incoming
 	}
 	return sql.NullString{String: priorBody, Valid: true}, nil
@@ -1308,33 +1299,19 @@ func (imp *Importer) lookupConversationMessagesByKeyID(ctx context.Context, sour
 	return ids, rows.Err()
 }
 
-func (imp *Importer) lookupMessageConversationAndSourceID(ctx context.Context, messageID int64) (int64, string, bool, error) {
-	var convID int64
-	var srcID string
-	err := imp.store.DB().QueryRowContext(
-		ctx,
-		imp.store.Rebind(`SELECT conversation_id, source_message_id FROM messages WHERE id = ?`),
-		messageID,
-	).Scan(&convID, &srcID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", false, nil
-	}
-	if err != nil {
-		return 0, "", false, err
-	}
-	return convID, srcID, true, nil
-}
-
-// resolveAndroidReply links a reply to the unambiguous matching message within
-// its own conversation and repairs existing links that are provably wrong.
-// It never links across chats or guesses when multiple messages in the chat
-// share quotedKeyID.
+// resolveAndroidReply links an unlinked reply to the unambiguous matching
+// message within its own conversation. It never clears or changes a saved
+// reply link, links across chats, or guesses when multiple messages in the
+// chat share quotedKeyID.
 func (imp *Importer) resolveAndroidReply(
 	ctx context.Context,
 	sourceID, conversationID, messageID int64,
 	quotedKeyID string,
 	replyLinked sql.NullInt64,
 ) (sql.NullInt64, bool, bool, error) {
+	if replyLinked.Valid {
+		return replyLinked, false, true, nil
+	}
 	ids, err := imp.lookupConversationMessagesByKeyID(ctx, sourceID, conversationID, quotedKeyID)
 	if err != nil {
 		return replyLinked, false, false, err
@@ -1348,31 +1325,14 @@ func (imp *Importer) resolveAndroidReply(
 
 	if len(candidates) == 1 {
 		targetID := candidates[0]
-		if !replyLinked.Valid || replyLinked.Int64 != targetID {
-			if err := imp.setReplyTo(ctx, messageID, targetID); err != nil {
-				return replyLinked, false, false, err
-			}
-			return sql.NullInt64{Int64: targetID, Valid: true}, true, true, nil
-		}
-		return replyLinked, false, true, nil
-	}
-	// Either no target in this conversation yet (0) or multiple messages share
-	// quotedKeyID (>1). Never link across chats or guess; clear any existing
-	// link that points to another conversation or an unrelated key.
-	resolved := len(candidates) > 1
-	if replyLinked.Valid {
-		targetConvID, targetSrcID, found, err := imp.lookupMessageConversationAndSourceID(ctx, replyLinked.Int64)
-		if err != nil {
+		if err := imp.setReplyTo(ctx, messageID, targetID); err != nil {
 			return replyLinked, false, false, err
 		}
-		if found && (targetConvID != conversationID || (targetSrcID != quotedKeyID && !isReusedKeyID(targetSrcID, quotedKeyID))) {
-			if err := imp.store.ClearMessageReplyContext(ctx, messageID); err != nil {
-				return replyLinked, false, false, err
-			}
-			return sql.NullInt64{}, true, resolved, nil
-		}
+		return sql.NullInt64{Int64: targetID, Valid: true}, true, true, nil
 	}
-	return replyLinked, false, resolved, nil
+	// Either no target in this conversation yet (0) or multiple messages share
+	// quotedKeyID (>1). Never link across chats or guess.
+	return replyLinked, false, len(candidates) > 1, nil
 }
 
 // setReplyTo sets the reply_to_message_id on a message.

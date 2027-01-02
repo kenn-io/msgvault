@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -952,39 +954,36 @@ func TestImportAndroidSecondaryCopyArchivesMediaWhenOnlySecondCopyHasMedia(t *te
 	assert.Zero(t, a2.MessagesUpdated)
 	assert.Equal(t, int64(2), a2.MessagesSkipped)
 
-	// Same-conversation alias copy where both copies have text_data and only
-	// the secondary copy adds media_caption merges the caption and keeps it on re-import.
-	aliasExtendPath := createAndroidBaseDB(t, `
+	// Same-conversation alias copy where primary already has text_data ignores
+	// alias text (alias text counts only when primary and archive have no text).
+	aliasHasPrimaryPath := createAndroidBaseDB(t, `
 		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
 		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
 		INSERT INTO jid_map VALUES (2, 1);
 		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1699999999000);
 		INSERT INTO message VALUES
-			(1, 10, 1, 'alias-extend-key', NULL, 1700000001000, 1, 'Base text', 0, 0),
-			(2, 20, 1, 'alias-extend-key', NULL, 1700000001000, 1, 'Base text', 0, 0);
+			(1, 10, 1, 'alias-primary-text', NULL, 1700000001000, 1, 'Base text', 0, 0),
+			(2, 20, 1, 'alias-primary-text', NULL, 1700000001000, 1, 'Base text', 0, 0);
 		INSERT INTO message_media VALUES
 			(1, 'image/jpeg', 11, 'first.jpg', 100, 100, NULL, NULL, NULL, NULL),
 			(2, 'image/jpeg', 11, 'second.jpg', 100, 100, NULL, 'Extra caption', NULL, NULL);
 	`)
-	stExtend := testutil.NewTestStore(t)
-	impExtend := NewImporter(stExtend, nil)
-	e1, err := impExtend.Import(ctx, aliasExtendPath, noMediaOpts)
+	stPrimary := testutil.NewTestStore(t)
+	impPrimary := NewImporter(stPrimary, nil)
+	e1, err := impPrimary.Import(ctx, aliasHasPrimaryPath, noMediaOpts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), e1.MessagesAdded)
-	assert.Equal(t, int64(1), e1.MessagesUpdated)
-	extendID := messageIDByKey(t, stExtend, e1.SourceID, "alias-extend-key")
-	extendBody, err := stExtend.GetMessageBodyText(ctx, extendID)
+	assert.Zero(t, e1.MessagesUpdated)
+	primaryID := messageIDByKey(t, stPrimary, e1.SourceID, "alias-primary-text")
+	primaryBody, err := stPrimary.GetMessageBodyText(ctx, primaryID)
 	require.NoError(t, err)
-	assert.Equal(t, "Base text\n\nExtra caption", extendBody)
+	assert.Equal(t, "Base text", primaryBody)
 
-	e2, err := impExtend.Import(ctx, aliasExtendPath, noMediaOpts)
+	e2, err := impPrimary.Import(ctx, aliasHasPrimaryPath, noMediaOpts)
 	require.NoError(t, err)
 	assert.Zero(t, e2.MessagesAdded)
 	assert.Zero(t, e2.MessagesUpdated)
 	assert.Equal(t, int64(2), e2.MessagesSkipped)
-	extendBodyAfter, err := stExtend.GetMessageBodyText(ctx, extendID)
-	require.NoError(t, err)
-	assert.Equal(t, "Base text\n\nExtra caption", extendBodyAfter)
 
 	// Two copies with different filenames and no --media-dir do not oscillate on replay.
 	diffPath := createAndroidBaseDB(t, `
@@ -1298,7 +1297,7 @@ func TestImportAndroidFullAndIncompleteRoundTrip(t *testing.T) {
 	})
 }
 
-func TestImportAndroidReusedIDRepliesInChatAndRepair(t *testing.T) {
+func TestImportAndroidReusedIDRepliesInChatOnly(t *testing.T) {
 	ctx := t.Context()
 	waDBPath := createAndroidBaseDB(t, `
 		CREATE TABLE message_quoted (message_row_id INTEGER PRIMARY KEY, key_id TEXT);
@@ -1325,29 +1324,13 @@ func TestImportAndroidReusedIDRepliesInChatAndRepair(t *testing.T) {
 	opts := DefaultOptions()
 	opts.Phone = "+15555550100"
 
-	// Step 1: Chat 20 does not yet have its reused 'dup-key'; must NOT link to Chat 10.
-	first, err := imp.Import(ctx, waDBPath, opts)
+	// Step 1: Chat 20 does not yet have its reused 'dup-key' and Chat 30 has two
+	// 'ambig-key' messages; neither reply may link across chats or guess.
+	_, err := imp.Import(ctx, waDBPath, opts)
 	require.NoError(t, err)
 	assert.Empty(t, archivedReplies(t, st))
 
-	// Step 2: Inject provably wrong cross-chat links from an earlier broken import.
-	chat10DupID := messageIDByKey(t, st, first.SourceID, "dup-key")
-	replyEarlyID := messageIDByKey(t, st, first.SourceID, "reply-early")
-	chat10AmbigID := messageIDByKey(t, st, first.SourceID, "ambig-key")
-	replyAmbigID := messageIDByKey(t, st, first.SourceID, "reply-ambig")
-	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET reply_to_message_id = ? WHERE id = ?`), chat10DupID, replyEarlyID)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET reply_to_message_id = ? WHERE id = ?`), chat10AmbigID, replyAmbigID)
-	require.NoError(t, err)
-
-	// Re-importing before Chat 20's own 'dup-key' exists must clear both cross-chat links.
-	cleared, err := imp.Import(ctx, waDBPath, opts)
-	require.NoError(t, err)
-	assert.Zero(t, cleared.MessagesAdded)
-	assert.Equal(t, int64(2), cleared.MessagesUpdated)
-	assert.Empty(t, archivedReplies(t, st))
-
-	// Step 3: Add Chat 20's reused 'dup-key' and a second reply after it, then re-import.
+	// Step 2: Add Chat 20's reused 'dup-key' and a second reply after it, then re-import.
 	waDB, err := sql.Open("sqlite3", waDBPath)
 	require.NoError(t, err)
 	_, err = waDB.ExecContext(ctx, `
@@ -1369,7 +1352,7 @@ func TestImportAndroidReusedIDRepliesInChatAndRepair(t *testing.T) {
 		"reply-late":  "dup-key@1700000003",
 	}, archivedReplies(t, st))
 
-	// Step 4: Replay is a complete no-op.
+	// Step 3: Replay is a complete no-op.
 	third, err := imp.Import(ctx, waDBPath, opts)
 	require.NoError(t, err)
 	assert.Zero(t, third.MessagesAdded)
@@ -1779,4 +1762,530 @@ func TestImportAndroidFailedCopyAfterHashingPreservesStoredFile(t *testing.T) {
 	require.Len(t, afterAtts, 1)
 	assert.Equal(t, beforeAtts[0].StoragePath, afterAtts[0].StoragePath)
 	assert.Equal(t, beforeAtts[0].ContentHash, afterAtts[0].ContentHash)
+}
+
+// downgradeArchiveToLegacy converts stored WhatsApp rows into the shape
+// produced before per-field body_parts existed: main (combined text, no
+// body_parts) or v0.29.0 (also without unstored attachment metadata rows).
+func downgradeArchiveToLegacy(t *testing.T, st *store.Store, sourceID int64, v029 bool) {
+	t.Helper()
+	ctx := t.Context()
+
+	rows, err := st.DB().QueryContext(
+		ctx,
+		st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ?`),
+		sourceID,
+	)
+	require.NoError(t, err)
+	var keys []string
+	for rows.Next() {
+		var k string
+		require.NoError(t, rows.Scan(&k))
+		keys = append(keys, k)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+
+	stored, err := st.StoredMessagesContext(ctx, sourceID, "whatsapp_json", keys)
+	require.NoError(t, err)
+	for _, msg := range stored {
+		if len(msg.Raw) == 0 {
+			continue
+		}
+		var waMsg waMessage
+		require.NoError(t, json.Unmarshal(msg.Raw, &waMsg))
+		waMsg.BodyParts = nil
+		stripped, err := marshalWhatsAppRaw(waMsg)
+		require.NoError(t, err)
+		require.NoError(t, st.UpsertMessageRawWithFormatContext(ctx, msg.ID, stripped, "whatsapp_json"))
+	}
+
+	if v029 {
+		_, err = st.DB().ExecContext(
+			ctx,
+			st.Rebind(`
+				DELETE FROM attachments
+				WHERE message_id IN (SELECT id FROM messages WHERE source_id = ?)
+				  AND COALESCE(storage_path, '') = ''
+			`),
+			sourceID,
+		)
+		require.NoError(t, err)
+	}
+}
+
+func TestImportAndroidSavedReplyPreservedWhenPhoneMappingAppears(t *testing.T) {
+	ctx := t.Context()
+
+	// DB 1: @lid chat only (no jid_map) containing both original and reply.
+	lidOnlyDDL := `
+		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1700000005000);
+		CREATE TABLE message_quoted (message_row_id INTEGER PRIMARY KEY, key_id TEXT);
+		INSERT INTO message VALUES
+			(1, 20, 0, 'orig-lid', 2, 1700000001000, 0, 'Original note', 0, 0),
+			(2, 20, 1, 'reply-lid', NULL, 1700000002000, 0, 'Replying to original', 0, 0);
+		INSERT INTO message_quoted VALUES (2, 'orig-lid');
+	`
+	// DB 2: jid_map now maps @lid to the phone chat, and backup lacks orig-lid.
+	mappedNoOrigDDL := `
+		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+		CREATE TABLE message_quoted (message_row_id INTEGER PRIMARY KEY, key_id TEXT);
+		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+		INSERT INTO jid_map VALUES (2, 1);
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1700000005000);
+		INSERT INTO message VALUES
+			(2, 20, 1, 'reply-lid', NULL, 1700000002000, 0, 'Replying to original', 0, 0);
+		INSERT INTO message_quoted VALUES (2, 'orig-lid');
+	`
+	// DB 3: mapped chat with both original and reply present.
+	mappedWithOrigDDL := `
+		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+		CREATE TABLE message_quoted (message_row_id INTEGER PRIMARY KEY, key_id TEXT);
+		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+		INSERT INTO jid_map VALUES (2, 1);
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1700000005000);
+		INSERT INTO message VALUES
+			(1, 20, 0, 'orig-lid', 2, 1700000001000, 0, 'Original note', 0, 0),
+			(2, 20, 1, 'reply-lid', NULL, 1700000002000, 0, 'Replying to original', 0, 0);
+		INSERT INTO message_quoted VALUES (2, 'orig-lid');
+	`
+
+	for _, archiveShape := range []struct {
+		name string
+		v029 bool
+	}{
+		{name: "v0.29.0", v029: true},
+		{name: "main", v029: false},
+	} {
+		t.Run(archiveShape.name+"/lid then mapped-without-original keeps saved reply", func(t *testing.T) {
+			lidDB := createAndroidBaseDB(t, lidOnlyDDL)
+			mappedNoOrigDB := createAndroidBaseDB(t, mappedNoOrigDDL)
+
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, nil)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+
+			first, err := imp.Import(ctx, lidDB, opts)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"reply-lid": "orig-lid"}, archivedReplies(t, st))
+
+			downgradeArchiveToLegacy(t, st, first.SourceID, archiveShape.v029)
+
+			// Phone mapping appears and backup lacks orig-lid: saved link MUST stay.
+			_, err = imp.Import(ctx, mappedNoOrigDB, opts)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"reply-lid": "orig-lid"}, archivedReplies(t, st))
+
+			// Replaying mapped-without-original is a no-op and keeps the link.
+			replay, err := imp.Import(ctx, mappedNoOrigDB, opts)
+			require.NoError(t, err)
+			assert.Zero(t, replay.MessagesUpdated)
+			assert.Equal(t, map[string]string{"reply-lid": "orig-lid"}, archivedReplies(t, st))
+		})
+
+		t.Run(archiveShape.name+"/mapped-without-original then mapped-with-original links and keeps", func(t *testing.T) {
+			mappedNoOrigDB := createAndroidBaseDB(t, mappedNoOrigDDL)
+			mappedWithOrigDB := createAndroidBaseDB(t, mappedWithOrigDDL)
+
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, nil)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+
+			first, err := imp.Import(ctx, mappedNoOrigDB, opts)
+			require.NoError(t, err)
+			assert.Empty(t, archivedReplies(t, st))
+
+			downgradeArchiveToLegacy(t, st, first.SourceID, archiveShape.v029)
+
+			// Unlinked reply links once the original arrives in the same conversation.
+			_, err = imp.Import(ctx, mappedWithOrigDB, opts)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"reply-lid": "orig-lid"}, archivedReplies(t, st))
+
+			// Re-importing the backup lacking orig-lid keeps the saved link.
+			_, err = imp.Import(ctx, mappedNoOrigDB, opts)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"reply-lid": "orig-lid"}, archivedReplies(t, st))
+		})
+	}
+}
+
+func TestImportAndroidLegacyCombinedBodyMainFieldUpdatesAndPreserves(t *testing.T) {
+	ctx := t.Context()
+
+	baseDDL := `
+		CREATE TABLE message_location (
+			message_row_id INTEGER PRIMARY KEY,
+			latitude REAL, longitude REAL,
+			place_name TEXT, place_address TEXT, url TEXT,
+			live_location_final_latitude REAL, live_location_final_longitude REAL
+		);
+		CREATE TABLE message_template (
+			message_row_id INTEGER PRIMARY KEY,
+			content_text_data TEXT, footer_text_data TEXT
+		);
+		CREATE TABLE message_template_button (
+			_id INTEGER PRIMARY KEY, message_row_id INTEGER, text_data TEXT
+		);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'img-cap', 1, 1700000001000, 1, NULL, 0, 0),
+			(2, 10, 0, 'img-text', 1, 1700000002000, 1, 'Long original photo text', 0, 0),
+			(3, 10, 0, 'loc-nourl', 1, 1700000003000, 5, NULL, 0, 0),
+			(4, 10, 0, 'tpl-opt', 1, 1700000004000, 27, NULL, 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 2048, 'Media/WhatsApp Images/cap.jpg', 800, 600, NULL, 'Long original sunset caption', NULL, NULL),
+			(2, 'image/jpeg', 2048, 'Media/WhatsApp Images/txt.jpg', 800, 600, NULL, NULL, NULL, NULL);
+		INSERT INTO message_location VALUES
+			(3, 37.7749, -122.4194, 'Cafe Atlas', '9999 Long Harbor Boulevard', NULL, NULL, NULL);
+		INSERT INTO message_template VALUES
+			(4, 'Parcel arriving', 'Old Carrier Footer');
+		INSERT INTO message_template_button VALUES
+			(10, 4, 'Track now');
+	`
+	editedDDL := `
+		CREATE TABLE message_location (
+			message_row_id INTEGER PRIMARY KEY,
+			latitude REAL, longitude REAL,
+			place_name TEXT, place_address TEXT, url TEXT,
+			live_location_final_latitude REAL, live_location_final_longitude REAL
+		);
+		CREATE TABLE message_template (
+			message_row_id INTEGER PRIMARY KEY,
+			content_text_data TEXT, footer_text_data TEXT
+		);
+		CREATE TABLE message_template_button (
+			_id INTEGER PRIMARY KEY, message_row_id INTEGER, text_data TEXT
+		);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'img-cap', 1, 1700000001000, 1, NULL, 0, 0),
+			(2, 10, 0, 'img-text', 1, 1700000002000, 1, 'Photo', 0, 0),
+			(3, 10, 0, 'loc-nourl', 1, 1700000003000, 5, NULL, 0, 0),
+			(4, 10, 0, 'tpl-opt', 1, 1700000004000, 27, NULL, 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 2048, 'Media/WhatsApp Images/cap.jpg', 800, 600, NULL, 'Sunset', NULL, NULL),
+			(2, 'image/jpeg', 2048, 'Media/WhatsApp Images/txt.jpg', 800, 600, NULL, NULL, NULL, NULL);
+		INSERT INTO message_location VALUES
+			(3, 37.7749, -122.4194, 'Cafe Atlas', '9 Oak', NULL, NULL, NULL);
+		INSERT INTO message_template VALUES
+			(4, 'Parcel delivered', NULL);
+		INSERT INTO message_template_button VALUES
+			(10, 4, 'Track now');
+	`
+	missingMainDDL := `
+		CREATE TABLE message_location (
+			message_row_id INTEGER PRIMARY KEY,
+			latitude REAL, longitude REAL,
+			place_name TEXT, place_address TEXT, url TEXT,
+			live_location_final_latitude REAL, live_location_final_longitude REAL
+		);
+		CREATE TABLE message_template (
+			message_row_id INTEGER PRIMARY KEY,
+			content_text_data TEXT, footer_text_data TEXT
+		);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'img-cap', 1, 1700000001000, 1, NULL, 0, 0),
+			(2, 10, 0, 'img-text', 1, 1700000002000, 1, '', 0, 0),
+			(3, 10, 0, 'loc-nourl', 1, 1700000003000, 5, NULL, 0, 0),
+			(4, 10, 0, 'tpl-opt', 1, 1700000004000, 27, NULL, 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 2048, 'Media/WhatsApp Images/cap.jpg', 800, 600, NULL, '', NULL, NULL),
+			(2, 'image/jpeg', 2048, 'Media/WhatsApp Images/txt.jpg', 800, 600, NULL, NULL, NULL, NULL);
+		INSERT INTO message_location VALUES
+			(3, 37.7749, -122.4194, 'Cafe Atlas', NULL, NULL, NULL, NULL);
+		INSERT INTO message_template VALUES
+			(4, NULL, 'Only footer');
+	`
+
+	seedLegacy := func(t *testing.T, st *store.Store, imp *Importer, opts ImportOptions, baseDB string, v029 bool) int64 {
+		t.Helper()
+		first, err := imp.Import(ctx, baseDB, opts)
+		require.NoError(t, err)
+		downgradeArchiveToLegacy(t, st, first.SourceID, v029)
+		if v029 {
+			// v0.29.0 archived text_data and media_caption only (no location or template bodies).
+			for _, key := range []string{"loc-nourl", "tpl-opt"} {
+				id := messageIDByKey(t, st, first.SourceID, key)
+				require.NoError(t, st.UpsertMessageBodyContext(ctx, id, sql.NullString{}, sql.NullString{}))
+				require.NoError(t, st.IndexStoredMessageContext(ctx, id))
+			}
+		}
+		return first.SourceID
+	}
+
+	assertEditedState := func(t *testing.T, st *store.Store, engine query.Engine, sourceID int64) {
+		t.Helper()
+		imgCapBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "img-cap"))
+		require.NoError(t, err)
+		assert.Equal(t, "Sunset", imgCapBody)
+
+		imgTextBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "img-text"))
+		require.NoError(t, err)
+		assert.Equal(t, "Photo", imgTextBody)
+
+		locBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "loc-nourl"))
+		require.NoError(t, err)
+		assert.Contains(t, locBody, "9 Oak")
+		assert.NotContains(t, locBody, "Harbor Boulevard")
+
+		tplBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "tpl-opt"))
+		require.NoError(t, err)
+		assert.Contains(t, tplBody, "Parcel delivered")
+		assert.Contains(t, tplBody, "Track now")
+
+		for _, term := range []string{"Sunset", "Photo", "Oak", "delivered"} {
+			hits, err := engine.Search(ctx, &search.Query{TextTerms: []string{term}}, 10, 0)
+			require.NoError(t, err)
+			assert.Len(t, hits, 1, "expected search hit for %q", term)
+		}
+		for _, gone := range []string{"original", "Harbor"} {
+			hits, err := engine.Search(ctx, &search.Query{TextTerms: []string{gone}}, 10, 0)
+			require.NoError(t, err)
+			assert.Empty(t, hits, "stale term %q should not match", gone)
+		}
+	}
+
+	for _, archiveShape := range []struct {
+		name string
+		v029 bool
+	}{
+		{name: "v0.29.0", v029: true},
+		{name: "main", v029: false},
+	} {
+		t.Run(archiveShape.name+"/edited then missing-main", func(t *testing.T) {
+			baseDB := createAndroidBaseDB(t, baseDDL)
+			editedDB := createAndroidBaseDB(t, editedDDL)
+			missingMainDB := createAndroidBaseDB(t, missingMainDDL)
+
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, nil)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+			engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+			sourceID := seedLegacy(t, st, imp, opts, baseDB, archiveShape.v029)
+
+			// Step 1: edited main fields update even without URL/footer and save body_parts.
+			_, err := imp.Import(ctx, editedDB, opts)
+			require.NoError(t, err)
+			assertEditedState(t, st, engine, sourceID)
+
+			// Step 2: missing/empty main fields keep the saved parts intact.
+			_, err = imp.Import(ctx, missingMainDB, opts)
+			require.NoError(t, err)
+			imgCapBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "img-cap"))
+			require.NoError(t, err)
+			assert.Equal(t, "Sunset", imgCapBody)
+			imgTextBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "img-text"))
+			require.NoError(t, err)
+			assert.Equal(t, "Photo", imgTextBody)
+			locBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "loc-nourl"))
+			require.NoError(t, err)
+			assert.Contains(t, locBody, "9 Oak")
+			tplBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "tpl-opt"))
+			require.NoError(t, err)
+			assert.Contains(t, tplBody, "Parcel delivered")
+		})
+
+		t.Run(archiveShape.name+"/missing-main then edited", func(t *testing.T) {
+			baseDB := createAndroidBaseDB(t, baseDDL)
+			editedDB := createAndroidBaseDB(t, editedDDL)
+			missingMainDB := createAndroidBaseDB(t, missingMainDDL)
+
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, nil)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+			engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+			sourceID := seedLegacy(t, st, imp, opts, baseDB, archiveShape.v029)
+
+			// Step 1: missing/empty main fields keep legacy combined text whole.
+			_, err := imp.Import(ctx, missingMainDB, opts)
+			require.NoError(t, err)
+
+			imgCapBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "img-cap"))
+			require.NoError(t, err)
+			assert.Equal(t, "Long original sunset caption", imgCapBody)
+			imgTextBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "img-text"))
+			require.NoError(t, err)
+			assert.Equal(t, "Long original photo text", imgTextBody)
+			if !archiveShape.v029 {
+				locBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "loc-nourl"))
+				require.NoError(t, err)
+				assert.Contains(t, locBody, "9999 Long Harbor Boulevard")
+				tplBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "tpl-opt"))
+				require.NoError(t, err)
+				assert.Contains(t, tplBody, "Parcel arriving")
+				assert.Contains(t, tplBody, "Old Carrier Footer")
+				assert.Contains(t, tplBody, "Track now")
+			}
+
+			// Step 2: edited main fields update storage & FTS and save body_parts.
+			_, err = imp.Import(ctx, editedDB, opts)
+			require.NoError(t, err)
+			assertEditedState(t, st, engine, sourceID)
+
+			// Replay of editedDB is a no-op.
+			replay, err := imp.Import(ctx, editedDB, opts)
+			require.NoError(t, err)
+			assert.Zero(t, replay.MessagesUpdated)
+		})
+	}
+}
+
+func TestImportAndroidAliasTextDoesNotHideTemplateAndOnlyFillsEmpty(t *testing.T) {
+	ctx := t.Context()
+
+	primaryOnlyDDL := `
+		CREATE TABLE message_template (
+			message_row_id INTEGER PRIMARY KEY,
+			content_text_data TEXT, footer_text_data TEXT
+		);
+		CREATE TABLE message_template_button (
+			_id INTEGER PRIMARY KEY, message_row_id INTEGER, text_data TEXT
+		);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'tpl-alias', 1, 1700000001000, 27, NULL, 0, 0),
+			(2, 10, 0, 'empty-both', 1, 1700000002000, 1, NULL, 0, 0),
+			(3, 10, 0, 'archived-text', 1, 1700000003000, 1, NULL, 0, 0);
+		INSERT INTO message_template VALUES (1, 'Parcel arriving', 'Carrier Footer');
+		INSERT INTO message_template_button VALUES (10, 1, 'Track now');
+		INSERT INTO message_media VALUES
+			(2, 'image/jpeg', 1000, 'empty.jpg', 400, 300, NULL, NULL, NULL, NULL),
+			(3, 'image/jpeg', 1000, 'arch.jpg', 400, 300, NULL, 'Saved archive caption', NULL, NULL);
+	`
+	primaryWithAliasDDL := `
+		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+		CREATE TABLE message_template (
+			message_row_id INTEGER PRIMARY KEY,
+			content_text_data TEXT, footer_text_data TEXT
+		);
+		CREATE TABLE message_template_button (
+			_id INTEGER PRIMARY KEY, message_row_id INTEGER, text_data TEXT
+		);
+		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+		INSERT INTO jid_map VALUES (2, 1);
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1699999999000);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'tpl-alias', 1, 1700000001000, 27, NULL, 0, 0),
+			(11, 20, 0, 'tpl-alias', 2, 1700000001000, 27, 'Alias fallback', 0, 0),
+			(2, 10, 0, 'empty-both', 1, 1700000002000, 1, NULL, 0, 0),
+			(12, 20, 0, 'empty-both', 2, 1700000002000, 1, 'Alias fills empty', 0, 0),
+			(3, 10, 0, 'archived-text', 1, 1700000003000, 1, NULL, 0, 0),
+			(13, 20, 0, 'archived-text', 2, 1700000003000, 1, 'Alias should not replace', 0, 0);
+		INSERT INTO message_template VALUES (1, 'Parcel arriving', 'Carrier Footer');
+		INSERT INTO message_template_button VALUES (10, 1, 'Track now');
+		INSERT INTO message_media VALUES
+			(2, 'image/jpeg', 1000, 'empty.jpg', 400, 300, NULL, NULL, NULL, NULL),
+			(3, 'image/jpeg', 1000, 'arch.jpg', 400, 300, NULL, NULL, NULL, NULL);
+	`
+
+	assertBodies := func(t *testing.T, st *store.Store, engine query.Engine, sourceID int64, wantArchived string) {
+		t.Helper()
+		tplBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "tpl-alias"))
+		require.NoError(t, err)
+		assert.Equal(t, "Parcel arriving\nCarrier Footer\nTrack now", tplBody)
+
+		emptyBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "empty-both"))
+		require.NoError(t, err)
+		assert.Equal(t, "Alias fills empty", emptyBody)
+
+		archBody, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, sourceID, "archived-text"))
+		require.NoError(t, err)
+		assert.Equal(t, wantArchived, archBody)
+
+		for _, term := range []string{"Footer", "Track", "fills"} {
+			hits, err := engine.Search(ctx, &search.Query{TextTerms: []string{term}}, 10, 0)
+			require.NoError(t, err)
+			assert.Len(t, hits, 1, "expected search hit for %q", term)
+		}
+		hits, err := engine.Search(ctx, &search.Query{TextTerms: []string{"fallback"}}, 10, 0)
+		require.NoError(t, err)
+		assert.Empty(t, hits)
+	}
+
+	for _, archiveShape := range []struct {
+		name string
+		v029 bool
+	}{
+		{name: "v0.29.0", v029: true},
+		{name: "main", v029: false},
+	} {
+		t.Run(archiveShape.name+"/primary-only then primary-with-alias", func(t *testing.T) {
+			primaryOnlyDB := createAndroidBaseDB(t, primaryOnlyDDL)
+			primaryWithAliasDB := createAndroidBaseDB(t, primaryWithAliasDDL)
+
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, nil)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+			engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+			first, err := imp.Import(ctx, primaryOnlyDB, opts)
+			require.NoError(t, err)
+			downgradeArchiveToLegacy(t, st, first.SourceID, archiveShape.v029)
+			if archiveShape.v029 {
+				// v0.29.0 did not import message_template.
+				tplID := messageIDByKey(t, st, first.SourceID, "tpl-alias")
+				require.NoError(t, st.UpsertMessageBodyContext(ctx, tplID, sql.NullString{}, sql.NullString{}))
+				require.NoError(t, st.IndexStoredMessageContext(ctx, tplID))
+			}
+
+			_, err = imp.Import(ctx, primaryWithAliasDB, opts)
+			require.NoError(t, err)
+			assertBodies(t, st, engine, first.SourceID, "Saved archive caption")
+
+			replay, err := imp.Import(ctx, primaryWithAliasDB, opts)
+			require.NoError(t, err)
+			assert.Zero(t, replay.MessagesUpdated)
+		})
+
+		t.Run(archiveShape.name+"/primary-with-alias then primary-only", func(t *testing.T) {
+			primaryOnlyDB := createAndroidBaseDB(t, primaryOnlyDDL)
+			primaryWithAliasDB := createAndroidBaseDB(t, primaryWithAliasDDL)
+
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, nil)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+			engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+			first, err := imp.Import(ctx, primaryWithAliasDB, opts)
+			require.NoError(t, err)
+			downgradeArchiveToLegacy(t, st, first.SourceID, archiveShape.v029)
+			if archiveShape.v029 {
+				// In v0.29.0, the alias row's text_data overwrote the template body and raw JSON.
+				tplID := messageIDByKey(t, st, first.SourceID, "tpl-alias")
+				storedTpl, err := st.StoredMessagesContext(ctx, first.SourceID, "whatsapp_json", []string{"tpl-alias"})
+				require.NoError(t, err)
+				var rawTpl waMessage
+				require.NoError(t, json.Unmarshal(storedTpl["tpl-alias"].Raw, &rawTpl))
+				rawTpl.TextData = sql.NullString{String: "Alias fallback", Valid: true}
+				rawTpl.BodyParts = nil
+				rawBytes, err := marshalWhatsAppRaw(rawTpl)
+				require.NoError(t, err)
+				require.NoError(t, st.UpsertMessageRawWithFormatContext(ctx, tplID, rawBytes, "whatsapp_json"))
+				require.NoError(t, st.UpsertMessageBodyContext(ctx, tplID, sql.NullString{String: "Alias fallback", Valid: true}, sql.NullString{}))
+				require.NoError(t, st.IndexStoredMessageContext(ctx, tplID))
+			}
+
+			// Re-importing primaryWithAliasDB restores/keeps template footer & buttons.
+			_, err = imp.Import(ctx, primaryWithAliasDB, opts)
+			require.NoError(t, err)
+			assertBodies(t, st, engine, first.SourceID, "Alias should not replace")
+
+			// Importing primaryOnlyDB updates archived-text to its non-empty primary caption,
+			// keeps empty-both's alias-filled text, and keeps tpl-alias's template intact.
+			_, err = imp.Import(ctx, primaryOnlyDB, opts)
+			require.NoError(t, err)
+			assertBodies(t, st, engine, first.SourceID, "Saved archive caption")
+
+			replay, err := imp.Import(ctx, primaryOnlyDB, opts)
+			require.NoError(t, err)
+			assert.Zero(t, replay.MessagesUpdated)
+		})
+	}
 }

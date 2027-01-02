@@ -230,11 +230,15 @@ messages (types 15 and 64), disappearing-message timer changes (types 36 and
 56), polls (type 66), albums (type 99), advanced chat privacy notices (type
 112), and hidden protocol rows (types 87 and 116). Any remaining imported
 message without text or attachment metadata is reported as an empty message in
-the summary. Re-importing an incomplete Android database keeps previously
-archived captions, footers, addresses, transcripts, and stored files; importing
-a complete database restores missing fields, and non-empty updated values
-replace saved ones even when shorter. A caption that was removed in WhatsApp
-stays in the archive.
+the summary. Re-importing an incomplete Android database keeps previously archived captions,
+footers, addresses, transcripts, and stored files; importing a complete
+database restores missing fields, and non-empty updated values replace saved
+ones even when shorter. Two limits apply: a caption that was removed in
+WhatsApp stays in the archive, and for a message archived earlier as one
+combined body without saved field parts, a re-import whose main text, caption,
+or address is present replaces that body with the export's text and records
+its fields from then on (so an old optional field missing from that export,
+such as a template footer or location URL, can be lost).
 
 **Skipped Apple message types.** Apple `ChatStorage.sqlite` imports archive
 text (type 0), URLs (type 7), and captioned images, videos, documents, and GIFs

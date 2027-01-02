@@ -133,7 +133,7 @@ func composeAndroidBodyParts(parts map[string]string) sql.NullString {
 	return sql.NullString{String: strings.Join(blocks, "\n\n"), Valid: true}
 }
 
-func mergeAndroidBodyParts(saved, incoming map[string]string, aliasOnly bool) map[string]string {
+func mergeAndroidBodyParts(saved, incoming map[string]string) map[string]string {
 	out := make(map[string]string, len(saved)+len(incoming))
 	for k, v := range saved {
 		if v != "" {
@@ -141,10 +141,9 @@ func mergeAndroidBodyParts(saved, incoming map[string]string, aliasOnly bool) ma
 		}
 	}
 	for k, v := range incoming {
-		if v == "" || (aliasOnly && out[k] != "") {
-			continue
+		if v != "" {
+			out[k] = v
 		}
-		out[k] = v
 	}
 	if len(out) == 0 {
 		return nil
@@ -152,28 +151,14 @@ func mergeAndroidBodyParts(saved, incoming map[string]string, aliasOnly bool) ma
 	return out
 }
 
-func androidAllLegacyPartsPresent(messageType int, priorTextData string, incoming map[string]string) bool {
-	if len(incoming) == 0 || (priorTextData != "" && incoming[partTextData] == "") {
-		return false
-	}
-	switch messageType {
-	case 5, 16:
-		return incoming[partLocName] != "" && incoming[partLocAddress] != "" &&
-			incoming[partLocURL] != "" && incoming[partLocCoords] != ""
-	case 27, 32:
-		return incoming[partTextData] != "" ||
-			(incoming[partTplContent] != "" && incoming[partTplFooter] != "" && incoming[partTplButtons] != "")
-	case 46, 55, 62:
-		return incoming[partTextData] != "" || incoming[partUI] != ""
-	case 2, 82:
-		return incoming[partTranscription] != ""
-	case 4, 14:
-		return incoming[partVCard] != ""
-	case 1, 3, 9, 13, 20, 42, 43:
-		return incoming[partMediaCaption] != ""
-	default:
-		return incoming[partTextData] != ""
-	}
+func androidLegacyMainFieldPresent(incoming map[string]string) bool {
+	return incoming[partTextData] != "" ||
+		incoming[partMediaCaption] != "" ||
+		incoming[partLocAddress] != "" ||
+		incoming[partTplContent] != "" ||
+		incoming[partUI] != "" ||
+		incoming[partVCard] != "" ||
+		incoming[partTranscription] != ""
 }
 
 // mapMessage maps a WhatsApp message to a msgvault Message struct.
