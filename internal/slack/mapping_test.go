@@ -411,6 +411,38 @@ func TestMapMessagePayloadRules(t *testing.T) {
 		assert.Equal(t, "check https://example.com", text)
 	})
 
+	t.Run("user comment keeps forwarded messages but skips previews and top-level blocks", func(t *testing.T) {
+		const blob = `{"ts":"1.000001","user":"U1","text":"please look <@U123>","attachments":[
+			{"is_share":true,"fallback":"Review request","text":"ask <@U456>","mrkdwn_in":["text"]},
+			{"text":"preview <@U789>"},
+			{"is_share":true,"fallback":"bob: deploy tomorrow","text":"deploy tomorrow"}
+		],"blocks":[{"type":"section","text":{"type":"mrkdwn","text":"extra <@U999>"}}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		_, text := mapMessage(&m, "C1", 1, 1, false, lookup)
+		assert.Equal(t, "please look @U123\n---------- Forwarded message ----------\nReview request\nask @U456\n---------- Forwarded message ----------\nbob: deploy tomorrow", text)
+		assert.Equal(t, []string{"U123"}, m.MentionedUserIDs())
+
+		m.Text = "done"
+		m.Attachments = m.Attachments[:1]
+		m.Attachments[0].Text = "migration steps\ndone\nrollback pending"
+		_, text = mapMessage(&m, "C1", 1, 1, false, lookup)
+		assert.Equal(t, "done\n---------- Forwarded message ----------\nReview request\nmigration steps\ndone\nrollback pending", text)
+
+		m.Text = ""
+		m.Blocks = nil
+		_, text = mapMessage(&m, "C1", 1, 1, false, lookup)
+		assert.Equal(t, "Review request\nmigration steps\ndone\nrollback pending", text)
+
+		const botBlob = `{"ts":"1.000001","bot_id":"B1","text":"Can you confirm?",
+			"attachments":[{"is_share":true,"fallback":"bob: deploy tomorrow","text":"deploy tomorrow"}],
+			"blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Can you confirm?"}}]}`
+		var bot Message
+		require.NoError(t, json.Unmarshal([]byte(botBlob), &bot))
+		_, text = mapMessage(&bot, "C1", 1, 1, false, lookup)
+		assert.Equal(t, "bob: deploy tomorrow\nCan you confirm?", text)
+	})
+
 	t.Run("notification text appears once when blocks repeat it", func(t *testing.T) {
 		section := func(textType, text string) Block {
 			return Block{Type: "section", Text: &BlockText{Type: textType, Text: text}}

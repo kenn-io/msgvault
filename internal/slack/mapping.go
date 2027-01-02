@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/textcut"
+	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -30,7 +31,7 @@ var tokenRe = regexp.MustCompile(`<([^<>]+)>`)
 
 // MentionedUserIDs returns the user IDs mentioned in the message text and
 // in the mrkdwn attachment/block text rendered into its body (deduped, in
-// first-appearance order).
+// first-appearance order), excluding forwards under user comments.
 func (m *Message) MentionedUserIDs() []string {
 	sources := []string{m.Text}
 	noName := func(string) string { return "" }
@@ -211,14 +212,28 @@ func dateText(e *BlockElement) string {
 	return time.Unix(e.Timestamp, 0).UTC().Format("2006-01-02 15:04 UTC")
 }
 
-// payloadSources keeps attachment summaries alongside blocks. Top-level
-// rich text duplicates the message body, but attachment rich text can be unique.
+// payloadSources includes the full payload for bots and messages without
+// rendered text. With a user comment, keep only forwards so link previews
+// and top-level blocks stay out of the body and mention list.
+// A plain-text separator starts each nonempty forward under a user's comment.
 func payloadSources(m *Message) []payloadSource {
+	noName := func(string) string { return "" }
+	full := m.rendersPayload(strings.TrimSpace(renderText(m.Text, noName)))
 	var src []payloadSource
 	for i := range m.Attachments {
-		src = append(src, attachmentSources(&m.Attachments[i])...)
+		a := &m.Attachments[i]
+		if full || a.IsShare {
+			parts := attachmentSources(a)
+			if !full && len(parts) > 0 {
+				src = appendSource(src, "plain_text", msgsegment.ForwardedSeparator)
+			}
+			src = append(src, parts...)
+		}
 	}
-	return append(src, blockSources(m.Blocks, false)...)
+	if full {
+		src = append(src, blockSources(m.Blocks, false)...)
+	}
+	return src
 }
 
 // attachmentSources returns one attachment's text in display order.
@@ -382,20 +397,15 @@ func containsWords(text, phrase string) bool {
 // mapMessage converts a Slack Message into a store.Message plus its rendered
 // plain-text body. isFromMe is decided by the caller (archiving user's ID).
 //
-// Legacy-attachment/block text is appended for bot-authored messages and
-// used as the body for text-less ones. Message text that the payload already
-// contains as whole lines is not repeated. User messages WITH text keep only
-// that text: their attachments are link unfurls, and indexing page previews
-// would pollute FTS with content the person never wrote.
+// A user comment always comes first. Bot text already present as whole lines
+// in the payload is not repeated.
 func mapMessage(m *Message, channelID string, conversationID, storeSourceID int64, isFromMe bool, lookupName func(string) string) (store.Message, string) {
 	text := strings.TrimSpace(renderText(m.Text, lookupName))
-	if m.rendersPayload(text) {
-		if extra := payloadText(m, lookupName); extra != "" {
-			if text == "" || strings.Contains("\n"+extra+"\n", "\n"+text+"\n") {
-				text = extra
-			} else {
-				text += "\n" + extra
-			}
+	if extra := payloadText(m, lookupName); extra != "" {
+		if text == "" || m.BotID != "" && strings.Contains("\n"+extra+"\n", "\n"+text+"\n") {
+			text = extra
+		} else {
+			text += "\n" + extra
 		}
 	}
 	if text == "" {
