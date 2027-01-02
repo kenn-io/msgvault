@@ -695,7 +695,10 @@ runs through these checks in order, stopping at the first failure:
    sending. If this route or policy check fails, msgvault returns
    `draft_required` before contacting Beeper. When the chat was archived after
    you approved the person, the reason is `approval_predates_chat`; review the
-   chat and approve the person again.
+   chat and approve the person again. When a first Beeper chat claims a phone
+   number or email held by a saved or SMS contact while any active Beeper
+   account has `send_allowed`, sync leaves the new chat participant unlinked so
+   sending returns `chat_route_unverified`.
 6. Beeper must still report a direct chat for the same account, and the archived
    `--reply-to` message must still match Beeper's by ID, chat, and time. If the
    chat has become a group since the last sync, msgvault returns
@@ -703,9 +706,30 @@ runs through these checks in order, stopping at the first failure:
 
 When the archive verifies a recipient, both accepted and refused sends report
 `person_uid` and the deciding `policy_scope` (`person_default`, `source`, or
-`system_default`), and a refusal also includes the `reason`. If account sending
-is `off`, even an unverified or group chat reports `source_off` with scope
-`source` and no person UID.
+`system_default`), and a refusal also includes the `reason` (plus
+`conflict_person_uids` when another person holds the same address and the reason
+is `chat_address_conflict`). If account sending is `off`, even an unverified or
+group chat reports `source_off` with scope `source` and no person UID.
+
+To link an unverified first Beeper direct chat to an existing saved or SMS
+contact from the CLI so account-wide `send_allowed` can send to it:
+
+```bash
+msgvault query --fresh "SELECT DISTINCT p.id, p.display_name FROM conversations c JOIN messages m ON m.conversation_id = c.id JOIN participants p ON p.id = m.sender_id WHERE c.source_conversation_id = '<chat-id>'"
+msgvault person promote <participant-id> --json
+msgvault person directory --query '<name>' --json
+msgvault person get <saved-person-id> --json
+msgvault person merge <saved-person-id> <promoted-person-id> \
+  --survivor-revision <saved-revision> --absorbed-revision <promoted-revision> \
+  --idempotency-key <key>
+```
+
+Then run `msgvault message send` again. Promoting the chat participant alone
+without merging returns `chat_address_conflict` because the existing contact
+still holds the same phone number or email. If the existing contact is published
+to CardDAV, unpublish it before running `person merge`; if the peer has not sent
+a message in that chat yet, wait for a message from them or link the chat in the
+web UI.
 
 | Flag | Contract |
 |---|---|
@@ -3394,11 +3418,10 @@ See [Importing Local Email](/docs/usage/importing/) for usage examples.
 Import messages from an Android `msgstore.db` or Apple `ChatStorage.sqlite`
 WhatsApp database, an encrypted Android `msgstore.db.crypt15` backup with
 `--key-file`, or one unpacked per-chat TXT file with `--format text`. Apple
-imports include text, URL, and captioned image, video, document, and GIF
-messages (recording missing-file attachment metadata), participants, and
-available names. They link text and URL replies to quoted messages archived
-from the same Apple source, including messages imported in the same run.
-Uncaptioned native Apple media messages and media downloads are skipped.
+imports include text and URL messages, participants, and available names. They
+link text and URL replies to quoted messages archived from the same Apple
+source, including messages imported in the same run. Native Apple attachments
+are skipped.
 
 ```bash
 msgvault import-whatsapp <msgstore.db> --phone <your-number>
@@ -3422,7 +3445,7 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
 | `--key-file` | Encrypted backup | Database only: file containing the 64-digit key for a `msgstore.db.crypt15` backup |
 | `--contacts` | No | Database only: path to contacts `.vcf` file for name resolution |
-| `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports do not download media files |
+| `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports are text-only |
 | `--limit` | No | Database only: limit number of messages (for testing) |
 | `--after` | No | Apple only: import messages on or after this date (`YYYY-MM-DD`, local time) |
 | `--before` | No | Apple only: import messages before this date (`YYYY-MM-DD`, local time) |
@@ -3821,9 +3844,8 @@ msgvault import instagram --account <handle> --self-name "<export display name>"
 | Flag | Default | Description |
 |---|---|---|
 | `--account` | (required) | Account handle; lowercased with a leading `@` removed |
-| `--self-name` | (required) | Exact decoded export display name used to mark sent messages |
+| `--self-name` | (required) | Exact decoded export display name used to mark sent messages; does not confirm identity |
 | `--limit` | `0` | Maximum new messages per run; zero imports all; negatives rejected |
-| `--no-default-identity` | `false` | Do not auto-confirm the account owner's default identity for this source |
 
 Each run rereads the export with content-derived message keys, adding missing
 messages and media without deleting archived rows or stored blobs. Only
@@ -5562,7 +5584,8 @@ first one that applies to the recipient:
 
 1. A saved email address, selected by `<person-uid> --endpoint <email>`.
 2. A person, selected by `<person-uid>`. Approving all routes requires
-   `--person-all-routes`, and addresses added later need fresh approval.
+   `--person-all-routes`, and addresses or direct chats added or linked later
+   need fresh approval.
 3. An exact lowercase ASCII email domain, selected by `--domain`. For
    international names, use the IDNA ASCII spelling (`xn--`), which accepts only
    `draft_only`. List subdomains separately, including `www`.

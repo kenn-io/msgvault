@@ -1,5 +1,0 @@
-### Bug fixes
-
-- WhatsApp Android database imports now extract text from business templates (`message_template`, `message_template_button`), interactive button/UI elements (`message_ui_elements`), contact cards (`message_vcard`), shared locations (`message_location`), and voice message transcripts (`message_media.raw_transcription_text`), and report any remaining messages archived without text or attachment metadata.
-- WhatsApp Android database imports now save attachment metadata (filename, media type, size, and duration) when media files are missing or `--media-dir` is omitted without overwriting previously stored files, clear removed document captions from message bodies and search on re-import, skip calls (type 90), timer changes (types 36 and 56), privacy notices (type 112), and hidden protocol rows (types 87 and 116), and count added, updated, and unchanged messages separately on repeated imports.
-- WhatsApp Apple `ChatStorage.sqlite` imports now archive captioned images, videos, documents, and GIFs using `ZWAMEDIAITEM.ZTITLE` with missing-file attachment metadata, and report skipped uncaptioned media messages separately in the import summary.

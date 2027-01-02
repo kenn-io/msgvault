@@ -6,15 +6,34 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/jobctx"
 )
+
+// Record each batch before letting the virtual clock advance to the HTTP deadline.
+func workerTimeoutTransport(t *testing.T, stall func(int) bool) http.RoundTripper {
+	t.Helper()
+	return embeddingRoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		defer func() { _ = r.Body.Close() }()
+		size := len(decodeRequest(t, r).Input)
+		if stall(size) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		vectors := make([][]float32, size)
+		for i := range vectors {
+			vectors[i] = []float32{1, 0, 0, 0}
+		}
+		w := httptest.NewRecorder()
+		writeEmbeddings(t, w, vectors)
+		return w.Result(), nil
+	})
+}
 
 func TestWorkerEmbeddingTimeout(t *testing.T) {
 	for _, tc := range []struct {
@@ -26,81 +45,52 @@ func TestWorkerEmbeddingTimeout(t *testing.T) {
 		{"singleton timeout stops pass", true, []int{4, 2, 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var mu sync.Mutex
-			var calls []int
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				request := decodeRequest(t, r)
-				mu.Lock()
-				calls = append(calls, len(request.Input))
-				mu.Unlock()
-				if tc.allTimeout || len(request.Input) > 2 {
-					<-r.Context().Done()
-					return
-				}
-				vectors := make([][]float32, len(request.Input))
-				for i := range vectors {
-					vectors[i] = []float32{1, 0, 0, 0}
-				}
-				writeEmbeddings(t, w, vectors)
-			}))
-			defer server.Close()
 			f := newWorkerFixture(t, 4)
-			client := NewClient(Config{Endpoint: server.URL, Model: "test-model", Dimension: 4, Timeout: 100 * time.Millisecond, MaxRetries: 1}) //nolint:kennlint // deadlinetest: the request timeout triggers splitting
-			worker := NewWorker(WorkerDeps{Backend: f.Backend, VectorsDB: f.VectorsDB, MainDB: f.MainDB, Store: f.Store, Client: client, BatchSize: 4, Recorder: f.Recorder})
-			_, err := worker.RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
-			if tc.allTimeout {
-				require.ErrorContains(t, err, "embed request timed out")
-				assert.Equal(t, 4, countMissing(t, f.MainDB, int64(f.BuildingGen)))
-			} else {
-				require.NoError(t, err)
-				assert.Zero(t, countMissing(t, f.MainDB, int64(f.BuildingGen)))
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			assert.Equal(t, tc.wantCalls, calls)
+			synctest.Test(t, func(t *testing.T) {
+				var calls []int
+				client := NewClient(Config{Endpoint: "https://example.com/v1", Model: "test-model", Dimension: 4, MaxRetries: 1})
+				client.http.Transport = workerTimeoutTransport(t, func(size int) bool {
+					calls = append(calls, size)
+					return tc.allTimeout || size > 2
+				})
+				worker := NewWorker(WorkerDeps{Backend: f.Backend, VectorsDB: f.VectorsDB, MainDB: f.MainDB, Store: f.Store, Client: client, BatchSize: 4, Recorder: f.Recorder})
+				_, err := worker.RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+				if tc.allTimeout {
+					require.ErrorContains(t, err, "embed request timed out")
+					assert.Equal(t, 4, countMissing(t, f.MainDB, int64(f.BuildingGen)))
+				} else {
+					require.NoError(t, err)
+					assert.Zero(t, countMissing(t, f.MainDB, int64(f.BuildingGen)))
+				}
+				assert.Equal(t, tc.wantCalls, calls)
+			})
 		})
 	}
 }
 
 func TestWorkerSavesProgressAcrossYieldedLocalPasses(t *testing.T) {
-	var mu sync.Mutex
-	var cancel context.CancelCauseFunc
-	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		request := decodeRequest(t, r)
-		mu.Lock()
-		calls++
-		call := calls
-		cancelPass := cancel
-		mu.Unlock()
-		if len(request.Input) == 8 {
-			<-r.Context().Done()
-			return
+	f := newWorkerFixture(t, 8)
+	synctest.Test(t, func(t *testing.T) {
+		client := NewClient(Config{Endpoint: "https://example.com/v1", Model: "test-model", Dimension: 4, MaxRetries: 1, Builtin: true})
+		worker := NewWorker(WorkerDeps{Backend: f.Backend, VectorsDB: f.VectorsDB, MainDB: f.MainDB, Store: f.Store, Client: client, BatchSize: 8, Recorder: f.Recorder})
+		for _, wantMissing := range []int{8, 4, 0} {
+			ctx, cancelPass := context.WithCancelCause(t.Context())
+			calls := 0
+			client.http.Transport = workerTimeoutTransport(t, func(size int) bool {
+				calls++
+				if size == 8 {
+					return true
+				}
+				if calls == 2 {
+					cancelPass(jobctx.ErrYieldedToWaiter)
+					return true
+				}
+				return false
+			})
+			_, err := worker.RunOnce(ctx, f.BuildingGen, testEmbeddingPassScope())
+			cancelPass(nil)
+			require.NoError(t, err)
+			assert.Equal(t, wantMissing, countMissing(t, f.MainDB, int64(f.BuildingGen)))
 		}
-		if call == 2 {
-			cancelPass(jobctx.ErrYieldedToWaiter)
-			<-r.Context().Done()
-			return
-		}
-		vectors := make([][]float32, len(request.Input))
-		for i := range vectors {
-			vectors[i] = []float32{1, 0, 0, 0}
-		}
-		writeEmbeddings(t, w, vectors)
-	}))
-	defer server.Close()
-
-	f := newWorkerFixture(t, 12)
-	client := NewClient(Config{Endpoint: server.URL, Model: "test-model", Dimension: 4, Timeout: 100 * time.Millisecond, MaxRetries: 1, Builtin: true}) //nolint:kennlint // deadlinetest: the request timeout triggers splitting
-	worker := NewWorker(WorkerDeps{Backend: f.Backend, VectorsDB: f.VectorsDB, MainDB: f.MainDB, Store: f.Store, Client: client, BatchSize: 8, Recorder: f.Recorder})
-	for _, wantMissing := range []int{12, 8, 4, 0} {
-		ctx, cancelPass := context.WithCancelCause(t.Context())
-		mu.Lock()
-		cancel, calls = cancelPass, 0
-		mu.Unlock()
-		_, err := worker.RunOnce(ctx, f.BuildingGen, testEmbeddingPassScope())
-		cancelPass(nil)
-		require.NoError(t, err)
-		assert.Equal(t, wantMissing, countMissing(t, f.MainDB, int64(f.BuildingGen)))
-	}
+	})
 }

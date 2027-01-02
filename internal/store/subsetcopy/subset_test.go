@@ -1512,6 +1512,7 @@ func TestCopySubsetExcludesPersonEnrichmentSuppressionAndOperations(t *testing.T
 		query string
 		args  []any
 	}{
+		{`INSERT INTO delivery_policy_approved_chats(person_id, conversation_id) SELECT ?, id FROM conversations LIMIT 1`, []any{person.ID}},
 		{`INSERT INTO delivery_source_policies(source_id, policy) SELECT id, 'off' FROM sources`, nil},
 		{`INSERT INTO delivery_domain_policies(domain, policy) VALUES ('example.test', 'send_allowed')`, nil},
 		{`INSERT INTO person_enrichment_profiles
@@ -1610,6 +1611,7 @@ func TestCopySubsetExcludesPersonEnrichmentSuppressionAndOperations(t *testing.T
 		"person_enrichment_day_counters",
 		"person_enrichment_profile_accounting",
 		"delivery_policies",
+		"delivery_policy_approved_chats",
 		"delivery_source_policies",
 		"delivery_domain_policies",
 		"delivery_policy_audit",

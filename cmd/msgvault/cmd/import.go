@@ -19,10 +19,9 @@ func newImportWhatsAppCmd(run importRunner) *cobra.Command {
 		PreRunE: refuseBlankFlags("after", "before"),
 		Short:   "Import WhatsApp messages from a database or per-chat text export",
 		Long: `Import messages from an Android msgstore.db or an Apple
-ChatStorage.sqlite database. Apple imports include text, URL, and captioned
-media messages from direct and group chats and link replies to quoted messages
-in the archive (without downloading native media files). Reading the native
-macOS WhatsApp store may require Full Disk Access in
+ChatStorage.sqlite database. Apple imports include text and URL messages
+from direct and group chats and link replies to quoted messages in the archive.
+Reading the native macOS WhatsApp store may require Full Disk Access in
 System Settings > Privacy & Security.
 
 An encrypted Android msgstore.db.crypt15 backup needs --key-file. crypt12,

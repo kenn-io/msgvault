@@ -174,7 +174,7 @@ func createStoredMediaFixture(t *testing.T) (string, ImportOptions) {
 		INSERT INTO message VALUES
 			(100, 10, 1, 'document-message', NULL, 1000, 9, NULL, 0, 0),
 			(101, 10, 1, 'sticker-message', NULL, 2000, 20, NULL, 0, 0),
-			(103, 10, 1, 'missing-media', NULL, 4000, 0, 'Receipt', 0, 0);
+			(103, 10, 1, 'missing-media', NULL, 4000, 90, 'Receipt', 0, 0);
 		INSERT INTO message_media VALUES
 			(100, 'application/pdf', 0, 'Media/WhatsApp Documents/report.pdf', NULL, NULL, NULL, 'Signed lease'),
 			(101, 'image/webp', 999, 'sticker.webp', 64, 48, NULL, NULL);
@@ -459,7 +459,7 @@ func TestImportMediaSearchAfterReimport(t *testing.T) {
 		for _, result := range results {
 			ids = append(ids, result.SourceMessageID)
 		}
-		assert.ElementsMatch(t, []string{"location", "document-message", "sticker-message", "missing-document"}, ids)
+		assert.ElementsMatch(t, []string{"location", "document-message", "sticker-message"}, ids)
 	}
 	check()
 	_, err = st.DB().ExecContext(ctx, `
