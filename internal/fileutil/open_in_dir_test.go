@@ -53,12 +53,12 @@ func TestOpenRegularInDir(t *testing.T) {
 		_, _, err := OpenRegularInDir(dir, name)
 		require.Error(t, err, name)
 		if runtime.GOOS == "windows" {
-			assert.ErrorIs(t, err, ErrNotRegularFile, name)
+			require.ErrorIs(t, err, ErrNotRegularFile, name)
 		}
 	}
 	_, _, err = OpenRegularInDir(dir, "files/dangling")
 	require.ErrorIs(t, err, os.ErrNotExist)
-	assert.NotErrorIs(t, err, ErrNotRegularFile)
+	require.NotErrorIs(t, err, ErrNotRegularFile)
 	_, _, err = OpenRegularInDir(dir, "files/other.jpg")
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
