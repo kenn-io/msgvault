@@ -2,9 +2,11 @@ package store_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -901,6 +903,226 @@ func TestPersonSweepJournalUnsentToSent(t *testing.T) {
 			repeat := loadSweepWindow(t, f, peoplesweep.SourceConversationText, sent.NextSequence)
 			assert.Empty(t, repeat.Changes)
 			assert.Empty(t, repeat.Seeds)
+		})
+	}
+}
+
+type singleTargetSweepArchive struct {
+	store *store.Store
+}
+
+func (a singleTargetSweepArchive) ListPersonSweepHistoricalCandidates(
+	ctx context.Context,
+	request peoplesweep.HistoricalCandidateRequest,
+) ([]int64, error) {
+	return a.store.ListPersonSweepHistoricalCandidates(ctx, request)
+}
+
+func (a singleTargetSweepArchive) SearchPersonSweepMessages(
+	ctx context.Context,
+	request peoplesweep.ContextRequest,
+) ([]peoplesweep.EvidenceItem, error) {
+	return a.store.SearchPersonSweepMessages(ctx, request)
+}
+
+func TestSearchPersonSweepMessagesForTargetsMatchesSingleTargetAndReadsOnce(t *testing.T) {
+	f := newPersonSweepJournalFixture(t, true, false)
+	catalog, err := f.store.BuildPersonFactCatalogContext(t.Context(), true)
+	require.NoError(t, err)
+	require.Greater(t, len(catalog.Targets), 2)
+
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	messages := []struct {
+		id, kind, body string
+		at             time.Time
+	}{
+		{"old-excluded", "chat", "I moved to Lisbon and work as an engineer", time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{"conv-role", "chat", "I started a new role as principal engineer at Northwind Labs", base},
+		{"conv-location", "email", "Our office moved to Seattle near the waterfront", base.Add(time.Hour)},
+		{"conv-bio", "chat", "Quick update on family, birthday plans, and personal background", base.Add(2 * time.Hour)},
+		{"conv-noise", "chat", "Completely unrelated cafeteria menu for Tuesday", base.Add(3 * time.Hour)},
+		{"meeting-notes", "meeting_transcript", "Discussed current employer, organization structure, and timezone", base.Add(4 * time.Hour)},
+	}
+	for _, msg := range messages {
+		id := f.insertMessage(t, msg.id, msg.kind, f.aliceID, msg.at)
+		addSweepBody(t, f, id, msg.body)
+	}
+	seedID := f.insertMessage(t, "seed-latest", "chat", f.aliceID, base.Add(24*time.Hour))
+	addSweepBody(t, f, seedID, "Latest message triggering assembly")
+
+	retriever := peoplesweep.NewContextRetriever(f.store)
+	multiRetriever, ok := retriever.(peoplesweep.MultiTargetContextRetriever)
+	require.True(t, ok)
+
+	for _, tc := range []struct {
+		name            string
+		classes         []peoplesweep.SourceClass
+		wantBodyQueries int
+	}{
+		{
+			name:            "conversation only skips meeting hydration",
+			classes:         []peoplesweep.SourceClass{peoplesweep.SourceConversationText},
+			wantBodyQueries: 5, // 4 in-range conversation messages + seed; meeting transcript skipped
+		},
+		{
+			name:            "conversation and meeting hydrate each message once",
+			classes:         []peoplesweep.SourceClass{peoplesweep.SourceConversationText, peoplesweep.SourceMeetingText},
+			wantBodyQueries: 6, // 5 conversation messages + 1 meeting transcript, read once across all targets
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checks := assert.New(t)
+			requirements := require.New(t)
+
+			var wantPerTarget [][]peoplesweep.EvidenceItem
+			for _, target := range catalog.Targets {
+				items, singleErr := retriever.RetrievePersonSweepContext(t.Context(), peoplesweep.ContextRequest{
+					PersonID:      f.alicePersonID,
+					Target:        target,
+					SourceClasses: tc.classes,
+					SourceSince:   "2025-01-01",
+					SourceUntil:   "2026-12-31",
+					Limit:         3,
+				})
+				requirements.NoError(singleErr)
+				wantPerTarget = append(wantPerTarget, items)
+			}
+
+			sqltrace.Configure(sqltrace.Options{FullTrace: true, MaxStmtChars: 10_000})
+			t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
+			var log bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			gotPerTarget, batchErr := multiRetriever.RetrievePersonSweepContextForTargets(t.Context(), peoplesweep.MultiTargetContextRequest{
+				PersonID:      f.alicePersonID,
+				Targets:       catalog.Targets,
+				SourceClasses: tc.classes,
+				SourceSince:   "2025-01-01",
+				SourceUntil:   "2026-12-31",
+				Limit:         3,
+			})
+			requirements.NoError(batchErr)
+			checks.Equal(wantPerTarget, gotPerTarget)
+			checks.Equal(tc.wantBodyQueries, strings.Count(log.String(), "FROM message_bodies"))
+			checks.Equal(1, strings.Count(log.String(), "ORDER BY COALESCE(m.sent_at,m.received_at,m.internal_date,m.archived_at) DESC,m.id DESC LIMIT"))
+
+			now := base.Add(25 * time.Hour)
+			buildPacket := func(ctxRetriever peoplesweep.ContextRetriever) peoplesweep.Assembly {
+				t.Helper()
+				result, buildErr := (peoplesweep.Assembler{
+					Source:           f.store,
+					Context:          ctxRetriever,
+					MaxBytes:         64_000,
+					MaxItems:         50,
+					ContextPerTarget: 3,
+				}).Build(t.Context(), peoplesweep.AssemblyRequest{
+					PersonID: f.alicePersonID,
+					Catalog:  catalog,
+					Cursors: []peoplesweep.Cursor{{
+						Key: peoplesweep.CursorKey{
+							PersonID:           f.alicePersonID,
+							SourceLane:         peoplesweep.SourceConversationText,
+							ProgramFingerprint: peoplesweep.ProgramFingerprint(),
+							CatalogFingerprint: catalog.Fingerprint,
+						},
+						ReconciliationComplete: true,
+						LastBackstopAt:         &now,
+					}},
+					Profile: peoplesweep.ProviderProfile{
+						AllowedSources: tc.classes,
+						SourceSince:    "2025-01-01",
+						SourceUntil:    "2026-12-31",
+						AllowSensitive: true,
+					},
+					Now:              now,
+					BackstopInterval: 24 * time.Hour,
+				})
+				requirements.NoError(buildErr)
+				return result
+			}
+
+			wantAssembly := buildPacket(peoplesweep.NewContextRetriever(singleTargetSweepArchive{store: f.store}))
+			gotAssembly := buildPacket(peoplesweep.NewContextRetriever(f.store))
+			checks.Equal(wantAssembly.Packet.Context, gotAssembly.Packet.Context)
+			checks.Equal(wantAssembly.ContextPriority, gotAssembly.ContextPriority)
+		})
+	}
+}
+
+func BenchmarkPersonSweepHistoricalContext(b *testing.B) {
+	for _, count := range []int{200, 1000} {
+		b.Run(fmt.Sprintf("messages=%d", count), func(b *testing.B) {
+			ctx := b.Context()
+			st, err := store.Open(filepath.Join(b.TempDir(), "bench.db"))
+			require.NoError(b, err)
+			b.Cleanup(func() { _ = st.Close() })
+			require.NoError(b, st.InitSchema())
+
+			src, err := st.GetOrCreateSource("slack", "bench-workspace")
+			require.NoError(b, err)
+			convID, err := st.EnsureConversationWithType(src.ID, "bench-dm", "dm", "Bench DM")
+			require.NoError(b, err)
+			aliceID, err := st.EnsureParticipant("alice@example.test", "Alice Example", "example.test")
+			require.NoError(b, err)
+			alice, _, err := st.CreatePersonFromParticipant(aliceID)
+			require.NoError(b, err)
+			alicePersonID := alice.ID
+			_, err = st.SetPersonTrackingContext(ctx, alicePersonID, true)
+			require.NoError(b, err)
+
+			catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
+			require.NoError(b, err)
+			bodies := []string{
+				"Started a new role as staff engineer at Northwind Labs in Seattle.",
+				"Catching up on quarterly planning and organization priorities for the team.",
+				"Travel note: flying back from Lisbon before my birthday next month.",
+				"Quick status update on the weekly schedule and project milestones.",
+			}
+			base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+			for i := range count {
+				msgID, upsertErr := st.UpsertMessage(&store.Message{
+					SourceID: src.ID, SourceMessageID: fmt.Sprintf("bench-%d", i),
+					ConversationID: convID, MessageType: "chat",
+					SenderID: sql.NullInt64{Int64: aliceID, Valid: true},
+					SentAt:   sql.NullTime{Time: base.Add(time.Duration(i) * time.Hour), Valid: true},
+					Subject:  sql.NullString{String: "Synthetic update", Valid: true},
+				})
+				require.NoError(b, upsertErr)
+				_, err = st.DB().ExecContext(ctx, st.Rebind(
+					`INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?)`),
+					msgID, bodies[i%len(bodies)])
+				require.NoError(b, err)
+			}
+
+			retriever := peoplesweep.NewContextRetriever(st)
+			multiRetriever := retriever.(peoplesweep.MultiTargetContextRetriever)
+			classes := []peoplesweep.SourceClass{peoplesweep.SourceConversationText}
+
+			b.Run("per_target", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					for _, target := range catalog.Targets {
+						_, reqErr := retriever.RetrievePersonSweepContext(ctx, peoplesweep.ContextRequest{
+							PersonID: alicePersonID, Target: target,
+							SourceClasses: classes, Limit: 5,
+						})
+						require.NoError(b, reqErr)
+					}
+				}
+			})
+
+			b.Run("shared_population", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					_, reqErr := multiRetriever.RetrievePersonSweepContextForTargets(ctx, peoplesweep.MultiTargetContextRequest{
+						PersonID: alicePersonID, Targets: catalog.Targets,
+						SourceClasses: classes, Limit: 5,
+					})
+					require.NoError(b, reqErr)
+				}
+			})
 		})
 	}
 }

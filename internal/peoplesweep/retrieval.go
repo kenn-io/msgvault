@@ -14,68 +14,202 @@ type ContextArchive interface {
 	SearchPersonSweepMessages(ctx context.Context, request ContextRequest) ([]EvidenceItem, error)
 }
 
+type MultiTargetContextArchive interface {
+	SearchPersonSweepMessagesForTargets(ctx context.Context, request MultiTargetContextRequest) ([][]EvidenceItem, error)
+}
+
 type ContextRetriever interface {
 	RetrievePersonSweepContext(ctx context.Context, request ContextRequest) ([]EvidenceItem, error)
+}
+
+type MultiTargetContextRetriever interface {
+	RetrievePersonSweepContextForTargets(ctx context.Context, request MultiTargetContextRequest) ([][]EvidenceItem, error)
 }
 
 type contextRetriever struct {
 	archive ContextArchive
 }
 
+var _ MultiTargetContextRetriever = (*contextRetriever)(nil)
+
 func NewContextRetriever(archive ContextArchive) ContextRetriever {
 	return &contextRetriever{archive: archive}
 }
 
-func (r *contextRetriever) RetrievePersonSweepContext(ctx context.Context, request ContextRequest) ([]EvidenceItem, error) {
-	if r.archive == nil || request.PersonID <= 0 {
-		return nil, errors.New("person sweep context requires archive and person")
+type resolvedContextPopulation struct {
+	candidates []int64
+	allowed    map[int64]struct{}
+	after      *time.Time
+	before     *time.Time
+	limit      int
+}
+
+func (r *contextRetriever) resolveContextPopulation(
+	ctx context.Context,
+	personID int64,
+	sourceClasses []SourceClass,
+	sourceSince, sourceUntil string,
+	throughSequence int64,
+	candidateIDs []int64,
+	historicalCandidateLimit, limit int,
+) (resolvedContextPopulation, error) {
+	if r.archive == nil || personID <= 0 {
+		return resolvedContextPopulation{}, errors.New("person sweep context requires archive and person")
 	}
-	limit := request.Limit
 	if limit <= 0 {
 		limit = 20
 	}
 	if limit > 2000 {
-		return nil, errors.New("person sweep context limit exceeds 2000 items")
+		return resolvedContextPopulation{}, errors.New("person sweep context limit exceeds 2000 items")
 	}
-	candidates := append([]int64(nil), request.CandidateMessageIDs...)
+	candidates := append([]int64(nil), candidateIDs...)
 	if len(candidates) == 0 {
-		candidateLimit := request.HistoricalCandidateLimit
+		candidateLimit := historicalCandidateLimit
 		if candidateLimit <= 0 {
 			candidateLimit = 2000
 		}
 		candidateLimit = min(candidateLimit, 2000)
 		var err error
 		candidates, err = r.archive.ListPersonSweepHistoricalCandidates(ctx, HistoricalCandidateRequest{
-			PersonID: request.PersonID, SourceClasses: append([]SourceClass(nil), request.SourceClasses...),
-			SourceSince: request.SourceSince, SourceUntil: request.SourceUntil, Limit: candidateLimit,
+			PersonID: personID, SourceClasses: append([]SourceClass(nil), sourceClasses...),
+			SourceSince: sourceSince, SourceUntil: sourceUntil,
+			ThroughSequence: throughSequence, Limit: candidateLimit,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("list person sweep candidates: %w", err)
+			return resolvedContextPopulation{}, fmt.Errorf("list person sweep candidates: %w", err)
 		}
 	}
 	if len(candidates) > 2000 {
-		return nil, errors.New("person sweep candidate population exceeds 2000 IDs")
+		return resolvedContextPopulation{}, errors.New("person sweep candidate population exceeds 2000 IDs")
 	}
 	for _, id := range candidates {
 		if id <= 0 {
-			return nil, errors.New("person sweep candidate IDs must be positive")
+			return resolvedContextPopulation{}, errors.New("person sweep candidate IDs must be positive")
 		}
 	}
 	candidates = stableUniquePositive(candidates)
-	after, before, err := contextDateBounds(request.SourceSince, request.SourceUntil)
+	after, before, err := contextDateBounds(sourceSince, sourceUntil)
 	if err != nil {
-		return nil, err
+		return resolvedContextPopulation{}, err
 	}
 	allowed := make(map[int64]struct{}, len(candidates))
 	for _, id := range candidates {
 		allowed[id] = struct{}{}
 	}
-	request.CandidateMessageIDs = candidates
+	return resolvedContextPopulation{
+		candidates: candidates,
+		allowed:    allowed,
+		after:      after,
+		before:     before,
+		limit:      limit,
+	}, nil
+}
+
+func (r *contextRetriever) RetrievePersonSweepContext(ctx context.Context, request ContextRequest) ([]EvidenceItem, error) {
+	pop, err := r.resolveContextPopulation(
+		ctx, request.PersonID, request.SourceClasses, request.SourceSince, request.SourceUntil,
+		request.ThroughSequence, request.CandidateMessageIDs, request.HistoricalCandidateLimit, request.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if len(pop.candidates) == 0 {
+		return []EvidenceItem{}, nil
+	}
+	request.CandidateMessageIDs = pop.candidates
+	request.Limit = pop.limit
 	lexical, err := r.archive.SearchPersonSweepMessages(ctx, request)
 	if err != nil {
 		return nil, fmt.Errorf("search person sweep messages: %w", err)
 	}
+	return rankPersonSweepContext(request.PersonID, request.SourceClasses, pop.allowed, pop.after, pop.before, lexical, pop.limit)
+}
 
+func (r *contextRetriever) RetrievePersonSweepContextForTargets(
+	ctx context.Context,
+	request MultiTargetContextRequest,
+) ([][]EvidenceItem, error) {
+	if len(request.Targets) == 0 {
+		if r.archive == nil || request.PersonID <= 0 {
+			return nil, errors.New("person sweep context requires archive and person")
+		}
+		if request.Limit > 2000 {
+			return nil, errors.New("person sweep context limit exceeds 2000 items")
+		}
+		if _, _, err := contextDateBounds(request.SourceSince, request.SourceUntil); err != nil {
+			return nil, err
+		}
+		return [][]EvidenceItem{}, nil
+	}
+	pop, err := r.resolveContextPopulation(
+		ctx, request.PersonID, request.SourceClasses, request.SourceSince, request.SourceUntil,
+		request.ThroughSequence, request.CandidateMessageIDs, request.HistoricalCandidateLimit, request.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]EvidenceItem, len(request.Targets))
+	if len(pop.candidates) == 0 {
+		for index := range out {
+			out[index] = []EvidenceItem{}
+		}
+		return out, nil
+	}
+	if multi, ok := r.archive.(MultiTargetContextArchive); ok {
+		batchReq := request
+		batchReq.CandidateMessageIDs = pop.candidates
+		batchReq.Limit = pop.limit
+		perTarget, searchErr := multi.SearchPersonSweepMessagesForTargets(ctx, batchReq)
+		if searchErr != nil {
+			return nil, fmt.Errorf("search person sweep messages: %w", searchErr)
+		}
+		if len(perTarget) != len(request.Targets) {
+			return nil, fmt.Errorf("search person sweep messages returned %d target lists, want %d",
+				len(perTarget), len(request.Targets))
+		}
+		for index, lexical := range perTarget {
+			ranked, rankErr := rankPersonSweepContext(
+				request.PersonID, request.SourceClasses, pop.allowed, pop.after, pop.before, lexical, pop.limit)
+			if rankErr != nil {
+				return nil, rankErr
+			}
+			out[index] = ranked
+		}
+		return out, nil
+	}
+	for index, target := range request.Targets {
+		lexical, searchErr := r.archive.SearchPersonSweepMessages(ctx, ContextRequest{
+			PersonID:                 request.PersonID,
+			Target:                   target,
+			CandidateMessageIDs:      append([]int64(nil), pop.candidates...),
+			SourceClasses:            append([]SourceClass(nil), request.SourceClasses...),
+			SourceSince:              request.SourceSince,
+			SourceUntil:              request.SourceUntil,
+			HistoricalCandidateLimit: request.HistoricalCandidateLimit,
+			Limit:                    pop.limit,
+			ThroughSequence:          request.ThroughSequence,
+		})
+		if searchErr != nil {
+			return nil, fmt.Errorf("search person sweep messages: %w", searchErr)
+		}
+		ranked, rankErr := rankPersonSweepContext(
+			request.PersonID, request.SourceClasses, pop.allowed, pop.after, pop.before, lexical, pop.limit)
+		if rankErr != nil {
+			return nil, rankErr
+		}
+		out[index] = ranked
+	}
+	return out, nil
+}
+
+func rankPersonSweepContext(
+	personID int64,
+	sourceClasses []SourceClass,
+	allowed map[int64]struct{},
+	after, before *time.Time,
+	lexical []EvidenceItem,
+	limit int,
+) ([]EvidenceItem, error) {
 	type ranked struct {
 		item  EvidenceItem
 		score float64
@@ -84,9 +218,9 @@ func (r *contextRetriever) RetrievePersonSweepContext(ctx context.Context, reque
 	byKey := make(map[string]*ranked)
 	order := 0
 	add := func(item EvidenceItem, rank int) error {
-		if item.PersonID != request.PersonID {
+		if item.PersonID != personID {
 			return fmt.Errorf("archive result %d belongs to person %d, not requested person %d",
-				item.Ref.MessageID, item.PersonID, request.PersonID)
+				item.Ref.MessageID, item.PersonID, personID)
 		}
 		if err := ValidatePersonSweepEvidenceItem(item); err != nil {
 			return fmt.Errorf("invalid person sweep archive item: %w", err)
@@ -94,7 +228,7 @@ func (r *contextRetriever) RetrievePersonSweepContext(ctx context.Context, reque
 		if _, ok := allowed[item.Ref.MessageID]; !ok {
 			return fmt.Errorf("archive result %d escaped person candidate scope", item.Ref.MessageID)
 		}
-		if !contextAllowsItem(item, request.SourceClasses, after, before) {
+		if !contextAllowsItem(item, sourceClasses, after, before) {
 			return nil
 		}
 		key := evidenceCoordinateKey(item.Ref)
@@ -110,9 +244,9 @@ func (r *contextRetriever) RetrievePersonSweepContext(ctx context.Context, reque
 	seenLexical := make(map[string]struct{}, len(lexical))
 	lexicalRank := 0
 	for _, item := range lexical {
-		if item.PersonID != request.PersonID {
+		if item.PersonID != personID {
 			return nil, fmt.Errorf("archive result %d belongs to person %d, not requested person %d",
-				item.Ref.MessageID, item.PersonID, request.PersonID)
+				item.Ref.MessageID, item.PersonID, personID)
 		}
 		key := evidenceCoordinateKey(item.Ref)
 		if _, ok := seenLexical[key]; ok {

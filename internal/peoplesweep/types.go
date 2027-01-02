@@ -512,6 +512,18 @@ type ContextRequest struct {
 	ThroughSequence int64
 }
 
+type MultiTargetContextRequest struct {
+	PersonID                 int64
+	Targets                  []personfacts.TargetDescriptor
+	CandidateMessageIDs      []int64
+	SourceClasses            []SourceClass
+	SourceSince              string
+	SourceUntil              string
+	HistoricalCandidateLimit int
+	Limit                    int
+	ThroughSequence          int64
+}
+
 type HistoricalCandidateRequest struct {
 	PersonID      int64
 	SourceClasses []SourceClass
