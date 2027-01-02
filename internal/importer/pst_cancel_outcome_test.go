@@ -17,7 +17,7 @@ func TestImportPstThenImportAnotherFile(t *testing.T) {
 	for _, scenario := range []string{"abandoned", "canceled", "failure after cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			st := openTestStorePst(t)
-			first, err := filepath.Abs("../pst/testdata/support.pst")
+			first, err := filepath.Abs("../pst/testdata/sample.pst")
 			require.NoError(t, err)
 			second, err := filepath.Abs("../pst/testdata/32-bit.pst")
 			require.NoError(t, err)

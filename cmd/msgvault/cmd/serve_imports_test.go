@@ -364,7 +364,7 @@ func TestDaemonImportsEveryConvertedFormat(t *testing.T) {
 		{"tiktok", []string{"import-tiktok", "example", testdata("tiktokexport/testdata/json")}, "Messages: 4 added"},
 		{"linkedin_export", []string{"import-linkedin", "--me=https://www.linkedin.com/in/alex-example/", "example", testdata("linkedin/testdata/export")}, "Messages: 4 added"},
 		{"mbox", []string{"import-mbox", "me@example.com", "all.mbox"}, "Added:          1 messages"},
-		{"pst", []string{"import-pst", "--no-attachments", "me@example.com", testdata("pst/testdata/support.pst")}, "Import complete."},
+		{"pst", []string{"import-pst", "--no-attachments", "me@example.com", testdata("pst/testdata/sample.pst")}, "Import complete."},
 		{"eml", []string{"import-eml", "--identifier=me@example.com", "mailmate"}, "Messages: 1 added"},
 		{"maildir", []string{"import-maildir", "--identifier=me@example.com", "maildir"}, "Messages: 1 added"},
 		{"emlx", []string{"import-emlx", "--identifier=me@example.com", "applemail"}, "Added:          1 messages"},

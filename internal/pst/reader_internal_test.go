@@ -61,7 +61,7 @@ func TestWalkFoldersRecursive_SearchFolderRecord(t *testing.T) {
 func TestWalkFolders_MatchesLibraryTraversalWithoutSearchFolders(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	f, err := Open(filepath.Join("testdata", "support.pst"))
+	f, err := Open(filepath.Join("testdata", "sample.pst"))
 	require.NoError(err, "Open")
 	defer func() { _ = f.Close() }()
 

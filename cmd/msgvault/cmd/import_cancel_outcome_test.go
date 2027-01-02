@@ -24,7 +24,7 @@ func TestMailImportCancellationOutcomes(t *testing.T) {
 	testutil.SkipIfPostgres(t, "uses a SQLite trigger to inject a write failure")
 	path := filepath.Join(t.TempDir(), "export.mbox")
 	require.NoError(t, os.WriteFile(path, []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nTo: archive@example.com\nSubject: test\n\nBody\n"), 0o600))
-	for command, file := range map[string]string{"import-mbox": path, "import-pst": supportPST} {
+	for command, file := range map[string]string{"import-mbox": path, "import-pst": samplePST} {
 		t.Run(command, func(t *testing.T) {
 			t.Run("stopped before it started", func(t *testing.T) {
 				f := newDaemonImportFixture(t)
