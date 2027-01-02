@@ -1,7 +1,6 @@
 package whatsapp
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -31,36 +30,19 @@ type appleChat struct {
 }
 
 type appleMessage struct {
-	RowID           int64               `json:"row_id"`
-	ChatRowID       int64               `json:"chat_row_id"`
-	StanzaID        string              `json:"stanza_id"`
-	reusedID        string              // the archive ID, if another message has StanzaID
-	FromMe          int                 `json:"from_me"`
-	MessageDate     appleTimestampValue `json:"message_date"`
-	Text            sql.NullString      `json:"text"`
-	MessageType     int                 `json:"message_type"`
-	FromJID         string              `json:"from_jid"`
-	GroupMemberJID  string              `json:"group_member_jid"`
-	GroupContact    string              `json:"group_contact_name"`
-	GroupFirstName  string              `json:"group_first_name"`
-	QuotedStanzaID  string              `json:"-"`
-	HasMediaCaption bool                `json:"has_media_caption,omitzero"`
-	MediaLocalPath  string              `json:"media_local_path,omitzero"`
-	MediaFileSize   int64               `json:"media_file_size,omitzero"`
-	MediaDurationMS int64               `json:"media_duration_ms,omitzero"`
-}
-
-type appleMediaSchema struct {
-	hasMedia          bool
-	hasQuoteMetadata  bool
-	hasMediaTitle     bool
-	hasMediaLocalPath bool
-	hasMediaFileSize  bool
-	hasMediaDuration  bool
-}
-
-func (s appleMediaSchema) needsJoin() bool {
-	return s.hasMedia && (s.hasQuoteMetadata || s.hasMediaTitle || s.hasMediaLocalPath || s.hasMediaFileSize || s.hasMediaDuration)
+	RowID          int64               `json:"row_id"`
+	ChatRowID      int64               `json:"chat_row_id"`
+	StanzaID       string              `json:"stanza_id"`
+	reusedID       string              // the archive ID, if another message has StanzaID
+	FromMe         int                 `json:"from_me"`
+	MessageDate    appleTimestampValue `json:"message_date"`
+	Text           sql.NullString      `json:"text"`
+	MessageType    int                 `json:"message_type"`
+	FromJID        string              `json:"from_jid"`
+	GroupMemberJID string              `json:"group_member_jid"`
+	GroupContact   string              `json:"group_contact_name"`
+	GroupFirstName string              `json:"group_first_name"`
+	QuotedStanzaID string              `json:"-"`
 }
 
 // appleTimestampValue accepts both numeric Core Data timestamp values and the
@@ -188,34 +170,7 @@ func (imp *Importer) importApple(
 	if err != nil {
 		return nil, fmt.Errorf("load Apple push names: %w", err)
 	}
-	hasMedia, err := appleHasColumn(ctx, tx, "ZWAMESSAGE", "ZMEDIAITEM")
-	if err != nil {
-		return nil, fmt.Errorf("read Apple schema: %w", err)
-	}
-	mediaSchema := appleMediaSchema{hasMedia: hasMedia}
-	if hasMedia {
-		if mediaSchema.hasQuoteMetadata, err = appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "ZMETADATA"); err != nil {
-			return nil, fmt.Errorf("read Apple schema: %w", err)
-		}
-		if mediaSchema.hasMediaTitle, err = appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "ZTITLE"); err != nil {
-			return nil, fmt.Errorf("read Apple schema: %w", err)
-		}
-		if mediaSchema.hasMediaLocalPath, err = appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "ZMEDIALOCALPATH"); err != nil {
-			return nil, fmt.Errorf("read Apple schema: %w", err)
-		}
-		if mediaSchema.hasMediaFileSize, err = appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "ZFILESIZE"); err != nil {
-			return nil, fmt.Errorf("read Apple schema: %w", err)
-		}
-		if mediaSchema.hasMediaDuration, err = appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "ZMOVIEDURATION"); err != nil {
-			return nil, fmt.Errorf("read Apple schema: %w", err)
-		}
-	}
-	hasActive, err := appleHasColumn(ctx, tx, "ZWAGROUPMEMBER", "ZISACTIVE")
-	if err != nil {
-		return nil, fmt.Errorf("read Apple schema: %w", err)
-	}
-
-	duplicateStanzas, duplicateRows, err := fetchDuplicateAppleTextStanzas(ctx, tx, mediaSchema)
+	duplicateStanzas, duplicateRows, err := fetchDuplicateAppleTextStanzas(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("find duplicate Apple stanza IDs: %w", err)
 	}
@@ -236,6 +191,22 @@ func (imp *Importer) importApple(
 	chats, err := fetchAppleChats(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("fetch Apple chats: %w", err)
+	}
+
+	hasMedia, err := appleHasColumn(ctx, tx, "ZWAMESSAGE", "ZMEDIAITEM")
+	if err != nil {
+		return nil, fmt.Errorf("read Apple schema: %w", err)
+	}
+	var hasQuoteMetadata bool
+	if hasMedia {
+		hasQuoteMetadata, err = appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "ZMETADATA")
+		if err != nil {
+			return nil, fmt.Errorf("read Apple schema: %w", err)
+		}
+	}
+	hasActive, err := appleHasColumn(ctx, tx, "ZWAGROUPMEMBER", "ZISACTIVE")
+	if err != nil {
+		return nil, fmt.Errorf("read Apple schema: %w", err)
 	}
 
 	aggregates, markersAvailable, err := fetchAppleChatAggregates(ctx, tx)
@@ -416,7 +387,7 @@ func (imp *Importer) importApple(
 		}
 		delete(nextMarkers, chat.RowID)
 		if archiveHasMessages {
-			chatMessages := appleChatMessagesNewestFirst(ctx, tx, chat.RowID, conversationID, duplicateStanzas, mediaSchema)
+			chatMessages := appleChatMessagesNewestFirst(ctx, tx, chat.RowID, conversationID, duplicateStanzas)
 			if err := imp.store.CarryChatExclusionContext(ctx, source.ID, conversationID, chatMessages, sameArchivedMessage); err != nil {
 				return summary, fmt.Errorf("keep policy of Apple conversation: %w", err)
 			}
@@ -433,7 +404,7 @@ func (imp *Importer) importApple(
 			}
 			// Fetch full pages even under --limit: unchanged rows don't count toward it.
 			messages, err := fetchAppleMessages(
-				ctx, tx, chat.RowID, afterRowID, batchSize, mediaSchema,
+				ctx, tx, chat.RowID, afterRowID, batchSize, hasQuoteMetadata,
 			)
 			if err != nil {
 				return summary, fmt.Errorf("fetch Apple messages: %w", err)
@@ -468,9 +439,6 @@ func (imp *Importer) importApple(
 				summary.MessagesProcessed++
 				if !isImportableAppleMessage(sourceMessage, duplicateStanzas) {
 					summary.MessagesSkipped++
-					if isAppleMediaType(sourceMessage.MessageType) {
-						summary.MediaMessagesSkipped++
-					}
 					continue
 				}
 				if sourceMessage.QuotedStanzaID != "" {
@@ -532,27 +500,12 @@ func (imp *Importer) importApple(
 						quotedMessages[len(quotedMessages)-1].reusedID = message.SourceMessageID
 					}
 				}
-				hasMediaAttachment := isAppleCaptionedMediaType(sourceMessage.MessageType) && sourceMessage.HasMediaCaption
-				var mediaWrite store.AttachmentWrite
-				if hasMediaAttachment {
-					mediaWrite = appleMediaAttachment(sourceMessage)
-				}
 				if exists && existing.Matches(data.Message, data.RawMIME) {
 					unchanged, err := imp.store.StoredMessageContentMatchesContext(
 						ctx, existing.ID, data.BodyText,
 					)
 					if err != nil {
 						return summary, fmt.Errorf("compare stored Apple message: %w", err)
-					}
-					if unchanged && hasMediaAttachment {
-						existingAtts, err := imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, existing.ID, mediaWrite.SourcePartKey)
-						if err != nil {
-							return summary, fmt.Errorf("compare stored Apple attachment: %w", err)
-						}
-						merged := mergeAppleMediaAttachment(existingAtts, mediaWrite, sourceMessage.MediaLocalPath != "")
-						if !hasStoredAttachment(existingAtts) && (len(existingAtts) != 1 || !matchesMedia(existingAtts[0], merged)) {
-							unchanged = false
-						}
 					}
 					if unchanged {
 						summary.MessagesSkipped++
@@ -562,20 +515,6 @@ func (imp *Importer) importApple(
 				messageID, err := imp.store.PersistMessageContext(ctx, data)
 				if err != nil {
 					return summary, fmt.Errorf("persist Apple message: %w", err)
-				}
-				if hasMediaAttachment {
-					summary.AttachmentsFound++
-					existingAtts, err := imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, messageID, mediaWrite.SourcePartKey)
-					if err != nil {
-						return summary, fmt.Errorf("read Apple attachments: %w", err)
-					}
-					if !hasStoredAttachment(existingAtts) {
-						summary.MediaMissing++
-						merged := mergeAppleMediaAttachment(existingAtts, mediaWrite, sourceMessage.MediaLocalPath != "")
-						if _, err := imp.storeMedia(ctx, messageID, merged, !exists); err != nil {
-							return summary, fmt.Errorf("persist Apple attachment metadata: %w", err)
-						}
-					}
 				}
 				saved := storedIdentity(messageID, &message)
 				saved.Raw, saved.ReplyToMessageID = rawJSON, existing.ReplyToMessageID
@@ -691,34 +630,18 @@ func fetchAppleMessages(
 	tx *sql.Tx,
 	chatRowID, afterRowID int64,
 	limit int,
-	mediaSchema appleMediaSchema,
+	hasQuoteMetadata bool,
 ) ([]appleMessage, error) {
-	metadata, mediaTitle, mediaPath, mediaSize, mediaDuration, mediaJoin := "NULL", "NULL", "''", "0", "0.0", ""
-	if mediaSchema.needsJoin() {
-		mediaJoin = appleMediaJoin
-		if mediaSchema.hasQuoteMetadata {
-			metadata = "mi.ZMETADATA"
-		}
-		if mediaSchema.hasMediaTitle {
-			mediaTitle = "mi.ZTITLE"
-		}
-		if mediaSchema.hasMediaLocalPath {
-			mediaPath = "COALESCE(mi.ZMEDIALOCALPATH, '')"
-		}
-		if mediaSchema.hasMediaFileSize {
-			mediaSize = "COALESCE(mi.ZFILESIZE, 0)"
-		}
-		if mediaSchema.hasMediaDuration {
-			mediaDuration = "COALESCE(CAST(mi.ZMOVIEDURATION AS REAL), 0.0)"
-		}
+	metadata, mediaJoin := "NULL", ""
+	if hasQuoteMetadata {
+		metadata, mediaJoin = "mi.ZMETADATA", appleMediaJoin
 	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT m.Z_PK, m.ZCHATSESSION, COALESCE(m.ZSTANZAID, ''),
 		       COALESCE(m.ZISFROMME, 0), m.ZMESSAGEDATE, m.ZTEXT,
 		       COALESCE(m.ZMESSAGETYPE, 0), COALESCE(m.ZFROMJID, ''),
 		       COALESCE(gm.ZMEMBERJID, ''), COALESCE(gm.ZCONTACTNAME, ''),
-		       COALESCE(gm.ZFIRSTNAME, ''), `+metadata+`, `+mediaTitle+`,
-		       `+mediaPath+`, `+mediaSize+`, `+mediaDuration+`
+		       COALESCE(gm.ZFIRSTNAME, ''), `+metadata+`
 		FROM ZWAMESSAGE m
 		LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER `+mediaJoin+`
 		WHERE m.ZCHATSESSION = ? AND m.Z_PK > ?
@@ -734,34 +657,16 @@ func fetchAppleMessages(
 	for rows.Next() {
 		var message appleMessage
 		var metadata []byte
-		var title sql.NullString
-		var mediaPath string
-		var mediaSize int64
-		var mediaDuration float64
 		if err := rows.Scan(
 			&message.RowID, &message.ChatRowID, &message.StanzaID,
 			&message.FromMe, &message.MessageDate, &message.Text,
 			&message.MessageType, &message.FromJID,
 			&message.GroupMemberJID, &message.GroupContact,
-			&message.GroupFirstName, &metadata, &title,
-			&mediaPath, &mediaSize, &mediaDuration,
+			&message.GroupFirstName, &metadata,
 		); err != nil {
 			return nil, err
 		}
 		message.QuotedStanzaID = appleQuotedStanza(metadata)
-		if isAppleCaptionedMediaType(message.MessageType) {
-			if title.Valid && strings.TrimSpace(title.String) != "" {
-				message.Text = title
-				message.HasMediaCaption = true
-			}
-			message.MediaLocalPath = strings.TrimSpace(mediaPath)
-			if mediaSize > 0 {
-				message.MediaFileSize = mediaSize
-			}
-			if mediaDuration > 0 && !math.IsNaN(mediaDuration) && !math.IsInf(mediaDuration, 0) {
-				message.MediaDurationMS = int64(math.Round(mediaDuration * 1000))
-			}
-		}
 		messages = append(messages, message)
 	}
 	return messages, rows.Err()
@@ -770,21 +675,14 @@ func fetchAppleMessages(
 // appleChatMessagesNewestFirst lists the messages of an Apple chat that the
 // import can archive, without its date filter and limit.
 func appleChatMessagesNewestFirst(
-	ctx context.Context, tx *sql.Tx, chatRowID, conversationID int64,
-	duplicateStanzas map[string]struct{}, mediaSchema appleMediaSchema,
+	ctx context.Context, tx *sql.Tx, chatRowID, conversationID int64, duplicateStanzas map[string]struct{},
 ) iter.Seq2[*store.Message, error] {
 	return func(yield func(*store.Message, error) bool) {
-		titleExpr, mediaJoin := "NULL", ""
-		if mediaSchema.hasMedia && mediaSchema.hasMediaTitle {
-			titleExpr = "mi.ZTITLE"
-			mediaJoin = appleMediaJoin
-		}
 		rows, err := tx.QueryContext(ctx, `
-			SELECT COALESCE(m.ZSTANZAID, ''), COALESCE(m.ZISFROMME, 0), m.ZMESSAGEDATE,
-			       m.ZTEXT, `+titleExpr+`, COALESCE(m.ZMESSAGETYPE, 0)
-			FROM ZWAMESSAGE m `+mediaJoin+`
-			WHERE m.ZCHATSESSION = ?
-			ORDER BY m.Z_PK DESC`, chatRowID)
+			SELECT COALESCE(ZSTANZAID, ''), COALESCE(ZISFROMME, 0), ZMESSAGEDATE,
+			       ZTEXT, COALESCE(ZMESSAGETYPE, 0)
+			FROM ZWAMESSAGE WHERE ZCHATSESSION = ?
+			ORDER BY Z_PK DESC`, chatRowID)
 		if err != nil {
 			yield(nil, fmt.Errorf("find messages of Apple chat: %w", err))
 			return
@@ -792,14 +690,9 @@ func appleChatMessagesNewestFirst(
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var row appleMessage
-			var title sql.NullString
-			if err := rows.Scan(&row.StanzaID, &row.FromMe, &row.MessageDate, &row.Text, &title, &row.MessageType); err != nil {
+			if err := rows.Scan(&row.StanzaID, &row.FromMe, &row.MessageDate, &row.Text, &row.MessageType); err != nil {
 				yield(nil, fmt.Errorf("scan message of Apple chat: %w", err))
 				return
-			}
-			if isAppleCaptionedMediaType(row.MessageType) && title.Valid && strings.TrimSpace(title.String) != "" {
-				row.Text = title
-				row.HasMediaCaption = true
 			}
 			if !isImportableAppleMessage(row, duplicateStanzas) {
 				continue
@@ -859,24 +752,15 @@ func fetchAppleGroupMembers(
 func fetchDuplicateAppleTextStanzas(
 	ctx context.Context,
 	tx *sql.Tx,
-	mediaSchema appleMediaSchema,
 ) (map[string]struct{}, int64, error) {
-	// Match importApple's iOS text (0), URL (7), and captioned media (1, 2, 8, 11) filter.
-	mediaJoin := ""
-	typePredicate := `COALESCE(m.ZMESSAGETYPE, 0) IN (0, 7) AND TRIM(COALESCE(m.ZTEXT, '')) <> ''`
-	if mediaSchema.hasMedia && mediaSchema.hasMediaTitle {
-		mediaJoin = appleMediaJoin
-		typePredicate = `(
-			(COALESCE(m.ZMESSAGETYPE, 0) IN (0, 7) AND TRIM(COALESCE(m.ZTEXT, '')) <> '')
-			OR (COALESCE(m.ZMESSAGETYPE, 0) IN (1, 2, 8, 11) AND TRIM(COALESCE(mi.ZTITLE, '')) <> '')
-		)`
-	}
+	// Match importApple's iOS text (0) and URL (7) message filter.
 	rows, err := tx.QueryContext(ctx, `
 		SELECT m.ZSTANZAID, COUNT(*)
 		FROM ZWAMESSAGE m
-		JOIN ZWACHATSESSION c ON c.Z_PK = m.ZCHATSESSION `+mediaJoin+`
-		WHERE `+typePredicate+`
+		JOIN ZWACHATSESSION c ON c.Z_PK = m.ZCHATSESSION
+		WHERE COALESCE(m.ZMESSAGETYPE, 0) IN (0, 7)
 		  AND TRIM(COALESCE(m.ZSTANZAID, '')) <> ''
+		  AND TRIM(COALESCE(m.ZTEXT, '')) <> ''
 		  AND (
 		    LOWER(COALESCE(c.ZCONTACTJID, '')) LIKE '%@s.whatsapp.net'
 		    OR LOWER(COALESCE(c.ZCONTACTJID, '')) LIKE '%@lid'
@@ -1113,112 +997,27 @@ func mapAppleMessage(
 ) store.Message {
 	sentAt := appleMessageTimestamp(message.MessageDate)
 	return store.Message{
-		ConversationID:          conversationID,
-		SourceID:                sourceID,
-		SourceMessageID:         message.StanzaID,
-		MessageType:             "whatsapp",
-		SentAt:                  sentAt,
-		InternalDate:            sentAt,
-		SenderID:                senderID,
-		IsFromMe:                message.FromMe != 0,
-		Snippet:                 appleMessageSnippet(message.Text),
-		SizeEstimate:            int64(len(message.Text.String)),
-		PreserveAttachmentStats: true,
-		ArchivedAt:              time.Now(),
+		ConversationID:  conversationID,
+		SourceID:        sourceID,
+		SourceMessageID: message.StanzaID,
+		MessageType:     "whatsapp",
+		SentAt:          sentAt,
+		InternalDate:    sentAt,
+		SenderID:        senderID,
+		IsFromMe:        message.FromMe != 0,
+		Snippet:         appleMessageSnippet(message.Text),
+		SizeEstimate:    int64(len(message.Text.String)),
+		ArchivedAt:      time.Now(),
 	}
 }
 
-func isAppleCaptionedMediaType(messageType int) bool {
-	return messageType == 1 || messageType == 2 || messageType == 8 || messageType == 11
-}
-
-func isAppleMediaType(messageType int) bool {
-	return isAppleCaptionedMediaType(messageType) || messageType == 3 || messageType == 15
-}
-
-func mapAppleMediaType(messageType int) string {
-	switch messageType {
-	case 1:
-		return "image"
-	case 2:
-		return "video"
-	case 3:
-		return "audio"
-	case 8:
-		return "document"
-	case 11:
-		return "gif"
-	case 15:
-		return "sticker"
-	default:
-		return ""
-	}
-}
-
-func appleMediaAttachment(message appleMessage) store.AttachmentWrite {
-	mediaType := mapAppleMediaType(message.MessageType)
-	filename := ""
-	if message.MediaLocalPath != "" {
-		if base := filepath.Base(message.MediaLocalPath); base != "" && base != "." && base != string(filepath.Separator) {
-			filename = base
-		}
-	}
-	filename = cmp.Or(filename, mediaType, "attachment")
-	write := store.AttachmentWrite{
-		SourcePartKey: "whatsapp:media",
-		MediaType:     mediaType,
-		Filename:      filename,
-		Size:          message.MediaFileSize,
-		Role:          store.AttachmentRoleStandalone,
-		RoleSource:    store.AttachmentRoleSourceImporterSemantics,
-	}
-	if message.MediaDurationMS > 0 {
-		write.DurationMS = message.MediaDurationMS
-	}
-	return write.Normalized()
-}
-
-// mergeAppleMediaAttachment preserves richer missing-file metadata (for example
-// filename, MIME type, size, or dimensions recorded by an Android import of the
-// same source) when Apple's ChatStorage.sqlite leaves those fields empty.
-func mergeAppleMediaAttachment(existing []store.AttachmentRef, write store.AttachmentWrite, hasLocalPath bool) store.AttachmentWrite {
-	if len(existing) != 1 {
-		return write
-	}
-	prior := existing[0]
-	if !hasLocalPath && prior.Filename != "" {
-		write.Filename = prior.Filename
-	}
-	if write.MIMEType == "" && prior.MimeType != "" {
-		write.MIMEType = prior.MimeType
-	}
-	if write.Size == 0 && prior.Size > 0 {
-		write.Size = int64(prior.Size)
-	}
-	if write.Width == 0 && prior.Width > 0 {
-		write.Width = prior.Width
-	}
-	if write.Height == 0 && prior.Height > 0 {
-		write.Height = prior.Height
-	}
-	if write.DurationMS == 0 && prior.DurationMS > 0 {
-		write.DurationMS = prior.DurationMS
-	}
-	return write.Normalized()
-}
-
-// isImportableAppleMessage is the import's row filter. iOS uses 0 for text,
-// 7 for URL messages, and 1/2/8/11 for captioned image/video/document/GIF
-// messages; these codes differ from Android. Keep this filter in sync with
-// fetchDuplicateAppleTextStanzas and appleChatMessagesNewestFirst.
+// isImportableAppleMessage is the import's row filter. iOS uses 0 for text and
+// 7 for URL messages; these codes differ from Android. Keep this filter in
+// sync with fetchDuplicateAppleTextStanzas.
 func isImportableAppleMessage(message appleMessage, duplicateStanzas map[string]struct{}) bool {
-	if strings.TrimSpace(message.StanzaID) == "" {
-		return false
-	}
-	isText := message.MessageType == 0 || message.MessageType == 7
-	isCaptionedMedia := isAppleCaptionedMediaType(message.MessageType) && message.HasMediaCaption
-	if (!isText && !isCaptionedMedia) ||
-		!message.Text.Valid || strings.TrimSpace(message.Text.String) == "" {
+	if (message.MessageType != 0 && message.MessageType != 7) ||
+		!message.Text.Valid || strings.TrimSpace(message.Text.String) == "" ||
+		strings.TrimSpace(message.StanzaID) == "" {
 		return false
 	}
 	_, duplicate := duplicateStanzas[message.StanzaID]
