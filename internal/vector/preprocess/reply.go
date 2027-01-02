@@ -4,7 +4,7 @@ import "regexp"
 
 // LoopEvidenceTextVersion changes when StripReplyQuotes or Preprocess output
 // used by loop detection changes for the same body and configuration.
-const LoopEvidenceTextVersion = 3
+const LoopEvidenceTextVersion = 4
 
 // notReplyStart begins a line that is not itself an "On ..." attribution, so an
 // authored "On Monday..." line cannot absorb the next reply header.

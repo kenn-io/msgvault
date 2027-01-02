@@ -38,15 +38,33 @@ type Config struct {
 	MaxBodyRunes       int
 }
 
+const (
+	// maxSignatureLines and maxSignatureRunes bound how much text following
+	// a "--" delimiter is treated as a signature rather than message content
+	// (such as a plain-text digest section or an unrecognized forwarded block).
+	maxSignatureLines = 12
+	maxSignatureRunes = 600
+)
+
 var (
 	// reReplyPreamble matches "On <date>, <name> wrote:" followed by quoted lines.
 	reReplyPreamble = regexp.MustCompile(`(?m)^On [^\n]+wrote:\s*\n(?:>+[ \t]?.*\n?)+`)
 	// reQuoteLine matches standalone quoted lines.
 	reQuoteLine = regexp.MustCompile(`(?m)^>+[ \t]?.*\n?`)
 
-	// reSigDelim matches a signature delimiter "\n-- \n" (or "\n--\n") through
-	// end of string.
-	reSigDelim = regexp.MustCompile(`\n--\s*\n[\s\S]*\z`)
+	// reSigDelimLine matches a standalone signature delimiter line "\n-- \n"
+	// (or "\n--\n") with optional horizontal whitespace after "--".
+	reSigDelimLine = regexp.MustCompile(`\n--[ \t]*\n`)
+
+	// reForwardedHeader matches the start of a forwarded or quoted-original
+	// message that may appear below a sender's signature (Thunderbird, Gmail,
+	// Apple Mail, Outlook, and header-block forwards).
+	reForwardedHeader = regexp.MustCompile(`(?im)^[ \t]*(?:` +
+		`-{2,}[ \t]*(?:forwarded message|original message|begin forwarded message)\b[^\n]*` +
+		`|begin forwarded message:[ \t]*$` +
+		`|(?:\*from:\*|from:)[ \t]+\S[^\n]*\n[ \t]*(?:\*(?:sent|date|subject|to):\*|(?:sent|date|subject|to):)[ \t]+\S` +
+		`|(?:\*subject:\*|subject:)[ \t]+\S[^\n]*\n[ \t]*(?:\*(?:date|from|to):\*|(?:date|from|to):)[ \t]+\S` +
+		`)`)
 
 	// reStyleBlock and reScriptBlock match <style>...</style> and
 	// <script>...</script> including their CSS/JS contents. Applied
@@ -158,7 +176,7 @@ func Preprocess(subject, body string, maxChars int, cfg Config) (string, bool) {
 		s = reQuoteLine.ReplaceAllString(s, "")
 	}
 	if cfg.StripSignatures {
-		s = reSigDelim.ReplaceAllString(s, "")
+		s = stripSignatures(s)
 	}
 	if cfg.CollapseWhitespace {
 		s = reTrailingHWS.ReplaceAllString(s, "")
@@ -197,6 +215,102 @@ func Preprocess(subject, body string, maxChars int, cfg Config) (string, bool) {
 		return combined, bodyTruncated
 	}
 	return combined[:byteOffset], true
+}
+
+// stripSignatures removes email signature blocks introduced by a standalone
+// "--" line while keeping forwarded messages below a signature and plain-text
+// digests that use "--" between sections.
+func stripSignatures(s string) string {
+	if !strings.Contains(s, "\n--") {
+		return s
+	}
+	delims := reSigDelimLine.FindAllStringIndex(s, -1)
+	if len(delims) == 0 {
+		return s
+	}
+
+	var out strings.Builder
+	pos := 0
+	stripped := false
+	sawBareSectionDivider := false
+
+	for i := range delims {
+		dStart, dEnd := delims[i][0], delims[i][1]
+		if dStart < pos {
+			continue
+		}
+		isBare := strings.Trim(s[dStart:dEnd], "\n") == "--"
+
+		fwdLoc := reForwardedHeader.FindStringIndex(s[dEnd:])
+		if fwdLoc != nil {
+			fwdAbs := dEnd + fwdLoc[0]
+			if i+1 < len(delims) && delims[i+1][0] < fwdAbs {
+				if isBare {
+					sawBareSectionDivider = true
+				}
+				continue
+			}
+			if !isSignatureBlock(s[dEnd:fwdAbs]) {
+				if isBare {
+					sawBareSectionDivider = true
+				}
+				continue
+			}
+			out.WriteString(s[pos:dStart])
+			if out.Len() > 0 {
+				if strings.HasSuffix(s[pos:dStart], "\n") {
+					out.WriteByte('\n')
+				} else {
+					out.WriteString("\n\n")
+				}
+			}
+			pos = fwdAbs
+			stripped = true
+			continue
+		}
+
+		// Another delimiter follows with no forwarded header between them, so
+		// this delimiter separates sections rather than starting a trailing signature.
+		if i+1 < len(delims) {
+			if isBare {
+				sawBareSectionDivider = true
+			}
+			continue
+		}
+		if isBare && sawBareSectionDivider {
+			continue
+		}
+		if !isSignatureBlock(s[dEnd:]) {
+			continue
+		}
+		out.WriteString(s[pos:dStart])
+		pos = len(s)
+		stripped = true
+		break
+	}
+
+	if !stripped {
+		return s
+	}
+	out.WriteString(s[pos:])
+	return out.String()
+}
+
+func isSignatureBlock(block string) bool {
+	trimmed := strings.TrimSpace(block)
+	if utf8.RuneCountInString(trimmed) > maxSignatureRunes {
+		return false
+	}
+	nonEmpty := 0
+	for line := range strings.SplitSeq(trimmed, "\n") {
+		if strings.TrimSpace(line) != "" {
+			nonEmpty++
+			if nonEmpty > maxSignatureLines {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // stripTrackingParams rewrites every http(s) URL in s, removing any query

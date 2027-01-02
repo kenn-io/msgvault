@@ -72,6 +72,86 @@ func TestPreprocess(t *testing.T) {
 			wantTrunc: false,
 		},
 		{
+			name:    "PreservesThunderbirdForwardedMailBelowSignature",
+			subject: "Fwd: Q4 budget",
+			body: "Please review.\n\n-- \nAlice Example\nVP Engineering\n\n" +
+				"-------- Forwarded Message --------\n" +
+				"Subject: Q4 budget\n" +
+				"Date: Mon, 19 Oct 2026 10:00:00 +0000\n" +
+				"From: Bob Example <bob@example.com>\n\n" +
+				"The quarterly forecast allocates funds for infrastructure upgrades.\n\n" +
+				"-- \nBob Example",
+			maxChars:  2000,
+			cfg:       PreprocessConfig{StripQuotes: true, StripSignatures: true, CollapseWhitespace: true},
+			checkWant: true,
+			want: "Subject: Fwd: Q4 budget\n\nPlease review.\n\n" +
+				"-------- Forwarded Message --------\n" +
+				"Subject: Q4 budget\n" +
+				"Date: Mon, 19 Oct 2026 10:00:00 +0000\n" +
+				"From: Bob Example <bob@example.com>\n\n" +
+				"The quarterly forecast allocates funds for infrastructure upgrades.",
+			wantTrunc: false,
+		},
+		{
+			name:    "PreservesShortAppleMailForwardBelowSignature",
+			subject: "Fwd: Door code",
+			body: "FYI\n-- \nAlice\n\n" +
+				"Begin forwarded message:\n" +
+				"From: Bob <bob@example.com>\n\n" +
+				"Code is 4829.",
+			maxChars:  1000,
+			cfg:       PreprocessConfig{StripSignatures: true, CollapseWhitespace: true},
+			checkWant: true,
+			want: "Subject: Fwd: Door code\n\nFYI\n\n" +
+				"Begin forwarded message:\n" +
+				"From: Bob <bob@example.com>\n\n" +
+				"Code is 4829.",
+			wantTrunc: false,
+		},
+		{
+			name:    "PreservesOutlookHeaderForwardBelowSignature",
+			subject: "Fwd: Contract",
+			body: "See below.\n-- \nAlice\n\n" +
+				"From: Bob <bob@example.com>\n" +
+				"Sent: Monday, October 19, 2026\n" +
+				"Subject: Contract\n\n" +
+				"Signed copy attached.",
+			maxChars:  1000,
+			cfg:       PreprocessConfig{StripSignatures: true, CollapseWhitespace: true},
+			checkWant: true,
+			want: "Subject: Fwd: Contract\n\nSee below.\n\n" +
+				"From: Bob <bob@example.com>\n" +
+				"Sent: Monday, October 19, 2026\n" +
+				"Subject: Contract\n\n" +
+				"Signed copy attached.",
+			wantTrunc: false,
+		},
+		{
+			name:    "PreservesPlainTextDigestWithRepeatedSectionDividers",
+			subject: "Weekly digest",
+			body: "Section 1: Alpha shipped.\n--\n" +
+				"Section 2: Beta enters review.\n--\n" +
+				"Section 3: Gamma kickoff on Friday.",
+			maxChars:  1000,
+			cfg:       PreprocessConfig{StripSignatures: true},
+			checkWant: true,
+			want: "Subject: Weekly digest\n\nSection 1: Alpha shipped.\n--\n" +
+				"Section 2: Beta enters review.\n--\n" +
+				"Section 3: Gamma kickoff on Friday.",
+			wantTrunc: false,
+		},
+		{
+			name:      "PreservesLongTextAfterSingleDelimiter",
+			subject:   "Digest",
+			body:      "Intro paragraph.\n--\n" + strings.Repeat("Detailed section prose covering architecture and milestones. ", 15),
+			maxChars:  5000,
+			cfg:       PreprocessConfig{StripSignatures: true},
+			checkWant: true,
+			want: "Subject: Digest\n\nIntro paragraph.\n--\n" +
+				strings.TrimSpace(strings.Repeat("Detailed section prose covering architecture and milestones. ", 15)),
+			wantTrunc: false,
+		},
+		{
 			name:      "Truncates",
 			subject:   "S",
 			body:      strings.Repeat("x", 2000),
