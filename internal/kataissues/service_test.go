@@ -930,15 +930,24 @@ func TestCreateAndLinkNeverWritePlainIdentifiersToKata(t *testing.T) {
 	require.ErrorIs(err, kataevidence.ErrInvalidReference)
 
 	// A pre-existing Kata issue with plain-text source identifiers still resolves
-	// in Context, is still found by Citing, and accepts new redacted links.
-	legacyIssue, _, err := f.service.Kata.CreateTaskReused(t.Context(), "example", "key-legacy-existing", taskclient.KataCreate{
+	// in Context, is still found by Citing, deduplicates exact relinks without
+	// adding comments or entries, and replays both explicit and browser retries.
+	legacyPassage := kataevidence.PassageID(plain, prepared[0].Excerpt)
+	legacyCreateHash := kataevidence.Digest("msgvault.kata.create-request.v1",
+		"Legacy lease issue", "Check signed lease", personagenda.DefaultList, "", kataevidence.PassageLocation(plain))
+	uid, err := f.store.Store.ArchiveUIDContext(t.Context())
+	require.NoError(err)
+	explicitLegacyMarker := kataevidence.Digest("msgvault.kata.create-marker.v1", uid, "key-legacy-existing")
+	legacyIssue, _, err := f.service.Kata.CreateTaskReused(t.Context(), "example", explicitLegacyMarker, taskclient.KataCreate{
 		Title: "Legacy lease issue",
 		Metadata: map[string]any{
+			taskclient.ActionMetadataKey:  explicitLegacyMarker,
+			kataissues.RequestMetadataKey: legacyCreateHash,
 			kataissues.EvidenceMetadataKey: kataissues.Envelope{
 				Version: 1,
 				Entries: []kataissues.Entry{{
 					ID:        kataevidence.ID(plain),
-					Passage:   kataevidence.PassageID(plain, prepared[0].Excerpt),
+					Passage:   legacyPassage,
 					Reference: plain,
 				}},
 			},
@@ -963,6 +972,96 @@ func TestCreateAndLinkNeverWritePlainIdentifiersToKata(t *testing.T) {
 	assert.False(truncated)
 	require.Len(found, 2)
 
+	// Relinking the exact historical passage adds neither comments nor entries
+	// and preserves the stored historical reference.
+	commentsBefore := len(commentsOf(t, f.kata, legacyIssue.UID))
+	relinked, err := f.service.Link(t.Context(), legacyIssue.QualifiedRef, []kataevidence.Reference{ref})
+	require.NoError(err)
+	relinkedEntries := envelopeOf(t, relinked).Entries
+	require.Len(relinkedEntries, 1)
+	assert.Equal(plain, relinkedEntries[0].Reference)
+	assert.Len(commentsOf(t, f.kata, legacyIssue.UID), commentsBefore)
+
+	// Explicit Idempotency-Key retry with the newly prepared redacted reference
+	// replays the original issue; a changed request still conflicts.
+	sentBeforeReplay := f.kata.creates.Load()
+	replayedExplicit, err := f.service.Create(t.Context(), "key-legacy-existing", kataissues.CreateInput{
+		Title:    "Legacy lease issue",
+		Brief:    "Check signed lease",
+		Evidence: []kataevidence.Reference{ref},
+	})
+	require.NoError(err)
+	assert.True(replayedExplicit.Replayed)
+	assert.Equal(legacyIssue.UID, replayedExplicit.Issue.UID)
+	assert.Equal(sentBeforeReplay, f.kata.creates.Load())
+
+	_, err = f.service.Create(t.Context(), "key-legacy-existing", kataissues.CreateInput{
+		Title:    "Different title",
+		Brief:    "Check signed lease",
+		Evidence: []kataevidence.Reference{ref},
+	})
+	require.ErrorIs(err, kataissues.ErrIdempotencyConflict)
+
+	// Browser retryKey from the Web UI (web-<fnv1a64><fnv1a64>) also reuses a
+	// pre-redaction issue instead of filing a duplicate, while a salted retry
+	// still creates a new issue.
+	fnv1a := func(data []byte, seed uint64) uint64 {
+		h := seed
+		for _, b := range data {
+			h = (h ^ uint64(b)) * 0x100000001b3
+		}
+		return h
+	}
+	webKeyFor := func(title, brief, passage, salt string) string {
+		payload, marshalErr := json.Marshal([]any{title, brief, "", []string{passage}, salt})
+		require.NoError(marshalErr)
+		return fmt.Sprintf("web-%016x%016x", fnv1a(payload, 0xcbf29ce484222325), fnv1a(payload, 0x84222325cbf29ce4))
+	}
+	legacyWebKey := webKeyFor("Web lease issue", "Check signed lease", legacyPassage, "")
+	legacyWebMarker := kataevidence.Digest("msgvault.kata.create-marker.v1", uid, legacyWebKey)
+	legacyWebHash := kataevidence.Digest("msgvault.kata.create-request.v1",
+		"Web lease issue", "Check signed lease", personagenda.DefaultList, "", kataevidence.PassageLocation(plain))
+	legacyWebIssue, _, err := f.service.Kata.CreateTaskReused(t.Context(), "example", legacyWebMarker, taskclient.KataCreate{
+		Title: "Web lease issue",
+		Metadata: map[string]any{
+			taskclient.ActionMetadataKey:  legacyWebMarker,
+			kataissues.RequestMetadataKey: legacyWebHash,
+			kataissues.EvidenceMetadataKey: kataissues.Envelope{
+				Version: 1,
+				Entries: []kataissues.Entry{{
+					ID:        kataevidence.ID(plain),
+					Passage:   legacyPassage,
+					Reference: plain,
+				}},
+			},
+		},
+	})
+	require.NoError(err)
+
+	sentBeforeWeb := f.kata.creates.Load()
+	newWebKey := webKeyFor("Web lease issue", "Check signed lease", prepared[0].Passage, "")
+	assert.NotEqual(legacyWebKey, newWebKey)
+	replayedWeb, err := f.service.Create(t.Context(), newWebKey, kataissues.CreateInput{
+		Title:    "Web lease issue",
+		Brief:    "Check signed lease",
+		Evidence: []kataevidence.Reference{ref},
+	})
+	require.NoError(err)
+	assert.True(replayedWeb.Replayed)
+	assert.Equal(legacyWebIssue.UID, replayedWeb.Issue.UID)
+	assert.Equal(sentBeforeWeb, f.kata.creates.Load())
+
+	saltedWebKey := webKeyFor("Web lease issue", "Check signed lease", prepared[0].Passage, "after:"+legacyWebIssue.UID)
+	saltedCreated, err := f.service.Create(t.Context(), saltedWebKey, kataissues.CreateInput{
+		Title:    "Web lease issue",
+		Brief:    "Check signed lease",
+		Evidence: []kataevidence.Reference{ref},
+	})
+	require.NoError(err)
+	assert.False(saltedCreated.Replayed)
+	assert.NotEqual(legacyWebIssue.UID, saltedCreated.Issue.UID)
+
+	// Linking a genuinely different passage onto the legacy issue still succeeds.
 	linked, err := f.service.Link(t.Context(), legacyIssue.QualifiedRef, []kataevidence.Reference{f.evidence(t, 0).Reference})
 	require.NoError(err)
 	assert.Len(envelopeOf(t, linked).Entries, 2)

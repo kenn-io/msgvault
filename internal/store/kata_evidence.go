@@ -95,6 +95,51 @@ func redactKataReference(ref kataevidence.Reference, secret []byte) kataevidence
 	return ref
 }
 
+// RedactKataReference applies the archive's existing Kata redaction secret to
+// a historical reference without creating a new secret. Used locally to match
+// pre-redaction Kata citations against newly prepared redacted references.
+func (s *Store) RedactKataReference(ctx context.Context, ref kataevidence.Reference) (kataevidence.Reference, bool, error) {
+	secret, found, err := s.readKataEvidenceSecret(ctx)
+	if err != nil || !found {
+		return ref, false, err
+	}
+	return redactKataReference(ref, secret), true, nil
+}
+
+// LegacyKataReference resolves a redacted reference back to its local raw
+// source identifiers when it matches a message in this archive. Used only
+// locally to match historical browser retries without publishing raw values.
+func (s *Store) LegacyKataReference(ctx context.Context, ref kataevidence.Reference) (kataevidence.Reference, bool, error) {
+	secret, found, err := s.readKataEvidenceSecret(ctx)
+	if err != nil || !found {
+		return kataevidence.Reference{}, false, err
+	}
+	uid, err := s.ArchiveUIDContext(ctx)
+	if err != nil {
+		return kataevidence.Reference{}, false, err
+	}
+	if uid != ref.ArchiveUID {
+		return kataevidence.Reference{}, false, nil
+	}
+	raw := kataevidence.Reference{Version: ref.Version, Kind: ref.Kind, ArchiveUID: uid, MessageID: ref.MessageID}
+	var display kataevidence.Display
+	if err := s.kataMessageSource(ctx, &raw, &display); err != nil {
+		if errors.Is(err, kataevidence.ErrUnavailable) {
+			return kataevidence.Reference{}, false, nil
+		}
+		return kataevidence.Reference{}, false, err
+	}
+	if raw.SourceType != ref.SourceType ||
+		!kataevidence.IdentitiesEqual(kataevidence.RedactSourceIdentifier(secret, raw.SourceIdentifier), ref.SourceIdentifier) ||
+		!kataevidence.IdentitiesEqual(kataevidence.RedactSourceMessageID(secret, raw.SourceMessageID), ref.SourceMessageID) {
+		return kataevidence.Reference{}, false, nil
+	}
+	legacy := ref
+	legacy.SourceIdentifier = raw.SourceIdentifier
+	legacy.SourceMessageID = raw.SourceMessageID
+	return legacy, true, nil
+}
+
 // LoadKataEvidenceSource reads a named representation of one live occurrence.
 // It never changes the active extraction or starts processing.
 func (s *Store) LoadKataEvidenceSource(ctx context.Context, selector kataevidence.Selector) (kataevidence.SourceRecord, error) {
