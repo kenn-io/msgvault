@@ -445,8 +445,8 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	} else if cache, ok := engine.(*analytics.Engine); ok && scope == nil && len(request.Filters) == 0 &&
-		searchSpec.Mode == query.SearchNone && prepared.request.Sort[0].Direction == apiSortDirectionDesc {
-		added, err = cache.AddNewMail(r.Context(), result, prepared.request.Limit)
+		(searchSpec.Mode == query.SearchNone || searchSpec.Mode == query.SearchFullText) && prepared.request.Sort[0].Direction == apiSortDirectionDesc {
+		added, err = cache.AddNewMail(r.Context(), result, prepared.request.Limit, searchSpec.CandidateMessageIDs)
 		if err != nil {
 			s.logger.Warn("could not add new mail to cached page", "error", err)
 		}

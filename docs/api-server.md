@@ -3755,12 +3755,14 @@ the job holding the gate, such as `activity-projection` or `attachment-pack`.
 ### Messages during cache rebuilds
 
 On SQLite with a usable cache, the first page of `POST /api/v1/explore` can
-include newly saved email when sorted newest first without filters or search.
+include newly saved email when sorted newest first without filters, with or
+without a full-text search.
 Rows marked `not_in_cache: true` can be opened but don't count toward
 `total_count` or bulk selections. If more dated emails have arrived than the
 page limit (500 in the browser), the entire batch waits for the next cache
 build. The same applies if any new row has a key already in the cache, even on
-a later page. Email that sorts beyond the first page also waits.
+a later page. In full-text searches, only matching new email can cause either
+delay. Email that sorts beyond the first page also waits.
 
 While the published SQLite cache has no messages, such as during a first sync,
 `POST /api/v1/explore` reads saved items directly from the archive, except for

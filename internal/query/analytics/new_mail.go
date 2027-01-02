@@ -3,6 +3,7 @@ package analytics
 import (
 	"cmp"
 	"context"
+	"encoding/json/v2"
 	"slices"
 
 	"go.kenn.io/msgvault/internal/query"
@@ -23,9 +24,9 @@ func (e *Engine) ArchiveWhileCacheEmpty() *LiveExploreEngine {
 	return e.live
 }
 
-// AddNewMail adds saved email to the newest unfiltered page and returns
-// the number of rows shown that aren't in the cache.
-func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, limit int) (int, error) {
+// AddNewMail adds saved email to the newest page and returns the number of
+// rows shown that aren't in the cache. Pass match IDs, or nil without a search.
+func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, limit int, matches []int64) (int, error) {
 	if e.live == nil {
 		return 0, nil
 	}
@@ -39,7 +40,7 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 	}
 	defer release()
 	// Later pages only read the cache. Don't show a partial batch.
-	ids, err := e.live.newMailIDs(ctx, state.LastMessageID, limit+1)
+	ids, err := e.live.newMailIDs(ctx, state.LastMessageID, limit+1, matches)
 	if err != nil || len(ids) == 0 || len(ids) > limit {
 		return 0, err
 	}
@@ -100,8 +101,17 @@ func mergeNewMail(page *query.ExploreResponse, fresh []query.EntryRow, limit int
 	return added
 }
 
-func (e *LiveExploreEngine) newMailIDs(ctx context.Context, after int64, limit int) ([]int64, error) {
+func (e *LiveExploreEngine) newMailIDs(ctx context.Context, after int64, limit int, matches []int64) ([]int64, error) {
 	email, args := query.SQLiteMessageTypeCondition("m", []string{query.MessageTypeEmail})
+	if matches != nil {
+		encoded, err := json.Marshal(matches)
+		if err != nil {
+			return nil, err
+		}
+		// Unary + keeps SQLite on the m.id > ? range instead of looking up every match.
+		email += " AND +m.id IN (SELECT value FROM json_each(?))"
+		args = append(args, string(encoded))
+	}
 	rows, err := e.QueryContext(ctx, `
 		SELECT m.id FROM messages m
 		WHERE `+email+` AND m.id > ? AND m.sent_at IS NOT NULL AND m.deleted_at IS NULL
