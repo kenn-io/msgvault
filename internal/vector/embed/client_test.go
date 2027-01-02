@@ -367,6 +367,25 @@ func TestClient_Embed_Success(t *testing.T) {
 	assert.InDelta(float32(0.6), vecs[1][2], 1e-6)
 }
 
+func TestClient_Embed_OneZeroVector(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeRequest(t, r)
+		vecs := make([][]float32, len(req.Input))
+		for i, input := range req.Input {
+			vecs[i] = []float32{1, 0}
+			if input == "bad" {
+				vecs[i] = []float32{0, 0}
+			}
+		}
+		writeEmbeddings(t, w, vecs)
+	}))
+	defer srv.Close()
+
+	c := NewClient(Config{Endpoint: srv.URL, Model: "m", Dimension: 2})
+	_, err := c.Embed(t.Context(), []string{"good", "bad"})
+	assert.ErrorIs(t, err, vector.ErrInvalidProviderVector)
+}
+
 func TestClient_Embed_DimensionMismatch(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeEmbeddings(t, w, [][]float32{{0.1, 0.2}})

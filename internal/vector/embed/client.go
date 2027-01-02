@@ -192,6 +192,9 @@ func (c *Client) mapResult(ctx context.Context, role embedconfig.Role, inputs []
 		}
 		return nil, errors.Join(jobctx.ErrYieldedToWaiter, fmt.Errorf("embed: %w", err))
 	}
+	if errors.Is(err, embedclient.ErrInvalidVector) {
+		return nil, fmt.Errorf("%w: %w", vector.ErrInvalidProviderVector, err)
+	}
 	if apiErr, ok := errors.AsType[*embedclient.APIError](err); ok {
 		if apiErr.StatusCode >= 300 && apiErr.StatusCode < 400 {
 			return nil, ErrEmbeddingProviderRedirect
@@ -200,9 +203,6 @@ func (c *Client) mapResult(ctx context.Context, role embedconfig.Role, inputs []
 			return nil, fmt.Errorf("%w: %w", ErrPermanent4xx, err)
 		}
 		return nil, fmt.Errorf("embed: %w", err)
-	}
-	if errors.Is(err, embedclient.ErrInvalidVector) {
-		return nil, fmt.Errorf("%w: %w", vector.ErrInvalidProviderVector, err)
 	}
 	if _, ok := errors.AsType[*embedclient.TransportError](err); ok {
 		return nil, fmt.Errorf("embed: %w", err)
