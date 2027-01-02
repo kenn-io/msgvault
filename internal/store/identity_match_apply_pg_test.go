@@ -54,10 +54,10 @@ func TestPostgreSQLSystemAcceptanceCannotOverwriteConcurrentRejection(t *testing
 				`SELECT pg_advisory_unlock($1)`, advisoryKey)
 		}
 		if rejectionStarted {
-			waitForPostgreSQLTestGoroutine(t, rejectionFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, rejectionFinished)
 		}
 		if systemStarted {
-			waitForPostgreSQLTestGoroutine(t, systemFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, systemFinished)
 		}
 		_ = holder.Close()
 	})
@@ -89,7 +89,7 @@ func TestPostgreSQLSystemAcceptanceCannotOverwriteConcurrentRejection(t *testing
 			ctx, candidate.ID, store.IdentityMatchStateRejected, "user", nil)
 		rejectionDone <- rejectErr
 	}()
-	rejectionPID := waitForPostgreSQLBlockedPID(ctx, t, st, holderPID,
+	rejectionPID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, holderPID,
 		"UPDATE identity_match_candidates SET",
 		"user rejection must hold the identity lock while its state update is paused")
 
@@ -103,7 +103,7 @@ func TestPostgreSQLSystemAcceptanceCannotOverwriteConcurrentRejection(t *testing
 			ctx, candidate.ID, "system", nil)
 		systemDone <- acceptErr
 	}()
-	waitForPostgreSQLBlockedPID(ctx, t, st, rejectionPID, "archive_metadata",
+	storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, rejectionPID, "archive_metadata",
 		"stale system acceptance must wait for the rejection identity lock")
 
 	var unlocked bool
@@ -126,7 +126,7 @@ func TestPostgreSQLSystemAcceptanceCannotOverwriteConcurrentRejection(t *testing
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	requirements.NoError(err, "reload candidate")
 	assertions.Equal(store.IdentityMatchStateRejected, reloaded.State)
-	assertions.False(linkedPair(t, st, left, right),
+	assertions.False(storetest.LinkedPair(t, st, left, right),
 		"a concurrent system acceptance must not leave a rejected identity edge")
 }
 
@@ -166,10 +166,10 @@ func TestPostgreSQLAcceptedMatchApplicationRechecksStateAfterLock(t *testing.T) 
 				`SELECT pg_advisory_unlock($1)`, advisoryKey)
 		}
 		if decisionStarted {
-			waitForPostgreSQLTestGoroutine(t, decisionFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, decisionFinished)
 		}
 		if applicationStarted {
-			waitForPostgreSQLTestGoroutine(t, applicationFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, applicationFinished)
 		}
 		_ = holder.Close()
 	})
@@ -204,7 +204,7 @@ func TestPostgreSQLAcceptedMatchApplicationRechecksStateAfterLock(t *testing.T) 
 		decisionDone <- decideErr
 	}()
 
-	decisionPID := waitForPostgreSQLBlockedPID(ctx, t, st, holderPID,
+	decisionPID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, holderPID,
 		"UPDATE identity_match_candidates SET",
 		"the decision must hold the identity lock while its update is paused")
 
@@ -216,7 +216,7 @@ func TestPostgreSQLAcceptedMatchApplicationRechecksStateAfterLock(t *testing.T) 
 		applicationDone <- acceptedApplicationResult{applied: applied, err: applyErr}
 	}()
 
-	waitForPostgreSQLBlockedPID(ctx, t, st, decisionPID, "archive_metadata",
+	storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, decisionPID, "archive_metadata",
 		"application must read accepted state and then wait for the identity lock")
 
 	var unlocked bool
@@ -243,7 +243,7 @@ func TestPostgreSQLAcceptedMatchApplicationRechecksStateAfterLock(t *testing.T) 
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	requirements.NoError(err, "reload candidate")
 	assertions.Equal(store.IdentityMatchStateConflict, reloaded.State)
-	assertions.False(linkedPair(t, st, left, right),
+	assertions.False(storetest.LinkedPair(t, st, left, right),
 		"a stale accepted snapshot must not create a link after conflict commits")
 }
 
@@ -283,10 +283,10 @@ func TestPostgreSQLAppliedMatchBlocksConcurrentConflictDecision(t *testing.T) {
 				`SELECT pg_advisory_unlock($1)`, advisoryKey)
 		}
 		if applicationStarted {
-			waitForPostgreSQLTestGoroutine(t, applicationFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, applicationFinished)
 		}
 		if decisionStarted {
-			waitForPostgreSQLTestGoroutine(t, decisionFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, decisionFinished)
 		}
 		_ = holder.Close()
 	})
@@ -317,7 +317,7 @@ func TestPostgreSQLAppliedMatchBlocksConcurrentConflictDecision(t *testing.T) {
 		applied, applyErr := st.ApplyAcceptedIdentityMatchesContext(ctx, 1)
 		applicationDone <- acceptedApplicationResult{applied: applied, err: applyErr}
 	}()
-	applicationPID := waitForPostgreSQLBlockedPID(ctx, t, st, holderPID,
+	applicationPID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, holderPID,
 		"INSERT INTO participant_links",
 		"application must hold the identity lock while its link insert is paused")
 
@@ -330,7 +330,7 @@ func TestPostgreSQLAppliedMatchBlocksConcurrentConflictDecision(t *testing.T) {
 			new("concurrent conflict"))
 		decisionDone <- decideErr
 	}()
-	waitForPostgreSQLBlockedPID(ctx, t, st, applicationPID, "archive_metadata",
+	storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, applicationPID, "archive_metadata",
 		"conflict decision must wait for the application identity lock")
 
 	var unlocked bool
@@ -358,7 +358,7 @@ func TestPostgreSQLAppliedMatchBlocksConcurrentConflictDecision(t *testing.T) {
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	requirements.NoError(err, "reload candidate")
 	assertions.Equal(store.IdentityMatchStateAccepted, reloaded.State)
-	assertions.True(linkedPair(t, st, left, right))
+	assertions.True(storetest.LinkedPair(t, st, left, right))
 }
 
 func TestPostgreSQLAcceptedMatchApplicationSurvivesParticipantMerge(t *testing.T) {
@@ -426,10 +426,10 @@ func testPostgreSQLAcceptedApplicationDuringParticipantMerge(
 				`SELECT pg_advisory_unlock($1)`, advisoryKey)
 		}
 		if mergeStarted {
-			waitForPostgreSQLTestGoroutine(t, mergeFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, mergeFinished)
 		}
 		if applicationStarted {
-			waitForPostgreSQLTestGoroutine(t, applicationFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, applicationFinished)
 		}
 		_ = holder.Close()
 	})
@@ -464,7 +464,7 @@ func testPostgreSQLAcceptedApplicationDuringParticipantMerge(
 		mergeDone <- st.MergeParticipants(absorbed, survivor)
 	}()
 
-	mergePID := waitForPostgreSQLBlockedPID(ctx, t, st, holderPID,
+	mergePID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, holderPID,
 		"identity_match_candidates",
 		"participant merge must hold the identity lock while rewriting the candidate")
 
@@ -501,7 +501,7 @@ func testPostgreSQLAcceptedApplicationDuringParticipantMerge(
 		}
 	}()
 
-	waitForPostgreSQLBlockedPID(ctx, t, st, mergePID, "archive_metadata",
+	storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, mergePID, "archive_metadata",
 		"application must read the candidate and then wait for the merge identity lock")
 
 	var unlocked bool
@@ -544,39 +544,6 @@ func testPostgreSQLAcceptedApplicationDuringParticipantMerge(
 	requirements.NoError(err, "reload rewritten candidate")
 	assertions.Equal(survivor, reloaded.LeftID)
 	assertions.Equal(other, reloaded.RightID)
-	assertions.True(linkedPair(t, st, survivor, other),
+	assertions.True(storetest.LinkedPair(t, st, survivor, other),
 		"recovery must apply the rewritten accepted candidate endpoints")
-}
-
-func waitForPostgreSQLBlockedPID(
-	ctx context.Context,
-	t *testing.T,
-	st *store.Store,
-	blockerPID int,
-	queryFragment string,
-	message string,
-) int {
-	t.Helper()
-	requirements := require.New(t)
-	var blockedPID int
-	var waitErr error
-	require.Eventually(t, func() bool {
-		waitErr = st.DB().QueryRowContext(ctx, `SELECT COALESCE(MIN(pid), 0)
-			FROM pg_stat_activity
-			WHERE $1 = ANY(pg_blocking_pids(pid))
-			  AND POSITION($2 IN query) > 0`,
-			blockerPID, queryFragment).Scan(&blockedPID)
-		return waitErr == nil && blockedPID > 0
-	}, 5*time.Second, 10*time.Millisecond, message)
-	requirements.NoError(waitErr)
-	return blockedPID
-}
-
-func waitForPostgreSQLTestGoroutine(t *testing.T, finished <-chan struct{}) {
-	t.Helper()
-	select {
-	case <-finished:
-	case <-time.After(5 * time.Second):
-		assert.Fail(t, "PostgreSQL test goroutine did not finish during cleanup")
-	}
 }

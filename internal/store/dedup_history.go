@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 // DuplicateMergePreservesHistoryContext checks content that deduplication does
@@ -16,34 +17,52 @@ func (s *Store) DuplicateMergePreservesHistoryContext(ctx context.Context, survi
 }
 
 func duplicateMergePreservesHistory(ctx context.Context, q contextStatementQuerier, survivorID int64, duplicateIDs []int64) (bool, error) {
+	return duplicateMergeHistory(ctx, q, survivorID, duplicateIDs, false)
+}
+
+// exactArchiveCopies skips archive and body reads already proved by chat planning.
+func duplicateMergeHistory(ctx context.Context, q contextStatementQuerier, survivorID int64, duplicateIDs []int64, exactArchiveCopies bool) (bool, error) {
 	var retainedMIME map[duplicateMIMEAttachment]int
 	retainedMIMERead := false
 	for _, id := range duplicateIDs {
-		var archiveOnly bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS (
+		if !exactArchiveCopies {
+			var archiveOnly bool
+			if err := q.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1 FROM source_merge_archive_only_messages WHERE message_id = ?
 		)`, id).Scan(&archiveOnly); err != nil {
-			return false, fmt.Errorf("check duplicate %d archive status: %w", id, err)
+				return false, fmt.Errorf("check duplicate %d archive status: %w", id, err)
+			}
+			if !archiveOnly {
+				continue
+			}
+			var historicalText, historicalHTML, survivorText, survivorHTML sql.NullString
+			err := q.QueryRowContext(ctx, `SELECT body_text, body_html FROM message_bodies WHERE message_id = ?`, id).
+				Scan(&historicalText, &historicalHTML)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return false, fmt.Errorf("read historical duplicate %d body: %w", id, err)
+			}
+			err = q.QueryRowContext(ctx, `SELECT body_text, body_html FROM message_bodies WHERE message_id = ?`, survivorID).
+				Scan(&survivorText, &survivorHTML)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return false, fmt.Errorf("read survivor %d body: %w", survivorID, err)
+			}
+			if historicalText.String != "" && historicalText.String != survivorText.String ||
+				historicalHTML.String != "" && historicalHTML.String != survivorHTML.String {
+				return false, nil
+			}
 		}
-		if !archiveOnly {
-			continue
+		// Keep archive-only and chat copies with earlier originals separate.
+		var hasRawHistory bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM message_raw_history WHERE message_id = ?
+		)`, id).Scan(&hasRawHistory); err != nil {
+			return false, fmt.Errorf("check duplicate %d raw history: %w", id, err)
 		}
-		var historicalText, historicalHTML, survivorText, survivorHTML sql.NullString
-		err := q.QueryRowContext(ctx, `SELECT body_text, body_html FROM message_bodies WHERE message_id = ?`, id).
-			Scan(&historicalText, &historicalHTML)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, fmt.Errorf("read historical duplicate %d body: %w", id, err)
-		}
-		err = q.QueryRowContext(ctx, `SELECT body_text, body_html FROM message_bodies WHERE message_id = ?`, survivorID).
-			Scan(&survivorText, &survivorHTML)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, fmt.Errorf("read survivor %d body: %w", survivorID, err)
-		}
-		if historicalText.String != "" && historicalText.String != survivorText.String ||
-			historicalHTML.String != "" && historicalHTML.String != survivorHTML.String {
+		if hasRawHistory {
 			return false, nil
 		}
 		var missingAttachment bool
+		var err error
 		// Match physical occurrences, not just distinct content. Stored parts
 		// also need enough stored matches, even when other copies lack bytes.
 		err = q.QueryRowContext(ctx, `SELECT EXISTS (
@@ -75,11 +94,15 @@ func duplicateMergePreservesHistory(ctx context.Context, q contextStatementQueri
 		if missingAttachment {
 			return false, nil
 		}
+		// Chat has already required identical retained MIME bytes, when present.
+		if exactArchiveCopies {
+			continue
+		}
 		historicalMIME, err := duplicateMIMEAttachments(ctx, q, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
-		if errors.Is(err, ErrInvalidMessageRaw) {
+		if errors.Is(err, rawmessage.ErrInvalid) {
 			return false, nil // Unreadable MIME cannot prove preservation.
 		}
 		if err != nil {
@@ -97,7 +120,7 @@ func duplicateMergePreservesHistory(ctx context.Context, q contextStatementQueri
 					break
 				}
 			}
-			if errors.Is(err, ErrInvalidMessageRaw) {
+			if errors.Is(err, rawmessage.ErrInvalid) {
 				return false, nil
 			}
 			if err != nil {
@@ -145,13 +168,13 @@ func duplicateMIMEAttachments(ctx context.Context, q contextStatementQuerier, me
 	if format != "mime" {
 		return map[duplicateMIMEAttachment]int{}, nil
 	}
-	raw, err := decodeMessageRaw(compressed, compression)
+	raw, err := rawmessage.Decode(compressed, compression)
 	if err != nil {
 		return nil, err
 	}
 	parsed, err := msgmime.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%w: parse duplicate %d MIME: %w", ErrInvalidMessageRaw, messageID, err)
+		return nil, fmt.Errorf("%w: parse duplicate %d MIME: %w", rawmessage.ErrInvalid, messageID, err)
 	}
 	counts := make(map[duplicateMIMEAttachment]int)
 	for _, part := range parsed.Attachments {

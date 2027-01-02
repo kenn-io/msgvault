@@ -4,16 +4,12 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -89,9 +85,8 @@ func TestScheduledBlandRequiresRegisteredSource(t *testing.T) {
 // command that resumes it.
 func TestBlandSyncContinuesPastBrokenSources(t *testing.T) {
 	requirements, assertions := require.New(t), assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Analytics.AutoBuildCache = false
+
+	cfg := callSyncConfig(t)
 	cfg.Bland = []config.BlandSource{
 		{Identifier: "removed", AccountEmail: "owner@example.com"},
 		{Identifier: "nokey", AccountEmail: "owner@example.com"},
@@ -108,26 +103,18 @@ func TestBlandSyncContinuesPastBrokenSources(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	previousClient, previousLimit := newBlandClient, syncBlandLimit
-	t.Cleanup(func() { newBlandClient, syncBlandLimit = previousClient, previousLimit })
+	previousClient := newBlandClient
+	t.Cleanup(func() { newBlandClient = previousClient })
 	newBlandClient = func(_, token string) *bland.Client { return bland.NewClient(srv.URL+"/v1", token) }
-	syncBlandLimit = 1
-	st, err := store.Open(cfg.DatabaseDSN())
-	requirements.NoError(err)
-	requirements.NoError(st.InitSchema())
+	st := testutil.NewTestStore(t)
 	for _, id := range []string{"nokey", "work"} {
-		_, err = st.GetOrCreateSource(bland.SourceType, id)
+		_, err := st.GetOrCreateSource(bland.SourceType, id)
 		requirements.NoError(err)
 	}
-	requirements.NoError(st.Close())
-
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	err = syncBlandCmd.RunE(cmd, nil)
-	requirements.ErrorContains(err, `bland call source "removed" is not registered; run msgvault add-bland removed first`)
-	requirements.ErrorContains(err, `[[bland]] entry "nokey" has no API key`)
-	assertions.Contains(out.String(), "Syncing Bland calls for work")
-	assertions.Contains(out.String(), "Run: msgvault sync-bland work --limit 1")
+	out, stderr, err := runMeetingCLI(t, &storeAPIAdapter{config: cfg, store: st}, "sync-bland", "--limit", "1")
+	requirements.EqualError(err, cliSubprocessExitSentinel)
+	assertions.Contains(stderr, `bland call source "removed" is not registered; run msgvault add-bland removed first`)
+	assertions.Contains(stderr, `[[bland]] entry "nokey" has no API key`)
+	assertions.Contains(out, "Syncing Bland calls for work")
+	assertions.Contains(out, "Run: msgvault sync-bland work --limit 1")
 }

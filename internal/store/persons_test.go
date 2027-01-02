@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -76,8 +78,7 @@ func TestListPersonUIDsIncludesCanonicalAndRetiredAliases(t *testing.T) {
 	participantID := f.EnsureParticipant("person@example.test", "person", "example.test")
 	person, _, err := f.Store.CreatePersonFromParticipant(participantID)
 	require.NoError(err)
-	_, err = f.Store.RetirePersonUIDAliasContext(t.Context(), "retired-person-uid", &person.ID, "test")
-	require.NoError(err)
+	testutil.InsertPersonUIDAlias(t, f.Store, "retired-person-uid", &person.ID, "test")
 
 	uids, err := f.Store.ListPersonUIDsContext(t.Context(), person.ID)
 	require.NoError(err)
@@ -374,7 +375,7 @@ func TestPersonMergeInvalidatesSweep(t *testing.T) {
 		_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 		requirements.NoError(err)
 		deletePersonSweepWork(t, f.Store, person.ID)
-		before := latestPersonSweepSequence(t, f.Store)
+		before := brieftest.LatestSweepSequence(t, f.Store)
 
 		requirements.NoError(f.Store.MergeParticipants(absorbed, survivor))
 		changes := personSweepChangesAfter(t, f.Store, person.ID, before)
@@ -404,7 +405,7 @@ func TestPersonMergeInvalidatesSweep(t *testing.T) {
 		_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 		requirements.NoError(err)
 		deletePersonSweepWork(t, f.Store, person.ID)
-		before := latestPersonSweepSequence(t, f.Store)
+		before := brieftest.LatestSweepSequence(t, f.Store)
 
 		_, err = f.Store.UnlinkParticipants(alice, alias)
 		requirements.NoError(err)
@@ -434,10 +435,10 @@ func TestUntrackedPersonIdentityMutationDoesNotPublishSweep(t *testing.T) {
 		requirements.NoError(err)
 		person, _, err := f.Store.CreatePersonFromParticipant(absorbed)
 		requirements.NoError(err)
-		before := latestPersonSweepSequence(t, f.Store)
+		before := brieftest.LatestSweepSequence(t, f.Store)
 
 		requirements.NoError(f.Store.MergeParticipants(absorbed, survivor))
-		checks.Equal(before, latestPersonSweepSequence(t, f.Store))
+		checks.Equal(before, brieftest.LatestSweepSequence(t, f.Store))
 		checks.Empty(personSweepChangesAfter(t, f.Store, person.ID, 0))
 	})
 
@@ -455,11 +456,11 @@ func TestUntrackedPersonIdentityMutationDoesNotPublishSweep(t *testing.T) {
 		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 			`UPDATE messages SET sender_id = ? WHERE id = ?`), alias, messageID)
 		requirements.NoError(err)
-		before := latestPersonSweepSequence(t, f.Store)
+		before := brieftest.LatestSweepSequence(t, f.Store)
 
 		_, err = f.Store.LinkParticipants(alice, alias)
 		requirements.NoError(err)
-		checks.Equal(before, latestPersonSweepSequence(t, f.Store))
+		checks.Equal(before, brieftest.LatestSweepSequence(t, f.Store))
 		checks.Empty(personSweepChangesAfter(t, f.Store, person.ID, 0))
 	})
 }
@@ -563,4 +564,54 @@ func TestChangedMessagesRejectsUnboundedSnapshot(t *testing.T) {
 	defer release()
 	_, err = f.Store.ListChangedMessages(ctx, store.ChangedMessagesFrom(time.Time{}), 10)
 	require.ErrorContains(t, err, "no captured bounds")
+}
+
+func TestDeletePersonReportsConcreteReferences(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+
+	personRefDefInput := storetest.PersonTextDefinition("sponsor")
+	personRefDefInput.ValueType = store.AttributeValueRecordReference
+	personRefDefInput.FieldType = store.AttributeFieldPerson
+	personRefDefInput.RecordTarget = new("person")
+	personRefDef, err := st.CreateAttributeDefinitionContext(ctx, personRefDefInput)
+	require.NoError(err)
+
+	orgRefDefInput := storetest.PersonTextDefinition("founder")
+	orgRefDefInput.ObjectType = store.AttributeObjectOrganization
+	orgRefDefInput.ValueType = store.AttributeValueRecordReference
+	orgRefDefInput.FieldType = store.AttributeFieldPerson
+	orgRefDefInput.RecordTarget = new("person")
+	orgRefDef, err := st.CreateAttributeDefinitionContext(ctx, orgRefDefInput)
+	require.NoError(err)
+
+	target := storetest.MustPromotedPerson(ctx, t, st, "target@example.test", "Target Person")
+	holder := storetest.MustPromotedPerson(ctx, t, st, "holder@example.test", "Holder Person")
+	org := storetest.MustOrganization(t, st, "Example Corp")
+
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: holder.ID, DefinitionSlug: personRefDef.Slug,
+		Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &target.ID},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	_, err = st.SetOrganizationAttributeValueContext(ctx, store.OrganizationAttributeValueInput{
+		OrganizationID: org.ID, DefinitionSlug: orgRefDef.Slug,
+		Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &target.ID},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+
+	err = st.DeletePersonContext(ctx, target.ID, target.Revision)
+	require.ErrorIs(err, store.ErrPersonReferenced)
+	assert.NotContains(err.Error(), "Holder Person", "Error() must not leak private names into logs")
+	assert.NotContains(err.Error(), "sponsor", "Error() must not leak field slugs into logs")
+	var refErr *store.PersonReferencedError
+	require.ErrorAs(err, &refErr)
+	assert.Equal(2, refErr.Total)
+	detail := refErr.DetailMessage()
+	assert.Contains(detail, fmt.Sprintf("person %d (\"Holder Person\") field \"sponsor\"", holder.ID))
+	assert.Contains(detail, fmt.Sprintf("organization %d (\"Example Corp\") field \"founder\"", org.ID))
 }

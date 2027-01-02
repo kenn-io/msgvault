@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"database/sql"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,55 +10,22 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/gvoice"
-	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestImportGvoiceStoresVoicemailAudioEndToEnd(t *testing.T) {
-	cfg := testConfigValue()
-	cfgFile := ""
-	homeDir := ""
-	logger := testLoggerValue()
-	verbose := false
-
+	testutil.SkipIfPostgres(t, "reads the analytics cache of a SQLite archive")
 	assert := assert.New(t)
 	require := require.New(t)
-	markDaemonCLISubprocessForTest(t)
-	previousBefore := importGvoiceBefore
-	previousAfter := importGvoiceAfter
-	previousLimit := importGvoiceLimit
-	previousNoDefault := noDefaultIdentityImportGVoice
-	previousCfg, previousLogger := cfg, logger
-	previousCfgFile, previousHomeDir, previousVerbose := cfgFile, homeDir, verbose
-	previousOut, previousErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
-	t.Cleanup(func() {
-		importGvoiceBefore = previousBefore
-		importGvoiceAfter = previousAfter
-		importGvoiceLimit = previousLimit
-		noDefaultIdentityImportGVoice = previousNoDefault
-		cfg, logger = previousCfg, previousLogger
-		cfgFile, homeDir, verbose = previousCfgFile, previousHomeDir, previousVerbose
-		rootCmd.SetOut(previousOut)
-		rootCmd.SetErr(previousErr)
-		rootCmd.SetArgs(nil)
-	})
-
-	home := t.TempDir()
+	f := newDaemonImportFixture(t)
+	f.runCacheChildren(t)
+	st := f.store
 	voice := writeGvoiceCLIExport(t)
-	rootCmd.SetOut(io.Discard)
-	rootCmd.SetErr(io.Discard)
-	rootCmd.SetArgs([]string{
-		"--home", home,
-		"import-gvoice",
-		"--no-default-identity",
-		voice,
-	})
-	require.NoError(rootCmd.ExecuteContext(t.Context()))
-	runCfg := invocationFromCommand(rootCmd).cfg
-
-	st, err := store.Open(filepath.Join(home, "msgvault.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
+	stdout, stderr, err := f.run(t.Context(), "import-gvoice", "--no-default-identity", voice)
+	require.NoError(err, stderr)
+	assert.Contains(stdout, "Google Voice import complete!")
+	assert.Zero(f.count(t, "account_identities"))
 
 	var stored, failed int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
@@ -78,7 +44,7 @@ func TestImportGvoiceStoresVoicemailAudioEndToEnd(t *testing.T) {
 		SELECT storage_path, content_hash FROM attachments
 		WHERE source_part_key = ? AND attachment_state = ?
 	`), "gvoice:voicemail:audio", "stored").Scan(&storagePath, &contentHash))
-	got, err := os.ReadFile(filepath.Join(home, "attachments", filepath.FromSlash(storagePath)))
+	got, err := os.ReadFile(filepath.Join(f.cfg.AttachmentsDir(), filepath.FromSlash(storagePath)))
 	require.NoError(err)
 	assert.Equal([]byte("cli voicemail bytes"), got)
 	assert.Equal(path.Join(contentHash[:2], contentHash), storagePath)
@@ -98,25 +64,19 @@ func TestImportGvoiceStoresVoicemailAudioEndToEnd(t *testing.T) {
 		updated,
 		0o600,
 	))
-	// An interrupted subprocess can persist the import before CLI finalization.
+	// An interrupted import can commit before its analytics refresh.
 	// Retrying identical input must still refresh the published attachment data.
-	client, err := gvoice.NewClient(voice, gvoice.WithAttachmentsDir(runCfg.AttachmentsDir()))
+	client, err := gvoice.NewClient(voice, gvoice.WithAttachmentsDir(f.cfg.AttachmentsDir()))
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	source, err := st.GetOrCreateSource("google_voice", client.Identifier())
 	require.NoError(err)
 	_, err = client.Import(t.Context(), st, source.ID)
 	require.NoError(err)
-	rootCmd.SetArgs([]string{
-		"--home", home,
-		"import-gvoice",
-		"--no-default-identity",
-		voice,
-	})
-	require.NoError(rootCmd.ExecuteContext(t.Context()))
-	runCfg = invocationFromCommand(rootCmd).cfg
+	_, stderr, err = f.run(t.Context(), "import-gvoice", "--no-default-identity", voice)
+	require.NoError(err, stderr)
 
-	engine, err := query.NewDuckDBEngine(t.Context(), runCfg.AnalyticsDir(), "", nil)
+	engine, err := analytics.Open(t.Context(), f.cfg.AnalyticsDir(), "", nil)
 	require.NoError(err)
 	result, queryErr := engine.QuerySQL(t.Context(), `
 		SELECT size FROM attachments
@@ -133,7 +93,8 @@ func TestImportGvoiceStoresVoicemailAudioEndToEnd(t *testing.T) {
 		t.Context(),
 		`SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM archive_metadata WHERE key = 'derived_data_revision'), 0)`,
 	).Scan(&revisionBefore))
-	require.NoError(rootCmd.ExecuteContext(t.Context()))
+	_, stderr, err = f.run(t.Context(), "import-gvoice", "--no-default-identity", voice)
+	require.NoError(err, stderr)
 	require.NoError(st.DB().QueryRowContext(
 		t.Context(),
 		`SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM archive_metadata WHERE key = 'derived_data_revision'), 0)`,

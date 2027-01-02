@@ -3,6 +3,7 @@ package mime
 import (
 	"encoding/base64"
 	"math/rand/v2"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +16,10 @@ func TestParseAutomationSignals(t *testing.T) {
 		want          AutomationSignals
 	}{
 		{"ordinary", "", AutomationSignals{}},
+		{"autorespond false", "X-Autorespond: FaLsE\n", AutomationSignals{}},
+		{"autorespond zero", "X-Autorespond: 0\n", AutomationSignals{}},
+		{"autorespond custom", "X-Autorespond: vacation\n", AutomationSignals{AutoSubmitted: true}},
+		{"reaction attachment", "Content-Type: text/vnd.google.email-reaction+json\nContent-Disposition: attachment\n", AutomationSignals{}},
 		{"list id", "List-Id: Updates <updates.example.test>\n", AutomationSignals{ListID: true}},
 		{"bulk", "Precedence: BuLk\n", AutomationSignals{PrecedenceBulk: true}},
 		{"list", "Precedence: list\n", AutomationSignals{PrecedenceBulk: true}},
@@ -31,6 +36,49 @@ func TestParseAutomationSignals(t *testing.T) {
 			msg, err := Parse([]byte(raw))
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, msg.AutomationSignals())
+		})
+	}
+}
+
+func TestMixedReactionWithQuestion(t *testing.T) {
+	raw := "From: alex@example.test\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n" +
+		"--x\r\nContent-Type: text/plain\r\n\r\nCan you review this?\r\n" +
+		"--x\r\nContent-Type: text/vnd.google.email-reaction+json\r\nContent-Disposition: inline\r\n\r\n" +
+		`{"version":1,"emoji":"👍"}` + "\r\n--x--\r\n"
+	msg, err := Parse([]byte(raw))
+	require.NoError(t, err)
+	assert.False(t, msg.AutomationSignals().ReactionPart)
+}
+
+// Files beside a reaction are not a reply, wherever they sit among its siblings.
+func TestReactionWithSiblingFiles(t *testing.T) {
+	multipart := func(kind, boundary string, parts ...string) string {
+		return "Content-Type: multipart/" + kind + "; boundary=" + boundary + "\r\n\r\n--" + boundary + "\r\n" +
+			strings.Join(parts, "\r\n--"+boundary+"\r\n") + "\r\n--" + boundary + "--\r\n"
+	}
+	const (
+		text     = "Content-Type: text/plain\r\n\r\nAlex reacted to your message"
+		html     = "Content-Type: text/html\r\n\r\n<p>Alex reacted to your message</p>"
+		reaction = "Content-Type: text/vnd.google.email-reaction+json\r\n\r\n{\"version\":1,\"emoji\":\"👍\"}"
+		inline   = "Content-Type: image/gif\r\nContent-Disposition: inline\r\n\r\nGIF89a"
+		file     = "Content-Type: image/jpeg\r\nContent-Disposition: attachment; filename=photo.jpg\r\n\r\nphoto"
+		reply    = "Content-Type: text/plain\r\n\r\nCan you review this?"
+	)
+	body := multipart("alternative", "alt", text, reaction, html)
+	for _, tt := range []struct {
+		name, content string
+		want          bool
+	}{
+		{"related images and two files after the reaction", multipart("mixed", "mixed", multipart("related", "rel", body, inline, inline), file, file), true},
+		{"file before a bare reaction", multipart("mixed", "mixed", file, reaction), true},
+		{"file before the reaction body", multipart("mixed", "mixed", file, body), true},
+		{"reply nested after a file", multipart("mixed", "mixed", body, file, multipart("related", "rel", reply, inline)), false},
+		{"reply nested before a file", multipart("mixed", "mixed", multipart("related", "rel", inline, reply), body, file), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg, err := Parse([]byte("From: alex@example.test\r\nMIME-Version: 1.0\r\n" + tt.content))
+			require.NoError(t, err)
+			assert.Equal(t, AutomationSignals{ReactionPart: tt.want}, msg.AutomationSignals())
 		})
 	}
 }
@@ -80,6 +128,7 @@ func TestAutoSubmittedKeywordSyntax(t *testing.T) {
 		{"no; x-origin=manual", false},
 		{"(manual (nested)) NO (owner); x-origin=manual", false},
 		{`(escaped \) comment) no`, false},
+		{`no "owner"`, false},
 		{"auto-replied", true},
 		{"auto-replied (out of office); x-origin=vacation", true},
 		{"(generated) auto-generated; x-origin=cron", true},
@@ -93,6 +142,65 @@ func TestAutoSubmittedKeywordSyntax(t *testing.T) {
 			requirements.NotNil(msg)
 			assertions.Equal(tt.value, msg.AutoSubmitted)
 			assertions.Equal(tt.want, msg.AutomationSignals().AutoSubmitted)
+		})
+	}
+}
+
+func TestXAutoreplyCountsOnlyAffirmativeValues(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  bool
+	}{
+		{"yes", true},
+		{"YES", true},
+		{"true", true},
+		{"1", true},
+		{" yes ", true},
+		{"no", false},
+		{"No", false},
+		{"false", false},
+		{"0", false},
+		{"", false},
+		{"   ", false},
+	} {
+		t.Run(tt.value, func(t *testing.T) {
+			raw := "From: alex@example.test\nX-Autoreply: " + tt.value + "\n\nI am out of the office until Monday."
+			msg, err := Parse([]byte(raw))
+			require.NoError(t, err)
+			assert.Equal(t, AutomationSignals{AutoSubmitted: tt.want}, msg.AutomationSignals())
+		})
+	}
+}
+
+func TestReadReceiptRequiresTopLevelReport(t *testing.T) {
+	const (
+		text        = "Content-Type: text/plain\r\n\r\nThe venue is confirmed.\r\n"
+		disposition = "Final-Recipient: rfc822; alex@example.test\r\nDisposition: manual-action/MDN-sent-manually; displayed\r\n"
+		receipt     = "Content-Type: message/disposition-notification\r\n\r\n" + disposition
+	)
+	multipart := func(contentType, boundary string, parts ...string) string {
+		delimiter := "--" + boundary + "\r\n"
+		return "Content-Type: " + contentType + "; boundary=" + boundary + "\r\n\r\n" +
+			delimiter + strings.Join(parts, delimiter) + "--" + boundary + "--\r\n"
+	}
+	report := multipart("multipart/report; report-type=disposition-notification", "report", text, receipt)
+	for _, tt := range []struct {
+		name, content string
+		want          bool
+	}{
+		{"manually sent read receipt", report, true},
+		{"different letter case and quoting", multipart(`Multipart/Report; Report-Type="Disposition-Notification"`, "report", text,
+			"Content-Type: Message/Disposition-Notification\r\n\r\n"+disposition), true},
+		{"receipt attached to a reply", multipart("multipart/mixed", "mixed", text, receipt), false},
+		{"whole report nested in a reply", multipart("multipart/mixed", "mixed", text, report), false},
+		{"receipt forwarded as a message", multipart("multipart/mixed", "mixed", text, "Content-Type: message/rfc822\r\n\r\n"+report), false},
+		{"report of another type", multipart("multipart/report; report-type=delivery-status", "report", text, receipt), false},
+		{"report without a disposition part", multipart("multipart/report; report-type=disposition-notification", "report", text), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg, err := Parse([]byte("From: alex@example.test\r\nMIME-Version: 1.0\r\n" + tt.content))
+			require.NoError(t, err)
+			assert.Equal(t, AutomationSignals{ReadReceipt: tt.want}, msg.AutomationSignals())
 		})
 	}
 }

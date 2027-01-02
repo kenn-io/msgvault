@@ -41,7 +41,7 @@ TEST_TIMEOUT := 60m
 # which gotestsum otherwise shows only for failed packages.
 # Usage: $(call gotestsum,<suite>,<packages>,<go test flags>)
 gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons text \
-	--jsonfile gotestsum/$(1).json --rerun-fails=0 --rerun-fails-report gotestsum/$(1)-reruns.txt \
+	--jsonfile gotestsum/$(1).json --rerun-fails=0 \
 	--post-run-command "sed -n /-test.shuffle/p gotestsum/$(1).json" \
 	--packages "$(2)" -- -shuffle=on $(3)
 
@@ -57,25 +57,22 @@ gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons tex
 # pgvector lane in .github/workflows/ci.yml carries the same value inline.
 PG_TEST_PARALLEL ?= 4
 
-# Packages whose tests CI runs as shards in their own jobs
-# (scripts/test-package-shards.sh): each is a few thousand tests that run one
-# at a time inside one binary, so left whole it sets the wall clock of the
-# whole lane. The *-unsharded targets run everything else and exist for CI;
-# `make test` and `make test-pg-shipped` still run every package.
-SHARDED_TEST_PKGS := ./cmd/msgvault/cmd ./internal/store ./internal/api
+# CI runs these packages as shards. The *-unsharded targets run all remaining
+# packages.
+SHARDED_TEST_PKGS := ./cmd/msgvault/cmd ./internal/cachebuild ./internal/store ./internal/api
 TEST_SHARDS ?= 4
 TEST_PROFILE ?= auto
 # Only the automatic SQLite profile adds query and overlaps package jobs.
-SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query)
+SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query ./internal/query/analytics)
 SQLITE_SHARD_TARGETS := $(addprefix test-sqlite-shard/,$(SQLITE_SHARDED_TEST_PKGS))
-GOLANGCI_LINT_VERSION ?= v2.14.0
+# fastgcl builds custom-gcl: golangci-lint with Kit's plugin and a faster engine.
+# .custom-gcl.yml pins the golangci-lint version, and each fastgcl release
+# supports exactly one, so update both together.
+FASTGCL_VERSION := v0.0.6
+# renovate: datasource=go depName=golang.org/x/vuln
 GOVULNCHECK_VERSION ?= v1.7.0
-HUMA_CHECK_VERSION := v0.48.4
-GO_INSTALL_BIN := $(shell go env GOBIN)
-ifeq ($(strip $(GO_INSTALL_BIN)),)
-GO_INSTALL_BIN := $(shell go env GOPATH)/bin
-endif
-GOLANGCI_LINT_BIN := $(GO_INSTALL_BIN)/golangci-lint
+# renovate: datasource=go depName=go.kenn.io/kit
+HUMA_CHECK_VERSION := v0.86.0
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
 GOEXE := $(shell go env GOEXE)
 CUSTOM_GCL_BIN := $(CI_TOOLS_BIN)/custom-gcl$(GOEXE)
@@ -103,142 +100,7 @@ export GOFLAGS
 # Omitting sqlite_vec compiles those out and the target gives false confidence.
 PG_TEST_TAGS := fts5 sqlite_vec pgvector
 
-# The only packages that build a different test binary under BUILD_TAGS than
-# under PG_TEST_TAGS. That is not just the packages carrying pgvector-gated
-# files: a package whose own sources are identical still links different code
-# when something in its dependency closure changed, so this is the reverse
-# dependency closure of the tag-sensitive packages, not the tag-sensitive
-# packages themselves. Every package outside this set compiles byte-identically
-# in both configurations, so test-pg-both runs just these in the shipped-build
-# configuration. Verified by `make pg-shipped-only-check`, which re-derives the
-# closure from `go list`.
 NOCGO_LINT_PKGS := ./pkg/archive/... ./pkg/mcp/... ./internal/postgresprofile/... ./internal/sqliteutil/... ./internal/duckdbutil/... ./internal/muesli/...
-PG_SHIPPED_ONLY_PKGS := \
-	./cmd/msgvault \
-	./cmd/msgvault/cmd \
-	./internal/accountops \
-	./internal/activity \
-	./internal/agentguide/gen \
-	./internal/api \
-	./internal/apiimport \
-	./internal/attachmentstore \
-	./internal/attachmentverify \
-	./internal/backupapp \
-	./internal/beeper \
-	./internal/bland \
-	./internal/cacheops \
-	./internal/calcontrol \
-	./internal/caldav \
-	./internal/callsync \
-	./internal/calsync \
-	./internal/carddav \
-	./internal/chatresume \
-	./internal/chatwoot \
-	./internal/circleback \
-	./internal/collectionops \
-	./internal/config \
-	./internal/daemonclient \
-	./internal/dedup \
-	./internal/deletion \
-	./internal/discord \
-	./internal/emailpush \
-	./internal/export \
-	./internal/fakevault \
-	./internal/fbmessenger \
-	./internal/feeds \
-	./internal/filemeta \
-	./internal/gcal \
-	./internal/githubsync \
-	./internal/gmail \
-	./internal/googlechat \
-	./internal/granola \
-	./internal/gvoice \
-	./internal/hex \
-	./internal/identityops \
-	./internal/imap \
-	./internal/imazingcsv \
-	./internal/imessage \
-	./internal/importer \
-	./internal/importer/mboxzip \
-	./internal/inline \
-	./internal/kataevidence \
-	./internal/kataissues \
-	./internal/line \
-	./internal/linkedin \
-	./internal/loops \
-	./internal/matrix \
-	./internal/mcp \
-	./internal/mcpevents \
-	./internal/meetingarchive \
-	./internal/meetingidentity \
-	./internal/meetingimport \
-	./internal/messageimport \
-	./internal/meta \
-	./internal/mscalendar \
-	./internal/mscontacts \
-	./internal/msmail \
-	./internal/muesli \
-	./internal/notionmeetings \
-	./internal/oauth \
-	./internal/omi \
-	./internal/packcompat \
-	./internal/parcelsync \
-	./internal/peoplebrowser \
-	./internal/peoplesweep \
-	./internal/personenrichment \
-	./internal/personenrollment \
-	./internal/personmatchworker \
-	./internal/personscope/resolver \
-	./internal/plaud \
-	./internal/pocket \
-	./internal/postgresprofile \
-	./internal/provideridentity \
-	./internal/query \
-	./internal/query/querytest \
-	./internal/recordingref \
-	./internal/reddit \
-	./internal/rederive \
-	./internal/remoteimage \
-	./internal/savedview \
-	./internal/scheduler \
-	./internal/signalandroid \
-	./internal/signalexport \
-	./internal/slack \
-	./internal/sourceops \
-	./internal/store \
-	./internal/timeline \
-	./internal/sync \
-	./internal/synctechsms \
-	./internal/teams \
-	./internal/telegram \
-	./internal/telegramsync \
-	./internal/telemetry \
-	./internal/testutil \
-	./internal/testutil/storetest \
-	./internal/textimport \
-	./internal/textutil \
-	./internal/tiktokexport \
-	./internal/tui \
-	./internal/twenty \
-	./internal/twilio \
-	./internal/update \
-	./internal/vcardmap \
-	./internal/vector/chunkmatch \
-	./internal/vector/embed \
-	./internal/vector/hybrid \
-	./internal/vector/personsearch \
-	./internal/vector/pgvector \
-	./internal/vector/sqlitevec \
-	./internal/vector/visual \
-	./internal/weechat \
-	./internal/whatsapp \
-	./internal/xarchive \
-	./pkg/archive \
-	./pkg/mcp \
-	./scripts \
-	./scripts/contextual-retrieval-eval \
-	./scripts/meeting-fixture \
-	./scripts/smoke-fixture
 
 OPENAPI_ARTIFACTS := api/openapi.yaml pkg/client/openapi.yaml pkg/client/generated
 WEB_INSTALL_STAMP := web/node_modules/.msgvault-install-stamp
@@ -255,7 +117,7 @@ export GOLANGCI_LINT_CACHE
 # serialize one another while duplicate runners in one worktree can wait.
 GOLANGCI_LINT_TMP ?= $(GOLANGCI_LINT_CACHE)/tmp
 
-.PHONY: build build-release homebrew install clean test test-unsharded test-shards test-v test-pg test-pg-shipped test-pg-shipped-unsharded test-pg-packages test-pg-both pg-shipped-only-check require-test-db fmt lint-tools custom-gcl lint lint-ci lint-ci-golangci vuln-tools vulncheck tidy openapi api-generate openapi-check api-check web-install web-generate web-check web-test web-browser-install web-test-browser web-e2e web-build web-embed web-assets-check smoke-web-release shootout run-shootout install-hooks bench vcard-registry-check vcard-registry-update docs-install docs-build docs-serve docs-check docs-fixture-test docs-fixture-check docs-fixture-smoke docs-web-screenshots docs-screenshots docs-assets-branch docs-generated-assets-branch help
+.PHONY: build build-release homebrew install clean test test-unsharded test-shards test-v test-pg test-pg-shipped test-pg-shipped-unsharded test-pg-packages test-pg-both store-imports-check pg-shipped-only-check require-test-db fmt lint-tools custom-gcl lint lint-ci lint-ci-golangci vuln-tools vulncheck tidy openapi api-generate openapi-check api-check web-install web-generate web-check web-test web-browser-install web-test-browser web-e2e web-build web-embed web-assets-check smoke-web-release shootout run-shootout install-hooks bench vcard-registry-check vcard-registry-update docs-install docs-build docs-serve docs-check docs-fixture-test docs-fixture-check docs-fixture-smoke docs-web-screenshots docs-screenshots docs-assets-branch docs-generated-assets-branch help
 
 .PHONY: agent-guide agent-guide-check
 
@@ -313,9 +175,7 @@ endif
 # Install to ~/.local/bin, $GOBIN, or $GOPATH/bin
 install: build
 	@set -e; if [ -d "$(HOME)/.local/bin" ]; then \
-		echo "Installing to ~/.local/bin/msgvault$(GOEXE)"; \
-		install -m 755 msgvault$(GOEXE) "$(HOME)/.local/bin/msgvault$(GOEXE)"; \
-		if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$(HOME)/.local/bin/msgvault-codex-bridge"; fi; \
+		INSTALL_DIR="$(HOME)/.local/bin"; \
 	else \
 		INSTALL_DIR="$${GOBIN:-$$(go env GOBIN)}"; \
 		if [ -z "$$INSTALL_DIR" ]; then \
@@ -323,15 +183,18 @@ install: build
 			INSTALL_DIR="$$GOPATH_FIRST/bin"; \
 		fi; \
 		mkdir -p "$$INSTALL_DIR"; \
-		echo "Installing to $$INSTALL_DIR/msgvault$(GOEXE)"; \
-		install -m 755 msgvault$(GOEXE) "$$INSTALL_DIR/msgvault$(GOEXE)"; \
-		if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$$INSTALL_DIR/msgvault-codex-bridge"; fi; \
-	fi
+	fi; \
+	dest="$$INSTALL_DIR/msgvault$(GOEXE)"; \
+	if [ -d "$$dest" ]; then echo "Cannot install: $$dest is a directory" >&2; exit 1; fi; \
+	echo "Installing to $$dest"; \
+	install -m 755 msgvault$(GOEXE) "$$dest"; \
+	if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$$INSTALL_DIR/msgvault-codex-bridge"; fi
 
 # Clean build artifacts
 clean:
 	rm -f msgvault msgvault.exe msgvault-codex-bridge mimeshootout
-	rm -rf bin/
+	rm -rf bin web/dist web/node_modules docs/.venv
+	if [ -d internal/web/dist ]; then find internal/web/dist -mindepth 1 -maxdepth 1 ! -name stub.html -exec rm -rf {} +; fi
 
 # Scale the SQLite suite when both CPU and memory budgets allow it. An explicit
 # TEST_SHARDS, a database URL, or TEST_PROFILE=standard keeps the existing layout.
@@ -351,6 +214,10 @@ test:
 		echo "Tests: standard package schedule, $(TEST_SHARDS) shards"; \
 		$(MAKE) test-standard; \
 	fi
+
+.PHONY: install-scripts-check
+install-scripts-check:
+	GOOS= GOARCH= go tool kennlint install-scripts -check
 
 .PHONY: test-install
 test-install:
@@ -376,11 +243,17 @@ test-standard:
 $(SQLITE_SHARD_TARGETS): test-sqlite-shard/%:
 	scripts/test-package-shards.sh $* $(TEST_SHARDS) "$(BUILD_TAGS)" $(TEST_TIMEOUT)
 
-# Everything except SHARDED_TEST_PKGS. CI's test lane runs this alongside the
-# sharded jobs; together they cover exactly what `make test` covers.
+# Keeps one of several equal parts of a package list, such as TEST_PART=1/2, so
+# that CI jobs can split it. scripts/test-package-shards.sh reads the same variable.
+TEST_PART ?= 1/1
+package_part = awk -v part="$(TEST_PART)" 'BEGIN { split(part, p, "/") } NR % p[2] == p[1] % p[2]'
+
+# Everything except SHARDED_TEST_PKGS and any packages CI runs in other jobs.
+# CI's test lane runs this alongside the sharded jobs; together they cover
+# exactly what `make test` covers.
 test-unsharded:
-	@excluded=$$(go list $(SHARDED_TEST_PKGS) | sed 's/^/-e /' | tr '\n' ' '); \
-	$(call gotestsum,unsharded,$$(go list ./... | grep -vxF $$excluded),-timeout $(TEST_TIMEOUT) $(if $(TEST_REMAINDER_PARALLEL),-p $(TEST_REMAINDER_PARALLEL),) -tags "$(BUILD_TAGS)")
+	@excluded=$$(go list $(SHARDED_TEST_PKGS) $(EXCLUDE_PKGS) | sed 's/^/-e /' | tr '\n' ' '); \
+	$(call gotestsum,unsharded,$$(go list ./... | grep -vxF $$excluded | $(package_part)),-timeout $(TEST_TIMEOUT) $(if $(TEST_REMAINDER_PARALLEL),-p $(TEST_REMAINDER_PARALLEL),) -tags "$(BUILD_TAGS)")
 
 # SHARDED_TEST_PKGS, each as TEST_SHARDS concurrent processes. Same binary,
 # same tests, same per-package timeout; only the process boundary is new.
@@ -417,15 +290,17 @@ test-pg-nocgo: require-test-db
 #
 # Run the unsharded remainder first, then the large packages as shards. The
 # steps stay sequential here so at most TEST_SHARDS test processes share the
-# configured PostgreSQL server; CI gives each package its own job and server.
+# configured PostgreSQL server; CI's API job shares its server with the cache builder.
 test-pg-shipped: require-test-db
 	$(MAKE) test-pg-shipped-unsharded
 	$(MAKE) test-shards
 
-# test-pg-shipped minus SHARDED_TEST_PKGS and any additional CI exclusions.
+# test-pg-shipped minus SHARDED_TEST_PKGS and any additional CI exclusions. It
+# leaves out packages whose tests never look for a database; `make test` runs them.
 test-pg-shipped-unsharded: require-test-db
 	@excluded=$$(go list $(SHARDED_TEST_PKGS) $(EXCLUDE_PKGS) | sed 's/^/-e /' | tr '\n' ' '); \
-	$(call gotestsum,pg-shipped-unsharded,$$(go list ./... | grep -vxF $$excluded),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
+	packages=$$(scripts/pg-test-packages.sh "$(BUILD_TAGS)") || exit 1; \
+	$(call gotestsum,pg-shipped-unsharded,$$(echo "$$packages" | grep -vxF $$excluded | $(package_part)),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
 
 test-pg-packages: require-test-db
 	$(call gotestsum,pg-packages,$(PKGS),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
@@ -433,8 +308,9 @@ test-pg-packages: require-test-db
 # Both PostgreSQL lanes' coverage in one pass.
 #
 # test-pg and test-pg-shipped differ only in the pgvector build tag, and that
-# tag changes the test binary of just the packages in PG_SHIPPED_ONLY_PKGS. For
-# every other package the two lanes compile a byte-identical test binary and run
+# tag changes the test binary of just the packages that
+# scripts/pg-shipped-only-packages.sh derives. For every other package the two
+# lanes compile a byte-identical test binary and run
 # it against the same server with the same environment, so running both in full
 # repeats roughly 1000s of work per round. This target runs test-pg in full and
 # then only the packages the tag actually changes.
@@ -442,49 +318,21 @@ test-pg-packages: require-test-db
 # Use this instead of running the two lanes back to back. Do NOT run
 # test-pg-shipped's narrow half on its own and call PostgreSQL covered — the
 # equivalence argument depends on the full pgvector lane having run on the same
-# tree. pg-shipped-only-check re-derives the package set and fails if it drifts.
-test-pg-both: require-test-db pg-shipped-only-check
-	go test -timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(PG_TEST_TAGS)" ./...
-	go test -timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)" $(PG_SHIPPED_ONLY_PKGS)
+# tree.
+test-pg-both: require-test-db
+	@packages=$$(scripts/pg-shipped-only-packages.sh "$(BUILD_TAGS)" "$(PG_TEST_TAGS)") || exit 1; \
+	set -ex; \
+	go test -timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(PG_TEST_TAGS)" ./...; \
+	go test -timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)" $$packages
 
-# Fail if the set of packages whose test binary changes when the pgvector tag is
-# dropped no longer matches PG_SHIPPED_ONLY_PKGS. This is the assumption
-# test-pg-both rests on, so it is checked rather than trusted: a new
-# pgvector-gated file, or a new import of a package that has one, would
-# otherwise silently stop being covered in the shipped-build configuration.
-#
-# Two steps, because a package's own source list is not enough. The first finds
-# the packages the tag changes directly. The second walks the test dependency
-# graph and adds every package that links one of them, since its test binary
-# differs even though its own files do not.
-pg-shipped-only-check:
-	@set -e; \
-	module="$$(go list -m)"; \
-	tmp="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	fmt='{{.ImportPath}}|{{.GoFiles}}|{{.TestGoFiles}}|{{.XTestGoFiles}}|{{.CgoFiles}}'; \
-	go list -deps -test -tags "$(BUILD_TAGS)" -f "$$fmt" ./... | sort > "$$tmp/shipped"; \
-	go list -deps -test -tags "$(PG_TEST_TAGS)" -f "$$fmt" ./... | sort > "$$tmp/pgvector"; \
-	diff "$$tmp/shipped" "$$tmp/pgvector" \
-		| sed -n 's/^[<>] \([^|]*\)|.*/\1/p' \
-		| sed 's/ \[.*//; s/\.test$$//' \
-		| sort -u > "$$tmp/sensitive"; \
-	go list -test -tags "$(BUILD_TAGS)" -f '{{.ImportPath}}|{{join .Deps " "}}' ./... > "$$tmp/deps"; \
-	awk -v mod="$$module" -F'|' 'NR==FNR { sensitive[$$0]=1; next } { \
-		name = $$1; \
-		sub(/ \[.*/, "", name); sub(/\.test$$/, "", name); sub(/_test$$/, "", name); \
-		if (index(name, mod) != 1) next; \
-		hit = (name in sensitive); \
-		if (!hit) { n = split($$2, d, " "); for (i = 1; i <= n && !hit; i++) if (d[i] in sensitive) hit = 1 } \
-		if (hit) print name \
-	}' "$$tmp/sensitive" "$$tmp/deps" \
-		| sed "s|^$$module/|./|; s|^$$module$$|.|" \
-		| sort -u > "$$tmp/actual"; \
-	printf '%s\n' $(PG_SHIPPED_ONLY_PKGS) | sort -u > "$$tmp/expected"; \
-	if ! diff -u "$$tmp/expected" "$$tmp/actual"; then \
-		echo "PG_SHIPPED_ONLY_PKGS is stale ('-' expected, '+' actual). Update it in the Makefile; test-pg-both's coverage argument depends on it." >&2; \
-		exit 1; \
-	fi
+# Fail if internal/store links a storage package that was split out of it.
+store-imports-check:
+	@scripts/store-imports-check.sh "$(BUILD_TAGS)"
+
+# Pull requests run main's workflow, which calls this name until the change that
+# derives the packages is on main. Remove it once no workflow calls it.
+pg-shipped-only-check: store-imports-check
+	@scripts/pg-shipped-only-packages.sh "$(BUILD_TAGS)" "$(PG_TEST_TAGS)" > /dev/null
 
 require-test-db:
 	@if [ -z "$$MSGVAULT_TEST_DB" ]; then \
@@ -529,7 +377,7 @@ openapi: api-generate
 # API client checks remain runnable on systems without Bun.
 web-install: $(WEB_INSTALL_STAMP)
 
-$(WEB_INSTALL_STAMP): web/package.json web/bun.lock
+$(WEB_INSTALL_STAMP): web/package.json web/bun.lock $(wildcard web/patches/*.patch)
 	cd web && $(DOWNLOAD_RETRY) bun install --frozen-lockfile
 	@touch $(WEB_INSTALL_STAMP)
 
@@ -594,22 +442,20 @@ smoke-standalone:
 fmt:
 	go fmt ./...
 
-# Install the pinned linter used by CI; lint-ci runs this first, so skip it when already installed.
-lint-tools:
-	@if [ "$$("$(GOLANGCI_LINT_BIN)" version --short 2>/dev/null)" = "$(GOLANGCI_LINT_VERSION:v%=%)" ]; then exit 0; fi; \
-	$(DOWNLOAD_RETRY) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+# Prepare the linter in its own CI step.
+lint-tools: custom-gcl
 
 # Build golangci-lint with the plugins in .custom-gcl.yml into the
 # repository-owned tool path. Strip repo-local Git variables so a build run
 # from the commit hook does not inherit GIT_DIR. An existing binary is reused
-# while it is newer than .custom-gcl.yml and reports GOLANGCI_LINT_VERSION.
-custom-gcl: lint-tools
-	@if [ -x "$(CUSTOM_GCL_BIN)" ] && [ "$(CUSTOM_GCL_BIN)" -nt .custom-gcl.yml ]; then case "$$("$(CUSTOM_GCL_BIN)" version --short 2>/dev/null)" in "$(GOLANGCI_LINT_VERSION)"-custom-gcl-*) exit 0;; esac; fi; \
+# while it comes from fastgcl and is newer than .custom-gcl.yml and this file,
+# which pin all versions.
+custom-gcl:
+	@if [ -x "$(CUSTOM_GCL_BIN)" ] && [ "$(CUSTOM_GCL_BIN)" -nt .custom-gcl.yml ] && [ "$(CUSTOM_GCL_BIN)" -nt Makefile ]; then case "$$("$(CUSTOM_GCL_BIN)" version --short 2>/dev/null)" in *-custom-gcl-fast-*) exit 0;; esac; fi; \
 	mkdir -p "$(CI_TOOLS_BIN)"; \
 	unset_args=$$(git rev-parse --local-env-vars 2>/dev/null | sed 's/^/-u /' | tr '\n' ' '); \
-	env $$unset_args GOFLAGS=-buildvcs=false $(DOWNLOAD_RETRY) "$(GOLANGCI_LINT_BIN)" custom \
-		--destination "$(CI_TOOLS_BIN)" --name custom-gcl \
-		--version "$(GOLANGCI_LINT_VERSION)"
+	env $$unset_args GOFLAGS=-buildvcs=false $(DOWNLOAD_RETRY) go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) \
+		-destination "$(CI_TOOLS_BIN)" -name custom-gcl
 
 # Run linter (auto-fix)
 lint: custom-gcl
@@ -628,7 +474,7 @@ huma-check:
 # tests also build without CGO; the others' tests need the SQLite driver.
 lint-ci: lint-ci-golangci
 
-lint-ci-golangci: custom-gcl lint-workflow-retries
+lint-ci-golangci: custom-gcl lint-workflow-retries install-scripts-check
 	@mkdir -p "$(GOLANGCI_LINT_TMP)"
 	TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run ./...
 	CGO_ENABLED=0 TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run $(NOCGO_LINT_PKGS)
@@ -667,7 +513,7 @@ tidy:
 
 # Run benchmarks (query engine smoke test)
 bench:
-	go test -tags "$(BUILD_TAGS)" -run=^$$ -bench=. -benchtime=1s -count=1 ./internal/query/
+	go test -tags "$(BUILD_TAGS)" -run=^$$ -bench=. -benchtime=1s -count=1 ./internal/query/ ./internal/query/analytics
 
 # Install docs dependencies
 docs-install:
@@ -775,7 +621,7 @@ help:
 	@echo "  smoke-web-release - Build and exercise an isolated release-style daemon"
 	@echo "  smoke-standalone - Check a built/downloaded executable (BINARY=./msgvault)"
 	@echo "  install-hooks  - Install pre-commit and pre-push hooks via prek"
-	@echo "  clean          - Remove build artifacts"
+	@echo "  clean          - Remove build artifacts and worktree-local dependencies"
 	@echo ""
 	@echo "  docs-install   - Install docs dependencies"
 	@echo "  docs-build     - Build docs site"
@@ -791,7 +637,7 @@ help:
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.47.3 workflow-retries
+	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.86.0 workflow-retries
 
 # Workflow actions run at the commits in .github/workflows/actions.lock,
 # including actions that other actions call. The organization requires

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 func TestMergePersons_DefersMemberOnlyActivity(t *testing.T) {
@@ -20,6 +21,11 @@ func TestMergePersons_DefersMemberOnlyActivity(t *testing.T) {
 	}{{"threshold", 2, false}, {"direct_members", 25, false}, {"owner_merge", 2, true}} {
 		limit := scenario.limit
 		for _, splitBeforeProjection := range []bool{false, true} {
+			// The split repair is the same for every scenario, and the threshold
+			// case is the one where it changes the counts.
+			if splitBeforeProjection && scenario.name != "threshold" {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/split_%t", scenario.name, splitBeforeProjection), func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
@@ -48,7 +54,7 @@ func TestMergePersons_DefersMemberOnlyActivity(t *testing.T) {
 					require.NoError(f.Store.ReplaceMessageRecipients(id, "from", []int64{owner}, []string{"Owner"}))
 					roomIDs = append(roomIDs, id)
 				}
-				initial, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC", BatchSize: 2, MaxDirectCounterparts: limit})
+				initial, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC", BatchSize: 2, MaxDirectCounterparts: limit})
 				require.NoError(err)
 				_, err = initial.RunOnce(ctx)
 				require.NoError(err)
@@ -100,7 +106,7 @@ func TestMergePersons_DefersMemberOnlyActivity(t *testing.T) {
 					require.NoError(splitErr)
 					splitID = split.NewPerson.ID
 				}
-				bounded, err := activity.NewProjector(f.Store, activity.Options{
+				bounded, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 					Timezone: "UTC", BatchSize: 2, MaxBatches: 1, MaxDirectCounterparts: limit,
 				})
 				require.NoError(err)
@@ -123,7 +129,7 @@ func TestMergePersons_DefersMemberOnlyActivity(t *testing.T) {
 				require.NoError(err)
 				assert.False(state.Stale)
 				wantCount := int64(len(roomIDs))
-				if splitBeforeProjection && limit == 2 && !scenario.owner {
+				if splitBeforeProjection {
 					wantCount = 0
 				}
 				assert.Equal(wantCount, state.InteractionCount, "backstop repairs threshold changes for other room members")
@@ -134,10 +140,10 @@ func TestMergePersons_DefersMemberOnlyActivity(t *testing.T) {
 				var finalEpoch int64
 				require.NoError(f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(
 					`SELECT projected_identity_revision FROM activity_events WHERE message_id = ?`), roomIDs[0]).Scan(&finalEpoch))
-				revisions, err := f.Store.ContactRevisionsContext(ctx)
+				revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(ctx)
 				require.NoError(err)
 				assert.Equal(revisions.IdentityRevision, finalEpoch)
-				if scenario.owner && !splitBeforeProjection {
+				if scenario.owner {
 					var ownerLinks int
 					require.NoError(f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(
 						`SELECT COUNT(*) FROM activity_event_persons WHERE person_id = ? AND role = 'member'`), survivor.ID).Scan(&ownerLinks))

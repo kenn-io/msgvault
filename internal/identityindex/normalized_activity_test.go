@@ -25,6 +25,7 @@ func TestBuildActivityPreservesFullExpansionContributions(t *testing.T) {
 		{name: "mixed modalities", messageType: "beeper", conversationType: "group_chat", members: 20, mixed: true, unknown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			requirements := require.New(t)
 			root, db := writeRelationshipBaseFixture(t, true)
 			writeSyntheticRelationshipFanOut(t, db, root, syntheticRelationshipFanOutOptions{
@@ -289,7 +290,7 @@ func TestBuildUnsentTailKeepsSentAnchor(t *testing.T) {
 			var occurredAt time.Time
 			var fromMe bool
 			require.NoError(db.QueryRowContext(t.Context(), logicalActivitySQL(relationshipParquetGlob(root, DatasetActivity), "true")+
-				" SELECT anchor_message_id, occurred_at, is_from_me FROM logical_units").Scan(&messageID, &occurredAt, &fromMe))
+				" SELECT anchor_message_id, occurred_at, sent_at IS NOT NULL FROM logical_units").Scan(&messageID, &occurredAt, &fromMe))
 			assert.Equal(int64(1), messageID)
 			assert.Equal(time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC), occurredAt.UTC())
 			assert.False(fromMe)

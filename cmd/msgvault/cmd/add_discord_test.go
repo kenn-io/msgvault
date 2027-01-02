@@ -75,7 +75,7 @@ func TestAddDiscordPromotesSoleBindingAndExistingNullSources(t *testing.T) {
 	st := newDiscordCLIStore(t)
 	tokensDir := t.TempDir()
 	manager := discord.NewTokenManager(tokensDir)
-	require.NoError(manager.Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	require.NoError(manager.Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	existing, err := st.GetOrCreateSource("discord", testDiscordGuildB)
 	require.NoError(err)
 	assert.False(existing.OAuthApp.Valid)

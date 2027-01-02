@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -72,22 +74,22 @@ type IdentityMatchRejectResponse struct {
 	CacheState       string                       `json:"cache_state" enum:"ready,stale"`
 }
 
-func (s *Server) registerIdentityMatchRoutes(api huma.API) {
+func registerIdentityMatchRoutes(api huma.API) {
 	list := rawAPIV1Operation("listIdentityMatchCandidates", http.MethodGet,
 		"/identity/match-candidates", "List reviewable identity match candidates")
 	list.Description = "Candidates are evidence-backed suggestions, never applied links. " +
 		"Only a repeated stable provider or Beeper user ID is confirmed automatically; a " +
 		"username, phone, email, display name, or shared conversation is evidence and waits " +
 		"for an explicit decision."
-	list.Responses = jsonResponsesFor[IdentityMatchCandidatesResponse](api)
-	addErrorResponses(api, list.Responses, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, s.handleListIdentityMatchCandidates)
+	list.Responses = apiwire.JSONResponsesFor[IdentityMatchCandidatesResponse](api)
+	apiwire.AddErrorResponses(api, list.Responses, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListIdentityMatchCandidates))
 
 	get := rawAPIV1Operation("getIdentityMatchCandidate", http.MethodGet,
 		"/identity/match-candidates/{id}", "Get an identity match candidate for review")
-	get.Responses = jsonResponsesFor[store.IdentityMatchCandidate](api)
-	addErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetIdentityMatchCandidate)
+	get.Responses = apiwire.JSONResponsesFor[store.IdentityMatchCandidate](api)
+	apiwire.AddErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetIdentityMatchCandidate))
 
 	for _, action := range []string{"accept", "reject"} {
 		op := rawAPIV1Operation("review"+strings.ToUpper(action[:1])+action[1:]+"IdentityMatchCandidate",
@@ -95,20 +97,20 @@ func (s *Server) registerIdentityMatchRoutes(api huma.API) {
 			"Review and "+action+" an identity match candidate")
 		op.Description = "Requires the exact review token from a fresh list or get response. " +
 			"Changed evidence returns a conflict without making a new decision."
-		op.RequestBody = jsonRequestBodyFor[DecideIdentityMatchReviewedRequest](api)
+		op.RequestBody = apiwire.JSONRequestBodyFor[DecideIdentityMatchReviewedRequest](api)
 		op.RequestBody.Required = true
 		if action == "accept" {
-			op.Responses = jsonResponsesFor[IdentityMatchAcceptResponse](api)
+			op.Responses = apiwire.JSONResponsesFor[IdentityMatchAcceptResponse](api)
 		} else {
-			op.Responses = jsonResponsesFor[IdentityMatchRejectResponse](api)
+			op.Responses = apiwire.JSONResponsesFor[IdentityMatchRejectResponse](api)
 		}
-		addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict,
+		apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict,
 			http.StatusNotFound, http.StatusServiceUnavailable)
 		if action == "accept" {
-			op.Responses[httpStatusKey(http.StatusConflict)] = personMergeConflictResponseFor(api)
-			registerRawHumaRoute(api, op, s.handleReviewedIdentityMatchAccept)
+			op.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = directory.PersonMergeConflictResponseFor(api)
+			apiwire.RegisterRawRoute(api, op, withServer((*Server).handleReviewedIdentityMatchAccept))
 		} else {
-			registerRawHumaRoute(api, op, s.handleReviewedIdentityMatchReject)
+			apiwire.RegisterRawRoute(api, op, withServer((*Server).handleReviewedIdentityMatchReject))
 		}
 	}
 }
@@ -122,14 +124,14 @@ func (s *Server) handleListIdentityMatchCandidates(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	limit, _, err := queryInt(r, "limit")
+	limit, _, err := apiwire.QueryInt(r, "limit")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
-	offset, _, err := queryInt(r, "offset")
+	offset, _, err := apiwire.QueryInt(r, "offset")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	limit = clampIdentityMatchLimit(limit)
@@ -146,7 +148,7 @@ func (s *Server) handleListIdentityMatchCandidates(w http.ResponseWriter, r *htt
 		candidates = []store.IdentityMatchCandidate{}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, IdentityMatchCandidatesResponse{
+	apiwire.WriteJSON(w, http.StatusOK, IdentityMatchCandidatesResponse{
 		Candidates: candidates, Limit: limit, Offset: offset,
 	})
 }
@@ -166,7 +168,7 @@ func (s *Server) handleGetIdentityMatchCandidate(w http.ResponseWriter, r *http.
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, candidate)
+	apiwire.WriteJSON(w, http.StatusOK, candidate)
 }
 
 func (s *Server) handleReviewedIdentityMatchAccept(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +198,7 @@ func (s *Server) handleReviewedIdentityMatchDecision(
 	_, revision, err := matches.DecideIdentityMatchReviewedContext(
 		r.Context(), id, request.ReviewToken, decision, request.Notes)
 	if err != nil {
-		if s.writePersonMergeRequired(w, r, err) {
+		if s.directoryHandler().WritePersonMergeRequired(w, r, err) {
 			return
 		}
 		s.writeIdentityMatchError(w, err)
@@ -206,18 +208,18 @@ func (s *Server) handleReviewedIdentityMatchDecision(
 	// still carry application_pending from before its guarded link write.
 	current, readErr := matches.GetIdentityMatchReviewContext(r.Context(), id)
 	if readErr != nil {
-		writeError(w, http.StatusServiceUnavailable, "identity_match_state_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "identity_match_state_unavailable",
 			"The decision was recorded, but its current state is unavailable; read the candidate before retrying")
 		return
 	}
 	if decision == store.IdentityMatchStateAccepted {
-		writeJSON(w, http.StatusOK, IdentityMatchAcceptResponse{
+		apiwire.WriteJSON(w, http.StatusOK, IdentityMatchAcceptResponse{
 			Candidate: *current, IdentityRevision: revision,
 			CacheState: s.refreshIdentityCacheState(r.Context()),
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, IdentityMatchRejectResponse{
+	apiwire.WriteJSON(w, http.StatusOK, IdentityMatchRejectResponse{
 		Candidate: *current, IdentityRevision: revision,
 		CacheState: s.refreshIdentityCacheState(r.Context()),
 	})
@@ -230,7 +232,7 @@ func decodeIdentityMatchReviewedRequest(
 		return false
 	}
 	if strings.TrimSpace(request.ReviewToken) == "" {
-		writeError(w, http.StatusBadRequest, "review_token_required", "Review token is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "review_token_required", "Review token is required")
 		return false
 	}
 	return true
@@ -239,7 +241,7 @@ func decodeIdentityMatchReviewedRequest(
 func (s *Server) identityMatchStore(w http.ResponseWriter) (IdentityMatchStore, bool) {
 	matches, ok := s.store.(IdentityMatchStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "identity_matches_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "identity_matches_unavailable",
 			"Identity match review is unavailable")
 	}
 	return matches, ok
@@ -275,8 +277,8 @@ func identityMatchStates(
 				continue
 			}
 			if !slices.Contains(allowed, value) {
-				writeAPIHTTPError(w, apiHTTPErrorFromParam(
-					enumParamError("state", value, allowed)))
+				apiwire.WriteHTTPError(w, apiwire.HTTPErrorFromParam(
+					apiwire.EnumParamError("state", value, allowed)))
 				return nil, false
 			}
 			states = append(states, store.IdentityMatchState(value))
@@ -288,7 +290,7 @@ func identityMatchStates(
 func identityMatchCandidateID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_candidate_id",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_candidate_id",
 			"Identity match candidate ID must be a positive integer")
 		return 0, false
 	}
@@ -298,7 +300,7 @@ func identityMatchCandidateID(w http.ResponseWriter, r *http.Request) (int64, bo
 func decodeIdentityMatchJSON(w http.ResponseWriter, r *http.Request, request any) bool {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
 		return false
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
@@ -307,49 +309,49 @@ func decodeIdentityMatchJSON(w http.ResponseWriter, r *http.Request, request any
 	decoder := jsontext.NewDecoder(bytes.NewReader(body), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(decoder, request); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request",
 			"Invalid JSON request body: "+err.Error())
 		return false
 	}
-	return requireSingleJSONValue(w, decoder, "invalid_request")
+	return apiwire.RequireSingleJSONValue(w, decoder, "invalid_request")
 }
 
 func (s *Server) writeIdentityMatchError(w http.ResponseWriter, err error) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	switch {
 	case errors.Is(err, store.ErrIdentityMatchNotFound):
-		writeError(w, http.StatusNotFound, "identity_match_not_found",
+		apiwire.WriteError(w, http.StatusNotFound, "identity_match_not_found",
 			"Identity match candidate not found")
 	case errors.Is(err, store.ErrIdentityMatchReviewStale):
-		writeError(w, http.StatusConflict, "identity_match_review_stale",
+		apiwire.WriteError(w, http.StatusConflict, "identity_match_review_stale",
 			"The identity match changed; read it again before deciding")
 	case errors.Is(err, store.ErrIdentityMatchNotAcceptable):
-		writeError(w, http.StatusConflict, "identity_match_not_acceptable",
+		apiwire.WriteError(w, http.StatusConflict, "identity_match_not_acceptable",
 			"This match needs stable provider corroboration or an explicit user decision")
 	case errors.Is(err, store.ErrIdentityMatchAlreadyAccepted):
-		writeError(w, http.StatusConflict, "identity_match_already_accepted",
+		apiwire.WriteError(w, http.StatusConflict, "identity_match_already_accepted",
 			"An accepted identity match cannot be rejected because its participant link is retained")
 	case errors.Is(err, store.ErrIdentityMatchAlreadyApplied):
-		writeError(w, http.StatusConflict, "identity_match_already_applied",
+		apiwire.WriteError(w, http.StatusConflict, "identity_match_already_applied",
 			"An applied identity match must remain accepted while its participant link is retained")
 	case errors.Is(err, store.ErrIdentityMatchNotAccepted):
-		writeError(w, http.StatusConflict, "identity_match_state_changed",
+		apiwire.WriteError(w, http.StatusConflict, "identity_match_state_changed",
 			"The identity match changed before its participant link could be applied")
 	case errors.Is(err, store.ErrIdentityMatchEndpointUnsupported):
-		writeError(w, http.StatusConflict, "identity_match_endpoint_unsupported",
+		apiwire.WriteError(w, http.StatusConflict, "identity_match_endpoint_unsupported",
 			"Only participant-to-participant matches can be applied")
 	case errors.Is(err, store.ErrPersonBindingConflict):
-		writeError(w, http.StatusConflict, "person_binding_conflict",
+		apiwire.WriteError(w, http.StatusConflict, "person_binding_conflict",
 			"The identity clusters belong to different person profiles")
 	case errors.Is(err, store.ErrParticipantNotFound), errors.Is(err, store.ErrInvalidParticipantID):
-		writeError(w, http.StatusBadRequest, "invalid_participant_id", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_participant_id", err.Error())
 	case errors.Is(err, store.ErrInvalidIdentityMatchState):
-		writeError(w, http.StatusBadRequest, "invalid_identity_match_state", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_identity_match_state", err.Error())
 	default:
 		s.logger.Error("identity match operation failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "identity_match_failed",
+		apiwire.WriteError(w, http.StatusInternalServerError, "identity_match_failed",
 			"Identity match operation failed")
 	}
 }

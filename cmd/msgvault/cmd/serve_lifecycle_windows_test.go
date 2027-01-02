@@ -18,6 +18,38 @@ import (
 
 const suspendedProcessObservationBudget = 500 * time.Millisecond
 
+func TestWindowsBackgroundRestartSurvivesDaemonExit(t *testing.T) {
+	const markerEnv = "GO_HELPER_RESTART_MARKER"
+	if marker := os.Getenv(markerEnv); marker != "" {
+		if os.Getenv("GO_HELPER_REPLACEMENT") == "1" {
+			require.Eventually(t, func() bool {
+				_, err := os.Stat(marker + ".exited")
+				return err == nil
+			}, serveLifecycleTestTimeout, 25*time.Millisecond)
+			require.NoError(t, os.WriteFile(marker, nil, 0o600))
+			return
+		}
+		// TestMain removes this process's temp directory on exit.
+		t.Setenv("GOTMPDIR", filepath.Dir(marker))
+		t.Setenv(serveBackgroundChildEnv, "1")
+		require.NoError(t, reexecServe(t.Context(), os.Args, append(os.Environ(), "GO_HELPER_REPLACEMENT=1")))
+		return
+	}
+
+	marker := filepath.Join(t.TempDir(), "restarted")
+	child := newServeBackgroundCommandForRun(os.Args[0], "-test.run=^TestWindowsBackgroundRestartSurvivesDaemonExit$")
+	child.Env = append(os.Environ(), markerEnv+"="+marker)
+	proc, err := launchBackgroundServe(child)
+	require.NoError(t, err)
+	require.NoError(t, proc.releaseProcessTree())
+	require.NoError(t, <-proc.Wait)
+	require.NoError(t, os.WriteFile(marker+".exited", nil, 0o600))
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	}, serveLifecycleTestTimeout, 25*time.Millisecond)
+}
+
 func TestWindowsBackgroundProcessDoesNotRunBeforeJobAttachment(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

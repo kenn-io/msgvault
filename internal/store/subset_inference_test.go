@@ -1,190 +1,158 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/subsetcopy"
 )
 
 func TestCopySubsetPreservesInferenceDebtWithoutApproval(t *testing.T) {
-	tests := []struct {
-		name        string
-		options     CopySubsetOptions
-		legacy      string
-		employment  bool
-		historical  bool
-		manual      bool
-		nonportable bool
-		revision    int64
-		want        int64
-	}{
-		{name: "approved attributes", options: CopySubsetOptions{IncludeAttributes: true}, revision: 9, want: 9},
-		{name: "historical debt", options: CopySubsetOptions{IncludeAttributes: true}, historical: true, revision: 7, want: 7},
-		{name: "legacy attributes without table", options: CopySubsetOptions{IncludeAttributes: true}, legacy: "table", want: 1},
-		{name: "legacy attributes without state", options: CopySubsetOptions{IncludeAttributes: true}, legacy: "row", want: 1},
-		{name: "approved employment", options: CopySubsetOptions{IncludeProfiles: true}, employment: true, revision: 6, want: 6},
-		{name: "legacy employment", options: CopySubsetOptions{IncludeProfiles: true}, employment: true, legacy: "table", want: 1},
-		{name: "manual profiles", options: CopySubsetOptions{IncludeProfiles: true, IncludeAttributes: true}, employment: true, manual: true},
-		{name: "nonportable inferred attribute", options: CopySubsetOptions{IncludeAttributes: true}, nonportable: true},
-		{name: "identity only", revision: 9},
+	r := require.New(t)
+	ctx := t.Context()
+	sourcePath := createTestSourceDB(t, t.TempDir(), 5)
+	source, err := Open(sourcePath)
+	r.NoError(err)
+
+	// Every person except the last takes part in a selected message.
+	people := map[string]int64{}
+	for i, name := range []string{"approved", "historical", "without state", "manual", "nonportable", "employed", "excluded"} {
+		person := inferencePerson(t, source, fmt.Sprintf("subset-person-%d@example.test", i))
+		people[name] = person.ID
+		if name != "excluded" {
+			_, err = source.db.ExecContext(ctx, `INSERT INTO message_recipients (message_id, participant_id, recipient_type) VALUES (1, ?, 'cc')`, person.ParticipantIDs[0])
+			r.NoError(err)
+		}
 	}
-	for _, test := range tests {
+	for _, name := range []string{"approved", "historical", "without state", "excluded"} {
+		inferenceNote(t, source, people[name], ProvenanceExtraction, "Inferred note")
+	}
+	inferenceNote(t, source, people["historical"], ProvenanceUser, "Declared replacement")
+	inferenceNote(t, source, people["manual"], ProvenanceUser, "Declared note")
+	channel := "chat"
+	_, err = source.SetPersonAttributeValueContext(ctx, PersonAttributeValueInput{
+		PersonID: people["nonportable"], DefinitionSlug: AttributeSlugPrimaryChannel,
+		Value: AttributeValue{Type: AttributeValueText, Text: &channel}, Source: ProvenanceExtraction,
+	})
+	r.NoError(err)
+	org, err := source.CreateOrganizationContext(ctx, OrganizationInput{Name: "Example Org"})
+	r.NoError(err)
+	for name, provenance := range map[string]Provenance{"employed": ProvenanceExtraction, "manual": ProvenanceUser} {
+		_, err = source.AddEmploymentContext(ctx, EmploymentInput{PersonID: people[name], OrganizationID: org.ID, Title: new("Engineer"), Source: provenance})
+		r.NoError(err)
+	}
+	// A merged enrichment-created person keeps its inferred name row as the owner
+	// of display_name.
+	created, err := source.CreateStandalonePersonContext(ctx, PersonCreateInput{Name: "Alex Agent", Source: ProvenanceEnrichment})
+	r.NoError(err)
+	promoted, _, err := source.CreatePersonFromParticipant(1)
+	r.NoError(err)
+	_, err = source.MergePersonsContext(ctx, PersonMergeRequest{
+		SurvivorID: created.ID, AbsorbedID: promoted.ID,
+		ExpectedSurvivorRevision: created.Revision, ExpectedAbsorbedRevision: promoted.Revision,
+		IdempotencyKey: "subset-display-name-owner", Actor: "test",
+	})
+	r.NoError(err)
+	people["inferred name"] = created.ID
+	book := inferenceMigrationBook(t, source)
+	approved := map[string]int64{"approved": 9, "historical": 7, "employed": 6}
+	for name, revision := range approved {
+		_, err = source.db.ExecContext(ctx, `UPDATE person_carddav_inference_state SET inference_revision=?, approved_revision=?,
+ approved_connection_generation=1, approved_address_book_id=? WHERE person_id=?`, revision, revision, book.ID, people[name])
+		r.NoError(err)
+	}
+	_, err = source.db.ExecContext(ctx, `DELETE FROM person_carddav_inference_state WHERE person_id IN (?, ?)`, people["without state"], people["inferred name"])
+	r.NoError(err)
+
+	// A saved revision is copied whenever profiles or attributes are, even if
+	// the inferred value itself is left out. Without one, only a copied inferred
+	// value starts a review.
+	for _, test := range []struct {
+		name        string
+		options     subsetcopy.Options
+		legacyTable bool
+		want        map[string]int64
+	}{
+		{name: "attributes", options: subsetcopy.Options{IncludeAttributes: true}, want: map[string]int64{"approved": 9, "historical": 7, "without state": 1, "employed": 6}},
+		{name: "profiles", options: subsetcopy.Options{IncludeProfiles: true}, want: map[string]int64{"approved": 9, "historical": 7, "employed": 6, "inferred name": 1}},
+		{name: "identity only", want: map[string]int64{}},
+		// This case drops the source table, so it runs last.
+		{
+			name: "source without table", options: subsetcopy.Options{IncludeProfiles: true, IncludeAttributes: true}, legacyTable: true,
+			want: map[string]int64{"approved": 1, "without state": 1, "employed": 1, "inferred name": 1},
+		},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			sourcePath := createTestSourceDB(t, t.TempDir(), 5)
-			source, err := Open(sourcePath)
-			require.NoError(err)
-			person, _, err := source.CreatePersonFromParticipant(1)
-			require.NoError(err)
-			provenance := ProvenanceExtraction
-			if test.manual {
-				provenance = ProvenanceUser
-			}
-			slug := AttributeSlugNotes
-			value := "Example value"
-			if test.nonportable {
-				slug = AttributeSlugPrimaryChannel
-				value = "chat"
-			}
-			_, err = source.SetPersonAttributeValueContext(t.Context(), PersonAttributeValueInput{
-				PersonID: person.ID, DefinitionSlug: slug, Value: AttributeValue{Type: AttributeValueText, Text: &value}, Source: provenance,
-			})
-			require.NoError(err)
-			if test.historical {
-				inferenceNote(t, source, person.ID, ProvenanceUser, "Declared replacement")
-			}
-			if test.employment {
-				org, err := source.CreateOrganizationContext(t.Context(), OrganizationInput{Name: "Example Org"})
-				require.NoError(err)
-				_, err = source.AddEmploymentContext(t.Context(), EmploymentInput{PersonID: person.ID, OrganizationID: org.ID, Title: new("Engineer"), Source: provenance})
+			if test.legacyTable {
+				_, err := source.db.ExecContext(t.Context(), `DROP TABLE person_carddav_inference_state`)
 				require.NoError(err)
 			}
-			if test.revision > 0 {
-				book := inferenceMigrationBook(t, source)
-				_, err = source.db.Exec(`UPDATE person_carddav_inference_state SET inference_revision=?, approved_revision=?,
- approved_connection_generation=1, approved_address_book_id=? WHERE person_id=?`, test.revision, test.revision, book.ID, person.ID)
-				require.NoError(err)
-			}
-			// This complete person has no selected message and must not cross the
-			// subset's identity boundary merely because they have inference state.
-			excluded := inferencePerson(t, source, "excluded-subset@example.test")
-			inferenceNote(t, source, excluded.ID, ProvenanceExtraction, "Excluded inferred note")
-			switch test.legacy {
-			case "table":
-				_, err = source.db.Exec(`DROP TABLE person_carddav_inference_state`)
-				require.NoError(err)
-			case "row":
-				_, err = source.db.Exec(`DELETE FROM person_carddav_inference_state WHERE person_id=?`, person.ID)
-				require.NoError(err)
-			}
-			require.NoError(source.Close())
 			destinationDir := filepath.Join(t.TempDir(), "subset")
-			_, err = CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 5, test.options)
+			_, err := CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 5, test.options)
 			require.NoError(err)
-			for range 2 {
-				destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
-				require.NoError(err)
-				// Check before InitSchema: the completed transfer itself must establish
-				// debt, including when the empty destination already ledgered migration.
-				assert.Equal(test.want, inferenceRevision(t, destination, person.ID))
-				require.NoError(destination.withReadSnapshotContext(t.Context(), func(tx *loggedTx) error {
-					state, err := destination.getCardDAVInferenceExportStateTx(t.Context(), tx, person.ID)
-					require.NoError(err)
-					assert.Zero(state.ApprovedRevision)
-					assert.Nil(state.ApprovedConnectionGeneration)
-					assert.Nil(state.ApprovedAddressBookID)
-					return nil
-				}))
-				_, err = destination.GetPersonContext(t.Context(), excluded.ID)
-				require.ErrorIs(err, ErrPersonNotFound)
-				var stateRows, accounts, books int
-				require.NoError(destination.db.QueryRow(`SELECT COUNT(*) FROM person_carddav_inference_state`).Scan(&stateRows))
-				wantRows := 0
-				if test.want > 0 {
-					wantRows = 1
+			destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
+			require.NoError(err)
+			t.Cleanup(func() { require.NoError(destination.Close()) })
+			checkRevisions := func() {
+				t.Helper()
+				var stateRows int
+				require.NoError(destination.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_carddav_inference_state`).Scan(&stateRows))
+				assert.Equal(len(test.want), stateRows)
+				for name, id := range people {
+					assert.Equal(test.want[name], inferenceRevision(t, destination, id), name)
 				}
-				assert.Equal(wantRows, stateRows)
-				require.NoError(destination.db.QueryRow(`SELECT COUNT(*) FROM carddav_accounts`).Scan(&accounts))
-				require.NoError(destination.db.QueryRow(`SELECT COUNT(*) FROM carddav_address_books`).Scan(&books))
-				assert.Zero(accounts)
-				assert.Zero(books)
+			}
+			// Check before InitSchema: the completed transfer itself must establish
+			// debt, including when the empty destination already ledgered migration.
+			checkRevisions()
+			require.NoError(destination.withReadSnapshotContext(t.Context(), func(tx *loggedTx) error {
+				for name := range test.want {
+					state, err := destination.getCardDAVInferenceExportStateTx(t.Context(), tx, people[name])
+					require.NoError(err)
+					assert.Zero(state.ApprovedRevision, name)
+					assert.Nil(state.ApprovedConnectionGeneration, name)
+					assert.Nil(state.ApprovedAddressBookID, name)
+					assert.Empty(state.ApprovedVCardVersion, name)
+				}
+				return nil
+			}))
+			// The excluded person has no selected message, so inference state alone
+			// must not carry them into the subset.
+			_, err = destination.GetPersonContext(t.Context(), people["excluded"])
+			require.ErrorIs(err, ErrPersonNotFound)
+			var accounts, books int
+			require.NoError(destination.db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM carddav_accounts), (SELECT COUNT(*) FROM carddav_address_books)`).Scan(&accounts, &books))
+			assert.Zero(accounts)
+			assert.Zero(books)
+			if test.legacyTable {
 				require.NoError(destination.InitSchema())
-				assert.Equal(test.want, inferenceRevision(t, destination, person.ID))
-				require.NoError(destination.Close())
-			}
-			if test.revision > 0 {
-				unchanged, err := Open(sourcePath)
-				require.NoError(err)
-				assert.Equal(test.revision, inferenceRevision(t, unchanged, person.ID))
-				var approved int64
-				require.NoError(unchanged.db.QueryRow(`SELECT approved_revision FROM person_carddav_inference_state WHERE person_id=?`, person.ID).Scan(&approved))
-				assert.Equal(test.revision, approved, "copy must not revoke source approval")
-				require.NoError(unchanged.Close())
-			}
-		})
-	}
-}
-
-// A merged enrichment-created person keeps its inferred name row as the owner
-// of display_name. A profile subset must carry that ownership, or retiring the
-// copied name leaves the stale display name exported as FN. A subset without
-// profiles must not turn the inferred name into a declared display name.
-func TestCopySubsetPreservesInferredDisplayNameOwner(t *testing.T) {
-	tests := []struct {
-		name        string
-		options     CopySubsetOptions
-		wantRetired bool
-	}{
-		{name: "profiles", options: CopySubsetOptions{IncludeProfiles: true}, wantRetired: true},
-		{name: "identity only"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			ctx := t.Context()
-			sourcePath := createTestSourceDB(t, t.TempDir(), 5)
-			source, err := Open(sourcePath)
-			require.NoError(err)
-			created, err := source.CreateStandalonePersonContext(ctx, PersonCreateInput{
-				Name: "Alex Agent", Source: ProvenanceEnrichment,
-			})
-			require.NoError(err)
-			promoted, _, err := source.CreatePersonFromParticipant(1)
-			require.NoError(err)
-			_, err = source.MergePersonsContext(ctx, PersonMergeRequest{
-				SurvivorID: created.ID, AbsorbedID: promoted.ID,
-				ExpectedSurvivorRevision: created.Revision, ExpectedAbsorbedRevision: promoted.Revision,
-				IdempotencyKey: "subset-display-name-owner", Actor: "test",
-			})
-			require.NoError(err)
-			require.NoError(source.Close())
-
-			dstDir := filepath.Join(t.TempDir(), "dst")
-			_, err = CopySubsetWithOptions(ctx, sourcePath, dstDir, 5, test.options)
-			require.NoError(err)
-			destination, err := Open(filepath.Join(dstDir, "msgvault.db"))
-			require.NoError(err)
-			t.Cleanup(func() { _ = destination.Close() })
-
-			names, err := destination.ListPersonNamesContext(ctx, created.ID, true)
-			require.NoError(err)
-			if !test.wantRetired {
-				assert.Empty(names)
-				copied, err := destination.GetPersonContext(ctx, created.ID)
-				require.NoError(err)
-				assert.Nil(copied.DisplayName,
-					"an inferred display name whose name row is not copied must not become a declared name")
+				checkRevisions()
 				return
 			}
-			require.Len(names, 1)
-			require.NoError(destination.SupersedePersonNameContext(ctx, created.ID, names[0].Envelope.ID, nil))
-			retired, err := destination.GetPersonContext(ctx, created.ID)
+			names, err := destination.ListPersonNamesContext(t.Context(), created.ID, true)
 			require.NoError(err)
-			assert.Nil(retired.DisplayName, "the copied inferred name row must retain ownership of its mirror")
+			if test.options.IncludeProfiles {
+				// Retiring the copied name must clear the display name it owns, or the
+				// stale name stays exported as FN.
+				require.Len(names, 1)
+				require.NoError(destination.SupersedePersonNameContext(t.Context(), created.ID, names[0].Envelope.ID, nil))
+			} else {
+				assert.Empty(names)
+			}
+			copied, err := destination.GetPersonContext(t.Context(), created.ID)
+			require.NoError(err)
+			assert.Nil(copied.DisplayName, "an inferred display name must not become a declared one")
+			for name, revision := range approved {
+				var kept int64
+				require.NoError(source.db.QueryRowContext(t.Context(), `SELECT approved_revision FROM person_carddav_inference_state WHERE person_id=? AND inference_revision=?`, people[name], revision).Scan(&kept))
+				assert.Equal(revision, kept, "copy must not revoke source approval")
+			}
 		})
 	}
+	r.NoError(source.Close())
 }

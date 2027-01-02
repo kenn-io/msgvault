@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -22,18 +21,16 @@ import (
 )
 
 func TestDraftReplyOutputFailureRefreshesCache(t *testing.T) {
-	testutil.SkipIfPostgres(t, "analytics cache rebuild uses a SQLite snapshot")
+	testutil.SkipIfPostgres(t, "the refresh snapshot is a SQLite backup")
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	fixture := newDraftReplyFixture(t)
 	adapter := fixture.grantedAdapter()
-	analyticsDir := installDraftAnalyticsCacheRefresh(t, fixture, adapter)
+	snapshots := recordDraftCacheRefreshes(t, fixture, adapter)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var created draftReplyOutput
-	err := adapter.runCLIReplyDraft(ctx, api.CLIRunRequest{
-		Args: []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--from", testutil.IMAPTestUsername, "--body", "createdcache", "--json"},
-	}, func(event api.CLIRunEvent) error {
+	err := adapter.RunDraft(ctx, testDraftRequest(t, []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--from", testutil.IMAPTestUsername, "--body", "createdcache", "--json"}), nil, func(event api.CLIRunEvent) error {
 		requirements.NoError(json.Unmarshal([]byte(event.Data), &created))
 		cancel()
 		return errors.New("output disconnected")
@@ -41,9 +38,7 @@ func TestDraftReplyOutputFailureRefreshesCache(t *testing.T) {
 	requirements.ErrorContains(err, "output_failed")
 	draft, err := fixture.store.GetIMAPDraftContext(t.Context(), created.DraftID)
 	requirements.NoError(err)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
-	requirements.NoError(err)
-	t.Cleanup(func() { _ = engine.Close() })
+	engine := snapshots.open(t)
 	results, err := engine.SearchFast(t.Context(), search.Parse("createdcache"), query.MessageFilter{}, 100, 0)
 	requirements.NoError(err)
 	requirements.Len(results, 1, "created draft must reach search despite output failure and cancellation")
@@ -51,13 +46,13 @@ func TestDraftReplyOutputFailureRefreshesCache(t *testing.T) {
 }
 
 func TestDraftEditCancelledAfterPublicationRefreshesCache(t *testing.T) {
-	testutil.SkipIfPostgres(t, "analytics cache rebuild uses a SQLite snapshot")
+	testutil.SkipIfPostgres(t, "the refresh snapshot is a SQLite backup")
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	fixture := newDraftReplyFixture(t)
 	adapter := fixture.grantedAdapter()
 	created := createReviewDraft(t, fixture, adapter, "original body")
-	analyticsDir := installDraftAnalyticsCacheRefresh(t, fixture, adapter)
+	snapshots := recordDraftCacheRefreshes(t, fixture, adapter)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	previous := slog.Default()
@@ -71,9 +66,7 @@ func TestDraftEditCancelledAfterPublicationRefreshesCache(t *testing.T) {
 		},
 	}))
 	defer slog.SetDefault(previous)
-	err := adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{
-		Args: []string{api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "publishedcache", "--json"},
-	}, func(api.CLIRunEvent) error { return nil })
+	err := adapter.RunDraft(ctx, testDraftRequest(t, []string{api.DraftEdit, created.DraftID, "--revision", "1", "--body", "publishedcache", "--json"}), nil, func(api.CLIRunEvent) error { return nil })
 	requirements.ErrorContains(err, "cancelled")
 	requirements.ErrorIs(ctx.Err(), context.Canceled)
 	slog.SetDefault(previous)
@@ -82,9 +75,7 @@ func TestDraftEditCancelledAfterPublicationRefreshesCache(t *testing.T) {
 	requirements.NotNil(draft.Pending)
 	assertions.Equal(store.IMAPDraftCodeCleanup, draft.Pending.Code)
 	assertions.Equal(int64(2), draft.Revision)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
-	requirements.NoError(err)
-	t.Cleanup(func() { _ = engine.Close() })
+	engine := snapshots.open(t)
 	results, err := engine.SearchFast(t.Context(), search.Parse("publishedcache"), query.MessageFilter{}, 100, 0)
 	requirements.NoError(err)
 	requirements.Len(results, 1)
@@ -101,7 +92,7 @@ func TestDraftEditCancelledAfterPublicationRefreshesCache(t *testing.T) {
 }
 
 func TestDraftDeleteOutputFailureRefreshesCache(t *testing.T) {
-	testutil.SkipIfPostgres(t, "analytics cache rebuild uses a SQLite snapshot")
+	testutil.SkipIfPostgres(t, "the refresh snapshot is a SQLite backup")
 	for _, resume := range []bool{false, true} {
 		name := "normal deletion"
 		if resume {
@@ -118,19 +109,15 @@ func TestDraftDeleteOutputFailureRefreshesCache(t *testing.T) {
 				requirements.NoError(err)
 				requirements.NoError(fixture.store.RecordIMAPDraftOutcomeContext(t.Context(), created.DraftID, 1, store.IMAPDraftCodeRemoved, nil))
 			}
-			analyticsDir := installDraftAnalyticsCacheRefresh(t, fixture, adapter)
-			engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
-			requirements.NoError(err)
+			snapshots := recordDraftCacheRefreshes(t, fixture, adapter)
+			engine := snapshots.open(t)
 			results, err := engine.SearchFast(t.Context(), search.Parse("deletedcache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
 			requirements.NoError(err)
 			requirements.Len(results, 1)
-			requirements.NoError(engine.Close())
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			err = adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{
-				Args: []string{api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "1", "--json"},
-			}, func(api.CLIRunEvent) error {
+			err = adapter.RunDraft(ctx, testDraftRequest(t, []string{api.DraftDelete, created.DraftID, "--revision", "1", "--json"}), nil, func(api.CLIRunEvent) error {
 				cancel()
 				return errors.New("output disconnected")
 			})
@@ -138,9 +125,7 @@ func TestDraftDeleteOutputFailureRefreshesCache(t *testing.T) {
 			draft, err := fixture.store.GetIMAPDraftContext(t.Context(), created.DraftID)
 			requirements.NoError(err)
 			requirements.NotNil(draft.DiscardedAt)
-			engine, err = query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
-			requirements.NoError(err)
-			t.Cleanup(func() { _ = engine.Close() })
+			engine = snapshots.open(t)
 			results, err = engine.SearchFast(t.Context(), search.Parse("deletedcache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
 			requirements.NoError(err)
 			assertions.Empty(results, "completed deletion must reach search despite output failure and cancellation")
@@ -149,7 +134,7 @@ func TestDraftDeleteOutputFailureRefreshesCache(t *testing.T) {
 }
 
 func TestDraftRecoverRefreshesCache(t *testing.T) {
-	testutil.SkipIfPostgres(t, "analytics cache rebuild uses a SQLite snapshot")
+	testutil.SkipIfPostgres(t, "the refresh snapshot is a SQLite backup")
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	fixture := newDraftReplyFixture(t)
@@ -165,9 +150,8 @@ func TestDraftRecoverRefreshesCache(t *testing.T) {
 	requirements.True(removed.Complete)
 	requirements.NoError(client.Close())
 
-	analyticsDir := installDraftAnalyticsCacheRefresh(t, fixture, adapter)
-	baselineEngine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
-	requirements.NoError(err)
+	snapshots := recordDraftCacheRefreshes(t, fixture, adapter)
+	baselineEngine := snapshots.open(t)
 	baselineResults, err := baselineEngine.SearchFast(t.Context(), search.Parse("recovercache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
 	requirements.NoError(err)
 	requirements.Len(baselineResults, 1)
@@ -180,14 +164,11 @@ func TestDraftRecoverRefreshesCache(t *testing.T) {
 		}
 	}
 	assertions.Equal(int64(1), baselineDraftCount)
-	requirements.NoError(baselineEngine.Close())
 
 	events, err := runReviewLifecycle(t, adapter, "draft-recover", created.DraftID, "--revision", "1", "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
-	requirements.NoError(err)
-	t.Cleanup(func() { _ = engine.Close() })
+	engine := snapshots.open(t)
 	results, err := engine.SearchFast(t.Context(), search.Parse("recovercache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
 	requirements.NoError(err)
 	assertions.Empty(results)
@@ -203,7 +184,7 @@ func TestDraftRecoverRefreshesCache(t *testing.T) {
 }
 
 func TestDraftRecoverPublishedEditCleanupRefreshesCache(t *testing.T) {
-	testutil.SkipIfPostgres(t, "analytics cache rebuild uses a SQLite snapshot")
+	testutil.SkipIfPostgres(t, "the refresh snapshot is a SQLite backup")
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	fixture := newDraftReplyFixture(t)
@@ -225,9 +206,7 @@ func TestDraftRecoverPublishedEditCleanupRefreshesCache(t *testing.T) {
 		},
 	}))
 	var editEvents []api.CLIRunEvent
-	err = adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{
-		Args: []string{api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "recoverpublishedcache", "--json"},
-	}, func(event api.CLIRunEvent) error {
+	err = adapter.RunDraft(ctx, testDraftRequest(t, []string{api.DraftEdit, created.DraftID, "--revision", "1", "--body", "recoverpublishedcache", "--json"}), nil, func(event api.CLIRunEvent) error {
 		editEvents = append(editEvents, event)
 		return nil
 	})
@@ -244,9 +223,8 @@ func TestDraftRecoverPublishedEditCleanupRefreshesCache(t *testing.T) {
 	requirements.True(removed.Complete)
 	requirements.NoError(client.Close())
 
-	analyticsDir := installDraftAnalyticsCacheRefresh(t, fixture, adapter)
-	baselineEngine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
-	requirements.NoError(err)
+	snapshots := recordDraftCacheRefreshes(t, fixture, adapter)
+	baselineEngine := snapshots.open(t)
 	baselineResults, err := baselineEngine.SearchFast(t.Context(), search.Parse("recoverpublishedcache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
 	requirements.NoError(err)
 	assertions.Len(baselineResults, 1)
@@ -259,14 +237,11 @@ func TestDraftRecoverPublishedEditCleanupRefreshesCache(t *testing.T) {
 		}
 	}
 	assertions.Equal(int64(2), baselineDraftCount)
-	requirements.NoError(baselineEngine.Close())
 
-	events, err := runReviewLifecycle(t, adapter, api.CLIRunDraftRecoverCommand, created.DraftID, "--revision", "2", "--json")
+	events, err := runReviewLifecycle(t, adapter, api.DraftRecover, created.DraftID, "--revision", "2", "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
-	requirements.NoError(err)
-	t.Cleanup(func() { _ = engine.Close() })
+	engine := snapshots.open(t)
 	results, err := engine.SearchFast(t.Context(), search.Parse("recoverpublishedcache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
 	requirements.NoError(err)
 	latest, err := fixture.store.GetIMAPDraftContext(t.Context(), created.DraftID)
@@ -284,19 +259,32 @@ func TestDraftRecoverPublishedEditCleanupRefreshesCache(t *testing.T) {
 	assertions.Equal(int64(1), draftCount)
 }
 
-// installDraftAnalyticsCacheRefresh wraps the adapter's refresh hook with a
-// real snapshot and analytics rebuild, runs it once for a baseline, and
-// returns the analytics directory. The daemon's hook runs the rebuild under
-// the daemon's lifetime and ignores the caller's context, which carries a
-// short deadline. This hook does the same with the test's context, so a slow
-// rebuild still completes. The caller's context must still be live when the
-// refresh starts, which shows the adapter detached it from client
-// cancellation.
-func installDraftAnalyticsCacheRefresh(t *testing.T, fixture draftReplyFixture, adapter *storeAPIAdapter) string {
+// draftRefreshSnapshots holds a copy of the archive for each draft cache
+// refresh, taken when the refresh ran. A cache build in place of the copy
+// would publish exactly these rows.
+type draftRefreshSnapshots struct {
+	paths []string
+}
+
+// open searches the newest copy.
+func (s *draftRefreshSnapshots) open(t *testing.T) query.Engine {
 	t.Helper()
-	cacheRoot := t.TempDir()
-	cacheDB := filepath.Join(cacheRoot, "cache.db")
-	analyticsDir := filepath.Join(cacheRoot, "analytics")
+	st, err := store.OpenReadOnlyContext(t.Context(), s.paths[len(s.paths)-1])
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	return query.NewEngine(st.DB(), false)
+}
+
+// recordDraftCacheRefreshes makes the adapter's refresh hook copy the archive
+// and takes one copy as a baseline. TestDraftLifecycleSyncProjection covers
+// the search through a real cache. The caller's context must still be live
+// when the refresh starts, which shows the adapter detached it from client
+// cancellation. The copy itself uses the test's context, because the
+// caller's has a short deadline.
+func recordDraftCacheRefreshes(t *testing.T, fixture draftReplyFixture, adapter *storeAPIAdapter) *draftRefreshSnapshots {
+	t.Helper()
+	root := t.TempDir()
+	snapshots := &draftRefreshSnapshots{}
 	checkSourceUnlocked := adapter.draftCacheRefresh
 	adapter.draftCacheRefresh = func(ctx context.Context, label string) error {
 		if err := ctx.Err(); err != nil {
@@ -305,15 +293,13 @@ func installDraftAnalyticsCacheRefresh(t *testing.T, fixture draftReplyFixture, 
 		if err := checkSourceUnlocked(ctx, label); err != nil {
 			return err
 		}
-		if err := os.Remove(cacheDB); err != nil && !errors.Is(err, os.ErrNotExist) {
+		path := filepath.Join(root, strconv.Itoa(len(snapshots.paths))+".db")
+		if err := fixture.store.BackupDatabaseContext(t.Context(), path); err != nil {
 			return err
 		}
-		if err := fixture.store.BackupDatabaseContext(t.Context(), cacheDB); err != nil {
-			return err
-		}
-		_, err := buildCache(t.Context(), cacheDB, analyticsDir, true)
-		return err
+		snapshots.paths = append(snapshots.paths, path)
+		return nil
 	}
 	require.NoError(t, adapter.draftCacheRefresh(t.Context(), fixture.source.Identifier))
-	return analyticsDir
+	return snapshots
 }

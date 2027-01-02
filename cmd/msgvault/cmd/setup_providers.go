@@ -10,12 +10,10 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"sort"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -23,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -36,10 +35,8 @@ const (
 	planActionSkip    = "skip"
 	planActionOnboard = "onboard"
 
-	// Consent gates: one explicit answer per hosted provider, plus a local
-	// switch that leaves semantic search down until a full rebuild.
+	// Ask once per hosted provider or explicit server switch.
 	gateServer     = "server"
-	gateLocal      = "local"
 	gateVoyage     = "voyage"
 	gateOpenAI     = "openai"
 	gateOpenRouter = "openrouter"
@@ -173,7 +170,7 @@ func defaultSetupProvidersDeps(contexts ...context.Context) setupProvidersDeps {
 		textBuild: func(cmd *cobra.Command) error {
 			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"embeddings", "build", "--full-rebuild", "--setup-if-needed", "--backstop", "--yes"}, nil, false, false)
 		},
-		visualBuild: func(cmd *cobra.Command) error { return runVisualBuildLoop(cmd, true) },
+		visualBuild: func(cmd *cobra.Command) error { return runVisualBuildLoop(cmd, true, true) },
 		personConsent: func(cmd *cobra.Command) error {
 			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"person", "provider", "consent", "--semantic-embeddings", "--yes"}, nil, false, false)
 		},
@@ -371,6 +368,7 @@ type setupInferencePlan struct {
 
 type setupProvidersPlan struct {
 	server            string
+	migrateText       bool
 	serverCredentials map[string]string
 	restarted         bool
 	Lanes             []setupLanePlan
@@ -394,7 +392,7 @@ func (p *setupProvidersPlan) gates() []string {
 		}
 	}
 	ordered := []string{}
-	for _, gate := range []string{gateServer, gateLocal, gateVoyage, gateOpenAI, gateOpenRouter, gateVenice} {
+	for _, gate := range []string{gateServer, gateVoyage, gateOpenAI, gateOpenRouter, gateVenice} {
 		if seen[gate] {
 			ordered = append(ordered, gate)
 		}
@@ -467,6 +465,15 @@ func (p *setupProvidersPlan) mergedEdits() []config.TableEdit {
 }
 
 func validateSetupProvidersOptions(options setupProvidersOptions) error {
+	if options.embeddingModel == embedlocal.Nemotron35Embed8BModel {
+		info, _ := embedlocal.TextInfoFor(options.embeddingModel)
+		if options.embeddingServer == "" {
+			return errors.New("the Nemotron preset requires --embedding-server")
+		}
+		if options.embeddingDimensions != info.Dimensions {
+			return fmt.Errorf("the Nemotron preset requires --embedding-dimensions %d", info.Dimensions)
+		}
+	}
 	if options.embeddingServer != "" || options.embeddingModel != "" || options.embeddingDimensions != 0 {
 		if options.embeddingServer == "" || options.embeddingModel == "" || options.embeddingDimensions <= 0 {
 			return errors.New("--embedding-server, --embedding-model, and a positive --embedding-dimensions are required together")
@@ -502,6 +509,12 @@ func validateSetupProvidersOptions(options setupProvidersOptions) error {
 
 // planSetupProviders chooses unset lanes and applies an explicit server switch.
 func planSetupProviders(loaded *config.Config, detection setupDetection, options setupProvidersOptions, now time.Time) setupProvidersPlan {
+	// This preset authorizes message text alone. Leave other providers and
+	// their consent, including attachment processing, entirely alone.
+	if options.embeddingModel == embedlocal.Nemotron35Embed8BModel {
+		return setupProvidersPlan{server: options.embeddingServer, migrateText: true,
+			Lanes: []setupLanePlan{planServerText(loaded, options)}}
+	}
 	// People search depends on the text lane, so plan it next.
 	text := planTextSearch(loaded, detection)
 	if options.embeddingServer != "" {
@@ -510,6 +523,10 @@ func planSetupProviders(loaded *config.Config, detection setupDetection, options
 	plan := setupProvidersPlan{Lanes: []setupLanePlan{text}, server: options.embeddingServer}
 	person := planPersonSearch(loaded, &plan, options)
 	visual := planVisualSearch(loaded, detection)
+	if options.localEmbeddings && !options.yes && visual.Gate == gateVoyage {
+		visual = setupLanePlan{Lane: visual.Lane, Label: visual.Label, Action: planActionSkip,
+			Reason: "run msgvault setup providers to set up Voyage picture search", next: []string{"msgvault setup providers"}}
+	}
 	if options.embeddingServer != "" {
 		visual = planServerVisual(loaded, options)
 	}
@@ -557,19 +574,35 @@ func setupScheduleEdits(keys toml.MetaData, lane string) []config.TableEdit {
 	return []config.TableEdit{{Path: path, Values: values}}
 }
 
-// stockBuiltinNomic reports whether the built-in server config is exactly what
+func stockOllamaEndpoint(endpoint string) bool {
+	return endpoint == "http://localhost:11434/v1" || endpoint == "http://127.0.0.1:11434/v1"
+}
+
+// stockBuiltinNomic reports whether the local server config is exactly what
 // setup wrote before Granite 30M became the default. Any other value is a recipe
 // someone chose.
 func stockBuiltinNomic(e vector.EmbeddingsConfig) bool {
-	defaults := vector.Config{Embeddings: vector.EmbeddingsConfig{LocalOnly: true}}
+	if e.LocalOnly {
+		if e.Endpoint != "" {
+			return false
+		}
+	} else {
+		if !stockOllamaEndpoint(e.Endpoint) {
+			return false
+		}
+		if _, err := embedassets.CurrentBundleAsset(); err != nil {
+			return false
+		}
+	}
+	defaults := vector.Config{Embeddings: vector.EmbeddingsConfig{LocalOnly: e.LocalOnly}}
 	defaults.ApplyDefaults()
 	current := vector.Config{Embeddings: e}
 	current.ApplyDefaults()
 	e = current.Embeddings
-	return e.LocalOnly && e.EffectiveAPIFormat() == vector.APIFormatOpenAI &&
+	return e.EffectiveAPIFormat() == vector.APIFormatOpenAI &&
 		e.Model == setupNomicTextModel && e.Dimension == setupNomicTextDim &&
 		e.DocumentPrefix == setupNomicDocPrefix && e.QueryPrefix == setupNomicQueryPrefix &&
-		e.MaxInputChars == setupNomicMaxInput && e.Endpoint == "" && e.APIKeyEnv == "" &&
+		e.MaxInputChars == setupNomicMaxInput && e.APIKeyEnv == "" &&
 		e.BatchSize == defaults.Embeddings.BatchSize && e.Timeout == defaults.Embeddings.Timeout &&
 		e.MaxRetries == defaults.Embeddings.MaxRetries && e.ETAWindow == defaults.Embeddings.ETAWindow
 }
@@ -632,13 +665,21 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		lane.Action, lane.Provider, lane.Model = planActionEnable, "server", detection.server.Model
 		lane.Reason = "the embedding server named in the shared choice"
 		doc, query := serverTextPrefixes(detection.server.Model)
+		values := map[string]any{
+			"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": config.KitServerBase(detection.server.URL),
+			"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
+			"document_prefix": doc, "query_prefix": query,
+		}
+		if lane.Model == embedlocal.Nemotron35Embed8BModel {
+			recipe := nemotronRecipe(embeddings, detection.server.URL)
+			values["max_input_chars"] = recipe.MaxInputChars
+			if !detection.configKeys.IsDefined("vector", "embeddings", "batch_size") {
+				values["batch_size"] = recipe.BatchSize
+			}
+		}
 		lane.edits = append([]config.TableEdit{vectorEdit, {
-			Path: []string{tomlTableVector, tomlTableEmbeddings},
-			Values: map[string]any{
-				"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": kitServerBase(detection.server.URL),
-				"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
-				"document_prefix": doc, "query_prefix": query,
-			},
+			Path:   []string{tomlTableVector, tomlTableEmbeddings},
+			Values: values,
 		}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	default:
 		if detection.embeddingError != nil && !errors.Is(detection.embeddingError, embedlocal.ErrNotFound) {
@@ -667,10 +708,10 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 			if embeddings.LocalCompatible() {
 				lane.Reason += "; keeps the message index when its recipe matches"
 			} else {
-				lane.Reason, lane.Gate = lane.Reason+"; different model: run `msgvault embeddings build --full-rebuild --yes`", gateLocal
+				lane.Reason += "; search by meaning is unavailable until you rebuild the index"
 			}
 		}
-		values := builtinRecipeEdit(model, dimension, docPrefix, queryPrefix, maxInput).Values
+		values := config.BuiltinRecipeEdit(model, dimension, docPrefix, queryPrefix, maxInput).Values
 		values["api_format"], values["local_only"], values["endpoint"], values["api_key_env"] = "openai", localOnly, endpoint, ""
 		lane.edits = append([]config.TableEdit{vectorEdit, {Path: []string{tomlTableVector, tomlTableEmbeddings}, Values: values}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	}
@@ -877,11 +918,15 @@ func planPeopleInference(
 // gateDisclosure states plainly what each hosted provider receives once the
 // operator answers yes.
 func gateDisclosure(gate string, plan *setupProvidersPlan) string {
-	lines := localSwitchDisclosure(gate)
+	var lines []string
 	switch gate {
 	case gateServer:
-		lines = append(lines, "The embedding server at "+plan.server+" receives what the plan lists for each lane it moves.",
-			"Setup then saves the config, removes the stored keys the plan names, restarts the daemon, and rebuilds the moved lanes. Semantic search is unavailable until the new index finishes.")
+		lines = append(lines, "The embedding server at "+plan.server+" receives what the plan lists for each lane it moves.")
+		if plan.Lanes[0].Model == embedlocal.Nemotron35Embed8BModel {
+			lines = append(lines, "Setup restarts the daemon and builds the message index. Existing search stays available until activation. Stored keys are preserved.")
+		} else {
+			lines = append(lines, "Setup then saves the config, removes the stored keys the plan names, restarts the daemon, and rebuilds the moved lanes. Semantic search is unavailable until the new index finishes.")
+		}
 		if textLaneGate(plan) == gateServer {
 			lines = append(lines, "An unfinished build with a different recipe or scope may be retired, discarding its progress.")
 		}
@@ -893,8 +938,8 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 		if plan.laneOn(lanePersonSearch) && textLaneProvider(plan) == "voyage" {
 			lines = append(lines, "  - one curated, non-sensitive attribute document per person")
 		}
-		if plan.laneOn(laneVisualSearch) {
-			lines = append(lines, "  - eligible image and video attachment bytes with bounded message context, after `msgvault multimodal build --yes`")
+		if plan.laneOn(laneVisualSearch) && laneProvider(plan, laneVisualSearch) == "voyage" {
+			lines = append(lines, "  - eligible image and video attachments and photos in email bodies, with bounded message context, after `msgvault multimodal build --yes`")
 		}
 	case gateOpenAI:
 		lines = append(lines, "OpenAI ("+setupOpenAIEndpoint+") receives:")
@@ -933,17 +978,13 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 	return strings.Join(lines, "\n")
 }
 
-// localSwitchDisclosure states what a different-model local switch costs.
-func localSwitchDisclosure(gate string) []string {
-	if gate != gateLocal {
-		return nil
-	}
-	return []string{"Semantic search stays unavailable until `msgvault embeddings build --full-rebuild --yes` finishes."}
+func textLaneProvider(plan *setupProvidersPlan) string {
+	return laneProvider(plan, laneTextSearch)
 }
 
-func textLaneProvider(plan *setupProvidersPlan) string {
+func laneProvider(plan *setupProvidersPlan, lane string) string {
 	for _, item := range plan.Lanes {
-		if item.Lane == laneTextSearch {
+		if item.Lane == lane {
 			return item.Provider
 		}
 	}
@@ -952,7 +993,7 @@ func textLaneProvider(plan *setupProvidersPlan) string {
 
 func writeSetupPlan(w io.Writer, configPath string, plan *setupProvidersPlan) {
 	_, _ = fmt.Fprintf(w, "Provider setup plan for %s\n", configPath)
-	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	table := newTableWriter(w)
 	for _, lane := range plan.Lanes {
 		_, _ = fmt.Fprintf(table, "  %s\t%s\t%s\t%s\t%s\n", lane.Label, lane.Action, dash(lane.Provider), dash(lane.Model), lane.Reason)
 	}
@@ -1036,6 +1077,11 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if (command.Flags().Changed("embedding-server") || command.Flags().Changed("embedding-model") || command.Flags().Changed("embedding-dimensions")) && options.embeddingServer == "" && options.embeddingModel == "" && options.embeddingDimensions == 0 {
 		return errors.New("--embedding-server, --embedding-model, and a positive --embedding-dimensions are required together")
 	}
+	nemotron := options.embeddingModel == embedlocal.Nemotron35Embed8BModel
+	if nemotron && !command.Flags().Changed("embedding-dimensions") {
+		info, _ := embedlocal.TextInfoFor(options.embeddingModel)
+		options.embeddingDimensions = info.Dimensions
+	}
 	if err := validateSetupProvidersOptions(options); err != nil {
 		return err
 	}
@@ -1064,7 +1110,16 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if err != nil {
 		return err
 	}
-	options.missingPeoplePostures = options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && (!loaded.Vector.Embeddings.LocalOnly || embeddingProviderName(options.embeddingServer) != "local") && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
+	if nemotron {
+		if err := checkNemotronBackend(loaded); err != nil {
+			return err
+		}
+		options.embeddingServer = config.KitServerBase(options.embeddingServer)
+		if options.providerID != "" {
+			return errors.New("configure the people provider separately from the Nemotron message preset")
+		}
+	}
+	options.missingPeoplePostures = !nemotron && options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && (!loaded.Vector.Embeddings.LocalOnly || embeddingProviderName(options.embeddingServer) != "local") && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
 	if options.missingPeoplePostures && !options.dryRun {
 		return errors.New("switching people search requires explicit --retention-posture and --training-posture for the embedding server")
 	}
@@ -1085,10 +1140,17 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if deps.now != nil {
 		now = deps.now()
 	}
-	detection := detectSetupProviders(ctx, loaded, deps, options)
+	var detection setupDetection
+	if !nemotron {
+		detection = detectSetupProviders(ctx, loaded, deps, options)
+	}
 	detection.configKeys = keys
 	plan := planSetupProviders(loaded, detection, options, now)
-	if options.embeddingServer != "" {
+	if nemotron {
+		if err := prepareNemotron(ctx, deps, before, loaded, &plan, keys); err != nil {
+			return err
+		}
+	} else if options.embeddingServer != "" {
 		if err := planServerCredentialRemoval(loaded, &plan); err != nil {
 			return err
 		}
@@ -1173,13 +1235,13 @@ func installSetupLocalEmbeddings(command *cobra.Command, deps setupProvidersDeps
 		return fmt.Errorf("local embedding directory: %w", err)
 	}
 	_, err = deps.localInstall(command.Context(), embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: func(_ context.Context, size int64) (bool, error) {
-		if options.yes {
+		if !options.jsonOutput {
+			_, _ = fmt.Fprintf(command.OutOrStdout(), "Download approximately %d bytes for local embeddings.\n", size)
+		}
+		if options.localEmbeddings {
 			return true, nil
 		}
-		if options.jsonOutput || deps.isTerminal == nil || !deps.isTerminal(command) {
-			return false, errors.New("local embedding download needs confirmation; run msgvault setup providers --local-embeddings --yes")
-		}
-		_, _ = fmt.Fprintf(command.OutOrStdout(), "Download approximately %d bytes for local embeddings.\nDownload? [y/N]: ", size)
+		_, _ = fmt.Fprint(command.OutOrStdout(), "Download? [y/N]: ")
 		answer, err := reader.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			return false, fmt.Errorf("read download answer: %w", err)
@@ -1291,11 +1353,22 @@ func writeSetupProvidersResult(
 		env.consent = deps.consentState(ctx, loaded)
 	}
 	report := buildLaneReport(loaded, env)
-	for _, lane := range plan.Lanes {
-		if lane.local && lane.Action == planActionPending && !loaded.Vector.Enabled {
-			for i := range report.Lanes {
-				if report.Lanes[i].Lane == lane.Lane {
-					report.Lanes[i].State, report.Lanes[i].Reason, report.Lanes[i].Next = laneStatePending, lane.Reason, lane.next
+	for i := range report.Lanes {
+		status := &report.Lanes[i]
+		if applied && plan.migrateText {
+			if status.Lane == laneTextSearch {
+				status.Next = []string{"msgvault embeddings status"}
+			}
+			if status.Lane == lanePersonSearch && loaded.Vector.People.Enabled {
+				status.Next = nil
+				status.Reason = "Review people search consent after the new message index is active."
+			}
+		}
+		for _, lane := range plan.Lanes {
+			if lane.Lane == status.Lane && lane.local && lane.Action == planActionPending {
+				status.Reason = lane.Reason
+				if !loaded.Vector.Enabled {
+					status.State, status.Next = laneStatePending, lane.next
 				}
 			}
 		}
@@ -1313,7 +1386,7 @@ func writeSetupProvidersResult(
 	if applied {
 		_, _ = fmt.Fprintf(out, "Configuration written to %s\n\n", loaded.ConfigFilePath())
 	}
-	if err := writeLaneReport(out, report, false); err != nil {
+	if err := writeLaneReport(out, report); err != nil {
 		return err
 	}
 	if len(followUps) > 0 {
@@ -1432,10 +1505,11 @@ func onboardSetupInferenceProfile(
 	}
 	useDeps := deps
 	useDeps.config = func() peoplesweep.Config { return sweep }
-	if err := runPersonProviderUse(target, useDeps, plan.name, false); err != nil {
+	selection, err := runPersonProviderUse(target, useDeps, plan.name)
+	if err != nil {
 		return fmt.Errorf("select people provider %q: %w", plan.name, err)
 	}
-	return nil
+	return writePersonProviderUse(target.OutOrStdout(), selection)
 }
 
 // silentSetupCommand mirrors command's context and stdin with discarded
@@ -1489,6 +1563,12 @@ func consentSetupInferenceProfile(
 func planServerText(loaded *config.Config, options setupProvidersOptions) setupLanePlan {
 	e := loaded.Vector.Embeddings
 	lane := setupLanePlan{Lane: laneTextSearch, Label: "Search by meaning", Provider: "custom", Model: options.embeddingModel}
+	if options.embeddingModel == embedlocal.Nemotron35Embed8BModel {
+		target := nemotronRecipe(e, options.embeddingServer)
+		lane.Action, lane.Gate = planActionEnable, gateServer
+		lane.Reason = "sends message text to " + serverEmbedURL(target.Endpoint)
+		return lane
+	}
 	if !loaded.Vector.Enabled {
 		lane.Action, lane.Reason = planActionSkip, "search by meaning is disabled"
 		return lane
@@ -1555,7 +1635,7 @@ func planServerVisual(loaded *config.Config, options setupProvidersOptions) setu
 		}
 	}
 	lane.Action, lane.Gate, lane.Provider, lane.Model = planActionEnable, gateServer, "kit", candidate.Model
-	lane.Reason = "sends eligible images and video to " + serverEmbedURL(options.embeddingServer) + "; videos over 120 seconds are not indexed; the photo index rebuilds"
+	lane.Reason = "sends eligible attachments, photos in email bodies, and video to " + serverEmbedURL(options.embeddingServer) + "; videos over 120 seconds are not indexed; the photo index rebuilds"
 	if candidate.APIKeyEnv == "" && m.APIKeyEnv != "" {
 		lane.Reason += "; api_key_env " + m.APIKeyEnv + " is cleared"
 	}
@@ -1581,16 +1661,6 @@ func serverTextPrefixes(model string) (doc, query string) {
 	return "", ""
 }
 
-// kitServerBase returns the base Kit's /embed route sits under. A server
-// recorded by its root URL serves /v1/embed; any other path is the base.
-func kitServerBase(server string) string {
-	server = strings.TrimRight(server, "/")
-	if u, err := url.Parse(server); err == nil && u.Path == "" {
-		return server + "/v1"
-	}
-	return server
-}
-
 func serverEmbedURL(server string) string { return strings.TrimRight(server, "/") + "/embed" }
 
 func sameProviderOrigin(a, b string) bool {
@@ -1614,7 +1684,7 @@ func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *
 			continue
 		}
 		moved = append(moved, lane)
-		textMoved = textMoved || lane.Lane == laneTextSearch
+		textMoved = textMoved || lane.Lane == laneTextSearch && !plan.migrateText
 		visualMoved = visualMoved || lane.Lane == laneVisualSearch
 	}
 	// Progress goes to stderr so --json stdout stays one document.
@@ -1642,7 +1712,7 @@ func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *
 		plan.restarted = true
 		return nil
 	}}}
-	if textMoved && loaded.Vector.People.Enabled {
+	if textMoved && loaded.Vector.People.Enabled && plan.Lanes[0].Model != embedlocal.Nemotron35Embed8BModel {
 		steps = append(steps, step{"msgvault person provider consent --semantic-embeddings --yes", func() error { return deps.personConsent(progress) }})
 	}
 	if textMoved {

@@ -2,16 +2,15 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beepercmd"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -29,23 +28,23 @@ func TestScheduledBeeperAccountsKeepIndependentFailuresAcrossPartialPass(t *test
 		return nil
 	}}
 	ctx := withInvocation(t.Context(), state)
-	rotation := &scheduledAccountRotation{}
+	rotation := &syncattempt.Rotation{Record: recordSyncAttempt}
 	accounts := []string{"signal", "telegram"}
 	rebuild := func() error { return nil }
 	fail := func(string) (bool, error) { return false, errors.New("synthetic outage") }
-	require.Error(runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil, fail, rebuild))
+	require.Error(rotation.Run(ctx, sourceTypeBeeper, syncattempt.Cooperative, accounts, nil, fail, rebuild))
 	assert.Equal(2, events, "each account starts its own outage")
 	var visited []string
-	require.NoError(runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil, func(account string) (bool, error) {
+	require.NoError(rotation.Run(ctx, sourceTypeBeeper, syncattempt.Cooperative, accounts, nil, func(account string) (bool, error) {
 		visited = append(visited, account)
 		return true, nil // Budget exhausted before completing this account.
 	}, rebuild))
 	assert.Equal([]string{"signal"}, visited)
-	require.Error(runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil, fail, rebuild))
+	require.Error(rotation.Run(ctx, sourceTypeBeeper, syncattempt.Cooperative, accounts, nil, fail, rebuild))
 	assert.Equal(2, events, "a budget stop leaves both outages unresolved")
-	require.NoError(runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil,
+	require.NoError(rotation.Run(ctx, sourceTypeBeeper, syncattempt.Cooperative, accounts, nil,
 		func(string) (bool, error) { return false, nil }, rebuild))
-	require.Error(runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil,
+	require.Error(rotation.Run(ctx, sourceTypeBeeper, syncattempt.Cooperative, accounts, nil,
 		func(string) (bool, error) { return true, errors.New("synthetic outage") }, rebuild))
 	assert.Equal(3, events, "a stopped attempt still records a real error after recovery")
 }
@@ -82,211 +81,13 @@ func TestBeeperMissingTokenRecordsResolvedAccountFailures(t *testing.T) {
 	assert.Equal(2, events, "each resolved account records a failure")
 }
 
-func TestResolveBeeperSyncAccountsValidatesAndDeduplicatesExplicitIDs(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-
-	_, err := st.GetOrCreateSource(sourceTypeBeeper, "signal")
-	require.NoError(err)
-	_, err = st.GetOrCreateSource(sourceTypeBeeper, "telegram")
-	require.NoError(err)
-
-	accounts, err := resolveBeeperSyncAccounts(t.Context(), st, []string{"signal", "signal", "telegram"}, testConfigValue())
-	require.NoError(err)
-	assert.Equal([]string{"signal", "telegram"}, accounts)
-
-	_, err = resolveBeeperSyncAccounts(t.Context(), st, []string{"signal", "typo"}, testConfigValue())
-	require.ErrorContains(err, `beeper account "typo" is not registered`)
-}
-
-func TestResolveBeeperSyncAccountsMatchesAliasCaseInsensitively(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource(sourceTypeBeeper, "signal")
-	require.NoError(err)
-	alias := "Work Chat"
-	_, err = st.UpdateSourceSettingsContext(t.Context(), source.ID, store.SourceSettingsUpdate{Alias: &alias})
-	require.NoError(err)
-
-	accounts, err := resolveBeeperSyncAccounts(t.Context(), st, []string{"work chat"}, testConfigValue())
-	require.NoError(err)
-	assert.Equal([]string{"signal"}, accounts)
-}
-
-func TestOpenBeeperImporterExplainsFilteredAccountsWithoutBlamingHistoryOnly(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Beeper.ExcludeAccounts = []string{"signal"}
-	require.NoError(beeper.SaveToken(cfg.TokensDir(), "synthetic-token"))
-
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	_, err := st.GetOrCreateSource(sourceTypeBeeper, "signal")
-	require.NoError(err)
-	require.NoError(st.Close())
-
-	importer, _, accountIDs, dbPath, cleanup, err := openBeeperImporter(t.Context(), nil, testInvocationWithConfig(cfg), false)
-	if cleanup != nil {
-		cleanup()
-	}
-	require.ErrorContains(err, "no active Beeper accounts to sync")
-	assert.Nil(importer)
-	assert.Empty(accountIDs)
-	assert.Empty(dbPath)
-	assert.NotContains(err.Error(), "history-only")
-}
-
-func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-
-	blocked, err := st.GetOrCreateSource(sourceTypeBeeper, "blocked")
-	require.NoError(err)
-	_, err = st.GetOrCreateSource(sourceTypeBeeper, "ready")
-	require.NoError(err)
-	require.NoError(st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(blocked.ID),
-		"manual verification required"))
-
-	previousLogger := slog.Default()
-	var logs bytes.Buffer
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previousLogger) })
-
-	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"})
-	require.NoError(err)
-	assert.Equal([]string{"ready"}, eligible)
-	assert.Contains(logs.String(), "skipping scheduled Beeper sync until manual anchor verification")
-	assert.Contains(logs.String(), "account=blocked")
-	assert.Contains(logs.String(), fmt.Sprintf("source_id=%d", blocked.ID))
-	assert.Contains(logs.String(), "msgvault sync-beeper reanchor --account blocked")
-	assert.Contains(logs.String(), fmt.Sprintf("msgvault update-account --source-id %d --history-only", blocked.ID))
-}
-
-func TestScheduledBeeperAttemptsRebuildAfterPartialFailure(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	var attempted []string
-	rebuilds := 0
-	err := runScheduledAccountAttempts(
-		t.Context(), sourceTypeBeeper, cooperativeAccountPreemption,
-		[]string{"signal", "telegram"},
-		&scheduledAccountRotation{},
-		nil,
-		func(accountID string) (bool, error) {
-			attempted = append(attempted, accountID)
-			if accountID == "signal" {
-				return false, errors.New("partial sync")
-			}
-			return false, nil
-		},
-		func() error {
-			rebuilds++
-			return nil
-		},
-	)
-
-	require.ErrorContains(err, "beeper signal: partial sync")
-	assert.Equal([]string{"signal", "telegram"}, attempted, "one failure must not starve later accounts")
-	assert.Equal(1, rebuilds, "any attempted import may write messages and must trigger a cache rebuild")
-}
-
-func TestScheduledBeeperAttemptsReturnsRefreshError(t *testing.T) {
-	importErr := errors.New("partial sync")
-	refreshErr := errors.New("refresh failed")
-
-	err := runScheduledAccountAttempts(
-		t.Context(), sourceTypeBeeper, cooperativeAccountPreemption,
-		[]string{"signal"},
-		&scheduledAccountRotation{},
-		nil,
-		func(string) (bool, error) { return false, importErr },
-		func() error { return refreshErr },
-	)
-
-	require.ErrorIs(t, err, importErr)
-	require.ErrorIs(t, err, refreshErr)
-}
-
-func TestScheduledBeeperAttemptsRotatesAfterStop(t *testing.T) {
-	assert := assert.New(t)
-	rotation := &scheduledAccountRotation{}
-	accounts := []string{"a", "b", "c"}
-	noRebuild := func() error { return nil }
-
-	var first []string
-	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil,
-		func(id string) (bool, error) {
-			first = append(first, id)
-			return id == "b", nil
-		}, noRebuild))
-	assert.Equal([]string{"a", "b"}, first, "a stopped account ends the job")
-
-	var second []string
-	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil,
-		func(id string) (bool, error) {
-			second = append(second, id)
-			return false, nil
-		}, noRebuild))
-	assert.Equal([]string{"c", "a", "b"}, second, "the next run reaches accounts after the stopped account")
-
-	var third []string
-	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil,
-		func(id string) (bool, error) {
-			third = append(third, id)
-			return false, nil
-		}, noRebuild))
-	assert.Equal([]string{"a", "b", "c"}, third, "a complete run restarts from the first account")
-}
-
-func TestScheduledBeeperAttemptsStopBetweenAccounts(t *testing.T) {
-	assert := assert.New(t)
-	rotation := &scheduledAccountRotation{}
-	var attempted []string
-	stopped := false
-	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, []string{"a", "b", "c"}, rotation,
-		func() bool { return stopped },
-		func(id string) (bool, error) {
-			attempted = append(attempted, id)
-			stopped = true // budget spent by the first account
-			return false, nil
-		}, func() error { return nil }))
-	assert.Equal([]string{"a"}, attempted)
-	assert.Equal([]string{"b", "c", "a"}, rotation.order([]string{"a", "b", "c"}),
-		"the next run starts with the first account not reached")
-}
-
-func TestScheduledBeeperAttemptsResumeAtAccountInterruptedByYield(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	rotation := &scheduledAccountRotation{}
-	ctx, cancel := context.WithCancel(t.Context())
-	var attempted []string
-	err := runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, []string{"a", "b", "c"}, rotation, nil,
-		func(id string) (bool, error) {
-			attempted = append(attempted, id)
-			if id == "b" {
-				cancel() // an API request made the scheduled job yield mid-account
-				return false, context.Canceled
-			}
-			return false, nil
-		}, func() error { return nil })
-	require.ErrorIs(err, context.Canceled)
-	assert.Equal([]string{"a", "b"}, attempted)
-	assert.Equal([]string{"c", "a", "b"}, rotation.order([]string{"a", "b", "c"}),
-		"the next run reaches accounts after the interrupted account")
-}
-
 func TestPrintBeeperSummaryReportsIdentityReplayPending(t *testing.T) {
 	assert := assert.New(t)
-	cmd := newSyncBeeperCmd()
+	cmd := newSyncBeeperCmd(nil)
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
 
-	printBeeperSummary(cmd.OutOrStdout(), "telegram", &beeper.ImportSummary{
+	beepercmd.WriteSummary(cmd.OutOrStdout(), "telegram", &beeper.ImportSummary{
 		IdentityReplayErrors: 1,
 		Errors:               1,
 	})
@@ -295,25 +96,8 @@ func TestPrintBeeperSummaryReportsIdentityReplayPending(t *testing.T) {
 	assert.Contains(stdout.String(), "1 errors")
 }
 
-func resetSyncBeeperRoutingGlobals(t *testing.T) {
-	t.Helper()
-	oldLimit := syncBeeperLimit
-	oldFull := syncBeeperFull
-	oldAccounts := syncBeeperAccounts
-	t.Cleanup(func() {
-		syncBeeperLimit = oldLimit
-		syncBeeperFull = oldFull
-		syncBeeperAccounts = oldAccounts
-	})
-	syncBeeperLimit = 0
-	syncBeeperFull = false
-	syncBeeperAccounts = nil
-}
-
 func TestSyncBeeperCommandUsesDaemonRunner(t *testing.T) {
 	assert := assert.New(t)
-
-	resetSyncBeeperRoutingGlobals(t)
 
 	server, requests := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {
 		assert.Equal([]string{
@@ -328,7 +112,7 @@ func TestSyncBeeperCommandUsesDaemonRunner(t *testing.T) {
 	_ = testCtx
 
 	var stdout bytes.Buffer
-	cmd := newSyncBeeperCmd()
+	cmd := newSyncBeeperCmd(nil)
 	cmd.SetContext(testCtx)
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stdout)
@@ -367,60 +151,4 @@ func TestAddBeeperCommandForwardsTokenEnv(t *testing.T) {
 	require.NoError(t, cmd.Execute(), "add-beeper")
 	assert.Equal(1, int(requests.Load()), "runner endpoint calls")
 	assert.Contains(stdout.String(), "Added signal")
-}
-
-func TestScheduledBeeperAttemptsRotateWhenEveryAccountStops(t *testing.T) {
-	rotation := &scheduledAccountRotation{}
-	var attempted []string
-	for range 3 {
-		require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, []string{"a", "b", "c"}, rotation, nil,
-			func(id string) (bool, error) {
-				attempted = append(attempted, id)
-				return true, nil
-			}, func() error { return nil }))
-	}
-	assert.Equal(t, []string{"a", "b", "c"}, attempted, "each stopped account yields the next tick")
-}
-
-func TestScheduledBeeperHistoryOnlyDoesNotWarnOrClearMarker(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	history, err := st.GetOrCreateSource(sourceTypeBeeper, "historical-example")
-	require.NoError(err)
-	_, err = st.GetOrCreateSource(sourceTypeBeeper, "live-example")
-	require.NoError(err)
-	value := true
-	_, err = st.UpdateSourceSettingsContext(t.Context(), history.ID, store.SourceSettingsUpdate{HistoryOnly: &value})
-	require.NoError(err)
-	require.NoError(st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(history.ID), "synthetic verification required"))
-	previous := slog.Default()
-	var logs bytes.Buffer
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{history.Identifier, "live-example"})
-	require.NoError(err)
-	assert.Equal([]string{"live-example"}, eligible)
-	assert.NotContains(logs.String(), "skipping scheduled Beeper sync")
-	_, marked, err := st.GetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(history.ID))
-	require.NoError(err)
-	assert.True(marked)
-	_, err = resolveBeeperSyncAccounts(t.Context(), st, []string{history.Identifier}, testConfigValue())
-	require.Error(err, "manual sync requires clearing history-only first")
-}
-
-func TestBeeperBackfillIncludesHistoryOnlyAccounts(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("beeper", "signal-history")
-	require.NoError(err)
-	historyOnly := true
-	_, err = st.UpdateSourceSettingsContext(t.Context(), source.ID, store.SourceSettingsUpdate{HistoryOnly: &historyOnly})
-	require.NoError(err)
-	for _, selection := range [][]string{nil, {source.Identifier}} {
-		accounts, err := resolveBeeperAccounts(t.Context(), st, selection, testConfigValue(), true)
-		require.NoError(err)
-		assert.Equal([]string{source.Identifier}, accounts)
-	}
 }

@@ -8,11 +8,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 func TestMeetingRecordFractionalExceptionImportAndListing(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, uid, fraction string
 		nanoseconds         int
@@ -22,7 +25,7 @@ func TestMeetingRecordFractionalExceptionImportAndListing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			calendarFixture(t, st, "master", `{"id":"series","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "owner@example.com")
 			wire := fmt.Sprintf(`{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00.%sZ"},"start":{"dateTime":"2027-03-14T12:00:00Z"},"end":{"dateTime":"2027-03-14T13:00:00Z"}%s}`, tc.fraction, tc.uid)
 			imported, err := gcalmodel.DecodeEvent([]byte(wire))
@@ -35,7 +38,7 @@ func TestMeetingRecordFractionalExceptionImportAndListing(t *testing.T) {
 			_, wholeSecond := projectionFixture(t, st, "whole-second", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"series_20270314T100000Z"}}`)
 			t.Run("exact link", func(t *testing.T) {
 				require := require.New(t)
-				for _, seed := range []MeetingLinkRef{{Kind: "evt", MessageID: edit}, {Kind: "msg", MessageID: exactID}, {Kind: "msg", MessageID: exactTime}} {
+				for _, seed := range []meetinglink.Ref{{Kind: "evt", MessageID: edit}, {Kind: "msg", MessageID: exactID}, {Kind: "msg", MessageID: exactTime}} {
 					record, err := st.MeetingRecordContext(t.Context(), seed)
 					require.NoError(err)
 					require.Len(record.Links, 1)
@@ -43,11 +46,11 @@ func TestMeetingRecordFractionalExceptionImportAndListing(t *testing.T) {
 					require.Equal([]int64{exactID, exactTime}, record.MessageIDs)
 					require.NotContains(record.MessageIDs, wholeSecond)
 				}
-				record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: otherTime})
+				record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: otherTime})
 				require.NoError(err)
 				require.Empty(record.Links)
 				require.Equal([]int64{otherTime}, record.MessageIDs)
-				record, err = st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: wholeSecond})
+				record, err = st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: wholeSecond})
 				require.NoError(err)
 				for _, link := range record.Links {
 					require.NotEqual(edit, link.MessageID)
@@ -63,7 +66,7 @@ func TestMeetingRecordFractionalExceptionImportAndListing(t *testing.T) {
 					id    int64
 					nanos int
 				}{{edit, tc.nanoseconds}, {sibling, 0}} {
-					var listed CalendarOccurrence
+					var listed calendarwindow.CalendarOccurrence
 					for _, occurrence := range page.Occurrences {
 						if occurrence.MessageID == item.id {
 							listed = occurrence
@@ -71,11 +74,11 @@ func TestMeetingRecordFractionalExceptionImportAndListing(t *testing.T) {
 						}
 					}
 					require.NotEmpty(listed.Ref)
-					require.Equal(item.nanos, listed.original.Instant.Nanosecond())
+					require.Equal(item.nanos, listed.Original.Instant.Nanosecond())
 					id, key, hasKey := strings.Cut(strings.TrimPrefix(listed.Ref, "evt:"), "@")
 					messageID, err := strconv.ParseInt(id, 10, 64)
 					require.NoError(err)
-					ref := MeetingLinkRef{Kind: "evt", MessageID: messageID}
+					ref := meetinglink.Ref{Kind: "evt", MessageID: messageID}
 					if hasKey {
 						_, ref.Identity, hasKey = calrecur.ParseInstanceID("event_" + key)
 						require.True(hasKey)

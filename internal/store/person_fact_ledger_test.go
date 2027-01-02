@@ -3,7 +3,6 @@ package store
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -667,11 +666,7 @@ func newPersonFactLedgerStore(t *testing.T) (*Store, int64) {
 	if IsPostgresURL(testDB) {
 		st = newPGStoreInternal(t)
 	} else {
-		var err error
-		st, err = OpenForTest(t.Context(), filepath.Join(t.TempDir(), "fact-ledger.db"))
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = st.Close() })
-		require.NoError(t, st.InitSchema())
+		st = sqliteTestStore(t)
 	}
 	participantID, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
 	require.NoError(t, err)

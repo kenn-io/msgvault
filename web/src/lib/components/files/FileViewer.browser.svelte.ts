@@ -4,6 +4,7 @@ import './pdf-viewer.css';
 import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PreviewLoadError } from './preview-bytes';
 
+// renovate: datasource=npm depName=pdfjs-dist
 export const PDFJS_PINNED_VERSION = '5.4.296';
 export const MAX_PDF_BYTES = 25 * 1024 * 1024;
 export const MAX_PDF_PAGES = 40;
@@ -41,7 +42,14 @@ function startWorker(port: Worker, signal: AbortSignal): Promise<Worker> {
 async function openDocument(bytes: Uint8Array, signal: AbortSignal) {
   const port = createWorker();
   const worker = port && PDFWorker.create({ port: await startWorker(port, signal) });
-  const task = getDocument({ data: bytes, worker });
+  const resources = import.meta.env.DEV ? '/node_modules/pdfjs-dist/' : `/pdfjs/${version}/`;
+  const task = getDocument({
+    data: bytes,
+    worker,
+    cMapUrl: resources + 'cmaps/',
+    standardFontDataUrl: resources + 'standard_fonts/',
+    wasmUrl: resources + 'wasm/'
+  });
   return {
     promise: task.promise,
     async destroy(): Promise<void> {

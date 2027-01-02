@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.uber.org/fx"
 )
 
 // acquireDirectSQLiteWriteLock claims the cross-process write-owner lock on
@@ -24,15 +26,12 @@ func acquireDirectSQLiteWriteLock(ctx context.Context, cfg *config.Config, state
 	if cfg == nil {
 		return nil, errors.New("nil config")
 	}
-	if isDaemonCLISubprocess() {
-		return func() {}, nil
-	}
 	if store.IsPostgresURL(cfg.DatabaseDSN()) {
 		return func() {}, nil
 	}
-	lock, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	lock, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	if err != nil {
-		if errors.As(err, &writeOwnerLockHeldError{}) {
+		if errors.As(err, &cliarchive.WriteOwnerLockHeldError{}) {
 			return nil, archiveOwnedError(ctx, cfg.Data.DataDir)
 		}
 		return nil, err
@@ -80,9 +79,9 @@ func directSQLiteWriterOwnsArchive(ctx context.Context, cfg *config.Config) (boo
 	if len(records) > 0 {
 		return false, nil
 	}
-	lock, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	lock, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	if err != nil {
-		return errors.As(err, &writeOwnerLockHeldError{}), nil
+		return errors.As(err, &cliarchive.WriteOwnerLockHeldError{}), nil
 	}
 	_ = lock.Close()
 	return false, nil
@@ -106,70 +105,60 @@ func daemonAutostartPreflight(ctx context.Context, cfg *config.Config) error {
 	return nil
 }
 
-func openStoreAndInitWithInvocation(ctx context.Context, state *invocation, migrate func(*store.Store) error) (*store.Store, error) {
-	currentCfg, _ := invocationConfigLogger(state)
-	if currentCfg == nil {
-		return nil, errors.New("configuration is unavailable")
+// Each direct command selects its access before opening the archive. Register
+// the lock, pool and optional policy cleanup in acquisition order. A failed
+// migration releases the pool before another writer can acquire the lock.
+func openCommandArchive(ctx context.Context, state *invocation, opts ...fx.Option) (*store.Store, func(), error) {
+	if state == nil || state.cfg == nil {
+		return nil, nil, errors.New("configuration is unavailable")
 	}
-	dbPath := currentCfg.DatabaseDSN()
-	st, err := store.OpenContext(ctx, dbPath)
+	var st *store.Store
+	app, err := startCommandGraph(ctx, fx.Supply(state, state.cfg), fx.Options(opts...), fx.Populate(&st))
+	if err != nil {
+		return nil, nil, err
+	}
+	return st, func() {
+		// Imports can be interrupted. Complete policy cleanup before releasing ownership.
+		_ = app.Stop(context.WithoutCancel(ctx))
+	}, nil
+}
+
+func openCommandStore(ctx context.Context, lc fx.Lifecycle, cfg *config.Config, open func(context.Context, string) (*store.Store, error)) (*store.Store, error) {
+	st, err := open(ctx, cfg.DatabaseDSN())
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	if err := st.InitSchemaUnlessCurrentContext(ctx); err != nil {
-		_ = st.Close()
-		return nil, fmt.Errorf("init schema: %w", err)
-	}
-	if err := migrate(st); err != nil {
-		_ = st.Close()
-		return nil, fmt.Errorf("startup migrations: %w", err)
-	}
+	lc.Append(fx.StopHook(st.Close))
 	return st, nil
 }
 
-// openInitializedStoreForInvocation opens an archive that setup already
-// initialized. It never creates the SQLite file and runs no schema DDL or
-// startup migrations; an archive at another schema version is refused.
-func openInitializedStoreForInvocation(ctx context.Context, state *invocation) (*store.Store, func(), error) {
-	currentCfg, _ := invocationConfigLogger(state)
-	if currentCfg == nil {
-		return nil, nil, errors.New("configuration is unavailable")
-	}
-	dsn := currentCfg.DatabaseDSN()
-	if !store.IsPostgresURL(dsn) {
-		path, err := currentCfg.DatabasePath()
-		if err != nil {
-			return nil, nil, err
-		}
-		if _, err := os.Stat(path); err != nil {
-			return nil, nil, fmt.Errorf("open initialized archive: %w", err)
-		}
-	}
-	st, err := store.OpenContext(ctx, dsn)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open database: %w", err)
-	}
+func validateCommandStore(ctx context.Context, st *store.Store) error {
 	if err := st.ValidateSchemaContext(ctx); err != nil {
-		_ = st.Close()
-		return nil, nil, fmt.Errorf("validate archive schema: %w", err)
+		return fmt.Errorf("validate archive schema: %w", err)
 	}
-	return st, func() { _ = st.Close() }, nil
+	return nil
+}
+
+// openInitializedStoreForInvocation never creates the SQLite file or runs DDL.
+func openInitializedStoreForInvocation(ctx context.Context, state *invocation) (*store.Store, func(), error) {
+	return openCommandArchive(ctx, state, fx.Provide(func(ctx context.Context, lc fx.Lifecycle, cfg *config.Config) (*store.Store, error) {
+		if !store.IsPostgresURL(cfg.DatabaseDSN()) {
+			path, err := cfg.DatabasePath()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := os.Stat(path); err != nil {
+				return nil, fmt.Errorf("open initialized archive: %w", err)
+			}
+		}
+		return openCommandStore(ctx, lc, cfg, store.OpenContext)
+	}), fx.Invoke(validateCommandStore))
 }
 
 func openReadOnlyStoreForInvocation(ctx context.Context, state *invocation) (*store.Store, func(), error) {
-	currentCfg, _ := invocationConfigLogger(state)
-	if currentCfg == nil {
-		return nil, nil, errors.New("configuration is unavailable")
-	}
-	st, err := store.OpenReadOnlyContext(ctx, currentCfg.DatabaseDSN())
-	if err != nil {
-		return nil, nil, fmt.Errorf("open database: %w", err)
-	}
-	if err := st.ValidateSchemaContext(ctx); err != nil {
-		_ = st.Close()
-		return nil, nil, fmt.Errorf("validate archive schema: %w", err)
-	}
-	return st, func() { _ = st.Close() }, nil
+	return openCommandArchive(ctx, state, fx.Provide(func(ctx context.Context, lc fx.Lifecycle, cfg *config.Config) (*store.Store, error) {
+		return openCommandStore(ctx, lc, cfg, store.OpenReadOnlyContext)
+	}), fx.Invoke(validateCommandStore))
 }
 
 func openWritableStoreAndInitForInvocation(ctx context.Context, state *invocation) (*store.Store, func(), error) {
@@ -179,32 +168,43 @@ func openWritableStoreAndInitForInvocation(ctx context.Context, state *invocatio
 }
 
 func openWritableStoreAndInitForIngestInvocation(ctx context.Context, state *invocation) (*store.Store, func(), error) {
-	st, closeStore, err := openWritableStoreAndInitWithInvocation(ctx, state, runStartupMigrationsForIngest)
-	if err != nil {
-		return nil, nil, err
-	}
-	return activateConversationPolicyWriter(ctx, state, st, closeStore)
+	return openWritableStoreAndInitWithInvocation(ctx, state, runStartupMigrationsForIngest, fx.Invoke(activateConversationPolicyWriter))
 }
 
-func openWritableStoreAndInitWithInvocation(ctx context.Context, state *invocation, migrate func(*store.Store) error) (*store.Store, func(), error) {
-	currentCfg, _ := invocationConfigLogger(state)
-	if currentCfg == nil {
-		return nil, nil, errors.New("configuration is unavailable")
-	}
-	release, err := acquireDirectSQLiteWriteLock(ctx, currentCfg, state)
-	if err != nil {
-		return nil, nil, err
-	}
+func openConversationPolicyWriterForInvocation(ctx context.Context, state *invocation) (*store.Store, func(), error) {
+	return openWritableStoreAndInitWithInvocation(ctx, state, func(s *store.Store) error {
+		return runStartupMigrationsContext(ctx, s, state)
+	}, fx.Invoke(activateConversationPolicyWriter))
+}
 
-	st, err := openStoreAndInitWithInvocation(ctx, state, migrate)
-	if err != nil {
-		release()
-		return nil, nil, err
-	}
+func openWritableStoreAndInitWithInvocation(ctx context.Context, state *invocation, migrate func(*store.Store) error, opts ...fx.Option) (*store.Store, func(), error) {
+	return openCommandArchive(ctx, state, fx.Provide(newWritableStore), fx.Invoke(func(st *store.Store) error {
+		if err := st.InitSchemaUnlessCurrentContext(ctx); err != nil {
+			return fmt.Errorf("init schema: %w", err)
+		}
+		if err := migrate(st); err != nil {
+			return fmt.Errorf("startup migrations: %w", err)
+		}
+		return nil
+	}), fx.Options(opts...))
+}
 
-	cleanup := func() {
-		_ = st.Close()
-		release()
+func newWritableStore(ctx context.Context, lc fx.Lifecycle, state *invocation, cfg *config.Config) (*store.Store, error) {
+	release, err := acquireDirectSQLiteWriteLock(ctx, cfg, state)
+	if err != nil {
+		return nil, err
 	}
-	return st, cleanup, nil
+	lc.Append(fx.StopHook(release))
+	return openCommandStore(ctx, lc, cfg, store.OpenContext)
+}
+
+// Only authorized mutations activate the policy writer. Standalone imports
+// finish their derived cleanup while the archive is still open.
+func activateConversationPolicyWriter(ctx context.Context, lc fx.Lifecycle, state *invocation, st *store.Store) error {
+	finish, err := preparePolicyWrite(withInvocation(ctx, state), st)
+	if err != nil {
+		return err
+	}
+	lc.Append(fx.StopHook(finish))
+	return nil
 }

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // fetchRecipients loads every recipient keyed by its local row ID.
@@ -132,7 +134,7 @@ func fetchMessages(ctx context.Context, db *sql.DB, s *schema, threadID, afterRo
 		       m.thread_id, m.type, m.body,
 		       COALESCE(m.quote_id, 0), COALESCE(m.quote_author, 0),
 		       COALESCE(%s, 0), COALESCE(%s, 0), COALESCE(%s, 0),
-		       COALESCE(%s, -1)
+		       COALESCE(%s, -1), COALESCE(%s, '')
 		FROM message m
 		LEFT JOIN message o ON o._id = m.original_message_id
 		WHERE m.thread_id = ? AND m.latest_revision_id IS NULL AND m._id > ?
@@ -142,6 +144,7 @@ func fetchMessages(ctx context.Context, db *sql.DB, s *schema, threadID, afterRo
 		s.messageColumn("parent_story_id", "0"),
 		s.deletedMessageExpr(),
 		s.messageColumn("scheduled_date", "-1"),
+		s.messageColumn("shared_contacts", "''"),
 	)
 	rows, err := db.QueryContext(ctx, query, threadID, afterRowID, limit)
 	if err != nil {
@@ -154,7 +157,7 @@ func fetchMessages(ctx context.Context, db *sql.DB, s *schema, threadID, afterRo
 		if err := rows.Scan(&m.RowID, &m.OriginalRowID, &m.AuthorID, &m.DateSent, &m.RevisionDateSent, &m.DateReceived,
 			&m.ThreadID, &m.Type, &m.Body, &m.QuoteID, &m.QuoteAuthor,
 			&m.StoryType, &m.ParentStoryID, &m.RemoteDeleted,
-			&m.ScheduledDate); err != nil {
+			&m.ScheduledDate, &m.SharedContacts); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 		messages = append(messages, m)
@@ -278,6 +281,54 @@ func fetchMentions(ctx context.Context, db *sql.DB, messageIDs []int64) (map[int
 	return out, nil
 }
 
+// fetchPolls returns poll questions and ordered options keyed by message row.
+func fetchPolls(ctx context.Context, db *sql.DB, s *schema, messageIDs []int64) (map[int64]*sigPoll, error) {
+	out := make(map[int64]*sigPoll)
+	if !s.hasPolls || len(messageIDs) == 0 {
+		return out, nil
+	}
+	questionExpr := "''"
+	if s.pollColumns["question"] {
+		questionExpr = "COALESCE(p.question, '')"
+	}
+	orderExpr := "po._id"
+	if s.pollOptionColumns["option_order"] {
+		orderExpr = "COALESCE(po.option_order, 0), po._id"
+	}
+	query := fmt.Sprintf(`
+		SELECT p.message_id, %s, COALESCE(po.option_text, '')
+		FROM poll p
+		JOIN poll_option po ON po.poll_id = p._id
+		WHERE p.message_id IN (%s)
+		ORDER BY p.message_id, %s`,
+		questionExpr, placeholders(len(messageIDs)), orderExpr,
+	)
+	rows, err := db.QueryContext(ctx, query, int64Args(messageIDs)...)
+	if err != nil {
+		return nil, fmt.Errorf("query polls: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var messageID int64
+		var question, option string
+		if err := rows.Scan(&messageID, &question, &option); err != nil {
+			return nil, fmt.Errorf("scan poll option: %w", err)
+		}
+		poll := out[messageID]
+		if poll == nil {
+			poll = &sigPoll{Question: strings.TrimSpace(question)}
+			out[messageID] = poll
+		}
+		if option = strings.TrimSpace(option); option != "" {
+			poll.Options = append(poll.Options, option)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate polls: %w", err)
+	}
+	return out, nil
+}
+
 // ownerEvidence counts, per recipient, the messages that name it as the
 // account owner: the author of outgoing messages and the recipient of
 // incoming messages outside groups. V185 copied the author into both
@@ -349,7 +400,9 @@ func (r *run) scanAttachmentFiles(dir string) (map[int64]string, error) {
 			delete(files, id)
 			ambiguous[id] = true
 			r.summary.Errors++
-			r.imp.progress.OnError(fmt.Errorf("multiple attachment files match %s and %s; export the backup into an empty directory", previous, entry.Name()))
+			err := fmt.Errorf("multiple attachment files match %s and %s; export the backup into an empty directory", previous, entry.Name())
+			r.summary.failures = append(r.summary.failures, store.ImportError{Err: err})
+			r.imp.progress.OnError(err)
 			continue
 		}
 		files[id] = entry.Name()

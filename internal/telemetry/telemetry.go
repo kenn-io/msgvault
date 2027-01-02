@@ -14,7 +14,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"go.kenn.io/kit/telemetry/posthog"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/calcontrol"
 	"go.kenn.io/msgvault/internal/carddav"
@@ -51,6 +51,9 @@ const (
 	EventSearchEmpty  = "search_empty"
 	EventErrorShown   = "error_shown"
 	EventSyncFailed   = "sync_failed"
+	// EventBetaNoticeShown and EventBetaNoticeClicked count the Kenn app notice.
+	EventBetaNoticeShown   = "beta_notice_shown"
+	EventBetaNoticeClicked = "beta_notice_clicked"
 	// propertySurface names the interface that reported an event.
 	propertySurface = "surface"
 	application     = "msgvault"
@@ -104,6 +107,8 @@ func buildReporter(opts Options, apiKey, endpoint string) (*posthog.Reporter, er
 	claims := posthog.NewDailyClaims(filepath.Join(opts.DataDir, "telemetry-screen-claims.json"))
 	allowed := []posthog.Option{
 		posthog.WithAllowedEvent(posthog.EventDaemonActive),
+		posthog.WithAllowedEvent(EventBetaNoticeShown),
+		posthog.WithAllowedEvent(EventBetaNoticeClicked),
 		posthog.WithAllowedEvent(EventAppOpened, posthog.AllowProperty(propertySurface, posthog.AllowStringValues("web"))),
 		posthog.WithAllowedEvent(EventScreenViewed,
 			posthog.AllowProperty("screen", posthog.AllowStringValues(screenNames...)),
@@ -204,7 +209,7 @@ func reason(err error) string {
 	_, graphThrottled := errors.AsType[*msgraph.ThrottledError](err)
 	retrieveError, _ := errors.AsType[*oauth2.RetrieveError](err)
 	switch {
-	case errors.Is(err, calcontrol.ErrDenied) || errors.Is(err, granola.ErrUnauthorized) || errors.Is(err, omi.ErrUnauthorized) || (retrieveError != nil && retrieveError.ErrorCode == "invalid_grant") || errors.Is(err, msgraph.ErrUnauthorized) || errors.Is(err, gcal.ErrUnauthorized) || errors.Is(err, slack.ErrAuth) || errors.Is(err, notionmeetings.ErrUnauthorized) || errors.Is(err, oauth.ErrTokenUnrefreshable) || errors.Is(err, oauth.ErrInvalidTokenJSON) || errors.Is(err, beeper.ErrUnauthorized) || errors.Is(err, chatwoot.ErrUnauthorized) || imapErr != nil && imapErr.Code == imap.ResponseCodeAuthenticationFailed || status == 401:
+	case errors.Is(err, calcontrol.ErrDenied) || errors.Is(err, granola.ErrUnauthorized) || errors.Is(err, omi.ErrUnauthorized) || (retrieveError != nil && retrieveError.ErrorCode == "invalid_grant") || errors.Is(err, msgraph.ErrUnauthorized) || errors.Is(err, gcal.ErrUnauthorized) || errors.Is(err, slack.ErrAuth) || errors.Is(err, notionmeetings.ErrUnauthorized) || errors.Is(err, oauth.ErrTokenUnrefreshable) || errors.Is(err, oauth.ErrInvalidTokenJSON) || errors.Is(err, desktop.ErrUnauthorized) || errors.Is(err, chatwoot.ErrUnauthorized) || imapErr != nil && imapErr.Code == imap.ResponseCodeAuthenticationFailed || status == 401:
 		return "auth"
 	case gmailThrottled || graphThrottled || errors.Is(err, gcal.ErrRateLimited) || notionErr != nil && notionErr.Status == 429 || status == 429:
 		return "rate_limited"

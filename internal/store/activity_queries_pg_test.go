@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -51,7 +52,7 @@ func TestDayContextUsesOnePostgresSnapshotAcrossIndependentSubpages(t *testing.T
 		messageID, "from", []int64{counterpart}, []string{"Counterpart"}))
 	require.NoError(first.ReplaceMessageRecipients(
 		messageID, "to", []int64{owner}, []string{"Owner"}))
-	projector, err := activity.NewProjector(first, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(first), activity.Options{
 		Timezone: "UTC", BatchSize: 1, MaxDirectCounterparts: 25,
 	})
 	require.NoError(err)

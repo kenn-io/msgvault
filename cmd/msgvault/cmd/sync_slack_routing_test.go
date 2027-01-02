@@ -2,105 +2,27 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path"
-	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
-	"go.kenn.io/msgvault/internal/testutil"
 )
-
-func TestSplitSlackIdentifier(t *testing.T) {
-	tests := []struct {
-		in         string
-		team, user string
-		ok         bool
-	}{
-		{"T01:UME", "T01", "UME", true},
-		{"T01:", "T01", "", false},
-		{":UME", "", "UME", false},
-		{"T01", "T01", "", false},
-		{"", "", "", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.in, func(t *testing.T) {
-			team, user, ok := splitSlackIdentifier(tt.in)
-			assert.Equal(t, tt.ok, ok)
-			if tt.ok {
-				assert.Equal(t, tt.team, team)
-				assert.Equal(t, tt.user, user)
-			}
-		})
-	}
-}
-
-func TestResolveSlackSyncSourcesFiltersByTeam(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-
-	_, err := resolveSlackSyncSources(t.Context(), st, "")
-	require.ErrorContains(err, "no Slack workspaces registered")
-
-	_, err = st.GetOrCreateSource(sourceTypeSlack, "T01:UME")
-	require.NoError(err)
-	_, err = st.GetOrCreateSource(sourceTypeSlack, "T02:UOTHER")
-	require.NoError(err)
-
-	all, err := resolveSlackSyncSources(t.Context(), st, "")
-	require.NoError(err)
-	assert.Len(all, 2)
-
-	one, err := resolveSlackSyncSources(t.Context(), st, "T02")
-	require.NoError(err)
-	require.Len(one, 1)
-	assert.Equal("T02:UOTHER", one[0].Identifier)
-
-	_, err = resolveSlackSyncSources(t.Context(), st, "TYPO")
-	require.ErrorContains(err, `slack workspace "TYPO" is not registered`)
-}
-
-func TestResolveSlackSyncSourcesSkipsRetiredWorkspaces(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	retired, err := st.GetOrCreateSource(sourceTypeSlack, "T01:UOLD")
-	require.NoError(err)
-	active, err := st.GetOrCreateSource(sourceTypeSlack, "T02:UNEW")
-	require.NoError(err)
-	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
-		FromSourceID: retired.ID,
-		IntoSourceID: active.ID,
-	})
-	require.NoError(err)
-
-	all, err := resolveSlackSyncSources(t.Context(), st, "")
-	require.NoError(err)
-	require.Len(all, 1)
-	assert.Equal(active.ID, all[0].ID)
-
-	_, err = resolveSlackSyncSources(t.Context(), st, "T01")
-	require.ErrorIs(err, store.ErrSourceRetired)
-}
 
 func TestScheduledSlackSyncSkipsRetiredMalformedWorkspace(t *testing.T) {
 	cfg := testConfigValue()
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	retired, err := st.GetOrCreateSource(sourceTypeSlack, "malformed-no-colon")
 	require.NoError(err)
 	active, err := st.GetOrCreateSource(sourceTypeSlack, "T09:UME")
@@ -129,7 +51,7 @@ func TestRunConfiguredSlackSyncIsolatesBrokenWorkspaces(t *testing.T) {
 	cfg := testConfigValue()
 
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 
 	// One malformed identifier and one workspace whose token file is
 	// missing: the scheduler entrypoint must report both without panicking
@@ -161,115 +83,6 @@ func TestRunConfiguredSlackSyncIsolatesBrokenWorkspaces(t *testing.T) {
 	assert.Equal(t, 2, events)
 }
 
-func TestScheduledSlackAttemptsResumeAfterInterruptedWorkspace(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	for _, identifier := range []string{"T01:U01", "T02:U02", "T03:U03"} {
-		_, err := st.GetOrCreateSource(sourceTypeSlack, identifier)
-		require.NoError(err)
-	}
-	sources, err := resolveSlackSyncSources(t.Context(), st, "")
-	require.NoError(err)
-	rotation := &slackWorkspaceRotation{}
-	ctx, cancel := context.WithCancel(t.Context())
-	var first []string
-	err = runScheduledSlackAttempts(ctx, sources, rotation, func(src *store.Source) (bool, error) {
-		first = append(first, src.Identifier)
-		cancel() // the scheduler's hard yield interrupted this workspace
-		return true, context.Canceled
-	}, func() error { return nil })
-	require.ErrorIs(err, context.Canceled)
-	assert.Equal([]string{sources[0].Identifier}, first)
-
-	var resumed []string
-	err = runScheduledSlackAttempts(t.Context(), sources, rotation,
-		func(src *store.Source) (bool, error) {
-			resumed = append(resumed, src.Identifier)
-			return true, nil
-		}, func() error { return nil })
-	require.NoError(err)
-	assert.Equal(append(append([]string{}, sources[1].Identifier, sources[2].Identifier), sources[0].Identifier), resumed,
-		"the next scheduler run resumes after the interrupted workspace")
-}
-
-func TestSlackImportOptionsDeriveFromConfig(t *testing.T) {
-	cfg := testConfigValue()
-
-	assert := assert.New(t)
-	savedCfg := cfg
-	t.Cleanup(func() { cfg = savedCfg })
-	media := false
-	dms := false
-	groupDMs := true
-	cfg = &config.Config{
-		HomeDir: t.TempDir(),
-		Slack: config.SlackConfig{
-			PrivateChannels: new(false),
-			Channels:        []string{"eng"},
-			ExcludeChannels: []string{"noise"},
-			DMs:             &dms,
-			GroupDMs:        &groupDMs,
-			Media:           &media,
-			MaxMediaMB:      7,
-		},
-	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-
-	opts := slackImportOptions("T01", "UME", cfg)
-	assert.Equal("T01", opts.TeamID)
-	assert.Equal("UME", opts.UserID)
-	assert.False(opts.NoMedia, "persistent config is represented by typed policy, not the one-run flag")
-	assert.Equal(attachmentpolicy.SkipPolicyScope, opts.MediaPolicy.DisabledReason)
-	assert.Equal(int64(7)<<20, opts.MaxMediaBytes)
-	assert.Equal([]string{"eng"}, opts.IncludeChannels)
-	assert.Equal([]string{"noise"}, opts.ExcludeChannels)
-	assert.True(opts.ExcludeDMs)
-	assert.True(opts.ExcludePrivateChannels)
-	assert.False(opts.ExcludeGroupDMs)
-}
-
-func TestApplySlackConversationOverrides(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	configured := &cobra.Command{}
-	configured.Flags().Bool("dms", true, "")
-	configured.Flags().Bool("group-dms", true, "")
-	configured.Flags().Bool("private-channels", true, "")
-	configuredOpts := slack.ImportOptions{ExcludeDMs: true, ExcludePrivateChannels: true}
-	applySlackConversationOverrides(configured, &configuredOpts, false, false, false)
-	assert.True(configuredOpts.ExcludePrivateChannels)
-	assert.True(configuredOpts.ExcludeDMs)
-	assert.False(configuredOpts.ExcludeGroupDMs)
-
-	cmd := &cobra.Command{}
-	dms := true
-	groupDMs := false
-	cmd.Flags().Bool("dms", true, "")
-	cmd.Flags().Bool("group-dms", true, "")
-	cmd.Flags().Bool("private-channels", true, "")
-	require.NoError(cmd.Flags().Set("dms", "true"))
-	require.NoError(cmd.Flags().Set("group-dms", "false"))
-	require.NoError(cmd.Flags().Set("private-channels", "true"))
-
-	opts := slack.ImportOptions{ExcludeDMs: true, ExcludePrivateChannels: true}
-	applySlackConversationOverrides(cmd, &opts, true, dms, groupDMs)
-	assert.False(opts.ExcludePrivateChannels)
-
-	assert.False(opts.ExcludeDMs)
-	assert.True(opts.ExcludeGroupDMs)
-}
-
-func TestWriteSlackProgressSanitizesProviderNames(t *testing.T) {
-	var out bytes.Buffer
-	writeSlackProgress(&out,
-		"conversation 1/1 (Testers\x1b]52;c;Y2xpcA==\x07\x1b[31mRed\x1b[0m\nNext): 3 messages")
-
-	assert.Equal(t, "  conversation 1/1 (TestersRed Next): 3 messages\n", out.String())
-	assert.NotContains(t, out.String(), "\x1b")
-}
-
 func TestWriteAddedSlackWorkspaceSanitizesTeamName(t *testing.T) {
 	var out bytes.Buffer
 	writeAddedSlackWorkspace(&out,
@@ -279,28 +92,8 @@ func TestWriteAddedSlackWorkspaceSanitizesTeamName(t *testing.T) {
 	assert.NotContains(t, out.String(), "\x1b")
 }
 
-func resetSyncSlackRoutingGlobals(t *testing.T) {
-	t.Helper()
-	oldLimit := syncSlackLimit
-	oldFull := syncSlackFull
-	oldNoThreads := syncSlackNoThreads
-	oldNoMedia := syncSlackNoMedia
-	t.Cleanup(func() {
-		syncSlackLimit = oldLimit
-		syncSlackFull = oldFull
-		syncSlackNoThreads = oldNoThreads
-		syncSlackNoMedia = oldNoMedia
-	})
-	syncSlackLimit = 0
-	syncSlackFull = false
-	syncSlackNoThreads = false
-	syncSlackNoMedia = false
-}
-
 func TestSyncSlackCommandUsesDaemonRunner(t *testing.T) {
 	assert := assert.New(t)
-
-	resetSyncSlackRoutingGlobals(t)
 
 	server, requests := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {
 		assert.Equal([]string{
@@ -318,7 +111,7 @@ func TestSyncSlackCommandUsesDaemonRunner(t *testing.T) {
 	_ = testCtx
 
 	var stdout bytes.Buffer
-	cmd := newSyncSlackCmd()
+	cmd := newSyncSlackCmd(nil)
 	cmd.SetContext(testCtx)
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stdout)
@@ -339,8 +132,6 @@ func TestSyncSlackCommandUsesDaemonRunner(t *testing.T) {
 
 func TestSyncSlackListsRefusedChannelsOnce(t *testing.T) {
 	require := require.New(t)
-	resetSyncSlackRoutingGlobals(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	// Only Slack's responses are simulated. The command has no base URL option,
 	// so keep this test nonparallel and restore the transport after it runs.
 	savedTransport := http.DefaultTransport
@@ -383,16 +174,22 @@ func TestSyncSlackListsRefusedChannelsOnce(t *testing.T) {
 	}
 	require.NoError(st.Close())
 
-	var stdout bytes.Buffer
-	cmd := newSyncSlackCmd()
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	cmd.SetOut(&stdout)
-	cmd.SetErr(io.Discard)
-	cmd.SilenceUsage = true // as the root command does
-	cmd.SetArgs([]string{"--no-threads", "--no-media"})
-	err = cmd.Execute()
-
-	require.EqualError(err, "2 workspace(s) failed to sync: T01: partial Slack sync: 2 fetch error(s); T02: partial Slack sync: 2 fetch error(s)")
+	st, err = store.Open(cfg.DatabaseDSN())
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(st.Close()) })
+	adapter := &storeAPIAdapter{store: st, config: cfg, logger: testDiscardLogger()}
+	var stdout, stderr bytes.Buffer
+	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-slack", "--no-threads", "--no-media"}},
+		func(event api.CLIRunEvent) error {
+			if event.Type == cliStreamStderr {
+				stderr.WriteString(event.Data)
+			} else {
+				stdout.WriteString(event.Data)
+			}
+			return nil
+		})
+	require.ErrorContains(err, cliSubprocessExitSentinel)
+	require.Equal("Error: 2 workspace(s) failed to sync: T01: partial Slack sync: 2 fetch error(s); T02: partial Slack sync: 2 fetch error(s)\n", stderr.String())
 	_, errorsText, found := strings.Cut(stdout.String(), "\nErrors:\n")
 	require.True(found, stdout.String())
 	assert.True(t, strings.HasPrefix(errorsText, "  T01: partial Slack sync: 2 fetch error(s)\n"))
@@ -427,20 +224,4 @@ func TestAddSlackCommandForwardsTokenEnv(t *testing.T) {
 	require.NoError(t, cmd.Execute(), "add-slack")
 	assert.Equal(1, int(requests.Load()), "runner endpoint calls")
 	assert.Contains(stdout.String(), "Added Slack workspace Testers")
-}
-
-func TestSlackSyncExitInterruptedNeverClean(t *testing.T) {
-	require := require.New(t)
-	// Ctrl-C with a clean cache rebuild previously returned nil — exit 0 —
-	// so schedulers and scripts read an incomplete sync as complete.
-	err := slackSyncExit(context.Canceled, nil, nil)
-	require.Error(err, "an interrupted sync must not exit clean")
-	require.ErrorIs(err, context.Canceled)
-
-	err = slackSyncExit(context.Canceled, []string{"T01: boom"}, nil)
-	require.ErrorIs(err, context.Canceled)
-
-	require.NoError(slackSyncExit(nil, nil, nil))
-	require.Error(slackSyncExit(nil, []string{"T01: boom"}, nil))
-	require.Error(slackSyncExit(nil, nil, context.DeadlineExceeded))
 }

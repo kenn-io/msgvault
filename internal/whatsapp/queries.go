@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"iter"
 	"strings"
 	"sync"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // hasColumn checks whether a table has a given column using PRAGMA table_info.
@@ -110,6 +113,69 @@ func fetchChats(ctx context.Context, db *sql.DB) ([]waChat, error) {
 		chats = append(chats, c)
 	}
 	return chats, rows.Err()
+}
+
+// fetchSharedMessages returns the messages that the import can archive from more
+// than one chat.
+func fetchSharedMessages(ctx context.Context, db *sql.DB) (map[messageKey]struct{}, error) {
+	skipped := strings.Trim(fmt.Sprint(skippedTypes), "[]")
+	rows, err := db.QueryContext(ctx, `
+		SELECT key_id, COALESCE(from_me, 0) = 1, timestamp / 1000 FROM message
+		WHERE COALESCE(key_id, '') <> '' AND timestamp > 0
+		  AND COALESCE(message_type, 0) NOT IN (`+strings.ReplaceAll(skipped, " ", ", ")+`)
+		GROUP BY 1, 2, 3
+		HAVING MIN(chat_row_id) <> MAX(chat_row_id)`)
+	if err != nil {
+		return nil, fmt.Errorf("find shared messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	shared := make(map[messageKey]struct{})
+	for rows.Next() {
+		var key messageKey
+		if err := rows.Scan(&key.id, &key.fromMe, &key.second); err != nil {
+			return nil, fmt.Errorf("scan shared message: %w", err)
+		}
+		shared[key] = struct{}{}
+	}
+	return shared, rows.Err()
+}
+
+// chatMessagesNewestFirst lists the messages of an Android chat that the import
+// can archive and that are in no other chat, without the import's limit.
+func chatMessagesNewestFirst(
+	ctx context.Context, db *sql.DB, chatRowID, conversationID int64, shared map[messageKey]struct{},
+) iter.Seq2[*store.Message, error] {
+	return func(yield func(*store.Message, error) bool) {
+		rows, err := db.QueryContext(ctx, `
+			SELECT key_id, COALESCE(from_me, 0), COALESCE(timestamp, 0), COALESCE(message_type, 0) FROM message
+			WHERE chat_row_id = ? AND COALESCE(key_id, '') <> ''
+			ORDER BY _id DESC`, chatRowID)
+		if err != nil {
+			yield(nil, fmt.Errorf("find messages of chat: %w", err))
+			return
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var row waMessage
+			if err := rows.Scan(&row.KeyID, &row.FromMe, &row.Timestamp, &row.MessageType); err != nil {
+				yield(nil, fmt.Errorf("scan message of chat: %w", err))
+				return
+			}
+			if isSkippedType(row.MessageType) {
+				continue
+			}
+			message := mapMessage(row, sql.NullString{}, conversationID, 0, sql.NullInt64{})
+			if _, ok := shared[keyOf(&message)]; ok {
+				continue
+			}
+			if !yieldArchiveIDs(message, yield) {
+				return
+			}
+		}
+		if err := rows.Err(); err != nil {
+			yield(nil, fmt.Errorf("read messages of chat: %w", err))
+		}
+	}
 }
 
 // fetchMessages returns messages for a chat, batched after a given _id.
@@ -265,6 +331,7 @@ func fetchReactions(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map
 		query := fmt.Sprintf(`
 			SELECT
 				ao.parent_message_row_id,
+				COALESCE(ao.from_me, -1),
 				ao.sender_jid_row_id,
 				sj.raw_string,
 				sj.user,
@@ -305,7 +372,7 @@ func scanReactionChunk(rows *sql.Rows, result map[int64][]waReaction) error {
 	for rows.Next() {
 		var r waReaction
 		if err := rows.Scan(
-			&r.MessageRowID, &r.SenderJIDRowID,
+			&r.MessageRowID, &r.FromMe, &r.SenderJIDRowID,
 			&r.SenderRawString, &r.SenderUser, &r.SenderServer,
 			&r.ReactionValue, &r.Timestamp,
 		); err != nil {
@@ -327,6 +394,7 @@ func fetchGroupParticipants(ctx context.Context, db *sql.DB, groupJIDRawString s
 		SELECT
 			gp.gjid,
 			gp.jid,
+			j._id,
 			COALESCE(j.user, ''),
 			COALESCE(j.server, ''),
 			COALESCE(gp.admin, 0)
@@ -346,7 +414,7 @@ func fetchGroupParticipants(ctx context.Context, db *sql.DB, groupJIDRawString s
 	for rows.Next() {
 		var m waGroupMember
 		if err := rows.Scan(
-			&m.GroupJID, &m.MemberJID,
+			&m.GroupJID, &m.MemberJID, &m.MemberJIDRowID,
 			&m.MemberUser, &m.MemberServer, &m.Admin,
 		); err != nil {
 			return nil, fmt.Errorf("scan group participant: %w", err)
@@ -430,10 +498,13 @@ func fetchLidMap(ctx context.Context, db *sql.DB) (map[int64]waLidMapping, error
 	rows, err := db.QueryContext(ctx, `
 		SELECT
 			jm.lid_row_id,
+			COALESCE(lid_jid.raw_string, ''),
 			COALESCE(phone_jid.user, ''),
-			COALESCE(phone_jid.server, '')
+			COALESCE(phone_jid.server, ''),
+			COALESCE(phone_jid.raw_string, '')
 		FROM jid_map jm
 		JOIN jid phone_jid ON jm.jid_row_id = phone_jid._id
+		LEFT JOIN jid lid_jid ON jm.lid_row_id = lid_jid._id
 	`)
 	if err != nil {
 		if isTableNotFound(err) {
@@ -445,7 +516,7 @@ func fetchLidMap(ctx context.Context, db *sql.DB) (map[int64]waLidMapping, error
 
 	for rows.Next() {
 		var m waLidMapping
-		if err := rows.Scan(&m.LidRowID, &m.PhoneUser, &m.PhoneServer); err != nil {
+		if err := rows.Scan(&m.LidRowID, &m.LidRawString, &m.PhoneUser, &m.PhoneServer, &m.PhoneRawString); err != nil {
 			return nil, fmt.Errorf("scan lid mapping: %w", err)
 		}
 		result[m.LidRowID] = m

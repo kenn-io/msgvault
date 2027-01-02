@@ -1,6 +1,8 @@
 package gvoice
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,7 +137,7 @@ const sampleTextHTML = `<?xml version="1.0" ?>
 func TestParseTextHTML(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	messages, groupPar, err := parseTextHTML(strings.NewReader(sampleTextHTML))
+	messages, groupPar, _, err := parseTextHTML(strings.NewReader(sampleTextHTML))
 	require.NoError(err, "parseTextHTML")
 
 	assert.Empty(groupPar, "expected no group participants")
@@ -177,7 +179,7 @@ const sampleGroupHTML = `<?xml version="1.0" ?>
 func TestParseTextHTML_Group(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	messages, groupPar, err := parseTextHTML(strings.NewReader(sampleGroupHTML))
+	messages, groupPar, _, err := parseTextHTML(strings.NewReader(sampleGroupHTML))
 	require.NoError(err, "parseTextHTML")
 
 	require.Len(groupPar, 2, "expected 2 group participants")
@@ -202,7 +204,7 @@ const sampleMMS = `<?xml version="1.0" ?>
 func TestParseTextHTML_MMS(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	messages, _, err := parseTextHTML(strings.NewReader(sampleMMS))
+	messages, _, _, err := parseTextHTML(strings.NewReader(sampleMMS))
 	require.NoError(err, "parseTextHTML")
 
 	require.Len(messages, 1, "expected 1 message")
@@ -212,6 +214,61 @@ func TestParseTextHTML_MMS(t *testing.T) {
 	att := messages[0].Attachments[0]
 	assert.Equal("video", att.MediaType)
 	assert.Equal("Group Conversation - 2020-02-05T17_16_14Z-7-1", att.HrefInHTML)
+}
+
+const textHTMLPhone = "+12025550101"
+
+// textHTML builds a text thread of bodies that all carry the same timestamp.
+func textHTML(title string, bodies ...string) string {
+	var page strings.Builder
+	page.WriteString(`<html><body><div class="hChatLog hfeed">`)
+	for _, body := range bodies {
+		page.WriteString(`
+<div class="message"><abbr class="dt" title="` + title + `">Jan 2</abbr>:
+<cite class="sender vcard"><a class="tel" href="tel:` + textHTMLPhone + `"><span class="fn">Synthetic Peer</span></a></cite>:
+<q>` + body + `</q>
+</div>`)
+	}
+	page.WriteString(`</div></body></html>`)
+	return page.String()
+}
+
+func TestParseTextHTML_TimestampSpellings(t *testing.T) {
+	want := time.Date(2026, 1, 2, 13, 14, 15, 0, time.UTC)
+	for _, title := range []string{
+		"2026-01-02T13:14:15Z",
+		"2026-01-02T13:14:15.000Z",
+		"2026-01-02T13:14:15+00:00",
+	} {
+		t.Run(title, func(t *testing.T) {
+			messages, _, unreadable, err := parseTextHTML(strings.NewReader(textHTML(title, "Bring notes")))
+			require.NoError(t, err)
+			assert.Empty(t, unreadable)
+			require.Len(t, messages, 1)
+			assert.Equal(t, want, messages[0].Timestamp)
+			assert.Equal(t, "Bring notes", messages[0].Body)
+			assert.Equal(t, "+12025550101", messages[0].SenderPhone)
+		})
+	}
+}
+
+func TestIndexWarnsOnUnreadableTextTimestamp(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	voice := t.TempDir()
+	calls := filepath.Join(voice, "Calls")
+	require.NoError(os.Mkdir(calls, 0o700))
+	require.NoError(os.WriteFile(filepath.Join(voice, "Phones.vcf"), []byte("BEGIN:VCARD\nVERSION:3.0\nitem1.TEL:+12025550100\nitem1.X-ABLabel:Google Voice\nEND:VCARD\n"), 0o600))
+	content := textHTML("Jan 2, 2026 1:14 PM", "Bring notes")
+	require.NoError(os.WriteFile(filepath.Join(calls, "Synthetic Peer - Text - 2026-01-02T13_14_15Z.html"), []byte(content), 0o600))
+
+	var logs bytes.Buffer
+	client, err := NewClient(voice, WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	require.NoError(err)
+	require.NoError(client.buildIndex())
+
+	assert.Empty(client.index)
+	assert.Contains(logs.String(), "skipped text message with unreadable timestamp")
+	assert.Contains(logs.String(), `timestamp="Jan 2, 2026 1:14 PM"`)
 }
 
 const sampleReceivedCallHTML = `<?xml version="1.0" ?>
@@ -276,16 +333,6 @@ func TestParseCallHTML_Placed(t *testing.T) {
 func TestParseCallHTML_VoicemailAudioSrc(t *testing.T) {
 	record := parseVoicemailFixture(t, "with-audio.html")
 	assert.Equal(t, "Test User - Voicemail - 2024-01-02T03_04_05Z.mp3", record.AudioSrc)
-}
-
-func TestParseCallHTML_VoicemailAudioSrcLeadingSpace(t *testing.T) {
-	record := parseVoicemailFixture(t, "leading-space-src.html")
-	assert.Equal(t, " Test User - Voicemail - 2024-01-03T03_04_05Z.mp3", record.AudioSrc)
-}
-
-func TestParseCallHTML_VoicemailNoAudio(t *testing.T) {
-	record := parseVoicemailFixture(t, "no-audio.html")
-	assert.Empty(t, record.AudioSrc)
 }
 
 func TestParseCallHTML_AudioOutsideHaudio(t *testing.T) {
@@ -368,4 +415,23 @@ func TestSnippet(t *testing.T) {
 	// Whitespace normalization
 	s = snippet("  hello   world  ")
 	assert.Equal(t, "hello world", s)
+}
+
+func TestExtractQBodyLineBreaks(t *testing.T) {
+	cases := map[string]string{
+		`<span>Gate 1<br>2 tickets</span>`:     "Gate 1\n2 tickets",
+		`Gate 1<br>2 tickets`:                  "Gate 1\n2 tickets",
+		`<b><i>Gate 1<br></i></b>2 tickets`:    "Gate 1\n2 tickets",
+		`Gate 1<span><br>2 tickets</span>`:     "Gate 1\n2 tickets",
+		`<span>Gate 1<br> </span>2 tickets`:    "Gate 1\n 2 tickets",
+		`<span>Gate 1<br></span>`:              "Gate 1",
+		`<span>see <a>this</a><br></span><br>`: "see this",
+	}
+	for body, want := range cases {
+		page := `<div class="message"><abbr class="dt" title="2020-02-05T11:16:14Z"></abbr><q>` + body + `</q></div>`
+		messages, _, _, err := parseTextHTML(strings.NewReader(page))
+		require.NoError(t, err)
+		require.Len(t, messages, 1)
+		assert.Equal(t, want, messages[0].Body, body)
+	}
 }

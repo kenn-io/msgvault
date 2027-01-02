@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"net/textproto"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,7 +69,7 @@ func TestDraftSenderRecipientSelection(t *testing.T) {
 			}
 			var grant *agentgrant.Grant
 			if tc.grantSenders != nil {
-				grant = &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{{ID: 1, SenderKeys: tc.grantSenders}}}
+				grant = &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{{ID: 1, SenderKeys: tc.grantSenders}}}
 			}
 			from, selves, err := (&storeAPIAdapter{}).selectDraftSender(identities, recipients, tc.requested, grant, &store.Source{ID: 1})
 			if tc.code != "" {
@@ -85,7 +87,7 @@ func (f draftReplyFixture) runInferred(t *testing.T, adapter *storeAPIAdapter, g
 	t.Helper()
 	args := append([]string{"draft-reply", strconv.FormatInt(f.parentID, 10)}, flags...)
 	var events []api.CLIRunEvent
-	err := adapter.runCLIReplyDraft(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+	err := adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -139,7 +141,7 @@ func TestDraftReplyInferredSenderGrantBoundary(t *testing.T) {
 	setDraftParentRecipient(t, f.store, f.parentID, "to")
 	ref := draftSourceRef(f.source)
 	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
-	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{ref}}
+	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{ref}}
 	adapter := f.grantedAdapter()
 	calls := 0
 	adapter.draftClientFactory = func(context.Context, *store.Source) (*imaplib.Client, error) {
@@ -277,7 +279,7 @@ func TestDraftRecipientInferenceIsReplyOnly(t *testing.T) {
 			if command == "draft-compose" {
 				args = append(args, "--subject", "Subject")
 			}
-			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(api.CLIRunEvent) error { return nil })
+			err := adapter.RunDraft(t.Context(), testDraftRequest(t, args), nil, func(api.CLIRunEvent) error { return nil })
 			require.EqualError(t, err, "from_ambiguous")
 		})
 	}
@@ -310,19 +312,6 @@ func TestDraftReplyPolicyStates(t *testing.T) {
 			assertions.Error(coded.Err)
 		})
 	}
-}
-
-func TestRunCLIReplyDraftUsesTypedRoute(t *testing.T) {
-	run := false
-	adapter := &storeAPIAdapter{}
-	err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{
-		Args: []string{"draft-reply"},
-	}, nil, func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-		run = true
-		return nil
-	})
-	require.ErrorContains(t, err, "invalid_args")
-	assert.False(t, run)
 }
 
 func TestDraftPolicySnapshotRequiresDaemonRestart(t *testing.T) {
@@ -372,14 +361,42 @@ func newDraftReplyFixture(t *testing.T) draftReplyFixture {
 	require.NoError(t, err)
 	imapConfig := &imaplib.Config{Host: host, Port: port, Username: testutil.IMAPTestUsername}
 
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("imap", imapConfig.Identifier())
-	require.NoError(t, err)
 	configJSON, err := imapConfig.ToJSON()
 	require.NoError(t, err)
 	// Request-side draft settings smuggled into the source JSON must be ignored.
 	configJSON = strings.TrimSuffix(configJSON, "}") + `,"draft_enabled":false,"drafts_mailbox":"AttackerMailbox"}`
-	require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), source.ID, configJSON))
+	var st *store.Store
+	var rows draftReplyRows
+	if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+		st = testutil.NewTestStore(t)
+		rows = seedDraftReplyRows(t, st)
+	} else {
+		st = draftReplyArchive.open(t, filepath.Join(t.TempDir(), "msgvault.db"))
+		rows = draftReplyArchiveRows
+	}
+	// Each test's server listens on its own port, which is part of the identifier.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE sources SET identifier = ? WHERE id = ?"), imapConfig.Identifier(), rows.sourceID)
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), rows.sourceID, configJSON))
+	source, err := st.GetSourceByID(rows.sourceID)
+	require.NoError(t, err)
+	return draftReplyFixture{store: st, source: source, parentID: rows.parentID, config: imapConfig, refreshed: new([]string)}
+}
+
+type draftReplyRows struct{ sourceID, parentID int64 }
+
+// draftReplyArchiveRows holds the IDs in draftReplyArchive. Copies keep them.
+var draftReplyArchiveRows draftReplyRows
+
+var draftReplyArchive = seededArchive{seed: func(t *testing.T, st *store.Store) {
+	t.Helper()
+	draftReplyArchiveRows = seedDraftReplyRows(t, st)
+}}
+
+func seedDraftReplyRows(t *testing.T, st *store.Store) draftReplyRows {
+	t.Helper()
+	source, err := st.GetOrCreateSource("imap", "imap://placeholder")
+	require.NoError(t, err)
 	require.NoError(t, st.AddAccountIdentity(source.ID, testutil.IMAPTestUsername, "manual"))
 	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "thread-666", "Question")
 	require.NoError(t, err)
@@ -408,7 +425,7 @@ func newDraftReplyFixture(t *testing.T) draftReplyFixture {
 		},
 	})
 	require.NoError(t, err)
-	return draftReplyFixture{store: st, source: source, parentID: parentID, config: imapConfig, refreshed: new([]string)}
+	return draftReplyRows{sourceID: source.ID, parentID: parentID}
 }
 
 func (f draftReplyFixture) grantedAdapter() *storeAPIAdapter {
@@ -523,7 +540,7 @@ func TestDraftReplyOfflineParentWithLiveDestination(t *testing.T) {
 			}
 		}
 		body, err := json.Marshal(map[string]any{
-			"label": "offline-reply-agent", "permissions": []string{"draft.create"},
+			"label": "offline-reply-agent", "permissions": []string{"draft.create", "message.read"},
 			"source_ids": sourceIDs, "sender_selections": senderSelections,
 		})
 		requirements.NoError(err)
@@ -545,9 +562,9 @@ func TestDraftReplyOfflineParentWithLiveDestination(t *testing.T) {
 			"--source-id", strconv.FormatInt(fixture.source.ID, 10),
 			"--from", testutil.IMAPTestUsername, "--body", "reply body", "--json",
 		}
-		body, err := json.Marshal(map[string]any{"args": args})
+		body, err := json.Marshal(testDraftRequest(t, args))
 		requirements.NoError(err)
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/draft", bytes.NewReader(body))
 		requirements.NoError(err)
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Msgvault-Agent-Token", secret)
@@ -619,7 +636,7 @@ func (f draftReplyFixture) run(t *testing.T, adapter *storeAPIAdapter, flags ...
 	t.Helper()
 	args := append([]string{"draft-reply", strconv.FormatInt(f.parentID, 10), "--from", testutil.IMAPTestUsername}, flags...)
 	var events []api.CLIRunEvent
-	err := adapter.runCLIReplyDraft(t.Context(), api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+	err := adapter.RunDraft(t.Context(), testDraftRequest(t, args), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -632,7 +649,7 @@ func (f draftReplyFixture) runAs(t *testing.T, adapter *storeAPIAdapter, grant *
 	t.Helper()
 	args := append([]string{"draft-reply", strconv.FormatInt(f.parentID, 10), "--from", testutil.IMAPTestUsername}, flags...)
 	var events []api.CLIRunEvent
-	err := adapter.runCLIReplyDraft(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+	err := adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -651,7 +668,7 @@ func TestDelegatedDraftReplyCreatesDraft(t *testing.T) {
 
 	grant := &agentgrant.Grant{
 		ID:          "g-in-grant",
-		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 		Sources: []agentgrant.SourceRef{{
 			ID:         fixture.source.ID,
 			Type:       fixture.source.SourceType,
@@ -675,6 +692,104 @@ func TestDelegatedDraftReplyCreatesDraft(t *testing.T) {
 		SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?
 	`), fixture.source.ID, "Drafts|1").Scan(&localID))
 	assertions.NotZero(localID)
+}
+
+func TestDelegatedDraftReplyNeedsAccessToTheParent(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		permissions []agentgrant.Permission
+		subject     string
+		want        string
+	}{
+		{"without message.read", []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionSearchRead}, "Question", "not_permitted"},
+		{"sign-in code", []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, "Your login code is 482913", "not_permitted"},
+		{"sign-in code with verification.read", []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead, agentgrant.PermissionVerificationRead}, "Your login code is 482913", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDraftReplyFixture(t)
+			_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET subject = ? WHERE id = ?"), tc.subject, f.parentID)
+			require.NoError(t, err)
+			ref := draftSourceRef(f.source)
+			ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+			events, err := f.runAs(t, f.grantedAdapter(), &agentgrant.Grant{Permissions: tc.permissions, Sources: []agentgrant.SourceRef{ref}},
+				"--body", "reply", "--validate-only", "--json")
+			if tc.want == "" {
+				require.NoError(t, err)
+				assert.Contains(t, events[0].Data, "sender@example.com")
+				return
+			}
+			require.EqualError(t, err, tc.want)
+			assert.Empty(t, events, "a refusal must not show the recipients")
+		})
+	}
+}
+
+func TestDelegatedDraftReplyReadsTheOriginalOfAParentWithoutBody(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	require.NoError(t, f.store.UpsertMessageRaw(f.parentID, []byte("From: Sender <sender@example.com>\r\nTo: "+testutil.IMAPTestUsername+
+		"\r\nSubject: 482913\r\nMessage-ID: <parent@example.com>\r\n\r\nYour login code is 482913\r\n")))
+	for _, statement := range []string{
+		"DELETE FROM message_bodies WHERE message_id = ?",
+		"UPDATE messages SET subject = '482913', snippet = NULL WHERE id = ?",
+	} {
+		_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(statement), f.parentID)
+		require.NoError(t, err)
+	}
+	ref := draftSourceRef(f.source)
+	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{ref}}
+	events, err := f.runAs(t, f.grantedAdapter(), grant, "--body", "reply", "--validate-only", "--json")
+	require.EqualError(t, err, "not_permitted")
+	assert.Empty(t, events)
+}
+
+func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
+	const attachment = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nSee below.\r\n" +
+		"--b\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=note.html\r\n\r\n<p>Your login code is <b>482913</b></p>\r\n--b--\r\n"
+	for _, tc := range []struct{ name, raw string }{
+		{"subject", "Subject: Your login code is 482913\r\n\r\nThanks\r\n"},
+		{"subject explained by the text", "Subject: 482913\r\n\r\nYour login code:\r\n"},
+		{"attachment", "Subject: Note\r\nMIME-Version: 1.0\r\n" + attachment},
+		{"attachment explained by the subject", "Subject: Your login code:\r\nMIME-Version: 1.0\r\n" + strings.Replace(attachment, "Your login code is <b>482913</b>", "482913", 1)},
+		{"link explained by the subject", "Subject: Sign in\r\nMIME-Version: 1.0\r\n" + strings.Replace(attachment, "Your login code is <b>482913</b>",
+			`<a href="https://example.test/session/482913Q7rNy9De2Wv5Ap8Ks3Jm6Tz4Xb1">Open</a>`, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require, assert := require.New(t), assert.New(t)
+			f := newDraftReplyFixture(t)
+			adapter := f.grantedAdapter()
+			events, err := f.run(t, adapter, "--body", "reply", "--json")
+			require.NoError(err)
+			var created draftReplyOutput
+			require.NoError(json.Unmarshal([]byte(events[0].Data), &created))
+			raw := []byte("From: " + testutil.IMAPTestUsername + "\r\nTo: sender@example.com\r\nMessage-ID: <draft@example.com>\r\n" + tc.raw)
+			require.NoError(f.store.UpsertMessageRaw(created.MessageID, raw))
+			ref := draftSourceRef(f.source)
+			ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+			run := func(permission agentgrant.Permission, args ...string) (string, error) {
+				var out strings.Builder
+				err := adapter.RunDraft(t.Context(), testDraftRequest(t, append(args, "--json")), &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftEdit, permission}, Sources: []agentgrant.SourceRef{ref}}, func(event api.CLIRunEvent) error {
+					out.WriteString(event.Data)
+					return nil
+				})
+				return out.String(), err
+			}
+			masked, err := run(agentgrant.PermissionMessageRead, api.DraftGet, created.DraftID)
+			require.NoError(err)
+			// The random draft ID can contain the code's digits.
+			assert.NotContains(strings.ReplaceAll(masked, created.DraftID, ""), "482913")
+			assert.Contains(masked, created.DraftID)
+			shown, err := run(agentgrant.PermissionVerificationRead, api.DraftGet, created.DraftID)
+			require.NoError(err)
+			assert.Contains(shown, "482913")
+
+			_, err = run(agentgrant.PermissionMessageRead, api.DraftEdit, created.DraftID, "--revision", strconv.FormatInt(created.Revision, 10), "--body", "Thanks")
+			require.EqualError(err, "not_permitted", "an edit would keep the code and drop what explains it")
+			after, err := f.store.GetMessageRaw(created.MessageID)
+			require.NoError(err)
+			assert.Equal(raw, after)
+		})
+	}
 }
 
 func TestRunCLIReplyDraftPublishesRemoteAndLocalRows(t *testing.T) {
@@ -734,6 +849,25 @@ func TestRunCLIReplyDraftPublishesRemoteAndLocalRows(t *testing.T) {
 	assertions.Contains(string(raw), "reply body")
 }
 
+func TestDraftReplyFollowsUpOnlyOnSentMail(t *testing.T) {
+	for label, want := range map[string]string{"": "team@example.com", store.LabelSystemRoleSent: "friend@example.com"} {
+		requirements := require.New(t)
+		fixture := newDraftReplyFixture(t)
+		raw := "From: " + testutil.IMAPTestUsername + "\r\nTo: friend@example.com\r\nReply-To: team@example.com\r\n\r\nbody"
+		_, err := fixture.store.DB().ExecContext(t.Context(), fixture.store.Rebind("UPDATE message_raw SET raw_data = ?, compression = 'none' WHERE message_id = ?"), []byte(raw), fixture.parentID)
+		requirements.NoError(err)
+		if label != "" {
+			ids, err := fixture.store.EnsureLabelsBatch(t.Context(), fixture.source.ID, map[string]store.LabelInfo{"Sent": {Name: "Sent", Type: "system", SystemRole: label}})
+			requirements.NoError(err)
+			requirements.NoError(fixture.store.AddMessageLabels(t.Context(), fixture.parentID, []int64{ids["Sent"]}))
+		}
+		events, err := fixture.run(t, fixture.grantedAdapter(), "--body", "reply", "--json")
+		requirements.NoError(err, label)
+		requirements.Len(events, 1)
+		assert.Contains(t, events[0].Data, want, label)
+	}
+}
+
 func TestRunCLIReplyDraftDeniesBeforeConnecting(t *testing.T) {
 	fixture := newDraftReplyFixture(t)
 	refuseConnect := func(context.Context, *store.Source) (*imaplib.Client, error) {
@@ -754,15 +888,15 @@ func TestRunCLIReplyDraftDeniesBeforeConnecting(t *testing.T) {
 			cause:   "no enabled [[imap.drafts]] grant",
 		},
 		{
-			name: "duplicate from flag",
+			name: "empty from flag",
 			adapter: &storeAPIAdapter{
 				store:              fixture.store,
 				draftPolicy:        []config.IMAPDraftSource{{SourceID: fixture.source.ID, Enabled: true, Mailbox: "Drafts"}},
 				draftClientFactory: refuseConnect,
 			},
-			flags: []string{"--from", "other@example.com", "--body", "reply body"},
+			flags: []string{"--from=", "--body", "reply body"},
 			code:  "invalid_args",
-			cause: "--from given more than once",
+			cause: "from must not be empty",
 		},
 	}
 	for _, tc := range cases {
@@ -779,26 +913,6 @@ func TestRunCLIReplyDraftDeniesBeforeConnecting(t *testing.T) {
 		})
 	}
 
-	t.Run("cwd", func(t *testing.T) {
-		adapter := &storeAPIAdapter{store: fixture.store, draftClientFactory: refuseConnect}
-		var events []api.CLIRunEvent
-		err := adapter.runCLIReplyDraft(t.Context(), api.CLIRunRequest{
-			Args: []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--body", "reply body"},
-			Cwd:  "/tmp",
-		}, func(event api.CLIRunEvent) error {
-			events = append(events, event)
-			return nil
-		})
-		requirements := require.New(t)
-		assertions := assert.New(t)
-		requirements.Error(err)
-		assertions.Empty(events)
-		assertions.Equal("invalid_args", err.Error())
-		coded, ok := errors.AsType[*api.CLIRunCodedError](err)
-		requirements.True(ok)
-		requirements.ErrorContains(coded.Err, "working directory")
-	})
-
 	t.Run("unconfirmed identity", func(t *testing.T) {
 		adapter := &storeAPIAdapter{
 			store:              fixture.store,
@@ -806,9 +920,7 @@ func TestRunCLIReplyDraftDeniesBeforeConnecting(t *testing.T) {
 			draftClientFactory: refuseConnect,
 		}
 		var events []api.CLIRunEvent
-		err := adapter.runCLIReplyDraft(t.Context(), api.CLIRunRequest{
-			Args: []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--from", "other@example.com", "--body", "reply body"},
-		}, func(event api.CLIRunEvent) error {
+		err := adapter.RunDraft(t.Context(), testDraftRequest(t, []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--from", "other@example.com", "--body", "reply body"}), nil, func(event api.CLIRunEvent) error {
 			events = append(events, event)
 			return nil
 		})
@@ -1004,7 +1116,7 @@ func TestDelegatedDraftRefusesOutOfGrantSource(t *testing.T) {
 	// A grant that references a different source entirely.
 	outOfScopeGrant := &agentgrant.Grant{
 		ID:          "g-out-of-scope",
-		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 		Sources: []agentgrant.SourceRef{
 			{ID: fixture.source.ID + 999, Type: "imap", Identifier: "other@example.com"},
 		},
@@ -1042,12 +1154,12 @@ func TestDraftRequiresBothChecks(t *testing.T) {
 	}
 	inGrant := &agentgrant.Grant{
 		ID:          "g-in-grant",
-		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 		Sources:     []agentgrant.SourceRef{inGrantRef},
 	}
 	outOfGrant := &agentgrant.Grant{
 		ID:          "g-other",
-		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 		Sources:     []agentgrant.SourceRef{{ID: 9999, Type: "imap", Identifier: "stranger@example.com"}},
 	}
 
@@ -1089,7 +1201,7 @@ func TestDraftRequiresBothChecks(t *testing.T) {
 		adapter := fixture.grantedAdapter()
 		grantWithoutSender := &agentgrant.Grant{
 			ID:          "g-no-sender",
-			Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+			Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 			Sources:     []agentgrant.SourceRef{{ID: fixture.source.ID, Type: "imap", Identifier: fixture.source.Identifier}},
 		}
 		target, selectedFrom, selfAddresses, err := adapter.resolveDraftTarget(
@@ -1106,7 +1218,7 @@ func TestDraftRequiresBothChecks(t *testing.T) {
 		adapter := fixture.grantedAdapter()
 		grantWithoutCurrentSender := &agentgrant.Grant{
 			ID:          "g-other-sender",
-			Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+			Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 			Sources:     []agentgrant.SourceRef{{ID: fixture.source.ID, Type: "imap", Identifier: fixture.source.Identifier, SenderKeys: []string{"alias@example.com"}}},
 		}
 		from := ""
@@ -1148,7 +1260,7 @@ func TestDraftRequiresBothChecks(t *testing.T) {
 	})
 }
 
-func TestDraftReplyPersistDataScopesCrossSourceConversation(t *testing.T) {
+func TestIMAPDraftRecordScopesCrossSourceConversation(t *testing.T) {
 	requirements := require.New(t)
 	parentRaw := []byte("From: sender@example.com\r\nMessage-ID: <parent@example.com>\r\nSubject: Imported\r\n\r\nold\r\n")
 	reply, err := imaplib.BuildReply(parentRaw, "owner@example.com", "reply", time.Now(), "draft@example.com")
@@ -1158,18 +1270,18 @@ func TestDraftReplyPersistDataScopesCrossSourceConversation(t *testing.T) {
 		parentSource: &store.Source{ID: 1},
 		source:       &store.Source{ID: 2},
 	}
-	data := draftReplyPersistData(target, reply, store.IMAPDraftReceipt{SourceID: 2, Mailbox: "Drafts", UIDValidity: 1, UID: 4}, "draft@example.com", []int64{1, 2})
+	data := newIMAPDraftRecord(target, reply, store.IMAPDraftReceipt{SourceID: 2, Mailbox: "Drafts", UIDValidity: 1, UID: 4}).build([]int64{1, 2})
 	requirements.Equal("draft-reply-1-2-INBOX|9", data.Conversation.SourceConversationID)
 }
 
-func TestDraftReplyPersistDataScopesComposeConversationByUIDValidity(t *testing.T) {
+func TestIMAPDraftRecordScopesComposeConversationByUIDValidity(t *testing.T) {
 	requirements := require.New(t)
 	parentRaw := []byte("From: sender@example.com\r\nMessage-ID: <parent@example.com>\r\nSubject: Imported\r\n\r\nold\r\n")
 	reply, err := imaplib.BuildReply(parentRaw, "owner@example.com", "compose", time.Now(), "draft@example.com")
 	requirements.NoError(err)
 	target := draftReplyTarget{source: &store.Source{ID: 2}}
-	first := draftReplyPersistData(target, reply, store.IMAPDraftReceipt{SourceID: 2, Mailbox: "Drafts", UIDValidity: 1, UID: 4}, "draft@example.com", []int64{1, 2})
-	second := draftReplyPersistData(target, reply, store.IMAPDraftReceipt{SourceID: 2, Mailbox: "Drafts", UIDValidity: 2, UID: 4}, "draft@example.com", []int64{1, 2})
+	first := newIMAPDraftRecord(target, reply, store.IMAPDraftReceipt{SourceID: 2, Mailbox: "Drafts", UIDValidity: 1, UID: 4}).build([]int64{1, 2})
+	second := newIMAPDraftRecord(target, reply, store.IMAPDraftReceipt{SourceID: 2, Mailbox: "Drafts", UIDValidity: 2, UID: 4}).build([]int64{1, 2})
 
 	requirements.NotEqual(first.Conversation.SourceConversationID, second.Conversation.SourceConversationID)
 	requirements.Equal("draft-compose-2-1-Drafts|4", first.Conversation.SourceConversationID)
@@ -1186,7 +1298,7 @@ func TestDraftReplyIncomingSenderCrossSource(t *testing.T) {
 	ref := draftSourceRef(fixture.source)
 	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
 	ref.IncomingSenderKeys = []string{"sender@example.com"}
-	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{ref}}
+	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{ref}}
 	for _, requested := range []string{"", testutil.IMAPTestUsername} {
 		target, _, _, err := adapter.resolveDraftTarget(t.Context(), &fixture.parentID, "", 0, false, requested, grant, true)
 		requirementsForTest.NoError(err)
@@ -1214,7 +1326,7 @@ func TestDraftReplyIncomingSenderCrossSource(t *testing.T) {
 	destination.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
 	parent := draftSourceRef(parentSource)
 	parent.IncomingSenderKeys = []string{"other@example.test"}
-	grant = &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{parent, destination}}
+	grant = &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{parent, destination}}
 	_, _, _, err = adapter.resolveDraftTarget(t.Context(), &id, "", fixture.source.ID, true, testutil.IMAPTestUsername, grant, true) //nolint:dogsled // Only denial matters here.
 	requirementsForTest.Error(err)
 	assertionsForTest.Equal("not_permitted", err.Error())
@@ -1222,4 +1334,33 @@ func TestDraftReplyIncomingSenderCrossSource(t *testing.T) {
 	target, _, _, err := adapter.resolveDraftTarget(t.Context(), &id, "", fixture.source.ID, true, testutil.IMAPTestUsername, grant, true)
 	requirementsForTest.NoError(err)
 	assertionsForTest.Contains(string(target.raw), "Subject: Imported")
+
+	require.NoError(t, fixture.store.AddAccountIdentity(parentSource.ID, "sender@example.test", "manual"))
+	_, _, selves, err := adapter.resolveDraftTarget(t.Context(), &id, "", fixture.source.ID, true, testutil.IMAPTestUsername, nil, true)
+	require.NoError(t, err)
+	assert.Contains(t, selves, "sender@example.test")
+}
+
+func TestIMAPDraftSentName(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	adapter := f.grantedAdapter()
+	owner := testutil.IMAPTestUsername
+	id, err := f.store.EnsureParticipant(owner, "", "example.com")
+	require.NoError(t, err)
+	conversation, err := f.store.EnsureConversation(t.Context(), f.source.ID, "sent", "Sent")
+	require.NoError(t, err)
+	for i, name := range []string{"Ann\tLee", "Ann\tLee", "Other", "Spoof", "Spoof", "Spoof"} {
+		m := &store.Message{ConversationID: conversation, SourceID: f.source.ID, SourceMessageID: fmt.Sprintf("INBOX|%d", 100+i), MessageType: store.MessageTypeEmail, SenderID: sql.NullInt64{Int64: id, Valid: true}}
+		var metadata *sql.NullString
+		if i < 3 {
+			metadata = &sql.NullString{String: `{"imap_content_origin":"sent"}`, Valid: true}
+		}
+		_, err = f.store.PersistMessage(&store.MessagePersistData{Message: m, Metadata: metadata, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{id}, EmailAddresses: []string{owner}, DisplayNames: []string{name}}}})
+		require.NoError(t, err)
+	}
+	for _, tc := range []struct{ from, want string }{{owner, "Ann Lee"}, {"Explicit <" + owner + ">", "Explicit"}} {
+		_, from, _, err := adapter.resolveDraftTarget(t.Context(), &f.parentID, "", f.source.ID, true, tc.from, nil, true)
+		require.NoError(t, err)
+		assert.Contains(t, from, tc.want)
+	}
 }

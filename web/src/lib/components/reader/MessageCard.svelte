@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { Button, Disclosure } from '@kenn-io/kit-ui';
+  import { Button, Chip, Disclosure } from '@kenn-io/kit-ui';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import { isEmailMessageType } from '../../explore/models';
-  import { hasHTMLBody } from './chat-thread';
+  import { hasHTMLBody, reactionText } from './chat-thread';
   import MessageMenu from './MessageMenu.svelte';
   import PersonLink from './PersonLink.svelte';
   import MessageTasks from '../tasks/MessageTasks.svelte';
@@ -17,9 +17,12 @@
   import { freshSnippet, splitReply } from './mail-thread';
   import MessageRecordings from './MessageRecordings.svelte';
   import RelatedCopies from './RelatedCopies.svelte';
+  import ReplyQuote from './ReplyQuote.svelte';
 
   interface Props {
     message: ArchiveMessageDetail;
+    /** The loaded message this one replies to. */
+    replyTarget?: ArchiveMessageDetail;
     expanded: boolean;
     showTaskSetup?: boolean;
     /** The thread's current anchor — announced via aria-current and used by
@@ -44,6 +47,7 @@
 
   let {
     message,
+    replyTarget = undefined,
     expanded,
     showTaskSetup = true,
     anchor = false,
@@ -67,6 +71,8 @@
   const hasRenderableHTML = $derived(hasHTMLBody(message) && !sanitizationFailed);
   const renderAsHTML = $derived(hasRenderableHTML && viewMode === 'html');
   const isMail = $derived(isEmailMessageType(message.messageType ?? ''));
+  // Mail quotes what it answers in its own body; a chat reply does not.
+  const isChatReply = $derived(!isMail && Boolean(message.replyToMessageId));
   // A reply's quoted history and signature fold away, so the card shows what was new.
   const reply = $derived(isMail ? splitReply(message.body ?? '') : { fresh: message.body ?? '', folded: '' });
   // The body can be the HTML fallback, so use the snippet when HTML is available.
@@ -75,7 +81,7 @@
   );
   // Only an address like <ana@x.com> is dropped; <Europe> is part of the name.
   const stripAddress = (name: string) => name.replace(/\s*<[^<>@\s]+@[^<>\s]+>\s*$/, '').trim();
-  const senderName = $derived((isMail ? stripAddress(message.sender) : message.sender) || message.sender);
+  const senderName = $derived(stripAddress(message.sender) || message.sender);
   const firstRecipient = $derived(stripAddress(message.recipientParticipants?.[0]?.display ?? message.recipients[0] ?? ''));
   const otherRecipients = $derived(Math.max(0, (message.recipientParticipants?.length ?? message.recipients.length) - 1));
 </script>
@@ -91,12 +97,17 @@
       <IdentityAvatar label={message.sender || '?'} size={24} />
       <div class="header-content">
         <span class="header-line">
-          <strong class="sender"><PersonLink name={message.sender || 'Unknown sender'} participantID={message.senderParticipantID} {onOpenPerson} /></strong>
-          <time datetime={message.sentAt} data-mono>{formatShortDateTime(message.sentAt)}</time>
+          <span class="sender-line">
+            <strong class="sender"><PersonLink name={message.sender || 'Unknown sender'} participantID={message.senderParticipantID} {onOpenPerson} /></strong>
+            {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
+          </span>
+          <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
         </span>
         {#if message.recipients.length > 0}
           <span class="recipients">to {#if message.recipientParticipants}{#each message.recipientParticipants as recipient, index}{#if index > 0}, {/if}<PersonLink name={recipient.display} participantID={recipient.participantID} {onOpenPerson} />{/each}{:else}{message.recipients.join(', ')}{/if}</span>
         {/if}
+        <!-- On its own line, so it takes no width from the sender on a phone. -->
+        {#if message.deletedFromSource}<span><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
         <button type="button" class="collapse-target" aria-label={`Collapse message ${message.id} from ${message.sender || 'unknown sender'}`} aria-expanded="true" onclick={() => onToggle?.(message.id)}>{#if message.subject}{message.subject}{:else}<ChevronUp size={16} aria-hidden="true" />{/if}</button>
       </div>
       <MessageMenu {client} {message} {hasRenderableHTML} {viewMode} {onViewModeChange} {onOpenSettings} onTaskDialogClose={() => tasksRefresh++} onError={(error) => menuError = error} />
@@ -121,6 +132,7 @@
 
     <div class="body-reveal">
       <section class="card-body" aria-label="Message body">
+        {#if isChatReply}<ReplyQuote target={replyTarget} thread={message.messageType === 'slack' || (message.messageType === 'teams' && message.sourceMessageId?.startsWith('channel:'))} />{/if}
         {#if bodyError}
           <div class="body-error">
             <p class="body-state" role="alert">{bodyError}</p>
@@ -145,6 +157,7 @@
             </Disclosure>
           {/if}
         {/if}
+        {#if message.reactions?.length}<p class="reactions">Reactions: {reactionText(message.reactions)}</p>{/if}
       </section>
     </div>
 
@@ -175,18 +188,26 @@
   <button
     type="button"
     class="message-card message-card--collapsed"
-    aria-label={isMail ? undefined : `Expand message ${message.id} from ${message.sender || 'unknown sender'}`}
     aria-expanded="false"
     data-message-id={message.id}
     onclick={() => onToggle?.(message.id)}
   >
     <IdentityAvatar label={message.sender || '?'} size={24} />
-    <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
-    {#if isMail && firstRecipient}
-      <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
-    {/if}
-    <span class="collapsed-snippet">{collapsedText}</span>
-    <time datetime={message.sentAt} data-mono>{formatShortDateTime(message.sentAt)}</time>
+    <span class="collapsed-content">
+      <span class="collapsed-line" class:chat={!isMail}>
+        <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
+        {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
+        {#if isMail && firstRecipient}
+          <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
+        {/if}
+        <span class="collapsed-snippet">{collapsedText}</span>
+        <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
+      </span>
+      {#if isChatReply}<ReplyQuote target={replyTarget} thread={message.messageType === 'slack' || (message.messageType === 'teams' && message.sourceMessageId?.startsWith('channel:'))} />{/if}
+      {#if message.reactions?.length}<span class="reactions">Reactions: {reactionText(message.reactions)}</span>{/if}
+      <!-- On its own line, so the date stays on a narrow row. -->
+      {#if message.deletedFromSource}<span><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
+    </span>
   </button>
 {/if}
 
@@ -199,7 +220,7 @@
   .message-card--collapsed {
     display: flex;
     width: 100%;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--space-4);
     padding: var(--space-3) var(--pane-pad-x);
     border: 0;
@@ -214,6 +235,18 @@
 
   .message-card--collapsed:hover {
     background: var(--bg-surface-hover);
+  }
+
+  .collapsed-content { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; flex: 1; gap: 2px; }
+  .collapsed-content :global(.reply-quote) { margin-bottom: 0; }
+  .collapsed-line + .reactions { margin-top: 0; }
+
+  .collapsed-line {
+    display: flex;
+    min-width: 0;
+    min-height: 24px;
+    align-items: center;
+    gap: var(--space-4);
   }
 
   .body-reveal {
@@ -244,8 +277,10 @@
     }
   }
 
+  .chat .collapsed-snippet { flex: 1 0 4em; }
   .collapsed-sender {
-    flex: none;
+    min-width: 0;
+    flex: 0 1 auto;
     max-width: 220px;
     overflow: hidden;
     color: var(--text-primary);
@@ -255,8 +290,10 @@
     white-space: nowrap;
   }
 
+  /* The recipient shortens before the time is pushed out of a narrow row. */
   .collapsed-recipients {
-    flex: none;
+    min-width: 0;
+    flex: 0 999999 auto;
     max-width: 180px;
     overflow: hidden;
     color: var(--text-muted);
@@ -264,6 +301,13 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  .reactions {
+    margin: var(--space-2) 0 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+  span.reactions { color: var(--text-muted); }
 
   .card-body :global(.folded-text) {
     margin-top: var(--space-3);
@@ -284,6 +328,16 @@
     font-size: var(--font-size-xs);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+
+  @container (max-width: 26rem) {
+    /* Sender and time share the first line; recipient and preview take the second. */
+    .collapsed-line { flex-wrap: wrap; align-items: baseline; row-gap: 1px; }
+    .collapsed-line::after { content: ''; flex-basis: 100%; order: 1; }
+    /* A first line as tall as the avatar keeps the two centred. */
+    .collapsed-sender { flex: 1 1 0; max-width: max-content; line-height: 24px; }
+    .collapsed-line time { margin-left: auto; font-size: var(--font-size-2xs); }
+    .collapsed-recipients, .collapsed-snippet { order: 2; }
   }
 
   .related-message {
@@ -328,6 +382,13 @@
     align-items: baseline;
     justify-content: space-between;
     gap: var(--space-4);
+  }
+
+  .sender-line {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--space-2);
   }
 
   .sender {

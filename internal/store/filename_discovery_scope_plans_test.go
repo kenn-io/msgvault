@@ -42,10 +42,8 @@ func filenameScopePlanFixture(t *testing.T) (*Store, *filenamePostingObserver, [
 		require.NoError(tx.QueryRowContext(t.Context(), `INSERT INTO messages(source_id,conversation_id,source_message_id,message_type) VALUES(?,?,?,'email') RETURNING id`, source.ID, conv, strconv.Itoa(i)).Scan(&m))
 		require.NoError(tx.QueryRowContext(t.Context(), `INSERT INTO attachments(message_id,filename,storage_path) VALUES(?,'report.pdf','') RETURNING id`, m).Scan(&id))
 		ids = append(ids, id)
-		for _, p := range members[:64] {
-			_, err = tx.ExecContext(t.Context(), `INSERT INTO message_recipients(message_id,participant_id,recipient_type,email_address) VALUES(?,?,'to','member@example.test')`, m, p)
-			require.NoError(err)
-		}
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO message_recipients(message_id,participant_id,recipient_type,email_address) SELECT CAST(? AS BIGINT), id, 'to', 'member@example.test' FROM participants WHERE id BETWEEN ? AND ?`, m, members[0], members[63])
+		require.NoError(err)
 	}
 	for _, p := range members[:64] {
 		_, err = tx.ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES(?,?)`, conv, p)
@@ -62,13 +60,19 @@ func filenameScopePlanFixture(t *testing.T) (*Store, *filenamePostingObserver, [
 	require.NoError(err)
 	// Give the optimizer a real unrelated population, so native plan evidence
 	// measures point probes rather than a cheaper scan of a one-page table.
-	for i := range 2000 {
-		var c, m int64
-		require.NoError(tx.QueryRowContext(t.Context(), `INSERT INTO conversations(source_id,source_conversation_id,conversation_type) VALUES(?,?,'email_thread') RETURNING id`, source.ID, fmt.Sprintf("unrelated-%d", i)).Scan(&c))
-		require.NoError(tx.QueryRowContext(t.Context(), `INSERT INTO messages(source_id,conversation_id,source_message_id,message_type) VALUES(?,?,?,'email') RETURNING id`, source.ID, c, fmt.Sprintf("unrelated-%d", i)).Scan(&m))
-		_, err = tx.ExecContext(t.Context(), `INSERT INTO message_recipients(message_id,participant_id,recipient_type,email_address) VALUES(?,?,'to','unrelated@example.test')`, m, members[64])
+	for _, statement := range []string{
+		//nolint:kennlint // benchtest: query plans need a realistic row count
+		`INSERT INTO conversations(source_id,source_conversation_id,conversation_type) WITH RECURSIVE filler(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM filler WHERE i < 2000) SELECT CAST(? AS BIGINT), 'unrelated-' || i, 'email_thread' FROM filler`,
+		`INSERT INTO messages(source_id,conversation_id,source_message_id,message_type) SELECT source_id, id, source_conversation_id, 'email' FROM conversations WHERE source_id = ? AND source_conversation_id LIKE 'unrelated-%'`,
+	} {
+		_, err = tx.ExecContext(t.Context(), statement, source.ID)
 		require.NoError(err)
-		_, err = tx.ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES(?,?)`, c, members[64])
+	}
+	for _, statement := range []string{
+		`INSERT INTO message_recipients(message_id,participant_id,recipient_type,email_address) SELECT id, CAST(? AS BIGINT), 'to', 'unrelated@example.test' FROM messages WHERE source_message_id LIKE 'unrelated-%'`,
+		`INSERT INTO conversation_participants(conversation_id,participant_id) SELECT id, CAST(? AS BIGINT) FROM conversations WHERE source_conversation_id LIKE 'unrelated-%'`,
+	} {
+		_, err = tx.ExecContext(t.Context(), statement, members[64])
 		require.NoError(err)
 	}
 	require.NoError(tx.Commit())

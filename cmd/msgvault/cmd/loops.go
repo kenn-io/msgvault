@@ -8,11 +8,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/tui/termtext"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/loops"
+	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -36,7 +38,6 @@ The wording rules read English only.`,
 
 func newLoopsListCommand() *cobra.Command {
 	var opts daemonclient.LoopListOptions
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "list",
 		Short: "List conversations waiting on replies",
@@ -46,42 +47,45 @@ func newLoopsListCommand() *cobra.Command {
   msgvault loops list --limit 10 --json
   msgvault loops list --person 42`,
 	}
-	command.Flags().IntVar(&opts.Limit, "limit", loops.DefaultLimit, "Maximum loops (1 through 200)")
+	command.Flags().IntVar(&opts.Limit, "limit", loops.DefaultLimit, "Limit for loops and for promises (1 through 200 each)")
 	command.Flags().Int64Var(&opts.PersonID, "person", 0, "Show loops with this person ID")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
-	command.RunE = func(cmd *cobra.Command, _ []string) error {
+	clioutput.BindResult(command, func(cmd *cobra.Command, _ []string) (result generated.LoopListResponse, err error) {
 		if cmd.Flags().Changed("person") && opts.PersonID <= 0 {
-			return usageErr(cmd, errors.New("--person must be a positive person ID"))
+			return result, usageErr(cmd, errors.New("--person must be a positive person ID"))
 		}
 		if opts.Limit < 1 || opts.Limit > loops.MaxLimit {
-			return usageErr(cmd, fmt.Errorf("--limit must be from 1 through %d", loops.MaxLimit))
+			return result, usageErr(cmd, fmt.Errorf("--limit must be from 1 through %d", loops.MaxLimit))
 		}
-		return withLoopsClient(cmd, func(client *daemonclient.Client) error {
-			result, err := client.ListLoops(cmd.Context(), opts)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return writeJSONOutput(cmd, result)
-			}
-			return writeLoops(cmd.OutOrStdout(), result, opts.Limit, time.Now())
+		err = withLoopsClient(cmd, func(client *daemonclient.Client) error {
+			result, err = client.ListLoops(cmd.Context(), opts)
+			return err
 		})
-	}
+		return result, err
+	}, clioutput.WriteCompactJSON, func(w io.Writer, result generated.LoopListResponse) error {
+		return writeLoops(w, result, opts.Limit, time.Now())
+	})
 	return command
 }
 
 func newLoopsDoneCommand() *cobra.Command {
 	var questions []int64
 	command := &cobra.Command{
-		Use:   "done <message-id>",
+		Use:   "done <message-id|commitment-id>",
 		Short: "Mark a loop done",
-		Long: `The message ID is the last column of 'msgvault loops list'.
+		Long: `A number targets a reply loop: the message ID in the last column of its
+row in 'msgvault loops list'. A promise row starts with its ID, such as c12,
+which covers every promise in that message.
 A distinct question can list again, whatever its message date.`,
+		Example: `  msgvault loops done 4521
+  msgvault loops done c12`,
 		Args: cobra.ExactArgs(1),
 	}
 	addLoopQuestionsFlag(command, &questions)
 	command.RunE = func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "message")
+		if strings.HasPrefix(args[0], "c") {
+			return runCommitmentDecision(cmd, args[0], "done", nil)
+		}
+		id, err := profileRuntime.PositiveID(cmd, args[0], "message")
 		if err != nil {
 			return err
 		}
@@ -117,13 +121,16 @@ func checkLoopQuestionsFlag(cmd *cobra.Command, questions []int64) error {
 func newLoopsSnoozeCommand() *cobra.Command {
 	var until string
 	command := &cobra.Command{
-		Use:   "snooze <message-id> --until <when>",
+		Use:   "snooze <message-id|commitment-id> --until <when>",
 		Short: "Hide a loop until a later time",
-		Long: `A distinct question can make the loop return before the snooze
-expires. Decisions apply to this person's
-currently open questions. Use the current message ID from loops list.`,
+		Long: `A number targets a reply loop: the message ID in the last column of its
+row in 'msgvault loops list'. A promise row starts with its ID, such as c12,
+which covers every promise in that message.
+A distinct question can make a reply loop return before the snooze expires.
+Decisions apply to this person's currently open questions.`,
 		Example: `  msgvault loops snooze 4521 --until 48h
-  msgvault loops snooze 4521 --until 2026-10-25`,
+  msgvault loops snooze 4521 --until 2026-10-25
+  msgvault loops snooze c12 --until 48h`,
 		Args: cobra.ExactArgs(1),
 	}
 	command.Flags().StringVar(&until, "until", "", "A duration such as 48h, a date such as 2026-10-25 (start of the local date), or an RFC3339 time")
@@ -131,7 +138,14 @@ currently open questions. Use the current message ID from loops list.`,
 	var questions []int64
 	addLoopQuestionsFlag(command, &questions)
 	command.RunE = func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "message")
+		if strings.HasPrefix(args[0], "c") {
+			at, err := loops.ParseSnoozeUntil(until, time.Now())
+			if err != nil {
+				return usageErr(cmd, err)
+			}
+			return runCommitmentDecision(cmd, args[0], "snoozed", &at)
+		}
+		id, err := profileRuntime.PositiveID(cmd, args[0], "message")
 		if err != nil {
 			return err
 		}
@@ -162,19 +176,33 @@ currently open questions. Use the current message ID from loops list.`,
 
 func newLoopsReopenCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "reopen <message-id>",
+		Use:   "reopen <message-id|commitment-id>",
 		Short: "Clear a done or snooze decision",
-		Long:  "Clear the done or snooze decision for one exact question. The message ID is the last column of 'msgvault loops list'.",
-		Args:  cobra.ExactArgs(1),
+		Long: `A number targets a reply loop: the message ID in the last column of its
+row in 'msgvault loops list'. A promise row starts with its ID, such as c12,
+which covers every promise in that message.
+Reopening a reply loop clears the decision for one exact question.`,
+		Example: `  msgvault loops reopen 4521
+  msgvault loops reopen c12`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := positivePersonCLIArg(cmd, args[0], "message")
+			if strings.HasPrefix(args[0], "c") {
+				return runCommitmentDecision(cmd, args[0], "open", nil)
+			}
+			id, err := profileRuntime.PositiveID(cmd, args[0], "message")
 			if err != nil {
 				return err
 			}
 			return withLoopsClient(cmd, func(client *daemonclient.Client) error {
 				if _, err := client.ReopenLoop(cmd.Context(), id); err != nil {
 					if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok && apiErr.Code == daemonclient.LoopDecisionNotFoundCode {
-						return errors.New(strconv.FormatInt(id, 10) + " has no done or snooze decision.")
+						return &cliError{
+							Kind:     cliNotFoundKind,
+							Code:     apiErr.Code,
+							Message:  strconv.FormatInt(id, 10) + " has no done or snooze decision.",
+							ExitCode: 4,
+							Err:      err,
+						}
 					}
 					return err
 				}
@@ -187,9 +215,34 @@ func newLoopsReopenCommand() *cobra.Command {
 	}
 }
 
+func runCommitmentDecision(cmd *cobra.Command, id, state string, until *time.Time) error {
+	if _, err := loops.ParseCommitmentID(id); err != nil {
+		return usageErr(cmd, err)
+	}
+	if cmd.Flags().Changed("questions") {
+		return usageErr(cmd, errors.New("--questions is available only for reply loops"))
+	}
+	return withLoopsClient(cmd, func(client *daemonclient.Client) error {
+		decision, err := client.SetCommitmentDecision(cmd.Context(), id, state, until)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s is %s.\n", id, decision.State); err != nil {
+			return fmt.Errorf("write commitment decision: %w", err)
+		}
+		return nil
+	})
+}
+
 func loopActionError(id int64, err error) error {
 	if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok && apiErr.Code == daemonclient.LoopNotFoundCode {
-		return errors.New(strconv.FormatInt(id, 10) + " isn't an open loop.")
+		return &cliError{
+			Kind:     cliNotFoundKind,
+			Code:     apiErr.Code,
+			Message:  strconv.FormatInt(id, 10) + " isn't an open loop.",
+			ExitCode: 4,
+			Err:      err,
+		}
 	}
 	return err
 }
@@ -211,10 +264,10 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 		title, kind string
 		rows        []loopRow
 	}{{title: "Waiting on you", kind: loops.ReplyOwed}, {title: "Waiting on them", kind: loops.AwaitingReply}}
-	if len(result.Items) == 0 {
+	if len(result.Items) == 0 && len(result.Commitments) == 0 {
 		var sb strings.Builder
 		sb.WriteString("No open loops.\n")
-		writeLoopWarnings(&sb, result.SkippedUnparseable, result.CoverageIncomplete)
+		freshness.WriteWarnings(&sb, result, now, loopAge)
 		if _, err := io.WriteString(w, sb.String()); err != nil {
 			return fmt.Errorf("write loops: %w", err)
 		}
@@ -228,8 +281,8 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 			subject: loopSubject(item),
 			id:      strconv.FormatInt(item.AnchorMessageID, 10),
 		}
-		ageWidth, withWidth = max(ageWidth, utf8.RuneCountInString(row.age)), max(withWidth, utf8.RuneCountInString(row.with))
-		subjectWidth = max(subjectWidth, utf8.RuneCountInString(row.subject))
+		ageWidth, withWidth = max(ageWidth, termtext.DisplayWidth(row.age)), max(withWidth, termtext.DisplayWidth(row.with))
+		subjectWidth = max(subjectWidth, termtext.DisplayWidth(row.subject))
 		for i := range sections {
 			if string(item.Kind) == sections[i].kind {
 				sections[i].rows = append(sections[i].rows, row)
@@ -237,27 +290,39 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 		}
 	}
 	var sb strings.Builder
-	pad := func(s string, width int) string {
-		return s + strings.Repeat(" ", width-utf8.RuneCountInString(s))
-	}
 	for _, section := range sections {
 		if len(section.rows) == 0 {
 			continue
 		}
 		sb.WriteString(section.title + "\n")
 		for _, row := range section.rows {
-			fmt.Fprintf(&sb, "  %s   %s   %s   %s\n", pad(row.age, ageWidth), pad(row.with, withWidth), pad(row.subject, subjectWidth), row.id)
+			fmt.Fprintf(&sb, "  %s   %s   %s   %s\n", padRight(row.age, ageWidth), padRight(row.with, withWidth), padRight(row.subject, subjectWidth), row.id)
 		}
 	}
+	writeLoopCommitments(&sb, result.Commitments, now)
 	var notes strings.Builder
-	if result.Truncated {
+	commitTrunc := result.CommitmentsTruncated != nil && *result.CommitmentsTruncated
+	switch {
+	case result.Truncated && commitTrunc:
+		if limit < loops.MaxLimit {
+			fmt.Fprintf(&notes, "Showing the oldest %d reply loops and up to %d messages with promises. Use --limit up to %d to see more.\n", limit, limit, loops.MaxLimit)
+		} else {
+			fmt.Fprintf(&notes, "Showing the oldest %d reply loops and up to %d messages with promises; more remain.\n", limit, limit)
+		}
+	case result.Truncated:
 		if limit < loops.MaxLimit {
 			fmt.Fprintf(&notes, "Showing the oldest %d. Use --limit up to %d to see more.\n", limit, loops.MaxLimit)
 		} else {
 			fmt.Fprintf(&notes, "Showing the oldest %d; more loops remain.\n", limit)
 		}
+	case commitTrunc:
+		if limit < loops.MaxLimit {
+			fmt.Fprintf(&notes, "Showing up to %d messages with promises. Use --limit up to %d to see more.\n", limit, loops.MaxLimit)
+		} else {
+			fmt.Fprintf(&notes, "Showing up to %d messages with promises; more remain.\n", limit)
+		}
 	}
-	writeLoopWarnings(&notes, result.SkippedUnparseable, result.CoverageIncomplete)
+	freshness.WriteWarnings(&notes, result, now, loopAge)
 	if notes.Len() > 0 {
 		sb.WriteString("\n" + notes.String())
 	}
@@ -267,16 +332,31 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 	return nil
 }
 
-// writeLoopWarnings reports unreadable originals and incomplete archive scans.
-func writeLoopWarnings(sb *strings.Builder, skipped int64, incomplete bool) {
-	switch {
-	case skipped == 1:
-		sb.WriteString("1 stored message could not be read, so a reply in it may have settled a loop.\n")
-	case skipped > 1:
-		fmt.Fprintf(sb, "%d stored messages could not be read, so a reply in one may have settled a loop.\n", skipped)
-	}
-	if incomplete {
-		fmt.Fprint(sb, "More history remains. Run the list again to continue checking.\n")
+func writeLoopCommitments(sb *strings.Builder, commitments []generated.LoopCommitment, now time.Time) {
+	for _, group := range []struct{ title, direction string }{
+		{"Promises you made", loops.OwedBy}, {"Promises to you", loops.OwedTo},
+	} {
+		printedHeading := false
+		for _, item := range commitments {
+			if string(item.Direction) != group.direction {
+				continue
+			}
+			if !printedHeading {
+				sb.WriteString(group.title + "\n")
+				printedHeading = true
+			}
+			// Promises often name a day, such as "tomorrow", so show the date.
+			fmt.Fprintf(sb, "  %s   %s   %s (%s)\n", item.ID, loopWith(item.Counterparty),
+				item.PromisedAt.Local().Format(time.DateOnly), loopAge(now.Sub(item.PromisedAt)))
+			for _, promise := range item.Promises {
+				quote := strings.Join(strings.Fields(textutil.SanitizeTerminal(promise.Quote)), " ")
+				fmt.Fprintf(sb, "    \"%s\"", textutil.TruncateRunes(quote, 200))
+				if promise.DueOn != nil {
+					fmt.Fprintf(sb, "   due %s", *promise.DueOn)
+				}
+				sb.WriteString("\n")
+			}
+		}
 	}
 }
 

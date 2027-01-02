@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -73,9 +74,9 @@ func (imp *Importer) repairQuietRoster(ctx context.Context, syncID, sourceID int
 		cs.RosterRetryAfter = formatWatermark(now.Add(rosterRepairBackoff))
 		if status == store.SyncRunItemStatusError {
 			sum.RosterRepairErrors++
-			slog.Warn("quiet Beeper roster repair failed", "chat", chatID, "error", cause)
+			logging.FromContext(ctx).Warn("quiet Beeper roster repair failed", "chat", chatID, "error", cause)
 		}
-		imp.recordItem(syncID, chatID, "membership", status, reason, cause)
+		imp.recordItem(ctx, syncID, chatID, "membership", status, reason, cause)
 		return opts.stopRequested(), nil
 	}
 	failed := func(cause error) (bool, error) {
@@ -100,14 +101,14 @@ func (imp *Importer) repairQuietRoster(ctx context.Context, syncID, sourceID int
 	if errors.Is(opts.budgetError(ctx, fetchErr), errBeeperBudgetExpired) && work != nil && work.Verified && (work.Phase == "matching" || work.Phase == "matching_retry") {
 		return true, nil
 	}
+	if errors.Is(fetchErr, desktop.ErrNotFound) {
+		if err := imp.markChatGone(ctx, sourceID, chatID, cs); err != nil {
+			return failed(err)
+		}
+		return deferRoom("beeper_chat_gone", store.SyncRunItemStatusSkipped, fetchErr)
+	}
 	if err := imp.store.InvalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, chatID); err != nil {
 		return failed(fmt.Errorf("invalidate route before roster repair: %w", err))
-	}
-	if errors.Is(fetchErr, ErrNotFound) {
-		// A chat Beeper no longer has keeps its invalidated route proof without a
-		// fetch-failure marker, and later runs stop probing it.
-		cs.Gone = true
-		return deferRoom("beeper_chat_gone", store.SyncRunItemStatusSkipped, fetchErr)
 	}
 	if fetchErr == nil && (detail.ID != chatID || detail.AccountID != opts.AccountID) {
 		fetchErr = errors.New("roster chat does not match the requested account and conversation")

@@ -12,11 +12,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -34,7 +37,7 @@ func (s *documentScheduler) JobStatus() []api.JobStatus {
 
 func TestMCPDocumentMirrorStatusProjection(t *testing.T) {
 	requirements := require.New(t)
-	f := storetest.New(t)
+	f := storetest.NewOn(t, lendTestArchive(t))
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
 	cfg.Integrations.Docbank.Enabled = true
@@ -42,14 +45,14 @@ func TestMCPDocumentMirrorStatusProjection(t *testing.T) {
 	cfg.Integrations.Docbank.DocumentProfile = "documents"
 	hash := strings.Repeat("a", 64)
 	requirements.NoError(f.Store.UpsertAttachmentRecord(t.Context(), f.CreateMessage("mirror"), store.AttachmentWrite{ContentHash: hash, Size: 20, StoragePath: "aa/" + hash, State: "stored"}))
-	requirements.NoError(f.Store.RecordDocbankAttachment(t.Context(), "destination", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{}, "source_unavailable"))
+	requirements.NoError(docbank.New(f.Store).RecordDocbankAttachment(t.Context(), "destination", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{}, "source_unavailable"))
 
 	server := api.NewServerWithOptions(api.ServerOptions{
 		Config:             cfg,
 		Store:              f.Store,
 		Scheduler:          &documentScheduler{},
 		Logger:             slog.New(slog.DiscardHandler),
-		DocbankAttachments: &api.DocbankAttachmentReader{Store: f.Store, Destination: "destination", Folder: "/private/path"},
+		DocbankAttachments: &mediasearch.DocbankAttachmentReader{Store: docbank.New(f.Store), Destination: "destination", Folder: "/private/path"},
 	})
 	backend := sourceOperationFixture(t, server)
 	session := loopOperationMCPSession(t, backend, nil, nil)

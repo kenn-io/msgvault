@@ -3,9 +3,12 @@ package query_test
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/rand"
+	"database/sql"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +16,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -30,9 +36,82 @@ var originalMIME = []byte("From: Sender <sender@example.com>\r\n" +
 
 func originalEngine(f *storetest.Fixture) *query.SQLiteEngine {
 	if f.Store.IsPostgreSQL() {
-		return query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		return query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	return query.NewSQLiteEngine(f.Store.DB())
+}
+
+func TestMessageDetailRawVersions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := storetest.New(t)
+	engine := originalEngine(f)
+	id := f.CreateMessage("edited")
+	require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte("one"), "first"))
+	msg, err := engine.GetMessage(ctx, id)
+	require.NoError(t, err)
+	assert.Empty(t, msg.RawVersions)
+
+	require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte("two"), "second"))
+	require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte("three"), "third"))
+	msg, err = engine.GetMessage(ctx, id)
+	require.NoError(t, err)
+	require.Len(t, msg.RawVersions, 2)
+	assert.Equal(t, "first", msg.RawVersions[0].RawFormat)
+	assert.Equal(t, "second", msg.RawVersions[1].RawFormat)
+	assert.False(t, msg.RawVersions[0].ReplacedAt.IsZero())
+}
+
+type editBeforeBodyReader struct {
+	store.SQLReader
+
+	edit func()
+}
+
+func (r editBeforeBodyReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if strings.Contains(query, "FROM message_bodies") {
+		r.edit()
+	}
+	return r.SQLReader.QueryRowContext(ctx, query, args...)
+}
+
+func TestMessageDetailRawVersionsDuringEdit(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	engine := originalEngine(f)
+	// Each reader must fetch history after the body.
+	for _, path := range []string{"query", "store"} {
+		t.Run(path, func(t *testing.T) {
+			persist := func(body string) int64 {
+				t.Helper()
+				id, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+					Message: &store.Message{
+						SourceID: f.Source.ID, ConversationID: f.ConvID, SourceMessageID: path, MessageType: "email",
+					},
+					BodyText: sql.NullString{String: body, Valid: true},
+					RawMIME:  []byte("Subject: Edit\r\n\r\n" + body),
+				})
+				require.NoError(t, err)
+				return id
+			}
+			id := persist("original")
+			db := f.Store.DB()
+			ctx := store.WithReadSnapshotReaderContext(t.Context(), db, editBeforeBodyReader{
+				SQLReader: db, edit: func() { persist("edited") },
+			})
+			if path == "query" {
+				msg, err := engine.GetMessage(ctx, id)
+				require.NoError(t, err)
+				assert.Equal(t, "edited", msg.BodyText)
+				assert.Len(t, msg.RawVersions, 1)
+			} else {
+				msg, err := f.Store.GetMessageContext(ctx, id)
+				require.NoError(t, err)
+				assert.Equal(t, "edited", msg.BodyText)
+				assert.Len(t, msg.RawVersions, 1)
+			}
+		})
+	}
 }
 
 func TestReadOriginalMessage(t *testing.T) {
@@ -410,10 +489,26 @@ func TestListThreadAll(t *testing.T) {
 	checks := assert.New(t)
 	must := require.New(t)
 	f := storetest.New(t)
-	ids := f.CreateMessages(501)
+	// One statement inserts enough messages to need a second participant batch.
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
+		WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 501)
+		INSERT INTO messages (conversation_id, source_id, source_message_id, message_type)
+		SELECT CAST(? AS BIGINT), CAST(? AS BIGINT), 'msg-' || n, 'email' FROM numbers ORDER BY n`), f.ConvID, f.Source.ID)
+	must.NoError(err)
+	rows, err := f.Store.DB().QueryContext(t.Context(), `SELECT id FROM messages ORDER BY id`)
+	must.NoError(err)
+	defer func() { must.NoError(rows.Close()) }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		must.NoError(rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	must.NoError(rows.Err())
+	must.Len(ids, 501)
 	sender := f.EnsureParticipant("sender@example.com", "Sender", "example.com")
 	recipient := f.EnsureParticipant("recipient@example.com", "Recipient", "example.com")
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), sender, ids[500])
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), sender, ids[500])
 	must.NoError(err)
 	must.NoError(f.Store.ReplaceMessageRecipients(ids[500], "to", []int64{recipient}, []string{"Recipient"}))
 
@@ -423,7 +518,7 @@ func TestListThreadAll(t *testing.T) {
 		conn, err := f.Store.DB().Conn(t.Context())
 		must.NoError(err)
 		must.NoError(conn.Raw(func(driverConn any) error {
-			sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+			sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 			must.True(ok)
 			sqliteConn.SetLimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 1000)
 			return nil
@@ -456,6 +551,7 @@ func TestResolveMessageID(t *testing.T) {
 	numeric := f.CreateMessage("999999")
 	deleted := f.CreateMessage("source-deleted")
 	loser := f.CreateMessage("dedup-loser")
+	f.CreateMessage(strconv.FormatInt(loser, 10))
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`), deleted)
 	must.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?`), loser)
@@ -475,7 +571,7 @@ func TestResolveMessageID(t *testing.T) {
 		{name: "internal before provider", ref: strconv.FormatInt(internal, 10), want: internal},
 		{name: "numeric provider fallback", ref: "999999", want: numeric},
 		{name: "source-deleted retained", ref: "source-deleted", want: deleted},
-		{name: "dedup internal hidden", ref: strconv.FormatInt(loser, 10), wantErr: store.ErrMessageNotFound},
+		{name: "hidden internal before provider", ref: strconv.FormatInt(loser, 10), wantErr: visibility.ErrMessageHidden},
 		{name: "ambiguous provider", ref: "shared", wantErr: query.ErrAmbiguousReference},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

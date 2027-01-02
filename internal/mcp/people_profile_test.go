@@ -8,9 +8,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 // profileReadingPeopleBackend adds the optional ProfileReader surface to the
@@ -58,13 +61,13 @@ func TestMCPGetPersonProfileReturnsOverviewAndExcludesSensitiveData(t *testing.T
 			ID: 7, VCardUID: "person-7", DisplayName: &displayName, Revision: 3,
 			ParticipantIDs: []int64{11}, CardDAVBindings: []store.CardDAVBinding{{
 				Connection: "personal", Book: "Personal", Href: "https://contacts.example.test/book/person.vcf",
-				RemoteUID: "urn:uuid:remote-7", MappingStatus: store.CardDAVMappingMapped,
+				RemoteUID: "urn:uuid:remote-7", MappingStatus: carddavrecord.MappingMapped,
 			}},
 		},
 		Tracked: &tracked,
 		ContactState: &store.ContactState{
-			PersonID: 7, LastContactAt: &now, LastContactChannel: store.ChannelChat,
-			LastInboundAt: &lastInbound, InteractionCount: 42, InferredChannel: store.ChannelChat,
+			PersonID: 7, LastContactAt: &now, LastContactChannel: activityrecord.ChannelChat,
+			LastInboundAt: &lastInbound, InteractionCount: 42, InferredChannel: activityrecord.ChannelChat,
 			CadenceStatus: "ok", ComputedAt: now,
 		},
 		Attributes: []peoplebrowser.AttributeGroup{
@@ -358,8 +361,8 @@ func TestMCPGetPersonProfileErrorsAndValidation(t *testing.T) {
 	assert.Zero(backend.profilePersonID, "validation must not call the backend")
 
 	plain := &handlers{peopleBackend: &recordingPeopleBackend{}}
-	result, err := plain.getPersonProfile(t.Context(), toolRequest{arguments: map[string]any{"person_id": float64(7)}})
+	result, err := plain.getPersonProfile(t.Context(), contract.Request{Arguments: map[string]any{"person_id": float64(7)}})
 	assert.Nil(result)
-	var internal *internalError
+	var internal *contract.InternalError
 	require.ErrorAs(t, err, &internal, "a backend without profile reads fails loudly instead of guessing")
 }

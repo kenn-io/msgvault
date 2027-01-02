@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,7 +58,6 @@ func TestAddSlackRejectsIncompleteBrowserSessionBeforeDaemon(t *testing.T) {
 }
 
 func TestAddSlackBrowserSessionPersistsAndRestoresCookie(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	t.Setenv(clirun.EnvSlackToken, "xoxc-synthetic")
 	t.Setenv(clirun.EnvSlackCookie, "xoxd-synthetic")
 	cfg := config.NewDefaultConfig()
@@ -79,7 +77,7 @@ func TestAddSlackBrowserSessionPersistsAndRestoresCookie(t *testing.T) {
 	cmd := newAddSlackCmdWithClientFactory(func(credentials slack.Credentials) (*slack.Client, error) {
 		return slack.NewClientWithCredentials(server.URL, credentials)
 	})
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)

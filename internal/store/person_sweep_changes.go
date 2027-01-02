@@ -8,6 +8,9 @@ import (
 	"slices"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
 const maxPersonSweepChangeScan = 1_000
@@ -52,7 +55,7 @@ func (s *Store) ScanPersonSweepChanges(
 	for rows.Next() {
 		var (
 			change     peoplesweep.ArchiveChange
-			recordedAt requiredTimestamp
+			recordedAt sqliteutil.RequiredTimestamp
 		)
 		if err := rows.Scan(
 			&change.Sequence, &change.PersonID, &change.SourceLane,
@@ -158,8 +161,8 @@ func (s *Store) coalescePersonSweepChangesTx(
 		return fmt.Errorf("close dirty person sweep high water: %w", err)
 	}
 	for _, person := range dirty {
-		if err := s.upsertPersonSweepWorkTx(
-			ctx, tx, person.personID, person.sequence); err != nil {
+		if err := ledger.PublishWork(
+			ctx, s.coreTx(tx), person.personID, person.sequence, false); err != nil {
 			return err
 		}
 	}
@@ -193,7 +196,7 @@ func (s *Store) coalescePersonSweepPeopleTx(
 		if sequence == 0 {
 			continue
 		}
-		if err := s.upsertPersonSweepWorkTx(ctx, tx, personID, sequence); err != nil {
+		if err := ledger.PublishWork(ctx, s.coreTx(tx), personID, sequence, false); err != nil {
 			return err
 		}
 	}
@@ -230,13 +233,22 @@ func (s *Store) appendPersonSweepChangeTx(
 	return nil
 }
 
-// appendPersonSweepMessageInsert is the SQLite production-path equivalent of
-// the PostgreSQL message INSERT trigger. SQLite deliberately has no row
-// trigger on this hot path because even an inert trigger forces a statement
-// journal for every message insert.
+// appendPersonSweepMessageInsert journals one message for its tracked people.
+// On insert it is the SQLite production-path equivalent of the PostgreSQL
+// message INSERT trigger: SQLite deliberately has no row trigger on this hot
+// path because even an inert trigger forces a statement journal for every
+// message insert. Both backends also call it when a saved message becomes sent.
 func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error {
-	recipientRole := personSweepRecipientRolePredicate("mr.recipient_type")
-	roster := personSweepRosterPredicateSQL("pp.person_id")
+	var tracking bool
+	if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM person_tracking)`).Scan(&tracking); err != nil {
+		return fmt.Errorf("check person tracking for inserted message: %w", err)
+	}
+	if !tracking {
+		return nil
+	}
+
+	recipientRole := dbschema.PersonSweepRecipientRolePredicate("mr.recipient_type")
+	roster := dbschema.PersonSweepRosterPredicateSQL("pp.person_id")
 	scope := fmt.Sprintf(`
 		SELECT pp.person_id,
 		       CASE WHEN m.message_type = 'meeting_transcript'
@@ -245,7 +257,7 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		FROM messages m
 		JOIN person_participants pp ON pp.participant_id = m.sender_id
 		JOIN person_tracking pt ON pt.person_id = pp.person_id
-		WHERE m.id = ? AND %s
+		WHERE m.id = %[1]s AND %[2]s
 		UNION
 		SELECT pp.person_id,
 		       CASE WHEN m.message_type = 'meeting_transcript'
@@ -255,7 +267,7 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		JOIN message_recipients mr ON mr.message_id = m.id
 		JOIN person_participants pp ON pp.participant_id = mr.participant_id
 		JOIN person_tracking pt ON pt.person_id = pp.person_id
-		WHERE m.id = ? AND %s AND %s
+		WHERE m.id = %[1]s AND %[3]s AND %[2]s
 		UNION
 		SELECT pp.person_id,
 		       CASE WHEN m.message_type = 'meeting_transcript'
@@ -266,9 +278,8 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		JOIN conversation_participants cp ON cp.conversation_id = c.id
 		JOIN person_participants pp ON pp.participant_id = cp.participant_id
 		JOIN person_tracking pt ON pt.person_id = pp.person_id
-		WHERE m.id = ? AND %s AND %s`,
-		LiveMessagesWhere("m", true), recipientRole, LiveMessagesWhere("m", true),
-		roster, LiveMessagesWhere("m", true))
+		WHERE m.id = %[1]s AND %[4]s AND %[2]s`,
+		bigintParam, LiveMessagesWhere("m", true), recipientRole, roster)
 	messageArgs := []any{messageID, messageID, messageID}
 	if _, err := q.Exec(`UPDATE person_sweep_change_clock
 		SET sequence = sequence + (SELECT COUNT(*) FROM (`+scope+`) affected)
@@ -339,8 +350,8 @@ func (s *Store) publishPersonIdentityScopeChangesTx(
 			       0 AS attachment_id, '' AS occurrence_key
 			FROM scoped_messages scoped
 			ORDER BY 2, 4, 5`, LiveMessagesWhere("m", true),
-			personSweepRecipientRolePredicate("mr.recipient_type"),
-			personSweepRosterPredicateSQL("pp.person_id"))),
+			dbschema.PersonSweepRecipientRolePredicate("mr.recipient_type"),
+			dbschema.PersonSweepRosterPredicateSQL("pp.person_id"))),
 			personID, personID, personID)
 		if err != nil {
 			return fmt.Errorf("read person %d identity scope: %w", personID, err)
@@ -412,67 +423,4 @@ func (s *Store) trackedPersonIDsForParticipantsTx(
 	}
 	slices.Sort(people)
 	return people, nil
-}
-
-// These fragments mirror personscope's default from/to/group union. Journal
-// triggers use literal row aliases instead of bind arguments, so keeping the
-// shared semantics here prevents the SQLite and PostgreSQL definitions from
-// growing separate interpretations of archive membership.
-func personSweepRecipientRolePredicate(recipientType string) string {
-	return fmt.Sprintf("LOWER(%s) IN ('from', 'to', 'cc', 'bcc')", recipientType)
-}
-
-func personSweepRecipientRoleChangeKindSQL(oldType, newType string) string {
-	oldAuthoritative := fmt.Sprintf("COALESCE(%s, FALSE)",
-		personSweepRecipientRolePredicate(oldType))
-	newAuthoritative := fmt.Sprintf("COALESCE(%s, FALSE)",
-		personSweepRecipientRolePredicate(newType))
-	return fmt.Sprintf(`CASE WHEN (%s) = (%s) THEN 'upsert' ELSE 'scope' END`,
-		oldAuthoritative, newAuthoritative)
-}
-
-func personSweepRecipientRoleChangeEffectSQL(oldType, newType string) string {
-	oldAuthoritative := fmt.Sprintf("COALESCE(%s, FALSE)",
-		personSweepRecipientRolePredicate(oldType))
-	newAuthoritative := fmt.Sprintf("COALESCE(%s, FALSE)",
-		personSweepRecipientRolePredicate(newType))
-	return fmt.Sprintf(`CASE WHEN NOT (%s) AND (%s) THEN 'scope-relinked'
-		WHEN (%s) AND NOT (%s) THEN 'scope-unlinked'
-		ELSE 'source-edited' END`, oldAuthoritative, newAuthoritative,
-		oldAuthoritative, newAuthoritative)
-}
-
-func personSweepDirectionEvidenceValuesSQL(messageID, isFromMe, senderID string) string {
-	return fmt.Sprintf(`(%s = TRUE OR %s IS NOT NULL OR EXISTS (
-		SELECT 1 FROM message_recipients known_from
-		WHERE known_from.message_id = %s
-		  AND LOWER(known_from.recipient_type) = 'from'))`, isFromMe, senderID, messageID)
-}
-
-func personSweepRosterPredicateSQL(personID string) string {
-	return personSweepRosterPredicateValuesSQL(
-		"m.id", "m.is_from_me", "m.sender_id",
-		"c.conversation_type", personID,
-	)
-}
-
-func personSweepRosterPredicateValuesSQL(
-	messageID, isFromMe, senderID, conversationType, personID string,
-) string {
-	directionEvidence := personSweepDirectionEvidenceValuesSQL(messageID, isFromMe, senderID)
-	return fmt.Sprintf(`(
-		(LOWER(COALESCE(%s, '')) = 'direct_chat'
-		 AND %s
-		 AND NOT EXISTS (
-			 SELECT 1 FROM person_participants sender_person
-			 WHERE sender_person.person_id = %s
-			   AND (sender_person.participant_id = %s OR (
-				 %s IS NULL AND EXISTS (
-					 SELECT 1 FROM message_recipients scoped_sender
-					 WHERE scoped_sender.message_id = %s
-					   AND LOWER(scoped_sender.recipient_type) = 'from'
-					   AND scoped_sender.participant_id = sender_person.participant_id)))))
-		OR (LOWER(COALESCE(%s, '')) <> 'direct_chat' OR NOT %s))`,
-		conversationType, directionEvidence, personID, senderID,
-		senderID, messageID, conversationType, directionEvidence)
 }

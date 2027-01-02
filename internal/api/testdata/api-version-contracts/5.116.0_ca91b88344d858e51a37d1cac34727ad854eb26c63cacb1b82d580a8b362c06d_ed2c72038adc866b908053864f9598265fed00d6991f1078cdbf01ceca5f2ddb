@@ -1,0 +1,1 @@
+Quiesces and gates HTTP API reads during backup freezes, failing fast with backup_readers_busy naming blocking request paths and ages.

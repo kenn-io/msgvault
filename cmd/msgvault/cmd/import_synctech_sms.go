@@ -1,19 +1,16 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/synctechsms"
+	"go.kenn.io/msgvault/internal/importcmd"
+	"go.kenn.io/msgvault/internal/textimport"
 )
 
-func newImportSynctechSMSCmd() *cobra.Command {
-	opts := synctechsms.ImportOptions{
-		IncludeSMS:         true,
-		IncludeMMS:         true,
-		IncludeCalls:       true,
-		IncludeAttachments: true,
-	}
+func newImportSynctechSMSCmd(run importRunner) *cobra.Command {
+	var opts importcmd.SynctechSMSOptions
 	cmd := &cobra.Command{
 		Use:   "import-synctech-sms <path>",
 		Short: "Import SMS Backup & Restore exports",
@@ -21,41 +18,36 @@ func newImportSynctechSMSCmd() *cobra.Command {
 SMS Backup & Restore by SyncTech Pty Ltd.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
+			if opts.Import.OwnerPhone == "" {
+				return errSynctechOwnerPhoneRequired
 			}
-			cfg := state.cfg
-			if opts.OwnerPhone == "" {
-				return errors.New("--owner-phone is required")
-			}
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
-			}
-			opts.AttachmentsDir = cfg.AttachmentsDir()
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			summary, err := synctechsms.NewImporter(st, opts).ImportPath(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			cmd.Printf("Imported %d SMS, %d MMS, %d calls, %d attachments from %d files\n",
-				summary.SMSImported, summary.MMSImported, summary.CallsImported,
-				summary.AttachmentsImported, summary.FilesImported)
-			return nil
+			opts.Path = args[0]
+			return run(cmd, args, func(ctx context.Context, archive importcmd.Archive) error { return archive.SynctechSMS(ctx, opts) })
 		},
 	}
-	cmd.Flags().StringVar(&opts.OwnerPhone, "owner-phone", "", "Owner phone number in E.164 format")
-	cmd.Flags().BoolVar(&opts.IncludeSMS, "sms", true, "Import SMS records")
-	cmd.Flags().BoolVar(&opts.IncludeMMS, "mms", true, "Import MMS records")
-	cmd.Flags().BoolVar(&opts.IncludeCalls, "calls", true, "Import call log records")
-	cmd.Flags().BoolVar(&opts.IncludeAttachments, "attachments", true, "Import MMS attachments")
+	cmd.Flags().BoolVar(&opts.Import.NoDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
+	cmd.Flags().StringVar(&opts.Import.OwnerPhone, "owner-phone", "", "Owner phone number in E.164 format")
+	cmd.Flags().BoolVar(&opts.Import.IncludeSMS, "sms", true, "Import SMS records")
+	cmd.Flags().BoolVar(&opts.Import.IncludeMMS, "mms", true, "Import MMS records")
+	cmd.Flags().BoolVar(&opts.Import.IncludeCalls, "calls", true, "Import call log records")
+	cmd.Flags().BoolVar(&opts.Import.IncludeAttachments, "attachments", true, "Import MMS attachments")
 	return cmd
 }
 
 func init() {
-	rootCmd.AddCommand(newImportSynctechSMSCmd())
+	rootCmd.AddCommand(newImportSynctechSMSCmd(forwardImport))
+}
+
+var errSynctechOwnerPhoneRequired = errors.New("--owner-phone is required")
+
+// Check the saved owner against the open archive on the daemon.
+func validateSynctechOwnerPhone(cmd *cobra.Command, phone string) error {
+	if phone == "" {
+		return errSynctechOwnerPhoneRequired
+	}
+	if textimport.IsE164(phone) || sourceRequestFrom(cmd) == nil {
+		return nil
+	}
+	ctx := cmd.Context()
+	return importcmd.CheckSynctechOwnerPhone(ctx, sourceRequestFrom(cmd).env.Store, phone)
 }

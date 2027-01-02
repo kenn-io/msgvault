@@ -6,7 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 type meetingQueryFixture struct {
@@ -135,4 +138,13 @@ func (f *meetingQueryFixture) persistMessage(
 	id, err := f.store.PersistMessage(data)
 	require.NoError(t, err)
 	return id
+}
+
+func TestMeetingLinkKeyWithUnreadableTimeMatchesNothing(t *testing.T) {
+	st := sqliteTestStore(t)
+	budget, unexpandable := 100, []calendarwindow.CalendarUnexpandable(nil)
+	key := meetinglink.Key{"ical_uid", "", "event@example.test", "10000-01-01T09:59:59Z"}
+	matches, err := st.meetingOccurrencesForKeys(t.Context(), []meetinglink.Key{key}, &budget, &unexpandable)
+	require.NoError(t, err)
+	assert.Empty(t, matches[key])
 }

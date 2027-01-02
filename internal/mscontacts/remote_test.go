@@ -22,6 +22,8 @@ import (
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vcard"
 	"go.kenn.io/msgvault/internal/vcard/registry"
@@ -30,6 +32,8 @@ import (
 // fakeGraph applies contact writes the way Graph does: PATCH checks If-Match,
 // DELETE ignores it, and delta rejects $expand.
 type fakeGraph struct {
+	t *testing.T
+
 	// patchStatus, when set, answers every PATCH with that status.
 	patchStatus int
 	mu          sync.Mutex
@@ -99,8 +103,10 @@ type fakeChange struct {
 	removed   bool
 }
 
-func newFakeGraph() *fakeGraph {
+func newFakeGraph(t *testing.T) *fakeGraph {
+	t.Helper()
 	return &fakeGraph{
+		t:        t,
 		parents:  map[string]string{"root": "", "test": "root"},
 		names:    map[string]string{"root": "Contacts", "test": "test"},
 		contacts: map[string]*contact{},
@@ -189,7 +195,7 @@ func (f *fakeGraph) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply := func(code int, value any) {
 		w.WriteHeader(code)
 		if value != nil {
-			_ = json.MarshalWrite(w, value)
+			assert.NoError(f.t, json.MarshalWrite(w, value))
 		}
 	}
 	fail := func(code int, graphCode string) {
@@ -443,7 +449,7 @@ type fixture struct {
 	fake    *fakeGraph
 	service *carddav.Service
 	store   *store.Store
-	book    store.CardDAVAddressBook
+	book    carddavrecord.AddressBook
 	// tokenErr, when set, is returned in place of an access token.
 	tokenErr error
 	remote   *budgetRemote
@@ -462,7 +468,7 @@ func (r *budgetRemote) Limits() (time.Duration, int64) { return operationTimeout
 // subscribed write target. The default Contacts folder gets no role.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	fake := newFakeGraph()
+	fake := newFakeGraph(t)
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	st := testutil.NewTestStore(t)
@@ -479,9 +485,9 @@ func newFixture(t *testing.T) *fixture {
 	require.NoError(t, err)
 	require.Len(t, discovery.Books, 2)
 	require.NoError(t, service.PersistDiscovery(t.Context(), server.URL+"/v1.0", "mike@example.test", discovery, false))
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.DefaultCardDAVAccountID)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(t, err)
-	var book store.CardDAVAddressBook
+	var book carddavrecord.AddressBook
 	for _, candidate := range books {
 		require.NoError(t, service.SetBookRoles(t.Context(), candidate.ID, carddav.BookRoles{}))
 		if candidate.DisplayName == "test" {
@@ -518,7 +524,7 @@ func TestSyncFollowsOutlookAddEditAndDelete(t *testing.T) {
 	f.fake.put("root", contact{DisplayName: "Not synced"})
 
 	assert.Equal(1, f.sync(t).Created)
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
 	require.NoError(err)
 	assert.Equal(bob, resource.RemoteUID)
 	assert.Contains(string(resource.RemoteBody), "FN:Bob Outlook")
@@ -531,15 +537,15 @@ func TestSyncFollowsOutlookAddEditAndDelete(t *testing.T) {
 
 	f.fake.edit(bob, func(c *contact) { c.DisplayName = "Bob Edited" })
 	assert.Equal(1, f.sync(t).Updated)
-	resource, err = f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
+	resource, err = carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
 	require.NoError(err)
 	assert.Contains(string(resource.RemoteBody), "FN:Bob Edited")
 
 	f.fake.remove(bob)
 	assert.Equal(1, f.sync(t).Removed)
 	f.sync(t)
-	_, err = f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
-	assert.ErrorIs(err, store.ErrCardDAVResourceNotFound, "deleting the folder's last contact removes it")
+	_, err = carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
+	assert.ErrorIs(err, carddavrecord.ErrResourceNotFound, "deleting the folder's last contact removes it")
 }
 
 func TestExpiredDeltaTokenFallsBackToSnapshot(t *testing.T) {
@@ -577,7 +583,7 @@ func TestPublishCreatesContactWithUIDAndSettles(t *testing.T) {
 	assert.Equal("Alice Local", created[0].DisplayName)
 	assert.Equal("test", created[0].ParentFolderID)
 	assert.Equal([]emailAddress{{Name: "alice@example.test", Address: "alice@example.test"}}, created[0].EmailAddresses)
-	publication, err := f.store.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Equal(f.book.CanonicalURL+"/uid/alice", publication.Href)
 	assert.Empty(publication.PendingOperation)
@@ -587,7 +593,7 @@ func TestPublishCreatesContactWithUIDAndSettles(t *testing.T) {
 	require.NoError(f.service.PublishPerson(t.Context(), personID))
 	assert.Equal(1, f.fake.posts)
 	assert.Equal(0, f.fake.patches, "a settled publication, with the URL that Graph drops, sends nothing")
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 
@@ -642,7 +648,7 @@ func TestLostCreateResponseIsRecoveredWithoutDuplicate(t *testing.T) {
 	f.sync(t)
 	assert.Equal(1, f.fake.posts, "the create is not sent again")
 	assert.Len(f.fake.published(), 1)
-	publication, err := f.store.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Empty(publication.PendingOperation)
 }
@@ -795,7 +801,7 @@ func TestOutlookEditKeepsPropertiesThatGraphCannotHold(t *testing.T) {
 	f.fake.edit(f.fake.published()[0].ID, func(c *contact) { c.JobTitle = "Edited in Outlook" })
 	f.sync(t)
 
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
 	require.NoError(err)
 	assert.Contains(string(resource.RemoteBody), "TITLE:Edited in Outlook")
 	assert.Contains(string(resource.RemoteBody), "https://alice.example.test")
@@ -823,7 +829,7 @@ func TestGraphFailuresReachTheRetryGateAndRunHistory(t *testing.T) {
 	_, err = f.service.Sync(t.Context(), carddav.SyncOptions{})
 	code, _ = carddav.SyncFailure(err)
 	assert.Equal("retry_after", code)
-	gate, err := f.store.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, err := carddavrepo.New(f.store.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.NotNil(gate, "a 429 that outlasts Graph's retries pauses the connection")
 }
@@ -853,10 +859,10 @@ func TestUpdatedOutlookContactReadsBackWithoutConflict(t *testing.T) {
 
 	assert.Equal(1, f.fake.patches)
 	updated := f.fake.contacts[f.fake.changes[0].contactID]
-	assert.Equal("+15550100", updated.MobilePhone, "the number stays in its Outlook field")
+	assert.Equal("+1 555 0100", updated.MobilePhone, "the mobile number keeps its formatting")
 	assert.Empty(updated.BusinessPhones)
 	assert.Contains(updated.EmailAddresses, emailAddress{Name: "Bob at home", Address: "bob@home.test"}, "the Outlook email name is kept")
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 }
@@ -904,10 +910,10 @@ func TestFailedUpdateIsAppliedOnce(t *testing.T) {
 
 			assert.Equal(1, f.fake.patches)
 			assert.Contains(f.fake.published()[0].EmailAddresses, emailAddress{Name: "alice@example.test", Address: "alice@example.test"})
-			conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+			conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 			require.NoError(err)
 			assert.Empty(conflicts)
-			publication, err := f.store.GetCardDAVPublicationContext(t.Context(), personID)
+			publication, err := carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
 			require.NoError(err)
 			assert.Empty(publication.PendingOperation)
 		})
@@ -961,15 +967,15 @@ func TestWriteFailingBeforeSendIsSentLater(t *testing.T) {
 				t.Helper()
 				f.fake.onLookup = func() {
 					f.fake.onLookup = nil
-					assert.NoError(t, f.store.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(time.Hour), store.DefaultCardDAVAccountID))
+					assert.NoError(t, carddavrepo.New(f.store.Core()).SetRetryAfter(t.Context(), time.Now().Add(time.Hour), carddavrecord.DefaultAccountID))
 				}
 				return t.Context()
 			},
-			wantErr: store.ErrCardDAVRetryAfter,
+			wantErr: carddavrecord.ErrRetryAfter,
 			heal: func(t *testing.T, f *fixture) {
 				t.Helper()
 				require.Equal(t, 0, f.fake.patches, "the write after the lookup waits for the gate")
-				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM carddav_retry_gate WHERE account_id = ?`), store.DefaultCardDAVAccountID)
+				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM carddav_retry_gate WHERE account_id = ?`), carddavrecord.DefaultAccountID)
 				require.NoError(t, err)
 			},
 		},
@@ -1014,7 +1020,7 @@ func TestWriteFailingBeforeSendIsSentLater(t *testing.T) {
 				require.NoError(f.service.UnpublishPerson(t.Context(), personID))
 				require.Empty(f.fake.published())
 			}
-			conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+			conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 			require.NoError(err)
 			require.Empty(conflicts)
 		})
@@ -1427,9 +1433,10 @@ func TestOutlookEditKeepsSavedLines(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			saved := []byte(card(tc.saved))
-			c, err := contactFromVCard(saved)
+			c, _, err := decodeVCard(saved)
 			require.NoError(t, err)
 			placePhones(&c, nil)
+			placeEmails(&c, nil)
 			c.Properties = c.saved(saved)
 			tc.edit(t, &c)
 
@@ -1465,7 +1472,7 @@ func TestPublishBeyondGraphLimitsKeepsTheRest(t *testing.T) {
 	published := f.fake.published()
 	require.Len(published, 1)
 	assert.Len(published[0].EmailAddresses, 3)
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 }
@@ -1496,13 +1503,13 @@ func TestRejectedUpdateClearsPendingIntent(t *testing.T) {
 	status, ok := errors.AsType[*carddav.StatusError](err)
 	require.True(ok, "%v", err)
 	assert.Equal(http.StatusBadRequest, status.StatusCode)
-	publication, err := f.store.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Empty(publication.PendingOperation)
 
 	f.fake.patchStatus = 0
 	f.sync(t)
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 }
@@ -1547,14 +1554,14 @@ func TestOutlookCopyOfPublishedContactSyncs(t *testing.T) {
 
 	f.sync(t)
 
-	resources, err := f.store.ListCardDAVResourcesContext(t.Context(), f.book.ID)
+	resources, err := carddavrepo.New(f.store.Core()).ListResources(t.Context(), f.book.ID)
 	require.NoError(err)
 	require.Len(resources, 3)
-	copied, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+copyID)
+	copied, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+copyID)
 	require.NoError(err)
 	require.Contains(string(copied.RemoteBody), "UID:"+copyID+"\r\n")
 	require.Contains(string(copied.RemoteBody), "https://alice.example.test")
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
 	require.NoError(err)
 	require.Equal(f.fake.contacts[original.ID].ETag, resource.RemoteETag, "the original keeps the publication")
 	require.NoError(f.service.UnpublishPerson(t.Context(), personID))
@@ -1562,18 +1569,19 @@ func TestOutlookCopyOfPublishedContactSyncs(t *testing.T) {
 	require.Len(f.fake.published(), 1, "the copy stays")
 }
 
-// Deleting the published original in Outlook reads as a delete, and the copy,
+// Deleting the original in Outlook unpublishes its person. The copy,
 // even after msgvault updates it, stays a contact of its own.
 func TestOutlookDeleteOfOriginalLeavesTheCopy(t *testing.T) {
 	require := require.New(t)
 	f := newFixture(t)
-	require.NoError(f.service.PublishPerson(t.Context(), f.alice(t)))
+	personID := f.alice(t)
+	require.NoError(f.service.PublishPerson(t.Context(), personID))
 	f.sync(t)
 	original := *f.fake.published()[0]
 	copyID := f.fake.put("test", original)
 	f.sync(t)
 	copyHref := f.book.CanonicalURL + "/id/" + copyID
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, copyHref)
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, copyHref)
 	require.NoError(err)
 	_, err = f.store.AddPersonContactPointContext(t.Context(), *resource.PersonID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressURL, OriginalValue: "https://copy.example.test",
@@ -1585,9 +1593,12 @@ func TestOutlookDeleteOfOriginalLeavesTheCopy(t *testing.T) {
 
 	f.sync(t)
 
-	_, err = f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, copyHref)
+	after, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, copyHref)
 	require.NoError(err, "the copy keeps its ID href")
-	require.Equal(2, f.fake.posts, "the person is published again instead of taking over the copy")
+	require.Equal(resource.PersonID, after.PersonID, "the copy keeps its own person")
+	require.Equal(1, f.fake.posts, "sync does not recreate the original")
+	_, err = carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 }
 
 // An Outlook contact that msgvault updated carries a saved vCard without a
@@ -1609,7 +1620,7 @@ func TestOutlookCopyOfUpdatedContactSyncs(t *testing.T) {
 
 	f.sync(t)
 
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+copyID)
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+copyID)
 	require.NoError(err)
 	require.Contains(string(resource.RemoteBody), "UID:"+copyID+"\r\n")
 }
@@ -1634,9 +1645,9 @@ func TestOutlookFieldWithNULSyncs(t *testing.T) {
 
 	assert.Equal(2, f.sync(t).Created)
 
-	resources, err := f.store.ListCardDAVResourcesContext(t.Context(), f.book.ID)
+	resources, err := carddavrepo.New(f.store.Core()).ListResources(t.Context(), f.book.ID)
 	require.NoError(err)
-	erin := slices.IndexFunc(resources, func(resource store.CardDAVResource) bool {
+	erin := slices.IndexFunc(resources, func(resource carddavrecord.Resource) bool {
 		return strings.Contains(string(resource.RemoteBody), "FN:Erin Outlook")
 	})
 	require.GreaterOrEqual(erin, 0)
@@ -1686,11 +1697,11 @@ func TestPublishWithThinListingsIsNoConflict(t *testing.T) {
 	require.NoError(f.service.PublishPerson(t.Context(), personID))
 	f.sync(t)
 
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 	assert.Equal(1, f.fake.patches)
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
 	require.NoError(err)
 	assert.Contains(string(resource.RemoteBody), "https://alice.example.test")
 	assert.Contains(string(resource.RemoteBody), "alice@example.test")
@@ -1699,7 +1710,7 @@ func TestPublishWithThinListingsIsNoConflict(t *testing.T) {
 // A listing that leaves out or cuts short a contact's saved vCard sends no
 // update back and is not a conflict. The contact is read again. One that stays
 // thin fails the sync instead of reading as an Outlook edit that drops the
-// saved lines, and one deleted before the reread is published again.
+// saved lines. Deletion before the reread unpublishes the person.
 func TestThinListingIsReread(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -1733,18 +1744,21 @@ func TestThinListingIsReread(t *testing.T) {
 			} else {
 				require.NoError(err)
 			}
-			conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+			conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 			require.NoError(err)
 			assert.Empty(conflicts)
 			assert.Equal(0, f.fake.patches)
 			if tc.deleted {
 				assert.False(f.fake.deleteOnRead, "the sync reread the thin contact")
-				restored := f.fake.published()
-				require.Len(restored, 1)
-				assert.Contains(restored[0].property(vcardProperty), "https://alice.example.test")
+				assert.Empty(f.fake.published())
+				_, err = carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
+				require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
+				after, err := f.store.ListPersonContactPointsContext(t.Context(), personID, true)
+				require.NoError(err)
+				assert.Equal(before, after)
 				return
 			}
-			resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
+			resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
 			require.NoError(err)
 			assert.Contains(string(resource.RemoteBody), "https://alice.example.test")
 		})
@@ -1781,10 +1795,10 @@ func TestOversizedPublishNamesTheLimit(t *testing.T) {
 	_, err = f.service.Sync(t.Context(), carddav.SyncOptions{Full: true})
 	code, _ = carddav.SyncFailure(err)
 	assert.Equal("microsoft_contact_too_large", code)
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
 	require.NoError(err)
 	assert.Contains(string(resource.RemoteBody), "https://alice.example.test")
 }
@@ -1819,7 +1833,7 @@ func TestListingThatRepeatsAContactSyncsItOnce(t *testing.T) {
 
 	require.NoError(err)
 	assert.Equal(1, result.Updated)
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+ann)
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+ann)
 	require.NoError(err)
 	assert.Contains(string(resource.RemoteBody), "TITLE:Edited")
 }
@@ -1842,7 +1856,7 @@ func TestListingThatShiftsDoesNotDropAContact(t *testing.T) {
 
 	f.sync(t)
 
-	_, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
+	_, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
 	require.NoError(err, "Bob is still in Outlook")
 
 	f.fake.mu.Lock()
@@ -1866,7 +1880,7 @@ func TestOversizedListingPageIsReadInSmallerPages(t *testing.T) {
 
 	f.sync(t)
 
-	resources, err := f.store.ListCardDAVResourcesContext(t.Context(), f.book.ID)
+	resources, err := carddavrepo.New(f.store.Core()).ListResources(t.Context(), f.book.ID)
 	require.NoError(t, err)
 	require.Len(t, resources, 3)
 	var bodies []string
@@ -1992,7 +2006,7 @@ func TestDroppedLinesAreLoggedOncePerContact(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	fake := newFakeGraph()
+	fake := newFakeGraph(t)
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	remote := newRemote(server.URL+"/v1.0", func(context.Context) (string, error) { return "token", nil }, testQPS)
@@ -2020,4 +2034,291 @@ func TestRetriedListingCountsTowardTheSyncLimit(t *testing.T) {
 	_, err := f.service.Sync(t.Context(), carddav.SyncOptions{})
 	code, _ := carddav.SyncFailure(err)
 	assert.Equal(t, "safety_limit", code)
+}
+
+func TestPutRejectsUnreadableSentRecord(t *testing.T) {
+	f := newFixture(t)
+	href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+	require.NoError(t, err)
+	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEND:VCARD\r\n")
+	require.NoError(t, f.remote.Put(t.Context(), href, body, "", true))
+	id := f.fake.published()[0].ID
+	f.fake.edit(id, func(c *contact) {
+		for i := range c.Properties {
+			if c.Properties[i].ID == sentProperty {
+				c.Properties[i].Value = "v3\n{}"
+			}
+		}
+	})
+	before := *f.fake.published()[0]
+	before.Properties = slices.Clone(before.Properties)
+	err = f.remote.Put(t.Context(), href, body, before.ETag, false)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, carddav.ErrWriteNotSent) //nolint:testifylint // Check the contact even if classification fails.
+	assert.Equal(t, before, *f.fake.published()[0])
+}
+
+func TestOutlookEmailPreferenceRepublish(t *testing.T) {
+	f := newFixture(t)
+	href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+	require.NoError(t, err)
+	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEMAIL;PREF=4:old@example.test\r\nEMAIL;PREF=1:main@example.test\r\nEND:VCARD\r\n")
+	require.NoError(t, f.remote.Put(t.Context(), href, body, "", true))
+	published := f.fake.published()[0]
+	assert.Equal(t, "main@example.test", published.EmailAddresses[0].Address)
+	f.fake.edit(published.ID, func(c *contact) {
+		c.EmailAddresses = []emailAddress{{Address: "desk@example.test"}, {Address: "team@example.test"}, {Address: "old@example.test"}}
+		for _, p := range c.saved(body) {
+			for i := range c.Properties {
+				if c.Properties[i].ID == p.ID {
+					c.Properties[i] = p
+				}
+			}
+		}
+	})
+	resource, missing, err := f.remote.Get(t.Context(), href)
+	require.NoError(t, err)
+	require.False(t, missing)
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(strings.ReplaceAll(string(body), "FN:Ann", "FN:Anne")), resource.RemoteETag, false))
+	assert.Equal(t, "main@example.test", f.fake.published()[0].EmailAddresses[0].Address)
+	f.fake.edit(published.ID, func(c *contact) { c.EmailAddresses[2].Address = "new@example.test" })
+	resource, missing, err = f.remote.Get(t.Context(), href)
+	require.NoError(t, err)
+	require.False(t, missing)
+	assert.Contains(t, string(resource.RemoteBody), "old@example.test")
+	changed := strings.ReplaceAll(string(resource.RemoteBody), "old@example.test", "corrected@example.test")
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+	resource, missing, err = f.remote.Get(t.Context(), href)
+	require.NoError(t, err)
+	require.False(t, missing)
+	changed = strings.ReplaceAll(changed, "EMAIL:new@example.test\r\n", "")
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+	assert.False(t, slices.ContainsFunc(f.fake.published()[0].EmailAddresses, func(e emailAddress) bool { return e.Address == "new@example.test" }))
+}
+
+func TestOutlookClearedEmailSlotsStayEmpty(t *testing.T) {
+	for _, remaining := range []int{2, 0} {
+		t.Run("remaining_"+strconv.Itoa(remaining), func(t *testing.T) {
+			f := newFixture(t)
+			href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+			require.NoError(t, err)
+			body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEMAIL;PREF=4:old@example.test\r\nEMAIL;PREF=1:main@example.test\r\nEND:VCARD\r\n")
+			require.NoError(t, f.remote.Put(t.Context(), href, body, "", true))
+			id := f.fake.published()[0].ID
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:remaining] })
+			for _, name := range []string{"Anne", "Annie"} {
+				resource, missing, err := f.remote.Get(t.Context(), href)
+				require.NoError(t, err)
+				require.False(t, missing)
+				assert.Contains(t, string(resource.RemoteBody), "old@example.test")
+				changed := strings.Replace(string(resource.RemoteBody), "FN:"+f.fake.published()[0].DisplayName, "FN:"+name, 1)
+				require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+				assert.Len(t, f.fake.published()[0].EmailAddresses, remaining)
+				assert.Equal(t, changed, f.fake.published()[0].property(vcardProperty))
+			}
+		})
+	}
+}
+
+func TestOutlookClearedEmailSlotsAcceptLocalAdditions(t *testing.T) {
+	for _, remaining := range []int{0, 2} {
+		t.Run(strconv.Itoa(remaining), func(t *testing.T) {
+			f := newFixture(t)
+			href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+			require.NoError(t, err)
+			body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=1:main@example.test\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEMAIL;PREF=4:old@example.test\r\nEND:VCARD\r\n"
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+			id := f.fake.published()[0].ID
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:remaining] })
+			resource, missing, err := f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed := strings.Replace(string(resource.RemoteBody), "END:VCARD", "EMAIL;PREF=1:new@example.test\r\nEND:VCARD", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			want := []string{"new@example.test"}
+			if remaining == 2 {
+				want = []string{"main@example.test", "desk@example.test", "new@example.test"}
+			}
+			addresses := func() []string {
+				var result []string
+				for _, email := range f.fake.published()[0].EmailAddresses {
+					result = append(result, email.Address)
+				}
+				return result
+			}
+			assert.Equal(t, want, addresses())
+			resource, missing, err = f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed = strings.Replace(string(resource.RemoteBody), "FN:Ann", "FN:Anne", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			assert.Equal(t, want, addresses())
+		})
+	}
+}
+
+func TestClearedEmailSlotMultiplePreferredAdditionsStayStable(t *testing.T) {
+	f := newFixture(t)
+	href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+	require.NoError(t, err)
+	body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=1:primary@example.test\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEND:VCARD\r\n"
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+	id := f.fake.published()[0].ID
+	f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:2] })
+	resource, missing, err := f.remote.Get(t.Context(), href)
+	require.NoError(t, err)
+	require.False(t, missing)
+	changed := strings.Replace(string(resource.RemoteBody), "END:VCARD", "EMAIL;PREF=1:new1@example.test\r\nEMAIL;PREF=1:new2@example.test\r\nEND:VCARD", 1)
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+	afterAdd := slices.Clone(f.fake.published()[0].EmailAddresses)
+	resource, missing, err = f.remote.Get(t.Context(), href)
+	require.NoError(t, err)
+	require.False(t, missing)
+	changed = strings.Replace(string(resource.RemoteBody), "FN:Ann", "FN:Anne", 1)
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+	assert.Equal(t, afterAdd, f.fake.published()[0].EmailAddresses)
+}
+
+func TestClearedDuplicateEmailPreservesOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		name, added string
+		editName    bool
+	}{
+		{"preferred", "EMAIL;TYPE=work;PREF=1:a@example.test", false},
+		{"plain", "EMAIL:a@example.test", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+			require.NoError(t, err)
+			body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;TYPE=home;PREF=4:a@example.test\r\nEMAIL;PREF=1:b@example.test\r\nEMAIL;PREF=2:c@example.test\r\nEMAIL;PREF=3:d@example.test\r\nEND:VCARD\r\n"
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+			id := f.fake.published()[0].ID
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:2] })
+			resource, missing, err := f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed := strings.Replace(string(resource.RemoteBody), "END:VCARD", tc.added+"\r\nEND:VCARD", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			if tc.editName {
+				resource, missing, err = f.remote.Get(t.Context(), href)
+				require.NoError(t, err)
+				require.False(t, missing)
+				changed = strings.Replace(string(resource.RemoteBody), "FN:Ann", "FN:Anne", 1)
+				require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			}
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:2] })
+			resource, missing, err = f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			assert.Contains(t, string(resource.RemoteBody), "EMAIL;TYPE=home;PREF=4:a@example.test")
+			assert.NotContains(t, string(resource.RemoteBody), tc.added+"\r\n")
+		})
+	}
+}
+
+func TestOutlookLastClearedEmailKeepsLocalAddition(t *testing.T) {
+	for _, address := range []string{"new@example.test", "main@example.test"} {
+		t.Run(address, func(t *testing.T) {
+			f := newFixture(t)
+			href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+			require.NoError(t, err)
+			body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEMAIL;PREF=4:old@example.test\r\nEMAIL;PREF=1:main@example.test\r\nEND:VCARD\r\n"
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+			id := f.fake.published()[0].ID
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:2] })
+			resource, missing, err := f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed := strings.Replace(string(resource.RemoteBody), "END:VCARD", "EMAIL:"+address+"\r\nEND:VCARD", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			before := slices.Clone(f.fake.published()[0].EmailAddresses)
+			require.Len(t, before, 3)
+			resource, missing, err = f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed = strings.Replace(string(resource.RemoteBody), "FN:Ann", "FN:Anne", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			assert.Equal(t, before, f.fake.published()[0].EmailAddresses)
+		})
+	}
+}
+
+func TestOutlookDuplicateReplacementStaysPinned(t *testing.T) {
+	f := newFixture(t)
+	href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+	require.NoError(t, err)
+	body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=1:a@example.test\r\nEMAIL;PREF=2:b@example.test\r\nEMAIL;PREF=3:c@example.test\r\nEMAIL;PREF=4:d@example.test\r\nEND:VCARD\r\n"
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+	id := f.fake.published()[0].ID
+	f.fake.edit(id, func(c *contact) { c.EmailAddresses[2].Address = "a@example.test" })
+	for _, name := range []string{"Anne", "Annie"} {
+		resource, missing, err := f.remote.Get(t.Context(), href)
+		require.NoError(t, err)
+		require.False(t, missing)
+		assert.Contains(t, string(resource.RemoteBody), "d@example.test")
+		changed := strings.Replace(string(resource.RemoteBody), "FN:"+f.fake.published()[0].DisplayName, "FN:"+name, 1)
+		require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+		var addresses []string
+		for _, e := range f.fake.published()[0].EmailAddresses {
+			addresses = append(addresses, e.Address)
+		}
+		assert.Equal(t, []string{"a@example.test", "b@example.test", "a@example.test"}, addresses)
+	}
+}
+
+func TestOutlookDuplicatePinReleased(t *testing.T) {
+	for _, removal := range []string{"card", "outlook", "replacement"} {
+		t.Run(removal, func(t *testing.T) {
+			f := newFixture(t)
+			href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+			require.NoError(t, err)
+			body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=1:a@example.test\r\nEMAIL;PREF=2:b@example.test\r\nEMAIL;PREF=3:c@example.test\r\nEMAIL;PREF=4:d@example.test\r\nEND:VCARD\r\n"
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+			id := f.fake.published()[0].ID
+			replacement := "a@example.test"
+			if removal == "replacement" {
+				replacement = "new@example.test"
+			}
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses[2].Address = replacement })
+			resource, missing, err := f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			require.NoError(t, f.remote.Put(t.Context(), href, resource.RemoteBody, resource.RemoteETag, false))
+			if removal == "outlook" {
+				f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:2] })
+			}
+			resource, missing, err = f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed := string(resource.RemoteBody)
+			if removal == "card" {
+				changed = strings.Replace(changed, "EMAIL:a@example.test\r\n", "", 1)
+			}
+			changed = strings.Replace(changed, "FN:Ann", "FN:Anne", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			got := f.fake.published()[0]
+			counts := emailCounts(got.EmailAddresses)
+			if removal == "replacement" {
+				assert.Equal(t, 1, counts[replacement])
+			} else {
+				assert.Equal(t, 1, counts["a@example.test"])
+			}
+			sent, err := got.sent()
+			require.NoError(t, err)
+			if removal != "replacement" {
+				pinCount := 0
+				for _, pin := range sent.pinnedEmails {
+					if pin == "a@example.test" {
+						pinCount++
+					}
+				}
+				assert.LessOrEqual(t, pinCount, 1)
+			}
+			if removal == "outlook" {
+				assert.Len(t, got.EmailAddresses, 2)
+				assert.Equal(t, 1, sent.clearedEmails)
+			}
+		})
+	}
 }

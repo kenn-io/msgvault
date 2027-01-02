@@ -8,14 +8,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 )
 
 func TestDeletionManifestCommandsUseDaemonRunner(t *testing.T) {
-	savedCancelAll := cancelAll
-	t.Cleanup(func() {
-		cancelAll = savedCancelAll
-	})
-
 	tests := []struct {
 		name   string
 		cmd    func() *cobra.Command
@@ -24,32 +20,22 @@ func TestDeletionManifestCommandsUseDaemonRunner(t *testing.T) {
 		stdout string
 	}{
 		{
-			name: "list",
-			cmd: func() *cobra.Command {
-				return &cobra.Command{
-					Use:  "list-deletions",
-					RunE: runListDeletions,
-				}
-			},
+			name:   "list",
+			cmd:    deletionRuntime.List,
+			args:   []string{},
 			want:   []string{"list-deletions"},
 			stdout: "No deletion batches found.\n",
 		},
 		{
-			name: "show",
-			cmd: func() *cobra.Command {
-				return &cobra.Command{
-					Use:  "show-deletion <batch-id>",
-					Args: cobra.ExactArgs(1),
-					RunE: runShowDeletion,
-				}
-			},
+			name:   "show",
+			cmd:    deletionRuntime.Show,
 			args:   []string{"batch-123"},
 			want:   []string{"show-deletion", "batch-123"},
 			stdout: "Deletion batch: batch-123\n",
 		},
 		{
 			name:   "cancel-all",
-			cmd:    newCancelDeletionRoutingTestCommand,
+			cmd:    deletionRuntime.Cancel,
 			args:   []string{"--all"},
 			want:   []string{"cancel-deletion", "--all"},
 			stdout: "Cancelled 2 batch(es).\n",
@@ -83,8 +69,7 @@ func TestDeletionManifestCommandsUseDaemonRunner(t *testing.T) {
 func TestDeleteStagedTrashPromptsBeforeDaemonRunner(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	resetDeleteStagedRoutingGlobals(t)
-	t.Setenv(remoteDeleteEnvVar, "1")
+	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
 
 	server, runRequests, planRequests := newDaemonCLIDeleteStagedTestServer(t, func(req daemonCLIDeleteStagedPlanTestRequest) {
 		assert.Equal("batch-123", req.BatchID, "batch id")
@@ -101,7 +86,7 @@ func TestDeleteStagedTrashPromptsBeforeDaemonRunner(t *testing.T) {
 		"confirmation_mode":     "trash",
 		"planned_batch_ids":     []string{"batch-123"},
 		"plan_fingerprint":      "fp-trash",
-		"remote_delete_env_var": remoteDeleteEnvVar,
+		"remote_delete_env_var": deletioncmd.RemoteDeleteEnvVar,
 	}, func(req daemonCLIRunTestRequest) {
 		assert.Equal([]string{
 			"delete-staged",
@@ -111,12 +96,12 @@ func TestDeleteStagedTrashPromptsBeforeDaemonRunner(t *testing.T) {
 			"--planned-batch=batch-123",
 			"--skip-prelude",
 		}, req.Args, "args")
-		assert.Equal(map[string]string{remoteDeleteEnvVar: "1"}, req.Env, "env")
+		assert.Equal(map[string]string{deletioncmd.RemoteDeleteEnvVar: "1"}, req.Env, "env")
 	}, `{"type":"stdout","data":"Deletion complete!\n"}`, `{"type":"complete"}`)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
 
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(nil, false)
 	cmd.SetContext(testCtx)
 	var stdout bytes.Buffer
 	cmd.SetIn(bytes.NewBufferString("y\n"))
@@ -136,8 +121,7 @@ func TestDeleteStagedConfigConsentReachesRemotePlanAndExecution(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	resetDeleteStagedRoutingGlobals(t)
-	t.Setenv(remoteDeleteEnvVar, "")
+	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "")
 
 	server, runRequests, planRequests := newDaemonCLIDeleteStagedTestServer(t, func(req daemonCLIDeleteStagedPlanTestRequest) {
 		assert.True(req.RemoteDeleteEnabled, "config consent reaches plan")
@@ -147,15 +131,15 @@ func TestDeleteStagedConfigConsentReachesRemotePlanAndExecution(t *testing.T) {
 		"needs_confirmation":    false,
 		"planned_batch_ids":     []string{"batch-123"},
 		"plan_fingerprint":      "fp-config-consent",
-		"remote_delete_env_var": remoteDeleteEnvVar,
+		"remote_delete_env_var": deletioncmd.RemoteDeleteEnvVar,
 	}, func(req daemonCLIRunTestRequest) {
-		assert.Equal(map[string]string{remoteDeleteEnvVar: "1"}, req.Env, "config consent becomes the synthetic marker")
+		assert.Equal(map[string]string{deletioncmd.RemoteDeleteEnvVar: "1"}, req.Env, "config consent becomes the synthetic marker")
 	}, `{"type":"complete"}`)
 	testCtx := configureRemoteDaemonForTest(t, server.URL, cfg)
 	_ = testCtx
 	cfg.Deletion.RemoteEnabled = true
 
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(nil, false)
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--yes", "batch-123"})
 
@@ -169,11 +153,10 @@ func TestDeleteStagedDisabledConfigBlocksBeforeRemoteExecution(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	resetDeleteStagedRoutingGlobals(t)
-	t.Setenv(remoteDeleteEnvVar, "")
+	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "")
 
 	blocked := "remote deletion is gated; set [deletion] remote_enabled = true in the invoking CLI's config.toml for durable consent; one-command alternative: " +
-		remoteDeleteEnvVar + "=1"
+		deletioncmd.RemoteDeleteEnvVar + "=1"
 	server, runRequests, planRequests := newDaemonCLIDeleteStagedTestServer(t, func(req daemonCLIDeleteStagedPlanTestRequest) {
 		assert.False(req.RemoteDeleteEnabled, "disabled config reaches plan")
 	}, map[string]any{
@@ -182,13 +165,13 @@ func TestDeleteStagedDisabledConfigBlocksBeforeRemoteExecution(t *testing.T) {
 		"blocked_error":         blocked,
 		"planned_batch_ids":     []string{"batch-123"},
 		"plan_fingerprint":      "fp-disabled",
-		"remote_delete_env_var": remoteDeleteEnvVar,
+		"remote_delete_env_var": deletioncmd.RemoteDeleteEnvVar,
 	}, nil)
 	testCtx := configureRemoteDaemonForTest(t, server.URL, cfg)
 	_ = testCtx
 	cfg.Deletion.RemoteEnabled = false
 
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(nil, false)
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--yes", "batch-123"})
 	err := cmd.Execute()
@@ -202,8 +185,7 @@ func TestDeleteStagedDisabledConfigBlocksBeforeRemoteExecution(t *testing.T) {
 func TestDeleteStagedDisplayNamePlanPinsSourceIDForDaemonRunner(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	resetDeleteStagedRoutingGlobals(t)
-	t.Setenv(remoteDeleteEnvVar, "1")
+	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
 
 	server, runRequests, planRequests := newDaemonCLIDeleteStagedTestServer(t, func(req daemonCLIDeleteStagedPlanTestRequest) {
 		assert.Equal("Work", req.Account, "account selector")
@@ -216,7 +198,7 @@ func TestDeleteStagedDisplayNamePlanPinsSourceIDForDaemonRunner(t *testing.T) {
 		"planned_batch_ids":     []string{"batch-123"},
 		"plan_fingerprint":      "fp-display-name",
 		"resolved_source_id":    42,
-		"remote_delete_env_var": remoteDeleteEnvVar,
+		"remote_delete_env_var": deletioncmd.RemoteDeleteEnvVar,
 	}, func(req daemonCLIRunTestRequest) {
 		assert.Equal([]string{
 			"delete-staged",
@@ -231,7 +213,7 @@ func TestDeleteStagedDisplayNamePlanPinsSourceIDForDaemonRunner(t *testing.T) {
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
 
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(nil, false)
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--account", "Work", "--yes"})
 
@@ -243,8 +225,7 @@ func TestDeleteStagedDisplayNamePlanPinsSourceIDForDaemonRunner(t *testing.T) {
 func TestDeleteStagedPermanentPromptsBeforeDaemonRunner(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	resetDeleteStagedRoutingGlobals(t)
-	t.Setenv(remoteDeleteEnvVar, "1")
+	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
 
 	server, runRequests, planRequests := newDaemonCLIDeleteStagedTestServer(t, func(req daemonCLIDeleteStagedPlanTestRequest) {
 		assert.Equal("batch-123", req.BatchID, "batch id")
@@ -258,7 +239,7 @@ func TestDeleteStagedPermanentPromptsBeforeDaemonRunner(t *testing.T) {
 		"confirmation_mode":     "permanent",
 		"planned_batch_ids":     []string{"batch-123"},
 		"plan_fingerprint":      "fp-permanent",
-		"remote_delete_env_var": remoteDeleteEnvVar,
+		"remote_delete_env_var": deletioncmd.RemoteDeleteEnvVar,
 	}, func(req daemonCLIRunTestRequest) {
 		assert.Equal([]string{
 			"delete-staged",
@@ -268,12 +249,12 @@ func TestDeleteStagedPermanentPromptsBeforeDaemonRunner(t *testing.T) {
 			"--planned-batch=batch-123",
 			"--skip-prelude",
 		}, req.Args, "args")
-		assert.Equal(map[string]string{remoteDeleteEnvVar: "1"}, req.Env, "env")
+		assert.Equal(map[string]string{deletioncmd.RemoteDeleteEnvVar: "1"}, req.Env, "env")
 	}, `{"type":"stdout","data":"Deletion complete!\n"}`, `{"type":"complete"}`)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
 
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(nil, false)
 	cmd.SetContext(testCtx)
 	var stdout bytes.Buffer
 	cmd.SetIn(bytes.NewBufferString("delete\n"))
@@ -291,8 +272,7 @@ func TestDeleteStagedPermanentPromptsBeforeDaemonRunner(t *testing.T) {
 func TestDeleteStagedWithoutBatchPinsPlannedBatchesForDaemonRunner(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	resetDeleteStagedRoutingGlobals(t)
-	t.Setenv(remoteDeleteEnvVar, "1")
+	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
 
 	server, runRequests, planRequests := newDaemonCLIDeleteStagedTestServer(t, func(req daemonCLIDeleteStagedPlanTestRequest) {
 		assert.Empty(req.BatchID, "batch id")
@@ -304,7 +284,7 @@ func TestDeleteStagedWithoutBatchPinsPlannedBatchesForDaemonRunner(t *testing.T)
 		"needs_confirmation":    false,
 		"planned_batch_ids":     []string{"batch-a", "batch-b"},
 		"plan_fingerprint":      "fp-two-batches",
-		"remote_delete_env_var": remoteDeleteEnvVar,
+		"remote_delete_env_var": deletioncmd.RemoteDeleteEnvVar,
 	}, func(req daemonCLIRunTestRequest) {
 		assert.Equal([]string{
 			"delete-staged",
@@ -315,12 +295,12 @@ func TestDeleteStagedWithoutBatchPinsPlannedBatchesForDaemonRunner(t *testing.T)
 			"--skip-prelude",
 			"--yes",
 		}, req.Args, "args")
-		assert.Equal(map[string]string{remoteDeleteEnvVar: "1"}, req.Env, "env")
+		assert.Equal(map[string]string{deletioncmd.RemoteDeleteEnvVar: "1"}, req.Env, "env")
 	}, `{"type":"stdout","data":"Deletion complete!\n"}`, `{"type":"complete"}`)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
 
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(nil, false)
 	cmd.SetContext(testCtx)
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
@@ -336,8 +316,7 @@ func TestDeleteStagedWithoutBatchPinsPlannedBatchesForDaemonRunner(t *testing.T)
 func TestDeleteStagedScopeEscalationPromptsBeforeDaemonRunner(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	resetDeleteStagedRoutingGlobals(t)
-	t.Setenv(remoteDeleteEnvVar, "1")
+	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
 
 	server, runRequests, planRequests := newDaemonCLIDeleteStagedTestServer(t, func(req daemonCLIDeleteStagedPlanTestRequest) {
 		assert.Equal("batch-123", req.BatchID, "batch id")
@@ -353,7 +332,7 @@ func TestDeleteStagedScopeEscalationPromptsBeforeDaemonRunner(t *testing.T) {
 		"scope_escalation_headline":    "PERMISSION UPGRADE REQUIRED",
 		"scope_escalation_body_lines":  []string{"Batch deletion requires elevated Gmail permissions."},
 		"scope_escalation_cancel_hint": "Cancelled. Drop --permanent to use trash deletion without elevated permissions.",
-		"remote_delete_env_var":        remoteDeleteEnvVar,
+		"remote_delete_env_var":        deletioncmd.RemoteDeleteEnvVar,
 	}, func(req daemonCLIRunTestRequest) {
 		assert.Equal([]string{
 			"delete-staged",
@@ -364,12 +343,12 @@ func TestDeleteStagedScopeEscalationPromptsBeforeDaemonRunner(t *testing.T) {
 			"--scope-escalation-confirmed",
 			"--skip-prelude",
 		}, req.Args, "args")
-		assert.Equal(map[string]string{remoteDeleteEnvVar: "1"}, req.Env, "env")
+		assert.Equal(map[string]string{deletioncmd.RemoteDeleteEnvVar: "1"}, req.Env, "env")
 	}, `{"type":"stdout","data":"Deletion complete!\n"}`, `{"type":"complete"}`)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
 
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(nil, false)
 	cmd.SetContext(testCtx)
 	var stdout bytes.Buffer
 	cmd.SetIn(bytes.NewBufferString("y\n"))
@@ -384,8 +363,7 @@ func TestDeleteStagedScopeEscalationPromptsBeforeDaemonRunner(t *testing.T) {
 }
 
 func TestDeleteStagedRemoteGraphHeadlessUpgrade(t *testing.T) {
-	resetDeleteStagedRoutingGlobals(t)
-	t.Setenv(remoteDeleteEnvVar, "1")
+	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
 	server, runRequests, _ := newDaemonCLIDeleteStagedTestServer(t, nil, map[string]any{
 		"needs_execution":              true,
 		"planned_batch_ids":            []string{"batch-graph"},
@@ -398,7 +376,7 @@ func TestDeleteStagedRemoteGraphHeadlessUpgrade(t *testing.T) {
 		assert.Contains(t, req.Args, "--headless")
 		assert.Contains(t, req.Args, "--scope-escalation-confirmed")
 	}, `{"type":"complete"}`)
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(nil, false)
 	cmd.SetContext(configureRemoteDaemonForTest(t, server.URL))
 	cmd.SetIn(bytes.NewBufferString("y\n"))
 	var stdout bytes.Buffer
@@ -413,8 +391,7 @@ func TestDeleteStagedRemoteGraphHeadlessUpgrade(t *testing.T) {
 func TestDeleteStagedConfirmationAndScopePromptsShareInput(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	resetDeleteStagedRoutingGlobals(t)
-	t.Setenv(remoteDeleteEnvVar, "1")
+	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
 
 	server, runRequests, planRequests := newDaemonCLIDeleteStagedTestServer(t, nil, map[string]any{
 		"stdout":                       "Deletion Summary:\n  Batches:  1\n  Messages: 2\n  Method:   PERMANENT DELETE (fast, no recovery)\n\n",
@@ -427,7 +404,7 @@ func TestDeleteStagedConfirmationAndScopePromptsShareInput(t *testing.T) {
 		"scope_escalation_headline":    "PERMISSION UPGRADE REQUIRED",
 		"scope_escalation_body_lines":  []string{"Batch deletion requires elevated Gmail permissions."},
 		"scope_escalation_cancel_hint": "Cancelled. Drop --permanent to use trash deletion without elevated permissions.",
-		"remote_delete_env_var":        remoteDeleteEnvVar,
+		"remote_delete_env_var":        deletioncmd.RemoteDeleteEnvVar,
 	}, func(req daemonCLIRunTestRequest) {
 		assert.Equal([]string{
 			"delete-staged",
@@ -442,7 +419,7 @@ func TestDeleteStagedConfirmationAndScopePromptsShareInput(t *testing.T) {
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
 
-	cmd := newDeleteStagedRoutingTestCommand()
+	cmd := newDeleteStagedCommand(nil, false)
 	cmd.SetContext(testCtx)
 	var stdout bytes.Buffer
 	cmd.SetIn(bytes.NewBufferString("delete\ny\n"))
@@ -460,16 +437,11 @@ func TestDeleteStagedConfirmationAndScopePromptsShareInput(t *testing.T) {
 func TestCancelDeletionUsageErrorBeforeDaemonRunner(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	savedCancelAll := cancelAll
-	t.Cleanup(func() {
-		cancelAll = savedCancelAll
-	})
 
 	server, requests := newDaemonCLIRunnerTestServer(t, nil, `{"type":"complete"}`)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	_ = testCtx
 
-	cmd := newCancelDeletionRoutingTestCommand()
+	cmd := deletionRuntime.Cancel()
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--all", "batch-123"})
 
@@ -478,73 +450,4 @@ func TestCancelDeletionUsageErrorBeforeDaemonRunner(t *testing.T) {
 	require.Error(err, "cancel-deletion should reject --all plus batch ID before HTTP routing")
 	assert.Contains(err.Error(), "cannot use --all with a batch ID argument")
 	assert.Equal(0, int(requests.Load()), "runner endpoint calls")
-}
-
-func resetDeleteStagedRoutingGlobals(t *testing.T) {
-	t.Helper()
-	savedPermanent := deletePermanent
-	savedHeadless := deleteHeadless
-	savedYes := deleteYes
-	savedDryRun := deleteDryRun
-	savedList := deleteList
-	savedAccount := deleteAccount
-	savedSourceID := deleteSourceID
-	savedPlannedBatchIDs := deletePlannedBatchIDs
-	deletePermanent = false
-	deleteHeadless = false
-	deleteYes = false
-	deleteDryRun = false
-	deleteList = false
-	deleteAccount = ""
-	deleteSourceID = 0
-	deletePlannedBatchIDs = nil
-	t.Cleanup(func() {
-		deletePermanent = savedPermanent
-		deleteHeadless = savedHeadless
-		deleteYes = savedYes
-		deleteDryRun = savedDryRun
-		deleteList = savedList
-		deleteAccount = savedAccount
-		deleteSourceID = savedSourceID
-		deletePlannedBatchIDs = savedPlannedBatchIDs
-	})
-}
-
-func newDeleteStagedRoutingTestCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:  "delete-staged [batch-id]",
-		Args: cobra.MaximumNArgs(1),
-		RunE: deleteStagedCmd.RunE,
-	}
-	cmd.Flags().BoolVar(&deletePermanent, "permanent", false, "Permanent")
-	cmd.Flags().BoolVar(&deleteHeadless, "headless", false, "Device-code sign-in")
-	cmd.Flags().BoolVarP(&deleteYes, "yes", "y", false, "Skip confirmation")
-	cmd.Flags().BoolVar(&deleteDryRun, "dry-run", false, "Dry run")
-	cmd.Flags().BoolVarP(&deleteList, "list", "l", false, "List")
-	cmd.Flags().StringVar(&deleteAccount, "account", "", "Account")
-	cmd.Flags().Int64Var(&deleteSourceID, "source-id", 0, "Exact source ID")
-	cmd.Flags().Bool("confirmed", false, "Internal confirmation marker")
-	cmd.Flags().Bool("skip-prelude", false, "Internal prelude marker")
-	cmd.Flags().StringArrayVar(&deletePlannedBatchIDs, "planned-batch", nil, "Internal planned batch marker")
-	cmd.Flags().String("plan-fingerprint", "", "Internal plan fingerprint marker")
-	cmd.Flags().Bool("scope-escalation-confirmed", false, "Internal scope escalation marker")
-	_ = cmd.Flags().MarkHidden("confirmed")
-	_ = cmd.Flags().MarkHidden("skip-prelude")
-	_ = cmd.Flags().MarkHidden("planned-batch")
-	_ = cmd.Flags().MarkHidden("plan-fingerprint")
-	_ = cmd.Flags().MarkHidden("scope-escalation-confirmed")
-	cmd.MarkFlagsMutuallyExclusive("permanent", "yes")
-	cmd.MarkFlagsMutuallyExclusive("account", "source-id")
-	return cmd
-}
-
-func newCancelDeletionRoutingTestCommand() *cobra.Command {
-	cancelAll = false
-	cmd := &cobra.Command{
-		Use:  "cancel-deletion [batch-id]",
-		Args: cobra.MaximumNArgs(1),
-		RunE: runCancelDeletion,
-	}
-	cmd.Flags().BoolVar(&cancelAll, "all", false, "Cancel all")
-	return cmd
 }

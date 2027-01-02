@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-07"
+last_edited: "2026-12-29"
 title: Setup guide
 description: Install msgvault, choose a source, and explore your first archived messages.
 ---
@@ -62,12 +62,13 @@ archives have these native runtime requirements on both AMD64 and ARM64:
 | Linux | glibc with `GLIBC_2.34`, plus system `libstdc++.so.6` with `GLIBCXX_3.4.30` and `CXXABI_1.3.13`, `libgcc_s.so.1`, and `libm.so.6`. Debian 12 (bookworm) supplies these. Alpine/musl does not supply the required glibc loader. |
 | Windows | Windows system DLLs and the Universal C Runtime supplied by current Windows installations. The executables do not import separate DuckDB, MinGW, or MSVC C++ runtime DLLs. |
 
-Windows AMD64 executables also need a CPU with AVX, AVX2, FMA, BMI1, BMI2,
-LZCNT, and MOVBE, because the bundled DuckDB library uses them throughout. So
-do Linux AMD64 builds from source, including the Dockerfile, which link the
-same kind of prebuilt DuckDB library. On a CPU without them, msgvault prints
-the missing features and exits. The v0.27.0 Linux AMD64 release archive links
-a different DuckDB library and starts on older CPUs.
+Windows AMD64 executables and default Linux AMD64 builds from source
+(including Docker) link a prebuilt DuckDB library that requires AVX, AVX2,
+FMA, BMI1, BMI2, LZCNT, and MOVBE. On a CPU without them, msgvault prints
+the missing features and exits. For older Linux AMD64 CPUs,
+[build the portable Docker image](development.md#container-builds) or use a
+compatible release archive. The v0.27.0 Linux AMD64 release archive links a
+different DuckDB library and starts on older CPUs.
 
 These are inspected loader requirements rather than a claim that every OS
 version has been tested. We also ran v0.23.0 with a fresh home on macOS ARM64
@@ -86,6 +87,10 @@ older x86-64 CPUs msgvault skips it and uses the same fallback.
 Homebrew and Conda builds manage their own dependencies. In particular,
 `make homebrew` links Homebrew's DuckDB on purpose; the direct-download
 runtime contract above applies only to ordinary release archives.
+
+msgvault works on its own, and even better with the Kenn app, which is free and
+adds session history, persistent tasks, and background commit review to your
+coding agents. [Join the private beta](https://kenn.io/#waitlist).
 
 ## Vendor a pinned binary
 

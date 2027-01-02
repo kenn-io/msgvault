@@ -106,6 +106,51 @@ func TestInitSchemaUnlessCurrentPostgreSQLFallsThroughToFullInitializer(t *testi
 	}
 }
 
+func TestDeliveryPolicyScopeUpgrade(t *testing.T) {
+	ctx := t.Context()
+	f := storetest.New(t)
+	for _, stmt := range []string{
+		"DROP TABLE delivery_source_policies",
+		"DROP TABLE delivery_domain_policies",
+		"UPDATE archive_metadata SET value='75' WHERE key='schema_version'",
+	} {
+		_, err := f.Store.DB().ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, f.Store.InitSchemaUnlessCurrentContext(ctx))
+	for _, q := range []store.DeliveryPolicyQuery{{SourceID: f.Source.ID}, {Domain: "example.test"}} {
+		state, err := f.Store.GetDeliveryPolicyContext(ctx, q)
+		require.NoError(t, err)
+		assert.Equal(t, store.DeliveryDraftOnly, state.EffectivePolicy)
+		assert.Nil(t, state.StoredPolicy)
+	}
+}
+
+func TestConversationScopeUpgrade(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite row IDs")
+	ctx := t.Context()
+	f := storetest.New(t)
+	db := f.Store.DB()
+	var ddl string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE name='conversations'").Scan(&ddl))
+	_, err := db.ExecContext(ctx, "DROP TABLE conversations; "+strings.Replace(ddl, " AUTOINCREMENT", "", 1)+"; UPDATE archive_metadata SET value='75' WHERE key='schema_version'")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(42,?,'old','channel')`, f.Source.ID)
+	require.NoError(t, err)
+	finish, err := f.Store.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(t, err)
+	if finish != nil {
+		require.NoError(t, finish(ctx))
+	}
+	var id int64
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT id FROM conversations WHERE source_conversation_id='old'").Scan(&id))
+	assert.Equal(t, int64(42), id)
+	_, err = db.ExecContext(ctx, "DELETE FROM conversations WHERE id=42")
+	require.NoError(t, err)
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO conversations(source_id,source_conversation_id,conversation_type) VALUES(?,'new','channel') RETURNING id`, f.Source.ID).Scan(&id))
+	assert.Greater(t, id, int64(42))
+}
+
 func TestSchemaVersionIndexUpgrade(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
@@ -122,6 +167,121 @@ func TestSchemaVersionIndexUpgrade(t *testing.T) {
 	var count int
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), query).Scan(&count))
 	assert.Equal(t, 1, count)
+}
+
+func TestCardDAVInferenceV4ArchiveUpgrade(t *testing.T) {
+	ctx := t.Context()
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	st := f.Store
+
+	allowed := true
+	account, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
+		BaseURL: "https://contacts.example.test/dav", Username: "upgrade-user",
+		PrincipalURL: "https://contacts.example.test/principal/",
+		HomeURL:      "https://contacts.example.test/books/",
+		Books: []store.CardDAVDiscoveredBook{
+			{
+				CanonicalURL: "https://contacts.example.test/books/v3/",
+				DisplayName:  "V3 Book", CanCreate: &allowed,
+				SupportedVCardVersions: []string{"3.0"},
+			},
+			{
+				CanonicalURL: "https://contacts.example.test/books/v4/",
+				DisplayName:  "V4 Book", CanCreate: &allowed,
+				SupportedVCardVersions: []string{"4.0"},
+			},
+		},
+	})
+	require.NoError(err)
+	require.Len(books, 2)
+	v3Book, v4Book := books[0], books[1]
+
+	makePerson := func(email, name string) int64 {
+		t.Helper()
+		pid, pErr := st.EnsureParticipantContext(ctx, email, name, "example.test")
+		require.NoError(pErr)
+		person, _, pErr := st.CreatePersonFromParticipantContext(ctx, pid)
+		require.NoError(pErr)
+		_, pErr = st.SetPersonTrackingContext(ctx, person.ID, true)
+		require.NoError(pErr)
+		return person.ID
+	}
+
+	// Person 1: pre-91 approved extraction note in a vCard 3.0-only book.
+	legacyV3 := makePerson("legacy-v3@example.test", "Legacy V3")
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: legacyV3, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Approved note")},
+		Source: store.ProvenanceExtraction,
+	})
+	require.NoError(err)
+
+	// Person 2: pre-91 approved extraction note in a vCard 4.0-only book (unproven).
+	legacyV4 := makePerson("legacy-v4@example.test", "Legacy V4")
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: legacyV4, DefinitionSlug: store.AttributeSlugNotes,
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Approved note")},
+		Source: store.ProvenanceExtraction,
+	})
+	require.NoError(err)
+
+	// Person 3: inferred birthday added before v4 started tracking dates.
+	inferredBday := makePerson("inferred-bday@example.test", "Inferred Bday")
+	_, err = st.AddPersonDateContext(ctx, inferredBday, store.PersonDateInput{
+		DateKind: store.PersonDateBirthday,
+		Date:     store.PartialDate{Month: new(5), Day: new(12)},
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
+	})
+	require.NoError(err)
+
+	// Simulate an existing schema-90 archive: drop the new column, remove the
+	// v4 migration ledger entry, reset schema_version to 90, and leave legacy
+	// unversioned approvals and a pre-v4 unbumped birthday row.
+	_, err = st.DB().ExecContext(ctx, `ALTER TABLE person_carddav_inference_state DROP COLUMN approved_vcard_version`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE person_carddav_inference_state
+		SET approved_revision = inference_revision, approved_connection_generation = ?,
+		    approved_address_book_id = ?
+		WHERE person_id = ?`), account.ConnectionGeneration, v3Book.ID, legacyV3)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE person_carddav_inference_state
+		SET approved_revision = inference_revision, approved_connection_generation = ?,
+		    approved_address_book_id = ?
+		WHERE person_id = ?`), account.ConnectionGeneration, v4Book.ID, legacyV4)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM person_carddav_inference_state WHERE person_id = ?`), inferredBday)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = 'carddav_inference_export_state_v4'`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = '90' WHERE key = 'schema_version'`)
+	require.NoError(err)
+
+	// Run the real existing-archive upgrade path and verify idempotency.
+	require.NoError(st.InitSchemaUnlessCurrentContext(ctx))
+	require.NoError(st.ValidateSchemaContext(ctx))
+	version, err := st.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+
+	v3Src, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, legacyV3)
+	require.NoError(err)
+	assert.Equal("3.0", string(v3Src.Inference.ApprovedVCardVersion))
+	assert.False(v3Src.Inference.ReviewRequired(account.ConnectionGeneration, v3Book.ID, "3.0"))
+
+	v4Src, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, legacyV4)
+	require.NoError(err)
+	assert.Empty(v4Src.Inference.ApprovedVCardVersion)
+	assert.True(v4Src.Inference.ReviewRequired(account.ConnectionGeneration, v4Book.ID, "4.0"))
+
+	bdaySrc, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, inferredBday)
+	require.NoError(err)
+	assert.Positive(bdaySrc.Inference.InferenceRevision)
+	assert.True(bdaySrc.Inference.ReviewRequired(account.ConnectionGeneration, v3Book.ID, "3.0"))
+
+	require.NoError(st.InitSchemaUnlessCurrentContext(ctx))
+	require.NoError(st.ValidateSchemaContext(ctx))
 }
 
 func TestSchemaVersionSyncRunIndexUpgrade(t *testing.T) {
@@ -485,6 +645,27 @@ var (
 		70: "106553e11ee971c278f86b252ae206fce2e9d7975035c22d085440e1e0f9909f",
 		71: "242e5d4e81c28817dc8c9f0c28c7ee0027e1e2c0570e0eac6f9001e5c4f882b7",
 		72: "9b397505ea26ce913d31453517483f503c889256d6e044577a6138cfb6a73818",
+		73: "1e55bbe4b7be2b8174be62f438533f7fe30e336a4d819e780bf5c397f329b47d",
+		74: "20f258d46063cafa6e738585ac67f0113cf62030b46ca6299c76a1f555baddda",
+		75: "80458b8967c9a9e7ae77ed71708e24c7b3711b6308f2c1313bf9815de7fecaa4",
+		76: "7a337b04ea35b132f1d8bcb8aec0ce096bfa2633687b719baeb5d96a2f725109",
+		77: "7b2505ae6b33261e913381684f0559cd6017c817d022fc09f5db129aa997e50e",
+		78: "0622501cbf1a84f880d285007bf344ff9f5e19df41fd00eb78ef0d6240fe3e46",
+		79: "17e14896086a4194e0fd63a59b1a07716ad85e85625adf49ecfd3279ca765c0d",
+		80: "fe54d83857d4d42acdc696ca09ef84d7b34bda38ae178490847d34aa17de4fc2",
+		81: "efb375fa4374aa3a11c4c156a8993c4a09c412ca961d7402cd4f1b6cb1e9f41e",
+		82: "1842162f6f624a536d2239cde1942202aef4d01a63e44e9efa9e5f6a7a831a29",
+		83: "3991e120f81fe79b5a2df450804f29589115e4ae8d6f0d3b847d06c773fe3386",
+		84: "bbf5cb6766b15212afba14dba31dec3637c539ed52578ef9d8efdf4e9a46e6b0",
+		85: "3137db55f409c3e141a90f82d1e17e61c855a5da957ee3ca2c7366b5ea503c1b",
+		86: "d6d68e5185cffd0bb154dcc6c0c333fca12d6bbd0963bd7dd7064e6062eacd3a",
+		87: "e295186bd0138aca1206017ce54543cde6d4ee4d9f8b2701b7c3e3a2949e2540",
+		88: "472c63760df55c0cf8999c4642ae8f4f0160a28ab96eb3f0c83cca404c5ac295",
+		89: "91e5447b8834648eba5f7033d34f771c83e9c2c9aac95095414f18037485fb8b",
+		90: "b98fbcbcf02ec039ac99cb2090a330de40d13cd3b5533b0106c6cd0d6f99dcdf",
+		91: "320c7e122cce06e60ecc4e10c917017c67a9dd14b8b931a1c6246cfac248300f",
+		92: "53f9a1a6340782d283d9d7ae6100a89219dd2cd782a49f3a33a5835478d52143",
+		93: "53f9a1a6340782d283d9d7ae6100a89219dd2cd782a49f3a33a5835478d52143",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -554,6 +735,27 @@ var (
 		70: "d9275e421295fba8fb4f42b456ce211701676f9371e0fa3decd75d41a6d4b48b",
 		71: "5a4958373bb801d36a26dc922316520f2f29499765c37103bd55ecc5e082eedc",
 		72: "5a4958373bb801d36a26dc922316520f2f29499765c37103bd55ecc5e082eedc",
+		73: "612ccc9f1ccb6c031dd8e988825ff6204d19463ca6c56f1a314dc561e8bf60fa",
+		74: "492a025387314bdf12e366b20c104c7d0d1e47ad93ce53a3c339f30af63f75a5",
+		75: "492a025387314bdf12e366b20c104c7d0d1e47ad93ce53a3c339f30af63f75a5",
+		76: "09213652bb7e2a96ff16783063fc394639065fbdbcd08802bed54d6e25bfb6e4",
+		77: "09213652bb7e2a96ff16783063fc394639065fbdbcd08802bed54d6e25bfb6e4",
+		78: "a973af1a716c35c4a8ab0396981d8b51e345ae73c3250d6287784e217d2e217b",
+		79: "a973af1a716c35c4a8ab0396981d8b51e345ae73c3250d6287784e217d2e217b",
+		80: "539743614049cee4d8d7d3bdf599ce24948f98df62c84c5f2c5251b5113a22aa",
+		81: "3ff3c357042837bbc274e811fd13a2fd3d9b69e201f2d98561961a9526ae5203",
+		82: "8c0573bea91dd2c96d9d5ecae698f9fa84704ebca5f6ca013cadbc98e72c33b8",
+		83: "3b1b21399d12ed7c184923f7d40af2322b74655ea3f475c7c794ff8eaceb3cb5",
+		84: "43556eba02b3b67b643b609f4f463ce21ae077a2e6676bd931f63686f39e0d83",
+		85: "9210b881905f512ad0a8b810e1cbe7520ee10f2e57d12b4227d9516f893dcbb4",
+		86: "bbd6f5ed7f9353acc12b543543e13058a49a26da47786b50d136670331bbb633",
+		87: "c04c1c866e98ed3c7400923d691ff18e8151834759459d1fa236add222af8ed6",
+		88: "2501592b5fc2a1b5255334289181fe484dd88a480f3d89b12e4c581a26ee05d1",
+		89: "6b9f6d9b97e05d13e96e90cfeff574cf00b55400b40fa75b2fe521d1eed24256",
+		90: "ac25ef5c468ffd899994184b67403319370bdbe9f816924c92264b04f3291eb8",
+		91: "76f4505bda599cfc650df03508e7fb23b6e8713df1170025a840246a3ac0a11a",
+		92: "1325c703df05ccee7c6bd46d0ad715aa0c2ceed2e9d01edeea82c32b389c2cab",
+		93: "1325c703df05ccee7c6bd46d0ad715aa0c2ceed2e9d01edeea82c32b389c2cab",
 	}
 )
 
@@ -1021,9 +1223,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		require := require.New(t)
 		ctx := t.Context()
 		dbPath := filepath.Join(t.TempDir(), "capability-switch.db")
-		seed, err := store.OpenForTest(ctx, dbPath)
-		require.NoError(err)
-		require.NoError(seed.InitSchemaContext(ctx))
+		seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
 		src, err := seed.GetOrCreateSource("gmail", "fts-capability@example.com")
 		require.NoError(err)
 		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-cap", "FTS Capability")
@@ -1097,7 +1297,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
-		assert.Equal("2", metaVersion)
+		assert.Equal(strconv.Itoa(store.TextFoldVersion), metaVersion)
 	})
 
 	t.Run("PrepareSchemaForDaemonContext keeps fallback until finish backfills messages_fts", func(t *testing.T) {
@@ -1155,7 +1355,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
-		assert.Equal("2", metaVersion)
+		assert.Equal(strconv.Itoa(store.TextFoldVersion), metaVersion)
 
 		// Steady-state restart once reconciled returns no deferred work.
 		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)
@@ -1170,9 +1370,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		ctx := t.Context()
 
 		dbPath := filepath.Join(t.TempDir(), "capability-rebuild.db")
-		seed, err := store.OpenForTest(ctx, dbPath)
-		require.NoError(err)
-		require.NoError(seed.InitSchemaContext(ctx))
+		seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
 		src, err := seed.GetOrCreateSource("gmail", "fts-rebuild@example.com")
 		require.NoError(err)
 		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-rebuild", "FTS Rebuild")

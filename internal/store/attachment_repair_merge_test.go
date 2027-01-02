@@ -3,6 +3,8 @@ package store_test
 import (
 	"testing"
 
+	"go.kenn.io/msgvault/internal/testutil/storetest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
@@ -24,7 +26,7 @@ func TestDeferredAttachmentRepairsSurviveSourceMerges(t *testing.T) {
 	require.NoError(t, err)
 	var ids []int64
 	for _, name := range []string{"first", "second"} {
-		ids = append(ids, emailMergeFixtureMessage(t, st, from.ID, name, nil, false))
+		ids = append(ids, storetest.EmailMergeMessage(t, st, from.ID, name, nil, false))
 		require.NoError(t, st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 			SyncRunID: run, SourceMessageID: name, Phase: store.SyncRunItemPhaseAttachmentRepair,
 			Status: store.SyncRunItemStatusSkipped, ErrorMessage: "MIME decoder v1",
@@ -75,4 +77,91 @@ func TestDeferredAttachmentRepairsSurviveSourceMerges(t *testing.T) {
 	repairs, err = st.ListDeferredAttachmentRepairsContext(ctx, into.ID)
 	require.NoError(t, err)
 	assert.Empty(t, repairs)
+}
+
+func TestDeferredAttachmentRepairsKeepLatestOutcomePerMessage(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	newSource := func(address string) *store.Source {
+		t.Helper()
+		source, err := st.GetOrCreateSource("gmail", address)
+		require.NoError(t, err)
+		return source
+	}
+	completedRun := func(source *store.Source) int64 {
+		t.Helper()
+		run, err := st.StartSyncContext(ctx, source.ID, "full")
+		require.NoError(t, err)
+		require.NoError(t, st.CompleteSyncContext(ctx, run, ""))
+		return run
+	}
+	record := func(run int64, sourceMessageID, phase, status, detail string) {
+		t.Helper()
+		require.NoError(t, st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID: run, SourceMessageID: sourceMessageID, Phase: phase, Status: status, ErrorMessage: detail,
+		}))
+	}
+	const repair, skipped, resolved = store.SyncRunItemPhaseAttachmentRepair, store.SyncRunItemStatusSkipped, store.SyncRunItemStatusResolved
+
+	retired, account, other := newSource("retired@example.test"), newSource("account@example.test"), newSource("other@example.test")
+	retiredRun, accountRun, otherRun := completedRun(retired), completedRun(account), completedRun(other)
+	repairs, err := st.ListDeferredAttachmentRepairsContext(ctx, account.ID)
+	require.NoError(t, err)
+	assert.Empty(t, repairs, "no recorded repairs")
+
+	// The merge replaces provider IDs with archive IDs and keeps the originals.
+	merged := map[string]int64{}
+	for _, name := range []string{"shared", "current-later", "original-later"} {
+		merged[name] = storetest.EmailMergeMessage(t, st, retired.ID, name, nil, false)
+	}
+	_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: retired.ID, IntoSourceID: account.ID})
+	require.NoError(t, err)
+	archiveID := func(name string) (id string) {
+		t.Helper()
+		require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT source_message_id FROM messages WHERE id = ?`), merged[name]).Scan(&id))
+		return id
+	}
+	archived := map[string]int64{}
+	for _, name := range []string{"twice", "settled", "reopened", "deleted", "fetch-only", "shared"} {
+		archived[name] = storetest.EmailMergeMessage(t, st, account.ID, name, nil, false)
+	}
+	otherShared := storetest.EmailMergeMessage(t, st, other.ID, "shared", nil, false)
+
+	record(accountRun, "twice", repair, skipped, "twice v1")
+	record(accountRun, "settled", repair, skipped, "settled v1")
+	record(accountRun, "settled", repair, resolved, "")
+	record(accountRun, "reopened", repair, resolved, "")
+	record(accountRun, "reopened", repair, skipped, "reopened v2")
+	record(accountRun, "deleted", repair, skipped, "deleted v1")
+	record(accountRun, "fetch-only", "fetch", skipped, "gone")
+	record(accountRun, "not-archived", repair, skipped, "not archived")
+	// Three messages share this provider ID. Each keeps its own outcome.
+	record(accountRun, "shared", repair, resolved, "")
+	record(retiredRun, "shared", repair, skipped, "retired v1")
+	record(otherRun, "shared", repair, skipped, "other v1")
+	record(retiredRun, "current-later", repair, resolved, "")
+	record(accountRun, archiveID("current-later"), repair, skipped, "current v2")
+	record(accountRun, archiveID("original-later"), repair, skipped, "current v1")
+	record(retiredRun, "original-later", repair, resolved, "")
+	record(accountRun, "twice", repair, skipped, "twice v2")
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?`), archived["deleted"])
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		source *store.Source
+		want   []store.DeferredAttachmentRepair
+	}{
+		{account, []store.DeferredAttachmentRepair{
+			{MessageID: archived["reopened"], SourceMessageID: "reopened", Detail: "reopened v2"},
+			{MessageID: merged["shared"], SourceMessageID: archiveID("shared"), Detail: "retired v1"},
+			{MessageID: merged["current-later"], SourceMessageID: archiveID("current-later"), Detail: "current v2"},
+			{MessageID: archived["twice"], SourceMessageID: "twice", Detail: "twice v2"},
+		}},
+		{other, []store.DeferredAttachmentRepair{{MessageID: otherShared, SourceMessageID: "shared", Detail: "other v1"}}},
+		{retired, nil},
+	} {
+		repairs, err := st.ListDeferredAttachmentRepairsContext(ctx, tc.source.ID)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, repairs, tc.source.Identifier)
+	}
 }

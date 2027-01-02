@@ -2,13 +2,13 @@ package store
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"math"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // PendingAttachmentMessage identifies a message with at least one provider
@@ -32,10 +32,35 @@ type DiscordPendingAttachmentMessage = PendingAttachmentMessage
 // attachment rows, regardless of whether every row is already downloaded.
 type DiscordAttachmentMessage = PendingAttachmentMessage
 
+// Reconcile the provider's occurrences and count all rows, including other
+// providers and copies preserved by a source merge, in the same transaction.
 func (s *Store) replaceMessageProviderAttachmentsContext(ctx context.Context, messageID int64, providerPrefix string, refs []AttachmentRef) error {
-	return s.replaceMessageAttachmentsWhereContext(ctx,
-		messageID, `source_attachment_id LIKE ?`, refs, providerPrefix+"%",
-	)
+	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+			return err
+		}
+		var metadataChanged bool
+		if providerPrefix == "beeper:" {
+			var err error
+			metadataChanged, err = s.beeperAttachmentMetadataChangedTx(ctx, tx, messageID, refs)
+			if err != nil {
+				return err
+			}
+		}
+		if err := s.replaceMessageAttachmentsWhereTxContext(ctx, tx, messageID, `source_attachment_id LIKE ?`, refs, providerPrefix+"%"); err != nil {
+			return err
+		}
+		if err := recomputeMessageAttachmentStatsWith(q, messageID); err != nil {
+			return fmt.Errorf("recompute attachment stats: %w", err)
+		}
+		if metadataChanged {
+			if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+				return fmt.Errorf("advance Beeper attachment cache revision: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 // messageProviderAttachmentsContext honors cancellation during messageProviderAttachments.
@@ -645,7 +670,7 @@ func normalizeDiscordAttachmentRefs(refs []AttachmentRef) []AttachmentRef {
 			normalized[i].StoragePath = "discord:pending:" + attachmentID
 		}
 		if normalized[i].ContentHash == "" {
-			pathHash, ok := casPathHash(normalized[i].StoragePath)
+			pathHash, ok := dbcore.CASPathHash(normalized[i].StoragePath)
 			if !ok {
 				continue
 			}
@@ -669,29 +694,11 @@ func IsDiscordAttachmentDownloaded(ref AttachmentRef) bool {
 // provider sentinels, malformed paths, and hash/path mismatches are not
 // considered downloaded.
 func casAttachmentDownloaded(ref AttachmentRef) bool {
-	pathHash, ok := casPathHash(ref.StoragePath)
+	pathHash, ok := dbcore.CASPathHash(ref.StoragePath)
 	if !ok {
 		return false
 	}
 	return ref.ContentHash == "" || ref.ContentHash == pathHash
-}
-
-// casPathHash extracts the SHA-256 content hash from a trusted local
-// content-addressed storage path in the <hash[:2]>/<hash> layout. Any other
-// layout — URLs, provider sentinels, uppercase or malformed hex, prefix
-// mismatches — returns false.
-func casPathHash(storagePath string) (string, bool) {
-	if len(storagePath) != 67 || storagePath[2] != '/' {
-		return "", false
-	}
-	contentHash := storagePath[3:]
-	if contentHash != strings.ToLower(contentHash) || storagePath[:2] != contentHash[:2] {
-		return "", false
-	}
-	if _, err := hex.DecodeString(contentHash); err != nil {
-		return "", false
-	}
-	return contentHash, true
 }
 
 // MessageDiscordAttachments returns Discord-managed rows keyed by source ID.
@@ -707,7 +714,7 @@ func (s *Store) MessageDiscordAttachmentsContext(ctx context.Context, messageID 
 	}
 	for sourceAttachmentID, ref := range refs {
 		if ref.ContentHash == "" {
-			if pathHash, ok := casPathHash(ref.StoragePath); ok {
+			if pathHash, ok := dbcore.CASPathHash(ref.StoragePath); ok {
 				ref.ContentHash = pathHash
 				refs[sourceAttachmentID] = ref
 			}

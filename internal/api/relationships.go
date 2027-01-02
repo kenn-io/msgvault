@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -49,30 +51,30 @@ type RelationshipCalendarHTTPResponse struct {
 	ParticipantID int64 `json:"participant_id"`
 }
 
-func (s *Server) registerRelationshipRoutes(api huma.API) {
+func registerRelationshipRoutes(api huma.API) {
 	registerExploreRoute[RelationshipsHTTPRequest, RelationshipsHTTPResponse](
-		api, "listRelationships", "/relationships", "Rank counterparts by reciprocity-weighted interaction", s.handleRelationships,
+		api, "listRelationships", "/relationships", "Rank counterparts by reciprocity-weighted interaction", withServer((*Server).handleRelationships),
 	)
 	registerExploreRoute[RelationshipTimelineHTTPRequest, RelationshipTimelineHTTPResponse](
 		api, "getRelationshipTimeline", "/relationships/{id}/timeline",
-		"Get one counterpart's interaction timeline, with chat grouped into local-day bursts", s.handleRelationshipTimeline,
+		"Get one counterpart's interaction timeline, with chat grouped into local-day bursts", withServer((*Server).handleRelationshipTimeline),
 	)
 	calendar := rawAPIV1Operation("getRelationshipCalendar", http.MethodPost,
 		"/relationships/{id}/calendar",
 		"Get one counterpart's timezone-aware relationship calendar")
 	calendar.Tags = []string{"Exploration"}
-	calendar.RequestBody = jsonRequestBodyFor[RelationshipCalendarHTTPRequest](api)
-	calendar.Responses = jsonResponsesFor[RelationshipCalendarHTTPResponse](api)
-	addErrorResponses(api, calendar.Responses, http.StatusBadRequest,
+	calendar.RequestBody = apiwire.JSONRequestBodyFor[RelationshipCalendarHTTPRequest](api)
+	calendar.Responses = apiwire.JSONResponsesFor[RelationshipCalendarHTTPResponse](api)
+	apiwire.AddErrorResponses(api, calendar.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	calendar.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, calendar, s.handleRelationshipCalendar)
+	calendar.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
+	apiwire.RegisterRawRoute(api, calendar, withServer((*Server).handleRelationshipCalendar))
 }
 
 func (s *Server) handleRelationshipCalendar(w http.ResponseWriter, r *http.Request) {
 	participantID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || participantID < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_participant_id",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_participant_id",
 			"participant ID must be a positive integer")
 		return
 	}
@@ -83,12 +85,12 @@ func (s *Server) handleRelationshipCalendar(w http.ResponseWriter, r *http.Reque
 	engine := s.queryEngineForContext(r.Context())
 	resolver, ok := engine.(query.RelationshipCanonicalResolver)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	analyzer, ok := engine.(query.RelationshipCalendarAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	canonicalID, err := resolver.ResolveCanonicalParticipant(r.Context(), participantID)
@@ -102,17 +104,17 @@ func (s *Server) handleRelationshipCalendar(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		switch {
 		case errors.Is(err, query.ErrInvalidRelationshipYear):
-			writeError(w, http.StatusBadRequest, "invalid_year", err.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_year", err.Error())
 		case errors.Is(err, query.ErrInvalidRelationshipTimezone):
-			writeError(w, http.StatusBadRequest, "invalid_timezone", err.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_timezone", err.Error())
 		case errors.Is(err, query.ErrRelationshipPersonNotFound):
-			writeError(w, http.StatusNotFound, "participant_not_found", "Participant cluster not found")
+			apiwire.WriteError(w, http.StatusNotFound, "participant_not_found", "Participant cluster not found")
 		default:
 			s.writeExploreError(r.Context(), w, err)
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, RelationshipCalendarHTTPResponse{
+	apiwire.WriteJSON(w, http.StatusOK, RelationshipCalendarHTTPResponse{
 		ParticipantID: participantID, RelationshipCalendarResponse: result,
 	})
 }
@@ -124,7 +126,7 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 	}
 	request.Cadence = strings.ToLower(strings.TrimSpace(request.Cadence))
 	if err := validateRelationshipCadence(request.Cadence, request.DueWithinDays); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_cadence", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_cadence", err.Error())
 		return
 	}
 	canonicalizeRelationshipFilters(request.Filters)
@@ -141,7 +143,7 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 		request.Limit = exploreDefaultLimit
 	}
 	if request.Limit < 1 || request.Limit > exploreMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreMaxLimit))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreMaxLimit))
 		return
 	}
 	canonical := request
@@ -157,7 +159,7 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 		cursor, _ = s.decodeExploreCursor(request.Cursor)
 		pinned, err := time.Parse(time.RFC3339Nano, cursor.CadenceEvaluatedAt)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_cursor", "relationship cursor has no valid cadence evaluation time")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_cursor", "relationship cursor has no valid cadence evaluation time")
 			return
 		}
 		cadenceEvaluatedAt = pinned.UTC()
@@ -169,12 +171,12 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.RelationshipAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	if request.Cadence != "" {
 		if _, ok := s.store.(relationshipDirectoryStore); !ok {
-			writeError(w, http.StatusServiceUnavailable, "persons_unavailable", "Person profiles are unavailable")
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "persons_unavailable", "Person profiles are unavailable")
 			return
 		}
 	}
@@ -194,7 +196,7 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if directoryErr, ok := errors.AsType[*relationshipDirectoryError](err); ok {
-			s.writeDirectoryPeopleError(w, directoryErr.err)
+			s.directoryHandler().WriteDirectoryPeopleError(w, directoryErr.err)
 		} else {
 			s.writeExploreError(r.Context(), w, err)
 		}
@@ -208,17 +210,25 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 		// identity_revision_changed unreachable — every identity drift
 		// would surface as archive_revision_changed instead.
 		if cursor.IdentityRevision != result.IdentityRevision {
-			writeError(w, http.StatusConflict, "identity_revision_changed", "Identity clusters changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "identity_revision_changed", "Identity clusters changed; restart pagination")
 			return
 		}
 		if cursor.Revision != result.CacheRevision {
-			writeError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
 			return
 		}
 		if request.Cadence != "" && cursor.CadenceFingerprint != cadenceFingerprint {
-			writeError(w, http.StatusConflict, "cadence_revision_changed", "Keep-in-touch cadence changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "cadence_revision_changed", "Keep-in-touch cadence changed; restart pagination")
 			return
 		}
+	}
+	ids := make([]int64, len(result.Rows))
+	for index, row := range result.Rows {
+		ids[index] = row.CanonicalID
+	}
+	shared := s.sharedProfiles(r.Context(), ids, true)
+	for index := range result.Rows {
+		result.Rows[index].SharedProfile = shared[result.Rows[index].CanonicalID]
 	}
 	response := RelationshipsHTTPResponse{
 		Rows: result.Rows, TotalCount: result.TotalCount,
@@ -234,7 +244,7 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 		}
 		response.NextCursor = s.encodeExploreCursor(nextCursor)
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 // relationshipDirectoryStore is deliberately optional so analytical test
@@ -244,6 +254,37 @@ type relationshipDirectoryStore interface {
 	DirectoryPeopleForParticipantsAtContext(
 		ctx context.Context, participantIDs []int64, evaluatedAt time.Time,
 	) (map[int64]store.DirectoryPersonSummary, error)
+}
+
+// sharedProfileStore is optional for the same reason as
+// relationshipDirectoryStore.
+type sharedProfileStore interface {
+	ProfilePeersContext(ctx context.Context, participantIDs []int64) (map[int64][]int64, error)
+}
+
+// sharedProfiles returns the listed participants whose saved profile also
+// covers another People row. A lookup failure only drops the row mark.
+func (s *Server) sharedProfiles(ctx context.Context, participantIDs []int64, ranked bool) map[int64]bool {
+	lookup, ok := s.store.(sharedProfileStore)
+	if !ok || len(participantIDs) == 0 {
+		return nil
+	}
+	index, ok := s.queryEngineForContext(ctx).(interface {
+		SharedProfileRows(ctx context.Context, peers map[int64][]int64, ranked bool) (map[int64]bool, error)
+	})
+	if !ok {
+		return nil
+	}
+	peers, err := lookup.ProfilePeersContext(ctx, participantIDs)
+	var shared map[int64]bool
+	if err == nil && len(peers) > 0 {
+		shared, err = index.SharedProfileRows(ctx, peers, ranked)
+	}
+	if err != nil {
+		s.logger.Warn("omitting shared profile marks after lookup error", "error", err)
+		return nil
+	}
+	return shared
 }
 
 type relationshipDirectoryError struct{ err error }
@@ -435,7 +476,7 @@ func (s *Server) relationshipDecayDate(w http.ResponseWriter, cursor exploreCurs
 	}
 	pinned, err := time.Parse(time.DateOnly, cursor.DecayDate)
 	if err != nil || pinned.Before(time.Unix(0, 0).UTC()) || pinned.After(now.AddDate(0, 0, 1)) {
-		writeError(w, http.StatusBadRequest, "invalid_cursor", "cursor decay date is invalid")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_cursor", "cursor decay date is invalid")
 		return time.Time{}, false
 	}
 	return pinned, true
@@ -470,7 +511,7 @@ type RelationshipTimelineHTTPResponse struct {
 func (s *Server) handleRelationshipTimeline(w http.ResponseWriter, r *http.Request) {
 	participantID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || participantID < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_participant_id", "participant ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_participant_id", "participant ID must be a positive integer")
 		return
 	}
 	var request RelationshipTimelineHTTPRequest
@@ -491,13 +532,13 @@ func (s *Server) handleRelationshipTimeline(w http.ResponseWriter, r *http.Reque
 		request.Limit = exploreDefaultLimit
 	}
 	if request.Limit < 1 || request.Limit > exploreMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreMaxLimit))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreMaxLimit))
 		return
 	}
 
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.RelationshipAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	canonicalID, err := analyzer.ResolveCanonicalParticipant(r.Context(), participantID)
@@ -515,7 +556,7 @@ func (s *Server) handleRelationshipTimeline(w http.ResponseWriter, r *http.Reque
 		cursor, err := s.decodeExploreCursor(request.Cursor)
 		if err != nil || cursor.Offset < 0 || cursor.Request != requestHash ||
 			cursor.Timezone != request.Timezone || cursor.CanonicalID != canonicalID {
-			writeError(w, http.StatusConflict, "cursor_invalidated", "The timeline context changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "cursor_invalidated", "The timeline context changed; restart pagination")
 			return
 		}
 		offset = cursor.Offset
@@ -532,7 +573,7 @@ func (s *Server) handleRelationshipTimeline(w http.ResponseWriter, r *http.Reque
 	if request.Cursor != "" {
 		cursor, _ := s.decodeExploreCursor(request.Cursor)
 		if cursor.Revision != result.CacheRevision || cursor.IdentityRevision != result.IdentityRevision {
-			writeError(w, http.StatusConflict, "cursor_invalidated", "The timeline context changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "cursor_invalidated", "The timeline context changed; restart pagination")
 			return
 		}
 	}
@@ -546,7 +587,7 @@ func (s *Server) handleRelationshipTimeline(w http.ResponseWriter, r *http.Reque
 			Timezone: request.Timezone, CanonicalID: canonicalID,
 		})
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func canonicalizeRelationshipFilters(filters []ExploreFilter) {

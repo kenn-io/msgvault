@@ -11,9 +11,18 @@ import (
 // across append builds. Only new activity edges are reduced on an append;
 // global rankings still read the small daily contribution table.
 func (b builder) materializeContributions(ctx context.Context, activity string, effectiveAt time.Time) error {
-	reuseContributions := b.opts.Mode == ModeIncremental &&
-		datasetContainsParquet(b.opts.CommittedRoot, DatasetLogicalContributions) &&
-		datasetContainsParquet(b.opts.CommittedRoot, DatasetTemperatureContributions)
+	reuseContributions := false
+	if b.opts.Mode == ModeIncremental {
+		hasLogical, err := datasetContainsParquet(b.opts.CommittedRoot, DatasetLogicalContributions)
+		if err != nil {
+			return fmt.Errorf("inspect committed %s: %w", DatasetLogicalContributions, err)
+		}
+		hasTemp, err := datasetContainsParquet(b.opts.CommittedRoot, DatasetTemperatureContributions)
+		if err != nil {
+			return fmt.Errorf("inspect committed %s: %w", DatasetTemperatureContributions, err)
+		}
+		reuseContributions = hasLogical && hasTemp
+	}
 	reuseTemperature := false
 	if reuseContributions {
 		var err error
@@ -62,7 +71,7 @@ func (b builder) materializeContributions(ctx context.Context, activity string, 
 func (b builder) canReuseTemperatureContributions(ctx context.Context, effectiveAt time.Time) (bool, error) {
 	var priorCutoff sql.NullTime
 	query := `SELECT max(temperature_effective_at) FROM read_parquet('` +
-		quoteSQLString(b.committed(DatasetPeople)) + `')`
+		quoteSQLString(b.committed(DatasetPeople)) + `', hive_partitioning=false)`
 	if err := b.db.QueryRowContext(ctx, query).Scan(&priorCutoff); err != nil {
 		return false, fmt.Errorf("inspect prior relationship score window: %w", err)
 	}
@@ -75,7 +84,7 @@ func (b builder) canReuseTemperatureContributions(ctx context.Context, effective
 	var newlyEligible bool
 	query = `SELECT EXISTS (
 		SELECT 1 FROM read_parquet('` + quoteSQLString(b.committed("messages")) +
-		`', hive_partitioning=true, union_by_name=true)
+		`', hive_partitioning=false, union_by_name=true)
 		WHERE sent_at > ? AND sent_at <= ?)`
 	if err := b.db.QueryRowContext(ctx, query, priorCutoff.Time, effectiveAt).Scan(&newlyEligible); err != nil {
 		return false, fmt.Errorf("inspect newly eligible relationship messages: %w", err)
@@ -84,7 +93,7 @@ func (b builder) canReuseTemperatureContributions(ctx context.Context, effective
 		return false, nil
 	}
 	groups := b.meetingGroups()
-	oldGroups := "read_parquet('" + quoteSQLString(b.committed(DatasetMeetingGroups)) + "')"
+	oldGroups := "read_parquet('" + quoteSQLString(b.committed(DatasetMeetingGroups)) + "', hive_partitioning=false)"
 	query = `SELECT EXISTS (
 		SELECT 1 FROM ` + oldGroups + ` old
 		LEFT JOIN ` + groups + ` current USING (message_id)
@@ -104,7 +113,7 @@ func (b builder) canReuseTemperatureContributions(ctx context.Context, effective
 func mergeTemperatureContributionsSQL(committed, delta string) string {
 	return fmt.Sprintf(`
 WITH contributions AS (
-	SELECT * FROM read_parquet('%s')
+	SELECT * FROM read_parquet('%s', hive_partitioning=false)
 	UNION ALL
 	SELECT * FROM (%s)
 )
@@ -131,7 +140,7 @@ WITH new_rows AS (
 ), touched AS (
 	SELECT DISTINCT entry_key FROM new_rows
 ), old_rows AS (
-	SELECT o.* FROM read_parquet('%[1]s') o
+	SELECT o.* FROM read_parquet('%[1]s', hive_partitioning=false) o
 	WHERE EXISTS (SELECT 1 FROM touched t WHERE t.entry_key = o.entry_key)
 ), combined AS (
 	SELECT * FROM old_rows UNION ALL SELECT * FROM new_rows
@@ -150,7 +159,8 @@ WITH new_rows AS (
 	       max(c.occurred_at)::TIMESTAMP AS occurred_at,
 	       arg_max(c.message_type, struct_pack(at := c.occurred_at, id := c.anchor_message_id)) AS message_type,
 	       arg_max(c.entry_kind, struct_pack(at := c.occurred_at, id := c.anchor_message_id)) AS entry_kind,
-	       arg_max(c.is_from_me, struct_pack(at := c.occurred_at, id := c.anchor_message_id)) AS is_from_me,
+	       max(c.sent_at) AS sent_at,
+	       max(c.received_at) AS received_at,
 	       arg_max(c.deleted_from_source, struct_pack(at := c.occurred_at, id := c.anchor_message_id)) AS deleted_from_source,
 	       max(p.attachment_count)::BIGINT AS attachment_count,
 	       bool_or(c.is_owner) AS with_owner
@@ -175,7 +185,8 @@ SELECT m.relation_kind, m.entry_key,
        CASE WHEN m.relation_kind = 3 THEN NULL::TIMESTAMP ELSE u.occurred_at END AS occurred_at,
        CASE WHEN m.relation_kind = 3 THEN NULL::VARCHAR ELSE u.message_type END AS message_type,
        CASE WHEN m.relation_kind = 3 THEN NULL::VARCHAR ELSE u.entry_kind END AS entry_kind,
-       CASE WHEN m.relation_kind = 3 THEN NULL::BOOLEAN ELSE u.is_from_me END AS is_from_me,
+       CASE WHEN m.relation_kind = 3 THEN NULL::TIMESTAMP ELSE u.sent_at END AS sent_at,
+       CASE WHEN m.relation_kind = 3 THEN NULL::TIMESTAMP ELSE u.received_at END AS received_at,
        CASE WHEN m.relation_kind = 3 THEN NULL::BIGINT ELSE u.attachment_count END AS attachment_count,
        m.canonical_id,
        CASE WHEN m.relation_kind = 1 THEN m.is_author ELSE NULL::BOOLEAN END AS is_author,
@@ -185,6 +196,6 @@ SELECT m.relation_kind, m.entry_key,
        CASE WHEN m.relation_kind = 3 THEN NULL::BOOLEAN ELSE u.deleted_from_source END AS deleted_from_source
 FROM merged m LEFT JOIN units u USING (entry_key)
 UNION ALL
-SELECT o.* FROM read_parquet('%[1]s') o
+SELECT o.* FROM read_parquet('%[1]s', hive_partitioning=false) o
 WHERE NOT EXISTS (SELECT 1 FROM touched t WHERE t.entry_key = o.entry_key)`, quoteSQLString(committed), delta)
 }

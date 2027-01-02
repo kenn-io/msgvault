@@ -29,10 +29,12 @@ type CollectionWithSources struct {
 }
 
 // DefaultCollectionName is the always-present collection that mirrors
-// every source. It is auto-managed by EnsureDefaultCollection on every
+// every source. It is auto-managed by EnsureDefaultCollectionContext on every
 // schema init, so explicit add/remove/delete operations against it are
 // rejected; the next CLI invocation would silently revert any change.
 const DefaultCollectionName = "All"
+
+var ErrCollectionNameRequired = errors.New("collection name is required")
 
 // ErrCollectionNotFound is returned when a collection lookup has no hits.
 var ErrCollectionNotFound = errors.New("collection not found")
@@ -47,11 +49,11 @@ var ErrCollectionImmutable = errors.New(
 	`cannot modify the auto-managed "All" collection`,
 )
 
-// EnsureDefaultCollection creates the auto-managed default collection
+// EnsureDefaultCollectionContext creates the auto-managed default collection
 // if it doesn't exist and adds all current sources to it. Safe to call
 // on every schema init. Mutations to this collection are rejected by
-// AddSourcesToCollection / RemoveSourcesFromCollection / DeleteCollection
-// so users don't get a silent revert on the next CLI invocation.
+// the add, remove, rename and delete methods so users don't get a silent
+// revert on the next CLI invocation.
 //
 // Concurrency: the create step uses INSERT OR IGNORE (dialect-rewritten
 // for PostgreSQL via dialect.InsertOrIgnore) followed by an unconditional
@@ -59,14 +61,10 @@ var ErrCollectionImmutable = errors.New(
 // the second insert is ignored, both selects return the same row id.
 // Earlier this used SELECT-then-INSERT, which raced when a CLI command
 // and `serve` both initialised the schema simultaneously.
-func (s *Store) EnsureDefaultCollection() error {
-	return s.EnsureDefaultCollectionContext(context.Background())
-}
-
-// EnsureDefaultCollectionContext is the context-aware form of
-// EnsureDefaultCollection. InitSchemaContext uses it so its last step is
-// interruptible like the rest: on PostgreSQL these statements queue behind any
-// conflicting lock on collections or collection_sources.
+//
+// InitSchemaContext passes its context so its last step is interruptible like
+// the rest: on PostgreSQL these statements queue behind any conflicting lock on
+// collections or collection_sources.
 func (s *Store) EnsureDefaultCollectionContext(ctx context.Context) error {
 	if _, err := s.db.ExecContext(
 		ctx,
@@ -101,15 +99,21 @@ func (s *Store) EnsureDefaultCollectionContext(ctx context.Context) error {
 	return nil
 }
 
-// CreateCollection inserts a new collection with the given name,
-// description, and member source IDs.
-func (s *Store) CreateCollection(
-	name, description string, sourceIDs []int64,
-) (*Collection, error) {
-	return s.CreateCollectionContext(context.Background(), name, description, sourceIDs)
+// addToDefaultCollection links one source to the "All" collection if that
+// collection exists.
+func (s *Store) addToDefaultCollection(ctx context.Context, q contextQuerier, sourceID int64) error {
+	_, err := q.ExecContext(ctx,
+		s.dialect.InsertOrIgnore(
+			`INSERT OR IGNORE INTO collection_sources (collection_id, source_id)
+			 SELECT id, ? FROM collections WHERE name = ?`,
+		),
+		sourceID, DefaultCollectionName,
+	)
+	return err
 }
 
-// CreateCollectionContext is the request-aware form of CreateCollection.
+// CreateCollectionContext inserts a new collection with the given name,
+// description, and member source IDs.
 func (s *Store) CreateCollectionContext(
 	ctx context.Context,
 	name, description string,
@@ -117,12 +121,11 @@ func (s *Store) CreateCollectionContext(
 ) (*Collection, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return nil, errors.New("collection name is required")
+		return nil, ErrCollectionNameRequired
 	}
 	if name == DefaultCollectionName {
-		// Mirror the AddSourcesToCollection / RemoveSourcesFromCollection
-		// / DeleteCollection guards: the default collection is auto-
-		// managed by EnsureDefaultCollection. A manual create of "All"
+		// Mirror the add, remove and delete guards: the default collection is
+		// auto-managed by EnsureDefaultCollectionContext. A manual create of "All"
 		// would have raced the auto-create; rejecting up front gives
 		// the consistent error surface as the rest of the collection
 		// surface.
@@ -150,11 +153,7 @@ func (s *Store) CreateCollectionContext(
 		).Scan(&id)
 		if err != nil {
 			if s.dialect.IsConflictError(err) {
-				return fmt.Errorf(
-					"collection %q already exists: %w",
-					name,
-					ErrCollectionExists,
-				)
+				return collectionExistsError(name)
 			}
 			return fmt.Errorf("insert collection: %w", err)
 		}
@@ -187,16 +186,8 @@ func (s *Store) CreateCollectionContext(
 	return created, nil
 }
 
-// GetCollectionByName returns the collection with the given name and
+// GetCollectionByNameContext returns the collection with the given name and
 // its member source IDs.
-func (s *Store) GetCollectionByName(
-	name string,
-) (*CollectionWithSources, error) {
-	return s.GetCollectionByNameContext(context.Background(), name)
-}
-
-// GetCollectionByNameContext is the request-aware form of
-// GetCollectionByName.
 func (s *Store) GetCollectionByNameContext(
 	ctx context.Context,
 	name string,
@@ -230,13 +221,8 @@ func (s *Store) collectionByNameContext(ctx context.Context, name string) (*Coll
 	return c, nil
 }
 
-// ListCollections returns every collection with source IDs and
+// ListCollectionsContext returns every collection with source IDs and
 // message counts.
-func (s *Store) ListCollections() ([]*CollectionWithSources, error) {
-	return s.ListCollectionsContext(context.Background())
-}
-
-// ListCollectionsContext is the request-aware form of ListCollections.
 func (s *Store) ListCollectionsContext(ctx context.Context) ([]*CollectionWithSources, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, name, description, created_at
@@ -284,14 +270,8 @@ func (s *Store) getCollectionIDContext(ctx context.Context, name string) (int64,
 	return id, nil
 }
 
-// AddSourcesToCollection attaches sources to a collection. Idempotent.
+// AddSourcesToCollectionContext attaches sources to a collection. Idempotent.
 // Rejects mutations of the auto-managed default collection.
-func (s *Store) AddSourcesToCollection(name string, sourceIDs []int64) error {
-	return s.AddSourcesToCollectionContext(context.Background(), name, sourceIDs)
-}
-
-// AddSourcesToCollectionContext is the request-aware form of
-// AddSourcesToCollection.
 func (s *Store) AddSourcesToCollectionContext(
 	ctx context.Context,
 	name string,
@@ -324,14 +304,8 @@ func (s *Store) AddSourcesToCollectionContext(
 	})
 }
 
-// RemoveSourcesFromCollection detaches sources. Idempotent.
+// RemoveSourcesFromCollectionContext detaches sources. Idempotent.
 // Rejects mutations of the auto-managed default collection.
-func (s *Store) RemoveSourcesFromCollection(name string, sourceIDs []int64) error {
-	return s.RemoveSourcesFromCollectionContext(context.Background(), name, sourceIDs)
-}
-
-// RemoveSourcesFromCollectionContext is the request-aware form of
-// RemoveSourcesFromCollection.
 func (s *Store) RemoveSourcesFromCollectionContext(
 	ctx context.Context,
 	name string,
@@ -361,13 +335,42 @@ func (s *Store) RemoveSourcesFromCollectionContext(
 	})
 }
 
-// DeleteCollection drops the collection. Sources and messages untouched.
-// Rejects deletion of the auto-managed default collection.
-func (s *Store) DeleteCollection(name string) error {
-	return s.DeleteCollectionContext(context.Background(), name)
+func collectionExistsError(name string) error {
+	return fmt.Errorf("%w: %q", ErrCollectionExists, name)
 }
 
-// DeleteCollectionContext is the request-aware form of DeleteCollection.
+func (s *Store) RenameCollectionContext(ctx context.Context, name, newName string) error {
+	name = strings.TrimSpace(name)
+	newName = strings.TrimSpace(newName)
+	if name == "" || newName == "" {
+		return ErrCollectionNameRequired
+	}
+	if name == DefaultCollectionName {
+		return ErrCollectionImmutable
+	}
+	if name == newName {
+		if _, err := s.getCollectionIDContext(ctx, name); err != nil {
+			return err
+		}
+		return collectionExistsError(newName)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE collections SET name = ? WHERE name = ?`, newName, name,
+	)
+	if err != nil {
+		if s.dialect.IsConflictError(err) {
+			return collectionExistsError(newName)
+		}
+		return fmt.Errorf("rename collection: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrCollectionNotFound
+	}
+	return nil
+}
+
+// DeleteCollectionContext drops the collection. Sources and messages untouched.
+// Rejects deletion of the auto-managed default collection.
 func (s *Store) DeleteCollectionContext(ctx context.Context, name string) error {
 	if name == DefaultCollectionName {
 		return ErrCollectionImmutable
@@ -475,11 +478,7 @@ func uniqueInt64s(in []int64) []int64 {
 	return out
 }
 
-// GetCollectionSourceIDs returns the current members of a named collection.
-func (s *Store) GetCollectionSourceIDs(name string) ([]int64, error) {
-	return s.GetCollectionSourceIDsContext(context.Background(), name)
-}
-
+// GetCollectionSourceIDsContext returns the current members of a named collection.
 func (s *Store) GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error) {
 	c, err := s.collectionByNameContext(ctx, name)
 	if err != nil {

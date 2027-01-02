@@ -15,7 +15,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
@@ -112,12 +111,12 @@ func NewTestDB(tb testing.TB, schemaPath string) *TestDB {
 	require.NoError(tb, err, "clone connection")
 	defer func() { _ = destination.Close() }()
 	err = source.Raw(func(rawSource any) error {
-		src, ok := rawSource.(*sqlite3.SQLiteConn)
+		src, ok := sqliteutil.SQLiteConnection(rawSource)
 		if !ok {
 			return errors.New("template connection is not SQLite")
 		}
 		return destination.Raw(func(rawDestination any) error {
-			dst, ok := rawDestination.(*sqlite3.SQLiteConn)
+			dst, ok := sqliteutil.SQLiteConnection(rawDestination)
 			if !ok {
 				return errors.New("clone connection is not SQLite")
 			}
@@ -134,6 +133,12 @@ func NewTestDB(tb testing.TB, schemaPath string) *TestDB {
 	})
 	require.NoError(tb, err, "copy schema template")
 
+	return WrapDB(tb, db)
+}
+
+// WrapDB supplies fixture builders for an initialized database owned by the caller.
+func WrapDB(tb testing.TB, db *sql.DB) *TestDB {
+	tb.Helper()
 	return &TestDB{
 		DB:                db,
 		T:                 tb,

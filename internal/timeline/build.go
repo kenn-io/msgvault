@@ -5,17 +5,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/activity"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
@@ -28,12 +31,13 @@ type AgendaSource interface {
 type Sources struct {
 	Store                   *store.Store
 	Loops                   loops.Store
+	LoopCache               *loops.Cache
 	Agenda                  AgendaSource
 	Location                *time.Location
 	ZoneDefault             bool
 	Clock                   func() time.Time
 	MaskMessages            func(ctx context.Context, ids []int64) (map[int64]bool, error)
-	MaskCalendarOccurrences func(ctx context.Context, occs []store.CalendarOccurrence) error
+	MaskCalendarOccurrences func(ctx context.Context, occs []calendarwindow.CalendarOccurrence) error
 }
 
 func (s Sources) loopStore() loops.Store {
@@ -63,15 +67,19 @@ func NewStoreSources(st *store.Store, cfg *config.Config) (Sources, error) {
 // activityState refuses reads across a timezone rebuild and reports whether
 // the index is unbuilt or behind the archive.
 func activityState(ctx context.Context, st *store.Store, loc *time.Location) (uninitialized, pending bool, err error) {
-	transition, err := st.ActivityTimezoneTransitionContext(ctx)
+	transition, err := activityrecord.ReadTimezoneTransition(ctx, st.Core())
 	if err != nil {
 		return false, false, err
 	}
-	if transition.Active {
+	// Only the first generation has no rows dated in a previous timezone.
+	if transition.Active && transition.Generation > 1 {
 		return false, false, fmt.Errorf("%w: activity timezone rebuild to %q is in progress", ErrActivityRebuildRequired, transition.Target)
 	}
 	if transition.Target != "" && transition.Target != loc.String() {
 		return false, false, fmt.Errorf("%w: activity index timezone is %q, configured timezone is %q", ErrActivityRebuildRequired, transition.Target, loc.String())
+	}
+	if transition.Active {
+		return true, true, nil
 	}
 	pending, err = st.ActivityProjectionPendingContext(ctx)
 	return transition.Target == "", pending, err
@@ -318,18 +326,18 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 			return err
 		}
 		appendCalendarWarnings(out, occPage.Unexpandable)
-		slices.SortStableFunc(occPage.Occurrences, func(a, b store.CalendarOccurrence) int {
+		slices.SortStableFunc(occPage.Occurrences, func(a, b calendarwindow.CalendarOccurrence) int {
 			if c := occurrenceEffectiveTime(a, loc).Compare(occurrenceEffectiveTime(b, loc)); c != 0 {
 				return c
 			}
 			return cmp.Compare(a.Ref, b.Ref)
 		})
-		visibleOccs := make([]store.CalendarOccurrence, 0, len(occPage.Occurrences))
+		visibleOccs := make([]calendarwindow.CalendarOccurrence, 0, len(occPage.Occurrences))
 		visibleOccDays := make([][]string, 0, len(occPage.Occurrences))
 		dayCounts := make(map[string]int, len(dates))
 		upcomingCount := 0
 		for _, occ := range occPage.Occurrences {
-			if strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource {
+			if omittedOccurrence(occ) {
 				continue
 			}
 			upcomingEligible := includeUpcoming && occurrenceEffectiveTime(occ, loc).After(now)
@@ -433,7 +441,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 
 	notesByDay := make(map[string][]Entry, len(dates))
 	if req.Scope.Owner {
-		loopRes, err := loops.List(ctx, src.loopStore(), loops.Options{Limit: maxOpenLoops}, now)
+		loopRes, err := loops.List(ctx, src.loopStore(), loops.Options{Limit: maxOpenLoops, Cache: src.LoopCache}, now)
 		if err != nil {
 			return err
 		}
@@ -443,6 +451,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 		if loopRes.Truncated {
 			out.Truncated = true
 		}
+		out.LoopsUnchecked = loopRes.Unchecked
 		if loopRes.CoverageIncomplete {
 			out.LoopsIncomplete = true
 		}
@@ -450,17 +459,11 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 			out.LoopsSkippedUnparseable = loopRes.SkippedUnparseable
 		}
 		for _, d := range dates {
-			notes, err := src.Store.ListDailyNoteEntriesContext(ctx, d, maxNotesPerDay+1, 0)
+			notes, err := dailyNoteEntries(ctx, src, d, loc, out)
 			if err != nil {
 				return err
 			}
-			if len(notes) > maxNotesPerDay {
-				out.Truncated = true
-				notes = notes[:maxNotesPerDay]
-			}
-			for _, n := range notes {
-				notesByDay[d] = append(notesByDay[d], noteToEntry(n, loc))
-			}
+			notesByDay[d] = notes
 		}
 	} else {
 		out.OmittedSections = append(out.OmittedSections, "open_loops", "notes")
@@ -475,6 +478,22 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 		out.Days = append(out.Days, Day{Date: d, Meetings: m, Bursts: b, Notes: n})
 	}
 	return nil
+}
+
+func dailyNoteEntries(ctx context.Context, src Sources, date string, loc *time.Location, out *Timeline) ([]Entry, error) {
+	notes, err := src.Store.ListDailyNoteEntriesContext(ctx, date, maxNotesPerDay+1, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(notes) > maxNotesPerDay {
+		out.Truncated = true
+		notes = notes[:maxNotesPerDay]
+	}
+	var entries []Entry
+	for _, n := range notes {
+		entries = append(entries, noteToEntry(n, loc))
+	}
+	return entries, nil
 }
 
 func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {
@@ -514,7 +533,7 @@ func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.
 	}
 
 	if target.PersonID > 0 {
-		if state, err := src.Store.ContactStateContext(ctx, target.PersonID, now); err == nil {
+		if state, err := src.Store.ContactStateContext(ctx, target.PersonID, now); err == nil && !out.ActivityUninitialized {
 			header.FirstContactAt = state.FirstContactAt
 			header.LastContactAt = state.LastContactAt
 			header.LastInboundAt = state.LastInboundAt
@@ -550,6 +569,7 @@ func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.
 		if loopRes.Truncated {
 			out.Truncated = true
 		}
+		out.LoopsUnchecked = loopRes.Unchecked
 		if loopRes.CoverageIncomplete {
 			out.LoopsIncomplete = true
 		}
@@ -727,7 +747,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		if err != nil {
 			return err
 		}
-		occSlice := []store.CalendarOccurrence{occ}
+		occSlice := []calendarwindow.CalendarOccurrence{occ}
 		if err := maskCalendarOccurrences(ctx, src, occSlice); err != nil {
 			return err
 		}
@@ -834,9 +854,9 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 				return err
 			}
 			appendCalendarWarnings(out, occPage.Unexpandable)
-			filtered := make([]store.CalendarOccurrence, 0, len(occPage.Occurrences))
+			filtered := make([]calendarwindow.CalendarOccurrence, 0, len(occPage.Occurrences))
 			for _, occ := range occPage.Occurrences {
-				if strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource {
+				if omittedOccurrence(occ) {
 					continue
 				}
 				if anchorEntry != nil && anchorEntry.Kind == "meeting" && occ.Ref == anchorEntry.Ref {
@@ -847,7 +867,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 			// Keep the meetings closest to the anchor when capping to maxMeetingsPerDay.
 			if len(filtered) > maxMeetingsPerDay {
 				out.Truncated = true
-				slices.SortStableFunc(filtered, func(a, b store.CalendarOccurrence) int {
+				slices.SortStableFunc(filtered, func(a, b calendarwindow.CalendarOccurrence) int {
 					at := occurrenceEffectiveTime(a, loc)
 					bt := occurrenceEffectiveTime(b, loc)
 					da := at.Sub(anchorTime)
@@ -968,6 +988,18 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		}
 		return cmp.Compare(a.Ref, b.Ref)
 	})
+	if req.Scope.Owner {
+		dates := map[string]bool{cmp.Or(ref.date, anchorDate): true}
+		for _, e := range entries {
+			dates[EntryLocalDate(e, loc)] = true
+		}
+		entries, err = appendNotesByTime(ctx, src, entries, dates, loc, out)
+		if err != nil {
+			return err
+		}
+	} else {
+		out.OmittedSections = append(out.OmittedSections, "notes")
+	}
 	out.History = entries
 	if len(entries) > 0 {
 		out.Window = Window{
@@ -978,6 +1010,23 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		out.Window = Window{From: anchorDate, To: anchorDate}
 	}
 	return nil
+}
+
+// appendNotesByTime adds the daily notes for dates to entries and orders the
+// result by time. The sort is stable, so entries at the same time keep their
+// order and come before notes.
+func appendNotesByTime(ctx context.Context, src Sources, entries []Entry, dates map[string]bool, loc *time.Location, out *Timeline) ([]Entry, error) {
+	for _, date := range slices.Sorted(maps.Keys(dates)) {
+		notes, err := dailyNoteEntries(ctx, src, date, loc, out)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, notes...)
+	}
+	slices.SortStableFunc(entries, func(a, b Entry) int {
+		return entryEffectiveTime(a, loc).Compare(entryEffectiveTime(b, loc))
+	})
+	return entries, nil
 }
 
 func burstToEntry(b store.TimelineBurst, scope Scope) Entry {
@@ -1017,16 +1066,17 @@ func burstToEntry(b store.TimelineBurst, scope Scope) Entry {
 		Open:       filterOpenTargets(open, scope),
 		HiddenText: b.HiddenText,
 		Burst: &BurstEntry{
-			Channel:         string(b.Channel),
-			People:          people,
-			Inbound:         b.Inbound,
-			Outbound:        b.Outbound,
-			MessageCount:    b.MessageCount,
-			FirstAt:         b.FirstAt,
-			LastAt:          b.LastAt,
-			Subject:         strings.TrimSpace(b.Subject),
-			Snippet:         snippet,
-			AnchorMessageID: b.AnchorMessageID,
+			Channel:           string(b.Channel),
+			ConversationTitle: conversationTitle(b.ConversationType, b.ConversationTitle, people),
+			People:            people,
+			Inbound:           b.Inbound,
+			Outbound:          b.Outbound,
+			MessageCount:      b.MessageCount,
+			FirstAt:           b.FirstAt,
+			LastAt:            b.LastAt,
+			Subject:           strings.TrimSpace(b.Subject),
+			Snippet:           snippet,
+			AnchorMessageID:   b.AnchorMessageID,
 		},
 	}
 }
@@ -1063,16 +1113,17 @@ func messageToEntry(m store.TimelineMessage, scope Scope, anchor bool) Entry {
 		Anchor:     anchor,
 		HiddenText: m.HiddenText,
 		Message: &MessageEntry{
-			Channel:   string(m.Channel),
-			Direction: string(m.Direction),
-			People:    people,
-			Subject:   strings.TrimSpace(m.Subject),
-			Snippet:   snippet,
+			Channel:           string(m.Channel),
+			ConversationTitle: conversationTitle(m.ConversationType, m.ConversationTitle, people),
+			Direction:         string(m.Direction),
+			People:            people,
+			Subject:           strings.TrimSpace(m.Subject),
+			Snippet:           snippet,
 		},
 	}
 }
 
-func meetingToEntry(occ store.CalendarOccurrence, transcriptIDs []int64, scope Scope) Entry {
+func meetingToEntry(occ calendarwindow.CalendarOccurrence, transcriptIDs []int64, scope Scope) Entry {
 	attendees := make([]Person, 0, len(occ.Attendees))
 	for _, a := range occ.Attendees {
 		attendees = append(attendees, Person{
@@ -1110,6 +1161,7 @@ func meetingToEntry(occ store.CalendarOccurrence, transcriptIDs []int64, scope S
 			StartDate:           startDate,
 			EndDate:             endDate,
 			Status:              occ.Status,
+			EventType:           occ.EventType,
 			Attendees:           attendees,
 			LinkedTranscriptIDs: transcriptIDs,
 		},
@@ -1213,6 +1265,9 @@ func maskBursts(ctx context.Context, src Sources, bursts []store.TimelineBurst) 
 	}
 	for i := range bursts {
 		if withheld[bursts[i].AnchorMessageID] {
+			if bursts[i].ConversationTitle != "" {
+				bursts[i].ConversationTitle = verification.Masked
+			}
 			bursts[i].Subject = verification.Masked
 			bursts[i].Snippet = verification.Masked
 		}
@@ -1229,13 +1284,16 @@ func maskMessage(ctx context.Context, src Sources, msg *store.TimelineMessage) e
 		return fmt.Errorf("%w: %w", ErrVerificationUnavailable, err)
 	}
 	if withheld[msg.ID] {
+		if msg.ConversationTitle != "" {
+			msg.ConversationTitle = verification.Masked
+		}
 		msg.Subject = verification.Masked
 		msg.Snippet = verification.Masked
 	}
 	return nil
 }
 
-func maskCalendarOccurrences(ctx context.Context, src Sources, occs []store.CalendarOccurrence) error {
+func maskCalendarOccurrences(ctx context.Context, src Sources, occs []calendarwindow.CalendarOccurrence) error {
 	if src.MaskCalendarOccurrences == nil || len(occs) == 0 {
 		return nil
 	}
@@ -1296,7 +1354,7 @@ func transcriptMeetingToEntry(pm store.TimelinePersonMeeting, scope Scope) Entry
 // occurrenceEffectiveTime resolves an all-day event's civil StartDate at the
 // activity timezone boundary so differing calendar and activity timezones do
 // not shift it onto the previous or next day. Timed events keep occ.Start.UTC().
-func occurrenceEffectiveTime(occ store.CalendarOccurrence, loc *time.Location) time.Time {
+func occurrenceEffectiveTime(occ calendarwindow.CalendarOccurrence, loc *time.Location) time.Time {
 	if occ.AllDay && occ.StartDate != "" {
 		if boundary, _, err := calrecur.CivilDateBoundary(occ.StartDate, loc); err == nil {
 			return boundary.UTC()
@@ -1323,7 +1381,7 @@ func EntryLocalDate(e Entry, loc *time.Location) string {
 	return e.Time.In(loc).Format(time.DateOnly)
 }
 
-func occurrenceDatesInWindow(occ store.CalendarOccurrence, fromDate, toDate string, loc *time.Location) []string {
+func occurrenceDatesInWindow(occ calendarwindow.CalendarOccurrence, fromDate, toDate string, loc *time.Location) []string {
 	var firstStr, lastStr string
 	if occ.AllDay {
 		firstStr = occ.StartDate
@@ -1379,7 +1437,7 @@ func sortedMapKeys(m map[int64]bool) []int64 {
 	return out
 }
 
-func appendCalendarWarnings(out *Timeline, unexpandable []store.CalendarUnexpandable) {
+func appendCalendarWarnings(out *Timeline, unexpandable []calendarwindow.CalendarUnexpandable) {
 	if len(unexpandable) == 0 {
 		return
 	}
@@ -1400,6 +1458,33 @@ func appendCalendarWarnings(out *Timeline, unexpandable []store.CalendarUnexpand
 	}
 }
 
+// conversationTitle returns the chat name that identifies an entry: a group's
+// or channel's, or another chat's when no person is known. Email has none, and
+// neither does a name that only repeats the listed people.
+func conversationTitle(conversationType, title string, people []Person) string {
+	switch strings.ToLower(conversationType) {
+	case "group_chat", "channel":
+	case "direct_chat", "chat":
+		if len(people) > 0 {
+			return ""
+		}
+	default:
+		return ""
+	}
+	name := clipText(title, maxSnippetRunes).Text
+	if len(people) > 0 && name == joinPeople(people) {
+		return ""
+	}
+	return name
+}
+
+// omittedOccurrence reports whether a calendar occurrence is left out of
+// timeline lists: it is off, or it records where the owner works.
+func omittedOccurrence(occ calendarwindow.CalendarOccurrence) bool {
+	return strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource ||
+		occ.EventType == calendarwindow.CalendarEventTypeWorkingLocation
+}
+
 func displayFallback(name, address string) string {
 	if trimmed := strings.TrimSpace(name); trimmed != "" {
 		return trimmed
@@ -1413,9 +1498,11 @@ func displayFallback(name, address string) string {
 func clipText(raw string, maxRunes int) UntrustedText {
 	cleaned := strings.ToValidUTF8(raw, "\uFFFD")
 	cleaned = strings.Join(strings.Fields(cleaned), " ")
-	if maxRunes <= 0 || utf8.RuneCountInString(cleaned) <= maxRunes {
+	if maxRunes <= 0 {
 		return UntrustedText{Text: cleaned}
 	}
-	runes := []rune(cleaned)
-	return UntrustedText{Text: string(runes[:maxRunes]) + "…", Truncated: true}
+	if short := textcut.PrefixRunes(cleaned, maxRunes); short != cleaned {
+		return UntrustedText{Text: short + "…", Truncated: true}
+	}
+	return UntrustedText{Text: cleaned}
 }

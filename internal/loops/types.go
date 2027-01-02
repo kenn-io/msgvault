@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 const (
@@ -24,12 +25,21 @@ type Loop struct {
 	Anchor         store.LoopMessage
 	ConversationID int64
 	SourceID       int64
-	Channel        store.ActivityChannel
+	Channel        activityrecord.Channel
 	Counterparty   store.LoopParticipant
 	Summary        string
 	OwedSince      time.Time
 	LastActivity   time.Time
 	Questions      []store.LoopMessage
+}
+
+// QuestionIDs returns the question message IDs in order.
+func (l Loop) QuestionIDs() []int64 {
+	ids := make([]int64, len(l.Questions))
+	for i, q := range l.Questions {
+		ids[i] = q.ID
+	}
+	return ids
 }
 
 // Reader supplies the message facts Detect needs.

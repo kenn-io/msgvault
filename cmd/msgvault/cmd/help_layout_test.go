@@ -32,13 +32,6 @@ func helpTestSubprocess(t *testing.T) bool {
 	if *updateGolden {
 		args = append(args, "-update")
 	}
-	// Pass rapid's seed, fail-file, and case-count flags to the child, which
-	// is where rapid.Check runs.
-	flag.Visit(func(f *flag.Flag) {
-		if strings.HasPrefix(f.Name, "rapid.") {
-			args = append(args, "-"+f.Name+"="+f.Value.String())
-		}
-	})
 	command := exec.CommandContext(t.Context(), executable, args...)
 	command.Env = append(os.Environ(), "MSGVAULT_HELP_TEST="+t.Name(), "MSGVAULT_HOME="+t.TempDir())
 	output, err := command.CombinedOutput()
@@ -61,13 +54,32 @@ func helpPath(command *cobra.Command) string {
 	return strings.TrimSpace(strings.TrimPrefix(command.CommandPath(), "msgvault"))
 }
 
-func TestHelpLayoutGroupsTopLevelCommands(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
-
+// TestHelpLayout runs its checks in one child process, since each start of the
+// test binary costs more than the checks do.
+func TestHelpLayout(t *testing.T) {
 	if helpTestSubprocess(t) {
 		return
 	}
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"help layout groups top level commands", testHelpLayoutGroupsTopLevelCommands},
+		{"group command rejects unknown subcommand", testGroupCommandRejectsUnknownSubcommand},
+		{"agent delegated group help bypasses capability gate", testAgentDelegatedGroupHelpBypassesCapabilityGate},
+		{"root help golden", testRootHelpGolden},
+		{"subcommand help has compact global flags", testSubcommandHelpHasCompactGlobalFlags},
+		{"subcommand help describes parent group flags", testSubcommandHelpDescribesParentGroupFlags},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func testHelpLayoutGroupsTopLevelCommands(t *testing.T) {
+	t.Helper()
+	assertions := assert.New(t)
+	requirements := require.New(t)
+
 	ensureHelpLayout(rootCmd)
 	ensureHelpLayout(rootCmd) // Repeated enrollment must not duplicate groups or wrap handlers.
 	assertions.Len(rootCmd.Groups(), 10)
@@ -86,13 +98,11 @@ func TestHelpLayoutGroupsTopLevelCommands(t *testing.T) {
 	}
 }
 
-func TestGroupCommandRejectsUnknownSubcommand(t *testing.T) {
+func testGroupCommandRejectsUnknownSubcommand(t *testing.T) {
+	t.Helper()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
-	if helpTestSubprocess(t) {
-		return
-	}
 	ensureHelpLayout(rootCmd)
 	groupPaths := [][]string{}
 	walkVisibleHelp(rootCmd, func(command *cobra.Command) {
@@ -143,12 +153,10 @@ func TestGroupCommandRejectsUnknownSubcommand(t *testing.T) {
 
 // Group help reads nothing, so agent-delegated mode prints it like owner mode
 // while still refusing the group's commands that agents may not run.
-func TestAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
+func testAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
+	t.Helper()
 	requirements := require.New(t)
 
-	if helpTestSubprocess(t) {
-		return
-	}
 	ensureHelpLayout(rootCmd)
 	tokenFile := filepath.Join(t.TempDir(), "agent-token")
 	requirements.NoError(os.WriteFile(tokenFile, []byte("synthetic-token\n"), 0o600))
@@ -182,13 +190,11 @@ func TestAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
 	}
 }
 
-func TestRootHelpGolden(t *testing.T) {
+func testRootHelpGolden(t *testing.T) {
+	t.Helper()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
-	if helpTestSubprocess(t) {
-		return
-	}
 	ensureHelpLayout(rootCmd)
 	var output bytes.Buffer
 	rootCmd.SetOut(&output)
@@ -222,13 +228,11 @@ func TestRootHelpGolden(t *testing.T) {
 	assertions.NotContains(output.String(), "/Users/")
 }
 
-func TestSubcommandHelpHasCompactGlobalFlags(t *testing.T) {
+func testSubcommandHelpHasCompactGlobalFlags(t *testing.T) {
+	t.Helper()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
-	if helpTestSubprocess(t) {
-		return
-	}
 	ensureHelpLayout(rootCmd)
 	var output bytes.Buffer
 	rootCmd.SetOut(&output)
@@ -244,13 +248,11 @@ func TestSubcommandHelpHasCompactGlobalFlags(t *testing.T) {
 
 // Root help documents only root flags, so flags a parent group defines, such
 // as calendar's required --account, must keep their descriptions.
-func TestSubcommandHelpDescribesParentGroupFlags(t *testing.T) {
+func testSubcommandHelpDescribesParentGroupFlags(t *testing.T) {
+	t.Helper()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
-	if helpTestSubprocess(t) {
-		return
-	}
 	ensureHelpLayout(rootCmd)
 	var output bytes.Buffer
 	rootCmd.SetOut(&output)

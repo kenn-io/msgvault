@@ -37,8 +37,13 @@ func personRecordFixture(t *testing.T) (*daemonMCPOperations, int64) {
 
 func personRecordFixtureWithHook(t *testing.T, hook func(*http.Request)) (*daemonMCPOperations, int64) {
 	t.Helper()
-	f := storetest.New(t)
-	person, _, err := f.Store.CreatePersonFromParticipant(f.EnsureParticipant("synthetic@example.test", "", "example.test"))
+	return newPersonRecord(t, storetest.NewOn(t, lendTestArchive(t)), "synthetic@example.test", hook)
+}
+
+// newPersonRecord adds one person to f and serves its archive.
+func newPersonRecord(t *testing.T, f *storetest.Fixture, address string, hook func(*http.Request)) (*daemonMCPOperations, int64) {
+	t.Helper()
+	person, _, err := f.Store.CreatePersonFromParticipant(f.EnsureParticipant(address, "", "example.test"))
 	require.NoError(t, err)
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
@@ -58,8 +63,9 @@ func personRecordFixtureWithHook(t *testing.T, hook func(*http.Request)) (*daemo
 }
 
 func TestPersonRecordDisclosure(t *testing.T) {
+	f := storetest.NewOn(t, lendTestArchive(t))
 	t.Run("refusals", func(t *testing.T) {
-		backend, id := personRecordFixture(t)
+		backend, id := newPersonRecord(t, f, "person-1@example.test", nil)
 		adds := make([]any, 201)
 		for i := range adds {
 			adds[i] = map[string]any{"name_kind": "formatted", "formatted": "Example", "envelope": map[string]any{"source": "user"}}
@@ -93,7 +99,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		}
 	})
 	t.Run("full value", func(t *testing.T) {
-		backend, id := personRecordFixture(t)
+		backend, id := newPersonRecord(t, f, "person-2@example.test", nil)
 		current, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
 		require.NoError(t, err)
 		value := strings.Repeat("x", 2<<20)
@@ -104,7 +110,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 	})
 	t.Run("current value selection", func(t *testing.T) {
 		var historyReads atomic.Int64
-		backend, id := personRecordFixtureWithHook(t, func(r *http.Request) {
+		backend, id := newPersonRecord(t, f, "person-3@example.test", func(r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/profile/history") {
 				historyReads.Add(1)
 			}
@@ -126,7 +132,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		assert.Zero(t, historyReads.Load())
 	})
 	t.Run("media redaction", func(t *testing.T) {
-		backend, id := personRecordFixture(t)
+		backend, id := newPersonRecord(t, f, "person-4@example.test", nil)
 		current, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
 		require.NoError(t, err)
 		media := base64.StdEncoding.EncodeToString([]byte("synthetic"))
@@ -147,7 +153,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 			err  error
 		}
 		result := make(chan patchResult, 1)
-		backend, id = personRecordFixtureWithHook(t, func(r *http.Request) {
+		backend, id = newPersonRecord(t, f, "person-5@example.test", func(r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/profile/history") && armed.CompareAndSwap(true, false) {
 				updated, err := backend.ExecuteOperation(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": etag, "patch": map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Updated", "envelope": map[string]any{"source": "user"}}}}}})
 				if err == nil && updated.IsError {
@@ -186,8 +192,16 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		args["etag"] = etag
 		disclosure, err := backend.OperationDisclosure(t.Context(), "patch_person_record", args)
 		require.NoError(t, err)
-		assert.Contains(t, disclosure, "Old address")
-		assert.Contains(t, disclosure, `"active_until":"2020-01-01T00:00:00Z"`)
+		var disclosed struct {
+			Current generated.StructuredPersonProfile `json:"current"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(disclosure), &disclosed))
+		require.Len(t, disclosed.Current.Addresses, 1)
+		address := disclosed.Current.Addresses[0]
+		require.NotNil(t, address.FreeText)
+		assert.Equal(t, "Old address", *address.FreeText)
+		require.NotNil(t, address.Envelope.ActiveUntil)
+		assert.Equal(t, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), address.Envelope.ActiveUntil.UTC())
 		patched, err := backend.ExecuteOperation(t.Context(), "patch_person_record", args)
 		require.NoError(t, err)
 		require.False(t, patched.IsError)
@@ -197,7 +211,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		assert.Equal(t, "profile_value_not_found", refusal.Code)
 	})
 	t.Run("disclosure limit", func(t *testing.T) {
-		backend, id := personRecordFixture(t)
+		backend, id := newPersonRecord(t, f, "person-6@example.test", nil)
 		current, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
 		require.NoError(t, err)
 		adds := make([]any, 16)
@@ -343,9 +357,11 @@ func TestPersonRecordLargeProfileAndSmallMedia(t *testing.T) {
 		initial := loopToolOutput[mcpserver.StructuredPersonRecord](t, call("get_person_record", map[string]any{"person_id": id}))
 		etag := initial.ETag
 		for batch := range 2 {
-			adds := make([]any, 200)
+			// JSON writes this control character as six bytes, so four addresses
+			// exceed the 1 MiB inline response limit.
+			adds := make([]any, 2)
 			for i := range adds {
-				adds[i] = map[string]any{"address_kind": "postal", "free_text": fmt.Sprintf("address-%d-%d-%s", batch, i, strings.Repeat("x", 3000)), "envelope": map[string]any{"source": "user"}}
+				adds[i] = map[string]any{"address_kind": "postal", "free_text": fmt.Sprintf("address-%d-%d-%s", batch, i, strings.Repeat("\x01", 45000)), "envelope": map[string]any{"source": "user"}}
 			}
 			result := call("patch_person_record", map[string]any{"person_id": id, "etag": etag, "patch": map[string]any{"addresses": map[string]any{"add": adds}}})
 			record := loopToolOutput[mcpserver.StructuredPersonRecord](t, result)
@@ -373,7 +389,7 @@ func TestPersonRecordLargeProfileAndSmallMedia(t *testing.T) {
 		assertions.JSONEq(string(raw.Data), assembled.String())
 		var profile generated.StructuredPersonProfile
 		requirements.NoError(json.Unmarshal(assembled.Bytes(), &profile))
-		requirements.Len(profile.Addresses, 400)
+		requirements.Len(profile.Addresses, 4)
 		history := call("get_person_record_history", map[string]any{"person_id": id})
 		assertions.Equal("operation_response_limit_exceeded", loopToolFailure(t, history)["error"])
 		superseded := profile.Addresses[0]

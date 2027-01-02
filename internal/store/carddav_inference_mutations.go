@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // Capture before moving or hiding rows, while their old provenance is still
@@ -130,6 +131,21 @@ func inferredExportContributors(projection personInferenceExportProjection) pers
 			result.Names = append(result.Names, n)
 		}
 	}
+	for _, d := range projection.Dates {
+		if d.Inferred {
+			result.Dates = append(result.Dates, d)
+		}
+	}
+	for _, c := range projection.Categories {
+		if c.Inferred {
+			result.Categories = append(result.Categories, c)
+		}
+	}
+	for _, m := range projection.Media {
+		if m.Inferred {
+			result.Media = append(result.Media, m)
+		}
+	}
 	return result
 }
 
@@ -141,7 +157,7 @@ func (s *Store) captureDefinitionInferenceExportTx(
 	if err := s.lockAttributeDefinitionCatalogTx(ctx, tx, true); err != nil {
 		return nil, err
 	}
-	if err := s.lockRowsTx(ctx, tx, `SELECT id FROM persons ORDER BY id`,
+	if err := dbcore.LockRows(ctx, s.coreTx(tx), `SELECT id FROM persons ORDER BY id`,
 		"definition exposure people", 1, nil); err != nil {
 		return nil, err
 	}
@@ -214,9 +230,11 @@ func (s *Store) invalidateResolverInferenceExportTx(
 		}
 	}
 	// The resolver writes only attributes and employment; contact points,
-	// addresses, names, and the selected derived full name carry over unchanged.
+	// addresses, names, dates, categories, media, and the selected derived
+	// full name carry over unchanged.
 	exportable := personInferenceExportProjection{
 		ContactPoints: before.ContactPoints, Addresses: before.Addresses, Names: before.Names,
+		Dates: before.Dates, Categories: before.Categories, Media: before.Media,
 		DerivedFullName: before.DerivedFullName,
 	}
 	for _, attribute := range before.Attributes {

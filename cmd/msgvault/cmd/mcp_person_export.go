@@ -59,6 +59,9 @@ func (b *daemonMCPOperations) exportPersonMessages(ctx context.Context, args map
 	if overflow {
 		return operationFailure("export_limit_exceeded", false), nil
 	}
+	if busy, ok := errors.AsType[*daemonclient.OperationInProgressError](err); ok {
+		return busyOperationFailure(busy), nil
+	}
 	if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
 		return operationFailure(local.APIErrorCode(), false), nil
 	}

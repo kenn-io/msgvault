@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -84,6 +86,46 @@ func TestSenderRelationshipsLegacyRawImportIsNotNativeOwnerSend(t *testing.T) {
 			assert.Equal(t, store.SenderRelationshipEvidence{Relationship: "none", SeenInArchive: true}, got["target@example.com"])
 		})
 	}
+}
+
+func TestSenderRelationshipsNeedSentItemsForMicrosoftMail(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		t.Run(strconv.FormatBool(sent), func(t *testing.T) {
+			f := storetest.New(t)
+			// Its sender entered the owner's address, so the flag is set.
+			id := senderRelationshipMessage(t, f, true, "cc", "target@example.com")
+			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sources SET source_type='msmail' WHERE id=?`), f.Source.ID)
+			require.NoError(t, err)
+			want := "none"
+			if sent {
+				labels, err := f.Store.EnsureLabelsBatch(t.Context(), f.Source.ID, map[string]store.LabelInfo{"sent": {Name: "Sent Items", Type: "system", SystemRole: store.LabelSystemRoleSent}})
+				require.NoError(t, err)
+				require.NoError(t, f.Store.AddMessageLabels(t.Context(), id, []int64{labels["sent"]}))
+				want = "known"
+			}
+			got, err := f.Store.SenderRelationships(t.Context(), []string{"target@example.com"}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, store.SenderRelationshipEvidence{Relationship: want, SeenInArchive: true}, got["target@example.com"])
+			evidence, err := f.Store.MessageSenderEvidenceContext(t.Context(), id, nil)
+			require.NoError(t, err)
+			assert.Equal(t, sent, evidence.SourceIsFromMe)
+		})
+	}
+	t.Run("draft", func(t *testing.T) {
+		f := storetest.New(t)
+		id := senderRelationshipMessage(t, f, true, "to", "target@example.com")
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sources SET source_type='msmail' WHERE id=?`), f.Source.ID)
+		require.NoError(t, err)
+		labels, err := f.Store.EnsureLabelsBatch(t.Context(), f.Source.ID, map[string]store.LabelInfo{"drafts": {Name: "Drafts", Type: "system", SystemRole: store.LabelSystemRoleDrafts}})
+		require.NoError(t, err)
+		require.NoError(t, f.Store.AddMessageLabels(t.Context(), id, []int64{labels["drafts"]}))
+		evidence, err := f.Store.MessageSenderEvidenceContext(t.Context(), id, nil)
+		require.NoError(t, err)
+		assert.True(t, evidence.SourceIsFromMe, "the owner wrote the draft")
+		got, err := f.Store.SenderRelationships(t.Context(), []string{"target@example.com"}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "none", got["target@example.com"].Relationship, "but has not sent it to anybody")
+	})
 }
 
 func TestSenderRelationshipsExcludeUnsentListBroadcastDeletedAndAddressOwnership(t *testing.T) {
@@ -305,6 +347,25 @@ func TestSenderRelationshipsHistoryBudgetIsExplicit(t *testing.T) {
 	assertions.Nil(got, "partial evidence must not escape as a definitive result")
 }
 
+func TestSenderRelationshipsSingleAddressPaginatesPastBroadcasts(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	f := storetest.New(t)
+	target := "target@example.com"
+	// Oldest message is a direct 1:1 send; newer messages (> first batch of 8) are broadcasts.
+	senderRelationshipMessage(t, f, true, "to", target)
+	broadcastRecipients := []string{target}
+	for i := range 30 {
+		broadcastRecipients = append(broadcastRecipients, fmt.Sprintf("bulk%d@example.com", i))
+	}
+	for range 10 {
+		senderRelationshipMessage(t, f, true, "to", broadcastRecipients...)
+	}
+	got, err := f.Store.SenderRelationships(t.Context(), []string{target}, nil)
+	requirements.NoError(err)
+	assertions.Equal(store.SenderRelationshipEvidence{Relationship: "known", SeenInArchive: true}, got[target])
+}
+
 func TestSenderRelationshipsMissingFromAndChatSnapshotsCannotFollowMerge(t *testing.T) {
 	for _, kind := range []string{"from", "chat"} {
 		t.Run(kind, func(t *testing.T) {
@@ -373,11 +434,11 @@ func TestSenderRelationshipsSavedAddressSurvivesEarlierDraft(t *testing.T) {
 func TestSenderRelationshipsSavedContactAddresses(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	st, account, book := storetest.NewCardDAVStore(t)
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, ReplaceAll: true, NextSyncToken: "token-1",
-		Upserts: []store.CardDAVRemoteResource{remoteResource(book.CanonicalURL+"saved.vcf", "remote-saved", "Saved Contact", "Saved@Example.test", `"one"`)},
+		Upserts: []carddavrecord.RemoteResource{carddavfixture.RemoteResource(book.CanonicalURL+"saved.vcf", "remote-saved", "Saved Contact", "Saved@Example.test", `"one"`)},
 	})
 	requirements.NoError(err)
 	var personID int64

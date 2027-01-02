@@ -2,9 +2,9 @@ import { flushSync } from 'svelte';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createAPIClient } from '../api/client';
-import { ExploreLoader, type ExploreLoaderCallbacks } from './loader.svelte';
+import { ARCHIVE_PROBE_MS as PROBE, ExploreLoader, type ExploreLoaderCallbacks } from './loader.svelte';
 import { CACHE_REFRESH_POLL_MS as RETRY } from './refresh-watch';
-import { LOAD_THROUGH_END_MAX_PAGES } from './paging';
+import { END_BULK_PAGES } from './paging';
 import { ExploreState } from './state.svelte';
 
 function exploreResponse(overrides: Record<string, unknown> = {}) {
@@ -189,28 +189,41 @@ describe('ExploreLoader', () => {
     state.destroy();
   });
 
-  it('caps loadThroughEnd at LOAD_THROUGH_END_MAX_PAGES and reports a paging notice', async () => {
+  it.each([
+    { action: 'End', savedRow: null, anchored: false, limits: [500, 5000, 5000] },
+    { action: 'Back', savedRow: 10500, anchored: true, limits: [500, 5000, 5000] },
+    { action: 'End during a scroll request', savedRow: null, anchored: false, limits: [500, 500, 5000, 4500] },
+    { action: 'Back', savedRow: 600, anchored: true, limits: [500, 500] },
+    { action: 'Back', savedRow: 600, anchored: false, limits: [500, 500] }
+  ])('requests $limits for $action (saved row $savedRow, anchored: $anchored)', async ({ action, savedRow, anchored, limits: expected }) => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
-    let explorePostCount = 0;
+    const limits: number[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-      if (path !== '/api/v1/explore') return Response.json(exploreResponse());
-      explorePostCount += 1;
-      const page = explorePostCount;
+      const request = input as Request;
+      if (new URL(request.url).pathname !== '/api/v1/explore') return Response.json(exploreResponse());
+      const { cursor, limit } = await request.clone().json();
+      limits.push(limit);
+      const offset = Number(cursor ?? 0);
       return Response.json(exploreResponse({
-        rows: [entry(page)], total_count: 10_000, next_cursor: `cursor-${page}`
+        rows: Array.from({ length: limit }, (_, index) => entry(offset + index + 1)),
+        total_count: 40_000, next_cursor: String(offset + limit)
       }));
     });
     const state = new ExploreState(window);
-    const notices: (string | null)[] = [];
-    const { loader, cleanup } = setup(fetchFn, state, { onPagingNotice: (message) => notices.push(message) });
-    await vi.waitFor(() => expect(loader.rows).toHaveLength(1));
-
-    await loader.loadThroughEnd();
-
-    expect(explorePostCount).toBe(1 + LOAD_THROUGH_END_MAX_PAGES);
-    expect(notices).toEqual([expect.stringContaining('press End again to continue')]);
-
+    if (savedRow !== null) {
+      const activeRow = `message:${savedRow}` as const;
+      state.replaceTransient({ activeRow, scrollAnchor: anchored ? { key: activeRow, offset: 0, row: savedRow - 1 } : null });
+    }
+    const { loader, cleanup } = setup(fetchFn, state);
+    if (action === 'Back') {
+      await vi.waitFor(() => expect(state.peekRestorationEpoch()).toBeUndefined(), { timeout: 5000 });
+    } else {
+      await vi.waitFor(() => expect(loader.rows).toHaveLength(500));
+      if (action !== 'End') void loader.loadMore();
+      await loader.loadThroughEnd();
+    }
+    expect(limits).toEqual(expected);
+    expect(loader.rows.at(-1)?.key).toBe(`message:${expected.reduce((sum, limit) => sum + limit, 0)}`);
     cleanup();
     state.destroy();
   });
@@ -218,7 +231,7 @@ describe('ExploreLoader', () => {
   it('clears the paging notice once a later loadThroughEnd reaches the true end', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     let explorePostCount = 0;
-    const totalPages = 1 + LOAD_THROUGH_END_MAX_PAGES + 2;
+    const totalPages = 1 + END_BULK_PAGES + 2;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
       if (path !== '/api/v1/explore') return Response.json(exploreResponse());
@@ -235,7 +248,8 @@ describe('ExploreLoader', () => {
     await vi.waitFor(() => expect(loader.rows).toHaveLength(1));
 
     await loader.loadThroughEnd();
-    expect(notices.at(-1)).toMatch(/press End again to continue/);
+    expect(explorePostCount).toBe(1 + END_BULK_PAGES);
+    expect(notices).toEqual([expect.stringContaining('press End again to continue')]);
 
     await loader.loadThroughEnd();
     expect(explorePostCount).toBe(totalPages);
@@ -477,6 +491,110 @@ describe('ExploreLoader', () => {
       } finally {
         close();
       }
+    });
+  });
+
+  describe('while the archive can hold mail the open list lacks', () => {
+    async function open(
+      url: Record<string, unknown> = {}, scope?: { kind: 'person'; id: number },
+      initial: { saved?: boolean; revision?: string; not_in_cache?: boolean } = {}
+    ) {
+      vi.useFakeTimers();
+      window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything', ...url }))}`);
+      const archive = { saved: false, failing: false, revision: 'live-1', not_in_cache: false };
+      Object.assign(archive, initial);
+      const limits: Array<number | undefined> = [];
+      const filters: unknown[] = [];
+      const fetchFn = vi.fn<typeof fetch>(async (input) => {
+        const body = await (input as Request).clone().json() as { limit?: number; filters?: unknown[] };
+        limits.push(body.limit);
+        filters.push(body.filters);
+        if (archive.failing) return Response.json({ error: 'archive unavailable' }, { status: 500 });
+        return Response.json(exploreResponse({
+          cache_revision: archive.revision, ...(archive.saved ? { rows: [{ ...entry(1), not_in_cache: archive.not_in_cache }], total_count: 1 } : {})
+        }));
+      });
+      const state = new ExploreState(window);
+      let loader!: ExploreLoader;
+      const disposeRoot = $effect.root(() => {
+        loader = new ExploreLoader(createAPIClient(fetchFn), state, callbacks(), scope);
+      });
+      flushSync();
+      onTestFinished(() => {
+        loader.destroy();
+        disposeRoot();
+        state.destroy();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      return { loader, archive, limits, filters };
+    }
+
+    it.each([
+      ['a search', { query: 'needle' }, undefined],
+      ['a scope', {}, { kind: 'person' as const, id: 1 }]
+    ])('sends no probes under %s', async (_name, url, scope) => {
+      const { limits } = await open(url, scope);
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500]);
+    });
+
+    const source = [{ dimension: 'source', values: ['1'] }];
+
+    it('sends no probes when a filter matches no cached messages', async () => {
+      const { limits } = await open({ filters: source }, undefined, { revision: 'cache-1' });
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500]);
+    });
+
+    it('loads the first saved mail into an empty filtered list after a failed probe', async () => {
+      const { loader, archive, limits, filters } = await open({ filters: source });
+      await vi.advanceTimersByTimeAsync(PROBE);
+      archive.failing = true;
+      await vi.advanceTimersByTimeAsync(PROBE);
+      expect(loader.error).toBe('');
+      archive.failing = false;
+      archive.saved = true;
+      await vi.advanceTimersByTimeAsync(PROBE);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
+      expect(limits).toEqual([500, 1, 1, 1, 500]);
+      expect(filters).toEqual([source, source, source, source, source]);
+    });
+
+    it('reloads a filtered archive list once the cache has published', async () => {
+      const { loader, archive, limits, filters } = await open({ filters: source }, undefined, { saved: true, not_in_cache: true });
+      archive.revision = 'live-2';
+      await vi.advanceTimersByTimeAsync(2 * PROBE);
+      expect(limits).toEqual([500, 1, 1]);
+      archive.revision = 'cache-2';
+      await vi.advanceTimersByTimeAsync(PROBE);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500, 1, 1, 1, 500]);
+      expect(filters.at(-1)).toEqual(source);
+      expect(loader.result?.cacheRevision).toBe('cache-2');
+    });
+
+    it('sends no probes for a live list when no empty cache is waiting to fill', async () => {
+      const { limits } = await open({}, undefined, { saved: true });
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500]);
+    });
+
+    it('probes only while visible and stops when destroyed', async () => {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      const { loader, limits } = await open();
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500]);
+      visibility.mockReturnValue('visible');
+      await vi.advanceTimersByTimeAsync(PROBE);
+      expect(limits).toEqual([500, 1]);
+      loader.destroy();
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500, 1]);
     });
   });
 

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -18,25 +19,25 @@ type accountAttributionRepairStore interface {
 func (s *Server) handleAccountAttributionRepair(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("source_id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_source_id", "Source ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_source_id", "Source ID must be a positive integer")
 		return
 	}
 	st, ok := s.store.(accountAttributionRepairStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 	_, err = st.GetSourceByIDContext(r.Context(), id)
 	if errors.Is(err, store.ErrSourceNotFound) {
-		writeError(w, http.StatusNotFound, "source_not_found", "Source not found")
+		apiwire.WriteError(w, http.StatusNotFound, "source_not_found", "Source not found")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source")
 		return
 	}
 	if !s.queueAccountAttributionRepair(r.Context(), st, id, false) {
-		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "Account matching is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "service_unavailable", "Account matching is unavailable")
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -146,13 +147,15 @@ func (s *Server) queueAccountAttributionRepair(ctx context.Context, st accountAt
 		if !ok {
 			return
 		}
-		ctx, cancel := context.WithTimeout(s.importContext, 10*time.Minute)
-		defer cancel()
-		summary, err := st.RepairAccountAttributionContext(ctx, id, nil)
+		summary, err := func() (store.AccountAttributionRepairSummary, error) {
+			defer release()
+			ctx, cancel := context.WithTimeout(s.importContext, 10*time.Minute)
+			defer cancel()
+			return st.RepairAccountAttributionContext(ctx, id, nil)
+		}()
 		failed = err != nil
-		release()
 		if summary.Scanned > 0 {
-			s.scheduleAccountIdentityCacheRebuild(ctx)
+			s.scheduleAccountIdentityCacheRebuild()
 		}
 		if err != nil {
 			s.logger.Error("failed to repair account attribution", "source_id", id, "error", err)

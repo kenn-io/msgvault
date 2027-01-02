@@ -13,7 +13,18 @@ import (
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
+// metadataTrigramStore returns a current archive with one message, one sender,
+// and one recipient in the metadata indexes.
 func metadataTrigramStore(t *testing.T) *Store {
+	t.Helper()
+	st := sqliteTestStore(t)
+	seedMetadataTrigram(t, st)
+	return st
+}
+
+// metadataUnindexedStore is metadataTrigramStore before the archive has any
+// metadata index, so InitSchema must index the rows it already holds.
+func metadataUnindexedStore(t *testing.T) *Store {
 	t.Helper()
 	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "metadata.db"))
 	require.NoError(t, err)
@@ -22,7 +33,13 @@ func metadataTrigramStore(t *testing.T) *Store {
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(t.Context(), string(schema))
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `
+	seedMetadataTrigram(t, st)
+	return st
+}
+
+func seedMetadataTrigram(t *testing.T, st *Store) {
+	t.Helper()
+	_, err := st.DB().ExecContext(t.Context(), `
  INSERT INTO sources(id,source_type,identifier) VALUES(1,'gmail','archive@example.org');
  INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(1,1,'synthetic-thread','email_thread');
  INSERT INTO participants(id,email_address,display_name,phone_number) VALUES(1,'sender@example.org','ÉCOLE Contact','+15550001111');
@@ -30,7 +47,6 @@ func metadataTrigramStore(t *testing.T) *Store {
  INSERT INTO message_recipients(id,message_id,participant_id,recipient_type,display_name) VALUES(1,1,1,'to','Occurrence Alias');
  `)
 	require.NoError(t, err)
-	return st
 }
 
 func metadataTrigramCount(t *testing.T, st *Store, table, term string) int {
@@ -44,10 +60,10 @@ func metadataTrigramCount(t *testing.T, st *Store, table, term string) int {
 func TestMetadataTrigramLifecycle(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := metadataTrigramStore(t)
+	st := metadataUnindexedStore(t)
 	require.NoError(st.InitSchema())
 	assert.Equal(1, metadataTrigramCount(t, st, "messages_metadata_fts", "eedle"))
-	assert.Equal(1, metadataTrigramCount(t, st, "participants_metadata_fts", "école"))
+	assert.Equal(1, metadataTrigramCount(t, st, "participants_metadata_fts", "ecole"))
 	assert.Equal(1, metadataTrigramCount(t, st, "participants_metadata_fts", "00011"))
 	assert.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
 	require.NoError(st.InitSchema(), "reopen does not duplicate index entries")
@@ -58,7 +74,7 @@ func TestMetadataTrigramLifecycle(t *testing.T) {
 	require.NoError(err)
 	assert.Zero(metadataTrigramCount(t, st, "messages_metadata_fts", "eedle"))
 	assert.Equal(1, metadataTrigramCount(t, st, "messages_metadata_fts", "her-mark"))
-	assert.Zero(metadataTrigramCount(t, st, "participants_metadata_fts", "école"))
+	assert.Zero(metadataTrigramCount(t, st, "participants_metadata_fts", "ecole"))
 	assert.Equal(1, metadataTrigramCount(t, st, "participants_metadata_fts", "named"))
 	assert.Zero(metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
 	assert.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "placed"))
@@ -80,64 +96,39 @@ func TestMetadataTrigramIndexesRelayAddress(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	st := metadataTrigramStore(t)
-	requirements.NoError(st.InitSchema())
 	_, err := st.DB().ExecContext(t.Context(), `UPDATE message_recipients SET recipient_type='from', email_address='relay@example.test', is_relayed=TRUE WHERE id=1`)
 	requirements.NoError(err)
 	assertions.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "relay@example.test"))
 }
 
 func TestMetadataTrigramUpgrade(t *testing.T) {
-	for _, scenario := range []string{"preserve", "repair"} {
-		t.Run(scenario, func(t *testing.T) {
-			requirements := require.New(t)
-			st := metadataTrigramStore(t)
-			requirements.NoError(st.InitSchema())
-			metadataTrigramVersionOne(t, st)
-			var err error
-			switch scenario {
-			case "preserve":
-				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject='preserved message' WHERE id=1;
- UPDATE participants SET display_name='preserved participant' WHERE id=1;
- UPDATE message_recipients SET email_address='relay@example.test' WHERE id=1;`)
-				requirements.NoError(err)
-				var messageData, participantData string
-				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM messages_metadata_fts_data ORDER BY id)`).Scan(&messageData))
-				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM participants_metadata_fts_data ORDER BY id)`).Scan(&participantData))
-				requirements.NoError(st.ensureMetadataFTS(t.Context(), true))
-				var afterMessageData, afterParticipantData string
-				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM messages_metadata_fts_data ORDER BY id)`).Scan(&afterMessageData))
-				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM participants_metadata_fts_data ORDER BY id)`).Scan(&afterParticipantData))
-				assert.Equal(t, messageData, afterMessageData)
-				assert.Equal(t, participantData, afterParticipantData)
-				assert.Equal(t, 1, metadataTrigramCount(t, st, "messages_metadata_fts", "preserved message"))
-				assert.Equal(t, 1, metadataTrigramCount(t, st, "participants_metadata_fts", "preserved participant"))
-				assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "relay@example.test"))
-				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject='updated message' WHERE id=1;
- UPDATE participants SET display_name='updated participant' WHERE id=1;
- UPDATE message_recipients SET email_address='updated@example.test' WHERE id=1;`)
-				requirements.NoError(err)
-				assert.Equal(t, 1, metadataTrigramCount(t, st, "messages_metadata_fts", "updated message"))
-				assert.Equal(t, 1, metadataTrigramCount(t, st, "participants_metadata_fts", "updated participant"))
-				assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "updated@example.test"))
-			case "repair":
-				_, err = st.DB().ExecContext(t.Context(), `DROP TABLE messages_metadata_fts`)
-				requirements.NoError(err)
-				requirements.NoError(st.ensureMetadataFTS(t.Context(), true))
-				assert.Equal(t, 1, metadataTrigramCount(t, st, "messages_metadata_fts", "needle"))
-			}
-		})
-	}
-}
-
-func TestMetadataTrigramRepairsMissingIndex(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := metadataTrigramStore(t)
-	require.NoError(st.InitSchema())
-	_, err := st.DB().ExecContext(t.Context(), `DROP TABLE recipients_metadata_fts`)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET subject='ОТЧЁТ message' WHERE id=1;
+ UPDATE archive_metadata SET value='3' WHERE key='metadata_fts_version';
+ DELETE FROM messages_metadata_fts WHERE rowid=1;
+ INSERT INTO messages_metadata_fts(rowid, subject) VALUES(1, 'отчёт message');`)
 	require.NoError(err)
-	require.NoError(st.InitSchema())
-	assert.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
+	require.NoError(st.ensureMetadataFTS(t.Context(), true))
+	assert.Equal(1, metadataTrigramCount(t, st, "messages_metadata_fts", "отчет message"))
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject='Straße' WHERE id=1;`)
+	require.NoError(err)
+	assert.Equal(1, metadataTrigramCount(t, st, "messages_metadata_fts", "strasse"))
+}
+
+func TestMetadataTrigramRepairsMissingIndex(t *testing.T) {
+	st := metadataTrigramStore(t)
+	// One at a time, because either missing index rebuilds both.
+	for _, tc := range []struct{ index, term string }{
+		{"messages_metadata_fts", "needle"},
+		{"recipients_metadata_fts", "rrence"},
+	} {
+		_, err := st.DB().ExecContext(t.Context(), `DROP TABLE `+tc.index)
+		require.NoError(t, err)
+		require.NoError(t, st.InitSchema())
+		assert.Equal(t, 1, metadataTrigramCount(t, st, tc.index, tc.term), tc.index)
+	}
 }
 
 func metadataTrigramVersionOne(t *testing.T, st *Store) {
@@ -159,7 +150,6 @@ func metadataTrigramVersionOne(t *testing.T, st *Store) {
 func TestPrepareSchemaKeepsVersionUntilFinishSucceeds(t *testing.T) {
 	requirements := require.New(t)
 	st := metadataTrigramStore(t)
-	requirements.NoError(st.InitSchema())
 	metadataTrigramVersionOne(t, st)
 	_, err := st.DB().ExecContext(t.Context(), `
  DROP INDEX idx_messages_source_content_changed;
@@ -201,7 +191,6 @@ func TestMetadataTrigramCapabilityTransition(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := metadataTrigramStore(t)
-	require.NoError(st.InitSchema())
 	require.NoError(st.ensureMetadataFTS(t.Context(), false))
 	var count int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&count))
@@ -238,12 +227,10 @@ func TestFTSDataRangeDeletesKeepRowidPlan(t *testing.T) {
 			assert.Contains(detail, "USING INTEGER PRIMARY KEY", table+" after "+phase)
 		}
 	}
-	st, err := OpenForTest(t.Context(), path)
-	require.NoError(err)
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, path)
 	plans(st, "schema initialization")
 	require.NoError(st.Close())
-	st, err = OpenForTest(t.Context(), path)
+	st, err := OpenForTest(t.Context(), path)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	plans(st, "close-time statistics refresh")
@@ -259,7 +246,6 @@ func TestFTSDataRangeDeletesKeepRowidPlan(t *testing.T) {
 func TestMetadataTriggerWriteAfterConcurrentCommit(t *testing.T) {
 	require := require.New(t)
 	st := metadataTrigramStore(t)
-	require.NoError(st.InitSchema())
 	db, err := sql.Open(sqliteutil.DriverName(), st.dbPath+"?_busy_timeout=5000")
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(db.Close()) })

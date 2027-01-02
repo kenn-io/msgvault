@@ -5,13 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/meetingsync"
 	"go.kenn.io/msgvault/internal/pocket"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -33,71 +32,66 @@ func resolvePocketSources(args []string, cfg *config.Config) ([]config.PocketSou
 	return []config.PocketSource{*src}, nil
 }
 
-func pocketClient(src config.PocketSource) (*pocket.Client, error) {
+var newPocketClient = pocket.NewClient
+
+func pocketClient(src config.PocketSource, env map[string]string) (*pocket.Client, error) {
 	keyEnv := src.APIKeyEnv
 	if keyEnv == "" {
 		keyEnv = "POCKET_API_KEY"
 	}
-	key := strings.TrimSpace(os.Getenv(keyEnv))
+	key, ok := env[keyEnv]
+	if !ok {
+		key = os.Getenv(keyEnv)
+	}
+	key = strings.TrimSpace(key)
 	if key == "" {
 		return nil, fmt.Errorf("pocket API key environment variable %s is not set on the daemon host", keyEnv)
 	}
-	return pocket.NewClient(pocket.DefaultBaseURL, pocket.DefaultMCPEndpoint, key), nil
+	return newPocketClient(pocket.DefaultBaseURL, pocket.DefaultMCPEndpoint, key), nil
 }
 
 func newAddPocketCmd() *cobra.Command {
 	return &cobra.Command{Use: "add-pocket [identifier]", Short: "Verify and register a personal Pocket account", Long: `Validate the API key of a [[pocket]] entry in config.toml and register it
 as a meeting source. The identifier may be omitted when exactly one
 [[pocket]] entry exists. The daemon reads the key from api_key_env
-(default POCKET_API_KEY); the live account email must match account_email.`, Example: "  msgvault add-pocket personal", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		state := invocationFromCommand(cmd)
-		if state == nil {
-			return errors.New("configuration is unavailable")
-		}
-		sources, err := resolvePocketSources(args, state.cfg)
-		if err != nil {
-			return err
-		}
-		if len(sources) != 1 {
-			return errors.New("multiple [[pocket]] sources configured; pass an identifier")
-		}
-		src := sources[0]
-		email, err := src.EffectiveAccountEmail()
-		if err != nil {
-			return err
-		}
-		client, err := pocketClient(src)
-		if err != nil {
-			return err
-		}
-		account, err := client.CurrentAccount(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if account.Email != email {
-			return errors.New("pocket account email does not match configuration")
-		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err = pocket.RegisterSource(st, src.Identifier, account); err != nil {
-			return err
-		}
-		if err = runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Pocket source %s registered. Run msgvault sync-pocket %s.\n", src.Identifier, src.Identifier)
-		return nil
-	}}
+(default POCKET_API_KEY); the live account email must match account_email.`, Example: "  msgvault add-pocket personal", Args: cobra.MaximumNArgs(1), RunE: runDaemonCLICommandHTTPFromCobra}
 }
 
-func pocketImportOptions(cmd *cobra.Command) (pocket.ImportOptions, error) {
-	var opts pocket.ImportOptions
+func (a *storeAPIAdapter) addPocket(cmd *cobra.Command, args []string, env map[string]string) error {
+	state := invocationFromCommand(cmd)
+	sources, err := resolvePocketSources(args, state.cfg)
+	if err != nil {
+		return err
+	}
+	if len(sources) != 1 {
+		return errors.New("multiple [[pocket]] sources configured; pass an identifier")
+	}
+	src := sources[0]
+	email, err := src.EffectiveAccountEmail()
+	if err != nil {
+		return err
+	}
+	client, err := pocketClient(src, env)
+	if err != nil {
+		return err
+	}
+	account, err := client.CurrentAccount(cmd.Context())
+	if err != nil {
+		return err
+	}
+	if account.Email != email {
+		return errors.New("pocket account email does not match configuration")
+	}
+
+	if _, err = pocket.RegisterSource(cmd.Context(), a.store, src.Identifier, account); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Pocket source %s registered. Run msgvault sync-pocket %s.\n", src.Identifier, src.Identifier)
+	return nil
+}
+
+func pocketImportOptions(cmd *cobra.Command) (meetingsync.Options, error) {
+	var opts meetingsync.Options
 	var err error
 	opts.Limit, err = cmd.Flags().GetInt("limit")
 	if err != nil {
@@ -115,17 +109,18 @@ func pocketImportOptions(cmd *cobra.Command) (pocket.ImportOptions, error) {
 		return opts, fmt.Errorf("read --after: %w", err)
 	}
 	if after != "" {
-		opts.StartedAfter, err = time.Parse(time.DateOnly, after)
+		date, err := time.Parse(time.DateOnly, after)
 		if err != nil {
 			return opts, errors.New("invalid --after; expected YYYY-MM-DD")
 		}
+		opts.After = &date
 		opts.Full = true
 	}
 	return opts, nil
 }
 
 func newSyncPocketCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "sync-pocket [identifier]", Short: "Sync Pocket transcripts, summaries, and actions", Long: `Sync configured personal Pocket accounts into the meeting archive.
+	cmd := &cobra.Command{Use: "sync-pocket [identifier]", PreRunE: refuseBlankFlags("after"), Short: "Sync Pocket transcripts, summaries, and actions", Long: `Sync configured personal Pocket accounts into the meeting archive.
 
 Each run enumerates all metadata and fetches details in least-attempted order.
 Limited and failed runs preserve that order. Processing sections retain prior
@@ -138,55 +133,41 @@ The daemon reads API keys from the configured environment variables.`, Args: cob
 	cmd.Flags().String("after", "", "include meetings on or after this UTC date (YYYY-MM-DD; implies --full)")
 	cmd.Flags().Bool("full", false, "repair projections and invalid state while preserving valid attempt order")
 	addManualSyncCacheFlags(cmd)
-	cmd.RunE = func(cmd *cobra.Command, args []string) (err error) {
-		opts, err := pocketImportOptions(cmd)
-		if err != nil {
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if _, err := pocketImportOptions(cmd); err != nil {
 			return usageErr(cmd, err)
 		}
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		state := invocationFromCommand(cmd)
-		if state == nil {
-			return errors.New("configuration is unavailable")
-		}
-		sources, err := resolvePocketSources(args, state.cfg)
-		if err != nil {
-			return err
-		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
-		defer stop()
-		total := &pocket.ImportSummary{}
-		defer func() {
-			err = finishPocketImport(ctx, total, err, func(context.Context) error { return rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state) })
-		}()
-		return syncPocketSources(ctx, sources, func(ctx context.Context, src config.PocketSource) (*pocket.ImportSummary, error) {
-			email, err := src.EffectiveAccountEmail()
-			if err != nil {
-				return nil, err
-			}
-			client, err := pocketClient(src)
-			if err != nil {
-				return nil, err
-			}
-			sourceOpts := opts
-			sourceOpts.AccountEmail = email
-			sourceOpts.Identifier = src.Identifier
-			return pocket.NewImporter(st, client).Import(ctx, sourceOpts)
-		}, func(src config.PocketSource, sum *pocket.ImportSummary) {
-			if sum != nil {
-				total.MeetingsAdded += sum.MeetingsAdded
-				total.MeetingsUpdated += sum.MeetingsUpdated
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Pocket %s: %d processed, %d added, %d updated, %d errors\n", src.Identifier, sum.MeetingsProcessed, sum.MeetingsAdded, sum.MeetingsUpdated, sum.Errors)
-			}
-		})
+		return runDaemonCLICommandHTTPFromCobra(cmd, args)
 	}
 	return cmd
+}
+
+func (a *storeAPIAdapter) syncPocket(cmd *cobra.Command, args []string, env map[string]string) error {
+	opts, err := pocketImportOptions(cmd)
+	if err != nil {
+		return usageErr(cmd, err)
+	}
+	state := invocationFromCommand(cmd)
+	sources, err := resolvePocketSources(args, state.cfg)
+	if err != nil {
+		return err
+	}
+	opts.Location = dayLocation(state)
+	opts.Progress = meetingProgress(cmd)
+	return syncPocketSources(cmd.Context(), sources, func(ctx context.Context, src config.PocketSource) (*pocket.ImportSummary, error) {
+		email, err := src.EffectiveAccountEmail()
+		if err != nil {
+			return nil, err
+		}
+		client, err := pocketClient(src, env)
+		if err != nil {
+			return nil, err
+		}
+		opts.AccountEmail, opts.Identifier = email, src.Identifier
+		return opts.Pocket(ctx, a.store, client)
+	}, func(src config.PocketSource, sum *pocket.ImportSummary) {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Pocket %s: %d processed, %d added, %d updated, %d errors\n", src.Identifier, sum.MeetingsProcessed, sum.MeetingsAdded, sum.MeetingsUpdated, sum.Errors)
+	})
 }
 
 func syncPocketSources(
@@ -234,11 +215,12 @@ func runConfiguredPocketSync(ctx context.Context, st *store.Store, src config.Po
 	if err != nil {
 		return recordSyncAttempt(ctx, pocket.SourceType, src.Identifier, err)
 	}
-	client, err := pocketClient(src)
+	client, err := pocketClient(src, nil)
 	if err != nil {
 		return recordSyncAttempt(ctx, pocket.SourceType, src.Identifier, err)
 	}
-	sum, err := pocket.NewImporter(st, client).Import(ctx, pocket.ImportOptions{Identifier: src.Identifier, AccountEmail: email})
+	opts := meetingsync.Options{Identifier: src.Identifier, AccountEmail: email, Location: dayLocation(invocationFromContext(ctx))}
+	sum, err := opts.Pocket(ctx, st, client)
 	_ = recordSyncAttempt(ctx, pocket.SourceType, src.Identifier, err)
 	return finishPocketImport(ctx, sum, err, func(refreshCtx context.Context) error {
 		return rebuildCacheAfterScheduledSync(refreshCtx, "pocket:"+src.Identifier)

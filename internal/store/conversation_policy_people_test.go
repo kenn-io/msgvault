@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personmatch"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestConversationPolicySweepEvidenceAndBriefInvalidation(t *testing.T) {
@@ -97,7 +98,7 @@ func TestConversationParticipantResolutionSupportsEmailOnlyInFullRoom(t *testing
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s, source, full, _, _ := policyObservationFixture(t)
+	s, source, full, _, _ := storetest.PolicyObservationFixture(t)
 	_, err := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE sources SET source_type='slack' WHERE id=?`), source)
 	requirements.NoError(err)
 	peer, err := s.EnsureParticipant("peer@example.test", "Synthetic Peer", "example.test")
@@ -168,7 +169,7 @@ func TestConversationParticipantResolutionExportsProviderIdentityAndNameByRoom(t
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			s, source, full, _, _ := policyObservationFixture(t)
+			s, source, full, _, _ := storetest.PolicyObservationFixture(t)
 			_, err := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE sources SET source_type=? WHERE id=?`), test.sourceType, source)
 			requirements.NoError(err)
 			peer, err := s.EnsureParticipant("peer@example.test", "Synthetic Peer", "example.test")
@@ -202,7 +203,7 @@ func TestConversationPolicyIdentityPacketKeepsValueSpecificSupport(t *testing.T)
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s, source, full, cold, weak := policyObservationFixture(t)
+	s, source, full, cold, weak := storetest.PolicyObservationFixture(t)
 	rich, err := s.EnsureParticipant("shared@example.org", "Synthetic Directory Person", "example.org")
 	requirements.NoError(err)
 	peer, err := s.EnsureParticipant("peer@example.org", "Synthetic Peer", "example.org")
@@ -211,7 +212,7 @@ func TestConversationPolicyIdentityPacketKeepsValueSpecificSupport(t *testing.T)
 	// give a newly introduced chat identifier the contact email's support.
 	requirements.NoError(s.SetParticipantIdentifierContext(t.Context(), weak, "beeper", "beeper:19:observation-account:11:opaque:user"))
 	requirements.NoError(s.MergeParticipantsContext(t.Context(), weak, rich))
-	input := policyObservationInput(source, &cold)
+	input := storetest.PolicyObservationInput(source, &cold)
 	input.Envelope.SourceRef = new("beeper:observation-account:opaque:user")
 	input.ProviderUserID = new("beeper:19:observation-account:11:opaque:user")
 	_, err = s.RecordContactObservationContext(t.Context(), rich, input)
@@ -259,7 +260,7 @@ func TestConversationPolicyIdentityPacketRequiresCanonicalNamespace(t *testing.T
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			s, source, full, cold, weak := policyObservationFixture(t)
+			s, source, full, cold, weak := storetest.PolicyObservationFixture(t)
 			account, user, anchor := "observation-account", "opaque:user", "beeper:19:observation-account:11:opaque:user"
 			if mismatch == "opaque-utf8" {
 				account, user, anchor = "accé:one", "usér:一", "beeper:9:accé:one:9:usér:一"
@@ -334,7 +335,7 @@ func TestConversationPolicyIdentityDiscoveryRequiresFullEmailSupport(t *testing.
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s, source, full, cold, _ := policyObservationFixture(t)
+	s, source, full, cold, _ := storetest.PolicyObservationFixture(t)
 	_, err := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE sources SET source_type='slack' WHERE id=?`), source)
 	requirements.NoError(err)
 	// The provider email is recorded only in the room named "full".

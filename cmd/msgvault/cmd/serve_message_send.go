@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/draftlint"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/sourceops"
@@ -31,15 +31,17 @@ type messageSendIntent struct {
 }
 
 type messageSendOutput struct {
-	Status           string              `json:"status"`
-	Reason           string              `json:"reason,omitempty"`
-	SourceID         int64               `json:"source_id"`
-	ChatID           string              `json:"chat_id"`
-	PersonUID        string              `json:"person_uid,omitempty"`
-	PendingMessageID string              `json:"pending_message_id,omitempty"`
-	ReplyToMessageID string              `json:"reply_to_message_id,omitempty"`
-	FileName         string              `json:"file_name,omitempty"`
-	Warnings         []draftlint.Warning `json:"warnings,omitempty"`
+	Status             string              `json:"status"`
+	Reason             string              `json:"reason,omitempty"`
+	SourceID           int64               `json:"source_id"`
+	ChatID             string              `json:"chat_id"`
+	PolicyScope        string              `json:"policy_scope,omitempty"`
+	PersonUID          string              `json:"person_uid,omitempty"`
+	ConflictPersonUIDs []string            `json:"conflict_person_uids,omitempty"`
+	PendingMessageID   string              `json:"pending_message_id,omitempty"`
+	ReplyToMessageID   string              `json:"reply_to_message_id,omitempty"`
+	FileName           string              `json:"file_name,omitempty"`
+	Warnings           []draftlint.Warning `json:"warnings,omitempty"`
 }
 
 func invalidMessageSendArgs(format string, args ...any) (messageSendIntent, error) {
@@ -193,18 +195,16 @@ func (a *storeAPIAdapter) runCLIMessageSend(ctx context.Context, req api.CLIRunR
 	if err != nil {
 		return err
 	}
-	execution, err := a.lockBeeperSource(ctx, source.ID)
+	write, err := a.ownSource(ctx, source)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = execution.Release() }()
-	err = a.store.WithChatDeliveryAdmissionContext(ctx, source.ID, intent.To, func(ctx context.Context) error {
+	defer write.release()
+	states, err := a.store.WithChatDeliveryAdmissionContext(ctx, source.ID, intent.To, func(ctx context.Context) error {
 		return sendBeeperMessage(ctx, client, source, intent, replyTo, file, &output)
 	})
 	admission, _ := errors.AsType[*store.DeliveryAdmissionError](err)
-	if admission != nil && len(admission.Policies) == 1 {
-		output.PersonUID = admission.Policies[0].PersonUID
-	}
+	applyMessageSendPolicyStates(&output, states)
 	stream := cliStreamStdout
 	switch {
 	case err == nil:
@@ -256,10 +256,10 @@ func openMessageSendFile(cwd, path string) (*os.File, error) {
 // sendBeeperMessage checks the live chat and reply target, then uploads the
 // file and posts the message once. Only the final post can leave the outcome
 // unknown.
-func sendBeeperMessage(ctx context.Context, client *beeper.Client, source *store.Source, intent messageSendIntent, replyTo *store.APIMessage, file *os.File, output *messageSendOutput) error {
+func sendBeeperMessage(ctx context.Context, client *desktop.Client, source *store.Source, intent messageSendIntent, replyTo *store.APIMessage, file *os.File, output *messageSendOutput) error {
 	chat, err := client.GetChat(ctx, intent.To)
 	switch {
-	case errors.Is(err, beeper.ErrNotFound):
+	case errors.Is(err, desktop.ErrNotFound):
 		return draftReplyError("chat_not_found", err)
 	case err != nil:
 		return draftReplyError("provider_unavailable", err)
@@ -276,13 +276,13 @@ func sendBeeperMessage(ctx context.Context, client *beeper.Client, source *store
 	if replyTo != nil {
 		if err := client.VerifyArchivedMessage(ctx, intent.To, replyTo.SourceMessageID, replyTo.SentAt); err != nil {
 			code := "provider_unavailable"
-			if errors.Is(err, beeper.ErrNotFound) || errors.Is(err, beeper.ErrArchivedMessageMismatch) {
+			if errors.Is(err, desktop.ErrNotFound) || errors.Is(err, desktop.ErrArchivedMessageMismatch) {
 				code = "invalid_reply_target"
 			}
 			return draftReplyError(code, err)
 		}
 	}
-	params := beeper.SendParams{Text: intent.Body, ReplyToMessageID: output.ReplyToMessageID}
+	params := desktop.SendParams{Text: intent.Body, ReplyToMessageID: output.ReplyToMessageID}
 	if file != nil {
 		if params.UploadID, err = client.UploadAsset(ctx, file, output.FileName); err != nil {
 			return draftReplyError(beeperSendFailureCode(err, false), err)
@@ -299,7 +299,7 @@ func sendBeeperMessage(ctx context.Context, client *beeper.Client, source *store
 // beeperSendFailureCode classifies a failed write. A 3xx or 4xx answer is a
 // rejection; any other failure of the final post may still have sent.
 func beeperSendFailureCode(err error, posting bool) string {
-	if writeErr, ok := errors.AsType[*beeper.WriteError](err); ok {
+	if writeErr, ok := errors.AsType[*desktop.WriteError](err); ok {
 		if writeErr.Status >= 300 && writeErr.Status < 500 {
 			return "provider_rejected"
 		}
@@ -308,6 +308,43 @@ func beeperSendFailureCode(err error, posting bool) string {
 		}
 	}
 	return "provider_unavailable"
+}
+
+func applyMessageSendPolicyStates(output *messageSendOutput, states []store.DeliveryPolicyState) {
+	if len(states) == 0 {
+		return
+	}
+	output.PersonUID, output.PolicyScope = states[0].PersonUID, states[0].InheritanceSource
+	if len(states) == 1 {
+		return
+	}
+	bestRank := 0
+	for _, other := range states[1:] {
+		if other.PersonUID != "" {
+			output.ConflictPersonUIDs = append(output.ConflictPersonUIDs, other.PersonUID)
+		}
+		if other.EffectivePolicy == store.DeliverySendAllowed || other.InheritanceSource == "" {
+			continue
+		}
+		rank := messageSendPolicyScopeRank(other.InheritanceSource)
+		if rank > bestRank {
+			bestRank = rank
+			output.PolicyScope = other.InheritanceSource
+		}
+	}
+}
+
+func messageSendPolicyScopeRank(scope string) int {
+	switch scope {
+	case "person_default":
+		return 3
+	case store.DeliveryScopeSource:
+		return 2
+	case "system_default":
+		return 1
+	default:
+		return 1
+	}
 }
 
 func emitMessageSend(emit func(api.CLIRunEvent) error, stream string, asJSON bool, output messageSendOutput) error {
@@ -329,6 +366,16 @@ func emitMessageSend(emit func(api.CLIRunEvent) error, stream string, asJSON boo
 	fmt.Fprintf(&b, "beeper chat: %s\n", textutil.SanitizeTerminal(output.ChatID))
 	if output.PersonUID != "" {
 		fmt.Fprintf(&b, "person: %s\n", textutil.SanitizeTerminal(output.PersonUID))
+	}
+	if len(output.ConflictPersonUIDs) > 0 {
+		sanitized := make([]string, len(output.ConflictPersonUIDs))
+		for i, uid := range output.ConflictPersonUIDs {
+			sanitized[i] = textutil.SanitizeTerminal(uid)
+		}
+		fmt.Fprintf(&b, "conflict person: %s\n", strings.Join(sanitized, ", "))
+	}
+	if output.PolicyScope != "" {
+		fmt.Fprintf(&b, "policy: %s\n", textutil.SanitizeTerminal(output.PolicyScope))
 	}
 	if output.PendingMessageID != "" {
 		fmt.Fprintf(&b, "pending message: %s\n", textutil.SanitizeTerminal(output.PendingMessageID))

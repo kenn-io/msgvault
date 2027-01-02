@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { Chip } from '@kenn-io/kit-ui';
   import Paperclip from '@lucide/svelte/icons/paperclip';
   import type { EntryRow } from '../../explore/models';
   import IdentityAvatar from '../common/IdentityAvatar.svelte';
   import { sourceTypeLabel } from '../../sources/labels';
+  import { isDeletedFromSource } from '../../explore/mailbox-state';
   import { formatShortDateTime } from '../../util/format';
   import { cardPreview, cardTitle } from './conversation-card';
 
@@ -22,10 +24,12 @@
     <span class="line">
       <strong class="title" title={title}>{title}</strong>
       {#if unread}<span class="unread-dot" role="img" aria-label="Unread"></span>{/if}
-      <time datetime={row.occurred_at}>{formatShortDateTime(row.occurred_at)}</time>
+      <time datetime={row.all_day_date || row.occurred_at}>{formatShortDateTime(row.occurred_at, row.all_day_date)}</time>
     </span>
     <span class="preview">{cardPreview(row) || ' '}</span>
     <span class="meta">
+      {#if row.is_draft}<span class="mark"><Chip size="xs" tone="warning">Draft</Chip></span>{/if}
+      {#if isDeletedFromSource(row)}<span class="mark"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
       <span class="meta-text">{sourceTypeLabel(row.source_type)}</span>
       {#if row.has_attachments}
         <span class="attachments">
@@ -102,6 +106,13 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* On this line the chip takes no room from the title. It does not make the
+     line taller than on other cards. */
+  .mark {
+    flex: 0 0 auto;
+    margin-block: -3px;
   }
 
   .attachments {

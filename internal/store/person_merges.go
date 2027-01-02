@@ -13,14 +13,21 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
+
+const personMergeActionDeduplicated = "deduplicated"
 
 const maxPersonOperationIdempotencyKeyBytes = 128
 
 var (
 	ErrPersonMergeNotFound          = errors.New("person merge not found")
 	ErrPersonSplitNotFound          = errors.New("person split not found")
-	ErrPersonMergeInvalid           = errors.New("invalid person merge")
 	ErrPersonMergeAlreadySplit      = errors.New("person merge lineage already split")
 	ErrPersonMergeLineageConflict   = errors.New("participant consolidation crosses person merge lineage")
 	ErrPersonMergeIdempotency       = errors.New("person merge idempotency conflict")
@@ -28,7 +35,6 @@ var (
 	ErrPersonMergeCandidateNotFound = errors.New("person merge candidate not found")
 	ErrPersonSplitRevision          = errors.New("person split revision conflict")
 	ErrPersonSplitIdempotency       = errors.New("person split idempotency conflict")
-	ErrPersonSplitParticipants      = errors.New("invalid person split participants")
 	ErrPersonSplitOwnership         = errors.New("person merge is not owned by source person")
 	ErrPersonSplitReviewed          = errors.New("person merge has accepted review candidates")
 )
@@ -47,22 +53,22 @@ type PersonMergeRequest struct {
 func (r PersonMergeRequest) validate() error {
 	switch {
 	case r.SurvivorID <= 0:
-		return fmt.Errorf("%w: survivor person ID must be positive", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: survivor person ID must be positive", personmerge.ErrInvalid)
 	case r.AbsorbedID <= 0:
-		return fmt.Errorf("%w: absorbed person ID must be positive", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: absorbed person ID must be positive", personmerge.ErrInvalid)
 	case r.SurvivorID == r.AbsorbedID:
-		return fmt.Errorf("%w: survivor and absorbed person must differ", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: survivor and absorbed person must differ", personmerge.ErrInvalid)
 	case r.ExpectedSurvivorRevision <= 0:
-		return fmt.Errorf("%w: survivor revision must be positive", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: survivor revision must be positive", personmerge.ErrInvalid)
 	case r.ExpectedAbsorbedRevision <= 0:
-		return fmt.Errorf("%w: absorbed revision must be positive", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: absorbed revision must be positive", personmerge.ErrInvalid)
 	case strings.TrimSpace(r.IdempotencyKey) == "":
-		return fmt.Errorf("%w: idempotency key is required", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: idempotency key is required", personmerge.ErrInvalid)
 	case len(r.IdempotencyKey) > maxPersonOperationIdempotencyKeyBytes:
 		return fmt.Errorf("%w: idempotency key exceeds %d bytes",
-			ErrPersonMergeInvalid, maxPersonOperationIdempotencyKeyBytes)
+			personmerge.ErrInvalid, maxPersonOperationIdempotencyKeyBytes)
 	case strings.TrimSpace(r.Actor) == "":
-		return fmt.Errorf("%w: actor is required", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: actor is required", personmerge.ErrInvalid)
 	default:
 		return nil
 	}
@@ -83,27 +89,27 @@ type PersonSplitRequest struct {
 func (r PersonSplitRequest) validate() error {
 	switch {
 	case r.SourcePersonID <= 0:
-		return fmt.Errorf("%w: source person ID must be positive", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: source person ID must be positive", personmerge.ErrInvalid)
 	case r.MergeID <= 0:
-		return fmt.Errorf("%w: merge ID must be positive", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: merge ID must be positive", personmerge.ErrInvalid)
 	case r.ExpectedSourceRevision <= 0:
-		return fmt.Errorf("%w: source revision must be positive", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: source revision must be positive", personmerge.ErrInvalid)
 	case strings.TrimSpace(r.IdempotencyKey) == "":
-		return fmt.Errorf("%w: idempotency key is required", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: idempotency key is required", personmerge.ErrInvalid)
 	case len(r.IdempotencyKey) > maxPersonOperationIdempotencyKeyBytes:
 		return fmt.Errorf("%w: idempotency key exceeds %d bytes",
-			ErrPersonMergeInvalid, maxPersonOperationIdempotencyKeyBytes)
+			personmerge.ErrInvalid, maxPersonOperationIdempotencyKeyBytes)
 	case strings.TrimSpace(r.Actor) == "":
-		return fmt.Errorf("%w: actor is required", ErrPersonMergeInvalid)
+		return fmt.Errorf("%w: actor is required", personmerge.ErrInvalid)
 	}
 
 	seen := make(map[int64]struct{}, len(r.ParticipantIDs))
 	for _, participantID := range r.ParticipantIDs {
 		if participantID <= 0 {
-			return fmt.Errorf("%w: participant IDs must be positive", ErrPersonMergeInvalid)
+			return fmt.Errorf("%w: participant IDs must be positive", personmerge.ErrInvalid)
 		}
 		if _, duplicate := seen[participantID]; duplicate {
-			return fmt.Errorf("%w: duplicate participant ID %d", ErrPersonMergeInvalid, participantID)
+			return fmt.Errorf("%w: duplicate participant ID %d", personmerge.ErrInvalid, participantID)
 		}
 		seen[participantID] = struct{}{}
 	}
@@ -137,6 +143,9 @@ type PersonMerge struct {
 // PersonMergeReviewCandidate retains both sides of a conflicting
 // single-cardinality attribute until a user accepts or rejects the candidate.
 type PersonMergeReviewCandidate struct {
+	FieldLabel        string     `json:"field_label,omitempty" doc:"Field name returned by merge detail and merge creation, omitted from candidate decisions."`
+	SurvivorValue     string     `json:"survivor_value,omitempty" doc:"Survivor value returned only by the merge detail read."`
+	AbsorbedValue     string     `json:"absorbed_value,omitempty" doc:"Absorbed value returned only by the merge detail read."`
 	ID                int64      `json:"id"`
 	MergeID           int64      `json:"merge_id"`
 	PersonID          int64      `json:"person_id"`
@@ -190,11 +199,12 @@ type PersonSplitResult struct {
 // PersonMergeResult is the committed survivor and its durable operation
 // record. ReviewCandidates is empty unless single-cardinality facts conflicted.
 type PersonMergeResult struct {
-	Person           Person                       `json:"person"`
-	Merge            PersonMerge                  `json:"merge"`
-	ReviewCandidates []PersonMergeReviewCandidate `json:"review_candidates"`
-	IdentityRevision int64                        `json:"identity_revision"`
-	CacheState       string                       `json:"cache_state" enum:"ready,stale"`
+	CardDAVPublishOptOut bool                         `json:"carddav_publish_opt_out,omitzero"`
+	Person               Person                       `json:"person"`
+	Merge                PersonMerge                  `json:"merge"`
+	ReviewCandidates     []PersonMergeReviewCandidate `json:"review_candidates"`
+	IdentityRevision     int64                        `json:"identity_revision"`
+	CacheState           string                       `json:"cache_state" enum:"ready,stale"`
 }
 
 type PersonMergeParticipant struct {
@@ -357,6 +367,11 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 
+		cleanCards, err := s.cleanCardDAVResourcesTx(ctx, tx, 0, survivor.ID, absorbed.ID)
+		if err != nil {
+			return err
+		}
+
 		restrictedMailboxes, err := s.endAbsorbedDeliveryPoliciesTx(ctx, tx, absorbed, request.Actor)
 		if err != nil {
 			return err
@@ -367,18 +382,21 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 		for _, person := range []*Person{survivor, absorbed} {
-			if err := confirmCardDAVParticipantBindingsTx(ctx, tx, person.ID, person.ParticipantIDs); err != nil {
+			if err := confirmPersonMembersTx(ctx, tx, person.ID, person.ParticipantIDs); err != nil {
 				return err
 			}
 		}
-		snapshot, err := s.capturePersonMergeSnapshotTx(ctx, tx, survivor.ID, absorbed.ID)
+		snapshot, err := personmerge.Capture(ctx, tx, survivor.ID, absorbed.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPersonNotFound
+		}
 		if err != nil {
 			return err
 		}
 		if s.personMergeAfterSnapshotHook != nil {
 			s.personMergeAfterSnapshotHook()
 		}
-		compressed, snapshotHash, err := encodePersonMergeSnapshot(snapshot)
+		compressed, snapshotHash, err := personmerge.Encode(snapshot)
 		if err != nil {
 			return err
 		}
@@ -397,6 +415,9 @@ func (s *Store) mergePersonsOnce(
 		if err := s.moveCorePersonProfileTx(
 			ctx, tx, mergeID, survivor.ID, absorbed.ID, survivor.VCardUID,
 		); err != nil {
+			return err
+		}
+		if err := s.linkMergedParticipantsTx(ctx, tx, survivor.ParticipantIDs, absorbed.ParticipantIDs); err != nil {
 			return err
 		}
 		projectionIDs := []int64{}
@@ -433,6 +454,9 @@ func (s *Store) mergePersonsOnce(
 			survivor.ID, absorbed.ID); err != nil {
 			return fmt.Errorf("rebind absorbed person participants: %w", err)
 		}
+		if err := copyCardDAVPublishOptOutsTx(ctx, tx, absorbed.ID, survivor.ID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE carddav_resources SET person_id = ?, owns_display_name = FALSE WHERE person_id = ?`,
 			survivor.ID, absorbed.ID); err != nil {
@@ -442,12 +466,12 @@ func (s *Store) mergePersonsOnce(
 		if err != nil {
 			return err
 		}
-		accountRevision, err := readAccountIdentityRevision(boundQuerier{ctx: ctx, q: tx})
+		accountRevision, err := dbcore.AccountIdentityRevision(ctx, tx)
 		if err != nil {
 			return err
 		}
 		if err := s.reconcilePersonActivityStateTx(
-			ctx, tx, survivor.ID, absorbed.ID, ContactRevisions{
+			ctx, tx, survivor.ID, absorbed.ID, activityrecord.Revisions{
 				IdentityRevision:        identityRevision,
 				AccountIdentityRevision: accountRevision,
 			},
@@ -479,7 +503,7 @@ func (s *Store) mergePersonsOnce(
 		); err != nil {
 			return err
 		}
-		if err := s.forceInvalidatePersonEnrichmentTx(ctx, tx, absorbed.ID); err != nil {
+		if err := ledger.ForceInvalidate(ctx, s.coreTx(tx), s.personEnrichmentTime, absorbed.ID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM persons WHERE id = ?`, absorbed.ID); err != nil {
@@ -502,6 +526,9 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 		if err := s.invalidateInferenceExportChangesTx(ctx, tx, inferenceBefore); err != nil {
+			return err
+		}
+		if err := s.refreshCardDAVLocalHashesTx(ctx, tx, cleanCards); err != nil {
 			return err
 		}
 		if err := s.recordPersonMergePostRowsTx(
@@ -534,6 +561,31 @@ func (s *Store) mergePersonsOnce(
 		return nil, err
 	}
 	return result, nil
+}
+
+func (s *Store) linkMergedParticipantsTx(ctx context.Context, tx *loggedTx, survivor, absorbed []int64) error {
+	for _, a := range survivor {
+		for _, b := range absorbed {
+			if err := s.linkSeparateParticipantsTx(ctx, tx, a, b); err != nil {
+				return fmt.Errorf("link merged participants: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// linkSeparateParticipantsTx keeps the links loop-free, so removing one always separates its two sides.
+func (s *Store) linkSeparateParticipantsTx(ctx context.Context, tx *loggedTx, a, b int64) error {
+	edges, err := s.loadComponentEdgesTxContext(ctx, tx, a, b)
+	if err != nil {
+		return err
+	}
+	if _, connected := componentOf(a, edges)[b]; connected {
+		return nil
+	}
+	lo, hi := normalizeEdge(a, b)
+	_, err = tx.ExecContext(ctx, `INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)`, lo, hi)
+	return err
 }
 
 func (s *Store) markAbsorbedPersonFactPinEventsDeletedTx(
@@ -691,7 +743,7 @@ func (s *Store) insertPersonMergeTx(
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		request.IdempotencyKey, requestHash, survivor.ID, absorbed.ID, survivor.ID,
 		survivor.VCardUID, absorbed.VCardUID, survivor.Revision, absorbed.Revision,
-		survivor.Revision+1, request.Actor, personMergeSnapshotVersion, snapshot, snapshotHash,
+		survivor.Revision+1, request.Actor, personmerge.SnapshotVersion, snapshot, snapshotHash,
 	).Scan(&mergeID)
 	if err != nil {
 		if s.dialect.IsConflictError(err) {
@@ -706,12 +758,12 @@ func recordPersonMergeParticipantsTx(
 	ctx context.Context,
 	tx *loggedTx,
 	mergeID int64,
-	persons []personMergeSnapshotPerson,
+	persons []personmerge.Person,
 ) error {
 	for i, person := range persons {
-		origin := personMergeOriginSurvivor
+		origin := personmerge.Survivor
 		if i == 1 {
-			origin = personMergeOriginAbsorbed
+			origin = personmerge.Absorbed
 		}
 		for _, participantID := range person.ParticipantIDs {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO person_merge_participants
@@ -725,11 +777,11 @@ func recordPersonMergeParticipantsTx(
 }
 
 func recordPersonMergeSnapshotRowsTx(
-	ctx context.Context, tx *loggedTx, mergeID int64, rows []personMergeSnapshotRow,
+	ctx context.Context, tx *loggedTx, mergeID int64, rows []personmerge.Row,
 ) error {
 	for index, row := range rows {
-		if row.OriginSide == personMergeOriginSurvivor &&
-			(row.ProvenanceKind == personMergeProvenanceDerived ||
+		if row.OriginSide == personmerge.Survivor &&
+			(row.ProvenanceKind == personmerge.Derived ||
 				row.TableName == "activity_event_persons") {
 			continue
 		}
@@ -739,10 +791,10 @@ func recordPersonMergeSnapshotRowsTx(
 		}
 		action := "moved"
 		switch row.ProvenanceKind {
-		case personMergeProvenanceParticipantExact, personMergeProvenanceAbsorbedProfile:
-		case personMergeProvenanceInboundReference:
+		case personmerge.ParticipantExact, personmerge.AbsorbedProfile:
+		case personmerge.InboundReference:
 			action = "repointed"
-		case personMergeProvenanceDerived:
+		case personmerge.Derived:
 			action = "recomputed"
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO person_merge_rows (
@@ -767,9 +819,9 @@ func (s *Store) recordPersonMergePostRowsTx(
 	ctx context.Context,
 	tx *loggedTx,
 	mergeID, absorbedID int64,
-	snapshot personMergeSnapshot,
+	snapshot personmerge.Snapshot,
 ) error {
-	rowsByPath := make(map[string]personMergeSnapshotRow, len(snapshot.Rows))
+	rowsByPath := make(map[string]personmerge.Row, len(snapshot.Rows))
 	for index, row := range snapshot.Rows {
 		rowsByPath[fmt.Sprintf("rows/%d", index)] = row
 	}
@@ -808,21 +860,19 @@ func (s *Store) recordPersonMergePostRowsTx(
 
 	for _, entry := range pending {
 		if entry.action == "deleted_snapshot" || entry.action == "recomputed" ||
-			entry.provenance == string(personMergeProvenanceDerived) {
+			entry.provenance == string(personmerge.Derived) {
 			continue
 		}
 		original, ok := rowsByPath[entry.snapshotPath]
 		if !ok {
 			return fmt.Errorf("%w: missing merge snapshot path %q",
-				ErrPersonMergeSnapshotCorrupt, entry.snapshotPath)
+				personmerge.ErrSnapshotCorrupt, entry.snapshotPath)
 		}
-		spec, ok := personMergeTableRegistry[entry.table]
+		spec, ok := personmerge.Lookup(entry.table)
 		if !ok {
-			return fmt.Errorf("%w: unregistered merge table %q", ErrPersonMergeInvalid, entry.table)
+			return fmt.Errorf("%w: unregistered merge table %q", personmerge.ErrInvalid, entry.table)
 		}
-		where, args, err := personSplitCurrentRowWhere(spec, personSplitJournalRow{
-			currentRowID: entry.currentID, currentKey: entry.currentKey,
-		})
+		where, args, err := personmerge.CurrentRowWhere(spec, entry.currentID, entry.currentKey)
 		if err != nil {
 			return err
 		}
@@ -832,17 +882,17 @@ func (s *Store) recordPersonMergePostRowsTx(
 			// The immutable audit payload can be very large. Only the key and
 			// mutable person reference participate in later lineage rebasing.
 			selectColumns = "id, current_person_id"
-		case personMergeReviewCandidatesTableName:
+		case personmerge.ReviewCandidatesTableName:
 			selectColumns = "id, survivor_person_id, state, reviewed_at"
 		}
-		currentRows, err := s.capturePersonMergeQueryTx(ctx, tx, spec,
-			`SELECT `+selectColumns+` FROM `+personSplitIdentifier(entry.table)+` WHERE `+where,
+		currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
+			`SELECT `+selectColumns+` FROM `+dbschema.QuoteIdentifier(entry.table)+` WHERE `+where,
 			args, absorbedID)
 		if err != nil {
 			return err
 		}
 		if len(currentRows) != 1 {
-			return fmt.Errorf("%w: current %s row is missing", ErrPersonMergeInvalid, entry.table)
+			return fmt.Errorf("%w: current %s row is missing", personmerge.ErrInvalid, entry.table)
 		}
 		postJSON, err := json.Marshal(currentRows[0], json.Deterministic(true))
 		if err != nil {
@@ -856,7 +906,7 @@ func (s *Store) recordPersonMergePostRowsTx(
 		if err != nil {
 			return fmt.Errorf("encode %s merge current state: %w", entry.table, err)
 		}
-		if entry.origin == string(personMergeOriginSurvivor) &&
+		if entry.origin == string(personmerge.Survivor) &&
 			bytes.Equal(originalColumns, postColumns) {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM person_merge_rows
 				WHERE merge_id = ? AND table_name = ? AND original_row_key = ?`,
@@ -882,7 +932,7 @@ func (s *Store) recordPersonMergePostRowsTx(
 
 func syncPersonMergeRowPersonRefsTx(
 	ctx context.Context, tx *loggedTx, mergeID int64, table, originalKey string,
-	row personMergeSnapshotRow, spec personMergeTableSpec,
+	row personmerge.Row, spec personmerge.TableSpec,
 ) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM person_merge_row_person_refs
 		WHERE merge_id = ? AND table_name = ? AND original_row_key = ?`,
@@ -890,11 +940,11 @@ func syncPersonMergeRowPersonRefsTx(
 		return fmt.Errorf("clear %s merge person references: %w", table, err)
 	}
 	for _, reference := range spec.PersonReferences {
-		if reference.Kind == personMergeReferencePolymorphic &&
-			personSplitSnapshotRowText(row, reference.KindColumn) != reference.KindValue {
+		if reference.Kind == personmerge.Polymorphic &&
+			personmerge.RowText(row, reference.KindColumn) != reference.KindValue {
 			continue
 		}
-		personID, ok := personMergeSnapshotRowInteger(row, reference.IDColumn)
+		personID, ok := personmerge.RowInteger(row, reference.IDColumn)
 		if !ok {
 			continue
 		}
@@ -915,7 +965,7 @@ func (s *Store) moveCorePersonProfileTx(
 	survivorUID string,
 ) error {
 	for _, table := range []string{
-		personNamesTableName, personContactPointsTableName, personAddressesTableName, "person_dates", "person_media",
+		personNamesTableName, personmerge.PersonContactPointsTableName, personAddressesTableName, "person_dates", "person_media",
 	} {
 		if err := s.moveStructuredPersonRowsTx(ctx, tx, mergeID, table, survivorID, absorbedID); err != nil {
 			return err
@@ -1053,10 +1103,10 @@ func (s *Store) moveStructuredPersonRowsTx(
 	ctx context.Context, tx *loggedTx, mergeID int64, table string, survivorID, absorbedID int64,
 ) error {
 	if _, ok := map[string]struct{}{
-		personNamesTableName: {}, personContactPointsTableName: {}, personAddressesTableName: {},
+		personNamesTableName: {}, personmerge.PersonContactPointsTableName: {}, personAddressesTableName: {},
 		"person_dates": {}, "person_media": {},
 	}[table]; !ok {
-		return fmt.Errorf("%w: unregistered structured table %q", ErrPersonMergeInvalid, table)
+		return fmt.Errorf("%w: unregistered structured table %q", personmerge.ErrInvalid, table)
 	}
 	duplicatePredicate := fmt.Sprintf(`person_id = ? AND superseded_at IS NULL
 		  AND source_ref IS NOT NULL AND vcard_prop_id IS NOT NULL
@@ -1252,7 +1302,7 @@ func (s *Store) movePersonAttributesTx(
 		}
 	}
 	if err := markPersonMergeRowsDeduplicatedTx(
-		ctx, tx, mergeID, personAttributeValuesTableName, equalValueIDs,
+		ctx, tx, mergeID, personmerge.PersonAttributeValuesTableName, equalValueIDs,
 	); err != nil {
 		return err
 	}
@@ -1324,7 +1374,7 @@ func (s *Store) movePersonAttributesTx(
 		}
 	}
 	if err := markPersonMergeRowsDeduplicatedTx(
-		ctx, tx, mergeID, personAttributeValuesTableName,
+		ctx, tx, mergeID, personmerge.PersonAttributeValuesTableName,
 		duplicateValueIDs,
 	); err != nil {
 		return err
@@ -1388,11 +1438,11 @@ func personMergeJSONValuesEqual(left, right sql.NullString) (bool, error) {
 	if !left.Valid {
 		return true, nil
 	}
-	leftValue, err := normalizePersonMergeSnapshotValue(left.String, "JSON")
+	leftValue, err := personmerge.NormalizeValue(left.String, "JSON")
 	if err != nil {
 		return false, err
 	}
-	rightValue, err := normalizePersonMergeSnapshotValue(right.String, "JSON")
+	rightValue, err := personmerge.NormalizeValue(right.String, "JSON")
 	if err != nil {
 		return false, err
 	}
@@ -1437,7 +1487,7 @@ func markPersonMergeRowsDeduplicatedTx(
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE person_merge_rows SET action = ?
 		WHERE merge_id = ? AND table_name = ? AND original_row_id IN (`+
-		personMergeSnapshotPlaceholders(len(rowIDs))+`)`, args...)
+		placeholders(len(rowIDs))+`)`, args...)
 	if err != nil {
 		return fmt.Errorf("mark %s merge rows deduplicated: %w", table, err)
 	}
@@ -1489,21 +1539,19 @@ func (s *Store) rebasePriorPersonMergeReferenceBaselinesTx(
 	}
 
 	for _, row := range prior {
-		spec, ok := personMergeTableRegistry[row.table]
+		spec, ok := personmerge.Lookup(row.table)
 		if !ok {
-			return fmt.Errorf("%w: unregistered merge table %q", ErrPersonMergeInvalid, row.table)
+			return fmt.Errorf("%w: unregistered merge table %q", personmerge.ErrInvalid, row.table)
 		}
 		if !row.currentRowID.Valid && !row.currentRowKey.Valid {
 			continue
 		}
-		where, args, err := personSplitCurrentRowWhere(spec, personSplitJournalRow{
-			currentRowID: row.currentRowID, currentKey: row.currentRowKey,
-		})
+		where, args, err := personmerge.CurrentRowWhere(spec, row.currentRowID, row.currentRowKey)
 		if err != nil {
 			return err
 		}
-		current, err := s.capturePersonMergeQueryTx(ctx, tx, spec,
-			`SELECT * FROM `+personSplitIdentifier(row.table)+` WHERE `+where, args, absorbedID)
+		current, err := personmerge.CaptureQuery(ctx, tx, spec,
+			`SELECT * FROM `+dbschema.QuoteIdentifier(row.table)+` WHERE `+where, args, absorbedID)
 		if err != nil {
 			return err
 		}
@@ -1511,7 +1559,7 @@ func (s *Store) rebasePriorPersonMergeReferenceBaselinesTx(
 			continue
 		}
 		if len(current) != 1 {
-			return fmt.Errorf("%w: current %s row is ambiguous", ErrPersonMergeInvalid, row.table)
+			return fmt.Errorf("%w: current %s row is ambiguous", personmerge.ErrInvalid, row.table)
 		}
 		rebased, changed, err := rebasePersonMergePostRowReferences(
 			row.postMergeJSON, current[0], spec, map[int64]int64{absorbedID: survivorID},
@@ -1548,15 +1596,15 @@ func (s *Store) setPersonMergeRowDispositionTx(
 ) error {
 	var currentRowKey any
 	if currentRowID != nil {
-		spec, ok := personMergeTableRegistry[table]
-		if !ok || len(spec.keyColumns()) != 1 {
-			return fmt.Errorf("%w: invalid %s integer row key", ErrPersonMergeInvalid, table)
+		spec, ok := personmerge.Lookup(table)
+		if !ok || len(spec.KeyNames()) != 1 {
+			return fmt.Errorf("%w: invalid %s integer row key", personmerge.ErrInvalid, table)
 		}
-		keyColumn := spec.keyColumns()[0]
-		key, err := canonicalPersonMergeSnapshotRowKey([]personMergeSnapshotColumn{{
+		keyColumn := spec.KeyNames()[0]
+		key, err := personmerge.CanonicalRowKey([]personmerge.Column{{
 			Name: keyColumn,
-			Value: personMergeSnapshotValue{
-				Kind: personMergeSnapshotInteger, Integer: currentRowID,
+			Value: personmerge.Value{
+				Kind: personmerge.Integer, Integer: currentRowID,
 			},
 		}}, []string{keyColumn})
 		if err != nil {
@@ -1585,7 +1633,7 @@ func (s *Store) setPersonMergeRowDispositionTx(
 	if affected, affectedErr := result.RowsAffected(); affectedErr != nil {
 		return fmt.Errorf("count %s merge row disposition: %w", table, affectedErr)
 	} else if affected != 1 {
-		return fmt.Errorf("%w: missing %s merge row journal", ErrPersonMergeInvalid, table)
+		return fmt.Errorf("%w: missing %s merge row journal", personmerge.ErrInvalid, table)
 	}
 	return nil
 }
@@ -1618,26 +1666,26 @@ func (s *Store) setPersonMergeRowKeyDispositionTx(
 	if affected, affectedErr := result.RowsAffected(); affectedErr != nil {
 		return fmt.Errorf("count %s merge row key disposition: %w", table, affectedErr)
 	} else if affected != 1 {
-		return fmt.Errorf("%w: missing %s merge row key journal", ErrPersonMergeInvalid, table)
+		return fmt.Errorf("%w: missing %s merge row key journal", personmerge.ErrInvalid, table)
 	}
 	return nil
 }
 
 func personMergeIntegerRowKey(names []string, values ...int64) (string, error) {
 	if len(names) != len(values) || len(names) == 0 {
-		return "", fmt.Errorf("%w: invalid integer row key", ErrPersonMergeInvalid)
+		return "", fmt.Errorf("%w: invalid integer row key", personmerge.ErrInvalid)
 	}
-	columns := make([]personMergeSnapshotColumn, len(names))
+	columns := make([]personmerge.Column, len(names))
 	for index := range names {
 		value := values[index]
-		columns[index] = personMergeSnapshotColumn{
+		columns[index] = personmerge.Column{
 			Name: names[index],
-			Value: personMergeSnapshotValue{
-				Kind: personMergeSnapshotInteger, Integer: &value,
+			Value: personmerge.Value{
+				Kind: personmerge.Integer, Integer: &value,
 			},
 		}
 	}
-	return canonicalPersonMergeSnapshotRowKey(columns, names)
+	return personmerge.CanonicalRowKey(columns, names)
 }
 
 func (s *Store) reconcilePersonRelationshipsTx(
@@ -1723,7 +1771,7 @@ func (s *Store) reconcilePersonRelationshipsTx(
 				return fmt.Errorf("delete relationship collapsed to self-edge: %w", err)
 			}
 			if err := s.setPersonMergeRowDispositionTx(
-				ctx, tx, mergeID, personRelationshipsTableName, move.id,
+				ctx, tx, mergeID, personmerge.PersonRelationshipsTableName, move.id,
 				"deleted_snapshot", nil,
 			); err != nil {
 				return err
@@ -1753,7 +1801,7 @@ func (s *Store) reconcilePersonRelationshipsTx(
 				return fmt.Errorf("delete duplicate person relationship: %w", err)
 			}
 			if err := s.setPersonMergeRowDispositionTx(
-				ctx, tx, mergeID, personRelationshipsTableName, move.id,
+				ctx, tx, mergeID, personmerge.PersonRelationshipsTableName, move.id,
 				personMergeActionDeduplicated, &duplicateID,
 			); err != nil {
 				return err
@@ -1976,7 +2024,7 @@ func (s *Store) reconcilePersonIdentityCandidatesTx(
 				return fmt.Errorf("scan absorbed candidate source: %w", err)
 			}
 			key, err := personMergeIntegerRowKey(
-				[]string{"candidate_id", sourceIDColumnName}, candidateID, sourceID,
+				[]string{"candidate_id", dbschema.SourceIDColumnName}, candidateID, sourceID,
 			)
 			if err != nil {
 				_ = rows.Close()
@@ -2057,12 +2105,12 @@ func (s *Store) reconcilePersonIdentityCandidatesTx(
 		}
 		if !found {
 			return fmt.Errorf("%w: rewritten identity candidate has no redirect",
-				ErrPersonMergeInvalid)
+				personmerge.ErrInvalid)
 		}
 		if collapsed {
 			targets[candidateID] = nil
 			if err := s.setPersonMergeRowDispositionTx(
-				ctx, tx, mergeID, identityMatchCandidatesTableName, candidateID,
+				ctx, tx, mergeID, personmerge.IdentityMatchCandidatesTableName, candidateID,
 				"deleted_snapshot", nil,
 			); err != nil {
 				return err
@@ -2072,7 +2120,7 @@ func (s *Store) reconcilePersonIdentityCandidatesTx(
 		target := survivingID
 		targets[candidateID] = &target
 		if err := s.setPersonMergeRowDispositionTx(
-			ctx, tx, mergeID, identityMatchCandidatesTableName, candidateID,
+			ctx, tx, mergeID, personmerge.IdentityMatchCandidatesTableName, candidateID,
 			personMergeActionDeduplicated, &survivingID,
 		); err != nil {
 			return err
@@ -2087,7 +2135,7 @@ func (s *Store) reconcilePersonIdentityCandidatesTx(
 		action := "deleted_snapshot"
 		if target != nil {
 			key, err := personMergeIntegerRowKey(
-				[]string{"candidate_id", sourceIDColumnName}, *target, source.sourceID,
+				[]string{"candidate_id", dbschema.SourceIDColumnName}, *target, source.sourceID,
 			)
 			if err != nil {
 				return err
@@ -2107,7 +2155,7 @@ func (s *Store) reconcilePersonIdentityCandidatesTx(
 			}
 		}
 		if err := s.setPersonMergeRowKeyDispositionTx(
-			ctx, tx, mergeID, identityMatchCandidateSourcesTableName,
+			ctx, tx, mergeID, personmerge.IdentityMatchCandidateSourcesTableName,
 			source.originalKey, action, currentKey,
 		); err != nil {
 			return err
@@ -2118,20 +2166,20 @@ func (s *Store) reconcilePersonIdentityCandidatesTx(
 			continue
 		}
 		if err := s.setPersonMergeRowDispositionTx(
-			ctx, tx, mergeID, identityMatchEvidenceTableName, evidence.evidenceID,
+			ctx, tx, mergeID, personmerge.IdentityMatchEvidenceTableName, evidence.evidenceID,
 			"deleted_snapshot", nil,
 		); err != nil {
 			return err
 		}
 		for _, sourceID := range evidence.sourceIDs {
 			key, err := personMergeIntegerRowKey(
-				[]string{"evidence_id", sourceIDColumnName}, evidence.evidenceID, sourceID,
+				[]string{"evidence_id", dbschema.SourceIDColumnName}, evidence.evidenceID, sourceID,
 			)
 			if err != nil {
 				return err
 			}
 			if err := s.setPersonMergeRowKeyDispositionTx(
-				ctx, tx, mergeID, identityMatchEvidenceSourcesTableName, key,
+				ctx, tx, mergeID, personmerge.IdentityMatchEvidenceSourcesTableName, key,
 				"deleted_snapshot", nil,
 			); err != nil {
 				return err
@@ -2304,8 +2352,17 @@ func (s *Store) personMergeResultTx(
 	if err != nil {
 		return nil, err
 	}
+	var optedOut bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM carddav_publication_optouts o
+		JOIN carddav_address_books b ON b.id = o.address_book_id
+		WHERE o.person_id = ? AND b.is_write_target = TRUE
+	)`, person.ID).Scan(&optedOut); err != nil {
+		return nil, fmt.Errorf("read merged person's CardDAV opt-out: %w", err)
+	}
 	return &PersonMergeResult{
-		Person: *person, Merge: *merge, ReviewCandidates: candidates,
+		CardDAVPublishOptOut: optedOut,
+		Person:               *person, Merge: *merge, ReviewCandidates: candidates,
 	}, nil
 }
 
@@ -2313,10 +2370,12 @@ func listPersonMergeReviewCandidatesTx(
 	ctx context.Context, tx *loggedTx, mergeID int64,
 ) ([]PersonMergeReviewCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT
-		id, merge_id, survivor_person_id, definition_id,
-		survivor_value_id, absorbed_value_id, state, resolution_value_id,
-		reviewed_by, reviewed_at, created_at
-		FROM person_merge_review_candidates WHERE merge_id = ? ORDER BY id`, mergeID)
+		c.id, c.merge_id, c.survivor_person_id, c.definition_id,
+		c.survivor_value_id, c.absorbed_value_id, c.state, c.resolution_value_id,
+		c.reviewed_by, c.reviewed_at, c.created_at, d.label
+		FROM person_merge_review_candidates c
+		JOIN attribute_definitions d ON d.id = c.definition_id
+		WHERE c.merge_id = ? ORDER BY c.id`, mergeID)
 	if err != nil {
 		return nil, fmt.Errorf("list person merge review candidates: %w", err)
 	}
@@ -2333,7 +2392,7 @@ func listPersonMergeReviewCandidatesTx(
 			&candidate.ID, &candidate.MergeID, &candidate.PersonID,
 			&candidate.DefinitionID, &candidate.SurvivorValueID,
 			&candidate.AbsorbedValueID, &candidate.State, &resolution,
-			&reviewedBy, &reviewedAt, &candidate.CreatedAt,
+			&reviewedBy, &reviewedAt, &candidate.CreatedAt, &candidate.FieldLabel,
 		); err != nil {
 			return nil, fmt.Errorf("scan person merge review candidate: %w", err)
 		}

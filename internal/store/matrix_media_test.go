@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestListMatrixRetryableAttachmentMessagesIncludesDeletedAndFailedAndClampsLimit(t *testing.T) {
@@ -47,11 +48,13 @@ func TestListMatrixRetryableAttachmentMessagesIncludesDeletedAndFailedAndClampsL
 	req.NoError(err)
 	req.Len(items, 1)
 	check.Equal(ids[2], items[0].MessageID)
-	for i := range 102 {
-		messageID, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: room, SourceMessageID: fmt.Sprintf("$media%d", i), MessageType: "matrix"})
-		req.NoError(err)
-		req.NoError(s.ReplaceMessageMatrixAttachments(t.Context(), messageID, []store.AttachmentRef{{SourceAttachmentID: "matrix:mxc://example.org/media", StoragePath: "mxc://example.org/media", State: attachmentpolicy.StatePending}}))
-	}
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 101)
+		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type)
+		SELECT m.source_id, m.conversation_id, '$media' || n.i, m.message_type FROM messages m, n WHERE m.id = ? ORDER BY n.i`), ids[0])
+	req.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO attachments (message_id, source_attachment_id, storage_path, attachment_state)
+		SELECT m.id, a.source_attachment_id, a.storage_path, a.attachment_state FROM messages m, attachments a WHERE a.message_id = ? AND m.id > ?`), ids[0], ids[3])
+	req.NoError(err)
 	for _, limit := range []int{-1, 0, 101} {
 		items, err := s.ListMatrixRetryableAttachmentMessagesContext(t.Context(), source.ID, ids[3], limit, attachmentpolicy.Policy{})
 		req.NoError(err)
@@ -181,7 +184,7 @@ func TestMatrixRetryPagesAdvancePastExcludedRows(t *testing.T) {
 		req.NoError(s.ReplaceMessageMatrixAttachments(t.Context(), messageID, []store.AttachmentRef{ref}))
 	}
 	policy := attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll, MaxParticipants: 20, MaxBytes: 100}
-	logs := captureAttachmentQueryLogs(t)
+	logs := storetest.CaptureQueryLogs(t)
 	items, err := s.ListMatrixRetryableAttachmentMessagesContext(t.Context(), source.ID, 0, 1, policy)
 	req.NoError(err)
 	req.Len(items, 1)
@@ -277,7 +280,7 @@ func TestMatrixProviderQueriesSkipMergedArchiveOnlyMessages(t *testing.T) {
 	rooms, err := s.ListMatrixRoomIDsContext(t.Context(), archive.ID)
 	req.NoError(err)
 	check.Empty(rooms)
-	legacy, err := s.ListMatrixLegacyMediaMessagesContext(t.Context(), archive.ID, 0, nil, nil, attachmentpolicy.Policy{})
+	legacy, err := s.ListMatrixLegacyMediaMessagesContext(t.Context(), archive.ID, 0, 0, nil, nil, attachmentpolicy.Policy{})
 	req.NoError(err)
 	check.Empty(legacy)
 	retry, err := s.ListMatrixRetryableAttachmentMessagesContext(t.Context(), archive.ID, 0, 100, attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll})

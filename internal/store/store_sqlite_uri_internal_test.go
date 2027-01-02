@@ -32,9 +32,7 @@ func TestOpenForTestCreatesFileURIParentAndPreservesQuery(t *testing.T) {
 func TestOpenReadOnlyAcceptsFileURIWithExistingQuery(t *testing.T) {
 	require := require.New(t)
 	dbPath := filepath.Join(t.TempDir(), "msgvault.db")
-	writable, err := OpenForTest(t.Context(), dbPath)
-	require.NoError(err, "open seed database")
-	require.NoError(writable.InitSchema(), "initialize seed database")
+	writable := sqliteTestStoreAt(t, dbPath)
 	require.NoError(writable.Close(), "close seed database")
 
 	uriPath := filepath.ToSlash(dbPath)

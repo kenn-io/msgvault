@@ -1,6 +1,7 @@
 package imap
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -21,8 +22,9 @@ type MembershipObservation struct {
 	RawSHA256                [32]byte
 	RawSize                  int64
 	Flags                    []string
-	// ArchivedMessageID is the internal ID of the archived message a
-	// flag-only observation already points at. Relocation can rekey that
+	// ArchivedMessageID is the internal ID of the archived message that a
+	// flag-only observation already points at, or that sync matched a copy
+	// with. Relocation can rekey that
 	// message within the run, so its canonical source message ID is not a
 	// stable identity, but the internal ID is. Zero when unknown.
 	ArchivedMessageID int64
@@ -38,12 +40,35 @@ func (c *Client) ObservedMemberships() []MembershipObservation {
 	}
 	observations := make([]MembershipObservation, len(c.observedMemberships))
 	for i, observation := range c.observedMemberships {
+		// A filtered import can make us fetch the secondary copy before \All.
+		// Resolve it now that all canonical copies have been seen.
+		if observation.CanonicalSourceMessageID == "" && observation.RawSHA256 != ([32]byte{}) {
+			observation.CanonicalSourceMessageID = c.preferredRawSourceIDs[observation.RawSHA256]
+		}
+		original := cmp.Or(c.copyOf[observation.SourceMessageID], observation.SourceMessageID)
+		if observation.ArchivedMessageID == 0 {
+			observation.ArchivedMessageID = c.archivedCopies[original]
+		}
+		if observation.CanonicalSourceMessageID == "" && original != observation.SourceMessageID {
+			observation.CanonicalSourceMessageID = original
+		}
 		if observation.Flags != nil {
 			observation.Flags = append([]string{}, observation.Flags...)
 		}
 		observations[i] = observation
 	}
 	return observations
+}
+
+// RecordArchivedCopy notes which archived message sync matched a fetched copy
+// with. Its Message-ID alone does not tell, because different emails can share it.
+func (c *Client) RecordArchivedCopy(sourceMessageID string, archivedMessageID int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.archivedCopies == nil {
+		c.archivedCopies = make(map[string]int64)
+	}
+	c.archivedCopies[sourceMessageID] = archivedMessageID
 }
 
 func (c *Client) recordMembershipLocked(

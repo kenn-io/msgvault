@@ -8,25 +8,15 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/hex"
+	"go.kenn.io/msgvault/internal/meetingsync"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-var (
-	syncHexLimit int
-	syncHexAfter string
-	syncHexFull  bool
-	syncHexWatch bool
-)
-
-var (
-	rebuildHexCacheAfterWrite         = rebuildCacheAfterManualSync
-	rebuildHexCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
-)
+var rebuildHexCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
 
 const hexConfigHint = `Add to your config.toml:
 
@@ -49,8 +39,8 @@ func hexSources(cfg *config.Config) meetingSources[config.HexSource] {
 }
 
 // probeHexMeetings checks existing storage read-only; Hex may not have created it yet.
-func probeHexMeetings(ctx context.Context, path string) error {
-	reader, err := hex.Open(ctx, path)
+func probeHexMeetings(ctx context.Context, source config.HexSource) error {
+	reader, err := hex.Open(ctx, source.EffectiveMeetingsDir(), source.MeetingsDir != "")
 	if err != nil {
 		return fmt.Errorf("%w\n\nCheck meetings_dir in the [[hex]] entry. msgvault reads the folder on the "+
 			"recorder's host in remote mode, or daemon's host in same-host mode; check that the reader can access the folder", err)
@@ -58,67 +48,63 @@ func probeHexMeetings(ctx context.Context, path string) error {
 	return reader.Close()
 }
 
-var addHexCmd = &cobra.Command{
-	Use:   "add-hex [identifier]",
-	Short: "Register a local Hex meeting folder",
-	Long: `Register a configured Hex meeting folder as a msgvault meeting source.
+func newAddHexCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "add-hex [identifier]",
+		Short: "Register a local Hex meeting folder",
+		Long: `Register a configured Hex meeting folder as a msgvault meeting source.
 
 Reads meetings_dir from the matching [[hex]] entry in config.toml, or Hex's
-platform default when omitted. Existing folders are checked read-only; a missing folder is empty until the first recording. In remote mode the client reads local files
+platform default when omitted. A configured folder must exist. Relative paths
+resolve against the config directory. A missing default folder counts as empty
+until the first recording. In remote mode the client reads local files
 and securely registers the source with the configured daemon. In same-host
 mode the daemon reads the files.
 
 Examples:
   msgvault add-hex
   msgvault add-hex mac`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			if isRemoteModeFor(state) {
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if isRemoteModeFor(invocationFromCommand(cmd)) {
 				return runHexClientAdd(cmd, args)
 			}
 			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		source, err := hexSources(cfg).one(args)
-		if err != nil {
-			return err
-		}
-		accountEmail, err := source.EffectiveAccountEmail()
-		if err != nil {
-			return err
-		}
-		if err := probeHexMeetings(cmd.Context(), source.EffectiveMeetingsDir()); err != nil {
-			return err
-		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeHex,
-			source.Identifier, accountEmail); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nHex source %s registered.\n", source.Identifier)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-hex %s\n%s", source.Identifier, hexCaptureNextStep(*source, false))
-		return nil
-	},
+		},
+	}
 }
 
-var syncHexCmd = &cobra.Command{
-	Use:   "sync-hex [identifier]",
-	Short: "Sync meetings from a local Hex folder",
-	Long: `Archive stopped Hex meetings: stored notes, transcript, calendar evidence and
+func (a *storeAPIAdapter) addHex(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	source, err := hexSources(cfg).one(args)
+	if err != nil {
+		return err
+	}
+	accountEmail, err := source.EffectiveAccountEmail()
+	if err != nil {
+		return err
+	}
+	if err := probeHexMeetings(cmd.Context(), *source); err != nil {
+		return err
+	}
+
+	if err := a.registerMeeting(cmd.Context(), cmd, sourceTypeHex, source.Identifier, accountEmail); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nHex source %s registered.\n", source.Identifier)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-hex %s\n%s", source.Identifier, hexCaptureNextStep(*source, false))
+	return nil
+}
+
+func newSyncHexCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "sync-hex [identifier]",
+		PreRunE: refuseBlankFlags("after"),
+		Short:   "Sync meetings from a local Hex folder",
+		Long: `Archive stopped Hex meetings: stored notes, transcript, calendar evidence and
 explicit participant emails. With no identifier, every configured [[hex]] source is
-synced.
+synced. An explicit meetings_dir must exist. If omitted, a missing default
+folder counts as empty.
 
 Every run reads the whole folder read-only and updates meetings that
 changed in place. Meetings still recording or processing wait for a later run.
@@ -129,37 +115,43 @@ Examples:
   msgvault sync-hex mac --limit 5
   msgvault sync-hex --after 2026-01-01   # UTC date
   msgvault sync-hex --full`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if syncHexLimit < 0 {
-			return usageErr(cmd, errors.New("--limit must be nonnegative"))
-		}
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			if syncHexWatch && !isRemoteModeFor(state) {
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			state := invocationFromCommand(cmd)
+			flags := recorderFlags(cmd)
+			if flags.limit < 0 {
+				return usageErr(cmd, errors.New("--limit must be nonnegative"))
+			}
+			if flags.watch && !isRemoteModeFor(state) {
 				return errors.New("--watch requires a configured remote archive; same-host sync uses the daemon schedule")
 			}
 			if isRemoteModeFor(state) {
 				return runHexClientSync(cmd, args)
 			}
 			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		return syncRecorderSources(cmd, args, hexSources(cfg), "Hex", "hex", syncHexAfter, func(s config.HexSource) string { return s.Identifier },
-			func(ctx context.Context, st *store.Store, source config.HexSource, after time.Time) (*hex.ImportSummary, error) {
-				options := hexImportOptions(source)
-				options.AttachmentsDir = cfg.AttachmentsDir()
-				options.AccountEmail, _ = source.EffectiveAccountEmail()
-				options.Full, options.Limit, options.StartedAfter = syncHexFull, syncHexLimit, after
-				options.Progress = func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }
-				summary, err := hex.NewImporter(st).Import(ctx, options)
-				writeFailedHexSync(cmd.OutOrStdout(), summary, err)
-				return summary, err
-			}, func(s *hex.ImportSummary) int64 { return s.MeetingsAdded + s.MeetingsUpdated }, writeHexSummary, rebuildHexCacheAfterWrite)
-	},
+		},
+	}
+
+	cmd.Flags().Int("limit", 0, "max meetings processed per run (0 = no limit)")
+	cmd.Flags().String("after", "", "only meetings that start on or after this UTC date (YYYY-MM-DD)")
+	cmd.Flags().Bool("full", false, "rewrite every archived meeting, even unchanged ones (refreshes attribution)")
+	cmd.Flags().Bool("watch", false, "keep rescanning enabled remote recorder sources using their schedules")
+	return addManualSyncCacheFlags(cmd)
+}
+
+func (a *storeAPIAdapter) syncHex(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	ctx := cmd.Context()
+	if limit, _ := cmd.Flags().GetInt("limit"); limit < 0 {
+		return usageErr(cmd, errors.New("--limit must be nonnegative"))
+	}
+	return syncRecorderSources(cmd, args, hexSources(cfg), "Hex", func(source config.HexSource, opts meetingsync.Options) (*hex.ImportSummary, error) {
+		options := hexImportOptions(source)
+		options.AttachmentsDir = cfg.AttachmentsDir()
+		summary, err := opts.Hex(ctx, a.store, options)
+		writeFailedHexSync(cmd.OutOrStdout(), summary, err)
+		return summary, err
+	}, writeHexSummary)
 }
 
 func writeHexSummary(out io.Writer, summary *hex.ImportSummary) {
@@ -227,7 +219,7 @@ func hexImportOptions(source config.HexSource) hex.ImportOptions {
 	return hex.ImportOptions{
 		Recordings: source.RecordingsEnabled(), RecordingMaxBytes: source.EffectiveRecordingMaxBytes(),
 		Identifier: source.Identifier, AccountEmail: source.AccountEmail,
-		MeetingsDir: source.EffectiveMeetingsDir(),
+		MeetingsDir: source.EffectiveMeetingsDir(), RequireMeetingsDir: source.MeetingsDir != "",
 	}
 }
 
@@ -237,21 +229,16 @@ func runConfiguredHexSync(ctx context.Context, st *store.Store, source config.He
 	return syncConfiguredRecorder(ctx, st, source, "hex", source.Identifier, func() (*hex.ImportSummary, error) {
 		options := hexImportOptions(source)
 		options.AttachmentsDir = attachmentsDir
-		options.AccountEmail, _ = source.EffectiveAccountEmail()
-		summary, err := hex.NewImporter(st).Import(ctx, options)
+		opts := meetingsync.Options{Location: dayLocation(invocationFromContext(ctx))}
+		opts.AccountEmail, _ = source.EffectiveAccountEmail()
+		summary, err := opts.Hex(ctx, st, options)
 		logHexIssues(slog.Default(), source.Identifier, summary)
 		return summary, err
 	}, func(s *hex.ImportSummary) int64 { return s.MeetingsAdded + s.MeetingsUpdated }, rebuildHexCacheAfterScheduledSync)
 }
 
 func init() {
-	syncHexCmd.Flags().IntVar(&syncHexLimit, "limit", 0, "max meetings processed per run (0 = no limit)")
-	syncHexCmd.Flags().StringVar(&syncHexAfter, "after", "", "only meetings that start on or after this UTC date (YYYY-MM-DD)")
-	syncHexCmd.Flags().BoolVar(&syncHexFull, "full", false, "rewrite every archived meeting, even unchanged ones (refreshes attribution)")
-	syncHexCmd.Flags().BoolVar(&syncHexWatch, "watch", false, "keep rescanning enabled remote recorder sources using their schedules")
-	addManualSyncCacheFlags(syncHexCmd)
-	rootCmd.AddCommand(addHexCmd)
-	rootCmd.AddCommand(syncHexCmd)
+	rootCmd.AddCommand(newAddHexCmd(), newSyncHexCmd())
 }
 
 // hexCaptureNextStep tells the user how scheduled capture will run, or which

@@ -3,6 +3,7 @@
   import {
     getLocalEmbeddings,
     enableLocalEmbeddings,
+    disableLocalEmbeddings,
     getEmbeddingStatus as generatedGetEmbeddingStatus,
     getSettings as generatedGetSettings,
     getVisualAttachmentStatus as generatedGetVisualAttachmentStatus,
@@ -13,6 +14,7 @@
   import { Card, Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
+  import { sentenceCase } from '../../explore/labels';
   import type {
     EmbeddingStatus,
     LocalEmbeddingsStatus,
@@ -24,7 +26,7 @@
   } from '../../api/generated/models';
   import { createExploreAPI } from '../../explore/api';
   import { settingsNavigationTarget, type CardDAVSettingsRequest, type SettingsNavigationTarget } from '../../carddav/navigation';
-  import type { SavedAppearance } from '../../theme/preferences.svelte';
+  import { appearance, type DensityPreference, type ThemePreference } from '../../theme/preferences.svelte';
   import { PeopleInferenceController } from '../../settings/people-inference-controller.svelte';
   import { runOperationAction } from '../../operations/actions';
   import type { OperationsController } from '../../operations/controller.svelte';
@@ -67,6 +69,12 @@
   import SettingsOverview from './SettingsOverview.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
 
+  // Theme and density live in this browser, so they apply at once and stay
+  // out of Save changes.
+  const browserField = { group: 'browser', kind: 'string', description: '', restart_required: false } as const;
+  const THEME_FIELD: SettingState = { ...browserField, key: 'theme', label: 'Theme', options: ['system', 'light', 'dark'] };
+  const DENSITY_FIELD: SettingState = { ...browserField, key: 'density', label: 'Density', options: ['compact', 'comfortable'] };
+
   type SecretUpdate = { action: 'set'; value: string } | { action: 'clear' };
   type SettingUpdate = GeneratedSettingUpdate;
   type ProviderSetting = GeneratedPersonEnrichmentProviderSetting;
@@ -84,7 +92,7 @@
     onSources = () => undefined,
     onOpenStatus = () => undefined,
     onCardDAVRequestConsumed = () => undefined,
-    onAppearanceSaved = () => undefined,
+    onSearchModeSaved = () => undefined,
     onStatusChange = () => undefined,
     onDirectoryChange,
     onOpenPerson,
@@ -99,7 +107,7 @@
     onOpenStatus?: (authority: OperationStatusAuthority) => void;
     onCategoryChange?: (categoryID: string) => void;
     onCardDAVRequestConsumed?: (key: number) => void;
-    onAppearanceSaved?: (saved: SavedAppearance) => void;
+    onSearchModeSaved?: (mode: string) => void;
     onStatusChange?: () => void;
     onDirectoryChange?: () => void | Promise<void>;
     onOpenPerson?: (personID: number) => void;
@@ -147,6 +155,7 @@
   }
   let error = $state('');
   let buildError = $state('');
+  let buildNotice = $state('');
   // The start action whose build failed, so its button offers Retry while the error shows.
   let buildFailedID = $state('');
   let activeCategory = $state(untrack(() => category));
@@ -156,6 +165,7 @@
   let localStatus = $state<LocalEmbeddingsStatus>();
   let localError = $state('');
   let localPosting = $state(false);
+  let localTurningOff = $state(false);
   let localTimer: ReturnType<typeof setTimeout> | undefined;
   const localController = new AbortController();
   onDestroy(() => { localController.abort(); clearTimeout(localTimer); });
@@ -163,7 +173,7 @@
     let dropped = false;
     try {
       const { data, response, error } = await getLocalEmbeddings({ ...client, signal: localController.signal });
-      if (localController.signal.aborted) return;
+      if (localController.signal.aborted || localTurningOff) return;
       // A rejection with a diagnostic, such as a malformed config, ends what this page can follow.
       if (!response.ok && error?.message) {
         // Drop the old status so the row offers a Retry that reads status again rather than Turn on.
@@ -202,10 +212,27 @@
     } catch (cause) { localError = cause instanceof Error ? cause.message : 'Could not turn on search by meaning.'; }
     finally { localPosting = false; }
   }
-  // A working custom provider has no built-in search row.
-  const offersLocalSearch = $derived(Boolean(localStatus && (localStatus.provider !== 'configured' || localStatus.error || localStatus.running || localStatus.phase !== 'idle')));
-  const localSearch = $derived(localStatus && offersLocalSearch ? localSearchState(localStatus, embeddingStatus) : undefined);
-  const searchTabRow = $derived(offersLocalSearch || Boolean(localError));
+  async function turnOffLocalSearch(): Promise<void> {
+    if (localPosting) return;
+    localPosting = localTurningOff = true;
+    error = '';
+    try {
+      const { response, error: failed } = await disableLocalEmbeddings(client);
+      if (!response.ok) throw new Error(failed?.message || "Couldn't turn off search by meaning.");
+      localTurningOff = false;
+      localStatus = undefined;
+      void loadLocalSearch();
+      refreshFeatureStatus();
+      if (!configSaving) await loadSettings(true);
+    } catch (cause) {
+      localTurningOff = false;
+      // Reloading can clear the page notice, so report the failure after it.
+      await loadLocalSearch();
+      error = cause instanceof Error ? cause.message : "Couldn't turn off search by meaning.";
+    } finally { localPosting = localTurningOff = false; }
+  }
+  const localSearch = $derived(localStatus ? localSearchState(localStatus, embeddingStatus) : undefined);
+  const searchTabRow = $derived(Boolean(localStatus || localError));
   let visualStatus = $state<VisualStatus>();
   const operationStatus = $derived(operationsController.snapshot);
   const lanes = $derived(operationStatus.statusLanes.flatMap(lane => lane.kinds));
@@ -263,6 +290,17 @@
   const incompleteDrafts = $derived(Object.entries(drafts).filter(([key, value]) => isIncompleteNumber(find(key), value)).length);
   const features = $derived(overviewRows(lanes, embeddingStatus, visualStatus, coverage));
 
+  let peopleCatalog = $state<PeopleCatalogSettings>();
+  const catalog = $derived(peopleCatalog?.providerCatalog());
+  const fieldsError = $derived(catalog?.error ?? '');
+  const fieldsReady = $derived(!!catalog && !catalog.loading && !fieldsError);
+  const locationKey = $derived(catalog?.targets.find(t => t.universal_id === '2068efb0-9808-498b-ac3a-8e0a87d4513a' && !t.sensitive)?.key ?? '');
+  const fields = $derived.by(() => {
+    if (!catalog) return [];
+    const labels = new Map(catalog.definitions.map(d => [d.slug, d.label]));
+    return catalog.targets.map(t => ({ key: t.key, label: t.kind === 'employment' ? 'Work' : labels.get(t.slug) || t.description || sentenceCase(t.slug), sensitive: t.sensitive })).sort((a, b) => a.label.localeCompare(b.label));
+  });
+
   onMount(() => {
     void loadSettings(false);
     void loadLocalSearch();
@@ -287,9 +325,14 @@
 
   // Refresh index counts when a build starts or ends.
   let statusRevision = $state(0);
+  // Changes when a build starts or ends elsewhere, such as in another tab.
+  const messageRun = $derived.by(() => {
+    const found = lanes.find(lane => lane.kind === 'message_embedding');
+    return [found?.active?.id, found?.latest?.id, found?.latest?.state].join();
+  });
   $effect(() => {
     if (activeCategory !== 'overview' && !(activeCategory === 'search' && searchTabRow)) return;
-    void [statusRevision, Object.keys(building)];
+    void [statusRevision, messageRun, Object.keys(building)];
     const controller = new AbortController();
     void createExploreAPI(client).coverage([], controller.signal)
       .catch(() => ({ status: 'unavailable' as const, actions: [] }))
@@ -310,6 +353,7 @@
   });
 
   function refreshFeatureStatus(): void {
+    buildNotice = '';
     statusRevision += 1;
     void operationsController.refreshStatus();
     void loadLocalSearch();
@@ -319,6 +363,7 @@
     if (building[id]) return;
     building[id] = true;
     buildError = '';
+    buildNotice = '';
     buildFailedID = '';
     try {
       const operation = run();
@@ -351,9 +396,10 @@
   }
   function startFeature(action: Extract<OverviewAction, { kind: 'start' }>): void {
     void build(action.id, async () => {
-      if (action.id === 'messages') return createExploreAPI(client).runCoverageAction('build_index', 'initializing');
-      const result = await runOperationAction(action.id, client);
-      if (result.outcome !== 'succeeded') throw new Error(result.message);
+      if (action.id === 'messages') return createExploreAPI(client).runCoverageAction('build_index', coverage?.status ?? 'unavailable');
+      const result = await runOperationAction(action.id, client, action.confirms);
+      if (result.outcome === 'pending') buildNotice = result.message ?? '';
+      else if (result.outcome !== 'succeeded') throw new Error(result.message);
     });
   }
   // Retries a failed local search build by finishing or topping up the index, as setup does.
@@ -492,21 +538,6 @@
     return isDirty(key) || Object.entries(EDITED_WITH).some(([other, owner]) => owner === key && isDirty(other));
   }
 
-  const APPEARANCE_FIELDS: Readonly<Record<string, keyof SavedAppearance>> = {
-    'web.theme': 'theme',
-    'web.density': 'density',
-    'web.default_search_mode': 'defaultSearchMode',
-  };
-  function savedAppearance(saved: readonly SettingState[], keys: ReadonlySet<string>): SavedAppearance | undefined {
-    const result: SavedAppearance = {};
-    for (const setting of saved) {
-      const field = Object.hasOwn(APPEARANCE_FIELDS, setting.key) ? APPEARANCE_FIELDS[setting.key] : undefined;
-      const value = setting.value && 'string' in setting.value ? setting.value.string : undefined;
-      if (field && keys.has(setting.key) && typeof value === 'string') result[field] = value;
-    }
-    return Object.keys(result).length > 0 ? result : undefined;
-  }
-
   async function saveSettings() {
     if (configSaving || dirtyCount === 0) return;
     const updates: SettingUpdate[] = [
@@ -540,8 +571,11 @@
       credentialETag = response.headers.get('Credential-ETag') ?? result.credential_etag ?? credentialETag;
       discardChanges();
       void Promise.all([focusCategoryHeading(), inference.load()]);
-      const appearance = savedAppearance(result.settings, new Set(updates.map(({ key }) => key)));
-      if (appearance) onAppearanceSaved(appearance);
+      const saved = find('web.default_search_mode');
+      const mode = saved && persistedValue(saved);
+      if (typeof mode === 'string' && updates.some(({ key }) => key === 'web.default_search_mode')) {
+        onSearchModeSaved(mode);
+      }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : "Can't save settings.";
     } finally {
@@ -630,8 +664,14 @@
   {/if}
 {/snippet}
 
-<!-- One setting: a switch, a key, or a labelled field. -->
-{#snippet control(setting: SettingState)}
+<!-- One setting: a switch, a key, or a labelled field. A setting kept outside
+     config.toml passes its own value and onchange. -->
+{#snippet control(
+  setting: SettingState,
+  value: unknown = currentValue(setting),
+  onchange: (value: unknown) => void = (next) => setDraft(setting.key, next),
+  describedBy?: string,
+)}
   {@const text = rowLabel(setting)}
   {@const on = Boolean(currentValue(setting))}
   {@const locked = sharedLocked(setting)}
@@ -644,7 +684,7 @@
     tabindex="-1"
   >
     {#if isSwitch(setting)}
-      <Toggle ariaLabel={text} checked={on} onchange={(checked) => setDraft(setting.key, checked)} />
+      <Toggle ariaLabel={text} ariaDescribedby={describedBy} checked={on} onchange={(checked) => setDraft(setting.key, checked)} />
       <span class="setting__label">{text}</span>
       {#if setting.key === 'vector.enabled' && locked}
         <div class="setting__notice"><InlineNotice tone="info" message="Using the shared search server" /></div>
@@ -699,9 +739,9 @@
           <SettingField
             {setting}
             label={text}
-            value={currentValue(setting)}
+            {value}
             optionLabels={OPTION_LABELS[setting.key]}
-            onchange={(value) => setDraft(setting.key, value)}
+            {onchange}
           />
         {/if}
       </div>
@@ -722,7 +762,8 @@
       {localSearch}
       localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
       followedServer={localStatus?.provider === 'server'}
-      {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
+      localEnabled={localStatus?.enabled || Boolean(localStatus?.error)} turningOff={localTurningOff} onLocalSearchOff={() => void turnOffLocalSearch()}
+      {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID === 'messages' && coverage?.status === 'initializing' ? '' : buildFailedID}
       onDetails={onOpenStatus} {onSources} {rows} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
   {/if}
 {/snippet}
@@ -740,13 +781,14 @@
       <div class="rows">
       {#each block.rows as row, rowIndex (rowIndex)}
         {@const fields = rowFields(row)}
+        {@const hintId = rowIndex === 0 && !block.title && block.description ? `setting-block-hint-${block.section ?? index}` : undefined}
         {#if fields.length > 0}
           <div class="row">
             <div class="fields">
-              {#each fields as setting (setting.key)}{@render control(setting)}{/each}
+              {#each fields as setting (setting.key)}{@render control(setting, undefined, undefined, fields.length === 1 ? hintId : undefined)}{/each}
             </div>
             <!-- An untitled block's description belongs to the switch that leads it. -->
-            {#if rowIndex === 0 && !block.title && block.description}<p class="setting__hint">{block.description}</p>{/if}
+            {#if hintId}<p id={hintId} class="setting__hint">{block.description}</p>{/if}
           </div>
         {/if}
       {/each}
@@ -776,6 +818,7 @@
           {/if}
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
           {#if buildError && (activeId === 'overview' || (activeId === 'search' && searchTabRow && buildFailedID === 'messages'))}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
+          {#if buildNotice && activeId === 'overview'}<InlineNotice tone="info" message={buildNotice} />{/if}
           {#if pendingRestart || inference.status?.pending_restart}
             <div class="restart-notice"><InlineNotice tone="warning" message={unsaved ? 'Restart pending. Save or discard your unsaved changes first, because restarting reloads Settings.' : restarting ? "Restarting msgvault… This page reconnects when it's back. If it doesn't, start msgvault again on its computer." : restartError || 'Restart pending.'} actions={restarting || unsaved ? undefined : [{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon() }]} /></div>
           {/if}
@@ -809,14 +852,31 @@
               {@render featureStatus(features.filter(row => row.id === 'message_embedding').map(row => row.action?.kind === 'settings' ? { ...row, action: undefined } : row))}
             {/if}
 
-            {@render blocks(layout.blocks)}
+            {#if activeId === 'browser'}
+              <div class="rows">
+                <div class="fields">
+                  {@render control(THEME_FIELD, appearance.theme, (value) => appearance.setTheme(value as ThemePreference))}
+                  {@render control(DENSITY_FIELD, appearance.density, (value) => appearance.setDensity(value as DensityPreference))}
+                </div>
+                {@render blocks(layout.blocks)}
+              </div>
+            {:else}
+              {@render blocks(layout.blocks)}
+            {/if}
 
             {#if activeId === 'people_catalog'}
               <section class="block" aria-label="Providers">
                 <h3>Providers</h3>
+                {#if fieldsError}
+                  <InlineNotice message="Couldn't load the fields." actionLabel="Retry" onaction={() => void peopleCatalog?.reloadFields()} details={fieldsError} />
+                {:else if !fieldsReady}
+                  <p class="fields-status" role="status">Loading fields…</p>
+                {/if}
                 <div class="provider-list">
-                  {#each providers as provider (provider.name)}
+                  {#each providers as provider, index (provider.name + ":" + index)}
                     <PersonEnrichmentProviderCard
+                      {fields}
+                      {fieldsReady}
                       {client}
                       {provider}
                       configETag={etag}
@@ -825,13 +885,18 @@
                       {credentialETag}
                       onSaved={providerSaved}
                       onConfigConflict={() => loadSettings(true)}
-                      onCredentialSaved={credentialSaved}
+                      onCredentialSaved={(response, nextETag) => {
+                        credentialSaved(response, nextETag);
+                        void loadSettings(true);
+                      }}
                       onCredentialConflict={() => loadSettings(true)}
                     />
                   {/each}
                   <div class="provider-add">
                     {#each ['exa', 'sixtyfour'] as kind (kind)}
                       <PersonEnrichmentProviderCreator
+                        {locationKey}
+                        {fieldsReady}
                         {client}
                         kind={kind as ProviderSetting['kind']}
                         existingNames={providers.map((provider) => provider.name)}
@@ -846,7 +911,10 @@
                 </div>
               </section>
               <PeopleInferenceSettings {client} controller={inference} {configSaving} bind:this={peopleInference} />
-              <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
+              <PeopleCatalogSettings bind:this={peopleCatalog} {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => {
+                peopleInference?.refreshFields(saved);
+                void loadSettings(true);
+              }} />
             {/if}
 
             {#if layout.advanced.length > 0 || layout.config.length > 0}
@@ -1165,6 +1233,12 @@
   .provider-list {
     display: grid;
     gap: var(--field-gap);
+  }
+  .fields-status {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--type-meta-size);
+    line-height: var(--type-meta-line);
   }
   .provider-add {
     display: flex;

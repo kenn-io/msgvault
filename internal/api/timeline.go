@@ -10,6 +10,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/timeline"
@@ -21,35 +23,35 @@ type timelineSourceProvider interface {
 
 // TimelineAmbiguityResponse lets a caller choose a person without guessing.
 type TimelineAmbiguityResponse struct {
-	ErrorResponse
+	apiwire.ErrorResponse
 
 	Candidates []timeline.Candidate `json:"candidates"`
 }
 
-func (s *Server) registerTimelineRoute(api huma.API) {
+func registerTimelineRoute(api huma.API) {
 	op := rawAPIV1Operation("getTimeline", http.MethodGet, "/timeline", "Read bounded activity by day, person, or anchor")
 	op.Tags = []string{"Timeline"}
 	op.Parameters = timelineParameters()
-	op.Responses = jsonResponsesFor[timeline.Timeline](api)
+	op.Responses = apiwire.JSONResponsesFor[timeline.Timeline](api)
 	op.Responses["200"].Content["text/markdown"] = &huma.MediaType{Schema: &huma.Schema{Type: huma.TypeString}}
 	op.Errors = []int{400, 401, 403, 409, 500, 503}
-	addErrorResponses(api, op.Responses, op.Errors...)
-	op.Responses["409"].Content = jsonResponsesFor[TimelineAmbiguityResponse](api)["200"].Content
-	registerRawHumaRoute(api, op, s.handleTimeline)
+	apiwire.AddErrorResponses(api, op.Responses, op.Errors...)
+	op.Responses["409"].Content = apiwire.JSONResponsesFor[TimelineAmbiguityResponse](api)["200"].Content
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleTimeline))
 }
 
 func timelineParameters() []*huma.Param {
 	return []*huma.Param{
-		queryStringParam("mode", "View: day, relationship, or anchor; inferred from with or around when omitted", false),
-		queryStringParam("date", "One local date (YYYY-MM-DD)", false),
-		queryStringParam("from", "First local date, inclusive; requires to", false),
-		queryStringParam("to", "Last local date, inclusive; requires from", false),
-		queryIntegerParam("days", "Days ending today (1-31); defaults to two without other date bounds"),
-		queryStringParam("with", "Person, participant, email, or exact display name reference", false),
-		queryStringParam("around", "Message, conversation, event, date, or RFC3339 datetime reference", false),
-		queryIntegerParam("before", "Anchor neighbors before the target (0-50); default five"),
-		queryIntegerParam("after", "Anchor neighbors after the target (0-50); default five"),
-		queryStringParam("format", "Response encoding: json (default) or markdown", false),
+		apiwire.QueryStringParam("mode", "View: day, relationship, or anchor; inferred from with or around when omitted", false),
+		apiwire.QueryStringParam("date", "One local date (YYYY-MM-DD)", false),
+		apiwire.QueryStringParam("from", "First local date, inclusive; requires to", false),
+		apiwire.QueryStringParam("to", "Last local date, inclusive; requires from", false),
+		apiwire.QueryIntegerParam("days", "Days ending today (1-31); defaults to two without other date bounds"),
+		apiwire.QueryStringParam("with", "Person, participant, email, or exact display name reference", false),
+		apiwire.QueryStringParam("around", "Message, conversation, event, date, or RFC3339 datetime reference", false),
+		apiwire.QueryIntegerParam("before", "Anchor neighbors before the target (0-50); default five"),
+		apiwire.QueryIntegerParam("after", "Anchor neighbors after the target (0-50); default five"),
+		apiwire.QueryStringParam("format", "Response encoding: json (default) or markdown", false),
 	}
 }
 
@@ -117,7 +119,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		req.Scope = timeline.Scope{Owner: true, AllowCalendar: true}
 	} else {
 		if req.With != "" || req.Mode == timeline.ModeRelationship {
-			writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionMessageRead))
+			apiwire.WriteHTTPError(w, agentReadDenied(agentgrant.PermissionMessageRead))
 			return
 		}
 		ids := agentReadSourceIDs(r)
@@ -126,7 +128,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			admitted = admitted || id > 0
 		}
 		if !admitted {
-			writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionMessageRead))
+			apiwire.WriteHTTPError(w, agentReadDenied(agentgrant.PermissionMessageRead))
 			return
 		}
 		ctx = sourcescope.WithSourceIDs(ctx, ids)
@@ -138,13 +140,16 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	src, err := s.timelineSources()
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "timeline_unavailable", "Timeline readers are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "timeline_unavailable", "Timeline readers are unavailable")
 		return
 	}
 	src.Clock = s.clockNow
 	src.Agenda = s.personAgendaOperations
+	var evidence *gatedLoopEvidence
 	if src.Store != nil {
-		src.Loops = &gatedLoopEvidence{Store: src.Store, gate: s.operationGate}
+		evidence = &gatedLoopEvidence{Store: src.Store, readOnly: true}
+		src.Loops = evidence
+		src.LoopCache = &s.loopCache
 	}
 	if s.withholdsVerification(r) {
 		src.MaskMessages = s.classifyVerification
@@ -152,6 +157,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := timeline.Build(ctx, src, req)
 	if err != nil {
+		if evidence != nil && evidence.missed {
+			s.startLoopEvidence(src.Store, 0)
+		}
 		if errors.Is(err, timeline.ErrActivityRebuildRequired) {
 			s.queueActivityRebuild()
 		}
@@ -169,7 +177,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	} else {
 		data, err = jsonv2.Marshal(result, jsonv2.Deterministic(true), jsonv2.FormatNilSliceAsNull(false), jsontext.AllowInvalidUTF8(true))
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to encode timeline")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to encode timeline")
 			return
 		}
 	}
@@ -179,6 +187,13 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	// #nosec G705 -- Encoded JSON or Markdown is served as non-HTML with nosniff.
 	_, _ = w.Write(data)
+	if result.LoopsIncomplete || result.LoopsUnchecked || (evidence != nil && evidence.missed) {
+		var personID int64
+		if result.Person != nil {
+			personID = result.Person.PersonID
+		}
+		s.startLoopEvidence(src.Store, personID)
+	}
 }
 
 // ActivityProjectionJob is the scheduler job that builds the activity index.
@@ -209,27 +224,27 @@ func timelineOpenTools(grant agentgrant.Grant) []string {
 
 func (s *Server) writeTimelineError(w http.ResponseWriter, err error) {
 	if ambiguous, ok := errors.AsType[*timeline.ErrAmbiguousReference](err); ok {
-		detail := ErrorResponse{Error: "ambiguous_reference", Message: "Choose a person from candidates"}
-		writeJSON(w, http.StatusConflict, TimelineAmbiguityResponse{ErrorResponse: detail, Candidates: ambiguous.Candidates})
+		detail := apiwire.ErrorResponse{Error: "ambiguous_reference", Message: "Choose a person from candidates"}
+		apiwire.WriteJSON(w, http.StatusConflict, TimelineAmbiguityResponse{ErrorResponse: detail, Candidates: ambiguous.Candidates})
 		return
 	}
 	switch {
 	case errors.Is(err, timeline.ErrVerificationUnavailable):
-		writeAPIHTTPError(w, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Message content classification is unavailable"))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Message content classification is unavailable"))
 	case errors.Is(err, timeline.ErrActivityRebuildRequired):
-		writeAPIHTTPError(w, newAPIHTTPError(http.StatusServiceUnavailable, "activity_rebuild_required", err.Error()))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(http.StatusServiceUnavailable, "activity_rebuild_required", err.Error()))
 	case errors.Is(err, timeline.ErrForbidden):
-		writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionCalendarEventRead))
+		apiwire.WriteHTTPError(w, agentReadDenied(agentgrant.PermissionCalendarEventRead))
 	case errors.Is(err, store.ErrMeetingOccurrenceRequired):
-		writeError(w, http.StatusBadRequest, "invalid_request", store.ErrMeetingOccurrenceRequired.Error())
-	case errors.Is(err, store.ErrQueryTooBroad):
-		writeError(w, http.StatusBadRequest, "query_too_broad", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", store.ErrMeetingOccurrenceRequired.Error())
+	case errors.Is(err, calendarwindow.ErrQueryTooBroad):
+		apiwire.WriteError(w, http.StatusBadRequest, "query_too_broad", err.Error())
 	case errors.Is(err, timeline.ErrInvalidRequest),
 		errors.Is(err, timeline.ErrWindowTooLarge),
 		errors.Is(err, timeline.ErrUnknownReference),
 		errors.Is(err, store.ErrInvalidActivityRequest):
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	default:
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to build timeline")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to build timeline")
 	}
 }

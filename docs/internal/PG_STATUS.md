@@ -118,8 +118,8 @@ so that build has to be exercised against PostgreSQL as well as the pgvector
 build does — but the tag changes the test binary of only nine packages out of
 the full transitive test closure, so running both lanes in full reproves
 roughly a thousand seconds of identical work. `test-pg-both` runs the pgvector
-lane in full and then only the packages that differ, and its
-`pg-shipped-only-check` prerequisite fails if that set ever drifts. That set is
+lane in full and then only the packages that differ, which
+`scripts/pg-shipped-only-packages.sh` derives on each run. That set is
 the reverse dependency closure of the tag-sensitive packages, not just the
 packages carrying pgvector-gated files: a package linking one of those builds a
 different test binary even though its own sources are identical. The

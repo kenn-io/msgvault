@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 // vaultFixture is a small SQLite-backed archive: a real store with one
@@ -66,7 +67,7 @@ func newVaultFixture(tb testing.TB) *vaultFixture {
 	attDir := filepath.Join(dataDir, "attachments")
 	layout, err := packstore.NewLayout(attDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(err, "create pack layout")
-	maint, err := packstore.NewMaintainer(store.NewPackCatalog(st), layout, packstore.MaintainerOptions{})
+	maint, err := packstore.NewMaintainer(packcatalog.New(st), layout, packstore.MaintainerOptions{})
 	require.NoError(err, "create pack maintainer")
 	tb.Cleanup(func() { _ = maint.Close() })
 	return &vaultFixture{
@@ -238,7 +239,7 @@ func TestBackupCapturesLooseBlobAboveMaintenanceLimit(t *testing.T) {
 		Staging: packstore.StagingSameDirectory,
 	})
 	require.NoError(err)
-	physical, err := packstore.NewStore(store.NewPackCatalog(f.store), layout, packstore.StoreOptions{Limits: limits})
+	physical, err := packstore.NewStore(packcatalog.New(f.store), layout, packstore.StoreOptions{Limits: limits})
 	require.NoError(err)
 	blobs := attachmentstore.Wrap(physical)
 	t.Cleanup(func() { require.NoError(blobs.Close()) })
@@ -297,7 +298,7 @@ func TestContentSourceRetriesPackedLookupWhenLegacyOpenLosesRace(t *testing.T) {
 	parsedHash, err := packstore.ParseHash(h)
 	require.NoError(err)
 	index := &blockingSecondLookupIndex{
-		inner:   store.NewPackCatalog(f.store),
+		inner:   packcatalog.New(f.store),
 		hash:    parsedHash,
 		reached: make(chan struct{}), release: make(chan struct{}),
 	}
@@ -428,7 +429,7 @@ func TestBackupPackedRestoreLifecycle(t *testing.T) {
 	stats := f.pack()
 	require.Equal(2, stats.BlobsPacked)
 	require.Empty(f.looseFiles(), "packer must leave no loose content")
-	sourceRecords, err := f.store.ListPackRecordsContext(t.Context())
+	sourceRecords, err := packcatalog.New(f.store).ListPackRecords(t.Context())
 	require.NoError(err)
 	require.NotEmpty(sourceRecords)
 	sourcePackIDs := make(map[string]struct{}, len(sourceRecords))
@@ -467,7 +468,7 @@ func TestBackupPackedRestoreLifecycle(t *testing.T) {
 	require.NoError(err, "open restored store")
 	t.Cleanup(func() { _ = restoredStore.Close() })
 	restoredAttDir := filepath.Join(target, "attachments")
-	blobs, err := attachmentstore.New(store.NewPackCatalog(restoredStore), restoredAttDir)
+	blobs, err := attachmentstore.New(packcatalog.New(restoredStore), restoredAttDir)
 	require.NoError(err)
 	for h, want := range map[string][]byte{hashA: contentA, hashB: contentB} {
 		r, size, err := blobs.Open(t.Context(), h)
@@ -477,14 +478,14 @@ func TestBackupPackedRestoreLifecycle(t *testing.T) {
 		_, err = os.Stat(filepath.Join(restoredAttDir, h[:2], h))
 		require.ErrorIs(err, fs.ErrNotExist, "eligible restored blob must not be materialized loose")
 	}
-	packRecords, err := restoredStore.ListPackRecordsContext(t.Context())
+	packRecords, err := packcatalog.New(restoredStore).ListPackRecords(t.Context())
 	require.NoError(err)
 	assert.Len(packRecords, restoreRes.AttachmentPacks)
 	for _, record := range packRecords {
 		_, staleSourceID := sourcePackIDs[record.PackID]
 		assert.False(staleSourceID, "restore must replace source-vault pack metadata with repository pack IDs")
 	}
-	indexed, err := restoredStore.ListIndexedBlobHashes()
+	indexed, err := packcatalog.New(restoredStore).ListIndexedBlobHashes(t.Context())
 	require.NoError(err)
 	assert.Equal(map[string]struct{}{hashA: {}, hashB: {}}, indexed)
 
@@ -502,7 +503,7 @@ func TestBackupPackedRestoreLifecycle(t *testing.T) {
 
 	layout, err := packstore.NewLayout(restoredAttDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(err)
-	maint, err := packstore.NewMaintainer(store.NewPackCatalog(restoredStore), layout, packstore.MaintainerOptions{})
+	maint, err := packstore.NewMaintainer(packcatalog.New(restoredStore), layout, packstore.MaintainerOptions{})
 	require.NoError(err)
 	t.Cleanup(func() { _ = maint.Close() })
 	unpacked, err := maint.Unpack(ctx)
@@ -534,8 +535,8 @@ func TestBackupPackedRestoreLifecycle(t *testing.T) {
 	looseStore, err := store.OpenForTest(t.Context(), looseRes.DBPath)
 	require.NoError(err)
 	defer func() { require.NoError(looseStore.Close()) }()
-	require.NoError(looseStore.ClearAttachmentPackMetadataContext(t.Context()), "mirror --loose-attachments CLI cleanup")
-	looseBlobs, err := attachmentstore.New(store.NewPackCatalog(looseStore), filepath.Join(looseTarget, "attachments"))
+	require.NoError(packcatalog.New(looseStore).ClearPackMetadata(t.Context()), "mirror --loose-attachments CLI cleanup")
+	looseBlobs, err := attachmentstore.New(packcatalog.New(looseStore), filepath.Join(looseTarget, "attachments"))
 	require.NoError(err)
 	defer func() { require.NoError(looseBlobs.Close()) }()
 	for h, want := range map[string][]byte{hashA: contentA, hashB: contentB} {
@@ -582,7 +583,7 @@ func TestBackupPackedRestoreOverwriteReplacesPriorPackAuthority(t *testing.T) {
 	require.NoError(err)
 	newerStore, err := store.OpenForTest(t.Context(), newerRestore.DBPath)
 	require.NoError(err)
-	newerRecords, err := newerStore.ListPackRecordsContext(t.Context())
+	newerRecords, err := packcatalog.New(newerStore).ListPackRecords(t.Context())
 	require.NoError(err)
 	require.Len(newerRecords, 1)
 	require.NoError(newerStore.Close())
@@ -601,18 +602,18 @@ func TestBackupPackedRestoreOverwriteReplacesPriorPackAuthority(t *testing.T) {
 	restoredStore, err := store.OpenForTest(t.Context(), restored.DBPath)
 	require.NoError(err)
 	defer func() { require.NoError(restoredStore.Close()) }()
-	restoredRecords, err := restoredStore.ListPackRecordsContext(t.Context())
+	restoredRecords, err := packcatalog.New(restoredStore).ListPackRecords(t.Context())
 	require.NoError(err)
 	require.Len(restoredRecords, 1)
 	assert.NotEqual(newerRecords[0].PackID, restoredRecords[0].PackID)
-	indexed, err := restoredStore.ListIndexedBlobHashes()
+	indexed, err := packcatalog.New(restoredStore).ListIndexedBlobHashes(t.Context())
 	require.NoError(err)
 	assert.Equal(map[string]struct{}{snapshotHash: {}}, indexed,
 		"overwrite must grant authority only to snapshot-referenced content")
 	assert.FileExists(oldPackPath,
 		"overwrite merge preserves old physical files until normal maintenance reconciles them")
 
-	blobs, err := attachmentstore.New(store.NewPackCatalog(restoredStore), filepath.Join(target, "attachments"))
+	blobs, err := attachmentstore.New(packcatalog.New(restoredStore), filepath.Join(target, "attachments"))
 	require.NoError(err)
 	defer func() { require.NoError(blobs.Close()) }()
 	reader, _, err := blobs.Open(t.Context(), snapshotHash)
@@ -663,7 +664,7 @@ func TestBackupPackedRestoreMixedConfiguredLimit(t *testing.T) {
 	restoredStore, err := store.OpenForTest(t.Context(), res.DBPath)
 	require.NoError(err)
 	defer func() { require.NoError(restoredStore.Close()) }()
-	blobs, err := attachmentstore.New(store.NewPackCatalog(restoredStore), filepath.Join(target, "attachments"))
+	blobs, err := attachmentstore.New(packcatalog.New(restoredStore), filepath.Join(target, "attachments"))
 	require.NoError(err)
 	defer func() { require.NoError(blobs.Close()) }()
 	for h, want := range map[string][]byte{smallHash: small, largeHash: large} {
@@ -735,7 +736,7 @@ func makeSparsePackedVault(t *testing.T, f *vaultFixture) (string, []byte, strin
 	stats := f.pack()
 	require.Equal(t, 3, stats.BlobsPacked)
 
-	entry, err := f.store.GetAttachmentPackEntry(t.Context(), liveHash)
+	entry, err := packcatalog.New(f.store).GetAttachmentPackEntry(t.Context(), liveHash)
 	require.NoError(t, err)
 	require.NotNil(t, entry)
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
@@ -755,7 +756,7 @@ func TestBackupCaptureOverlapsRepack(t *testing.T) {
 	liveHash, live, oldPackID := makeSparsePackedVault(t, f)
 	oldPath := filepath.Join(f.attDir, "packs", oldPackID[:2], oldPackID+packstore.PackExt)
 
-	backupBlobs, err := attachmentstore.New(store.NewPackCatalog(f.store), f.attDir)
+	backupBlobs, err := attachmentstore.New(packcatalog.New(f.store), f.attDir)
 	require.NoError(err)
 	realSource := backupapp.NewContentSource(backupBlobs, f.attDir)
 	blocked := &blockingOpenedSource{
@@ -812,7 +813,7 @@ func TestBackupCaptureFailsLoudlyAfterLogicalDeletion(t *testing.T) {
 	hash := f.addBlob(content, canonicalPath(hashOf(content)))
 	f.pack()
 
-	blobs, err := attachmentstore.New(store.NewPackCatalog(f.store), f.attDir)
+	blobs, err := attachmentstore.New(packcatalog.New(f.store), f.attDir)
 	require.NoError(err)
 	defer func() { require.NoError(blobs.Close()) }()
 	blocked := &blockingBeforeOpenSource{

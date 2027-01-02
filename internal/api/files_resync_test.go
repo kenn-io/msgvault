@@ -7,10 +7,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestFilesSearchRetainsCachedAttachmentAfterProviderResync(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	f := newExploreIdentityAPIFixture(t)
@@ -46,7 +48,7 @@ func TestFilesSearchRetainsCachedAttachmentAfterProviderResync(t *testing.T) {
 	requirements.NoError(f.store.Store.ReplaceMessageDiscordAttachments(1, nil))
 	removed := postExploreJSON(t, f.server, "/api/v1/files/search", `{"predicate":{}}`)
 	assertions.Equal(http.StatusConflict, removed.Code)
-	var failure ErrorResponse
+	var failure apiwire.ErrorResponse
 	requirements.NoError(json.Unmarshal(removed.Body.Bytes(), &failure))
 	assertions.Equal("file_metadata_changed", failure.Error)
 }

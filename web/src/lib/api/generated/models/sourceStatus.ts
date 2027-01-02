@@ -17,8 +17,11 @@ export interface SourceStatus {
   /** @nullable */
   last_sync_at: string | null;
   latest_sync: SyncRunStatus | null;
+  needs_sign_in?: boolean;
   /** @nullable */
   next_sync_at: string | null;
+  /** This source was merged into another source. */
+  retired?: boolean;
   schedule?: string;
   scheduled: boolean;
   scheduler_last_error?: string;

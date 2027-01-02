@@ -16,7 +16,9 @@ type ChatState struct {
 	ScanActive    bool  `json:"scan_active,omitempty"`
 	ScanBefore    int64 `json:"scan_before,omitempty"`
 	ScanHead      int64 `json:"scan_head,omitempty"`
+	// Older binaries resume to the start of history if this bound is absent.
 	ScanFloor     int64 `json:"scan_floor,omitempty"`
+	EditCheckedAt int64 `json:"edit_checked_at,omitzero"`
 	RepairActive  bool  `json:"repair_active,omitempty"`
 	RepairBefore  int64 `json:"repair_before,omitempty"`
 	RepairHead    int64 `json:"repair_head,omitempty"`

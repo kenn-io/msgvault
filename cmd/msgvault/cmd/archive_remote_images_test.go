@@ -1,17 +1,14 @@
 package cmd
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,9 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestArchiveRemoteImagesRequiresTrackingConsentBeforeDispatch(t *testing.T) {
@@ -37,7 +32,7 @@ func TestArchiveRemoteImagesRequiresTrackingConsentBeforeDispatch(t *testing.T) 
 func TestArchivedRemoteImagesThroughDaemonAdapter(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	assert.True(attachmentProducingCommand([]string{"archive-remote-images", "--allow-tracking"}))
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	configuration := config.NewDefaultConfig()
 	configuration.Data.DataDir = t.TempDir()
 	src, err := st.GetOrCreateSource("eml", "user@example.com")
@@ -82,33 +77,16 @@ func TestConfiguredRemoteImageFetcherDefaultsOff(t *testing.T) {
 
 func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	configuration := lifecycleTestConfig(t.TempDir())
+	configuration, st := singleMessageArchive.open(t)
 	testCtx := withStoreResolverConfig(t, configuration)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
-	st := testutil.NewSQLiteTestStoreAt(t, configuration.DatabaseDSN())
-	src, err := st.GetOrCreateSource("eml", "user@example.com")
-	require.NoError(err)
-	conv, err := st.EnsureConversation(t.Context(), src.ID, "remote-images", "Images")
-	require.NoError(err)
+	const id = 1
 	target := "https://images.example/chart.png"
 	key := fmt.Sprintf("remote-image:%x", sha256.Sum256([]byte(target)))
-	id, err := st.PersistMessage(&store.MessagePersistData{
-		Message: &store.Message{
-			SourceID: src.ID, SourceMessageID: "remote-image", ConversationID: conv, MessageType: "email",
-			SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC), Valid: true},
-		},
-		BodyHTML: sql.NullString{String: `<img src="` + target + `">`, Valid: true},
-	})
-	require.NoError(err)
-	require.NoError(st.Close())
-	_, err = buildCache(t.Context(), configuration.DatabaseDSN(), configuration.AnalyticsDir(), true)
-	require.NoError(err)
+	require.NoError(st.UpsertMessageBody(id, sql.NullString{}, sql.NullString{String: `<img src="` + target + `">`, Valid: true}))
 
 	// Model an interrupted backfill: bytes and rows exist, but the cache
 	// still represents the message before remote images were archived.
-	st, err = store.Open(configuration.DatabaseDSN())
-	require.NoError(err)
 	content := []byte("\x89PNG\r\n\x1a\nimage")
 	receipt, err := export.StoreAttachmentFileDurable(t.Context(), configuration.AttachmentsDir(), &mime.Attachment{ContentType: "image/png", Content: content})
 	require.NoError(err)
@@ -117,27 +95,19 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 		Size: int64(len(content)), SourceAttachmentID: key, SourcePartKey: key, ContentID: key,
 		Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
-	require.NoError(st.Close())
-
-	command := newArchiveRemoteImagesCmd()
-	command.SetContext(testCtx)
-	command.SetOut(io.Discard)
-	command.SetErr(io.Discard)
-	command.SetArgs([]string{"--allow-tracking"})
-	require.NotNil(invocationFromCommand(command))
-	require.Same(configuration, invocationFromCommand(command).cfg)
-	require.NoError(command.ExecuteContext(testCtx))
-
-	engine, err := query.NewDuckDBEngine(t.Context(), configuration.AnalyticsDir(), "", nil)
+	rebuilds := 0
+	previous := buildCacheSubprocessForRun
+	t.Cleanup(func() { buildCacheSubprocessForRun = previous })
+	buildCacheSubprocessForRun = func(_ context.Context, full bool) error { assert.False(full); rebuilds++; return nil }
+	before, err := st.DerivedDataRevisionContext(t.Context())
 	require.NoError(err)
-	result, queryErr := engine.QuerySQL(testCtx, `
-		SELECT m.attachment_count, m.has_attachments, COUNT(a.attachment_id)
-		FROM messages m LEFT JOIN attachments a ON a.message_id = m.id
-		GROUP BY m.id, m.attachment_count, m.has_attachments`)
-	require.NoError(engine.Close())
-	require.NoError(queryErr)
-	require.Len(result.Rows, 1)
-	assert.Equal("1", fmt.Sprint(result.Rows[0][0]), "cached attachment count")
-	assert.Equal(true, result.Rows[0][1], "cached attachment filter flag")
-	assert.Equal("1", fmt.Sprint(result.Rows[0][2]), "cached Files entry")
+
+	a := &storeAPIAdapter{store: st, config: configuration}
+	_, stderr, err := runDaemonSource(testCtx, t, a, "archive-remote-images", "--allow-tracking")
+	require.NoError(err, stderr)
+	assert.Equal(1, rebuilds, "reused images must refresh the outdated cache")
+	// Without a new revision the rebuild would keep the message's cached attachment count.
+	after, err := st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
+	assert.Equal(before+1, after, "reused images must mark derived data as changed")
 }

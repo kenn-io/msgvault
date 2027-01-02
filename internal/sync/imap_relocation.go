@@ -46,6 +46,15 @@ func (s *Syncer) relocateIMAPMessageToTarget(
 	destinationOrigin := s.imapContentOrigin(target.NewSourceMessageID)
 	canonicalOrigin := s.imapContentOrigin(target.SourceMessageID)
 	if !destinationOrigin.canRefresh(savedOrigin, false) || !destinationOrigin.canRefresh(canonicalOrigin, false) {
+		if savedOrigin == "" && canonicalOrigin == "" {
+			same, err := s.sameIMAPEmail(ctx, []int64{target.InternalID}, raw)
+			if err != nil {
+				return err
+			}
+			if same == 0 {
+				return errDifferentIMAPEmail
+			}
+		}
 		return s.adoptIMAPRelocationLocation(ctx, target, raw, labelMap)
 	}
 	prepared, err := s.prepareMessage(sourceID, raw, threadID, false)
@@ -133,6 +142,7 @@ func (s *Syncer) persistPreparedIMAPRelocation(
 	if err != nil {
 		return err
 	}
+	s.rememberIMAPRaw(messageID, prepared.rawMIME)
 	// A relocated snapshot carries the same remote-image archival hook as
 	// ordinary ingest: the refreshed HTML may reference tracked image URLs the
 	// previous location never had. The retained internal ID keeps already

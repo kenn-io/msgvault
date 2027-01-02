@@ -3,7 +3,6 @@ package export
 import (
 	"context"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -65,7 +64,7 @@ type MessagesExport struct {
 	release  func()
 	store    *store.Store
 	request  MessagesRequest
-	filter   store.MessageExportFilter
+	filter   messageFilter
 	personID *int64
 	empty    bool
 }
@@ -95,10 +94,14 @@ func OpenMessages(ctx context.Context, st *store.Store, request MessagesRequest)
 		case err == nil:
 			scope = &resolved.Scope
 			personID = &resolved.PersonID
-		case request.Scope != nil && (errors.Is(err, store.ErrPersonNotFound) || errors.Is(err, personresolver.ErrEmptyPopulation)):
+		case errors.Is(err, personresolver.ErrEmptyPopulation):
+			// An existing person with no bound participants simply has no
+			// matching messages in the archive; preserve the filter ID.
+			personID = request.PersonID
+			empty = true
+		case request.Scope != nil && errors.Is(err, store.ErrPersonNotFound):
 			// People are archive-wide. A scoped caller gets the same empty
-			// export for a missing person, or one with no messages anywhere,
-			// as for one outside its sources.
+			// export for a missing person as for one outside its sources.
 			empty = true
 		default:
 			release()
@@ -115,12 +118,12 @@ func OpenMessages(ctx context.Context, st *store.Store, request MessagesRequest)
 		release: release,
 		store:   st,
 		request: request,
-		filter: store.MessageExportFilter{
-			PersonScope:  scope,
-			Start:        request.Start,
-			End:          request.End,
-			SourceIDs:    sourceIDs,
-			MessageTypes: request.MessageTypes,
+		filter: messageFilter{
+			personScope:  scope,
+			start:        request.Start,
+			end:          request.End,
+			sourceIDs:    sourceIDs,
+			messageTypes: request.MessageTypes,
 		},
 		personID: personID,
 		empty:    empty,
@@ -134,7 +137,7 @@ func (e *MessagesExport) Close() { e.release() }
 // the completion record. A stream without the completion record is truncated.
 func (e *MessagesExport) Write(w io.Writer, msgvaultVersion string) error {
 	encoder := jsontext.NewEncoder(w, jsontext.EscapeForHTML(false))
-	if err := json.MarshalEncode(encoder, messagesManifest{
+	if err := writeRecord(encoder, messagesManifest{
 		RecordType:      "manifest",
 		Schema:          MessageSchema,
 		MsgvaultVersion: msgvaultVersion,
@@ -144,25 +147,18 @@ func (e *MessagesExport) Write(w io.Writer, msgvaultVersion string) error {
 			MessageTypes: e.request.MessageTypes,
 			Sources:      e.request.Sources,
 		},
-	}, json.Deterministic(true)); err != nil {
+	}); err != nil {
 		return fmt.Errorf("encode message export manifest: %w", err)
 	}
-	var counts store.MessageExportCounts
+	var counts messagesCounts
 	if !e.empty {
 		var err error
-		counts, err = e.store.ExportMessages(e.ctx, e.filter, messagesJSONLSink{encoder: encoder})
+		counts, err = writeMessageRecords(e.ctx, e.store, e.filter, encoder)
 		if err != nil {
 			return fmt.Errorf("export messages: %w", err)
 		}
 	}
-	if err := json.MarshalEncode(encoder, messagesComplete{
-		RecordType: "complete",
-		Counts: messagesCounts{
-			Sources:       counts.Sources,
-			Conversations: counts.Conversations,
-			Messages:      counts.Messages,
-		},
-	}, json.Deterministic(true)); err != nil {
+	if err := writeRecord(encoder, messagesComplete{RecordType: "complete", Counts: counts}); err != nil {
 		return fmt.Errorf("encode message export completion: %w", err)
 	}
 	return nil
@@ -196,13 +192,13 @@ type messagesSourceRecord struct {
 }
 
 type messagesConversationRecord struct {
-	RecordType       string                              `json:"record_type"`
-	SourceType       string                              `json:"source_type"`
-	SourceIdentifier string                              `json:"source_identifier"`
-	ID               string                              `json:"id"`
-	Title            string                              `json:"title"`
-	ConversationType store.MessageExportConversationType `json:"conversation_type"`
-	ParentID         *string                             `json:"parent_id"`
+	RecordType       string  `json:"record_type"`
+	SourceType       string  `json:"source_type"`
+	SourceIdentifier string  `json:"source_identifier"`
+	ID               string  `json:"id"`
+	Title            string  `json:"title"`
+	ConversationType string  `json:"conversation_type"`
+	ParentID         *string `json:"parent_id"`
 }
 
 type messagesAuthorRecord struct {
@@ -211,17 +207,21 @@ type messagesAuthorRecord struct {
 }
 
 type messagesMessageRecord struct {
-	RecordType        string                `json:"record_type"`
-	SourceType        string                `json:"source_type"`
-	SourceIdentifier  string                `json:"source_identifier"`
-	ID                string                `json:"id"`
-	ConversationID    string                `json:"conversation_id"`
-	MessageType       string                `json:"message_type"`
-	Subject           string                `json:"subject"`
-	Text              string                `json:"text"`
-	Author            *messagesAuthorRecord `json:"author"`
-	OccurredAt        time.Time             `json:"occurred_at"`
-	DeletedFromSource bool                  `json:"deleted_from_source"`
+	RecordType        string                  `json:"record_type"`
+	SourceType        string                  `json:"source_type"`
+	SourceIdentifier  string                  `json:"source_identifier"`
+	ID                string                  `json:"id"`
+	ConversationID    string                  `json:"conversation_id"`
+	MessageType       string                  `json:"message_type"`
+	Subject           string                  `json:"subject"`
+	Text              string                  `json:"text"`
+	Author            *messagesAuthorRecord   `json:"author"`
+	OccurredAt        time.Time               `json:"occurred_at"`
+	ReplyToID         *string                 `json:"reply_to_id"`
+	Edited            bool                    `json:"edited"`
+	Reactions         []store.MessageReaction `json:"reactions"`
+	AttachmentNames   []string                `json:"attachment_names"`
+	DeletedFromSource bool                    `json:"deleted_from_source"`
 }
 
 type messagesComplete struct {
@@ -233,52 +233,6 @@ type messagesCounts struct {
 	Sources       int `json:"sources"`
 	Conversations int `json:"conversations"`
 	Messages      int `json:"messages"`
-}
-
-type messagesJSONLSink struct {
-	encoder *jsontext.Encoder
-}
-
-func (s messagesJSONLSink) Source(source store.MessageExportSource) error {
-	return json.MarshalEncode(s.encoder, messagesSourceRecord{
-		RecordType:           "source",
-		SourceType:           source.SourceType,
-		Identifier:           source.Identifier,
-		DisplayName:          source.DisplayName,
-		LastSuccessfulSyncAt: source.LastSuccessfulSyncAt,
-	}, json.Deterministic(true))
-}
-
-func (s messagesJSONLSink) Conversation(conversation store.MessageExportConversation) error {
-	return json.MarshalEncode(s.encoder, messagesConversationRecord{
-		RecordType:       "conversation",
-		SourceType:       conversation.SourceType,
-		SourceIdentifier: conversation.SourceIdentifier,
-		ID:               conversation.ID,
-		Title:            conversation.Title,
-		ConversationType: conversation.ConversationType,
-		ParentID:         conversation.ParentID,
-	}, json.Deterministic(true))
-}
-
-func (s messagesJSONLSink) Message(message store.MessageExportMessage) error {
-	var author *messagesAuthorRecord
-	if message.Author != nil {
-		author = &messagesAuthorRecord{DisplayName: message.Author.DisplayName, Address: message.Author.Address}
-	}
-	return json.MarshalEncode(s.encoder, messagesMessageRecord{
-		RecordType:        "message",
-		SourceType:        message.SourceType,
-		SourceIdentifier:  message.SourceIdentifier,
-		ID:                message.ID,
-		ConversationID:    message.ConversationID,
-		MessageType:       message.MessageType,
-		Subject:           message.Subject,
-		Text:              message.Text,
-		Author:            author,
-		OccurredAt:        message.OccurredAt,
-		DeletedFromSource: message.DeletedFromSource,
-	}, json.Deterministic(true))
 }
 
 func parseMessageBounds(startValue, endValue string) (time.Time, time.Time, error) {

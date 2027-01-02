@@ -82,7 +82,7 @@ func (imp *Importer) persistCall(ctx context.Context, sourceID int64, c Conversa
 		transcript = attachmentTranscript(m.Attachments)
 	}
 	handler := Actor{ID: call.AcceptedByAgentID, Type: actorUser, Name: call.AcceptedByAgentName}
-	handlerID, err := imp.resolveActor(ctx, sourceID, handler)
+	handlerID, err := imp.resolveActor(ctx, sourceID, handler, c.Meta.Channel)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -94,7 +94,7 @@ func (imp *Importer) persistCall(ctx context.Context, sourceID int64, c Conversa
 		organizer, organizerID = Actor{}, 0
 	}
 	person := func(a Actor, pid int64) meetingarchive.Person {
-		return meetingarchive.Person{ParticipantID: pid, Name: actorName(a), Email: envelopeEmail(a), Phone: a.PhoneNumber}
+		return meetingarchive.Person{ParticipantID: pid, Name: actorName(a), Email: envelopeEmail(a, c.Meta.Channel), Phone: a.PhoneNumber}
 	}
 	var attendees []meetingarchive.Person
 	if contactID > 0 && contactID != organizerID {

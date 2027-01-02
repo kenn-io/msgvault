@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 // ---- Chats & channels ----
@@ -92,7 +93,7 @@ func (m *ChatMessage) callRecording() (url, name string, ok bool) {
 	if err := json.Unmarshal(m.EventDetail, &d); err != nil {
 		return "", "", false
 	}
-	if d.CallRecordingURL == "" {
+	if !ledger.IsURLStoragePath(d.CallRecordingURL) {
 		return "", "", false
 	}
 	return d.CallRecordingURL, d.CallRecordingDisplayName, true
@@ -248,4 +249,30 @@ type ChatMember struct {
 	UserID      string `json:"userId"`
 	Email       string `json:"email"`
 	DisplayName string `json:"displayName"`
+	// TenantID is the organization that manages the account.
+	TenantID string `json:"tenantId"`
+}
+
+// Graph chat quotes carry the parent in an attachment instead of replyToId.
+func (m *ChatMessage) quotedUser() string {
+	for _, a := range m.Attachments {
+		if a.ContentType != "messageReference" {
+			continue
+		}
+		payload := []byte(a.Content)
+		if a.Content.Kind() == '"' {
+			var raw string
+			if json.Unmarshal(payload, &raw) != nil {
+				continue
+			}
+			payload = []byte(raw)
+		}
+		var ref struct {
+			Sender IdentitySet `json:"messageSender"`
+		}
+		if json.Unmarshal(payload, &ref) == nil && ref.Sender.User != nil {
+			return ref.Sender.User.ID
+		}
+	}
+	return ""
 }

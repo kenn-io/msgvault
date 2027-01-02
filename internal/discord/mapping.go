@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -117,11 +119,11 @@ type messageMetadata struct {
 	ReactionSummaries   []reactionSummary          `json:"reaction_summaries,omitempty"`
 }
 
-func mapMessage(message *Message, conversationID, sourceID int64) (mappedMessage, error) {
+func mapMessage(message *Message, conversationID, sourceID int64, channelNames map[string]string) (mappedMessage, error) {
 	if message == nil {
 		return mappedMessage{}, errors.New("map Discord message: message is nil")
 	}
-	body := renderMessageBody(message)
+	body := renderMessageBody(message, channelNames)
 	raw := append([]byte(nil), message.Raw...)
 	if len(raw) == 0 {
 		var err error
@@ -145,8 +147,8 @@ func mapMessage(message *Message, conversationID, sourceID int64) (mappedMessage
 			ReceivedAt:      sql.NullTime{Time: message.Timestamp, Valid: !message.Timestamp.IsZero()},
 			Snippet:         sql.NullString{String: discordSnippet(body), Valid: body != ""},
 			SizeEstimate:    int64(len(raw)),
-			HasAttachments:  len(attachments) > 0,
-			AttachmentCount: len(attachments),
+			// Attachment replacement counts the rows that survive the import.
+			PreserveAttachmentStats: true,
 		},
 		BodyText:    body,
 		Metadata:    metadata,
@@ -199,20 +201,19 @@ func buildMessageMetadata(message *Message) messageMetadata {
 }
 
 func discordSnippet(text string) string {
-	runes := []rune(text)
-	if len(runes) > 100 {
-		return string(runes[:100])
-	}
-	return text
+	return textcut.PrefixRunes(text, 100)
 }
 
-var customEmojiPattern = regexp.MustCompile(`<a?:([^:>]+):[0-9]+>`)
+var (
+	customEmojiPattern    = regexp.MustCompile(`<a?:([^:>]+):[0-9]+>`)
+	channelMentionPattern = regexp.MustCompile(`<#[0-9]+>`)
+)
 
-func renderMessageBody(message *Message) string {
+func renderMessageBody(message *Message, channelNames map[string]string) string {
 	if message == nil {
 		return ""
 	}
-	content := resolveDiscordMarkup(message.Content, message)
+	content := resolveDiscordMarkup(message.Content, message, channelNames)
 	var parts []string
 	if isAuthoredMessageType(message.Type) {
 		if content != "" {
@@ -241,7 +242,35 @@ func renderMessageBody(message *Message) string {
 			parts = append(parts, rendered)
 		}
 	}
+	if len(message.Components) > 0 {
+		var components []messageComponent
+		if json.Unmarshal(message.Components, &components) == nil {
+			parts = appendComponentText(parts, components, message, channelNames)
+		}
+	}
+	for i := range message.MessageSnapshots {
+		parts = append(parts, msgsegment.ForwardedSeparator)
+		if body := renderMessageBody(&message.MessageSnapshots[i].Message, channelNames); body != "" {
+			parts = append(parts, body)
+		}
+	}
 	return strings.Join(parts, "\n")
+}
+
+type messageComponent struct {
+	Type       int                `json:"type"`
+	Content    string             `json:"content"`
+	Components []messageComponent `json:"components"`
+}
+
+func appendComponentText(parts []string, components []messageComponent, message *Message, channelNames map[string]string) []string {
+	for _, c := range components {
+		if c.Type == 10 && c.Content != "" {
+			parts = append(parts, resolveDiscordMarkup(c.Content, message, channelNames))
+		}
+		parts = appendComponentText(parts, c.Components, message, channelNames)
+	}
+	return parts
 }
 
 func isAuthoredMessageType(messageType int) bool {
@@ -253,7 +282,71 @@ func isAuthoredMessageType(messageType int) bool {
 	}
 }
 
-func resolveDiscordMarkup(content string, message *Message) string {
+// resolveDiscordMarkup resolves mentions and custom emoji outside Markdown
+// code, leaving inline code spans and fenced blocks exactly as written.
+func resolveDiscordMarkup(content string, message *Message, channelNames map[string]string) string {
+	var b strings.Builder
+	for content != "" {
+		start, end := nextCodeSpan(content)
+		if start < 0 {
+			b.WriteString(resolveDiscordText(content, message, channelNames))
+			break
+		}
+		b.WriteString(resolveDiscordText(content[:start], message, channelNames))
+		b.WriteString(content[start:end])
+		content = content[end:]
+	}
+	return b.String()
+}
+
+// nextCodeSpan returns the byte range of the first code span in s: a run of
+// backticks closed by the next run of the same length, which also covers
+// fenced blocks. A run with no matching closer stays literal text, and a
+// backtick after an odd number of backslashes is escaped and opens nothing.
+// Backslashes inside an open span are literal, so they never escape a closer.
+func nextCodeSpan(s string) (start, end int) {
+	for i := 0; i < len(s); {
+		if s[i] != '`' || escapedAt(s, i) {
+			i++
+			continue
+		}
+		n := backtickRunLen(s[i:])
+		for j := i + n; j < len(s); {
+			if s[j] != '`' {
+				j++
+				continue
+			}
+			m := backtickRunLen(s[j:])
+			if m == n {
+				return i, j + m
+			}
+			j += m
+		}
+		i += n
+	}
+	return -1, -1
+}
+
+// escapedAt reports whether s[i] follows an odd number of backslashes.
+func escapedAt(s string, i int) bool {
+	n := 0
+	for i-n > 0 && s[i-n-1] == '\\' {
+		n++
+	}
+	return n%2 == 1
+}
+
+func backtickRunLen(s string) int {
+	n := 0
+	for n < len(s) && s[n] == '`' {
+		n++
+	}
+	return n
+}
+
+// resolveDiscordText prefers the channel names a message carries. Discord sends
+// those only with crossposted messages, so channelNames covers the rest.
+func resolveDiscordText(content string, message *Message, channelNames map[string]string) string {
 	resolved := content
 	for _, user := range message.Mentions {
 		name := userDisplayName(user)
@@ -270,6 +363,12 @@ func resolveDiscordMarkup(content string, message *Message) string {
 		}
 		resolved = strings.ReplaceAll(resolved, "<#"+channel.ID+">", "#"+name)
 	}
+	resolved = channelMentionPattern.ReplaceAllStringFunc(resolved, func(mention string) string {
+		if name := channelNames[mention[len("<#"):len(mention)-len(">")]]; name != "" {
+			return "#" + name
+		}
+		return mention
+	})
 	return customEmojiPattern.ReplaceAllString(resolved, `:$1:`)
 }
 
@@ -311,6 +410,9 @@ func renderAuthoredEmbed(embed Embed) string {
 	}
 	if embed.Title != "" {
 		lines = append(lines, embed.Title)
+		if embed.URL != "" {
+			lines = append(lines, embed.URL)
+		}
 	}
 	if embed.Description != "" {
 		lines = append(lines, embed.Description)
@@ -471,7 +573,11 @@ func mapAttachments(attachments []Attachment, messageFlags int) []store.Attachme
 			DurationMS:         int64(math.Round(attachment.Duration * 1000)),
 			State:              attachmentpolicy.StatePending,
 		}
-		if messageFlags&discordVoiceMessageFlag != 0 {
+		flags := messageFlags
+		if attachment.snapshotFlags != nil {
+			flags = *attachment.snapshotFlags
+		}
+		if flags&discordVoiceMessageFlag != 0 {
 			ref.Metadata = discordAttachmentMetadataJSON(attachment)
 		}
 		if attachment.Width != nil {

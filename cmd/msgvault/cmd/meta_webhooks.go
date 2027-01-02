@@ -14,7 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/chatsync"
+
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/metawebhook"
@@ -35,7 +37,7 @@ type metaWebhookRuntime struct {
 // address. The returned runtime does nothing when the receiver is not
 // configured, or when an app's secret or verify token is missing from the
 // daemon environment.
-func startMetaWebhooks(ctx context.Context, cfg *config.Config, st *store.Store, idle *api.IdleTracker, work scheduler.WorkTracker) (*metaWebhookRuntime, error) {
+func startMetaWebhooks(ctx context.Context, cfg *config.Config, st *store.Store, idle *idletrack.Tracker, work scheduler.WorkTracker) (*metaWebhookRuntime, error) {
 	if cfg.MetaWebhooks.ListenAddr == "" {
 		return &metaWebhookRuntime{}, nil
 	}
@@ -56,8 +58,8 @@ func startMetaWebhooks(ctx context.Context, cfg *config.Config, st *store.Store,
 		{Object: "instagram", Name: "comments"}:      instagramCommentsHandler(cfg, st, work),
 		{Object: "instagram", Name: "live_comments"}: instagramCommentsHandler(cfg, st, work),
 		{Object: "instagram", Name: "mentions"}:      instagramMentionsHandler(cfg, st, work),
-		{Object: "page", Name: "messages"}:           inboxMessagesHandler(cfg, st, work, facebookInbox),
-		{Object: "instagram", Name: "messages"}:      inboxMessagesHandler(cfg, st, work, instagramInbox),
+		{Object: "page", Name: "messages"}:           inboxMessagesHandler(cfg, st, work, chatsync.FacebookInbox),
+		{Object: "instagram", Name: "messages"}:      inboxMessagesHandler(cfg, st, work, chatsync.InstagramInbox),
 	})
 	handler, err := metawebhook.NewHandler(apps, pending, worker.Wake)
 	if err != nil {
@@ -143,7 +145,7 @@ func pageCommentsHandler(cfg *config.Config, st *store.Store, work scheduler.Wor
 		if i < 0 {
 			return fmt.Errorf("%w: no enabled [[facebook_comments]] profile for app %s and Page %s", metawebhook.ErrUnrecoverable, change.App, change.EntryID)
 		}
-		client, err := configuredFacebookCommentsClient(cfg.FacebookComments[i])
+		client, err := chatsync.FacebookCommentsClient(cfg.FacebookComments[i])
 		if err != nil {
 			return err
 		}
@@ -165,7 +167,7 @@ func instagramCommentsHandler(cfg *config.Config, st *store.Store, work schedule
 			return fmt.Errorf("%w: no enabled [[instagram_comments]] profile for app %s and account %s", metawebhook.ErrUnrecoverable, change.App, change.EntryID)
 		}
 		profile := cfg.InstagramComments[i]
-		client, err := configuredInstagramCommentsClient(profile)
+		client, err := chatsync.InstagramCommentsClient(profile)
 		if err != nil {
 			return err
 		}
@@ -187,7 +189,7 @@ func instagramMentionsHandler(cfg *config.Config, st *store.Store, work schedule
 			return fmt.Errorf("%w: no enabled [[instagram_comments]] profile with mentions = true for app %s and account %s", metawebhook.ErrUnrecoverable, change.App, change.EntryID)
 		}
 		profile := cfg.InstagramComments[i]
-		client, err := configuredInstagramCommentsClient(profile)
+		client, err := chatsync.InstagramCommentsClient(profile)
 		if err != nil {
 			return err
 		}
@@ -199,17 +201,17 @@ func instagramMentionsHandler(cfg *config.Config, st *store.Store, work schedule
 
 // inboxMessagesHandler applies messaging events to the inbox of the enabled
 // profile in provider's section whose Page or Instagram account received them.
-func inboxMessagesHandler(cfg *config.Config, st *store.Store, work scheduler.WorkTracker, provider inboxProvider) metawebhook.FieldHandler {
+func inboxMessagesHandler(cfg *config.Config, st *store.Store, work scheduler.WorkTracker, provider chatsync.InboxProvider) metawebhook.FieldHandler {
 	return func(ctx context.Context, change metawebhook.Change) error {
-		profiles := provider.profiles(cfg)
-		i := slices.IndexFunc(profiles, func(p inboxProfile) bool {
-			return p.enabled && p.inbox.App == change.App && p.inbox.Owner() == change.EntryID
+		profiles := provider.Profiles(cfg)
+		i := slices.IndexFunc(profiles, func(p chatsync.InboxProfile) bool {
+			return p.Enabled && p.Inbox.App == change.App && p.Inbox.Owner() == change.EntryID
 		})
 		if i < 0 {
-			return fmt.Errorf("%w: no enabled [[%s]] profile for app %s and inbox %s", metawebhook.ErrUnrecoverable, provider.section, change.App, change.EntryID)
+			return fmt.Errorf("%w: no enabled [[%s]] profile for app %s and inbox %s", metawebhook.ErrUnrecoverable, provider.Section, change.App, change.EntryID)
 		}
 		return applyMetaWebhook(ctx, work, func() error {
-			return meta.ApplyInboxMessages(ctx, st, profiles[i].inbox, change.Values)
+			return meta.ApplyInboxMessages(ctx, st, profiles[i].Inbox, change.Values)
 		})
 	}
 }
@@ -231,9 +233,13 @@ func applyMetaWebhook(ctx context.Context, work scheduler.WorkTracker, apply fun
 }
 
 // metaWebhookError marks a change that cannot be decoded or names an invalid
-// object as one retrying cannot apply. Every other error is retried until the
-// delivery's deadline.
+// object as one retrying cannot apply, and a change to an object Meta does not
+// have as one that is retried only briefly. Every other error is retried until
+// the delivery's deadline.
 func metaWebhookError(err error) error {
+	if meta.ObjectMissing(err) {
+		return fmt.Errorf("%w: %w", metawebhook.ErrMissing, err)
+	}
 	if errors.Is(err, meta.ErrInvalidChange) {
 		return fmt.Errorf("%w: %w", metawebhook.ErrUnrecoverable, err)
 	}

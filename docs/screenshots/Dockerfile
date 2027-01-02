@@ -17,21 +17,21 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Stage 2: Screenshot runtime with freeze + tmux
 FROM debian:bookworm-slim
 
+# fonts-liberation renders the screenshots (mobile-compatible fallback chain).
+# Install it with fontconfig: on rootless Docker with fuse-overlayfs, a later
+# step cannot replace the font cache that this one writes.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     tmux \
     fontconfig \
+    fonts-liberation \
     ca-certificates \
     curl \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install fonts for screenshot rendering (mobile-compatible fallback chain)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    fonts-liberation \
     && rm -rf /var/lib/apt/lists/* && \
     fc-cache -f
 
 # Install freeze (arch-aware)
+# renovate: datasource=github-releases depName=charmbracelet/freeze extractVersion=^v(?<version>.+)$
 RUN FREEZE_VERSION="0.2.2" && \
     DPKG_ARCH="$(dpkg --print-architecture)" && \
     case "${DPKG_ARCH}" in \
@@ -51,4 +51,5 @@ COPY --from=builder /src/msgvault /usr/local/bin/msgvault
 RUN msgvault version
 
 WORKDIR /tapes
+USER 1000:1000
 ENTRYPOINT ["bash"]

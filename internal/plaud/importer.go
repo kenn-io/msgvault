@@ -5,12 +5,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/mail"
 	"sort"
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -43,10 +43,19 @@ type Importer struct {
 	store  *store.Store
 	client Source
 	now    func() time.Time
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 func NewImporter(st *store.Store, src Source) *Importer {
-	return &Importer{store: st, client: src, now: time.Now}
+	return &Importer{store: st, client: src, now: time.Now, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 type syncState struct {
@@ -86,7 +95,7 @@ func RegisterSource(ctx context.Context, st *store.Store, identifier, email stri
 	if identifier == "" {
 		return nil, errors.New("plaud identifier is required")
 	}
-	src, err := st.GetOrCreateSource(SourceType, identifier)
+	src, err := st.GetOrCreateSourceContext(ctx, SourceType, identifier)
 	if errors.Is(err, store.ErrSourceSettingsInvalid) {
 		// A selector conflict should not hide an exact existing provider source
 		// during reauthorization. Keep its old display name if the refresh below
@@ -114,7 +123,7 @@ func RegisterSource(ctx context.Context, st *store.Store, identifier, email stri
 		if !errors.Is(err, store.ErrSourceSettingsInvalid) {
 			return nil, err
 		}
-		slog.Warn("Plaud source display name conflicts with another source selector; keeping current name",
+		logging.FromContext(ctx).Warn("Plaud source display name conflicts with another source selector; keeping current name",
 			"source_id", src.ID,
 		)
 	}
@@ -144,7 +153,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	started := imp.now().UTC()
 	sum = &ImportSummary{SourceID: src.ID}
-	run, err := imp.store.StartSync(src.ID, SourceType)
+	run, err := imp.store.StartSyncContext(ctx, src.ID, SourceType)
 	if err != nil {
 		return sum, err
 	}
@@ -158,9 +167,15 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			retErr = errors.New("unexpected internal failure")
+		}
 		sum.Duration = imp.now().UTC().Sub(started)
 		if retErr != nil {
-			retErr = errors.Join(retErr, scoped.FailSyncWithCheckpoint(run, retErr.Error(), checkpoint()))
+			cleanup, cancel := meetingarchive.CheckpointContext(ctx)
+			defer cancel()
+			retErr = errors.Join(retErr, scoped.FailSyncWithCheckpointContext(cleanup, run, retErr.Error(), checkpoint()))
 		}
 	}()
 	// Read the current rotation state after acquiring this source's sync run.
@@ -241,7 +256,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			failures = append(failures, err)
 			continue
 		}
-		snapshot, err := e.snapshot(src.ID, email)
+		snapshot, err := e.snapshot(src.ID, email, imp.location)
 		if err == nil {
 			var result meetingarchive.Result
 			result, err = archiver.Upsert(ctx, snapshot, meetingarchive.UpsertOptions{Force: opts.Full})
@@ -275,10 +290,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		sum.Errors++
 		return sum, err
 	}
-	if err := scoped.UpdateSyncCheckpoint(run, checkpoint()); err != nil {
+	if err := scoped.UpdateSyncCheckpointContext(ctx, run, checkpoint()); err != nil {
 		return sum, err
 	}
-	return sum, scoped.CompleteSync(run, "")
+	return sum, scoped.CompleteSyncContext(ctx, run, "")
 }
 
 func recordingDate(file File) time.Time {

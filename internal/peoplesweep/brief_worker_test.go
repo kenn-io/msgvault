@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/personfacts"
 )
 
 // briefCadenceDue is a contact cadence one day out, inside the default 72h
@@ -28,7 +29,6 @@ type briefFakeStore struct {
 	highWater           int64
 	changedAfter        int64
 	cadenceDueAt        *time.Time
-	ensuredWork         []int64
 	trackedWork         bool
 	eligibilityErr      error
 	highWaterErr        error
@@ -81,18 +81,17 @@ func (s *briefFakeStore) LatestPersonSweepChangeSequence(context.Context) (int64
 	return s.highWater, s.highWaterErr
 }
 
-func (s *briefFakeStore) EnsurePersonSweepWork(_ context.Context, personID int64, _ bool) (bool, error) {
-	s.ensuredWork = append(s.ensuredWork, personID)
-	return s.trackedWork, nil
-}
-
 type briefRetireCall struct {
 	lease   Lease
 	version int
 	at      time.Time
 }
 
-func (s *briefFakeStore) RetirePersonSweepBrief(_ context.Context, lease Lease, version int, at time.Time) error {
+func (*briefFakeStore) CheckPersonSweepBriefEmails(context.Context, int64, int) (BriefEmailCheck, error) {
+	return BriefEmailCheck{}, nil
+}
+
+func (s *briefFakeStore) ApplyPersonSweepBriefWithdrawal(_ context.Context, lease Lease, version int, at time.Time, _ []personfacts.EvidenceStatusChange) error {
 	s.retireCalls = append(s.retireCalls, briefRetireCall{lease: lease, version: version, at: at})
 	return s.retireErr
 }
@@ -187,6 +186,7 @@ func runBriefWorkerCase(t *testing.T, testCase briefWorkerCase) briefWorkerOutco
 
 	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	store := &workerFailureStore{cursor: Cursor{ReconciliationComplete: true, LastBackstopAt: &now},
+		trackedWork:  testCase.brief != nil && testCase.brief.trackedWork,
 		reserveErrAt: testCase.denyReservation, gapResults: testCase.gapResults, renewExpiry: testCase.renewExpiry}
 	seed := packetTestEvidence(71, SourceConversationText, "changed seed")
 	source := &workerProductionSource{windows: map[GenerationCursorMode]PersonWindow{
@@ -360,9 +360,8 @@ func TestPersonSweepWorkerRetriesEventAlignmentFailure(t *testing.T) {
 	}
 }
 
-func TestPersonSweepWorkerRunsBriefOnStatusOnlyExtraction(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
+func runStatusOnlyBrief(t *testing.T, authority ProviderAuthority, mode BriefMode) (*workerProductionSink, error) {
+	t.Helper()
 	items := briefWorkerArchiveItems()
 	config, catalog := workerTestConfig(t)
 	mutateTestProvider(&config, func(provider *ProviderConfig) { provider.AllowSensitive = true })
@@ -378,7 +377,8 @@ func TestPersonSweepWorkerRunsBriefOnStatusOnlyExtraction(t *testing.T) {
 	sink := &workerProductionSink{}
 	worker := Worker{Config: config, Store: store, Source: source,
 		Context: NewContextRetriever(source), Sink: sink,
-		Runner:  newWorkerRepairRunner(t, config, driver),
+		Runner: newWorkerRepairRunnerWithDependencies(t, config, driver, authority,
+			NewCredentialResolver(nil, func(string) (string, bool) { return "test-key", true })),
 		Brief:   &briefFakeStore{enrolled: true, highWater: 12, changedAfter: 12},
 		Archive: &briefFakeArchive{items: items},
 		Catalog: workerFailureCatalog{catalog: catalog}, Clock: func() time.Time { return now },
@@ -386,7 +386,36 @@ func TestPersonSweepWorkerRunsBriefOnStatusOnlyExtraction(t *testing.T) {
 
 	_, err := worker.RunPersonBrief(t.Context(), "run-status-only", Lease{PersonID: 7,
 		WorkerID: "worker-fixture", Fence: 1, ExpiresAt: now.Add(time.Hour)},
-		RunIncremental, BriefModeAuto)
+		RunIncremental, mode)
+	return sink, err
+}
+
+type revokedBriefAuthority struct{ workerRepairAuthority }
+
+func (revokedBriefAuthority) HasActivePersonInferenceConsent(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func TestPersonSweepWorkerRejectsBriefOnlyRunWithoutConsent(t *testing.T) {
+	sink, err := runStatusOnlyBrief(t, revokedBriefAuthority{}, BriefModeForce)
+	require.ErrorIs(t, err, ErrPersonSweepConsentRevoked)
+	assert.Empty(t, sink.requests)
+}
+
+func TestPersonSweepWorkerRetriesAutomaticBriefWithoutConsent(t *testing.T) {
+	sink, err := runStatusOnlyBrief(t, revokedBriefAuthority{}, BriefModeAuto)
+	require.NoError(t, err)
+	require.Len(t, sink.requests, 1)
+	applied := sink.requests[0]
+	assert.NotEmpty(t, applied.CursorAdvances)
+	assert.Equal(t, FailurePolicy, applied.BriefFailureClass)
+	assert.False(t, applied.BriefRetryAt.IsZero())
+}
+
+func TestPersonSweepWorkerRunsBriefOnStatusOnlyExtraction(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	sink, err := runStatusOnlyBrief(t, workerRepairAuthority{}, BriefModeAuto)
 	require.NoError(err)
 	require.Len(sink.requests, 1)
 	applied := sink.requests[0]
@@ -814,7 +843,7 @@ func TestPersonSweepWorkerForcedBriefPublishesWorkForOnePerson(t *testing.T) {
 			Limit: 1, Brief: BriefModeForce},
 	})
 	require.NoError(outcome.err)
-	assert.Equal([]int64{7}, brief.ensuredWork,
+	assert.Equal([]int64{7}, outcome.store.ensuredWork,
 		"a forced brief publishes work so the person can be claimed")
 	require.Len(outcome.sink.requests, 1)
 	assert.NotNil(outcome.sink.requests[0].Brief)
@@ -839,7 +868,7 @@ func TestPersonSweepWorkerRefusesAForcedBriefWhileAnotherWorkerHoldsTheLease(t *
 	})
 	require.ErrorIs(outcome.err, ErrPersonBriefBusy)
 	assert.Contains(outcome.err.Error(), "person 7")
-	assert.Equal([]int64{7}, brief.ensuredWork, "the work was published before the claim")
+	assert.Equal([]int64{7}, outcome.store.ensuredWork, "the work was published before the claim")
 	assert.Equal(1, outcome.store.claimCalls, "one claim, no spin-wait on the lease")
 	assert.Empty(outcome.sink.requests, "nothing ran, so nothing was applied")
 	assert.Zero(outcome.driver.calls)
@@ -1157,7 +1186,7 @@ func TestPersonSweepWorkerRefusesAForcedBriefForAnUnenrolledPerson(t *testing.T)
 			Limit: 1, Brief: BriefModeForce},
 	})
 	require.ErrorIs(outcome.err, ErrPersonBriefNotEnrolled)
-	assert.Empty(brief.ensuredWork,
+	assert.Empty(outcome.store.ensuredWork,
 		"an unenrolled person must not have work published on their behalf")
 	assert.Empty(outcome.sink.requests, "and must not pay for an extraction attempt")
 	assert.Zero(outcome.driver.calls)
@@ -1211,7 +1240,7 @@ func TestPersonSweepWorkerRefusesAForcedBriefTheLaneOrPolicyRulesOut(t *testing.
 
 			require.ErrorIs(outcome.err, test.want)
 			assert.Contains(outcome.err.Error(), "person 7")
-			assert.Empty(brief.ensuredWork, "no work is published for a refused request")
+			assert.Empty(outcome.store.ensuredWork, "no work is published for a refused request")
 			assert.Empty(outcome.sink.requests, "and no extraction attempt is paid for")
 			assert.Zero(outcome.driver.calls)
 		})

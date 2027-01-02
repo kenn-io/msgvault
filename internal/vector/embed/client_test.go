@@ -12,9 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
-	"go.kenn.io/kit/kennembed/embedserver"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"

@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -111,13 +112,14 @@ func (e *TokenMismatchError) Error() string {
 }
 
 type Manager struct {
-	authURLHandler  func(context.Context, string) error
-	beforeTokenSave func() error
-	clientID        string
-	tenantID        string
-	redirectURI     string
-	tokensDir       string
-	logger          *slog.Logger
+	authOutput, authError io.Writer
+	authURLHandler        func(context.Context, string) error
+	beforeTokenSave       func() error
+	clientID              string
+	tenantID              string
+	redirectURI           string
+	tokensDir             string
+	logger                *slog.Logger
 	// deviceCode selects the device-code flow instead of the browser flow.
 	deviceCode          bool
 	deviceCodePresenter func(string, string, time.Time)
@@ -198,19 +200,25 @@ func (m *Manager) oauthConfigWithTenant(tenantID string, scopes []string) *oauth
 }
 
 func (m *Manager) Authorize(ctx context.Context, email string) error {
+	return m.AuthorizeWithOutput(ctx, email, os.Stdout, os.Stderr)
+}
+
+func (m *Manager) AuthorizeWithOutput(ctx context.Context, email string, out, stderr io.Writer) error {
+	current := *m
+	current.authOutput, current.authError = out, stderr
 	scopes := scopesForEmail(email)
 	hint := email
-	if m.signInName != "" {
-		hint = m.signInName
+	if current.signInName != "" {
+		hint = current.signInName
 	}
-	flow := m.doBrowserFlow
+	flow := current.doBrowserFlow
 	token, nonce, err := flow(ctx, hint, scopes)
 	if err != nil {
 		return err
 	}
-	_, claims, err := m.resolveTokenEmail(ctx, email, token, nonce)
+	_, claims, err := current.resolveTokenEmail(ctx, email, token, nonce)
 	if err != nil {
-		return m.signInHint(email, claims, err)
+		return current.signInHint(email, claims, err)
 	}
 
 	// Correct IMAP scope if the domain-based guess was wrong.
@@ -220,7 +228,7 @@ func (m *Manager) Authorize(ctx context.Context, email string) error {
 	if claims.TenantID != "" {
 		correctIMAPScope := imapScopeForTenant(claims.TenantID)
 		if scopes[0] != correctIMAPScope {
-			m.logger.Info("correcting IMAP scope based on tenant ID, re-authorizing",
+			current.logger.Info("correcting IMAP scope based on tenant ID, re-authorizing",
 				logKeyEmail, email,
 				"tid", claims.TenantID,
 				"from", scopes[0],
@@ -231,9 +239,9 @@ func (m *Manager) Authorize(ctx context.Context, email string) error {
 			if err != nil {
 				return fmt.Errorf("re-authorize with correct IMAP scope: %w", err)
 			}
-			_, claims, err = m.resolveTokenEmail(ctx, email, token, nonce)
+			_, claims, err = current.resolveTokenEmail(ctx, email, token, nonce)
 			if err != nil {
-				return m.signInHint(email, claims, err)
+				return current.signInHint(email, claims, err)
 			}
 		}
 	}
@@ -242,12 +250,12 @@ func (m *Manager) Authorize(ctx context.Context, email string) error {
 	if claims != nil {
 		tenantID = claims.TenantID
 	}
-	if m.beforeTokenSave != nil {
-		if err := m.beforeTokenSave(); err != nil {
+	if current.beforeTokenSave != nil {
+		if err := current.beforeTokenSave(); err != nil {
 			return err
 		}
 	}
-	return m.saveToken(email, token, scopes, tenantID)
+	return current.saveToken(email, token, scopes, tenantID)
 }
 
 // signInHint explains a mismatch that came from the sign-in name, since that
@@ -290,8 +298,12 @@ func (m *Manager) deviceFlow(ctx context.Context, scopes []string) (*oauth2.Toke
 	if m.deviceCodePresenter != nil {
 		m.deviceCodePresenter(da.VerificationURI, da.UserCode, da.Expiry)
 	} else {
-		fmt.Printf("To sign in, open %s on any device and enter the code %s\n", da.VerificationURI, da.UserCode)
-		fmt.Printf("Waiting for authorization...\n\n")
+		out := m.authOutput
+		if out == nil {
+			out = os.Stdout
+		}
+		_, _ = fmt.Fprintf(out, "To sign in, open %s on any device and enter the code %s\n", da.VerificationURI, da.UserCode)
+		_, _ = fmt.Fprintf(out, "Waiting for authorization...\n\n")
 	}
 	token, err := cfg.DeviceAccessToken(ctx, da)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
@@ -509,7 +521,11 @@ func (m *Manager) browserFlow(ctx context.Context, email string, scopes []string
 		if err != nil {
 			return nil, "", fmt.Errorf("generate self-signed TLS cert: %w", err)
 		}
-		fmt.Fprintln(os.Stderr, "\nThis is a self-signed certificate for localhost.\n\n    Your browser will show a certificate warning on https://localhost\n    — click \"Advanced\" → \"Accept the risk and continue\" to proceed.")
+		stderr := m.authError
+		if stderr == nil {
+			stderr = os.Stderr
+		}
+		_, _ = fmt.Fprintln(stderr, "\nThis is a self-signed certificate for localhost.\n\n    Your browser will show a certificate warning on https://localhost\n    — click \"Advanced\" → \"Accept the risk and continue\" to proceed.")
 		tlsCfg := &tls.Config{Certificates: []tls.Certificate{certCert}, MinVersion: tls.VersionTLS12}
 		ln = tls.NewListener(ln, tlsCfg)
 	}
@@ -614,8 +630,12 @@ func (m *Manager) browserFlow(ctx context.Context, email string, scopes []string
 			return nil, "", err
 		}
 	} else {
-		fmt.Printf("Opening browser for Microsoft authorization...\n")
-		fmt.Printf("If browser doesn't open, visit:\n%s\n\n", redactAuthURL(authURL))
+		out := m.authOutput
+		if out == nil {
+			out = os.Stdout
+		}
+		_, _ = fmt.Fprintf(out, "Opening browser for Microsoft authorization...\n")
+		_, _ = fmt.Fprintf(out, "If browser doesn't open, visit:\n%s\n\n", redactAuthURL(authURL))
 		// Note: browser will show a self-signed cert warning on https://localhost —
 		// the user must click "Advanced" → "Accept the risk and continue".
 		if err := openBrowser(ctx, authURL); err != nil {

@@ -389,6 +389,7 @@ func cliDecodeMessage(raw jsontext.Value, chatID int64) (Message, error) {
 		Text     *string `json:"message"`
 		Date     *int64  `json:"date"`
 		EditDate *int64  `json:"edit_date"`
+		Rev      int64   `json:"rev"`
 		Out      bool    `json:"out"`
 		ReplyID  *int64  `json:"reply_to_msg_id"`
 		Media    struct {
@@ -405,7 +406,7 @@ func cliDecodeMessage(raw jsontext.Value, chatID int64) (Message, error) {
 	if jsonv2.Unmarshal(raw, &wire) != nil || wire.ID == nil || !cliValidID(*wire.ID) || wire.ChatID == nil || *wire.ChatID != chatID || wire.SenderID == nil || !cliValidID(*wire.SenderID) || wire.Date == nil {
 		return Message{}, errors.New("unsupported Inline CLI message response: integer message, chat, sender and date required")
 	}
-	message := Message{ID: *wire.ID, ChatID: chatID, SenderID: *wire.SenderID, SentAt: time.Unix(*wire.Date, 0).UTC(), IsFromMe: wire.Out, Reactions: []Reaction{}, Raw: bytes.Clone(raw), RawFormat: RawCLIFormat}
+	message := Message{ID: *wire.ID, ChatID: chatID, SenderID: *wire.SenderID, SentAt: time.Unix(*wire.Date, 0).UTC(), Revision: wire.Rev, IsFromMe: wire.Out, Reactions: []Reaction{}, Raw: bytes.Clone(raw), RawFormat: RawCLIFormat}
 	if wire.Text != nil {
 		message.Text = *wire.Text
 	}

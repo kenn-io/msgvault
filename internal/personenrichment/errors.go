@@ -16,6 +16,8 @@ const (
 	FailureTransient          FailureClass = "transient"
 	FailureInvalidOutput      FailureClass = "invalid_output"
 	FailureIdentityRejected   FailureClass = "identity_rejected"
+	FailureCredentialRejected FailureClass = "credential_rejected" // #nosec G101 -- failure class, not a credential
+	FailurePaymentRequired    FailureClass = "payment_required"
 	FailureTerminal           FailureClass = "terminal"
 	FailureUncertainStart     FailureClass = "uncertain_start"
 )
@@ -29,6 +31,7 @@ var (
 	ErrRequestBudgetExceeded      = errors.New("person enrichment request budget exceeded")
 	ErrCostBudgetExceeded         = errors.New("person enrichment cost budget exceeded")
 	ErrAccountingDisabled         = errors.New("person enrichment starts disabled by accounting violation")
+	ErrStaleLease                 = errors.New("person enrichment lease is stale")
 )
 
 type ProviderError struct {
@@ -61,4 +64,14 @@ func (e *ProviderError) Error() string {
 
 func (e *ProviderError) Retryable() bool {
 	return e != nil && (e.Class == FailureRateLimited || e.Class == FailureTransient)
+}
+
+func providerFailureClass(status int, fallback FailureClass) FailureClass {
+	switch status {
+	case 401:
+		return FailureCredentialRejected
+	case 402:
+		return FailurePaymentRequired
+	}
+	return fallback
 }

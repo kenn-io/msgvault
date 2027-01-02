@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -53,23 +55,23 @@ func TestActivityTriggerMigrationDefersConversationMemberFanout(t *testing.T) {
 func TestActivityTriggerMigrationRequeuesProjectedUnsentMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, personID := activityProjectionFixture(t)
+	f, personID := activityfixture.New(t)
 	occurredAt := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
 	messageID := f.NewMessage().WithSentAt(occurredAt).Create(t, f.Store)
-	projection := activityProjectionForMessage(t, f, messageID, personID, occurredAt)
-	_, err := f.Store.ProjectActivityBatchContext(t.Context(), []store.ActivityProjection{projection})
+	projection := activityfixture.ForMessage(t, f, messageID, personID, occurredAt)
+	_, err := activityrepo.New(f.Store).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{projection})
 	require.NoError(err)
 	labels := f.EnsureLabels(map[string]string{"DRAFT": "Drafts"}, "system")
 	// Bypass attribution hooks to reproduce a draft projected by an older daemon.
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO message_labels (message_id, label_id) VALUES (?, ?)`), messageID, labels["DRAFT"])
 	require.NoError(err)
-	queued, err := f.Store.LoadQueuedActivityCandidatesContext(t.Context(), 10)
+	queued, err := activityrepo.New(f.Store).LoadQueuedActivityCandidatesContext(t.Context(), 10)
 	require.NoError(err)
 	require.Empty(queued)
 	_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = 'activity_projection_triggers_v6'`)
 	require.NoError(err)
 	require.NoError(f.Store.InitSchema())
-	queued, err = f.Store.LoadQueuedActivityCandidatesContext(t.Context(), 10)
+	queued, err = activityrepo.New(f.Store).LoadQueuedActivityCandidatesContext(t.Context(), 10)
 	require.NoError(err)
 	require.Len(queued, 1)
 	assert.Equal(messageID, queued[0].MessageID)
@@ -79,35 +81,40 @@ func TestActivityTriggerMigrationRequeuesProjectedUnsentMessages(t *testing.T) {
 func TestActivityUpgradeRetractsUnsentContact(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, personID := activityProjectionFixture(t)
+	f, personID := activityfixture.New(t)
 	olderAt := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	newerAt := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
 	olderID := f.NewMessage().WithSentAt(olderAt).Create(t, f.Store)
 	messageID := f.NewMessage().WithSentAt(newerAt).Create(t, f.Store)
-	_, err := f.Store.ProjectActivityBatchContext(t.Context(), []store.ActivityProjection{
-		activityProjectionForMessage(t, f, olderID, personID, olderAt),
-		activityProjectionForMessage(t, f, messageID, personID, newerAt),
-	})
+	older := activityfixture.ForMessage(t, f, olderID, personID, olderAt)
+	newer := activityfixture.ForMessage(t, f, messageID, personID, newerAt)
+	_, err := activityrepo.New(f.Store).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{older, newer})
 	require.NoError(err)
+	both := activityfixture.OneInboundContact(newer.Event)
+	both.InteractionCount = 2
+	both.FirstAt, both.FirstMessageID = &olderAt, &olderID
+	assert.Equal(both, activityfixture.ReadStoredContact(t, f.Store, personID))
 	labels := f.EnsureLabels(map[string]string{"DRAFT": "Drafts"}, "system")
 	// Reproduce an older projector's event without running attribution hooks.
-	_, err = activityExec(t.Context(), f.Store, `INSERT INTO message_labels(message_id, label_id) VALUES (?, ?)`, messageID, labels["DRAFT"])
+	_, err = activityfixture.Exec(t.Context(), f.Store, `INSERT INTO message_labels(message_id, label_id) VALUES (?, ?)`, messageID, labels["DRAFT"])
 	require.NoError(err)
 	var revisionBefore int64
-	require.NoError(activityQueryRow(t.Context(), f.Store, `SELECT revision FROM activity_projection_queue WHERE message_id = ?`, messageID).Scan(&revisionBefore))
-	_, err = activityExec(t.Context(), f.Store, `DELETE FROM applied_migrations WHERE name = 'activity_projection_triggers_v6'`)
+	require.NoError(activityfixture.QueryRow(t.Context(), f.Store, `SELECT revision FROM activity_projection_queue WHERE message_id = ?`, messageID).Scan(&revisionBefore))
+	_, err = activityfixture.Exec(t.Context(), f.Store, `DELETE FROM applied_migrations WHERE name = 'activity_projection_triggers_v6'`)
 	require.NoError(err)
 	require.NoError(f.Store.InitSchema())
-	queued, err := f.Store.LoadQueuedActivityCandidatesContext(t.Context(), 10)
+	queued, err := activityrepo.New(f.Store).LoadQueuedActivityCandidatesContext(t.Context(), 10)
 	require.NoError(err)
 	require.Len(queued, 1)
 	assert.Equal(messageID, queued[0].MessageID)
 	assert.False(queued[0].Eligible)
 	assert.Greater(queued[0].Queue.Revision, revisionBefore)
-	projection := activityProjectionFromCandidate(t, queued[0], personID, newerAt)
+	projection := activityfixture.FromCandidate(t, queued[0], personID, newerAt)
 	projection.Event = nil
-	_, err = f.Store.ProjectActivityBatchContext(t.Context(), []store.ActivityProjection{projection})
+	_, err = activityrepo.New(f.Store).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{projection})
 	require.NoError(err)
+	assert.Equal(activityfixture.OneInboundContact(older.Event),
+		activityfixture.ReadStoredContact(t, f.Store, personID))
 	state, err := f.Store.ContactStateContext(t.Context(), personID, newerAt)
 	require.NoError(err)
 	require.NotNil(state.LastContactAt)
@@ -131,7 +138,7 @@ func TestPostgresActivityTriggersInstallAfterCombinedTriggerMigration(t *testing
 	err := st.DB().QueryRowContext(t.Context(), `
 		SELECT EXISTS (
 			SELECT 1 FROM applied_migrations
-			WHERE name = 'message_and_attachment_triggers_v12'
+			WHERE name = 'message_and_attachment_triggers_v14'
 		)
 	`).Scan(&watermarkMigrationApplied)
 	require.NoError(err)

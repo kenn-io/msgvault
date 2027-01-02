@@ -19,3 +19,11 @@ func RecordingWAV() []byte {
 	binary.LittleEndian.PutUint32(data[40:], 4)
 	return data
 }
+
+// EmptyRecordingWAV returns a valid PCM WAV header with no samples.
+func EmptyRecordingWAV() []byte {
+	data := RecordingWAV()[:44]
+	binary.LittleEndian.PutUint32(data[4:], 36)
+	binary.LittleEndian.PutUint32(data[40:], 0)
+	return data
+}

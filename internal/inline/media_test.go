@@ -238,6 +238,16 @@ func TestMediaFailureLeavesDurableMarkerAndPolicyCanRetry(t *testing.T) {
 	refs, err = imp.store.MessageInlineProviderAttachments(t.Context(), id)
 	requires.NoError(err)
 	assertions.Equal(attachmentpolicy.StateFailed, refs["inline:document:9"].State)
+	// An edited snapshot also leaves a failed refresh recoverable by backfill.
+	client.messages[1][0].EditedAt = message.SentAt.Add(time.Hour)
+	client.messages[1][0].Text = "revised"
+	edit, err := imp.Import(t.Context(), opts)
+	requires.NoError(err)
+	assertions.Equal(1, edit.MessagesUpdated)
+	assertions.Equal(1, edit.Errors)
+	unchanged, err := imp.Import(t.Context(), opts)
+	requires.NoError(err)
+	assertions.Zero(unchanged.MessagesProcessed)
 	client.files = nil
 	imp.mediaTransport = mediaRoundTripper(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("bytes!")), Request: request}, nil

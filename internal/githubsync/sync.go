@@ -5,18 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/google/go-github/v88/github"
+	"github.com/google/go-github/v93/github"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 type Summary struct {
@@ -101,6 +102,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		}
 		retErr = st.CompleteSyncAndPreserveSourceCursorContext(cleanup, run, source.ID, "")
 	}()
+	defer func() { syncerr.Recovered(recover(), &retErr) }()
 	threads, err := followedThreads(ctx, st, source.ID)
 	if err != nil {
 		return summary, err
@@ -146,7 +148,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		}
 	}
 	slices.SortStableFunc(threads, func(a, b threadState) int { return a.CheckedAt.Compare(b.CheckedAt) })
-	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, login, login, "github", slog.Default())
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, login, login, "github", sqltrace.FromContext(ctx).Logger)
 	writer := messageimport.NewWriter(st, source, messageimport.WithSenderIdentifierType("github"))
 	for _, thread := range threads {
 		if err := ctx.Err(); err != nil {
@@ -157,7 +159,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		}
 		if thread.Malformed {
 			summary.Skipped++
-			slog.Warn("skipping GitHub thread with malformed metadata", "thread", thread.key())
+			sqltrace.FromContext(ctx).Logger.Warn("skipping GitHub thread with malformed metadata", "thread", thread.key())
 			continue
 		}
 		if (thread.Discussion && graphLimited) || (!thread.Discussion && restLimited) {
@@ -212,13 +214,13 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 				}
 				continue
 			}
-			slog.Warn("unable to fetch GitHub thread", "thread", thread.key(), "error", err)
+			sqltrace.FromContext(ctx).Logger.Warn("unable to fetch GitHub thread", "thread", thread.key(), "error", err)
 			summary.Failed++
 			collected = errors.Join(collected, fmt.Errorf("fetch %s: %w", thread.key(), err))
 			_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "fetch_error", ErrorMessage: err.Error()})
 			continue
 		}
-		n, err := archiveMessages(ctx, writer, thread, title, messages)
+		n, err := archiveMessages(ctx, st, source.ID, writer, thread, title, messages)
 		summary.Added += n
 		if err != nil {
 			if classify(err) == stop {
@@ -241,7 +243,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 // skipGone records a deleted or inaccessible thread as skipped. It stays
 // archived but is no longer polled.
 func skipGone(ctx context.Context, st *store.Store, run, sourceID int64, thread threadState, summary *Summary, cause error) error {
-	slog.Warn("GitHub thread is gone; no longer following it", "thread", thread.key(), "error", cause)
+	sqltrace.FromContext(ctx).Logger.Warn("GitHub thread is gone; no longer following it", "thread", thread.key(), "error", cause)
 	summary.Skipped++
 	_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: store.SyncRunItemStatusSkipped, ErrorKind: "fetch_error", ErrorMessage: cause.Error()})
 	return unfollow(ctx, st, sourceID, thread)

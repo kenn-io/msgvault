@@ -461,7 +461,7 @@ type UpdateCLIAccountErrorResponseJSON500 = APIHTTPError
 
 type UpdateCLIAccountErrorResponseJSON503 = APIHTTPError
 
-type MergeCLIAccountsResponse = SourceMergeResult
+type MergeCLIAccountsResponse = AccountMergeResult
 
 type MergeCLIAccountsErrorResponse = APIHTTPError
 
@@ -518,6 +518,18 @@ type GetCLICollectionMembersErrorResponse = ErrorResponse
 type ListCLICollectionsResponse = CliCollectionsResponse
 
 type ListCLICollectionsErrorResponse = ErrorResponse
+
+type RenameCLICollectionResponse = MutationResult
+
+type RenameCLICollectionErrorResponse = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON422 = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON500 = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON503 = APIHTTPError
 
 type CreateCLICollectionResponse = MutationResult
 
@@ -630,6 +642,10 @@ type PlanCLIDeletionPurgeErrorResponseJSON422 = APIHTTPError
 type PlanCLIDeletionPurgeErrorResponseJSON500 = APIHTTPError
 
 type PlanCLIDeletionPurgeErrorResponseJSON503 = APIHTTPError
+
+type RunDraftResponse = []byte
+
+type RunDraftErrorResponse = ErrorResponse
 
 type PlanCLIEmbeddingsResponse = CLIEmbeddingsPlanResponse
 
@@ -1138,6 +1154,12 @@ func (g *GetDomainTimelineErrorResponseJSON503) UnmarshalJSON(data []byte) error
 }
 
 type GetDomainTimelineErrorResponseJSONDefault = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponse = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponseJSON = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponseJSONDefault = ErrorResponse
 
 type GetLocalEmbeddingsResponse = LocalEmbeddingsStatus
 
@@ -1973,6 +1995,26 @@ type ListLoopsErrorResponseJSON503 = ErrorResponse
 
 type ListLoopsErrorResponseJSONDefault = ErrorResponse
 
+type SetCommitmentDecisionResponse = CommitmentDecisionResponse
+
+type SetCommitmentDecisionErrorResponse = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON403 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON404 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON413 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON415 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON500 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON503 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSONDefault = ErrorResponse
+
 type MarkLoopDoneResponse = LoopDecisionResponse
 
 type MarkLoopDoneErrorResponse = ErrorResponse
@@ -2054,6 +2096,14 @@ type GetMailSignInErrorResponseJSONDefault = ErrorResponse
 type StartMailSignInResponse = []byte
 
 type StartMailSignInErrorResponse = ErrorResponse
+
+type CompleteMailSignInResponse = StatusMessageResponse
+
+type CompleteMailSignInErrorResponse = ErrorResponse
+
+type ReconnectGmailSourceResponse = []byte
+
+type ReconnectGmailSourceErrorResponse = ErrorResponse
 
 type McpEventsSubscribeResponse = MCPEventsSubscribeResult
 
@@ -2954,6 +3004,14 @@ type PreviewPersonTiersErrorResponse = ErrorResponse
 type PreviewPersonTiersErrorResponseJSON = ErrorResponse
 
 type PreviewPersonTiersErrorResponseJSONDefault = ErrorResponse
+
+type FindPeopleWhoKnowResponse = WhoKnowsResponse
+
+type FindPeopleWhoKnowErrorResponse = ErrorResponse
+
+type FindPeopleWhoKnowErrorResponseJSON = ErrorResponse
+
+type FindPeopleWhoKnowErrorResponseJSONDefault = ErrorResponse
 
 type DeletePersonErrorResponse = ErrorResponse
 
@@ -5185,6 +5243,18 @@ type ListCLICollectionsResp struct {
 	JSONDefault  *ListCLICollectionsErrorResponse
 }
 
+type RenameCLICollectionResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *RenameCLICollectionResponse
+	JSON400      *RenameCLICollectionErrorResponse
+	JSON404      *RenameCLICollectionErrorResponseJSON
+	JSON422      *RenameCLICollectionErrorResponseJSON422
+	JSON500      *RenameCLICollectionErrorResponseJSON500
+	JSON503      *RenameCLICollectionErrorResponseJSON503
+}
+
 type CreateCLICollectionResp struct {
 	HTTPResponse *http.Response
 	Body         []byte
@@ -5305,6 +5375,13 @@ type PlanCLIDeletionPurgeResp struct {
 	JSON422      *PlanCLIDeletionPurgeErrorResponseJSON422
 	JSON500      *PlanCLIDeletionPurgeErrorResponseJSON500
 	JSON503      *PlanCLIDeletionPurgeErrorResponseJSON503
+}
+
+type RunDraftResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSONDefault  *RunDraftErrorResponse
 }
 
 type PlanCLIEmbeddingsResp struct {
@@ -5702,6 +5779,15 @@ type GetDomainTimelineResp struct {
 	JSON409      *GetDomainTimelineErrorResponseJSON
 	JSON503      *GetDomainTimelineErrorResponseJSON503
 	JSONDefault  *GetDomainTimelineErrorResponseJSONDefault
+}
+
+type DisableLocalEmbeddingsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON401      *DisableLocalEmbeddingsErrorResponse
+	JSON503      *DisableLocalEmbeddingsErrorResponseJSON
+	JSONDefault  *DisableLocalEmbeddingsErrorResponseJSONDefault
 }
 
 type GetLocalEmbeddingsResp struct {
@@ -6300,6 +6386,22 @@ type ListLoopsResp struct {
 	JSONDefault  *ListLoopsErrorResponseJSONDefault
 }
 
+type SetCommitmentDecisionResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *SetCommitmentDecisionResponse
+	JSON400      *SetCommitmentDecisionErrorResponse
+	JSON401      *SetCommitmentDecisionErrorResponseJSON
+	JSON403      *SetCommitmentDecisionErrorResponseJSON403
+	JSON404      *SetCommitmentDecisionErrorResponseJSON404
+	JSON413      *SetCommitmentDecisionErrorResponseJSON413
+	JSON415      *SetCommitmentDecisionErrorResponseJSON415
+	JSON500      *SetCommitmentDecisionErrorResponseJSON500
+	JSON503      *SetCommitmentDecisionErrorResponseJSON503
+	JSONDefault  *SetCommitmentDecisionErrorResponseJSONDefault
+}
+
 type MarkLoopDoneResp503Headers struct {
 	RetryAfter string `header:"Retry-After"`
 }
@@ -6389,6 +6491,21 @@ type StartMailSignInResp struct {
 	Body         []byte
 	StatusCode   int
 	JSONDefault  *StartMailSignInErrorResponse
+}
+
+type CompleteMailSignInResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *CompleteMailSignInResponse
+	JSONDefault  *CompleteMailSignInErrorResponse
+}
+
+type ReconnectGmailSourceResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSONDefault  *ReconnectGmailSourceErrorResponse
 }
 
 type McpEventsSubscribeResp struct {
@@ -7160,6 +7277,16 @@ type PreviewPersonTiersResp struct {
 	JSON409      *PreviewPersonTiersErrorResponse
 	JSON503      *PreviewPersonTiersErrorResponseJSON
 	JSONDefault  *PreviewPersonTiersErrorResponseJSONDefault
+}
+
+type FindPeopleWhoKnowResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *FindPeopleWhoKnowResponse
+	JSON400      *FindPeopleWhoKnowErrorResponse
+	JSON503      *FindPeopleWhoKnowErrorResponseJSON
+	JSONDefault  *FindPeopleWhoKnowErrorResponseJSONDefault
 }
 
 type DeletePersonResp struct {

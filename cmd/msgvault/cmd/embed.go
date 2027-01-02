@@ -10,15 +10,11 @@ import (
 )
 
 var (
-	embedFullRebuild            bool
-	embedYes                    bool
-	embedBackstop               bool
-	embedAccounts               []string
-	embedCollections            []string
-	embeddingsRetireYes         bool
-	embeddingsRetireForceActive bool
-	embeddingsActivateForce     bool
-	embeddingsActivateYes       bool
+	embedFullRebuild bool
+	embedYes         bool
+	embedBackstop    bool
+	embedAccounts    []string
+	embedCollections []string
 )
 
 type managedEmbedOptions struct {
@@ -34,10 +30,7 @@ const (
 	embeddingsOptimizeWorkerName = "__optimize-worker"
 )
 
-var embeddingsCmd = &cobra.Command{
-	Use:   embeddingsCommandName,
-	Short: "Manage message vector embeddings",
-}
+var embeddingsCmd = newEmbeddingsManagementCmd()
 
 var embeddingsBuildCmd = newEmbeddingsBuildCmd("build")
 var embeddingsResumeCmd = &cobra.Command{
@@ -53,30 +46,56 @@ Scheduled syncs can run during indexing.
 Configure daemon-wide SQL logging with [log] sql_trace or sql_slow_ms.`,
 	RunE: runEmbeddingsResume,
 }
-var embeddingsListCmd = &cobra.Command{
-	Use:   cmdUseList,
-	Short: "List vector embedding generations",
-	Args:  cobra.NoArgs,
-	RunE:  runEmbeddingsListCommand,
+
+func newEmbeddingsManagementCmd() *cobra.Command {
+	group := &cobra.Command{Use: embeddingsCommandName, Short: "Manage message vector embeddings"}
+	group.AddCommand(newEmbeddingsStatusCmd(), newEmbeddingsListCmd())
+	group.AddCommand(newEmbeddingsRetireCmd())
+	group.AddCommand(newEmbeddingsActivateCmd())
+	group.AddCommand(newEmbeddingsPruneCmd())
+	return group
 }
-var embeddingsRetireCmd = &cobra.Command{
-	Use:   "retire <generation-id>",
-	Short: "Retire a vector embedding generation",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runEmbeddingsRetireCommand,
+func newEmbeddingsListCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   cmdUseList,
+		Short: "List vector embedding generations",
+		Args:  cobra.NoArgs,
+		RunE:  runEmbeddingsListCommand,
+	}
+	return cmd
 }
-var embeddingsActivateCmd = &cobra.Command{
-	Use:   "activate <generation-id>",
-	Short: "Activate a completed vector embedding generation",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runEmbeddingsActivateCommand,
+func newEmbeddingsRetireCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "retire <generation-id>",
+		Short: "Retire a vector embedding generation",
+		Args:  cobra.ExactArgs(1),
+		RunE:  runEmbeddingsRetireCommand,
+	}
+	cmd.Flags().Bool("yes", false, "Skip confirmation prompt")
+	cmd.Flags().Bool("force-active", false, "Allow retiring the active generation")
+	return cmd
 }
-var embeddingsPruneCmd = &cobra.Command{
-	Use:   "prune",
-	Short: "Remove embeddings for hard-deleted messages",
-	Args:  cobra.NoArgs,
-	RunE:  runEmbeddingsPruneCommand,
+func newEmbeddingsActivateCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "activate <generation-id>",
+		Short: "Activate a completed vector embedding generation",
+		Args:  cobra.ExactArgs(1),
+		RunE:  runEmbeddingsActivateCommand,
+	}
+	cmd.Flags().Bool("yes", false, "Skip confirmation prompt")
+	cmd.Flags().Bool("force", false, "Allow activation despite incomplete message or person coverage, or a fingerprint mismatch")
+	return cmd
 }
+func newEmbeddingsPruneCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "prune",
+		Short: "Remove embeddings for hard-deleted messages",
+		Args:  cobra.NoArgs,
+		RunE:  runEmbeddingsPruneCommand,
+	}
+	return cmd
+}
+
 var embedCmd = newEmbeddingsBuildCmd("build-embeddings")
 
 func newEmbeddingsBuildCmd(use string) *cobra.Command {
@@ -113,20 +132,6 @@ func registerEmbeddingBuildFlags(cmd *cobra.Command, fullRebuild, yes, backstop 
 		"Limit embedding to this collection's accounts (repeatable); overrides [vector.embed.scope] accounts for this run")
 }
 
-func runEmbeddingsBuild(cmd *cobra.Command, args []string) error {
-	if !isDaemonCLISubprocess() {
-		return runEmbeddingsBuildHTTP(cmd, args)
-	}
-	return runEmbeddingsBuildLocal(cmd)
-}
-
-func runEmbeddingsBuildLocal(cmd *cobra.Command) error {
-	if err := validateEmbeddingBuildConfig(invocationFromCommand(cmd)); err != nil {
-		return err
-	}
-	return runEmbed(cmd)
-}
-
 func validateEmbeddingBuildConfig(state *invocation) error {
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -141,9 +146,9 @@ func validateEmbeddingBuildConfig(state *invocation) error {
 	return nil
 }
 
-func runEmbeddingsBuildHTTP(cmd *cobra.Command, args []string) error {
+func runEmbeddingsBuild(cmd *cobra.Command, args []string) error {
 	if embedFullRebuild && !embedYes {
-		if !confirmEmbed(cmd, "Start a full rebuild? This builds a new generation and atomically swaps it in when complete. ") {
+		if !confirmEmbed(cmd, "Start a full rebuild? This builds a new generation and atomically swaps it in when complete. Any unfinished index built with different settings will be discarded. ") {
 			return errors.New("aborted")
 		}
 		if err := cmd.Flags().Set("yes", "true"); err != nil {
@@ -187,7 +192,7 @@ func runEmbeddingsResume(cmd *cobra.Command, args []string) error {
 }
 
 func runEmbeddingsListCommand(cmd *cobra.Command, args []string) error {
-	if !isDaemonCLISubprocess() {
+	if !inDaemon(cmd.Context()) {
 		return runDaemonCLICommandHTTPFromCobra(cmd, args)
 	}
 	return runEmbeddingsList(cmd, args)
@@ -196,16 +201,8 @@ func runEmbeddingsListCommand(cmd *cobra.Command, args []string) error {
 func init() {
 	embedCmd.Deprecated = "use 'msgvault embeddings build' instead"
 	registerEmbeddingBuildFlags(embeddingsResumeCmd, nil, nil, &embedBackstop, &embedAccounts, &embedCollections)
-	embeddingsRetireCmd.Flags().BoolVar(&embeddingsRetireYes, "yes", false, "Skip confirmation prompt")
-	embeddingsRetireCmd.Flags().BoolVar(&embeddingsRetireForceActive, "force-active", false, "Allow retiring the active generation")
-	embeddingsActivateCmd.Flags().BoolVar(&embeddingsActivateYes, "yes", false, "Skip confirmation prompt")
-	embeddingsActivateCmd.Flags().BoolVar(&embeddingsActivateForce, "force", false, "Allow activation despite incomplete message or person coverage, or a fingerprint mismatch")
 	embeddingsCmd.AddCommand(embeddingsBuildCmd)
 	embeddingsCmd.AddCommand(embeddingsResumeCmd)
-	embeddingsCmd.AddCommand(embeddingsListCmd)
-	embeddingsCmd.AddCommand(embeddingsRetireCmd)
-	embeddingsCmd.AddCommand(embeddingsActivateCmd)
-	embeddingsCmd.AddCommand(embeddingsPruneCmd)
 	embeddingsOptimizeCmd.Flags().Bool("drop", false, "Remove the accelerator while keeping exact vectors")
 	embeddingsCmd.AddCommand(embeddingsOptimizeCmd)
 	embeddingsCmd.AddCommand(embeddingsOptimizeWorkerCmd)

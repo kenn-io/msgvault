@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -27,9 +28,9 @@ type calendarEventsTestStore struct {
 	calls int
 }
 
-func (s *calendarEventsTestStore) ListCalendarOccurrencesContext(_ context.Context, from, to time.Time) (store.CalendarOccurrencePage, error) {
+func (s *calendarEventsTestStore) ListCalendarOccurrencesContext(_ context.Context, from, to time.Time) (calendarwindow.CalendarOccurrencePage, error) {
 	s.calls++
-	return store.CalendarOccurrencePage{Occurrences: []store.CalendarOccurrence{{MessageID: 42, Subject: "Planning", Start: from, End: to}}, Unexpandable: []store.CalendarUnexpandable{}}, s.err
+	return calendarwindow.CalendarOccurrencePage{Occurrences: []calendarwindow.CalendarOccurrence{{MessageID: 42, Subject: "Planning", Start: from, End: to}}, Unexpandable: []calendarwindow.CalendarUnexpandable{}}, s.err
 }
 func TestCalendarEventsRoute(t *testing.T) {
 	backend := &calendarEventsTestStore{mockStore: &mockStore{stats: &StoreStats{}}}
@@ -49,8 +50,8 @@ func TestCalendarEventsRoute(t *testing.T) {
 		{"remote", path, "synthetic-reader-key", nil, 403, ""},
 		{"missing", "/api/v1/calendar/events", "", nil, 400, "invalid_argument"},
 		{"reversed", strings.Replace(path, "2027-04-01", "2027-02-01", 1), "", nil, 400, "invalid_argument"},
-		{"broad", path, "", store.ErrQueryTooBroad, 400, "query_too_broad"},
-		{"series cap", path, "", fmt.Errorf("%w: more than 2000 recurring series overlap the window; a narrower window will not reduce open-ended series", store.ErrQueryTooBroad), 400, "more than 2000 recurring series overlap the window; a narrower window will not reduce open-ended series"},
+		{"broad", path, "", calendarwindow.ErrQueryTooBroad, 400, "query_too_broad"},
+		{"series cap", path, "", fmt.Errorf("%w: more than 2000 recurring series overlap the window; a narrower window will not reduce open-ended series", calendarwindow.ErrQueryTooBroad), 400, "more than 2000 recurring series overlap the window; a narrower window will not reduce open-ended series"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend.err = tc.err
@@ -110,9 +111,9 @@ func TestCalendarEventsAgentSourceScopeRealStore(t *testing.T) {
 		{ID: other.ID, Type: "gcal", Identifier: other.Identifier},
 	}, time.Time{})
 	requirements.NoError(err)
-	_, err = st.CreateCollection("selected-calendar", "", []int64{allowed.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "selected-calendar", "", []int64{allowed.ID})
 	requirements.NoError(err)
-	_, err = st.CreateCollection("mixed-calendars", "", []int64{allowed.ID, other.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "mixed-calendars", "", []int64{allowed.ID, other.ID})
 	requirements.NoError(err)
 	// Bare verification codes identified only in the description are masked while
 	// unrelated and edited titles stay visible.
@@ -145,7 +146,7 @@ func TestCalendarEventsAgentSourceScopeRealStore(t *testing.T) {
 			if tc.status != http.StatusOK {
 				return
 			}
-			var page store.CalendarOccurrencePage
+			var page calendarwindow.CalendarOccurrencePage
 			requirements.NoError(json.Unmarshal(w.Body.Bytes(), &page))
 			requirements.Len(page.Occurrences, len(tc.want))
 			got := make(map[string]int64, len(page.Occurrences))
@@ -217,7 +218,7 @@ func TestCalendarEventsVerificationMasking(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, r)
 			requirements.Equal(http.StatusOK, w.Code, w.Body.String())
-			var page store.CalendarOccurrencePage
+			var page calendarwindow.CalendarOccurrencePage
 			requirements.NoError(json.Unmarshal(w.Body.Bytes(), &page))
 			requirements.Len(page.Occurrences, 6)
 			// Sorted by Start:

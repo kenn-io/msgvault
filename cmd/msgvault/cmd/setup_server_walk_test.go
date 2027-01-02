@@ -22,14 +22,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/voyage"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedclient"
-	"go.kenn.io/kit/kennembed/embedserver"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
@@ -56,10 +57,7 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	f := newSetupProvidersFixture(t, oldConfig+serverSetupVoyagePhotos)
 	f.writeVisualManifest(t, filepath.Join(f.dir, "capabilities.json"), voyage.CapabilityQueryText, voyage.CapabilityImagePNG)
 	cfg := f.load(t)
-	st, err := store.OpenForTest(ctx, cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchemaContext(ctx))
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	f.store = st
 	attachmentsDir := filepath.Join(f.dir, "attachments")
 	for i := range 3 {
@@ -79,12 +77,13 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	}
 	oldBuild := &cobra.Command{}
 	oldBuild.SetContext(testInvocationContext(ctx, cfg, invocationOptions{}))
+	invocationFromCommand(oldBuild).archive = st
 	oldBuild.SetOut(io.Discard)
 	oldBuild.SetErr(io.Discard)
 	require.NoError(t, runEmbedWithOptions(oldBuild, managedEmbedOptions{fullRebuild: true, yes: true}))
 	assert.Equal(t, 3, oldCount)
 	oldGeneration := embedGenByID(t, f.dir)
-	opener, err := attachmentstore.New(store.NewPackCatalog(st), attachmentsDir)
+	opener, err := attachmentstore.New(packcatalog.New(st), attachmentsDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = opener.Close() })
 	deps := f.deps(t)
@@ -92,6 +91,7 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 		c := f.load(t)
 		cmd := &cobra.Command{}
 		cmd.SetContext(testInvocationContext(command.Context(), c, invocationOptions{}))
+		invocationFromCommand(cmd).archive = st
 		cmd.SetOut(io.Discard)
 		cmd.SetErr(io.Discard)
 		return runEmbedWithOptions(cmd, managedEmbedOptions{fullRebuild: true, setupIfNeeded: true, backstop: true, yes: true})
@@ -125,7 +125,7 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 		cmd := &cobra.Command{}
 		cmd.SetContext(testInvocationContext(command.Context(), c, invocationOptions{}))
 		cmd.SetErr(io.Discard)
-		return runVisualBuildLoop(cmd, true)
+		return runVisualBuildLoop(cmd, true, true)
 	}
 	args := []string{"providers", "--embedding-server", server.URL + "/v1", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "1024", "--yes"}
 	_, err = runServerSetup(t, deps, nil, args...)

@@ -2,6 +2,8 @@ package granola
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -18,11 +20,20 @@ import (
 type Importer struct {
 	store  *store.Store
 	client *Client
+	// location is the time zone for the date in an untitled note's name.
+	location *time.Location
 }
 
 // NewImporter creates an Importer backed by the given store and API client.
 func NewImporter(s *store.Store, c *Client) *Importer {
-	return &Importer{store: s, client: c}
+	return &Importer{store: s, client: c, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled note's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 // ImportOptions controls a sync run.
@@ -70,9 +81,9 @@ func (s syncState) marshal() string {
 }
 
 // Import runs a full or incremental import for the configured account.
-func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSummary, error) {
+func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportSummary, err error) {
 	start := time.Now()
-	src, err := imp.store.GetOrCreateSource(SourceType, opts.Identifier)
+	src, err := imp.store.GetOrCreateSourceContext(ctx, SourceType, opts.Identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +102,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		_ = json.Unmarshal([]byte(prev.CursorAfter.String), &state)
 	}
 
-	syncID, err := imp.store.StartSync(src.ID, SourceType)
+	syncID, err := imp.store.StartSyncContext(ctx, src.ID, SourceType)
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +110,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 	scoped.store = imp.store.ScopedToSync(src.ID, syncID)
 	imp = &scoped
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			err = errors.New("unexpected internal failure")
+		}
 		if err != nil {
-			_ = imp.store.FailSyncWithCheckpoint(syncID, err.Error(), &store.Checkpoint{
+			cleanup, cancel := meetingarchive.CheckpointContext(ctx)
+			defer cancel()
+			_ = imp.store.FailSyncWithCheckpointContext(cleanup, syncID, err.Error(), &store.Checkpoint{
 				MessagesProcessed: sum.NotesProcessed,
 				MessagesAdded:     sum.NotesAdded,
 				MessagesUpdated:   sum.NotesUpdated,
@@ -127,7 +144,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 	// maxUpdated tracks the new watermark. It only advances past notes that
 	// were actually ingested, and the cursor is only persisted when the run
 	// had zero fetch errors — a failed note would otherwise be skipped
-	// forever. IDs at the exact boundary avoid rewriting unchanged overlap.
+	// forever. Because GET /v1/notes provides no snapshot across pages, a
+	// multi-page traversal caps the watermark at the maximum updated_at
+	// observed on page 1 (which precedes any subsequent page reads or edits)
+	// so concurrent edits and newly created notes are not skipped.
 	maxUpdated := cursorUpdatedAt
 	previousBoundaryIDs := make(map[string]struct{}, len(state.UpdatedAfterIDs))
 	cursorBoundaryIDs := make(map[string]struct{}, len(state.UpdatedAfterIDs))
@@ -137,22 +157,42 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		cursorBoundaryIDs[id] = struct{}{}
 		maxBoundaryIDs[id] = struct{}{}
 	}
+	var watermarkCap time.Time
+	hasWatermarkCap := false
 
-	err = imp.forEachNote(ctx, src.ID, params, opts, sum, func(n NoteSummary) bool {
+	err = imp.forEachNote(ctx, src.ID, params, opts, sum, func(page *ListNotesOutput) {
+		if !page.HasMore {
+			return
+		}
+		hasWatermarkCap = true
+		watermarkCap = cursorUpdatedAt
+		for _, ns := range page.Notes {
+			if ns.UpdatedAt.After(watermarkCap) {
+				watermarkCap = ns.UpdatedAt
+			}
+		}
+	}, func(n NoteSummary) bool {
 		if opts.Full || cursorUpdatedAt.IsZero() || !n.UpdatedAt.Equal(cursorUpdatedAt) {
 			return false
 		}
 		_, covered := previousBoundaryIDs[n.ID]
 		return covered
-	}, func(n *Note) {
-		if !cursorUpdatedAt.IsZero() && n.UpdatedAt.Equal(cursorUpdatedAt) {
+	}, func(ns NoteSummary, n *Note) {
+		listedAt := ns.UpdatedAt
+		if !cursorUpdatedAt.IsZero() && listedAt.Equal(cursorUpdatedAt) {
 			cursorBoundaryIDs[n.ID] = struct{}{}
 		}
-		if n.UpdatedAt.After(maxUpdated) {
-			maxUpdated = n.UpdatedAt
+		if listedAt.IsZero() {
+			return
+		}
+		if hasWatermarkCap && (watermarkCap.IsZero() || listedAt.After(watermarkCap)) {
+			return
+		}
+		if listedAt.After(maxUpdated) {
+			maxUpdated = listedAt
 			clear(maxBoundaryIDs)
 			maxBoundaryIDs[n.ID] = struct{}{}
-		} else if n.UpdatedAt.Equal(maxUpdated) {
+		} else if listedAt.Equal(maxUpdated) {
 			maxBoundaryIDs[n.ID] = struct{}{}
 		}
 	})
@@ -160,7 +200,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		return sum, err
 	}
 
-	if err = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+	if err = imp.store.UpdateSyncCheckpointContext(ctx, syncID, &store.Checkpoint{
 		MessagesProcessed: sum.NotesProcessed,
 		MessagesAdded:     sum.NotesAdded,
 		MessagesUpdated:   sum.NotesUpdated,
@@ -200,7 +240,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		}
 		slices.Sort(cursorIDs)
 	}
-	if err = imp.store.CompleteSync(syncID, syncState{
+	if err = imp.store.CompleteSyncContext(ctx, syncID, syncState{
 		UpdatedAfter: cursor, UpdatedAfterIDs: cursorIDs,
 	}.marshal()); err != nil {
 		return sum, err
@@ -218,8 +258,9 @@ func (imp *Importer) forEachNote(
 	params ListNotesParams,
 	opts ImportOptions,
 	sum *ImportSummary,
+	onFirstPage func(*ListNotesOutput),
 	alreadyCovered func(NoteSummary) bool,
-	onIngested func(*Note),
+	onIngested func(NoteSummary, *Note),
 ) error {
 	progress := opts.Progress
 	if progress == nil {
@@ -227,10 +268,17 @@ func (imp *Importer) forEachNote(
 	}
 	archiver := meetingarchive.New(imp.store)
 	seenCursors := make(map[string]struct{})
+	firstPage := true
 	for {
 		page, err := imp.client.ListNotes(ctx, params)
 		if err != nil {
 			return fmt.Errorf("list notes: %w", err)
+		}
+		if firstPage {
+			firstPage = false
+			if onFirstPage != nil {
+				onFirstPage(page)
+			}
 		}
 		for _, ns := range page.Notes {
 			if err := ctx.Err(); err != nil {
@@ -254,8 +302,7 @@ func (imp *Importer) forEachNote(
 				progress(fmt.Sprintf("note %s: fetch returned invalid ID %q", ns.ID, note.ID))
 				continue
 			}
-			noteCtx := context.WithoutCancel(ctx)
-			result, err := imp.ingestNote(noteCtx, archiver, sourceID, opts, note)
+			result, err := imp.ingestNote(ctx, archiver, sourceID, opts, note)
 			// Upsert can commit and then fail stat maintenance; count the write first.
 			switch {
 			case result.Created:
@@ -268,8 +315,8 @@ func (imp *Importer) forEachNote(
 				progress(fmt.Sprintf("note %s: ingest failed: %v", ns.ID, err))
 				continue
 			}
-			onIngested(note)
-			progress(fmt.Sprintf("imported %q (%s)", noteTitle(note), ns.ID))
+			onIngested(ns, note)
+			progress(fmt.Sprintf("imported %q (%s)", noteTitle(note, imp.location), ns.ID))
 		}
 		if !page.HasMore {
 			return nil
@@ -311,6 +358,9 @@ func (imp *Importer) ingestNote(
 	opts ImportOptions,
 	n *Note,
 ) (meetingarchive.Result, error) {
+	if err := imp.preserveArchivedTranscript(ctx, sourceID, n, opts.Progress); err != nil {
+		return meetingarchive.Result{}, err
+	}
 	organizerEmail, organizerName := organizer(n)
 	metadata := buildMetadata(n, opts.Identifier, organizerEmail)
 	metaJSON, err := json.Marshal(metadata, json.Deterministic(true))
@@ -327,14 +377,14 @@ func (imp *Importer) ingestNote(
 	for _, a := range attendees(n) {
 		people = append(people, meetingarchive.Person{Name: a.Name, Email: a.Email})
 	}
-	body := buildBody(n)
+	body := buildBody(n, imp.location)
 	return archiver.Upsert(ctx, meetingarchive.Snapshot{
 		SourceID:             sourceID,
 		AccountEmail:         opts.AccountEmail,
 		SourceMessageID:      n.ID,
 		SourceConversationID: "meeting:" + n.ID,
-		Title:                noteTitle(n),
-		StartedAt:            noteStartTime(n).UTC(),
+		Title:                noteTitle(n, imp.location),
+		StartedAt:            noteStartIn(n, imp.location).UTC(),
 		Body:                 body,
 		Snippet:              meetingarchive.Snippet(body),
 		Metadata:             metaJSON,
@@ -343,6 +393,75 @@ func (imp *Importer) ingestNote(
 		Organizer:            &meetingarchive.Person{Name: organizerName, Email: organizerEmail},
 		Attendees:            people,
 	}, meetingarchive.UpsertOptions{Force: opts.Full})
+}
+
+// preserveArchivedTranscript keeps a previously archived transcript in both the
+// rendered body and stored raw JSON when Granola later returns a note without a
+// transcript (for example after transcript retention expiry or admin access
+// changes).
+func (imp *Importer) preserveArchivedTranscript(
+	ctx context.Context,
+	sourceID int64,
+	n *Note,
+	progress func(string),
+) error {
+	if len(n.Transcript) > 0 {
+		return nil
+	}
+	existing, err := imp.store.MessageExistsBatchContext(ctx, sourceID, []string{n.ID})
+	if err != nil {
+		return fmt.Errorf("find existing Granola note: %w", err)
+	}
+	id := existing[n.ID]
+	if id == 0 {
+		return nil
+	}
+	priorRaw, err := imp.store.GetMessageRawContext(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("read existing Granola raw note: %w", err)
+	}
+	var priorFields map[string]jsontext.Value
+	if err := json.Unmarshal(priorRaw, &priorFields); err != nil {
+		return fmt.Errorf("decode existing Granola raw note: %w", err)
+	}
+	priorTranscriptRaw, ok := priorFields["transcript"]
+	if !ok || len(priorTranscriptRaw) == 0 || strings.TrimSpace(string(priorTranscriptRaw)) == "null" {
+		return nil
+	}
+	var priorSegments []TranscriptSegment
+	if err := json.Unmarshal(priorTranscriptRaw, &priorSegments); err != nil {
+		return fmt.Errorf("decode existing Granola transcript: %w", err)
+	}
+	if len(priorSegments) == 0 {
+		return nil
+	}
+	n.Transcript = priorSegments
+	baseRaw := []byte(n.Raw)
+	if len(baseRaw) == 0 {
+		if baseRaw, err = json.Marshal(n, json.Deterministic(true)); err != nil {
+			return fmt.Errorf("marshal Granola note: %w", err)
+		}
+	}
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(baseRaw, &fields); err != nil {
+		return fmt.Errorf("decode incoming Granola raw note: %w", err)
+	}
+	if fields == nil {
+		fields = make(map[string]jsontext.Value)
+	}
+	fields["transcript"] = priorTranscriptRaw
+	merged, err := json.Marshal(fields, json.Deterministic(true))
+	if err != nil {
+		return fmt.Errorf("encode Granola raw note with preserved transcript: %w", err)
+	}
+	n.Raw = jsontext.Value(merged)
+	if progress != nil {
+		progress(fmt.Sprintf("kept archived transcript for Granola note %s; the response omitted it", n.ID))
+	}
+	return nil
 }
 
 // organizer resolves the meeting organizer: the calendar event's organiser

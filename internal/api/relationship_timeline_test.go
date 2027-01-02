@@ -14,7 +14,9 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -28,24 +30,16 @@ const (
 const relationshipTimelineMessagesCols = "id, source_id, source_message_id, conversation_id, subject, snippet, " +
 	"sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, is_from_me, year, month"
 
-// writeRelationshipTimelineFixture writes (or rewrites in place) the
-// Parquet fixture for the relationship timeline HTTP tests: an owner, a
-// counterpart (Pat) linked with a chat-only alias (Pat Work) into one
-// identity cluster, and an unlinked bystander used to simulate a later
-// identity link. Three chat messages share conversation 500 — two at
-// 23:00/23:30 UTC on 2026-07-13, one at 00:30 UTC the next day — so
-// America/Chicago collapses them into one chat_burst alongside one email
-// and one meeting (three rows total), matching the query-layer fixture.
-//
-// linkBystander controls whether the bystander is folded into Pat's
-// cluster, simulating "rebuild the cache with a new link": it changes both
-// participant_clusters and IdentityRevision, so CacheRevision changes too
-// (see query.CacheSyncState.Revision), letting a test call this twice
-// against the same analyticsDir to exercise cursor drift detection without
-// tearing down the engine.
-func writeRelationshipTimelineFixture(t *testing.T, analyticsDir string, now time.Time, linkBystander bool) {
+// writeRelationshipTimelineFixture writes the Parquet fixture for the
+// relationship timeline HTTP tests: an owner, a counterpart (Pat) linked with a
+// chat-only alias (Pat Work) into one identity cluster, and an unlinked
+// bystander. Three chat messages share conversation 500 — two at 23:00/23:30
+// UTC on 2026-07-13, one at 00:30 UTC the next day — so America/Chicago
+// collapses them into one chat_burst alongside one email and one meeting (three
+// rows total), matching the query-layer fixture.
+func writeRelationshipTimelineFixture(t *testing.T, analyticsDir string, now time.Time) {
 	t.Helper()
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", "?threads=1")
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 
@@ -74,13 +68,6 @@ func writeRelationshipTimelineFixture(t *testing.T, analyticsDir string, now tim
 		recipientRows = append(recipientRows,
 			fmt.Sprintf("(%d::BIGINT, %d::BIGINT, 'from', '')", m.id, m.fromID),
 			fmt.Sprintf("(%d::BIGINT, %d::BIGINT, 'to', '')", m.id, m.toID))
-	}
-
-	clusterRows := "(2::BIGINT, 2::BIGINT), (3::BIGINT, 2::BIGINT), (4::BIGINT, 4::BIGINT)"
-	identityRevision := int64(1)
-	if linkBystander {
-		clusterRows = "(2::BIGINT, 2::BIGINT), (3::BIGINT, 2::BIGINT), (4::BIGINT, 2::BIGINT)"
-		identityRevision = 2
 	}
 
 	tables := []struct {
@@ -112,7 +99,7 @@ func writeRelationshipTimelineFixture(t *testing.T, analyticsDir string, now tim
 			values: `(500::BIGINT, 1::BIGINT), (500::BIGINT, 2::BIGINT)`,
 		},
 		{dir: "owner_participants", file: "owner_participants.parquet", columns: "source_id, participant_id", values: `(1::BIGINT, 1::BIGINT)`},
-		{dir: "participant_clusters", file: "participant_clusters.parquet", columns: "participant_id, canonical_id", values: clusterRows},
+		{dir: "participant_clusters", file: "participant_clusters.parquet", columns: "participant_id, canonical_id", values: "(2::BIGINT, 2::BIGINT), (3::BIGINT, 2::BIGINT), (4::BIGINT, 4::BIGINT)"},
 	}
 	for _, table := range tables {
 		dir := filepath.Join(analyticsDir, table.dir)
@@ -131,28 +118,39 @@ func writeRelationshipTimelineFixture(t *testing.T, analyticsDir string, now tim
 	}
 
 	ensureIdentityCacheFixtureDatasets(t, db, analyticsDir, identityCacheFixtureOptions{})
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(t, err)
-	state, err := json.Marshal(query.CacheSyncState{
-		LastMessageID: 5, LastSyncAt: now, SchemaVersion: query.CacheSchemaVersion,
-		PublishedAt: now, DatasetFingerprint: fingerprint, IdentityRevision: identityRevision,
+	state, err := json.Marshal(cachepub.CacheSyncState{
+		LastMessageID: 5, LastSyncAt: now, SchemaVersion: cachepub.CacheSchemaVersion,
+		PublishedAt: now, DatasetFingerprint: fingerprint, IdentityRevision: 1,
 	})
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 }
 
-// newRelationshipTimelineDuckDBFixture builds a fresh engine over a freshly
-// written fixture and returns both, so a test can later call
-// writeRelationshipTimelineFixture again against the same directory to
-// simulate a cache rebuild without recreating the engine.
-func newRelationshipTimelineDuckDBFixture(t *testing.T, now time.Time) (*query.DuckDBEngine, string) {
+// newRelationshipTimelineDuckDBFixture builds an engine over its own copy of
+// the fixture and returns both, so a test can change the cache under it.
+func newRelationshipTimelineDuckDBFixture(t *testing.T, now time.Time) (*analytics.Engine, string) {
 	t.Helper()
-	analyticsDir := t.TempDir()
-	writeRelationshipTimelineFixture(t, analyticsDir, now, false)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	analyticsDir := cachedAnalyticsFixture(t, relationshipTimelineKey(now), func(dir string) {
+		writeRelationshipTimelineFixture(t, dir, now)
+	})
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil, fixtureEngineOptions)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	return engine, analyticsDir
+}
+
+func relationshipTimelineKey(now time.Time) string {
+	return "relationship timeline " + now.Format(time.RFC3339Nano)
+}
+
+// sharedRelationshipTimelineEngine is for tests that never rewrite the fixture.
+func sharedRelationshipTimelineEngine(t *testing.T, now time.Time) *analytics.Engine {
+	t.Helper()
+	return sharedAnalyticsEngine(t, relationshipTimelineKey(now), func(dir string) {
+		writeRelationshipTimelineFixture(t, dir, now)
+	})
 }
 
 func TestRelationshipTimelineOverHTTP(t *testing.T) {
@@ -161,7 +159,7 @@ func TestRelationshipTimelineOverHTTP(t *testing.T) {
 	require := require.New(t)
 
 	now := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	engine, _ := newRelationshipTimelineDuckDBFixture(t, now)
+	engine := sharedRelationshipTimelineEngine(t, now)
 	srv := newTestServerWithEngine(t, engine)
 
 	response := postExploreJSON(t, srv, fmt.Sprintf("/api/v1/relationships/%d/timeline", rtPatID), `{"timezone":"America/Chicago"}`)
@@ -185,7 +183,7 @@ func TestRelationshipTimelineResolvesSourceScopedIdentityBeforeAnalyzerWork(t *t
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	now := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	duckDB, _ := newRelationshipTimelineDuckDBFixture(t, now)
+	duckDB := sharedRelationshipTimelineEngine(t, now)
 	srv, identityStore, engine := newRelationshipIdentityAPIServer(
 		t,
 		duckDB,
@@ -231,7 +229,7 @@ func TestRelationshipTimelineResolvesSourceScopedIdentityBeforeAnalyzerWork(t *t
 		]
 	}`)
 	requirements.Equal(http.StatusBadRequest, invalid.Code, invalid.Body.String())
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	requirements.NoError(json.Unmarshal(invalid.Body.Bytes(), &apiErr))
 	assertions.Equal("invalid_identity_filter", apiErr.Error)
 	assertions.Equal("identity filter is malformed, unconfirmed, or does not match the selected source", apiErr.Message)
@@ -247,7 +245,7 @@ func TestRelationshipTimelineResolvesAnyMemberIDOverHTTP(t *testing.T) {
 	assert := assert.New(t)
 
 	now := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	engine, _ := newRelationshipTimelineDuckDBFixture(t, now)
+	engine := sharedRelationshipTimelineEngine(t, now)
 	srv := newTestServerWithEngine(t, engine)
 
 	// rtPatWorkID (3) is a member alias, not the canonical (minimum) ID.
@@ -265,7 +263,7 @@ func TestRelationshipTimelinePaginatesWithStableCursor(t *testing.T) {
 	assert := assert.New(t)
 
 	now := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	engine, _ := newRelationshipTimelineDuckDBFixture(t, now)
+	engine := sharedRelationshipTimelineEngine(t, now)
 	srv := newTestServerWithEngine(t, engine)
 
 	seenKeys := make(map[string]bool)
@@ -305,9 +303,8 @@ func TestRelationshipTimelineCursorInvalidatedOnIdentityRevisionChange(t *testin
 	require.NoError(json.Unmarshal(first.Body.Bytes(), &page))
 	require.NotEmpty(page.NextCursor)
 
-	// Simulate a cache rebuild that links the bystander into Pat's cluster,
-	// bumping IdentityRevision (and, transitively, CacheRevision).
-	writeRelationshipTimelineFixture(t, analyticsDir, now, true)
+	// Simulate a cache rebuild after an identity link.
+	editCacheState(t, analyticsDir, func(state *cachepub.CacheSyncState) { state.IdentityRevision++ })
 
 	replay := postExploreJSON(t, srv, fmt.Sprintf("/api/v1/relationships/%d/timeline", rtPatID),
 		fmt.Sprintf(`{"timezone":"America/Chicago","limit":1,"cursor":%q}`, page.NextCursor))
@@ -322,7 +319,7 @@ func TestRelationshipTimelineRejectsBadTimezone(t *testing.T) {
 	assert := assert.New(t)
 
 	now := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	engine, _ := newRelationshipTimelineDuckDBFixture(t, now)
+	engine := sharedRelationshipTimelineEngine(t, now)
 	srv := newTestServerWithEngine(t, engine)
 
 	response := postExploreJSON(t, srv, fmt.Sprintf("/api/v1/relationships/%d/timeline", rtPatID), `{"timezone":"Not/AZone"}`)
@@ -335,10 +332,7 @@ func TestRelationshipTimelineRejectsBadParticipantID(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	now := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	engine, _ := newRelationshipTimelineDuckDBFixture(t, now)
-	srv := newTestServerWithEngine(t, engine)
-
+	srv := newTestServerWithEngine(t, &querytest.MockEngine{})
 	response := postExploreJSON(t, srv, "/api/v1/relationships/0/timeline", `{}`)
 	require.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 	assert.Contains(response.Body.String(), "invalid_participant_id")

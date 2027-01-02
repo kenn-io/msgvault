@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const (
@@ -101,11 +102,11 @@ func (s *Store) ConfigureConversationPolicy(ctx context.Context, settings conver
 	return s.configureConversationPolicyTwoPhase(ctx, &settings, now)
 }
 
-// reconfigureConversationPolicy reruns configuration with the saved settings.
+// ReconfigureConversationPolicy reruns configuration with the saved settings.
 // A sync that sees the owner's identities change must not write back settings
 // it read earlier: the daemon may have saved reloaded ones since. The commit
 // therefore applies the settings saved when it holds the exclusive lock.
-func (s *Store) reconfigureConversationPolicy(ctx context.Context, now time.Time) (ConversationPolicyRefresh, error) {
+func (s *Store) ReconfigureConversationPolicy(ctx context.Context, now time.Time) (ConversationPolicyRefresh, error) {
 	if writableSnapshot(ctx, s.db.DB) != nil {
 		var result ConversationPolicyRefresh
 		err := s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
@@ -315,12 +316,12 @@ func (s *Store) ConversationPolicyRefreshDue(ctx context.Context, settings conve
 }
 
 func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, raw string, now time.Time) (bool, error) {
-	// Configuration recomputes self attribution when either identity revision
+	// Configuration recomputes self attribution when an identity revision
 	// moved since the last pass, or when no fingerprint was recorded yet.
 	// Read all archive_metadata gates together with source/policy presence so
 	// archives with no managed chat rooms avoid scanning conversations.
 	var stored, attribution, recorded, expiryRaw string
-	var fingerprinted, hasDirty, backfilled, hasSupportedSources, hasPolicyRows bool
+	var fingerprinted, hasDirty, backfilled, slackBackfilled, hasSlackSources, hasSupportedSources, hasPolicyRows bool
 	err := tx.QueryRowContext(ctx, `SELECT
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicySettingsKey+`' THEN value END),''),
 		COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0'),
@@ -329,13 +330,18 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicyActivityExpiryKey+`' THEN value END),''),
 		COUNT(CASE WHEN key LIKE 'conversation_policy_activity_dirty:%' AND NOT `+dirtyIsTierSQL+` THEN 1 END) > 0,
 		COUNT(CASE WHEN key='`+conversationPolicyFutureActivityBackfillKey+`' THEN 1 END) > 0,
+		COUNT(CASE WHEN key='conversation_policy_slack_owner_backfilled' THEN 1 END) > 0,
+		EXISTS(SELECT 1 FROM sources WHERE source_type IN ('slack','slackdump')),
 		EXISTS(SELECT 1 FROM sources WHERE source_type IN ('beeper','slack','slackdump','discord','teams')),
 		EXISTS(SELECT 1 FROM conversation_policy)
-		FROM archive_metadata`).Scan(&stored, &attribution, &recorded, &fingerprinted, &expiryRaw, &hasDirty, &backfilled, &hasSupportedSources, &hasPolicyRows)
+		FROM archive_metadata`).Scan(&stored, &attribution, &recorded, &fingerprinted, &expiryRaw, &hasDirty, &backfilled, &slackBackfilled, &hasSlackSources, &hasSupportedSources, &hasPolicyRows)
 	if err != nil {
 		return true, err
 	}
 	if stored != raw || attribution != recorded || !fingerprinted || expiryRaw == "" || hasDirty {
+		return true, nil
+	}
+	if hasSlackSources && !slackBackfilled {
 		return true, nil
 	}
 	// Expiry records rooms whose activity predates future-activity keys once.
@@ -566,6 +572,41 @@ func (s *Store) ExpireConversationPolicy(ctx context.Context, now time.Time) (Co
 	return s.refreshConversationPolicyRooms(ctx, nil, now, nil)
 }
 
+// Recheck owner mappings that older versions could reassign without advancing
+// the identity revision. Keep the recorded revision current when nothing moved.
+func (s *Store) backfillSlackOwnerRevisionTx(ctx context.Context, tx *loggedTx) error {
+	result, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value)
+		SELECT 'conversation_policy_slack_owner_backfilled','1'
+		WHERE EXISTS (SELECT 1 FROM sources WHERE source_type IN ('slack','slackdump'))
+		ON CONFLICT(key) DO NOTHING`)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil || inserted == 0 {
+		return err
+	}
+	attribution, recorded, previousFingerprint, err := s.readPolicyAttributionMetaWith(ctx, tx)
+	if err != nil {
+		return err
+	}
+	fingerprint, err := s.conversationPolicySelfFingerprintWith(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if _, err = s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+		return err
+	}
+	if attribution == recorded && previousFingerprint != "" && fingerprint == previousFingerprint {
+		attribution, _, _, err = s.readPolicyAttributionMetaWith(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_attribution_revision", attribution)
+	}
+	return nil
+}
+
 // refreshConversationPolicy refreshes ids, or the whole archive when ids is
 // nil, following each room's pending hints.
 func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now time.Time) (ConversationPolicyRefresh, error) {
@@ -601,6 +642,9 @@ func (s *Store) refreshConversationPolicyRooms(ctx context.Context, ids []int64,
 				if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyFutureActivityBackfillKey, "1"); err != nil {
 					return err
 				}
+			}
+			if err = s.backfillSlackOwnerRevisionTx(ctx, tx); err != nil {
+				return err
 			}
 			return s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano))
 		})
@@ -723,6 +767,9 @@ func (s *Store) refreshConversationPolicyPass(ctx context.Context, ids []int64, 
 			if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyFutureActivityBackfillKey, "1"); err != nil {
 				return err
 			}
+		}
+		if err = s.backfillSlackOwnerRevisionTx(ctx, tx); err != nil {
+			return err
 		}
 		return s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano))
 	})
@@ -847,7 +894,7 @@ func (s *Store) RefreshConversationPolicyIfNeeded(ctx context.Context, ids []int
 		return ConversationPolicyRefresh{}, err
 	}
 	if need.selfDrifted {
-		return s.reconfigureConversationPolicy(ctx, now)
+		return s.ReconfigureConversationPolicy(ctx, now)
 	}
 	if len(need.ids) == 0 {
 		return ConversationPolicyRefresh{Revision: need.revision}, nil
@@ -933,7 +980,7 @@ func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accou
 			idStr := strconv.FormatInt(id, 10)
 			keys = append(keys, conversationPolicyActivityDirtyPrefix+idStr, conversationPolicyFutureActivityPrefix+idStr)
 		}
-		if err := queryInChunksContext(ctx, q, keys, nil, `SELECT key, value FROM archive_metadata WHERE key IN (%s)`, func(rows *loggedRows) error {
+		if err := queryInChunksContext(ctx, q, keys, nil, `SELECT key, value FROM archive_metadata WHERE key IN (%s)`, func(rows *sqltrace.Rows) error {
 			var key, value string
 			if scanErr := rows.Scan(&key, &value); scanErr != nil {
 				return scanErr
@@ -1401,12 +1448,12 @@ func (s *Store) loadConversationPolicyCandidatesWith(
 			// Select managed room IDs before joining their details. Combining
 			// source types and saved tiers in one OR makes PostgreSQL visit
 			// every email thread, even when none has policy state.
-			// Keep prior cold exceptions discoverable after config removal.
+			// Keep prior non-full exceptions discoverable after config removal.
 			var filterBuilder strings.Builder
 			filterBuilder.WriteString(` WHERE c.id IN (
 				SELECT managed.id FROM conversations managed JOIN sources owner ON owner.id=managed.source_id
 				WHERE owner.source_type IN ('beeper','slack','slackdump','discord','teams')
-				UNION SELECT conversation_id FROM conversation_policy WHERE COALESCE(override_tier,'')<>'' OR effective_tier='cold'`)
+				UNION SELECT conversation_id FROM conversation_policy WHERE COALESCE(override_tier,'')<>'' OR effective_tier<>'full'`)
 			for _, override := range settings.Overrides {
 				filterBuilder.WriteString(` UNION SELECT managed.id FROM conversations managed JOIN sources owner ON owner.id=managed.source_id
 					WHERE owner.source_type=? AND owner.identifier=? AND managed.source_conversation_id=?`)
@@ -1495,7 +1542,7 @@ func (s *Store) populateInheritedPolicyOverridesWith(
 			 FROM conversations c
 			 JOIN conversation_policy p ON p.conversation_id = c.id
 			 WHERE c.source_id = ? AND c.source_conversation_id IN (%s) AND COALESCE(p.override_tier, '') <> ''`,
-			func(rows *loggedRows) error {
+			func(rows *sqltrace.Rows) error {
 				var providerID, override string
 				if err := rows.Scan(&providerID, &override); err != nil {
 					return err
@@ -1518,32 +1565,31 @@ func (s *Store) populateInheritedPolicyOverridesWith(
 	return nil
 }
 
+// explicitOverride returns the tier that the user chose for the room, or for the
+// room it belongs to. It is empty without such a choice.
+func (c conversationPolicyCandidate) explicitOverride(settings conversationpolicy.Settings) conversationpolicy.Tier {
+	configured := func(providerID string) conversationpolicy.Tier {
+		for _, o := range settings.Overrides {
+			if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == providerID {
+				return o.Tier
+			}
+		}
+		return ""
+	}
+	override := cmp.Or(c.row.Override, configured(c.row.ProviderID))
+	if override == "" && c.parentProviderID != "" {
+		override = cmp.Or(c.inheritedOverride, configured(c.parentProviderID))
+	}
+	return override
+}
+
 func evaluateConversationPolicyCandidate(
 	c conversationPolicyCandidate,
 	settings conversationpolicy.Settings,
 	now time.Time,
 ) (conversationpolicy.Tier, bool, error) {
 	tier := conversationpolicy.Full
-	override := c.row.Override
-	if override == "" {
-		for _, o := range settings.Overrides {
-			if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == c.row.ProviderID {
-				override = o.Tier
-				break
-			}
-		}
-	}
-	if override == "" && c.parentProviderID != "" {
-		override = c.inheritedOverride
-		if override == "" {
-			for _, o := range settings.Overrides {
-				if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == c.parentProviderID {
-					override = o.Tier
-					break
-				}
-			}
-		}
-	}
+	override := c.explicitOverride(settings)
 	var err error
 	if conversationpolicy.Supported(c.row.SourceType) {
 		tier, err = conversationpolicy.Evaluate(conversationpolicy.Input{

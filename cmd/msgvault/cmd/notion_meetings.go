@@ -6,19 +6,12 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/meetingsync"
 	"go.kenn.io/msgvault/internal/notionmeetings"
 	"go.kenn.io/msgvault/internal/store"
-)
-
-var (
-	syncNotionMeetingsLimit int
-	syncNotionMeetingsAfter string
-	syncNotionMeetingsFull  bool
-	syncNotionMeetingsProbe bool
 )
 
 var (
@@ -28,7 +21,6 @@ var (
 	newNotionUsersClient = func(baseURL, token string) notionmeetings.UserSource {
 		return notionmeetings.NewClient(baseURL, token)
 	}
-	rebuildNotionMeetingsCacheAfterWrite         = rebuildCacheAfterManualSync
 	rebuildNotionMeetingsCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
 )
 
@@ -170,131 +162,106 @@ func configuredNotionClients(source config.NotionMeetingsSource) (notionmeetings
 	return newNotionMeetingsClient(notionmeetings.DefaultBaseURL, source.Token), users
 }
 
-var addNotionMeetingsCmd = &cobra.Command{
-	Use:   "add-notion-meetings [identifier]",
-	Short: "Register and validate a Notion AI Meeting Notes source",
-	Args:  cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		source, err := notionMeetingsSources(cfg).one(args)
-		if err != nil {
-			return err
-		}
-		accountEmail, err := source.EffectiveAccountEmail()
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(source.Token) == "" {
-			return fmt.Errorf("[[notion_meetings]] entry %q has no token\n\n%s", source.Identifier, notionMeetingsConfigHint)
-		}
-		client, users := configuredNotionClients(*source)
-		if err := runNotionMeetingsProbe(cmd.Context(), cmd.OutOrStdout(), client, users); err != nil {
-			return err
-		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeNotionMeetings,
-			source.Identifier, accountEmail); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nNotion meeting source %s registered.\n", source.Identifier)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-notion-meetings %s\n", source.Identifier)
-		return nil
-	},
+func newAddNotionMeetingsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "add-notion-meetings [identifier]",
+		Short: "Register and validate a Notion AI Meeting Notes source",
+		Args:  cobra.MaximumNArgs(1),
+		RunE:  runDaemonCLICommandHTTPFromCobra,
+	}
 }
 
-var syncNotionMeetingsCmd = &cobra.Command{
-	Use:   "sync-notion-meetings [identifier]",
-	Short: "Sync Notion AI Meeting Notes",
-	Long: `Sync the latest visible Notion AI Meeting Notes into the canonical meeting archive.
+func (a *storeAPIAdapter) addNotionMeetings(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	source, err := notionMeetingsSources(cfg).one(args)
+	if err != nil {
+		return err
+	}
+	accountEmail, err := source.EffectiveAccountEmail()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(source.Token) == "" {
+		return fmt.Errorf("[[notion_meetings]] entry %q has no token\n\n%s", source.Identifier, notionMeetingsConfigHint)
+	}
+	client, users := configuredNotionClients(*source)
+	if err := runNotionMeetingsProbe(cmd.Context(), cmd.OutOrStdout(), client, users); err != nil {
+		return err
+	}
+
+	if err := a.registerMeeting(cmd.Context(), cmd, sourceTypeNotionMeetings, source.Identifier, accountEmail); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nNotion meeting source %s registered.\n", source.Identifier)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-notion-meetings %s\n", source.Identifier)
+	return nil
+}
+
+func newSyncNotionMeetingsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "sync-notion-meetings [identifier]",
+		PreRunE: refuseBlankFlags("after"),
+		Short:   "Sync Notion AI Meeting Notes",
+		Long: `Sync the latest visible Notion AI Meeting Notes into the canonical meeting archive.
 
 Notion currently returns at most 50 attendee-visible meetings and does not
 provide a discovery cursor. Every run checks that visible window. --after is
 a local visible-set filter. --limit caps discovery work but not due transcript
 maintenance. --probe validates access without printing meeting content.`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
+		Args: cobra.MaximumNArgs(1),
+		RunE: runDaemonCLICommandHTTPFromCobra,
+	}
+
+	cmd.Flags().Int("limit", 0,
+		"max visible meetings hydrated and verified per run; due transcript maintenance is additional (0 = unlimited)")
+	cmd.Flags().String("after", "",
+		"local visible-set lower bound (YYYY-MM-DD; implies --full)")
+	cmd.Flags().Bool("full", false,
+		"force selected snapshots through archive upsert instead of skipping matching checksums")
+	cmd.Flags().Bool("probe", false,
+		"validate capabilities and result shape without printing meeting content")
+	return addManualSyncCacheFlags(cmd)
+}
+
+func (a *storeAPIAdapter) syncNotionMeetings(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	ctx := cmd.Context()
+	probe, _ := cmd.Flags().GetBool("probe")
+	sources, err := resolveNotionMeetingsSources(args, probe, cfg)
+	if err != nil {
+		return err
+	}
+	opts, err := manualMeetingOptions(cmd)
+	if err != nil {
+		return err
+	}
+	for _, source := range sources {
+		if strings.TrimSpace(source.Token) == "" {
+			return fmt.Errorf("[[notion_meetings]] entry %q has no token", source.Identifier)
 		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		sources, err := resolveNotionMeetingsSources(args, syncNotionMeetingsProbe, cfg)
-		if err != nil {
+		if _, err := source.EffectiveAccountEmail(); err != nil {
 			return err
 		}
+	}
+	if probe {
+		client, users := configuredNotionClients(sources[0])
+		return runNotionMeetingsProbe(cmd.Context(), cmd.OutOrStdout(), client, users)
+	}
 
-		var after time.Time
-		if syncNotionMeetingsAfter != "" {
-			parsed, err := time.Parse(time.DateOnly, syncNotionMeetingsAfter)
-			if err != nil {
-				return usageErr(cmd, fmt.Errorf("invalid --after %q (expected YYYY-MM-DD): %w", syncNotionMeetingsAfter, err))
-			}
-			after = parsed.UTC()
-		}
-		for _, source := range sources {
-			if strings.TrimSpace(source.Token) == "" {
-				return fmt.Errorf("[[notion_meetings]] entry %q has no token", source.Identifier)
-			}
-			if _, err := source.EffectiveAccountEmail(); err != nil {
-				return err
-			}
-		}
-		if syncNotionMeetingsProbe {
-			client, users := configuredNotionClients(sources[0])
-			return runNotionMeetingsProbe(cmd.Context(), cmd.OutOrStdout(), client, users)
-		}
-
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
+	for _, source := range sources {
+		opts.Identifier = source.Identifier
+		opts.AccountEmail, _ = source.EffectiveAccountEmail()
+		if err := writeMeetingSyncStart(cmd, "Notion meetings", source.Identifier); err != nil {
 			return err
 		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
-		var pendingWrites int64
-		for _, source := range sources {
-			accountEmail, _ := source.EffectiveAccountEmail()
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Notion meetings for %s\n\n", source.Identifier)
-			client, users := configuredNotionClients(source)
-			importer := notionmeetings.NewImporter(st, client).WithUserSource(users)
-			summary, importErr := importer.Import(cmd.Context(), notionmeetings.ImportOptions{
-				Identifier: source.Identifier, AccountEmail: accountEmail,
-				Full: syncNotionMeetingsFull || !after.IsZero(), Limit: syncNotionMeetingsLimit,
-				CreatedAfter: after,
-				Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
-			})
-			if summary != nil {
-				pendingWrites += summary.MeetingsAdded + summary.MeetingsUpdated
-			}
-			run := meetingSyncRun{
-				provider: "notion meetings", identifier: source.Identifier,
-				writes: pendingWrites, err: importErr,
-			}
-			if err := run.finish(func() error {
-				return rebuildNotionMeetingsCacheAfterWrite(dbPath, state)
-			}); err != nil {
-				return err
-			}
-			writeNotionMeetingsSummary(cmd.OutOrStdout(), summary)
+		client, users := configuredNotionClients(source)
+		summary, err := opts.Notion(ctx, a.store, client, users)
+		if err != nil {
+			return fmt.Errorf("notion meetings sync %s failed: %w", source.Identifier, err)
 		}
-		return rebuildNotionMeetingsCacheAfterWrite(dbPath, state)
-	},
+		writeNotionMeetingsSummary(cmd.OutOrStdout(), summary)
+	}
+	return nil
 }
 
 func writeNotionMeetingsSummary(out io.Writer, summary *notionmeetings.ImportSummary) {
@@ -332,10 +299,8 @@ func runConfiguredNotionMeetingsSync(ctx context.Context, st *store.Store, sourc
 		return recordSyncAttempt(ctx, notionmeetings.SourceType, source.Identifier, err)
 	}
 	client, users := configuredNotionClients(source)
-	importer := notionmeetings.NewImporter(st, client).WithUserSource(users)
-	summary, importErr := importer.Import(ctx, notionmeetings.ImportOptions{
-		Identifier: source.Identifier, AccountEmail: accountEmail,
-	})
+	opts := meetingsync.Options{Identifier: source.Identifier, AccountEmail: accountEmail, Location: dayLocation(invocationFromContext(ctx))}
+	summary, importErr := opts.Notion(ctx, st, client, users)
 	var writes int64
 	if summary != nil {
 		writes = summary.MeetingsAdded + summary.MeetingsUpdated
@@ -349,14 +314,5 @@ func runConfiguredNotionMeetingsSync(ctx context.Context, st *store.Store, sourc
 }
 
 func init() {
-	syncNotionMeetingsCmd.Flags().IntVar(&syncNotionMeetingsLimit, "limit", 0,
-		"max visible meetings hydrated and verified per run; due transcript maintenance is additional (0 = unlimited)")
-	syncNotionMeetingsCmd.Flags().StringVar(&syncNotionMeetingsAfter, "after", "",
-		"local visible-set lower bound (YYYY-MM-DD; implies --full)")
-	syncNotionMeetingsCmd.Flags().BoolVar(&syncNotionMeetingsFull, "full", false,
-		"force selected snapshots through archive upsert instead of skipping matching checksums")
-	syncNotionMeetingsCmd.Flags().BoolVar(&syncNotionMeetingsProbe, "probe", false,
-		"validate capabilities and result shape without printing meeting content")
-	rootCmd.AddCommand(addNotionMeetingsCmd)
-	rootCmd.AddCommand(addManualSyncCacheFlags(syncNotionMeetingsCmd))
+	rootCmd.AddCommand(newAddNotionMeetingsCmd(), newSyncNotionMeetingsCmd())
 }

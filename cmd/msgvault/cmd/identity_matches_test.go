@@ -139,3 +139,44 @@ func TestIdentityMatchesCLIReviewUsesDaemonRoutes(t *testing.T) {
 	require.Error(err)
 	require.ErrorContains(err, "positive")
 }
+
+// Windows PowerShell 5 writes a byte order mark with UTF-8 and UTF-16, and
+// ANSI files are Windows-1252. The stored notes must hold only the typed text.
+func TestIdentityMatchesNotesFileSavedByWindows(t *testing.T) {
+	for name, data := range map[string]string{
+		"UTF-8":           "Caf\u00e9 \u2013 same person\r\n",
+		"UTF-8 with mark": "\ufeffCaf\u00e9 \u2013 same person\r\n",
+		"UTF-16LE":        "\xff\xfeC\x00a\x00f\x00\xe9\x00 \x00\x13\x20 \x00s\x00a\x00m\x00e\x00 \x00p\x00e\x00r\x00s\x00o\x00n\x00\r\x00\n\x00",
+		"UTF-16BE":        "\xfe\xff\x00C\x00a\x00f\x00\xe9\x00 \x20\x13\x00 \x00s\x00a\x00m\x00e\x00 \x00p\x00e\x00r\x00s\x00o\x00n\x00\r\x00\n",
+		"Windows-1252":    "Caf\xe9 \x96 same person\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			path := filepath.Join(t.TempDir(), "notes.txt")
+			require.NoError(os.WriteFile(path, []byte(data), 0o600))
+			command := newIdentityMatchesDecisionCommand("accept")
+			command.SetContext(t.Context())
+			require.NoError(command.Flags().Set("notes-file", path))
+
+			notes, err := identityMatchesNotes(command, path, false, identityMatchesNotesLimit)
+
+			require.NoError(err)
+			require.NotNil(notes)
+			assert.Equal(t, "Caf\u00e9 \u2013 same person", *notes)
+		})
+	}
+}
+
+// UTF-16 text can grow when decoded, so the limit applies to the decoded notes.
+func TestIdentityMatchesNotesLimitAppliesToDecodedText(t *testing.T) {
+	require := require.New(t)
+	command := newIdentityMatchesDecisionCommand("accept")
+	command.SetContext(t.Context())
+	// U+4E00 is two bytes in UTF-16 and three in UTF-8, so these 8 input bytes
+	// decode to 9.
+	command.SetIn(strings.NewReader("\xff\xfe\x00\x4e\x00\x4e\x00\x4e"))
+
+	_, err := identityMatchesNotes(command, "", true, 8)
+
+	require.ErrorContains(err, "exceed 1 MiB")
+}

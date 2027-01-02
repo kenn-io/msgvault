@@ -2,18 +2,19 @@ package store
 
 import (
 	"bytes"
-	"compress/zlib"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 var (
@@ -55,6 +56,12 @@ var (
 			is_edited, hidden_text_present, embedding_revision,
 			has_fts, fts_saturated, fts_subj, fts_body, fts_from, fts_to, fts_cc, fts_voice
 		)` + messageUpsertConflictCoreSQL + `
+		rfc822_message_id = CASE
+			WHEN NOT COALESCE(messages.is_sent, TRUE)
+				AND NULLIF(excluded.rfc822_message_id, '') IS NOT NULL
+				THEN excluded.rfc822_message_id
+			ELSE COALESCE(NULLIF(messages.rfc822_message_id, ''), excluded.rfc822_message_id)
+		END,
 		has_attachments = excluded.has_attachments,
 		attachment_count = excluded.attachment_count,
 		is_sent = COALESCE(excluded.is_sent, messages.is_sent),
@@ -73,7 +80,6 @@ type batchPriorMessageState struct {
 	bodyHTML              sql.NullString
 	hasAttachments        bool
 	attachmentCount       int64
-	isSent                bool
 	hasStoredFromEnvelope bool
 }
 
@@ -103,11 +109,11 @@ func canBatchPersistMessagesPG(batch []*MessagePersistData) bool {
 			return false
 		}
 		seen[m.SourceMessageID] = struct{}{}
-		if d.ClearEdited || d.Conversation != nil || d.Delivery != nil || d.Metadata != nil ||
-			d.SyncRunItem != nil || d.MIMEAttachmentReplacement != nil ||
+		if d.Conversation != nil || d.Delivery != nil || d.Metadata != nil ||
+			d.SyncRunItem != nil || d.MIMEAttachmentReplacement != nil || d.ClearRawHistory ||
 			len(d.Attachments) > 0 || !d.PreserveLabels || d.IndexStoredFTS ||
-			m.DeletedAt.Valid || m.IdentityDerivedIsFromMe ||
-			IsEmailMessageType(m.MessageType) || IsMeetingMessageType(m.MessageType) ||
+			m.DeletedAt.Valid || m.IdentityDerivedIsFromMe || m.ReplaceRFC822MessageID ||
+			IsEmailMessageType(m.MessageType) || activityrecord.IsMeetingMessageType(m.MessageType) ||
 			m.MessageType == messageTypeCalendarEvent ||
 			hasUsableFromEnvelope(d.Recipients) ||
 			(d.FTS != nil && ftsDocMayOverflowPG(*d.FTS)) {
@@ -213,8 +219,23 @@ func (s *Store) persistMessagesBatchPG(
 	}
 	for _, prior := range priors {
 		pt := nullStringValue(prior.messageType)
-		if IsEmailMessageType(pt) || IsMeetingMessageType(pt) || pt == messageTypeCalendarEvent || prior.hasStoredFromEnvelope {
+		if IsEmailMessageType(pt) || activityrecord.IsMeetingMessageType(pt) || pt == messageTypeCalendarEvent || prior.hasStoredFromEnvelope {
 			return nil, false, nil
+		}
+	}
+	var movedRooms []movedMessageRoom
+	for _, d := range batch {
+		if prior, ok := priors[d.Message.SourceMessageID]; ok &&
+			prior.conversationID.Valid && prior.conversationID.Int64 != d.Message.ConversationID {
+			movedRooms = append(movedRooms, movedMessageRoom{
+				from: prior.conversationID.Int64,
+				to:   d.Message.ConversationID,
+			})
+		}
+	}
+	if len(movedRooms) > 0 {
+		if err := s.carryMovedMessageOverridesTx(ctx, tx, movedRooms); err != nil {
+			return nil, true, err
 		}
 	}
 
@@ -448,18 +469,13 @@ func (s *Store) persistMessagesBatchPG(
 
 		var bodyIDs, embBumpIDs, rawIDs, newReactIDs []int64
 		var bodyTexts, bodyHTMLs []sql.NullString
-		var rawDatas [][]byte
+		var rawDatas, rawPlain [][]byte
 		var rawFormats []string
 		var recCols batchRecipientColumns
 
 		var compressed bytes.Buffer
-		var zw *zlib.Writer
-		defer func() {
-			if zw != nil {
-				zw.Reset(io.Discard)
-				rawZlibWriterPool.Put(zw)
-			}
-		}()
+		var encoder rawmessage.Encoder
+		defer encoder.Release()
 
 		convSeen := make(map[int64]struct{}, 4)
 		convIDs := make([]int64, 0, 4)
@@ -484,7 +500,7 @@ func (s *Store) persistMessagesBatchPG(
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if err := compressRawPayload(&compressed, &zw, d.RawMIME); err != nil {
+				if err := encoder.Compress(&compressed, d.RawMIME); err != nil {
 					return err
 				}
 				rawFormat := d.RawFormat
@@ -492,6 +508,7 @@ func (s *Store) persistMessagesBatchPG(
 					rawFormat = emailLinkageRawFormat
 				}
 				rawIDs = append(rawIDs, id)
+				rawPlain = append(rawPlain, d.RawMIME)
 				rawDatas = append(rawDatas, bytes.Clone(compressed.Bytes()))
 				rawFormats = append(rawFormats, rawFormat)
 			}
@@ -555,6 +572,15 @@ func (s *Store) persistMessagesBatchPG(
 			execCount++
 		}
 		if len(rawIDs) > 0 {
+			// Wave 2 has locked the messages. A Wave 1 preload could be stale.
+			changed, err := changedRawIDsPG(ctx, conn, rawIDs, rawDatas, rawPlain, rawFormats)
+			if err != nil {
+				return fmt.Errorf("compare previous raw payloads: %w", err)
+			}
+			if len(changed) > 0 {
+				b.Queue(archiveRawSQL+"ANY($1::bigint[])", changed)
+				execCount++
+			}
 			b.Queue(
 				`INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
 				 SELECT u.id, u.raw_data, u.raw_format, 'zlib'
@@ -582,7 +608,7 @@ func (s *Store) persistMessagesBatchPG(
 		if len(convIDs) > 0 {
 			b.Queue(
 				`INSERT INTO chat_members_dirty (conversation_id)
-				 SELECT id FROM conversations WHERE id = ANY($1::bigint[]) AND conversation_type IN `+chatConversationTypesSQL+`
+				 SELECT id FROM conversations WHERE id = ANY($1::bigint[]) AND conversation_type IN `+identityindex.ChatConversationTypesSQL+`
 				 ON CONFLICT (conversation_id) DO UPDATE SET conversation_id = excluded.conversation_id`, convIDs,
 			)
 			execCount++
@@ -743,4 +769,30 @@ func scanPGXRows(br pgx.BatchResults, scan func(pgx.Rows) error) error {
 		return fmt.Errorf("iterate batch rows: %w", err)
 	}
 	return nil
+}
+
+func changedRawIDsPG(ctx context.Context, conn *pgx.Conn, ids []int64, compressed, plain [][]byte, formats []string) ([]int64, error) {
+	// Ordinality maps candidates back to the input even if the join reorders rows.
+	rows, err := conn.Query(ctx, `
+		SELECT u.pos, r.raw_data, r.compression FROM message_raw r
+		JOIN UNNEST($1::bigint[], $2::bytea[]) WITH ORDINALITY AS u(id, raw_data, pos)
+		  ON u.id = r.message_id
+		WHERE r.raw_data <> u.raw_data OR COALESCE(r.compression, '') <> 'zlib'`, ids, compressed)
+	if err != nil {
+		return nil, fmt.Errorf("query stored raw payloads: %w", err)
+	}
+	defer rows.Close()
+	var changed []int64
+	for rows.Next() {
+		var pos int
+		var stored []byte
+		var compression sql.NullString
+		if err := rows.Scan(&pos, &stored, &compression); err != nil {
+			return nil, fmt.Errorf("scan stored raw payload: %w", err)
+		}
+		if rawmessage.Changed(stored, compression, plain[pos-1], formats[pos-1]) {
+			changed = append(changed, ids[pos-1])
+		}
+	}
+	return changed, rows.Err()
 }

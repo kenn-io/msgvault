@@ -1,11 +1,14 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 )
@@ -201,10 +204,13 @@ var ErrSourceMergeParticipant = errors.New("source has preserved merge history")
 // CheckSourceRemovalAllowedContext provides a read-only removal preflight.
 // Removal still checks under its identity lock before changing archive state.
 func (s *Store) CheckSourceRemovalAllowedContext(ctx context.Context, sourceID int64) error {
-	return s.requireSourceRemovalAllowed(ctx, s.db, sourceID)
+	// Hashing a large account's mail can outlast PostgreSQL's 30s statement limit.
+	return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+		return cmp.Or(s.requireSourceRemovalAllowed(ctx, tx, sourceID), s.rejectConflictingSyncOperation(ctx, tx, sourceID, ""))
+	})
 }
 
-func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatementQuerier, sourceID int64) error {
+func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q accountIdentityQuerier, sourceID int64) error {
 	var merged bool
 	if err := q.QueryRowContext(ctx, s.dialect.Rebind(`SELECT EXISTS (
  SELECT 1 FROM source_merges WHERE from_source_id = ? OR into_source_id = ?
@@ -214,7 +220,24 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatem
 	if merged {
 		return fmt.Errorf("source %d cannot be removed: %w", sourceID, ErrSourceMergeParticipant)
 	}
-	return nil
+
+	batches, err := s.hiddenDuplicateBatches(ctx, q, sourceID)
+	if err != nil {
+		return fmt.Errorf("check hidden duplicates: %w", err)
+	}
+	if len(batches) == 0 {
+		return nil
+	}
+	// Name every batch so one undo clears the way for the removal.
+	slices.Sort(batches)
+	batches = slices.Compact(batches)
+	return fmt.Errorf(
+		"deduplicate hid copies of this account's messages in other accounts\n"+
+			"To make those copies visible again, run:\n"+
+			"  msgvault deduplicate --undo %s\n"+
+			"Then remove this account again",
+		strings.Join(batches, " --undo "),
+	)
 }
 
 // AcquireSourceRemovalLockContext fences source merges while the caller checks
@@ -222,46 +245,55 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatem
 // It must remain held through RemoveSourceSerialized, which rechecks eligibility
 // transactionally. Unlike sync execution acquisition, it leaves running rows
 // untouched so forced removal still observes them when deciding file cleanup.
-func (s *Store) AcquireSourceRemovalLockContext(ctx context.Context, sourceID int64) (func() error, error) {
+func (s *Store) AcquireSourceRemovalLockContext(ctx context.Context, sourceID int64) (release func() error, retErr error) {
 	lock, err := s.acquireSyncExecutionLock(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
 	execution := &SyncExecution{store: s.withoutSyncScope(), sourceID: sourceID, lock: lock}
+	defer func() {
+		if release == nil {
+			retErr = errors.Join(retErr, execution.Release())
+		}
+	}()
 	if err := s.requireSourceRemovalAllowed(ctx, s.db, sourceID); err != nil {
-		return nil, errors.Join(err, execution.Release())
+		return nil, err
 	}
 	return execution.Release, nil
 }
 
-// RemoveSource deletes a source and all its associated data.
-// FTS5 rows are cleaned up explicitly (no FK cascade for virtual tables).
-// CASCADE handles conversations, messages, labels, attachments, sync state.
-// Orphaned participants are left for a future `gc` command.
-//
-// Runs under runMaintenance: the cascade DELETE removes millions of rows
-// across messages/recipients/labels/bodies/raw on a large archive and the
-// FTSDelete rewrites every matching tsvector, so the maintenance hatch
-// disables the pool-wide 30s statement_timeout for this tx (finding S1).
-// No-op timeout reset on SQLite.
-func (s *Store) RemoveSource(sourceID int64) error {
-	return s.runConversationPolicyMaintenance(context.Background(), func(ctx context.Context, tx *loggedTx) error {
-		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
-			return err
-		}
-		// Same order as BeginExclusive: policy, identity row, then sync_runs.
-		if err := s.fenceMessageDeleteTx(ctx, tx); err != nil {
-			return err
-		}
-		state, err := s.captureSourceConversationPolicyTx(ctx, tx, sourceID)
+// refreshRemovedSourceEvidence runs after the removal commits. Refresh is best
+// effort: failures are logged, and a later resolution or people sweep can
+// repair stale projections.
+func (s *Store) refreshRemovedSourceEvidence(ctx context.Context, evidence []int64) {
+	people := make(map[int64][]int64)
+	for chunk := range slices.Chunk(evidence, personFactEvidenceEraseChunk) {
+		rows, err := s.db.QueryContext(ctx, `SELECT id, person_id FROM person_fact_evidence WHERE id IN (`+placeholders(len(chunk))+`)`, int64sToAny(chunk)...)
 		if err != nil {
-			return err
+			slog.Error("list deleted source evidence", "error", err)
+			return
 		}
-		if err = s.removeSourceExec(ctx, tx, sourceID); err != nil {
-			return err
+		for rows.Next() {
+			var id, person int64
+			if err := rows.Scan(&id, &person); err != nil {
+				_ = rows.Close()
+				slog.Error("read deleted source evidence", "error", err)
+				return
+			}
+			people[person] = append(people[person], id)
 		}
-		return s.finishConversationPolicyLifecycleTx(ctx, tx, state)
-	})
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			slog.Error("read deleted source evidence", "error", err)
+			return
+		}
+	}
+	for person, ids := range people {
+		slices.Sort(ids)
+		cursor := fmt.Sprintf("source-removal@%x", sha256.Sum256([]byte(fmt.Sprint(ids))))
+		if err := s.refreshPersonFactsForEvidenceContext(ctx, person, ids, cursor); err != nil {
+			slog.Error("refresh deleted source evidence", "person_id", person, "error", err)
+		}
+	}
 }
 
 // RemoveSourceSerialized deletes a source while holding an exclusive write
@@ -270,7 +302,7 @@ func (s *Store) RemoveSource(sourceID int64) error {
 // attachment file deletion) that must not race with a sync worker.
 //
 // Running the active-sync check and the cascade in the same transaction
-// closes the race where a sync starts between a pre-check and RemoveSource:
+// closes the race where a sync starts between a pre-check and the removal:
 // StartSync blocks on our exclusive lock, so either (a) it committed before
 // us and we observe the running row, or (b) it has not yet started and will
 // fail after we commit because the source is gone. Packed hashes that will
@@ -280,6 +312,18 @@ func (s *Store) RemoveSource(sourceID int64) error {
 // remains available to the worker and API client.
 func (s *Store) RemoveSourceSerialized(
 	ctx context.Context, sourceID int64,
+) (hadActiveSync bool, packedMappingsRemoved int64, err error) {
+	var evidence []int64
+	hadActiveSync, packedMappingsRemoved, err = s.removeSourceSerialized(ctx, sourceID, &evidence)
+	if err == nil {
+		// The committed deletion needs its refresh even if the request ends.
+		s.refreshRemovedSourceEvidence(context.WithoutCancel(ctx), evidence)
+	}
+	return
+}
+
+func (s *Store) removeSourceSerialized(
+	ctx context.Context, sourceID int64, evidence *[]int64,
 ) (hadActiveSync bool, packedMappingsRemoved int64, err error) {
 	if !s.IsPostgreSQL() {
 		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyExclusive)
@@ -305,19 +349,15 @@ func (s *Store) RemoveSourceSerialized(
 	}
 
 	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(ctx, "ROLLBACK")
-		}
-	}()
+	defer rollbackManualUnlessDone(ctx, conn, &committed)
 
-	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, attribution: &attributionLockState{exclusive: true}}
+	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, postgres: s.IsPostgreSQL(), attribution: &attributionLockState{exclusive: true}}
 	policyState, err := s.captureSourceConversationPolicyTx(ctx, tx, sourceID)
 	if err != nil {
 		return false, 0, err
 	}
 
-	if err := s.requireSourceRemovalAllowed(ctx, conn, sourceID); err != nil {
+	if err := s.requireSourceRemovalAllowed(ctx, tx, sourceID); err != nil {
 		return false, 0, err
 	}
 
@@ -381,6 +421,9 @@ func (s *Store) RemoveSourceSerialized(
 	if err := s.preservePurgedMeetingDecisionsWith(ctx, conn, `source_id = ?`, sourceID); err != nil {
 		return hadActiveSync, 0, fmt.Errorf("preserve meeting decisions: %w", err)
 	}
+	if err := endSourceDeliveryPolicyTx(ctx, tx, sourceID); err != nil {
+		return hadActiveSync, 0, err
+	}
 	res, err := conn.ExecContext(
 		ctx, s.dialect.Rebind(`DELETE FROM sources WHERE id = ?`), sourceID,
 	)
@@ -397,13 +440,14 @@ func (s *Store) RemoveSourceSerialized(
 	if err := s.invalidateEmailPushBinding(ctx, conn, sourceID); err != nil {
 		return hadActiveSync, 0, err
 	}
-	if err := s.eraseDeletedMessageEvidence(ctx, conn); err != nil {
+	*evidence, err = s.eraseAndFindDeletedMessageEvidence(ctx, conn, sourceID)
+	if err != nil {
 		return hadActiveSync, 0, err
 	}
 	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, conn); err != nil {
 		return hadActiveSync, 0, err
 	}
-	if err := s.recomputeUnsupportedGeneratedIdentityMatchesConnContext(ctx, conn); err != nil {
+	if err := s.recomputeUnsupportedGeneratedIdentityMatchesTxContext(ctx, tx); err != nil {
 		return hadActiveSync, 0, err
 	}
 	// Analytics caches cannot unpublish exported rows incrementally.
@@ -467,77 +511,13 @@ const packedBlobHashesUniqueToSourceSQL = `
 	  )
 	ORDER BY sb.blob_hash`
 
-// removeSourceExec performs the identity cleanup, FTS cleanup, and source
-// deletion in one maintenance transaction.
-func (s *Store) removeSourceExec(
-	ctx context.Context, tx *loggedTx, sourceID int64,
-) error {
-	// Identity candidate writes take this lock before validating and writing
-	// their polymorphic endpoints. Taking the same lock before source cleanup
-	// prevents a candidate from being inserted after cleanup but before the
-	// source cascade removes its observation endpoint.
-	if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
-		return err
-	}
-	// A merge holds the same lock through retirement and journal commit.
-	// Check eligibility only after any earlier merge has finished.
-	if err := s.requireSourceRemovalAllowed(ctx, tx, sourceID); err != nil {
-		return err
-	}
-	if err := s.lockProfileIdentityKeyTxContext(
-		ctx, tx, "source-contact-observation", sourceID,
-	); err != nil {
-		return err
-	}
-	if s.FTS5Available() {
-		if _, err := tx.ExecContext(ctx, s.dialect.FTSDeleteSQL(), sourceID); err != nil {
-			return fmt.Errorf("delete FTS rows: %w", err)
-		}
-	}
-	if err := s.deleteSourceObservationIdentityCandidatesContext(
-		ctx, tx, sourceID,
-	); err != nil {
-		return err
-	}
-	if err := s.deleteSourceRepairMigrationsContext(ctx, tx.ExecContext, sourceID); err != nil {
-		return err
-	}
-	if err := s.preservePurgedMeetingDecisions(ctx, tx, `source_id = ?`, sourceID); err != nil {
-		return fmt.Errorf("preserve meeting decisions: %w", err)
-	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, sourceID)
-	if err != nil {
-		return fmt.Errorf("delete source: %w", err)
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("check rows affected: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("source %d: %w", sourceID, ErrSourceNotFound)
-	}
-	if err := s.invalidateEmailPushBinding(ctx, tx, sourceID); err != nil {
-		return err
-	}
-	if err := s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction()); err != nil {
-		return err
-	}
-	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, tx); err != nil {
-		return err
-	}
-	if err := s.recomputeUnsupportedGeneratedIdentityMatchesTxContext(ctx, tx); err != nil {
-		return err
-	}
-	return s.bumpDerivedDataRevisionContext(ctx, tx)
-}
-
 // sourceIdentityQuery returns the common rowsScanner shape used by *loggedTx and
 // *sql.Conn. RemoveSourceSerialized owns the latter directly on a pinned
 // connection.
 type sourceIdentityQuery func(context.Context, string, ...any) (rowsScanner, error)
 type sourceIdentityExec func(context.Context, string, ...any) (sql.Result, error)
 
-// Source IDs can be reused after removal. Clear repair completion and progress
+// Clear repair completion and progress
 // in the removal transaction so a recreated source cannot inherit either.
 func (s *Store) deleteSourceRepairMigrationsContext(ctx context.Context, exec sourceIdentityExec, sourceID int64) error {
 	_, err := exec(ctx, s.Rebind(`DELETE FROM applied_migrations WHERE EXISTS (
@@ -629,47 +609,13 @@ var currentCandidateObservationPairSQL = `EXISTS (
 func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesTxContext(
 	ctx context.Context, tx *loggedTx,
 ) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			return tx.QueryContext(ctx, query, args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return tx.ExecContext(ctx, query, args...)
-		},
-		true, 0,
-	)
+	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(ctx, tx, true, 0)
 }
 
 func (s *Store) recomputeUnsupportedCurrentObservationIdentityMatchesTxContext(
 	ctx context.Context, tx *loggedTx, participantID int64,
 ) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			return tx.QueryContext(ctx, query, args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return tx.ExecContext(ctx, query, args...)
-		},
-		false, participantID,
-	)
-}
-
-func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesConnContext(
-	ctx context.Context, conn *sql.Conn,
-) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			//nolint:rowserrcheck // Ownership transfers to the shared iterator, which checks Err after iteration.
-			return conn.QueryContext(ctx, s.dialect.Rebind(query), args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return conn.ExecContext(ctx, s.dialect.Rebind(query), args...)
-		},
-		true, 0,
-	)
+	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(ctx, tx, false, participantID)
 }
 
 // recomputeUnsupportedGeneratedIdentityMatches removes generated identity
@@ -683,9 +629,13 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesConnContext(
 // email/phone suggestions enter pair cleanup. Source removal still withdraws
 // generated suggestions when their last source support disappears.
 func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
-	ctx context.Context, query sourceIdentityQuery, exec sourceIdentityExec,
+	ctx context.Context, tx *loggedTx,
 	removeRowsWithoutSourceSupport bool, participantID int64,
 ) error {
+	query := func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
+		return tx.QueryContext(ctx, query, args...)
+	}
+	exec := tx.ExecContext
 	var evidenceScope, candidateScope string
 	var scopeArgs []any
 	if participantID != 0 {
@@ -910,10 +860,6 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 		)`
 	}
 
-	type replacementOwner struct {
-		candidateID int64
-		manual      bool
-	}
 	replacements := make(map[linkEdge]replacementOwner)
 	rows, err = query(ctx, `SELECT id, left_id, right_id, decided_by
 		FROM identity_match_candidates
@@ -950,37 +896,20 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 		return fmt.Errorf("close supported accepted identity matches: %w", err)
 	}
 
+	var people []int64
+	adj := buildAdjacency(originalEdges)
 	identityChanged := false
 	for _, candidate := range unsupported {
 		if candidate.leftKind == IdentityMatchParticipant &&
 			candidate.rightKind == IdentityMatchParticipant {
 			lo, hi := normalizeEdge(candidate.leftID, candidate.rightID)
 			pair := linkEdge{a: lo, b: hi}
-			var result sql.Result
-			if replacement, supported := replacements[pair]; supported && replacement.manual {
-				result, err = exec(ctx, `UPDATE participant_links
-					SET identity_match_candidate_id = NULL
-					WHERE participant_a = ? AND participant_b = ?
-					  AND identity_match_candidate_id = ?`, lo, hi, candidate.id)
-			} else if supported {
-				result, err = exec(ctx, `UPDATE participant_links
-					SET identity_match_candidate_id = ?
-					WHERE participant_a = ? AND participant_b = ?
-					  AND identity_match_candidate_id = ?`,
-					replacement.candidateID, lo, hi, candidate.id)
-			} else {
-				result, err = exec(ctx, `DELETE FROM participant_links
-					WHERE participant_a = ? AND participant_b = ?
-					  AND identity_match_candidate_id = ?`, lo, hi, candidate.id)
-			}
+			changed, owners, err := replaceIdentityMatchLink(ctx, tx, lo, hi, candidate.id, replacements[pair], adj)
 			if err != nil {
 				return fmt.Errorf("withdraw unsupported identity match link %d: %w", candidate.id, err)
 			}
-			changed, err := result.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("count withdrawn identity match link %d: %w", candidate.id, err)
-			}
-			identityChanged = identityChanged || changed > 0
+			people = append(people, owners...)
+			identityChanged = identityChanged || changed
 		}
 		if _, err := exec(ctx,
 			`DELETE FROM identity_match_candidates WHERE id = ?`, candidate.id,
@@ -1020,7 +949,7 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 		WHERE key = ?`, identityRevisionKey); err != nil {
 		return fmt.Errorf("bump identity revision after source cleanup: %w", err)
 	}
-	return nil
+	return s.releaseMatchedMembersTx(ctx, tx, people...)
 }
 
 // Keep the exact raw-name authority and the matcher's Unicode EqualFold rule.

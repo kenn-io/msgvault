@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -112,7 +112,7 @@ func newBeeperDraftFixture(t *testing.T) beeperDraftFixture {
 	t.Cleanup(server.Close)
 	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
 	cfg.Beeper.URL = server.URL
-	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "test-token"))
+	require.NoError(t, desktop.SaveToken(cfg.TokensDir(), "test-token"))
 	adapter := &storeAPIAdapter{
 		store: st, config: cfg, logger: testLoggerValue(),
 		beeperDraftPolicy: []config.GmailDraftSource{{SourceID: source.ID, Enabled: true}},
@@ -128,13 +128,7 @@ func (f beeperDraftFixture) run(t *testing.T, grant *agentgrant.Grant, args ...s
 		events = append(events, event)
 		return nil
 	}
-	req := api.CLIRunRequest{Args: args, Grant: grant}
-	var err error
-	if args[0] == api.CLIRunDraftComposeCommand {
-		err = f.adapter.runCLIComposeDraft(t.Context(), req, emit)
-	} else {
-		err = f.adapter.runCLIDraftLifecycle(t.Context(), req, emit)
-	}
+	err := f.adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, emit)
 	var output beeperDraftOutput
 	if len(events) > 0 {
 		require.NoError(t, json.Unmarshal([]byte(events[len(events)-1].Data), &output))
@@ -144,13 +138,13 @@ func (f beeperDraftFixture) run(t *testing.T, grant *agentgrant.Grant, args ...s
 
 func (f beeperDraftFixture) create(t *testing.T, grant *agentgrant.Grant, body string) (beeperDraftOutput, error) {
 	t.Helper()
-	return f.run(t, grant, api.CLIRunDraftComposeCommand, "--source-id", strconv.FormatInt(f.source.ID, 10),
+	return f.run(t, grant, api.DraftCompose, "--source-id", strconv.FormatInt(f.source.ID, 10),
 		"--to", beeperDraftTestChat, "--body", body)
 }
 
 func (f beeperDraftFixture) edit(t *testing.T, draft beeperDraftOutput, body string) (beeperDraftOutput, error) {
 	t.Helper()
-	return f.run(t, nil, api.CLIRunDraftEditCommand, draft.DraftID, "--revision", strconv.FormatInt(draft.Revision, 10), "--body", body)
+	return f.run(t, nil, api.DraftEdit, draft.DraftID, "--revision", strconv.FormatInt(draft.Revision, 10), "--body", body)
 }
 
 func assertBeeperDraftCode(t *testing.T, err error, code string) {
@@ -186,7 +180,7 @@ func TestBeeperDraftWritesCheckTheComposerFirst(t *testing.T) {
 	_, patchesBefore := f.beeper.counts()
 	_, err = f.edit(t, edited, "third")
 	assertBeeperDraftCode(t, err, "draft_conflict")
-	_, err = f.run(t, nil, api.CLIRunDraftDeleteCommand, edited.DraftID, "--revision", "2")
+	_, err = f.run(t, nil, api.DraftDelete, edited.DraftID, "--revision", "2")
 	assertBeeperDraftCode(t, err, "draft_conflict")
 	_, patchesAfter := f.beeper.counts()
 	assert.Equal(patchesBefore, patchesAfter)
@@ -203,7 +197,7 @@ func TestBeeperDraftWritesCheckTheComposerFirst(t *testing.T) {
 	assert.Equal("<p>third</p>", *retried.Content)
 	assert.Empty(retried.PendingOperation)
 
-	deleted, err := f.run(t, nil, api.CLIRunDraftDeleteCommand, retried.DraftID, "--revision", "3")
+	deleted, err := f.run(t, nil, api.DraftDelete, retried.DraftID, "--revision", "3")
 	require.NoError(err)
 	assert.Equal("discarded", deleted.Lifecycle)
 	assert.Equal("null", f.beeper.current())
@@ -212,7 +206,7 @@ func TestBeeperDraftWritesCheckTheComposerFirst(t *testing.T) {
 	require.NoError(err)
 	assert.NotEqual(created.DraftID, recreated.DraftID)
 	requestsBefore, _ := f.beeper.counts()
-	got, err := f.run(t, nil, api.CLIRunDraftGetCommand, recreated.DraftID)
+	got, err := f.run(t, nil, api.DraftGet, recreated.DraftID)
 	require.NoError(err)
 	assert.Equal("<p>fresh</p>", *got.Content)
 	requestsAfter, _ := f.beeper.counts()
@@ -230,14 +224,24 @@ func TestBeeperDraftDelegatedLifecycle(t *testing.T) {
 	}
 	created, err := f.create(t, grant, "hello")
 	require.NoError(err)
-	edited, err := f.run(t, grant, api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "edited")
+	edited, err := f.run(t, grant, api.DraftEdit, created.DraftID, "--revision", "1", "--body", "edited")
 	require.NoError(err)
 	assert.JSONEq(`{"text":"<p>edited</p>"}`, f.beeper.current())
-	loaded, err := f.run(t, grant, api.CLIRunDraftGetCommand, created.DraftID)
+	loaded, err := f.run(t, grant, api.DraftGet, created.DraftID)
 	require.NoError(err)
 	require.NotNil(loaded.Content)
 	assert.Equal("<p>edited</p>", *loaded.Content)
-	_, err = f.run(t, grant, api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", strconv.FormatInt(edited.Revision, 10))
+	edited, err = f.run(t, nil, api.DraftEdit, created.DraftID, "--revision", strconv.FormatInt(edited.Revision, 10), "--body", "Your login code is 482913")
+	require.NoError(err)
+	loaded, err = f.run(t, grant, api.DraftGet, created.DraftID)
+	require.NoError(err)
+	assert.Nil(loaded.Content, "a sign-in code needs verification.read")
+	grant.Permissions = append(grant.Permissions, agentgrant.PermissionVerificationRead)
+	loaded, err = f.run(t, grant, api.DraftGet, created.DraftID)
+	require.NoError(err)
+	require.NotNil(loaded.Content)
+	assert.Contains(*loaded.Content, "482913")
+	_, err = f.run(t, grant, api.DraftDelete, created.DraftID, "--revision", strconv.FormatInt(edited.Revision, 10))
 	require.NoError(err)
 	assert.Equal("null", f.beeper.current())
 }
@@ -261,7 +265,7 @@ func TestBeeperDraftDeleteOnlyResponses(t *testing.T) {
 					args = append(args, "--json")
 				}
 				var output strings.Builder
-				err := f.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+				err := f.adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 					output.WriteString(event.Data)
 					return nil
 				})
@@ -280,20 +284,20 @@ func TestBeeperDraftDeleteOnlyResponses(t *testing.T) {
 				}
 				return err
 			}
-			require.NoError(run("ok", api.CLIRunDraftGetCommand, created.DraftID))
+			require.NoError(run("ok", api.DraftGet, created.DraftID))
 
 			// An unconfirmed edit has both committed and candidate text to hide.
 			_, err = f.store.ClaimBeeperDraftContext(t.Context(), created.DraftID, created.Revision, store.BeeperDraftOperationEdit, "pending owner draft")
 			require.NoError(err)
-			require.NoError(run("ok", api.CLIRunDraftGetCommand, created.DraftID))
+			require.NoError(run("ok", api.DraftGet, created.DraftID))
 			f.beeper.set(`{"text":"<p>pending owner draft</p>"}`, false)
-			err = run("pending_operation", api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "1")
+			err = run("pending_operation", api.DraftDelete, created.DraftID, "--revision", "1")
 			assertBeeperDraftCode(t, err, "pending_operation")
 
 			// Redaction must leave the stored text available to an editor.
 			editor := *grant
 			editor.Permissions = []agentgrant.Permission{agentgrant.PermissionDraftEdit}
-			visible, err := f.run(t, &editor, api.CLIRunDraftGetCommand, created.DraftID)
+			visible, err := f.run(t, &editor, api.DraftGet, created.DraftID)
 			require.NoError(err)
 			require.NotNil(visible.Content)
 			assert.Equal("<p>owner draft</p>", *visible.Content)
@@ -301,8 +305,8 @@ func TestBeeperDraftDeleteOnlyResponses(t *testing.T) {
 			assert.Equal(store.BeeperDraftOperationEdit, visible.PendingOperation)
 
 			f.beeper.set("null", false)
-			require.NoError(run("deleted", api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "1"))
-			require.NoError(run("already_discarded", api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "2"))
+			require.NoError(run("deleted", api.DraftDelete, created.DraftID, "--revision", "1"))
+			require.NoError(run("already_discarded", api.DraftDelete, created.DraftID, "--revision", "2"))
 		})
 	}
 }
@@ -322,7 +326,7 @@ func TestBeeperDraftDelegatedDenialPrecedesProvider(t *testing.T) {
 	}
 	_, err = f.create(t, other, "agent")
 	assertBeeperDraftCode(t, err, "not_permitted")
-	_, err = f.run(t, other, api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "agent")
+	_, err = f.run(t, other, api.DraftEdit, created.DraftID, "--revision", "1", "--body", "agent")
 	assertBeeperDraftCode(t, err, "not_permitted")
 	requestsAfter, _ := f.beeper.counts()
 	assert.Equal(requestsBefore, requestsAfter)
@@ -332,10 +336,42 @@ func TestBeeperDraftDelegatedDenialPrecedesProvider(t *testing.T) {
 		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
 		Sources:     []agentgrant.SourceRef{{Type: "beeper", Identifier: f.source.Identifier}},
 	}
-	_, err = f.run(t, creator, api.CLIRunDraftGetCommand, created.DraftID)
+	_, err = f.run(t, creator, api.DraftGet, created.DraftID)
 	assertBeeperDraftCode(t, err, "not_permitted")
 	existing, err := f.create(t, creator, "agent")
 	assertBeeperDraftCode(t, err, "draft_exists")
 	assert.Equal(created.DraftID, existing.DraftID)
 	assert.Nil(existing.Content)
+}
+
+func TestBeeperDraftWithholdsFormattedSignInCode(t *testing.T) {
+	text := "<p>Your login code is <b>482913</b></p>"
+	for _, withhold := range []bool{true, false} {
+		var out strings.Builder
+		require.NoError(t, emitBeeperDraft(func(event api.CLIRunEvent) error {
+			out.WriteString(event.Data)
+			return nil
+		}, cliStreamStdout, draftLifecycleIntent{JSON: true, WithholdVerification: withhold}, "ok", store.BeeperDraft{DraftID: "draft", Text: &text}))
+		assert.Contains(t, out.String(), `"draft"`)
+		assert.Equal(t, !withhold, strings.Contains(out.String(), "482913"))
+	}
+}
+
+func TestBeeperDraftChecksEachVersionForSignInCodes(t *testing.T) {
+	code, unfinished, plain := "<p>Your login code is <b>482913</b></p>", "Edited <a href=", "See you at noon"
+	for name, draft := range map[string]store.BeeperDraft{
+		"stored":  {DraftID: "draft", Text: &code, Pending: &store.BeeperDraftPending{Operation: "edit", Text: unfinished}},
+		"pending": {DraftID: "draft", Text: &unfinished, Pending: &store.BeeperDraftPending{Operation: "edit", Text: code}},
+		"none":    {DraftID: "draft", Text: &plain, Pending: &store.BeeperDraftPending{Operation: "edit", Text: unfinished}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out strings.Builder
+			require.NoError(t, emitBeeperDraft(func(event api.CLIRunEvent) error {
+				out.WriteString(event.Data)
+				return nil
+			}, cliStreamStdout, draftLifecycleIntent{JSON: true, WithholdVerification: true}, "ok", draft))
+			assert.NotContains(t, out.String(), "482913")
+			assert.Equal(t, name == "none", strings.Contains(out.String(), "Edited"), "both versions are withheld together")
+		})
+	}
 }

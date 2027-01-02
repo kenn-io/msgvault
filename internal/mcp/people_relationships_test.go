@@ -7,9 +7,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 type relationshipPeopleBackend struct {
@@ -97,6 +99,38 @@ func TestMCPListRelationshipsIsOptionalPeopleCapability(t *testing.T) {
 	with := toolsByName(t, rawListTools(t, relationshipToolOptions(backend), false))
 	assert.Contains(t, with, ToolListRelationships)
 	assert.Equal(t, true, toolReadOnlyHint(t, with[ToolListRelationships]))
+}
+
+func TestMCPPeopleToolsKeepDaemonDetailsPrivate(t *testing.T) {
+	for _, code := range []string{"analytical_cache_unsupported", "", "unknown_error"} {
+		failure := &daemonclient.APIError{Code: code, Message: "private proxy details"}
+		for _, tc := range []struct {
+			name    string
+			tool    string
+			args    string
+			backend peoplebrowser.Backend
+		}{
+			{"rankings", ToolListRelationships, `{}`, &relationshipPeopleBackend{err: failure}},
+			{"contact", ToolGetPersonRelationship, `{"participant_id":7}`, &recordingPeopleBackend{contactErr: failure}},
+			{"observed", ToolSearchPeople, `{"query":""}`, &recordingPeopleBackend{searchErr: failure}},
+			{"profiles", ToolSearchPeople, `{"query":""}`, &recordingPeopleBackend{profiles: []store.Person{{ID: 1}}, searchErr: failure}},
+		} {
+			t.Run(tc.name+"/"+code, func(t *testing.T) {
+				handler := newMCPHTTPServer(relationshipToolOptions(tc.backend), HTTPOptions{}).Handler
+				req := task3ModernRequest(t.Context(), "tools/call", tc.tool, task3ToolCallBody(1, tc.tool, tc.args))
+				recorder, response := task3Serve(handler, req)
+				assert.NotContains(t, recorder.Body.String(), failure.Message)
+				if code == "analytical_cache_unsupported" {
+					task3RequireSuccess(t, recorder, response)
+					assert.Equal(t, true, response.Result["isError"])
+					assert.Equal(t, "analytical_cache_unsupported: This feature requires a SQLite archive; this archive uses PostgreSQL", task3ToolErrorText(t, response))
+					return
+				}
+				require.NotNil(t, response.Error)
+				assert.Equal(t, "internal server error", response.Error.Message)
+			})
+		}
+	}
 }
 
 func TestMCPListRelationshipsTranslatesPaginationConflicts(t *testing.T) {

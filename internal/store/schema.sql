@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS communication_service_discoveries (
 
 -- Message sources (accounts from different platforms)
 CREATE TABLE IF NOT EXISTS sources (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_type TEXT NOT NULL,  -- 'gmail', 'apple_messages', 'google_messages', 'whatsapp'
     identifier TEXT NOT NULL,   -- email, phone number, or account ID
     display_name TEXT,
@@ -300,6 +300,8 @@ CREATE TABLE IF NOT EXISTS carddav_address_books (
     is_write_target          BOOLEAN NOT NULL DEFAULT FALSE,
     is_subscribed            BOOLEAN NOT NULL DEFAULT FALSE,
     is_lookup_source         BOOLEAN NOT NULL DEFAULT TRUE,
+    chat_handles             BOOLEAN NOT NULL DEFAULT FALSE,
+    publish_policy           TEXT NOT NULL DEFAULT 'manual',
     sync_token               TEXT NOT NULL DEFAULT '',
     sync_revision            INTEGER NOT NULL DEFAULT 1 CHECK (sync_revision > 0),
     needs_full_reconcile     BOOLEAN NOT NULL DEFAULT FALSE,
@@ -390,6 +392,7 @@ CREATE TABLE IF NOT EXISTS person_carddav_inference_state (
         CHECK (approved_revision >= 0 AND approved_revision <= inference_revision),
     approved_connection_generation INTEGER,
     approved_address_book_id INTEGER REFERENCES carddav_address_books(id) ON DELETE SET NULL,
+    approved_vcard_version TEXT,
     CHECK ((approved_connection_generation IS NULL) = (approved_address_book_id IS NULL))
 );
 
@@ -404,6 +407,9 @@ CREATE TABLE IF NOT EXISTS person_participants (
     person_id      INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
     participant_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
     carddav_owned BOOLEAN NOT NULL DEFAULT FALSE,
+    -- An automatic identity match added this member. It leaves with the match,
+    -- unless somebody confirms it first.
+    match_owned BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (person_id, participant_id),
     UNIQUE(participant_id)
 );
@@ -826,6 +832,8 @@ CREATE TABLE IF NOT EXISTS person_fact_evidence (
     authority         TEXT NOT NULL
                            CHECK (authority IN ('authoritative', 'ordinary', 'aggregator')),
     source_ref        TEXT NOT NULL DEFAULT '',
+    -- The archive message source_ref cites, so a message move finds its people.
+    cited_message_id  INTEGER,
     source_url        TEXT NOT NULL DEFAULT '',
     subject_person_id INTEGER,
     subject_ref       TEXT NOT NULL DEFAULT '',
@@ -1237,6 +1245,12 @@ CREATE TABLE IF NOT EXISTS carddav_resources (
     UNIQUE (address_book_id, href)
 );
 
+CREATE TABLE IF NOT EXISTS carddav_publication_optouts (
+    address_book_id INTEGER NOT NULL REFERENCES carddav_address_books(id) ON DELETE CASCADE,
+    person_id       INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    PRIMARY KEY (address_book_id, person_id)
+);
+
 -- Explicit publication state and the durable remote-first intent. The row
 -- exists before a create has a remote ledger object, so it cannot live only
 -- on carddav_resources. Nullable pending fields are cleared together after a
@@ -1325,7 +1339,7 @@ CREATE INDEX IF NOT EXISTS idx_person_uid_aliases_survivor
 
 -- Conversations (threads for email, chats for messaging)
 CREATE TABLE IF NOT EXISTS conversations (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
 
     -- Platform-specific ID for dedup on re-import
@@ -1462,7 +1476,7 @@ CREATE TABLE IF NOT EXISTS messages (
     -- created by EnsureTriggers), never by application write paths. Unlike
     -- last_modified above, which bumps on ANY change to the row, this moves
     -- only when the message's own content, routing, or lifecycle actually
-    -- changes value -- see MessagesContentColumns in content_columns.go for
+    -- changes value -- see MessagesContentColumns in dbschema/content_columns.go for
     -- the list and the reason each column is in or out. It exists so a
     -- consumer maintaining an incremental copy of the archive can page "what
     -- changed since X?" without being woken by internal bookkeeping such as
@@ -1808,6 +1822,17 @@ CREATE TABLE IF NOT EXISTS message_raw (
     encryption_version INTEGER DEFAULT 0
 );
 
+-- Preserve each replaced payload, including reversions and timestamp ties.
+CREATE TABLE IF NOT EXISTS message_raw_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    raw_data BLOB NOT NULL,
+    raw_format TEXT NOT NULL,
+    compression TEXT,
+    replaced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_message_raw_history_message ON message_raw_history(message_id, id);
+
 CREATE TABLE IF NOT EXISTS email_calendar_pending (
     message_id INTEGER PRIMARY KEY REFERENCES message_raw(message_id) ON DELETE CASCADE
 );
@@ -2000,6 +2025,11 @@ CREATE TABLE IF NOT EXISTS visual_publications (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (generation_id, message_id, blob_hash, media_input_key)
 );
+-- Vector cleanup and publication look rows up by token.
+CREATE INDEX IF NOT EXISTS idx_visual_publications_current_token
+    ON visual_publications(current_vector_token) WHERE current_vector_token IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_visual_publications_pending_token
+    ON visual_publications(pending_vector_token) WHERE pending_vector_token IS NOT NULL;
 
 -- Backend vector tokens the archive no longer references but whose backend
 -- rows still need deleting. Every statement that drops a token from
@@ -2144,6 +2174,9 @@ CREATE TABLE IF NOT EXISTS imap_message_memberships (
 
 CREATE INDEX IF NOT EXISTS idx_imap_message_memberships_source_message
     ON imap_message_memberships(source_id, message_id);
+-- Deleting a message cascades here by message_id alone.
+CREATE INDEX IF NOT EXISTS idx_imap_message_memberships_message
+    ON imap_message_memberships(message_id);
 
 -- Managed outbound drafts retain the exact APPEND receipt and any interrupted
 -- replacement bytes. The receipt is the mutation authority; mailbox sync only
@@ -2373,6 +2406,7 @@ CREATE INDEX IF NOT EXISTS idx_message_recipients_participant ON message_recipie
 
 -- Reactions
 CREATE INDEX IF NOT EXISTS idx_reactions_message ON reactions(message_id);
+CREATE INDEX IF NOT EXISTS idx_reactions_participant ON reactions(participant_id);
 
 -- Attachments
 CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);
@@ -4094,9 +4128,16 @@ CREATE INDEX IF NOT EXISTS idx_activity_projection_queue_pending
     ON activity_projection_queue(message_id)
     WHERE revision > processed_revision;
 
+-- Participants who sent or received a message in a chat source, kept complete
+-- by triggers. Rows can outlive the messages behind them; see
+-- chat_message_participants.go.
+CREATE TABLE IF NOT EXISTS chat_message_participants (
+    participant_id INTEGER PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE
+);
+
 -- trg_activity_queue_messages_update is NOT defined here. It is scoped to the
--- columns the projector reads (MessagesActivityColumns, activity_columns.go)
--- and built by SQLiteDialect.EnsureActivityProjectionTriggers, where the shared
+-- columns the projector reads (MessagesActivityColumns, dbschema/activity_columns.go)
+-- and built by dbschema.SQLiteTriggers.EnsureActivityProjectionTriggers, where the shared
 -- column list keeps it identical to the PostgreSQL definition. A blanket AFTER
 -- UPDATE here requeued the whole archive on every embed/FTS backfill.
 
@@ -4436,6 +4477,30 @@ AFTER DELETE ON message_bodies FOR EACH ROW BEGIN
  DELETE FROM loop_message_evidence WHERE message_id = OLD.message_id;
 END;
 
+-- Promises a people sweep read from one message. An empty list means it was
+-- read and held none. Changed text removes the row, so the next sweep reads it.
+CREATE TABLE IF NOT EXISTS message_commitments (
+ message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ promises TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS trg_message_commitments_bodies_update
+AFTER UPDATE ON message_bodies FOR EACH ROW
+WHEN OLD.message_id IS NOT NEW.message_id OR OLD.body_text IS NOT NEW.body_text BEGIN
+ DELETE FROM message_commitments WHERE message_id IN (OLD.message_id, NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_message_commitments_bodies_delete
+AFTER DELETE ON message_bodies FOR EACH ROW BEGIN
+ DELETE FROM message_commitments WHERE message_id = OLD.message_id;
+END;
+
+-- Done and snoozed choices outlive message_commitments, so a message read
+-- again keeps its choice.
+CREATE TABLE IF NOT EXISTS commitment_decisions (
+ message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ state TEXT NOT NULL,
+ snoozed_until DATETIME
+);
+
 -- Every write that can change an archived iMessage GUID or its ROWID bumps one
 -- counter, so a scheduled import can tell the archive is unchanged since a
 -- passed identity check without reading it. Upserts need no seed row.
@@ -4596,6 +4661,12 @@ CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh (
  conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
  policy_revision INTEGER NOT NULL
 );
+-- Messages that moved across the Full boundary. A queued message follows its
+-- current room, so a later move before the drain cannot lose it.
+CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh_messages (
+ message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ policy_revision INTEGER NOT NULL
+);
 
 -- Contact delivery authorization is separate from draft state and provider credentials.
 -- Absent rows default to draft_only. Policies cascade with persons; audit is retained by UID.
@@ -4606,6 +4677,21 @@ CREATE TABLE IF NOT EXISTS delivery_policies (
     contact_point_id BIGINT REFERENCES person_contact_points(id) ON DELETE SET NULL,
     approved_through_contact_point_id BIGINT,
     PRIMARY KEY (person_id, mailbox)
+);
+CREATE TABLE IF NOT EXISTS delivery_policy_approved_chats (
+    person_id BIGINT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    PRIMARY KEY (person_id, conversation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_policy_approved_chats_conversation
+    ON delivery_policy_approved_chats(conversation_id);
+CREATE TABLE IF NOT EXISTS delivery_source_policies (
+    source_id BIGINT PRIMARY KEY NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    policy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS delivery_domain_policies (
+    domain TEXT PRIMARY KEY NOT NULL,
+    policy TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS delivery_policy_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4621,3 +4707,14 @@ CREATE TABLE IF NOT EXISTS delivery_policy_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_policy_audit_latest
     ON delivery_policy_audit(person_uid, scope, revision DESC);
+
+-- Whether a message contains a sign-in code, for searches by agents that may not
+-- see codes. A result counts only while content_changed_at is that of the
+-- message. NULL marks a message to check again after a change that does not move
+-- that stamp.
+CREATE TABLE IF NOT EXISTS message_code_checks (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    has_code BOOLEAN NOT NULL DEFAULT TRUE,
+    content_changed_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_message_code_checks_pending ON message_code_checks(message_id) WHERE content_changed_at IS NULL;

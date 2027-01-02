@@ -3,6 +3,7 @@ package daemonclient
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/accountops"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/cacheops"
+	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -31,6 +33,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -70,10 +73,11 @@ type CLIVerifyRequest struct {
 }
 
 type CLIRunRequest struct {
-	Args         []string          `json:"args"`
-	Env          map[string]string `json:"env,omitempty"`
-	Cwd          string            `json:"cwd,omitempty"`
-	GrantDecided bool              `json:"-"`
+	DrainOnCancel bool              `json:"-"`
+	Args          []string          `json:"args"`
+	Env           map[string]string `json:"env,omitempty"`
+	Cwd           string            `json:"cwd,omitempty"`
+	GrantDecided  bool              `json:"-"`
 }
 
 type CLIAddCalendarPlanRequest struct {
@@ -171,23 +175,27 @@ type CLIInitDB struct {
 }
 
 type CLISearchRequest struct {
+	SourceID       int64
+	GroupBy        string
 	IncludeSnippet bool
 	Query          string
 	Account        string
 	Collection     string
 	DeletionScope  string
+	Sort           string
 	MessageTypes   []string
 	Limit          int
 	Offset         int
 }
 
 type CLISearch struct {
-	HasMore          bool                   `json:"has_more,omitzero"`
-	Hints            []query.SearchHint     `json:"hints,omitempty"`
-	HybridAvailable  bool                   `json:"hybrid_available,omitzero"`
-	Results          []query.MessageSummary `json:"results"`
-	ScopeLabel       string                 `json:"scope_label,omitempty"`
-	ScopeSourceCount int                    `json:"scope_source_count,omitzero"`
+	Conversations    []query.ConversationHit `json:"conversations,omitzero"`
+	HasMore          bool                    `json:"has_more,omitzero"`
+	Hints            []query.SearchHint      `json:"hints,omitempty"`
+	HybridAvailable  bool                    `json:"hybrid_available,omitzero"`
+	Results          []query.MessageSummary  `json:"results"`
+	ScopeLabel       string                  `json:"scope_label,omitempty"`
+	ScopeSourceCount int                     `json:"scope_source_count,omitzero"`
 	// IndexBuilt/IndexedMessages come from pre-0.18 daemons that built the
 	// FTS index synchronously inside the search request. Current daemons
 	// build in the background and report IndexState ("checking" or
@@ -208,6 +216,7 @@ type CLIHybridSearchRequest struct {
 	Offset         int
 	IncludeMatches bool
 	MinScore       float64
+	Rerank         *bool
 }
 
 type CLIHybridSearch struct {
@@ -223,12 +232,22 @@ type CLIHybridSearch struct {
 	HasMore               bool
 	RankingLimitReached   int
 	CandidateLimitReached int
+	Rerank                *CLIHybridRerank
 }
 
 type CLIHybridSearchTimings struct {
 	QueryEmbeddingMS int64 `json:"query_embedding_ms"`
 	RetrievalMS      int64 `json:"retrieval_ms"`
 	HydrationMS      int64 `json:"hydration_ms"`
+	RerankMS         int64 `json:"rerank_ms,omitzero"`
+}
+
+// CLIHybridRerank reports the daemon's rerank stage.
+type CLIHybridRerank struct {
+	Applied    bool   `json:"applied"`
+	Model      string `json:"model"`
+	Candidates int    `json:"candidates"`
+	Fallback   string `json:"fallback,omitempty"`
 }
 
 type CLIHybridGeneration struct {
@@ -249,6 +268,7 @@ type CLIHybridSearchResult struct {
 	RRFScore         *float64
 	BM25Score        *float64
 	VectorScore      *float64
+	RerankScore      *float64
 	SubjectBoosted   bool
 	Matches          []CLIHybridSearchMatch
 	MatchesTruncated bool
@@ -262,6 +282,7 @@ type CLIHybridSearchMatch struct {
 }
 
 type SimilarSearchRequest struct {
+	SourceID      *int64
 	AccountScopes []search.AccountScope
 	MessageID     int64
 	Limit         int
@@ -295,6 +316,7 @@ type CLIAccount struct {
 	Alias              string     `json:"alias"`
 	HistoryOnly        bool       `json:"history_only"`
 	ReanchorRequired   bool       `json:"reanchor_required"`
+	Retired            bool       `json:"retired"`
 	MergedIntoSourceID int64      `json:"merged_into_source_id"`
 	ID                 int64      `json:"id"`
 	Email              string     `json:"email"`
@@ -329,6 +351,7 @@ type CLICollectionSource struct {
 
 // CLICollectionCreateRequest creates a collection through the CLI API.
 type CLICollectionCreateRequest = collectionops.CreateRequest
+type CLICollectionRenameRequest = collectionops.RenameRequest
 
 // CLICollectionSourcesRequest adds or removes accounts from a CLI collection.
 type CLICollectionSourcesRequest = collectionops.SourcesRequest
@@ -441,6 +464,7 @@ type cliStreamEvent struct {
 
 const (
 	apiErrorCodeMessageNotFound = "message_not_found"
+	apiErrorCodeMessageHidden   = "message_hidden"
 )
 
 // InitCLIArchive runs setup-style startup work through the CLI-compatible API.
@@ -623,6 +647,19 @@ func (c *Client) RunCLIRepairMessageWithPreflight(
 	)
 }
 
+func (c *Client) RunDraft(ctx context.Context, req apiprotocol.DraftRequest, output func(stream, data string) error) error {
+	body := generated.RunDraftBody{
+		Operation: generated.DraftRequestOperation(req.Operation), DraftID: optionalString(req.DraftID),
+		Account: req.Account, SourceID: req.SourceID, From: req.From, To: req.To, Cc: req.Cc, Bcc: req.Bcc,
+		Subject: req.Subject, Body: req.Body, Conversation: req.Conversation, ReplyTo: req.ReplyTo, Revision: req.Revision,
+		All: optionalBool(req.All), Strict: optionalBool(req.Strict), ValidateOnly: optionalBool(req.ValidateOnly), JSON: optionalBool(req.JSON),
+	}
+	if req.MessageID != 0 {
+		body.MessageID = &req.MessageID
+	}
+	return c.runCLIStream(ctx, "/api/v1/cli/draft", "run", &generated.RunDraftRequestOptions{Body: &body}, output)
+}
+
 func (c *Client) RunCLICommand(
 	ctx context.Context,
 	req CLIRunRequest,
@@ -632,9 +669,37 @@ func (c *Client) RunCLICommand(
 		if c.localDaemonToken == "" {
 			return errors.New("grant preflight proof is unavailable for this daemon")
 		}
-		ctx = context.WithValue(ctx, grantDecisionContextKey{}, true)
+		ctx = context.WithValue(ctx, ownerProofContextKey{}, true)
+	}
+	if clirun.NeedsOwnerProof(req.Args) && c.localDaemonToken != "" {
+		ctx = context.WithValue(ctx, ownerProofContextKey{}, true)
 	}
 	body := generated.RunCLIBody{Args: req.Args, Env: req.Env, Cwd: optionalString(req.Cwd)}
+	if req.DrainOnCancel {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Keep both HTTP contexts alive for the child's checkpoint and summary.
+		stream, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		defer cancel()
+		client := *c
+		client.rootContext, client.typedClient = stream, nil
+		apiClient, err := client.GeneratedClient()
+		if err != nil {
+			return err
+		}
+		id := rand.Text()
+		body.RunID = &id
+		stop := context.AfterFunc(ctx, func() {
+			cancelCtx, release := context.WithTimeout(stream, 5*time.Second)
+			defer release()
+			if _, err := apiClient.CancelCLIRun(cancelCtx, &generated.CancelCLIRunRequestOptions{PathParams: &generated.CancelCLIRunPath{ID: id}}); err != nil {
+				cancel()
+			}
+		})
+		defer stop()
+		c, ctx = &client, stream
+	}
 	return c.runCLIStream(ctx, "/api/v1/cli/run", "run", &generated.RunCLIRequestOptions{Body: &body}, output)
 }
 
@@ -831,7 +896,7 @@ func (c *Client) openCLIStream(
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, backoff.Permanent(ctxErr)
 		}
-		if _, busy := errors.AsType[*OperationInProgressError](err); !busy {
+		if _, busy := errors.AsType[*OperationInProgressError](err); !busy || c.busyWaitLimit < 0 {
 			return nil, backoff.Permanent(err)
 		}
 		return nil, err
@@ -862,7 +927,7 @@ func (c *Client) runCLIStream(
 
 	return decodeCLIStream(resp.Body, operation, func(event cliStreamEvent) (bool, error) {
 		switch event.Type {
-		case "stdout", "stderr", "outcome":
+		case "stdout", "stderr", "outcome", "exit_code":
 			if output != nil && event.Data != "" {
 				if err := output(event.Type, event.Data); err != nil {
 					return false, err
@@ -889,10 +954,12 @@ func (c *Client) GetCLIStats(
 	ctx context.Context,
 	account string,
 	collection string,
+	sourceID int64,
 ) (*CLIStats, error) {
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.GetCLIStatsResp, error) {
 		return client.GetCLIStatsWithResponse(ctx, &generated.GetCLIStatsRequestOptions{
 			Query: &generated.GetCLIStatsQuery{
+				SourceID:   optionalPositiveInt64Value(sourceID),
 				Account:    optionalString(account),
 				Collection: optionalString(collection),
 			},
@@ -908,14 +975,26 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 	if err := rejectQueryAccountScopes(search.ParseOR(req.Query)); err != nil {
 		return nil, err
 	}
+	if req.Sort == "relevance" {
+		health, err := c.Health(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if health == nil || health.APISchemaVersion == nil || !apiSchemaVersionAtLeast(*health.APISchemaVersion, "5.154.0") {
+			return nil, errors.New("keyword relevance sorting requires daemon API schema 5.154.0 or newer; upgrade the daemon")
+		}
+	}
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SearchCLIResp, error) {
 		return client.SearchCLIWithResponse(ctx, &generated.SearchCLIRequestOptions{
 			Query: &generated.SearchCLIQuery{
+				SourceID:       optionalPositiveInt64Value(req.SourceID),
 				Q:              req.Query,
 				IncludeSnippet: optionalBool(req.IncludeSnippet),
+				GroupBy:        optionalString(req.GroupBy),
 				Account:        optionalString(req.Account),
 				Collection:     optionalString(req.Collection),
 				DeletionScope:  optionalString(req.DeletionScope),
+				Sort:           optionalString(req.Sort),
 				MessageType:    optionalMessageTypes(req.MessageTypes),
 				Limit:          optionalPositiveInt64(req.Limit),
 				Offset:         optionalPositiveInt64(req.Offset),
@@ -926,6 +1005,12 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 		return nil, err
 	}
 	result := cliSearchFromGenerated(resp.JSON200)
+	if req.GroupBy != "" {
+		result.Conversations, err = c.conversationsFromGenerated(ctx, resp.JSON200.Conversations)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for i := range result.Results {
 		result.Results[i].WebURL = c.messageWebURL(ctx, result.Results[i].ID)
 	}
@@ -952,6 +1037,7 @@ func (c *Client) GetCLIHybridSearch(
 				Offset:          optionalPositiveInt64(req.Offset),
 				IncludeMatches:  optionalBool(req.IncludeMatches),
 				MinScore:        optionalFloat32(req.MinScore),
+				Rerank:          req.Rerank,
 				Sender:          optionalString(req.Filter.Sender),
 				Recipient:       optionalString(req.Filter.Recipient),
 				Domain:          optionalString(req.Filter.Domain),
@@ -999,6 +1085,7 @@ func (c *Client) FindSimilarMessages(
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.FindSimilarMessagesResp, error) {
 		return client.FindSimilarMessagesWithResponse(ctx, &generated.FindSimilarMessagesRequestOptions{
 			Query: &generated.FindSimilarMessagesQuery{
+				SourceID:      req.SourceID,
 				MessageID:     req.MessageID,
 				AccountScopes: encodedAccountScopes(req.AccountScopes),
 				Limit:         optionalPositiveInt64(req.Limit),
@@ -1174,14 +1261,47 @@ func (c *Client) CreateCLICollection(
 	return cliCollectionMutationResultFromGenerated(resp.JSON200), nil
 }
 
+func (c *Client) RenameCLICollection(
+	ctx context.Context,
+	req CLICollectionRenameRequest,
+) (*CLICollectionMutationResult, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RenameCLICollectionResp, error) {
+		return client.RenameCLICollectionWithResponse(ctx, &generated.RenameCLICollectionRequestOptions{
+			Body: &generated.RenameCLICollectionBody{Name: req.Name, NewName: req.NewName},
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliCollectionMutationResultFromGenerated(resp.JSON200), nil
+}
+
+// ServeMux redirects empty and dot segments, which can target a different collection.
+func collectionPathSegment(name string) (string, error) {
+	switch name {
+	case "":
+		return "", opserr.Invalid(collectionops.ErrNameRequired)
+	case ".":
+		return "%2E", nil
+	case "..":
+		return "%2E%2E", nil
+	default:
+		return url.PathEscape(name), nil
+	}
+}
+
 func (c *Client) AddCLICollectionSources(
 	ctx context.Context,
 	name string,
 	req CLICollectionSourcesRequest,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.AddCLICollectionSourcesResp, error) {
 		return client.AddCLICollectionSourcesWithResponse(ctx, &generated.AddCLICollectionSourcesRequestOptions{
-			PathParams: &generated.AddCLICollectionSourcesPath{Name: url.PathEscape(name)},
+			PathParams: &generated.AddCLICollectionSourcesPath{Name: segment},
 			Body:       &generated.AddCLICollectionSourcesBody{Accounts: req.Accounts},
 		})
 	})
@@ -1196,9 +1316,13 @@ func (c *Client) RemoveCLICollectionSources(
 	name string,
 	req CLICollectionSourcesRequest,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RemoveCLICollectionSourcesResp, error) {
 		return client.RemoveCLICollectionSourcesWithResponse(ctx, &generated.RemoveCLICollectionSourcesRequestOptions{
-			PathParams: &generated.RemoveCLICollectionSourcesPath{Name: url.PathEscape(name)},
+			PathParams: &generated.RemoveCLICollectionSourcesPath{Name: segment},
 			Body:       &generated.RemoveCLICollectionSourcesBody{Accounts: req.Accounts},
 		})
 	})
@@ -1212,9 +1336,13 @@ func (c *Client) DeleteCLICollection(
 	ctx context.Context,
 	name string,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.DeleteCLICollectionResp, error) {
 		return client.DeleteCLICollectionWithResponse(ctx, &generated.DeleteCLICollectionRequestOptions{
-			PathParams: &generated.DeleteCLICollectionPath{Name: url.PathEscape(name)},
+			PathParams: &generated.DeleteCLICollectionPath{Name: segment},
 		})
 	})
 	if err != nil {
@@ -1394,14 +1522,25 @@ func (c *Client) RebuildCLIFTS(
 }
 
 func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDetail, error) {
+	return c.GetCLIMessageWithOptions(ctx, id, true)
+}
+
+func (c *Client) GetCLIMessageWithOptions(ctx context.Context, id string, includeSenderClass bool) (*query.MessageDetail, error) {
+	q := &generated.GetCLIMessageQuery{ID: id}
+	if !includeSenderClass {
+		q.IncludeSenderClass = &includeSenderClass
+	}
 	resp, err := APIResponseWithNotFound(
 		c,
 		func(client *apiclient.Client) (*generated.GetCLIMessageResp, error) {
 			return client.GetCLIMessageWithResponse(ctx, &generated.GetCLIMessageRequestOptions{
-				Query: &generated.GetCLIMessageQuery{ID: id},
+				Query: q,
 			})
 		},
-		func(*generated.GetCLIMessageResp) error {
+		func(resp *generated.GetCLIMessageResp) error {
+			if err := originalExportError(APIResponseError(resp, nil)); errors.Is(err, visibility.ErrMessageHidden) {
+				return err
+			}
 			return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)
 		},
 	)

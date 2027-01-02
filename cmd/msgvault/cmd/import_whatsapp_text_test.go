@@ -1,8 +1,6 @@
 package cmd
 
 import (
-	"bytes"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,143 +9,80 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/whatsapp"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestWhatsAppTextRejectsRemoteDaemon(t *testing.T) {
-	oldPhone, oldMediaDir, oldContacts := importPhone, importMediaDir, importContacts
-	oldLimit, oldDisplayName, oldNoDefaultIdentity := importLimit, importDisplayName, noDefaultIdentityImportWhatsApp
-	t.Cleanup(func() {
-		importPhone, importMediaDir, importContacts = oldPhone, oldMediaDir, oldContacts
-		importLimit, importDisplayName, noDefaultIdentityImportWhatsApp = oldLimit, oldDisplayName, oldNoDefaultIdentity
-	})
 	server, requests := newDaemonCLIRunnerTestServer(t, nil, `{"type":"complete"}`)
 	ctx := configureRemoteDaemonForTest(t, server.URL)
-	t.Setenv(daemonCLISubprocessEnv, "")
 	command := &cobra.Command{Use: "test"}
 	command.SetContext(ctx)
-	command.AddCommand(newImportWhatsAppCmd())
+	command.AddCommand(newImportWhatsAppCmd(forwardImport))
 	command.SetArgs([]string{"import-whatsapp", filepath.Join(t.TempDir(), "chat.txt"), "--format", "text", "--phone", "+12025550123", "--chat-id", "garden", "--chat-type", "group", "--timezone", "UTC", "--date-order", "dmy"})
 	require.ErrorContains(t, command.Execute(), "run it on the daemon host with --local")
 	assert.Zero(t, requests.Load())
 }
 
 func TestWhatsAppTextCommand(t *testing.T) {
-	oldPhone, oldMediaDir, oldContacts := importPhone, importMediaDir, importContacts
-	oldLimit, oldDisplayName, oldNoDefaultIdentity := importLimit, importDisplayName, noDefaultIdentityImportWhatsApp
-	t.Cleanup(func() {
-		importPhone, importMediaDir, importContacts = oldPhone, oldMediaDir, oldContacts
-		importLimit, importDisplayName, noDefaultIdentityImportWhatsApp = oldLimit, oldDisplayName, oldNoDefaultIdentity
+	t.Run("complete", func(t *testing.T) {
+		assert := assert.New(t)
+		f := newDaemonImportFixture(t)
+		path := filepath.Join(t.TempDir(), "chat.txt")
+		require.NoError(t, os.WriteFile(path, []byte("13/6/26, 10:00 - Mira: asters\n13/6/26, 10:00 - Mira: asters\n"), 0600))
+		out, stderr, err := f.run(t.Context(), append(whatsappTextArgs("--no-default-identity"), path)...)
+		require.NoError(t, err, stderr)
+		assert.Contains(out, "Import complete: 2 records")
+		assert.Contains(out, "2 added")
+		assert.Contains(out, "Indistinguishable duplicates: 1\n")
+		assert.Zero(f.count(t, "account_identities"))
 	})
-	for _, name := range []string{"complete", "incomplete"} {
-		t.Run(name, func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
-			markDaemonCLISubprocessForTest(t)
-			cfg := config.NewDefaultConfig()
-			home := t.TempDir()
-			cfg.HomeDir = home
-			cfg.Data.DataDir = home
-			payload := "13/6/26, 10:00 - Mira: asters\n13/6/26, 10:00 - Mira: asters\n"
-			args := []string{"--format", "text", "--phone", "+12025550123", "--chat-id", "garden", "--chat-type", "group", "--timezone", "UTC", "--date-order", "dmy", "--no-default-identity"}
-			if name == "incomplete" {
-				st, err := store.Open(cfg.DatabaseDSN())
-				require.NoError(err)
-				t.Cleanup(func() { assert.NoError(st.Close()) })
-				require.NoError(st.InitSchemaContext(t.Context()))
-				_, err = st.DB().ExecContext(t.Context(), "CREATE TRIGGER reject_text_media BEFORE INSERT ON attachments BEGIN SELECT RAISE(FAIL, 'fictional attachment failure'); END")
-				require.NoError(err)
-				payload = "13/6/26, 10:00 - Mira: <attached: note.txt>\n"
-				media := t.TempDir()
-				require.NoError(os.WriteFile(filepath.Join(media, "note.txt"), []byte("fictional seed list"), 0600))
-				args = append(args, "--media-dir", media)
-			}
-			path := filepath.Join(t.TempDir(), "chat.txt")
-			require.NoError(os.WriteFile(path, []byte(payload), 0600))
-			command := &cobra.Command{Use: "test"}
-			command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-			command.AddCommand(newImportWhatsAppCmd())
-			var out bytes.Buffer
-			command.SetOut(&out)
-			command.SetErr(&out)
-			command.SetArgs(append([]string{"import-whatsapp", path}, args...))
-			err := command.Execute()
-			if name == "incomplete" {
-				require.ErrorContains(err, "fictional attachment failure")
-				assert.Contains(out.String(), "Import incomplete: 1 records")
-				assert.Contains(out.String(), "1 added, 0 unchanged")
-				assert.Contains(out.String(), "Media: 0 stored")
-			} else {
-				require.NoError(err)
-				assert.Contains(out.String(), "2 records")
-				assert.Contains(out.String(), "2 added")
-				assert.Contains(out.String(), "Indistinguishable duplicates: 1\n")
-			}
-		})
-	}
+	t.Run("incomplete", func(t *testing.T) {
+		testutil.SkipIfPostgres(t, "uses a SQLite trigger to inject an attachment failure")
+		assert, require := assert.New(t), require.New(t)
+		f := newDaemonImportFixture(t)
+		_, err := f.store.DB().ExecContext(t.Context(), "CREATE TRIGGER reject_text_media BEFORE INSERT ON attachments BEGIN SELECT RAISE(FAIL, 'fictional attachment failure'); END")
+		require.NoError(err)
+		// The media directory is relative to the caller, like the chat file.
+		dir := t.TempDir()
+		testutil.WriteFile(t, dir, "chat.txt", []byte("13/6/26, 10:00 - Mira: <attached: note.txt>\n"))
+		testutil.WriteFile(t, dir, "media/note.txt", []byte("fictional seed list"))
+		out, _, err := f.runIn(t.Context(), dir, append(whatsappTextArgs("--media-dir=media"), "chat.txt")...)
+		require.ErrorContains(err, "fictional attachment failure")
+		assert.Contains(out, "Import incomplete: 1 records")
+		assert.Contains(out, "1 added, 0 unchanged")
+		assert.Contains(out, "Media: 0 stored")
+	})
+}
+
+func whatsappTextArgs(extra ...string) []string {
+	return append([]string{"import-whatsapp", "--format=text", "--phone=+12025550123", "--chat-id=garden", "--chat-type=group", "--timezone=UTC", "--date-order=dmy"}, extra...)
 }
 
 func TestWhatsAppTextCommandPreflightArchive(t *testing.T) {
-	for _, existing := range []bool{false, true} {
-		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
-			markDaemonCLISubprocessForTest(t)
-			cfg := config.NewDefaultConfig()
-			cfg.HomeDir = t.TempDir()
-			cfg.Data.DataDir = cfg.HomeDir
-			if existing {
-				st, err := store.Open(cfg.DatabaseDSN())
-				require.NoError(err)
-				require.NoError(st.InitSchemaContext(t.Context()))
-				opts := whatsapp.TextOptions{Phone: "+12025550123", ChatID: "garden", ChatType: "group", DateOrder: "dmy", Timezone: "UTC"}
-				seed := filepath.Join(t.TempDir(), "seed.txt")
-				require.NoError(os.WriteFile(seed, []byte("13/6/26, 10:00 - Mira: one\n13/6/26, 10:01 - Ivo: two\n"), 0600))
-				input, err := whatsapp.LoadText(t.Context(), seed, opts)
-				require.NoError(err)
-				_, err = whatsapp.NewImporter(st, nil).ImportText(t.Context(), input)
-				require.NoError(err)
-				_, err = st.DB().ExecContext(t.Context(), "CREATE TRIGGER reject_archive_init BEFORE INSERT ON archive_metadata BEGIN SELECT RAISE(FAIL, 'archive initialized'); END")
-				require.NoError(err)
-				require.NoError(st.Close())
-			}
-			path := filepath.Join(t.TempDir(), "chat.txt")
-			payload := "13/6/26, 10:00 - Mira: one\n13/6/26, 10:01: Ivo: two\n"
-			require.NoError(os.WriteFile(path, []byte(payload), 0600))
-			command := &cobra.Command{Use: "test"}
-			command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-			command.AddCommand(newImportWhatsAppCmd())
-			var out bytes.Buffer
-			command.SetOut(&out)
-			command.SetErr(&out)
-			args := []string{"import-whatsapp", path, "--format", "text", "--phone", "+12025550123", "--chat-id", "garden", "--chat-type", "group", "--timezone", "UTC", "--date-order", "dmy"}
-			command.SetArgs(args)
-			require.ErrorContains(command.Execute(), "line 2: unsupported or malformed TXT header")
-			assert.NotContains(out.String(), "Import complete:")
-			assert.NotContains(out.String(), "Import incomplete:")
-			if !existing {
-				_, err := os.Stat(cfg.DatabaseDSN())
-				assert.True(os.IsNotExist(err))
-				return
-			}
-			st, err := store.Open(cfg.DatabaseDSN())
+	assert, require := assert.New(t), require.New(t)
+	f := newDaemonImportFixture(t)
+	path := filepath.Join(t.TempDir(), "chat.txt")
+	run := func(payload string) (string, error) {
+		require.NoError(os.WriteFile(path, []byte(payload), 0600))
+		out, _, err := f.run(t.Context(), append(whatsappTextArgs(), path)...)
+		return out, err
+	}
+	const malformed = "13/6/26, 10:00 - Mira: one\n13/6/26, 10:01: Ivo: two\n"
+	for _, want := range []int{0, 2} {
+		out, err := run(malformed)
+		require.ErrorContains(err, "line 2: unsupported or malformed TXT header")
+		assert.NotContains(out, "Import complete:")
+		assert.NotContains(out, "Import incomplete:")
+		assert.Equal(want, f.count(t, "messages"), "a malformed file must not change the archive")
+		assert.Equal(want/2, f.count(t, "sync_runs"))
+		if want == 0 {
+			_, err := run("13/6/26, 10:00 - Mira: one\n13/6/26, 10:01 - Ivo: two\n")
 			require.NoError(err)
-			defer func() { assert.NoError(st.Close()) }()
-			var sources, conversations, messages, bodies, syncs int
-			require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT (SELECT COUNT(*) FROM sources), (SELECT COUNT(*) FROM conversations), (SELECT COUNT(*) FROM messages), (SELECT COUNT(*) FROM message_bodies), (SELECT COUNT(*) FROM sync_runs)").Scan(&sources, &conversations, &messages, &bodies, &syncs))
-			assert.Equal([]int{1, 1, 2, 2, 1}, []int{sources, conversations, messages, bodies, syncs})
-		})
+		}
 	}
 }
 
 func TestWhatsAppTextFlagValidation(t *testing.T) {
-	oldPhone, oldMediaDir, oldContacts := importPhone, importMediaDir, importContacts
-	oldLimit, oldDisplayName, oldNoDefaultIdentity := importLimit, importDisplayName, noDefaultIdentityImportWhatsApp
-	t.Cleanup(func() {
-		importPhone, importMediaDir, importContacts = oldPhone, oldMediaDir, oldContacts
-		importLimit, importDisplayName, noDefaultIdentityImportWhatsApp = oldLimit, oldDisplayName, oldNoDefaultIdentity
-	})
-	markDaemonCLISubprocessForTest(t)
 	validText := []string{"--format", "text", "--chat-id", "garden", "--chat-type", "group", "--date-order", "dmy", "--timezone", "UTC"}
 	for _, tc := range []struct {
 		name  string
@@ -160,6 +95,9 @@ func TestWhatsAppTextFlagValidation(t *testing.T) {
 		{"after", append(append([]string{}, validText...), "--after", "2026-01-01"), "--after is not supported"},
 		{"full", append(append([]string{}, validText...), "--full"), "--full is not supported"},
 		{"database-chat", []string{"--format", "database", "--chat-id", "garden"}, "--chat-id requires --format text"},
+		{"no-country-code", []string{"--phone", "2025550123"}, "phone number must be in E.164 format"},
+		{"bad-date", []string{"--after", "01/02/2026"}, "invalid --after date"},
+		{"reversed-dates", []string{"--after", "2026-02-03", "--before", "2026-01-02"}, "must be earlier than --before"},
 		{"database-me", []string{"--format", "database", "--me", "Mira"}, "--me requires --format text"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,7 +106,7 @@ func TestWhatsAppTextFlagValidation(t *testing.T) {
 			cfg.Data.DataDir = cfg.HomeDir
 			command := &cobra.Command{Use: "test"}
 			command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-			command.AddCommand(newImportWhatsAppCmd())
+			command.AddCommand(newImportWhatsAppCmd(forwardImport))
 			command.SetArgs(append([]string{"import-whatsapp", "fictional.txt", "--phone", "+12025550123"}, tc.flags...))
 			require.ErrorContains(t, command.Execute(), tc.want)
 		})
@@ -176,64 +114,18 @@ func TestWhatsAppTextFlagValidation(t *testing.T) {
 }
 
 func TestImportWhatsAppNoBuildCacheSkipsCacheRefresh(t *testing.T) {
-	oldPhone, oldMediaDir, oldContacts := importPhone, importMediaDir, importContacts
-	oldLimit, oldDisplayName, oldNoDefaultIdentity := importLimit, importDisplayName, noDefaultIdentityImportWhatsApp
-	t.Cleanup(func() {
-		importPhone, importMediaDir, importContacts = oldPhone, oldMediaDir, oldContacts
-		importLimit, importDisplayName, noDefaultIdentityImportWhatsApp = oldLimit, oldDisplayName, oldNoDefaultIdentity
-	})
-	markDaemonCLISubprocessForTest(t)
-
-	t.Run("text", func(t *testing.T) {
-		home := t.TempDir()
-		cfg := config.NewDefaultConfig()
-		cfg.HomeDir = home
-		cfg.Data.DataDir = home
-		path := filepath.Join(t.TempDir(), "chat.txt")
-		require.NoError(t, os.WriteFile(path, []byte("13/6/26, 10:00 - Mira: hello\n"), 0o600))
-
-		command := &cobra.Command{Use: "test"}
-		command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-		command.AddCommand(newImportWhatsAppCmd())
-		var out bytes.Buffer
-		command.SetOut(&out)
-		command.SetErr(&out)
-		command.SetArgs([]string{
-			"import-whatsapp", path,
-			"--format", "text", "--phone", "+12025550123",
-			"--chat-id", "garden", "--chat-type", "group",
-			"--timezone", "UTC", "--date-order", "dmy",
-			"--no-build-cache",
+	path := filepath.Join(t.TempDir(), "chat.txt")
+	require.NoError(t, os.WriteFile(path, []byte("13/6/26, 10:00 - Mira: hello\n"), 0o600))
+	for name, args := range map[string][]string{
+		"text":     append(whatsappTextArgs("--no-build-cache"), path),
+		"database": {"import-whatsapp", "--phone=" + whatsappIdentityTestPhone, "--no-build-cache", createWhatsAppIdentityFixture(t, false, false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDaemonImportFixture(t)
+			_, stderr, err := f.run(t.Context(), args...)
+			require.NoError(t, err, stderr)
+			assert.Equal(t, 1, f.count(t, "messages"))
+			assert.Empty(t, f.builds)
 		})
-		require.NoError(t, command.Execute())
-
-		readiness, err := query.InspectCacheReadiness(cfg.AnalyticsDir())
-		require.NoError(t, err)
-		assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
-	})
-
-	t.Run("database", func(t *testing.T) {
-		home := t.TempDir()
-		cfg := config.NewDefaultConfig()
-		cfg.HomeDir = home
-		cfg.Data.DataDir = home
-		fixture := createWhatsAppIdentityFixture(t, false, false)
-
-		command := &cobra.Command{Use: "test"}
-		command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-		command.AddCommand(newImportWhatsAppCmd())
-		var out bytes.Buffer
-		command.SetOut(&out)
-		command.SetErr(&out)
-		command.SetArgs([]string{
-			"import-whatsapp", fixture,
-			"--phone", whatsappIdentityTestPhone,
-			"--no-build-cache",
-		})
-		require.NoError(t, command.Execute())
-
-		readiness, err := query.InspectCacheReadiness(cfg.AnalyticsDir())
-		require.NoError(t, err)
-		assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
-	})
+	}
 }

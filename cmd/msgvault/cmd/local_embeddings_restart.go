@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/msgvault/internal/vector"
+	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
 // stopLocalEmbeddingServer is replaced in tests.
@@ -38,7 +41,7 @@ func localEmbeddingsDirFor(ctx context.Context, model string) (string, error) {
 	if _, _, ok, _ := findLocalEmbeddingServer(ctx, own); ok {
 		return own, nil
 	}
-	if status, err := inspectLocalEmbeddingInstallation(ctx, embedlocal.Options{DataDir: own, Model: model, SkipOllama: true}); err == nil && status.DownloadBytes == 0 {
+	if status, err := inspectLocalEmbeddingInstallation(ctx, embedlocal.Options{DataDir: own, Model: model, SkipOllama: true}); err == nil && status.Installed {
 		return own, nil
 	}
 	if _, info, ok, _ := findLocalEmbeddingServer(ctx, dir); ok && info.Version != embedlocal.Version {
@@ -65,6 +68,36 @@ func localEmbeddingEndpointRestarting(ctx context.Context, opts embedlocal.Optio
 			if err := stopLocalEmbeddingServer(ctx, opts.DataDir, rec.PID); err != nil {
 				return "", err
 			}
+		}
+	}
+	return localEmbeddingEndpoint(ctx, opts)
+}
+
+// localVisualEndpoint resolves the built-in server for photo search. A server
+// started before models moved out of the system cache cannot read the installed
+// ones once that cache is cleared. It answers 424 and is replaced once.
+func localVisualEndpoint(ctx context.Context, client *http.Client, opts embedlocal.Options) (string, error) {
+	endpoint, err := localEmbeddingEndpointRestarting(ctx, opts)
+	if err != nil {
+		return "", err
+	}
+	probe, err := visual.NewKitProvider("kit", endpoint, vector.BuiltinVisualModel, 768, "", client, "")
+	if err != nil {
+		return "", fmt.Errorf("check local visual model: %w", err)
+	}
+	// Only 424 calls for a restart; the caller's own request reports the rest.
+	_, _, err = probe.EmbedQuery(ctx, visual.QueryInput{Text: "search_query: photo"})
+	var providerErr *visual.ProviderError
+	if !errors.As(err, &providerErr) || providerErr.StatusCode != http.StatusFailedDependency {
+		return endpoint, nil
+	}
+	rec, _, ok, err := findLocalEmbeddingServer(ctx, opts.DataDir)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		if err := stopLocalEmbeddingServer(ctx, opts.DataDir, rec.PID); err != nil {
+			return "", err
 		}
 	}
 	return localEmbeddingEndpoint(ctx, opts)

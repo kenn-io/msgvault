@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shirou/gopsutil/v4/disk"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec/vec1"
 )
@@ -113,6 +114,12 @@ func modelConfigFor(snapshot generationVectorSnapshot) acceleratorModelConfig {
 		Distance: "l2", Quantizer: "opq", NBuckets: nBuckets,
 		CodeSize: codeSize, SampleLimit: sampleLimit, SampleStride: stride,
 	}
+}
+
+// ChunkCount returns the trigger-maintained number of message vectors.
+func (b *Backend) ChunkCount(ctx context.Context, gen vector.GenerationID) (int64, error) {
+	snapshot, err := b.generationVectorSnapshot(ctx, gen)
+	return snapshot.Count, err
 }
 
 func (b *Backend) generationVectorSnapshot(
@@ -549,7 +556,11 @@ func RunAcceleratorWorker(
 	if err := RegisterExtension(); err != nil {
 		return err
 	}
-	db, err := sql.Open(DriverName(), databasePath)
+	dsn, _, err := sqliteutil.ResolveDSN(databasePath)
+	if err != nil {
+		return fmt.Errorf("resolve accelerator worker database: %w", err)
+	}
+	db, err := sql.Open(DriverName(), dsn)
 	if err != nil {
 		return fmt.Errorf("open accelerator worker database: %w", err)
 	}

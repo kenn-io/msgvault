@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,10 +13,8 @@ import (
 
 func TestImportLinksRespectBothEndpoints(t *testing.T) {
 	ctx := t.Context()
-	st, err := Open(filepath.Join(t.TempDir(), "sender-links.db"))
-	require.NoError(t, err)
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
-	require.NoError(t, st.InitSchema())
 	src, err := st.GetOrCreateSource("message_import", "restricted")
 	require.NoError(t, err)
 	conv, err := st.EnsureConversation(ctx, src.ID, "orders", "Orders")
@@ -80,10 +77,8 @@ func (r *linkPlanReader) QueryContext(ctx context.Context, query string, args ..
 }
 
 func TestImportLinksQueryUsesIndexes(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "plan.db"))
-	require.NoError(t, err)
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
-	require.NoError(t, st.InitSchema())
 	src, err := st.GetOrCreateSource("message_import", "plan")
 	require.NoError(t, err)
 	conv, err := st.EnsureConversation(t.Context(), src.ID, "orders", "Orders")

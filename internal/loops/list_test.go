@@ -4,16 +4,21 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"iter"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/tg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
@@ -53,7 +58,7 @@ func TestListReplyOwedAndAwaiting(t *testing.T) {
 	assert.Equal(loops.AwaitingReply, result.Loops[0].Kind)
 	assert.Equal(owed, result.Loops[1].Anchor.ID)
 	assert.Equal(loops.ReplyOwed, result.Loops[1].Kind)
-	assert.Equal(store.ChannelEmail, result.Loops[1].Channel)
+	assert.Equal(activityrecord.ChannelEmail, result.Loops[1].Channel)
 }
 
 // endingContext ends with a chosen error when end is called, so a test can
@@ -100,6 +105,7 @@ func TestListReturnsCheckedConversationsWhenTheRequestDeadlinePasses(t *testing.
 	f := storetest.New(t)
 	waiting := f.PersistEmail(storetest.EmailSpec{Thread: "waiting", From: me, To: []string{"sam@example.test"}, Subject: "Lunch Friday?", Body: "Are you free?", SentAt: ago(5 * day)})
 	f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: alex, To: []string{me}, Subject: "Contract draft", Body: "Can you send the contract?", SentAt: ago(3 * day)})
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
 	for _, tt := range []struct {
 		name string
 		err  error
@@ -111,7 +117,8 @@ func TestListReturnsCheckedConversationsWhenTheRequestDeadlinePasses(t *testing.
 			assert := assert.New(t)
 			require := require.New(t)
 			ctx := &endingContext{Context: t.Context(), done: make(chan struct{}), err: tt.err}
-			result, err := loops.List(ctx, endAfterFirstConversation{Store: f.Store, ctx: ctx}, loops.Options{}, now)
+			opts := loops.Options{Cache: &loops.Cache{}}
+			result, err := loops.List(ctx, endAfterFirstConversation{Store: f.Store, ctx: ctx}, opts, now)
 			if errors.Is(tt.err, context.Canceled) {
 				require.ErrorIs(err, context.Canceled)
 				return
@@ -120,6 +127,9 @@ func TestListReturnsCheckedConversationsWhenTheRequestDeadlinePasses(t *testing.
 			assert.True(result.CoverageIncomplete, "a deadline reports incomplete coverage")
 			require.Len(result.Loops, 1, "only the conversation checked in full is returned")
 			assert.Equal(waiting, result.Loops[0].Anchor.ID)
+			again := list(t, f, opts)
+			assert.False(again.CoverageIncomplete)
+			assert.Len(again.Loops, 2, "a partial scan must not replace the full list")
 		})
 	}
 }
@@ -179,6 +189,104 @@ func TestListSignatureOnlyReplyKeepsQuestionOpen(t *testing.T) {
 				assert.Equal(t, question, result.Loops[0].Anchor.ID)
 			})
 		}
+	}
+}
+
+func TestListRecomputesPortLinkCachedAsAQuestion(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	id := f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "See example.test:8443/report?version=2", SentAt: ago(3 * day)})
+
+	// Version 2 read the query string after a port as a question mark. A list
+	// must replace those retained facts instead of reusing them.
+	const previousVersion = 2<<20 | preprocess.LoopEvidenceTextVersion<<10 | mime.AutomationEvidenceVersion
+	_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), id, previousVersion)
+	require.NoError(err)
+	require.False(hit)
+	require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), id, previousVersion, token, store.LoopMessageEvidence{Asks: true}))
+
+	require.Empty(list(t, f, loops.Options{}).Loops)
+}
+
+func TestListRecomputesNonbreakingSpaceRequestCachedAsAStatement(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	id := f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "Please\u00a0confirm the booking.", SentAt: ago(3 * day)})
+
+	// Version 3 missed request phrases joined by a nonbreaking space. A list
+	// must replace those retained facts instead of reusing them.
+	const previousVersion = 3<<20 | preprocess.LoopEvidenceTextVersion<<10 | mime.AutomationEvidenceVersion
+	_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), id, previousVersion)
+	require.NoError(err)
+	require.False(hit)
+	require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), id, previousVersion, token, store.LoopMessageEvidence{}))
+
+	result := list(t, f, loops.Options{})
+	require.Len(result.Loops, 1)
+	assert.Equal(t, id, result.Loops[0].Anchor.ID)
+}
+
+func TestListAutomaticReplyKeepsRequestOpen(t *testing.T) {
+	const (
+		notice       = "I am out of the office until Monday."
+		displayed    = "Your message was displayed."
+		reportHeader = "MIME-Version: 1.0\r\nContent-Type: multipart/report; report-type=disposition-notification; boundary=part\r\n"
+		mixedHeader  = "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=part\r\n"
+		receiptPart  = "--part\r\nContent-Type: message/disposition-notification\r\n\r\n" +
+			"Final-Recipient: rfc822; " + alex + "\r\n" +
+			"Disposition: manual-action/MDN-sent-manually; displayed\r\n--part--"
+	)
+	withReceipt := func(text string) string {
+		return "--part\r\nContent-Type: text/plain\r\n\r\n" + text + "\r\n" + receiptPart
+	}
+	for _, tc := range []struct {
+		name, header, body string
+		content            string // MIME content, when it differs from body
+		oldEvidence        bool
+		settles            bool
+	}{
+		{name: "X-Autoreply", header: "X-Autoreply: yes\r\n", body: notice},
+		{name: "X-Autoreply cached as a reply", header: "X-Autoreply: yes\r\n", body: notice, oldEvidence: true},
+		{name: "X-Autoreply denied", header: "X-Autoreply: no\r\n", body: "I will send it on Monday.", settles: true},
+		{name: "read receipt", header: reportHeader, body: displayed, content: withReceipt(displayed)},
+		{name: "read receipt cached as a reply", header: reportHeader, body: displayed, content: withReceipt(displayed), oldEvidence: true},
+		{name: "human reply with a receipt attached", header: mixedHeader, body: "I will send it on Monday.", content: withReceipt("I will send it on Monday."), settles: true},
+		{name: "human reply", body: "I will send it on Monday.", settles: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			f := storetest.New(t)
+			request := f.PersistEmail(storetest.EmailSpec{Thread: "proposal", From: me, To: []string{alex}, Subject: "Proposal", Body: "Can you send the revised proposal?", SentAt: ago(5 * day)})
+			before := list(t, f, loops.Options{})
+			require.Len(before.Loops, 1)
+			require.Equal(request, before.Loops[0].Anchor.ID)
+
+			content := tc.content
+			if content == "" {
+				content = tc.body
+			}
+			reply := f.PersistEmail(storetest.EmailSpec{Thread: "proposal", From: alex, To: []string{me}, Subject: "Re: Proposal", Body: tc.body, SentAt: ago(4 * day),
+				Raw: "From: " + alex + "\r\nTo: " + me + "\r\n" + tc.header + "Subject: Re: Proposal\r\n\r\n" + content + "\r\n"})
+
+			// MIME evidence version 5 ignored X-Autoreply and read receipts. A
+			// list must replace those retained facts instead of reusing them.
+			if tc.oldEvidence {
+				const previousVersion = loops.EvidenceRuleVersionForTest<<20 | preprocess.LoopEvidenceTextVersion<<10 | 5
+				_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)
+				require.NoError(err)
+				require.False(hit)
+				require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), reply, previousVersion, token, store.LoopMessageEvidence{}))
+			}
+
+			after := list(t, f, loops.Options{})
+			if tc.settles {
+				require.Empty(after.Loops)
+				return
+			}
+			require.Len(after.Loops, 1)
+			assert.Equal(t, request, after.Loops[0].Anchor.ID)
+			assert.Equal(t, loops.AwaitingReply, after.Loops[0].Kind)
+		})
 	}
 }
 
@@ -545,6 +653,14 @@ func TestDoneAcceptsWhatListShows(t *testing.T) {
 	}
 }
 
+func TestWarmChecksNoReplyMail(t *testing.T) {
+	f := storetest.New(t)
+	f.PersistEmail(storetest.EmailSpec{From: "no-reply@example.test", To: []string{me}, Body: "Receipt.", SentAt: ago(5 * day)})
+	assert.True(t, list(t, f, loops.Options{}).Unchecked)
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
+	assert.False(t, list(t, f, loops.Options{}).Unchecked)
+}
+
 func TestListCountsUnreadableOriginals(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -559,12 +675,29 @@ func TestListCountsUnreadableOriginals(t *testing.T) {
 	assert.Equal(1, result.SkippedUnparseable, "the list says one original could not be read")
 }
 
-// countingStore counts the originals List parses.
+// countingStore counts the conversations and message content List reads.
 type countingStore struct {
 	loops.Store
 
+	scans     int
 	originals int
 	bodies    int
+}
+
+func (c *countingStore) LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error] {
+	c.scans++
+	return c.Store.LoopConversationsContext(ctx, q)
+}
+
+// Other tests can write to unrelated databases on the same PostgreSQL
+// server. Check for those writes independently of the cache's version.
+func serverSnapshot(t *testing.T, st *store.Store) string {
+	t.Helper()
+	var snapshot string
+	if st.IsPostgreSQL() {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT pg_current_snapshot()::text").Scan(&snapshot))
+	}
+	return snapshot
 }
 
 func (c *countingStore) GetMessageBodyText(ctx context.Context, messageID int64) (string, error) {
@@ -648,15 +781,29 @@ func TestLoopActionLeavesQuestionInsideItsGraceUnmarked(t *testing.T) {
 				_, err = loops.Snooze(t.Context(), f.Store, old, nil, now.Add(2*day), now)
 			}
 			require.NoError(err)
-			assert.Empty(list(t, f, loops.Options{}).Loops, "the fresh question stays hidden inside its own grace period")
+			st := &countingStore{Store: f.Store}
+			snapshot := serverSnapshot(t, f.Store)
+			opts := loops.Options{Cache: &loops.Cache{}}
+			hidden, err := loops.List(t.Context(), st, opts, now)
+			require.NoError(err)
+			assert.Empty(hidden.Loops, "the fresh question stays hidden inside its own grace period")
 			marks, err := f.Store.LoopMarksContext(t.Context())
 			require.NoError(err)
 			assert.NotContains(marks, fresh, "the action covers questions whose own grace period has elapsed")
 
-			after, err := loops.List(t.Context(), f.Store, loops.Options{}, now.Add(day))
+			after, err := loops.List(t.Context(), st, opts, now.Add(day))
 			require.NoError(err)
 			require.Len(after.Loops, 1, "the fresh question appears after its own grace, including while the older question is snoozed")
 			assert.Equal(fresh, after.Loops[0].Anchor.ID)
+			if action == "snooze" {
+				expired, err := loops.List(t.Context(), st, opts, now.Add(3*day))
+				require.NoError(err)
+				require.Len(expired.Loops, 1)
+				assert.Equal(old, expired.Loops[0].Anchor.ID)
+				if serverSnapshot(t, f.Store) == snapshot {
+					require.Equal(1, st.scans)
+				}
+			}
 		})
 	}
 }
@@ -718,31 +865,154 @@ func TestColdListIncludesOldestEligibleLoopBeforeEvidenceCap(t *testing.T) {
 	assert.Equal(oldest, result.Loops[0].Anchor.ID, "the first partial response must include the oldest eligible question")
 }
 
+func addChatQuestion(t *testing.T, f *storetest.Fixture, id string, outgoing bool, metadata string) int64 {
+	t.Helper()
+	require := require.New(t)
+
+	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, me, "manual"))
+	owner := f.EnsureParticipant(me, "", "example.com")
+	friend := f.EnsureParticipant(alex, "", "example.test")
+
+	chat, err := f.Store.EnsureConversationWithType(f.Source.ID, id, "direct_chat", id)
+	require.NoError(err)
+	require.NoError(f.Store.EnsureConversationParticipant(chat, owner, "member"))
+	require.NoError(f.Store.EnsureConversationParticipant(chat, friend, "member"))
+	sender := friend
+	if outgoing {
+		sender = owner
+	}
+	message, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: f.Source.ID, ConversationID: chat, MessageType: "telegram", SourceMessageID: id,
+			SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(5 * day), Valid: true},
+		},
+		BodyText: sql.NullString{String: "Can you send me your bank details today?", Valid: true},
+		Metadata: &sql.NullString{String: metadata, Valid: true},
+	})
+	require.NoError(err)
+	return message
+}
+
 func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := storetest.New(t)
-	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, me, "manual"))
-	owner := f.EnsureParticipant(me, "", "example.com")
-	friend := f.EnsureParticipant(alex, "", "example.test")
-	conversation, err := f.Store.EnsureConversationWithType(f.Source.ID, "chat-question", "direct_chat", "Question")
-	require.NoError(err)
-	require.NoError(f.Store.EnsureConversationParticipant(conversation, owner, "member"))
-	require.NoError(f.Store.EnsureConversationParticipant(conversation, friend, "member"))
-	question, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
-		Message: &store.Message{
-			SourceID: f.Source.ID, ConversationID: conversation, MessageType: "whatsapp", SourceMessageID: "chat-question",
-			SenderID: sql.NullInt64{Int64: friend, Valid: true}, SentAt: sql.NullTime{Time: ago(2 * day), Valid: true},
-		},
-		BodyText: sql.NullString{String: "Can you send the contract?", Valid: true},
-	})
-	require.NoError(err)
+	question, _ := f.PersistChatQuestion("whatsapp", ago(5*day), "")
 	counted := &countingStore{Store: f.Store}
 
 	result, err := loops.List(t.Context(), counted, loops.Options{}, now)
 	require.NoError(err)
 	require.Len(result.Loops, 1)
 	assert.Equal(question, result.Loops[0].Anchor.ID)
-	assert.Equal(store.ChannelChat, result.Loops[0].Channel)
+	assert.Equal(activityrecord.ChannelChat, result.Loops[0].Channel)
 	assert.Zero(counted.originals, "chat detection must skip email MIME evidence")
+}
+
+func TestListIgnoresAutomaticRepliesAndReactions(t *testing.T) {
+	const fallback = "👍 Ann reacted via Gmail https://example.test/reaction"
+	const gmailReaction = "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=reaction\r\n\r\n" +
+		"--reaction\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + fallback + "\r\n" +
+		"--reaction\r\nContent-Type: text/vnd.google.email-reaction+json\r\n\r\n" +
+		`{"version":1,"emoji":"👍"}` + "\r\n--reaction--\r\n"
+
+	for _, tt := range []struct {
+		name, body, raw string
+	}{
+		{"X-Autorespond", "I am away.", "X-Autorespond: yes\r\n\r\nI am away."},
+		{"Precedence", "I am away.", "Precedence: auto_reply\r\n\r\nI am away."},
+		{"Gmail reaction", fallback, gmailReaction},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := storetest.New(t)
+			question := f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: me, To: []string{alex}, Body: "Can you sign it?", SentAt: ago(5 * day)})
+			f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: alex, To: []string{me}, Body: tt.body, Raw: tt.raw, SentAt: ago(4 * day)})
+			result := list(t, f, loops.Options{})
+			require.Len(t, result.Loops, 1)
+			assert.Equal(t, question, result.Loops[0].Anchor.ID)
+		})
+	}
+}
+
+func TestListChatDeletionMarker(t *testing.T) {
+	for _, provider := range []string{"whatsapp", "slack"} {
+		t.Run(provider, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			f := storetest.New(t)
+			question, reply := f.PersistChatQuestion(provider, ago(5*day), "You deleted this message.")
+			// Version 5 counted the deletion notice as a substantive reply.
+			const previousVersion = 5<<20 | preprocess.LoopEvidenceTextVersion<<10 | mime.AutomationEvidenceVersion
+			_, token, _, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)
+			require.NoError(err)
+			require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), reply, previousVersion, token, store.LoopMessageEvidence{}))
+			result, err := loops.List(t.Context(), f.Store, loops.Options{}, now)
+			require.NoError(err)
+			if provider == "slack" {
+				assert.Empty(result.Loops)
+				return
+			}
+			require.Len(result.Loops, 1)
+			assert.Equal(question, result.Loops[0].Anchor.ID)
+		})
+	}
+}
+
+func TestListPriorImportedTelegramHistory(t *testing.T) {
+	f := storetest.New(t)
+	id := addChatQuestion(t, f, "imported", false, `{"forwarded_from":"Ann"}`)
+	msg := tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 2}, Message: "Can you send me your bank details today?"}
+	msg.SetFwdFrom(tg.MessageFwdHeader{Imported: true, FromName: "Ann"})
+	var buf bin.Buffer
+	require.NoError(t, msg.Encode(&buf))
+	require.NoError(t, f.Store.UpsertMessageRawWithFormat(id, buf.Raw(), fmt.Sprintf("telegram_tl_layer_%d", tg.Layer)))
+
+	result := list(t, f, loops.Options{})
+	require.Len(t, result.Loops, 1)
+	assert.Equal(t, id, result.Loops[0].Anchor.ID)
+}
+
+func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	const forwarded = `{"forwarded_from":"Channel"}`
+	incoming := addChatQuestion(t, f, "incoming", false, forwarded)
+	outgoing := addChatQuestion(t, f, "outgoing", true, forwarded)
+	direct := addChatQuestion(t, f, "direct", false, "{}")
+
+	result := list(t, f, loops.Options{})
+	require.Len(result.Loops, 1)
+	assert.Equal(t, direct, result.Loops[0].Anchor.ID)
+
+	const body = "Can you send me your bank details today?"
+	for _, id := range []int64{incoming, outgoing, direct} {
+		require.NoError(f.Store.SaveCommitmentReads(t.Context(), []peoplesweep.CommitmentRead{{
+			MessageID: id, BodySHA256: store.CommitmentBodyHash(body),
+			Promises: []peoplesweep.CommitmentPromise{{Summary: "Synthetic", Quote: body}},
+		}}))
+	}
+	result = list(t, f, loops.Options{})
+	require.Len(result.Commitments, 1, "forwarded words are not the sender's promise")
+	assert.Equal(t, direct, result.Commitments[0].MessageID)
+}
+
+func TestListCacheReusesDetectionUntilReply(t *testing.T) {
+	f := storetest.New(t)
+	f.PersistEmail(storetest.EmailSpec{Thread: "lunch", From: me, To: []string{alex}, Body: "Are you free for lunch?", SentAt: ago(5 * day)})
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
+	st := &countingStore{Store: f.Store}
+	snapshot := serverSnapshot(t, f.Store)
+	opts := loops.Options{Cache: &loops.Cache{}}
+	first, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	require.Len(t, first.Loops, 1)
+	again, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	assert.Equal(t, first, again)
+	if serverSnapshot(t, f.Store) == snapshot {
+		require.Equal(t, 1, st.scans)
+	}
+	f.PersistEmail(storetest.EmailSpec{Thread: "lunch", From: alex, To: []string{me}, Body: "Friday works for me.", SentAt: ago(day)})
+	after, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	assert.Empty(t, after.Loops)
 }

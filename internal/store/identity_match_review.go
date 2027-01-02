@@ -10,6 +10,9 @@ import (
 	"fmt"
 	"hash"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 var ErrIdentityMatchReviewStale = errors.New("identity match review snapshot is stale")
@@ -17,7 +20,7 @@ var ErrIdentityMatchReviewStale = errors.New("identity match review snapshot is 
 // identityMatchReviewQuerier is shared by ordinary reads and the transaction
 // holding the identity mutation lock. The same fingerprint code runs in both.
 type identityMatchReviewQuerier interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
@@ -834,7 +837,7 @@ func (s *Store) DecideIdentityMatchReviewedContext(
 		return nil, 0, err
 	}
 	if decision == IdentityMatchStateRejected || !candidate.applicationPending {
-		revision, err := readIdentityRevisionContext(ctx, s.db)
+		revision, err := dbcore.IdentityRevision(ctx, s.db)
 		return candidate, revision, err
 	}
 	if s.identityMatchReviewAfterDecisionHook != nil {

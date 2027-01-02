@@ -7,13 +7,14 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/msgvault/internal/cliscope"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
-// resolveEmbedScopeSourceIDs folds the account dimension of the embedding
+// resolveEmbedScopeSourceIDsFor folds the account dimension of the embedding
 // build scope into cfg.Vector.Embed.Scope.SourceIDs, so that every consumer
 // of the resolved config — generation fingerprints, coverage counts, the
 // embed worker's scan, and the vector backends' activation gates — sees the
@@ -25,10 +26,6 @@ import (
 // them. Unknown identifiers are a hard error: a silently skipped account
 // would quietly widen the embedded corpus beyond what the operator asked
 // for.
-func resolveEmbedScopeSourceIDs(ctx context.Context, s *store.Store, state *invocation) error {
-	return resolveEmbedScopeSourceIDsFor(ctx, s, state, embedAccounts, embedCollections)
-}
-
 func resolveEmbedScopeSourceIDsFor(ctx context.Context, s *store.Store, state *invocation, accounts, collections []string) error {
 	state = invocationState(ctx, state)
 	if state == nil || state.cfg == nil {
@@ -74,7 +71,7 @@ func resolveEmbedScopeFlags(ctx context.Context, s *store.Store, accounts, colle
 		if name == "" {
 			return nil, errors.New("--collection: collection name is required")
 		}
-		scope, err := ResolveCollectionFlag(s, name)
+		scope, err := cliscope.ResolveCollectionFlag(ctx, s, name)
 		if err != nil {
 			return nil, fmt.Errorf("--collection: %w", err)
 		}
@@ -92,8 +89,7 @@ func resolveEmbedScopeFlags(ctx context.Context, s *store.Store, accounts, colle
 
 // resolveEmbedAccountList resolves embedding account selectors. Unlike
 // collection-management inputs, durable embedding configuration must never
-// accept numeric source IDs: SQLite may reuse an ID after an account is
-// removed.
+// accept numeric source IDs: they identify rows in one archive only.
 //
 // requireIdentifier restricts matches to the account's CANONICAL identifier
 // (rejecting display-name matches) and must be set for durable
@@ -137,7 +133,7 @@ func resolveEmbedAccountList(ctx context.Context, s *store.Store, accounts []str
 
 // configuredEmbedBuildScope resolves the durable account configuration anew.
 // It is used by each daemon job run (and the search preflight's drift check)
-// to detect source-ID reuse before the cached worker can send any message
+// to detect account changes before the cached worker can send any message
 // content to the embedding endpoint. A DETERMINISTIC resolution failure — a
 // configured account removed, ambiguous, or malformed — is wrapped with
 // vector.ErrScopeUnresolvable so callers latch vector search stale instead
@@ -179,12 +175,7 @@ func ensureEmbedScopeResolved(ctx context.Context, state *invocation) error {
 	if len(cfg.Vector.Embed.Scope.Accounts) == 0 {
 		return nil
 	}
-	s, err := store.OpenReadOnlyContext(ctx, cfg.DatabaseDSN())
-	if err != nil {
-		return fmt.Errorf("open main db for embed scope resolution: %w", err)
-	}
-	defer func() { _ = s.Close() }()
-	return resolveEmbedScopeSourceIDs(ctx, s, state)
+	return resolveEmbedScopeSourceIDsFor(ctx, state.archive, state, nil, nil)
 }
 
 // resolvedVectorConfig returns a copy of the vector config with the
@@ -211,25 +202,6 @@ func resolvedVectorConfig(ctx context.Context, s *store.Store, vecCfg vector.Con
 	return vecCfg, nil
 }
 
-// openResolvedVectorConfig is resolvedVectorConfig for callers without an
-// open store, such as the daemon's CLI-plan HTTP handlers.
-func openResolvedVectorConfig(ctx context.Context, state *invocation) (vector.Config, error) {
-	state = invocationState(ctx, state)
-	if state == nil || state.cfg == nil {
-		return vector.Config{}, errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	if len(cfg.Vector.Embed.Scope.Accounts) == 0 && len(cfg.Vector.Multimodal.Scope.Accounts) == 0 {
-		return cfg.Vector, nil
-	}
-	s, err := store.OpenContext(ctx, cfg.DatabaseDSN())
-	if err != nil {
-		return vector.Config{}, fmt.Errorf("open main db for embed scope resolution: %w", err)
-	}
-	defer func() { _ = s.Close() }()
-	return resolvedVectorConfig(ctx, s, cfg.Vector)
-}
-
 var localEmbeddingsDir = embedlocal.DefaultDir
 
 var localEmbeddingEndpoint = embedlocal.Endpoint
@@ -249,7 +221,7 @@ func resolveLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Co
 	}
 	endpoint, err := localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
 	if errors.Is(err, embedlocal.ErrNotFound) {
-		installation, installErr := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: func(context.Context, int64) (bool, error) {
+		installation, installErr := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, SkipGPUPacks: true, Confirm: func(context.Context, int64) (bool, error) {
 			if stockBuiltinNomic(cfg.Embeddings) {
 				return true, nil
 			}

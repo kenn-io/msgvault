@@ -5,7 +5,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createCaptureClient } from '../../telemetry/capture.test-support';
-import { visualReadinessKey } from '../../search/visual-ready.svelte';
+import { VisualReadiness, visualReadinessKey } from '../../search/visual-ready.svelte';
 import { IntegrationReadiness } from '../../kata/kata-ready.svelte';
 import FilesWorkspace from './FilesWorkspace.svelte';
 import FileViewer from './FileViewer.svelte';
@@ -21,6 +21,25 @@ function renderReady(props: ComponentProps<typeof FilesWorkspace>) {
   const view = render(FilesWorkspace, { props, context: new Map([[visualReadinessKey, readiness]]) });
   return view;
 }
+
+it('asks for a word search when search by meaning is off, and shows its results', async () => {
+  const modes: string[] = [];
+  const client = createAPIClient(async input => {
+    const body = await (input as Request).clone().json() as { predicate: { search_mode: string } };
+    modes.push(body.predicate.search_mode);
+    return body.predicate.search_mode === 'full_text'
+      ? Response.json(response())
+      : Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
+  });
+  const predicate = { query: 'orchard', filters: [], presentation: 'table' as const };
+  const sort = { field: 'occurred_at' as const, direction: 'desc' as const };
+  const onSearchByMeaningOff = vi.fn(() => void view.rerender({ predicate: { ...predicate, search_mode: 'full_text' } }));
+  const view = renderReady({ client, predicate: { ...predicate, search_mode: 'hybrid' }, sort, onSearchByMeaningOff });
+  await screen.findByText('fixture.pdf');
+  expect(modes).toEqual(['hybrid', 'full_text']);
+  expect(onSearchByMeaningOff).toHaveBeenCalledOnce();
+  expect(screen.queryByText('Search is off')).toBeNull();
+});
 
 it('offers setup with the visual search toggle hidden while visual search is not ready', async () => {
   const onConfigureVisualSearch = vi.fn();
@@ -115,6 +134,140 @@ describe('FilesWorkspace', () => {
     await waitFor(() => expect(events.filter(event => event.event === 'error_shown')).toEqual([failure]));
     await fireEvent.change(screen.getByLabelText('Query image'), { target: { files: [file] } });
     await waitFor(() => expect(events.filter(event => event.event === 'error_shown')).toEqual([failure, failure]));
+  });
+  it('shows ordinary matches and why while the built-in model gets ready, then retries on Enter', async () => {
+    const notice = 'Downloading photo models (about 650 MB). Search again once ready.';
+    const bodies: Array<{ visual_query?: string; cursor?: string }> = [];
+    let ready = false;
+    const client = createAPIClient(async (input) => {
+      const request = input as Request;
+      if (request.url.endsWith('/multimodal/status')) return Response.json({ local: true });
+      const body = JSON.parse(await request.clone().text()) as { visual_query?: string; cursor?: string };
+      bodies.push(body);
+      if (body.visual_query) {
+        if (!ready) return Response.json({ error: 'visual_search_not_ready', message: notice }, { status: 503 });
+        const result = response();
+        return Response.json({ ...result, files: [{ ...result.files[0], filename: 'beach.jpg' }] });
+      }
+      const result = response();
+      if (body.cursor) return Response.json({ ...result, files: [{ ...result.files[0], id: 8, key: 'file:8', filename: 'second.pdf' }], total_count: 2 });
+      return Response.json({ ...result, total_count: 2, next_cursor: 'page-2' });
+    });
+    const readiness = new VisualReadiness(client);
+    render(FilesWorkspace, {
+      props: { client, predicate: { filters: [], presentation: 'table' }, sort: { field: 'occurred_at', direction: 'desc' } },
+      context: new Map([[visualReadinessKey, readiness]])
+    });
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Visual search' }));
+    expect(screen.queryByLabelText('Query image')).toBeNull();
+    expect(screen.queryByText('Visual query')).toBeNull();
+    const download = 'Downloads any missing photo models (about 650 MB).';
+    expect(screen.getByText(download)).toBeDefined();
+    expect(screen.queryByText('The query is sent to the configured visual embedding provider.')).toBeNull();
+
+    const query = screen.getByRole('searchbox', { name: 'Search attachment pixels' });
+    await fireEvent.input(query, { target: { value: 'dog on the beach' } });
+    await fireEvent.keyDown(query, { key: 'Enter' });
+    await screen.findByText(`${notice} Showing files that match your other filters.`);
+    expect(screen.queryByText(download)).toBeNull();
+    await screen.findByText('fixture.pdf');
+
+    const grid = screen.getByRole('grid', { name: 'Files results' });
+    await fireEvent.keyDown(grid, { key: 'PageDown' });
+    await screen.findByText('second.pdf');
+    expect(bodies.at(-1)?.cursor).toBe('page-2');
+    expect(bodies.at(-1)?.visual_query).toBeUndefined();
+
+    ready = true;
+    await fireEvent.keyDown(query, { key: 'Enter' });
+    await screen.findByText('beach.jpg');
+    expect(screen.queryByText(`${notice} Showing files that match your other filters.`)).toBeNull();
+    readiness.dispose();
+  });
+
+  async function visualSearchBox() {
+    const bodies: string[] = [];
+    const client = createAPIClient(async (input) => {
+      bodies.push(await (input as Request).clone().text());
+      return Response.json(response());
+    });
+    renderReady({ client, predicate: { filters: [], presentation: 'table' }, sort: { field: 'occurred_at', direction: 'desc' } });
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Visual search' }));
+    const query = screen.getByRole('searchbox', { name: 'Search attachment pixels' }) as HTMLInputElement;
+    const sent = () => bodies.flatMap((body) => /"visual_query":"([^"]*)"/.exec(body)?.[1] ?? []);
+    return { bodies, query, sent };
+  }
+  it('sends a visual query on Enter only once the input method has accepted the word', async () => {
+    const { query, sent } = await visualSearchBox();
+    await fireEvent.input(query, { target: { value: 'あお' } });
+    await fireEvent.keyDown(query, { key: 'Enter', isComposing: true });
+    await fireEvent.keyDown(query, { key: 'Enter', keyCode: 229 });
+    await fireEvent.input(query, { target: { value: '青空' } });
+    await fireEvent.keyDown(query, { key: 'Enter' });
+    await waitFor(() => expect(sent()).toContain('青空'));
+    expect(sent()).not.toContain('あお');
+  });
+  it('waits for the input method to accept a word before searching after a pause', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { query, sent } = await visualSearchBox();
+      await fireEvent.compositionStart(query);
+      await fireEvent.input(query, { target: { value: 'あお' }, isComposing: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sent()).toEqual([]);
+      await fireEvent.input(query, { target: { value: '青空' }, isComposing: true });
+      await fireEvent.compositionEnd(query);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitFor(() => expect(sent()).toEqual(['青空']));
+      // A box rebuilt mid-word never ends its composition; later typing still searches.
+      await fireEvent.compositionStart(query);
+      await fireEvent.input(query, { target: { value: 'う' }, isComposing: true });
+      await fireEvent.input(query, { target: { value: 'harbor' } });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitFor(() => expect(sent()).toEqual(['青空', 'harbor']));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('keeps the query image and sends nothing while a word is being composed', async () => {
+    const { bodies, query } = await visualSearchBox();
+    await fireEvent.change(screen.getByLabelText('Query image'), { target: { files: [new File(['synthetic'], 'query.png', { type: 'image/png' })] } });
+    await screen.findByRole('button', { name: 'Remove query image' });
+    await waitFor(() => expect(bodies.at(-1)).toContain('c3ludGhldGlj'));
+    const requests = bodies.length;
+    await fireEvent.compositionStart(query);
+    await fireEvent.input(query, { target: { value: 'あお' }, isComposing: true });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole('button', { name: 'Remove query image' })).not.toBeNull();
+    expect(bodies).toHaveLength(requests);
+    await fireEvent.compositionEnd(query);
+    expect(screen.queryByRole('button', { name: 'Remove query image' })).toBeNull();
+  });
+  it('cancels a pending search as soon as a composition starts', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { query, sent } = await visualSearchBox();
+      await fireEvent.input(query, { target: { value: 'harbor' } });
+      await fireEvent.compositionStart(query);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sent()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('searches the accepted text when the input method ends without an input event', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { query, sent } = await visualSearchBox();
+      await fireEvent.compositionStart(query);
+      await fireEvent.input(query, { target: { value: 'あお' }, isComposing: true });
+      query.value = '青空';
+      await fireEvent.compositionEnd(query);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitFor(() => expect(sent()).toEqual(['青空']));
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it.each(['submitted', 'image', 'visual', 'nonempty'])('counts only submitted empty %s searches', async (kind) => {
     const events = telemetryEvents;
@@ -577,14 +730,33 @@ describe('FilesWorkspace', () => {
     });
     await screen.findByText('fixture.pdf');
 
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'To them' }));
+    const from = screen.getByRole<HTMLInputElement>('checkbox', { name: 'From them' });
+    const to = screen.getByRole<HTMLInputElement>('checkbox', { name: 'To them' });
+    expect(from.disabled).toBe(true);
+    expect(to.disabled).toBe(false);
+
+    await fireEvent.click(to);
     await waitFor(() => expect(requests).toHaveLength(2));
     await expect(requests[1]!.clone().json()).resolves.toMatchObject({
       directions: ['from_person', 'to_person']
     });
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Group conversations' }));
+    expect(from.disabled).toBe(false);
+    expect(to.disabled).toBe(false);
+
+    await fireEvent.click(from);
     await waitFor(() => expect(requests).toHaveLength(3));
     await expect(requests[2]!.clone().json()).resolves.toMatchObject({
+      directions: ['to_person']
+    });
+    expect(from.checked).toBe(false);
+    expect(to.checked).toBe(true);
+    expect(to.disabled).toBe(true);
+
+    await fireEvent.click(from);
+    await waitFor(() => expect(requests).toHaveLength(4));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Group conversations' }));
+    await waitFor(() => expect(requests).toHaveLength(5));
+    await expect(requests[4]!.clone().json()).resolves.toMatchObject({
       directions: ['from_person', 'to_person', 'group']
     });
 

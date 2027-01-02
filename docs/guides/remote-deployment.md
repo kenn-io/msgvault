@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-09-22"
+last_edited: "2026-12-29"
 title: Remote Deployment
 description: Run msgvault in Docker on a remote host and provision it from a machine with a browser.
 ---
@@ -32,6 +32,11 @@ Choose a published image from the [container package](https://github.com/kenn-io
 
 Published images support `linux/amd64` (Intel and AMD NAS devices, standard servers) and `linux/arm64` (Raspberry Pi 4 and 5, newer NAS devices). Docker selects the matching architecture automatically.
 
+If the AMD64 image reports missing CPU features such as AVX2,
+[build the portable image](../development.md#container-builds) and load it
+on the server. In the generated Compose file, set `image: msgvault:dev-portable`
+and `pull_policy: never` so Compose uses your local build.
+
 ## 1) Run interactive setup and generate the bundle
 
 After installing msgvault, run the wizard once:
@@ -45,7 +50,7 @@ If you already have OAuth configured, you can skip that step during the flow. Wh
 - Prompts for the remote hostname or IP and port.
 - Generates a random API key.
 - Creates `<MSGVAULT_HOME>/nas-bundle`.
-- Writes a server-ready `config.toml`, including `[activity]` with the timezone you choose and `[oauth]` when OAuth credentials are configured.
+- Writes a server-ready `config.toml`, including `[activity]` when you choose a timezone or your config already sets one, and `[oauth]` when OAuth credentials are configured.
 - Copies `client_secret.json` into the bundle when OAuth credentials are configured.
 - Writes a `docker-compose.yml` for deployment.
 - Prints the command for uploading the OAuth token once the account is added.
@@ -99,7 +104,7 @@ services:
     image: ghcr.io/kenn-io/msgvault:latest
     pull_policy: always
     container_name: msgvault
-    user: root  # Required for Synology NAS ACLs
+    user: "${MSGVAULT_UID:?set it in .env}:${MSGVAULT_GID:?set it in .env}"
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -109,12 +114,6 @@ services:
       - TZ=America/Los_Angeles  # Adjust to your timezone
       - MSGVAULT_HOME=/data
     command: ["serve"]
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
 ```
 
 The wizard currently writes `:latest` as shown above. Before deploying, change `image` to your chosen published version or digest. If you built and loaded an image locally, use its local tag and remove `pull_policy: always`.
@@ -127,9 +126,14 @@ Copy the bundle to your remote host and start the service over SSH:
 # Copy the generated bundle
 scp -r ~/.msgvault/nas-bundle user@remote-host:/opt/msgvault
 
-# Start services on the remote host
-ssh user@remote-host "cd /opt/msgvault && docker-compose up -d"
+# On the remote host, save the account that runs the container, then start it
+ssh user@remote-host
+cd /opt/msgvault
+(echo MSGVAULT_UID=$(id -u); echo MSGVAULT_GID=$(id -g)) > .env
+docker-compose up -d
 ```
+
+The container runs as the user and group in `.env`. That user must own the bundle folder, or msgvault stops with `/data is not owned by current user`. Compose refuses to start the service until both values are set. Write `.env` from your own account's shell, without `sudo`, even if you need `sudo` for `docker-compose`.
 
 Verify that the service responds:
 
@@ -207,8 +211,8 @@ Maintenance commands that modify the archive also go through the daemon-backed C
 Check that the token is saved, read the daemon logs, and verify that the scheduled sync is registered:
 
 ```bash
-# Check token was saved
-docker exec msgvault ls -la /data/tokens/
+# Check token was saved, from the directory that holds docker-compose.yml
+ls -la tokens/
 
 # Check daemon logs
 docker logs msgvault
@@ -240,7 +244,27 @@ Open the daemon URL in a browser and sign in with the configured API key. For re
 
 ## Use the local CLI against a remote server
 
-Add a `[remote]` block to your local machine's config to point CLI commands at the server:
+Use [`msgvault remote configure`](../cli-reference.md#remote) to save the
+server for both the CLI and `msgvault mcp`. For example, obtain a trusted
+copy of the server or CA certificate in `server.pem`. With `jq` installed,
+you can include its PEM text and a [local token helper](credential-providers.md#supply-a-remote-api-token)
+in the same request.
+
+```bash
+jq -n --rawfile cert server.pem '{
+  version: 1, url: "https://mail.example.test",
+  certificate: $cert, credential_provider: ["example-credential-helper", "--account", "work"]
+}' | msgvault remote configure --json
+msgvault remote show --json
+msgvault stats
+```
+
+Replace the example command with a helper you trust. For a static key,
+replace `credential_provider` with `api_key_file: "remote.key"`. Omit
+`certificate` if your system already trusts the server's CA.
+
+You can also edit `[remote]` directly. For a trusted network using HTTP,
+the settings look like this.
 
 ```toml
 [remote]
@@ -317,7 +341,7 @@ A reader key cannot show a message whose text exceeds 64 MiB or list that messag
 2. Create a shared folder for data (for example, `/volume1/docker/msgvault`).
 3. Start the service using the **Container Manager** UI or over SSH.
 
-Synology uses ACLs that can override standard Unix permissions. The generated bundle includes `user: root` in `docker-compose.yml` to handle this. If you write your own Compose file, add `user: root` to the service.
+Copy the bundle with the account you put in `.env`, so that account owns the folder. An ACL that only grants **Read/Write** is not enough, because msgvault checks the owner. If another account or root owns the folder, run `sudo chown -R "$(id -u):$(id -g)" .` in it from your own account's shell.
 
 To start the service over SSH:
 
@@ -351,7 +375,7 @@ Initial sync of large mailboxes is slower on Pi hardware. Use `--limit` to test 
 - **Use Tailscale.** The recommended way to reach your NAS remotely is through [Tailscale](https://tailscale.com/). It encrypts all traffic and avoids TLS certificates, port forwarding, or reverse proxies. Use your Tailscale hostname (for example, `http://nas.tail12345.ts.net:8080`) with `--allow-insecure`.
 - **Protect your API key.** The server requires `api_key` for non-loopback addresses. Anyone with the key can read your entire archive, so treat it like a password. [Remote client keys](#read-only-remote-clients) can also read the entire archive, though they cannot change settings or run syncs.
 - **Keep port 8080 off the internet.** msgvault is built for trusted networks. If you need internet access, use Tailscale instead of opening ports on your router.
-- **Adjust the container user on standard Linux.** The generated bundle sets `user: root` in Docker Compose to work around common NAS ACL quirks (for example on Synology). On a standard Linux server, you can change this to a non-root user.
+- **Keep the container off root.** The generated bundle runs msgvault as the account in `.env`. Older bundles set `user: root`; see [Move an older bundle off root](#move-an-older-bundle-off-root).
 
 ## Manage the container
 
@@ -380,18 +404,41 @@ docker-compose up -d
 docker-compose down
 ```
 
+The image has no shell, package manager, or command-line tools such as `ls` and `cat`. Read files in the mounted data directory from the host, and use `docker cp` for the rest of the container.
+
 `restart` does not check the registry or replace the image. Generated bundles set `pull_policy: always`, so `up -d` checks the configured tag in GHCR. A version-pinned service stays on that version until you edit `image`. Back up before upgrading, then run `pull` followed by `up -d` to deploy the selected image. Upgrade remote servers before or together with the CLIs that talk to them: the CLI refuses any remote daemon whose API schema version is older than the CLI's own schema (or has a different major version) before sending archive requests.
 
 Bundles generated before `pull_policy: always` was added are not rewritten automatically. For existing installations, regenerate the bundle, add `pull_policy: always` to the service manually, or continue updating explicitly with `docker compose pull` followed by `docker compose up -d`.
 
+### Move an older bundle off root
+
+Bundles generated by older versions of msgvault run the container as root, so the files it created belong to root. If the bundle folder is also root-owned and mode `0700`, your ordinary account cannot enter it until you change its ownership first. From outside the bundle folder, stop the container, give the folder to your account (replacing `/opt/msgvault` with your bundle path), then enter it and record your IDs:
+
+```bash
+sudo docker-compose -f /opt/msgvault/docker-compose.yml down
+sudo chown -R "$(id -u):$(id -g)" /opt/msgvault
+cd /opt/msgvault
+(echo MSGVAULT_UID=$(id -u); echo MSGVAULT_GID=$(id -g)) > .env
+```
+
+In `docker-compose.yml`, replace the `user: root` line with this one, then run `docker-compose up -d`:
+
+```yaml
+    user: "${MSGVAULT_UID:?set it in .env}:${MSGVAULT_GID:?set it in .env}"
+```
+
+Run the same commands before you copy a newly generated bundle over an older one.
+
 ### Health checks
 
-The container includes a health check that polls `/health` every 30 seconds:
+The image includes a health check that runs `msgvault daemon status --check` every 30 seconds. The command fails unless the daemon answers `/health`:
 
 ```bash
 docker inspect --format='{{.State.Health.Status}}' msgvault
 # Returns: healthy, unhealthy, or starting
 ```
+
+Bundles generated by older versions of `msgvault setup` have a `healthcheck:` block that runs `wget`, which the image no longer includes, so Docker reports the container as unhealthy. Delete that block from `docker-compose.yml` to use the image's own check, then run `docker-compose up -d`.
 
 `/health` returns HTTP 200 with `"status": "degraded"` whenever a source has
 failed three or more syncs in a row, keeping container liveness checks healthy
@@ -403,14 +450,21 @@ failure and recovery transitions (see
 
 ### Backups
 
-Back up the data directory regularly:
+Back up the bundle folder regularly. Run these commands from that folder, such as `/opt/msgvault`; the archive goes in its parent folder:
 
 ```bash
+backup="../msgvault-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+
 # Stop container for consistent backup
-docker-compose stop
-tar -czf msgvault-backup-$(date +%Y%m%d).tar.gz ./data
-docker-compose start
+docker-compose stop && (umask 077; sudo tar -czf "$backup" .)
+
+# Restart, then check the archive: it should print ./msgvault.db with no errors. If it prints nothing, the restart failed or you're not in the bundle folder; a tar error means the backup is incomplete.
+docker-compose start && sudo tar -tzf "$backup" | grep -Fx ./msgvault.db
 ```
+
+`sudo` lets `tar` read the files the container creates as root. The archive holds your OAuth tokens and API key, so keep it and any copies private. It's owned by root and readable only by root, so copying it off the server needs `sudo`.
+
+To back up a running server with only a brief pause, use [`msgvault backup`](/docs/usage/backup/), which can also verify its snapshots; it leaves out `config.toml` and `tokens/` unless you pass the flags that include them.
 
 Critical files to include:
 
@@ -465,7 +519,9 @@ docker exec msgvault msgvault sync-full you@gmail.com
 If a CLI command stops before reaching the archive with an error that the
 daemon's API schema version is older than the CLI's API schema, upgrade and
 restart the remote server first (`docker-compose pull && docker-compose up -d`)
-so the server is at the CLI's version or newer.
+so the server is at the CLI's version or newer. A server that passes this
+check can still lack a newer route or option, so if a new command or option
+doesn't work, upgrade the server the same way.
 
 ### Account not syncing after import
 

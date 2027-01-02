@@ -30,7 +30,7 @@ func TestVisualBackendStoresSearchesAndDeletesActivePublication(t *testing.T) {
 		)`,
 		`CREATE TABLE attachments (
 			id BIGINT PRIMARY KEY, message_id BIGINT NOT NULL REFERENCES messages(id),
-			filename TEXT, mime_type TEXT, size BIGINT, attachment_role TEXT NOT NULL
+			filename TEXT, mime_type TEXT, size BIGINT, attachment_role TEXT NOT NULL, role_source TEXT NOT NULL
 		)`,
 		`CREATE TABLE visual_generations (
 			id BIGINT PRIMARY KEY, state TEXT NOT NULL
@@ -46,8 +46,8 @@ func TestVisualBackendStoresSearchesAndDeletesActivePublication(t *testing.T) {
 		`INSERT INTO conversation_participants (conversation_id, participant_id) VALUES (9, 50)`,
 		`UPDATE messages SET source_id = 3, conversation_id = 9, sender_id = 40,
 			sent_at = CURRENT_TIMESTAMP WHERE id = 1`,
-		`INSERT INTO attachments (id, message_id, filename, mime_type, size, attachment_role)
-		VALUES (11, 1, 'diagram.png', 'image/png', 128, 'standalone')`,
+		`INSERT INTO attachments (id, message_id, filename, mime_type, size, attachment_role, role_source)
+		VALUES (11, 1, 'diagram.png', 'application/octet-stream', 128, 'inline', 'mime_disposition')`,
 	}
 	for _, statement := range statements {
 		_, err := db.ExecContext(t.Context(), statement)
@@ -70,6 +70,17 @@ func TestVisualBackendStoresSearchesAndDeletesActivePublication(t *testing.T) {
 	requirements.Len(hits, 1)
 	assertions.Equal(visual.VectorToken("visual-token-1"), hits[0].Token)
 	assertions.InDelta(1, hits[0].Score, 1e-6)
+
+	_, err = db.ExecContext(t.Context(), `UPDATE attachments SET filename = 'ОТЧЁТ.png' WHERE id = 11`)
+	requirements.NoError(err)
+	found, err := visualBackend.Search(ctx, visual.SearchRequest{GenerationID: 7, Vector: vector, Limit: 10, Filename: "отчет"})
+	requirements.NoError(err)
+	assertions.Len(found, 1)
+	for _, wildcard := range []string{"отч_т", "от%т"} {
+		hits, err := visualBackend.Search(ctx, visual.SearchRequest{GenerationID: 7, Vector: vector, Limit: 10, Filename: wildcard})
+		requirements.NoError(err)
+		assertions.Empty(hits, "LIKE wildcard %q must be literal", wildcard)
+	}
 
 	personRequest := visual.SearchRequest{
 		GenerationID: 7, Vector: vector, Limit: 10,

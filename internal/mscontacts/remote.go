@@ -18,7 +18,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/msgraph"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 // GraphBaseURL is the Microsoft Graph v1.0 endpoint.
@@ -146,8 +146,8 @@ type deltaItem struct {
 // out of the listing. A full delta round decides which contacts the folder
 // holds, and the listing only supplies their bodies.
 func (r *Remote) Pull(
-	ctx context.Context, book store.CardDAVAddressBook, token string, budget *carddav.Budget,
-) (store.CardDAVSyncPlan, error) {
+	ctx context.Context, book carddavrecord.AddressBook, token string, budget *carddav.Budget,
+) (carddavrecord.SyncPlan, error) {
 	full := book.CanonicalURL + "/delta?$select=id"
 	members := map[string]bool{}
 	note := func(page []deltaItem) {
@@ -157,7 +157,7 @@ func (r *Remote) Pull(
 	}
 	next, err := pages(ctx, r, cmp.Or(token, full), budget, note)
 	if errors.Is(err, msgraph.ErrGone) {
-		return store.CardDAVSyncPlan{}, fmt.Errorf("%w: %w", carddav.ErrInvalidSyncToken, err)
+		return carddavrecord.SyncPlan{}, fmt.Errorf("%w: %w", carddav.ErrInvalidSyncToken, err)
 	}
 	unchanged := token != "" && len(members) == 0
 	if err == nil && token != "" && !unchanged {
@@ -166,13 +166,13 @@ func (r *Remote) Pull(
 		next, err = pages(ctx, r, full, budget, note)
 	}
 	if err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return carddavrecord.SyncPlan{}, err
 	}
 	if next == "" {
-		return store.CardDAVSyncPlan{}, errors.New("graph contact delta returned no delta link")
+		return carddavrecord.SyncPlan{}, errors.New("graph contact delta returned no delta link")
 	}
 	if unchanged {
-		return store.CardDAVSyncPlan{NextSyncToken: next}, nil
+		return carddavrecord.SyncPlan{NextSyncToken: next}, nil
 	}
 	// ponytail: any change lists the whole folder again, one request for each
 	// 100 contacts. Fetch only the changed IDs if large folders need it.
@@ -200,10 +200,10 @@ func (r *Remote) Pull(
 		}
 	}
 	if err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return carddavrecord.SyncPlan{}, err
 	}
 	if contacts, err = r.complete(ctx, contacts, budget); err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return carddavrecord.SyncPlan{}, err
 	}
 	// A contact that the listing skipped is read by ID. One deleted or moved
 	// to another folder since the delta round is absent, as in lookup.
@@ -219,13 +219,13 @@ func (r *Remote) Pull(
 			continue
 		}
 		if err != nil {
-			return store.CardDAVSyncPlan{}, err
+			return carddavrecord.SyncPlan{}, err
 		}
 		if r.bookURL(c.ParentFolderID) == book.CanonicalURL {
 			contacts = append(contacts, c)
 		}
 	}
-	plan := store.CardDAVSyncPlan{ReplaceAll: true, NextSyncToken: next}
+	plan := carddavrecord.SyncPlan{ReplaceAll: true, NextSyncToken: next}
 	// An Outlook copy of a contact keeps its UID. Only the original holds the
 	// UID href, as in lookup, and copies get ID hrefs.
 	owners := map[string]contact{}
@@ -244,7 +244,7 @@ func (r *Remote) Pull(
 		plan.Upserts = append(plan.Upserts, resource)
 	}
 	if parseErr != nil {
-		return store.CardDAVSyncPlan{}, parseErr
+		return carddavrecord.SyncPlan{}, parseErr
 	}
 	return plan, nil
 }
@@ -276,14 +276,14 @@ func expandUID() string {
 
 // resource renders a Graph contact in book as a stored CardDAV resource. A
 // contact with a UID gets its UID href when byUID is set.
-func (r *Remote) resource(bookURL string, c contact, byUID bool) (store.CardDAVRemoteResource, error) {
+func (r *Remote) resource(bookURL string, c contact, byUID bool) (carddavrecord.RemoteResource, error) {
 	href, uid := bookURL+"/id/"+url.PathEscape(c.ID), c.ID
 	if value := c.uid(); value != "" && byUID {
 		href, uid = bookURL+"/uid/"+url.PathEscape(value), value
 	}
 	body, err := c.body(uid)
 	if err != nil {
-		return store.CardDAVRemoteResource{}, err
+		return carddavrecord.RemoteResource{}, err
 	}
 	return carddav.NewRemoteResource(href, c.ETag, body)
 }
@@ -391,14 +391,14 @@ func (r *Remote) read(ctx context.Context, id string, budget *carddav.Budget) (c
 	return c, err
 }
 
-func (r *Remote) Get(ctx context.Context, href string) (store.CardDAVRemoteResource, bool, error) {
+func (r *Remote) Get(ctx context.Context, href string) (carddavrecord.RemoteResource, bool, error) {
 	c, book, found, err := r.lookup(ctx, href)
 	if err != nil || !found {
-		return store.CardDAVRemoteResource{Href: href}, err == nil, err
+		return carddavrecord.RemoteResource{Href: href}, err == nil, err
 	}
 	resource, err := r.resource(book, c, strings.HasPrefix(href, book+"/uid/"))
 	if err == nil && resource.Href != href {
-		return store.CardDAVRemoteResource{Href: href}, true, nil
+		return carddavrecord.RemoteResource{Href: href}, true, nil
 	}
 	return resource, false, err
 }
@@ -407,13 +407,18 @@ func (r *Remote) Get(ctx context.Context, href string) (store.CardDAVRemoteResou
 // create looks up the UID first. The gap between that read and the POST is
 // open only to the same user's own writes.
 func (r *Remote) Put(ctx context.Context, href string, body []byte, etag string, create bool) error {
-	fields, dropped, err := mapVCard(body)
+	fields, dropped, err := decodeVCard(body)
 	if err != nil {
 		return err
 	}
 	current, book, found, err := r.lookup(ctx, href)
 	if err != nil {
 		return unsent(err)
+	}
+	if found && current.marked() {
+		if _, err := current.sent(); err != nil {
+			return unsent(err)
+		}
 	}
 	// The warning is logged once for each contact: again only when its
 	// dropped lines differ from those of the vCard it last saved.
@@ -423,9 +428,11 @@ func (r *Remote) Put(ctx context.Context, href string, body []byte, etag string,
 	}
 	if found {
 		placePhones(&fields, &current)
+		placeEmails(&fields, &current)
 		keepEmailNames(&fields, &current)
 	} else {
 		placePhones(&fields, nil)
+		placeEmails(&fields, nil)
 	}
 	if create {
 		book, kind, uid, err := r.parseHref(href)

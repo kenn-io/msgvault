@@ -22,10 +22,19 @@ type Importer struct {
 	store    *store.Store
 	client   Source
 	pageSize int
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 func NewImporter(st *store.Store, client Source) *Importer {
-	return &Importer{store: st, client: client}
+	return &Importer{store: st, client: client, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 type ImportOptions struct {
@@ -147,21 +156,30 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err := imp.store.AddAccountIdentityContext(ctx, src.ID, opts.AccountEmail, "account-email"); err != nil {
 		return sum, err
 	}
-	syncID, err := imp.store.StartSync(src.ID, SourceType)
+	syncID, err := imp.store.StartSyncContext(ctx, src.ID, SourceType)
 	if err != nil {
 		return sum, err
 	}
 	st := imp.store.ScopedToSync(src.ID, syncID)
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			retErr = errors.New("unexpected internal failure")
+		}
 		sum.Duration = time.Since(start)
 		if retErr != nil {
+			cleanup, cancel := meetingarchive.CheckpointContext(ctx)
+			defer cancel()
 			paused := syncPaused(ctx, retErr)
-			var checkpointErr error
-			if paused {
-				// A canceled run still records its terminal state.
-				checkpointErr = st.PauseSyncWithCheckpoint(context.WithoutCancel(ctx), syncID, checkpoint(sum, scan))
-			} else {
-				checkpointErr = st.FailSyncWithCheckpoint(syncID, retErr.Error(), checkpoint(sum, scan))
+			cp, checkpointErr := checkpoint(sum, scan)
+			switch {
+			case checkpointErr != nil:
+				// Keep the last saved scan instead of replacing it.
+				checkpointErr = errors.Join(checkpointErr, st.FailSyncContext(cleanup, syncID, retErr.Error()))
+			case paused:
+				checkpointErr = st.PauseSyncWithCheckpoint(cleanup, syncID, cp)
+			default:
+				checkpointErr = st.FailSyncWithCheckpointContext(cleanup, syncID, retErr.Error(), cp)
 			}
 			sum.CheckpointSaved = checkpointErr == nil
 			if paused && checkpointErr == nil {
@@ -183,7 +201,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		requestSize = PageSize
 	}
 	save := func() error {
-		if err := st.UpdateSyncCheckpoint(syncID, checkpoint(sum, scan)); err != nil {
+		cp, err := checkpoint(sum, scan)
+		if err != nil {
+			return err
+		}
+		if err := st.UpdateSyncCheckpointContext(ctx, syncID, cp); err != nil {
 			return err
 		}
 		jobctx.RecordProgress(ctx)
@@ -295,7 +317,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			}
 			sum.MeetingsProcessed++
 			content := meetingcontent.Decode(RawFormat, c.Raw, nil)
-			snapshot, err := snapshot(src.ID, c, content)
+			snapshot, err := snapshot(src.ID, c, content, imp.location)
 			if err != nil {
 				sum.Errors++
 				return sum, err
@@ -371,7 +393,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}
 
-	if err := st.UpdateSyncCheckpoint(syncID, checkpoint(sum, scan)); err != nil {
+	cp, err := checkpoint(sum, scan)
+	if err != nil {
+		return sum, err
+	}
+	if err := st.UpdateSyncCheckpointContext(ctx, syncID, cp); err != nil {
 		return sum, err
 	}
 	// A limited or creation-bounded run leaves older conversations unread, so
@@ -384,18 +410,21 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
-	if err := st.CompleteSync(syncID, string(cursor)); err != nil {
+	if err := st.CompleteSyncContext(ctx, syncID, string(cursor)); err != nil {
 		return sum, err
 	}
 	return sum, nil
 }
 
-func checkpoint(sum *ImportSummary, scan scanCheckpoint) *store.Checkpoint {
-	token, _ := json.Marshal(scan, json.Deterministic(true))
-	return &store.Checkpoint{PageToken: string(token), MessagesProcessed: sum.MeetingsProcessed, MessagesAdded: sum.MeetingsAdded, MessagesUpdated: sum.MeetingsUpdated, ErrorsCount: sum.Errors}
+func checkpoint(sum *ImportSummary, scan scanCheckpoint) (*store.Checkpoint, error) {
+	token, err := json.Marshal(scan, json.Deterministic(true))
+	if err != nil {
+		return nil, fmt.Errorf("encode Omi scan checkpoint: %w", err)
+	}
+	return &store.Checkpoint{PageToken: string(token), MessagesProcessed: sum.MeetingsProcessed, MessagesAdded: sum.MeetingsAdded, MessagesUpdated: sum.MeetingsUpdated, ErrorsCount: sum.Errors}, nil
 }
 
-func snapshot(sourceID int64, c Conversation, content meetingcontent.Content) (meetingarchive.Snapshot, error) {
+func snapshot(sourceID int64, c Conversation, content meetingcontent.Content, loc *time.Location) (meetingarchive.Snapshot, error) {
 	if content.Transcript.State == meetingcontent.StateUnavailable {
 		// DeveloperConversation permits missing transcripts, including title-only records.
 		if content.Transcript.Reason != "missing_field" {
@@ -430,7 +459,7 @@ func snapshot(sourceID int64, c Conversation, content meetingcontent.Content) (m
 	}
 	title := c.Structured.Title
 	if title == "" {
-		title = "Omi conversation"
+		title = meetingarchive.UntitledName(started, loc)
 	}
 	text := strings.TrimSpace(body.String())
 	snippet := meetingarchive.Snippet(text)

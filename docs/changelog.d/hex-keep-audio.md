@@ -1,5 +1,3 @@
-### Improvements
+### Upgrade notes
 
-- `sync-hex` now archives WAV tracks from Hex's default store when you choose
-  a **Keep audio** period in Hex. Set `recordings = false` in `[[hex]]` to
-  skip audio. An explicit `true` or `false` still takes precedence.
+- **Hex sync follows Hex's Keep audio setting by default.** When `recordings` is unset in `[[hex]]`, `sync-hex` now archives WAV tracks from Hex's default store (and its aliases) whenever Hex's **Keep audio** is set to an explicit period (`day`, `week`, `month`, or `forever`). Set `recordings = false` to skip audio; explicit `true` or `false` still wins.

@@ -8,20 +8,33 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
-// Raw email imports can carry historical address-derived ownership. Source
-// merges rewrite provider IDs, so inspect their preserved original ID too.
+// rawEmailImportSQL is true when an importer read message m from an email file.
+// Source merges rewrite provider IDs, so inspect their preserved original ID too.
 // Importer-generated IDs never contain the native IMAP mailbox|uid separator.
-func (s *Store) senderNativeOwnershipSQL() string {
+func rawEmailImportSQL(m string) string {
 	original := `COALESCE(NULLIF((SELECT p.original_source_message_id
-  FROM source_merge_archive_only_messages p WHERE p.message_id=m.id), ''), m.source_message_id)`
-	providerSent := `(src.source_type IN ('gmail','imap') AND ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `)`
-	return `(COALESCE(m.source_is_from_me,FALSE) OR ` + providerSent + `) AND NOT (
-  COALESCE(NULLIF(m.message_type,''),'email')='email' AND ` + original + ` NOT LIKE '%|%' AND (
+  FROM source_merge_archive_only_messages p WHERE p.message_id=` + m + `.id), ''), ` + m + `.source_message_id)`
+	return `(COALESCE(NULLIF(` + m + `.message_type,''),'email')='email' AND ` + original + ` NOT LIKE '%|%' AND (
   ` + original + ` LIKE 'mbox-%' OR ` + original + ` LIKE 'eml-%' OR
   ` + original + ` LIKE 'maildir-%' OR ` + original + ` LIKE 'emlx-%' OR
   ` + original + ` LIKE 'pst-%'))`
+}
+
+// senderNativeOwnershipSQL is true when the source itself marks message m as the
+// owner's. Raw email imports can carry historical address-derived ownership.
+func (s *Store) senderNativeOwnershipSQL() string {
+	sent := SentConfirmedSQL(s.dialect, "", "m", "src")
+	// Microsoft mail sets the flag for every message with the owner's address in
+	// From, which its sender chooses. Only the Sent Items and Drafts folders count.
+	return `(CASE src.source_type WHEN 'msmail' THEN ` + sent + ` OR ` + outboundEvidenceExistsSQL("m") + `
+  WHEN 'gmail' THEN COALESCE(m.source_is_from_me,FALSE) OR ` + sent + `
+  WHEN 'imap' THEN COALESCE(m.source_is_from_me,FALSE) OR ` + sent + `
+  ELSE COALESCE(m.source_is_from_me,FALSE) END) AND NOT ` + rawEmailImportSQL("m")
 }
 
 const (
@@ -117,8 +130,8 @@ func senderSourceScope(sources []int64, excluded int64) (string, []any) {
 		args = append(args, excluded)
 	}
 	if len(sources) > 0 {
-		predicate += " AND m.source_id IN (" + int64Placeholders(len(sources)) + ")"
-		args = append(args, personMergeSnapshotIDArgs(sources)...)
+		predicate += " AND m.source_id IN (" + dbcore.Placeholders(len(sources)) + ")"
+		args = appendInt64Args(args, sources)
 	}
 	return predicate, args
 }
@@ -127,32 +140,29 @@ func senderSourceScope(sources []int64, excluded int64) (string, []any) {
 // not inherit the current address of a renamed or merged participant.
 const senderRecipientAddress = `LOWER(TRIM(mr.email_address))`
 const senderRecipientAddressPresent = `mr.email_address IS NOT NULL AND TRIM(mr.email_address) <> ''`
+const senderRequestedEnvelope = senderRecipientAddress + `=requested.address AND ` + senderRecipientAddressPresent
 
-func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, keys []string, sources []int64, scoped bool, excluded int64, result map[string]SenderRelationshipEvidence) error {
+func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, excluded int64) (string, []any) {
 	values := strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",")
 	args := make([]any, 0, len(keys)+len(sources)*5)
 	for _, key := range keys {
 		args = append(args, key)
 	}
 	scope, sourceArgs := senderSourceScope(sources, excluded)
-	// Resolve all requested addresses from the immutable envelope snapshots in
-	// one indexed pass. The same bounded address set drives contact reachability
-	// and archive presence, instead of scanning messages once per address.
+	// Materialize at most one match per requested address. Each probe can
+	// stop at the first qualifying envelope, even for a frequent recipient.
 	query := `WITH requested(address) AS (VALUES ` + values + `),
-		envelope_matches(address, message_id) AS MATERIALIZED (
-			SELECT requested.address, mr.message_id
-			FROM requested JOIN message_recipients mr
-			ON ` + senderRecipientAddress + `=requested.address
-			AND ` + senderRecipientAddressPresent + `
-		),
 		real_matches(address) AS MATERIALIZED (
-			SELECT em.address
-			FROM envelope_matches em
-			JOIN messages m ON m.id=em.message_id
-			JOIN sources src ON src.id=m.source_id
-			WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-			AND NOT ` + s.activityUnsentSQL() + scope + `
-			GROUP BY em.address
+			SELECT requested.address FROM requested
+			WHERE (
+				SELECT 1 FROM message_recipients mr
+				JOIN messages m ON m.id=mr.message_id
+				JOIN sources src ON src.id=m.source_id
+				WHERE ` + senderRequestedEnvelope + `
+				AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+				AND NOT ` + s.activityUnsentSQL() + scope + `
+				LIMIT 1
+			)=1
 		),
 		contacts(address) AS MATERIALIZED (
 			SELECT requested.address
@@ -177,24 +187,30 @@ func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, ke
 		// the address has none at all, drafts included. Mutable participant
 		// pointers are negative evidence for that fallback, never positive
 		// evidence of an envelope address after a participant merge.
+		// Use a scalar probe so PostgreSQL cannot turn EXISTS into a hash
+		// join that groups every envelope in the archive for a batch.
 		query += `,
 			envelope_uses(address) AS MATERIALIZED (
-				SELECT em.address
-				FROM envelope_matches em
-				JOIN messages m ON m.id=em.message_id
-				WHERE 1=1` + scope + `
-				GROUP BY em.address
+				SELECT requested.address FROM requested
+				WHERE (
+					SELECT 1 FROM message_recipients mr
+					JOIN messages m ON m.id=mr.message_id
+					WHERE ` + senderRequestedEnvelope + scope + `
+					LIMIT 1
+				)=1
+			),
+			requested_participants(address, id) AS MATERIALIZED (
+				SELECT requested.address, p.id FROM requested
+				JOIN participants p ON LOWER(TRIM(p.email_address))=requested.address
 			),
 			participant_uses(address) AS MATERIALIZED (
-				SELECT requested.address
-				FROM requested
-				JOIN participants p ON LOWER(TRIM(p.email_address))=requested.address
-				WHERE EXISTS (SELECT 1 FROM messages m WHERE m.sender_id=p.id` + scope + `)
-				OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.participant_id=p.id
-					AND EXISTS (SELECT 1 FROM messages m WHERE m.id=mr.message_id` + scope + `))
-				OR EXISTS (SELECT 1 FROM conversation_participants cp WHERE cp.participant_id=p.id
-					AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=cp.conversation_id` + scope + `))
-				GROUP BY requested.address
+				SELECT p.address FROM requested_participants p
+				WHERE (SELECT 1 FROM messages m WHERE m.sender_id=p.id` + scope + ` LIMIT 1)=1
+					OR (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id=mr.message_id
+						WHERE mr.participant_id=p.id` + scope + ` LIMIT 1)=1
+					OR (SELECT 1 FROM conversation_participants cp JOIN messages m ON m.conversation_id=cp.conversation_id
+						WHERE cp.participant_id=p.id` + scope + ` LIMIT 1)=1
+				GROUP BY p.address
 			)`
 		args = append(args, sourceArgs...)
 		args = append(args, sourceArgs...)
@@ -219,6 +235,11 @@ func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, ke
 		LEFT JOIN envelope_uses ON envelope_uses.address=requested.address
 		LEFT JOIN participant_uses ON participant_uses.address=requested.address`
 	}
+	return query, args
+}
+
+func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, keys []string, sources []int64, scoped bool, excluded int64, result map[string]SenderRelationshipEvidence) error {
+	query, args := s.senderContactQuery(keys, sources, scoped, excluded)
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("read sender contacts: %w", err)
@@ -246,10 +267,12 @@ const senderOneToOneChat = `c.conversation_type IN ('chat','direct_chat') AND (S
 func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys []string, sources []int64, excluded int64, result map[string]SenderRelationshipEvidence) error {
 	var before int64
 	inspected := 0
+	singleBatch := 8
 	for {
 		pending := make([]string, 0, len(keys))
 		for _, key := range keys {
-			if result[key].Relationship == "none" {
+			e := result[key]
+			if e.Relationship == "none" && e.SeenInArchive {
 				pending = append(pending, key)
 			}
 		}
@@ -260,7 +283,14 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 		if s.maxSenderRelationshipMessagesOverride > 0 {
 			maxMessages = s.maxSenderRelationshipMessagesOverride
 		}
-		limit := min(256, maxMessages-inspected)
+		batch := 256
+		if !s.IsPostgreSQL() && len(pending) == 1 {
+			batch = singleBatch
+			if singleBatch < 256 {
+				singleBatch = min(256, singleBatch*8)
+			}
+		}
+		limit := min(batch, maxMessages-inspected)
 		ids, err := s.senderOutboundCandidateIDs(ctx, tx, pending, sources, excluded, before, limit+1)
 		if err != nil {
 			return err
@@ -279,7 +309,7 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 		if err != nil {
 			return err
 		}
-		candidates, err := s.loadActivityCandidatesByIDQueryerContext(ctx, tx, ids)
+		candidates, err := activityrecord.LoadCandidates(ctx, tx, s.ActivityRules(), ids)
 		if err != nil {
 			return err
 		}
@@ -289,8 +319,8 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 			if !candidate.Eligible || candidate.Unsent {
 				continue
 			}
-			classification := ClassifyActivityCandidate(candidate, DefaultMaxDirectActivityCounterparts)
-			if classification.Broadcast || (classification.Channel != ChannelEmail && classification.Channel != ChannelChat) {
+			classification := activityrecord.Classify(candidate, activityrecord.DefaultMaxDirectCounterparts)
+			if classification.Broadcast || (classification.Channel != activityrecord.ChannelEmail && classification.Channel != activityrecord.ChannelChat) {
 				continue
 			}
 			for _, address := range addresses[candidate.MessageID] {
@@ -310,28 +340,59 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 	}
 }
 
-func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, keys []string, sources []int64, excluded, before int64, limit int) ([]int64, error) {
+func (s *Store) senderOutboundCandidateQuery(keys []string, sources []int64, excluded, before int64, limit int) (string, []any) {
 	scope, sourceArgs := senderSourceScope(sources, excluded)
-	args := make([]any, 0, len(keys)+len(sources)+3)
+	args := make([]any, 0, len(keys)+len(sources)+2)
 	for _, key := range keys {
 		args = append(args, key)
 	}
-	chat := senderOneToOneChat
-	query := `WITH requested(address) AS (VALUES ` + strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",") + `)
+	beforePredicate := ""
+	if before > 0 {
+		beforePredicate = " AND mr.message_id<?"
+	}
+	messagePredicates := s.senderNativeOwnershipSQL() + `
+		AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		AND m.list_id IS NULL AND NOT ` + s.activityUnsentSQL() + scope + `
+		AND (c.conversation_type='email_thread' OR (` + senderOneToOneChat + `))`
+	var query string
+	if len(keys) == 1 {
+		// On SQLite, CROSS JOIN fixes join order so reverse message_id scans on
+		// idx_message_recipients_normalized_email stop at LIMIT instead of
+		// scanning and sorting an address's full history. PostgreSQL does not
+		// accept CROSS JOIN with ON, so use standard JOIN there.
+		join := "CROSS JOIN"
+		if s.IsPostgreSQL() {
+			join = "JOIN"
+		}
+		query = `SELECT mr.message_id FROM message_recipients mr
+		` + join + ` messages m ON m.id=mr.message_id
+		` + join + ` sources src ON src.id=m.source_id
+		` + join + ` conversations c ON c.id=m.conversation_id
+		WHERE ` + senderRecipientAddress + `=? AND ` + senderRecipientAddressPresent + `
+		AND mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
+		AND ` + messagePredicates + `
+		GROUP BY mr.message_id ORDER BY mr.message_id DESC LIMIT ?`
+	} else {
+		query = `WITH requested(address) AS (VALUES ` + strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",") + `)
 		SELECT m.id FROM requested
-		JOIN message_recipients mr ON ` + senderRecipientAddress + `=requested.address
-			AND ` + senderRecipientAddressPresent + `
+		JOIN message_recipients mr ON ` + senderRequestedEnvelope + `
 		JOIN messages m ON m.id=mr.message_id
 		JOIN sources src ON src.id=m.source_id
 		JOIN conversations c ON c.id=m.conversation_id
-		WHERE mr.recipient_type IN ('to','cc','bcc') AND ` + s.senderNativeOwnershipSQL() + `
-		AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-		AND m.list_id IS NULL AND NOT ` + s.activityUnsentSQL() + scope + `
-		AND (c.conversation_type='email_thread' OR (` + chat + `))
-		AND (?=0 OR m.id<?)
+		WHERE mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
+		AND ` + messagePredicates + `
 		GROUP BY m.id ORDER BY m.id DESC LIMIT ?`
+	}
+	if before > 0 {
+		args = append(args, before)
+	}
 	args = append(args, sourceArgs...)
-	args = append(args, before, before, limit)
+	args = append(args, limit)
+	return query, args
+}
+
+func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, keys []string, sources []int64, excluded, before int64, limit int) ([]int64, error) {
+	query, args := s.senderOutboundCandidateQuery(keys, sources, excluded, before, limit)
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read sender outbound candidates: %w", err)
@@ -349,9 +410,9 @@ func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, ke
 }
 
 func (s *Store) senderOutboundAddresses(ctx context.Context, tx *loggedTx, ids []int64) (map[int64][]string, error) {
-	marks := int64Placeholders(len(ids))
-	args := personMergeSnapshotIDArgs(ids)
-	args = append(args, personMergeSnapshotIDArgs(ids)...)
+	marks := dbcore.Placeholders(len(ids))
+	args := appendInt64Args(nil, ids)
+	args = appendInt64Args(args, ids)
 	// Count every envelope and membership before the projector loads the same
 	// metadata, so a huge audience cannot cause an unbounded allocation.
 	query := `SELECT m.id, COALESCE(` + senderRecipientAddress + `, ''),

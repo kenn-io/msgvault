@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,12 +60,83 @@ type WebAuthorization struct {
 	expected *tokenFile
 }
 
+// webRedirect reports whether Google accepts redirectURI as a callback, and
+// whether it is a loopback address.
+func webRedirect(redirectURI string) (loopback, ok bool) {
+	u, err := url.Parse(redirectURI)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return false, false
+	}
+	loopback = u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
+	return loopback, u.Scheme == "https" || (u.Scheme == "http" && loopback)
+}
+
+// RedirectFor chooses where Google returns a sign-in started from the Web UI
+// whose root URL is page. Google returns to the page when the OAuth client
+// accepts it: a Web application client must list it, and a Desktop client
+// accepts any loopback HTTP address. Otherwise direct is false and Google
+// returns to the loopback callback, which only a browser on this computer can
+// load.
+func (m *Manager) RedirectFor(page string) (redirectURI string, direct bool, err error) {
+	loopback, ok := webRedirect(page)
+	desktop := m.webRedirectURIs == nil
+	if ok && (slices.Contains(m.webRedirectURIs, page) || desktop && loopback && strings.HasPrefix(page, "http:")) {
+		return page, true, nil
+	}
+	_, callback := m.terminalCallback()
+	if !desktop && !slices.Contains(m.webRedirectURIs, callback) {
+		if !ok {
+			page = callback
+		}
+		return "", false, fmt.Errorf("this Google client doesn't accept msgvault's address. In Google Cloud, add %s to the client's authorized redirect URIs, then replace its saved client file", page)
+	}
+	return callback, false, nil
+}
+
+// ServeLoopbackCallback answers the loopback callback until stop is called. It
+// passes each state and code to deliver, which reports whether that sign-in
+// was still waiting. A declined sign-in has an empty code.
+func (m *Manager) ServeLoopbackCallback(ctx context.Context, deliver func(state, code string) bool) (stop func(), err error) {
+	listener := m.callbackListener
+	if listener == nil {
+		address, _ := m.terminalCallback()
+		listener, err = (&net.ListenConfig{}).Listen(ctx, "tcp", address)
+		if err != nil {
+			return nil, fmt.Errorf("listen for OAuth callback: %w", err)
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc(callbackPath, func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if !deliver(query.Get("state"), query.Get("code")) {
+			http.Error(w, "This sign-in expired. Start it again in msgvault.", http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprint(w, "Return to msgvault to finish. You can close this window.")
+	})
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			m.logger.Warn("OAuth callback listener stopped", "error", err)
+		}
+	}()
+	return func() {
+		// Let the browser receive its answer even when the sign-in was canceled.
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if server.Shutdown(shutdown) != nil {
+			_ = server.Close()
+		}
+		<-done
+	}, nil
+}
+
 // BeginWebAuthorization builds an authorization-code request with PKCE. The
 // caller owns expiration and one-time consumption of the returned flow.
 func (m *Manager) BeginWebAuthorization(ctx context.Context, email, redirectURI string) (*WebAuthorization, error) {
-	u, err := url.Parse(redirectURI)
-	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" ||
-		(u.Scheme != "https" && (u.Scheme != "http" || (u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1"))) {
+	if _, ok := webRedirect(redirectURI); !ok {
 		return nil, errors.New("OAuth callback requires HTTPS or a loopback HTTP address")
 	}
 	scoped, expected, err := m.prepareAuthorizationContext(ctx, email, true)
@@ -71,7 +144,7 @@ func (m *Manager) BeginWebAuthorization(ctx context.Context, email, redirectURI 
 		return nil, &AuthorizationUnavailableError{Cause: err}
 	}
 	scoped.config.RedirectURL = redirectURI
-	flow := &WebAuthorization{State: "msgvault-carddav-" + oauth2.GenerateVerifier(), manager: scoped, email: email, verifier: oauth2.GenerateVerifier(), expected: expected}
+	flow := &WebAuthorization{State: "msgvault-oauth-" + oauth2.GenerateVerifier(), manager: scoped, email: email, verifier: oauth2.GenerateVerifier(), expected: expected}
 	flow.URL = scoped.config.AuthCodeURL(flow.State, oauth2.AccessTypeOffline, oauth2.ApprovalForce,
 		oauth2.SetAuthURLParam("login_hint", email), oauth2.S256ChallengeOption(flow.verifier))
 	return flow, nil

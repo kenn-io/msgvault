@@ -1,20 +1,33 @@
 package slack
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/namematch"
+	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const sourceTypeSlack = "slack"
+
+// SplitIdentifier parses a slack source identifier ("<team>:<user>").
+func SplitIdentifier(identifier string) (teamID, userID string, ok bool) {
+	teamID, userID, ok = strings.Cut(identifier, ":")
+	return teamID, userID, ok && teamID != "" && userID != ""
+}
 
 // defaultCheckpointMinInterval throttles checkpoint flushes: the state blob is
 // O(conversations + tracked threads) JSON.
@@ -33,6 +46,9 @@ const (
 
 // convScope carries per-conversation state through the persist call chain.
 type convScope struct {
+	present         map[string]struct{} // nil unless this walk can cover the entire channel
+	retention       conversationpolicy.Tier
+	owners          map[string]bool
 	channelID       string
 	title           string
 	convID          int64
@@ -45,9 +61,14 @@ type convScope struct {
 	// filesHandledExternally lets the offline Slackdump importer preserve the
 	// shared message mapping while replacing file rows from exported bytes.
 	filesHandledExternally bool
-	mediaQueue             *[]pageMedia
-	batchProcessed         *[]string
-	budgetUsed             int
+	// indexStoredRows builds search entries from the saved rows. It suits the
+	// Slackdump importer, which writes one message at a time and may keep saved
+	// recipients that the export omits. API pages leave it unset, because it
+	// disables their PostgreSQL batch writes.
+	indexStoredRows bool
+	mediaQueue      *[]pageMedia
+	batchProcessed  *[]string
+	budgetUsed      int
 	// channelUnreadable is set when a reply fetch finds the conversation
 	// unreadable. A walk that sees it must stop without certifying
 	// coverage, because the threads it queued were dropped unfetched.
@@ -116,6 +137,7 @@ type Importer struct {
 	store          *store.Store
 	client         *Client
 	res            *participantResolver
+	channelNames   map[string]string
 	lastCheckpoint time.Time
 	// checkpointMinInterval throttles checkpoint flushes; tests set it to 0 to disable the throttle.
 	checkpointMinInterval time.Duration
@@ -131,11 +153,19 @@ type Importer struct {
 	// ownerID is the source owner's Slack user ID, which may differ from
 	// opts.UserID after a credential replacement.
 	ownerID string
+	rosters map[int64][]string
 }
 
 // NewImporter creates an Importer backed by the given store and Slack client.
 func NewImporter(s *store.Store, c *Client, teamID string) *Importer {
-	return &Importer{store: s, client: c, res: newParticipantResolver(s, teamID), now: time.Now, checkpointMinInterval: defaultCheckpointMinInterval}
+	return &Importer{store: s, client: c, res: newParticipantResolver(s, teamID), now: time.Now, checkpointMinInterval: defaultCheckpointMinInterval, rosters: make(map[int64][]string)}
+}
+
+func (imp *Importer) mentionName(mention string) string {
+	if mention[0] == '#' {
+		return imp.channelNames[mention[1:]]
+	}
+	return imp.res.displayName(mention[1:])
 }
 
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
@@ -146,6 +176,7 @@ func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
 		teamID = imp.res.teamID
 	}
 	scoped.res = newParticipantResolver(scoped.store, teamID)
+	scoped.rosters = make(map[int64][]string)
 	return &scoped
 }
 
@@ -236,8 +267,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		state.PrincipalID = imp.ownerID
 	}
 	if opts.RevalidatePrincipal && state.PrincipalID != opts.UserID {
-		state = NewSyncState()
-		state.RepairPending = true
+		state = state.resetForRepair()
 	}
 	if opts.Full {
 		// --full starts a repair SESSION, not a one-shot: the reset is
@@ -249,8 +279,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		// repairs converge across runs of any kind instead of restarting
 		// at the newest page forever.
 		if !state.RepairPending {
-			state = NewSyncState()
-			state.RepairPending = true
+			state = state.resetForRepair()
 		}
 	}
 
@@ -306,20 +335,26 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		imp.opts.NoMedia = true
 	}
 
-	var convs []Conversation
-	listed := map[string]bool{}
+	var allConvs []Conversation
+	imp.channelNames = make(map[string]string)
 	err = imp.client.AllConversations(ctx, func(c Conversation) error {
-		listed[c.ID] = true
-		if includeConversation(&c, &opts) {
-			convs = append(convs, c)
-		}
+		imp.channelNames[c.ID] = c.Name
+		allConvs = append(allConvs, c)
 		return nil
 	})
 	if err != nil {
 		return sum, fmt.Errorf("enumerate slack conversations: %w", err)
 	}
+	severalWorkspaces, err := imp.store.HasSeveralAccounts(ctx, sourceTypeSlack)
+	if err != nil {
+		return sum, fmt.Errorf("list Slack workspaces: %w", err)
+	}
+	convs, err := resolveConversationSelection(ctx, allConvs, &opts, state, severalWorkspaces)
+	if err != nil {
+		return sum, err
+	}
 	for _, id := range opts.ChannelIDs {
-		if !listed[id] {
+		if _, listed := imp.channelNames[id]; !listed {
 			// The credential user no longer sees this conversation: it was
 			// deleted, archived away, or the user left it.
 			sum.UnavailableChannels = append(sum.UnavailableChannels, id)
@@ -343,11 +378,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		return schedulingTime(a).Compare(schedulingTime(b))
 	})
 
-	total := len(convs)
+	pass := cmp.Or(state.HistoryPass, &HistoryPass{})
+	if pass.Skipped == nil {
+		pass.Skipped = map[string]bool{}
+	}
 	targets := map[string]sweepTarget{}
 	for idx := range convs {
 		c := &convs[idx]
-		if state.HistoryPass != nil && state.HistoryPass.Visited[c.ID] {
+		if pass.Visited[c.ID] {
 			continue
 		}
 		if err = ctx.Err(); err != nil {
@@ -369,14 +407,15 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		}
 		var cc *convScope
 		cc, err = imp.syncConversation(ctx, syncID, src.ID, c, opts, state, sum)
-		if state.HistoryPass != nil {
-			state.HistoryPass.FetchErrors += sum.FetchErrors - sum.refusedFetches - fetchErrors
-		}
+		pass.FetchErrors += sum.FetchErrors - sum.refusedFetches - fetchErrors
 		if err != nil {
 			return sum, err
 		}
-		if cc.membershipReady && state.EnsureConv(c.ID).Done {
-			targets[c.ID] = sweepTarget{convID: cc.convID, title: cc.title, toRecipients: cc.toRecipients}
+		delete(pass.Skipped, c.ID)
+		if cc.retention == conversationpolicy.Skip {
+			pass.Skipped[c.ID] = true
+		} else if cc.membershipReady && state.EnsureConv(c.ID).Done {
+			targets[c.ID] = sweepTarget{retention: cc.retention, convID: cc.convID, title: cc.title, toRecipients: cc.toRecipients}
 		}
 		if state.HistoryPass != nil {
 			if cc.refusedRecorded {
@@ -391,7 +430,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		sum.ConversationsProcessed++
 		if opts.Progress != nil {
 			opts.Progress(fmt.Sprintf("conversation %d/%d (%s): %d messages",
-				idx+1, total, conversationTitle(c, imp.res.displayName), sum.MessagesProcessed-before))
+				idx+1, len(convs), conversationTitle(c, imp.res.displayName), sum.MessagesProcessed-before))
 		}
 		// Flush checkpoint so an interrupted run resumes from this point.
 		if err = imp.checkpoint(ctx, syncID, state, sum); err != nil {
@@ -424,12 +463,12 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	}
 	if state.RepairPending && fetchErrors == 0 {
 		eligible := make(map[string]bool, len(convs))
-		for i := range convs {
-			eligible[convs[i].ID] = true
+		for _, c := range convs {
+			if !pass.Skipped[c.ID] {
+				eligible[c.ID] = true
+			}
 		}
-		if state.RepairComplete(eligible) {
-			state.RepairPending = false
-		}
+		state.RepairPending = !state.RepairComplete(eligible)
 	}
 	var fetchErr error
 	if fetchErrors > 0 {
@@ -508,19 +547,215 @@ func includeConversation(c *Conversation, opts *ImportOptions) bool {
 	return slices.Contains(opts.IncludeChannels, c.Name)
 }
 
+// resolveConversationSelection resolves configured channel include/exclude
+// names against the workspace's listed channels (matching current names,
+// Slack's previous_names, and channel IDs remembered in state) and rejects
+// unmatched names before any conversation is archived. With several workspaces
+// it only warns, because the name may belong to another one.
+func resolveConversationSelection(ctx context.Context, all []Conversation, opts *ImportOptions, state *SyncState, severalWorkspaces bool) ([]Conversation, error) {
+	var channels []Conversation
+	var channelNames []string
+	for _, c := range all {
+		if c.IsIM || c.IsMpim {
+			continue
+		}
+		channels = append(channels, c)
+		if c.Name != "" {
+			channelNames = append(channelNames, c.Name)
+		}
+	}
+	slices.Sort(channelNames)
+	channelNames = slices.Compact(channelNames)
+
+	nextExcluded := make(map[string][]string, len(opts.ExcludeChannels))
+	excludedIDs := make(map[string]bool)
+	var unknownExclude []string
+	seenExclude := make(map[string]bool, len(opts.ExcludeChannels))
+	for _, name := range opts.ExcludeChannels {
+		if seenExclude[name] {
+			continue
+		}
+		seenExclude[name] = true
+		remembered := state.ExcludedChannelIDs[name]
+		matched := matchSlackChannelName(name, channels, remembered)
+		if len(matched) > 0 {
+			merged := mergeSortedUnique(remembered, matched)
+			nextExcluded[name] = merged
+			for _, id := range merged {
+				excludedIDs[id] = true
+			}
+		} else if len(remembered) > 0 {
+			// Previously matched channel is no longer listed (e.g. left or
+			// deleted); keep remembering its ID in case the user rejoins.
+			kept := slices.Clone(remembered)
+			nextExcluded[name] = kept
+			for _, id := range kept {
+				excludedIDs[id] = true
+			}
+		} else {
+			unknownExclude = append(unknownExclude, name)
+		}
+	}
+
+	nextIncluded := make(map[string][]string, len(opts.IncludeChannels))
+	includedIDs := make(map[string]bool)
+	var unknownInclude []string
+	seenInclude := make(map[string]bool, len(opts.IncludeChannels))
+	for _, name := range opts.IncludeChannels {
+		if seenInclude[name] {
+			continue
+		}
+		seenInclude[name] = true
+		remembered := state.IncludedChannelIDs[name]
+		matched := matchSlackChannelName(name, channels, remembered)
+		if len(matched) > 0 {
+			merged := mergeSortedUnique(remembered, matched)
+			nextIncluded[name] = merged
+			for _, id := range merged {
+				includedIDs[id] = true
+			}
+		} else {
+			unknownInclude = append(unknownInclude, name)
+		}
+	}
+
+	if len(unknownExclude) > 0 || len(unknownInclude) > 0 {
+		unknown := unknownSlackChannelsError(unknownExclude, unknownInclude, channelNames)
+		if !severalWorkspaces {
+			return nil, unknown
+		}
+		logging.FromContext(ctx).Warn("Slack channel filter matches nothing in this workspace", "team", opts.TeamID, "error", unknown)
+	}
+
+	if len(nextExcluded) == 0 {
+		state.ExcludedChannelIDs = nil
+	} else {
+		state.ExcludedChannelIDs = nextExcluded
+	}
+	if len(nextIncluded) == 0 {
+		state.IncludedChannelIDs = nil
+	} else {
+		state.IncludedChannelIDs = nextIncluded
+	}
+
+	var convs []Conversation
+	for _, c := range all {
+		if opts.ChannelIDs != nil && !slices.Contains(opts.ChannelIDs, c.ID) {
+			continue
+		}
+		if c.IsIM {
+			if !opts.ExcludeDMs {
+				convs = append(convs, c)
+			}
+			continue
+		}
+		if c.IsMpim {
+			if !opts.ExcludeGroupDMs {
+				convs = append(convs, c)
+			}
+			continue
+		}
+		if c.IsPrivate && opts.ExcludePrivateChannels {
+			continue
+		}
+		if excludedIDs[c.ID] {
+			continue
+		}
+		if len(opts.IncludeChannels) > 0 && !includedIDs[c.ID] {
+			continue
+		}
+		convs = append(convs, c)
+	}
+	return convs, nil
+}
+
+func matchSlackChannelName(name string, channels []Conversation, remembered []string) []string {
+	if name == "" {
+		return nil
+	}
+	var ids []string
+	for _, c := range channels {
+		if c.Name == name || slices.Contains(c.PreviousNames, name) || slices.Contains(remembered, c.ID) {
+			ids = append(ids, c.ID)
+		}
+	}
+	return ids
+}
+
+func mergeSortedUnique(a, b []string) []string {
+	merged := make([]string, 0, len(a)+len(b))
+	merged = append(merged, a...)
+	merged = append(merged, b...)
+	slices.Sort(merged)
+	return slices.Compact(merged)
+}
+
+func unknownSlackChannelsError(unknownExclude, unknownInclude, available []string) error {
+	var parts []string
+	if len(unknownExclude) > 0 {
+		parts = append(parts, formatUnknownSlackChannels("exclude_channels", unknownExclude, available))
+	}
+	if len(unknownInclude) > 0 {
+		parts = append(parts, formatUnknownSlackChannels("channels", unknownInclude, available))
+	}
+	return errors.New(strings.Join(parts, "; "))
+}
+
+func formatUnknownSlackChannels(setting string, missing, available []string) string {
+	entries := make([]string, 0, len(missing))
+	for _, name := range missing {
+		suggestions := suggestSlackChannelNames(name, available)
+		if len(suggestions) > 0 {
+			entries = append(entries, fmt.Sprintf("%q (did you mean %s?)", name, strings.Join(suggestions, ", ")))
+		} else {
+			entries = append(entries, strconv.Quote(name))
+		}
+	}
+	noun := "channel"
+	if len(missing) > 1 {
+		noun = "channels"
+	}
+	return fmt.Sprintf("unknown Slack %s in %s: %s", noun, setting, strings.Join(entries, ", "))
+}
+
+func suggestSlackChannelNames(want string, available []string) []string {
+	norm := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(want), "#"))
+	if norm == "" {
+		return nil
+	}
+	allowTypo := utf8.RuneCountInString(norm) > 1
+	var suggestions []string
+	for _, candidate := range available {
+		lc := strings.ToLower(candidate)
+		if lc == norm || strings.Contains(lc, norm) || (allowTypo && namematch.AtMostOne(lc, norm)) {
+			suggestions = append(suggestions, strconv.Quote(candidate))
+		}
+	}
+	return suggestions
+}
+
 // syncConversation ensures the conversation row and membership, then walks
 // the conversation's next pinned window (the initial backfill and every
 // incremental fetch are the same walk). Thread replies are owed by the
 // walks as recorded drain debt (paid before anything else each run) and
 // discovered by the reply sweep thereafter.
 func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int64, c *Conversation, opts ImportOptions, state *SyncState, sum *ImportSummary) (_ *convScope, retErr error) {
-	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, c.ID, conversationType(c), conversationTitle(c, imp.res.displayName))
+	if c.IsIM {
+		if err := imp.res.loadMissingUser(ctx, c.User); err != nil {
+			return nil, err
+		}
+	}
+	title := conversationTitle(c, imp.res.displayName)
+	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, c.ID, conversationType(c), title)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
 		_, refreshErr := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, imp.now())
 		retErr = errors.Join(retErr, refreshErr)
+		if refreshErr == nil {
+			retErr = errors.Join(retErr, imp.replayRoster(ctx, convID))
+		}
 	}()
 	toRecipients, participantCount, err := imp.ensureMembership(ctx, syncID, convID, c, opts, sum)
 	if err != nil {
@@ -532,13 +767,17 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	}
 	cs := state.EnsureConv(c.ID)
 	cc := &convScope{
-		channelID: c.ID, title: conversationTitle(c, imp.res.displayName),
+		channelID: c.ID, title: title,
 		convID: convID, sourceID: sourceID, syncID: syncID,
 		opts: opts, cs: cs, toRecipients: toRecipients,
 		membershipReady: !c.IsMpim || toRecipients != nil,
 	}
 	cc.opts.MediaConversation = attachmentpolicy.Conversation{
 		Type: conversationType(c), ParticipantCount: participantCount,
+	}
+	cc.retention, err = roomretention.Tier(ctx, imp.store, convID)
+	if err != nil || cc.retention == conversationpolicy.Skip {
+		return cc, err
 	}
 	// MPIM membership defines every message's "to" snapshot. A failed
 	// members call must hold both history and reply debt so the retry can
@@ -671,9 +910,19 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, imp.now()); err != nil {
 		return nil, 0, err
 	}
+	full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !full {
+		imp.rosters[convID] = userIDs
+	}
 	var members []store.ConversationParticipantRef
 	directRecipients := make([]messageRecipient, 0)
 	for _, userID := range userIDs {
+		if err := imp.res.loadMissingUser(ctx, userID); err != nil {
+			return nil, 0, err
+		}
 		pid, err := imp.res.resolveID(ctx, userID, convID)
 		if err != nil {
 			return nil, 0, err
@@ -698,6 +947,24 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 	return directRecipients, memberCount, nil
 }
 
+func (imp *Importer) replayRoster(ctx context.Context, convID int64) error {
+	roster, ok := imp.rosters[convID]
+	if !ok {
+		return nil
+	}
+	full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+	if err != nil || !full {
+		return err
+	}
+	for _, id := range roster {
+		if _, err := imp.res.resolveID(ctx, id, convID); err != nil {
+			return err
+		}
+	}
+	delete(imp.rosters, convID)
+	return nil
+}
+
 // walkWindow walks one pinned window of the conversation's top-level
 // history newest→oldest via cursor pages: the initial backfill covers
 // ("", pin] and every later (incremental) walk covers (Cursor, pin]. The
@@ -713,6 +980,10 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncState, sum *ImportSummary) error {
 	cs := cc.cs
 	initial := !cs.Done
+	// A resumed walk lacks the IDs returned before its saved cursor.
+	if initial && cs.BackfillCursor == "" && !cc.opts.NoThreads {
+		cc.present = make(map[string]struct{})
+	}
 	if cs.BackfillLatest == "" {
 		cs.BackfillLatest = tsFormat(imp.now())
 	}
@@ -766,6 +1037,9 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 			}
 			imp.recordFetchError(ctx, cc, cc.channelID, "fetch", err, sum)
 			return nil
+		}
+		if page.IsLimited {
+			cc.present = nil // Slack hid older history behind the plan limit.
 		}
 		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
 			return err
@@ -849,6 +1123,22 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 			}
 		}
 		if page.NextCursor == "" {
+			if cc.present != nil && len(cs.PendingThreads) == 0 {
+				// Slack's clock can put archived messages beyond our inclusive history pin.
+				covered := func(id string) bool {
+					ts, ok := strings.CutPrefix(id, cc.channelID+":")
+					return ok && !tsLess(prevBackfillLatest, ts)
+				}
+				_, err := imp.store.ReconcileConversationMessageWindow(ctx, cc.sourceID, cc.convID, cc.present, covered)
+				if err != nil {
+					// Replay the whole window to rebuild the in-memory set of IDs.
+					cs.Done, cs.Cursor = prevDone, prevCursor
+					cs.BackfillLatest = prevBackfillLatest
+					cs.SweptThrough = prevSweptThrough
+					cs.AuditedThrough = ""
+					return err
+				}
+			}
 			return nil
 		}
 		if len(cs.PendingThreads) > 0 {
@@ -1310,7 +1600,11 @@ func (imp *Importer) preloadPageExisting(ctx context.Context, cc *convScope, mes
 	for i := range messages {
 		m := &messages[i]
 		if m.Type == "message" && m.TS != "" {
-			ids = append(ids, sourceMessageID(cc.channelID, m.TS))
+			id := sourceMessageID(cc.channelID, m.TS)
+			ids = append(ids, id)
+			if cc.present != nil {
+				cc.present[id] = struct{}{}
+			}
 		}
 	}
 	existing, err := imp.store.MessageExistsBatchContext(ctx, cc.sourceID, ids)
@@ -1327,6 +1621,26 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convScope, m *Message, existing map[string]int64, sum *ImportSummary) error {
 	if m.Type != "message" || m.TS == "" {
 		return nil
+	}
+	if cc.retention == conversationpolicy.Stub {
+		if cc.owners == nil {
+			owners, err := roomretention.OwnerIDs(ctx, imp.store, cc.sourceID, participantIdentifierType)
+			if err != nil {
+				return err
+			}
+			cc.owners = owners
+		}
+		mine := func(id string) bool {
+			return id != "" && (id == imp.ownerID || cc.owners[id] || cc.owners[imp.res.identifierValue(id)])
+		}
+		id := sourceMessageID(cc.channelID, m.TS)
+		parent := m.ParentUserID
+		if m.Subtype == "thread_broadcast" && m.Root != nil && m.Root.User != "" {
+			parent = m.Root.User
+		}
+		if existing[id] == 0 && !mine(m.User) && !mine(parent) && !slices.ContainsFunc(m.MentionedUserIDs(), mine) {
+			return nil
+		}
 	}
 	if m.Subtype == "tombstone" {
 		// A deleted thread root persists in history and replies as a
@@ -1413,7 +1727,7 @@ func (imp *Importer) prepareSlackMessage(
 	existing map[string]int64,
 	sum *ImportSummary,
 ) (preparedSlackMessage, error) {
-	msg, text := mapMessage(m, cc.channelID, cc.convID, cc.sourceID, m.User == imp.ownerID, imp.res.displayName)
+	msg, text := mapMessage(m, cc.channelID, cc.convID, cc.sourceID, m.User == imp.ownerID, imp.mentionName)
 	if existing == nil {
 		var err error
 		existing, err = imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{msg.SourceMessageID})
@@ -1456,6 +1770,14 @@ func (imp *Importer) prepareSlackMessage(
 			replyLinked = true
 		}
 	}
+	var fts *store.FTSDoc
+	if !cc.indexStoredRows {
+		from, to, err := imp.searchAddresses(ctx, m, senderPID, recipients)
+		if err != nil {
+			return preparedSlackMessage{}, err
+		}
+		fts = &store.FTSDoc{Body: text, FromAddr: from, ToAddrs: to}
+	}
 	return preparedSlackMessage{
 		data: &store.MessagePersistData{
 			Message:        &msg,
@@ -1466,10 +1788,8 @@ func (imp *Importer) prepareSlackMessage(
 			Reactions:      reactions,
 			Edited:         m.Edited != nil,
 			PreserveLabels: true,
-			FTS: &store.FTSDoc{
-				Body:     text,
-				FromAddr: imp.res.displayName(m.User),
-			},
+			FTS:            fts,
+			IndexStoredFTS: cc.indexStoredRows,
 			OnFTSError: func(ftsErr error) error {
 				if errors.Is(ftsErr, context.Canceled) || errors.Is(ftsErr, context.DeadlineExceeded) {
 					return ftsErr
@@ -1513,20 +1833,55 @@ func (imp *Importer) recordProcessedMessage(cc *convScope, smid string, wasExist
 	}
 }
 
+// searchAddresses returns the sender and direct-recipient text that a search
+// index rebuild derives from the stored rows. Addresses come from the resolved
+// participants: the directory also lists ones that a cold room or an identity
+// conflict kept out of the archive.
+func (imp *Importer) searchAddresses(ctx context.Context, m *Message, senderPID int64, recipients []store.RecipientSet) (from, to string, err error) {
+	var toIDs []int64
+	for _, set := range recipients {
+		if set.Type == "to" {
+			toIDs = set.ParticipantIDs
+		}
+	}
+	fields, err := imp.res.searchFields(ctx, append([]int64{senderPID}, toIDs...))
+	if err != nil {
+		return "", "", err
+	}
+	if senderPID != 0 {
+		name := imp.senderName(m)
+		if name == "" {
+			name = fields[senderPID].DisplayName
+		}
+		from = strings.TrimSpace(name + " " + fields[senderPID].SenderAddress)
+	}
+	addresses := make([]string, 0, len(toIDs))
+	for _, id := range toIDs {
+		if address := fields[id].RecipientAddress; address != "" {
+			addresses = append(addresses, address)
+		}
+	}
+	return from, strings.Join(addresses, " "), nil
+}
+
+// senderName returns the directory name, or the name a bot posted under.
+func (imp *Importer) senderName(m *Message) string {
+	if name := imp.res.displayName(m.User); name != "" {
+		return name
+	}
+	return m.Username
+}
+
 // buildMessageRecipients constructs the sender, direct-chat, and mention
 // recipient sets for PersistMessageContext. Newly inserted messages omit empty
 // sets because they have no prior rows to clear.
 func (imp *Importer) buildMessageRecipients(ctx context.Context, room int64, m *Message, senderPID int64, toRecipients []messageRecipient, wasExisting bool) ([]store.RecipientSet, error) {
 	var sets []store.RecipientSet
 	if senderPID != 0 {
-		senderName := imp.res.displayName(m.User)
-		if senderName == "" {
-			senderName = m.Username
-		}
 		sets = append(sets, store.RecipientSet{
 			Type:           "from",
 			ParticipantIDs: []int64{senderPID},
-			DisplayNames:   []string{senderName},
+			DisplayNames:   []string{imp.senderName(m)},
 		})
 	} else if wasExisting {
 		sets = append(sets, store.RecipientSet{Type: "from"})

@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/pflag"
 	"go.kenn.io/msgvault/internal/accountops"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/cacheops"
 	"go.kenn.io/msgvault/internal/cligrammar"
@@ -41,7 +42,10 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 // CLIStore exposes archive operations needed by CLI-compatible HTTP routes.
@@ -51,13 +55,18 @@ type CLIStore interface {
 	GetStatsForScope(sourceIDs []int64) (*store.Stats, error)
 	GetSourcesByIdentifierOrDisplayName(query string) ([]*store.Source, error)
 	GetSourcesByTypeAndAccount(sourceType, accountEmail string) ([]*store.Source, error)
-	GetCollectionByName(name string) (*store.CollectionWithSources, error)
-	GetCollectionSourceIDs(name string) ([]int64, error)
-	ListCollections() ([]*store.CollectionWithSources, error)
-	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
-	AddSourcesToCollection(name string, sourceIDs []int64) error
-	RemoveSourcesFromCollection(name string, sourceIDs []int64) error
-	DeleteCollection(name string) error
+	GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error)
+	GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error)
+	ListCollectionsContext(ctx context.Context) ([]*store.CollectionWithSources, error)
+	CreateCollectionContext(
+		ctx context.Context,
+		name, description string,
+		sourceIDs []int64,
+	) (*store.Collection, error)
+	AddSourcesToCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
+	RemoveSourcesFromCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
+	RenameCollectionContext(ctx context.Context, name, newName string) error
+	DeleteCollectionContext(ctx context.Context, name string) error
 	UpdateSourceDisplayName(sourceID int64, displayName string) error
 	ListSources(sourceType string) ([]*store.Source, error)
 	GetSourceByID(id int64) (*store.Source, error)
@@ -86,17 +95,6 @@ type ContextCLIStore interface {
 	GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) (*store.Stats, error)
 	GetSourcesByIdentifierOrDisplayNameContext(ctx context.Context, query string) ([]*store.Source, error)
 	GetSourcesByTypeAndAccountContext(ctx context.Context, sourceType, accountEmail string) ([]*store.Source, error)
-	GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error)
-	GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error)
-	ListCollectionsContext(ctx context.Context) ([]*store.CollectionWithSources, error)
-	CreateCollectionContext(
-		ctx context.Context,
-		name, description string,
-		sourceIDs []int64,
-	) (*store.Collection, error)
-	AddSourcesToCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
-	RemoveSourcesFromCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
-	DeleteCollectionContext(ctx context.Context, name string) error
 	UpdateSourceDisplayNameContext(ctx context.Context, sourceID int64, displayName string) error
 	ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)
 	GetSourceByIDContext(ctx context.Context, id int64) (*store.Source, error)
@@ -167,37 +165,6 @@ func (s *requestCLIStore) GetSourcesByTypeAndAccount(
 	sourceType, accountEmail string,
 ) ([]*store.Source, error) {
 	return s.contextStore.GetSourcesByTypeAndAccountContext(s.ctx, sourceType, accountEmail)
-}
-
-func (s *requestCLIStore) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
-	return s.contextStore.GetCollectionByNameContext(s.ctx, name)
-}
-
-func (s *requestCLIStore) GetCollectionSourceIDs(name string) ([]int64, error) {
-	return s.contextStore.GetCollectionSourceIDsContext(s.ctx, name)
-}
-
-func (s *requestCLIStore) ListCollections() ([]*store.CollectionWithSources, error) {
-	return s.contextStore.ListCollectionsContext(s.ctx)
-}
-
-func (s *requestCLIStore) CreateCollection(
-	name, description string,
-	sourceIDs []int64,
-) (*store.Collection, error) {
-	return s.contextStore.CreateCollectionContext(s.ctx, name, description, sourceIDs)
-}
-
-func (s *requestCLIStore) AddSourcesToCollection(name string, sourceIDs []int64) error {
-	return s.contextStore.AddSourcesToCollectionContext(s.ctx, name, sourceIDs)
-}
-
-func (s *requestCLIStore) RemoveSourcesFromCollection(name string, sourceIDs []int64) error {
-	return s.contextStore.RemoveSourcesFromCollectionContext(s.ctx, name, sourceIDs)
-}
-
-func (s *requestCLIStore) DeleteCollection(name string) error {
-	return s.contextStore.DeleteCollectionContext(s.ctx, name)
 }
 
 func (s *requestCLIStore) UpdateSourceDisplayName(sourceID int64, displayName string) error {
@@ -427,7 +394,7 @@ func (s *requestCLIDedupDeleteStore) BackupDatabase(dst string) error {
 	return s.contextStore.BackupDatabaseContext(s.ctx, dst)
 }
 
-func (s *Server) cliStore() (CLIStore, *apiHTTPError) {
+func (s *Server) cliStore() (CLIStore, *apiwire.HTTPError) {
 	cliStore, ok := s.store.(CLIStore)
 	if !ok {
 		return nil, cliStoreUnavailableError()
@@ -435,16 +402,16 @@ func (s *Server) cliStore() (CLIStore, *apiHTTPError) {
 	return cliStore, nil
 }
 
-func cliStoreUnavailableError() *apiHTTPError {
-	return newAPIHTTPError(
+func cliStoreUnavailableError() *apiwire.HTTPError {
+	return apiwire.NewHTTPError(
 		http.StatusServiceUnavailable,
 		"cli_store_unavailable",
 		"CLI archive operations are not available",
 	)
 }
 
-func cliDedupStoreUnavailableError() *apiHTTPError {
-	return newAPIHTTPError(
+func cliDedupStoreUnavailableError() *apiwire.HTTPError {
+	return apiwire.NewHTTPError(
 		http.StatusServiceUnavailable,
 		"cli_dedup_store_unavailable",
 		"CLI dedup delete operations are not available",
@@ -485,6 +452,7 @@ type CLISyncRequest struct {
 	After                 string
 	Limit                 int
 	OperationID           string
+	YieldGate             func() bool `json:"-"`
 	Folders               []string
 	SkipFolders           []string
 }
@@ -689,6 +657,7 @@ type cliDeleteDedupedExecuteResponse struct {
 }
 
 type cliSearchResponse struct {
+	Conversations    []ConversationHit      `json:"conversations,omitzero"`
 	HasMore          bool                   `json:"has_more,omitzero"`
 	Hints            []query.SearchHint     `json:"hints,omitempty"`
 	HybridAvailable  bool                   `json:"hybrid_available,omitzero"`
@@ -773,6 +742,7 @@ type cliRebuildFTSEvent struct {
 
 const (
 	cliErrorMessageNotFound    = "message_not_found"
+	cliErrorMessageHidden      = "message_hidden"
 	cliErrorRawMessageNotFound = "raw_message_not_found"
 )
 
@@ -878,16 +848,23 @@ type cliAccountResponse struct {
 	Alias              string                 `json:"alias"`
 	HistoryOnly        bool                   `json:"history_only"`
 	ReanchorRequired   bool                   `json:"reanchor_required"`
+	Retired            bool                   `json:"retired"`
 	MergedIntoSourceID int64                  `json:"merged_into_source_id"`
 }
 
 type cliMessageResponse struct {
 	senderclass.Readout
 
+	IsDraft   bool                    `json:"is_draft,omitzero"`
+	IsEdited  bool                    `json:"is_edited,omitzero"`
+	Reactions []store.MessageReaction `json:"reactions,omitempty"`
+
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
 
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
+	ReplyToMessageID     *int64                    `json:"reply_to_message_id,omitempty"`
 	RelatedMessageID     *int64                    `json:"related_message_id,omitempty"`
 	Calendar             *store.CalendarProjection `json:"calendar,omitempty"`
 	ID                   int64                     `json:"id"`
@@ -920,13 +897,13 @@ type cliMessageAddress struct {
 }
 
 type cliMessageAttachment struct {
-	Docbank     []store.DocbankAttachmentRef `json:"docbank,omitempty"`
-	ID          int64                        `json:"id"`
-	Filename    string                       `json:"filename"`
-	MimeType    string                       `json:"mime_type"`
-	Size        int64                        `json:"size"`
-	ContentHash string                       `json:"content_hash"`
-	URL         string                       `json:"url,omitempty"`
+	Docbank     []ledger.DocbankAttachmentRef `json:"docbank,omitempty"`
+	ID          int64                         `json:"id"`
+	Filename    string                        `json:"filename"`
+	MimeType    string                        `json:"mime_type"`
+	Size        int64                         `json:"size"`
+	ContentHash string                        `json:"content_hash"`
+	URL         string                        `json:"url,omitempty"`
 }
 
 type cliScope struct {
@@ -959,23 +936,23 @@ func (s *Server) handleCLIStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 
 	account := r.URL.Query().Get("account")
 	collection := r.URL.Query().Get("collection")
-	if account == "" && collection == "" {
+	if account == "" && collection == "" && !r.URL.Query().Has("source_id") {
 		stats, err := s.getStats(r.Context())
 		if err != nil {
-			if s.writeIfContextError(w, err) {
+			if apiwire.WriteIfContextError(w, err) {
 				return
 			}
 			s.logger.Error("failed to get CLI stats", "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve statistics")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve statistics")
 			return
 		}
-		writeJSON(w, http.StatusOK, cliStatsResponse{
+		apiwire.WriteJSON(w, http.StatusOK, cliStatsResponse{
 			Stats: statsResponseFromStore(stats),
 		})
 		return
@@ -983,32 +960,32 @@ func (s *Server) handleCLIStats(w http.ResponseWriter, r *http.Request) {
 
 	cliStore, apiErr := s.cliStore()
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
-	scope, err := resolveCLIStatsScope(r.Context(), cliStore, account, collection)
+	scope, err := resolveCLIReadScope(r, cliStore, account, collection)
 	if err != nil {
-		writeAPIHTTPError(w, s.cliScopeError(err))
+		apiwire.WriteHTTPError(w, s.cliScopeError(err))
 		return
 	}
 	sourceIDs := scope.sourceIDs()
 	if len(sourceIDs) == 0 {
-		writeError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(account, collection))
+		apiwire.WriteError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(account, collection))
 		return
 	}
 
 	stats, err := getCLIStatsForScope(r.Context(), cliStore, sourceIDs)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("failed to get scoped CLI stats", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve statistics")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve statistics")
 		return
 	}
-	writeJSON(w, http.StatusOK, cliStatsResponse{
+	apiwire.WriteJSON(w, http.StatusOK, cliStatsResponse{
 		Stats:            statsResponseFromStore(stats),
 		ScopeLabel:       scope.displayName(),
 		ScopeSourceCount: len(sourceIDs),
@@ -1017,13 +994,13 @@ func (s *Server) handleCLIStats(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCLIInitDB(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 
 	migrator, ok := s.store.(CLIStartupMigrationStore)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 
@@ -1033,11 +1010,11 @@ func (s *Server) handleCLIInitDB(w http.ResponseWriter, r *http.Request) {
 	}
 	migration, err := migrator.RunStartupMigrationsContext(r.Context(), legacyIdentityAddresses)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("startup migration failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "startup_migration_failed", "Startup migrations failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "startup_migration_failed", "Startup migrations failed")
 		return
 	}
 	switch {
@@ -1053,14 +1030,14 @@ func (s *Server) handleCLIInitDB(w http.ResponseWriter, r *http.Request) {
 
 	stats, err := s.getStats(r.Context())
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("failed to get CLI init-db stats", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve statistics")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve statistics")
 		return
 	}
-	writeJSON(w, http.StatusOK, cliInitDBResponse{
+	apiwire.WriteJSON(w, http.StatusOK, cliInitDBResponse{
 		Stats:  statsResponseFromStore(stats),
 		Notice: migration.Notice,
 	})
@@ -1068,22 +1045,22 @@ func (s *Server) handleCLIInitDB(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCLICacheStats(w http.ResponseWriter, r *http.Request) {
 	if s.cfg == nil {
-		writeError(w, http.StatusServiceUnavailable, "config_unavailable", "Config not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "config_unavailable", "Config not available")
 		return
 	}
 	stats, err := cacheops.CollectStats(r.Context(), s.cfg.AnalyticsDir())
 	if err != nil {
 		s.logger.Error("failed to get CLI cache stats", "error", err)
-		writeError(w, http.StatusInternalServerError, "cache_stats_failed", err.Error())
+		apiwire.WriteError(w, http.StatusInternalServerError, "cache_stats_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, stats)
+	apiwire.WriteJSON(w, http.StatusOK, stats)
 }
 
 func (s *Server) handleCLIBuildCache(w http.ResponseWriter, r *http.Request) {
 	builder, ok := s.store.(CLICacheBuilder)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 
@@ -1091,7 +1068,7 @@ func (s *Server) handleCLIBuildCache(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("full_rebuild"); raw != "" {
 		parsed, err := strconv.ParseBool(raw)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_full_rebuild", "full_rebuild must be a boolean")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_full_rebuild", "full_rebuild must be a boolean")
 			return
 		}
 		fullRebuild = parsed
@@ -1122,12 +1099,12 @@ func (s *Server) handleCLISyncFull(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCLISyncWithMode(w http.ResponseWriter, r *http.Request, full bool) {
 	runner, ok := s.store.(CLISyncRunner)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 	req, apiErr := parseCLISyncRequest(r, full)
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 
@@ -1144,7 +1121,7 @@ func (s *Server) handleCLISyncWithMode(w http.ResponseWriter, r *http.Request, f
 	}
 }
 
-func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiHTTPError) {
+func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiwire.HTTPError) {
 	values := r.URL.Query()
 	req := CLISyncRequest{
 		Full:   full,
@@ -1155,11 +1132,11 @@ func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiHTTPEr
 	}
 	if raw, present := values["recover_expired_history"]; present {
 		if full || len(raw) != 1 {
-			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_recover_expired_history", "recover_expired_history requires incremental sync and one boolean")
+			return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_recover_expired_history", "recover_expired_history requires incremental sync and one boolean")
 		}
 		value, err := strconv.ParseBool(raw[0])
 		if err != nil {
-			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_recover_expired_history", "recover_expired_history must be a boolean")
+			return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_recover_expired_history", "recover_expired_history must be a boolean")
 		}
 		req.RecoverExpiredHistory = value
 	}
@@ -1172,21 +1149,21 @@ func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiHTTPEr
 	} {
 		if raw, present := values[flag.name]; present {
 			if len(raw) != 1 {
-				return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_cache_flags", "Cache flags must appear once")
+				return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_cache_flags", "Cache flags must appear once")
 			}
 			parsed, err := strconv.ParseBool(raw[0])
 			if err != nil {
-				return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_cache_flags", "Cache flags must be booleans")
+				return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_cache_flags", "Cache flags must be booleans")
 			}
 			*flag.value = parsed
 		}
 	}
 	if req.BuildCache && req.NoBuildCache {
-		return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_cache_flags", "--build-cache and --no-build-cache are mutually exclusive")
+		return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_cache_flags", "--build-cache and --no-build-cache are mutually exclusive")
 	}
 	if rawSourceID, sourceIDSet := values["source_id"]; sourceIDSet {
 		if len(rawSourceID) != 1 {
-			return CLISyncRequest{}, newAPIHTTPError(
+			return CLISyncRequest{}, apiwire.NewHTTPError(
 				http.StatusBadRequest,
 				"invalid_source_id",
 				"source_id must be specified exactly once",
@@ -1194,14 +1171,14 @@ func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiHTTPEr
 		}
 		sourceID, err := strconv.ParseInt(rawSourceID[0], 10, 64)
 		if err != nil || sourceID <= 0 {
-			return CLISyncRequest{}, newAPIHTTPError(
+			return CLISyncRequest{}, apiwire.NewHTTPError(
 				http.StatusBadRequest,
 				"invalid_source_id",
 				"source_id must be a positive integer",
 			)
 		}
 		if req.Email != "" {
-			return CLISyncRequest{}, newAPIHTTPError(
+			return CLISyncRequest{}, apiwire.NewHTTPError(
 				http.StatusBadRequest,
 				"invalid_source_selector",
 				"email and source_id are mutually exclusive",
@@ -1223,7 +1200,7 @@ func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiHTTPEr
 	if rawNoResume := values.Get("noresume"); rawNoResume != "" {
 		noResume, err := strconv.ParseBool(rawNoResume)
 		if err != nil {
-			return CLISyncRequest{}, newAPIHTTPError(
+			return CLISyncRequest{}, apiwire.NewHTTPError(
 				http.StatusBadRequest,
 				"invalid_noresume",
 				"noresume must be a boolean",
@@ -1234,7 +1211,7 @@ func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiHTTPEr
 	if rawLimit := values.Get("limit"); rawLimit != "" {
 		limit, err := strconv.Atoi(rawLimit)
 		if err != nil || limit < 0 {
-			return CLISyncRequest{}, newAPIHTTPError(
+			return CLISyncRequest{}, apiwire.NewHTTPError(
 				http.StatusBadRequest,
 				"invalid_limit",
 				"limit must be a non-negative integer",
@@ -1244,26 +1221,26 @@ func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiHTTPEr
 	}
 	if raw, present := values["refresh_labels"]; present {
 		if len(raw) != 1 {
-			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "refresh_labels must appear once")
+			return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "refresh_labels must appear once")
 		}
 		refresh, err := strconv.ParseBool(raw[0])
 		if err != nil {
-			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "refresh_labels must be a boolean")
+			return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "refresh_labels must be a boolean")
 		}
 		req.RefreshLabels = refresh
 	}
 	if req.RefreshLabels {
 		if !full {
-			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "label refresh requires sync-full")
+			return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "label refresh requires sync-full")
 		}
 		if (strings.TrimSpace(req.Email) == "" && !req.SourceIDSet) || len(values["email"]) > 1 || (req.SourceIDSet && values.Has("email")) {
-			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_source_selector", "label refresh requires one explicit Gmail account or source_id")
+			return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_source_selector", "label refresh requires one explicit Gmail account or source_id")
 		}
 		if slices.ContainsFunc([]string{"query", "before", "after", "folder", "skip-folder"}, values.Has) {
-			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "label refresh requires an unfiltered full sync")
+			return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "label refresh requires an unfiltered full sync")
 		}
 		if raw, present := values["limit"]; present && (len(raw) != 1 || raw[0] == "" || req.Limit != 0) {
-			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "label refresh requires an unlimited full sync")
+			return CLISyncRequest{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "label refresh requires an unlimited full sync")
 		}
 	}
 	return req, nil
@@ -1272,12 +1249,12 @@ func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiHTTPEr
 func (s *Server) handleCLIVerify(w http.ResponseWriter, r *http.Request) {
 	runner, ok := s.store.(CLIVerifyRunner)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 	req, apiErr := parseCLIVerifyRequest(r)
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 
@@ -1294,14 +1271,14 @@ func (s *Server) handleCLIVerify(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func parseCLIVerifyRequest(r *http.Request) (CLIVerifyRequest, *apiHTTPError) {
+func parseCLIVerifyRequest(r *http.Request) (CLIVerifyRequest, *apiwire.HTTPError) {
 	values := r.URL.Query()
 	req := CLIVerifyRequest{
 		Email:      values.Get("email"),
 		SampleSize: 100,
 	}
 	if req.Email == "" {
-		return CLIVerifyRequest{}, newAPIHTTPError(
+		return CLIVerifyRequest{}, apiwire.NewHTTPError(
 			http.StatusBadRequest,
 			"invalid_email",
 			"email is required",
@@ -1310,7 +1287,7 @@ func parseCLIVerifyRequest(r *http.Request) (CLIVerifyRequest, *apiHTTPError) {
 	if rawSample := values.Get("sample"); rawSample != "" {
 		sampleSize, err := strconv.Atoi(rawSample)
 		if err != nil || sampleSize < 0 {
-			return CLIVerifyRequest{}, newAPIHTTPError(
+			return CLIVerifyRequest{}, apiwire.NewHTTPError(
 				http.StatusBadRequest,
 				"invalid_sample",
 				"sample must be a non-negative integer",
@@ -1321,7 +1298,7 @@ func parseCLIVerifyRequest(r *http.Request) (CLIVerifyRequest, *apiHTTPError) {
 	if rawSkipDBCheck := values.Get("skip_db_check"); rawSkipDBCheck != "" {
 		skipDBCheck, err := strconv.ParseBool(rawSkipDBCheck)
 		if err != nil {
-			return CLIVerifyRequest{}, newAPIHTTPError(
+			return CLIVerifyRequest{}, apiwire.NewHTTPError(
 				http.StatusBadRequest,
 				"invalid_skip_db_check",
 				"skip_db_check must be a boolean",
@@ -1332,7 +1309,7 @@ func parseCLIVerifyRequest(r *http.Request) (CLIVerifyRequest, *apiHTTPError) {
 	if rawJSON := values.Get("json"); rawJSON != "" {
 		jsonOutput, err := strconv.ParseBool(rawJSON)
 		if err != nil {
-			return CLIVerifyRequest{}, newAPIHTTPError(
+			return CLIVerifyRequest{}, apiwire.NewHTTPError(
 				http.StatusBadRequest,
 				"invalid_json",
 				"json must be a boolean",
@@ -1346,7 +1323,7 @@ func parseCLIVerifyRequest(r *http.Request) (CLIVerifyRequest, *apiHTTPError) {
 func (s *Server) handleCLIRepairEncoding(w http.ResponseWriter, r *http.Request) {
 	runner, ok := s.store.(CLIRepairEncodingRunner)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 
@@ -1366,34 +1343,34 @@ func (s *Server) handleCLIRepairEncoding(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleCLIRepairMessage(w http.ResponseWriter, r *http.Request) {
 	runner, ok := s.store.(CLIRepairMessageRunner)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 	var req CLIRepairMessageRequest
 	dec := jsontext.NewDecoder(r.Body)
 	if err := json.UnmarshalDecode(dec, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
 	}
-	if !requireSingleJSONValue(w, dec, "invalid_request") {
+	if !apiwire.RequireSingleJSONValue(w, dec, "invalid_request") {
 		return
 	}
 	req.Reference = strings.TrimSpace(req.Reference)
 	if req.Audit {
 		if req.Reference != "" {
-			writeError(w, http.StatusBadRequest, "invalid_request", "audit does not accept a reference")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "audit does not accept a reference")
 			return
 		}
 	} else if req.Reference == "" {
-		writeError(w, http.StatusBadRequest, "invalid_request", "reference is required unless audit is true")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "reference is required unless audit is true")
 		return
 	}
 	if req.SourceID < 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "source_id must be positive")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "source_id must be positive")
 		return
 	}
 	if req.JSON && !req.Audit {
-		writeError(w, http.StatusBadRequest, "invalid_request", "json requires audit")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "json requires audit")
 		return
 	}
 
@@ -1413,37 +1390,39 @@ func (s *Server) handleCLIRepairMessage(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 	runner, ok := s.store.(CLIRunner)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 	var req CLIRunRequest
 	dec := jsontext.NewDecoder(r.Body)
 	if err := json.UnmarshalDecode(dec, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
 	}
-	if !requireSingleJSONValue(w, dec, "invalid_request") {
+	if !apiwire.RequireSingleJSONValue(w, dec, "invalid_request") {
 		return
 	}
 	if len(req.Args) == 0 {
-		writeError(w, http.StatusBadRequest, "invalid_args", "args must not be empty")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_args", "args must not be empty")
 		return
 	}
 	req.Args = cligrammar.Legacy(req.Args)
-	if !cliRunCommandAllowed(req.Args) {
-		writeError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
+	auth := s.requestAuthentication(r)
+	if auth.Mode == AuthModeDelegated || !cliRunCommandAllowed(req.Args) {
+		apiwire.WriteError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
 		return
 	}
-	auth := s.requestAuthentication(r)
-	if auth.Mode == AuthModeDelegated {
-		if !delegatedCLIRunAdmitted(req.Args, auth.Grant) {
-			writeError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
-			return
-		}
-		req.Grant = auth.Grant
+	if flag := forwardedCLIPathFlag(r, req.Args); flag != "" {
+		apiwire.WriteError(w, http.StatusForbidden, "forwarded_path_forbidden",
+			flag+" cannot select a path on the daemon host through a proxy. Run the command directly on the daemon host.")
+		return
+	}
+	if flag := clirun.DaemonFlagIn(req.Args); flag != "" {
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_args", flag+" is set by the daemon and is not accepted through the daemon CLI runner")
+		return
 	}
 	if cliRunArgsContainFlag(req.Args, "grant-decided") {
-		writeError(w, http.StatusBadRequest, "invalid_args", "--grant-decided is not accepted through the daemon CLI runner")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_args", "--grant-decided is not accepted through the daemon CLI runner")
 		return
 	}
 	// A proxied watch would keep a daemon subprocess polling until the
@@ -1451,21 +1430,29 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 	// `embeddings status` has --watch, and a flag can precede the subcommand,
 	// so the whole group is checked.
 	if req.Args[0] == "embeddings" && cliRunArgsContainFlag(req.Args, "watch") {
-		writeError(w, http.StatusBadRequest, "invalid_args",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_args",
 			"--watch is not accepted through the daemon CLI runner; poll GET /api/v1/embeddings/status instead")
 		return
 	}
+	needsOwnerProof := clirun.NeedsOwnerProof(req.Args)
+	ownerProven := false
 	if proof := r.Header.Get(apiprotocol.DaemonRuntimeTokenHeader); proof != "" {
-		if req.Args[0] != "add-account" || s.shutdownToken == "" ||
+		if req.Args[0] != "add-account" && !needsOwnerProof || s.shutdownToken == "" ||
 			subtle.ConstantTimeCompare([]byte(proof), []byte(s.shutdownToken)) != 1 {
-			writeError(w, http.StatusBadRequest, "invalid_grant_preflight", "grant preflight proof is invalid")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_grant_preflight", "grant preflight proof is invalid")
 			return
 		}
-		req.GrantDecided = true
+		ownerProven = true
+		req.GrantDecided = req.Args[0] == "add-account"
+	}
+	if needsOwnerProof && !ownerProven && auth.Mode == AuthModeLoopback {
+		apiwire.WriteError(w, http.StatusForbidden, "owner_proof_required",
+			"--"+clirun.InlineCLIPathFlag+" chooses a program for the daemon to run. Run the command with msgvault on the daemon host, or set a server API key and use that.")
+		return
 	}
 	for name := range req.Env {
 		if !s.cliRunEnvAllowedForCommand(req.Args, name) {
-			writeError(w, http.StatusBadRequest, "env_not_allowed", fmt.Sprintf("env %q is not allowed through the daemon CLI runner", name))
+			apiwire.WriteError(w, http.StatusBadRequest, "env_not_allowed", fmt.Sprintf("env %q is not allowed through the daemon CLI runner", name))
 			return
 		}
 	}
@@ -1476,7 +1463,7 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		var ok bool
 		ctx, untrack, ok = s.trackCLIRun(ctx, req.RunID)
 		if !ok {
-			writeError(w, http.StatusConflict, "run_id_in_use", "Run ID is already in use")
+			apiwire.WriteError(w, http.StatusConflict, "run_id_in_use", "Run ID is already in use")
 			return
 		}
 		defer untrack()
@@ -1513,7 +1500,7 @@ func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
 	if name == clirun.EnvTelegramLogin {
 		return len(args) > 0 && args[0] == "add-telegram"
 	}
-	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
+	if IsCLIRunMessageSend(args) {
 		return false
 	}
 	if len(args) >= 3 && args[0] == cliRunPersonCommand {
@@ -1584,6 +1571,30 @@ func (s *Server) cliRunPersonEnrichmentRunEnvAllowed(args []string, name string)
 	return false
 }
 
+// forwardedCLIPathFlag checks normalized CLI commands before they take the
+// operation gate and again at dispatch. Headers can only restrict access,
+// so their presence matters even when the peer is outside trusted_proxies.
+func forwardedCLIPathFlag(r *http.Request, args []string) string {
+	var flag string
+	switch {
+	case args[0] == "create-subset":
+		// Every subset export requires a directory. Checking the command
+		// covers all spellings of --output, including combined short flags.
+		flag = "--output"
+	case clirun.NeedsOwnerProof(args):
+		flag = "--" + clirun.InlineCLIPathFlag
+	default:
+		return ""
+	}
+	for name := range r.Header {
+		name = strings.ToLower(name)
+		if name == "forwarded" || strings.HasPrefix(name, "x-forwarded-") || name == "via" || name == "x-real-ip" {
+			return flag
+		}
+	}
+	return ""
+}
+
 func cliRunArgsContainFlag(args []string, name string) bool {
 	flag := "--" + name
 	for _, arg := range args {
@@ -1594,20 +1605,24 @@ func cliRunArgsContainFlag(args []string, name string) bool {
 	return false
 }
 
-// RedactedCLIRunArgs returns args for logging. For `comment reply` it
-// replaces the reply text given with --body by a placeholder; other commands'
-// args are returned as they are.
+// RedactedCLIRunArgs hides WhatsApp backup keys and comment replies in logs.
 func RedactedCLIRunArgs(args []string) []string {
-	if len(args) < 2 || args[0] != "comment" || args[1] != "reply" {
+	var flag string
+	switch {
+	case len(args) >= 2 && args[0] == "comment" && args[1] == "reply":
+		flag = "--body"
+	case len(args) >= 1 && args[0] == "import-whatsapp":
+		flag = "--key-file"
+	default:
 		return args
 	}
 	redacted := slices.Clone(args)
 	for i, arg := range redacted {
 		switch {
-		case arg == "--body" && i+1 < len(redacted):
+		case arg == flag && i+1 < len(redacted):
 			redacted[i+1] = "[redacted]"
-		case strings.HasPrefix(arg, "--body="):
-			redacted[i] = "--body=[redacted]"
+		case strings.HasPrefix(arg, flag+"="):
+			redacted[i] = flag + "=[redacted]"
 		}
 	}
 	return redacted
@@ -1616,126 +1631,130 @@ func RedactedCLIRunArgs(args []string) []string {
 func (s *Server) handleCLIAddCalendarPlan(w http.ResponseWriter, r *http.Request) {
 	planner, ok := s.store.(CLIAddCalendarPlanner)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 	var req CLIAddCalendarPlanRequest
 	dec := jsontext.NewDecoder(r.Body)
 	if err := json.UnmarshalDecode(dec, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
 	}
-	if !requireSingleJSONValue(w, dec, "invalid_request") {
+	if !apiwire.RequireSingleJSONValue(w, dec, "invalid_request") {
 		return
 	}
 	resp, err := planner.PlanCLIAddCalendar(r.Context(), req)
 	if err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(http.StatusBadRequest, "calendar_plan_failed", err.Error()))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(http.StatusBadRequest, "calendar_plan_failed", err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	apiwire.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleCLIEmbeddingsPlan(w http.ResponseWriter, r *http.Request) {
 	planner, ok := s.store.(CLIEmbeddingsPlanner)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 	var req CLIEmbeddingsPlanRequest
 	dec := jsontext.NewDecoder(r.Body)
 	if err := json.UnmarshalDecode(dec, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
 	}
-	if !requireSingleJSONValue(w, dec, "invalid_request") {
+	if !apiwire.RequireSingleJSONValue(w, dec, "invalid_request") {
 		return
 	}
 	resp, err := planner.PlanCLIEmbeddings(s.WithPublishedVectorConfig(r.Context()), req)
 	if err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(http.StatusBadRequest, "embeddings_plan_failed", err.Error()))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(http.StatusBadRequest, "embeddings_plan_failed", err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	apiwire.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleCLIDeleteStagedPlan(w http.ResponseWriter, r *http.Request) {
 	planner, ok := s.store.(CLIDeleteStagedPlanner)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 	var req CLIDeleteStagedPlanRequest
 	dec := jsontext.NewDecoder(r.Body)
 	if err := json.UnmarshalDecode(dec, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
 	}
-	if !requireSingleJSONValue(w, dec, "invalid_request") {
+	if !apiwire.RequireSingleJSONValue(w, dec, "invalid_request") {
 		return
 	}
 	resp, err := planner.PlanCLIDeleteStaged(r.Context(), req)
 	if err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(http.StatusBadRequest, "delete_staged_plan_failed", err.Error()))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(http.StatusBadRequest, "delete_staged_plan_failed", err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	apiwire.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleCLICreateDeletionManifest(w http.ResponseWriter, r *http.Request) {
 	saver, ok := s.store.(CLIDeletionManifestSaver)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 	var manifest deletion.Manifest
 	dec := jsontext.NewDecoder(r.Body)
 	if err := json.UnmarshalDecode(dec, &manifest); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
 	}
-	if !requireSingleJSONValue(w, dec, "invalid_request") {
+	if !apiwire.RequireSingleJSONValue(w, dec, "invalid_request") {
 		return
 	}
 	if err := validateCLIDeletionManifest(&manifest); err != nil {
-		writeAPIHTTPError(w, err)
+		apiwire.WriteHTTPError(w, err)
 		return
 	}
 	if err := saver.SaveCLIDeletionManifest(r.Context(), &manifest); err != nil {
+		if errors.Is(err, store.ErrIMAPMembershipNotCurrent) {
+			apiwire.WriteError(w, http.StatusConflict, "mailbox_not_synced", err.Error())
+			return
+		}
 		s.logger.Error("failed to save CLI deletion manifest", "id", manifest.ID, "error", err)
-		writeError(w, http.StatusInternalServerError, "save_deletion_manifest_failed", "Failed to save deletion manifest")
+		apiwire.WriteError(w, http.StatusInternalServerError, "save_deletion_manifest_failed", "Failed to save deletion manifest")
 		return
 	}
-	writeJSON(w, http.StatusOK, CLIDeletionManifestResponse{
+	apiwire.WriteJSON(w, http.StatusOK, CLIDeletionManifestResponse{
 		ID:           manifest.ID,
 		MessageCount: len(manifest.GmailIDs),
 	})
 }
 
-func validateCLIDeletionManifest(manifest *deletion.Manifest) *apiHTTPError {
+func validateCLIDeletionManifest(manifest *deletion.Manifest) *apiwire.HTTPError {
 	if manifest == nil {
-		return newAPIHTTPError(http.StatusBadRequest, "invalid_manifest", "Deletion manifest is required")
+		return apiwire.NewHTTPError(http.StatusBadRequest, "invalid_manifest", "Deletion manifest is required")
 	}
 	if strings.TrimSpace(manifest.ID) == "" {
-		return newAPIHTTPError(http.StatusBadRequest, "missing_manifest_id", "Deletion manifest ID is required")
+		return apiwire.NewHTTPError(http.StatusBadRequest, "missing_manifest_id", "Deletion manifest ID is required")
 	}
 	if err := deletion.ValidateManifestID(manifest.ID); err != nil {
-		return newAPIHTTPError(http.StatusBadRequest, "invalid_manifest_id", err.Error())
+		return apiwire.NewHTTPError(http.StatusBadRequest, "invalid_manifest_id", err.Error())
 	}
 	if len(manifest.GmailIDs) == 0 {
-		return newAPIHTTPError(http.StatusBadRequest, "empty_manifest", "Deletion manifest must include at least one Gmail ID")
+		return apiwire.NewHTTPError(http.StatusBadRequest, "empty_manifest", "Deletion manifest must include at least one Gmail ID")
 	}
 	if manifest.Status == "" {
 		manifest.Status = deletion.StatusPending
 	}
 	if manifest.Status != deletion.StatusPending {
-		return newAPIHTTPError(http.StatusBadRequest, "invalid_manifest_status", "Deletion manifest status must be pending")
+		return apiwire.NewHTTPError(http.StatusBadRequest, "invalid_manifest_status", "Deletion manifest status must be pending")
 	}
 	if manifest.Version == 0 {
 		manifest.Version = 1
 	}
 	if err := manifest.ValidateVersion(); err != nil {
-		return newAPIHTTPError(http.StatusBadRequest, "invalid_manifest_version", err.Error())
+		return apiwire.NewHTTPError(http.StatusBadRequest, "invalid_manifest_version", err.Error())
 	}
 	if manifest.CreatedBy == "" {
 		manifest.CreatedBy = "cli"
@@ -1782,13 +1801,12 @@ func cliRunCommandAllowed(args []string) bool {
 	if len(args) > 1 && strings.HasPrefix(args[1], "__") {
 		return false
 	}
-	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) {
-		return len(args) >= 2
+	// Flags can come before a subcommand, so the first check can miss one. No
+	// embeddings command takes an argument like this.
+	if args[0] == "embeddings" && slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "__") }) {
+		return false
 	}
-	if IsCLIRunDraftSendAs(args) {
-		return len(args) >= 2
-	}
-	if IsCLIRunDraftLifecycle(args) {
+	if IsCLIRunMessageSend(args) {
 		return len(args) >= 2
 	}
 	if args[0] == "attachment" {
@@ -1801,7 +1819,7 @@ func cliRunCommandAllowed(args []string) bool {
 		return len(args) >= 2 && args[1] == "fts"
 	}
 	if args[0] == "deletion" {
-		return len(args) >= 2 && args[1] == "mark"
+		return len(args) >= 2 && (args[1] == "mark" || args[1] == "mark-missing")
 	}
 	if args[0] == cliRunPersonCommand {
 		if len(args) < 3 {
@@ -1817,7 +1835,7 @@ func cliRunCommandAllowed(args []string) bool {
 			return cliRunPersonProviderArgsAllowed(args[2], args[3:])
 		case "sweep":
 			switch args[2] {
-			case "run", "status", "history":
+			case "run", "status", "history", "show":
 				return true
 			}
 		case "tiers":
@@ -1973,10 +1991,12 @@ func cliRunPersonProviderFlags(operation string, args []string) (*pflag.FlagSet,
 		flags.Bool("yes", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
+		flags.Bool("commitments", false, "")
 	case "revoke":
 		flags.Bool("all", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
+		flags.Bool("commitments", false, "")
 		flags.String("if-fingerprint", "", "")
 		flags.String("fingerprint", "", "")
 	case "history":
@@ -2035,6 +2055,11 @@ func cliRunPersonEnrichmentFlags(args []string) (*pflag.FlagSet, bool) {
 	flags := clirun.NewFlagSet()
 	parsed := func() bool { return clirun.Parse(flags, args[1:]) == nil }
 	switch args[0] {
+	case "history":
+		person := flags.Int64("person", 0, "")
+		limit := flags.Int("limit", 20, "")
+		flags.Bool("json", false, "")
+		return flags, parsed() && flags.NArg() == 0 && (!flags.Changed("person") || *person > 0) && *limit >= 1 && *limit <= 200
 	case "status":
 		flags.Int("limit", 0, "")
 		flags.Bool("json", false, "")
@@ -2173,24 +2198,31 @@ func (s *Server) configuredPeopleProviderKeyEnv() string {
 }
 
 func (s *Server) currentPeopleSweepConfig() (peoplesweep.Config, bool) {
-	if s.cfg == nil {
+	cfg, ok := s.currentConfig()
+	if !ok {
 		return peoplesweep.Config{}, false
+	}
+	return cfg.People.Sweep, true
+}
+
+// currentConfig reads the config file as it is now, so an edit applies before
+// the daemon restarts.
+func (s *Server) currentConfig() (*config.Config, bool) {
+	if s.cfg == nil {
+		return nil, false
 	}
 	snapshot, err := config.ReadConfigFile(s.cfg.ConfigFilePath())
 	if err != nil {
-		return peoplesweep.Config{}, false
+		return nil, false
 	}
 	if !snapshot.Exists {
-		return s.cfg.People.Sweep, true
+		return s.cfg, true
 	}
 	loaded, err := config.LoadClientConfigFile(snapshot, s.cfg.HomeDir)
-	if err != nil {
-		return peoplesweep.Config{}, false
-	}
-	return loaded.People.Sweep, true
+	return loaded, err == nil
 }
 
-func (s *Server) cliDedupDeleteStore() (CLIDedupDeleteStore, *apiHTTPError) {
+func (s *Server) cliDedupDeleteStore() (CLIDedupDeleteStore, *apiwire.HTTPError) {
 	if s.store == nil {
 		return nil, cliDedupStoreUnavailableError()
 	}
@@ -2236,14 +2268,14 @@ func (s *Server) executeCLIDeleteDeduped(
 		return cliDeleteDedupedExecuteResponse{}, s.cliDedupDeleteError(err)
 	}
 	if *req.ExpectedTotal != plan.Total {
-		return cliDeleteDedupedExecuteResponse{}, newAPIHTTPError(
+		return cliDeleteDedupedExecuteResponse{}, apiwire.NewHTTPError(
 			http.StatusConflict,
 			"dedup_delete_plan_changed",
 			"Dedup deletion plan changed; rerun delete-deduped",
 		)
 	}
 	if *req.ExpectedBatchCount != plan.BatchCount {
-		return cliDeleteDedupedExecuteResponse{}, newAPIHTTPError(
+		return cliDeleteDedupedExecuteResponse{}, apiwire.NewHTTPError(
 			http.StatusConflict,
 			"dedup_delete_plan_changed",
 			"Dedup deletion plan changed; rerun delete-deduped",
@@ -2262,14 +2294,14 @@ func (s *Server) executeCLIDeleteDeduped(
 	if !req.NoBackup {
 		backupPath, err = s.deleteDedupedBackupPath()
 		if err != nil {
-			return cliDeleteDedupedExecuteResponse{}, newAPIHTTPError(
+			return cliDeleteDedupedExecuteResponse{}, apiwire.NewHTTPError(
 				http.StatusInternalServerError,
 				"dedup_backup_failed",
 				fmt.Sprintf("Backup database failed: %v", err),
 			)
 		}
 		if err := dedupStore.BackupDatabase(backupPath); err != nil {
-			return cliDeleteDedupedExecuteResponse{}, newAPIHTTPError(
+			return cliDeleteDedupedExecuteResponse{}, apiwire.NewHTTPError(
 				http.StatusInternalServerError,
 				"dedup_backup_failed",
 				fmt.Sprintf("Backup database failed: %v", err),
@@ -2377,8 +2409,8 @@ func dedupExpectedBatchesMatch(
 	return true
 }
 
-func dedupDeletePlanChangedError() *apiHTTPError {
-	return newAPIHTTPError(
+func dedupDeletePlanChangedError() *apiwire.HTTPError {
+	return apiwire.NewHTTPError(
 		http.StatusConflict,
 		"dedup_delete_plan_changed",
 		"Dedup deletion plan changed; rerun delete-deduped",
@@ -2410,29 +2442,34 @@ func (s *Server) deleteDedupedBackupPath() (string, error) {
 	), nil
 }
 
-func (s *Server) cliDedupDeleteError(err error) *apiHTTPError {
+func (s *Server) cliDedupDeleteError(err error) *apiwire.HTTPError {
 	if err == nil {
 		return nil
 	}
 	if requestErr, ok := errors.AsType[*cliRequestError](err); ok {
-		return newAPIHTTPError(http.StatusBadRequest, requestErr.code, requestErr.message)
+		return apiwire.NewHTTPError(http.StatusBadRequest, requestErr.code, requestErr.message)
 	}
 	s.logger.Error("failed CLI dedup delete operation", "error", err)
-	return newAPIHTTPError(http.StatusInternalServerError, "internal_error", "Dedup delete operation failed")
+	return apiwire.NewHTTPError(http.StatusInternalServerError, "internal_error", "Dedup delete operation failed")
 }
 
 func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil || s.queryEngineForContext(r.Context()) == nil {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 	cliStore, apiErr := s.cliStore()
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
+	engine := s.queryEngineForContext(r.Context())
+	grouped, ok := conversationSearch[query.CompositeConversationSearcher](w, r, engine)
+	if !ok {
+		return
+	}
 	account := r.URL.Query().Get("account")
 	collection := r.URL.Query().Get("collection")
 
@@ -2441,7 +2478,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		var err error
 		includeSnippet, err = strconv.ParseBool(r.URL.Query().Get("include_snippet"))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_include_snippet", "include_snippet must be a boolean")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_include_snippet", "include_snippet must be a boolean")
 			return
 		}
 	}
@@ -2451,7 +2488,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		limit = 50
 	}
 	if limit > remoteSearchLimit && s.remoteClientRequest(r) {
-		writeError(w, http.StatusBadRequest, "remote_search_limit", fmt.Sprintf("Remote client search limit must not exceed %d", remoteSearchLimit))
+		apiwire.WriteError(w, http.StatusBadRequest, "remote_search_limit", fmt.Sprintf("Remote client search limit must not exceed %d", remoteSearchLimit))
 		return
 	}
 	offset := max(parseCLISearchInt(r.URL.Query().Get("offset"), 0), 0)
@@ -2459,15 +2496,23 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	queryStr := r.URL.Query().Get("q")
 	parsed := search.ParseOR(queryStr)
 	if err := parsed.Err(); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
 	deletionScope, err := search.ParseDeletionScope(r.URL.Query().Get("deletion_scope"))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_deletion_scope", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_deletion_scope", err.Error())
 		return
 	}
 	parsed.DeletionScope = deletionScope
+	switch r.URL.Query().Get("sort") {
+	case "", "date":
+	case "relevance":
+		parsed.SortRelevance = true
+	default:
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_sort", "Use date or relevance for sort.")
+		return
+	}
 	for _, raw := range r.URL.Query()["message_type"] {
 		for typ := range strings.SplitSeq(raw, ",") {
 			typ = strings.TrimSpace(strings.ToLower(typ))
@@ -2484,22 +2529,22 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		if scope.Collection != nil {
 			collection = scope.Collection.Name
 		}
-	} else if account != "" || collection != "" {
-		scope, err = resolveCLIStatsScope(r.Context(), cliStore, account, collection)
+	} else if account != "" || collection != "" || r.URL.Query().Has("source_id") {
+		scope, err = resolveCLIReadScope(r, cliStore, account, collection)
 		if err != nil {
-			writeAPIHTTPError(w, s.cliScopeError(err))
+			apiwire.WriteHTTPError(w, s.cliScopeError(err))
 			return
 		}
 	}
 	if scope.Account.Input != "" {
 		if len(scope.sourceIDs()) == 0 {
-			writeError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(scope.Account.Input, collection))
+			apiwire.WriteError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(scope.Account.Input, collection))
 			return
 		}
 		parsed.AccountIDs = append(parsed.AccountIDs, scope.sourceIDs()...)
 	}
 	if parsed.IsEmpty() {
-		writeError(w, http.StatusBadRequest, "empty_search", "empty search query")
+		apiwire.WriteError(w, http.StatusBadRequest, "empty_search", "empty search query")
 		return
 	}
 	if scoped {
@@ -2520,23 +2565,46 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	if !scoped {
 		resp.IndexState = s.ensureCLISearchIndexAsync(cliStore, true)
 	}
-	results, err := s.queryEngineForContext(r.Context()).Search(r.Context(), parsed, limit+1, offset)
+	var results []query.MessageSummary
+	var hits []query.ConversationHit
+	var releaseSnapshot func()
+	if grouped != nil {
+		// Keep the selected representatives and their excerpts in one snapshot.
+		if snapshots, ok := s.store.(agentReadSnapshotStore); ok && !scoped {
+			ctx, release, err := snapshots.BeginReadSnapshotContext(r.Context())
+			if err != nil {
+				apiwire.WriteError(w, http.StatusInternalServerError, "search_failed", err.Error())
+				return
+			}
+			defer release()
+			releaseSnapshot = release
+			r = r.WithContext(ctx)
+		}
+		var result *query.SearchFastResult
+		result, err = grouped.SearchConversations(r.Context(), parsed, limit, offset)
+		if err == nil {
+			hits, resp.HasMore = result.Conversations, result.HasMore
+			results = representatives(hits)
+		}
+	} else {
+		results, err = engine.Search(r.Context(), parsed, limit+1, offset)
+	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
 		s.logger.Error("CLI search failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
+		apiwire.WriteError(w, http.StatusInternalServerError, "search_failed", err.Error())
 		return
 	}
-	resp.HasMore = len(results) > limit
-	if resp.HasMore {
+	if len(results) > limit {
+		resp.HasMore = true
 		results = results[:limit]
 	}
-	if includeSnippet {
+	if includeSnippet || grouped != nil {
 		metadata, err := s.searchMetadata(r.Context(), resultIDs(results), parsed, true)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
+			apiwire.WriteError(w, http.StatusInternalServerError, "search_failed", err.Error())
 			return
 		}
 		for i := range results {
@@ -2546,17 +2614,24 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !s.maskQuerySummaries(w, r, results) {
+	if !s.maskSearchResults(w, r, results, hits) {
 		return
 	}
-	// Search leaves summary BodyText empty; /cli/message serves full bodies.
+	if releaseSnapshot != nil {
+		releaseSnapshot()
+		r = r.WithContext(store.WithoutReadSnapshotContext(r.Context()))
+	}
 	resp.Results = results
+	if grouped != nil {
+		resp.Conversations = conversationHits(hits, results)
+		resp.Results = []query.MessageSummary{}
+	}
 	if !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
 		len(parsed.AccountAddrs) == 0 && len(parsed.ReceivedAddrs) == 0 &&
 		parsed.DeletionScope != search.DeletionScopeDeleted && parsed.DeletionScope != search.DeletionScopeAny {
 		resp.HybridAvailable = s.hybridHintAvailable(r.Context(), parsed.MessageTypes)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	apiwire.WriteJSON(w, http.StatusOK, resp)
 }
 
 // ensureCLISearchIndexAsync makes sure exactly one background worker is
@@ -2772,7 +2847,7 @@ func (s *Server) backfillFTSWithActivity(cliStore CLIStore) (int64, error) {
 func (s *Server) handleCLIRebuildFTS(w http.ResponseWriter, r *http.Request) {
 	cliStore, apiErr := s.cliStore()
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
@@ -2836,12 +2911,12 @@ func (s *Server) handleCLIRebuildFTS(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 	cliStore, apiErr := s.cliStore()
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
@@ -2849,7 +2924,7 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 	sources, err := cliStore.ListSources("")
 	if err != nil {
 		s.logger.Error("failed to list CLI accounts", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list accounts")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to list accounts")
 		return
 	}
 
@@ -2858,11 +2933,11 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	counts, err := cliStore.SourceMessageCountsContext(r.Context())
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("failed to count CLI account messages", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list accounts")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to list accounts")
 		return
 	}
 	accounts := make([]cliAccountResponse, 0, len(sources))
@@ -2880,7 +2955,7 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 			// the shared cache may predate a source whose ID was reused.
 			virtual, err = lister.ListVirtualAccountsContext(r.Context())
 		} else {
-			virtual, _, stale, err = s.virtualAccountSnapshots.getVersion(
+			virtual, _, stale, err = s.virtualAccountSnapshots.GetVersion(
 				r.Context(), s.importContext, "", s.virtualAccountCatalogVersion(r.Context(), lister),
 				s.statsSnapshotWait, r.Header.Get(apiprotocol.AllowPendingCountsHeader) == "true",
 				lister.ListVirtualAccountsContext,
@@ -2888,7 +2963,7 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		// The catalog is extra detail; a slow or failed read still returns
 		// the accounts with whatever children the last snapshot held.
-		if err != nil && s.writeIfContextError(w, r.Context().Err()) {
+		if err != nil && apiwire.WriteIfContextError(w, r.Context().Err()) {
 			return
 		}
 		if err != nil {
@@ -2909,12 +2984,13 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response.Accounts = accounts
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func newCLIAccountResponse(src *store.Source, count, sourceDeleted int64) cliAccountResponse {
 	account := cliAccountResponse{
 		Identifier: src.Identifier, Alias: src.Alias, HistoryOnly: src.HistoryOnly,
+		Retired:          src.MergedIntoSourceID != 0,
 		ReanchorRequired: src.ReanchorRequired, MergedIntoSourceID: src.MergedIntoSourceID,
 		ID:                 src.ID,
 		Email:              src.Identifier,
@@ -2973,15 +3049,15 @@ func (s *Server) updateCLIAccount(
 func (s *Server) handleCLICollections(w http.ResponseWriter, r *http.Request) {
 	cliStore, apiErr := s.cliStore()
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
-	collections, err := cliStore.ListCollections()
+	collections, err := cliStore.ListCollectionsContext(r.Context())
 	if err != nil {
 		s.logger.Error("failed to list CLI collections", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list collections")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to list collections")
 		return
 	}
 
@@ -2995,43 +3071,43 @@ func (s *Server) handleCLICollections(w http.ResponseWriter, r *http.Request) {
 		item, err := cliCollectionResponseFromStore(cliStore, coll)
 		if err != nil {
 			s.logger.Error("failed to hydrate CLI collection", "collection", coll.Name, "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list collections")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to list collections")
 			return
 		}
 		resp = append(resp, item)
 	}
-	writeJSON(w, http.StatusOK, cliCollectionsResponse{Collections: resp})
+	apiwire.WriteJSON(w, http.StatusOK, cliCollectionsResponse{Collections: resp})
 }
 
 func (s *Server) handleCLICollection(w http.ResponseWriter, r *http.Request) {
 	cliStore, apiErr := s.cliStore()
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 	name := r.URL.Query().Get("name")
 	if name == "" {
-		writeError(w, http.StatusBadRequest, "missing_name", "Collection name is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_name", "Collection name is required")
 		return
 	}
-	coll, err := cliStore.GetCollectionByName(name)
+	coll, err := cliStore.GetCollectionByNameContext(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, store.ErrCollectionNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "Collection not found")
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Collection not found")
 			return
 		}
 		s.logger.Error("failed to get CLI collection", "name", name, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve collection")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve collection")
 		return
 	}
 	item, err := cliCollectionResponseFromStore(cliStore, coll)
 	if err != nil {
 		s.logger.Error("failed to hydrate CLI collection", "collection", coll.Name, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve collection")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve collection")
 		return
 	}
-	writeJSON(w, http.StatusOK, cliCollectionEnvelope{Collection: item})
+	apiwire.WriteJSON(w, http.StatusOK, cliCollectionEnvelope{Collection: item})
 }
 
 type cliCollectionMembersResponse struct {
@@ -3042,25 +3118,25 @@ type cliCollectionMembersResponse struct {
 func (s *Server) handleCLICollectionMembers(w http.ResponseWriter, r *http.Request) {
 	cliStore, apiErr := s.cliStore()
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	name := r.URL.Query().Get("name")
 	if name == "" {
-		writeError(w, http.StatusBadRequest, "missing_name", "Collection name is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_name", "Collection name is required")
 		return
 	}
-	ids, err := bindCLIStoreContext(r.Context(), cliStore).GetCollectionSourceIDs(name)
+	ids, err := cliStore.GetCollectionSourceIDsContext(r.Context(), name)
 	if errors.Is(err, store.ErrCollectionNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "Collection not found")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Collection not found")
 		return
 	}
 	if err != nil {
 		s.logger.Error("failed to get collection members", "name", name, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve collection")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve collection")
 		return
 	}
-	writeJSON(w, http.StatusOK, cliCollectionMembersResponse{Name: name, SourceIDs: ids})
+	apiwire.WriteJSON(w, http.StatusOK, cliCollectionMembersResponse{Name: name, SourceIDs: ids})
 }
 
 func (s *Server) createCLICollection(
@@ -3078,6 +3154,25 @@ func (s *Server) createCLICollection(
 			err,
 			collectionOperationErrorPolicy,
 			"Failed to create collection",
+		)
+	}
+	return result, nil
+}
+
+func (s *Server) renameCLICollection(
+	ctx context.Context,
+	req collectionops.RenameRequest,
+) (collectionops.MutationResult, error) {
+	cliStore, apiErr := s.cliStore()
+	if apiErr != nil {
+		return collectionops.MutationResult{}, apiErr
+	}
+	result, err := collectionops.Rename(ctx, cliStore, req)
+	if err != nil {
+		return collectionops.MutationResult{}, s.operationError(
+			err,
+			collectionOperationErrorPolicy,
+			"Failed to rename collection",
 		)
 	}
 	return result, nil
@@ -3134,7 +3229,7 @@ func (s *Server) deleteCLICollection(
 		return collectionops.MutationResult{}, apiErr
 	}
 	cliStore = bindCLIStoreContext(ctx, cliStore)
-	result, err := collectionops.Delete(cliStore, name)
+	result, err := collectionops.Delete(ctx, cliStore, name)
 	if err != nil {
 		return collectionops.MutationResult{}, s.operationError(
 			err,
@@ -3145,7 +3240,7 @@ func (s *Server) deleteCLICollection(
 	return result, nil
 }
 
-func (s *Server) cliScopeError(err error) *apiHTTPError {
+func (s *Server) cliScopeError(err error) *apiwire.HTTPError {
 	return s.operationError(err, scopeOperationErrorPolicy, "Failed to resolve CLI scope")
 }
 
@@ -3158,7 +3253,7 @@ func (s *Server) getCLIIdentities(
 	primaryOnly bool,
 ) (cliIdentitiesResponse, error) {
 	if s.store == nil {
-		return cliIdentitiesResponse{}, newAPIHTTPError(
+		return cliIdentitiesResponse{}, apiwire.NewHTTPError(
 			http.StatusServiceUnavailable,
 			"store_unavailable",
 			"Database not available",
@@ -3171,7 +3266,7 @@ func (s *Server) getCLIIdentities(
 	cliStore = bindCLIStoreContext(ctx, cliStore)
 
 	if sourceIDSet && sourceID <= 0 {
-		return cliIdentitiesResponse{}, newAPIHTTPError(
+		return cliIdentitiesResponse{}, apiwire.NewHTTPError(
 			http.StatusBadRequest,
 			"invalid_scope",
 			"source ID must be positive",
@@ -3179,7 +3274,7 @@ func (s *Server) getCLIIdentities(
 	}
 	if (account != "" && collection != "") ||
 		(sourceIDSet && (account != "" || collection != "")) {
-		return cliIdentitiesResponse{}, newAPIHTTPError(
+		return cliIdentitiesResponse{}, apiwire.NewHTTPError(
 			http.StatusBadRequest,
 			"invalid_scope",
 			"account, collection, and source ID selectors are mutually exclusive",
@@ -3196,7 +3291,7 @@ func (s *Server) getCLIIdentities(
 		sourceIDs = []int64{src.ID}
 	case primaryOnly:
 		if account == "" || collection != "" {
-			return cliIdentitiesResponse{}, newAPIHTTPError(
+			return cliIdentitiesResponse{}, apiwire.NewHTTPError(
 				http.StatusBadRequest,
 				"invalid_scope",
 				"primary_only requires account scope",
@@ -3207,7 +3302,7 @@ func (s *Server) getCLIIdentities(
 			return cliIdentitiesResponse{}, s.cliScopeError(err)
 		}
 		if scope.Account.Source == nil {
-			return cliIdentitiesResponse{}, newAPIHTTPError(
+			return cliIdentitiesResponse{}, apiwire.NewHTTPError(
 				http.StatusBadRequest,
 				"invalid_scope",
 				fmt.Sprintf("no account found for %q", account),
@@ -3224,7 +3319,7 @@ func (s *Server) getCLIIdentities(
 		sources, err := cliStore.ListSources("")
 		if err != nil {
 			s.logger.Error("failed to list CLI identity accounts", "error", err)
-			return cliIdentitiesResponse{}, newAPIHTTPError(
+			return cliIdentitiesResponse{}, apiwire.NewHTTPError(
 				http.StatusInternalServerError,
 				"internal_error",
 				"Failed to list identities",
@@ -3241,7 +3336,7 @@ func (s *Server) getCLIIdentities(
 	rows, err := collectCLIIdentityRows(cliStore, sourceIDs)
 	if err != nil {
 		s.logger.Error("failed to collect CLI identities", "error", err)
-		return cliIdentitiesResponse{}, newAPIHTTPError(
+		return cliIdentitiesResponse{}, apiwire.NewHTTPError(
 			http.StatusInternalServerError,
 			"internal_error",
 			"Failed to list identities",
@@ -3276,7 +3371,7 @@ func (s *Server) addCLIIdentity(ctx context.Context, req identityops.AddRequest)
 	// everything. Non-mutating outcomes leave the revision untouched, so
 	// the cheap synchronous derived refresh succeeds and is sufficient.
 	if result.Outcome == identityops.AddOutcomeAdded {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 		result.CacheState = identityCacheStateStale
 	} else {
 		result.CacheState = s.refreshIdentityCacheState(ctx)
@@ -3299,7 +3394,7 @@ func (s *Server) importCLIIdentities(
 
 	result, err := identityops.Import(ctx, discoveryStore, req)
 	if discoveryAddedIdentity(result.Applied) {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 	}
 	if err != nil {
 		return result, s.operationError(
@@ -3315,24 +3410,24 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 	decoder := jsontext.NewDecoder(r.Body)
 	var rawBody jsontext.Value
 	if err := json.UnmarshalDecode(decoder, &rawBody); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
 	}
-	if !requireSingleJSONValue(w, decoder, "invalid_request") {
+	if !apiwire.RequireSingleJSONValue(w, decoder, "invalid_request") {
 		return
 	}
 	var req identityops.DiscoverRequest
 	if err := json.Unmarshal(rawBody, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
 	}
 	var fields map[string]jsontext.Value
 	if err := json.Unmarshal(rawBody, &fields); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
 	}
 	if _, sourceIDSet := fields["source_id"]; sourceIDSet && req.SourceID <= 0 {
-		writeAPIHTTPError(w, s.operationError(
+		apiwire.WriteHTTPError(w, s.operationError(
 			opserr.Invalid(errors.New("source ID must be positive")),
 			identityOperationErrorPolicy,
 			"Failed to discover identities",
@@ -3342,12 +3437,12 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 
 	cliStore, apiErr := s.cliStore()
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	discoveryStore, ok := bindCLIStoreContext(r.Context(), cliStore).(identityops.DiscoveryStore)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 
@@ -3355,7 +3450,7 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 	if req.Provider {
 		source, resolveErr := identityops.ResolveSource(r.Context(), discoveryStore, req.SourceSelector)
 		if resolveErr != nil {
-			writeAPIHTTPError(w, s.operationError(
+			apiwire.WriteHTTPError(w, s.operationError(
 				resolveErr,
 				identityOperationErrorPolicy,
 				"Failed to discover identities",
@@ -3364,10 +3459,10 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 		}
 		externalEvidence, resolveErr = s.discoverProviderIdentityEvidence(r.Context(), cliStore, source)
 		if resolveErr != nil {
-			if s.writeIfContextError(w, resolveErr) {
+			if apiwire.WriteIfContextError(w, resolveErr) {
 				return
 			}
-			writeAPIHTTPError(w, s.operationError(
+			apiwire.WriteHTTPError(w, s.operationError(
 				resolveErr, identityOperationErrorPolicy, "Failed to discover identities",
 			))
 			return
@@ -3382,14 +3477,14 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 		return writeEvent(identityops.DiscoverEvent{Type: "progress", Progress: &progress})
 	})
 	if discoveryAddedIdentity(result.Applied) {
-		s.scheduleAccountIdentityCacheRebuild(r.Context())
+		s.scheduleAccountIdentityCacheRebuild()
 	}
 	if err != nil {
 		if !streamStarted {
-			if s.writeIfContextError(w, err) {
+			if apiwire.WriteIfContextError(w, err) {
 				return
 			}
-			writeAPIHTTPError(w, s.operationError(
+			apiwire.WriteHTTPError(w, s.operationError(
 				err,
 				identityOperationErrorPolicy,
 				"Failed to discover identities",
@@ -3516,7 +3611,7 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 	// skip-synchronous-refresh path as addCLIIdentity: one scheduled
 	// background full rebuild and a stale cache report until it lands.
 	if result.Removed > 0 {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 		result.CacheState = identityCacheStateStale
 	} else {
 		result.CacheState = s.refreshIdentityCacheState(ctx)
@@ -3539,19 +3634,22 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 // kick nothing schedules a build at all — the daemon only re-evaluates
 // staleness at startup and after syncs — so direction and relationship
 // analytics would silently serve stale is_from_me values until then.
-func (s *Server) scheduleAccountIdentityCacheRebuild(ctx context.Context) {
+func (s *Server) scheduleAccountIdentityCacheRebuild() {
 	builder, ok := s.store.(CLICacheBuilder)
 	if !ok {
 		s.logger.Warn("account identity changed but no cache builder is available; " +
 			"is_from_me analytics stay stale until the next cache build")
 		return
 	}
-	// WithoutCancel: the build must outlive the HTTP request that queued it.
-	buildCtx := context.WithoutCancel(ctx)
+	// The build outlives the request, but shutdown cancels it. The next
+	// build detects the outstanding identity revision and repairs the cache.
+	finishIdle, _ := s.idleTracker.BeginMaintenanceWorkContext(s.importContext)
 	go func() {
+		defer finishIdle()
+
 		// Background gate work, not request work: nothing waits on this
 		// build, and it must not preempt a scheduled sync holding the gate.
-		done, ok := s.beginBackgroundOperationGateWork(buildCtx, "an analytics cache rebuild")
+		done, ok := s.beginBackgroundOperationGateWork(s.importContext, "an analytics cache rebuild")
 		if !ok {
 			s.logger.Warn("analytics cache rebuild after account identity change did not start; " +
 				"is_from_me analytics stay stale until the next cache build")
@@ -3559,7 +3657,7 @@ func (s *Server) scheduleAccountIdentityCacheRebuild(ctx context.Context) {
 		}
 		defer done()
 		discard := func(CLICacheBuildEvent) error { return nil }
-		if err := builder.BuildCLICache(buildCtx, false, discard); err != nil {
+		if err := builder.BuildCLICache(s.importContext, false, discard); err != nil && s.importContext.Err() == nil {
 			s.logger.Error("analytics cache rebuild after account identity change failed", "error", err)
 		}
 	}()
@@ -3569,97 +3667,111 @@ func (s *Server) operationError(
 	err error,
 	policy operationErrorPolicy,
 	internalMessage string,
-) *apiHTTPError {
+) *apiwire.HTTPError {
 	switch opserr.KindOf(err) {
 	case opserr.KindInvalid:
-		return newAPIHTTPError(http.StatusBadRequest, policy.InvalidCode, err.Error())
+		return apiwire.NewHTTPError(http.StatusBadRequest, policy.InvalidCode, err.Error())
 	case opserr.KindNotFound:
-		return newAPIHTTPError(policy.NotFoundStatus, policy.NotFoundCode, err.Error())
+		return apiwire.NewHTTPError(policy.NotFoundStatus, policy.NotFoundCode, err.Error())
 	default:
 		s.logger.Error(policy.InternalLog, "error", err)
-		return newAPIHTTPError(http.StatusInternalServerError, "internal_error", internalMessage)
+		return apiwire.NewHTTPError(http.StatusInternalServerError, "internal_error", internalMessage)
 	}
 }
 
 func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 	if s.queryEngineForContext(r.Context()) == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 	idStr := r.URL.Query().Get("id")
 	if idStr == "" {
-		writeError(w, http.StatusBadRequest, "missing_id", "Message id is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_id", "Message id is required")
 		return
+	}
+	includeSenderClass := true
+	if parsed, present, err := apiwire.QueryBool(r, "include_sender_class"); err != nil {
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	} else if present {
+		includeSenderClass = parsed
 	}
 
 	msg, err := s.resolveCLIMessage(r, idStr)
 	if err != nil {
 		if errors.Is(err, query.ErrOriginalMessageTooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
+			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
+		if errors.Is(err, visibility.ErrMessageHidden) {
+			s.writeOriginalExportError(w, "resolve message", err)
+			return
+		}
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
 		return
 	}
 	if msg == nil {
-		writeError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
+		apiwire.WriteError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
+		return
+	}
+	if s.refuseCalendarEvent(w, r, msg.MessageType) {
 		return
 	}
 
-	from := ""
-	if len(msg.From) == 1 {
-		from = msg.From[0].Email
+	if includeSenderClass {
+		from := ""
+		if len(msg.From) == 1 {
+			from = msg.From[0].Email
+		}
+		msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
+		msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
 	}
-	msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
-	msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
-	s.maskMessageDetail(r, msg)
-	writeJSON(w, http.StatusOK, cliMessageResponseFromQuery(msg))
+	if !s.maskMessageDetail(w, r, msg) {
+		return
+	}
+	apiwire.WriteJSON(w, http.StatusOK, cliMessageResponseFromQuery(msg))
 }
 
 func (s *Server) handleCLIMessageRaw(w http.ResponseWriter, r *http.Request) {
 	if s.queryEngineForContext(r.Context()) == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 	idStr := r.URL.Query().Get("id")
 	if idStr == "" {
-		writeError(w, http.StatusBadRequest, "missing_id", "Message id is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_id", "Message id is required")
 		return
 	}
 
 	resolver, ok := s.queryEngineForContext(r.Context()).(query.MessageIDResolver)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Raw message export is not available for this archive engine")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Raw message export is not available for this archive engine")
 		return
 	}
 	// Resolve only the ID so the byte limit applies to the raw bytes returned, never the decoded body.
 	id, sourceMessageID, err := resolver.ResolveMessageID(r.Context(), idStr)
-	if errors.Is(err, query.ErrAmbiguousReference) {
+	if errors.Is(err, query.ErrAmbiguousReference) || errors.Is(err, store.ErrMessageNotFound) {
 		s.writeOriginalExportError(w, "resolve raw message", err)
-		return
-	}
-	if errors.Is(err, store.ErrMessageNotFound) {
-		writeError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
 		return
 	}
 	if err != nil {
 		s.logger.Error("failed to resolve CLI raw message", "id", idStr, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
 		return
 	}
 
 	raw, err := s.queryEngineForContext(r.Context()).GetMessageRaw(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, query.ErrOriginalMessageTooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
+			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
 			return
 		}
 		s.logger.Error("failed to get CLI raw message", "id", id, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve raw message")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve raw message")
 		return
 	}
 	if raw == nil {
-		writeError(w, http.StatusNotFound, cliErrorRawMessageNotFound, "Message raw data not found")
+		apiwire.WriteError(w, http.StatusNotFound, cliErrorRawMessageNotFound, "Message raw data not found")
 		return
 	}
 
@@ -3675,24 +3787,37 @@ func (s *Server) handleCLIMessageRaw(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 	if s.cfg == nil {
-		writeError(w, http.StatusServiceUnavailable, "config_unavailable", "Configuration not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "config_unavailable", "Configuration not available")
 		return
 	}
 	contentHash := r.URL.Query().Get("content_hash")
 	if contentHash == "" {
-		writeError(w, http.StatusBadRequest, "missing_content_hash", "Content hash is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_content_hash", "Content hash is required")
 		return
 	}
 	if err := msgexport.ValidateContentHash(contentHash); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_content_hash", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_content_hash", err.Error())
 		return
 	}
 	var attachments []query.AttachmentInfo
-	if s.requestAuthentication(r).Grant != nil {
-		var apiErr *apiHTTPError
+	// Scoped reads require a visible candidate. Only the archive catalog can
+	// distinguish a hidden hash from an unlinked blob the owner can recover.
+	if s.sourceScopedRead(r) {
+		var apiErr *apiwire.HTTPError
 		attachments, apiErr = s.attachmentCandidatesForRequest(r, contentHash)
 		if apiErr != nil {
-			writeAPIHTTPError(w, apiErr)
+			apiwire.WriteHTTPError(w, apiErr)
+			return
+		}
+	} else {
+		hidden, err := visibility.AttachmentBlobHidden(r.Context(), s.store, contentHash)
+		if err != nil {
+			s.logger.Error("failed to check attachment visibility", "error", err)
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to look up attachment")
+			return
+		}
+		if hidden {
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Attachment not found")
 			return
 		}
 	}
@@ -3701,23 +3826,23 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 		rc, size, err := s.blobStore.OpenStream(store.WithoutReadSnapshotContext(r.Context()), contentHash)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				writeError(w, http.StatusNotFound, "not_found", "Attachment not found")
+				apiwire.WriteError(w, http.StatusNotFound, "not_found", "Attachment not found")
 				return
 			}
 			s.logger.Error("failed to open CLI attachment", "content_hash", contentHash, "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve attachment")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve attachment")
 			return
 		}
 		if (size < 0 || size > remoteAttachmentBytes) && s.remoteClientRequest(r) {
 			_ = rc.Close()
-			writeError(w, http.StatusRequestEntityTooLarge, "remote_attachment_too_large", "Attachment exceeds the remote client byte limit")
+			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "remote_attachment_too_large", "Attachment exceeds the remote client byte limit")
 			return
 		}
 		reader, _, apiErr := s.textAttachmentReader(w, r, rc, attachments)
 		if reader == nil {
 			_ = rc.Close()
 			if apiErr != nil {
-				writeAPIHTTPError(w, apiErr)
+				apiwire.WriteHTTPError(w, apiErr)
 			}
 			return
 		}
@@ -3735,7 +3860,7 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 
 	storagePath, err := msgexport.StoragePath(s.cfg.AttachmentsDir(), contentHash)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_content_hash", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_content_hash", err.Error())
 		return
 	}
 	// #nosec G304,G703 -- contentHash is validated as a SHA-256 hex digest and
@@ -3746,11 +3871,11 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 	f, err := os.Open(storagePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			writeError(w, http.StatusNotFound, "not_found", "Attachment not found")
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Attachment not found")
 			return
 		}
 		s.logger.Error("failed to open CLI attachment", "content_hash", contentHash, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve attachment")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve attachment")
 		return
 	}
 	defer func() { _ = f.Close() }()
@@ -3758,11 +3883,11 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 		info, err := f.Stat()
 		if err != nil {
 			s.logger.Error("failed to stat CLI attachment", "content_hash", contentHash, "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve attachment")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve attachment")
 			return
 		}
 		if info.Size() > remoteAttachmentBytes {
-			writeError(w, http.StatusRequestEntityTooLarge, "remote_attachment_too_large", "Attachment exceeds the remote client byte limit")
+			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "remote_attachment_too_large", "Attachment exceeds the remote client byte limit")
 			return
 		}
 	}
@@ -3770,7 +3895,7 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 	reader, _, apiErr := s.textAttachmentReader(w, r, f, attachments)
 	if reader == nil {
 		if apiErr != nil {
-			writeAPIHTTPError(w, apiErr)
+			apiwire.WriteHTTPError(w, apiErr)
 		}
 		return
 	}
@@ -3801,6 +3926,12 @@ func (s *Server) resolveCLIMessage(r *http.Request, idStr string) (*query.Messag
 		if msg != nil && !s.agentObjectSourceAllowed(r, msg.SourceID) {
 			msg = nil
 		}
+		// A hidden internal ID must not open the message whose provider ID is the same number.
+		if resolver, ok := s.queryEngineForContext(r.Context()).(query.MessageIDResolver); ok && msg == nil {
+			if _, _, err := resolver.ResolveMessageID(r.Context(), idStr); errors.Is(err, visibility.ErrMessageHidden) {
+				return nil, err
+			}
+		}
 	}
 	if msg == nil {
 		msg, err = s.queryEngineForContext(r.Context()).GetMessageBySourceID(r.Context(), idStr, agentReadSourceIDs(r))
@@ -3828,6 +3959,11 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		MessageType:          msg.MessageType,
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
+		ReplyToMessageID:     msg.ReplyToMessageID,
+		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,
@@ -3978,6 +4114,24 @@ func statsResponseFromStore(stats *store.Stats) StatsResponse {
 	}
 }
 
+func resolveCLIReadScope(r *http.Request, st CLIStore, account, collection string) (cliScope, error) {
+	id, explicit, err := apiwire.QueryInt64(r, "source_id")
+	if err != nil || (!explicit && r.URL.Query().Has("source_id")) {
+		return cliScope{}, opserr.Invalid(errors.New("source_id must be a positive integer"))
+	}
+	if !explicit {
+		return resolveCLIStatsScope(r.Context(), st, account, collection)
+	}
+	if len(r.URL.Query()["source_id"]) != 1 || collection != "" {
+		return cliScope{}, opserr.Invalid(errors.New("use source_id only once, and not with account or collection"))
+	}
+	src, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{Account: account, SourceID: id, SourceIDSet: true})
+	if err != nil {
+		return cliScope{}, err
+	}
+	return cliScope{Account: collectionops.Scope{Input: strconv.FormatInt(id, 10), Source: src}}, nil
+}
+
 func resolveCLIStatsScope(ctx context.Context, st CLIStore, account, collection string) (cliScope, error) {
 	switch {
 	case account != "" && collection != "":
@@ -3985,7 +4139,7 @@ func resolveCLIStatsScope(ctx context.Context, st CLIStore, account, collection 
 	case account != "":
 		return resolveCLIAccountScope(ctx, st, account)
 	case collection != "":
-		return resolveCLICollectionScope(st, collection)
+		return resolveCLICollectionScope(ctx, st, collection)
 	default:
 		return cliScope{}, nil
 	}
@@ -4007,19 +4161,19 @@ func resolveCLIAccountScope(ctx context.Context, st CLIStore, input string) (cli
 	return cliScope{Account: scope}, err
 }
 
-func resolveCLICollectionScope(st CLIStore, input string) (cliScope, error) {
-	ids, err := st.GetCollectionSourceIDs(input)
+func resolveCLICollectionScope(ctx context.Context, st CLIStore, input string) (cliScope, error) {
+	ids, err := st.GetCollectionSourceIDsContext(ctx, input)
 	if err != nil {
-		return resolveMissingCLICollectionScope(st, input, err)
+		return resolveMissingCLICollectionScope(ctx, st, input, err)
 	}
 	return cliScope{Account: collectionops.Scope{Input: input}, Collection: &store.CollectionWithSources{Name: input, SourceIDs: ids}}, nil
 }
 
-func resolveMissingCLICollectionScope(st CLIStore, input string, lookupErr error) (cliScope, error) {
+func resolveMissingCLICollectionScope(ctx context.Context, st CLIStore, input string, lookupErr error) (cliScope, error) {
 	if !errors.Is(lookupErr, store.ErrCollectionNotFound) {
 		return cliScope{}, opserr.Internal(fmt.Errorf("look up collection %q: %w", input, lookupErr))
 	}
-	collScope, err := collectionops.ResolveCollection(st, input)
+	collScope, err := collectionops.ResolveCollection(ctx, st, input)
 	return cliScope{Account: collectionops.Scope{Input: collScope.Input}, Collection: collScope.Collection}, err
 }
 
@@ -4054,8 +4208,8 @@ func (s *Server) handleCancelCLIRun(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cliRuns.mu.Unlock()
 	if !ok {
-		writeError(w, http.StatusNotFound, "run_not_found", "Run not found")
+		apiwire.WriteError(w, http.StatusNotFound, "run_not_found", "Run not found")
 		return
 	}
-	writeJSON(w, http.StatusAccepted, cliRunStopResponse{Status: "stopping"})
+	apiwire.WriteJSON(w, http.StatusAccepted, cliRunStopResponse{Status: "stopping"})
 }

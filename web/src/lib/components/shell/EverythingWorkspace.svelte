@@ -32,7 +32,7 @@
   import { createExploreAPI } from '../../explore/api';
   import { filtersForGroup, parseGroupSelection } from '../../explore/group-context';
   import { findGroupDetail } from '../../explore/group-detail';
-  import type { ExploreLoader } from '../../explore/loader.svelte';
+  import { servedFromArchive, type ExploreLoader } from '../../explore/loader.svelte';
   import { groupingByDimension } from '../../grouping/catalog';
   import { canonicalFingerprint, createAllMatchingSelection, predicateFingerprint } from '../../explore/selection';
   import type { ExploreSelectionState, ExploreState } from '../../explore/state.svelte';
@@ -186,6 +186,13 @@
     return () => recording.cancel();
   });
 
+  // The cache's total leaves out loaded mail it doesn't have yet; the archive's counts it.
+  const listedCount = $derived(loader.result?.totalCount === undefined ? undefined
+    : loader.result.totalCount + (servedFromArchive(loader.result.cacheRevision) ? 0
+      : loader.rows.filter((row) => row.not_in_cache).length));
+
+  const unfiltered = $derived(!scope && !exploreState.current.query.trim() && exploreState.current.filters.length === 0);
+
   const countLabel = $derived.by(() => {
     const result = loader.result;
     if (loader.loading) return 'Counting…';
@@ -194,8 +201,8 @@
       const shown = loader.rows.length;
       return `${shown.toLocaleString()} ${shown === 1 ? 'result' : 'results'} shown`;
     }
-    if (result.totalCount === undefined) return '';
-    const count = result.totalCount;
+    if (listedCount === undefined) return '';
+    const count = listedCount;
     const [one, many] = exploreState.current.groupingChain.length > 0 ? ['group', 'groups'] : ['item', 'items'];
     return `${count.toLocaleString()} ${count === 1 ? one : many}`;
   });
@@ -474,7 +481,7 @@
   }
 
   let localSetup = $state<LocalEmbeddingsStatus>();
-  const localSearchOff = $derived(localSetup && localSetup.provider !== 'configured' && !localSetup.enabled && !localSetup.running && localSetup.phase === 'idle' && !loader.loading && Boolean(loader.result) && Boolean(exploreState.current.query.trim()));
+  const localSearchOff = $derived(localSetup && !localSetup.enabled && !localSetup.running && localSetup.phase === 'idle' && !loader.loading && Boolean(loader.result) && Boolean(exploreState.current.query.trim()));
   $effect(() => {
     localSetup = undefined;
     if (!enabled || exploreState.current.workspace !== 'everything' || exploreState.current.searchMode !== 'full_text') return;
@@ -491,7 +498,12 @@
   function openSearchSettings(): void {
     commitNavigation({ workspace: 'settings', settingsCategory: 'overview', settingsAuthority: '', selectedRow: null, conversationAnchor: null });
   }
-  const searchMessage = $derived(loader.errorCode === 'vector_not_enabled' ? 'Search by meaning is off.' : loader.errorCode === 'index_stale' ? staleSearchMessage(loader.error || loader.pageError) : undefined);
+  const meaningMessages: Record<string, string> = {
+    vector_not_enabled: 'Search by meaning is off.',
+    vector_initializing: 'Search by meaning is starting. Try again in a moment.',
+    vector_init_failed: "Search by meaning couldn't start."
+  };
+  const searchMessage = $derived(loader.errorCode === 'index_stale' ? staleSearchMessage(loader.error || loader.pageError) : meaningMessages[loader.errorCode ?? '']);
   const searchErrorAction = $derived(searchMessage ? { label: 'Open Settings', onclick: openSearchSettings } : undefined);
 
   const coverageFiltersFingerprint = $derived(canonicalFingerprint(exploreState.current.filters));
@@ -667,8 +679,12 @@
       coverageRetryRevision += 1;
       return;
     }
+    const status = session.coverage?.status ?? 'unavailable';
+    if (session.coverage) {
+      session.coverage = { ...session.coverage, status: 'initializing', detail: undefined, actions: [] };
+    }
     try {
-      await api.runCoverageAction(action, session.coverage?.status ?? 'unavailable');
+      await api.runCoverageAction(action, status);
       coverageRetryRevision += 1;
     } catch (cause) {
       session.coverage = {
@@ -883,7 +899,7 @@
                 loading={loader.loading}
                 loadingMore={loader.loadingMore}
                 hasMore={Boolean(loader.nextCursor)}
-                totalCount={loader.result?.totalCount}
+                totalCount={listedCount}
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
                 error={loader.error && (searchMessage ?? loader.error)}
@@ -895,7 +911,7 @@
                 scrollAnchor={exploreState.current.scrollAnchor}
                 restoring={loader.restoring}
                 onOpen={openRow}
-                onScrollAnchor={(key, offset) => exploreState.replaceTransient({ scrollAnchor: { key, offset } })}
+                onScrollAnchor={(key, offset, row) => exploreState.replaceTransient({ scrollAnchor: { key, offset, row } })}
                 onLoadMore={loader.loadMore}
                 onLoadThroughEnd={loader.loadThroughEnd}
                 onActiveKey={(activeRow) => exploreState.replaceTransient({ activeRow })}
@@ -905,6 +921,7 @@
                 onRetry={loader.retry}
                 {timeSort}
                 onTimeSort={timeSortToggle}
+                {unfiltered}
               />
             {:else}
               <EverythingTable
@@ -921,7 +938,7 @@
                 loading={loader.loading}
                 loadingMore={loader.loadingMore}
                 hasMore={Boolean(loader.nextCursor)}
-                totalCount={loader.result?.totalCount}
+                totalCount={listedCount}
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
                 error={loader.error && (searchMessage ?? loader.error)}
@@ -929,7 +946,7 @@
                 errorAction={searchErrorAction}
                 pageError={loader.pageError && (searchMessage ?? loader.pageError)}
                 onOpen={openRow}
-                onScrollAnchor={(key, offset) => exploreState.replaceTransient({ scrollAnchor: { key, offset } })}
+                onScrollAnchor={(key, offset, row) => exploreState.replaceTransient({ scrollAnchor: { key, offset, row } })}
                 onLoadMore={loader.loadMore}
                 onLoadThroughEnd={loader.loadThroughEnd}
                 onActiveKey={(activeRow) => exploreState.replaceTransient({ activeRow })}
@@ -939,6 +956,7 @@
                 onRetry={loader.retry}
                 {timeSort}
                 onTimeSort={timeSortToggle}
+                {unfiltered}
               />
             {/if}
             {#if !scope}<SelectionBar

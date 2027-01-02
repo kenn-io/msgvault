@@ -3,11 +3,13 @@ package beeper
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/beeper/bridge"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -50,7 +52,7 @@ type participantResolver struct {
 	rich         map[string]richEntry // phone/email-based resolutions
 	fallback     map[string]int64     // bare-ID fallbacks; upgraded when metadata appears
 	mergedAway   map[int64]bool       // participants merged away this run; made on first merge
-	messageUsers map[string]User
+	messageUsers map[string]wire.User
 	roomOwners   map[string]bool
 }
 
@@ -80,7 +82,7 @@ func (r *participantResolver) identifierForUser(userID string) string {
 	return beeperidentity.Fallback(r.accountID, userID)
 }
 
-func (r *participantResolver) resolveUserForPolicy(ctx context.Context, u *User, room int64) (int64, error) {
+func (r *participantResolver) resolveUserForPolicy(ctx context.Context, u *wire.User, room int64, member bool) (int64, error) {
 	if u == nil || u.ID == "" {
 		return 0, nil
 	}
@@ -93,7 +95,7 @@ func (r *participantResolver) resolveUserForPolicy(ctx context.Context, u *User,
 	if _, err := r.adoptLegacyIdentifier(ctx, u.ID, identifier); err != nil {
 		return 0, err
 	}
-	identity := store.ConversationParticipantIdentity{IdentifierType: participantIdentifierType, IdentifierValue: identifier, DisplayName: u.FullName}
+	identity := store.ConversationParticipantIdentity{IdentifierType: participantIdentifierType, IdentifierValue: identifier, DisplayName: u.FullName, RefreshDisplayName: member}
 	if strings.HasPrefix(u.PhoneNumber, "+") {
 		identity.Phone = u.PhoneNumber
 	} else if strings.Contains(u.Email, "@") {
@@ -118,7 +120,7 @@ func (r *participantResolver) resolveUserForPolicy(ctx context.Context, u *User,
 	return result.ParticipantID, nil
 }
 
-func (r *participantResolver) resolveUser(ctx context.Context, u *User) (int64, error) {
+func (r *participantResolver) resolveUser(ctx context.Context, u *wire.User) (int64, error) {
 	if u == nil || u.ID == "" {
 		return 0, nil
 	}
@@ -210,7 +212,7 @@ func (r *participantResolver) mergeInto(ctx context.Context, loser, winner int64
 	case errors.Is(err, store.ErrIdentifierAddressConflict):
 		return loser, nil
 	case errors.Is(err, store.ErrPersonBindingConflict):
-		slog.Warn("skipping Beeper participant merge across durable persons",
+		logging.FromContext(ctx).Warn("skipping Beeper participant merge across durable persons",
 			"loser_participant_id", loser, "winner_participant_id", winner, "error", err)
 		return winner, nil
 	}
@@ -236,13 +238,13 @@ func (r *participantResolver) resolveIDForPolicy(ctx context.Context, userID, di
 	if user, ok := r.messageUsers[userID]; ok {
 		delete(r.messageUsers, userID)
 		r.forgetUser(userID)
-		return r.resolveUserForPolicy(ctx, &user, room)
+		return r.resolveUserForPolicy(ctx, &user, room, true)
 	}
 	identifier := r.identifierForUser(userID)
 	_, rich := r.rich[identifier]
 	_, cached := r.fallback[identifier]
 	if userID != "" && !rich && !cached {
-		return r.resolveUserForPolicy(ctx, &User{ID: userID, FullName: displayName}, room)
+		return r.resolveUserForPolicy(ctx, &wire.User{ID: userID, FullName: displayName}, room, false)
 	}
 	return r.resolveIDFallback(ctx, userID, displayName)
 }
@@ -306,7 +308,7 @@ func (r *participantResolver) resolveIDFallback(ctx context.Context, userID, dis
 	return pid, nil
 }
 
-func (r *participantResolver) useMessageRoster(ctx context.Context, sourceID int64, ch *Chat, enabled, cold bool) error {
+func (r *participantResolver) useMessageRoster(ctx context.Context, sourceID int64, ch *wire.Chat, enabled, cold bool) error {
 	r.messageUsers = nil
 	for key := range r.roomOwners {
 		delete(r.fallback, key)
@@ -332,18 +334,22 @@ func (r *participantResolver) useMessageRoster(ctx context.Context, sourceID int
 			r.roomOwners[key] = true
 		}
 	}
-	bridgePrefix := participantBridgePrefix(ch.Participants.Items)
+	bridgePrefix := bridge.ParticipantPrefix(ch.Participants.Items)
 	for _, item := range ch.Participants.Items {
 		if strings.HasPrefix(item.PhoneNumber, "+") || strings.Contains(item.Email, "@") {
 			key := r.identifierForUser(item.ID)
 			receipt := receipts[key]
 			owner := r.fallback[key]
-			if owner != 0 && receipt.Checksum == store.BeeperRosterReceiptChecksum(rosterMemberInputs(&item, ch, r.accountID, bridgePrefix, cold), owner) {
+			inputs, err := rosterMemberInputs(&item, ch, r.accountID, bridgePrefix, cold)
+			if err != nil {
+				return err
+			}
+			if owner != 0 && receipt.Checksum == store.BeeperRosterReceiptChecksum(inputs, owner) {
 				continue
 			}
 		}
 		if r.messageUsers == nil {
-			r.messageUsers = make(map[string]User)
+			r.messageUsers = make(map[string]wire.User)
 		}
 		r.messageUsers[item.ID] = item.User
 	}

@@ -861,6 +861,27 @@ func TestPersonProviderAddRejectsInvalidSnapshotCapsBeforeSecretOrProvider(t *te
 	assert.Zero(writes)
 }
 
+func TestPersonProviderSetWithdrawnSharedOffer(t *testing.T) {
+	path, loaded := providerSetupConfigFile(t)
+	before, err := config.ReadConfigFile(path)
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(path, before.ETag, []config.TableEdit{{
+		Path:   []string{"people", "sweep", "providers", "default"},
+		Values: map[string]any{"preset_id": "shared", "supplier_label": "App", "endpoint": "http://127.0.0.1:1234/v1"},
+	}})
+	require.NoError(t, err)
+	t.Setenv("DEFAULT_KEY", providerSetupSecretCanary)
+	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps.setup.sharedOffer = config.SharedOfferReader(path)
+	deps.newChecker = defaultPersonProviderCommandDeps().newChecker
+	deps.setup.negotiate = func(context.Context, peoplesweep.ProviderConfig, peoplesweep.Credential) (peoplesweep.NegotiatedCapabilities, error) {
+		return peoplesweep.NegotiatedCapabilities{}, errors.New("unexpected negotiation with withdrawn provider")
+	}
+
+	_, err = executePersonProviderCommand(t, deps, "set", "default", "--model", "updated-model", "--yes")
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+}
+
 func TestPersonProviderSetUpdatesExistingProfile(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -887,9 +908,9 @@ func TestPersonProviderSetClosesStoreBeforeChecking(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	deps.daemonAliveForRestartNotice = func(context.Context) (bool, error) { return false, nil }
 	active := false
@@ -1111,7 +1132,7 @@ func TestPersonProviderSetDaemon(t *testing.T) {
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
 	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return true, nil }
 	var proxied []string
 	var checkFingerprint string
@@ -1251,7 +1272,7 @@ func providerSetupCommandDeps(
 	checker personProviderChecker,
 ) personProviderCommandDeps {
 	t.Helper()
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	deps := localPersonProviderDeps(loaded.People.Sweep, st, checker)
 	deps.config = func() peoplesweep.Config { return loaded.People.Sweep }
 	deps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(path) }
@@ -1300,11 +1321,12 @@ func TestPersonProviderDefaultDependenciesResolveCredentialsAfterConfigLoad(t *t
 	newAssert := assert.New
 	assert := assert.New(t)
 	require := require.New(t)
-	path, _ := providerSetupConfigFile(t)
+	path, loaded := providerSetupConfigFile(t)
+	testutil.WriteSQLiteTestArchive(t, loaded.DatabaseDSN())
 	t.Setenv("LIVE_PROVIDER_KEY", providerSetupSecretCanary)
 	deps := defaultPersonProviderCommandDeps()
 
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	checker := &fixedPersonProviderChecker{response: peoplesweep.StructuredResponse{
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "live-model-v1",
@@ -1314,7 +1336,7 @@ func TestPersonProviderDefaultDependenciesResolveCredentialsAfterConfigLoad(t *t
 	deps.newChecker = func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error) {
 		return checker, nil
 	}
-	deps.isDaemonSubprocess = func() bool { return true }
+	deps.inDaemon = func() bool { return true }
 	deps.setup.catalog = nil
 	deps.setup.negotiate = func(
 		_ context.Context,
@@ -1353,7 +1375,7 @@ func TestPersonProviderDefaultDependenciesResolveCredentialsAfterConfigLoad(t *t
 	assert.Contains(string(configData), `credential = "env"`)
 	assert.Contains(string(configData), `credential_env = "LIVE_PROVIDER_KEY"`)
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	removeRoot := newPersonProviderInvocationTestRoot()
 	removePerson := &cobra.Command{Use: "person"}
@@ -1373,9 +1395,10 @@ func TestPersonProviderDefaultDependenciesResolveStoredCredentialsAfterConfigLoa
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
+	testutil.WriteSQLiteTestArchive(t, loaded.DatabaseDSN())
 	deps := defaultPersonProviderCommandDeps()
 
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	checker := &fixedPersonProviderChecker{response: peoplesweep.StructuredResponse{
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "live-model-v1",
@@ -1385,7 +1408,7 @@ func TestPersonProviderDefaultDependenciesResolveStoredCredentialsAfterConfigLoa
 	deps.newChecker = func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error) {
 		return checker, nil
 	}
-	deps.isDaemonSubprocess = func() bool { return true }
+	deps.inDaemon = func() bool { return true }
 	deps.setup.catalog = nil
 	deps.setup.negotiate = func(
 		_ context.Context,
@@ -1436,7 +1459,7 @@ func TestPersonProviderDefaultDependenciesResolveStoredCredentialsAfterConfigLoa
 	assert.NotContains(string(configData), providerSetupSecretCanary)
 	assert.Contains(string(configData), `credential = "stored"`)
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	removeRoot := newPersonProviderInvocationTestRoot()
 	removePerson := &cobra.Command{Use: "person"}
@@ -1470,7 +1493,7 @@ func TestPersonProviderBoundCheckerUsesBoundSetup(t *testing.T) {
 	deps := defaultPersonProviderCommandDeps()
 	deps.setup.credentials = peoplesweep.NewStoredCredentials(t.TempDir())
 	deps = personProviderDepsForContext(ctx, deps)
-	checker, err := deps.newChecker(peopleConfig, testutil.NewSQLiteTestStore(t), deps.setup)
+	checker, err := deps.newChecker(peopleConfig, lendEmptyArchive(t), deps.setup)
 	require.NoError(err)
 	require.NotNil(checker)
 }
@@ -1696,7 +1719,7 @@ func TestPersonProviderLifecycleJSONOutput(t *testing.T) {
 		DaemonRestartRequired: true,
 	}, used)
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	removeRaw, err := executePersonProviderCommand(t, deps, "remove", "default", "--json")
 	require.NoError(err)
@@ -1885,7 +1908,7 @@ func TestPersonProviderRemoveRevokesAndDeletesOnlyExactCredential(t *testing.T) 
 	credentialStore := peoplesweep.NewStoredCredentials(loaded.TokensDir())
 	savePeopleCredentialForTest(t, credentialStore, "old", oldProvider.Endpoint, providerSetupSecretCanary)
 	savePeopleCredentialForTest(t, credentialStore, "sibling", "https://sibling.example.test/v1", "sibling-secret")
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	selected := loaded.People.Sweep
 	selected.Enabled = true
 	selected.Provider = peoplesweep.ProviderSelection{Name: "old"}
@@ -1915,7 +1938,7 @@ func TestPersonProviderRemoveRevokesAndDeletesOnlyExactCredential(t *testing.T) 
 	}
 	deps.setup.credentials = credentialStore
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	output, err := executePersonProviderCommand(t, deps, "remove", "old")
 	require.NoError(err)
@@ -1953,7 +1976,7 @@ func TestPersonProviderRemoveRevokesAndDeletesOnlyExactCredential(t *testing.T) 
 	activeDeps.restoreConfigFile = func(published, before config.ConfigFile) (config.ConfigFile, error) {
 		return config.RestoreConfigFile(activePath, published, before)
 	}
-	activeDeps.isDaemonSubprocess = func() bool { return false }
+	activeDeps.inDaemon = func() bool { return false }
 	activeDeps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	_, err = executePersonProviderCommand(t, activeDeps, "remove", "default")
 	require.ErrorContains(err, "active")
@@ -1985,7 +2008,7 @@ func TestPersonProviderRemoveUsesOneFreshConfigSnapshotForAllSideEffects(t *test
 	staleSelection.Provider = peoplesweep.ProviderSelection{Name: "old"}
 	staleProfile, err := staleSelection.Profile()
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), staleProfile)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), staleProfile.Fingerprint, "cli")
@@ -2014,7 +2037,7 @@ func TestPersonProviderRemoveUsesOneFreshConfigSnapshotForAllSideEffects(t *test
 	}
 	deps.setup.credentials = credentialStore
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	_, err = executePersonProviderCommand(t, deps, "remove", "old")
 	require.NoError(err)
@@ -2054,32 +2077,27 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 	selected.Provider = peoplesweep.ProviderSelection{Name: "old"}
 	profile, err := selected.Profile()
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
 	require.NoError(err)
 
 	deps := localPersonProviderDeps(current.People.Sweep, st, nil)
-	deps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(path) }
-	deps.editConfigTables = func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
-		operator, readErr := config.ReadConfigFile(path)
-		if readErr != nil {
-			return config.ConfigFile{}, readErr
+	deps.readConfigFile = func() (config.ConfigFile, error) {
+		read, err := config.ReadConfigFile(path)
+		if err != nil {
+			return config.ConfigFile{}, err
 		}
-		if _, editErr := config.EditConfigFile(path, operator.ETag, []config.Edit{{
-			Key: "web.theme", Value: "dark",
-		}}); editErr != nil {
-			return config.ConfigFile{}, editErr
-		}
-		return config.EditConfigTables(path, etag, edits)
-	}
-	deps.restoreConfigFile = func(published, before config.ConfigFile) (config.ConfigFile, error) {
-		return config.RestoreConfigFile(path, published, before)
+		// The operator saves another setting after the command reads the file.
+		_, err = config.EditConfigFile(path, read.ETag, []config.Edit{{
+			Key: "web.default_search_mode", Value: "hybrid",
+		}})
+		return read, err
 	}
 	deps.setup.credentials = credentialStore
 
-	deps.isDaemonSubprocess = func() bool { return false }
+	deps.inDaemon = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	_, err = executePersonProviderCommand(t, deps, "remove", "old")
 	require.ErrorIs(err, config.ErrConfigConflict)
@@ -2092,7 +2110,7 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 	finalConfig, err := config.Load(path, "")
 	require.NoError(err)
 	assert.Equal("conflict-old-model", finalConfig.People.Sweep.Providers["old"].Model)
-	assert.Equal("dark", finalConfig.Web.Theme)
+	assert.Equal("hybrid", finalConfig.Web.DefaultSearchMode)
 }
 
 // TestPersonProviderAddRollsBackExactConfigAndNewCredential catches a failed
@@ -2171,7 +2189,7 @@ func TestPersonProviderAddConfigFailureRejectsReplacementCredentialCleanup(t *te
 	path, loaded := providerSetupConfigFile(t)
 	before, err := os.ReadFile(path)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	baseStore := peoplesweep.NewStoredCredentials(loaded.TokensDir())
 	credentialStore := &replacingSaveCredentialStore{StoredCredentials: baseStore}
 	credentialStore.afterSave = func() {
@@ -2211,7 +2229,7 @@ func TestPersonProviderAddFinalCheckFailureRejectsReplacementCredentialCleanup(t
 	path, loaded := providerSetupConfigFile(t)
 	before, err := os.ReadFile(path)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	credentialStore := peoplesweep.NewStoredCredentials(loaded.TokensDir())
 	checker := callbackPersonProviderChecker(func(context.Context) (peoplesweep.StructuredResponse, error) {
 		replaceNewPersonProviderCredential(t, credentialStore, "check-race", "https://check-race.example.test/v1")
@@ -2258,7 +2276,7 @@ func TestPersonProviderAddConfigConflictKeepsConcurrentEditAndDeletesOnlyNewCred
 			return config.ConfigFile{}, err
 		}
 		if _, err := config.EditConfigFile(path, current.ETag, []config.Edit{{
-			Key: "web.theme", Value: "dark",
+			Key: "web.default_search_mode", Value: "hybrid",
 		}}); err != nil {
 			return config.ConfigFile{}, err
 		}
@@ -2276,7 +2294,7 @@ func TestPersonProviderAddConfigConflictKeepsConcurrentEditAndDeletesOnlyNewCred
 	assert.NotContains(err.Error(), providerSetupSecretCanary)
 	content, err := os.ReadFile(path)
 	require.NoError(err)
-	assert.Contains(string(content), `theme = "dark"`)
+	assert.Contains(string(content), `default_search_mode = "hybrid"`)
 	assert.NotContains(string(content), "providers.conflicted")
 	assert.NotContains(string(content), providerSetupSecretCanary)
 	assert.NotContains(output, providerSetupSecretCanary)
@@ -2325,7 +2343,7 @@ func TestPersonProviderAddFailedCheckRestoresOriginallyMissingConfig(t *testing.
 	path := filepath.Join(dir, "config.toml")
 	startup := config.NewDefaultConfig()
 	startup.HomeDir = dir
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	deps := localPersonProviderDeps(startup.People.Sweep, st,
 		&fixedPersonProviderChecker{err: errors.New("synthetic final check failed")})
 	deps.config = func() peoplesweep.Config { return startup.People.Sweep }
@@ -2491,7 +2509,7 @@ func TestPersonProviderRemoveDeletesKeyOfUnconfiguredProfile(t *testing.T) {
 	policy.Enabled = true
 	profile, err := policy.Profile()
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")

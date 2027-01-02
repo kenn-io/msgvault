@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -82,7 +81,9 @@ func TestAddMatrixBackupSetup(t *testing.T) {
 
 			var s *store.Store
 			var source *store.Source
-			if mode == "skip" || mode == "secret storage" {
+			if mode != "skip" && mode != "secret storage" {
+				testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
+			} else {
 				s = testutil.NewTestStore(t)
 				setTestDatabaseURL(t, s, cfg)
 				var err error
@@ -92,7 +93,7 @@ func TestAddMatrixBackupSetup(t *testing.T) {
 					req.NoError(s.UpdateSourceSyncConfig(t.Context(), source.ID, `{"skip_key_backup":true,"rooms":["!keep:example.org"],"extra":{"keep":1}}`))
 				}
 			}
-			t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 			t.Setenv(clirun.EnvMatrixLoginSecret, "password")
 			t.Setenv(clirun.EnvMatrixRecoverySecret, recoveryKey)
 			switch mode {
@@ -104,7 +105,7 @@ func TestAddMatrixBackupSetup(t *testing.T) {
 			root := newTestRootCmd()
 			root.AddCommand(newAddMatrixCmd())
 			root.SetArgs(args)
-			root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+			root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 			root.SetOut(io.Discard)
 			root.SetErr(io.Discard)
 			err := root.Execute()
@@ -158,10 +159,6 @@ func TestReadMatrixRecoverySecret(t *testing.T) {
 			os.Stdin = stdin
 			t.Cleanup(func() { os.Stdin = previous; _ = stdin.Close() })
 			cmd := newAddMatrixCmd()
-			t.Cleanup(func() {
-				addMatrixRecoveryFile = ""
-				addMatrixRecoveryIsPassphrase = false
-			})
 			args := []string{"--recovery-passphrase"}
 			if tc.file {
 				path := filepath.Join(t.TempDir(), "recovery")
@@ -169,7 +166,7 @@ func TestReadMatrixRecoverySecret(t *testing.T) {
 				args = append(args, "--recovery-file", path)
 			}
 			req.NoError(cmd.ParseFlags(args))
-			secret, err := readMatrixRecoverySecret()
+			secret, err := readMatrixRecoverySecret(cmd)
 			if tc.file {
 				req.NoError(err)
 				assert.Equal(t, "  example passphrase  ", secret)

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -18,10 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 const (
@@ -86,6 +86,14 @@ func (f *fakeBeeperSend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// reset forgets earlier requests and answers like a healthy Beeper Desktop.
+func (f *fakeBeeperSend) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests, f.sent, f.account, f.merged, f.chatType = nil, nil, messageSendTestAccount, false, ""
+	f.sendStatus, f.uploadStatus, f.upload = 0, 0, ""
+}
+
 type messageSendFixture struct {
 	store          *store.Store
 	source         *store.Source
@@ -100,7 +108,7 @@ type messageSendFixture struct {
 func newMessageSendFixture(t *testing.T, conversationType string) messageSendFixture {
 	t.Helper()
 	ctx := t.Context()
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("beeper", messageSendTestAccount)
 	require.NoError(t, err)
 	peer, err := st.EnsureParticipantByIdentifier("email", "peer@example.test", "Avery Example")
@@ -110,6 +118,9 @@ func newMessageSendFixture(t *testing.T, conversationType string) messageSendFix
 	conversationID, err := st.EnsureConversationWithType(source.ID, messageSendTestChat, conversationType, "Avery Example")
 	require.NoError(t, err)
 	require.NoError(t, st.EnsureConversationParticipant(conversationID, peer, "member"))
+	// An approval covers only the chats that were archived before it.
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE conversations SET created_at=? WHERE id=?`), time.Now().Add(-time.Hour).UTC(), conversationID)
+	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), source.ID)
 	require.NoError(t, err)
 	require.NoError(t, st.SetConversationMessagingRouteEvidence(ctx, conversationID, store.MessagingRouteEvidence{
@@ -126,9 +137,10 @@ func newMessageSendFixture(t *testing.T, conversationType string) messageSendFix
 	fake := &fakeBeeperSend{account: messageSendTestAccount}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+	home := t.TempDir()
+	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
 	cfg.Beeper.URL = server.URL
-	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "test-token"))
+	require.NoError(t, desktop.SaveToken(cfg.TokensDir(), "test-token"))
 	adapter := &storeAPIAdapter{
 		store: st, config: cfg, logger: testLoggerValue(),
 		beeperDraftPolicy: []config.GmailDraftSource{{SourceID: source.ID, Enabled: true}},
@@ -160,8 +172,26 @@ func TestMessageSendDeliversAdmittedText(t *testing.T) {
 	assert.Equal(cliStreamStdout, events[0].Type)
 	assert.Equal("accepted", output.Status)
 	assert.Equal("pending-1", output.PendingMessageID)
+	assert.Equal(f.person.VCardUID, output.PersonUID)
+	assert.Equal("person_default", output.PolicyScope)
 	assert.Equal([]string{"GET /v1/chats/" + messageSendTestChat, "POST /v1/chats/" + messageSendTestChat + "/messages"}, f.beeper.requests)
 	assert.Equal(map[string]any{"text": "On my way"}, f.beeper.sent)
+}
+
+func TestMessageSendUsesAccountFallback(t *testing.T) {
+	f := newMessageSendFixture(t, "direct_chat")
+	ctx := t.Context()
+	person, err := f.store.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{PersonUID: f.person.VCardUID})
+	require.NoError(t, err)
+	_, err = f.store.ClearDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{PersonUID: f.person.VCardUID, ExpectedRevision: person.Revision, Actor: "owner", Reason: "inherit"})
+	require.NoError(t, err)
+	_, err = f.store.SetDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{SourceID: f.source.ID, Policy: store.DeliverySendAllowed, ExpectedRevision: 1, Actor: "owner", Reason: "allow"})
+	require.NoError(t, err)
+	output, _, err := f.run(t, api.CLIRunRequest{}, "--body", "Hello")
+	require.NoError(t, err)
+	assert.Equal(t, "source", output.PolicyScope)
+	assert.Equal(t, f.person.VCardUID, output.PersonUID)
+	assert.Equal(t, "Hello", f.beeper.sent["text"])
 }
 
 func TestMessageSendUploadsOneFileAndReplies(t *testing.T) {
@@ -192,15 +222,28 @@ func TestMessageSendUploadsOneFileAndReplies(t *testing.T) {
 
 // Refusals before admission or by the delivery policy never contact Beeper.
 func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
+	off := func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
+		t.Helper()
+		_, err := f.store.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{SourceID: f.source.ID, ExpectedRevision: 1, Policy: store.DeliveryOff, Actor: "owner", Reason: "pause"})
+		require.NoError(t, err)
+		return api.CLIRunRequest{}
+	}
+	shared := newMessageSendFixture(t, "direct_chat")
 	for _, tc := range []struct {
 		name, code, reason string
+		wantScope          string
+		wantPerson         bool
 		conversationType   string
-		setup              func(t *testing.T, f messageSendFixture) api.CLIRunRequest
-		flags              []string
+		// ownArchive marks a case that changes the policies of its archive.
+		ownArchive bool
+		setup      func(t *testing.T, f messageSendFixture) api.CLIRunRequest
+		flags      []string
 		// reply names an archived --reply-to target outside the sent chat.
 		reply string
 	}{
-		{name: "person not approved", code: "draft_required", reason: "draft_required",
+		{name: "account off", ownArchive: true, code: "draft_required", reason: "source_off", wantScope: "source", wantPerson: true, setup: off},
+		{name: "group off", ownArchive: true, code: "draft_required", reason: "source_off", wantScope: "source", conversationType: "group_chat", setup: off},
+		{name: "person not approved", ownArchive: true, code: "draft_required", reason: "draft_required", wantScope: "person_default", wantPerson: true,
 			setup: func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
 				t.Helper()
 				state, err := f.store.GetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyQuery{PersonUID: f.person.VCardUID})
@@ -215,6 +258,8 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 		{name: "drafts grant disabled", code: "draft_disabled",
 			setup: func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
 				t.Helper()
+				allowed := f.adapter.beeperDraftPolicy
+				t.Cleanup(func() { f.adapter.beeperDraftPolicy = allowed })
 				f.adapter.beeperDraftPolicy = nil
 				return api.CLIRunRequest{}
 			}},
@@ -239,11 +284,10 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			conversationType := tc.conversationType
-			if conversationType == "" {
-				conversationType = "direct_chat"
+			f := shared
+			if tc.ownArchive || tc.conversationType != "" {
+				f = newMessageSendFixture(t, cmp.Or(tc.conversationType, "direct_chat"))
 			}
-			f := newMessageSendFixture(t, conversationType)
 			req := api.CLIRunRequest{}
 			if tc.setup != nil {
 				req = tc.setup(t, f)
@@ -260,11 +304,100 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 			if tc.reason != "" {
 				assert.Equal(tc.code, output.Status)
 				assert.Equal(tc.reason, output.Reason)
-			}
-			if tc.name == "person not approved" {
-				assert.Equal(f.person.VCardUID, output.PersonUID)
+				assert.Equal(tc.wantScope, output.PolicyScope)
+				if tc.wantPerson {
+					assert.Equal(f.person.VCardUID, output.PersonUID)
+				} else {
+					assert.Empty(output.PersonUID)
+				}
 			}
 			require.Empty(f.beeper.requests)
+		})
+	}
+}
+
+func TestMessageSendReportsSharedAddressConflictAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		otherDraftOnly bool
+		wantScope      string
+	}{
+		{name: "conflicting send_allowed person", otherDraftOnly: false, wantScope: "source"},
+		{name: "conflicting draft_only person", otherDraftOnly: true, wantScope: "person_default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			f := newMessageSendFixture(t, "direct_chat")
+			ctx := t.Context()
+
+			// Switch Avery to inherit account-level send_allowed so Bob's
+			// person_default draft_only scope is visibly distinct from source.
+			averyState, err := f.store.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{PersonUID: f.person.VCardUID})
+			require.NoError(err)
+			_, err = f.store.ClearDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{
+				PersonUID: f.person.VCardUID, ExpectedRevision: averyState.Revision, Actor: "owner", Reason: "inherit",
+			})
+			require.NoError(err)
+			_, err = f.store.SetDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{
+				SourceID: f.source.ID, ExpectedRevision: 1, Policy: store.DeliverySendAllowed, Actor: "owner", Reason: "allow",
+			})
+			require.NoError(err)
+
+			otherPeer, err := f.store.EnsureParticipantByPhone(ctx, "+12025550199", "Bob Conflict", "beeper")
+			require.NoError(err)
+			other, _, err := f.store.CreatePersonFromParticipantContext(ctx, otherPeer)
+			require.NoError(err)
+			if tc.otherDraftOnly {
+				otherState, err := f.store.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{PersonUID: other.VCardUID})
+				require.NoError(err)
+				_, err = f.store.SetDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{
+					PersonUID: other.VCardUID, ExpectedRevision: otherState.Revision,
+					Policy: store.DeliveryDraftOnly, Actor: "owner", Reason: "veto",
+				})
+				require.NoError(err)
+			}
+
+			// Give Avery's chat peer an active observation for Bob's phone number.
+			require.NoError(f.store.SetConversationPolicyOverride(ctx, f.source.ID, messageSendTestChat, "full"))
+			var averyPeer int64
+			require.NoError(f.store.DB().QueryRowContext(ctx, f.store.Rebind(`SELECT participant_id FROM person_participants WHERE person_id=?`), f.person.ID).Scan(&averyPeer))
+			_, err = f.store.RecordContactObservationContext(ctx, averyPeer, store.ParticipantContactObservationInput{
+				SourceID: &f.source.ID, ConversationID: &f.conversationID,
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550199",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+			})
+			require.NoError(err)
+
+			// JSON output reports verified recipient, conflict person, reason, and deciding scope.
+			output, events, err := f.run(t, api.CLIRunRequest{}, "--body", "Hello")
+			assertBeeperDraftCode(t, err, "draft_required")
+			assert.Equal("draft_required", output.Status)
+			assert.Equal("chat_address_conflict", output.Reason)
+			assert.Equal(f.person.VCardUID, output.PersonUID)
+			assert.Equal([]string{other.VCardUID}, output.ConflictPersonUIDs)
+			assert.Equal(tc.wantScope, output.PolicyScope)
+			require.NotEmpty(events)
+			assert.Equal(cliStreamStderr, events[len(events)-1].Type)
+			assert.Empty(f.beeper.requests)
+
+			// Plain text output reports the same attribution and conflict.
+			var textEvents []api.CLIRunEvent
+			err = f.adapter.runCLIMessageSend(ctx, api.CLIRunRequest{
+				Args: []string{"message", "send", "--source-id", strconv.FormatInt(f.source.ID, 10), "--to", messageSendTestChat, "--body", "Hello"},
+			}, func(event api.CLIRunEvent) error {
+				textEvents = append(textEvents, event)
+				return nil
+			})
+			assertBeeperDraftCode(t, err, "draft_required")
+			require.Len(textEvents, 1)
+			assert.Equal(cliStreamStderr, textEvents[0].Type)
+			text := textEvents[0].Data
+			assert.Contains(text, "status: draft_required\n")
+			assert.Contains(text, "reason: chat_address_conflict\n")
+			assert.Contains(text, "person: "+f.person.VCardUID+"\n")
+			assert.Contains(text, "conflict person: "+other.VCardUID+"\n")
+			assert.Contains(text, "policy: "+tc.wantScope+"\n")
+			assert.Empty(f.beeper.requests)
 		})
 	}
 }
@@ -294,6 +427,7 @@ func messageSendReplyOutsideChat(t *testing.T, f messageSendFixture, where strin
 }
 
 func TestMessageSendProviderOutcomes(t *testing.T) {
+	f := newMessageSendFixture(t, "direct_chat")
 	for _, tc := range []struct {
 		name, code string
 		mutate     func(*fakeBeeperSend)
@@ -309,7 +443,7 @@ func TestMessageSendProviderOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
-			f := newMessageSendFixture(t, "direct_chat")
+			f.beeper.reset()
 			tc.mutate(f.beeper)
 			flags := []string{"--body", "On my way"}
 			req := api.CLIRunRequest{}
@@ -332,10 +466,11 @@ func TestMessageSendProviderOutcomes(t *testing.T) {
 // Archived route proof can lag the live chat. A chat Beeper now reports as
 // anything but a direct chat gets no upload and no message.
 func TestMessageSendRefusesChatThatIsNoLongerDirect(t *testing.T) {
+	f := newMessageSendFixture(t, "direct_chat")
 	for _, chatType := range []string{"group", "channel"} {
 		t.Run(chatType, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newMessageSendFixture(t, "direct_chat")
+			f.beeper.reset()
 			f.beeper.chatType = chatType
 			req := api.CLIRunRequest{Cwd: t.TempDir()}
 			require.NoError(os.WriteFile(filepath.Join(req.Cwd, "photo.txt"), []byte("content"), 0o600))

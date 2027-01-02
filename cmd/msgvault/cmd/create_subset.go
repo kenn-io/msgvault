@@ -9,13 +9,26 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/subsetcopy"
 )
 
-var createSubsetCmd = &cobra.Command{
-	Use:   "create-subset",
-	Short: "Create a smaller database from the archive",
-	Long: `Create a new msgvault database containing a subset of the
+func newCreateSubsetCmd() *cobra.Command {
+	var (
+		subsetOutput                string
+		subsetRows                  int
+		subsetIncludeIdentity       bool
+		subsetIncludeAttributes     bool
+		subsetIncludeProfiles       bool
+		subsetIncludeVCardResources bool
+	)
+
+	createSubsetCmd := &cobra.Command{
+		Use:   "create-subset",
+		Short: "Create a smaller database from the archive",
+		Long: `Create a new msgvault database containing a subset of the
 most recent messages. Useful for testing, demos, or sharing.
 
 The destination directory will contain a database-only msgvault.db with
@@ -27,19 +40,8 @@ attachment bytes.
 The database can be used directly:
 
   MSGVAULT_HOME=/path/to/subset msgvault tui`,
-	RunE: runCreateSubset,
-}
+	}
 
-var (
-	subsetOutput                string
-	subsetRows                  int
-	subsetIncludeIdentity       bool
-	subsetIncludeAttributes     bool
-	subsetIncludeProfiles       bool
-	subsetIncludeVCardResources bool
-)
-
-func init() {
 	createSubsetCmd.Flags().StringVarP(
 		&subsetOutput, "output", "o", "",
 		"destination directory (msgvault.db created inside)",
@@ -68,118 +70,119 @@ func init() {
 	)
 	_ = createSubsetCmd.MarkFlagRequired("output")
 	_ = createSubsetCmd.MarkFlagRequired("rows")
-	rootCmd.AddCommand(createSubsetCmd)
-}
 
-func runCreateSubset(cmd *cobra.Command, args []string) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
-	}
-
-	if subsetRows <= 0 {
-		return usageErr(cmd, errors.New("--rows must be a positive integer"))
-	}
-	if subsetIncludeVCardResources && !subsetIncludeProfiles {
-		return usageErr(cmd, errors.New(
-			"--include-vcard-resources requires --include-profiles"))
-	}
-
-	srcDBPath := cfg.DatabaseDSN()
-	// store.CopySubset uses ATTACH DATABASE + SQLite-only file-stat
-	// semantics; refuse early on a PG DSN to mirror the equivalent
-	// guard in backupDatabase (cmd/msgvault/cmd/deduplicate.go).
-	if store.IsPostgresURL(srcDBPath) {
-		return errors.New("create-subset is SQLite-only (uses ATTACH DATABASE); not supported with PostgreSQL stores")
-	}
-	if _, err := os.Stat(srcDBPath); os.IsNotExist(err) {
-		return fmt.Errorf(
-			"source database not found: %s\n"+
-				"Run 'msgvault init-db' and sync first",
-			srcDBPath,
-		)
-	}
-
-	release, err := acquireDirectSQLiteWriteLock(cmd.Context(), cfg, state)
-	if err != nil {
-		return err
-	}
-	defer release()
-
-	dstDir, err := filepath.Abs(subsetOutput)
-	if err != nil {
-		return fmt.Errorf("resolve output path: %w", err)
-	}
-
-	fmt.Fprintf(os.Stderr,
-		"Copying %d messages from %s...\n", subsetRows, srcDBPath,
-	)
-	if subsetIncludeAttributes {
-		fmt.Fprintln(os.Stderr,
-			"WARNING: --include-attributes copies every included person's and referenced organization's current and historical attribute values, including sensitive content, provenance references, and actor metadata.")
-	}
-	if subsetIncludeProfiles {
-		fmt.Fprintln(os.Stderr,
-			"WARNING: --include-profiles copies each person's profile details, history, media, contacts, relationships, jobs, and linked organizations' profiles, contacts, and media. It also copies where values came from.")
-	}
-	if subsetIncludeVCardResources {
-		warning := "WARNING: --include-vcard-resources copies every included person's complete native vCard bodies and retired-UID aliases. A body is copied whole and stays opaque, so it may carry custom properties and RELATED entries naming people outside the subset."
-		if subsetIncludeAttributes {
-			warning += " Complete merge packets are also copied when their dependency closure is present; packets retain immutable merge-time values even after later redaction."
-		} else {
-			warning += " Merge packets require --include-attributes and will be reported as omitted."
+	createSubsetCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		state := invocationFromCommand(cmd)
+		if state == nil || state.cfg == nil {
+			return errors.New("configuration is unavailable")
 		}
-		fmt.Fprintln(os.Stderr, warning)
-	}
+		cfg := state.cfg
+		if sourceRequestFrom(cmd) == nil {
+			return runDaemonCLICommandHTTPFromCobra(cmd, args)
+		}
 
-	result, err := store.CopySubsetWithOptions(cmd.Context(), srcDBPath, dstDir, subsetRows,
-		store.CopySubsetOptions{
-			IncludeIdentity:       subsetIncludeIdentity,
-			IncludeAttributes:     subsetIncludeAttributes,
-			IncludeProfiles:       subsetIncludeProfiles,
-			IncludeVCardResources: subsetIncludeVCardResources,
-		})
-	if err != nil {
-		return fmt.Errorf("create subset: %w", err)
-	}
+		if subsetRows <= 0 {
+			return usageErr(cmd, errors.New("--rows must be a positive integer"))
+		}
+		if subsetIncludeVCardResources && !subsetIncludeProfiles {
+			return usageErr(cmd, errors.New(
+				"--include-vcard-resources requires --include-profiles"))
+		}
 
-	fmt.Fprintf(os.Stderr,
-		"Created subset (%s)\n", result.Elapsed.Round(time.Millisecond),
-	)
-	fmt.Printf("Sources:       %d\n", result.Sources)
-	fmt.Printf("Messages:      %d\n", result.Messages)
-	fmt.Printf("Conversations: %d\n", result.Conversations)
-	fmt.Printf("Participants:  %d\n", result.Participants)
-	fmt.Printf("Labels:        %d\n", result.Labels)
-	if subsetIncludeProfiles {
-		fmt.Printf("Organizations: %d\n", result.Organizations)
-		fmt.Printf("Employments:   %d\n", result.Employments)
-	}
-	if result.PersonMergePackets > 0 || result.OmittedPersonMergePackets > 0 {
-		fmt.Printf("Merge packets: %d copied, %d omitted\n",
-			result.PersonMergePackets, result.OmittedPersonMergePackets)
-	}
-	writeAttachmentOmissionSummary(os.Stdout, os.Stderr, result.OmittedAttachmentFiles)
-	fmt.Printf("Database size: %s\n", formatSize(result.DBSize))
+		// store.CopySubset uses ATTACH DATABASE + SQLite-only file-stat
+		// semantics; refuse early on a PG DSN to mirror the equivalent
+		// guard in backupDatabase (cmd/msgvault/cmd/deduplicate.go).
+		if store.IsPostgresURL(cfg.DatabaseDSN()) {
+			return errors.New("create-subset is SQLite-only (uses ATTACH DATABASE); not supported with PostgreSQL stores")
+		}
+		srcDBPath, err := cfg.DatabasePath()
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(srcDBPath); os.IsNotExist(err) {
+			return fmt.Errorf(
+				"source database not found: %s\n"+
+					"Run 'msgvault init-db' and sync first",
+				srcDBPath,
+			)
+		}
 
-	if int64(subsetRows) > result.Messages {
-		fmt.Fprintf(os.Stderr,
-			"Note: requested %d messages but source only had %d\n",
-			subsetRows, result.Messages,
+		dstDir, err := filepath.Abs(importcmd.CallerPath(sourceRequestFrom(cmd).cwd, subsetOutput))
+		if err != nil {
+			return fmt.Errorf("resolve output path: %w", err)
+		}
+
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+			"Copying %d messages from %s...\n", subsetRows, srcDBPath,
 		)
+		if subsetIncludeAttributes {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
+				"WARNING: --include-attributes copies every included person's and referenced organization's current and historical attribute values, including sensitive content, provenance references, and actor metadata.")
+		}
+		if subsetIncludeProfiles {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
+				"WARNING: --include-profiles copies each person's profile details, history, media, contacts, relationships, jobs, and linked organizations' profiles, contacts, and media. It also copies where values came from.")
+		}
+		if subsetIncludeVCardResources {
+			warning := "WARNING: --include-vcard-resources copies every included person's complete native vCard bodies and retired-UID aliases. A body is copied whole and stays opaque, so it may carry custom properties and RELATED entries naming people outside the subset."
+			if subsetIncludeAttributes {
+				warning += " Complete merge packets are also copied when their dependency closure is present; packets retain immutable merge-time values even after later redaction."
+			} else {
+				warning += " Merge packets require --include-attributes and will be reported as omitted."
+			}
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), warning)
+		}
+
+		result, err := store.CopySubsetWithOptions(cmd.Context(), srcDBPath, dstDir, subsetRows,
+			subsetcopy.Options{
+				IncludeIdentity:       subsetIncludeIdentity,
+				IncludeAttributes:     subsetIncludeAttributes,
+				IncludeProfiles:       subsetIncludeProfiles,
+				IncludeVCardResources: subsetIncludeVCardResources,
+			})
+		if err != nil {
+			return fmt.Errorf("create subset: %w", err)
+		}
+
+		if result.FTSError != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: FTS index population failed: %v\n", result.FTSError)
+		}
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+			"Created subset (%s)\n", result.Elapsed.Round(time.Millisecond),
+		)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Sources:       %d\n", result.Sources)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Messages:      %d\n", result.Messages)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Conversations: %d\n", result.Conversations)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Participants:  %d\n", result.Participants)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Labels:        %d\n", result.Labels)
+		if subsetIncludeProfiles {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Organizations: %d\n", result.Organizations)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Employments:   %d\n", result.Employments)
+		}
+		if result.PersonMergePackets > 0 || result.OmittedPersonMergePackets > 0 {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Merge packets: %d copied, %d omitted\n",
+				result.PersonMergePackets, result.OmittedPersonMergePackets)
+		}
+		writeAttachmentOmissionSummary(cmd.OutOrStdout(), cmd.ErrOrStderr(), result.OmittedAttachmentFiles)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Database size: %s\n", clioutput.FormatSize(result.DBSize))
+
+		if int64(subsetRows) > result.Messages {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+				"Note: requested %d messages but source only had %d\n",
+				subsetRows, result.Messages,
+			)
+		}
+
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+			"\nTo use: MSGVAULT_HOME=%s msgvault tui\n", dstDir,
+		)
+
+		return nil
 	}
 
-	fmt.Fprintf(os.Stderr,
-		"\nTo use: MSGVAULT_HOME=%s msgvault tui\n", dstDir,
-	)
-
-	return nil
+	return createSubsetCmd
 }
-
+func init() { rootCmd.AddCommand(newCreateSubsetCmd()) }
 func writeAttachmentOmissionSummary(stdout, stderr io.Writer, count int64) {
 	if count <= 0 {
 		return

@@ -90,6 +90,8 @@ import type {
   CliRunStopResponse,
   CliSearchResponse,
   CliStatsResponse,
+  CommitmentDecisionRequest,
+  CommitmentDecisionResponse,
   CommunicationService,
   CommunicationServicesResponse,
   ConsentSettingsPeopleInferenceProviderPathParameters,
@@ -136,6 +138,7 @@ import type {
   DocbankAttachmentBackfillResponse,
   DocbankAttachmentStatus,
   DomainSummary,
+  DraftRequest,
   EmailFamily,
   EmbeddingStatus,
   Employment,
@@ -152,6 +155,7 @@ import type {
   FilteredMessagesResponse,
   FindContactCandidatesParams,
   FindKataIssuesParams,
+  FindPeopleWhoKnowParams,
   FindSimilarMessagesParams,
   GeneratePersonBriefPathParameters,
   GetActivityDayParams,
@@ -228,6 +232,7 @@ import type {
   GetTextStatsParams,
   GetTotalStatsParams,
   GmailIDsResponse,
+  GmailReconnectRequest,
   HealthResponse,
   HexRemoteRequest,
   HexRemoteResult,
@@ -314,6 +319,7 @@ import type {
   MCPEventsUnsubscribeRequest,
   MCPEventsUnsubscribeResult,
   MailFilesResponse,
+  MailSignInCallbackRequest,
   MailSignInEvent,
   MailSignInRequest,
   MailSignInStatus,
@@ -471,6 +477,7 @@ import type {
   SearchMessagesParams,
   SearchResult,
   SearchTextMessagesParams,
+  SetCommitmentDecisionPathParameters,
   SetOrganizationAttributeBody,
   SetOrganizationAttributePathParameters,
   SetPersonAttributeParams,
@@ -529,6 +536,7 @@ import type {
   VerifyCLIParams,
   VisualBuildRequest,
   VisualRetryRequest,
+  WhoKnowsResponse,
 } from "../models";
 
 import { orvalFetch } from "../../runtime";
@@ -1314,6 +1322,23 @@ export const createCLIDeletionManifest = (
   );
 };
 /**
+ * @summary Run a managed draft operation
+ */
+export const runDraft = (
+  draftRequest: DraftRequest,
+  options?: SecondParameter<typeof orvalText<CLIRunEvent>>,
+) => {
+  return orvalText<CLIRunEvent>(
+    {
+      url: `/api/v1/cli/draft`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: draftRequest,
+    },
+    options,
+  );
+};
+/**
  * @summary Plan CLI embeddings management
  */
 export const planCLIEmbeddings = (
@@ -1786,6 +1811,17 @@ export const getDomain = (
       url: `/api/v1/domains/${encodeURIComponent(String(domain))}`,
       method: "GET",
     },
+    options,
+  );
+};
+/**
+ * @summary Turn off search by meaning
+ */
+export const disableLocalEmbeddings = (
+  options?: SecondParameter<typeof orvalFetch<void>>,
+) => {
+  return orvalFetch<void>(
+    { url: `/api/v1/embeddings/local`, method: "DELETE" },
     options,
   );
 };
@@ -2468,6 +2504,24 @@ export const listLoops = (
   );
 };
 /**
+ * @summary Mark a message's promises done, snoozed, or open
+ */
+export const setCommitmentDecision = (
+  { commitmentId }: SetCommitmentDecisionPathParameters,
+  commitmentDecisionRequest: CommitmentDecisionRequest,
+  options?: SecondParameter<typeof orvalFetch<CommitmentDecisionResponse>>,
+) => {
+  return orvalFetch<CommitmentDecisionResponse>(
+    {
+      url: `/api/v1/loops/commitments/${encodeURIComponent(String(commitmentId))}/decision`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: commitmentDecisionRequest,
+    },
+    options,
+  );
+};
+/**
  * @summary Mark a loop done
  */
 export const markLoopDone = (
@@ -2554,6 +2608,40 @@ export const startMailSignIn = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: mailSignInRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Return Google's code to a waiting sign-in
+ */
+export const completeMailSignIn = (
+  mailSignInCallbackRequest: MailSignInCallbackRequest,
+  options?: SecondParameter<typeof orvalFetch<StatusMessageResponse>>,
+) => {
+  return orvalFetch<StatusMessageResponse>(
+    {
+      url: `/api/v1/mail-sign-in/callback`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mailSignInCallbackRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Sign in again to a Gmail source
+ */
+export const reconnectGmailSource = (
+  gmailReconnectRequest: GmailReconnectRequest,
+  options?: SecondParameter<typeof orvalStream<MailSignInEvent>>,
+) => {
+  return orvalStream<MailSignInEvent>(
+    {
+      url: `/api/v1/mail-sign-in/reconnect`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: gmailReconnectRequest,
     },
     options,
   );
@@ -2839,7 +2927,7 @@ export const unlinkMessageTask = (
   );
 };
 /**
- * @summary Consent and run one bounded visual attachment embedding pass
+ * @summary Start photo model setup or run one visual attachment embedding pass
  */
 export const startVisualAttachmentBuild = (
   visualBuildRequest: VisualBuildRequest,
@@ -3273,8 +3361,8 @@ export const createStandalonePerson = (
   );
 };
 /**
- * Returns stored and effective policy, inheritance source, canonical UID, saved address, and delivery policy revision. Pass that revision as expected_revision on a write. Omit endpoint to inspect the person-wide default.
- * @summary Inspect an exact contact delivery policy
+ * Choose exactly one of person_uid (optionally with a saved email endpoint), source_id or an exact lowercase ASCII domain. Returns stored and effective policy, inheritance source, reason and revision. Person and address reads exclude account rules. Pass that revision as expected_revision on a write.
+ * @summary Inspect a delivery policy
  */
 export const getDeliveryPolicy = (
   deliveryPolicyQuery: DeliveryPolicyQuery,
@@ -3291,8 +3379,8 @@ export const getDeliveryPolicy = (
   );
 };
 /**
- * Owner only. Sets draft_only or send_allowed, or clears an override when clear is true. Requires expected_revision from getDeliveryPolicy and a reason. Approving the person-wide default requires scope_acknowledgement person_all_routes.
- * @summary Set or clear a contact delivery policy
+ * Owner only. Use the same single target as getDeliveryPolicy. Set draft_only or send_allowed, or clear an override with clear=true. Only source_id accepts off, which blocks all sending on that account. Requires expected_revision from getDeliveryPolicy and a reason. Person and address receipts exclude account rules. Approving the person-wide default requires scope_acknowledgement person_all_routes.
+ * @summary Set or clear a delivery policy
  */
 export const writeDeliveryPolicy = (
   deliveryPolicyWrite: DeliveryPolicyWrite,
@@ -3359,6 +3447,19 @@ export const previewPersonTiers = (
 ) => {
   return orvalFetch<PersonTierPreview>(
     { url: `/api/v1/people/tiers`, method: "GET" },
+    options,
+  );
+};
+/**
+ * Ranks saved people, then unsaved contacts, by how many recent full-text matching messages they wrote plus matching declared ask_me_about topics. Each entry cites its messages. limits lists each way the search came up short: pool_full when more messages matched beyond the search pool, partial_index when full-text search was unavailable and fell back to subjects and snippets, and declared_truncated when declared topics were searched only in part. A message's From address is not a verified identity unless its citation has sender_authenticated.
+ * @summary Find people who wrote about a topic
+ */
+export const findPeopleWhoKnow = (
+  params: FindPeopleWhoKnowParams,
+  options?: SecondParameter<typeof orvalFetch<WhoKnowsResponse>>,
+) => {
+  return orvalFetch<WhoKnowsResponse>(
+    { url: `/api/v1/people/who-knows`, method: "GET", params },
     options,
   );
 };

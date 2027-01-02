@@ -18,8 +18,6 @@ const chatMembersRefreshBatch = 200
 // read-only Store cannot apply.
 var ErrChatMembersStale = errors.New("chat membership projection has pending changes")
 
-var chatConversationTypesSQL = "('" + strings.Join(identityindex.ChatConversationTypes, "', '") + "')"
-
 // installChatMembers creates the chat membership projection. chat_members
 // holds every live sender and non-mention recipient of each chat, with the
 // recipient display name as alias, so discovery never scans messages.
@@ -88,7 +86,7 @@ func sqliteChatMemberTriggers() []string {
 	markMessage := func(messageExpr string) string {
 		return `INSERT INTO chat_members_dirty (conversation_id)
 			SELECT c.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
-			WHERE m.id = ` + messageExpr + ` AND c.conversation_type IN ` + chatConversationTypesSQL + `
+			WHERE m.id = ` + messageExpr + ` AND c.conversation_type IN ` + identityindex.ChatConversationTypesSQL + `
 			ON CONFLICT (conversation_id) DO NOTHING;`
 	}
 	return []string{
@@ -101,7 +99,7 @@ func sqliteChatMemberTriggers() []string {
 				INSERT INTO chat_members_dirty (conversation_id)
 				SELECT id FROM conversations
 				WHERE id IN (OLD.conversation_id, NEW.conversation_id)
-				AND conversation_type IN ` + chatConversationTypesSQL + `
+				AND conversation_type IN ` + identityindex.ChatConversationTypesSQL + `
 				ON CONFLICT (conversation_id) DO NOTHING;
 			END`,
 		`DROP TRIGGER IF EXISTS trg_chat_members_messages_delete`,
@@ -110,7 +108,7 @@ func sqliteChatMemberTriggers() []string {
 			BEGIN
 				INSERT INTO chat_members_dirty (conversation_id)
 				SELECT id FROM conversations
-				WHERE id = OLD.conversation_id AND conversation_type IN ` + chatConversationTypesSQL + `
+				WHERE id = OLD.conversation_id AND conversation_type IN ` + identityindex.ChatConversationTypesSQL + `
 				ON CONFLICT (conversation_id) DO NOTHING;
 			END`,
 		`DROP TRIGGER IF EXISTS trg_chat_members_recipients_update`,
@@ -157,7 +155,7 @@ func postgresChatMemberTriggers() []string {
 		 BEGIN
 		     INSERT INTO chat_members_dirty (conversation_id)
 		     SELECT id FROM conversations
-		     WHERE id = p_conversation_id AND conversation_type IN ` + chatConversationTypesSQL + `
+		     WHERE id = p_conversation_id AND conversation_type IN ` + identityindex.ChatConversationTypesSQL + `
 		     ON CONFLICT (conversation_id) DO UPDATE SET conversation_id = excluded.conversation_id;
 		 END;
 		 $$ LANGUAGE plpgsql`,
@@ -227,7 +225,7 @@ func postgresChatMemberTriggers() []string {
 // until it commits and a PostgreSQL refresh cannot claim the chat early.
 func enqueueChatMembers(q querier, conversationID int64) error {
 	if _, err := q.Exec(`INSERT INTO chat_members_dirty (conversation_id)
-		SELECT id FROM conversations WHERE id = ? AND conversation_type IN `+chatConversationTypesSQL+`
+		SELECT id FROM conversations WHERE id = ? AND conversation_type IN `+identityindex.ChatConversationTypesSQL+`
 		ON CONFLICT (conversation_id) DO UPDATE SET conversation_id = excluded.conversation_id`, conversationID); err != nil {
 		return fmt.Errorf("enqueue chat members for conversation %d: %w", conversationID, err)
 	}
@@ -239,7 +237,7 @@ func enqueueChatMembers(q querier, conversationID int64) error {
 func enqueueChatMembersForMessage(q querier, messageID int64) error {
 	if _, err := q.Exec(`INSERT INTO chat_members_dirty (conversation_id)
 		SELECT c.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
-		WHERE m.id = ? AND c.conversation_type IN `+chatConversationTypesSQL+`
+		WHERE m.id = `+bigintParam+` AND c.conversation_type IN `+identityindex.ChatConversationTypesSQL+`
 		ON CONFLICT (conversation_id) DO UPDATE SET conversation_id = excluded.conversation_id`, messageID); err != nil {
 		return fmt.Errorf("enqueue chat members for message %d: %w", messageID, err)
 	}
@@ -256,7 +254,7 @@ func (s *Store) rebuildChatMembersContext(ctx context.Context) error {
 		}
 		if _, err := tx.ExecContext(ctx, s.dialect.InsertOrIgnore(
 			`INSERT OR IGNORE INTO chat_members_dirty (conversation_id)
-			SELECT id FROM conversations WHERE conversation_type IN `+chatConversationTypesSQL,
+			SELECT id FROM conversations WHERE conversation_type IN `+identityindex.ChatConversationTypesSQL,
 		)); err != nil {
 			return fmt.Errorf("queue chat members rebuild: %w", err)
 		}
@@ -269,13 +267,23 @@ func (s *Store) rebuildChatMembersContext(ctx context.Context) error {
 	})
 }
 
+// ChatMembersPendingContext reports whether any chat membership updates are
+// queued for refresh. It runs one indexed read and takes no write lock.
+func (s *Store) ChatMembersPendingContext(ctx context.Context) (bool, error) {
+	var dirty bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_members_dirty)`).Scan(&dirty); err != nil {
+		return false, fmt.Errorf("check chat members projection: %w", err)
+	}
+	return dirty, nil
+}
+
 // RefreshChatMembersContext applies queued chat changes before discovery
 // reads the projection. A clean projection costs one indexed read and takes
 // no write lock.
 func (s *Store) RefreshChatMembersContext(ctx context.Context) error {
-	var dirty bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_members_dirty)`).Scan(&dirty); err != nil {
-		return fmt.Errorf("check chat members projection: %w", err)
+	dirty, err := s.ChatMembersPendingContext(ctx)
+	if err != nil {
+		return err
 	}
 	if !dirty {
 		return nil
@@ -366,7 +374,7 @@ func (s *Store) rebuildChatProjectionTx(ctx context.Context, tx *loggedTx, ids [
 	}
 	live := LiveMessagesWhere("m", false)
 	chats := `JOIN conversations c ON c.id = m.conversation_id
-		WHERE m.conversation_id IN ` + in + ` AND c.conversation_type IN ` + chatConversationTypesSQL + ` AND ` + live
+		WHERE m.conversation_id IN ` + in + ` AND c.conversation_type IN ` + identityindex.ChatConversationTypesSQL + ` AND ` + live
 	members := `INSERT INTO chat_members (conversation_id, participant_id, alias)
 		SELECT m.conversation_id, m.sender_id, '' FROM messages m ` + chats + ` AND m.sender_id IS NOT NULL
 		UNION

@@ -14,6 +14,8 @@ import (
 
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/mailrecords"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
@@ -58,6 +60,23 @@ func (s *Store) ConversationExistsContext(ctx context.Context, conversationID in
 		return false, fmt.Errorf("check conversation: %w", err)
 	}
 	return exists, nil
+}
+
+// SetConversationGroupChat marks an archived conversation as a group.
+func (s *Store) SetConversationGroupChat(ctx context.Context, sourceID, conversationID int64) error {
+	if err := s.requireSyncSource(sourceID); err != nil {
+		return err
+	}
+	write := func(q querier) error {
+		_, err := q.Exec(fmt.Sprintf(`UPDATE conversations SET conversation_type = 'group_chat', updated_at = %s
+			WHERE id = ? AND source_id = ? AND conversation_type <> 'group_chat'`, s.dialect.Now()),
+			conversationID, sourceID)
+		return err
+	}
+	if s.syncGeneration != nil {
+		return s.withTxContext(ctx, func(tx *loggedTx) error { return write(boundQuerier{ctx: ctx, q: tx}) })
+	}
+	return write(boundQuerier{ctx: ctx, q: s.db})
 }
 
 // conversationRangeClause builds the optional time-bound SQL fragment for the
@@ -267,7 +286,7 @@ func (s *Store) GetConversationWindowContext(
 			m.is_from_me,
 			m.deleted_from_source_at,
 			COALESCE(LENGTH(mb.body_text), 0) + COALESCE(LENGTH(mb.body_html), 0),
-			CASE WHEN m.message_type IN ('chatwoot', 'meeting_transcript') THEN m.metadata ELSE NULL END
+			CASE WHEN m.message_type IN ('chatwoot', 'meeting_transcript', 'calendar_event') THEN m.metadata ELSE NULL END, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id)
 		FROM selected
 		JOIN messages m ON m.id = selected.id
 		LEFT JOIN message_recipients mr ON mr.id = (
@@ -295,9 +314,10 @@ func (s *Store) GetConversationWindowContext(
 	bodySizes := make([]int64, 0, before+after+1)
 	for rows.Next() {
 		var message APIMessage
+		var sender messageSender
 		var sentAt, deletedAt nullableTimestamp
 		var isFromMe sql.NullBool
-		var metadata sql.NullString
+		var metadata, originalDate sql.NullString
 		var bodySize int64
 		var hasIdentityLink bool
 		if err := rows.Scan(
@@ -308,10 +328,10 @@ func (s *Store) GetConversationWindowContext(
 			&message.SourceConversationID, &message.ConversationTitle, &message.ConversationType,
 			&message.Subject,
 			&message.MessageType,
-			&message.From,
-			&message.FromEmail,
-			&message.FromName,
-			&message.FromPhone,
+			&sender.email,
+			&sender.name,
+			&sender.identifier,
+			&sender.phone,
 			&message.FromParticipantID,
 			&hasIdentityLink,
 			&sentAt,
@@ -322,14 +342,18 @@ func (s *Store) GetConversationWindowContext(
 			&isFromMe,
 			&deletedAt,
 			&bodySize,
-			&metadata,
+			&metadata, &originalDate,
 		); err != nil {
 			return nil, fmt.Errorf("scan conversation message: %w", err)
 		}
+		sender.setOn(&message)
 		if !hasIdentityLink && calevent.IsRoomAttendee(message.FromEmail, false) {
 			message.FromParticipantID = 0
 		}
 		message.RelatedMessageID = RelatedMessageCandidate(message.ID, message.MessageType, metadata.String)
+		if message.MessageType == messageTypeCalendarEvent {
+			message.Calendar = ParseCalendarProjection(metadata.String, originalDate.String)
+		}
 		message.IsFromMe = isFromMe.Bool
 		if sentAt.Valid {
 			message.SentAt = sentAt.Time
@@ -494,8 +518,8 @@ func (s *Store) batchPopulateAttachments(ctx context.Context, messages []APIMess
 			&attachment.Size, &attachment.ContentHash, &storagePath, &sourceAttachmentID); err != nil {
 			return fmt.Errorf("scan conversation attachment: %w", err)
 		}
-		receiptHash := AttachmentReceiptHash(attachment.ContentHash, storagePath.String, sourceAttachmentID)
-		if IsURLStoragePath(storagePath.String) {
+		receiptHash := ledger.AttachmentReceiptHash(attachment.ContentHash, storagePath.String, sourceAttachmentID)
+		if ledger.IsURLStoragePath(storagePath.String) {
 			attachment.ContentHash = ""
 			attachment.URL = storagePath.String
 		}
@@ -511,7 +535,7 @@ func (s *Store) batchPopulateAttachments(ctx context.Context, messages []APIMess
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	refs, err := LoadDocbankAttachmentRefs(ctx, ReadDBContext(ctx, s.db.DB), s.Rebind, "", hashes)
+	refs, err := ledger.LoadDocbankAttachmentRefs(ctx, ReadDBContext(ctx, s.db.DB), s.Rebind, "", hashes)
 	if err != nil {
 		return err
 	}
@@ -945,7 +969,7 @@ func (s *Store) ConversationMetadataBatchContext(ctx context.Context,
 		`SELECT source_conversation_id, metadata
 		 FROM conversations
 		 WHERE source_id = ? AND source_conversation_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var sourceConversationID string
 			var value sql.NullString
 			if err := rows.Scan(&sourceConversationID, &value); err != nil {
@@ -957,6 +981,7 @@ func (s *Store) ConversationMetadataBatchContext(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("load conversation metadata batch: %w", err)
 	}
+	keyByRequestedID(s, metadata, sourceConversationIDs)
 	return metadata, nil
 }
 
@@ -966,7 +991,7 @@ func (s *Store) ConversationTitlesBatchContext(ctx context.Context, sourceID int
 	err := queryInChunksContext(ctx, s.db, ids, []any{sourceID},
 		`SELECT source_conversation_id, COALESCE(title, '') FROM conversations
 		 WHERE source_id = ? AND source_conversation_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id, title string
 			if err := rows.Scan(&id, &title); err != nil {
 				return err
@@ -977,6 +1002,7 @@ func (s *Store) ConversationTitlesBatchContext(ctx context.Context, sourceID int
 	if err != nil {
 		return nil, fmt.Errorf("load conversation titles batch: %w", err)
 	}
+	keyByRequestedID(s, titles, ids)
 	return titles, nil
 }
 
@@ -993,7 +1019,7 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 	metadata := make(map[int64]APIMessage, len(ids))
 	// Saved speech is searchable, so it is classified with the body.
 	voice := make(map[int64]string)
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), m.metadata, `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), m.metadata, `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *sqltrace.Rows) error {
 		var msg APIMessage
 		var rawMetadata sql.NullString
 		var speech string

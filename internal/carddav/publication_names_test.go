@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -54,7 +57,7 @@ func TestPublicationDisplayNameRenameUploadsOnce(t *testing.T) {
 			require.NoError(service.ReconcilePublications(t.Context()))
 			assert.Equal([]string{"New Example"}, publicationFullNames(t, fixture.body))
 			assert.Equal(2, fixture.puts)
-			resource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+			resource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 			require.NoError(err)
 			assert.True(resource.LocallyPublished)
 			envelope, err := st.GetVCardResourceEnvelopeContext(t.Context(), "carddav:"+strconv.FormatInt(book.ID, 10), resource.Href)
@@ -122,13 +125,13 @@ func FuzzPublicationDisplayNameReplacement(f *testing.F) {
 		snapshot := &store.PersonVCardSnapshot{Profile: store.PersonProfile{Person: person}}
 		source := &store.CardDAVPublicationReviewSource{
 			Person: person, Snapshot: snapshot,
-			Book: store.CardDAVAddressBook{ID: 1, CanonicalURL: "https://contacts.example/books/personal/", SupportedVCardVersions: []string{"4.0"}},
+			Book: carddavrecord.AddressBook{ID: 1, CanonicalURL: "https://contacts.example/books/personal/", SupportedVCardVersions: []string{"4.0"}},
 		}
 		first, err := service.preparePublicationEnvelope(source)
 		require.NoError(err)
 		assert.Equal([]string{initial}, publicationFullNames(t, first.StoredBody))
 		snapshot.Profile.Person.DisplayName, source.Person.DisplayName = &renamed, &renamed
-		source.Resource = &store.CardDAVResource{Governance: store.CardDAVGovernanceLocal}
+		source.Resource = &carddavrecord.Resource{Governance: carddavrecord.GovernanceLocal}
 		source.Envelope = &store.VCardResourceEnvelopeRecord{ResourceEnvelope: first}
 		second, err := service.preparePublicationEnvelope(source)
 		require.NoError(err)
@@ -228,10 +231,10 @@ func TestPublicationKeepRemoteStillProtectsTypedName(t *testing.T) {
 	fixture.etag, fixture.delete412 = `"remote-edit"`, true
 	var conflict *ConflictError
 	require.ErrorAs(service.UnpublishPerson(t.Context(), personID), &conflict)
-	require.ErrorIs(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepRemote), store.ErrCardDAVRemoteProtected)
-	retained, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	require.ErrorIs(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepRemote), carddavrecord.ErrRemoteProtected)
+	retained, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
-	assert.Equal(store.CardDAVConflictUnresolved, retained.Status)
+	assert.Equal(carddavrecord.ConflictUnresolved, retained.Status)
 }
 
 func TestPublicationKeepRemoteDoesNotReplayRenameOverGeneratedFullName(t *testing.T) {
@@ -324,6 +327,15 @@ func TestPublicationKeepRemoteDoesNotReplayRenameWhenGeneratedFullNameIsCleared(
 	}
 }
 
+// changeRemoteStructuredName changes N the way a contacts app does when it
+// changes the name of the published Alice Example.
+func changeRemoteStructuredName(t *testing.T, body []byte, name string) []byte {
+	t.Helper()
+	published := []byte("\r\nN:;Alice Example;;;\r\n")
+	require.Contains(t, string(body), string(published))
+	return bytes.Replace(body, published, []byte("\r\n"+name+"\r\n"), 1)
+}
+
 func TestPublicationKeepRemoteDoesNotRestoreClearedScalarFullName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -346,6 +358,7 @@ func TestPublicationKeepRemoteDoesNotRestoreClearedScalarFullName(t *testing.T) 
 			require.NoError(err)
 			_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, new("Local Example"))
 			require.NoError(err)
+			fixture.body = changeRemoteStructuredName(t, fixture.body, "N:;;;;")
 			if tc.remove {
 				fixture.body = bytes.Replace(fixture.body, []byte("FN:Alice Example\r\n"), nil, 1)
 			} else {
@@ -374,10 +387,13 @@ func TestPublicationRemoteFullNameRemovalRequiresConflict(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
+		structured  string
 		replacement string
+		want        *string
 	}{
-		{name: "blank", replacement: "FN: \r\n"},
-		{name: "removed"},
+		{name: "structured", structured: "N:Diaz;Ann", want: new("Ann Diaz")},
+		{name: "blank", structured: "N:;;;;", replacement: "FN: \r\n"},
+		{name: "removed", structured: "N:;;;;"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -388,6 +404,7 @@ func TestPublicationRemoteFullNameRemovalRequiresConflict(t *testing.T) {
 			t.Cleanup(server.Close)
 			service, st, personID, book := seededMutationServiceForServer(t, server)
 			require.NoError(service.PublishPerson(t.Context(), personID))
+			fixture.body = changeRemoteStructuredName(t, fixture.body, tc.structured)
 			fixture.body = bytes.Replace(fixture.body, []byte("FN:Alice Example\r\n"), []byte(tc.replacement), 1)
 			fixture.etag = `"remote-edit"`
 			_, err := service.Sync(t.Context(), SyncOptions{Full: true})
@@ -396,15 +413,15 @@ func TestPublicationRemoteFullNameRemovalRequiresConflict(t *testing.T) {
 			person, err := st.GetPersonContext(t.Context(), personID)
 			require.NoError(err)
 			assert.Equal(new("Alice Example"), person.DisplayName, "a pull must not clear the local label")
-			resource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+			resource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 			require.NoError(err)
-			conflict, err := st.GetUnresolvedCardDAVConflictForMappingContext(t.Context(), book.ID, resource.Href)
+			conflict, err := carddavrepo.New(st.Core()).GetUnresolvedConflictForMapping(t.Context(), book.ID, resource.Href)
 			require.NoError(err)
 
 			require.NoError(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepRemote))
 			person, err = st.GetPersonContext(t.Context(), personID)
 			require.NoError(err)
-			assert.Nil(person.DisplayName, "keep-remote accepts the removal")
+			assert.Equal(tc.want, person.DisplayName)
 			assert.NotContains(publicationFullNames(t, fixture.body), "Alice Example")
 		})
 	}
@@ -500,13 +517,14 @@ func TestPublicationRejectedRenameStaysRejectedAfterRemoteNameRemoval(t *testing
 				require.Equal([]string{"Alice Example"}, publicationFullNames(t, fixture.body))
 			}
 
+			fixture.body = changeRemoteStructuredName(t, fixture.body, "N:;;;;")
 			fixture.body = bytes.Replace(fixture.body, []byte("FN:Alice Example\r\n"), nil, 1)
 			fixture.etag = `"remote-removal"`
 			_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 			require.NoError(err)
-			resource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+			resource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 			require.NoError(err)
-			removal, err := st.GetUnresolvedCardDAVConflictForMappingContext(t.Context(), book.ID, resource.Href)
+			removal, err := carddavrepo.New(st.Core()).GetUnresolvedConflictForMapping(t.Context(), book.ID, resource.Href)
 			require.NoError(err, "a pull must not let the rejected label replace the removed name")
 			require.NoError(service.ResolveConflict(t.Context(), removal.ID, ResolutionKeepRemote))
 
@@ -517,6 +535,66 @@ func TestPublicationRejectedRenameStaysRejectedAfterRemoteNameRemoval(t *testing
 			assert.NotContains(publicationFullNames(t, fixture.body), "Local Example")
 		})
 	}
+}
+
+func TestPublicationLeavesStructuredNameEditedElsewhere(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	fixture := &conflictMutationServer{}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, personID, _ := seededMutationServiceForServer(t, server)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	fixture.body = changeRemoteStructuredName(t, fixture.body, "N:;Zoe;;;")
+	fixture.body = bytes.Replace(fixture.body, []byte("FN:Alice Example"), []byte("FN:Zoe"), 1)
+	fixture.etag = `"remote-rename"`
+	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+
+	person, err := st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	renamed := "Zoe Example"
+	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, &renamed)
+	require.NoError(err)
+	_, err = st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "zoe@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	require.Contains(string(fixture.body), "zoe@example.test")
+	require.Contains(string(fixture.body), "\r\nN:;Zoe;;;\r\n")
+}
+
+// Version 3.0 omits a pronunciation, so the N it sends instead is not the
+// pronunciation's and can be renamed elsewhere.
+func TestPublicationWithPronunciationAcceptsRemoteRename(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	fixture := &conflictMutationServer{}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, personID, _ := seededMutationServiceForServer(t, server)
+	_, err := st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+		NameKind: store.PersonNamePhonetic, GivenName: new("Alis"), PhoneticSystem: new("ipa"),
+		OriginalValue: ";Alis;;;", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	fixture.body = changeRemoteStructuredName(t, fixture.body, "N:;Zoe;;;")
+	fixture.body = bytes.Replace(fixture.body, []byte("FN:Alice Example"), []byte("FN:Zoe"), 1)
+	fixture.etag = `"remote-rename"`
+	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+
+	conflicts, err := carddavrepo.New(st.Core()).ListConflicts(t.Context(), true, carddavrecord.AllAccounts)
+	require.NoError(err)
+	require.Empty(conflicts)
+	names, err := st.ListPersonNamesContext(t.Context(), personID, true)
+	require.NoError(err)
+	require.True(slices.ContainsFunc(names, func(name store.PersonName) bool {
+		return name.NameKind == store.PersonNamePhonetic && name.GivenName != nil && *name.GivenName == "Alis"
+	}))
 }
 
 func TestPublicationConvergedRenameKeepsLabelOwnership(t *testing.T) {
@@ -532,11 +610,12 @@ func TestPublicationConvergedRenameKeepsLabelOwnership(t *testing.T) {
 	require.NoError(err)
 	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, new("Same Example"))
 	require.NoError(err)
+	fixture.body = changeRemoteStructuredName(t, fixture.body, "N:;Same Example;;;")
 	fixture.body = bytes.Replace(fixture.body, []byte("FN:Alice Example"), []byte("FN:Same Example"), 1)
 	fixture.etag = `"remote-same-rename"`
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
-	conflicts, err := st.ListCardDAVConflictsContext(t.Context(), true, store.AllCardDAVAccounts)
+	conflicts, err := carddavrepo.New(st.Core()).ListConflicts(t.Context(), true, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Empty(conflicts)
 

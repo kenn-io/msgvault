@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
@@ -74,6 +75,7 @@ func (t mailProfileTransport) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 func TestMailSignInProviderCompletion(t *testing.T) {
+	lockGoogleCallbackPort(t)
 	for _, tc := range []struct {
 		name, actualEmail                                         string
 		mismatch, changed, referenced, calendar, cancel, readonly bool
@@ -98,10 +100,10 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				switch r.URL.Path {
 				case "/token":
 					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "test-access", "refresh_token": "test-refresh", "token_type": "Bearer", "expires_in": 3600, "scope": scopes})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"access_token": "test-access", "refresh_token": "test-refresh", "token_type": "Bearer", "expires_in": 3600, "scope": scopes}))
 				case "/profile":
 					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(map[string]string{"emailAddress": tc.actualEmail})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"emailAddress": tc.actualEmail}))
 				default:
 					http.NotFound(w, r)
 				}
@@ -253,7 +255,7 @@ func TestMailSignInRefusedBeforeConsent(t *testing.T) {
 		} {
 			resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(body), "", "")
 			require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
-			var failure ErrorResponse
+			var failure apiwire.ErrorResponse
 			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &failure))
 			assert.Equal(t, "bad_request", failure.Error)
 		}

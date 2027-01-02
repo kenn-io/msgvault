@@ -5,15 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/caldav"
-	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/synccmd"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -48,31 +46,6 @@ func calDAVSources(cfg *config.Config, names []string) ([]config.CalDAVSource, e
 	return out, nil
 }
 
-// newCalDAVClient reads the password file and builds the read-only DAV client.
-func newCalDAVClient(src config.CalDAVSource) (*carddav.Client, caldav.Account, error) {
-	account := caldav.Account{Name: src.Name, URL: src.URL, Username: src.Username, TimeZone: src.TimeZone, Calendars: src.Calendars}
-	password, err := providercredentials.ReadSecretFile(src.PasswordFile)
-	if err != nil {
-		return nil, account, fmt.Errorf("caldav %s password: %w", src.Name, err)
-	}
-	origin, err := url.Parse(src.URL)
-	if err != nil {
-		return nil, account, fmt.Errorf("caldav %s url: %w", src.Name, err)
-	}
-	trustedOrigin, trustedAddresses, err := src.TrustedDestination()
-	if err != nil {
-		return nil, account, fmt.Errorf("caldav %s: %w", src.Name, err)
-	}
-	client, err := carddav.NewClient(carddav.ClientOptions{
-		CredentialOrigin: origin, Username: src.Username, Password: password,
-		TrustedOrigin: trustedOrigin, TrustedAddresses: trustedAddresses,
-	})
-	if err != nil {
-		return nil, account, fmt.Errorf("caldav %s: %w", src.Name, err)
-	}
-	return client, account, nil
-}
-
 func newAddCalDAVCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "add <name>",
@@ -83,32 +56,26 @@ msgvault source caldav sync to archive them. The server is only read.`,
 		Example: "  msgvault source caldav add work",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
+			request := sourceRequestFrom(cmd)
+			if request == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			sources, err := calDAVSources(state.cfg, args)
+			sources, err := calDAVSources(request.cfg, args)
 			if err != nil {
 				return err
 			}
-			client, account, err := newCalDAVClient(sources[0])
+			client, account, err := synccmd.OpenCalDAV(sources[0])
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			env, cleanup, err := request.open(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer cleanup()
-			calendars, err := caldav.Register(cmd.Context(), st, client, account)
+			calendars, err := caldav.Register(cmd.Context(), env.Store, client, account)
 			if err != nil {
 				return err
-			}
-			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-				return fmt.Errorf("post-source-create migrations: %w", err)
 			}
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprintf(out, "Registered %d CalDAV calendar(s) for %s:\n", len(calendars), account.Name)
@@ -124,6 +91,7 @@ msgvault source caldav sync to archive them. The server is only read.`,
 func newSyncCalDAVCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sync [name]...",
+		Args:  cobra.ArbitraryArgs,
 		Short: "Archive events from CalDAV calendars",
 		Long: `Read every calendar of the named [[caldav]] accounts, or of every account,
 and archive the events that changed. Calendars that discovery finds for the
@@ -132,60 +100,37 @@ in the archive, marked deleted. The server is only read.`,
 		Example: `  msgvault source caldav sync
   msgvault source caldav sync work`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
+			request := sourceRequestFrom(cmd)
+			if request == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			sources, err := calDAVSources(state.cfg, args)
+			sources, err := calDAVSources(request.cfg, args)
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			env, cleanup, err := request.open(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping CalDAV sync...")
-			defer stop()
+			defer noteInterrupt(cmd, "\nInterrupted. Stopping CalDAV sync...")()
+			ctx, out := cmd.Context(), cmd.OutOrStdout()
 			var errs []error
 			for _, src := range sources {
 				if err := ctx.Err(); err != nil {
 					errs = append(errs, err)
 					break
 				}
-				errs = append(errs, syncCalDAVAccount(ctx, cmd.OutOrStdout(), st, src))
+				sum, err := env.CalDAV(ctx, src)
+				if sum != nil {
+					printCalDAVSummary(out, src.Name, sum)
+				}
+				errs = append(errs, err)
 			}
-			errs = append(errs, rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))
 			return errors.Join(errs...)
 		},
 	}
 	return addManualSyncCacheFlags(cmd)
-}
-
-func syncCalDAVAccount(ctx context.Context, out io.Writer, st *store.Store, src config.CalDAVSource) error {
-	client, account, err := newCalDAVClient(src)
-	var sum *caldav.Summary
-	if err == nil {
-		sum, err = caldav.Sync(ctx, st, client, account, loggerFromContext(ctx))
-		if sum != nil {
-			printCalDAVSummary(out, account.Name, sum)
-		}
-	}
-	// Sync history and failure alerts look sources up by identifier, so a
-	// failure of the whole account, such as an unreadable password file,
-	// counts against each of its calendars.
-	calendars, listErr := caldav.Sources(ctx, st, src.Name)
-	for _, cal := range calendars {
-		calErr := err
-		if calErr == nil {
-			calErr = sum.Failed[cal.Identifier]
-		}
-		_ = recordSyncAttempt(ctx, caldav.SourceType, cal.Identifier, calErr)
-	}
-	return errors.Join(err, sum.Err(), listErr)
 }
 
 func printCalDAVSummary(out io.Writer, name string, sum *caldav.Summary) {
@@ -202,7 +147,11 @@ func printCalDAVSummary(out io.Writer, name string, sum *caldav.Summary) {
 
 // runConfiguredCalDAVSync is the scheduler job of one [[caldav]] entry.
 func runConfiguredCalDAVSync(ctx context.Context, st *store.Store, src config.CalDAVSource) error {
-	err := syncCalDAVAccount(ctx, io.Discard, st, src)
+	env, err := sourceEnv(ctx, st)
+	if err != nil {
+		return err
+	}
+	_, err = env.CalDAV(ctx, src)
 	return errors.Join(err, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), caldav.SourceType))
 }
 

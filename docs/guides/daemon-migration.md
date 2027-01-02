@@ -70,11 +70,15 @@ Starting in v0.20.0, remote deletion remains permanently opt-in. The invoking CL
 
 | Variable | Used by |
 |---|---|
-| `MSGVAULT_IMAP_PASSWORD` | `add-imap` |
-| `MSGVAULT_BEEPER_TOKEN` | `add-beeper` |
-| `MSGVAULT_SLACK_TOKEN` | `add-slack` |
-| `MSGVAULT_ENABLE_REMOTE_DELETE` | One-command `delete-staged` consent; durable consent uses invoking-CLI config |
-| The variable named by `[vector.embeddings].api_key_env` | `embeddings build` / `embed` |
+| `MSGVAULT_IMAP_PASSWORD` | `add-imap` (`source imap add`) |
+| `MSGVAULT_BEEPER_TOKEN` | `add-beeper` (`source beeper add`) |
+| `MSGVAULT_SLACK_TOKEN` | `add-slack` (`source slack add`) |
+| `MSGVAULT_SLACK_COOKIE` | `add-slack` (`source slack add`; browser session `d` cookie) |
+| `MSGVAULT_ENABLE_REMOTE_DELETE` | One-command `delete-staged` (`deletion execute`) consent; durable consent uses invoking-CLI config |
+| The variable named by `[vector.embeddings].api_key_env` | `embeddings build`, `embeddings resume`, and deprecated `build-embeddings` |
+| The variable named by `[people.sweep.providers.<name>].credential_env` | `person sweep run` (active profile), and the post-save check run by `person provider add` and `person provider set` |
+| The variable named by `[people.enrichment].suppression_key_env` | `person enrichment run` and `person enrichment suppress --person` |
+| The variable named by an enabled `[[people.enrichment.providers]].api_key_env` | `person enrichment run` |
 
 If an operation needs any other environment variable, such as a proxy setting, export it before starting the daemon (in the shell that runs `msgvault daemon start`, in your systemd unit, or in your Docker environment), and run `msgvault daemon restart` if you change it later.
 
@@ -96,7 +100,7 @@ You see a few new files under `~/.msgvault/`:
 - `daemon.lock`, `db.write.lock`, `serve.background.lock`: ownership and launch locks.
 - A daemon runtime record holding the daemon's port, version, and API schema, which CLI processes use to discover the auto-selected port. The daemon checks this record every 30 seconds and republishes it if it is missing, so a record removed out from under a running daemon heals itself without a restart.
 
-By default, the daemon binds `127.0.0.1` on an auto-selected port. Set `[server].api_port` for a stable port (required for remote and NAS deployments), and keep in mind that binding a non-loopback address still requires an `api_key`.
+By default, the daemon binds `127.0.0.1` on an auto-selected port. It saves the port in `serve.port` in the data directory and reuses it after a restart or idle shutdown unless another program has taken it. Set `[server].api_port` for a stable port (required for remote and NAS deployments), and keep in mind that binding a non-loopback address still requires an `api_key`.
 
 ## Deprecated flags (as of 0.17.0)
 

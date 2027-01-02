@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -50,6 +51,9 @@ const (
 	runtimeBackgroundValue          = "true"
 	runtimeStartupCacheBuildOutcome = "startup_cache_build_outcome"
 	daemonProbeTick                 = 250 * time.Millisecond
+	// daemonExitTick is short because it only checks a process or a lock file,
+	// and the user waits for the result.
+	daemonExitTick = 25 * time.Millisecond
 )
 
 // daemonStartupPhaseInitial is published in the runtime record the moment the
@@ -201,7 +205,7 @@ func findIncompatibleDaemonRuntime(ctx context.Context, dataDir string) (*Daemon
 // that a daemon still owns the data directory, but do not authorize sending an
 // API key or signaling its PID.
 func findLegacyDaemonRuntimeForLifecycle(ctx context.Context, dataDir string) (*DaemonRuntime, bool, error) {
-	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
+	ownershipHeld, err := cliarchive.DaemonOwnerLockHeld(dataDir)
 	if err != nil {
 		return nil, false, fmt.Errorf("inspect daemon ownership: %w", err)
 	}
@@ -225,7 +229,7 @@ func findLegacyDaemonRuntimeForLifecycle(ctx context.Context, dataDir string) (*
 		if probeErr != nil || info.PID != rec.PID {
 			continue
 		}
-		ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+		ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 		if ownershipErr != nil {
 			return nil, false, fmt.Errorf("recheck daemon ownership: %w", ownershipErr)
 		}
@@ -292,26 +296,32 @@ func listLiveDaemonRuntimeRecords(dataDir string) ([]daemon.RuntimeRecord, error
 }
 
 func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([]daemon.RuntimeRecord, error) {
+	records, _, err := inspectDaemonRuntimeRecords(ctx, dataDir)
+	return records, err
+}
+
+// inspectDaemonRuntimeRecords reports ownership only when there are records to validate.
+func inspectDaemonRuntimeRecords(ctx context.Context, dataDir string) ([]daemon.RuntimeRecord, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	store := daemonRuntimeStore(dataDir)
 	_, _ = store.CleanupDead()
 	records, err := store.List()
 	if err != nil {
-		return nil, fmt.Errorf("list daemon runtimes: %w", err)
+		return nil, false, fmt.Errorf("list daemon runtimes: %w", err)
 	}
 	if len(records) == 0 {
 		// Probing takes the ownership lock briefly. Leave startup free to claim
 		// it while there are no runtime records to validate.
-		return records, nil
+		return records, false, nil
 	}
-	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
+	ownershipHeld, err := cliarchive.DaemonOwnerLockHeld(dataDir)
 	if err != nil {
-		return nil, fmt.Errorf("inspect daemon ownership: %w", err)
+		return nil, false, fmt.Errorf("inspect daemon ownership: %w", err)
 	}
 	alive := make([]daemon.RuntimeRecord, 0, len(records))
 	for _, rec := range records {
@@ -332,7 +342,7 @@ func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([
 			proved, proofErr := proveDaemonRuntimeIdentity(ctx, rec)
 			if proofErr != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return nil, ctxErr
+					return nil, false, ctxErr
 				}
 				continue
 			}
@@ -342,7 +352,7 @@ func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([
 		}
 		alive = append(alive, rec)
 	}
-	return alive, nil
+	return alive, ownershipHeld, nil
 }
 
 func daemonRuntimeFromRecord(rec daemon.RuntimeRecord) *DaemonRuntime {
@@ -389,6 +399,10 @@ func daemonRuntimeCompatibilityError(rt *DaemonRuntime) error {
 }
 
 func apiSchemaCompatibilityError(peerVersion string) error {
+	return compareAPISchemas(peerVersion, api.APISchemaVersion)
+}
+
+func compareAPISchemas(peerVersion, clientVersion string) error {
 	if peerVersion == "" {
 		// Every daemon that writes a runtime record or serves authenticated
 		// health has reported its schema version since the daemon-only
@@ -397,29 +411,31 @@ func apiSchemaCompatibilityError(peerVersion string) error {
 		return fmt.Errorf(
 			"daemon does not report an API schema version, so it predates schema "+
 				"2.0.0 and is incompatible with this CLI (schema %s); upgrade the daemon",
-			api.APISchemaVersion)
+			clientVersion)
 	}
 	peerMajor, ok := apiSchemaMajor(peerVersion)
 	if !ok {
 		return fmt.Errorf("daemon API schema version %q is invalid", peerVersion)
 	}
-	currentMajor, ok := apiSchemaMajor(api.APISchemaVersion)
+	currentMajor, ok := apiSchemaMajor(clientVersion)
 	if !ok {
-		return fmt.Errorf("client API schema version %q is invalid", api.APISchemaVersion)
+		return fmt.Errorf("client API schema version %q is invalid", clientVersion)
 	}
 	if peerMajor != currentMajor {
 		return fmt.Errorf(
 			"daemon API schema version %q is incompatible with client API schema version %q",
-			peerVersion, api.APISchemaVersion,
+			peerVersion, clientVersion,
 		)
 	}
-	// The CLI and its daemon run the same release. A newer daemon of the
-	// same major version only adds to the contract, but an older one may lack
-	// routes and fields this CLI relies on without checking for them.
-	if !daemonclient.APISchemaVersionAtLeast(peerVersion, api.APISchemaVersion) {
+	// The CLI and its daemon ship in the same release. A newer daemon of the
+	// same major version only adds to the contract, but one with an older
+	// schema version may widen results or actions. Additive changes need no
+	// version bump, so a daemon with the same version may still lack routes
+	// and fields this CLI has.
+	if !daemonclient.APISchemaVersionAtLeast(peerVersion, clientVersion) {
 		return fmt.Errorf(
 			"daemon API schema version %q is older than this CLI's API schema %s; upgrade the daemon",
-			peerVersion, api.APISchemaVersion,
+			peerVersion, clientVersion,
 		)
 	}
 	return nil
@@ -486,7 +502,7 @@ func probeDaemonRuntimeIdentity(ctx context.Context, rec daemon.RuntimeRecord) (
 	}
 	proofCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	client, err := localDaemonAPIClient(url, "")
+	client, err := localDaemonAPIClient(localDaemonHTTPClient, url, "", "")
 	if err != nil {
 		return daemonIdentityUnverified, fmt.Errorf("create daemon identity client: %w", err)
 	}
@@ -540,6 +556,12 @@ func runtimeRecordIdentity(rec daemon.RuntimeRecord) createTimeComparison {
 	return compareProcessCreateTime(rec.PID, rec.Metadata[runtimeCreateTime])
 }
 
+func init() {
+	// Keep the same boot time across PID checks during stop. In containers,
+	// gopsutil estimates it from uptime and can round differently on each read.
+	process.EnableBootTimeCache(true)
+}
+
 // processCreateTimeMillisForRun is swappable in tests to simulate gopsutil
 // failures and skewed create-time reads.
 var processCreateTimeMillisForRun = processCreateTimeMillis
@@ -575,12 +597,8 @@ const (
 	createTimeUnknown
 )
 
-// createTimeToleranceMillis classifies whole-second jitter separately from a
-// process-identity mismatch. gopsutil derives a process's create time from the
-// boot time, and on Linux the boot-time read is recomputed per call with
-// one-second granularity (in container guests it is now-minus-uptime,
-// truncated), so two reads of the same live process legitimately differ by up
-// to a whole second in either direction.
+// The daemon and CLI can still estimate different boot times. Treat small
+// differences as skew for discovery, never as permission to signal a PID.
 const createTimeToleranceMillis int64 = 2000
 
 func compareProcessCreateTime(pid int, recordedMillis string) createTimeComparison {
@@ -696,9 +714,13 @@ func reportRetainedDaemonVersion(ctx context.Context, w io.Writer, rt *DaemonRun
 }
 
 func daemonRestartCommand(ctx context.Context) string {
+	return daemonRestartCommandFor(ctx, nativeCommandExecutable())
+}
+
+func daemonRestartCommandFor(ctx context.Context, executable string) string {
 	options := optionsFromContext(ctx)
 	args := invocationGlobalArgs(invocationOptions{cfgFile: options.cfgFile, homeDir: options.homeDir})
-	restart, _ := formatNativeCommand(append(args, "daemon", "restart"))
+	restart, _ := formatCommand(executable, append(args, "daemon", "restart"), runtime.GOOS)
 	return restart
 }
 
@@ -781,12 +803,18 @@ func shouldUpgradeIncompatibleDaemonRuntimeWithPolicy(rt *DaemonRuntime, current
 	return shouldUpgradeDaemonRuntimeWithPolicy(rt, currentVersion, policy)
 }
 
-func localDaemonAPIClient(baseURL, apiKey string) (*apiclient.Client, error) {
+// localDaemonAPIClient returns a client for the daemon at baseURL. Requests with a
+// key or a token need an httpClient from provedDaemonHTTPClient. runtimeToken is
+// the private token from the runtime record of the daemon, or empty if it is not
+// needed.
+func localDaemonAPIClient(httpClient *http.Client, baseURL, apiKey, runtimeToken string) (*apiclient.Client, error) {
 	client, err := daemonclient.New(daemonclient.Config{
-		URL: baseURL, APIKey: apiKey, AllowInsecure: true, HTTPClient: localDaemonHTTPClient,
+		URL: baseURL, APIKey: apiKey, LocalDaemonToken: runtimeToken, AllowInsecure: true, HTTPClient: httpClient,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return client.GeneratedClient()
 }
+
+var daemonCLIExecutableResolver = os.Executable

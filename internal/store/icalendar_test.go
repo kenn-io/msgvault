@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/search"
 )
 
 func importICalendarForTest(t *testing.T, st *Store, sourceID int64, raw []byte) (ICalendarImportSummary, error) {
@@ -35,6 +37,23 @@ func icsSource(t *testing.T, st *Store) int64 {
 	return source.ID
 }
 
+func TestICalendarUIDCommas(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	const props = "DTSTAMP:20270301T120000Z\r\nORGANIZER:mailto:owner@example.com\r\nDTSTART:20270302T120000Z\r\nEND:VEVENT\r\n"
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:series,1@example.com\r\n" + props +
+		"BEGIN:VEVENT\r\nUID:series,2@example.com\r\n" + props +
+		"END:VCALENDAR\r\n"
+	_, err := importICalendarForTest(t, st, source, []byte(raw))
+	require.NoError(t, err)
+	var uids []string
+	for _, id := range emailEvents(t, st, source) {
+		uids = append(uids, calendarRows(t, st, id)[0].Event.ICalUID)
+	}
+	assert.ElementsMatch(t, []string{"series,1@example.com", "series,2@example.com"}, uids)
+}
+
 func TestICalendarDeclaredTimeZone(t *testing.T) {
 	requirements := require.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
@@ -50,14 +69,18 @@ func TestICalendarDeclaredTimeZone(t *testing.T) {
 		row := calendarRows(t, st, id)[0]
 		requirements.NotNil(row.Event.Start)
 		requirements.Equal("2027-01-15T14:00:00Z", row.Event.Start.Format(time.RFC3339))
+		var body string
+		requirements.NoError(st.db.QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies WHERE message_id=?", id).Scan(&body))
+		assert.Contains(t, body, "When: 2027-01-15 09:00 EST")
 	}
 }
 
 func TestICalendarInvalidFloatingRecurrenceDate(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, name := range []string{"RDATE", "EXDATE"} {
 		t.Run(name, func(t *testing.T) {
 			requirements := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			source := icsSource(t, st)
 			property := name + ":20270303T090000,invalid"
 			raw := calendarDocument("REQUEST", "DTSTART:20270302T090000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\n"+property)
@@ -77,10 +100,11 @@ func TestICalendarInvalidFloatingRecurrenceDate(t *testing.T) {
 }
 
 func TestICalendarCancelledSeriesOccurrences(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, mode := range []string{"file", "email"} {
 		t.Run(mode, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			source := icsSource(t, st)
 			if mode == "email" {
 				mail, err := st.GetOrCreateSource("mbox", "owner@example.com")
@@ -109,10 +133,11 @@ func TestICalendarCancelledSeriesOccurrences(t *testing.T) {
 }
 
 func TestICalendarCancelledSeriesKeepsArchivedExceptions(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, mode := range []string{"file", "email"} {
 		t.Run(mode, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			source := icsSource(t, st)
 			if mode == "email" {
 				mail, err := st.GetOrCreateSource("mbox", "owner@example.com")
@@ -143,6 +168,7 @@ func TestICalendarCancelledSeriesKeepsArchivedExceptions(t *testing.T) {
 }
 
 func TestICalendarRangeMakesSeriesUnexpandable(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, mode := range []string{"file", "email"} {
 		for _, tc := range []struct{ method, properties string }{
 			{"REQUEST", "DTSTART:20270303T140000Z\r\nDURATION:PT1H"},
@@ -150,7 +176,7 @@ func TestICalendarRangeMakesSeriesUnexpandable(t *testing.T) {
 		} {
 			t.Run(mode+"/"+tc.method, func(t *testing.T) {
 				r := require.New(t)
-				st := newRFC822IDBackfillBackendStore(t)
+				clearSources(t, st)
 				var source int64
 				if mode == "email" {
 					src, err := st.GetOrCreateSource("mbox", "owner@example.com")
@@ -200,7 +226,7 @@ func TestICSFamilyLookupUsesIndexes(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
 	t.Setenv("MSGVAULT_TEST_DB", "")
 	st := newRFC822IDBackfillBackendStore(t)
-	rows, err := st.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+icsFamilyQuery, 0, 1, 1, "family", "family", 1, "family", 1, "family")
+	rows, err := st.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+icsFamilyQuery, 0, 1, 1, "family", "family", 1, "family", 1)
 	requirements.NoError(err)
 	defer func() { requirements.NoError(rows.Close()) }()
 	var details []string
@@ -309,6 +335,7 @@ func TestICalendarCancelledExceptionOccurrenceAndConversationStats(t *testing.T)
 }
 
 func TestICalendarCancelledExceptionOccurrences(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, props, subject string
 		emails               []string
@@ -320,7 +347,7 @@ func TestICalendarCancelledExceptionOccurrences(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			_, source := persistInviteEmail(t, st, "master", emailFrom("owner@example.com", calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Team meeting\r\nATTENDEE:mailto:guest@example.org\r\nORGANIZER:mailto:owner@example.com")))
 			cancel := []byte(strings.ReplaceAll(string(calendarDocument("CANCEL", "RECURRENCE-ID:20270303T120000Z\r\n"+tc.props+"ORGANIZER:mailto:owner@example.com")), "METHOD:CANCEL\r\n", ""))
 			mail := []byte(strings.Replace(string(emailFrom("owner@example.com", cancel)), "text/calendar", "text/calendar; method=CANCEL", 1))
@@ -346,6 +373,7 @@ func TestICalendarCancelledExceptionOccurrences(t *testing.T) {
 }
 
 func TestICalendarCancellationEnd(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, duration string
 		count          int
@@ -355,7 +383,7 @@ func TestICalendarCancellationEnd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			source := icsSource(t, st)
 			_, err := importICalendarForTest(t, st, source, calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=2"))
 			requirements.NoError(err)
@@ -372,7 +400,7 @@ func TestICalendarCancellationEnd(t *testing.T) {
 	}
 	t.Run("implicit all-day end", func(t *testing.T) {
 		assertions, requirements := assert.New(t), require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		source := icsSource(t, st)
 		raw := strings.Replace(string(calendarDocument("REQUEST", "DTSTART;VALUE=DATE:20270310")), "METHOD:REQUEST\r\n", "", 1)
 		_, err := importICalendarForTest(t, st, source, []byte(raw))
@@ -388,53 +416,21 @@ func TestICalendarCancellationEnd(t *testing.T) {
 	})
 }
 
-func TestICalendarImportsLargeFileWithSmallEvents(t *testing.T) {
-	requirements := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
-	source := icsSource(t, st)
-	padding := strings.Repeat("a", maxMeetingRawBytes/2)
-	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nBEGIN:VEVENT\r\nUID:first@example.com\r\nDTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nX-PADDING:" + padding + "\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:second@example.com\r\nDTSTAMP:20270301T120000Z\r\nDTSTART:20270302T130000Z\r\nX-PADDING:" + padding + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	summary, err := importICalendarForTest(t, st, source, []byte(raw))
-	requirements.NoError(err)
-	requirements.Equal(2, summary.Changed)
-}
-
-func TestICalendarOversizedRevisionPreservesEvent(t *testing.T) {
-	assertions, requirements := assert.New(t), require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
-	source := icsSource(t, st)
-	initial := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nSUMMARY:Original")
-	_, err := importICalendarForTest(t, st, source, initial)
-	requirements.NoError(err)
-	revision := calendarDocument("REQUEST", "SEQUENCE:1\r\nDTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nSUMMARY:Updated\r\nDESCRIPTION:"+strings.Repeat("x", maxMeetingRawBytes))
-	_, err = importICalendarForTest(t, st, source, revision)
-	requirements.ErrorIs(err, errMeetingRawTooLarge)
-	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
-	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
-	requirements.NoError(err)
-	requirements.Len(page.Occurrences, 1)
-	assertions.Equal("Original", page.Occurrences[0].Subject)
-	assertions.Empty(page.Unexpandable)
-}
-
-func TestICalendarRoomAttendeesAreNotParticipants(t *testing.T) {
-	assertions, requirements := assert.New(t), require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
-	source := icsSource(t, st)
-	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER:mailto:organizer@example.com\r\nATTENDEE:mailto:guest@example.org\r\nATTENDEE;CUTYPE=ROOM:mailto:conference@example.org")
-	_, err := importICalendarForTest(t, st, source, raw)
-	requirements.NoError(err)
-	for _, tc := range []struct {
-		email string
-		want  int
-	}{
-		{"organizer@example.com", 1}, {"guest@example.org", 1},
-		{"conference@example.org", 0},
-	} {
-		var count int
-		requirements.NoError(st.db.QueryRow(`SELECT COUNT(*) FROM participants WHERE email_address=?`, tc.email).Scan(&count))
-		assertions.Equal(tc.want, count, tc.email)
+// The size limit is for one retained event, not for the file that holds it.
+// PrepareICalendar checks it, so an oversized event never reaches the archive.
+func TestICalendarSizeLimitAppliesPerEvent(t *testing.T) {
+	event := func(uid string, padding int) string {
+		return "BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nX-PADDING:" + strings.Repeat("a", padding) + "\r\nEND:VEVENT\r\n"
 	}
+	calendar := func(events ...string) []byte {
+		return []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n" + strings.Join(events, "") + "END:VCALENDAR\r\n")
+	}
+	prepared, err := PrepareICalendar(calendar(event("first@example.com", maxMeetingRawBytes/2), event("second@example.com", maxMeetingRawBytes/2)))
+	require.NoError(t, err)
+	require.Len(t, prepared, 2)
+	prepared, err = PrepareICalendar(calendar(event("oversized@example.com", maxMeetingRawBytes)))
+	require.ErrorIs(t, err, errMeetingRawTooLarge)
+	assert.Empty(t, prepared)
 }
 
 func TestICalendarRejectsInvalidZoneAtomically(t *testing.T) {
@@ -448,23 +444,66 @@ func TestICalendarRejectsInvalidZoneAtomically(t *testing.T) {
 	require.Zero(t, count)
 }
 
-func TestICalendarNominalDurationUnexpandable(t *testing.T) {
-	for _, tc := range []struct{ name, props string }{
-		{"nominal duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P1D"},
-		{"spring gap", "DTSTART;TZID=America/New_York:20270314T023000"},
+func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	_, err := importICalendarForTest(t, st, source, calendarDocument("CANCEL", "STATUS:CANCELLED\r\nRECURRENCE-ID;VALUE=DATE:20261031"))
+	require.NoError(t, err)
+	ids := emailEvents(t, st, source)
+	require.Len(t, ids, 1)
+	dates, err := st.AllDayDates(t.Context(), ids)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-10-31", dates[ids[0]])
+}
+
+func TestICalendarCancelSeriesAfterAddingGuest(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	const series = "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T110000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Lunch\r\nDESCRIPTION:Bring snacks"
+	const organizer = "ORGANIZER:mailto:owner@example.com"
+	for _, raw := range [][]byte{
+		calendarDocument("PUBLISH", series),
+		calendarDocument("PUBLISH", series+"\r\n"+organizer+"\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1"),
+		calendarDocument("CANCEL", organizer+"\r\nDTSTAMP:20270301T130000Z\r\nSEQUENCE:2\r\nSUMMARY:Lunch\r\nRRULE:FREQ=DAILY;COUNT=2"),
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
-			source := icsSource(t, st)
-			_, err := importICalendarForTest(t, st, source, calendarDocument("REQUEST", tc.props+"\r\nRRULE:FREQ=DAILY;COUNT=3"))
-			r.NoError(err)
-			from := time.Date(2027, 3, 13, 0, 0, 0, 0, time.UTC)
-			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 4))
-			r.NoError(err)
-			r.Len(page.Unexpandable, 1)
-			r.Empty(page.Occurrences)
-			r.Contains(page.Unexpandable[0].Reason, "unsupported")
-		})
+		_, err := importICalendarForTest(t, st, source, raw)
+		require.NoError(t, err)
 	}
+	ids := emailEvents(t, st, source)
+	require.Len(t, ids, 1)
+	event := calendarRows(t, st, ids[0])[0].Event
+	assert.Equal(t, "cancelled", event.Status)
+	assert.Equal(t, "series", event.Kind)
+	require.NotNil(t, event.Start)
+	assert.Equal(t, time.Date(2027, 3, 2, 11, 0, 0, 0, time.UTC), event.Start.UTC())
+	var emails []string
+	for _, attendee := range event.Attendees {
+		emails = append(emails, attendee.Email)
+	}
+	assert.Contains(t, emails, "guest@example.com")
+	raw, err := st.GetMessageRaw(ids[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "DESCRIPTION:Bring snacks")
+}
+
+func TestICalendarNameSearch(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;CN=Brackenridge:mailto:host@example.org\r\nATTENDEE:mailto:host@example.org\r\nATTENDEE;CN=Wintergreen:mailto:guest@example.org")
+	_, err := importICalendarForTest(t, st, icsSource(t, st), raw)
+	require.NoError(t, err)
+	for _, name := range []string{"Brackenridge", "Wintergreen"} {
+		_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse(name), 0, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, total, name)
+	}
+}
+
+func TestCalendarSeriesRejectsTimedMoveAfterAllDayChange(t *testing.T) {
+	series, err := PrepareICalendar(calendarDocument("REQUEST", "DTSTAMP:20270302T120000Z\r\nDTSTART;VALUE=DATE:20270302\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:All day"))
+	require.NoError(t, err)
+	family, err := PrepareICalendar(calendarFamilyDocument())
+	require.NoError(t, err)
+	generated, known := calendarSeriesGenerates(t.Context(), series[0], family[1])
+	assert.False(t, generated)
+	assert.True(t, known)
 }

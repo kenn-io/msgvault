@@ -53,6 +53,53 @@ describe('EverythingTable', () => {
     }
   });
 
+  it('marks only the draft row beside its title', () => {
+    render(EverythingTable, { rows: [row(1, { title: 'Sent' }), row(2, { title: 'Unsent', is_draft: true })] });
+    expect(screen.getAllByText('Draft')).toHaveLength(1);
+    expect(screen.getByText('Draft').closest('td')?.textContent).toContain('Unsent');
+  });
+
+  it.each(['table', 'cards'] as const)('marks source-deleted messages in the %s layout, but not a chat with some deleted', (layout) => {
+    render(EverythingTable, {
+      layout,
+      rows: [
+        row(1, { kind: 'email', title: 'Kept' }),
+        row(2, { kind: 'email', title: 'Gone', deleted_from_source: true }),
+        row(3, { kind: 'conversation', message_type: 'whatsapp', title: 'Partly gone', deleted_from_source: true })
+      ]
+    });
+    const marked = screen.getByText('Deleted from source').closest('tr')!;
+    expect(marked.textContent).toContain('Gone');
+    // Its own line, so it takes no width from the subject.
+    if (layout === 'table') expect(screen.getByText('Deleted from source').closest('.deleted-line')?.closest('td')?.classList).toContain('cell--title');
+    if (layout === 'table') {
+      expect(marked.textContent).not.toContain('unknown');
+      expect(screen.getByText('Kept').closest('tr')?.textContent).toContain('Inbox unknown · Read status unknown');
+    }
+  });
+
+  it.each([
+    { columns: ['kind', 'people', 'excerpt', 'time'] as const, cell: 'cell--people' },
+    { columns: ['kind', 'excerpt', 'time'] as const, cell: 'cell--excerpt' },
+    { columns: ['kind', 'time'] as const, cell: 'cell--time' },
+    { columns: ['kind'] as const, cell: 'cell--kind' }
+  ])('keeps the deleted mark in $cell when the title column is hidden', ({ columns, cell }) => {
+    render(EverythingTable, { columns: [...columns], rows: [row(1, { kind: 'email', deleted_from_source: true }), row(2, { kind: 'email' })] });
+    expect(screen.getAllByText('Deleted from source')).toHaveLength(1);
+    expect(screen.getByText('Deleted from source').closest('td')?.classList).toContain(cell);
+  });
+
+  it('keeps the deleted mark off the subject line on a phone', async () => {
+    const originalMatchMedia = window.matchMedia;
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...originalMatchMedia(query), matches: query === MEDIA.compact }));
+    try {
+      render(EverythingTable, { rows: [row(1, { kind: 'email', deleted_from_source: true })] });
+      await waitFor(() => expect(screen.getByText('Deleted from source').closest('td')?.classList).toContain('cell--excerpt'));
+    } finally {
+      media.mockRestore();
+    }
+  });
+
   it('sorts by the Time header on wide screens and leaves no hidden button on a phone', async () => {
     const onTimeSort = vi.fn();
     const wide = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });
@@ -220,7 +267,7 @@ describe('EverythingTable', () => {
 
     expect(screen.getAllByRole('columnheader').map((header) => header.textContent?.trim()))
       .toEqual(['', 'Subject / title', 'Size']);
-    expect(screen.getByRole('checkbox', { name: 'Select all loaded items' })).toBeDefined();
+    expect(screen.getByRole('checkbox', { name: 'Select all selectable items' })).toBeDefined();
   });
 
   it('keeps keyboard focus on the grid while j/k move a stable keyed cursor', async () => {
@@ -272,7 +319,7 @@ describe('EverythingTable', () => {
 
   it('requests another cursor page when navigation or scrolling reaches the loaded boundary', async () => {
     const onLoadMore = vi.fn().mockResolvedValue(undefined);
-    render(EverythingTable, {
+    const view = render(EverythingTable, {
       rows: [row(1), row(2)],
       selection: new ExploreSelectionState(),
       hasMore: true,
@@ -281,14 +328,64 @@ describe('EverythingTable', () => {
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     grid.focus();
 
+    onLoadMore.mockImplementationOnce(() => view.rerender({ pageError: 'Could not load more' }));
     await fireEvent.keyDown(grid, { key: 'j' });
+    await waitFor(() => expect(onLoadMore).toHaveBeenCalledOnce());
+    onLoadMore.mockClear();
     await fireEvent.keyDown(grid, { key: 'j' });
-    expect(onLoadMore).toHaveBeenCalled();
+    expect(onLoadMore).toHaveBeenCalledOnce();
 
     onLoadMore.mockClear();
     Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 36, writable: true });
     await fireEvent.scroll(scrollBoxOf(grid));
     expect(onLoadMore).toHaveBeenCalled();
+  });
+
+  it('loads the next page while 200 rows still lie ahead, and not on End', async () => {
+    const onLoadMore = vi.fn().mockResolvedValue(undefined);
+    const view = render(EverythingTable, {
+      rows: Array.from({ length: 500 }, (_, index) => row(index)),
+      hasMore: true,
+      onLoadMore
+    });
+    const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
+    const box = scrollBoxOf(grid);
+    grid.focus();
+    Object.defineProperty(box, 'scrollTop', { configurable: true, value: 250 * 36, writable: true });
+    await fireEvent.scroll(box);
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    box.scrollTop = 295 * 36;
+    await fireEvent.scroll(box);
+    expect(onLoadMore).toHaveBeenCalledOnce();
+
+    onLoadMore.mockClear();
+    await fireEvent.keyDown(grid, { key: 'End' });
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    await view.rerender({ pageError: 'Could not load more' });
+    box.scrollTop = 295 * 36;
+    await fireEvent.scroll(box);
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    box.scrollTop = 490 * 36;
+    await fireEvent.scroll(box);
+    expect(onLoadMore).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { key: 'j', start: 320 },
+    { key: 'PageDown', start: 320 },
+    { key: 'j', start: 499 }
+  ])('requests one page on $key from row $start even if loading fails', async ({ key, start }) => {
+    const props = { rows: Array.from({ length: 500 }, (_, index) => row(index)), focusedKey: `message:${start}` as const, hasMore: true };
+    const onLoadMore = vi.fn(async () => { await view.rerender({ pageError: 'Could not load more' }); });
+    const view = render(EverythingTable, { ...props, onLoadMore });
+    const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
+    grid.focus();
+    await fireEvent.keyDown(grid, { key });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(onLoadMore).toHaveBeenCalledOnce();
   });
 
   it('uses lowercase a to select only non-overscan viewport rows', async () => {
@@ -429,7 +526,7 @@ describe('EverythingTable', () => {
     Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 36, writable: true });
     await fireEvent.scroll(scrollBoxOf(grid));
 
-    expect(onScrollAnchor).toHaveBeenCalledWith('message:2', 0);
+    expect(onScrollAnchor).toHaveBeenCalledWith('message:2', 0, 1);
   });
 
   it('supports Space, Shift range, A visible, x clear, and Enter open', async () => {
@@ -492,6 +589,11 @@ describe('EverythingTable', () => {
       expect(text).toContain(new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(future));
     });
 
+    it('marks a card whose shown text is an unsent draft', () => {
+      render(EverythingTable, { layout: 'cards', rows: [chat(1), chat(2, { is_draft: true })], selection: new ExploreSelectionState() });
+      expect(screen.getAllByText('Draft')).toHaveLength(1);
+    });
+
     it('shows the time of day so same-day cards differ', () => {
       const morning = new Date(2026, 6, 18, 7, 34).toISOString();
       const evening = new Date(2026, 6, 18, 19, 5).toISOString();
@@ -539,6 +641,11 @@ describe('EverythingTable', () => {
     void rerender({ rows: [], selection, loading: false });
     expect(screen.getByText('No items match this view')).toBeDefined();
     expect(grid.getAttribute('aria-rowcount')).toBe('2');
+
+    await rerender({ rows: [], selection, loading: false, unfiltered: true });
+    expect(screen.getByText('No items yet')).toBeDefined();
+    expect(screen.queryByText('No items match this view')).toBeNull();
+    expect(screen.queryByText(/clear filters/)).toBeNull();
 
     void rerender({
       rows: [],
@@ -668,5 +775,38 @@ describe('EverythingTable', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('leaves mail the cache lacks out of every kind of selection', async () => {
+    const selection = new ExploreSelectionState();
+    const fresh = { not_in_cache: true };
+    render(EverythingTable, { rows: [row(1, fresh), row(2), row(3, fresh), row(4), row(5)], selection });
+    const grid = screen.getByRole('grid', { name: 'Messages results' });
+    const header = () => screen.getByRole<HTMLInputElement>('checkbox', { name: /all selectable items$/ });
+    const blocked = screen.getAllByRole<HTMLInputElement>('checkbox', { name: /^Not in the cache yet/ });
+    expect(blocked.map((box) => box.disabled)).toEqual([true, true]);
+    grid.focus();
+
+    await fireEvent.keyDown(grid, { key: ' ' });
+    expect(selection.count).toBe(0);
+
+    for (const select of [() => fireEvent.click(header()), () => fireEvent.keyDown(grid, { key: 'a' })]) {
+      await select();
+      expect([...selection.explicitKeys]).toEqual(['message:2', 'message:4', 'message:5']);
+      expect([header().checked, header().indeterminate]).toEqual([true, false]);
+      selection.clear();
+    }
+
+    await fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Synthetic subject 2' }));
+    const last = screen.getByRole('checkbox', { name: 'Select Synthetic subject 4' });
+    await fireEvent.pointerDown(last, { shiftKey: true });
+    await fireEvent.click(last, { shiftKey: true });
+    expect([...selection.explicitKeys]).toEqual(['message:2', 'message:4']);
+
+    selection.clear();
+    selection.mode = 'all_matching';
+    await waitFor(() => expect(grid.querySelectorAll('tr[aria-selected="true"]')).toHaveLength(3));
+    expect(screen.getAllByRole('checkbox', { name: /^Unselect Synthetic/ })).toHaveLength(3);
+    expect(blocked.map((box) => box.checked)).toEqual([false, false]);
   });
 });

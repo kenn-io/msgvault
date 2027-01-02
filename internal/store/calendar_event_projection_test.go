@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 )
 
 const calendarRaw = `{"id":"event-example","status":"confirmed","start":{"dateTime":"2027-03-02T17:00:00Z"},"end":{"dateTime":"2027-03-02T18:00:00Z"},"iCalUID":"event-uid@example.com","description":"Raw description","attendees":[{"email":"PERSON@EXAMPLE.COM","responseStatus":"accepted"}]}`
@@ -40,7 +41,7 @@ func calendarFixture(t *testing.T, st *Store, key, raw string, calendars ...stri
 	return data, id
 }
 
-func calendarRows(t *testing.T, st *Store, ids ...int64) []CalendarEventRow {
+func calendarRows(t *testing.T, st *Store, ids ...int64) []calendarwindow.Row {
 	t.Helper()
 	ctx, release, err := st.BeginReadSnapshotContext(t.Context())
 	require.NoError(t, err)
@@ -124,10 +125,15 @@ func TestCalendarEventBackfillResumesCommittedPagesAfterCancel(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
 	base := newRFC822IDBackfillBackendStore(t)
 	// Exercise cancellation through the calendar wrapper across a page boundary.
-	for i := range 103 {
-		calendarFixture(t, base, fmt.Sprintf("backfill-%d", i), calendarRaw)
-	}
-	_, err := base.db.Exec(`DELETE FROM calendar_events`)
+	_, event := calendarFixture(t, base, "backfill", calendarRaw)
+	_, err := base.db.Exec(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, metadata)
+		WITH RECURSIVE filler(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM filler WHERE i < 102)
+		SELECT source_id, conversation_id, 'backfill-' || i, message_type, metadata FROM messages CROSS JOIN filler WHERE id = ?`, event)
+	requirements.NoError(err)
+	_, err = base.db.Exec(`INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
+		SELECT m.id, r.raw_data, r.raw_format, r.compression FROM messages m CROSS JOIN message_raw r WHERE m.id <> r.message_id`)
+	requirements.NoError(err)
+	_, err = base.db.Exec(`DELETE FROM calendar_events`)
 	requirements.NoError(err)
 	_, err = base.db.Exec(`DELETE FROM applied_migrations WHERE name = 'calendar_event_projection_v1'`)
 	requirements.NoError(err)
@@ -248,12 +254,10 @@ func TestCopySubsetRebuildsCalendarEvents(t *testing.T) {
 	}
 	requirements := require.New(t)
 	path := filepath.Join(t.TempDir(), "source.db")
-	st, err := OpenForTest(t.Context(), path)
-	requirements.NoError(err)
-	requirements.NoError(st.InitSchemaContext(t.Context()))
+	st := sqliteTestStoreAt(t, path)
 	_, id := calendarFixture(t, st, "subset", calendarRaw)
 	// Stale derived data must not be copied or trusted.
-	_, err = st.db.Exec(`UPDATE calendar_events SET provider_event_id = 'stale'`)
+	_, err := st.db.Exec(`UPDATE calendar_events SET provider_event_id = 'stale'`)
 	requirements.NoError(err)
 	requirements.NoError(st.Close())
 	dest := filepath.Join(t.TempDir(), "subset")

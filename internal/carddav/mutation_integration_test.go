@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 type mutationFixture struct {
@@ -37,6 +39,7 @@ type mutationFixture struct {
 	putRetryAfter       string
 	deleteStatus        int
 	putFailures         int
+	rewritePut          *strings.Replacer
 	href                string
 	exactGet            bool
 }
@@ -80,6 +83,9 @@ func (f *mutationFixture) handler(t *testing.T) http.HandlerFunc {
 				return
 			}
 			f.body = append([]byte(nil), body...)
+			if f.rewritePut != nil {
+				f.body = []byte(f.rewritePut.Replace(string(body)))
+			}
 			f.etag = `"remote-` + strings.Repeat("x", f.puts) + `"`
 			if f.timeout {
 				f.timeout = false
@@ -185,7 +191,7 @@ func cardResponseRaw(href, etag, card string) string {
 		`<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`
 }
 
-func seededMutationService(t *testing.T, fixture *mutationFixture) (*Service, *store.Store, int64, store.CardDAVAddressBook) {
+func seededMutationService(t *testing.T, fixture *mutationFixture) (*Service, *store.Store, int64, carddavrecord.AddressBook) {
 	t.Helper()
 	server := httptest.NewServer(fixture.handler(t))
 	t.Cleanup(server.Close)
@@ -218,11 +224,62 @@ func TestPublishedLegacyGroupRejectsWrites(t *testing.T) {
 			assert.Equal(t, puts, fixture.puts)
 			assert.Equal(t, deletes, fixture.deletes)
 			assert.Equal(t, group, fixture.body)
-			publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			require.NoError(t, err)
 			assert.Empty(t, publication.PendingOperation)
 		})
 	}
+}
+
+func TestPublishV3CardKeepsStructuredNameCurrent(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixture := &mutationFixture{}
+	service, st, personID, _ := seededMutationService(t, fixture)
+	names := func() []string {
+		var lines []string
+		for line := range strings.SplitSeq(string(fixture.body), "\r\n") {
+			if strings.HasPrefix(line, "N:") || strings.HasPrefix(line, "FN:") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:;Alice Example;;;", "FN:Alice Example"}, names())
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.Equal(1, fixture.puts, "an unchanged person is not sent again")
+
+	person, err := st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	renamed := "Alice Renamed"
+	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, &renamed)
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:;Alice Renamed;;;", "FN:Alice Renamed"}, names())
+
+	phonetic, system := "Alis", "ipa"
+	_, err = st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+		NameKind: store.PersonNamePhonetic, GivenName: &phonetic, PhoneticSystem: &system,
+		OriginalValue: ";Alis;;;", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:;Alice Renamed;;;", "FN:Alice Renamed"}, names(), "a pronunciation is not the name")
+	puts := fixture.puts
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.Equal(puts, fixture.puts)
+
+	given, family := "Alice", "Renamed"
+	_, err = st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+		NameKind: store.PersonNameStructured, GivenName: &given, FamilyName: &family,
+		OriginalValue: "Renamed;Alice;;;", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:Renamed;Alice;;;", "FN:Alice Renamed"}, names())
 }
 
 func TestPublishPersonCreatesConditionallyAndCommitsCanonicalCard(t *testing.T) {
@@ -238,12 +295,12 @@ func TestPublishPersonCreatesConditionallyAndCommitsCanonicalCard(t *testing.T) 
 	assert.Equal(1, fixture.gets)
 	assert.Contains(string(fixture.body), "VERSION:3.0")
 
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
 	require.NoError(err)
 	require.NotNil(resource.PersonID)
 	assert.Equal(personID, *resource.PersonID)
 	assert.Contains(string(resource.RemoteBody), "PRODID:-//Server//EN")
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.True(publication.Desired)
 	assert.Empty(publication.PendingOperation)
@@ -265,7 +322,7 @@ func TestPublishThenSyncAcceptsEscapedUIDChild(t *testing.T) {
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
 
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID,
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID,
 		book.CanonicalURL+"a%2Fb%3Fc%23d.vcf")
 	require.NoError(err)
 	require.NotNil(resource.PersonID)
@@ -280,17 +337,17 @@ func TestPublishPersonSkipsSemanticallyUnchangedMappedCard(t *testing.T) {
 	fixture := &mutationFixture{}
 	service, st, personID, book := seededMutationService(t, fixture)
 	require.NoError(service.PublishPerson(t.Context(), personID))
-	before, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
+	before, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
 	require.NoError(err)
 	puts, gets := fixture.puts, fixture.gets
 
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	assert.Equal(puts, fixture.puts)
 	assert.Equal(gets, fixture.gets)
-	after, err := st.GetCardDAVResourceContext(t.Context(), book.ID, before.Href)
+	after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, before.Href)
 	require.NoError(err)
 	assert.Equal(before.MappingRevision, after.MappingRevision)
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.True(publication.Desired)
 	assert.Empty(publication.PendingOperation)
@@ -314,9 +371,9 @@ func TestTimedOutUpdatePersistsIntentAndSyncRecoveryDoesNotReplay(t *testing.T) 
 	err = service.PublishPerson(t.Context(), personID)
 	require.Error(err)
 	assert.Equal(2, fixture.puts)
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
-	assert.Equal(store.CardDAVMutationUpdate, publication.PendingOperation)
+	assert.Equal(carddavrecord.MutationUpdate, publication.PendingOperation)
 
 	// Only the ambiguous write needs the fixture's short deadline. Recovery
 	// must not depend on normal HTTP reads finishing within 250 milliseconds.
@@ -325,7 +382,7 @@ func TestTimedOutUpdatePersistsIntentAndSyncRecoveryDoesNotReplay(t *testing.T) 
 	_, err = service.Sync(t.Context(), SyncOptions{})
 	require.NoError(err)
 	assert.Equal(2, fixture.puts, "mapped recovery must be read-only")
-	publication, err = st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Empty(publication.PendingOperation)
 }
@@ -343,9 +400,9 @@ func TestTimedOutCreateRecoveryProvesCanonicalResourceWithoutReplay(t *testing.T
 
 	err = service.PublishPerson(t.Context(), personID)
 	require.Error(err)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
-	assert.Equal(store.CardDAVMutationCreate, publication.PendingOperation)
+	assert.Equal(carddavrecord.MutationCreate, publication.PendingOperation)
 	assert.Equal(1, fixture.puts)
 	fixture.mu.Lock()
 	fixture.body = bytes.ReplaceAll(fixture.body, []byte(`\n`), []byte(`\N`))
@@ -354,7 +411,7 @@ func TestTimedOutCreateRecoveryProvesCanonicalResourceWithoutReplay(t *testing.T
 
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	assert.Equal(1, fixture.puts, "a semantically equivalent canonical GET proved the timed-out create")
-	publication, getErr = st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
 	assert.Empty(publication.PendingOperation)
 }
@@ -374,7 +431,7 @@ func TestTimedOutCreateRecoveryAdoptsResourceMaterializedByPull(t *testing.T) {
 	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
 	assert.Equal(1, fixture.puts, "create recovery after pull must not replay PUT")
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Empty(publication.PendingOperation)
 }
@@ -425,7 +482,7 @@ func TestCreateRecoveryAcceptsOneConditional412OnlyAfterCanonicalProof(t *testin
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	assert.Equal(2, puts)
 	assert.Equal(2, gets)
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Empty(publication.PendingOperation)
 }
@@ -444,7 +501,7 @@ func TestCreateRecoveryRetriesAfterRepeatedTransientFailures(t *testing.T) {
 	assert.Equal(3, fixture.puts)
 	assert.Equal(3, fixture.gets,
 		"each recovery attempt must prove absence and a successful retry must read the canonical card")
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Empty(publication.PendingOperation)
 }
@@ -461,8 +518,8 @@ func TestDefinitiveCreateRejectionClearsPendingIntent(t *testing.T) {
 	var status *StatusError
 	require.ErrorAs(err, &status)
 	assert.Equal(http.StatusForbidden, status.StatusCode)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(getErr, store.ErrCardDAVPublicationNotFound)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(getErr, carddavrecord.ErrPublicationNotFound)
 	assert.Nil(publication)
 
 	fixture.putStatus = 0
@@ -500,17 +557,17 @@ func TestDefinitiveMappedMutationRejectionRestoresFence(t *testing.T) {
 			fixture := &mutationFixture{}
 			service, st, personID, book := seededMutationService(t, fixture)
 			require.NoError(service.PublishPerson(t.Context(), personID))
-			before, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
+			before, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
 			require.NoError(err)
 
 			err = test.mutate(t, fixture, service, st, personID)
 			var status *StatusError
 			require.ErrorAs(err, &status)
-			publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+			publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			require.NoError(getErr)
 			assert.True(publication.Desired)
 			assert.Empty(publication.PendingOperation)
-			after, getErr := st.GetCardDAVResourceContext(t.Context(), book.ID, before.Href)
+			after, getErr := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, before.Href)
 			require.NoError(getErr)
 			assert.Equal(before.MappingRevision, after.MappingRevision)
 		})
@@ -530,8 +587,8 @@ func TestDefinitiveCreateRecoveryRejectionClearsPendingIntent(t *testing.T) {
 	var status *StatusError
 	require.ErrorAs(err, &status)
 	assert.Equal(http.StatusForbidden, status.StatusCode)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(getErr, store.ErrCardDAVPublicationNotFound)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(getErr, carddavrecord.ErrPublicationNotFound)
 	assert.Nil(publication)
 }
 
@@ -622,11 +679,11 @@ func TestConditionalCreateCollisionRecordsResolvableConflict(t *testing.T) {
 	require.Len(conflicts, 1)
 	assert.Contains(string(conflicts[0].RemoteBody), "UID:remote-owner")
 	assert.NotEmpty(conflicts[0].LocalBody)
-	mapping, getErr := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
+	mapping, getErr := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
 	require.NoError(getErr)
 	require.NotNil(mapping.PersonID)
 	assert.Equal(personID, *mapping.PersonID)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
 	assert.Empty(publication.PendingOperation)
 }
@@ -651,9 +708,41 @@ func TestTimedOutCreateRecoveryRoutesDivergentCanonicalCardToConflict(t *testing
 	require.NoError(listErr)
 	require.Len(conflicts, 1)
 	assert.Contains(string(conflicts[0].RemoteBody), "FN:Remote Owner")
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
 	assert.Empty(publication.PendingOperation)
+}
+
+func TestRemoteDeleteUnpublishesPerson(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	fixture := &mutationFixture{}
+	service, st, personID, book := seededMutationService(t, fixture)
+	linkTelegramHandle(t, st, personID)
+	require.NoError(service.SetBookRoles(t.Context(), book.ID, BookRoles{
+		WriteTarget: true, Subscribed: true, ChatHandles: new(true),
+	}))
+	appendInferenceReviewNote(t, st, personID, "Extracted detail")
+	preview, err := service.PreviewPublication(t.Context(), personID)
+	require.NoError(err)
+	require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
+	require.Contains(string(fixture.body), "type=telegram;x-user=alice:x-apple:alice")
+	fixture.setRemote(nil, "")
+
+	result, err := service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+	assert.Equal(t, 1, result.Removed)
+	assert.Equal(t, 1, fixture.puts)
+	_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
+	require.ErrorIs(service.PublishPerson(t.Context(), personID), store.ErrCardDAVInferenceReviewRequired)
+	assert.Equal(t, 1, fixture.puts)
+
+	preview, err = service.PreviewPublication(t.Context(), personID)
+	require.NoError(err)
+	require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
+	assert.Equal(t, 2, fixture.puts)
+	assert.Contains(t, string(fixture.body), "type=telegram;x-user=alice:x-apple:alice")
 }
 
 func TestUnpublishPersonDeletesConditionallyButKeepsPerson(t *testing.T) {
@@ -668,8 +757,15 @@ func TestUnpublishPersonDeletesConditionallyButKeepsPerson(t *testing.T) {
 	assert.Equal(t, 1, fixture.deletes)
 	_, err := st.GetPersonContext(t.Context(), personID)
 	require.NoError(err)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
-	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
+	require.ErrorIs(err, carddavrecord.ErrResourceNotFound)
+}
+
+func TestUnpublishUnknownPersonWithTarget(t *testing.T) {
+	t.Parallel()
+	svc, _, book := newPolicyService(t)
+	require.True(t, book.IsWriteTarget)
+	require.ErrorIs(t, svc.UnpublishPerson(t.Context(), 999999), store.ErrPersonNotFound)
 }
 
 func TestUnpublishRemoteImportWithoutPublicationPreservesSource(t *testing.T) {
@@ -680,35 +776,35 @@ func TestUnpublishRemoteImportWithoutPublicationPreservesSource(t *testing.T) {
 	remoteBody := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:remote-import\r\nFN:Remote Import\r\nEND:VCARD\r\n")
 	fixture := &mutationFixture{body: remoteBody, etag: `"remote-import"`}
 	service, st, _, book := seededMutationService(t, fixture)
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	href := book.CanonicalURL + "remote-import.vcf"
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, ReplaceAll: true,
-		Upserts: []store.CardDAVRemoteResource{{
+		Upserts: []carddavrecord.RemoteResource{{
 			Href: href, RemoteUID: "remote-import", RemoteETag: fixture.etag,
 			RemoteBody: remoteBody, SemanticHash: "semantic-remote-import",
 			DisplayName: "Remote Import",
 		}},
 	})
 	require.NoError(err)
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 	require.NoError(err)
 	require.NotNil(resource.PersonID)
 	personID := *resource.PersonID
-	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 
 	require.NoError(service.UnpublishPerson(t.Context(), personID))
 	assert.Zero(fixture.deletes)
-	preserved, err := st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+	preserved, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 	require.NoError(err)
 	require.NotNil(preserved.PersonID)
 	assert.Equal(personID, *preserved.PersonID)
 	assert.Equal(remoteBody, preserved.RemoteBody)
-	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 }
 
 func TestUnpublishPersonTreatsAbsentRemoteAsComplete(t *testing.T) {
@@ -740,16 +836,16 @@ func TestTimedOutDeleteRecoveryAcceptsPullTombstoneWithoutReplay(t *testing.T) {
 	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds mutation replies until expiry to test ambiguous write recovery
 	err := service.UnpublishPerson(t.Context(), personID)
 	require.Error(err)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
-	assert.Equal(store.CardDAVMutationDelete, publication.PendingOperation)
+	assert.Equal(carddavrecord.MutationDelete, publication.PendingOperation)
 	assert.Equal(1, fixture.deletes)
 
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
 	assert.Equal(1, fixture.deletes, "delete recovery must be read-only")
-	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 	_, err = st.GetPersonContext(t.Context(), personID)
 	require.NoError(err)
 }
@@ -769,8 +865,8 @@ func TestTimedOutDeleteRecoveryAcceptsCanonicalGoneWithoutReplay(t *testing.T) {
 	assert.Equal(1, fixture.deletes)
 	require.NoError(service.ReconcilePublications(t.Context()))
 	assert.Equal(1, fixture.deletes, "410 recovery must prove absence without replaying DELETE")
-	_, err := st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	_, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 }
 
 func TestPublishPersonUsesV4ForV4OnlyWriteTarget(t *testing.T) {
@@ -781,8 +877,14 @@ func TestPublishPersonUsesV4ForV4OnlyWriteTarget(t *testing.T) {
 		SET supported_vcard_versions = ? WHERE id = ?`), `["4.0"]`, book.ID)
 	require.NoError(t, err)
 
+	_, err = st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressPhone, OriginalValue: "020 7946 0018",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
 	require.NoError(t, service.PublishPerson(t.Context(), personID))
 	assert.Contains(t, string(fixture.body), "VERSION:4.0")
+	assert.Contains(t, string(fixture.body), "TEL:020 7946 0018\r\n")
 }
 
 func TestPublishPersonRejectsWildcardStoredETagBeforeNetwork(t *testing.T) {
@@ -797,7 +899,7 @@ func TestPublishPersonRejectsWildcardStoredETagBeforeNetwork(t *testing.T) {
 	require.NoError(err)
 
 	err = service.PublishPerson(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVInvalidPlan)
+	require.ErrorIs(err, carddavrecord.ErrInvalidPlan)
 	assert.Equal(t, 1, fixture.puts)
 }
 
@@ -814,16 +916,16 @@ func TestRetryAfterRollsBackIntentAndClampsGateToOneHour(t *testing.T) {
 	var status *StatusError
 	require.ErrorAs(err, &status)
 	assert.Equal(http.StatusTooManyRequests, status.StatusCode)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
 	assert.Empty(publication.PendingOperation)
-	gate, getErr := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, getErr := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(getErr)
 	require.NotNil(gate)
 	assert.WithinDuration(before.Add(time.Hour), *gate, 5*time.Second)
 
 	err = service.PublishPerson(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVRetryAfter)
+	require.ErrorIs(err, carddavrecord.ErrRetryAfter)
 	assert.Equal(1, fixture.puts)
 }
 
@@ -846,10 +948,10 @@ func TestNon429RetryAfterRollsBackIntentAndPersistsGate(t *testing.T) {
 	required.ErrorAs(err, &status)
 	assertions.Equal(http.StatusServiceUnavailable, status.StatusCode)
 	assertions.Equal(putsBefore+1, fixture.puts)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	required.NoError(getErr)
 	assertions.Empty(publication.PendingOperation)
-	gate, getErr := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, getErr := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	required.NoError(getErr)
 	required.NotNil(gate)
 	assertions.WithinDuration(before.Add(17*time.Second), *gate, 5*time.Second)
@@ -868,21 +970,21 @@ func TestThrottledUnpublishRetriesAfterGateExpires(t *testing.T) {
 	var status *StatusError
 	require.ErrorAs(err, &status)
 	assert.Equal(http.StatusTooManyRequests, status.StatusCode)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
 	assert.False(publication.Desired)
 	assert.Empty(publication.PendingOperation)
 	assert.Equal(1, fixture.deletes)
 
 	err = service.ReconcilePublications(t.Context())
-	require.ErrorIs(err, store.ErrCardDAVRetryAfter)
+	require.ErrorIs(err, carddavrecord.ErrRetryAfter)
 	assert.Equal(1, fixture.deletes)
 
 	setRetryGate(t, st, time.Now().Add(-time.Minute))
 	require.NoError(service.ReconcilePublications(t.Context()))
 	assert.Equal(2, fixture.deletes)
-	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 }
 
 func TestActiveRetryGateStopsSyncBeforeAnyRequest(t *testing.T) {
@@ -892,7 +994,7 @@ func TestActiveRetryGateStopsSyncBeforeAnyRequest(t *testing.T) {
 	setRetryGate(t, st, time.Now().Add(time.Hour))
 
 	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
-	require.ErrorIs(t, err, store.ErrCardDAVRetryAfter)
+	require.ErrorIs(t, err, carddavrecord.ErrRetryAfter)
 	assert.Equal(t, 0, fixture.puts+fixture.gets+fixture.deletes+fixture.reports)
 }
 
@@ -909,11 +1011,11 @@ func TestActiveRetryGateStopsPendingRecoveryBeforeAnyRequest(t *testing.T) {
 	requestsBefore := fixture.puts + fixture.gets + fixture.deletes + fixture.reports
 
 	err := service.PublishPerson(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVRetryAfter)
+	require.ErrorIs(err, carddavrecord.ErrRetryAfter)
 	assert.Equal(requestsBefore, fixture.puts+fixture.gets+fixture.deletes+fixture.reports)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
-	assert.Equal(store.CardDAVMutationCreate, publication.PendingOperation)
+	assert.Equal(carddavrecord.MutationCreate, publication.PendingOperation)
 }
 
 func TestCanonicalGet429PersistsGateAndPreservesAmbiguousUpdateIntent(t *testing.T) {
@@ -925,7 +1027,7 @@ func TestCanonicalGet429PersistsGateAndPreservesAmbiguousUpdateIntent(t *testing
 	service, st, personID, book := seededMutationService(t, fixture)
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	addProjectedEmail(t, st, personID)
-	beforeResource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
+	beforeResource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
 	require.NoError(err)
 	fixture.throttleGets = 1
 	before := time.Now()
@@ -936,22 +1038,22 @@ func TestCanonicalGet429PersistsGateAndPreservesAmbiguousUpdateIntent(t *testing
 	assert.Equal(http.StatusTooManyRequests, status.StatusCode)
 	assert.Equal(2, fixture.puts)
 	assert.Equal(2, fixture.gets)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
-	assert.Equal(store.CardDAVMutationUpdate, publication.PendingOperation)
+	assert.Equal(carddavrecord.MutationUpdate, publication.PendingOperation)
 	assert.NotEmpty(publication.OutgoingBody)
 	assert.Equal(beforeResource.MappingRevision, publication.PreviousMappingRevision)
-	resource, getErr := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
+	resource, getErr := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
 	require.NoError(getErr)
 	assert.Equal(beforeResource.MappingRevision+1, resource.MappingRevision)
-	gate, getErr := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, getErr := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(getErr)
 	require.NotNil(gate)
 	assert.WithinDuration(before.Add(time.Hour), *gate, 5*time.Second)
 	requestsBefore := fixture.puts + fixture.gets + fixture.deletes + fixture.reports
 
 	err = service.PublishPerson(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVRetryAfter)
+	require.ErrorIs(err, carddavrecord.ErrRetryAfter)
 	assert.Equal(requestsBefore, fixture.puts+fixture.gets+fixture.deletes+fixture.reports)
 }
 
@@ -977,11 +1079,11 @@ func TestRecoveryGet429PersistsGateAndPreservesPendingIntent(t *testing.T) {
 	assert.Equal(http.StatusTooManyRequests, status.StatusCode)
 	assert.Equal(putsBefore, fixture.puts, "mapped recovery must remain read-only")
 	assert.Equal(2, fixture.gets)
-	publication, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, getErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(getErr)
-	assert.Equal(store.CardDAVMutationUpdate, publication.PendingOperation)
+	assert.Equal(carddavrecord.MutationUpdate, publication.PendingOperation)
 	assert.NotEmpty(publication.OutgoingBody)
-	gate, getErr := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, getErr := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(getErr)
 	require.NotNil(gate)
 	assert.WithinDuration(before.Add(time.Hour), *gate, 5*time.Second)
@@ -1001,7 +1103,7 @@ func TestPull429PersistsAccountRetryGate(t *testing.T) {
 	require.ErrorAs(err, &status)
 	assert.Equal(http.StatusTooManyRequests, status.StatusCode)
 	assert.Equal(1, fixture.reports)
-	gate, getErr := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, getErr := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(getErr)
 	require.NotNil(gate)
 	assert.WithinDuration(before.Add(time.Hour), *gate, 5*time.Second)
@@ -1050,7 +1152,7 @@ func TestConcurrent429sPreserveLongestAccountRetryGate(t *testing.T) {
 	require.ErrorAs(shortErr, &shortStatus)
 	assert.Equal(http.StatusTooManyRequests, shortStatus.StatusCode)
 
-	gate, err := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, err := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(gate)
 	assert.WithinDuration(before.Add(time.Hour), *gate, 5*time.Second)
@@ -1064,7 +1166,7 @@ func setRetryGate(t *testing.T, st *store.Store, retryAfter time.Time) {
 	require.NoError(t, err)
 }
 
-func seededMutationServiceForServer(t *testing.T, server *httptest.Server) (*Service, *store.Store, int64, store.CardDAVAddressBook) {
+func seededMutationServiceForServer(t *testing.T, server *httptest.Server) (*Service, *store.Store, int64, carddavrecord.AddressBook) {
 	t.Helper()
 	service, st, book := newPullService(t, server, false)
 	var personID int64
@@ -1114,11 +1216,11 @@ func TestUnpublishFromApprovedBookRefusesRepublishedPerson(t *testing.T) {
 	deletes := fixture.deletes
 	fixture.mu.Unlock()
 
-	require.ErrorIs(service.UnpublishPersonFromBook(t.Context(), personID, approved.ID), store.ErrCardDAVPublicationChanged)
+	require.ErrorIs(service.UnpublishPersonFromBook(t.Context(), personID, approved.ID), carddavrecord.ErrPublicationChanged)
 	fixture.mu.Lock()
 	assert.Equal(deletes, fixture.deletes)
 	fixture.mu.Unlock()
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Equal(books[1].ID, publication.AddressBookID)
 	assert.True(publication.Desired)
@@ -1149,7 +1251,7 @@ func TestUnpublishFromApprovedBookRefusesWriteTargetDrift(t *testing.T) {
 	require.NoError(err)
 	require.Len(books, 2)
 	require.NoError(service.PublishPerson(t.Context(), personID))
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	require.Equal(approved.ID, publication.AddressBookID)
 
@@ -1161,7 +1263,7 @@ func TestUnpublishFromApprovedBookRefusesWriteTargetDrift(t *testing.T) {
 	_, err = st.PrepareCardDAVPublicationContext(t.Context(), store.CardDAVPublicationPlan{
 		PersonID: personID, AddressBookID: approved.ID, Href: publication.Href, ExpectedAddressBookID: books[1].ID,
 	})
-	require.ErrorIs(err, store.ErrCardDAVPublicationChanged)
+	require.ErrorIs(err, carddavrecord.ErrPublicationChanged)
 	fixture.mu.Lock()
 	deletes := fixture.deletes
 	fixture.mu.Unlock()
@@ -1182,7 +1284,7 @@ func TestKeepLocalConflictResolutionRefusesStaleReviewRevisionWithoutRemoteWrite
 	service, st, personID, book := seededMutationServiceForServer(t, server)
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	href := book.CanonicalURL + "person.vcf"
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 	require.NoError(err)
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), personID)
 	require.NoError(err)
@@ -1193,7 +1295,7 @@ func TestKeepLocalConflictResolutionRefusesStaleReviewRevisionWithoutRemoteWrite
 	fixture.etag = `"remote-2"`
 	fixture.body = remoteV2
 	fixture.mu.Unlock()
-	capture := store.CardDAVConflictCapture{
+	capture := carddavrecord.ConflictCapture{
 		AddressBookID: book.ID, Href: href, ExpectedMappingRevision: mapping.MappingRevision,
 		BaseLocalHash: mapping.LocalHash, LocalHash: snapshot.Fingerprint,
 		BaseRemoteHash: mapping.RemoteSemanticHash, BaseRemoteETag: mapping.RemoteETag,
@@ -1213,7 +1315,7 @@ func TestKeepLocalConflictResolutionRefusesStaleReviewRevisionWithoutRemoteWrite
 	putsBefore, deletesBefore := fixture.puts, fixture.deletes
 	fixture.mu.Unlock()
 	err = service.ResolveConflictAtRevision(t.Context(), current.ID, ResolutionKeepLocal, &approved.ReviewRevision)
-	require.ErrorIs(err, store.ErrCardDAVConflictStale)
+	require.ErrorIs(err, carddavrecord.ErrConflictStale)
 	fixture.mu.Lock()
 	assert.Equal(putsBefore, fixture.puts)
 	assert.Equal(deletesBefore, fixture.deletes)
@@ -1360,6 +1462,48 @@ func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 			body := string(fixture.body)
 			assert.Contains(t, body, tc.want)
 			assert.Equal(t, 1, strings.Count(strings.ToLower(body), "alex@example.test"))
+		})
+	}
+}
+
+func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		version     string
+		phones      []string
+		input, want []string
+	}{
+		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}, []string{"TEL:020 7946 0018;ext=5"}, []string{`TEL:02079460018\;ext=5`}},
+		{"4.0", []string{
+			"TEL;VALUE=uri:tel:+16045550009", "TEL:+16045550008",
+			`TEL;VALUE=text:1800555\,\,123`, `TEL:1800556\,\,123`,
+			"TEL;VALUE=text:office:1234", `TEL;VALUE=text:1800557\\\,123`,
+			`TEL;VALUE=text:tel:020 7946 0018\;ext=5`,
+		}, []string{
+			"TEL;VALUE=text:tel:+16045550111",
+			`TEL;VALUE=text:tel:+16045550112\;ext=5`,
+		}, []string{"TEL;VALUE=uri:tel:+16045550111", "TEL;VALUE=uri:tel:+16045550112;ext=5"}},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			body := importedContactCard(tc.version, "FN:Ann Diaz\r\n"+strings.Join(append(tc.phones, tc.input...), "\r\n"))
+			fixture, _, st, personID := publishedImportFixture(t, body)
+			if tc.version == "4.0" {
+				points, err := st.ListPersonContactPointsContext(t.Context(), personID, true)
+				require.NoError(t, err)
+				var numbers []string
+				for _, point := range points {
+					numbers = append(numbers, point.OriginalValue)
+				}
+				assert.Contains(t, numbers, "+16045550111")
+				assert.Contains(t, numbers, "1800556,,123")
+			}
+			var got []string
+			for line := range strings.SplitSeq(strings.ReplaceAll(string(fixture.body), "\r\n", "\n"), "\n") {
+				if strings.HasPrefix(line, "TEL") {
+					got = append(got, line)
+				}
+			}
+			assert.ElementsMatch(t, append(tc.phones, tc.want...), got)
 		})
 	}
 }

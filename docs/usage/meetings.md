@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-30"
+last_edited: "2026-12-24"
 title: Meeting Transcripts
 description: Archive call recordings, AI meeting notes, and transcripts from Chatwoot, Omi, Twilio, Bland, Granola, Plaud, Pocket, Circleback, Notion, Hex, Muesli, and Twenty into your searchable local archive.
 ---
@@ -72,14 +72,15 @@ Automatic matching depends on the source format:
 - Other note formats stay separate unless the owner links them.
 
 To find calendar events that overlap a meeting note, or notes that overlap a
-calendar event, run `msgvault meetings suggest <ref>`. Suggestions rank shared
-attendees, overlap, and title words. You can accept a suggestion with
+calendar event, run `msgvault meetings suggest <ref>`. Suggestions rank by shared
+attendees, then timed events before all-day ones, then overlap, then shared
+title words. You can accept a suggestion with
 `msgvault meetings link <ref> <ref>`. The API and the MCP tool
 `suggest_meeting_links` return the same suggestions.
 
 When a note has no known duration, the search uses a 30-minute window and
-reports the resulting estimated overlap. Known overlaps rank ahead of estimated
-overlaps when attendee counts tie, and title words break ties between estimates.
+reports the resulting estimated overlap. At the overlap step, known overlaps rank
+ahead of estimated ones, and title words break ties between estimates.
 
 In each suggestion, `ref` identifies the calendar event and `member_message_id`
 identifies the meeting note. For a note seed, `ref` is the suggested event; for
@@ -198,6 +199,31 @@ dates use full RFC3339 timestamps. See the [CLI flags](../cli-reference.md#meeti
 [MCP examples](chat.md#meeting-evidence) for the full contracts.
 
 ## Understand meeting time and coverage
+
+Meeting dates use [`[activity] timezone`](../configuration.md#activity) if you set
+it, otherwise the computer's time zone. This applies to:
+
+- `--after`, `--before`, and the `DATE` column in `msgvault meetings actions`,
+  and `--after` and `--before` in `msgvault meetings metrics`. These use the
+  settings of the computer where you run the command.
+- The names of untitled meetings from Granola, Circleback, Muesli, Notion, Omi,
+  Pocket, Plaud, Twenty, Microsoft Teams meeting calls, and the
+  [import API](../api-server.md#post-apiv1importmeeting), such as
+  "Meeting on 2026-12-23". These use the settings of the computer running the
+  daemon. If Granola or Circleback gives a date with no time, the name keeps
+  that date.
+
+`msgvault meetings metrics` groups months in UTC, so a meeting near the start or
+end of a month can be counted in the neighboring month, even one outside
+`--after`/`--before`. For example, in New York a meeting at 8 PM on January 31
+counts in February, even with `--before 2026-02-01`.
+
+Changing the time zone does not rename meetings you already synced. To rename
+them, run the source's sync command with `--full`, such as
+`msgvault sync-granola --full`. For Notion, this only reaches meetings in its
+[recent window](#sync-and-discovery-limit). An untitled meeting from the import API
+keeps its old name if you send it again unchanged. To rename it, send it again with a
+`title`.
 
 Meeting metrics report your meeting count, known and unknown durations, total
 known time, average known duration, and monthly activity. Unknown durations are
@@ -427,7 +453,7 @@ curl http://localhost:8080/api/v1/import/meeting \
         {"title": "Send the recap", "assignee_email": "alex@example.com", "status": "pending"}
       ],
       "transcript_segments": [
-        {"speaker": "Alex", "text": "Let's ship it.", "offset_seconds": 4}
+        {"speaker": "Alex", "text": "Ship it on Friday.", "offset_seconds": 4}
       ]
     }
   }'
@@ -1000,10 +1026,12 @@ and meetings written earlier in that failed run stay safe and idempotent.
 
 Each meeting-note block becomes one `meeting_transcript` message in a
 `meeting` conversation, identified on later syncs by its block ID. The body
-includes title, time, attendees, summary, notes, and transcript sections. The
-raw archive (`notion_meeting_json`) keeps the source meeting object, note
-blocks, Markdown, attendee labels, resolved user details, and warnings for
-later inspection.
+includes title, time, attendees, summary, notes, and transcript sections.
+To-dos read `- [ ] Issue refund` or, when checked, `- [x] Issue refund`, and
+each table row stays on one line with its empty cells, such as
+`| Venue |  | USD 250 |`. The raw archive (`notion_meeting_json`) keeps the
+source meeting object, note blocks, Markdown, attendee labels, resolved user
+details, and warnings for later inspection.
 
 Notion's `created_by` user is stored as creator metadata and is never assumed
 to be the organizer. Only attendees with provider-verified email addresses
@@ -1246,69 +1274,77 @@ msgvault add-hex recorder
 msgvault sync-hex recorder
 ```
 
-In remote mode, the recorder sends
-selected JSON evidence over the authenticated daemon connection. Source paths
-stay on the recorder. Same-host mode reads the folders on the daemon's host.
-Use Hex's authoritative meeting store, rather than its Documents Markdown exports.
-Notes and chapters sync from the manifest. When Hex's **Separate notes file**
-setting (Meetings › Settings › Export) is on, msgvault also archives the text of
-each meeting's `.notes.md` file, including your edits, as the meeting's notes.
-Only the file Hex tracks in the manifest is read, its path stays on the
-recorder, and a notes file you delete or empty later keeps the archived copy.
-The default paths and `meetings_dir` override are in the configuration reference.
+In remote mode, the recorder sends selected JSON evidence over the authenticated
+daemon connection while keeping source paths on the recorder; in same-host mode,
+the daemon reads the folders on its own host. Point msgvault at Hex's
+authoritative meeting store rather than its Documents Markdown exports. Notes
+and chapters sync from the manifest. When Hex's **Separate notes file** setting
+(**Meetings › Settings › Export**) is turned on, msgvault also archives the text
+of each meeting's `.notes.md` file, including your edits, as the meeting's
+notes. It reads only the file Hex tracks in the manifest, keeps that file's path
+on the recorder, and preserves the archived copy if you later delete or empty
+the notes file. See the configuration reference for the default paths and
+`meetings_dir` override.
 
-Hex defaults to keeping new meetings for **24 hours**. Schedule sync well
-inside that window, such as every 30 minutes, or change Hex's **Keep meetings**
-setting. A sleeping recorder cannot sync; allow for that when choosing retention.
-Archived copies survive Hex's expiry and source deletion. Shutdown or offline
-time beyond retention can lose calls that have never synced.
+Hex defaults to keeping new meetings for **24 hours**. Either schedule sync well
+inside that window (for example, every 30 minutes) or extend Hex's **Keep
+meetings** setting, keeping in mind that a sleeping recorder cannot sync.
+Archived copies survive Hex's expiry and source deletion, while shutdown or
+offline time beyond Hex's retention window can lose calls that have never
+synced.
 
-You can register before the first recording. A missing meetings folder is an
-empty scan; msgvault does not create it or write to Hex storage. Dot-prefixed
-folders are ignored.
+You can register a Hex source before your first recording. If you leave
+`meetings_dir` unset and the default folder does not exist yet, `add-hex` and
+sync treat it as empty. If you set `meetings_dir`, that folder must exist; when
+it is missing, `add-hex` and sync fail and report the full path. msgvault does
+not create the folder or write to Hex storage, and it ignores dot-prefixed
+folders.
 
 Scans revisit stopped meetings so edits update the archive:
 
-- If transcript input disappears, cannot be read, or contains malformed lines
-  or a non-whitespace unfinished tail, the earlier readable snapshot stays
-  searchable. This also applies to `--full`; notes edits wait for a readable
+- If transcript input disappears, cannot be read, or contains malformed lines or
+  a non-whitespace unfinished tail, the earlier readable meeting snapshot stays
+  searchable. This also applies to `--full`, and notes edits wait for a readable
   replacement in these cases.
-- First imports keep complete readable entries from incomplete input and mark
-  them partial. Clean shorter or empty final transcripts can replace old text.
+- On a first import, msgvault keeps complete readable entries from incomplete
+  input and marks them partial. A clean shorter or empty final transcript can
+  replace older text.
 - Final NDJSON alone counts as publication, including while Markdown is pending.
-
-When a sync cannot archive a meeting in full, its summary lists each meeting's
-Hex folder name with the reason, such as an unreadable transcript or notes file,
-and counts the meetings skipped that run. Keep those folders, or raise **Keep
-meetings**, until a later sync captures them. The list never shows transcript,
-notes, or attendee text.
-  Rolling NDJSON is retained when the final file is absent. A final archived
-  transcript never regresses to rolling evidence.
-- Held or unreadable `active.lock` files defer the folder. Folders with
+  When the final file is absent, msgvault retains rolling NDJSON, and a final
+  archived transcript never regresses to rolling evidence.
+- Held or unreadable `active.lock` files defer the folder, and folders with
   `import.pending` and no manifest are also deferred to a later scan. Stale
   recording states are classified in memory; msgvault never repairs or changes
   Hex files.
-- Other folders with a missing or invalid manifest, and unsupported source
-  versions, produce warnings. Interrupted, failed and metadata-only meetings
-  remain searchable, with absent evidence represented explicitly.
+- Other folders with a missing or invalid manifest, along with unsupported
+  source versions, produce warnings. Interrupted, failed, and metadata-only
+  meetings remain searchable with absent evidence represented explicitly.
   Whitespace-only transcript tails are harmless.
 
-The searchable subject uses Hex's **base title**: user, call and calendar titles
-win; default titles yield to the notes title, then provisional title. Chapter
-titles remain separately searchable in the body; msgvault does not append Hex's
-chapter decoration to the subject. All title evidence, notes and chapters are
-preserved. Hex's optional manifest `app` value is preserved verbatim as
-`meeting_platform` in archive metadata and meeting context, and as a searchable
-`Platform:` line in the archived body. An absent value stays absent. Changing
-the recorder time zone does not retitle an unchanged archive.
+When a sync cannot archive a meeting in full, its summary lists the Hex folder
+names of up to 20 such meetings with the reason (for example, an unreadable
+transcript or notes file) and counts the meetings skipped during that run. Keep
+those folders, or raise **Keep meetings**, until a later sync captures them. The
+list never shows transcript, notes, or attendee text.
+
+The searchable subject uses Hex's **base title**: user, call, and calendar
+titles win, while default titles yield to the notes title and then to the
+provisional title. Chapter titles remain separately searchable in the body, and
+msgvault does not append Hex's chapter decoration to the subject. All title
+evidence, notes, and chapters are preserved. Hex's optional manifest `app` value
+is preserved verbatim as `meeting_platform` in archive metadata and meeting
+context, and as a searchable `Platform:` line in the archived body; an absent
+value stays absent. Changing the recorder time zone does not retitle an
+unchanged archive.
 
 Calendar attendee strings remain context evidence. Only explicit valid email
-strings become recipients; names never identify people. `account_email` is the
-organizer. Transcript offsets keep the source's **You** and **Them** labels;
-**Them** can represent several people. Audio imported into Hex uses **Speaker**,
-matching Hex rather than attributing the recording to the other side of a call.
-Existing archives pick up this distinction on the next scan while the source
-meeting is still present. Upgrade the recorder and daemon together.
+strings become recipients, and names never identify people; `account_email` is
+the organizer. Transcript offsets keep the source's **You** and **Them** labels,
+where **Them** can represent several people. Audio imported into Hex uses the
+**Speaker** label, matching Hex rather than attributing the recording to the
+other side of a call. Existing archives pick up this distinction on the next
+scan while the source meeting is still present. Upgrade the recorder and daemon
+together.
 
 Duration uses provider timing when present. Otherwise, the time between the
 first transcript start and last end is an observed transcript-span estimate,
@@ -1537,7 +1573,7 @@ Run `msgvault sync-muesli mac` normally. Audio becomes an ordinary attachment
 on the meeting message, available in the Web UI and through the message/file
 API. The archive stores bytes by content hash and updates one recording
 attachment per meeting. Rescanning also checks unchanged meetings for late
-audio. Missing, unreadable, incomplete, or recently modified files wait for a
+audio. Missing, empty, unreadable, incomplete, or recently modified files wait for a
 later sync, and a file must be untouched for at least five seconds. Keep
 scheduled rescanning or remote `--watch` enabled to pick up deferred files.
 Source deletion never removes an archived recording.

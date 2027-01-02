@@ -6,15 +6,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/granola"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -75,7 +74,7 @@ func TestAddGranolaIdentityConfirmsPrimaryWhenAliasExists(t *testing.T) {
 	require.NoError(st.AddAccountIdentity(source.ID, "user-b@example.com", "manual"))
 	var out bytes.Buffer
 
-	registered, err := registerMeetingSource(&out, st, sourceTypeGranola, "work", " User-Z@Example.COM ")
+	registered, err := registerMeetingSource(t.Context(), &out, st, sourceTypeGranola, "work", " User-Z@Example.COM ")
 
 	require.NoError(err)
 	assert.Equal(source.ID, registered.ID)
@@ -117,52 +116,35 @@ func TestConfiguredGranolaMissingRegisteredSourceStopsBeforeClient(t *testing.T)
 }
 
 func TestManualGranolaPartialImportRefreshesCacheBeforeReturningError(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
 	dataDir := t.TempDir()
 	server := newGranolaSyncTestServer(t, true, true)
 	installGranolaClientFactory(t, server.URL)
-	markDaemonCLISubprocessForTest(t)
 	testCfg := lifecycleTestConfig(dataDir)
 	testCfg.Granola = []config.GranolaSource{{
 		Identifier:   "work",
 		AccountEmail: "user-a@example.com",
 		APIKey:       "grn_test",
 	}}
-	testCtx := withStoreResolverConfig(t, testCfg)
+	checkGranolaFailedRefresh(t, testCfg, "work")
+}
 
-	savedRefresh := rebuildGranolaCacheAfterWrite
-	refreshes := 0
-	refreshSawWrite := false
-	rebuildGranolaCacheAfterWrite = func(dbPath string, _ *invocation) error {
+func checkGranolaFailedRefresh(t *testing.T, cfg *config.Config, ids ...string) {
+	t.Helper()
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	var refreshes, count int
+	jobs := daemonanalytics.NewJobs(t.Context(), nil, nil, func(ctx context.Context, _ daemonanalytics.RefreshMode) error {
 		refreshes++
-		st, openErr := store.Open(dbPath)
-		require.NoError(openErr)
-		defer func() { require.NoError(st.Close()) }()
-		var count int
-		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-		refreshSawWrite = count == 1
-		return nil
-	}
-	t.Cleanup(func() { rebuildGranolaCacheAfterWrite = savedRefresh })
-
-	oldLimit, oldAfter, oldFull := syncGranolaLimit, syncGranolaAfter, syncGranolaFull
-	syncGranolaLimit, syncGranolaAfter, syncGranolaFull = 0, "", false
-	t.Cleanup(func() {
-		syncGranolaLimit, syncGranolaAfter, syncGranolaFull = oldLimit, oldAfter, oldFull
+		err := st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM messages").Scan(&count)
+		assert.NoError(t, err)
+		return err
 	})
-	cmd := &cobra.Command{Use: "sync-granola"}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-
-	err := syncGranolaCmd.RunE(cmd, []string{"work"})
-
-	require.Error(err)
-	assert.Contains(err.Error(), "partial Granola sync")
-	assert.Equal(1, refreshes)
-	assert.True(refreshSawWrite, "cache refresh must run after the successful partial write")
+	a := &storeAPIAdapter{config: cfg, store: st, cacheJobs: jobs}
+	_, stderr, err := runMeetingCLI(t, a, append([]string{"sync-granola"}, ids...)...)
+	require.True(t, jobs.WaitContext(t.Context()))
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, stderr, "partial Granola sync")
+	assert.Equal(t, 1, refreshes)
+	assert.Equal(t, 1, count, "cache refresh must see earlier successful writes")
 }
 
 func TestManualGranolaCancellationReturnsError(t *testing.T) {
@@ -170,23 +152,15 @@ func TestManualGranolaCancellationReturnsError(t *testing.T) {
 	dataDir := t.TempDir()
 	server := newGranolaSyncTestServer(t, true, false)
 	installGranolaClientFactory(t, server.URL)
-	markDaemonCLISubprocessForTest(t)
 	testCfg := lifecycleTestConfig(dataDir)
 	testCfg.Granola = []config.GranolaSource{{
 		Identifier: "work", AccountEmail: "user-a@example.com", APIKey: "grn_test",
 	}}
-	testCtx := withStoreResolverConfig(t, testCfg)
-
-	ctx, cancel := context.WithCancel(testCtx)
+	require.NoError(testCfg.Save())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	cmd := &cobra.Command{Use: "sync-granola"}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(ctx)
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-
-	err := syncGranolaCmd.RunE(cmd, []string{"work"})
-
+	adapter := &storeAPIAdapter{config: testCfg, store: testutil.NewTestStore(t)}
+	err := adapter.RunCLICommand(ctx, api.CLIRunRequest{Args: []string{"sync-granola", "work"}}, nil)
 	require.ErrorIs(err, context.Canceled)
 }
 
@@ -258,8 +232,6 @@ func TestConfiguredGranolaPartialImportWithoutWritesSkipsCacheRefresh(t *testing
 }
 
 func TestManualGranolaLaterFailureRefreshesEarlierSourceWrites(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
 	dataDir := t.TempDir()
 	cleanServer := newGranolaSyncTestServer(t, true, false)
 	failingServer := newGranolaSyncTestServer(t, false, true)
@@ -271,46 +243,12 @@ func TestManualGranolaLaterFailureRefreshesEarlierSourceWrites(t *testing.T) {
 		return granola.NewClient(failingServer.URL, apiKey)
 	}
 	t.Cleanup(func() { newGranolaClient = savedFactory })
-	markDaemonCLISubprocessForTest(t)
 	testCfg := lifecycleTestConfig(dataDir)
 	testCfg.Granola = []config.GranolaSource{
 		{Identifier: "first", AccountEmail: "user-a@example.com", APIKey: "grn_clean"},
 		{Identifier: "second", AccountEmail: "user-b@example.com", APIKey: "grn_partial"},
 	}
-	testCtx := withStoreResolverConfig(t, testCfg)
-
-	savedRefresh := rebuildGranolaCacheAfterWrite
-	refreshes := 0
-	refreshSawWrite := false
-	rebuildGranolaCacheAfterWrite = func(dbPath string, _ *invocation) error {
-		refreshes++
-		st, openErr := store.Open(dbPath)
-		require.NoError(openErr)
-		defer func() { require.NoError(st.Close()) }()
-		var count int
-		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-		refreshSawWrite = count == 1
-		return nil
-	}
-	t.Cleanup(func() { rebuildGranolaCacheAfterWrite = savedRefresh })
-
-	oldLimit, oldAfter, oldFull := syncGranolaLimit, syncGranolaAfter, syncGranolaFull
-	syncGranolaLimit, syncGranolaAfter, syncGranolaFull = 0, "", false
-	t.Cleanup(func() {
-		syncGranolaLimit, syncGranolaAfter, syncGranolaFull = oldLimit, oldAfter, oldFull
-	})
-	cmd := &cobra.Command{Use: "sync-granola"}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-
-	err := syncGranolaCmd.RunE(cmd, nil)
-
-	require.Error(err)
-	assert.Contains(err.Error(), "partial Granola sync")
-	assert.Equal(1, refreshes)
-	assert.True(refreshSawWrite, "the later error must not bypass refresh of the earlier source write")
+	checkGranolaFailedRefresh(t, testCfg)
 }
 
 func TestManualGranolaPrevalidatesAllSourcesBeforeImport(t *testing.T) {
@@ -325,27 +263,19 @@ func TestManualGranolaPrevalidatesAllSourcesBeforeImport(t *testing.T) {
 		return granola.NewClient(server.URL, apiKey)
 	}
 	t.Cleanup(func() { newGranolaClient = savedFactory })
-	markDaemonCLISubprocessForTest(t)
 	testCfg := lifecycleTestConfig(dataDir)
 	testCfg.Granola = []config.GranolaSource{
 		{Identifier: "first", AccountEmail: "user-a@example.com", APIKey: "grn_clean"},
 		{Identifier: "second", AccountEmail: "user-b@example.com"},
 	}
-	testCtx := withStoreResolverConfig(t, testCfg)
-
-	cmd := &cobra.Command{Use: "sync-granola"}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-
-	err := syncGranolaCmd.RunE(cmd, nil)
-
+	st := testutil.NewTestStore(t)
+	_, stderr, err := runMeetingCLI(t, &storeAPIAdapter{config: testCfg, store: st}, "sync-granola")
 	require.Error(err)
-	assert.Contains(err.Error(), `[[granola]] entry "second" has no api_key`)
+	assert.Contains(stderr, `[[granola]] entry "second" has no api_key`)
 	assert.Zero(constructed, "all selected sources must validate before any client or import starts")
-	_, statErr := os.Stat(testCfg.DatabaseDSN())
-	assert.ErrorIs(statErr, os.ErrNotExist, "invalid configuration must not create or write the archive")
+	sources, err := st.ListSources(granola.SourceType)
+	require.NoError(err)
+	assert.Empty(sources)
 }
 
 func TestGranolaPartialSyncRecordsOutage(t *testing.T) {

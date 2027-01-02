@@ -39,6 +39,6 @@ export const visualStatus: Status = {
   duplicate_cost: { at_least_once: false, detail: '', provider_idempotent: true }, formats: [],
   generation: { ...activeGeneration, consented: true, fingerprint: 'synthetic-generation', source_fence: 1 },
   journal_cursor: 0, journal_high_water: 0, journal_lag: 0, reconciliation_complete: true,
-  retryable: 0, stale: 0, terminal: 0, tombstoned: 0, unavailable: 0, unknown_role: 0,
+  local: false, retryable: 0, stale: 0, terminal: 0, tombstoned: 0, unavailable: 0, unknown_role: 0,
   usage: { billed_units: 0, input_bytes: 0, requests: 0, usage_available: false }
 };

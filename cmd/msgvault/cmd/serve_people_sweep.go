@@ -9,14 +9,20 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 )
 
 const peopleSweepJobName = "people-sweep"
+
+// peopleSweepMaxStartDelay keeps an overnight sweep that was missed while the
+// computer slept from starting local-model work during the day.
+const peopleSweepMaxStartDelay = time.Hour
 
 func addPeopleSweepJob(
 	s *scheduler.Scheduler,
@@ -26,14 +32,17 @@ func addPeopleSweepJob(
 	if !cfg.Enabled {
 		return nil
 	}
-	return s.AddJob(scheduler.Job{Name: peopleSweepJobName, Schedule: cfg.Schedule, Run: run})
+	return s.AddJob(scheduler.Job{
+		Name: peopleSweepJobName, Schedule: cfg.Schedule, Run: run,
+		MaxStartDelay: peopleSweepMaxStartDelay,
+	})
 }
 
 func newPeopleSweepScheduledRun(
 	cfg *config.Config, st *store.Store,
 ) func(context.Context) error {
 	return func(ctx context.Context) error {
-		worker, err := newProductionPersonSweepWorker(cfg, st)
+		worker, err := newProductionPersonSweepWorker(cfg, st, os.LookupEnv)
 		if err != nil {
 			return err
 		}
@@ -51,18 +60,18 @@ func newPeopleSweepScheduledRun(
 // minimum interval and the new-activity check.
 func newPersonBriefManualRun(
 	cfg *config.Config, st *store.Store,
-) func(context.Context, int64) (api.PersonBriefRun, error) {
-	return func(ctx context.Context, personID int64) (api.PersonBriefRun, error) {
-		worker, err := newProductionPersonSweepWorker(cfg, st)
+) func(context.Context, int64) (directory.PersonBriefRun, error) {
+	return func(ctx context.Context, personID int64) (directory.PersonBriefRun, error) {
+		worker, err := newProductionPersonSweepWorker(cfg, st, os.LookupEnv)
 		if err != nil {
-			return api.PersonBriefRun{}, err
+			return directory.PersonBriefRun{}, err
 		}
 		result, err := worker.Run(ctx, peoplesweep.RunRequest{
 			Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 			PersonID: personID, Limit: 1, Brief: peoplesweep.BriefModeForce,
 		})
 		if err != nil {
-			return api.PersonBriefRun{}, err
+			return directory.PersonBriefRun{}, err
 		}
 		return personBriefRunResult(personID, result), nil
 	}
@@ -72,8 +81,8 @@ func newPersonBriefManualRun(
 // about. A run that claimed no attempt for that person reports the run ID only.
 func personBriefRunResult(
 	personID int64, result peoplesweep.RunResult,
-) api.PersonBriefRun {
-	run := api.PersonBriefRun{RunID: result.RunID}
+) directory.PersonBriefRun {
+	run := directory.PersonBriefRun{RunID: result.RunID}
 	for _, person := range result.People {
 		if person.PersonID != personID {
 			continue
@@ -87,7 +96,7 @@ func personBriefRunResult(
 }
 
 func newProductionPersonSweepWorker(
-	cfg *config.Config, st *store.Store,
+	cfg *config.Config, st *store.Store, lookup peoplesweep.CredentialLookup,
 ) (*peoplesweep.Worker, error) {
 	if cfg == nil {
 		return nil, errors.New("people sweep production config is unavailable")
@@ -95,22 +104,24 @@ func newProductionPersonSweepWorker(
 	if err := cfg.People.Sweep.Validate(); err != nil {
 		return nil, err
 	}
-	runner, err := newProductionStructuredRunner(cfg, st)
+	runner, err := newProductionStructuredRunner(cfg, st, lookup)
 	if err != nil {
 		return nil, err
 	}
-	sweepConfig := cfg.People.Sweep
+	sweepConfig, tiers := cfg.People.Sweep, cfg.People.Tiers
 	return &peoplesweep.Worker{
-		Config: sweepConfig, Store: st, Source: st,
+		Tiers: &tiers, Config: sweepConfig, Store: sweep.New(st), Source: st,
 		Context: peoplesweep.NewContextRetriever(st), Sink: st,
 		Runner: runner, Catalog: st, Brief: st, Archive: st,
-		Clock: time.Now, NewID: uuid.NewString,
+		Commitments:    loops.CommitmentReader{Store: st},
+		SenderAuthPins: cfg.SenderAuth.Pins(),
+		Clock:          time.Now, NewID: uuid.NewString,
 		WorkerID: peopleSweepJobName + "-" + uuid.NewString(),
 	}, nil
 }
 
 func newProductionStructuredRunner(
-	cfg *config.Config, st *store.Store,
+	cfg *config.Config, st *store.Store, lookup peoplesweep.CredentialLookup,
 ) (*peoplesweep.Runner, error) {
 	registry, err := peoplesweep.NewDriverRegistryWithCodexAuthHome(
 		http.DefaultClient,
@@ -121,7 +132,7 @@ func newProductionStructuredRunner(
 		return nil, err
 	}
 	credentials := peoplesweep.NewCredentialResolver(
-		peoplesweep.NewStoredCredentials(cfg.TokensDir()), os.LookupEnv,
+		peoplesweep.NewStoredCredentials(cfg.TokensDir()), lookup,
 	)
-	return peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials)
+	return peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials, peoplesweep.WithSharedOffer(config.SharedOfferReader(cfg.ConfigFilePath())))
 }

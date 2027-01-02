@@ -21,6 +21,10 @@ const (
 	suppressionDomainV1                   = "msgvault/person-enrichment/suppression/v1"
 	returnedIdentifierVerificationVersion = "returned-identifiers-v1"
 	minimumSuppressionKeyBytes            = 32
+
+	// GlobalSuppressionNamespace scopes person-level opt-outs and deletions across
+	// every enrichment provider, including providers added or re-addressed later.
+	GlobalSuppressionNamespace = "all"
 )
 
 type SuppressionHasher struct {
@@ -111,14 +115,42 @@ func NewClaimCommit(input ClaimCommitInput, result Result, hasher *SuppressionHa
 	// IdentityMatch.Value is transient adapter output. The host assesses it
 	// before constructing a commit; the sink must never receive or persist it.
 	resultCopy.IdentityMatches = nil
-	digests, err := verifyReturnedIdentifiers(&resultCopy, input.ProviderNamespace, hasher)
+	digests, legacyDeletionDigests, err := verifyReturnedIdentifiers(
+		&resultCopy, input.ProviderNamespace, input.LegacyDeletionNamespaces, hasher,
+	)
 	if err != nil {
 		return ClaimCommit{}, err
 	}
+	if len(input.LegacyDeletionCheckedIdentifiers) > 0 {
+		seenLegacy := make(map[string]struct{}, len(legacyDeletionDigests)+len(input.LegacyDeletionCheckedIdentifiers))
+		for _, digest := range legacyDeletionDigests {
+			key := digest.ProviderNamespace + "\x00" + string(digest.IdentifierClass) + "\x00" +
+				digest.NormalizationVersion + "\x00" + digest.KeyID + "\x00" + string(digest.Digest)
+			seenLegacy[key] = struct{}{}
+		}
+		for _, digest := range input.LegacyDeletionCheckedIdentifiers {
+			if digest.ProviderNamespace == "" ||
+				digest.ProviderNamespace == GlobalSuppressionNamespace ||
+				digest.ProviderNamespace == input.ProviderNamespace ||
+				!validSuppressionIdentifierClass(digest.IdentifierClass) ||
+				strings.TrimSpace(digest.NormalizationVersion) == "" ||
+				digest.KeyID != hasher.keyID || len(digest.Digest) != sha256.Size {
+				return ClaimCommit{}, errors.New("claim commit legacy deletion checked identifier is invalid")
+			}
+			key := digest.ProviderNamespace + "\x00" + string(digest.IdentifierClass) + "\x00" +
+				digest.NormalizationVersion + "\x00" + digest.KeyID + "\x00" + string(digest.Digest)
+			if _, dup := seenLegacy[key]; !dup {
+				seenLegacy[key] = struct{}{}
+				legacyDeletionDigests = append(legacyDeletionDigests, digest)
+			}
+		}
+		sortSuppressionDigests(legacyDeletionDigests)
+	}
 	manifest := verifiedReturnedIdentifierManifest{
-		verificationVersion: returnedIdentifierVerificationVersion,
-		providerNamespace:   input.ProviderNamespace,
-		digests:             cloneSuppressionDigests(digests),
+		verificationVersion:   returnedIdentifierVerificationVersion,
+		providerNamespace:     input.ProviderNamespace,
+		digests:               cloneSuppressionDigests(digests),
+		legacyDeletionDigests: cloneSuppressionDigests(legacyDeletionDigests),
 	}
 	manifest.coverageHash, err = returnedIdentifierCoverageHash(manifest)
 	if err != nil {
@@ -140,28 +172,59 @@ func (c ClaimCommit) Result() Result {
 }
 
 func (c ClaimCommit) VerifiedReturnedIdentifierDigests() ([]SuppressionDigest, error) {
+	if err := c.validateReturnedIdentifierManifest(); err != nil {
+		return nil, err
+	}
+	return cloneSuppressionDigests(c.returnedIdentifiers.digests), nil
+}
+
+// VerifiedLegacyDeletionReturnedIdentifierDigests returns returned public URL
+// digests scoped to pre-upgrade provider deletion namespaces; callers must
+// match them only against deletion suppressions so provider-scoped opt-outs
+// stay scoped to their provider.
+func (c ClaimCommit) VerifiedLegacyDeletionReturnedIdentifierDigests() ([]SuppressionDigest, error) {
+	if err := c.validateReturnedIdentifierManifest(); err != nil {
+		return nil, err
+	}
+	return cloneSuppressionDigests(c.returnedIdentifiers.legacyDeletionDigests), nil
+}
+
+func (c ClaimCommit) validateReturnedIdentifierManifest() error {
 	manifest := c.returnedIdentifiers
 	if manifest.verificationVersion != returnedIdentifierVerificationVersion ||
 		manifest.providerNamespace == "" || manifest.providerNamespace != c.ProviderNamespace ||
 		!isSHA256Hex(manifest.coverageHash) {
-		return nil, errors.New("claim commit has no verified returned-identifier manifest")
+		return errors.New("claim commit has no verified returned-identifier manifest")
 	}
 	for _, digest := range manifest.digests {
-		if digest.ProviderNamespace != manifest.providerNamespace ||
+		validNamespace := digest.ProviderNamespace == manifest.providerNamespace ||
+			(digest.IdentifierClass == SuppressionPublicProfileURL &&
+				digest.ProviderNamespace == GlobalSuppressionNamespace)
+		if !validNamespace ||
 			digest.KeyID == "" || len(digest.Digest) != sha256.Size ||
 			!validSuppressionIdentifierClass(digest.IdentifierClass) ||
 			strings.TrimSpace(digest.NormalizationVersion) == "" {
-			return nil, errors.New("claim commit returned-identifier manifest is invalid")
+			return errors.New("claim commit returned-identifier manifest is invalid")
+		}
+	}
+	for _, digest := range manifest.legacyDeletionDigests {
+		if !validSuppressionIdentifierClass(digest.IdentifierClass) ||
+			digest.ProviderNamespace == "" ||
+			digest.ProviderNamespace == GlobalSuppressionNamespace ||
+			digest.ProviderNamespace == manifest.providerNamespace ||
+			digest.KeyID == "" || len(digest.Digest) != sha256.Size ||
+			strings.TrimSpace(digest.NormalizationVersion) == "" {
+			return errors.New("claim commit legacy deletion returned-identifier manifest is invalid")
 		}
 	}
 	want, err := returnedIdentifierCoverageHash(manifest)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !hmac.Equal([]byte(want), []byte(manifest.coverageHash)) {
-		return nil, errors.New("claim commit returned-identifier manifest coverage changed")
+		return errors.New("claim commit returned-identifier manifest coverage changed")
 	}
-	return cloneSuppressionDigests(manifest.digests), nil
+	return nil
 }
 
 func validateClaimCommitInput(input ClaimCommitInput) error {
@@ -202,8 +265,9 @@ func validProviderNamespace(namespace string) bool {
 func verifyReturnedIdentifiers(
 	result *Result,
 	providerNamespace string,
+	legacyDeletionNamespaces []string,
 	hasher *SuppressionHasher,
-) ([]SuppressionDigest, error) {
+) ([]SuppressionDigest, []SuppressionDigest, error) {
 	type normalizedTuple struct {
 		class      SuppressionIdentifierClass
 		version    string
@@ -226,30 +290,51 @@ func verifyReturnedIdentifiers(
 			SuppressionProviderPersonID, []string{result.ProviderPersonIDs[i].ID},
 		)
 		if err != nil {
-			return nil, fmt.Errorf("returned provider person ID %d is invalid", i)
+			return nil, nil, fmt.Errorf("returned provider person ID %d is invalid", i)
 		}
 		result.ProviderPersonIDs[i].ID = normalized.Value
 		if err := appendTuple(normalized.Class, normalized.NormalizationVersion, normalized.Value); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	for i, rawURL := range result.CanonicalPublicURLs {
 		normalized, err := NormalizeSuppressionIdentifier(SuppressionPublicProfileURL, []string{rawURL})
 		if err != nil || normalized.Value != rawURL {
-			return nil, fmt.Errorf("returned public profile URL %d is not canonical and safe", i)
+			return nil, nil, fmt.Errorf("returned public profile URL %d is not canonical and safe", i)
 		}
 		if err := appendTuple(normalized.Class, normalized.NormalizationVersion, normalized.Value); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
-	digests := make([]SuppressionDigest, len(tuples))
+	legacyNS := make([]string, 0, len(legacyDeletionNamespaces))
+	seenNS := make(map[string]struct{}, len(legacyDeletionNamespaces))
+	for _, ns := range legacyDeletionNamespaces {
+		if ns == "" || ns == providerNamespace || ns == GlobalSuppressionNamespace {
+			continue
+		}
+		if _, dup := seenNS[ns]; dup {
+			continue
+		}
+		seenNS[ns] = struct{}{}
+		legacyNS = append(legacyNS, ns)
+	}
+
+	digests := make([]SuppressionDigest, 0, len(tuples)+len(result.CanonicalPublicURLs))
+	legacyDigests := make([]SuppressionDigest, 0, len(result.CanonicalPublicURLs)*len(legacyNS))
 	for i, tuple := range tuples {
-		digests[i] = hasher.Digest(providerNamespace, tuple.class, tuple.version, tuple.normalized)
+		digests = append(digests, hasher.Digest(providerNamespace, tuple.class, tuple.version, tuple.normalized))
+		if tuple.class == SuppressionPublicProfileURL {
+			digests = append(digests, hasher.Digest(GlobalSuppressionNamespace, tuple.class, tuple.version, tuple.normalized))
+			for _, ns := range legacyNS {
+				legacyDigests = append(legacyDigests, hasher.Digest(ns, tuple.class, tuple.version, tuple.normalized))
+			}
+		}
 		tuples[i].normalized = ""
 	}
 	sortSuppressionDigests(digests)
-	return digests, nil
+	sortSuppressionDigests(legacyDigests)
+	return digests, legacyDigests, nil
 }
 
 func returnedIdentifierCoverageHash(manifest verifiedReturnedIdentifierManifest) (string, error) {
@@ -260,19 +345,26 @@ func returnedIdentifierCoverageHash(manifest verifiedReturnedIdentifierManifest)
 		KeyID                string                     `json:"key_id"`
 		Digest               []byte                     `json:"digest"`
 	}
-	covered := make([]coverageDigest, len(manifest.digests))
-	for i, digest := range manifest.digests {
-		covered[i] = coverageDigest{
-			ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
-			NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
-			Digest: slices.Clone(digest.Digest),
+	encodeDigests := func(in []SuppressionDigest) []coverageDigest {
+		out := make([]coverageDigest, len(in))
+		for i, digest := range in {
+			out[i] = coverageDigest{
+				ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
+				NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
+				Digest: slices.Clone(digest.Digest),
+			}
 		}
+		return out
 	}
 	encoded, err := json.Marshal(struct {
-		VerificationVersion string           `json:"verification_version"`
-		ProviderNamespace   string           `json:"provider_namespace"`
-		Digests             []coverageDigest `json:"digests"`
-	}{manifest.verificationVersion, manifest.providerNamespace, covered}, json.Deterministic(true))
+		VerificationVersion   string           `json:"verification_version"`
+		ProviderNamespace     string           `json:"provider_namespace"`
+		Digests               []coverageDigest `json:"digests"`
+		LegacyDeletionDigests []coverageDigest `json:"legacy_deletion_digests,omitempty"`
+	}{
+		manifest.verificationVersion, manifest.providerNamespace,
+		encodeDigests(manifest.digests), encodeDigests(manifest.legacyDeletionDigests),
+	}, json.Deterministic(true))
 	if err != nil {
 		return "", fmt.Errorf("encode returned-identifier coverage: %w", err)
 	}
@@ -291,6 +383,9 @@ func cloneSuppressionDigests(digests []SuppressionDigest) []SuppressionDigest {
 
 func sortSuppressionDigests(digests []SuppressionDigest) {
 	sort.Slice(digests, func(i, j int) bool {
+		if digests[i].ProviderNamespace != digests[j].ProviderNamespace {
+			return digests[i].ProviderNamespace < digests[j].ProviderNamespace
+		}
 		if digests[i].IdentifierClass != digests[j].IdentifierClass {
 			return digests[i].IdentifierClass < digests[j].IdentifierClass
 		}
@@ -370,12 +465,41 @@ type EgressInput struct {
 	Request                Request
 	Profile                ProviderProfile
 	KnownProviderPersonIDs []string
+	// Person holds everything known about the person. Identifiers that the
+	// request leaves out are checked for an opt-out but not disclosed.
+	Person RequestInput
+}
+
+// LocalPersonIdentifier is the provider_person_id value that records an opt-out
+// for a person in this archive, whatever their other identifiers become.
+func LocalPersonIdentifier(personUID string) string { return "msgvault-person:" + personUID }
+
+// LegacySuppressionNamespaces lists provider-scoped namespaces that hold
+// pre-upgrade person-level opt-outs or deletion suppressions so they continue
+// to block lookups when a provider is added or re-addressed.
+type LegacySuppressionNamespaces struct {
+	PersonIDNamespaces []string
+	DeletionNamespaces []string
+}
+
+// LegacySuppressionNamespaceLister is optionally implemented by suppression
+// stores that may hold pre-upgrade provider-scoped person opt-outs or deletions.
+type LegacySuppressionNamespaceLister interface {
+	ListLegacyPersonEnrichmentSuppressionNamespacesContext(ctx context.Context) (LegacySuppressionNamespaces, error)
+}
+
+// LegacyDeletionSuppressionChecker checks a provider-scoped namespace only for
+// deletion suppressions so pre-upgrade provider-specific opt-outs stay scoped
+// to their provider.
+type LegacyDeletionSuppressionChecker interface {
+	HasPersonEnrichmentDeletionSuppressionContext(ctx context.Context, lookup SuppressionLookup) (bool, error)
 }
 
 type Authorization struct {
-	Credential           string
-	DisclosedIdentifiers []SuppressionDigest
-	CheckedIdentifiers   []SuppressionDigest
+	Credential                       string
+	DisclosedIdentifiers             []SuppressionDigest
+	CheckedIdentifiers               []SuppressionDigest
+	LegacyDeletionCheckedIdentifiers []SuppressionDigest
 }
 
 type EgressGate struct {
@@ -464,7 +588,15 @@ func (g EgressGate) Authorize(ctx context.Context, input EgressInput) (Authoriza
 		}
 	}
 
-	disclosed, checked, err := g.suppressionDigests(input)
+	var legacy LegacySuppressionNamespaces
+	if lister, ok := g.Suppressions.(LegacySuppressionNamespaceLister); ok {
+		legacy, err = lister.ListLegacyPersonEnrichmentSuppressionNamespacesContext(ctx)
+		if err != nil {
+			return Authorization{}, fmt.Errorf("load legacy person enrichment suppression namespaces: %w", err)
+		}
+	}
+
+	disclosed, checked, legacyDeletionChecked, err := g.suppressionDigests(input, legacy)
 	if err != nil {
 		return Authorization{}, err
 	}
@@ -475,6 +607,24 @@ func (g EgressGate) Authorize(ctx context.Context, input EgressInput) (Authoriza
 		}
 		if suppressed {
 			return Authorization{}, ErrSuppressed
+		}
+	}
+	if len(legacyDeletionChecked) > 0 {
+		deletionChecker, ok := g.Suppressions.(LegacyDeletionSuppressionChecker)
+		for _, digest := range legacyDeletionChecked {
+			var suppressed bool
+			var lookupErr error
+			if ok {
+				suppressed, lookupErr = deletionChecker.HasPersonEnrichmentDeletionSuppressionContext(ctx, digest)
+			} else {
+				suppressed, lookupErr = g.Suppressions.HasPersonEnrichmentSuppressionContext(ctx, digest)
+			}
+			if lookupErr != nil {
+				return Authorization{}, fmt.Errorf("check legacy person enrichment deletion suppression: %w", lookupErr)
+			}
+			if suppressed {
+				return Authorization{}, ErrSuppressed
+			}
 		}
 	}
 
@@ -492,20 +642,24 @@ func (g EgressGate) Authorize(ctx context.Context, input EgressInput) (Authoriza
 		return Authorization{}, ErrCredentialUnavailable
 	}
 	return Authorization{
-		Credential: credential, DisclosedIdentifiers: cloneSuppressionDigests(disclosed),
-		CheckedIdentifiers: cloneSuppressionDigests(checked),
+		Credential:                       credential,
+		DisclosedIdentifiers:             cloneSuppressionDigests(disclosed),
+		CheckedIdentifiers:               cloneSuppressionDigests(checked),
+		LegacyDeletionCheckedIdentifiers: cloneSuppressionDigests(legacyDeletionChecked),
 	}, nil
 }
 
-func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, []SuppressionDigest, error) {
+func (g EgressGate) suppressionDigests(input EgressInput, legacy LegacySuppressionNamespaces) ([]SuppressionDigest, []SuppressionDigest, []SuppressionDigest, error) {
 	allowed := make(map[IdentifierClass]struct{}, len(input.Profile.AllowedIdentifiers))
 	for _, class := range input.Profile.AllowedIdentifiers {
 		allowed[class] = struct{}{}
 	}
 	type rawIdentifier struct {
-		class     SuppressionIdentifierClass
-		values    []string
-		disclosed bool
+		class              SuppressionIdentifierClass
+		values             []string
+		disclosed          bool
+		providerScopedOnly bool
+		localPersonID      bool
 	}
 	raw := make([]rawIdentifier, 0, 4+len(input.Request.Identity.PublicProfileURLs)+len(input.KnownProviderPersonIDs))
 	appendScalar := func(identifierClass IdentifierClass, class SuppressionIdentifierClass, value string) error {
@@ -519,29 +673,32 @@ func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, 
 		return nil
 	}
 	if err := appendScalar(IdentifierEmail, SuppressionEmail, input.Request.Identity.Email); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := appendScalar(IdentifierPhone, SuppressionPhone, input.Request.Identity.Phone); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, profileURL := range input.Request.Identity.PublicProfileURLs {
 		if err := appendScalar(IdentifierPublicProfileURL, SuppressionPublicProfileURL, profileURL); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	name := input.Request.Identity.Name
 	company := input.Request.Identity.CurrentCompany
 	if (name == "") != (company == "") {
-		return nil, nil, errors.New("name and current company must be disclosed together for suppression")
+		return nil, nil, nil, errors.New("name and current company must be disclosed together for suppression")
 	}
 	if name != "" {
 		if _, ok := allowed[IdentifierName]; !ok {
-			return nil, nil, errors.New("request discloses an identifier outside the provider profile")
+			return nil, nil, nil, errors.New("request discloses an identifier outside the provider profile")
+		}
+		if displayNameHasPhoneDigits(name) {
+			return nil, nil, nil, errors.New("request display name must not contain 7 or more digits")
 		}
 	}
 	if company != "" {
 		if _, ok := allowed[IdentifierCurrentCompany]; !ok {
-			return nil, nil, errors.New("request discloses an identifier outside the provider profile")
+			return nil, nil, nil, errors.New("request discloses an identifier outside the provider profile")
 		}
 	}
 	if name != "" && company != "" {
@@ -549,37 +706,125 @@ func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, 
 			class: SuppressionNameCompany, values: []string{name, company}, disclosed: true,
 		})
 	}
+	// If a display name carries an embedded email (possible when email is
+	// allowed), check it against suppressions too so a suppressed address
+	// cannot ride out inside the name field. Reject ambiguous email tokens
+	// unconditionally so unreadable addresses are never sent in a display name.
+	if name != "" {
+		embeddedEmails, uncertainEmail := scanEmbeddedEmails(name)
+		if uncertainEmail {
+			return nil, nil, nil, errors.New("request display name must not contain an ambiguous email address")
+		}
+		for _, embeddedEmail := range embeddedEmails {
+			if _, ok := allowed[IdentifierEmail]; !ok {
+				return nil, nil, nil, errors.New("request discloses an identifier outside the provider profile")
+			}
+			raw = append(raw, rawIdentifier{class: SuppressionEmail, values: []string{embeddedEmail}, disclosed: true})
+		}
+	}
 	for _, providerPersonID := range input.KnownProviderPersonIDs {
 		raw = append(raw, rawIdentifier{
 			class: SuppressionProviderPersonID, values: []string{providerPersonID},
+			providerScopedOnly: true,
 		})
 	}
 
+	// An undisclosed value that cannot be normalized cannot match a stored
+	// opt-out either, so it is left out instead of failing the request.
+	appendKnown := func(class SuppressionIdentifierClass, values ...string) {
+		if _, err := NormalizeSuppressionIdentifier(class, values); err == nil {
+			raw = append(raw, rawIdentifier{class: class, values: values})
+		}
+	}
+	for _, email := range input.Person.Emails {
+		appendKnown(SuppressionEmail, email.Value)
+	}
+	for _, phone := range input.Person.Phones {
+		appendKnown(SuppressionPhone, phone.Value)
+	}
+	for _, profileURL := range input.Person.PublicProfileURLs {
+		appendKnown(SuppressionPublicProfileURL, profileURL.Value)
+	}
+	for _, candidateName := range input.Person.Names {
+		for _, embeddedEmail := range ExtractEmbeddedEmails(candidateName.Value) {
+			appendKnown(SuppressionEmail, embeddedEmail)
+		}
+		for _, company := range input.Person.CurrentCompanies {
+			appendKnown(SuppressionNameCompany, candidateName.Value, company.Value)
+		}
+	}
+	for _, uid := range input.Person.PersonUIDs {
+		if _, err := NormalizeSuppressionIdentifier(SuppressionProviderPersonID, []string{LocalPersonIdentifier(uid)}); err == nil {
+			raw = append(raw, rawIdentifier{
+				class:         SuppressionProviderPersonID,
+				values:        []string{LocalPersonIdentifier(uid)},
+				localPersonID: true,
+			})
+		}
+	}
+
 	disclosed := make([]SuppressionDigest, 0, len(raw))
-	checked := make([]SuppressionDigest, 0, len(raw))
-	seen := make(map[string]struct{}, len(raw))
+	checked := make([]SuppressionDigest, 0, len(raw)*2)
+	legacyDeletionChecked := make([]SuppressionDigest, 0, len(raw)*len(legacy.DeletionNamespaces))
+	seenChecked := make(map[string]struct{}, len(raw)*2)
+	seenLegacyDeletion := make(map[string]struct{}, len(raw)*len(legacy.DeletionNamespaces))
+	seenDisclosed := make(map[string]struct{}, len(raw))
 	for _, identifier := range raw {
 		normalized, err := NormalizeSuppressionIdentifier(identifier.class, identifier.values)
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid disclosed %s identifier", identifier.class)
+			return nil, nil, nil, fmt.Errorf("invalid disclosed %s identifier", identifier.class)
 		}
-		key := string(normalized.Class) + "\x00" + normalized.Value
-		if _, duplicate := seen[key]; duplicate {
-			continue
+		namespaces := []string{input.Profile.ProviderNamespace}
+		if !identifier.providerScopedOnly {
+			namespaces = append(namespaces, GlobalSuppressionNamespace)
+			if identifier.localPersonID {
+				namespaces = append(namespaces, legacy.PersonIDNamespaces...)
+			} else {
+				for _, legacyNS := range legacy.DeletionNamespaces {
+					if legacyNS == "" || legacyNS == input.Profile.ProviderNamespace || legacyNS == GlobalSuppressionNamespace {
+						continue
+					}
+					key := legacyNS + "\x00" + string(normalized.Class) + "\x00" + normalized.Value
+					if _, duplicate := seenLegacyDeletion[key]; !duplicate {
+						seenLegacyDeletion[key] = struct{}{}
+						legacyDeletionChecked = append(legacyDeletionChecked, g.Hasher.Digest(
+							legacyNS,
+							normalized.Class,
+							normalized.NormalizationVersion,
+							normalized.Value,
+						))
+					}
+				}
+			}
 		}
-		seen[key] = struct{}{}
-		digest := g.Hasher.Digest(
-			input.Profile.ProviderNamespace,
-			normalized.Class,
-			normalized.NormalizationVersion,
-			normalized.Value,
-		)
-		checked = append(checked, digest)
+		for _, namespace := range namespaces {
+			key := namespace + "\x00" + string(normalized.Class) + "\x00" + normalized.Value
+			if _, duplicate := seenChecked[key]; !duplicate {
+				seenChecked[key] = struct{}{}
+				digest := g.Hasher.Digest(
+					namespace,
+					normalized.Class,
+					normalized.NormalizationVersion,
+					normalized.Value,
+				)
+				checked = append(checked, digest)
+			}
+		}
 		if identifier.disclosed {
-			disclosed = append(disclosed, digest)
+			key := string(normalized.Class) + "\x00" + normalized.Value
+			if _, duplicate := seenDisclosed[key]; !duplicate {
+				seenDisclosed[key] = struct{}{}
+				disclosed = append(disclosed, g.Hasher.Digest(
+					input.Profile.ProviderNamespace,
+					normalized.Class,
+					normalized.NormalizationVersion,
+					normalized.Value,
+				))
+			}
 		}
 	}
 	sortSuppressionDigests(checked)
 	sortSuppressionDigests(disclosed)
-	return disclosed, checked, nil
+	sortSuppressionDigests(legacyDeletionChecked)
+	return disclosed, checked, legacyDeletionChecked, nil
 }

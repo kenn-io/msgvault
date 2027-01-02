@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
 )
 
 type ProviderUsage struct {
@@ -34,6 +35,7 @@ type DuplicateCostRisk struct {
 
 type Status struct {
 	Generation       store.VisualGeneration `json:"generation"`
+	Local            bool                   `json:"local" doc:"The built-in model indexes attachments on the daemon's computer"`
 	Eligible         int64                  `json:"eligible"`
 	Current          int64                  `json:"current"`
 	Stale            int64                  `json:"stale"`
@@ -80,7 +82,7 @@ func (r *Reconciler) Status(
 	}
 	status.Generation = generation
 	consumer, err := r.archive.GetAttachmentChangeConsumer(ctx, r.config.ConsumerKey)
-	if err != nil && !errors.Is(err, store.ErrAttachmentChangeConsumerMissing) {
+	if err != nil && !errors.Is(err, attachmentjournal.ErrConsumerMissing) {
 		return Status{}, err
 	}
 	// A generation that has never run a build pass (or was just retired) has
@@ -110,7 +112,7 @@ func (r *Reconciler) Status(
 	formats := make(map[string]*FormatCoverage)
 	ownerFormats := make(map[store.VisualOwner]string)
 	for after := int64(0); includeCoverage; {
-		page, pageErr := r.archive.ListVisualCandidates(ctx, store.VisualCandidateFilter{
+		page, pageErr := r.listCandidates(ctx, store.VisualCandidateFilter{
 			AfterMessageID: after, LimitMessages: statusPageSize,
 			MessageTypes: r.config.MessageTypes, SourceIDs: r.config.SourceIDs,
 		})

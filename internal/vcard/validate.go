@@ -103,6 +103,20 @@ func Validate(doc Document) error {
 	return nil
 }
 
+// Preference returns the valid, unambiguous PREF rank, or zero.
+func Preference(property Property) int {
+	params := property.ParametersNamed("PREF")
+	if len(params) != 1 || len(params[0].Values) != 1 {
+		return 0
+	}
+	raw := params[0].Values[0].Decoded
+	if !integerInRange(raw, 1, 100) {
+		return 0
+	}
+	rank, _ := strconv.Atoi(strings.TrimSpace(raw))
+	return rank
+}
+
 func integerInRange(raw string, minimum, maximum int) bool {
 	value, err := strconv.Atoi(strings.TrimSpace(raw))
 	return err == nil && value >= minimum && value <= maximum

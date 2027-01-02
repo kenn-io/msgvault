@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 const (
@@ -80,7 +81,7 @@ func BenchmarkBackupRestoreLayouts(b *testing.B) {
 					var restored *store.Store
 					restored, restoreErr = store.OpenForTest(b.Context(), res.DBPath)
 					if restoreErr == nil {
-						restoreErr = restored.ClearAttachmentPackMetadataContext(ctx)
+						restoreErr = packcatalog.New(restored).ClearPackMetadata(ctx)
 					}
 					if restored != nil {
 						restoreErr = errors.Join(restoreErr, restored.Close())
@@ -218,7 +219,7 @@ func assertRestoredBenchmarkBytes(
 	tb.Helper()
 	st, err := store.OpenForTest(tb.Context(), dbPath)
 	require.NoError(tb, err)
-	blobs, err := attachmentstore.New(store.NewPackCatalog(st), attachmentsDir)
+	blobs, err := attachmentstore.New(packcatalog.New(st), attachmentsDir)
 	require.NoError(tb, err)
 	for hash, want := range expected {
 		reader, size, err := blobs.Open(ctx, hash)

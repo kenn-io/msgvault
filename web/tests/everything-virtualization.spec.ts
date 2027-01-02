@@ -2,7 +2,7 @@ import { stubOperationStatus } from './kit-ui';
 import { expect, test } from '@playwright/test';
 import { messagesScroller } from './messages-grid';
 
-// bun run bench:messages exercises the same paths with full 500-row responses.
+// bun run bench:messages exercises the same paths with full responses.
 const benchmark = process.env.MSGVAULT_BENCH_MESSAGES === '1';
 
 test.beforeEach(async ({ page }) => {
@@ -36,9 +36,9 @@ function syntheticRow(index: number) {
 
 test('paging through End keeps a bounded keyed DOM and stable grid focus', { tag: '@messages-scale' }, async ({ page }) => {
   // The first two pages must scroll. After that End only needs cursor progress.
-  const pageSize = benchmark ? 500 : 48;
-  const endPageSize = benchmark ? 500 : 2;
-  const pauseRow = 2 * pageSize + 20 * endPageSize;
+  const pageSize = benchmark ? 500 : 256;
+  const endPageSize = benchmark ? 5000 : 2;
+  const pauseRow = 2 * pageSize + 2 * endPageSize;
   const total = benchmark ? 50_000 : pauseRow + endPageSize;
   const requests: Array<{ cursor?: string; limit?: number }> = [];
   let releaseEnd!: () => void;
@@ -51,8 +51,9 @@ test('paging through End keeps a bounded keyed DOM and stable grid focus', { tag
     const body = route.request().postDataJSON() as { cursor?: string; limit?: number };
     requests.push(body);
     const offset = body.cursor ? Number(body.cursor.slice('page:'.length)) : 0;
-    if (offset === 2 * pageSize) await firstEndPage;
-    const count = Math.min(offset < 2 * pageSize ? pageSize : endPageSize, total - offset);
+    const bulk = (body.limit ?? 0) > 500;
+    if (bulk) await firstEndPage;
+    const count = Math.min(benchmark ? body.limit! : bulk ? endPageSize : pageSize, total - offset);
     const rows = Array.from({ length: count }, (_, pageIndex) => {
       const index = offset + pageIndex + 1;
       return {
@@ -141,11 +142,11 @@ test('paging through End keeps a bounded keyed DOM and stable grid focus', { tag
   await expect(page.getByText(/^Loading more…/)).toBeVisible();
   await expect(grid).toBeFocused();
   releaseEnd();
-  // End drains at most 20 pages (LOAD_THROUGH_END_MAX_PAGES) per press, then
+  // End drains at most two bulk pages per press, then
   // pauses on the last loaded row and announces how to continue so a huge
   // view cannot spiral into unbounded sequential round-trips.
   await expect(grid).toHaveAttribute('aria-activedescendant', new RegExp(`message-3a-${pauseRow}$`), { timeout: 15_000 });
-  expect(requests).toHaveLength(22);
+  expect(requests).toHaveLength(4);
   await expect(page.getByRole('status', { name: 'Sort status' }))
     .toContainText('press End again to continue');
   const activeRowNumber = async () => {
@@ -159,8 +160,7 @@ test('paging through End keeps a bounded keyed DOM and stable grid focus', { tag
   }
   await expect(grid).toHaveAttribute('aria-activedescendant', new RegExp(`message-3a-${total}$`));
   await expect(grid.getByText(`Synthetic subject ${total}`, { exact: true })).toBeVisible();
-  expect(requests).toHaveLength(benchmark ? 100 : 23);
-  expect(requests.every(({ limit }) => (limit ?? 0) <= 500)).toBe(true);
+  expect(requests).toHaveLength(benchmark ? 12 : 5);
   expect(await grid.getByRole('row').count()).toBeLessThan(80);
   const activeId = await grid.getAttribute('aria-activedescendant');
   expect(await page.locator(`#${activeId}`).count()).toBe(1);
@@ -249,7 +249,7 @@ test('paged focus and scroll restore through real back and reload', { tag: '@mes
     const body = route.request().postDataJSON() as { cursor?: string; limit?: number };
     requests.push(body);
     const offset = body.cursor ? Number(body.cursor.slice('page:'.length)) : 0;
-    const count = Math.min(pageSize, total - offset);
+    const count = Math.min(benchmark ? body.limit! : pageSize, total - offset);
     await route.fulfill({
       json: {
         rows: Array.from({ length: count }, (_, index) => syntheticRow(offset + index + 1)),
@@ -275,7 +275,7 @@ test('paged focus and scroll restore through real back and reload', { tag: '@mes
     selectedRow: null,
     inspectorPinned: false,
     conversationAnchor: null,
-    scrollAnchor: { key: `message:${target - 10}`, offset: 7 }
+    scrollAnchor: { key: `message:${target - 10}`, offset: 7, row: target - 11 }
   };
   const url = `/?feature=preview&explore=${encodeURIComponent(JSON.stringify(state))}`;
 
@@ -287,7 +287,7 @@ test('paged focus and scroll restore through real back and reload', { tag: '@mes
     expect(await grid.getByRole('row').count()).toBeLessThan(80);
   };
   await expectRestored();
-  expect(requests).toHaveLength(targetPage);
+  expect(requests).toHaveLength(benchmark ? 2 : targetPage);
 
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.goBack();
@@ -295,7 +295,6 @@ test('paged focus and scroll restore through real back and reload', { tag: '@mes
 
   await page.reload();
   await expectRestored();
-  expect(requests.every(({ limit }) => (limit ?? 0) <= 500)).toBe(true);
 });
 
 test('a keyboard move saves the scroll position that reload restores', async ({ page }) => {

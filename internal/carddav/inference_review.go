@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -65,11 +66,18 @@ func (s *Service) PreviewPublication(ctx context.Context, personID int64) (*Publ
 	if err != nil {
 		return nil, err
 	}
-	fence := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
+	fence, err := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
+	if err != nil {
+		return nil, err
+	}
+	token, err := store.CardDAVReviewToken(fence)
+	if err != nil {
+		return nil, err
+	}
 	return &PublicationPreview{
 		PersonID: personID, AddressBook: publicAddressBookIdentity(source.Book.ID, source.Book.DisplayName),
-		Kind: PublicationReviewCurrent, VCard: string(plan.OutgoingBody), ApprovalToken: store.CardDAVReviewToken(fence),
-		ReviewRequired: source.Inference.ReviewRequired(source.ConnectionGeneration, source.Book.ID),
+		Kind: PublicationReviewCurrent, VCard: string(plan.OutgoingBody), ApprovalToken: token,
+		ReviewRequired: source.Inference.ReviewRequired(source.ConnectionGeneration, source.Book.ID, fence.PublicationVersion),
 	}, nil
 }
 
@@ -87,16 +95,16 @@ func (s *Service) PublishReviewedPerson(ctx context.Context, personID int64, tok
 	defer release()
 	operationCtx, cancel := context.WithTimeout(ctx, s.operationTimeout())
 	defer cancel()
-	existing, err := s.store.GetCardDAVPublicationContext(operationCtx, personID)
+	existing, err := s.repo.GetPublication(operationCtx, personID)
 	if err == nil && existing.AddressBookID > 0 {
 		if err := s.requireOwnBook(operationCtx, existing.AddressBookID); err != nil {
 			return err
 		}
 	}
-	if err == nil && existing.PendingOperation == store.CardDAVMutationCreate {
+	if err == nil && existing.PendingOperation == carddavrecord.MutationCreate {
 		return s.publishReviewedPendingUnlocked(operationCtx, personID, token)
 	}
-	if err != nil && !errors.Is(err, store.ErrCardDAVPublicationNotFound) {
+	if err != nil && !errors.Is(err, carddavrecord.ErrPublicationNotFound) {
 		return err
 	}
 	source, err := s.store.LoadCardDAVPublicationReviewSourceContext(operationCtx, personID)
@@ -109,7 +117,8 @@ func (s *Service) PublishReviewedPerson(ctx context.Context, personID int64, tok
 	if source.Conflict != nil {
 		return s.approveConflictPublicationUnlocked(operationCtx, source.Conflict.ID, token)
 	}
-	return s.publishCurrentFromSourceUnlocked(operationCtx, personID, token, source)
+	mutation := Mutation{PersonID: personID, Desired: true, explicitPublish: true}
+	return s.publishCurrentFromSourceUnlocked(operationCtx, mutation, token, source)
 }
 
 func (s *Service) currentPublicationPlan(ctx context.Context, personID int64) (*store.CardDAVPublicationReviewSource, store.CardDAVPublicationPlan, error) {
@@ -130,7 +139,7 @@ func (s *Service) currentPublicationPlanFromSource(ctx context.Context, personID
 		return nil, plan, &ConflictError{ID: source.Conflict.ID}
 	}
 	if source.Publication != nil && source.Publication.PendingOperation != "" {
-		return nil, plan, store.ErrCardDAVPublicationPending
+		return nil, plan, carddavrecord.ErrPublicationPending
 	}
 	href, err := s.publicationHref(source.Book.CanonicalURL, source.Person.VCardUID)
 	if err != nil {
@@ -153,7 +162,10 @@ func (s *Service) currentPublicationPlanFromSource(ctx context.Context, personID
 	}
 	plan = store.CardDAVPublicationPlan{PersonID: personID, Desired: true, AddressBookID: source.Book.ID,
 		Href: href, OutgoingBody: body, OutgoingSemanticHash: semanticHash, LocalHash: hash}
-	fence := store.CardDAVCurrentReviewFence(source, body, href)
+	fence, err := store.CardDAVCurrentReviewFence(source, body, href)
+	if err != nil {
+		return nil, plan, err
+	}
 	plan.SourceFence = &fence
 	plan.OutgoingEnvelopeMetadata, err = vcard.MarshalResourceMetadata(envelope)
 	if err != nil {
@@ -163,31 +175,53 @@ func (s *Service) currentPublicationPlanFromSource(ctx context.Context, personID
 	return source, plan, nil
 }
 
-func (s *Service) publishCurrentUnlocked(ctx context.Context, personID int64, token string) error {
-	source, err := s.store.LoadCardDAVPublicationReviewSourceContext(ctx, personID)
+func (s *Service) publishCurrentUnlocked(ctx context.Context, mutation Mutation, token string) error {
+	source, err := s.store.LoadCardDAVPublicationReviewSourceContext(ctx, mutation.PersonID)
 	if err != nil {
 		if token != "" {
 			return reviewArtifactSourceError(err)
 		}
 		return err
 	}
-	return s.publishCurrentFromSourceUnlocked(ctx, personID, token, source)
+	return s.publishCurrentFromSourceUnlocked(ctx, mutation, token, source)
 }
 
-func (s *Service) publishCurrentFromSourceUnlocked(ctx context.Context, personID int64, token string, source *store.CardDAVPublicationReviewSource) error {
-	source, plan, err := s.currentPublicationPlanFromSource(ctx, personID, source)
+func (s *Service) publishCurrentFromSourceUnlocked(ctx context.Context, mutation Mutation, token string, source *store.CardDAVPublicationReviewSource) error {
+	source, plan, err := s.currentPublicationPlanFromSource(ctx, mutation.PersonID, source)
 	if err != nil {
-		if token != "" && (errors.Is(err, store.ErrCardDAVNoWriteTarget) || errors.Is(err, store.ErrCardDAVAddressBookNotFound) || errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVPublicationPending)) {
+		if token != "" && (errors.Is(err, carddavrecord.ErrNoWriteTarget) || errors.Is(err, store.ErrCardDAVAddressBookNotFound) || errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, carddavrecord.ErrPublicationPending)) {
 			return store.ErrCardDAVReviewStale
 		}
 		return err
 	}
-	var prepared *store.CardDAVPublication
+	plan.ExplicitPublish = mutation.explicitPublish
+	if autoPublishBookID := mutation.autoPublishBookID; autoPublishBookID != 0 {
+		if plan.AddressBookID != autoPublishBookID {
+			return carddavrecord.ErrPublicationChanged
+		}
+		// An unchanged card is recorded without a write, which is where groups
+		// are otherwise refused.
+		if source.Publication == nil && source.Resource != nil && len(source.Resource.RemoteBody) > 0 {
+			_, err := parseRemoteResource(source.Resource.Href, source.Resource.RemoteETag, source.Resource.RemoteBody)
+			if errors.Is(err, ErrGroupCard) {
+				return err
+			}
+		}
+		plan.AutoPublish = true
+	}
+	var prepared *carddavrecord.Publication
 	if token == "" {
 		prepared, err = s.store.PrepareCardDAVPublicationContext(ctx, plan)
 	} else {
-		fence := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
-		if store.CardDAVReviewToken(fence) != token {
+		fence, fenceErr := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
+		if fenceErr != nil {
+			return fenceErr
+		}
+		current, tokenErr := store.CardDAVReviewToken(fence)
+		if tokenErr != nil {
+			return tokenErr
+		}
+		if current != token {
 			return store.ErrCardDAVReviewStale
 		}
 		prepared, err = s.store.PrepareReviewedCardDAVPublicationContext(ctx, store.CardDAVReviewedPublicationPlan{
@@ -198,6 +232,9 @@ func (s *Service) publishCurrentFromSourceUnlocked(ctx context.Context, personID
 		return err
 	}
 	if prepared.Noop {
+		if plan.AutoPublish && !prepared.Desired {
+			return carddavrecord.ErrPublicationChanged
+		}
 		return nil
 	}
 	return s.executeMutation(ctx, prepared)
@@ -213,7 +250,7 @@ func checkPublicationPreviewSize(body []byte) error {
 // Artifact selection is an early check; supplied tokens retain the same stale
 // error contract when their captured target or artifact has disappeared.
 func reviewArtifactSourceError(err error) error {
-	if errors.Is(err, store.ErrCardDAVNoWriteTarget) || errors.Is(err, store.ErrCardDAVAddressBookNotFound) || errors.Is(err, store.ErrCardDAVConflictStale) || errors.Is(err, store.ErrCardDAVStalePlan) || errors.Is(err, store.ErrCardDAVPublicationNotFound) || errors.Is(err, store.ErrCardDAVPublicationPending) {
+	if errors.Is(err, carddavrecord.ErrNoWriteTarget) || errors.Is(err, store.ErrCardDAVAddressBookNotFound) || errors.Is(err, carddavrecord.ErrConflictStale) || errors.Is(err, carddavrecord.ErrStalePlan) || errors.Is(err, carddavrecord.ErrPublicationNotFound) || errors.Is(err, carddavrecord.ErrPublicationPending) {
 		return store.ErrCardDAVReviewStale
 	}
 	return err

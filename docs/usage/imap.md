@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-05"
+last_edited: "2026-12-24"
 title: IMAP Sync and Repair
 description: Archive IMAP mail efficiently, choose folders, and repair stored labels.
 ---
@@ -39,6 +39,14 @@ mailbox snapshot. Temporary connection errors get bounded retries, while a
 persistent failure still stops the run with an error. Fix the connection problem
 and rerun the command.
 
+Different messages can share a Message-ID, as scans from a printer do. msgvault
+compares their text, attachments, and date, with the same rule as
+[`deduplicate`](deduplication.md), and archives a different message on its own.
+A copy that only has other delivery headers, or an added footer, is not archived
+again. A finished version of a draft counts as the same message, so it can
+replace the draft. A mail server that rewrites the text of a copy can cause a
+duplicate. Messages that an earlier version skipped are not fetched again.
+
 Servers that advertise both IMAP4rev1 and IMAP4rev2 require explicit negotiation
 before using UTF-8 mailbox names. msgvault enables IMAP4rev2 after login on
 every connection, including reconnects, so folders with non-ASCII names can be
@@ -73,6 +81,15 @@ does not coordinate quotas across separate clients or processes. Internal
 go-imap `CAPABILITY` commands and transport negotiation are outside this cap,
 and msgvault never retries authentication or commands that modify server
 messages automatically.
+
+## Download over slow connections
+
+Some servers close a connection after a fixed time. Yahoo appears to do so after
+about five minutes. When a group of messages can't download in that time, sync
+reconnects and tries the group once more, then asks for half as many messages,
+down to one at a time. A message that can't download on its own is reported as
+failed, and the next sync tries it again. After two such messages in a row, sync
+skips the rest of that group until the next sync.
 
 ## Choose folders
 
@@ -135,6 +152,10 @@ escaping:
 ```bash
 msgvault sync-full you@example.com --folder "Receipts, 2025"
 ```
+
+If a name matches no folder, that account's sync fails and the error lists any
+similar names. When syncing all accounts, each IMAP account needs every name;
+name an account to sync just one.
 
 ## Skip Selected Folders
 
@@ -342,7 +363,10 @@ source on the daemon host.
       --body 'Thanks for the update. I will review it tomorrow.' --json
     ```
 
-    Leave out `--all` for a direct reply. To target a different live IMAP
+    Leave out `--all` for a direct reply. If you sent the parent yourself, a
+    direct reply goes to the people you sent it to. For mail from your address
+    that is in Sent and went to someone else, msgvault ignores Reply-To, with or
+    without `--all`. To target a different live IMAP
     destination, pass `--account <account>` or `--source-id <id>`. If the parent
     is offline, one of those selectors is required.
 
@@ -356,10 +380,13 @@ source on the daemon host.
     ```
 
 The parent message must have its original email stored in the archive. Reply-all
-uses Reply-To or From along with visible To and Cc recipients, removes confirmed
-identities for the selected destination, and never reads a parent's Bcc as a
-reply recipient. Your IMAP server must support UIDPLUS, which returns a receipt
-identifying the stored draft.
+uses Reply-To or From along with visible To and Cc recipients, removes your
+own addresses (the confirmed identities of the selected destination and of the
+account holding the original email), and never reads a parent's Bcc as a
+reply recipient. If that leaves no recipients, as when replying to a note you
+sent yourself, msgvault uses the same recipients as a direct reply. Your IMAP
+server must support UIDPLUS, which returns a receipt identifying the stored
+draft.
 
 msgvault chooses the draft's From address in this order:
 
@@ -372,6 +399,10 @@ msgvault chooses the draft's From address in this order:
     error.
 3. The destination's only eligible confirmed identity. Compose and forward start
     here.
+
+To set the name on the From line, pass `--from 'Ann Lee <ann@example.com>'`.
+Otherwise msgvault uses the name that appears most often on archived mail sent
+from that address in the same account, or only the address if there is none.
 
 For delegated callers, the token freezes the allowed sender identities when an
 owner issues it. A draft's From header is a local choice and does not prove
@@ -404,6 +435,9 @@ When you create a draft, the result includes an opaque `draft_id` and revision
 msgvault draft-get <draft-id> --json
 ```
 
+The result shows the sender, recipients, subject, and attachment names, so you
+can check who the draft goes to before you send it.
+
 `draft-get` never connects to IMAP or changes pending operations. It also reads
 discarded drafts and works even when the source's draft mutation grant is
 disabled or its provider configuration is unavailable.
@@ -424,10 +458,17 @@ provider configuration as draft creation, and policy changes take effect after
 you restart the daemon. Recovery uses the same policy after checking the
 delegated action grant. None of these commands sends mail.
 
-Editing supports plain-text drafts without attachments, as well as forwarded
-drafts created with `draft-forward` (where `--body` replaces only your note and
-keeps the quoted message and attachments); `--body=` sets an empty body. An edit keeps the From, To, Cc, Bcc, Reply-To, Subject,
-In-Reply-To, and References headers. msgvault appends one replacement, records
+Editing supports plain-text drafts, supported matching text and HTML alternatives
+with attachments, and forwarded drafts created with `draft forward` (where
+`--body` replaces only your note and keeps the quoted message and attachments).
+In a formatted draft, you can change words, including bold text and list items,
+and delete whole paragraphs or list items. Text added right before or after a
+bold word with no other formatting isn't bold. To add lines in or directly after
+a list item, use your mail client.
+See the [draft editing reference](../cli-reference.md#draft-get-draft-edit-draft-delete-and-draft-recover)
+for other limits, formatting markers, and supported MIME structures. Unsupported structures and edits that cannot be
+mapped safely are rejected. `--body=` sets an empty body. An edit keeps the From,
+Sender, To, Cc, Bcc, Reply-To, Subject, In-Reply-To, and References headers. msgvault appends one replacement, records
 the new revision, removes the exact old UID, and confirms that it is gone.
 
 Deleting removes the exact provider draft and marks the managed draft
@@ -439,9 +480,10 @@ returns `already_discarded`.
 ### Provider checks before a change
 
 Before writing anything, msgvault rejects stale revisions, UIDVALIDITY changes,
-external moves, a missing `\Draft` flag, an existing `\Deleted` flag, or missing
-UIDPLUS. Edits also reject multipart drafts other than generated `draft-forward`
-drafts. If a source sync is running, the
+external moves (including a client save that replaces the recorded UID), a missing
+`\Draft` flag, an existing `\Deleted` flag, or missing UIDPLUS. Unsupported
+multipart structures are rejected before editing, and so are drafts with an
+invalid or repeated Sender or Reply-To header. If a source sync is running, the
 command returns `sync_active`; retry after the sync finishes.
 
 When the mailbox provides CONDSTORE metadata, msgvault guards its singleton

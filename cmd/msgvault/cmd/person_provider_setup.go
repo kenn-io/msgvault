@@ -23,6 +23,7 @@ import (
 const maxProviderCredentialBytes = 16 << 10
 
 type personProviderSetupDeps struct {
+	sharedOffer         func() (*peoplesweep.SharedProvider, error)
 	catalog             func(context.Context) ([]peoplesweep.ProviderSuggestion, error)
 	negotiate           func(context.Context, peoplesweep.ProviderConfig, peoplesweep.Credential) (peoplesweep.NegotiatedCapabilities, error)
 	credentials         peoplesweep.CredentialStore
@@ -135,9 +136,10 @@ func (deps personProviderSetupDeps) resolveCredentialStore() (peoplesweep.Creden
 func newPersonProviderAddCommand(deps personProviderCommandDeps) *cobra.Command {
 	var options personProviderAddOptions
 	command := &cobra.Command{
-		Use:   "add <name>",
-		Short: "Add and check a named people inference provider profile",
-		Args:  exactPersonProviderNameArgs,
+		Use:     "add <name>",
+		PreRunE: refuseBlankFlags("source-until"),
+		Short:   "Add and check a named people inference provider profile",
+		Args:    exactPersonProviderNameArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			deps := personProviderDepsForContext(command.Context(), deps)
 			return runPersonProviderAdd(command, deps, args[0], options)
@@ -972,7 +974,7 @@ func executeSavedPersonProviderCheck(
 	if err := peoplesweep.ValidateProviderProfileName(name); err != nil {
 		return err
 	}
-	directStore := deps.isDaemonSubprocess != nil && deps.isDaemonSubprocess()
+	directStore := deps.inDaemon != nil && deps.inDaemon()
 	if !directStore && deps.providerStoreOwnedByDaemon != nil {
 		owned, err := deps.providerStoreOwnedByDaemon(command.Context())
 		if err != nil {
@@ -988,7 +990,7 @@ func executeSavedPersonProviderCheck(
 		if err != nil {
 			return err
 		}
-		return writePersonProviderCheckOutput(out, output, false)
+		return writePersonProviderCheckOutput(out, output)
 	}
 	selected, err := selectPersonProviderConfig(deps.config(), name)
 	if err != nil {

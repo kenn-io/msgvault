@@ -1,0 +1,3 @@
+### Upgrade notes
+
+- **Search by meaning defaults and migrations.** Setups with active people-search consent for Nomic now move automatically to Granite 30M on upgrade while Nomic keeps answering searches; one consent covers all built-in models, and revoking it clears all of them. New Ollama setups (`msgvault setup providers` and **Turn on**) use `granite-embedding:30m` when Ollama already has it and fall back to the built-in Granite 30M download when Ollama holds only `nomic-embed-text`; existing Ollama setups keep their configured model. Setups following a named embedding server now send each supported model's expected prefixes and rebuild affected indexes once.

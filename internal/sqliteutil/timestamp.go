@@ -2,6 +2,8 @@ package sqliteutil
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"time"
 )
 
@@ -43,4 +45,71 @@ func ParseTime(s string) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// NullableTimestamp is a sql.Scanner that accepts time.Time (pgx/v5
+// stdlib for TIMESTAMP/TIMESTAMPTZ), string, []byte (SQLite for
+// computed COALESCE expressions whose declared datetime affinity is
+// lost), and nil. The sql.NullTime path that previously covered both
+// drivers is not sufficient for SQLite: when SELECT COALESCE(...) is
+// used over datetime columns, go-sqlite3 may surface the value as
+// TEXT because the COALESCE result has no column type info, and
+// NullTime's Scan rejects strings.
+type NullableTimestamp struct {
+	Time  time.Time
+	Valid bool
+}
+
+// Scan implements sql.Scanner. Strings and []byte are parsed via
+// ParseTime which already enumerates every layout SQLite emits;
+// unparseable values are treated as "not valid" rather than a hard
+// error so a single malformed row does not abort an entire listing.
+func (n *NullableTimestamp) Scan(src any) error {
+	if src == nil {
+		n.Time, n.Valid = time.Time{}, false
+		return nil
+	}
+	switch v := src.(type) {
+	case time.Time:
+		n.Time, n.Valid = v.UTC(), !v.IsZero()
+		return nil
+	case string:
+		t := ParseTime(v)
+		n.Time, n.Valid = t, !t.IsZero()
+		return nil
+	case []byte:
+		t := ParseTime(string(v))
+		n.Time, n.Valid = t, !t.IsZero()
+		return nil
+	default:
+		return fmt.Errorf("nullableTimestamp: unsupported scan type %T", src)
+	}
+}
+
+// RequiredTimestamp rejects missing or malformed values. Feed watermarks are
+// cursor state, so silently treating corruption as a zero timestamp would make
+// consumers replay or skip data.
+type RequiredTimestamp struct {
+	Time time.Time
+}
+
+func (r *RequiredTimestamp) Scan(src any) error {
+	var timestamp NullableTimestamp
+	if err := timestamp.Scan(src); err != nil {
+		return fmt.Errorf("content_changed_at: %w", err)
+	}
+	if !timestamp.Valid {
+		return errors.New("content_changed_at is NULL or is not a valid timestamp")
+	}
+	r.Time = timestamp.Time
+	return nil
+}
+
+// Ptr returns a copy of the scanned value, or nil for a missing timestamp.
+func (n *NullableTimestamp) Ptr() *time.Time {
+	if !n.Valid {
+		return nil
+	}
+	t := n.Time
+	return &t
 }

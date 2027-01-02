@@ -7,10 +7,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 type personSweepJournalFixture struct {
@@ -25,33 +24,12 @@ type personSweepJournalFixture struct {
 
 func newPersonSweepJournalFixture(t *testing.T, trackAlice, trackBob bool) personSweepJournalFixture {
 	t.Helper()
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("slack", "person-sweep-journal")
-	require.NoError(t, err)
-	conversationID, err := st.EnsureConversationWithType(
-		source.ID, "person-sweep-chat", "direct_chat", "Synthetic chat")
-	require.NoError(t, err)
-	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), source.ID, "person-sweep-chat", conversationpolicy.Full))
-	aliceID, err := st.EnsureParticipant("alice@example.test", "Alice", "example.test")
-	require.NoError(t, err)
-	bobID, err := st.EnsureParticipant("bob@example.test", "Bob", "example.test")
-	require.NoError(t, err)
-	alice, _, err := st.CreatePersonFromParticipant(aliceID)
-	require.NoError(t, err)
-	bob, _, err := st.CreatePersonFromParticipant(bobID)
-	require.NoError(t, err)
-	if trackAlice {
-		_, err = st.SetPersonTrackingContext(t.Context(), alice.ID, true)
-		require.NoError(t, err)
-	}
-	if trackBob {
-		_, err = st.SetPersonTrackingContext(t.Context(), bob.ID, true)
-		require.NoError(t, err)
-	}
+	chat := brieftest.NewJournal(t, trackAlice, trackBob)
+	st := chat.Store
 	return personSweepJournalFixture{
-		store: st, sourceID: source.ID, conversationID: conversationID,
-		aliceID: aliceID, bobID: bobID,
-		alicePersonID: alice.ID, bobPersonID: bob.ID,
+		store: st, sourceID: chat.SourceID, conversationID: chat.ConversationID,
+		aliceID: chat.AliceID, bobID: chat.BobID,
+		alicePersonID: chat.AlicePersonID, bobPersonID: chat.BobPersonID,
 	}
 }
 
@@ -70,13 +48,6 @@ func (f personSweepJournalFixture) insertMessage(
 	return messageID
 }
 
-func latestPersonSweepSequence(t *testing.T, st *store.Store) int64 {
-	t.Helper()
-	sequence, err := st.LatestPersonSweepChangeSequence(t.Context())
-	require.NoError(t, err)
-	return sequence
-}
-
 func personSweepChangesAfter(
 	t *testing.T, st *store.Store, personID, after int64,
 ) []peoplesweep.ArchiveChange {
@@ -86,12 +57,28 @@ func personSweepChangesAfter(
 	return changes
 }
 
+func TestPersonSweepJournalStartsWithFirstFollow(t *testing.T) {
+	f := newPersonSweepJournalFixture(t, false, false)
+	now := time.Now().UTC()
+	before := brieftest.LatestSweepSequence(t, f.store)
+	f.insertMessage(t, "before-follow", "chat", f.aliceID, now)
+	assert.Equal(t, before, brieftest.LatestSweepSequence(t, f.store))
+
+	_, err := f.store.SetPersonTrackingContext(t.Context(), f.alicePersonID, true)
+	require.NoError(t, err)
+	afterFollow := brieftest.LatestSweepSequence(t, f.store)
+	id := f.insertMessage(t, "after-follow", "chat", f.aliceID, now)
+	changes := personSweepChangesAfter(t, f.store, f.alicePersonID, afterFollow)
+	require.Len(t, changes, 1)
+	assert.Equal(t, id, changes[0].MessageID)
+}
+
 func TestPersonSweepJournalCapturesLateOldMessage(t *testing.T) {
 	checks := assert.New(t)
 	f := newPersonSweepJournalFixture(t, true, false)
 	newerID := f.insertMessage(t, "newer", "email", f.aliceID,
 		time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
-	highWater := latestPersonSweepSequence(t, f.store)
+	highWater := brieftest.LatestSweepSequence(t, f.store)
 	olderID := f.insertMessage(t, "older-late", "email", f.aliceID,
 		time.Date(2001, 1, 2, 3, 4, 5, 0, time.UTC))
 
@@ -112,7 +99,7 @@ func TestPersonSweepJournalCapturesBodyAndSourceDeletion(t *testing.T) {
 		INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?)`),
 		messageID, "Original synthetic body")
 	requirements.NoError(err)
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		UPDATE message_bodies SET body_text = ? WHERE message_id = ?`),
@@ -136,7 +123,7 @@ func TestPersonSweepJournalPreservesDeleteCoordinates(t *testing.T) {
 	f := newPersonSweepJournalFixture(t, true, false)
 	messageID := f.insertMessage(t, "hard-delete", "email", f.aliceID,
 		time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 
 	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
 		`DELETE FROM messages WHERE id = ?`), messageID)
@@ -158,7 +145,7 @@ func TestPersonSweepJournalCapturesRecipientAndRosterScope(t *testing.T) {
 	f := newPersonSweepJournalFixture(t, true, true)
 	messageID := f.insertMessage(t, "recipient-roster", "email", f.bobID,
 		time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
-	beforeAlice := latestPersonSweepSequence(t, f.store)
+	beforeAlice := brieftest.LatestSweepSequence(t, f.store)
 
 	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		INSERT INTO message_recipients (message_id, participant_id, recipient_type, email_address)
@@ -173,7 +160,7 @@ func TestPersonSweepJournalCapturesRecipientAndRosterScope(t *testing.T) {
 		`DELETE FROM message_recipients WHERE message_id = ? AND participant_id = ?`),
 		messageID, f.aliceID)
 	requirements.NoError(err)
-	beforeRoster := latestPersonSweepSequence(t, f.store)
+	beforeRoster := brieftest.LatestSweepSequence(t, f.store)
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		INSERT INTO conversation_participants (conversation_id, participant_id, role)
 		VALUES (?, ?, 'member')`), f.conversationID, f.aliceID)
@@ -196,7 +183,7 @@ func TestPersonSweepJournalCapturesPersonParticipantBinding(t *testing.T) {
 	requirements.NoError(err)
 	_, err = f.store.SetPersonTrackingContext(t.Context(), f.bobPersonID, true)
 	requirements.NoError(err)
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		INSERT INTO person_participants (person_id, participant_id) VALUES (?, ?)`),
@@ -207,7 +194,7 @@ func TestPersonSweepJournalCapturesPersonParticipantBinding(t *testing.T) {
 	checks.Equal(peoplesweep.EvidenceEffectScopeRelinked, linked[0].EvidenceEffect)
 	checks.Equal(messageID, linked[0].MessageID)
 
-	before = latestPersonSweepSequence(t, f.store)
+	before = brieftest.LatestSweepSequence(t, f.store)
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
 		`DELETE FROM person_participants WHERE person_id = ? AND participant_id = ?`),
 		f.bobPersonID, f.bobID)
@@ -227,7 +214,7 @@ func TestPersonSweepJournalClassifiesEvidenceEffects(t *testing.T) {
 	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?)`), messageID, "Original")
 	requirements.NoError(err)
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
 		`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`), "Edited", messageID)
@@ -279,7 +266,7 @@ func TestPersonSweepJournalRollbackIsInvisible(t *testing.T) {
 	f := newPersonSweepJournalFixture(t, true, false)
 	messageID := f.insertMessage(t, "rollback", "email", f.aliceID,
 		time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 
 	tx, err := f.store.DB().BeginTx(t.Context(), nil)
 	requirements.NoError(err)
@@ -292,7 +279,7 @@ func TestPersonSweepJournalRollbackIsInvisible(t *testing.T) {
 	checks.Greater(inside, before)
 	requirements.NoError(tx.Rollback())
 
-	checks.Equal(before, latestPersonSweepSequence(t, f.store))
+	checks.Equal(before, brieftest.LatestSweepSequence(t, f.store))
 	checks.Empty(personSweepChangesAfter(t, f.store, f.alicePersonID, before))
 }
 
@@ -300,7 +287,7 @@ func TestPersonSweepJournalIgnoresUntrackedPeople(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
 	f := newPersonSweepJournalFixture(t, false, false)
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 	messageID := f.insertMessage(t, "untracked", "email", f.aliceID,
 		time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
 	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
@@ -310,7 +297,7 @@ func TestPersonSweepJournalIgnoresUntrackedPeople(t *testing.T) {
 		`UPDATE messages SET subject = ? WHERE id = ?`), "Edited", messageID)
 	requirements.NoError(err)
 
-	checks.Equal(before, latestPersonSweepSequence(t, f.store))
+	checks.Equal(before, brieftest.LatestSweepSequence(t, f.store))
 	checks.Empty(personSweepChangesAfter(t, f.store, f.alicePersonID, before))
 }
 
@@ -351,7 +338,7 @@ func TestPersonRelinkReactivatesExactEvidence(t *testing.T) {
 	deletePersonSweepWork(t, f.store, f.alicePersonID, f.bobPersonID)
 	syncID, err := f.store.StartSync(f.sourceID, "incremental")
 	requirements.NoError(err)
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		INSERT INTO message_recipients
@@ -401,7 +388,7 @@ func TestSourceEditDisablesOldVersionAndQueuesReplacement(t *testing.T) {
 	deletePersonSweepWork(t, f.store, f.alicePersonID)
 	syncID, err := f.store.StartSync(f.sourceID, "incremental")
 	requirements.NoError(err)
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		UPDATE message_bodies SET body_text = ? WHERE message_id = ?`),
@@ -437,7 +424,7 @@ func TestPersonSweepJournalIgnoresMessageMaintenanceUpdates(t *testing.T) {
 	f := newPersonSweepJournalFixture(t, true, false)
 	messageID := f.insertMessage(t, "maintenance", "email", f.aliceID,
 		time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 
 	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		UPDATE messages
@@ -447,7 +434,7 @@ func TestPersonSweepJournalIgnoresMessageMaintenanceUpdates(t *testing.T) {
 		WHERE id = ?`), 17, messageID)
 	require.NoError(t, err)
 
-	assert.Equal(t, before, latestPersonSweepSequence(t, f.store))
+	assert.Equal(t, before, brieftest.LatestSweepSequence(t, f.store))
 	assert.Empty(t, personSweepChangesAfter(t, f.store, f.alicePersonID, before))
 }
 
@@ -460,7 +447,7 @@ func TestPersonSweepJournalCapturesDateCorrection(t *testing.T) {
 			f := newPersonSweepJournalFixture(t, true, false)
 			messageID := f.insertMessage(t, "date-"+column, "email", f.aliceID,
 				time.Date(2001, 1, 2, 3, 4, 5, 0, time.UTC))
-			before := latestPersonSweepSequence(t, f.store)
+			before := brieftest.LatestSweepSequence(t, f.store)
 
 			_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
 				`UPDATE messages SET `+column+` = ? WHERE id = ?`),
@@ -492,7 +479,7 @@ func TestPersonSweepJournalCapturesCanonicalRosterScope(t *testing.T) {
 				f.sourceID, "roster-"+conversationType, conversationID, f.bobID,
 				time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)).Scan(&messageID)
 			requirements.NoError(err)
-			before := latestPersonSweepSequence(t, f.store)
+			before := brieftest.LatestSweepSequence(t, f.store)
 
 			_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 				INSERT INTO conversation_participants (conversation_id, participant_id, role)
@@ -513,7 +500,7 @@ func TestPersonSweepJournalRecipientRoleScopeBoundaries(t *testing.T) {
 	f := newPersonSweepJournalFixture(t, true, true)
 	messageID := f.insertMessage(t, "unknown-recipient", "email", f.bobID,
 		time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 	var recipientID int64
 	err := f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
 		INSERT INTO message_recipients
@@ -531,7 +518,7 @@ func TestPersonSweepJournalRecipientRoleScopeBoundaries(t *testing.T) {
 	checks.Equal(peoplesweep.ChangeScope, changes[0].Kind)
 	checks.Equal(peoplesweep.EvidenceEffectScopeRelinked, changes[0].EvidenceEffect)
 
-	before = latestPersonSweepSequence(t, f.store)
+	before = brieftest.LatestSweepSequence(t, f.store)
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		UPDATE message_recipients SET recipient_type = 'mention' WHERE id = ?`), recipientID)
 	requirements.NoError(err)
@@ -558,7 +545,7 @@ func TestPersonSweepJournalMetadataEditsUseSourceEdited(t *testing.T) {
 		INSERT INTO conversation_participants (conversation_id, participant_id, role)
 		VALUES (?, ?, 'member')`), f.conversationID, f.aliceID)
 	requirements.NoError(err)
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		UPDATE message_recipients SET recipient_type = 'cc' WHERE id = ?`), recipientID)
@@ -568,7 +555,7 @@ func TestPersonSweepJournalMetadataEditsUseSourceEdited(t *testing.T) {
 	checks.Equal(peoplesweep.ChangeUpsert, recipientChanges[0].Kind)
 	checks.Equal(peoplesweep.EvidenceEffectSourceEdited, recipientChanges[0].EvidenceEffect)
 
-	before = latestPersonSweepSequence(t, f.store)
+	before = brieftest.LatestSweepSequence(t, f.store)
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		UPDATE conversation_participants
 		SET role = 'admin', joined_at = ?

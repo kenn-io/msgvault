@@ -119,12 +119,13 @@ func TestListDrillDownLoadsOnlyTheExactSelectedList(t *testing.T) {
 	model := New(query.NewSQLiteEngine(tdb.DB), Options{DataDir: t.TempDir(), Version: "test"})
 	model.rows = []query.AggregateRow{{Key: "<announce.example.test>", Count: 1}}
 	model.viewType = query.ViewLists
+	model.loading = false
 
 	next, cmd := model.handleAggregateKeys(keyEnter())
 	drilled := asModel(t, next)
 	require.NotNil(cmd)
 	assert.Equal("<announce.example.test>", drilled.drillFilter.ListID)
-	assert.Equal("<announce.example.test>", drilled.drillFilterKey())
+	assert.Equal("<announce.example.test>", drilled.drillFilterKey(drilled.drillViewType))
 
 	loaded, ok := cmd().(messagesLoadedMsg)
 	require.True(ok)
@@ -190,6 +191,7 @@ func TestStatsUpdateOnDrillDown(t *testing.T) {
 
 	model := New(engine, Options{DataDir: "/tmp/test", Version: "test123"})
 	model.rows = engine.AggregateRows
+	model.loading = false
 	model.pageSize = 10
 	model.width = 100
 	model.height = 20
@@ -227,6 +229,7 @@ func TestContextStatsSetOnDrillDown(t *testing.T) {
 
 	model := New(engine, Options{DataDir: "/tmp/test", Version: "test123"})
 	model.rows = rows
+	model.loading = false
 	model.pageSize = 10
 	model.width = 100
 	model.height = 20
@@ -457,9 +460,8 @@ func TestDrillFilterPreservedAfterMessageDetail(t *testing.T) {
 // Selection Preservation Tests
 // =============================================================================
 
-func TestSubAggregateDrillDownPreservesSelection(t *testing.T) {
-	// Regression test: drilling down from sub-aggregate via Enter should NOT
-	// clear the aggregate selection (only top-level Enter does that).
+func TestSubAggregateDrillDownKeepsSelectionForReturn(t *testing.T) {
+	// Picks made among sub-groups stay with that view, not the list below it.
 	model := NewBuilder().
 		WithRows(
 			query.AggregateRow{Key: "alice@example.com", Count: 100, TotalSize: 500000},
@@ -493,12 +495,13 @@ func TestSubAggregateDrillDownPreservesSelection(t *testing.T) {
 	m3 := applyAggregateKey(t, m2, keyEnter())
 	assertLevel(t, m3, levelMessageList)
 
-	// The selection should NOT have been cleared by the sub-aggregate Enter
-	assert.NotEmpty(t, m3.selection.aggregateKeys, "sub-aggregate Enter should not clear aggregate selection")
+	// Picked groups are not on the message list, and are still picked on return.
+	assert.Empty(t, m3.selection.aggregateKeys, "sub-aggregate Enter should not carry picks into the list")
+	m4 := applyMessageListKey(t, m3, keyEsc())
+	assert.Equal(t, map[string]bool{"domain2.com": true}, m4.selection.aggregateKeys)
 }
 
 func TestTopLevelDrillDownClearsSelection(t *testing.T) {
-	// Top-level Enter should clear selections (contrasts with sub-aggregate behavior)
 	model := NewBuilder().
 		WithRows(
 			query.AggregateRow{Key: "alice@example.com", Count: 100, TotalSize: 500000},
@@ -554,4 +557,24 @@ func TestSubAggregateAKeyJumpsToMessages(t *testing.T) {
 
 	// Breadcrumb should be for sub-aggregate level
 	assert.Equal(levelDrillDown, m.breadcrumbs[0].state.level)
+}
+
+// TestEmptyRowLeavesParentFilterAlone verifies that opening an (empty) row and
+// going back does not leave its filter on the view it was opened from.
+func TestEmptyRowLeavesParentFilterAlone(t *testing.T) {
+	model := NewBuilder().
+		WithRows(query.AggregateRow{Key: "", Count: 2}).
+		WithViewType(query.ViewSenders).Build()
+
+	m := applyAggregateKey(t, model, keyEnter()) // sender (empty)
+	m.loading = false
+	m = applyMessageListKey(t, m, key('g'))
+	m.rows = []query.AggregateRow{{Key: "", Count: 1}}
+	m.loading = false
+	m = applyAggregateKey(t, m, keyEnter()) // recipient (empty)
+	require.True(t, m.drillFilter.MatchesEmpty(query.ViewRecipients))
+
+	updated, _ := m.goBack()
+	back := asModel(t, updated)
+	assert.False(t, back.drillFilter.MatchesEmpty(query.ViewRecipients))
 }

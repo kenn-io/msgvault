@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/persontiers"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ErrPersonTierRebuilding means the projection is replaying under a new
@@ -92,7 +95,7 @@ func (s *Store) PreviewPersonTiersContext(ctx context.Context, options PersonTie
 			Readiness: plan.checkSettings(readiness, options), Projection: plan.projection,
 		}
 		for afterID := int64(0); ; {
-			ids, names, err := personTierPage(ctx, tx, afterID)
+			ids, names, err := s.personTierPage(ctx, tx, afterID)
 			if err != nil {
 				return err
 			}
@@ -130,11 +133,11 @@ func comparePersonTierRows(a, b PersonTierRow) int {
 	return strings.Compare(*b.LastContactDate, *a.LastContactDate)
 }
 
-// personTierPageContext returns the next saved people after afterID, in ID
+// personTierPage returns the next saved people after afterID, in ID
 // order, with their display names.
-func personTierPage(ctx context.Context, tx *loggedTx, afterID int64) ([]int64, map[int64]*string, error) {
+func (s *Store) personTierPage(ctx context.Context, tx *loggedTx, afterID int64) ([]int64, map[int64]*string, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id,display_name FROM persons WHERE id>? ORDER BY id LIMIT ?`, afterID, personTierPageSize)
+		`SELECT id,display_name FROM persons WHERE id>? ORDER BY id LIMIT ?`, afterID, cmp.Or(s.personTierPageSizeOverride, personTierPageSize))
 	if err != nil {
 		return nil, nil, fmt.Errorf("page people for tiers: %w", err)
 	}
@@ -221,11 +224,11 @@ func (s *Store) planPersonTiers(ctx context.Context, tx *loggedTx, options Perso
 	if err := options.Config.Validate(); err != nil {
 		return personTierPlan{}, err
 	}
-	zone, err := s.activityTimezoneTransitionQueryContext(ctx, tx)
+	zone, err := activityrecord.ReadTimezoneTransition(ctx, tx)
 	if err != nil {
 		return personTierPlan{}, err
 	}
-	limit, err := s.activityDirectLimitTransitionQueryContext(ctx, tx)
+	limit, err := activityrecord.ReadDirectLimitTransition(ctx, tx)
 	if err != nil {
 		return personTierPlan{}, err
 	}
@@ -240,7 +243,7 @@ func (s *Store) planPersonTiers(ctx context.Context, tx *loggedTx, options Perso
 		plan.projection.Timezone = "UTC"
 	}
 	if plan.projection.MaxDirect <= 0 {
-		plan.projection.MaxDirect = DefaultMaxDirectActivityCounterparts
+		plan.projection.MaxDirect = activityrecord.DefaultMaxDirectCounterparts
 	}
 	location, err := time.LoadLocation(plan.projection.Timezone)
 	if err != nil {
@@ -280,8 +283,8 @@ func (s *Store) personTierPageData(ctx context.Context, tx *loggedTx, ids []int6
 func trackedPersonIDs(ctx context.Context, tx *loggedTx, ids []int64) (map[int64]bool, error) {
 	result := make(map[int64]bool, len(ids))
 	rows, err := tx.QueryContext(ctx,
-		`SELECT person_id FROM person_tracking WHERE person_id IN (`+int64Placeholders(len(ids))+`)`,
-		personMergeSnapshotIDArgs(ids)...)
+		`SELECT person_id FROM person_tracking WHERE person_id IN (`+dbcore.Placeholders(len(ids))+`)`,
+		appendInt64Args(nil, ids)...)
 	if err != nil {
 		return nil, fmt.Errorf("read person tracking for tiers: %w", err)
 	}

@@ -22,6 +22,7 @@ func TestProviderCredentialRouteRejectsPeopleProviderID(t *testing.T) {
 	srv, path := newSettingsTestServer(t, storedRemotePeopleProviderTOML)
 	st := testutil.NewTestStore(t)
 	srv.store = st
+	srv.peopleInferenceStore = st
 	get := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	require.Equal(http.StatusOK, get.Code, get.Body.String())
 	var initial PeopleInferenceSettingsResponse

@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 // Eligibility is an independent, live dimension. A source reimport status may
@@ -22,11 +24,12 @@ func (s *Store) personFactConversationEligibleTx(ctx context.Context, tx *logged
 	}
 	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(input.SourceRef)
 	if err == nil {
-		// Policy excludes evidence only when its cited message exists in a
-		// non-Full room. A hard-deleted message (source removal or GC) is
-		// retired as source-deleted by the people sweep, not conversation-cold.
+		matched, err := s.liveCitation(ctx, tx.callerTransaction(), ref)
+		if err != nil || !matched {
+			return false, err
+		}
 		var eligible bool
-		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM messages m WHERE m.id=? AND m.source_id=? AND NOT (`+FullMessageWhere("m")+`))`, ref.MessageID, ref.SourceID).Scan(&eligible)
+		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM messages m WHERE m.id=? AND NOT (`+FullMessageWhere("m")+`))`, ref.MessageID).Scan(&eligible)
 		return eligible, err
 	}
 	// Unsupported archive evidence belongs to another aligner.
@@ -114,13 +117,69 @@ func (s *Store) RefreshConversationPolicyPeopleContext(ctx context.Context) erro
 			return fmt.Errorf("finish policy people refresh: %w", err)
 		}
 	}
+	return s.refreshConversationPolicyMovedMessagePeople(ctx)
+}
+
+// refreshConversationPolicyMovedMessagePeople rebuilds the people a moved
+// message supports in the room it is in when the pass reads the queue, which
+// may differ from the room it first moved to. A message that moves again
+// during the pass, or crosses the Full boundary again, stays queued.
+func (s *Store) refreshConversationPolicyMovedMessagePeople(ctx context.Context) error {
+	type queued struct{ message, room, revision int64 }
+	var pending []queued
+	rows, err := s.db.QueryContext(ctx, `SELECT q.message_id, m.conversation_id, q.policy_revision
+		FROM conversation_policy_people_refresh_messages q JOIN messages m ON m.id = q.message_id ORDER BY q.message_id`)
+	if err != nil {
+		return fmt.Errorf("list moved message people refresh queue: %w", err)
+	}
+	for rows.Next() {
+		var item queued
+		if err := rows.Scan(&item.message, &item.room, &item.revision); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan moved message people refresh queue: %w", err)
+		}
+		pending = append(pending, item)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("read moved message people refresh queue: %w", err)
+	}
+	type refresh struct{ person, room, revision int64 }
+	refreshed := make(map[refresh]bool)
+	for _, item := range pending {
+		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT person_id FROM person_fact_evidence WHERE cited_message_id = ?`, item.message)
+		if err != nil {
+			return fmt.Errorf("find people citing moved message: %w", err)
+		}
+		people, err := scanInt64Rows(rows)
+		if err := errors.Join(err, rows.Close()); err != nil {
+			return fmt.Errorf("read people citing moved message: %w", err)
+		}
+		for _, person := range people {
+			key := refresh{person, item.room, item.revision}
+			if refreshed[key] {
+				continue
+			}
+			if err := s.refreshConversationPolicyPersonContext(ctx, person, item.room, item.revision); err != nil {
+				return err
+			}
+			refreshed[key] = true
+		}
+		// Leave a message that moved again meanwhile: this pass rebuilt its
+		// people against the room it left, and the move woke the next pass.
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM conversation_policy_people_refresh_messages
+			WHERE message_id = ? AND policy_revision = ?
+			AND EXISTS (SELECT 1 FROM messages WHERE id = ? AND conversation_id = ?)`,
+			item.message, item.revision, item.message, item.room); err != nil {
+			return fmt.Errorf("finish moved message people refresh: %w", err)
+		}
+	}
 	return nil
 }
 
 // refreshConversationPolicyPersonContext rebuilds one person's data for one
 // room. It takes the shared policy lock and the maintenance gate, then the
 // person's fact-generation lock and the attribute definition lock, and only
-// then writes person rows, the order fact commits and definition changes use.
+// then the organization table and person rows, in fact commit order.
 func (s *Store) refreshConversationPolicyPersonContext(ctx context.Context, person, room, revision int64) error {
 	_, err := retryContendedWrite(ctx, s, "refresh policy person", func() (*struct{}, error) {
 		return nil, s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
@@ -128,16 +187,11 @@ func (s *Store) refreshConversationPolicyPersonContext(ctx context.Context, pers
 			if err != nil {
 				return err
 			}
-			if len(evidence) > 0 {
-				if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", person); err != nil {
-					return err
-				}
-				if err := s.lockAttributeDefinitionCatalogTx(ctx, tx, false); err != nil {
-					return err
-				}
-			}
 			if len(evidence) == 0 {
 				return nil
+			}
+			if err := s.lockPersonFactRefreshTx(ctx, tx, person); err != nil {
+				return err
 			}
 			// Only a room that is not Full now withdraws a brief; a promoted
 			// room's briefs were built while it was Full and stay valid.
@@ -145,102 +199,121 @@ func (s *Store) refreshConversationPolicyPersonContext(ctx context.Context, pers
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND `+FullConversationWhere("c")+`)`, room).Scan(&full); err != nil {
 				return err
 			}
-			if full {
-				return s.resolvePolicyFactTargetsTx(ctx, tx, person, room, evidence, revision)
+			if !full {
+				if err := s.supersedeBriefsCitingEvidenceTx(ctx, tx, person, evidence); err != nil {
+					return fmt.Errorf("retire briefs citing policy rooms: %w", err)
+				}
 			}
-			if err := execInChunksContext(ctx, tx, evidence, []any{person},
-				`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
-				 WHERE status='current' AND person_id=? AND EXISTS (
-				   SELECT 1 FROM person_brief_evidence be
-				   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`); err != nil {
-				return fmt.Errorf("retire briefs citing policy rooms: %w", err)
+			cursor := fmt.Sprintf("%d@%d@%x", room, revision, sha256.Sum256([]byte(fmt.Sprint(evidence))))
+			return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "conversation-policy", cursor)
+		})
+	})
+	return err
+}
+
+func (s *Store) supersedeBriefsCitingEvidenceTx(ctx context.Context, tx *loggedTx, personID int64, evidence []int64) error {
+	return execInChunksContext(ctx, tx, evidence, []any{personID},
+		`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
+		 WHERE status='current' AND person_id=? AND EXISTS (
+		   SELECT 1 FROM person_brief_evidence be
+		   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`)
+}
+
+func (s *Store) lockPersonFactRefreshTx(ctx context.Context, tx *loggedTx, person int64) error {
+	if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", person); err != nil {
+		return err
+	}
+	return s.lockAttributeDefinitionCatalogTx(ctx, tx, false)
+}
+
+func (s *Store) refreshPersonFactsForEvidenceContext(ctx context.Context, person int64, evidence []int64, cursor string) error {
+	_, err := retryContendedWrite(ctx, s, "refresh deleted evidence", func() (*struct{}, error) {
+		return nil, s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
+			if err := s.lockPersonFactRefreshTx(ctx, tx, person); err != nil {
+				return err
 			}
-			return s.resolvePolicyFactTargetsTx(ctx, tx, person, room, evidence, revision)
+			var latest int64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM person_fact_generations WHERE person_id=?`, person).Scan(&latest); err != nil {
+				return fmt.Errorf("load latest fact generation: %w", err)
+			}
+			if latest != 0 {
+				generation, err := s.loadPersonFactGenerationByIDTx(ctx, tx, latest)
+				if err != nil {
+					return err
+				}
+				for _, previous := range generation.SourceCursors {
+					if previous.Lane == "source-removal" && strings.HasPrefix(previous.Start, cursor+"@") {
+						return nil
+					}
+				}
+			}
+			return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "source-removal", cursor+"@"+strconv.FormatInt(latest, 10))
 		})
 	})
 	return err
 }
 
 // personFactEvidenceCitingRoomsTx returns the archive evidence of one person
-// whose cited message is in one of the rooms. Evidence references are
-// encoded, so they are decoded here and matched against the messages table.
+// whose cited message is in one of the rooms.
 func (s *Store) personFactEvidenceCitingRoomsTx(ctx context.Context, tx *loggedTx, person int64, rooms []int64) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, source_ref FROM person_fact_evidence
-		WHERE person_id=? AND source_class='archive' ORDER BY id`, person)
-	if err != nil {
-		return nil, fmt.Errorf("list archive fact evidence: %w", err)
-	}
-	byMessage := make(map[int64][]int64)
-	for rows.Next() {
-		var id int64
-		var sourceRef string
-		if err := rows.Scan(&id, &sourceRef); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("scan archive fact evidence: %w", err)
-		}
-		if ref, decodeErr := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef); decodeErr == nil {
-			byMessage[ref.MessageID] = append(byMessage[ref.MessageID], id)
-		}
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, fmt.Errorf("read archive fact evidence: %w", err)
-	}
-	if len(byMessage) == 0 {
-		return nil, nil
-	}
-	messages := make([]int64, 0, len(byMessage))
-	for id := range byMessage {
-		messages = append(messages, id)
-	}
 	roomMarks, roomArgs := sortedIDPlaceholders(rooms)
-	var evidence []int64
-	err = queryInChunksContext(ctx, tx, sortedInt64Set(mapInt64Set(messages)), roomArgs,
-		`SELECT id FROM messages WHERE conversation_id IN (`+roomMarks+`) AND id IN (%s)`,
-		func(rows *loggedRows) error {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			evidence = append(evidence, byMessage[id]...)
-			return nil
-		})
+	rows, err := tx.QueryContext(ctx, `SELECT e.id FROM person_fact_evidence e
+		JOIN messages m ON m.id = e.cited_message_id
+		WHERE e.person_id = ? AND m.conversation_id IN (`+roomMarks+`) ORDER BY e.id`,
+		append([]any{person}, roomArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("match fact evidence to policy rooms: %w", err)
 	}
-	return sortedInt64Set(mapInt64Set(evidence)), nil
+	var evidence []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan fact evidence: %w", err)
+		}
+		evidence = append(evidence, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, fmt.Errorf("read fact evidence: %w", err)
+	}
+	return evidence, nil
 }
 
 // resolvePolicyFactTargetsTx resolves again every fact target with a claim
 // that cites the evidence, recording the run as its own generation. Each
 // target keeps the policy of its latest resolution, so a tier change cannot
 // widen what an earlier run was allowed to project.
-func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, person, room int64, evidence []int64, revision int64) error {
+func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, person int64, evidence []int64, lane, cursor string) error {
 	targets := make(map[string]personFactTouchedTarget)
 	for _, id := range evidence {
 		if err := s.addPersonFactEvidenceTargetsTx(ctx, tx, person, id, targets); err != nil {
 			return err
 		}
 	}
-	// Employment keeps its projection when its evidence is withdrawn, as it
-	// does after source deletion, so a tier change leaves it as it is.
-	for key, target := range targets {
-		if target.Kind == personfacts.TargetEmployment {
-			delete(targets, key)
-		}
-	}
 	if len(targets) == 0 {
 		return nil
 	}
 	// The caller holds this person's generation lock and the definition lock.
+	organizationRefs, employmentTouched, err := s.personFactGenerationEmploymentOrganizationReferencesTx(ctx, tx, person, sortedPersonFactTouchedTargets(targets), nil)
+	if err != nil {
+		return err
+	}
+	if employmentTouched {
+		if err := s.lockPersonFactOrganizationTableForReferencesTx(ctx, tx, organizationRefs); err != nil {
+			return err
+		}
+		if err := s.lockEmploymentPeopleTx(ctx, tx, person); err != nil {
+			return err
+		}
+	}
 	catalog, err := s.buildPersonFactCatalogContext(ctx, tx, false)
 	if err != nil {
 		return err
 	}
-	cursor := strconv.FormatInt(room, 10) + "@" + strconv.FormatInt(revision, 10)
 	resolvedAt := time.Now().UTC()
 	prepared, err := personfacts.PreparePersonFactGeneration(ctx, personfacts.GenerationInput{
 		PersonID:           person,
-		SourceCursors:      []personfacts.SourceCursor{{Lane: "conversation-policy", Start: cursor, End: cursor}},
+		SourceCursors:      []personfacts.SourceCursor{{Lane: lane, Start: cursor, End: cursor}},
 		ProgramID:          "msgvault-conversation-policy",
 		ProgramVersion:     "v1",
 		ProgramFingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte("msgvault-conversation-policy/v1"))),
@@ -256,6 +329,13 @@ func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, pe
 	if err != nil || replay {
 		// A replay means this policy revision already resolved the person.
 		return err
+	}
+	var organizationLocks *personFactOrganizationLockSet
+	if employmentTouched {
+		organizationLocks, err = s.lockPersonFactOrganizationReferencesTx(ctx, tx, organizationRefs)
+		if err != nil {
+			return err
+		}
 	}
 	inferenceBefore, err := s.captureInferenceExportPeopleTx(ctx, tx, person)
 	if err != nil {
@@ -283,8 +363,8 @@ func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, pe
 		if err != nil {
 			return err
 		}
-		targetChanged, err := s.resolvePersonFactTargetTx(
-			ctx, tx, generation, descriptor, eligibility, policy, nil, resolvedAt, systemRetirements)
+		targetChanged, err := s.resolvePersonFactTargetWithOrganizationLocksTx(
+			ctx, tx, generation, descriptor, eligibility, policy, nil, organizationLocks, resolvedAt, systemRetirements)
 		if err != nil {
 			return err
 		}
@@ -315,7 +395,7 @@ func (s *Store) personFactProfilePolicyTx(ctx context.Context, tx *loggedTx, fin
 	if err != nil {
 		return policy, err
 	}
-	var stored storedPersonEnrichmentPolicy
+	var stored ledger.StoredPolicy
 	if err := json.Unmarshal([]byte(policyJSON), &stored); err != nil {
 		return policy, fmt.Errorf("decode person enrichment profile policy: %w", err)
 	}

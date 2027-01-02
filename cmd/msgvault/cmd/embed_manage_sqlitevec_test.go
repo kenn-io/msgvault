@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
@@ -28,19 +29,10 @@ func TestRunEmbeddingsRetire_ForceActive(t *testing.T) {
 	dbPath := newEmbeddingMetadataTestDBFile(t)
 	testCtx := withEmbeddingCommandConfig(t, dbPath)
 
-	oldYes := embeddingsRetireYes
-	oldForce := embeddingsRetireForceActive
-	embeddingsRetireYes = true
-	embeddingsRetireForceActive = true
-	t.Cleanup(func() {
-		embeddingsRetireYes = oldYes
-		embeddingsRetireForceActive = oldForce
-	})
-
-	cmd := embeddingsRetireCmd
-	oldCtx := cmd.Context()
+	cmd := newEmbeddingsRetireCmd()
 	cmd.SetContext(testCtx)
-	t.Cleanup(func() { cmd.SetContext(oldCtx) })
+	require.NoError(cmd.Flags().Set("yes", "true"))
+	require.NoError(cmd.Flags().Set("force-active", "true"))
 
 	require.NoError(runEmbeddingsRetire(cmd, []string{"1"}),
 		"retire active generation with --force-active")
@@ -117,6 +109,7 @@ INSERT INTO messages (id, conversation_id, source_id, source_message_id, message
 			if err != nil {
 				return err
 			}
+			main.SetCheckpointBusyLimitForTest(10 * time.Millisecond)
 			defer func() { _ = main.Close() }()
 			_, err = main.DB().ExecContext(ctx,
 				`UPDATE messages SET embed_gen = ? WHERE id = ?`, 2, 2)
@@ -169,6 +162,7 @@ INSERT INTO messages (id, conversation_id, source_id, source_message_id, message
 			if err != nil {
 				return err
 			}
+			main.SetCheckpointBusyLimitForTest(10 * time.Millisecond)
 			defer func() { _ = main.Close() }()
 			_, err = main.DB().ExecContext(ctx, `UPDATE messages SET embed_gen = ? WHERE id = ?`, 3, 1)
 			return err

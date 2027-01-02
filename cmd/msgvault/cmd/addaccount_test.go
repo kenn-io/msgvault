@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/oauth"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -30,21 +29,21 @@ func TestFindGmailSource(t *testing.T) {
 	const email = "user@company.com"
 
 	// No sources at all — should suggest add-account.
-	src, err := findGmailSource(s, email)
+	src, err := findGmailSource(t.Context(), s, email)
 	require.ErrorIs(err, errGmailSourceNotFound, "findGmailSource")
 	assert.Nil(src, "expected nil with no sources")
 
 	// Non-Gmail source exists — should still suggest add-account.
 	_, err = s.GetOrCreateSource("mbox", email)
 	require.NoError(err, "create mbox source")
-	src, err = findGmailSource(s, email)
+	src, err = findGmailSource(t.Context(), s, email)
 	require.ErrorIs(err, errGmailSourceNotFound, "findGmailSource")
 	assert.Nil(src, "expected nil with only mbox source")
 
 	// Gmail source exists — should suppress the hint.
 	_, err = s.GetOrCreateSource("gmail", email)
 	require.NoError(err, "create gmail source")
-	src, err = findGmailSource(s, email)
+	src, err = findGmailSource(t.Context(), s, email)
 	require.NoError(err, "findGmailSource")
 	require.NotNil(src, "expected non-nil with gmail source")
 	assert.Equal("gmail", src.SourceType, "source type")
@@ -75,23 +74,23 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 				source, err := s.GetOrCreateSource("gmail", "user@acme.com")
 				require.NoError(err, "create source")
 				require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{String: "acme", Valid: true}), "set oauth_app")
-				_ = s.Close()
 
 				tokensDir := filepath.Join(tmpDir, "tokens")
 				require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir")
-				tokenData, _ := json.Marshal(map[string]string{
+				tokenData, err := json.Marshal(map[string]string{
 					"access_token":  "fake",
 					"refresh_token": "fake",
 					"token_type":    "Bearer",
 					"client_id":     tc.clientID,
 				})
+				require.NoError(err, "encode token")
 				require.NoError(os.WriteFile(filepath.Join(tokensDir, "user@acme.com.json"), tokenData, 0600), "write token")
 
 				secretsPath := filepath.Join(tmpDir, "secret.json")
 				require.NoError(os.WriteFile(secretsPath, []byte(fakeClientSecrets), 0600), "write secrets")
 
-				savedCfg, savedLogger, savedOAuthApp := cfg, logger, oauthAppName
-				defer func() { cfg, logger, oauthAppName = savedCfg, savedLogger, savedOAuthApp }()
+				savedCfg, savedLogger := cfg, logger
+				defer func() { cfg, logger = savedCfg, savedLogger }()
 
 				cfg = &config.Config{
 					HomeDir: tmpDir,
@@ -118,7 +117,15 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 				// No --oauth-app flag: binding inherited from DB
 				root.SetArgs([]string{"add-account", "user@acme.com"})
 
-				err = root.ExecuteContext(ctx)
+				ctx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				root.SetOut(archiveOutput(func(data string) error {
+					if strings.Contains(data, "Starting browser authorization") {
+						cancel()
+					}
+					return nil
+				}))
+				err = root.ExecuteContext(testSourceContext(ctx, t))
 				if tc.wantError {
 					require.ErrorIs(err, context.Canceled, "unexpected browser authorization must stop at cancellation")
 				} else {
@@ -156,11 +163,10 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 
 		savedCfg := cfg
 		savedLogger := logger
-		savedOAuthApp := oauthAppName
+
 		defer func() {
 			cfg = savedCfg
 			logger = savedLogger
-			oauthAppName = savedOAuthApp
 		}()
 
 		cfg = &config.Config{
@@ -191,7 +197,7 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 		})
 
 		// Should succeed: token's client_id matches, no auth needed
-		err = root.ExecuteContext(ctx)
+		err = root.ExecuteContext(testSourceContext(ctx, t))
 		require.NoError(err)
 	})
 }
@@ -202,6 +208,7 @@ func TestAddAccount_CalendarOnlyTokenRequiresGmailReauth(t *testing.T) {
 
 	require := require.New(t)
 	tmpDir := t.TempDir()
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 	tokensDir := filepath.Join(tmpDir, "tokens")
 	require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -218,8 +225,8 @@ func TestAddAccount_CalendarOnlyTokenRequiresGmailReauth(t *testing.T) {
 	secretsPath := filepath.Join(tmpDir, "secret.json")
 	require.NoError(os.WriteFile(secretsPath, []byte(fakeClientSecrets), 0600), "write secrets")
 
-	savedCfg, savedLogger, savedOAuthApp := cfg, logger, oauthAppName
-	defer func() { cfg, logger, oauthAppName = savedCfg, savedLogger, savedOAuthApp }()
+	savedCfg, savedLogger := cfg, logger
+	defer func() { cfg, logger = savedCfg, savedLogger }()
 
 	cfg = &config.Config{
 		HomeDir: tmpDir,
@@ -231,7 +238,7 @@ func TestAddAccount_CalendarOnlyTokenRequiresGmailReauth(t *testing.T) {
 	logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	ctx, cancel := context.WithCancel(testCtx)
-	cancel()
+	defer cancel()
 
 	testCmd := &cobra.Command{
 		Use: "add-account <email>", Args: cobra.ExactArgs(1),
@@ -244,14 +251,19 @@ func TestAddAccount_CalendarOnlyTokenRequiresGmailReauth(t *testing.T) {
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{"add-account", "user@example.com"})
 
-	err = root.ExecuteContext(ctx)
-	require.Error(err, "calendar-only token must trigger Gmail reauthorization")
+	authStarted := false
+	root.SetOut(archiveOutput(func(data string) error {
+		if strings.Contains(data, "Starting browser authorization") {
+			authStarted = true
+			cancel()
+		}
+		return nil
+	}))
+	err = root.ExecuteContext(testSourceContext(ctx, t))
+	require.True(authStarted)
+	require.ErrorIs(err, context.Canceled)
 
-	s, err := store.Open(filepath.Join(tmpDir, "msgvault.db"))
-	require.NoError(err, "open store")
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema(), "init schema")
-	src, err := findGmailSource(s, "user@example.com")
+	src, err := findGmailSource(t.Context(), s, "user@example.com")
 	require.ErrorIs(err, errGmailSourceNotFound)
 	require.Nil(src)
 }
@@ -262,7 +274,7 @@ func TestAddAccount_FullGmailScopeTokenCanBeReused(t *testing.T) {
 
 	require := require.New(t)
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "msgvault.db")
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 	tokensDir := filepath.Join(tmpDir, "tokens")
 	require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -279,17 +291,11 @@ func TestAddAccount_FullGmailScopeTokenCanBeReused(t *testing.T) {
 	secretsPath := filepath.Join(tmpDir, "secret.json")
 	require.NoError(os.WriteFile(secretsPath, []byte(fakeClientSecrets), 0600), "write secrets")
 
-	savedCfg, savedLogger, savedOAuthApp := cfg, logger, oauthAppName
-	savedHeadless, savedForceReauth := headless, forceReauth
-	savedDisplayName, savedNoDefault := accountDisplayName, noDefaultIdentityAddAccount
+	savedCfg, savedLogger := cfg, logger
+
 	defer func() {
 		cfg = savedCfg
 		logger = savedLogger
-		oauthAppName = savedOAuthApp
-		headless = savedHeadless
-		forceReauth = savedForceReauth
-		accountDisplayName = savedDisplayName
-		noDefaultIdentityAddAccount = savedNoDefault
 	}()
 
 	cfg = &config.Config{
@@ -315,13 +321,9 @@ func TestAddAccount_FullGmailScopeTokenCanBeReused(t *testing.T) {
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{"add-account", "user@example.com", "--no-default-identity"})
 
-	require.NoError(root.ExecuteContext(ctx))
+	require.NoError(root.ExecuteContext(testSourceContext(ctx, t)))
 
-	s, err := store.Open(dbPath)
-	require.NoError(err, "open store")
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema(), "init schema")
-	src, err := findGmailSource(s, "user@example.com")
+	src, err := findGmailSource(t.Context(), s, "user@example.com")
 	require.NoError(err, "find gmail source")
 	require.NotNil(src, "expected Gmail source to be registered")
 }
@@ -355,7 +357,6 @@ func TestAddAccount_RebindWithExistingToken(t *testing.T) {
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "old-app", Valid: true,
 	}), "set oauth_app")
-	_ = s.Close()
 
 	// Write a fake token file
 	tokensDir := filepath.Join(tmpDir, "tokens")
@@ -380,11 +381,10 @@ func TestAddAccount_RebindWithExistingToken(t *testing.T) {
 
 	savedCfg := cfg
 	savedLogger := logger
-	savedOAuthApp := oauthAppName
+
 	defer func() {
 		cfg = savedCfg
 		logger = savedLogger
-		oauthAppName = savedOAuthApp
 	}()
 
 	cfg = &config.Config{
@@ -416,7 +416,7 @@ func TestAddAccount_RebindWithExistingToken(t *testing.T) {
 	})
 
 	// Should succeed without opening a browser — token exists
-	err = root.ExecuteContext(testInvocationContext(gmailProfileContext(t, "user-a@example.com"), cfg, invocationOptions{}))
+	err = root.ExecuteContext(testSourceContext(testInvocationContext(gmailProfileContext(t, "user-a@example.com"), cfg, invocationOptions{}), t))
 	require.NoError(err)
 
 	// Token file should still exist
@@ -424,11 +424,8 @@ func TestAddAccount_RebindWithExistingToken(t *testing.T) {
 	assert.False(os.IsNotExist(statErr), "token file was deleted during rebind")
 
 	// Binding should be updated to "new-app"
-	s2, err := store.Open(dbPath)
-	require.NoError(err, "reopen store")
-	defer func() { _ = s2.Close() }()
 
-	src, err := findGmailSource(s2, "user-a@example.com")
+	src, err := findGmailSource(t.Context(), s, "user-a@example.com")
 	require.NoError(err, "find source")
 	require.NotNil(src, "source not found after rebind")
 	assert.True(src.OAuthApp.Valid && src.OAuthApp.String == "new-app",
@@ -451,7 +448,6 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "old-app", Valid: true,
 	}), "set oauth_app")
-	_ = s.Close()
 
 	secretsPath := filepath.Join(tmpDir, "secret.json")
 	require.NoError(os.WriteFile(
@@ -460,13 +456,10 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 
 	savedCfg := cfg
 	savedLogger := logger
-	savedOAuthApp := oauthAppName
-	savedForce := forceReauth
+
 	defer func() {
 		cfg = savedCfg
 		logger = savedLogger
-		oauthAppName = savedOAuthApp
-		forceReauth = savedForce
 	}()
 
 	cfg = &config.Config{
@@ -483,9 +476,8 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 	_ = testCtx
 	logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	// Pre-cancel context so Authorize fails immediately
 	ctx, cancel := context.WithCancel(testCtx)
-	cancel()
+	defer cancel()
 
 	testCmd := &cobra.Command{
 		Use:  "add-account <email>",
@@ -502,15 +494,21 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 		"--force", "--oauth-app", "new-app",
 	})
 
-	err = root.ExecuteContext(ctx)
-	require.Error(err, "expected error from cancelled auth")
+	authStarted := false
+	root.SetOut(archiveOutput(func(data string) error {
+		if strings.Contains(data, `Switching OAuth app for user@acme.com to "new-app". Authorizing...`) {
+			authStarted = true
+			cancel()
+		}
+		return nil
+	}))
+	err = root.ExecuteContext(testSourceContext(ctx, t))
+	require.True(authStarted)
+	require.ErrorIs(err, context.Canceled)
 
 	// Binding should still be "old-app"
-	s2, err := store.Open(dbPath)
-	require.NoError(err, "reopen store")
-	defer func() { _ = s2.Close() }()
 
-	src, err := findGmailSource(s2, "user@acme.com")
+	src, err := findGmailSource(t.Context(), s, "user@acme.com")
 	require.NoError(err, "find source")
 	require.NotNil(src, "source not found")
 	assert.True(t, src.OAuthApp.Valid && src.OAuthApp.String == "old-app",
@@ -534,20 +532,14 @@ func TestAddAccount_HeadlessExplicitEmptyOAuthApp(t *testing.T) {
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "acme", Valid: true,
 	}), "set oauth_app")
-	_ = s.Close()
 
 	// Save/restore globals
 	savedCfg := cfg
 	savedLogger := logger
-	savedHeadless := headless
-	savedOAuthApp := oauthAppName
-	savedForce := forceReauth
+
 	defer func() {
 		cfg = savedCfg
 		logger = savedLogger
-		headless = savedHeadless
-		oauthAppName = savedOAuthApp
-		forceReauth = savedForce
 	}()
 
 	cfg = &config.Config{
@@ -558,10 +550,6 @@ func TestAddAccount_HeadlessExplicitEmptyOAuthApp(t *testing.T) {
 	_ = testCtx
 	logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	// The RunE reads package-level flag vars, but uses
-	// cmd.Flags().Changed() to detect explicit --oauth-app.
-	// We need to register the flags on the test command so
-	// Changed() works, and bind them to the package-level vars.
 	testCmd := &cobra.Command{
 		Use:  "add-account <email>",
 		Args: cobra.ExactArgs(1),
@@ -570,7 +558,7 @@ func TestAddAccount_HeadlessExplicitEmptyOAuthApp(t *testing.T) {
 	registerAddAccountFlags(testCmd)
 
 	root := newTestRootCmd()
-	root.SetContext(testCtx)
+	root.SetContext(testSourceContext(testCtx, t))
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
 		"add-account", "user@acme.com",
@@ -598,7 +586,7 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 
 		assert, require := assert.New(t), require.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -616,13 +604,10 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 
 		savedCfg := cfg
 		savedLogger := logger
-		savedOAuthApp := oauthAppName
-		savedNoDefault := noDefaultIdentityAddAccount
+
 		defer func() {
 			cfg = savedCfg
 			logger = savedLogger
-			oauthAppName = savedOAuthApp
-			noDefaultIdentityAddAccount = savedNoDefault
 		}()
 
 		cfg = &config.Config{
@@ -646,13 +631,9 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 		root.AddCommand(testCmd)
 		root.SetArgs([]string{"add-account", "user@example.com", "--no-default-identity"})
 
-		require.NoError(root.ExecuteContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{})))
+		require.NoError(root.ExecuteContext(testSourceContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{}), t)))
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
-		src, err := findGmailSource(s, "user@example.com")
+		src, err := findGmailSource(t.Context(), s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
 
@@ -670,13 +651,13 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 		rerun := &cobra.Command{Use: addAccountUse, RunE: runAddAccountLocal}
 		registerAddAccountFlags(rerun)
 		rerun.SetArgs([]string{"user@example.com"})
-		require.NoError(rerun.ExecuteContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{})))
+		require.NoError(rerun.ExecuteContext(testSourceContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{}), t)))
 		ids, err = s.ListAccountIdentities(src.ID)
 		require.NoError(err)
 		assert.Empty(ids, "omitting the flag must preserve the saved choice")
 
 		root.SetArgs([]string{"add-account", "user@example.com", "--no-default-identity=false"})
-		require.NoError(root.ExecuteContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{})))
+		require.NoError(root.ExecuteContext(testSourceContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{}), t)))
 		ids, err = s.ListAccountIdentities(src.ID)
 		require.NoError(err)
 		require.Len(ids, 1, "explicit false restores the default")
@@ -689,7 +670,7 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -707,13 +688,10 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 
 		savedCfg := cfg
 		savedLogger := logger
-		savedOAuthApp := oauthAppName
-		savedNoDefault := noDefaultIdentityAddAccount
+
 		defer func() {
 			cfg = savedCfg
 			logger = savedLogger
-			oauthAppName = savedOAuthApp
-			noDefaultIdentityAddAccount = savedNoDefault
 		}()
 
 		cfg = &config.Config{
@@ -740,13 +718,9 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 		execCtx := testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{})
 		invocationFromContext(execCtx).logger = logger
 		root.SetContext(execCtx)
-		require.NoError(root.ExecuteContext(execCtx))
+		require.NoError(root.ExecuteContext(testSourceContext(execCtx, t)))
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
-		src, err := findGmailSource(s, "user@example.com")
+		src, err := findGmailSource(t.Context(), s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
 
@@ -773,7 +747,7 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -791,13 +765,10 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 
 		savedCfg := cfg
 		savedLogger := logger
-		savedOAuthApp := oauthAppName
-		savedNoDefault := noDefaultIdentityAddAccount
+
 		defer func() {
 			cfg = savedCfg
 			logger = savedLogger
-			oauthAppName = savedOAuthApp
-			noDefaultIdentityAddAccount = savedNoDefault
 		}()
 
 		cfg = &config.Config{
@@ -828,7 +799,7 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 		// the auto-default would otherwise add a third identity row.
 		root.SetArgs([]string{"add-account", "user@example.com", "--no-default-identity"})
 
-		require.NoError(root.ExecuteContext(testCtx))
+		require.NoError(root.ExecuteContext(testSourceContext(testCtx, t)))
 
 		// The user-facing notice must only describe the applied path.
 		// Emitting the "deferred — will run on the next command" notice
@@ -839,11 +810,7 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 			"deferred notice fired in same invocation that applied the migration; logs:\n%s", logs)
 		assert.Contains(logs, "legacy identity migrated", "expected applied notice in logs")
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
-		src, err := findGmailSource(s, "user@example.com")
+		src, err := findGmailSource(t.Context(), s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
 
@@ -869,7 +836,7 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 
 		require := require.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -887,13 +854,10 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 
 		savedCfg := cfg
 		savedLogger := logger
-		savedOAuthApp := oauthAppName
-		savedNoDefault := noDefaultIdentityAddAccount
+
 		defer func() {
 			cfg = savedCfg
 			logger = savedLogger
-			oauthAppName = savedOAuthApp
-			noDefaultIdentityAddAccount = savedNoDefault
 		}()
 
 		cfg = &config.Config{
@@ -925,13 +889,9 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 		// when the auto-default write is supposed to fire.
 		root.SetArgs([]string{"add-account", "user@example.com"})
 
-		require.NoError(root.ExecuteContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{})))
+		require.NoError(root.ExecuteContext(testSourceContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{}), t)))
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
-		src, err := findGmailSource(s, "user@example.com")
+		src, err := findGmailSource(t.Context(), s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
 
@@ -955,18 +915,14 @@ func TestAddAccount_HeadlessServiceAccountReturnsActionableError(t *testing.T) {
 		logger := testLoggerValue()
 
 		tmpDir := t.TempDir()
+		testutil.WriteSQLiteTestArchive(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		savedCfg := cfg
 		savedLogger := logger
-		savedHeadless := headless
-		savedOAuthApp := oauthAppName
-		savedForce := forceReauth
+
 		defer func() {
 			cfg = savedCfg
 			logger = savedLogger
-			headless = savedHeadless
-			oauthAppName = savedOAuthApp
-			forceReauth = savedForce
 		}()
 
 		cfg = &config.Config{
@@ -990,7 +946,7 @@ func TestAddAccount_HeadlessServiceAccountReturnsActionableError(t *testing.T) {
 		registerAddAccountFlags(testCmd)
 
 		root := newTestRootCmd()
-		root.SetContext(testCtx)
+		root.SetContext(testSourceContext(testCtx, t))
 		root.AddCommand(testCmd)
 		root.SetArgs([]string{
 			"add-account", "user@company.com",
@@ -1011,18 +967,14 @@ func TestAddAccount_HeadlessServiceAccountReturnsActionableError(t *testing.T) {
 		logger := testLoggerValue()
 
 		tmpDir := t.TempDir()
+		testutil.WriteSQLiteTestArchive(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		savedCfg := cfg
 		savedLogger := logger
-		savedHeadless := headless
-		savedOAuthApp := oauthAppName
-		savedForce := forceReauth
+
 		defer func() {
 			cfg = savedCfg
 			logger = savedLogger
-			headless = savedHeadless
-			oauthAppName = savedOAuthApp
-			forceReauth = savedForce
 		}()
 
 		cfg = &config.Config{
@@ -1046,7 +998,7 @@ func TestAddAccount_HeadlessServiceAccountReturnsActionableError(t *testing.T) {
 		registerAddAccountFlags(testCmd)
 
 		root := newTestRootCmd()
-		root.SetContext(testCtx)
+		root.SetContext(testSourceContext(testCtx, t))
 		root.AddCommand(testCmd)
 		root.SetArgs([]string{
 			"add-account", "user@company.com",

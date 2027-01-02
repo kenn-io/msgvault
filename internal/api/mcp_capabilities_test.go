@@ -42,6 +42,7 @@ func TestMCPCapabilitiesRequiresOwner(t *testing.T) {
 	requirements.Equal(http.StatusOK, owner.Code, owner.Body.String())
 	var ownerBody MCPCapabilitiesResponse
 	requirements.NoError(json.Unmarshal(owner.Body.Bytes(), &ownerBody))
+	assertions.Equal(MCPCapabilities(OpenAPIDocument(), srv.mcpEventsEnabled()), ownerBody)
 	routes := make(map[string]apiprotocol.MCPRouteDescriptor)
 	for _, route := range ownerBody.Routes {
 		routes[route.OperationID] = route
@@ -109,7 +110,7 @@ func TestMCPCapabilitiesDescribeRealOperationRoutes(t *testing.T) {
 	assertions.ElementsMatch([]string{"names", "contact_points", "addresses", "dates", "categories", "media"}, routes["patchPersonStructuredProfile"].RequestProperties)
 	assertions.Contains(routes["listDeletions"].QueryParameters, "status")
 	assertions.Contains(routes["runCLI"].RequestProperties, "args")
-	assertions.ElementsMatch([]string{"limit", "person_id"}, routes["listLoops"].QueryParameters)
+	assertions.ElementsMatch([]string{"cursor", "limit", "person_id"}, routes["listLoops"].QueryParameters)
 	for _, param := range []string{"person_id", "source_id", "conversation_id", "incoming_only"} {
 		assertions.Contains(routes["listChangedMessages"].QueryParameters, param)
 	}

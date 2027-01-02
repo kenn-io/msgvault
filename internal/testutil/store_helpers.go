@@ -1,21 +1,82 @@
 package testutil
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
+
+// FailAttachmentCountUpdates rejects changes to a message's attachment count
+// until the caller removes the trigger and retries the import.
+func FailAttachmentCountUpdates(t *testing.T, st *store.Store) func() {
+	t.Helper()
+	create := `CREATE TRIGGER fail_attachment_count BEFORE UPDATE OF attachment_count ON messages
+		WHEN NEW.attachment_count <> OLD.attachment_count
+		BEGIN SELECT RAISE(ABORT, 'forced attachment count failure'); END`
+	drop := `DROP TRIGGER fail_attachment_count`
+	if st.IsPostgreSQL() {
+		create = `CREATE FUNCTION fail_attachment_count() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'forced attachment count failure'; END $$;
+			CREATE TRIGGER fail_attachment_count BEFORE UPDATE OF attachment_count ON messages
+			FOR EACH ROW WHEN (NEW.attachment_count <> OLD.attachment_count)
+			EXECUTE FUNCTION fail_attachment_count()`
+		drop = `DROP TRIGGER fail_attachment_count ON messages; DROP FUNCTION fail_attachment_count()`
+	}
+	_, err := st.DB().ExecContext(t.Context(), create)
+	require.NoError(t, err)
+	return func() {
+		_, err := st.DB().ExecContext(t.Context(), drop)
+		require.NoError(t, err)
+	}
+}
+
+// LatestImportErrors returns the total and the messages visible on Sources.
+func LatestImportErrors(t *testing.T, st *store.Store, sourceID int64) (int64, []string) {
+	t.Helper()
+	run, err := st.GetLatestSync(sourceID)
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, store.SyncRunItemErrorDisplayLimit)
+	require.NoError(t, err)
+	var messages []string
+	for _, item := range items {
+		messages = append(messages, item.ErrorMessage)
+	}
+	return run.ErrorsCount, messages
+}
+
+// InsertSourceWithID simulates an older archive reusing a removed source's ID.
+func InsertSourceWithID(t *testing.T, st *store.Store, id int64, kind, identifier string) {
+	t.Helper()
+	override := ""
+	if st.IsPostgreSQL() {
+		override = " OVERRIDING SYSTEM VALUE"
+	}
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind("INSERT INTO sources (id, source_type, identifier)"+override+" VALUES (?, ?, ?)"), id, kind, identifier)
+	require.NoError(t, err)
+}
+
+// RemoveSource removes a source the way production does, for tests that do not
+// need the sync and packed-attachment results.
+func RemoveSource(st *store.Store, sourceID int64) error {
+	_, _, err := st.RemoveSourceSerialized(context.Background(), sourceID)
+	return err
+}
 
 // NewTestStore creates a temporary database for testing.
 // The database is automatically cleaned up when the test completes.
@@ -34,6 +95,27 @@ func NewTestStore(t *testing.T) *store.Store {
 	}
 
 	return NewSQLiteTestStore(t)
+}
+
+// ReorderRawRow changes the JSON key order without changing any CSV fields.
+func ReorderRawRow(t *testing.T, st *store.Store) {
+	t.Helper()
+	ctx := t.Context()
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT MIN(message_id) FROM message_raw").Scan(&id))
+	raw, err := st.GetMessageRawContext(ctx, id)
+	require.NoError(t, err)
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	_, err = dec.ReadToken() // {
+	require.NoError(t, err)
+	_, err = dec.ReadToken() // first key
+	require.NoError(t, err)
+	require.NoError(t, dec.SkipValue())
+	end := dec.InputOffset()
+	require.Equal(t, byte(','), raw[end])
+	reordered := fmt.Sprintf("{%s,%s}", raw[end+1:len(raw)-1], raw[1:end])
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = ?"), []byte(reordered), id)
+	require.NoError(t, err)
 }
 
 // HoldConversationPolicyFence holds the archive's conversation policy fence in
@@ -66,31 +148,37 @@ func HoldConversationPolicyFence(t *testing.T, st *store.Store, mode store.Conve
 // because MSGVAULT_TEST_DB is set.
 func NewSQLiteTestStore(t *testing.T) *store.Store {
 	t.Helper()
+	if st := reusedByDefault(t); st != nil {
+		return st
+	}
 	return NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "test.db"))
+}
+
+// WriteSQLiteTestArchive writes an initialized, empty SQLite archive to dbPath
+// without opening it, for tests whose command opens the archive itself. Every
+// archive it writes has the same archive UID.
+func WriteSQLiteTestArchive(t *testing.T, dbPath string) {
+	t.Helper()
+
+	template, err := sqliteTemplateBytes(t.Context())
+	require.NoError(t, err, "build sqlite template")
+
+	require.NotContains(t, dbPath, "://", "a SQLite test archive takes a file path, not a database URL")
+	require.NoFileExists(t, dbPath, "a SQLite test archive needs a new path; reopen an existing archive with store.Open")
+	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o700), "create sqlite fixture directory")
+	require.NoError(t, os.WriteFile(dbPath, template, 0o600), "clone sqlite template")
 }
 
 // NewSQLiteTestStoreAt clones an empty SQLite store at dbPath and closes it on cleanup.
 func NewSQLiteTestStoreAt(t *testing.T, dbPath string) *store.Store {
 	t.Helper()
 
-	template, err := sqliteTemplateBytes(t.Context())
-	require.NoError(t, err, "build sqlite template")
-
-	require.NotContains(t, dbPath, "://", "NewSQLiteTestStoreAt takes a file path, not a database URL")
-	require.NoFileExists(t, dbPath, "NewSQLiteTestStoreAt clones onto a new path; reopen an existing archive with store.Open")
-	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o700), "create sqlite fixture directory")
-	require.NoError(t, os.WriteFile(dbPath, template, 0o600), "clone sqlite template")
-
+	WriteSQLiteTestArchive(t, dbPath)
 	st, err := store.OpenForTest(t.Context(), dbPath)
 	require.NoError(t, err, "open store")
 
-	// Cleanup runs after t.Context() is canceled.
-	t.Cleanup(func() {
-		// A test may close the store early to run a command against the file.
-		if st.DB().PingContext(context.WithoutCancel(t.Context())) == nil {
-			_ = st.Close()
-		}
-	})
+	// A test may already have closed the store to run a command against the file.
+	t.Cleanup(func() { _ = st.CloseForTest() })
 	assignFreshArchiveUID(t, st)
 
 	return st
@@ -302,4 +390,59 @@ func CreateIndexedSourceMessage(ctx context.Context, st *store.Store, identifier
 		return nil, 0, fmt.Errorf("index fixture message: %w", err)
 	}
 	return source, id, nil
+}
+
+// InsertPersonUIDAlias records a retired person UID without a merge or delete.
+func InsertPersonUIDAlias(t *testing.T, st *store.Store, retiredUID string, survivingPersonID *int64, reason string) {
+	t.Helper()
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_uid_aliases
+		(retired_uid, surviving_person_id, reason) VALUES (?, ?, ?)`), retiredUID, survivingPersonID, reason)
+	require.NoError(t, err)
+}
+
+// PersonUIDAliasExists reports whether the archive stores an alias for a
+// retired person UID, including one without a surviving person.
+func PersonUIDAliasExists(t *testing.T, st *store.Store, retiredUID string) bool {
+	t.Helper()
+	var exists bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT EXISTS (SELECT 1 FROM person_uid_aliases WHERE retired_uid = ?)`), retiredUID).Scan(&exists))
+	return exists
+}
+
+// SearchAroundFTSRebuild returns the source message IDs that a text search for
+// each term finds before and after rebuilding the search index, cold
+// conversations included.
+func SearchAroundFTSRebuild(t *testing.T, st *store.Store, terms ...string) (before, after map[string][]string) {
+	t.Helper()
+	require.True(t, st.FTS5Available(), "full-text search")
+	find := func() map[string][]string {
+		found := make(map[string][]string, len(terms))
+		for _, term := range terms {
+			results, _, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{term}, IncludeCold: true}, 0, 100)
+			require.NoError(t, err)
+			for _, result := range results {
+				found[term] = append(found[term], result.SourceMessageID)
+			}
+			slices.Sort(found[term])
+		}
+		return found
+	}
+	before = find()
+	_, err := st.RebuildFTSContext(t.Context(), nil)
+	require.NoError(t, err)
+	return before, find()
+}
+
+// CheckMessageCodes lets agents without verification.read search the messages
+// that st has now.
+func CheckMessageCodes(ctx context.Context, st *store.Store) error {
+	// The check skips changes of the current instant.
+	if _, err := st.DB().ExecContext(ctx, `UPDATE messages SET content_changed_at = '2020-01-01 00:00:00.000'`); err != nil {
+		return fmt.Errorf("date fixture messages: %w", err)
+	}
+	if _, _, err := st.CheckMessageCodesContext(ctx, 1000); err != nil {
+		return fmt.Errorf("check fixture messages: %w", err)
+	}
+	return nil
 }

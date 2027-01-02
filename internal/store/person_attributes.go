@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
 // PersonAttributeValue is one typed value and its history metadata.
@@ -77,7 +78,7 @@ var personAttributeValueColumns = personAttributeOwner.columns()
 // person reports the missing value instead.
 var personAttributeOwner = attributeOwner{
 	objectType: AttributeObjectPerson, noun: "person",
-	table: "person_attribute_values", column: personMergePersonIDColumn, stampCreatedAt: true,
+	table: "person_attribute_values", column: personmerge.PersonIDColumn, stampCreatedAt: true,
 	lockOwner: func(ctx context.Context, _ *Store, tx *loggedTx, personID int64, set bool) error {
 		if !set {
 			return nil

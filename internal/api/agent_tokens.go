@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -193,29 +194,29 @@ func decodeAgentTokenIssueRequest(w http.ResponseWriter, r *http.Request, req *a
 		err = json.Unmarshal(raw, &fields)
 	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return false
 	}
 	if string(fields["incoming_senders"]) == "null" {
-		writeError(w, http.StatusBadRequest, "invalid_request", "incoming_senders must be an object")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "incoming_senders must be an object")
 		return false
 	}
-	return requireSingleJSONValue(w, dec, "invalid_request")
+	return apiwire.RequireSingleJSONValue(w, dec, "invalid_request")
 }
 
 // handleIssueAgentToken issues a new restricted agent grant.
 // Requires owner API key.
 func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 	if !s.apiRequestAuthorized(r) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing API key")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing API key")
 		return
 	}
 	if !s.ownerAccessAuthorized(r) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Agent token management requires the owner API key")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Agent token management requires the owner API key")
 		return
 	}
 	if s.agentGrants == nil {
-		writeError(w, http.StatusServiceUnavailable, "agent_access_disabled", "Agent access is not enabled")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "agent_access_disabled", "Agent access is not enabled")
 		return
 	}
 
@@ -225,15 +226,15 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Label == "" {
-		writeError(w, http.StatusBadRequest, "invalid_request", "label is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "label is required")
 		return
 	}
 	if len(req.Permissions) == 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "permissions must not be empty")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "permissions must not be empty")
 		return
 	}
 	if len(req.SourceIDs) == 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "source_ids must not be empty")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "source_ids must not be empty")
 		return
 	}
 
@@ -242,16 +243,18 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 	for _, ps := range req.Permissions {
 		p, ok := agentgrant.KnownPermission(ps)
 		if !ok {
-			writeError(w, http.StatusBadRequest, "invalid_permission", "unknown permission: "+ps)
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_permission", "unknown permission: "+ps)
 			return
 		}
 		perms = append(perms, p)
 	}
 
+	endings := s.agentGrants.Endings()
+
 	// Resolve source IDs to live SourceRefs
 	resolver, ok := s.store.(agentGrantSourceResolver)
 	if !ok {
-		writeError(w, http.StatusInternalServerError, "internal_error", "store does not support source resolution")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "store does not support source resolution")
 		return
 	}
 
@@ -260,12 +263,12 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 	for _, id := range req.SourceIDs {
 		src, err := resolver.GetSourceByIDContext(r.Context(), id)
 		if errors.Is(err, store.ErrSourceNotFound) {
-			writeError(w, http.StatusBadRequest, "invalid_source", "source not found")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_source", "source not found")
 			return
 		}
 		if err != nil {
 			s.logger.Error("resolve agent token source", "source_id", id, "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Could not resolve source")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Could not resolve source")
 			return
 		}
 		sources = append(sources, agentgrant.SourceRef{
@@ -284,15 +287,15 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 	for sourceID := range req.SenderSelections {
 		id, err := strconv.ParseInt(sourceID, 10, 64)
 		if err != nil || id <= 0 {
-			writeError(w, http.StatusBadRequest, "invalid_sender", "sender selection source ID is invalid")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_sender", "sender selection source ID is invalid")
 			return
 		}
 		if strconv.FormatInt(id, 10) != sourceID {
-			writeError(w, http.StatusBadRequest, "invalid_sender", "sender selection source ID must be canonical")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_sender", "sender selection source ID must be canonical")
 			return
 		}
 		if _, ok := validSourceIDs[id]; !ok {
-			writeError(w, http.StatusBadRequest, "invalid_sender", "sender selection names an unselected source")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_sender", "sender selection names an unselected source")
 			return
 		}
 	}
@@ -300,7 +303,7 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(sourceID, 10, 64)
 		_, selectedSource := validSourceIDs[id]
 		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != sourceID || !selectedSource {
-			writeError(w, http.StatusBadRequest, "invalid_sender", "incoming sender selection names an invalid or unselected source")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_sender", "incoming sender selection names an invalid or unselected source")
 			return
 		}
 		allowed := []agentgrant.Permission{
@@ -317,7 +320,7 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 			!slices.ContainsFunc(perms, func(permission agentgrant.Permission) bool {
 				return permission != agentgrant.PermissionVerificationRead
 			}) {
-			writeError(w, http.StatusBadRequest, "invalid_sender", "incoming_senders requires only read, archive, or draft.create permissions and a nonempty sender list")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_sender", "incoming_senders requires only read, archive, or draft.create permissions and a nonempty sender list")
 			return
 		}
 		keys := make([]string, 0, len(selected))
@@ -325,7 +328,7 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 			key, valid := canonicalMailboxIdentity(value)
 			key = strings.ToLower(key)
 			if !valid || slices.Contains(keys, key) {
-				writeError(w, http.StatusBadRequest, "invalid_sender", "incoming sender must be a valid, unique mailbox")
+				apiwire.WriteError(w, http.StatusBadRequest, "invalid_sender", "incoming sender must be a valid, unique mailbox")
 				return
 			}
 			keys = append(keys, key)
@@ -341,7 +344,7 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 		selected, selectedSet := req.SenderSelections[key]
 		senderKeys, err := senderKeysForSource(r.Context(), identityResolver, resolvedSources[i], selected, selectedSet)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_sender", err.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_sender", err.Error())
 			return
 		}
 		sources[i].SenderKeys = senderKeys
@@ -350,14 +353,19 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 	var expires time.Time
 	if req.ExpiresAt != nil {
 		if req.ExpiresAt.IsZero() {
-			writeError(w, 400, "invalid_request", "expires_at must be in the future")
+			apiwire.WriteError(w, 400, "invalid_request", "expires_at must be in the future")
 			return
 		}
 		expires = *req.ExpiresAt
 	}
 	_, secret, g, err := s.agentGrants.Issue(req.Label, perms, sources, expires)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if s.agentGrants.Endings() != endings {
+		s.agentGrants.Revoke(g.ID)
+		apiwire.WriteError(w, http.StatusConflict, "accounts_changed", "Accounts were merged while the token was issued. Check the accounts and issue it again")
 		return
 	}
 
@@ -366,7 +374,7 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 	daemonURL := security.scheme + "://" + security.host
 
 	v := grantToView(g)
-	writeJSON(w, http.StatusCreated, agentTokenIssueResponse{
+	apiwire.WriteJSON(w, http.StatusCreated, agentTokenIssueResponse{
 		ID:          v.ID,
 		Label:       v.Label,
 		Permissions: v.Permissions,
@@ -381,15 +389,15 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 // handleListAgentTokens returns grant metadata; never a secret or digest.
 func (s *Server) handleListAgentTokens(w http.ResponseWriter, r *http.Request) {
 	if !s.apiRequestAuthorized(r) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing API key")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing API key")
 		return
 	}
 	if !s.ownerAccessAuthorized(r) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Agent token management requires the owner API key")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Agent token management requires the owner API key")
 		return
 	}
 	if s.agentGrants == nil {
-		writeError(w, http.StatusServiceUnavailable, "agent_access_disabled", "Agent access is not enabled")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "agent_access_disabled", "Agent access is not enabled")
 		return
 	}
 
@@ -398,7 +406,7 @@ func (s *Server) handleListAgentTokens(w http.ResponseWriter, r *http.Request) {
 	for _, g := range grants {
 		views = append(views, grantToView(g))
 	}
-	writeJSON(w, http.StatusOK, agentTokenListResponse{Tokens: views})
+	apiwire.WriteJSON(w, http.StatusOK, agentTokenListResponse{Tokens: views})
 }
 
 // handleGetAgentTokenSelf returns the calling agent's grant so clients can offer
@@ -406,26 +414,26 @@ func (s *Server) handleListAgentTokens(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetAgentTokenSelf(w http.ResponseWriter, r *http.Request) {
 	grant := s.requestAuthentication(r).Grant
 	if grant == nil {
-		writeError(w, http.StatusBadRequest, "agent_token_required", "Only an agent token can read its own grant")
+		apiwire.WriteError(w, http.StatusBadRequest, "agent_token_required", "Only an agent token can read its own grant")
 		return
 	}
-	writeJSON(w, http.StatusOK, grantToView(*grant))
+	apiwire.WriteJSON(w, http.StatusOK, grantToView(*grant))
 }
 
 // handleRevokeAgentToken removes a grant by ID.
 // Returns 204 regardless of whether the ID existed (to prevent enumeration).
 func (s *Server) handleRevokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	if !s.apiRequestAuthorized(r) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing API key")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing API key")
 		return
 	}
 	if !s.ownerAccessAuthorized(r) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Agent token management requires the owner API key")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Agent token management requires the owner API key")
 		return
 	}
 
 	if s.agentGrants == nil {
-		writeError(w, http.StatusServiceUnavailable, "agent_access_disabled", "Agent access is not enabled")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "agent_access_disabled", "Agent access is not enabled")
 		return
 	}
 

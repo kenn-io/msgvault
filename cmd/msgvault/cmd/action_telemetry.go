@@ -22,7 +22,7 @@ func humanCLIAction(cmd *cobra.Command) bool {
 			break
 		}
 	}
-	return terminal && !isAgentMode(invocationFromCommand(cmd)) && !isDaemonCLISubprocess() && os.Getenv("CODEX_THREAD_ID") == "" && os.Getenv("CLAUDECODE") == ""
+	return terminal && !isAgentMode(invocationFromCommand(cmd)) && !isBackupScanner() && os.Getenv("CODEX_THREAD_ID") == "" && os.Getenv("CLAUDECODE") == ""
 }
 
 func reportCLIAction(cmd *cobra.Command, client *daemonclient.Client, event, property, value string) {

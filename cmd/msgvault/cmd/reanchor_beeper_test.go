@@ -2,12 +2,9 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"testing"
 	"time"
 
@@ -15,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -38,7 +36,7 @@ func TestSyncBeeperReanchorCommandUsesDaemonRunner(t *testing.T) {
 
 	var stdout bytes.Buffer
 	root := &cobra.Command{Use: "msgvault"}
-	root.AddCommand(newSyncBeeperCmd())
+	root.AddCommand(newSyncBeeperCmd(nil))
 	root.SetContext(testCtx)
 	root.SetOut(&stdout)
 	root.SetErr(&stdout)
@@ -66,34 +64,6 @@ func TestSyncBeeperReanchorDoesNotTriggerSyncCacheOrAttachmentMaintenance(t *tes
 	assert.True(attachmentProducingCommand([]string{"import-whatsapp", "reanchor"}))
 }
 
-func TestRunBeeperSyncAccountsReportsPausedReanchorState(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-
-	var allOut bytes.Buffer
-	allErrs := runBeeperSyncAccounts(t.Context(), &allOut, st, []string{"signal", "telegram"}, false,
-		func(_ context.Context, account string) (*beeper.ImportSummary, error) {
-			if account == "signal" {
-				return &beeper.ImportSummary{ReanchorRequired: true}, &beeper.ReanchorPausedError{AccountID: "signal"}
-			}
-			return &beeper.ImportSummary{ChatsProcessed: 1}, nil
-		})
-	assert.Empty(allErrs, "all-accounts sync reports paused accounts without failing healthy ones")
-	assert.Contains(allOut.String(), "signal paused: re-anchor required; run 'msgvault sync-beeper reanchor --account signal'")
-	assert.Contains(allOut.String(), "--local, --remote, --home, or --config")
-	assert.Contains(allOut.String(), "telegram done in")
-
-	var explicitOut bytes.Buffer
-	explicitErrs := runBeeperSyncAccounts(t.Context(), &explicitOut, st, []string{"signal"}, true,
-		func(_ context.Context, _ string) (*beeper.ImportSummary, error) {
-			return &beeper.ImportSummary{ReanchorRequired: true}, &beeper.ReanchorPausedError{AccountID: "signal"}
-		})
-	require.Len(explicitErrs, 1, "explicit --account targeting a paused source returns an actionable error")
-	assert.Contains(explicitOut.String(), "signal paused: re-anchor required")
-	assert.Contains(explicitErrs[0], "sync-beeper reanchor --account signal")
-}
-
 func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -104,7 +74,7 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/chats/search":
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 				"items": []map[string]any{{
 					"id":           "!chat:beeper.local",
 					"accountID":    "signal",
@@ -122,10 +92,10 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 					},
 				}},
 				"hasMore": false,
-			})
+			}))
 		case "/v1/chats/!chat:beeper.local/messages":
 			if r.URL.Query().Get("cursor") != "" {
-				_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "hasMore": false})
+				assert.NoError(json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "hasMore": false}))
 				return
 			}
 			newest := ""
@@ -134,12 +104,12 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 				oldest, _ = liveMsgs[0]["sortKey"].(string)
 				newest, _ = liveMsgs[len(liveMsgs)-1]["sortKey"].(string)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 				"items":        liveMsgs,
 				"hasMore":      false,
 				"oldestCursor": oldest,
 				"newestCursor": newest,
-			})
+			}))
 		case "/v1/chats/!chat:beeper.local/messages/old-1":
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		default:
@@ -150,7 +120,7 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Beeper.URL = server.URL
-	require.NoError(beeper.SaveToken(cfg.TokensDir(), "synthetic-token"))
+	require.NoError(desktop.SaveToken(cfg.TokensDir(), "synthetic-token"))
 
 	// Seed an initial archive with old-1, then reassign its live ID to live-1.
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
@@ -166,7 +136,6 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 	src, err := st.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeBeeper, "signal")
 	require.NoError(err)
 	require.NoError(st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID), "reassigned"))
-	require.NoError(st.Close())
 
 	liveMsgs = []map[string]any{{
 		"id": "live-1", "chatID": "!chat:beeper.local", "accountID": "signal",
@@ -174,16 +143,9 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 		"timestamp": ts.Format(time.RFC3339), "sortKey": "100", "type": "TEXT", "text": "hello",
 	}}
 
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	runReanchor := func(args ...string) (string, error) {
-		var out bytes.Buffer
-		cmd := newSyncBeeperCmd()
-		cmd.SetContext(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
-		cmd.SetOut(&out)
-		cmd.SetErr(&out)
-		cmd.SetArgs(append([]string{"reanchor"}, args...))
-		err := cmd.Execute()
-		return out.String(), err
+		stdout, stderr, err := runDaemonCommand(t, st, cfg, append([]string{"sync-beeper", "reanchor"}, args...)...)
+		return stdout + stderr, err
 	}
 
 	// Configure a pending lower retention override so activating a policy
@@ -194,6 +156,7 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 		ConversationID:   "!chat:beeper.local",
 		Tier:             conversationpolicy.Cold,
 	}}
+	require.NoError(cfg.Save())
 
 	previewOut, err := runReanchor("--account", "signal", "--json")
 	require.NoError(err)
@@ -205,12 +168,9 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 
 	// Preview must stay read-only and must not activate conversation policy
 	// writers or rewrite effective_tier when settings changed.
-	verifySt, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
-	require.NoError(err)
 	var tierAfterPreview string
-	require.NoError(verifySt.DB().QueryRowContext(t.Context(), `SELECT effective_tier FROM conversation_policy`).Scan(&tierAfterPreview))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT effective_tier FROM conversation_policy`).Scan(&tierAfterPreview))
 	assert.Equal("full", tierAfterPreview, "re-anchor preview must not activate conversation policy mutations")
-	require.NoError(verifySt.Close())
 
 	applyOut, err := runReanchor("--account", "signal", "--yes")
 	require.NoError(err)
@@ -220,12 +180,9 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 	// Applying recovery opens the writable ingest store and activates the
 	// pending lower retention override, proving the preview check above was
 	// not vacuous.
-	verifyAfterApply, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
-	require.NoError(err)
 	var tierAfterApply string
-	require.NoError(verifyAfterApply.DB().QueryRowContext(t.Context(), `SELECT effective_tier FROM conversation_policy`).Scan(&tierAfterApply))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT effective_tier FROM conversation_policy`).Scan(&tierAfterApply))
 	assert.Equal("cold", tierAfterApply, "applying recovery must activate the pending cold retention override")
-	require.NoError(verifyAfterApply.Close())
 }
 
 func TestWriteBeeperReanchorReportPreservesAnchorFlagsAndShowsTradeoffs(t *testing.T) {
@@ -258,7 +215,7 @@ func TestSyncBeeperReanchorHelpAndPreviewWarnOnExplicitAnchorGaps(t *testing.T) 
 	assert := assert.New(t)
 	require := require.New(t)
 
-	cmd := newSyncBeeperReanchorCmd()
+	cmd := newSyncBeeperReanchorCmd(nil)
 	assert.Contains(cmd.Long, "Older unarchived\n      messages before it stay missing; use backfill instead to import those gaps.")
 	assert.Contains(cmd.Long, "skips\n      existing unarchived live messages in normal syncs.")
 	anchorFlag := cmd.Flags().Lookup("anchor")
@@ -311,25 +268,4 @@ func TestSyncBeeperReanchorHelpAndPreviewWarnOnExplicitAnchorGaps(t *testing.T) 
 	assert.Contains(got, "!gap:beeper.local: resolved -> archived #20 (old-20) = live new-20")
 	assert.Contains(got, "warning: resolved by operator --anchor (normal sync resumes after this message; older unarchived gaps stay missing—use backfill to import them)")
 	assert.NotContains(got, "!matched:beeper.local: matched -> archived #10 (old-10) = live new-10 (2026-05-01T12:00:00Z, 3 overlap matches)\n    warning:")
-}
-
-func TestWriteBeeperRunFailuresReportsSkippedRetiredMatchesWithoutErrors(t *testing.T) {
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-
-	var out bytes.Buffer
-	writeBeeperRunFailures(t.Context(), &out, st, &beeper.ImportSummary{
-		Errors: 0,
-		SkippedRetiredMatches: []beeper.SkippedRetiredMatch{{
-			ChatID:             "!chat:beeper.local",
-			LiveMessageID:      "live-99",
-			ArchivedMessageIDs: []int64{41, 42},
-		}},
-	}, "signal", "sync-beeper")
-
-	got := out.String()
-	assert.Contains(got, "Warning: skipped 1 live message matching retired archived history ambiguously across 1 chat")
-	assert.Contains(got, "!chat:beeper.local: live live-99 matched retired archived #41, #42")
-	assert.Contains(got, "msgvault sync-beeper reanchor --account signal --anchor '<chatID>=backfill'")
-	assert.Contains(got, "add --yes to apply; keep any --local, --remote, --home, or --config flags")
 }

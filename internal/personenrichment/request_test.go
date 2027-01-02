@@ -560,3 +560,233 @@ func requestTarget(key string, sensitive bool) personfacts.TargetDescriptor {
 func requestTime(day int) time.Time {
 	return time.Date(2026, 8, day, 0, 0, 0, 0, time.UTC)
 }
+
+func TestBuildRequestKeepsExaPeopleHashesAfterDescriptionEdit(t *testing.T) {
+	bio := requestTarget("attribute:bio", false)
+	var err error
+	bio.Revision, err = personfacts.DescriptorRevision(bio)
+	require.NoError(t, err)
+	profile := personenrichment.ProviderProfile{
+		Kind: personenrichment.ProviderExa, Mode: "people", Fingerprint: "profile",
+		AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierPublicProfileURL},
+		Targets:            []personfacts.TargetDescriptor{bio},
+	}
+	input := personenrichment.RequestInput{
+		PersonID: 1, PublicProfileURLs: []personenrichment.IdentityCandidate{{StableID: 1, Value: "https://example.com/alice"}},
+		Catalog: personfacts.Catalog{Targets: []personfacts.TargetDescriptor{bio}},
+		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerTracked, Generation: "tracked:1"},
+	}
+	_, before, err := personenrichment.BuildRequest(input, profile)
+	require.NoError(t, err)
+	bio.Description = "Edited biography"
+	bio.Revision, err = personfacts.DescriptorRevision(bio)
+	require.NoError(t, err)
+	input.Catalog.Targets[0] = bio
+	request, after, err := personenrichment.BuildRequest(input, profile)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	assert.Equal(t, []personfacts.TargetDescriptor{bio}, request.Targets)
+}
+
+func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
+	bio := requestTarget("attribute:bio", false)
+	baseProfile := func(allowed ...personenrichment.IdentifierClass) personenrichment.ProviderProfile {
+		return personenrichment.ProviderProfile{
+			Kind: personenrichment.ProviderExa, Mode: "people", Fingerprint: "profile",
+			AllowedIdentifiers: allowed, Targets: []personfacts.TargetDescriptor{bio},
+		}
+	}
+	baseInput := func(names ...personenrichment.IdentityCandidate) personenrichment.RequestInput {
+		return personenrichment.RequestInput{
+			PersonID:         1,
+			Names:            names,
+			CurrentCompanies: []personenrichment.IdentityCandidate{{StableID: 10, Value: "Example Labs"}},
+			Catalog:          personfacts.Catalog{Targets: []personfacts.TargetDescriptor{bio}},
+			Trigger:          personenrichment.Trigger{Kind: personenrichment.TriggerTracked, Generation: "tracked:1"},
+		}
+	}
+
+	nameAndCompany := baseProfile(personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany)
+	for _, disallowed := range []string{
+		"+1 202-555-0100",
+		"(202) 555-0100",
+		"2025550100",
+		"tel:+12025550100",
+		"Alex (415) 555-0123",
+		"Alex (+1 202-555-0100)",
+		"Alex +1\u00a0202\u00a0555\u00a00100",
+		"Alex +1\u2011202\u2011555\u20110100",
+		"Alex 202\u2013555\u20130100",
+		"alex@example.com",
+		"Alex Example <alex@example.com>",
+		"mailto:alex@example.com",
+		"Alex (alex@example.com)",
+		"Alex alex@example.test.",
+		"Alex alex\uff20example.test",
+		"Alex o'connor@example.test",
+		"Alex a@example.test/b@example.test",
+		"a@example.test|b@example.test",
+		"Alex 202-555-0100 — 202-555-0101",
+		"Alex 202-555-0100—202-555-0101",
+		"Alex 202—555—0100—202—555—0101",
+		"Alex 202—555—0100—202-555-0101",
+		"Alex 202—555—0100",
+		"Alex 202-555-0100 - 202-555-0101",
+		"Alex 202-555-0100 202-555-0101",
+		"Alex 2025550100—2025550101",
+		"Alex +44 20 7946-01-23",
+		"Alex +44 20 2026-01-23",
+		"Alex +44-20-2026-01-23",
+		"Alex +44 20 7946 0958 2026-05-01",
+		"Alex 2026-05-01 +44 20 7946 0958—+44 20 7946 0959",
+		"Alex 2026-05-01 +44 20 2026-01-23",
+		"Alex 202-555-0100 — 12:30",
+		"Alex 202-555-0100 (12:30)",
+		"Alex 202-555-0100: mobile",
+		"Alex +12025550100: work",
+		"Alex +44 20 7946 0958: work",
+		"Alex +44 20 7946 0958—+44 20 7946 0959",
+		"Alex +44 20 7946 0958–+44 20 7946 0959",
+		"2025550100–202-555-0101",
+		"Alex +49 30/123456",
+		"Alex +12025550100x123",
+		"Alex 202_555_0100",
+		"Alex 555-0100 - 555-0101",
+		"Alex ２０２５５５０１００",
+	} {
+		t.Run("disallowed/"+disallowed, func(t *testing.T) {
+			_, _, err := personenrichment.BuildRequest(
+				baseInput(personenrichment.IdentityCandidate{StableID: 1, Value: disallowed, Primary: true}),
+				nameAndCompany,
+			)
+			require.ErrorContains(t, err, "eligible identity")
+		})
+	}
+
+	t.Run("falls back to real name candidate", func(t *testing.T) {
+		request, _, err := personenrichment.BuildRequest(
+			baseInput(
+				personenrichment.IdentityCandidate{StableID: 1, Value: "+1 202-555-0100", Primary: true},
+				personenrichment.IdentityCandidate{StableID: 2, Value: "alex@example.com", Primary: true},
+				personenrichment.IdentityCandidate{StableID: 3, Value: "Alex Example"},
+			),
+			nameAndCompany,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "alex example", request.Identity.Name)
+	})
+
+	for _, allowedName := range []string{
+		"Alex-Marie O'Connor",
+		"Alex 2026",
+		"Alex #123456",
+		"Alex 12:30",
+		"Alex @acme",
+	} {
+		t.Run("ordinary/"+allowedName, func(t *testing.T) {
+			request, _, err := personenrichment.BuildRequest(
+				baseInput(personenrichment.IdentityCandidate{StableID: 1, Value: allowedName, Primary: true}),
+				nameAndCompany,
+			)
+			require.NoError(t, err)
+			assert.NotEmpty(t, request.Identity.Name)
+		})
+	}
+
+	t.Run("display name with 7 or more digits omitted even when phone identifier is allowed", func(t *testing.T) {
+		withPhone := baseProfile(
+			personenrichment.IdentifierName,
+			personenrichment.IdentifierCurrentCompany,
+			personenrichment.IdentifierPhone,
+		)
+		for _, digitHeavy := range []string{
+			"+1 202-555-0100",
+			"Alex +49 30/123456",
+			"Alex +12025550100x123",
+			"Alex 202_555_0100",
+			"Alex 555-0100 - 555-0101",
+			"Alex ２０２５５５０１００",
+		} {
+			_, _, err := personenrichment.BuildRequest(
+				baseInput(personenrichment.IdentityCandidate{StableID: 1, Value: digitHeavy, Primary: true}),
+				withPhone,
+			)
+			require.ErrorContains(t, err, "eligible identity", "display name %q must be omitted even when phone is allowed", digitHeavy)
+
+			request, _, err := personenrichment.BuildRequest(
+				baseInput(
+					personenrichment.IdentityCandidate{StableID: 1, Value: digitHeavy, Primary: true},
+					personenrichment.IdentityCandidate{StableID: 2, Value: "Alex Example"},
+				),
+				withPhone,
+			)
+			require.NoError(t, err)
+			assert.Equal(t, "alex example", request.Identity.Name)
+		}
+	})
+
+	t.Run("email name allowed when email identifier is allowed", func(t *testing.T) {
+		request, _, err := personenrichment.BuildRequest(
+			baseInput(personenrichment.IdentityCandidate{StableID: 1, Value: "alex@example.com", Primary: true}),
+			baseProfile(personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany, personenrichment.IdentifierEmail),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "alex@example.com", request.Identity.Name)
+	})
+
+	t.Run("ambiguous email display names omitted even when email identifier is allowed", func(t *testing.T) {
+		withEmail := baseProfile(
+			personenrichment.IdentifierName,
+			personenrichment.IdentifierCurrentCompany,
+			personenrichment.IdentifierEmail,
+		)
+		for _, ambiguous := range []string{
+			"Alex a@example.test/b@example.test",
+			"Alex a@example.test&b@example.test",
+			"a@example.test|b@example.test",
+			`Alex a@example.test\b@example.test`,
+			"Alex a@example.test/work",
+			"Alex sales/ops@example.test",
+			"Alex/ops@example.test",
+			`Alex "a b"@example.test`,
+			"Alex a@example.test-b@example.test",
+		} {
+			_, _, err := personenrichment.BuildRequest(
+				baseInput(personenrichment.IdentityCandidate{StableID: 1, Value: ambiguous, Primary: true}),
+				withEmail,
+			)
+			require.ErrorContains(t, err, "eligible identity", "ambiguous display name %q must not be sent", ambiguous)
+
+			request, _, err := personenrichment.BuildRequest(
+				baseInput(
+					personenrichment.IdentityCandidate{StableID: 1, Value: ambiguous, Primary: true},
+					personenrichment.IdentityCandidate{StableID: 2, Value: "Alex Example"},
+				),
+				withEmail,
+			)
+			require.NoError(t, err)
+			assert.Equal(t, "alex example", request.Identity.Name)
+		}
+	})
+
+	t.Run("preserves valid local parts and extracts joined emails", func(t *testing.T) {
+		assert.Equal(t, []string{"o'connor@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex 'o'connor@example.test'"))
+		assert.Equal(t, []string{"sales/ops@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex sales/ops@example.test"))
+		assert.Equal(t, []string{"sales/ops@example.test"},
+			personenrichment.ExtractEmbeddedEmails("sales/ops@example.test"))
+		assert.Equal(t, []string{"a&b@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex a&b@example.test"))
+		assert.Equal(t, []string{"a@example.test", "b@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex a@example.test/b@example.test"))
+		assert.Equal(t, []string{"a@example.test", "b@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex a@example.test&b@example.test"))
+		assert.Equal(t, []string{"a@example.test", "b@example.test"},
+			personenrichment.ExtractEmbeddedEmails("a@example.test|b@example.test"))
+		assert.Equal(t, []string{"sales/ops@example.test", "b@example.test"},
+			personenrichment.ExtractEmbeddedEmails("sales/ops@example.test/b@example.test"))
+		assert.Equal(t, []string{"a@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex a@example.test/work"))
+	})
+}

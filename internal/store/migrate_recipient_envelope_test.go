@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/testutil/logtest"
 )
 
 // TestEnsureRecipientEnvelopeUniqueIndex_LegacyTableRebuild simulates an
@@ -32,10 +33,7 @@ func TestEnsureRecipientEnvelopeUniqueIndex_LegacyTableRebuild(t *testing.T) {
 	// nameable table constraint, and the alias-row behavior it enables is
 	// covered by the merge and discovery tests on both backends.
 	dbPath := filepath.Join(t.TempDir(), "envelope_unique.db")
-	st, err := Open(dbPath)
-	require.NoError(err, "Open")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "InitSchema")
+	st := sqliteTestStoreAt(t, dbPath)
 
 	// Seed rows the rebuilt table's foreign keys will point at.
 	source, err := st.GetOrCreateSource("gmail", "owner@example.test")
@@ -181,9 +179,7 @@ func TestInitSchema_RepairsDanglingLegacyRecipients(t *testing.T) {
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "dangling_recipients.db")
 
-	seed, err := Open(dbPath)
-	require.NoError(err, "open seed archive")
-	require.NoError(seed.InitSchema(), "initialize seed archive")
+	seed := sqliteTestStoreAt(t, dbPath)
 	source, err := seed.GetOrCreateSource("gmail", "owner@example.test")
 	require.NoError(err, "create source")
 	conversationID, err := seed.EnsureConversation(t.Context(), source.ID, "thread-dangling-recipients", "")
@@ -258,7 +254,7 @@ func TestInitSchema_RepairsDanglingLegacyRecipients(t *testing.T) {
 	}
 	require.NoError(legacy.Close(), "close legacy archive")
 
-	logs := captureSlog(t)
+	logs := logtest.Capture(t)
 	upgraded, err := Open(dbPath)
 	require.NoError(err, "open legacy archive for upgrade")
 	t.Cleanup(func() { _ = upgraded.Close() })
@@ -332,9 +328,7 @@ func TestInitSchema_LegacyRecipientRebuildRestoresActivityTriggers(t *testing.T)
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "legacy_recipient_activity.db")
 
-	seed, err := Open(dbPath)
-	require.NoError(err, "open seed archive")
-	require.NoError(seed.InitSchema(), "initialize seed archive")
+	seed := sqliteTestStoreAt(t, dbPath)
 	source, err := seed.GetOrCreateSource("gmail", "owner@example.test")
 	require.NoError(err, "create source")
 	conversationID, err := seed.EnsureConversation(
@@ -528,7 +522,7 @@ func TestInitSchemaLegacyRecipientTableCreatesFromAddressIndexAfterColumns(t *te
 		UNIQUE(message_id, participant_id, recipient_type)
 	)`)
 	require.NoError(err)
-	logs := captureSlog(t)
+	logs := logtest.Capture(t)
 	require.NoError(st.InitSchema())
 	assert.Contains(logs.String(), `"msg":"building index","index":"idx_message_recipients_email_from"`)
 	assert.Contains(logs.String(), `"msg":"built index","index":"idx_message_recipients_email_from"`)
@@ -542,10 +536,7 @@ func TestInitSchemaLegacyRecipientTableCreatesFromAddressIndexAfterColumns(t *te
 
 func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 	require := require.New(t)
-	st, err := Open(filepath.Join(t.TempDir(), "from_index_plan.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "from_index_plan.db"))
 	plan := func(query string, args ...any) string {
 		t.Helper()
 		rows, err := st.db.Query("EXPLAIN QUERY PLAN "+query, args...)
@@ -561,20 +552,20 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 		require.NoError(rows.Err())
 		return strings.Join(steps, "\n")
 	}
-	assert.Contains(t, plan(fmt.Sprintf(identityEnvelopeSelection, "LOWER(?)"), int64(1), "alias@example.test"), "SEARCH mr USING INDEX idx_message_recipients_email_from")
-	normalizedPlan := plan(
-		`WITH requested(address) AS (VALUES (?),(?)),
-		envelope_matches(address, message_id) AS MATERIALIZED (
-			SELECT requested.address, mr.message_id
-			FROM requested JOIN message_recipients mr
-			ON `+senderRecipientAddress+`=requested.address
-			AND `+senderRecipientAddressPresent+`
-		)
-		SELECT * FROM envelope_matches`,
-		"first@example.test", "second@example.test",
-	)
-	assert.Contains(t, normalizedPlan, "SEARCH mr USING")
-	assert.Contains(t, normalizedPlan, "idx_message_recipients_normalized_email")
+	envelopePlan := strings.ReplaceAll(plan(fmt.Sprintf(identityEnvelopeSelection, "LOWER(?)"), int64(1), "alias@example.test"), "USING COVERING INDEX", "USING INDEX")
+	assert.Contains(t, envelopePlan, "SEARCH mr USING INDEX idx_message_recipients_email_from")
+	query, args := st.senderContactQuery([]string{"first@example.test", "second@example.test"}, nil, false, 0)
+	normalizedPlan := strings.ReplaceAll(plan(query, args...), "USING COVERING INDEX", "USING INDEX")
+	// Missing addresses must not each trigger a full participant scan.
+	assert.NotRegexp(t, `CORRELATED SCALAR SUBQUERY [0-9]+\nSCAN p\b`, normalizedPlan)
+	// Both real history and draft-inclusive envelope use must probe the address index.
+	assert.Equal(t, 2, strings.Count(normalizedPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email"), normalizedPlan)
+	for _, before := range []int64{0, 1000} {
+		outQuery, outArgs := st.senderOutboundCandidateQuery([]string{"first@example.test"}, nil, 0, before, 9)
+		outPlan := strings.ReplaceAll(plan(outQuery, outArgs...), "USING COVERING INDEX", "USING INDEX")
+		assert.Contains(t, outPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email", outPlan)
+		assert.NotContains(t, outPlan, "USE TEMP B-TREE", outPlan)
+	}
 	source, err := st.GetOrCreateSource("gmail", "plan@example.test")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "plan", "Plan")
@@ -585,6 +576,11 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 	_, err = st.db.ExecContext(t.Context(), `WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<600)
 		INSERT INTO messages(conversation_id, source_id, message_type, sender_id)
 		SELECT ?, ?, 'email', id FROM n`, conv, source.ID)
+	require.NoError(err)
+	_, err = st.db.ExecContext(t.Context(), `INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address)
+		SELECT id, CASE WHEN id % 3 = 0 THEN 1 ELSE 2 END, 'to',
+		       CASE WHEN id % 3 = 0 THEN 'sender-1@example.test' ELSE 'sender-2@example.test' END
+		FROM messages`)
 	require.NoError(err)
 	for _, stats := range []string{"absent", "analyzed"} {
 		if stats == "analyzed" {
@@ -601,5 +597,41 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 				assert.Contains(t, plan(query, args...), "SEARCH m USING INDEX idx_messages_sender")
 			})
 		}
+		for _, scoped := range [][]int64{nil, {source.ID}} {
+			for _, before := range []int64{0, 1000} {
+				outQuery, outArgs := st.senderOutboundCandidateQuery([]string{"sender-1@example.test"}, scoped, 0, before, 9)
+				outPlan := strings.ReplaceAll(plan(outQuery, outArgs...), "USING COVERING INDEX", "USING INDEX")
+				assert.Contains(t, outPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email", outPlan)
+				assert.NotContains(t, outPlan, "USE TEMP B-TREE", outPlan)
+			}
+		}
 	}
+}
+
+func TestSenderContactSkipsUnrelatedHistory(t *testing.T) {
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
+	_, err := st.db.ExecContext(ctx, `INSERT INTO participants(email_address) VALUES ('unrelated@example.test')`)
+	require.NoError(t, err)
+
+	// The fallback must filter participants by address before probing their history.
+	query, args := st.senderContactQuery([]string{"absent@example.test"}, nil, false, 0)
+	rows, err := st.db.QueryContext(ctx, "EXPLAIN (ANALYZE, TIMING OFF) "+query, args...)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var fallback, found bool
+	for rows.Next() {
+		var step string
+		require.NoError(t, rows.Scan(&step))
+		if strings.HasPrefix(step, "  CTE ") {
+			fallback = strings.TrimSpace(step) == "CTE participant_uses"
+		}
+		if fallback && strings.Contains(step, " on messages ") {
+			found = true
+			assert.Contains(t, step, "never executed")
+		}
+	}
+	require.NoError(t, rows.Err())
+	assert.True(t, found, "expected a participant history probe in the plan")
 }

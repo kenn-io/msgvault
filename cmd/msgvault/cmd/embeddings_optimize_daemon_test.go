@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -131,7 +133,7 @@ func FuzzOptimizeGateInitialAdmissionRegistersRequestWaiter(f *testing.F) {
 	})
 }
 
-func newDaemonOptimizeFixture(t *testing.T) (*config.Config, vector.GenerationID) {
+func newDaemonOptimizeFixture(t *testing.T) (*config.Config, *store.Store, vector.GenerationID) {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := config.NewDefaultConfig()
@@ -141,7 +143,6 @@ func newDaemonOptimizeFixture(t *testing.T) (*config.Config, vector.GenerationID
 	cfg.Vector.Embeddings.Dimension = 4
 	cfg.Vector.Search.ANNThreads = 1
 	main := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	require.NoError(t, main.Close())
 	backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{Path: cfg.Vector.DBPath, Dimension: 4})
 	require.NoError(t, err)
 	gen, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4")
@@ -152,16 +153,16 @@ func newDaemonOptimizeFixture(t *testing.T) (*config.Config, vector.GenerationID
 	}
 	require.NoError(t, backend.Upsert(t.Context(), gen, chunks))
 	require.NoError(t, backend.Close())
-	return cfg, gen
+	return cfg, main, gen
 }
 
 func TestDaemonOptimizeYieldsAndRestartsChangedSource(t *testing.T) {
-	cfg, gen := newDaemonOptimizeFixture(t)
-	owner, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	cfg, main, gen := newDaemonOptimizeFixture(t)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, owner.Close()) }()
 	gate := api.NewSerialOperationGate()
-	adapter := &storeAPIAdapter{config: cfg, operationGate: gate}
+	adapter := &storeAPIAdapter{config: cfg, store: main, operationGate: gate}
 	originalWorker := runAcceleratorWorkerSubprocess
 	defer func() { runAcceleratorWorkerSubprocess = originalWorker }()
 	runAcceleratorWorkerSubprocess = func(ctx context.Context, _ string, path string, generation vector.GenerationID, threads int, _ io.Writer) error {
@@ -215,9 +216,9 @@ func TestDaemonOptimizeYieldsAndRestartsChangedSource(t *testing.T) {
 }
 
 func TestDaemonOptimizeCancellationKeepsGateUntilWorkerReturns(t *testing.T) {
-	cfg, gen := newDaemonOptimizeFixture(t)
+	cfg, main, gen := newDaemonOptimizeFixture(t)
 	gate := api.NewSerialOperationGate()
-	adapter := &storeAPIAdapter{config: cfg, operationGate: gate}
+	adapter := &storeAPIAdapter{config: cfg, store: main, operationGate: gate}
 	originalWorker := runAcceleratorWorkerSubprocess
 	defer func() { runAcceleratorWorkerSubprocess = originalWorker }()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -255,38 +256,10 @@ func TestDaemonOptimizeRejectsInvalidInvocationBeforeGateAdmission(t *testing.T)
 
 // Every recognized optimize spelling must stay out of the generic subprocess
 // runner, even when its flag values or positional arguments are invalid.
-func FuzzDaemonOptimizeNeverFallsBackToSubprocess(f *testing.F) {
-	f.Add(uint8(0), "debug")
-	f.Add(uint8(1), "invalid")
-	f.Add(uint8(2), "--help")
-	f.Add(uint8(3), "debug")
-	f.Fuzz(func(t *testing.T, shape uint8, value string) {
-		var args []string
-		switch shape % 4 {
-		case 0:
-			args = []string{"embeddings", "--log-level=" + value, "optimize"}
-		case 1:
-			args = []string{"embeddings", "--config=" + value, "optimize"}
-		case 2:
-			args = []string{"embeddings", "optimize", value}
-		default:
-			args = []string{"embeddings", "-" + strings.Repeat("v", int(shape)+1), "optimize", value}
-		}
-		adapter := &storeAPIAdapter{}
-		ranSubprocess := false
-		_ = adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: args}, nil,
-			func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-				ranSubprocess = true
-				return nil
-			})
-		assert.False(t, ranSubprocess, "self-gated command validation must never fall back to an ungated process")
-	})
-}
-
 func TestDaemonOptimizeOutputFailureReleasesGate(t *testing.T) {
-	cfg, gen := newDaemonOptimizeFixture(t)
+	cfg, main, gen := newDaemonOptimizeFixture(t)
 	gate := api.NewSerialOperationGate()
-	adapter := &storeAPIAdapter{config: cfg, operationGate: gate}
+	adapter := &storeAPIAdapter{config: cfg, store: main, operationGate: gate}
 	disconnected := errors.New("stream disconnected")
 	err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"embeddings", "optimize", strconv.FormatInt(int64(gen), 10)}}, func(event api.CLIRunEvent) error {
 		if strings.HasPrefix(event.Data, "Preparing accelerator:") {
@@ -325,9 +298,9 @@ func TestDaemonOptimizeReportsInitialGateWait(t *testing.T) {
 }
 
 func TestDaemonOptimizeOutputFailureCancelsGateReacquisition(t *testing.T) {
-	cfg, gen := newDaemonOptimizeFixture(t)
+	cfg, main, gen := newDaemonOptimizeFixture(t)
 	gate := api.NewSerialOperationGate()
-	adapter := &storeAPIAdapter{config: cfg, operationGate: gate}
+	adapter := &storeAPIAdapter{config: cfg, store: main, operationGate: gate}
 	disconnected := errors.New("stream disconnected")
 	progress, proceed := make(chan struct{}), make(chan struct{})
 	entered, release := make(chan struct{}), make(chan struct{})

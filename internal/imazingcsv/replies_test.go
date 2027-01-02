@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -85,8 +86,8 @@ func importWithSingleBodyLookup(t *testing.T, importer *Importer, dir string) Su
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(previous)
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
-	defer store.ConfigureSQLLogging(store.SQLLogOptions{})
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	defer sqltrace.Configure(sqltrace.Options{})
 
 	summary, err := importer.ImportPath(t.Context(), dir)
 	require.NoError(t, err)

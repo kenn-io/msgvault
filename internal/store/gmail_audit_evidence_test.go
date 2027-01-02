@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.kenn.io/msgvault/internal/testutil/storetest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
@@ -21,8 +23,8 @@ func TestGmailAuditEvidenceExcludesPreservedMergeAttachments(t *testing.T) {
 	require.NoError(err)
 
 	recipients := []string{"recipient@example.test"}
-	survivorID := emailMergeFixtureMessage(t, st, live.ID, "live-message", recipients, true)
-	historyID := emailMergeFixtureMessage(t, st, history.ID, "history-message", recipients, true)
+	survivorID := storetest.EmailMergeMessage(t, st, live.ID, "live-message", recipients, true)
+	historyID := storetest.EmailMergeMessage(t, st, history.ID, "history-message", recipients, true)
 	const rfc822MessageID = "<shared@example.test>"
 	for _, messageID := range []int64{survivorID, historyID} {
 		_, err := st.DB().ExecContext(t.Context(), st.Rebind(

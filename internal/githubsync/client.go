@@ -6,10 +6,16 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"net/http"
+	"time"
 
-	"github.com/google/go-github/v88/github"
+	"github.com/google/go-github/v93/github"
 	"go.kenn.io/msgvault/internal/jobctx"
 )
+
+// requestTimeout bounds one request to GitHub, including its whole reply.
+// Without it a server that never answers keeps the sync, and every scheduled
+// job after it, waiting.
+const requestTimeout = 2 * time.Minute
 
 // Client accesses the GitHub API with the source account's token.
 type Client struct {
@@ -18,7 +24,17 @@ type Client struct {
 
 // NewClient creates a client authenticated with token.
 func NewClient(token string) (*Client, error) {
-	api, err := github.NewClient(github.WithAuthToken(token))
+	return newClient(token, http.DefaultTransport)
+}
+
+func newClient(token string, transport http.RoundTripper, opts ...github.ClientOptionsFunc) (*Client, error) {
+	allOpts := make([]github.ClientOptionsFunc, 0, len(opts)+2)
+	allOpts = append(allOpts,
+		github.WithHTTPClient(&http.Client{Timeout: requestTimeout, Transport: transport}),
+		github.WithAuthToken(token),
+	)
+	allOpts = append(allOpts, opts...)
+	api, err := github.NewClient(allOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("create GitHub client: %w", err)
 	}

@@ -98,10 +98,8 @@ for (const theme of ['light', 'dark'] as const) {
         { id: 'search', label: 'Search', description: 'Semantic search.' }
       ],
       settings: [
-        { key: 'web.theme', group: 'browser', label: 'Theme', kind: 'string', value: { string: 'system' },
-          options: ['system', 'light', 'dark'], restart_required: false },
-        { key: 'web.density', group: 'browser', label: 'Density', kind: 'string', value: { string: 'compact' },
-          options: ['compact', 'comfortable'], restart_required: false },
+        { key: 'web.default_search_mode', group: 'browser', label: 'Default search mode', kind: 'string',
+          value: { string: 'full_text' }, options: ['full_text', 'semantic', 'hybrid'], restart_required: false },
         { key: 'server.log_level', group: 'server', label: 'Log level', kind: 'string',
           value: { string: 'info' }, restart_required: true },
         { key: 'vector.enabled', group: 'search', label: 'Semantic search', kind: 'boolean',
@@ -123,7 +121,7 @@ for (const theme of ['light', 'dark'] as const) {
 
     await selectWorkspace(page, 'Sources');
     await page.getByRole('button', { name: 'Details for Synthetic import' }).click();
-    await page.getByText('1 item failed', { exact: true }).click();
+    await page.getByText('1 failed item listed', { exact: true }).click();
     await expect(page.getByText('Malformed MIME header')).toBeVisible();
     await assertNoViolations(page, `Sources row detail ${theme}`);
 
@@ -166,7 +164,7 @@ for (const theme of ['light', 'dark'] as const) {
 
     await selectWorkspace(page, 'Settings');
     await page.getByRole('button', { name: 'Appearance', exact: true }).click();
-    await selectKitOption(page, 'Theme', theme === 'light' ? 'Dark' : 'Light');
+    await selectKitOption(page, 'Search opens in', 'Best match');
     await expect(page.getByRole('button', { name: 'Save changes' })).toBeVisible();
     const nav = page.getByRole('main', { name: 'Settings' }).getByRole('navigation');
     for (const category of await nav.getByRole('button').all()) {
@@ -526,17 +524,15 @@ for (const theme of ['light', 'dark'] as const) {
       let sessionRequired = true;
       let exploreMode: 'loading' | 'empty' | 'error' | 'degraded' = 'loading';
       await page.addInitScript(({ theme, density }) => {
-        sessionStorage.setItem('msgvault.appearance.override', JSON.stringify({ theme, density }));
+        localStorage.setItem('msgvault.appearance.theme', theme);
+        localStorage.setItem('msgvault.appearance.density', density);
       }, { theme, density });
       await page.route('**/api/session', (route) => route.fulfill({ json: sessionRequired
         ? { auth_mode: 'required', https: true, plain_http_warning: false }
         : { auth_mode: 'loopback', https: false, plain_http_warning: false } }));
       await page.route('**/api/v1/saved-views', route => route.fulfill({ json: { saved_views: [] } }));
       await page.route('**/api/v1/settings', (route) => route.fulfill({ json: {
-        settings: [
-          { key: 'web.theme', value: { string: 'light' } },
-          { key: 'web.density', value: { string: 'compact' } }
-        ], pending_restart: false
+        settings: [], pending_restart: false
       } }));
       await page.route('**/api/v1/explore', async (route) => {
         if (exploreMode === 'loading') return new Promise(() => {});
@@ -577,7 +573,7 @@ for (const theme of ['light', 'dark'] as const) {
 
       sources = [sourceStatus({ scheduled: false })];
       await page.goto('/?workspace=everything');
-      await expect(page.getByText('No items match this view')).toBeVisible();
+      await expect(page.getByText('No items yet')).toBeVisible();
       await assertNoViolations(page, `empty view with a source ${theme}/${density}`);
 
       exploreMode = 'error';

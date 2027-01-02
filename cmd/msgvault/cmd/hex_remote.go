@@ -29,7 +29,7 @@ func runHexClientAdd(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	meetings := source.EffectiveMeetingsDir()
-	if err := probeHexMeetings(cmd.Context(), meetings); err != nil {
+	if err := probeHexMeetings(cmd.Context(), source); err != nil {
 		return err
 	}
 	client, _, err := OpenHTTPStore(cmd.Context())
@@ -63,7 +63,8 @@ func runHexClientSync(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return runRecorderClientSync(cmd, sources, recorderSyncFlags{syncHexAfter, syncHexLimit, syncHexFull, syncHexWatch, 0},
+	flags := recorderFlags(cmd)
+	return runRecorderClientSync(cmd, sources, flags,
 		func(s config.HexSource) bool { return s.Enabled }, func(s config.HexSource) string { return s.Schedule },
 		func(after time.Time, skip bool) *recorderRemoteRun[config.HexSource] {
 			return newHexRemoteRun(cmd, state.cfg, after, skip)
@@ -81,7 +82,8 @@ func newHexRemoteRun(cmd *cobra.Command, cfg *config.Config, after time.Time, sk
 			upload.NoBuildCache = skipCache
 			return r.client.ImportHexRecording(ctx, upload, recording)
 		}
-		opts.Full, opts.Limit, opts.StartedAfter = syncHexFull, syncHexLimit, after
+		flags := recorderFlags(cmd)
+		opts.Full, opts.Limit, opts.StartedAfter = flags.full, flags.limit, after
 		sender := func(ctx context.Context, req hex.RemoteRequest) (hex.RemoteResult, error) {
 			uploaded = true
 			req.NoBuildCache = skipCache

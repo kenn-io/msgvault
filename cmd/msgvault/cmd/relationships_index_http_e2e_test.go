@@ -18,8 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type relationshipIndexHTTPFixture struct {
@@ -36,13 +36,26 @@ type relationshipIndexHTTPFixture struct {
 	lastAt         time.Time
 }
 
+// relationshipIndexRows holds the IDs that seedRelationshipIndex assigned. Copies
+// of the shared archive keep them.
+var relationshipIndexRows relationshipIndexHTTPFixture
+
+var relationshipIndexArchive = cachedArchive{seed: func(t *testing.T, st *store.Store) {
+	t.Helper()
+	relationshipIndexRows = seedRelationshipIndex(t, st)
+}}
+
 func newRelationshipIndexHTTPFixture(t *testing.T) relationshipIndexHTTPFixture {
 	t.Helper()
-	requirementsForTest := require.New(t)
+	cfg, st := relationshipIndexArchive.open(t)
+	fixture := relationshipIndexRows
+	fixture.store, fixture.dbPath, fixture.analyticsDir = st, cfg.DatabaseDSN(), cfg.AnalyticsDir()
+	return fixture
+}
 
-	root := t.TempDir()
-	dbPath := filepath.Join(root, "msgvault.db")
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+func seedRelationshipIndex(t *testing.T, st *store.Store) relationshipIndexHTTPFixture {
+	t.Helper()
+	requirementsForTest := require.New(t)
 
 	source, err := st.GetOrCreateSource("gmail", "owner@example.test")
 	requirementsForTest.NoError(err)
@@ -96,13 +109,7 @@ func newRelationshipIndexHTTPFixture(t *testing.T) relationshipIndexHTTPFixture 
 	_, err = st.BackfillFTS(nil)
 	requirementsForTest.NoError(err)
 
-	analyticsDir := filepath.Join(root, "analytics")
-	result, err := buildCache(t.Context(), dbPath, analyticsDir, true)
-	requirementsForTest.NoError(err)
-	requirementsForTest.False(result.Skipped)
-
 	return relationshipIndexHTTPFixture{
-		store: st, dbPath: dbPath, analyticsDir: analyticsDir,
 		sourceID: source.ID, ownerID: ownerID, personID: personID, lateID: lateID, conversationID: conversationID,
 		outgoingID: outgoingID, firstAt: firstAt, lastAt: lastAt,
 	}
@@ -117,13 +124,12 @@ func insertRelationshipIndexMessage(t *testing.T, st *store.Store, message store
 
 func (f relationshipIndexHTTPFixture) newServer(t *testing.T, disableLegacyViews bool) *api.Server {
 	t.Helper()
-	engine, err := query.NewDuckDBEngine(
+	engine, err := analytics.Open(
 		t.Context(),
 		f.analyticsDir,
 		f.dbPath,
 		f.store.DB(),
 		query.DuckDBOptions{
-			DisableSQLiteScanner:         true,
 			DisableLegacyAnalyticalViews: disableLegacyViews,
 		},
 	)
@@ -332,9 +338,9 @@ func TestRelationshipIndexFilteredRoutesServeThroughExploreEngine(t *testing.T) 
 	assertionsForTest.NotEmpty(filteredRelationships.CacheRevision)
 }
 
+// These routes answer on a standard engine, which the tests of each route check.
 func TestRelationshipIndexLeavesLegacyRoutesOutsideMigrationBoundary(t *testing.T) {
 	fixture := newRelationshipIndexHTTPFixture(t)
-	normalServer := fixture.newServer(t, false)
 	guardServer := fixture.newServer(t, true)
 
 	personID := strconv.FormatInt(fixture.personID, 10)
@@ -365,9 +371,6 @@ func TestRelationshipIndexLeavesLegacyRoutesOutsideMigrationBoundary(t *testing.
 		t.Run(route.name, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			normal := relationshipIndexHTTPJSON(t, normalServer.Router(), route.method, route.path, route.body)
-			requirements.Equal(http.StatusOK, normal.Code, normal.Body.String())
-
 			guarded := relationshipIndexHTTPJSON(t, guardServer.Router(), route.method, route.path, route.body)
 			assertions.Equal(http.StatusInternalServerError, guarded.Code, guarded.Body.String())
 			var response struct {

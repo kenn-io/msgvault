@@ -15,8 +15,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
@@ -25,7 +27,7 @@ func TestVisualBuildAndResumeRejectOverlappingRequests(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	srv := newOperationTestServer(st, newOperationArchiveRealStore(st, operationTestArchiveUID))
+	srv := newOperationTestServer(operationlog.New(st), newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -44,19 +46,19 @@ func TestVisualBuildAndResumeRejectOverlappingRequests(t *testing.T) {
 	router := srv.Router()
 	first := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		first <- doRequest(t, router, http.MethodPost, "/api/v1/multimodal/build", []byte(`{"consent":true}`), nil)
+		first <- apitest.DoRequest(t, router, http.MethodPost, "/api/v1/multimodal/build", []byte(`{"consent":true}`), nil)
 	}()
 	select {
 	case <-entered:
 	case <-time.After(10 * time.Second):
 		require.FailNow("build callback did not start")
 	}
-	second := doRequest(t, router, http.MethodPost, "/api/v1/multimodal/run", nil, nil)
+	second := apitest.DoRequest(t, router, http.MethodPost, "/api/v1/multimodal/run", nil, nil)
 	assert.Equal(t, http.StatusConflict, second.Code)
 	assert.False(t, resumeCalled, "the second request must not execute while build is entering its worker")
 	unblock()
 	require.Equal(http.StatusOK, (<-first).Code)
-	third := doRequest(t, router, http.MethodPost, "/api/v1/multimodal/run", nil, nil)
+	third := apitest.DoRequest(t, router, http.MethodPost, "/api/v1/multimodal/run", nil, nil)
 	require.Equal(http.StatusOK, third.Code, third.Body.String())
 	require.True(resumeCalled, "the next request may start after the first completes")
 }
@@ -90,13 +92,13 @@ func TestVisualOperationPassScopeIsRequestOwnedStableAndPrivacyBounded(t *testin
 	headers := map[string]string{"X-Request-Id": privateRequestID}
 
 	for range 2 {
-		response := doRequest(t, router, http.MethodPost, "/api/v1/multimodal/run", nil, headers)
+		response := apitest.DoRequest(t, router, http.MethodPost, "/api/v1/multimodal/run", nil, headers)
 		require.Equal(http.StatusOK, response.Code, response.Body.String())
 	}
-	response := doRequest(t, router, http.MethodPost, "/api/v1/multimodal/build",
+	response := apitest.DoRequest(t, router, http.MethodPost, "/api/v1/multimodal/build",
 		[]byte(`{"consent":true}`), headers)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
-	response = doRequest(t, router, http.MethodPost, "/api/v1/multimodal/retry",
+	response = apitest.DoRequest(t, router, http.MethodPost, "/api/v1/multimodal/retry",
 		[]byte(`{"message_id":42,"blob_hash":"`+privateHash+`"}`), headers)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 
@@ -183,7 +185,7 @@ func TestVisualOperationHTTPMapsTerminalReplayToFixedFailure(t *testing.T) {
 				func(context.Context, operations.PassScope, int64, string) error { return nil },
 				func(context.Context, bool) (visual.Status, error) { return visual.Status{}, nil }, nil,
 			)
-			response := doRequest(t, srv.Router(), http.MethodPost, "/api/v1/multimodal/run", nil, nil)
+			response := apitest.DoRequest(t, srv.Router(), http.MethodPost, "/api/v1/multimodal/run", nil, nil)
 
 			assert.Equal(http.StatusBadGateway, response.Code)
 			assert.Contains(response.Body.String(), test.wantBody)
@@ -211,7 +213,7 @@ func TestVisualOperationPassScopeIsFreshForEachGeneratedRequestID(t *testing.T) 
 	router := srv.Router()
 
 	for range 2 {
-		response := doRequest(t, router, http.MethodPost, "/api/v1/multimodal/run", nil, nil)
+		response := apitest.DoRequest(t, router, http.MethodPost, "/api/v1/multimodal/run", nil, nil)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	}
 
@@ -230,14 +232,14 @@ func TestVisualRetryInvocationIncludesCanonicalTarget(t *testing.T) {
 	var executed []visualRetryRequest
 	srv.SetVisualOperations(nil, nil,
 		func(ctx context.Context, scope operations.PassScope, messageID int64, blobHash string) error {
-			invocation, err := archive.BeginOperationInvocation(ctx, scope.InvocationSpec(operations.KindVisualEmbedding))
+			invocation, err := operationlog.New(archive).Begin(ctx, scope.InvocationSpec(operations.KindVisualEmbedding))
 			require.NoError(err)
 			if invocation.Disposition == operations.BeginTerminal {
 				return operations.TerminalReplayOutcome(invocation.Terminal)
 			}
 			require.Equal(operations.BeginCreated, invocation.Disposition)
 			executed = append(executed, visualRetryRequest{MessageID: messageID, BlobHash: blobHash})
-			return archive.FinishOperationInvocation(ctx, invocation.ID,
+			return operationlog.New(archive).Finish(ctx, invocation.ID,
 				operations.InvocationCounters{}, operations.StateSucceeded, nil)
 		},
 		func(context.Context, bool) (visual.Status, error) { return visual.Status{}, nil }, nil,
@@ -252,7 +254,7 @@ func TestVisualRetryInvocationIncludesCanonicalTarget(t *testing.T) {
 	} {
 		body, err := json.Marshal(target)
 		require.NoError(err)
-		response := doRequest(t, router, http.MethodPost, "/api/v1/multimodal/retry", body,
+		response := apitest.DoRequest(t, router, http.MethodPost, "/api/v1/multimodal/retry", body,
 			map[string]string{"X-Request-ID": "retry-request"})
 		require.Equal(http.StatusOK, response.Code, response.Body.String())
 	}
@@ -287,11 +289,11 @@ func TestVisualInvocationIsFreshAfterProcessRestart(t *testing.T) {
 		key, err := os.ReadFile(outputPath)
 		require.NoError(err)
 		scope := operations.PassScope{Key: string(key), Trigger: operations.TriggerManual, StartedAt: time.Now().UTC()}
-		invocation, err := archive.BeginOperationInvocation(t.Context(), scope.InvocationSpec(operations.KindVisualEmbedding))
+		invocation, err := operationlog.New(archive).Begin(t.Context(), scope.InvocationSpec(operations.KindVisualEmbedding))
 		require.NoError(err)
 		require.Equal(operations.BeginCreated, invocation.Disposition,
 			"a new process must execute its first request instead of replaying a previous process's result")
-		require.NoError(archive.FinishOperationInvocation(t.Context(), invocation.ID,
+		require.NoError(operationlog.New(archive).Finish(t.Context(), invocation.ID,
 			operations.InvocationCounters{}, operations.StateSucceeded, nil))
 	}
 }

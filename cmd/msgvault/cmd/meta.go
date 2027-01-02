@@ -4,72 +4,35 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"strings"
+	"io"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 var (
-	rebuildFacebookCommentsCacheAfterWrite         = rebuildCacheAfterManualSync
 	rebuildFacebookCommentsCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
 )
 
-func resolveFacebookCommentsProfiles(args []string, cfg *config.Config) ([]config.FacebookCommentsSource, error) {
-	if len(args) > 0 {
-		source := cfg.GetFacebookCommentsSource(args[0])
-		if source == nil {
-			return nil, opserr.NotFound(fmt.Errorf("no [[facebook_comments]] profile with identifier %q", args[0]))
-		}
-		return []config.FacebookCommentsSource{*source}, nil
-	}
-	if len(cfg.FacebookComments) == 0 {
-		return nil, &sourceCommandError{err: errors.New("configure [[facebook_comments]] with identifier, app_id, page_id and token_env first"), code: 5, hint: "configure a profile, then run 'msgvault source facebook-comments add <identifier>'"}
-	}
-	return cfg.FacebookComments, nil
-}
-
-func configuredFacebookCommentsClient(source config.FacebookCommentsSource) (*meta.Client, error) {
-	token := os.Getenv(source.TokenEnv)
-	if strings.TrimSpace(token) == "" {
-		return nil, &sourceCommandError{err: fmt.Errorf("facebook profile %q needs %s in the daemon environment", source.Identifier, source.TokenEnv), code: 7, hint: "set the named credential in the daemon environment and restart the daemon"}
-	}
-	client, err := meta.NewClient(token)
-	if err != nil {
-		return nil, &sourceCommandError{err: err, code: 7, hint: "check the named credential in the daemon environment and restart the daemon"}
-	}
-	return client, nil
-}
-
 func registerFacebookCommentsProfile(ctx context.Context, st *store.Store, source config.FacebookCommentsSource) (*store.Source, error) {
-	client, err := configuredFacebookCommentsClient(source)
+	client, err := chatsync.FacebookCommentsClient(source)
 	if err != nil {
 		return nil, err
 	}
 	registered, err := meta.NewImporter(st, client).Register(ctx, source.AppID, source.PageID)
-	return registered, metaSourceStateError(err, "facebook-comments")
-}
-
-func importFacebookCommentsProfile(ctx context.Context, st *store.Store, source config.FacebookCommentsSource, options meta.ImportOptions) (sum *meta.ImportSummary, err error) {
-	defer func() {
-		_ = recordSyncAttempt(ctx, meta.SourceType, meta.SourceIdentifier(source.AppID, source.PageID), err)
-	}()
-	client, err := configuredFacebookCommentsClient(source)
-	if err != nil {
-		return nil, err
-	}
-	sum, err = meta.NewImporter(st, client).Import(ctx, source.AppID, source.PageID, options)
-	return sum, metaSourceStateError(err, "facebook-comments")
+	return registered, sourceops.StateError(err, "facebook-comments")
 }
 
 func runConfiguredFacebookCommentsSync(ctx context.Context, st *store.Store, source config.FacebookCommentsSource) error {
-	sum, err := importFacebookCommentsProfile(ctx, st, source, meta.ImportOptions{})
+	sum, err := newChatRunner(invocationFromContext(ctx), st, io.Discard).ImportFacebookComments(ctx, source, meta.ImportOptions{})
 	if sum == nil {
 		return err
 	}
@@ -77,10 +40,10 @@ func runConfiguredFacebookCommentsSync(ctx context.Context, st *store.Store, sou
 	return errors.Join(err, rebuildFacebookCommentsCacheAfterScheduledSync(context.WithoutCancel(ctx), job))
 }
 
-func registerScheduledFacebookCommentsJob(sched *scheduler.Scheduler, source config.FacebookCommentsSource, maintenance *attachmentMaintenance, run func(context.Context) error) error {
+func registerScheduledFacebookCommentsJob(sched *scheduler.Scheduler, source config.FacebookCommentsSource, maintenance *attachmentjobs.Maintenance, run func(context.Context) error) error {
 	job, _ := api.SchedulerJobNameForSource(meta.SourceType, meta.SourceIdentifier(source.AppID, source.PageID))
 	return sched.AddJob(scheduler.Job{Name: job, Schedule: source.Schedule, Run: func(ctx context.Context) error {
-		return runScheduledSource(ctx, maintenance, false, run)
+		return attachmentjobs.RunScheduledSource(ctx, maintenance, false, run)
 	}})
 }
 
@@ -93,14 +56,14 @@ func newAddFacebookCommentsCmd() *cobra.Command {
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			profiles, err := resolveFacebookCommentsProfiles(args, state.cfg)
+			profiles, err := chatsync.FacebookCommentsProfiles(args, state.cfg)
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			st, cleanup, err := registrationStore(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -119,8 +82,8 @@ func newAddFacebookCommentsCmd() *cobra.Command {
 	}
 }
 
-func newSyncFacebookCommentsCmd() *cobra.Command {
-	options := meta.ImportOptions{MaxRequests: meta.DefaultMaxRequests}
+func newSyncFacebookCommentsCmd(run func(*cobra.Command, chatsync.MetaOptions) error) *cobra.Command {
+	options := chatsync.MetaOptions{MaxRequests: meta.DefaultMaxRequests}
 	cmd := &cobra.Command{
 		Use: "sync [identifier]", Short: "Archive Facebook Page comments and nested replies",
 		Long: "Sync Facebook Page comments for registered [[facebook_comments]] profiles. Scan returned organic, visitor and ad posts, retaining independent resumable progress for each surface. Tokens come from the daemon environment. Partial writes stay searchable; missing or inaccessible objects never delete archived history.",
@@ -128,50 +91,18 @@ func newSyncFacebookCommentsCmd() *cobra.Command {
 			if options.MaxRequests <= 0 {
 				return opserr.Invalid(errors.New("--max-requests must be positive"))
 			}
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			if !isDaemonCLISubprocess() {
+			if run == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			profiles, err := resolveFacebookCommentsProfiles(args, state.cfg)
-			if err != nil {
-				return err
-			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Facebook comment checkpoints...")
-			defer stop()
-			var errs []error
-			for _, profile := range profiles {
-				if ctx.Err() != nil {
-					errs = append(errs, ctx.Err())
-					break
-				}
-				sum, err := importFacebookCommentsProfile(ctx, st, profile, options)
-				if sum != nil {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Facebook %s: %d messages processed (%d added, %d updated), %d requests\n", profile.Identifier, sum.MessagesProcessed, sum.MessagesAdded, sum.MessagesUpdated, sum.Requests)
-					if sum.Partial {
-						_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Some comments weren't synced. The next sync will continue.")
-					}
-				}
-				if err != nil {
-					errs = append(errs, fmt.Errorf("facebook profile %s: %w", profile.Identifier, err))
-				}
-			}
-			// Refresh accepted partial writes even after cancellation/provider errors.
-			return errors.Join(errors.Join(errs...), rebuildFacebookCommentsCacheAfterWrite(state.cfg.DatabaseDSN(), state))
+			options.Profiles = args
+			return run(cmd, options)
 		},
 	}
 	cmd.Flags().IntVar(&options.MaxRequests, "max-requests", meta.DefaultMaxRequests, "maximum API reads per Page, including identity checks")
 	cmd.Flags().BoolVar(&options.Full, "full", false, "restart selected source scans with fresh cursors; preserve and update archived rows")
-	return cmd
+	return addManualSyncCacheFlags(cmd)
 }
 
 func init() {
-	registerMetaSourceProvider("facebook-comments", "Archive comments from a configured Facebook Page", newAddFacebookCommentsCmd(), addManualSyncCacheFlags(newSyncFacebookCommentsCmd()))
+	registerMetaSourceProvider("facebook-comments", "Archive comments from a configured Facebook Page", newAddFacebookCommentsCmd(), newSyncFacebookCommentsCmd(nil))
 }

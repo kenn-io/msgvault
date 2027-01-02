@@ -13,8 +13,12 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -33,7 +37,7 @@ func TestAttachmentDocbankViewsThroughDaemon(t *testing.T) {
 		} `json:"attachments"`
 	}
 	f := storetest.New(t)
-	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), store.DocbankAttachmentConsumerKey("destination"))
+	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), docbank.DocbankAttachmentConsumerKey("destination"))
 	require.NoError(err)
 	mid := f.CreateMessage("mirror-message")
 	data := []byte("synthetic document")
@@ -44,10 +48,10 @@ func TestAttachmentDocbankViewsThroughDaemon(t *testing.T) {
 	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{Filename: "report.pdf", MIMEType: "application/pdf", ContentHash: hash, StoragePath: hash[:2] + "/" + hash, Size: int64(len(data))}))
 	var id int64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind("SELECT id FROM attachments WHERE message_id=?"), mid).Scan(&id))
-	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "destination", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{NodeID: 8, VersionID: "version"}, ""))
+	require.NoError(docbank.New(f.Store).RecordDocbankAttachment(t.Context(), "destination", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{NodeID: 8, VersionID: "version"}, ""))
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	daemon := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: f.Store, Engine: engine, Logger: slog.New(slog.DiscardHandler)}).Router())
 	defer daemon.Close()
@@ -60,7 +64,7 @@ func TestAttachmentDocbankViewsThroughDaemon(t *testing.T) {
 	for _, call := range []struct {
 		name string
 		args map[string]any
-	}{{ToolGetAttachment, map[string]any{"attachment_id": id, "offset": 0, "length": 18}}, {ToolGetMessage, map[string]any{"id": mid}}} {
+	}{{ToolGetAttachment, map[string]any{"attachment_id": id, "offset": 0, "length": 18}}, {messages.ToolGetMessage, map[string]any{"id": mid}}} {
 		response, raw := task4RawRequest(t, server.Handler, "tools/call", map[string]any{"name": call.name, "arguments": call.args}, nil)
 		require.Empty(response.Error, raw)
 		assert.NotEqual(true, response.Result["isError"], raw)
@@ -69,7 +73,7 @@ func TestAttachmentDocbankViewsThroughDaemon(t *testing.T) {
 		var body view
 		require.NoError(json.Unmarshal(encoded, &body))
 		refs := body.Docbank
-		if call.name == ToolGetMessage {
+		if call.name == messages.ToolGetMessage {
 			require.Len(body.Attachments, 1)
 			refs = body.Attachments[0].Docbank
 		}

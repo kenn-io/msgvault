@@ -17,7 +17,9 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -117,7 +119,7 @@ func TestSyncRunRecoveryTerminalizesOnlyRunningRows(t *testing.T) {
 		Scan(&added, &updated))
 	assert.Equal(int64(1), added)
 	assert.Equal(int64(1), updated)
-	snapshot, err := st.ListRuns(t.Context(), operations.Query{
+	snapshot, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindSourceSync}, Limit: 10,
 	})
 	require.NoError(err)
@@ -732,7 +734,7 @@ func TestScopedStoreRejectsEveryImporterMutationAfterSupersession(t *testing.T) 
 		}},
 		{name: "attachment metadata", write: func() error {
 			return stale.UpdateAttachmentMediaMetadataContext(
-				t.Context(), messageID, "hash", "image", sql.NullInt64{}, sql.NullInt64{}, sql.NullInt64{})
+				t.Context(), messageID, store.AttachmentWrite{SourcePartKey: "part", MediaType: "image"})
 		}},
 		{name: "reply link", write: func() error {
 			return stale.SetMessageReplyContext(t.Context(), messageID, messageID)
@@ -794,9 +796,9 @@ func TestScopedSourceWriteMatchesStartSyncLockOrder(t *testing.T) {
 	syncID := f.StartSync()
 	scoped := f.Store.ScopedToSync(f.Source.ID, syncID)
 
-	writeErr := forcePostgreSQLDeadlock(t.Context(), t, f.Store,
-		postgreSQLRowLock{table: "sources", id: f.Source.ID},
-		postgreSQLRowLock{table: "sync_runs", id: syncID},
+	writeErr := storetest.ForcePostgreSQLDeadlock(t.Context(), t, f.Store,
+		storetest.PostgreSQLRowLock{Table: "sources", ID: f.Source.ID},
+		storetest.PostgreSQLRowLock{Table: "sync_runs", ID: syncID},
 		func(ctx context.Context) error {
 			return scoped.UpdateSourceDisplayNameContext(ctx, f.Source.ID, "Updated Source")
 		})
@@ -843,7 +845,7 @@ func TestSuccessfulSyncCoalescesTrackedPeopleOnce(t *testing.T) {
 				time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
 			f.insertMessage(t, "successful-sync-second", "email", f.aliceID,
 				time.Date(2026, 8, 23, 12, 1, 0, 0, time.UTC))
-			want := latestPersonSweepSequence(t, f.store)
+			want := brieftest.LatestSweepSequence(t, f.store)
 			rows, _ := personSweepWorkState(t, f.store, f.alicePersonID)
 			requirements.Zero(rows, "archive mutations must wait for a publication boundary")
 

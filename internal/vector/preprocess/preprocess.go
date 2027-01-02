@@ -55,54 +55,6 @@ var (
 	// + dotall so the body can span newlines.
 	reStyleBlock  = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
 	reScriptBlock = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
-	// reHTMLTag matches a single HTML tag.
-	//
-	// Structure:
-	//   `</?`                          opening or closing slash
-	//   `[a-z][a-zA-Z0-9-]*`           tag name (lowercase-leading)
-	//   `(?:\s+ATTR)*`                 zero or more attributes
-	//   `\s*/?>`                       optional self-close + `>`
-	//
-	// where ATTR is `name=value` with a real `=` and a quoted or
-	// unquoted value:
-	//   `[a-zA-Z_:][a-zA-Z0-9_:.-]*\s*=\s*(?:"…"|'…'|[^\s>"']+)`
-	//
-	// Two constraints exist to keep angle-bracketed prose alive:
-	//
-	//   - The tag name must start with a lowercase ASCII letter. HTML
-	//     emails overwhelmingly use lowercase tags (<p>, <table>,
-	//     <br/>), while mail-merge / placeholder conventions are Title
-	//     Case (<First Name>, <Company>, <Aug 6, 2026>). Restricting
-	//     the leading char to lowercase preserves the placeholders at
-	//     the cost of leaving rare uppercase `<P>`-style legacy HTML
-	//     alone. The body of the name still allows mixed case so SVG
-	//     and custom elements like `viewBox` or `myCustomElement` work.
-	//
-	//   - Attributes REQUIRE a literal `=value`. Bareword attribute
-	//     names alone would match phrases like `<First Last>` — the
-	//     `=` requirement is the only thing distinguishing
-	//     `<tag attr=val>` from `<two words>`. Tradeoff: bareword bool
-	//     attributes like `<input disabled>` no longer strip. Rare in
-	//     body_text.
-	//
-	// Survival examples:
-	//   <john@example.com> – `@` not a name body char, fails
-	//   <https://x.com>    – `:` not a name body char, fails
-	//   x < 3 and y > 4    – digit after `<`, fails the name-start
-	//   <First Name>       – capital `F`, fails the lowercase-leading rule
-	//   <Company>          – capital `C`, fails likewise
-	//   <Aug 6, 2026>      – capital `A`, fails likewise
-	//
-	// `{0,400}` / `{1,400}` caps on the value bodies bound the maximum
-	// tag length to a few KB per attribute, so a stray unmatched quote
-	// inside a long body cannot swallow the rest of the message.
-	reHTMLTag = regexp.MustCompile(
-		`</?[a-z][a-zA-Z0-9-]*` +
-			`(?:\s+[a-zA-Z_:][a-zA-Z0-9_:.-]*\s*=\s*` +
-			`(?:"[^"]{0,400}"|'[^']{0,400}'|[^\s>"']{1,400}))*` +
-			`\s*/?>`,
-	)
-
 	// reDataURI matches data:...;base64,XXXX blobs (typically inline
 	// images that leaked into body_text). These can be tens of KB each
 	// and contribute zero semantic value to an email's vector. The
@@ -164,8 +116,8 @@ func Preprocess(subject, body string, maxChars int, cfg Config) (string, bool) {
 	s := strings.ReplaceAll(body, "\r\n", "\n")
 	// Strip base64 / data: URIs before HTML so an oversized
 	// `<img src="data:image/...;base64,...">` (which can exceed
-	// reHTMLTag's 500-char bound and slip past the tag stripper) loses
-	// its payload first, leaving a small enough tag for reHTMLTag to
+	// stripHTMLTags' attribute value bound and slip past it) loses its
+	// payload first, leaving a small enough tag for stripHTMLTags to
 	// then sweep up. This pass is also "cheap pollution removal"
 	// relative to MaxBodyRunes — by running it before the cap, a
 	// body whose noise dominates the first megabyte gets its prose
@@ -195,7 +147,7 @@ func Preprocess(subject, body string, maxChars int, cfg Config) (string, bool) {
 	if cfg.StripHTML {
 		s = reStyleBlock.ReplaceAllString(s, " ")
 		s = reScriptBlock.ReplaceAllString(s, " ")
-		s = reHTMLTag.ReplaceAllString(s, " ")
+		s = stripHTMLTags(s)
 		s = html.UnescapeString(s)
 	}
 	if cfg.StripURLTracking {
@@ -257,16 +209,9 @@ func stripTrackingParams(s string) string {
 		// common in prose. Peel it off so net/url doesn't reject the
 		// URL, then re-attach. We only peel chars that are never
 		// valid as the final character of a URL.
-		trailing := ""
-		for len(raw) > 0 {
-			c := raw[len(raw)-1]
-			if c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == ')' || c == ']' {
-				trailing = string(c) + trailing
-				raw = raw[:len(raw)-1]
-				continue
-			}
-			break
-		}
+		full := raw
+		raw = strings.TrimRight(raw, ".,;:!?)]")
+		trailing := full[len(raw):]
 		u, err := url.Parse(raw)
 		if err != nil || u.Host == "" {
 			return raw + trailing

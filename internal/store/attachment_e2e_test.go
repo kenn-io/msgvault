@@ -3,12 +3,15 @@ package store_test
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -98,9 +101,9 @@ func (c *attachmentCorpus) attachmentRowsForHash(hash string) int {
 
 // Deterministic SHA-256-shaped sentinels used throughout the suite.
 var (
-	hashShared = packTestHash("a1ab")
-	hashUniqA  = packTestHash("a2cd")
-	hashUniqB  = packTestHash("a3ef")
+	hashShared = "a1ab" + strings.Repeat("0", 60)
+	hashUniqA  = "a2cd" + strings.Repeat("0", 60)
+	hashUniqB  = "a3ef" + strings.Repeat("0", 60)
 )
 
 func TestGetMessageIncludesAttachmentWithNullableMetadata(t *testing.T) {
@@ -232,13 +235,13 @@ func TestAttachment_E2E_CrossSourceDedupPromotion(t *testing.T) {
 	c.addAttachment("msg-b1", "shared.pdf", hashShared)
 	c.addAttachment("msg-b2", "unique-b.pdf", hashUniqB)
 	const packID = "01hzy3v7q8r9s0t1a2v3w4x5p1"
-	rec := store.PackRecord{
+	rec := packstore.PackRecord{
 		PackID:      packID,
 		EntryCount:  3,
 		StoredBytes: 300,
 		CreatedAt:   time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC),
 	}
-	require.NoError(c.store.RecordPackedBlobs(t.Context(), rec, []store.PackIndexEntry{
+	require.NoError(packcatalog.New(c.store).RecordPackedBlobs(t.Context(), rec, []packcatalog.PackIndexEntry{
 		{BlobHash: hashShared, PackID: packID, StoredLen: 100, RawLen: 100},
 		{BlobHash: hashUniqA, PackID: packID, Offset: 100, StoredLen: 100, RawLen: 100},
 		{BlobHash: hashUniqB, PackID: packID, Offset: 200, StoredLen: 100, RawLen: 100},
@@ -265,10 +268,10 @@ func TestAttachment_E2E_CrossSourceDedupPromotion(t *testing.T) {
 	_, packedB, err := c.store.RemoveSourceSerialized(t.Context(), c.srcB.ID)
 	require.NoError(err, "RemoveSourceSerialized(B)")
 	assert.Equal(int64(1), packedB, "only B's unique packed mapping is removed")
-	entry, err := c.store.GetAttachmentPackEntry(t.Context(), hashShared)
+	entry, err := packcatalog.New(c.store).GetAttachmentPackEntry(t.Context(), hashShared)
 	require.NoError(err)
 	assert.NotNil(entry, "shared packed mapping remains live for A")
-	entry, err = c.store.GetAttachmentPackEntry(t.Context(), hashUniqB)
+	entry, err = packcatalog.New(c.store).GetAttachmentPackEntry(t.Context(), hashUniqB)
 	require.NoError(err)
 	assert.Nil(entry, "B's unique packed mapping is logically deleted")
 

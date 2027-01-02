@@ -3,8 +3,8 @@
   import { getSettings as generatedGetSettings } from './lib/api/generated/api/api';
   import { Button, showFlash } from '@kenn-io/kit-ui';
   import { startTelemetryReporting, stopTelemetryReporting } from './lib/telemetry/actions';
-  import { onMount } from 'svelte';
-  import { receiveGoogleContactsCallback } from './lib/settings/google-authorization';
+  import { onDestroy, onMount } from 'svelte';
+  import { receiveGoogleCallback } from './lib/settings/google-return';
   import { createSessionController, type SessionController } from './lib/api/session.svelte';
   import { provideKataReadiness } from './lib/kata/kata-ready.svelte';
   import { provideVisualReadiness } from './lib/search/visual-ready.svelte';
@@ -13,14 +13,10 @@
   import SettingsWorkspace from './lib/components/settings/SettingsWorkspace.svelte';
   import AppShell from './lib/components/shell/AppShell.svelte';
   import { startSessionReporting } from './lib/telemetry/session';
+  import { mailFileImport } from './lib/sources/mail-file-import.svelte';
   import type { ExploreSearchMode } from './lib/explore/models';
   import { parseSearchMode, rememberSearchMode } from './lib/search/modes';
-  import {
-    createAppearancePreferences,
-    mergeSavedAppearance,
-    type AppearanceDefaults,
-    type SavedAppearance,
-  } from './lib/theme/preferences.svelte';
+  import { startAppearance } from './lib/theme/preferences.svelte';
   let {
     session = createSessionController(),
   }: {
@@ -35,27 +31,19 @@
   provideVisualReadiness(session.client);
   let oauthCallback = $state(false);
   rewriteMessagePath(window);
-  let appearanceDefaults = $state<AppearanceDefaults>({ theme: 'system', density: 'compact' });
   let shellMounted = $derived(session.status !== undefined && session.authMode !== 'required');
   let searchModeDefault = $state<ExploreSearchMode | undefined>();
   let authenticated = false;
   let browserDefaultsRequestGeneration = 0;
-  // Appearance saved while the browser-defaults load is in flight. That load
-  // read the daemon before the save, so these values win over its result,
-  // and a saved search mode keeps it from reconfiguring the open view.
-  let savedSinceDefaultsLoad: SavedAppearance = {};
+  // Set when a search mode is saved while the browser-defaults load is in
+  // flight. That load read the daemon before the save.
+  let searchModeSavedSinceLoad = false;
   let sessions: ReturnType<typeof startSessionReporting> | undefined;
+  onDestroy(startAppearance());
   onMount(() => {
-    oauthCallback = receiveGoogleContactsCallback();
+    oauthCallback = receiveGoogleCallback();
     if (!oauthCallback) void session.bootstrap();
     return () => sessions?.stop();
-  });
-  // AppShell owns appearance while mounted; the boot and login screens apply
-  // the same defaults and stored override so they render in the right theme.
-  $effect(() => {
-    if (shellMounted) return;
-    const appearance = createAppearancePreferences(appearanceDefaults);
-    return () => appearance.destroy();
   });
   $effect(() => {
     const isAuthenticated = session.authMode !== undefined && session.authMode !== 'required';
@@ -67,7 +55,7 @@
     if (authenticated) return;
     authenticated = true;
     const generation = ++browserDefaultsRequestGeneration;
-    savedSinceDefaultsLoad = {};
+    searchModeSavedSinceLoad = false;
     void loadBrowserDefaults(generation);
   });
   // Register the telemetry transport before child screen effects create the shared reporter.
@@ -86,19 +74,10 @@
     try {
       const { data } = await generatedGetSettings(session.client);
       if (generation !== browserDefaultsRequestGeneration || session.authMode === 'required') return;
-      const theme = settingString(data?.settings.find(({ key }) => key === 'web.theme'));
-      const density = settingString(data?.settings.find(({ key }) => key === 'web.density'));
-      appearanceDefaults = mergeSavedAppearance(
-        {
-          theme: theme === 'light' || theme === 'dark' || theme === 'system' ? theme : 'system',
-          density: density === 'comfortable' ? density : 'compact',
-        },
-        savedSinceDefaultsLoad,
-      );
       // A mode saved during this load is already this browser's remembered mode
       // for later tabs; applying the older daemon value here would re-resolve
       // the open view, which saving promises to leave alone.
-      if (savedSinceDefaultsLoad.defaultSearchMode === undefined) {
+      if (!searchModeSavedSinceLoad) {
         searchModeDefault = parseSearchMode(
           settingString(data?.settings.find(({ key }) => key === 'web.default_search_mode')),
         );
@@ -107,10 +86,9 @@
       // Keep the safe fallback when settings authority is temporarily unavailable.
     }
   }
-  function appearanceSaved(saved: SavedAppearance): void {
-    savedSinceDefaultsLoad = { ...savedSinceDefaultsLoad, ...saved };
-    appearanceDefaults = mergeSavedAppearance(appearanceDefaults, saved);
-    const mode = parseSearchMode(saved.defaultSearchMode);
+  function searchModeSaved(saved: string): void {
+    searchModeSavedSinceLoad = true;
+    const mode = parseSearchMode(saved);
     // The open view keeps its mode and URL; tabs opened later without a mode
     // in their link read this browser's remembered mode first.
     if (mode) rememberSearchMode(mode);
@@ -135,17 +113,20 @@
   }
 </script>
 
+<!-- Leaving the page ends a running mail-file import, whichever screen is showing. -->
+<svelte:window onbeforeunload={(event) => { if (mailFileImport.state === 'running') event.preventDefault(); }} />
+
 <svelte:head>
   {#if !shellMounted}<title>msgvault</title>{/if}
 </svelte:head>
 
 {#if oauthCallback}
-  <main class="boot-screen"><p class="boot-screen__brand">msgvault</p><p>Return to CardDAV settings to finish connecting. You can close this window.</p></main>
+  <main class="boot-screen"><p class="boot-screen__brand">msgvault</p><p>Return to msgvault to finish. You can close this window.</p></main>
 {:else if session.authMode === 'required'}
   <Login {session} />
 {:else if shellMounted}
   <div inert={session.loading} style="display: contents">
-  <AppShell client={session.client} {appearanceDefaults} {searchModeDefault} onLogout={session.authMode === 'session' ? logout : undefined}>
+  <AppShell client={session.client} {searchModeDefault} onLogout={session.authMode === 'session' ? logout : undefined}>
     {#snippet settings(cardDAVRequest, onCardDAVRequestConsumed, navigationTarget, category, onCategoryChange, onSources, onOpenStatus, onStatusChange, operationsController, onDirectoryChange, onOpenPerson)}
       <SettingsWorkspace
         client={session.client}
@@ -161,7 +142,7 @@
         {operationsController}
         {onDirectoryChange}
         {onOpenPerson}
-        onAppearanceSaved={appearanceSaved}
+        onSearchModeSaved={searchModeSaved}
       />
     {/snippet}
   </AppShell>

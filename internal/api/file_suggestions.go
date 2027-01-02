@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/filenamediscovery"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
@@ -76,20 +77,20 @@ type PersonFileSuggestionHTTPResponse struct {
 	IndexRevision         string                    `json:"index_revision"`
 }
 
-func (s *Server) registerFileSuggestionRoutes(api huma.API) {
+func registerFileSuggestionRoutes(api huma.API) {
 	op := rawAPIV1Operation("suggestFiles", http.MethodPost, "/files/suggest", "Suggest bounded attachment filenames")
 	op.Tags = []string{"Exploration"}
-	op.RequestBody = jsonRequestBodyFor[FileSuggestionHTTPRequest](api)
-	op.Responses = jsonResponsesFor[FileSuggestionHTTPResponse](api)
-	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleSuggestFiles)
+	op.RequestBody = apiwire.JSONRequestBodyFor[FileSuggestionHTTPRequest](api)
+	op.Responses = apiwire.JSONResponsesFor[FileSuggestionHTTPResponse](api)
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleSuggestFiles))
 	op = rawAPIV1Operation("suggestPersonFiles", http.MethodPost, "/people/{id}/files/suggest", "Suggest bounded attachment filenames for one person")
 	op.Tags = []string{"Exploration"}
-	op.Parameters = append(op.Parameters, &huma.Param{Name: "id", In: pathKey, Required: true, Description: "Durable person ID", Schema: &huma.Schema{Type: huma.TypeInteger, Format: formatInt64}})
-	op.RequestBody = jsonRequestBodyFor[PersonFileSuggestionHTTPRequest](api)
-	op.Responses = jsonResponsesFor[PersonFileSuggestionHTTPResponse](api)
-	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleSuggestPersonFiles)
+	op.Parameters = append(op.Parameters, &huma.Param{Name: "id", In: apiwire.PathKey, Required: true, Description: "Durable person ID", Schema: &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64}})
+	op.RequestBody = apiwire.JSONRequestBodyFor[PersonFileSuggestionHTTPRequest](api)
+	op.Responses = apiwire.JSONResponsesFor[PersonFileSuggestionHTTPResponse](api)
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleSuggestPersonFiles))
 }
 
 func decodeFilenameSuggestionJSON[T any](w http.ResponseWriter, r *http.Request, dst *T) bool {
@@ -103,15 +104,15 @@ func decodeFilenameSuggestionJSON[T any](w http.ResponseWriter, r *http.Request,
 	})
 	decoder := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10), json.RejectUnknownMembers(true), json.WithUnmarshalers(limitPresence))
 	if decoder.PeekKind() != '{' {
-		writeError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
 		return false
 	}
 	if err := json.UnmarshalDecode(decoder, dst); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body: "+err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid request body: "+err.Error())
 		return false
 	}
 	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
 		return false
 	}
 	return true
@@ -127,7 +128,7 @@ func (s *Server) handleSuggestFiles(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSuggestPersonFiles(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_person_id", "person ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_person_id", "person ID must be a positive integer")
 		return
 	}
 	var request PersonFileSuggestionHTTPRequest
@@ -135,7 +136,7 @@ func (s *Server) handleSuggestPersonFiles(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if _, _, err := resolver.NormalizeDirections(request.Directions); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_person_file_directions", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_person_file_directions", err.Error())
 		return
 	}
 	s.handleFilenameSuggestions(w, r, request.FileSuggestionHTTPRequest, &id, request.Directions)
@@ -156,7 +157,7 @@ type verifiedFilenameSuggestion struct {
 func (s *Server) handleFilenameSuggestions(w http.ResponseWriter, r *http.Request, request FileSuggestionHTTPRequest, personID *int64, directions []personscope.Direction) {
 	q, err := filenamediscovery.ParseQuery(request.FilenameQuery)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_filename_query", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_filename_query", err.Error())
 		return
 	}
 	limit := 20
@@ -164,7 +165,7 @@ func (s *Server) handleFilenameSuggestions(w http.ResponseWriter, r *http.Reques
 		limit = *request.Limit
 	}
 	if limit < 1 || limit > 100 {
-		writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be between 1 and 100")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", "limit must be between 1 and 100")
 		return
 	}
 	scope := store.FilenameSuggestionScope{SourceIDs: request.SourceIDs, AccountScopes: request.AccountScopes, After: request.After, Before: request.Before, MIMEFamilies: request.MIMEFamilies}
@@ -174,7 +175,7 @@ func (s *Server) handleFilenameSuggestions(w http.ResponseWriter, r *http.Reques
 	}
 	catalog, ok := s.store.(filenameSuggestionStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "filename_index_unavailable", "Filename suggestions are not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "filename_index_unavailable", "Filename suggestions are not available")
 		return
 	}
 	ctx, release, err := catalog.BeginReadSnapshotContext(r.Context())
@@ -259,7 +260,7 @@ func (s *Server) handleFilenameSuggestions(w http.ResponseWriter, r *http.Reques
 			result.Suggestions = append(result.Suggestions, suggestion)
 		} else {
 			if row.PersonProvenance == nil {
-				writeError(w, http.StatusInternalServerError, "filename_suggestion_failed", "Person provenance is unavailable")
+				apiwire.WriteError(w, http.StatusInternalServerError, "filename_suggestion_failed", "Person provenance is unavailable")
 				return
 			}
 			personResult.Suggestions = append(personResult.Suggestions, PersonFileSuggestionRow{FileSuggestionRow: suggestion, PersonProvenance: *row.PersonProvenance})
@@ -270,25 +271,25 @@ func (s *Server) handleFilenameSuggestions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if personID == nil {
-		writeJSON(w, http.StatusOK, result)
+		apiwire.WriteJSON(w, http.StatusOK, result)
 	} else {
-		writeJSON(w, http.StatusOK, personResult)
+		apiwire.WriteJSON(w, http.StatusOK, personResult)
 	}
 }
 
 func (s *Server) writeFilenameSuggestionError(w http.ResponseWriter, err error) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	switch {
 	case errors.Is(err, store.ErrFilenameIndexUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "filename_index_unavailable", "Filename suggestions are warming up; retry after maintenance completes")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "filename_index_unavailable", "Filename suggestions are warming up; retry after maintenance completes")
 	case errors.Is(err, store.ErrFilenameScopeTooLarge):
-		writeError(w, http.StatusUnprocessableEntity, "filename_scope_too_large", "The mandatory person scope exceeds filename suggestion limits")
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "filename_scope_too_large", "The mandatory person scope exceeds filename suggestion limits")
 	case errors.Is(err, store.ErrFilenameRequestInvalid):
-		writeError(w, http.StatusBadRequest, "invalid_filename_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_filename_request", err.Error())
 	default:
 		s.logger.Error("filename suggestions failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "filename_suggestion_failed", "Could not suggest attachment filenames")
+		apiwire.WriteError(w, http.StatusInternalServerError, "filename_suggestion_failed", "Could not suggest attachment filenames")
 	}
 }

@@ -26,6 +26,10 @@ var ErrUnauthorized = errors.New("unauthorized (401): token may be invalid")
 
 const (
 	defaultBaseURL = "https://www.googleapis.com/calendar/v3"
+	// requestTimeout bounds one HTTP attempt to Google Calendar, including its
+	// response body. Without it a silent connection hangs the sync and holds up
+	// subsequent scheduled jobs.
+	requestTimeout = 60 * time.Second
 	maxRetries     = 12  // ~10 minutes of network outages, matching the Gmail client
 	maxBackoff     = 600 // seconds
 	// defaultMaxResults is the events.list page size. 2500 is the API max,
@@ -106,8 +110,17 @@ func NewClient(tokenSource oauth2.TokenSource, opts ...ClientOption) *Client {
 	if tokenSource != nil {
 		tokenSource = classifiedTokenSource{source: tokenSource}
 	}
+	httpClient := oauth2.NewClient(context.Background(), tokenSource)
+	if httpClient == http.DefaultClient {
+		copied := *http.DefaultClient
+		httpClient = &copied
+	}
+	httpClient.Timeout = requestTimeout
+	// The transport adds the access token to every request, including one that
+	// follows a redirect. Google's APIs do not redirect.
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c := &Client{
-		httpClient:  oauth2.NewClient(context.Background(), tokenSource),
+		httpClient:  httpClient,
 		logger:      slog.Default(),
 		baseURL:     defaultBaseURL,
 		rateLimiter: gmail.NewRateLimiterWithCapacity(10, 8),
@@ -359,6 +372,7 @@ func decodeEventsPage(body []byte) (*EventsPage, error) {
 		NextPageToken: wire.NextPageToken,
 		NextSyncToken: wire.NextSyncToken,
 		TimeZone:      wire.TimeZone,
+		AccessRole:    wire.AccessRole,
 	}
 	for _, raw := range wire.Items {
 		ev, err := gcalmodel.DecodeEvent(raw)

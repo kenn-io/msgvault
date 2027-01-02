@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"go.kenn.io/msgvault/internal/api/apiwire"
 )
 
 const (
@@ -47,7 +49,7 @@ type SessionStatus struct {
 	PlainHTTPWarning bool     `json:"plain_http_warning"`
 }
 
-func (s *Server) registerSessionRoutes(api huma.API) {
+func registerSessionRoutes(api huma.API) {
 	login := huma.Operation{
 		OperationID: "loginSession",
 		Method:      http.MethodPost,
@@ -55,10 +57,10 @@ func (s *Server) registerSessionRoutes(api huma.API) {
 		Tags:        []string{"Session"},
 		Summary:     "Create an in-memory browser session",
 		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusInternalServerError},
-		RequestBody: jsonRequestBodyFor[SessionLoginRequest](api),
-		Responses:   jsonResponsesFor[SessionStatus](api),
+		RequestBody: apiwire.JSONRequestBodyFor[SessionLoginRequest](api),
+		Responses:   apiwire.JSONResponsesFor[SessionStatus](api),
 	}
-	registerRawHumaRoute(api, login, s.handleSessionLogin)
+	apiwire.RegisterRawRoute(api, login, withServer((*Server).handleSessionLogin))
 
 	bootstrap := huma.Operation{
 		OperationID: "getSession",
@@ -66,9 +68,9 @@ func (s *Server) registerSessionRoutes(api huma.API) {
 		Path:        sessionPath,
 		Tags:        []string{"Session"},
 		Summary:     "Get browser authentication status",
-		Responses:   jsonResponsesFor[SessionStatus](api),
+		Responses:   apiwire.JSONResponsesFor[SessionStatus](api),
 	}
-	registerRawHumaRoute(api, bootstrap, s.handleSessionBootstrap)
+	apiwire.RegisterRawRoute(api, bootstrap, withServer((*Server).handleSessionBootstrap))
 
 	logout := huma.Operation{
 		OperationID: "logoutSession",
@@ -78,12 +80,12 @@ func (s *Server) registerSessionRoutes(api huma.API) {
 		Summary:     "Delete the current browser session",
 		Errors:      []int{http.StatusTooManyRequests},
 		Responses: map[string]*huma.Response{
-			httpStatusKey(http.StatusNoContent):       {Description: http.StatusText(http.StatusNoContent)},
-			httpStatusKey(http.StatusTooManyRequests): errorResponseFor(api),
-			"default": errorResponseFor(api),
+			apiwire.HTTPStatusKey(http.StatusNoContent):       {Description: http.StatusText(http.StatusNoContent)},
+			apiwire.HTTPStatusKey(http.StatusTooManyRequests): apiwire.ErrorResponseFor(api),
+			"default": apiwire.ErrorResponseFor(api),
 		},
 	}
-	registerRawHumaRoute(api, logout, s.handleSessionLogout)
+	apiwire.RegisterRawRoute(api, logout, withServer((*Server).handleSessionLogout))
 }
 
 func (s *Server) handleSessionLogin(w http.ResponseWriter, r *http.Request) {
@@ -91,21 +93,21 @@ func (s *Server) handleSessionLogin(w http.ResponseWriter, r *http.Request) {
 	decoder := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(decoder, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid session login request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid session login request")
 		return
 	}
-	if !requireSingleJSONValue(w, decoder, "bad_request") {
+	if !apiwire.RequireSingleJSONValue(w, decoder, "bad_request") {
 		return
 	}
 	if s.cfg.Server.AuthenticationKey() == "" || !constantTimeAPIKeyEqual(input.APIKey, s.cfg.Server.AuthenticationKey()) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid API key")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Invalid API key")
 		return
 	}
 
 	id, session, err := s.sessions.create()
 	if err != nil {
 		s.logger.Error("create browser session", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Could not create browser session")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Could not create browser session")
 		return
 	}
 	https := requestUsesHTTPS(r)
@@ -122,7 +124,7 @@ func (s *Server) handleSessionLogin(w http.ResponseWriter, r *http.Request) {
 		Secure:   https,
 		SameSite: http.SameSiteStrictMode,
 	})
-	writeJSON(w, http.StatusOK, sessionStatus(AuthModeSession, session.CSRFToken, https))
+	apiwire.WriteJSON(w, http.StatusOK, sessionStatus(AuthModeSession, session.CSRFToken, https))
 }
 
 func (s *Server) handleSessionBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +133,7 @@ func (s *Server) handleSessionBootstrap(w http.ResponseWriter, r *http.Request) 
 	if auth.Mode == AuthModeSession {
 		csrfToken = auth.Session.CSRFToken
 	}
-	writeJSON(w, http.StatusOK, sessionStatus(auth.Mode, csrfToken, requestUsesHTTPS(r)))
+	apiwire.WriteJSON(w, http.StatusOK, sessionStatus(auth.Mode, csrfToken, requestUsesHTTPS(r)))
 }
 
 func (s *Server) handleSessionLogout(w http.ResponseWriter, r *http.Request) {

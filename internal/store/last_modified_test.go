@@ -221,10 +221,8 @@ func TestLastModified_UpgradePathMissingColumn(t *testing.T) {
 
 	// 1. Build a real schema, seed two messages (with bodies), then strip the
 	//    last_modified column to reproduce a pre-last_modified archive.
-	seed, err := store.OpenForTest(t.Context(), dbPath)
-	require.NoError(err, "open seed store")
-	require.NoError(seed.InitSchema(), "seed InitSchema")
-	_, err = seed.DB().ExecContext(t.Context(), `
+	seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	_, err := seed.DB().ExecContext(t.Context(), `
 INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'alice@example.com');
 INSERT INTO conversations (id, source_id, conversation_type) VALUES (1, 1, 'email_thread');
 INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, subject)
@@ -359,10 +357,8 @@ func TestLastModified_UpgradeReplacesBlanketTrigger(t *testing.T) {
 	// 1. Build a real archive, then wind it back to its pre-feature shape: no
 	//    content_changed_at column, and schema.sql's original blanket
 	//    last_modified trigger in place of the scoped one.
-	seed, err := store.OpenForTest(t.Context(), dbPath)
-	require.NoError(err, "open seed store")
-	require.NoError(seed.InitSchema(), "seed InitSchema")
-	_, err = seed.DB().ExecContext(t.Context(), `
+	seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	_, err := seed.DB().ExecContext(t.Context(), `
 INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'alice@example.com');
 INSERT INTO conversations (id, source_id, conversation_type) VALUES (1, 1, 'email_thread');
 INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, subject)
@@ -470,37 +466,6 @@ func quoteSQLiteIdentifier(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// openArchiveWithMessagesColumn builds a real archive, adds a column with the
-// given name to `messages`, and reopens it through the production upgrade entry
-// point (InitSchema, which is what runs EnsureTriggers). It returns the reopened
-// store and InitSchema's error so the caller can assert on either.
-//
-// The column is added to a database that has already been initialised, then the
-// trigger migration marker is removed to exercise the next trigger version.
-func openArchiveWithMessagesColumn(t *testing.T, name string) (*store.Store, error) {
-	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "hostile.db")
-
-	seed, err := store.OpenForTest(t.Context(), dbPath)
-	require.NoError(t, err, "open seed store")
-	require.NoError(t, seed.InitSchema(), "seed InitSchema")
-	_, err = seed.DB().ExecContext(
-		t.Context(),
-		`ALTER TABLE messages ADD COLUMN `+quoteSQLiteIdentifier(name)+` TEXT`)
-	require.NoErrorf(t, err, "add column %q — SQLite accepts any name inside quotes", name)
-	_, err = seed.DB().ExecContext(
-		t.Context(),
-		seed.Rebind(`DELETE FROM applied_migrations WHERE name = ?`),
-		messageWatermarkTriggersMigration)
-	require.NoError(t, err, "queue the trigger migration")
-	require.NoError(t, seed.Close(), "close seed store")
-
-	st, err := store.OpenForTest(t.Context(), dbPath)
-	require.NoError(t, err, "reopen archive")
-	t.Cleanup(func() { _ = st.Close() })
-	return st, st.InitSchema()
-}
-
 func TestLastModified_TriggerMigrationDoesNotRunOnEveryOpen(t *testing.T) {
 	testutil.SkipIfPostgres(t, "the test inspects SQLite trigger DDL")
 	require := require.New(t)
@@ -525,174 +490,60 @@ func TestLastModified_TriggerMigrationDoesNotRunOnEveryOpen(t *testing.T) {
 		"an applied trigger migration must not drop and recreate triggers on every open")
 }
 
-// messagesTableExists reports whether the messages table is still there. It is
-// the injection detector: the payload every case below carries drops it.
-func messagesTableExists(t *testing.T, st *store.Store) bool {
-	t.Helper()
-	var n int
-	require.NoError(t, st.DB().QueryRowContext(
-		t.Context(),
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'messages'`).Scan(&n),
-		"read sqlite_master")
-	return n == 1
-}
-
-// TestLastModified_TriggerScopeEscapesAQuoteInAColumnName is the second-order
-// SQL injection guard for the half of the payload that quoting alone does not
-// neutralise.
+// TestLastModified_TriggerScopeQuotesEveryLegalColumnName guards the
+// second-order SQL injection through the last_modified trigger's
+// `UPDATE OF <columns>` scope. SQLite has no parameter form for an identifier,
+// so the scope is interpolated, and its column list comes from the live
+// `messages` table: the archive supplies it.
 //
-// The last_modified trigger's `UPDATE OF <columns>` scope is interpolated, not
-// bound — SQLite has no parameter form for an identifier — and its column list
-// comes from the live `messages` table, so the archive supplies it. A name
-// carrying a double quote would close the quoting the renderer just opened, so
-// the renderer doubles it, which is exactly how SQL escapes a quote inside a
-// quoted identifier and how SQLite's own `%w` formatter renders one.
-//
-// Escaping rather than refusing, because this list enumerates EVERY live column
-// on EVERY open: refusing one name SQLite considers legal makes the whole
-// archive permanently unopenable, and by then earlier ALTER TABLE statements in
-// the same initialisation have already committed. So the archive must open, the
-// payload must stay inert, and the trigger must go on working.
-func TestLastModified_TriggerScopeEscapesAQuoteInAColumnName(t *testing.T) {
-	testutil.SkipIfPostgres(t, "only the SQLite dialect interpolates the UPDATE OF column list")
-	require := require.New(t)
-	assert := assert.New(t)
-
-	// The payload closes the identifier, ends the trigger body, starts a second
-	// statement, and comments out the renderer's remaining text.
-	st, err := openArchiveWithMessagesColumn(t, `x" END; DROP TABLE messages; --`)
-	require.NoError(err,
-		"a column name containing a double quote is a legal SQLite identifier and "+
-			"must open, not make the archive unopenable")
-
-	assert.True(messagesTableExists(t, st),
-		"the escaped name's payload must not have executed: messages is gone")
-
-	// And the trigger the scope belongs to still works on that archive.
-	id := seedMessageForLM(t, st)
-	base := baselineLM(t, st, id)
-	_, err = st.DB().ExecContext(
-		t.Context(),
-		st.Rebind(`UPDATE messages SET subject = ? WHERE id = ?`), "changed", id)
-	require.NoError(err, "update subject")
-	assert.NotEqual(base, readLM(t, st, id),
-		"last_modified must still bump on an archive carrying a quote in a column name")
-}
-
-// TestLastModified_TriggerScopeRoundTripsAQuotedColumnName is the other half of
-// the escaping contract: the DDL the trigger is built from must name the same
-// column the archive declared, undoubled, and the trigger must be scoped to it.
-// A renderer that dropped or mangled the quote would silently scope the trigger
-// to a column that does not exist.
-func TestLastModified_TriggerScopeRoundTripsAQuotedColumnName(t *testing.T) {
-	testutil.SkipIfPostgres(t, "only the SQLite dialect interpolates the UPDATE OF column list")
-	require := require.New(t)
-	assert := assert.New(t)
-
-	const weird = `we"ird`
-	st, err := openArchiveWithMessagesColumn(t, weird)
-	require.NoError(err, `a column named we"ird must open`)
-
-	var present int
-	require.NoError(st.DB().QueryRowContext(
-		t.Context(),
-		`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = ?`, weird).Scan(&present),
-		"read the column back")
-	require.Equal(1, present, "the archive still declares the column under its own name")
-
-	var ddl string
-	require.NoError(st.DB().QueryRowContext(
-		t.Context(),
-		`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?`,
-		"trg_messages_last_modified").Scan(&ddl), "read the trigger DDL")
-	assert.Contains(ddl, `"we""ird"`,
-		"the trigger's UPDATE OF scope must carry the name in its escaped form")
-
-	// The scope reaches it: an UPDATE naming only that column bumps last_modified.
-	id := seedMessageForLM(t, st)
-	base := baselineLM(t, st, id)
-	_, err = st.DB().ExecContext(
-		t.Context(),
-		st.Rebind(`UPDATE messages SET "we""ird" = ? WHERE id = ?`), "changed", id)
-	require.NoError(err, "update the oddly named column")
-	assert.NotEqual(base, readLM(t, st, id),
-		"the trigger must fire for the column whose name carried the quote")
-}
-
-// TestLastModified_TriggerScopeQuotesAHostileColumnName is the injection case
-// plain quoting already covered, kept green beside the escaping tests above: a
-// payload with no double quote in it.
-//
-// The payload closes the CREATE TRIGGER the renderer is building, starts a
-// second statement, and opens a block comment that swallows the renderer's
-// remaining text. All three parts are needed: go-sqlite3 runs every statement in
-// the string it is handed, but EnsureTriggers runs inside one transaction, so a
-// payload that left a syntax error behind would be rolled back. This one leaves
-// none — SQLite accepts an unterminated comment at end of input — so it commits
-// and the archive is destroyed. Quoted, the whole thing is one column name.
-func TestLastModified_TriggerScopeQuotesAHostileColumnName(t *testing.T) {
-	testutil.SkipIfPostgres(t, "only the SQLite dialect interpolates the UPDATE OF column list")
-	require := require.New(t)
-	assert := assert.New(t)
-
-	st, err := openArchiveWithMessagesColumn(t,
-		`x ON messages BEGIN SELECT 1; END; DROP TABLE messages; /*`)
-	require.True(messagesTableExists(t, st),
-		"the injected DROP TABLE must not have executed")
-	require.NoError(err,
-		"a hostile but quotable column name must open cleanly, not execute and not fail")
-
-	// And the trigger the scope belongs to still works on that archive.
-	id := seedMessageForLM(t, st)
-	base := baselineLM(t, st, id)
-	_, err = st.DB().ExecContext(
-		t.Context(),
-		st.Rebind(`UPDATE messages SET subject = ? WHERE id = ?`), "changed", id)
-	require.NoError(err, "update subject")
-	assert.NotEqual(base, readLM(t, st, id),
-		"last_modified must still bump on an archive carrying an oddly named column")
-}
-
-// TestLastModified_TriggerScopeAcceptsAwkwardButLegalColumnNames is the
-// regression half of the fix: rejecting is only correct for names that cannot be
-// quoted. A space, a reserved word and a non-ASCII letter are all legal SQLite
-// identifiers that a real archive can carry, and every one of them is fine once
-// quoted — a fix that refused them would make legitimate archives unopenable.
-func TestLastModified_TriggerScopeAcceptsAwkwardButLegalColumnNames(t *testing.T) {
+// Every name here is a legal SQLite identifier. The renderer must quote it and
+// double any embedded quote, not refuse it: the scope names every live column
+// on every trigger migration, so refusing one would make the archive
+// permanently unopenable. The archive must open, the payloads must stay inert,
+// and an UPDATE that names only the column must still bump last_modified, which
+// proves that the scope names the column the archive declared.
+func TestLastModified_TriggerScopeQuotesEveryLegalColumnName(t *testing.T) {
 	testutil.SkipIfPostgres(t, "only the SQLite dialect interpolates the UPDATE OF column list")
 
-	for _, name := range []string{
+	names := []string{
 		"a column with spaces",
 		"order",
 		"select",
 		"naïve_zeichen_日本語",
-	} {
-		t.Run(name, func(t *testing.T) {
-			st, err := openArchiveWithMessagesColumn(t, name)
-			require.NoErrorf(t, err, "column %q is a legal identifier and must not be rejected", name)
-
-			id := seedMessageForLM(t, st)
-			base := baselineLM(t, st, id)
-			_, err = st.DB().ExecContext(
-				t.Context(),
-				st.Rebind(`UPDATE messages SET subject = ? WHERE id = ?`), "changed", id)
-			require.NoError(t, err, "update subject")
-			assert.NotEqual(t, base, readLM(t, st, id),
-				"last_modified must still bump with column %q in the trigger's scope", name)
-		})
+		`we"ird`,
+		// Closes the identifier, ends the trigger body, starts a second
+		// statement and comments out the renderer's remaining text.
+		`x" END; DROP TABLE messages; --`,
+		// Needs no quote. go-sqlite3 runs every statement in the string, and
+		// SQLite accepts the unterminated comment at end of input, so unquoted
+		// this commits instead of failing and rolling back.
+		`x ON messages BEGIN SELECT 1; END; DROP TABLE messages; /*`,
 	}
-}
+	st := testutil.NewSQLiteTestStore(t)
+	for _, name := range names {
+		_, err := st.DB().ExecContext(
+			t.Context(),
+			`ALTER TABLE messages ADD COLUMN `+quoteSQLiteIdentifier(name)+` TEXT`)
+		require.NoErrorf(t, err, "add column %q", name)
+	}
+	_, err := st.DB().ExecContext(
+		t.Context(),
+		st.Rebind(`DELETE FROM applied_migrations WHERE name = ?`),
+		messageWatermarkTriggersMigration)
+	require.NoError(t, err, "queue the trigger migration")
+	require.NoError(t, st.InitSchema(), "a legal column name must not make the archive unopenable")
 
-// TestLastModified_NoInfiniteRecursion is a liveness check: a message UPDATE
-// completes (the trigger's own UPDATE does not re-fire forever). If recursion
-// were unbounded the Exec would error or hang; we simply require it returns.
-func TestLastModified_NoInfiniteRecursion(t *testing.T) {
-	st := testutil.NewTestStore(t)
+	// A payload that ran would have dropped messages, so this seed fails too.
 	id := seedMessageForLM(t, st)
-	ctx := t.Context()
-	for range 5 {
-		_, err := st.DB().ExecContext(ctx,
-			st.Rebind(`UPDATE messages SET snippet = ? WHERE id = ?`), "s", id)
-		require.NoError(t, err, "repeated update must not recurse/hang")
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			base := baselineLM(t, st, id)
+			_, err := st.DB().ExecContext(
+				t.Context(),
+				st.Rebind(`UPDATE messages SET `+quoteSQLiteIdentifier(name)+` = ? WHERE id = ?`), "changed", id)
+			require.NoError(t, err, "update the column")
+			assert.NotEqual(t, base, readLM(t, st, id),
+				"the trigger must fire for an update of column %q", name)
+		})
 	}
 }

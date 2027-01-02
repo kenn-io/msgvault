@@ -1,18 +1,14 @@
 package cmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/chatsync"
+	"go.kenn.io/msgvault/internal/discordexport"
 )
-
-const discordExportSchema = "msgvault-discord-export/1"
 
 type exportDiscordOptions struct {
 	Start  string
@@ -20,26 +16,11 @@ type exportDiscordOptions struct {
 	Format string
 }
 
-type discordExportEnvelope struct {
-	Schema                string                         `json:"schema"`
-	MsgvaultVersion       string                         `json:"msgvault_version"`
-	SourceSyncCompletedAt time.Time                      `json:"source_sync_completed_at"`
-	Guild                 discordExportGuild             `json:"guild"`
-	Start                 time.Time                      `json:"start"`
-	End                   time.Time                      `json:"end"`
-	Containers            []store.DiscordExportContainer `json:"containers"`
-}
-
-type discordExportGuild struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
-
 func newExportDiscordCmd(deps discordCommandDeps) *cobra.Command {
 	cmd := newExportDiscordLocalCmd(deps)
 	runLocal := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
+		if sourceRequestFrom(cmd) == nil {
 			return runDaemonCLICommandHTTPFromCobra(cmd, args)
 		}
 		return runLocal(cmd, args)
@@ -92,54 +73,15 @@ func runExportDiscord(
 	}
 	defer release()
 
-	sources, err := resolveDiscordSourcesContext(ctx, st, selector)
+	sources, err := chatsync.ResolveDiscordSources(ctx, st, selector)
 	if err != nil {
 		return usageErr(cmd, err)
 	}
 	if len(sources) != 1 {
 		return usageErr(cmd, errors.New("discord export requires exactly one guild"))
 	}
-	source := sources[0]
-	lastSync, err := st.GetLastSuccessfulSyncContext(ctx, source.ID)
-	if err != nil {
-		if errors.Is(err, store.ErrSyncRunNotFound) {
-			return fmt.Errorf(
-				"discord guild %q has no successful Discord sync; run 'msgvault sync-discord %s' first",
-				selector, source.Identifier,
-			)
-		}
-		return fmt.Errorf("get last successful Discord sync: %w", err)
-	}
-	if !lastSync.CompletedAt.Valid {
-		return fmt.Errorf("successful Discord sync for %q has no completion time", selector)
-	}
-
-	containers, err := st.DiscordExport(ctx, source.ID, start, end)
-	if err != nil {
-		return err
-	}
-	if err := validateDiscordExport(containers, start, end); err != nil {
-		return err
-	}
-	name := source.Identifier
-	if source.DisplayName.Valid && strings.TrimSpace(source.DisplayName.String) != "" {
-		name = source.DisplayName.String
-	}
-	envelope := discordExportEnvelope{
-		Schema:                discordExportSchema,
-		MsgvaultVersion:       Version,
-		SourceSyncCompletedAt: lastSync.CompletedAt.Time.UTC(),
-		Guild:                 discordExportGuild{ID: source.Identifier, Name: name},
-		Start:                 start,
-		End:                   end,
-		Containers:            containers,
-	}
-	encoder := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.EscapeForHTML(false))
-
-	if err := json.MarshalEncode(encoder, envelope, json.Deterministic(true)); err != nil {
-		return fmt.Errorf("encode Discord export: %w", err)
-	}
-	return nil
+	request := discordexport.Request{Source: sources[0], Selector: selector, Start: start, End: end}
+	return request.Write(ctx, cmd.OutOrStdout(), st, Version)
 }
 
 func parseDiscordExportBounds(startValue, endValue string) (time.Time, time.Time, error) {
@@ -161,44 +103,6 @@ func parseDiscordExportBounds(startValue, endValue string) (time.Time, time.Time
 		return time.Time{}, time.Time{}, errors.New("--start must be before --end")
 	}
 	return start, end, nil
-}
-
-func validateDiscordExport(
-	containers []store.DiscordExportContainer,
-	start, end time.Time,
-) error {
-	containerIDs := make(map[string]struct{}, len(containers))
-	messageIDs := make(map[string]struct{})
-	for _, container := range containers {
-		if container.ID == "" || container.Name == "" {
-			return errors.New("discord export contains a container with incomplete required fields")
-		}
-		if container.Kind != "channel" && container.Kind != "thread" {
-			return fmt.Errorf("discord container %s has invalid kind %q", container.ID, container.Kind)
-		}
-		if _, duplicate := containerIDs[container.ID]; duplicate {
-			return fmt.Errorf("discord export contains duplicate container %s", container.ID)
-		}
-		containerIDs[container.ID] = struct{}{}
-		for _, message := range container.Messages {
-			if message.ID == "" || message.AuthorHandle == "" {
-				return fmt.Errorf(
-					"discord container %s contains a message with incomplete required fields",
-					container.ID,
-				)
-			}
-			if message.SentAt.Before(start) || !message.SentAt.Before(end) {
-				return fmt.Errorf(
-					"discord message %s falls outside the requested interval", message.ID,
-				)
-			}
-			if _, duplicate := messageIDs[message.ID]; duplicate {
-				return fmt.Errorf("discord export contains duplicate message %s", message.ID)
-			}
-			messageIDs[message.ID] = struct{}{}
-		}
-	}
-	return nil
 }
 
 func init() {

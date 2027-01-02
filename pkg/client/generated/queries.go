@@ -164,7 +164,7 @@ func (l ListCardDAVBooksQuery) Validate() error {
 }
 
 type UnpublishCardDAVPersonQuery struct {
-	// ExpectedAddressBookID Refuse with carddav_publication_changed unless the person is published in this book and it is the write target
+	// ExpectedAddressBookID Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.
 	ExpectedAddressBookID *int64 `json:"expected_address_book_id,omitempty" validate:"omitempty,gte=1"`
 }
 
@@ -269,6 +269,9 @@ type ListCLIIdentitiesQuery struct {
 type GetCLIMessageQuery struct {
 	// ID Message numeric ID or source message ID
 	ID string `json:"id" validate:"required"`
+
+	// IncludeSenderClass Include sender authentication and sender class metadata (default true)
+	IncludeSenderClass *bool `json:"include_sender_class,omitempty"`
 }
 
 func (g GetCLIMessageQuery) Validate() error {
@@ -346,6 +349,9 @@ type SearchCLIQuery struct {
 	// IncludeSnippet Include attachment names and bounded FTS match context
 	IncludeSnippet *bool `json:"include_snippet,omitempty"`
 
+	// GroupBy Group results by conversation
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -358,6 +364,9 @@ type SearchCLIQuery struct {
 	// MessageType Message type filter; repeat or comma-separate for multiple values
 	MessageType *string `json:"message_type,omitempty"`
 
+	// Sort Order matches by date (default) or relevance
+	Sort *string `json:"sort,omitempty"`
+
 	// DeletionScope Source deletion scope: active (default), deleted, or any
 	DeletionScope *string `json:"deletion_scope,omitempty"`
 
@@ -366,6 +375,9 @@ type SearchCLIQuery struct {
 
 	// Collection Restrict to one collection
 	Collection *string `json:"collection,omitempty"`
+
+	// SourceID Restrict to one source ID; cannot be combined with account or collection
+	SourceID *int64 `json:"source_id,omitempty"`
 }
 
 func (s SearchCLIQuery) Validate() error {
@@ -378,6 +390,9 @@ type GetCLIStatsQuery struct {
 
 	// Collection Restrict to one collection
 	Collection *string `json:"collection,omitempty"`
+
+	// SourceID Restrict to one source ID; cannot be combined with account or collection
+	SourceID *int64 `json:"source_id,omitempty"`
 }
 
 type SyncCLIQuery struct {
@@ -637,7 +652,10 @@ type ListLoopsQuery struct {
 	// PersonID Only loops with this person
 	PersonID *int64 `json:"person_id,omitempty"`
 
-	// Limit Maximum loops to return
+	// Cursor Continue from the next_cursor on the previous page
+	Cursor *string `json:"cursor,omitempty"`
+
+	// Limit Maximum loops and commitments to return per collection
 	Limit *int64 `json:"limit,omitempty" validate:"omitempty,gte=1,lte=200"`
 }
 
@@ -1098,6 +1116,27 @@ func (g GetPersonMessagingRoutesQuery) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(g))
 }
 
+type FindPeopleWhoKnowQuery struct {
+	// Topic Plain words; search operators are refused
+	Topic string `json:"topic" validate:"required"`
+
+	// Limit Saved people to return, 1-50; default 10
+	Limit *int64 `json:"limit,omitempty"`
+
+	// Evidence Citations per person, 1-10; default 3
+	Evidence *int64 `json:"evidence,omitempty"`
+
+	// After Messages at or after this time (RFC3339 or YYYY-MM-DD)
+	After *string `json:"after,omitempty"`
+
+	// Before Messages before this time (RFC3339 or YYYY-MM-DD)
+	Before *string `json:"before,omitempty"`
+}
+
+func (f FindPeopleWhoKnowQuery) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(f))
+}
+
 type ListPersonAttributesQuery struct {
 	// History Include superseded values
 	History *bool `json:"history,omitempty"`
@@ -1400,6 +1439,9 @@ type SearchMessagesQuery struct {
 	// MinScore Minimum chunk score for included excerpts; does not filter ranked messages
 	MinScore *float32 `json:"min_score,omitempty"`
 
+	// Rerank Rescore top vector or hybrid hits with [vector.rerank]. Omitted follows [vector.rerank].default; true returns 503 rerank_unavailable when reranking is not configured
+	Rerank *bool `json:"rerank,omitempty"`
+
 	// MessageType Message type filter; repeat or comma-separate for multiple values
 	MessageType *string `json:"message_type,omitempty"`
 
@@ -1454,6 +1496,9 @@ func (s SearchMessagesQuery) Validate() error {
 }
 
 type DeepSearchQuery struct {
+	// GroupBy Group results by conversation (requires scope=body)
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -1562,6 +1607,9 @@ func (s SearchMessagesByDomainsQuery) Validate() error {
 }
 
 type FastSearchQuery struct {
+	// GroupBy Group results by conversation
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -1648,6 +1696,9 @@ type FindSimilarMessagesQuery struct {
 
 	// Limit Maximum number of rows to return
 	Limit *int64 `json:"limit,omitempty"`
+
+	// SourceID Restrict to one archived source
+	SourceID *int64 `json:"source_id,omitempty"`
 
 	// Account Account email or configured source identifier
 	Account *string `json:"account,omitempty"`
@@ -1773,6 +1824,21 @@ type GetTextAggregatesQuery struct {
 
 	// Before Upper date/time bound (RFC3339 or YYYY-MM-DD)
 	Before *string `json:"before,omitempty"`
+
+	// ContactPhone Sender phone/address filter
+	ContactPhone *string `json:"contact_phone,omitempty"`
+
+	// ContactName Sender display-name filter
+	ContactName *string `json:"contact_name,omitempty"`
+
+	// SourceType Source type filter
+	SourceType *string `json:"source_type,omitempty"`
+
+	// Label Label filter
+	Label *string `json:"label,omitempty"`
+
+	// TimePeriod Named time period
+	TimePeriod *string `json:"time_period,omitempty"`
 }
 
 type ListTextConversationsQuery struct {
@@ -1890,6 +1956,21 @@ type GetTextStatsQuery struct {
 
 	// SearchQuery Search query
 	SearchQuery *string `json:"search_query,omitempty"`
+
+	// ContactPhone Sender phone/address filter
+	ContactPhone *string `json:"contact_phone,omitempty"`
+
+	// ContactName Sender display-name filter
+	ContactName *string `json:"contact_name,omitempty"`
+
+	// SourceType Source type filter
+	SourceType *string `json:"source_type,omitempty"`
+
+	// Label Label filter
+	Label *string `json:"label,omitempty"`
+
+	// TimePeriod Named time period
+	TimePeriod *string `json:"time_period,omitempty"`
 }
 
 type GetTimelineQuery struct {

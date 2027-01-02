@@ -1,6 +1,9 @@
 package cmd
 
-import "github.com/spf13/cobra"
+import (
+	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/api"
+)
 
 func init() {
 	rootCmd.AddCommand(newDraftForwardCommand())
@@ -11,7 +14,7 @@ func newDraftForwardCommand() *cobra.Command {
 		Use:   "draft-forward <message-id>",
 		Short: "Create an IMAP or Gmail draft forwarding an archived message",
 		Args:  cobra.ExactArgs(1),
-		RunE:  runDaemonCLICommandHTTPFromCobra,
+		RunE:  runDraftCommand(api.DraftForward),
 	}
 	command.Flags().String(draftFromFlag, "", "confirmed destination source identity for the draft")
 	command.Flags().StringArray("to", nil, "recipient address, repeatable")
@@ -22,5 +25,7 @@ func newDraftForwardCommand() *cobra.Command {
 	command.Flags().String("body", "", "forwarding note")
 	addDraftLintFlags(command)
 	command.Flags().Bool("json", false, "emit one JSON result")
+	command.MarkFlagsOneRequired("account", "source-id")
+	command.MarkFlagsOneRequired("to", "cc", "bcc")
 	return command
 }

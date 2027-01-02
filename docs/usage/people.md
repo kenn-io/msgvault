@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-14"
+last_edited: "2026-12-15"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -66,9 +66,10 @@ emails and 200 phones, and phone numbers must normalize to the international
 `+<country-code><number>` E.164 format.
 
 Passing `--org` creates a current, primary employment record. It reuses the
-company that employment facts would match by name or alias, or creates a company when
-none matches. If the name matches several companies, creation stops; create the
-person without `--org`, then add the employment with
+active organization with that name or alias, whatever its kind, or creates a
+company when none matches. If several match, it uses the only company among them.
+If they include no company, or more than one, creation stops; create the person
+without `--org`, then add the employment with
 `msgvault employment add --person <id> --organization <id>`. Passing `--title`
 requires `--org` and sets that employment's title.
 
@@ -76,6 +77,20 @@ Text limits are 256 characters for the name and organization, 280 for the
 title, 1,000 for the address, and 10,000 for the note. The new person receives a
 stable ID and a new vCard UID with no message participants, and all supplied
 details are stored as user-curated data.
+
+When a sync or import completes, msgvault attaches each unsaved contact whose
+email or phone you saved on exactly one person, so their messages appear on that
+profile. This includes contacts already in your archive. A number saved for
+WhatsApp, Signal, iMessage, or SMS matches any sender with that number, Beeper
+iMessage senders included. If attaching fails, the sync
+or import still succeeds, msgvault logs a warning, and the next successful
+sync or import tries again.
+
+Removing or correcting a saved email or phone detaches the contacts it matched,
+unless another email or phone you saved on that person still matches them or a
+linked contact. Contacts you promoted or linked yourself stay, as do those an
+address-book card matches and all contacts in a group where you unlinked any.
+Saving the same email or phone on a second person later detaches nothing.
 
 Creation refuses any email or phone already on a current person profile or an
 observed participant cluster, and the error identifies the match. Use that saved
@@ -94,27 +109,34 @@ msgvault person create --name "Alex Example" --email alex@example.test --if-exis
 Name-only calls create a new person each time. Direct HTTP requests to older
 daemons reject the unknown `if_exists` field.
 
-When all matching contacts identify one saved person, the command returns that
-person without changing its saved profile. Supplied `name`, `org`, `title`,
-`note`, and `address` are ignored on a match. The JSON `ensure` field reports
-`status: matched_existing`; `unapplied_contacts` lists only supplied contacts
-that did not match and were not added, not other ignored fields. A new person
-reports `status: created`. With `--publish`, only a newly created person is
+With `--if-exists return`, if all matching contacts identify one saved person,
+msgvault returns that person without changing their saved profile and ignores
+any supplied `name`, `org`, `title`, `note`, and `address`. In JSON output, the
+`ensure` field reports `status: matched_existing`, and `unapplied_contacts`
+lists only supplied contacts that did not match and were not added, not other
+ignored fields. When msgvault creates a new person instead, `ensure` reports
+`status: created`. If you also pass `--publish`, only a newly created person is
 published.
-Current curated contacts take precedence over unbound observations of that
-same value. A match bound to another saved person or an unbound cluster on an
-uncurated contact still counts toward ambiguity.
 
-An unbound participant cluster returns `person_matches_participant` with a
-CLI argv array and an MCP tool-and-arguments call in `details.next`. Multiple
-saved people or separate clusters return `person_ambiguous` with `details.candidates`; resolve them explicitly.
-Both conflicts exit with an error. Text-mode ambiguity errors give a summary;
-`--json` includes candidate IDs and other structured resolution details. See
+Current curated contacts take precedence over unbound observations of that same
+value. A match bound to another saved person, or an unbound cluster on an
+uncurated contact, still counts toward ambiguity.
+
+Two conflict cases exit with an error:
+
+- **`person_matches_participant`.** Returned for an unbound participant cluster,
+  with a CLI argv array and an MCP tool-and-arguments call in `details.next`.
+- **`person_ambiguous`.** Returned for multiple saved people or separate
+  clusters, with `details.candidates`; resolve them explicitly.
+
+Text-mode ambiguity errors print a summary, while `--json` includes candidate
+IDs and other structured resolution details. See
 [person creation conflict details](../api-server.md#person-creation-conflicts)
 for both response shapes.
 
-Without `--publish`, the new person stays in your archive. Add `--publish` to
-send the profile to your configured
+Without `--publish`, the new person is saved only in your archive. If your write
+target uses [the `all` policy](people-carddav.md#publish-everyone-on-sync), the
+next sync can publish them. Add `--publish` to send the profile now to your
 [CardDAV write target](people-carddav.md#sync-and-publish-selected-people). If
 publication fails, the person stays saved, and the command prints their ID along
 with instructions to retry publication or review the preview.
@@ -310,6 +332,10 @@ msgvault person set-display-name 7 "Alex Example"
 You can edit or clear this saved name with `set-display-name`, and repeating
 promotion returns the same profile while preserving an edited or cleared name.
 
+If the contact isn't on a profile yet but has an email or phone you saved on
+exactly one person, and none of its others match someone else, promotion attaches
+it to that person and keeps their name instead of creating a second profile.
+
 To see which linked email addresses and phone numbers will appear on a new
 address-book card, run `msgvault person publish 7 --preview`. See
 [CardDAV publication](people-carddav.md#sync-and-publish-selected-people).
@@ -327,8 +353,13 @@ See [how meetings connect to people](/docs/usage/meetings/#how-meetings-connect-
 
 Linking another cluster into a promoted one expands that profile's participant
 bindings, whereas linking two clusters that already belong to different profiles
-reports a conflict instead of silently merging curated data. Unlinking evidence
-does not move or delete profile bindings.
+reports a conflict instead of silently merging curated data. If msgvault itself
+made the link and later withdraws it, for example because you removed the account
+that supported it, the contact that the link added leaves the profile again.
+Contacts that you linked or confirmed stay. Unlinking evidence yourself
+does not move or delete profile bindings. After you unlink an address from a
+saved person, both rows in **People** show **Shared profile**, and a profile
+change made on one appears on the other.
 
 Your display-name override also appears in analytics, search results, and
 exports, while original addresses and message content stay available. To clear
@@ -376,6 +407,10 @@ msgvault person directory --last-contact-after 2026-06-01 --last-contact-before 
 
 `--query` runs the Directory's lexical search over current curated names,
 contact points, and organizations, and works without semantic search.
+Search without Latin or Greek accents: `zoe` finds Zoë, and `nunez` finds Núñez.
+`strasse` also finds Straße.
+For Chinese, Japanese, and Korean names, you can also match part of a name, such as `小龙` in 李小龙.
+With `--sort name`, Émilie sorts under E and Øyvind under O.
 `--address` matches a literal, case-insensitive substring of addresses and
 identifiers on the person's currently bound participants or current curated
 contact points, with `%`, `_`, and backslash treated as ordinary characters.
@@ -466,28 +501,30 @@ msgvault person directory --organization-id 3 --category colleague --json
 msgvault person directory --organization-id 3 --query "Alex Example" --json
 ```
 
-The organization list matches canonical names and current saved names (aliases,
-former names, legal names, and abbreviations) by prefix, including searches in
-the browser. Multiple organizations can share a saved name; select the intended ID
-rather than the first result. `--organization-id` selects only saved people
-with current curated employment at that active organization. An unknown,
-retired, or merged organization ID returns no members. Ended employment is
-excluded. Resolve the active organization again after an organization merge.
+Both `organization list` and searches in the browser match canonical names and
+current saved names (aliases, former names, legal names, and abbreviations) by
+prefix. Multiple organizations can share a saved name; choose the intended ID
+rather than the first result. Passing `--organization-id` selects only saved
+people with current curated employment at that active organization, excluding
+ended employment. An unknown, retired, or merged organization ID returns no
+members; after an organization merge, resolve the active organization again.
 
-`--organization` matches the current canonical organization name instead of its
-ID. `--category`, `--contact-state active|inactive`, and the other directory
-filters intersect. Contact state describes archived contact activity, not
-employment status. Use `--limit` to set the page size, up to 100. Follow every `next_cursor` with the
-same filters to enumerate matching saved people. This is not a census of all
-employees: unpromoted identities and missing employment records are outside
-this directory. People with the same name keep separate IDs and vCard UIDs.
+To match by current canonical organization name instead of ID, use
+`--organization`. `--category`, `--contact-state active|inactive`, and the
+other directory filters intersect, and contact state describes archived contact
+activity rather than employment status. Set the page size with `--limit` (up to
+100), and follow every `next_cursor` with the same filters to enumerate matching
+saved people. This directory is not a census of all employees: unpromoted
+identities and missing employment records stay outside it, and people who share
+a name keep separate IDs and vCard UIDs.
 
-In MCP, call `list_organizations` with `query`, then `list_directory_people`
-with the chosen `organization_id`. Follow organization `has_more`/`offset`
-and directory `next_cursor`; pages reflect live data between requests. Read a
-selected person's current fields with `get_person_profile`. Attribute values
-retain their `source` and `active_from` provenance. Private Notes remain in the
-separate `get_person_notes` tool.
+In MCP, call `list_organizations` with `query`, then pass the chosen
+`organization_id` to `list_directory_people`. Page through organizations using
+`has_more` and `offset`, and through the directory using `next_cursor`; pages
+reflect live data between requests. To read a selected person's current fields,
+call `get_person_profile`, where attribute values retain their `source` and
+`active_from` provenance. Private Notes remain in the separate
+`get_person_notes` tool.
 
 ## Keep private notes
 
@@ -585,6 +622,47 @@ attributes, historical values, and unsupported attribute types. Use the exact
 directory for membership enumeration and `get_person_profile` for current
 values and provenance.
 
+## Find who knows about a topic
+
+On unreleased `main`, find the people who wrote about a topic:
+
+```bash
+msgvault person who-knows "kubernetes networking"
+msgvault person who-knows "certificate rotation" --after 2026-01-01 --json
+```
+
+The command lists up to 10 saved people, then up to 5 unsaved contacts. Each
+entry shows a score split into its message part and its declared part, the
+number of matching messages the person wrote, and dated citations labeled
+`(message <id>)`, which you can open with `msgvault show-message <id>`. Unsaved
+contacts are senders bound to no saved person and show `(participant <id>)`;
+promote one with `msgvault person promote <participant-id>`. The topic is plain
+words; search operators such as `from:` are refused.
+
+The search uses the 200 best active matches that count, found via full-text
+search (falling back to subjects and snippets if FTS is unavailable). It looks
+through at most 2,000 matches to find them. Each counted message weighs its recency, which halves every 180 days and stops at
+0.1, measured from today or from `--before` when that date is in the past. In
+each conversation, the best message contributes full weight and each additional
+message contributes one tenth, rewarding evidence across threads. The message
+part of the score is `log(1 + total weight)`. List mail and email from a sender
+you never wrote to earn the weight of their best single message only,
+and each such sender uses one of the 200 places however often they write.
+
+A matching user- or address-book-declared `ask_me_about` value adds 0.25 and
+prints as `declared: ...`. For someone who wrote about the topic, a value
+matches when one side's words all appear in the other; a saved person with no
+matching messages is listed as `declared, no messages` only when a value holds
+every word of the topic. Only email and chat messages count, so GitHub threads,
+feeds, deliveries, calls, meeting transcripts, and calendar entries do not. You
+(across linked addresses) and automated senders (`noreply@`, bots, webhooks) are
+excluded. A citation's
+`sender_authenticated` is true only when the source sets the sender; email
+citations print `unverified sender`.
+
+The owner-only [HTTP endpoint](/docs/api-server/#find-who-knows-about-a-topic)
+provides the same result. See the [CLI options](/docs/cli-reference/#person-who-knows).
+
 ## Find files related to a person
 
 Pass a saved person ID to find attachments across their linked identities:
@@ -619,7 +697,7 @@ both accept a date or RFC3339 timestamp.
 [Person briefs](/docs/usage/people-briefs/) summarize recent chat and text
 messages with citations. The guide covers enrollment, generation, reading in
 **People** **Details** or the TUI, refresh timing, and saved versions.
-Email-only contacts cannot receive a brief yet.
+For email-only contacts, [enable verified email](../configuration.md#peoplesweepbrief).
 
 ## Keep a person’s follow-ups in view
 
@@ -633,7 +711,12 @@ schema 0.21.0 or later.
 ## Configure provider-backed person sweeps
 
 [Profile automation](/docs/usage/people-automation/) maintains facts for people
-you choose to track. Follow that guide to check and consent to a provider,
+you choose to track. Set `contact_frequency` and `personality` by hand. Sweeps
+no longer extract either field, even when you allow sensitive attributes. If
+you edit or delete the source message, a value an earlier sweep wrote can
+still be withdrawn or replaced by an earlier one.
+
+Follow that guide to check and consent to a provider,
 change its policy, recover stale consent after an upgrade, and inspect or pin
 automatic facts. [External enrichment](/docs/usage/people-enrichment/) has a
 separate setup for looking up public information.
@@ -653,7 +736,11 @@ msgvault person merge 7 12 \
 ```
 
 Conflicting single-value attributes stay reviewable rather than being dropped.
-Inspect the merge and decide each candidate explicitly:
+`merge-show` lists each candidate's ID, field, state, and both values.
+Recorded values appear in quotes, including `""` for an empty string.
+If snapshot verification fails, both values appear as `(unavailable)`.
+Line breaks appear as `\n` and tabs as `\t`. Inspect the
+merge, then pass a candidate ID to `merge-candidate` to decide it:
 
 ```bash
 msgvault person merge-history 7

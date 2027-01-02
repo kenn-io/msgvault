@@ -1,73 +1,90 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  createAppearancePreferences,
-  mergeSavedAppearance,
-  rebaseVirtualScroll,
-  tableViewportHeight
-} from './preferences.svelte';
+import { rebaseVirtualScroll, tableViewportHeight } from './preferences.svelte';
+
+function otherTabSets(key: string, value: string): void {
+  localStorage.setItem(key, value);
+  window.dispatchEvent(Object.assign(new Event('storage'), { key, newValue: value, storageArea: localStorage }));
+}
 
 describe('appearance preferences', () => {
+  let stop: (() => void) | undefined;
+
+  /** Loads the module afresh, as a page load does, and starts it. */
+  async function visit() {
+    stop?.();
+    vi.resetModules();
+    const { appearance, startAppearance } = await import('./preferences.svelte');
+    stop = startAppearance();
+    return appearance;
+  }
+
   afterEach(() => {
+    stop?.();
+    stop = undefined;
     document.documentElement.className = '';
     document.documentElement.removeAttribute('data-density');
     vi.unstubAllGlobals();
-    sessionStorage.clear();
     localStorage.clear();
   });
 
-  it('applies daemon settings as authoritative defaults', () => {
-    const preferences = createAppearancePreferences({ theme: 'dark', density: 'comfortable' });
+  it('starts from the system theme and compact density', async () => {
+    const appearance = await visit();
 
-    expect(preferences.current).toEqual({ theme: 'dark', density: 'comfortable', overridden: false });
-    expect(document.documentElement.dataset.density).toBe('comfortable');
+    expect([appearance.theme, appearance.density]).toEqual(['system', 'compact']);
+    expect(document.documentElement.dataset.density).toBe('compact');
+  });
+
+  it('keeps a pick in the browser for the next visit', async () => {
+    const first = await visit();
+    first.setTheme('dark');
+    first.setDensity('comfortable');
+    stop?.();
+    document.documentElement.className = '';
+    document.documentElement.removeAttribute('data-density');
+
+    const appearance = await visit();
+
+    expect([appearance.theme, appearance.density]).toEqual(['dark', 'comfortable']);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.dataset.density).toBe('comfortable');
   });
 
-  it('merges only valid saved appearance values', () => {
-    const current = { theme: 'system', density: 'compact' } as const;
-    expect(mergeSavedAppearance(current, { theme: 'dark' })).toEqual({ theme: 'dark', density: 'compact' });
-    expect(mergeSavedAppearance(current, { density: 'comfortable', defaultSearchMode: 'hybrid' }))
-      .toEqual({ theme: 'system', density: 'comfortable' });
-    expect(mergeSavedAppearance(current, { theme: 'neon', density: 'roomy' })).toEqual(current);
+  it('follows a pick made in another tab', async () => {
+    const appearance = await visit();
+
+    otherTabSets('msgvault.appearance.theme', 'dark');
+    otherTabSets('msgvault.appearance.density', 'comfortable');
+
+    expect([appearance.theme, appearance.density]).toEqual(['dark', 'comfortable']);
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.dataset.density).toBe('comfortable');
   });
 
-  it('keeps temporary overrides session-scoped and leaves daemon defaults unchanged', () => {
-    const preferences = createAppearancePreferences({ theme: 'light', density: 'compact' });
-    preferences.setTemporary({ theme: 'dark', density: 'comfortable' });
+  it('ignores stored values it does not offer', async () => {
+    localStorage.setItem('msgvault.appearance.theme', 'sepia');
+    localStorage.setItem('msgvault.appearance.density', 'spacious');
 
-    expect(preferences.defaults).toEqual({ theme: 'light', density: 'compact' });
-    expect(preferences.current).toEqual({ theme: 'dark', density: 'comfortable', overridden: true });
-    expect(sessionStorage.getItem('msgvault.appearance.override')).toBe(JSON.stringify({
-      theme: 'dark', density: 'comfortable'
-    }));
-    expect(localStorage.getItem('msgvault.appearance.override')).toBeNull();
+    const appearance = await visit();
 
-    const restored = createAppearancePreferences({ theme: 'system', density: 'compact' });
-    expect(restored.current).toEqual({ theme: 'dark', density: 'comfortable', overridden: true });
-    restored.clearTemporary();
-    expect(restored.current).toEqual({ theme: 'system', density: 'compact', overridden: false });
+    expect([appearance.theme, appearance.density]).toEqual(['system', 'compact']);
   });
 
-  it('keeps this tab’s appearance when another tab changes its theme', () => {
-    const preferences = createAppearancePreferences({ theme: 'light', density: 'compact' });
-    try {
-      preferences.setTemporary({ theme: 'dark' });
-      expect(document.documentElement.classList.contains('dark')).toBe(true);
+  it('still applies picks when the browser blocks storage', async () => {
+    const denied = (): never => { throw new DOMException('The operation is insecure.', 'SecurityError'); };
+    vi.stubGlobal('localStorage', {
+      getItem: denied, setItem: denied, removeItem: denied, clear: () => undefined, key: denied, length: 0
+    });
+    const appearance = await visit();
 
-      localStorage.setItem('msgvault.appearance.theme', 'light');
-      window.dispatchEvent(Object.assign(new Event('storage'), {
-        key: 'msgvault.appearance.theme', newValue: 'light', storageArea: localStorage
-      }));
+    appearance.setTheme('dark');
+    appearance.setDensity('comfortable');
 
-      expect(preferences.current.theme).toBe('dark');
-      expect(document.documentElement.classList.contains('dark')).toBe(true);
-    } finally {
-      preferences.destroy();
-    }
+    expect([appearance.theme, appearance.density]).toEqual(['dark', 'comfortable']);
+    expect(document.documentElement.dataset.density).toBe('comfortable');
   });
 
-  it('tracks system dark mode while system is effective and stops after disposal', () => {
+  it('tracks system dark mode while system is selected and stops after disposal', async () => {
     let listener: ((event: MediaQueryListEvent) => void) | undefined;
     const media = {
       matches: true,
@@ -75,106 +92,15 @@ describe('appearance preferences', () => {
       removeEventListener: vi.fn()
     } as unknown as MediaQueryList;
     vi.stubGlobal('matchMedia', vi.fn(() => media));
-    const preferences = createAppearancePreferences({ theme: 'system', density: 'compact' });
+    await visit();
     expect(document.documentElement.classList.contains('dark')).toBe(true);
 
     Object.defineProperty(media, 'matches', { value: false });
     listener?.({ matches: false } as MediaQueryListEvent);
     expect(document.documentElement.classList.contains('dark')).toBe(false);
 
-    preferences.destroy();
+    stop?.();
     expect(media.removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
-  });
-
-  it('keeps the other session override when one field is cleared', () => {
-    sessionStorage.setItem('msgvault.appearance.override', JSON.stringify({ theme: 'dark', density: 'comfortable' }));
-    const preferences = createAppearancePreferences({ theme: 'light', density: 'compact' });
-
-    preferences.clearTemporary('theme');
-
-    expect(sessionStorage.getItem('msgvault.appearance.override')).toBe(JSON.stringify({ density: 'comfortable' }));
-    expect(createAppearancePreferences({ theme: 'light', density: 'compact' }).current)
-      .toEqual({ theme: 'light', density: 'comfortable', overridden: true });
-  });
-
-  it('keeps the replacement subscription alive when a superseded instance disposes', () => {
-    const unsubscribed = vi.fn();
-    let currentListener: ((value: unknown) => void) | undefined;
-    vi.stubGlobal('__KIT_UI_HOST_THEME_CHOICE__', {
-      subscribe(run: (value: unknown) => void) {
-        currentListener = run;
-        run('quiet');
-        return unsubscribed;
-      }
-    });
-
-    const boot = createAppearancePreferences({ theme: 'system', density: 'compact' });
-    const shell = createAppearancePreferences({ theme: 'system', density: 'compact' });
-    expect(unsubscribed).toHaveBeenCalledTimes(1);
-
-    // Boot cleanup runs after AppShell mounts and must not release AppShell's host subscription.
-    boot.destroy();
-    expect(unsubscribed).toHaveBeenCalledTimes(1);
-    expect(currentListener).toBeTypeOf('function');
-
-    shell.destroy();
-    expect(unsubscribed).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([
-    [{ theme: 'sepia', density: 'compact' }, { density: 'compact' }],
-    [{ theme: 'dark', density: 'spacious' }, { theme: 'dark' }],
-    [{ theme: 'sepia', density: 'spacious' }, {}]
-  ])('removes invalid parsed session values %#', (stored, retained) => {
-    sessionStorage.setItem('msgvault.appearance.override', JSON.stringify(stored));
-
-    const preferences = createAppearancePreferences({ theme: 'system', density: 'comfortable' });
-
-    expect(preferences.temporary).toEqual(retained);
-    if (Object.keys(retained).length === 0) {
-      expect(sessionStorage.getItem('msgvault.appearance.override')).toBeNull();
-    } else {
-      expect(sessionStorage.getItem('msgvault.appearance.override')).toBe(JSON.stringify(retained));
-    }
-  });
-
-  it('initializes and operates when every sessionStorage access throws', () => {
-    const denied = (): never => { throw new DOMException('The operation is insecure.', 'SecurityError'); };
-    vi.stubGlobal('sessionStorage', {
-      getItem: denied, setItem: denied, removeItem: denied, clear: denied, key: denied, length: 0
-    });
-
-    const preferences = createAppearancePreferences({ theme: 'dark', density: 'comfortable' });
-    expect(preferences.current).toEqual({ theme: 'dark', density: 'comfortable', overridden: false });
-
-    preferences.setTemporary({ theme: 'light', density: 'compact' });
-    expect(preferences.current).toEqual({ theme: 'light', density: 'compact', overridden: true });
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
-
-    preferences.clearTemporary('theme');
-    expect(preferences.current).toEqual({ theme: 'dark', density: 'compact', overridden: true });
-    preferences.clearTemporary();
-    expect(preferences.current).toEqual({ theme: 'dark', density: 'comfortable', overridden: false });
-  });
-
-  it('discards a corrupt override even when removeItem throws', () => {
-    const removals: string[] = [];
-    vi.stubGlobal('sessionStorage', {
-      getItem: () => 'not-json{',
-      setItem: (): never => { throw new DOMException('QuotaExceededError'); },
-      removeItem: (key: string): never => {
-        removals.push(key);
-        throw new DOMException('The operation is insecure.', 'SecurityError');
-      },
-      clear: () => undefined,
-      key: () => null,
-      length: 1
-    });
-
-    const preferences = createAppearancePreferences({ theme: 'system', density: 'compact' });
-    expect(preferences.temporary).toEqual({});
-    expect(preferences.current).toEqual({ theme: 'system', density: 'compact', overridden: false });
-    expect(removals).toEqual(['msgvault.appearance.override']);
   });
 
   it('derives row geometry from the computed CSS token', async () => {

@@ -45,6 +45,10 @@ You selected the wrong application type. Make sure you choose **Desktop app** wh
 
 You created a "TVs and Limited Input devices" OAuth client, which doesn't work with Gmail because Google's device code flow does not support Gmail scopes. Create a new OAuth client with the **Desktop app** type instead.
 
+### Gmail stopped syncing with "invalid_grant" or "expired or revoked"
+
+Google no longer accepts the account's saved sign-in. In the Web UI, open **Sources** and select [**Reconnect**](/docs/web-ui/#reconnect-gmail). From a terminal on the server, run `msgvault add-account you@gmail.com --force`, adding `--readonly` for a read-only account.
+
 ### Read-only Gmail access
 
 By default, `add-account` requests `gmail.readonly` and `gmail.modify`. To request read access only, pass `--readonly`:
@@ -77,7 +81,7 @@ The same refusal applies to an account holding the broad `https://mail.google.co
 
 The refusal also fires when the token is stored under a Gmail alias spelling of the address you typed (dots, `+suffix`, or `googlemail.com`). Google treats those as the same account, so setting up a second spelling read-only would leave the stored spelling's access in place. The error message names the stored spelling to use, or the full revoke-and-re-add procedure when both spellings hold tokens.
 
-`msgvault remove-account` revokes the account's Google grant (best-effort) before deleting its token file, so removing an account and re-adding it with `--readonly` gives you a genuinely fresh, read-only grant.
+`msgvault remove-account` revokes the account's Google grant (best-effort) before deleting its token file, so removing an account and re-adding it with `--readonly` gives you a genuinely fresh, read-only grant. If something else still uses the same Google sign-in, such as Google Calendar, `remove-account` keeps the grant and tells you. In that case, follow the steps above instead.
 
 #### "currently has read-only Gmail access"
 
@@ -170,19 +174,15 @@ Common causes:
 
 - Missing `config.toml` with `[oauth] client_secrets`, `[server] bind_addr = "0.0.0.0"`, and `api_key`.
 - Port 8080 is already in use. Change `api_port` in config or the port mapping in `docker-compose.yml`.
-- Volume mount permissions. On Synology, add `user: root` to `docker-compose.yml` (see [Platform Notes](/docs/guides/remote-deployment/#platform-notes)).
+- Missing `MSGVAULT_UID` or `MSGVAULT_GID` in the `.env` file next to `docker-compose.yml` (see [Deploy to the remote host](/docs/guides/remote-deployment/#2-deploy-to-the-remote-host)).
+- Volume mount permissions. The account in `.env` must own the data folder (see [Wrong owner on the data folder](#wrong-owner-on-the-data-folder)).
 
-### `permission denied` on Synology
+### Wrong owner on the data folder
 
-Synology ACLs override standard Unix permissions. Add `user: root` to your `docker-compose.yml`:
+The container logs `/data is not owned by current user` or `permission denied` when its user does not own the data folder and the files in it.
 
-```yaml
-services:
-  msgvault:
-    image: ghcr.io/kenn-io/msgvault:latest
-    user: root
-    # ... rest of config
-```
+- If `docker-compose.yml` has `user: root`, follow [Move an older bundle off root](/docs/guides/remote-deployment/#move-an-older-bundle-off-root).
+- Otherwise, run `sudo chown -R "$(id -u):$(id -g)" .` in the bundle folder from the account in `.env`, then `docker-compose up -d`.
 
 ### Scheduled sync not running
 
@@ -194,9 +194,9 @@ services:
    enabled = true
    ```
 
-2. Verify that the token exists:
+2. Verify that the token exists, from the directory that holds `docker-compose.yml`:
    ```bash
-   docker exec msgvault ls -la /data/tokens/
+   ls -la tokens/
    ```
 
 3. Check scheduler status:
@@ -345,8 +345,21 @@ api_port = 9090
 
 ### HTTP 429 Too Many Requests
 
-The general API limit allows 10 requests per second per client IP with a burst
-of 20. Trusted loopback requests and local daemon discovery are exempt; see
+The API enforces two general rate limits by default:
+
+- **Signed-in callers** (owner API key, remote client key, agent grant, or
+  browser session): 100 requests per second with a burst of 200 per credential
+  (`auth_rate_limit_rps` / `auth_rate_limit_burst`; set
+  `auth_rate_limit_rps = 0` to disable).
+- **Callers without a valid key** (unauthenticated, failed-auth, non-loopback
+  keyless, and session-login requests): 10 requests per second with a burst of
+  20 per client IP (`rate_limit_rps` / `rate_limit_burst`).
+
+Trusted loopback requests (keyless loopback, or loopback with a valid owner
+key, remote client key, or browser session cookie) and credential-free loopback
+daemon discovery (`GET /api/ping`, `GET /api/daemon/identity`) skip the general
+limiter; loopback requests with a missing or wrong credential and session
+logins still hit the per-IP limit. See
 [Web UI & API Server: Rate Limiting](/docs/api-server/#rate-limiting). Some
 expensive endpoints have tighter limits. If you receive 429, space out requests
 and follow the `Retry-After` header.

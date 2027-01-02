@@ -112,23 +112,28 @@ func Open(ctx context.Context, opts Options) (*Backend, error) {
 		return nil, err
 	}
 	dsn := opts.Path
+	fsPath := opts.Path
 	if opts.MetadataReadOnly {
-		var path string
 		var err error
-		dsn, path, err = sqliteutil.QueryOnlyDSN(opts.Path)
+		dsn, fsPath, err = sqliteutil.QueryOnlyDSN(opts.Path)
 		if err != nil {
 			return nil, fmt.Errorf("resolve vectors.db: %w", err)
 		}
-		if _, err := os.Stat(path); err != nil {
+		if _, err := os.Stat(fsPath); err != nil {
 			return nil, fmt.Errorf("existing vectors.db required: %w", err)
 		}
 		opts.ReadOnly = true
-	}
-	if opts.ExistingOnly {
+	} else if opts.ExistingOnly {
 		var err error
-		dsn, _, err = sqliteutil.ExistingReadWriteDSN(dsn)
+		dsn, fsPath, err = sqliteutil.ExistingReadWriteDSN(dsn)
 		if err != nil {
 			return nil, fmt.Errorf("resolve existing vectors.db: %w", err)
+		}
+	} else if dsn != "" && dsn != ":memory:" {
+		var err error
+		dsn, fsPath, err = sqliteutil.ResolveDSN(dsn)
+		if err != nil {
+			return nil, fmt.Errorf("resolve vectors.db: %w", err)
 		}
 	}
 	db, err := sql.Open(DriverName(), dsn)
@@ -153,7 +158,7 @@ func Open(ctx context.Context, opts Options) (*Backend, error) {
 		db:              db,
 		mainDB:          opts.MainDB,
 		policyStore:     opts.PolicyStore,
-		path:            opts.Path,
+		path:            fsPath,
 		mainPath:        opts.MainPath,
 		dim:             opts.Dimension,
 		scope:           vector.NewBuildScope(opts.BuildScope.MessageTypes, opts.BuildScope.SourceIDs),
@@ -1633,7 +1638,7 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 	}
 	liveWhere := b.liveMessageWhere("m")
 	clauses := []string{liveWhere}
-	accountClauses, args := search.AccountScopeConditions(f.AccountScopes, "m")
+	accountClauses, args := search.CandidateConditions(f.AccountScopes, f.ParticipantGroups, f.DomainGroups, "m")
 	clauses = append(clauses, accountClauses...)
 	if len(f.MessageIDs) > 0 {
 		clauses = append(clauses, inClause("m.id", f.MessageIDs))
@@ -1647,6 +1652,9 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		for _, id := range f.SourceIDs {
 			args = append(args, id)
 		}
+	}
+	if scope := f.ConversationScope.Condition("m."); scope != "" {
+		clauses = append(clauses, scope)
 	}
 	if len(f.ConversationIDs) > 0 {
 		clauses = append(clauses, inClause("m.conversation_id", f.ConversationIDs))
@@ -1679,7 +1687,7 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		clauses = append(clauses, "("+strings.Join(messageTypeClauses, " OR ")+")")
 	}
 	for _, term := range f.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
 		clauses = append(clauses, predicate)
 		args = append(args, senderArgs...)
 	}
@@ -1768,14 +1776,10 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		clauses = append(clauses, "m.has_attachments = ?")
 		args = append(args, *f.HasAttachment)
 	}
-	if f.After != nil {
-		clauses = append(clauses, "julianday(m.sent_at) >= julianday(?)")
-		args = append(args, f.After.UTC().Format(time.RFC3339Nano))
-	}
-	if f.Before != nil {
-		clauses = append(clauses, "julianday(m.sent_at) < julianday(?)")
-		args = append(args, f.Before.UTC().Format(time.RFC3339Nano))
-	}
+	clauses = append(clauses, search.DateConditions(f.After, f.Before, f.TimedAfter, f.TimedBefore, "julianday(m.sent_at)", false, func(t time.Time) string {
+		args = append(args, t.UTC().Format(time.RFC3339Nano))
+		return "julianday(?)"
+	})...)
 	if f.LargerThan != nil {
 		clauses = append(clauses, "m.size_estimate > ?")
 		args = append(args, *f.LargerThan)
@@ -1785,15 +1789,15 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		args = append(args, *f.SmallerThan)
 	}
 	for _, term := range f.SubjectSubstrings {
-		clauses = append(clauses, `m.subject LIKE ? ESCAPE '\'`)
+		clauses = append(clauses, `m.subject IS NOT NULL AND `+sqliteutil.FoldFunction+`(m.subject) LIKE `+sqliteutil.FoldFunction+`(?) ESCAPE '\'`)
 		args = append(args, "%"+escapeLikeSubject(term)+"%")
 	}
 	for _, filename := range f.FilenameSubstrings {
-		clauses = append(clauses, `EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+sqliteutil.UnicodeLowerFunction+`(fa.filename) LIKE `+sqliteutil.UnicodeLowerFunction+`(?) ESCAPE '\')`)
+		clauses = append(clauses, `EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+sqliteutil.FoldFunction+`(fa.filename) LIKE `+sqliteutil.FoldFunction+`(?) ESCAPE '\')`)
 		args = append(args, "%"+escapeLikeSubject(filename)+"%")
 	}
 	for _, term := range f.ListIDSubstrings {
-		clauses = append(clauses, sqliteutil.UnicodeLowerFunction+`(m.list_id) LIKE `+sqliteutil.UnicodeLowerFunction+`(?) ESCAPE '\'`)
+		clauses = append(clauses, sqliteutil.UnicodeLowerFunction+`(COALESCE(m.list_id, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(?) ESCAPE '\'`)
 		args = append(args, "%"+escapeLikeSubject(term)+"%")
 	}
 	for _, group := range f.ListIDExactGroups {
@@ -1802,13 +1806,13 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		}
 		parts := make([]string, len(group))
 		for i, listID := range group {
-			parts[i] = sqliteutil.UnicodeLowerFunction + `(m.list_id) = ` + sqliteutil.UnicodeLowerFunction + `(?)`
+			parts[i] = sqliteutil.UnicodeLowerFunction + `(COALESCE(m.list_id, '')) = ` + sqliteutil.UnicodeLowerFunction + `(?)`
 			args = append(args, listID)
 		}
 		clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
 	}
 	if f.ListID != "" {
-		clauses = append(clauses, sqliteutil.UnicodeLowerFunction+`(m.list_id) = `+sqliteutil.UnicodeLowerFunction+`(?)`)
+		clauses = append(clauses, sqliteutil.UnicodeLowerFunction+`(COALESCE(m.list_id, '')) = `+sqliteutil.UnicodeLowerFunction+`(?)`)
 		args = append(args, f.ListID)
 	}
 	// Label filters: one EXISTS per group, AND'd across groups so that
@@ -1898,7 +1902,7 @@ func (b *Backend) buildSQLiteExclusionClauses(excl vector.FilterExclusions, bind
 		clauses = append(clauses, "NOT ("+strings.Join(parts, " OR ")+")")
 	}
 	for _, term := range excl.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
 		for _, arg := range senderArgs {
 			predicate = strings.Replace(predicate, "?", bind(arg), 1)
 		}
@@ -1946,10 +1950,10 @@ func (b *Backend) buildSQLiteExclusionClauses(excl vector.FilterExclusions, bind
 		clauses = append(clauses, "(m.size_estimate IS NULL OR m.size_estimate >= "+bind(*excl.SmallerThan)+")")
 	}
 	for _, term := range excl.SubjectSubstrings {
-		clauses = append(clauses, `NOT (`+sqliteutil.UnicodeLowerFunction+`(COALESCE(m.subject, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(`+bind("%"+escapeLikeSubject(term)+"%")+`) ESCAPE '\')`)
+		clauses = append(clauses, `NOT (`+sqliteutil.FoldFunction+`(COALESCE(m.subject, '')) LIKE `+sqliteutil.FoldFunction+`(`+bind("%"+escapeLikeSubject(term)+"%")+`) ESCAPE '\')`)
 	}
 	for _, filename := range excl.FilenameSubstrings {
-		clauses = append(clauses, `NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+sqliteutil.UnicodeLowerFunction+`(COALESCE(fa.filename, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(`+bind("%"+escapeLikeSubject(filename)+"%")+`) ESCAPE '\')`)
+		clauses = append(clauses, `NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+sqliteutil.FoldFunction+`(COALESCE(fa.filename, '')) LIKE `+sqliteutil.FoldFunction+`(`+bind("%"+escapeLikeSubject(filename)+"%")+`) ESCAPE '\')`)
 	}
 	for _, term := range excl.ListIDSubstrings {
 		clauses = append(clauses, `NOT (`+sqliteutil.UnicodeLowerFunction+`(COALESCE(m.list_id, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(`+bind("%"+escapeLikeSubject(term)+"%")+`) ESCAPE '\')`)

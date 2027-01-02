@@ -10,19 +10,18 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 )
 
-var (
-	newBeeperClient            = beeper.NewClient
-	addBeeperTokenFile         string
-	noDefaultIdentityAddBeeper bool
-)
+var newBeeperClient = desktop.NewClient
 
 func newAddBeeperCmd() *cobra.Command {
+	var addBeeperTokenFile string
+	var noDefaultIdentityAddBeeper bool
 	cmd := &cobra.Command{
 		Use:   "add-beeper",
 		Short: "Add Beeper Desktop as an archive source",
@@ -56,8 +55,8 @@ Examples:
 				return errors.New("configuration is unavailable")
 			}
 			cfg := state.cfg
-			if !isDaemonCLISubprocess() {
-				token, err := readAddBeeperToken(cmd)
+			if sourceRequestFrom(cmd) == nil {
+				token, err := readAddBeeperToken(cmd, addBeeperTokenFile)
 				if err != nil {
 					return err
 				}
@@ -68,7 +67,7 @@ Examples:
 				if IsRemoteMode(state) {
 					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Remote daemon configured: it must run beside its own Beeper Desktop, which will validate the token.")
 				} else {
-					// A token check, not discovery: the daemon subprocess below
+					// A token check, not discovery: the daemon below
 					// does the real enumeration, so this stays the single
 					// cheapest authenticated request.
 					accounts, err := beeperClient(cfg, token).ListAccounts(cmd.Context())
@@ -82,19 +81,19 @@ Examples:
 				})
 			}
 
-			token := os.Getenv(clirun.EnvBeeperToken)
+			token := sourceRequestFrom(cmd).credential(clirun.EnvBeeperToken)
 			if token == "" {
-				return errors.New("missing Beeper token in daemon subprocess (set MSGVAULT_BEEPER_TOKEN)")
+				return errors.New("missing Beeper token in daemon (set MSGVAULT_BEEPER_TOKEN)")
 			}
 			accounts, err := beeperClient(cfg, token).DiscoverAccounts(cmd.Context())
 			if err != nil {
 				return err
 			}
-			if err := beeper.SaveToken(cfg.TokensDir(), token); err != nil {
+			if err := desktop.SaveToken(cfg.TokensDir(), token); err != nil {
 				return fmt.Errorf("save beeper token: %w", err)
 			}
 
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			s, cleanup, err := registrationStore(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -106,13 +105,13 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Skipping %s (filtered by [beeper] config)\n", acct.AccountID)
 					continue
 				}
-				source, err := s.GetOrCreateSource(sourceTypeBeeper, acct.AccountID)
+				source, err := s.GetOrCreateSourceContext(cmd.Context(), sourceTypeBeeper, acct.AccountID)
 				if err != nil {
 					return fmt.Errorf("create source for %s: %w", acct.AccountID, err)
 				}
 				displayName, keepName := beeperRegistrationDisplayName(source.DisplayName, acct)
 				if !keepName {
-					if err := updateSourceDisplayNameForRegistration(s, source.ID, displayName, state.logger); err != nil {
+					if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, displayName, state.logger); err != nil {
 						return fmt.Errorf("set display name for %s: %w", acct.AccountID, err)
 					}
 				}
@@ -145,7 +144,7 @@ Examples:
 
 // beeperClient builds a Beeper Desktop API client from the configured URL and
 // rate limit with a static token.
-func beeperClient(cfg *config.Config, token string) *beeper.Client {
+func beeperClient(cfg *config.Config, token string) *desktop.Client {
 	// An empty URL selects the client's loopback default.
 	return newBeeperClient(cfg.Beeper.URL,
 		func(context.Context) (string, error) { return token, nil },
@@ -154,7 +153,7 @@ func beeperClient(cfg *config.Config, token string) *beeper.Client {
 
 // beeperSourceDisplayName renders a human-readable source name, preferring
 // the network name ("Beeper WhatsApp") over the raw accountID.
-func beeperSourceDisplayName(acct beeper.Account) string {
+func beeperSourceDisplayName(acct wire.Account) string {
 	if acct.Network != "" {
 		return "Beeper " + acct.Network
 	}
@@ -166,7 +165,7 @@ func beeperSourceDisplayName(acct beeper.Account) string {
 // add-beeper to install a new token must not undo names set with
 // update-account, so only an empty name or one add-beeper itself would have
 // set gets the account's current default.
-func beeperRegistrationDisplayName(current sql.NullString, acct beeper.Account) (string, bool) {
+func beeperRegistrationDisplayName(current sql.NullString, acct wire.Account) (string, bool) {
 	name := strings.TrimSpace(current.String)
 	if name == "" || name == "Beeper "+acct.Network || name == "Beeper "+acct.AccountID {
 		return beeperSourceDisplayName(acct), false
@@ -176,7 +175,7 @@ func beeperRegistrationDisplayName(current sql.NullString, acct beeper.Account) 
 
 // beeperAccountOrigin annotates accounts that only chat data revealed, so it
 // is obvious why a source exists that Beeper's own account list never named.
-func beeperAccountOrigin(acct beeper.Account) string {
+func beeperAccountOrigin(acct wire.Account) string {
 	if acct.Discovered {
 		return " [found via chats; not listed by Beeper's accounts API]"
 	}
@@ -185,7 +184,7 @@ func beeperAccountOrigin(acct beeper.Account) string {
 
 // beeperSelfIdentity picks the best own-identity value for a Beeper account:
 // phone, then email, then the Beeper user ID.
-func beeperSelfIdentity(acct beeper.Account) string {
+func beeperSelfIdentity(acct wire.Account) string {
 	switch {
 	case acct.User.PhoneNumber != "":
 		return acct.User.PhoneNumber
@@ -198,7 +197,7 @@ func beeperSelfIdentity(acct beeper.Account) string {
 
 // readAddBeeperToken resolves the access token: env var, then --token-file,
 // then interactive masked prompt / piped stdin.
-func readAddBeeperToken(cmd *cobra.Command) (string, error) {
+func readAddBeeperToken(cmd *cobra.Command, addBeeperTokenFile string) (string, error) {
 	if envToken := os.Getenv(clirun.EnvBeeperToken); envToken != "" {
 		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Using token from %s environment variable\n", clirun.EnvBeeperToken); err != nil {
 			return "", fmt.Errorf("write token source notice: %w", err)

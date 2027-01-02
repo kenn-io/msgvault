@@ -12,10 +12,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestFTSDiagnosticDocuments(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name, body, issue string
 		change            func(*testing.T, *store.Store, int64)
@@ -44,7 +47,8 @@ func TestFTSDiagnosticDocuments(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, r := assert.New(t), require.New(t)
-			f := storetest.New(t)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			id := f.CreateMessage("synthetic")
 			r.NoError(f.Store.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: tc.body, Valid: true}, sql.NullString{}))
 			r.NoError(f.Store.IndexStoredMessageContext(t.Context(), id))
@@ -95,10 +99,10 @@ func TestFTSDiagnosticDocuments(t *testing.T) {
 }
 
 func TestFTSDiagnosticVoiceTranscript(t *testing.T) {
-	f := newBeeperMediaFixture(t)
+	f := mediafixture.NewBeeperMedia(t)
 	st := f.Store
-	audio := addBeeperAudio(t, st, f.Source.ID, f.ConvID, "voice", strings.Repeat("a", 64))
-	retainAudio(t, st, audio.mapping("destination", "revision", ""), "occurrence")
+	audio := mediafixture.AddBeeperAudio(t, st, f.Source.ID, f.ConvID, "voice", strings.Repeat("a", 64))
+	mediafixture.RetainAudio(t, st, audio.Mapping("destination", "revision", ""), "occurrence")
 	require.NoError(t, st.SetVoiceTranscriptSearch(t.Context(), true))
 	mappings, err := st.VoiceTranscriptMappings(t.Context(), "destination", 0, 8)
 	require.NoError(t, err)
@@ -245,55 +249,59 @@ func TestPGFTSDiagnosticVersionAuxiliaryAndOverflow(t *testing.T) {
 }
 
 func TestFTSDiagnosticSQLiteEmbeddedNUL(t *testing.T) {
+	r := require.New(t)
+	f := storetest.New(t)
+	if f.Store.IsPostgreSQL() {
+		t.Skip("PostgreSQL TEXT cannot contain embedded NUL")
+	}
+	participant := f.EnsureParticipant("synthetic@example.test", "Synthetic", "example.test")
+	type want struct {
+		name, state, reason string
+		issues              []string
+	}
+	wants := map[int64]want{}
 	for _, field := range []string{"body", "subject", "from", "to", "cc"} {
 		for _, tc := range []struct {
-			name, value, indexed, outcome, reason string
+			name, value, indexed, state, reason string
+			issues                              []string
 		}{
-			{name: "matching", value: "alpha\x00omega", indexed: "alpha\x00omega", outcome: "ok"},
-			{name: "leading NUL", value: "\x00omega", indexed: "\x00omega", outcome: "ok"},
-			{name: "truncated", value: "alpha\x00omega", indexed: "alpha", outcome: "defects"},
-			{name: "UTF-8 below byte limit", value: strings.Repeat("α", 499_980) + "\x00x", indexed: strings.Repeat("α", 499_980) + "\x00x", outcome: "ok"},
-			{name: "byte limit after NUL", value: "alpha\x00" + strings.Repeat("α", 500_001), indexed: "alpha", outcome: "incomplete", reason: "input_limit"},
+			{name: "matching", value: "alpha\x00omega", indexed: "alpha\x00omega", state: "matched"},
+			{name: "leading NUL", value: "\x00omega", indexed: "\x00omega", state: "matched"},
+			{name: "truncated", value: "alpha\x00omega", indexed: "alpha", state: "defect", issues: []string{"document_mismatch"}},
+			{name: "UTF-8 below byte limit", value: strings.Repeat("α", 499_980) + "\x00x", indexed: strings.Repeat("α", 499_980) + "\x00x", state: "matched"},
+			{name: "byte limit after NUL", value: "alpha\x00" + strings.Repeat("α", 500_001), indexed: "alpha", state: "inconclusive", reason: "input_limit"},
 		} {
-			t.Run(field+"/"+tc.name, func(t *testing.T) {
-				a, r := assert.New(t), require.New(t)
-				f := storetest.New(t)
-				if f.Store.IsPostgreSQL() {
-					t.Skip("PostgreSQL TEXT cannot contain embedded NUL")
-				}
-				id := f.CreateMessage("synthetic-nul")
-				indexed := map[string]string{field: tc.indexed}
-				switch field {
-				case "body":
-					r.NoError(f.Store.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: tc.value, Valid: true}, sql.NullString{}))
-				case "subject":
-					_, err := f.Store.DB().ExecContext(t.Context(), `UPDATE messages SET subject = ? WHERE id = ?`, tc.value, id)
-					r.NoError(err)
-				default:
-					participant := f.EnsureParticipant("synthetic@example.test", "Synthetic", "example.test")
-					r.NoError(f.Store.ReplaceMessageRecipientsContext(t.Context(), id, field, []int64{participant}, nil))
-					// Model historical retained text without changing an indexing writer.
-					_, err := f.Store.DB().ExecContext(t.Context(), `UPDATE message_recipients SET email_address = ? WHERE message_id = ?`, tc.value, id)
-					r.NoError(err)
-				}
-				r.NoError(f.Store.UpsertFTSContext(t.Context(), id, indexed["subject"], indexed["body"], indexed["from"], indexed["to"], indexed["cc"]))
-				got, err := f.Store.DiagnoseFTSContext(t.Context(), store.FTSDiagnosticOptions{})
+			name := field + "/" + tc.name
+			id := f.CreateMessage(name)
+			wants[id] = want{name: name, state: tc.state, reason: tc.reason, issues: tc.issues}
+			indexed := map[string]string{field: tc.indexed}
+			switch field {
+			case "body":
+				r.NoError(f.Store.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: tc.value, Valid: true}, sql.NullString{}))
+			case "subject":
+				_, err := f.Store.DB().ExecContext(t.Context(), `UPDATE messages SET subject = ? WHERE id = ?`, tc.value, id)
 				r.NoError(err)
-				r.Len(got.Entries, 1)
-				a.Equal(tc.outcome, got.Outcome)
-				a.Equal(tc.reason, got.Entries[0].Reason)
-				switch tc.outcome {
-				case "ok":
-					a.Equal(1, got.Matched)
-					a.False(got.Entries[0].EmptyDocument)
-				case "defects":
-					a.Equal([]string{"document_mismatch"}, got.Entries[0].Issues)
-				case "incomplete":
-					a.Equal(1, got.Inconclusive)
-					a.Zero(got.Matched)
-				}
-			})
+			default:
+				r.NoError(f.Store.ReplaceMessageRecipientsContext(t.Context(), id, field, []int64{participant}, nil))
+				// Model historical retained text without changing an indexing writer.
+				_, err := f.Store.DB().ExecContext(t.Context(), `UPDATE message_recipients SET email_address = ? WHERE message_id = ?`, tc.value, id)
+				r.NoError(err)
+			}
+			r.NoError(f.Store.UpsertFTSContext(t.Context(), id, indexed["subject"], indexed["body"], indexed["from"], indexed["to"], indexed["cc"]))
 		}
+	}
+	got, err := f.Store.DiagnoseFTSContext(t.Context(), store.FTSDiagnosticOptions{})
+	r.NoError(err)
+	r.Len(got.Entries, len(wants))
+	for _, entry := range got.Entries {
+		want := wants[entry.MessageID]
+		t.Run(want.name, func(t *testing.T) {
+			a := assert.New(t)
+			a.Equal(want.state, entry.State)
+			a.Equal(want.reason, entry.Reason)
+			a.ElementsMatch(want.issues, entry.Issues)
+			a.False(entry.EmptyDocument)
+		})
 	}
 }
 

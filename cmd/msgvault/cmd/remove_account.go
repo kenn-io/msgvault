@@ -3,7 +3,6 @@ package cmd
 import (
 	"bufio"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -14,16 +13,17 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/inline"
 	matrixsource "go.kenn.io/msgvault/internal/matrix"
+	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/mscalendar"
-	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/plaud"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/sourceops"
@@ -55,6 +55,12 @@ from the local database. This is irreversible.
 If the same identifier exists for multiple source types (e.g., gmail
 and mbox), use --type to specify which one to remove.
 
+If deduplicate hid a copy of this account's mail in another account, removal
+is refused even if that account still shows a copy.
+The error gives the "msgvault deduplicate --undo" command that makes the hidden
+copies visible again. Run it, then remove the account again. Use --dry-run to
+check without removing anything.
+
 The Parquet analytics cache is rebuilt automatically because it is shared
 across accounts.
 
@@ -68,7 +74,7 @@ Examples:
   msgvault remove-account you@gmail.com --yes
   msgvault remove-account you@gmail.com --type mbox`,
 		Args: cobra.MaximumNArgs(1),
-		RunE: runRemoveAccount,
+		RunE: runRemoveAccountHTTP,
 	}
 	cmd.Flags().BoolP("yes", "y", false, "Skip confirmation prompt")
 	cmd.Flags().Bool("dry-run", false, "Check removal eligibility without deleting data")
@@ -82,13 +88,6 @@ Examples:
 	)
 	cmd.Flags().Int64("source-id", 0, "Exact source ID to remove")
 	return cmd
-}
-
-func runRemoveAccount(cmd *cobra.Command, args []string) error {
-	if !isDaemonCLISubprocess() {
-		return runRemoveAccountHTTP(cmd, args)
-	}
-	return runRemoveAccountLocal(cmd, args)
 }
 
 func runRemoveAccountHTTP(cmd *cobra.Command, args []string) error {
@@ -149,11 +148,16 @@ func confirmRemoveAccount(r io.Reader, w io.Writer) (bool, error) {
 	return true, nil
 }
 
-func runRemoveAccountLocal(cmd *cobra.Command, args []string) error {
-	return runRemoveAccountLocalWithCredentialLock(cmd, args, false)
+type removeAccountOperation struct {
+	store   *store.Store
+	rebuild func(context.Context) error
 }
 
-func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, credentialLockHeld bool) (retErr error) {
+func (op removeAccountOperation) run(cmd *cobra.Command, args []string) error {
+	return op.remove(cmd, args, false)
+}
+
+func (op removeAccountOperation) remove(cmd *cobra.Command, args []string, credentialLockHeld bool) (retErr error) {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -173,28 +177,20 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		return usageErr(cmd, err)
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
+	s := op.store
+	source, err := sourceops.ResolveExactOneContext(cmd.Context(), s, selector)
 	if err != nil {
-		return err
-	}
-
-	source, err := sourceops.ResolveExactOne(s, selector)
-	if err != nil {
-		cleanup()
 		return err
 	}
 	if err := s.CheckSourceRemovalAllowedContext(cmd.Context(), source.ID); err != nil {
-		cleanup()
 		return err
 	}
 	dryRun, err := cmd.Flags().GetBool("dry-run")
 	if err != nil {
-		cleanup()
 		return fmt.Errorf("read --dry-run flag: %w", err)
 	}
 	if dryRun {
-		defer cleanup()
-		active, err := s.GetActiveSync(source.ID)
+		active, err := s.GetActiveSyncContext(cmd.Context(), source.ID)
 		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 			return err
 		}
@@ -204,25 +200,22 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		return nil
 	}
 	if source.SourceType == sourceTypeMatrix && !credentialLockHeld {
-		cleanup()
-		return matrixsource.WithCredentialLifecycleLock(cfg.TokensDir(), func() error {
-			return runRemoveAccountLocalWithCredentialLock(cmd, args, true)
+		return matrixsource.WithCredentialLifecycleLock(cmd.Context(), cfg.TokensDir(), func() error {
+			return op.remove(cmd, args, true)
 		})
 	}
 	if source.SourceType == telegramsync.SourceType && !credentialLockHeld {
 		userID, err := telegramsync.ParseIdentifier(source.Identifier)
-		cleanup()
 		if err != nil {
 			return err
 		}
 		return telegramsync.WithSessionLock(cmd.Context(), cfg.TokensDir(), userID, func() error {
-			return runRemoveAccountLocalWithCredentialLock(cmd, args, true)
+			return op.remove(cmd, args, true)
 		})
 	}
-	defer cleanup()
 	email := source.Identifier
 
-	activeSync, err := s.GetActiveSync(source.ID)
+	activeSync, err := s.GetActiveSyncContext(cmd.Context(), source.ID)
 	if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 		return fmt.Errorf("check active sync: %w", err)
 	}
@@ -232,28 +225,19 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 				"Use --yes to force removal", email,
 		)
 	}
-	msgCount, err := s.CountMessagesForSource(source.ID)
+	msgCount, err := s.CountMessagesForSourceContext(cmd.Context(), source.ID)
 	if err != nil {
 		return fmt.Errorf("count messages: %w", err)
 	}
 
-	fmt.Printf("Account:  %s\n", email)
-	fmt.Printf("Type:     %s\n", source.SourceType)
-	fmt.Printf("Messages: %s\n", formatCount(msgCount))
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Account:  %s\n", email)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Type:     %s\n", source.SourceType)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Messages: %s\n", formatCount(msgCount))
 
 	if !yes && !confirmed {
-		fmt.Print("\nRemove this account and all its data? [y/N] ")
-		scanner := bufio.NewScanner(os.Stdin)
-		if !scanner.Scan() {
-			if err := scanner.Err(); err != nil {
-				return fmt.Errorf("read confirmation: %w", err)
-			}
-			return errors.New("no confirmation input (stdin closed); use --yes")
-		}
-		answer := strings.TrimSpace(strings.ToLower(scanner.Text()))
-		if !isYesAnswer(answer) {
-			fmt.Println("Aborted.")
-			return nil
+		confirmed, err := confirmRemoveAccount(cmd.InOrStdin(), cmd.OutOrStdout())
+		if err != nil || !confirmed {
+			return err
 		}
 	}
 
@@ -288,18 +272,21 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	}
 
 	// Collect attachment paths unique to this source before the cascade deletes them.
-	attachmentPaths, err := s.AttachmentPathsUniqueToSource(source.ID)
+	attachmentPaths, err := s.AttachmentPathsUniqueToSourceContext(cmd.Context(), source.ID)
 	if err != nil {
 		return fmt.Errorf("collect attachment paths: %w", err)
 	}
 
-	isSQLite := !store.IsPostgresURL(cfg.DatabaseDSN())
+	isSQLite := !s.IsPostgreSQL()
 	var unlockCache func() error
 	if isSQLite {
-		unlockCache, err = lockCacheAndInvalidateSyncState(s, cfg.AnalyticsDir())
+		unlockCache, err = cachebuild.LockCacheAndInvalidateSyncState(cmd.Context(), s, cfg.AnalyticsDir(), cmd.OutOrStdout())
 		if err != nil {
 			return fmt.Errorf("protect analytics cache for account removal: %w", err)
 		}
+		defer func() {
+			retErr = errors.Join(retErr, cachebuild.WrapError(unlockCache(), "release analytics cache lock"))
+		}()
 	}
 
 	// RemoveSourceSerialized runs the active-sync check and the cascade
@@ -317,15 +304,15 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		if removeAccountBeforeDiscordLifecycleLockHook != nil {
 			removeAccountBeforeDiscordLifecycleLockHook()
 		}
-		removeErr = discordTokens.WithLifecycleLock(func() error {
-			lockedSource, lookupErr := s.GetSourceByID(source.ID)
+		removeErr = discordTokens.WithLifecycleLock(cmd.Context(), func() error {
+			lockedSource, lookupErr := s.GetSourceByIDContext(cmd.Context(), source.ID)
 			if lookupErr != nil {
 				return fmt.Errorf("reload Discord source under credential lifecycle lock: %w", lookupErr)
 			}
 			var discordCredential *discord.TokenRecord
 			record, resolveErr := discordTokens.Resolve(sourceOAuthApp(lockedSource))
 			if resolveErr != nil {
-				fmt.Fprintf(os.Stderr,
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 					"Warning: could not resolve Discord credential before source removal; token files will be preserved: %v\n",
 					resolveErr,
 				)
@@ -338,7 +325,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			if cascadeErr != nil {
 				return cascadeErr
 			}
-			removeDiscordCredentialAfterCascade(s, discordTokens, discordCredential, hadActiveSync)
+			removeDiscordCredentialAfterCascade(cmd, s, cfg, discordTokens, discordCredential, hadActiveSync)
 			return nil
 		})
 	} else {
@@ -352,25 +339,14 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		if removeAccountAfterCascadeHook != nil {
 			removeAccountAfterCascadeHook()
 		}
-		fmt.Println("\nRebuilding analytics cache...")
-		_, refreshErr := buildCacheLocked(
-			cmd.Context(),
-			cfg.DatabaseDSN(),
-			cfg.AnalyticsDir(),
-			true,
-			false,
-			analyticsBuilderOverrides(cfg.Analytics),
-		)
-		return errors.Join(
-			refreshErr,
-			wrapError(unlockCache(), "release analytics cache lock"),
-		)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nRebuilding analytics cache...")
+		return op.rebuild(cmd.Context())
 	}
 	if removeErr != nil {
 		cacheRefreshErr := refreshCache()
 		return errors.Join(
 			fmt.Errorf("remove account: %w", removeErr),
-			wrapError(cacheRefreshErr, "restore analytics cache after failed account removal"),
+			cachebuild.WrapError(cacheRefreshErr, "restore analytics cache after failed account removal"),
 		)
 	}
 
@@ -378,7 +354,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	switch {
 	case hadActiveSync:
 		if len(attachmentPaths) > 0 {
-			fmt.Fprintf(os.Stderr,
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 				"Warning: a sync is in progress; "+
 					"attachment files were not deleted.\n"+
 					"Orphaned files may remain in %s\n",
@@ -386,49 +362,21 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			)
 		}
 	default:
-		deletedFiles, preservedFiles = deleteOrphanedAttachmentFiles(
+		var warning string
+		deletedFiles, preservedFiles, warning = mediapurge.AfterAccountRemoval(
 			cmd.Context(), s, attachmentPaths, cfg.AttachmentsDir(),
 		)
+		if warning != "" {
+			_, _ = fmt.Fprint(cmd.ErrOrStderr(), warning)
+		}
 	}
 
 	// Remove credentials for the source type.
 	switch source.SourceType {
 	case sourceTypeGmail:
-		remaining, listErr := s.ListSources(sourceTypeGmail)
-		remainingEmails := make([]string, 0, len(remaining))
-		for _, remainingSource := range remaining {
-			remainingEmails = append(remainingEmails, remainingSource.Identifier)
-		}
-		tokenManager := oauth.NewStoredTokenManager(cfg.TokensDir(), cfg.OAuth.Tokens)
-		grantInUse, grantErr := tokenManager.EquivalentGrantInUse(cmd.Context(), source.Identifier, remainingEmails)
-		listErr = errors.Join(listErr, grantErr)
-		grantInUse = grantInUse || listErr != nil
-		if listErr != nil {
-			fmt.Fprintf(os.Stderr,
-				"Warning: could not check remaining Gmail accounts; Google grant was not revoked: %v\n",
-				listErr,
-			)
-		}
-		// Revoke the grant at Google before deleting the local file, so
-		// copies of the refresh token do not outlive the account — a later
-		// re-add (read-only or otherwise) has no way to know this grant
-		// ever existed. Best-effort, matching the Microsoft path: the
-		// credential may already be dead, and removal must still complete.
-		// Keep a shared grant while an equivalent Gmail source still uses it.
-		if !grantInUse {
-			if err := tokenManager.RevokeToken(cmd.Context(), source.Identifier); err != nil &&
-				!errors.Is(err, os.ErrNotExist) &&
-				!errors.Is(err, oauth.ErrRevokeCredentialInvalid) {
-				fmt.Fprintf(os.Stderr,
-					"Warning: could not revoke Google grant for %s (revoke it at "+
-						"https://myaccount.google.com/permissions): %v\n",
-					source.Identifier, err,
-				)
-			}
-		}
-		if err := tokenManager.DeleteToken(cmd.Context(), source.Identifier); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove Google token: %v\n", err)
-		}
+		removeGoogleSignIn(cmd, s, cfg, sourceTypeGmail, source.Identifier)
+	case sourceTypeCalendar:
+		removeGoogleSignIn(cmd, s, cfg, sourceTypeCalendar, calendarSourceAccount(source))
 	case sourceTypeTeams:
 		graphMgr := microsoft.NewGraphManager(
 			cfg.Microsoft.ClientID,
@@ -438,56 +386,28 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			logger,
 		)
 		if err := graphMgr.DeleteToken(source.Identifier); err != nil {
-			fmt.Fprintf(os.Stderr,
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 				"Warning: could not remove Microsoft Graph token: %v\n", err,
 			)
 		}
 	case sourceTypeMSMail:
-		if err := removeMicrosoftMailTokens(s, cfg, logger, source, source.Identifier, true); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove Microsoft Graph mail token: %v\n", err)
+		if err := removeMicrosoftMailTokens(cmd, s, cfg, logger, source, source.Identifier, true); err != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Microsoft Graph mail token: %v\n", err)
 		}
 	case mscalendar.SourceType:
-		// One token serves every calendar of the account. Keep it while
-		// another of its calendars remains.
-		var calCfg struct {
-			AccountEmail string `json:"account_email"`
-		}
-		_ = json.Unmarshal([]byte(source.SyncConfig.String), &calCfg)
-		remaining, lerr := s.GetSourcesByTypeAndAccount(mscalendar.SourceType, calCfg.AccountEmail)
-		switch {
-		case lerr != nil:
-			fmt.Fprintf(os.Stderr, "Warning: could not check remaining Microsoft calendars: %v\n", lerr)
-		case calCfg.AccountEmail != "" && len(remaining) == 0:
-			if err := newGraphCalendarManager(state).DeleteToken(calCfg.AccountEmail); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: could not remove Microsoft Graph calendar token: %v\n", err)
-			}
-		}
+		removeMicrosoftCalendarSignIn(cmd, s, state, calendarSourceAccount(source))
 	case sourceTypeDiscord:
 		// Discord credential cleanup is part of the lifecycle-locked cascade
 		// above so a concurrent guild registration cannot lose its bot token.
 	case sourceTypeBeeper:
-		// The token is shared by every Beeper network-account source; only
-		// remove it when the last one is gone. The source row was already
-		// removed above, so any remaining rows belong to other accounts.
-		remaining, lerr := s.ListSources(sourceTypeBeeper)
-		if lerr != nil {
-			fmt.Fprintf(os.Stderr,
-				"Warning: could not check remaining beeper sources: %v\n", lerr,
-			)
-		} else if len(remaining) == 0 {
-			if err := beeper.DeleteToken(cfg.TokensDir()); err != nil {
-				fmt.Fprintf(os.Stderr,
-					"Warning: could not remove Beeper token: %v\n", err,
-				)
-			}
-		}
+		removeBeeperSignIn(cmd, s, cfg)
 	case sourceTypeMatrix:
 		// The dedicated device and local credential were revoked before the
 		// source cascade so a remote failure could abort removal safely.
 	case sourceTypeSlack:
-		if teamID, userID, ok := splitSlackIdentifier(source.Identifier); ok {
+		if teamID, userID, ok := slack.SplitIdentifier(source.Identifier); ok {
 			if err := slack.DeleteToken(cfg.TokensDir(), teamID, userID); err != nil {
-				fmt.Fprintf(os.Stderr,
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 					"Warning: could not remove Slack token: %v\n", err,
 				)
 			}
@@ -495,18 +415,18 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	case sourceTypePlaud:
 		mgr := plaud.NewManager("", cfg.TokensDir(), logger)
 		if err := mgr.DeleteToken(source.Identifier); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove Plaud token: %v\n", err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Plaud token: %v\n", err)
 		}
 	case sourceTypeCircleback:
 		circlebackMgr := circleback.NewManager("", cfg.TokensDir(), logger)
 		if err := circlebackMgr.DeleteToken(source.Identifier); err != nil {
-			fmt.Fprintf(os.Stderr,
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 				"Warning: could not remove Circleback token: %v\n", err,
 			)
 		}
 	case sourceTypeInline:
 		if err := inline.NewOAuthManager("", cfg.TokensDir(), logger).DeleteToken(source.Identifier); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove Inline OAuth credentials: %v\n", err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Inline OAuth credentials: %v\n", err)
 		}
 	case sourceTypeIMAP:
 		if source.SyncConfig.Valid && source.SyncConfig.String != "" {
@@ -514,15 +434,15 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			if parseErr == nil {
 				switch imapCfg.EffectiveAuthMethod() {
 				case imaplib.AuthXOAuth2:
-					if err := removeMicrosoftMailTokens(s, cfg, logger, source, imapCfg.Username, false); err != nil {
-						fmt.Fprintf(os.Stderr, "Warning: could not remove Microsoft token: %v\n", err)
+					if err := removeMicrosoftMailTokens(cmd, s, cfg, logger, source, imapCfg.Username, false); err != nil {
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Microsoft token: %v\n", err)
 					}
 				default:
 					credPath := imaplib.CredentialsPath(
 						cfg.TokensDir(), source.Identifier,
 					)
 					if err := os.Remove(credPath); err != nil && !os.IsNotExist(err) {
-						fmt.Fprintf(os.Stderr,
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"Warning: could not remove credentials file %s: %v\n",
 							credPath, err,
 						)
@@ -535,7 +455,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 				cfg.TokensDir(), source.Identifier,
 			)
 			if err := os.Remove(credPath); err != nil && !os.IsNotExist(err) {
-				fmt.Fprintf(os.Stderr,
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 					"Warning: could not remove credentials file %s: %v\n",
 					credPath, err,
 				)
@@ -543,11 +463,6 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		}
 	}
 
-	// DuckDB's sqlite_scanner embeds a separate SQLite library. On macOS,
-	// loading it while this Store remains open can leave the Store with a stale
-	// WAL view. Finish every cleanup that queries the Store before rebuilding
-	// the analytics cache. The command runs in a short-lived subprocess, so it
-	// performs no further database work after the rebuild.
 	cacheRefreshErr := refreshCache()
 	if cacheRefreshErr != nil {
 		return fmt.Errorf(
@@ -556,18 +471,18 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		)
 	}
 
-	fmt.Printf("\nAccount %s removed.\n", email)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nAccount %s removed.\n", email)
 	if deletedFiles > 0 {
-		fmt.Printf("Deleted %d attachment file(s) from disk.\n", deletedFiles)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted %d attachment file(s) from disk.\n", deletedFiles)
 	}
 	if preservedFiles > 0 {
-		fmt.Printf(
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 			"Preserved %d attachment file(s) shared with other accounts.\n",
 			preservedFiles,
 		)
 	}
 	if packedMappingsRemoved > 0 {
-		fmt.Printf(
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 			"Removed %d packed blob mapping(s); physical pack bytes will be reclaimed by repack.\n",
 			packedMappingsRemoved,
 		)
@@ -576,7 +491,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 }
 
 func removeDiscordCredentialAfterCascade(
-	s *store.Store,
+	cmd *cobra.Command, s *store.Store, cfg *config.Config,
 	manager *discord.TokenManager,
 	removedCredential *discord.TokenRecord,
 	hadActiveSync bool,
@@ -585,31 +500,26 @@ func removeDiscordCredentialAfterCascade(
 		return
 	}
 	if hadActiveSync {
-		fmt.Fprintln(os.Stderr,
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
 			"Warning: Discord credential was preserved because the removed source had an active sync")
 		return
 	}
-	remaining, err := s.ListSources(sourceTypeDiscord)
-	if err != nil {
-		fmt.Fprintf(os.Stderr,
-			"Warning: could not check remaining Discord sources; credential was preserved: %v\n", err)
+	users, use, err := signInUsers(cmd.Context(), s, cfg, sourceTypeDiscord, "", func(user signInUser) (signInUse, error) {
+		if user.kind != sourceTypeDiscord {
+			return signInUnused, nil
+		}
+		record, err := manager.Resolve(user.app)
+		if err != nil || record.BotUserID == removedCredential.BotUserID {
+			return signInTokenUsed, err
+		}
+		return signInUnused, nil
+	})
+	if use != signInUnused {
+		reportKeptSignIn(cmd, "Discord", "the bot", users, err)
 		return
 	}
-	for _, source := range remaining {
-		record, resolveErr := manager.Resolve(sourceOAuthApp(source))
-		if resolveErr != nil {
-			fmt.Fprintf(os.Stderr,
-				"Warning: could not resolve remaining Discord source %s; credential was preserved: %v\n",
-				source.Identifier, resolveErr,
-			)
-			return
-		}
-		if record.BotUserID == removedCredential.BotUserID {
-			return
-		}
-	}
-	if err := manager.Delete(removedCredential.BotUserID); err != nil {
-		fmt.Fprintf(os.Stderr,
+	if err := manager.Delete(cmd.Context(), removedCredential.BotUserID); err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 			"Warning: could not remove Discord credential: %v\n", err)
 	}
 }
@@ -699,62 +609,6 @@ func logoutMatrixDevice(ctx context.Context, creds matrixsource.Credentials) err
 	return nil
 }
 
-// Account cleanup holds the write lock so a sync cannot reference a candidate during removal.
-func deleteOrphanedAttachmentFiles(
-	ctx context.Context,
-	s *store.Store,
-	paths []string,
-	attachmentsDir string,
-) (deleted, preserved int) {
-	if len(paths) == 0 {
-		return 0, 0
-	}
-
-	lockErr := s.WithExclusiveLock(ctx, func() error {
-		// Catch a sync started after source deletion released its lock.
-		running, err := s.HasAnyActiveSync(ctx)
-		if err != nil {
-			fmt.Fprintf(os.Stderr,
-				"Warning: could not check for active syncs: %v; "+
-					"attachment files were not deleted.\n"+
-					"Orphaned files may remain in %s\n",
-				err, attachmentsDir,
-			)
-			return nil
-		}
-		if running {
-			fmt.Fprintf(os.Stderr,
-				"Warning: a sync is in progress; "+
-					"attachment files were not deleted.\n"+
-					"Orphaned files may remain in %s\n",
-				attachmentsDir,
-			)
-			return nil
-		}
-
-		candidates := make([]attachmentFileCandidate, 0, len(paths))
-		for _, path := range paths {
-			candidates = append(candidates, attachmentFileCandidate{path: path})
-		}
-		counts, cleanupErr := sweepAttachmentCandidates(context.WithoutCancel(ctx), s, attachmentsDir, candidates, os.Remove)
-		deleted, preserved = counts.removed+counts.missing, counts.preserved
-		if cleanupErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove %d attachment file(s) from disk: %v\n",
-				len(paths)-deleted-preserved, cleanupErr)
-		}
-		return nil
-	})
-	if lockErr != nil {
-		fmt.Fprintf(os.Stderr,
-			"Warning: could not acquire exclusive lock; "+
-				"skipping file deletion: %v\n"+
-				"Orphaned files may remain in %s\n",
-			lockErr, attachmentsDir,
-		)
-	}
-	return deleted, preserved
-}
-
 // resolveSource finds the unique source for the given identifier.
 // If multiple source types share the identifier, sourceType is
 // required to disambiguate.
@@ -799,7 +653,7 @@ func init() {
 	rootCmd.AddCommand(newRemoveAccountCmd())
 }
 
-func removeMicrosoftMailTokens(s *store.Store, cfg *config.Config, logger *slog.Logger, source *store.Source, email string, graph bool) error {
+func removeMicrosoftMailTokens(cmd *cobra.Command, s *store.Store, cfg *config.Config, logger *slog.Logger, source *store.Source, email string, graph bool) error {
 	dirs := []string{cfg.TokensDir()}
 	root := filepath.Join(cfg.TokensDir(), "microsoft-apps")
 	entries, err := os.ReadDir(root)
@@ -822,11 +676,9 @@ func removeMicrosoftMailTokens(s *store.Store, cfg *config.Config, logger *slog.
 		} else if err != nil {
 			return err
 		}
-		used, err := microsoftMailTokenInUse(s, cfg, email, path, graph)
-		if err != nil {
-			return err
-		}
-		if used {
+		users, use, err := microsoftMailSignInUsers(cmd.Context(), s, cfg, email, path, graph)
+		if use != signInUnused {
+			reportKeptSignIn(cmd, "Microsoft mail", email, users, err)
 			continue
 		}
 		if current != nil && filepath.Clean(current.TokenPath(email)) == filepath.Clean(path) {
@@ -841,25 +693,58 @@ func removeMicrosoftMailTokens(s *store.Store, cfg *config.Config, logger *slog.
 	return nil
 }
 
-func microsoftMailTokenInUse(s *store.Store, cfg *config.Config, email, tokenPath string, graph bool) (bool, error) {
+func microsoftMailSignInUsers(ctx context.Context, s *store.Store, cfg *config.Config, email, tokenPath string, graph bool) ([]string, signInUse, error) {
 	typ := sourceTypeIMAP
 	if graph {
 		typ = sourceTypeMSMail
 	}
-	sources, err := s.ListSources(typ)
-	if err != nil {
-		return false, fmt.Errorf("check remaining Microsoft sources: %w", err)
-	}
-	for _, source := range sources {
-		if source.MergedIntoSourceID != 0 {
-			continue
+	return signInUsers(ctx, s, cfg, typ, email, func(user signInUser) (signInUse, error) {
+		if user.kind != typ {
+			return signInUnused, nil
 		}
-		used, err := microsoftSourceUsesToken(cfg, source, email, tokenPath, graph)
+		used, err := microsoftSourceUsesToken(cfg, user.source, email, tokenPath, graph)
 		if err != nil || used {
-			return used, err
+			return signInTokenUsed, err
 		}
+		return signInUnused, nil
+	})
+}
+
+func removeMicrosoftCalendarSignIn(cmd *cobra.Command, s *store.Store, state *invocation, email string) {
+	manager := newGraphCalendarManager(state)
+	if _, err := os.Stat(manager.TokenPath(email)); errors.Is(err, os.ErrNotExist) {
+		return
 	}
-	return false, nil
+	users, use, err := signInUsers(cmd.Context(), s, state.cfg, mscalendar.SourceType, email, func(user signInUser) (signInUse, error) {
+		if user.kind == mscalendar.SourceType && strings.EqualFold(user.account, email) {
+			return signInTokenUsed, nil
+		}
+		return signInUnused, nil
+	})
+	if use != signInUnused {
+		reportKeptSignIn(cmd, "Microsoft calendar", email, users, err)
+		return
+	}
+	if err := manager.DeleteToken(email); err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Microsoft Graph calendar token: %v\n", err)
+	}
+}
+
+// removeBeeperSignIn deletes the token that every Beeper account shares.
+func removeBeeperSignIn(cmd *cobra.Command, s *store.Store, cfg *config.Config) {
+	users, use, err := signInUsers(cmd.Context(), s, cfg, sourceTypeBeeper, "", func(user signInUser) (signInUse, error) {
+		if user.kind == sourceTypeBeeper {
+			return signInTokenUsed, nil
+		}
+		return signInUnused, nil
+	})
+	if use != signInUnused {
+		reportKeptSignIn(cmd, "Beeper", "Beeper Desktop", users, err)
+		return
+	}
+	if err := desktop.DeleteToken(cfg.TokensDir()); err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove Beeper token: %v\n", err)
+	}
 }
 
 func microsoftSourceUsesToken(cfg *config.Config, source *store.Source, email, tokenPath string, graph bool) (bool, error) {
@@ -885,7 +770,7 @@ func microsoftSourceUsesToken(cfg *config.Config, source *store.Source, email, t
 	if err != nil {
 		return false, err
 	}
-	return sameMicrosoftTokenFile(tokenPath, microsoftTokenPath(dir, username, graph))
+	return sameTokenFile(tokenPath, microsoftTokenPath(dir, username, graph))
 }
 
 func microsoftTokenPath(dir, email string, graph bool) string {
@@ -893,25 +778,4 @@ func microsoftTokenPath(dir, email string, graph bool) string {
 		return microsoft.NewGraphMailManager("", "", "", dir, nil).TokenPath(email)
 	}
 	return microsoft.NewManager("", "", "", dir, nil).TokenPath(email)
-}
-
-func sameMicrosoftTokenFile(first, second string) (bool, error) {
-	if filepath.Clean(first) == filepath.Clean(second) {
-		return true, nil
-	}
-	firstInfo, err := os.Stat(first)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	secondInfo, err := os.Stat(second)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return os.SameFile(firstInfo, secondInfo), nil
 }

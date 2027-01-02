@@ -27,7 +27,7 @@ func Parse(r io.Reader) (*Document, error) {
 			continue
 		}
 		switch start.Name.Local {
-		case "smses":
+		case "smses", "allsms":
 			return parseMessages(dec, start)
 		case "calls":
 			return parseCalls(dec, start)
@@ -38,6 +38,10 @@ func Parse(r io.Reader) (*Document, error) {
 }
 
 func ParseEach(r io.Reader, handle func(Record) error) error {
+	return parseEach(newSurrogateReader(r), handle)
+}
+
+func parseEach(r *surrogateReader, handle func(Record) error) error {
 	dec := xml.NewDecoder(r)
 	for {
 		tok, err := dec.Token()
@@ -52,7 +56,7 @@ func ParseEach(r io.Reader, handle func(Record) error) error {
 			continue
 		}
 		switch start.Name.Local {
-		case "smses":
+		case "smses", "allsms":
 			return parseEachMessage(dec, start, handle)
 		case "calls":
 			return parseEachCall(dec, start, handle)
@@ -190,11 +194,7 @@ func parseMMS(dec *xml.Decoder, start xml.StartElement) (MMS, error) {
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "part":
-				part, err := parseMMSPart(t)
-				if err != nil {
-					return m, err
-				}
-				m.Parts = append(m.Parts, part)
+				m.Parts = append(m.Parts, parseMMSPart(t))
 			case "addr":
 				m.Addresses = append(m.Addresses, MMSAddress{
 					Address: attr(t, "address"),
@@ -210,7 +210,7 @@ func parseMMS(dec *xml.Decoder, start xml.StartElement) (MMS, error) {
 	}
 }
 
-func parseMMSPart(start xml.StartElement) (MMSPart, error) {
+func parseMMSPart(start xml.StartElement) MMSPart {
 	p := MMSPart{
 		Sequence:    atoi(attr(start, "seq")),
 		ContentType: attr(start, "ct"),
@@ -223,11 +223,12 @@ func parseMMSPart(start xml.StartElement) (MMSPart, error) {
 	if encoded := attr(start, "data"); encoded != "" && encoded != "null" {
 		data, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
-			return p, fmt.Errorf("decode MMS part data: %w", err)
+			p.Damaged = true
+		} else {
+			p.Data = data
 		}
-		p.Data = data
 	}
-	return p, nil
+	return p
 }
 
 func parseCalls(dec *xml.Decoder, root xml.StartElement) (*Document, error) {
@@ -300,7 +301,13 @@ func unixMillis(s string) time.Time {
 	if ms == 0 {
 		return time.Time{}
 	}
-	return time.UnixMilli(ms).UTC()
+	t := time.UnixMilli(ms).UTC()
+	// JSON and the archive cannot hold other years. The record keeps the
+	// original value in its attributes.
+	if t.Year() < 1 || t.Year() > 9999 {
+		return time.Time{}
+	}
+	return t
 }
 
 func nullString(s string) sql.NullString {

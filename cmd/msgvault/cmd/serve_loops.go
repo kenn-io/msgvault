@@ -14,6 +14,10 @@ import (
 // each loop read and write is forwarded for the open-loop routes to see it.
 var _ loops.Store = (*storeAPIAdapter)(nil)
 
+func (a *storeAPIAdapter) ArchiveVersionContext(ctx context.Context) (string, error) {
+	return a.store.ArchiveVersionContext(ctx)
+}
+
 func (a *storeAPIAdapter) LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error] {
 	return a.store.LoopConversationsContext(ctx, q)
 }
@@ -56,4 +60,16 @@ func (a *storeAPIAdapter) SaveLoopMessageEvidenceContext(ctx context.Context, id
 
 func (a *storeAPIAdapter) CachedLoopMessageEvidenceContext(ctx context.Context, id int64, version int) (store.LoopMessageEvidence, bool, error) {
 	return a.store.CachedLoopMessageEvidenceContext(ctx, id, version)
+}
+
+func (a *storeAPIAdapter) CommitmentMessagesContext(ctx context.Context, q store.CommitmentQuery) iter.Seq2[store.CommitmentMessage, error] {
+	return a.store.CommitmentMessagesContext(ctx, q)
+}
+
+func (a *storeAPIAdapter) SetCommitmentDecisionContext(ctx context.Context, messageID int64, state string, until *time.Time) (bool, error) {
+	return a.store.SetCommitmentDecisionContext(ctx, messageID, state, until)
+}
+
+func (a *storeAPIAdapter) LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error) {
+	return a.store.LastSourceSyncsContext(ctx)
 }

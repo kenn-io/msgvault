@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // SchemaVersion identifies a completed InitSchemaContext. Increment it for any
@@ -14,7 +16,14 @@ import (
 // Runtime-only consumers require an exact match and never run migrations.
 // TestSchemaVersionContract catches most missed bumps. API, cache and optional
 // vector backend versions are independent.
-const SchemaVersion = 72
+// Version 93 requires readers that enforce cross-provider ("all") enrichment
+// opt-out suppression rows.
+const SchemaVersion = 93
+
+// TextFoldVersion identifies the text folding behind the stored folded copies:
+// the metadata FTS indexes, the people directory, and filename suggestions.
+// Raise it, with SchemaVersion, whenever textmatch.Fold changes its results.
+const TextFoldVersion = 4
 
 // SchemaVersionContext reads the stored completion marker without migrating.
 // A missing marker identifies a legacy archive and returns zero.
@@ -252,7 +261,7 @@ func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferre
 // PrepareSchemaForDaemonContext installs the schema needed for runtime reads
 // and writes, returning the remaining upgrade work for an existing archive.
 // The returned function can be retried after an incomplete pass.
-func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context.Context) error, error) {
+func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (finish func(context.Context) error, err error) {
 	version, err := s.SchemaVersionContext(ctx)
 	if err != nil {
 		return nil, err
@@ -262,7 +271,6 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 		if err := s.initCurrentSchemaContext(ctx, &deferred); err != nil {
 			return nil, err
 		}
-		var finish func(context.Context) error
 		if len(deferred) > 0 {
 			finish = func(ctx context.Context) error {
 				for _, work := range deferred {
@@ -279,12 +287,31 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 		return nil, s.InitSchemaContext(ctx)
 	}
 	if version == 0 {
-		exists, err := s.tableExistsContext(ctx, "messages")
+		exists, err := dbcore.TableExists(ctx, s.Core(), "messages")
 		if err != nil {
 			return nil, err
 		}
 		if !exists {
 			return nil, s.InitSchemaContext(ctx)
+		}
+	}
+	// At daemon startup all connections still share the archive's settings.
+	if !s.IsPostgreSQL() {
+		var relax bool
+		if err := s.db.QueryRowContext(ctx, `SELECT journal_mode = 'wal' AND synchronous = 2
+			FROM pragma_journal_mode, pragma_synchronous`).Scan(&relax); err != nil {
+			return nil, fmt.Errorf("read SQLite flush settings: %w", err)
+		}
+		if relax {
+			// WAL keeps NORMAL commits in order. After power loss the next
+			// start repeats any lost steps. The first FULL commit flushes them all.
+			// Restore before serving mail, even if the upgrade was canceled.
+			defer func() {
+				err = errors.Join(err, s.setSQLiteSynchronous(context.WithoutCancel(ctx), "FULL"))
+			}()
+			if err := s.setSQLiteSynchronous(ctx, "NORMAL"); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var deferred []func(context.Context) error
@@ -302,6 +329,22 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 		}
 		return nil
 	}, nil
+}
+
+// setSQLiteSynchronous holds each open connection until it has set them all.
+// Connections opened later use the archive's configured level.
+func (s *Store) setSQLiteSynchronous(ctx context.Context, level string) error {
+	for range s.db.Stats().OpenConnections {
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		if _, err := conn.ExecContext(ctx, "PRAGMA synchronous = "+level); err != nil {
+			return fmt.Errorf("set SQLite synchronous=%s: %w", level, err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) sqliteIndexExists(ctx context.Context, q contextRowQuerier, name string) (bool, error) {

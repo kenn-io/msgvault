@@ -8,11 +8,13 @@ import (
 	"math"
 	"strings"
 	"time"
-	"unicode"
+	"unicode/utf8"
 
+	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -32,13 +34,14 @@ const (
 
 // SearchRequest is the caller-facing input to Engine.Search.
 type SearchRequest struct {
-	Mode         Mode
-	FreeText     string
-	FTSQuery     string // optional override; defaults to FreeText
-	Filter       vector.Filter
-	Limit        int
-	SubjectTerms []string // lowercased terms for subject-boost check
-	Explain      bool     // reserved for future use; no-op in this task
+	Mode     Mode
+	FreeText string
+	Filter   vector.Filter
+	Limit    int
+	Terms    []string // parsed words and quoted phrases
+	Explain  bool     // reserved for future use; no-op in this task
+	// Rerank asks the engine to rescore top retrieval hits via Config.Rerank.
+	Rerank bool
 }
 
 // ResultMeta returns engine-level metadata alongside the hit list.
@@ -58,6 +61,7 @@ type ResultMeta struct {
 	QueryEmbeddingDuration time.Duration
 	RetrievalDuration      time.Duration
 	FailedPhase            string
+	Rerank                 RerankMeta
 }
 
 // EmbeddingClient embeds free-text queries. The engine uses it once per
@@ -98,6 +102,8 @@ type Config struct {
 	// (or SQLiteDialect.Rebind, which is identity) on SQLite.
 	Rebind     func(string) string
 	BuildScope vector.BuildScope
+	// Rerank is the optional stage requests opt into with SearchRequest.Rerank.
+	Rerank *RerankStage
 }
 
 // Engine orchestrates the generation check, query embedding, and fusion
@@ -191,6 +197,40 @@ func (e *Engine) BuildFilter(
 //
 // mode=fts is rejected with a clear error (legacy path handles it).
 func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedHit, ResultMeta, error) {
+	return e.SearchWithRerankContext(ctx, ctx, req)
+}
+
+// SearchWithRerankContext runs retrieval under ctx and optional reranking under
+// rerankCtx so callers with a shortened retrieval budget (such as mode=auto)
+// do not prematurely cancel reranking after retrieval succeeds.
+func (e *Engine) SearchWithRerankContext(ctx, rerankCtx context.Context, req SearchRequest) ([]vector.FusedHit, ResultMeta, error) {
+	if !req.Rerank {
+		return e.retrieve(ctx, req)
+	}
+	if e.cfg.Rerank == nil {
+		return nil, ResultMeta{}, ErrRerankNotConfigured
+	}
+	limit := req.Limit
+	if req.Mode == ModeVector {
+		// Keep the vector candidate budget fixed across pages so approximate
+		// search does not widen its pool and reshuffle the reranked prefix.
+		if budget := max(e.cfg.KPerSignal, e.cfg.Rerank.window()); budget > 0 {
+			req.Limit = budget
+		}
+	} else {
+		req.Limit = max(req.Limit, e.cfg.Rerank.window())
+	}
+	hits, meta, err := e.retrieve(ctx, req)
+	if err != nil {
+		return nil, ResultMeta{}, err
+	}
+	if rerankCtx == nil {
+		rerankCtx = ctx
+	}
+	return e.applyRerank(rerankCtx, req.FreeText, hits, limit, meta)
+}
+
+func (e *Engine) retrieve(ctx context.Context, req SearchRequest) ([]vector.FusedHit, ResultMeta, error) {
 	if req.Mode == ModeFTS {
 		return nil, ResultMeta{}, errors.New("mode=fts should be handled by the legacy engine")
 	}
@@ -260,33 +300,22 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 	if !ok {
 		return nil, ResultMeta{}, errors.New("hybrid mode requires a FusingBackend; non-fusing fallback not wired in MVP")
 	}
-	// FusedRequest.FTSTerms carries dialect-neutral, already-tokenized
-	// and punctuation-filtered terms (see vector.FusedRequest); each
-	// backend renders them through its own query dialect's BuildFTSTerm,
-	// so PG and SQLite prefix-match the SAME term set instead of one
-	// backend consuming the other's pre-built FTS5 expression. We
-	// tokenize FreeText here (strings.Fields + drop punctuation-only
-	// terms the FTS5 tokenizer would discard); an empty result skips the
-	// BM25 leg (vector-only) rather than dispatching a malformed query.
-	// An explicit FTSQuery override is also tokenized, never passed
-	// through verbatim. Tokenizing here is what neutralizes FTS5/tsquery
-	// metacharacters in a natural-language query (",", "?", ...) before
-	// they reach either backend's parser (issue #366). Only the hybrid
-	// path needs this: --mode fts sanitizes via Store.SearchMessages and
-	// --mode vector has no BM25 branch at all.
-	terms := ftsTerms(req.FreeText)
-	if req.FTSQuery != "" {
-		terms = ftsTerms(req.FTSQuery)
+	terms, subjectTerms := ftsTerms(req.Terms)
+	kPerSignal := e.cfg.KPerSignal
+	if req.Rerank && e.cfg.Rerank != nil && kPerSignal > 0 {
+		// Keep retrieval depth fixed across pages so pagination past the rerank
+		// window never expands KPerSignal and reshuffles fused rankings.
+		kPerSignal = max(kPerSignal, e.cfg.Rerank.window())
 	}
 	fReq := vector.FusedRequest{
 		FTSTerms:     terms,
 		QueryVec:     queryVec,
 		Generation:   active.ID,
-		KPerSignal:   e.cfg.KPerSignal,
+		KPerSignal:   kPerSignal,
 		Limit:        req.Limit,
 		RRFK:         e.cfg.RRFK,
 		SubjectBoost: e.cfg.SubjectBoost,
-		SubjectTerms: req.SubjectTerms,
+		SubjectTerms: subjectTerms,
 		Filter:       req.Filter,
 	}
 	retrievalStarted := time.Now()
@@ -361,41 +390,29 @@ func vectorHitsToFused(hits []vector.Hit) []vector.FusedHit {
 	return out
 }
 
-// ftsTerms turns a raw free-text query into the dialect-neutral term
-// slice for the hybrid BM25 branch, mirroring the --mode fts path
-// (Store.SearchMessages → strings.Fields): each whitespace-separated
-// term is kept verbatim, except terms the FTS5/tsquery tokenizers would
-// drop entirely (punctuation-only) are skipped. Returns nil when
-// nothing usable remains, which the fused query treats as "skip BM25"
-// (vector-only) rather than dispatching a malformed query. Each backend
-// renders these raw terms through its own query dialect's BuildFTSTerm,
-// which quote-escapes / lexeme-splits them — that is what neutralizes
-// embedded metacharacters like "," and "?" per backend (#366).
-func ftsTerms(freeText string) []string {
-	terms := strings.Fields(freeText)
-	kept := terms[:0]
-	for _, t := range terms {
-		if hasFTSToken(t) {
-			kept = append(kept, t)
+// Each term is a parsed word or quoted phrase. Skip terms the full-text index
+// can't match. Drop stop words unless nothing else is left; they never boost
+// subjects.
+func ftsTerms(terms []string) (matches, subjectTerms []string) {
+	var kept []string
+	seen := make(map[string]bool, len(terms))
+	for _, term := range terms {
+		term = strings.ToLower(term)
+		if seen[term] || !sqldialect.HasFTSToken(term) {
+			continue
+		}
+		seen[term] = true
+		kept = append(kept, term)
+		word := sqldialect.CanonicalFTSText(term)
+		if !lexical.IsStopWord(word) {
+			matches = append(matches, term)
+			if utf8.RuneCountInString(word) >= 2 {
+				subjectTerms = append(subjectTerms, term)
+			}
 		}
 	}
-	if len(kept) == 0 {
-		return nil
+	if len(matches) == 0 {
+		matches = kept
 	}
-	return kept
-}
-
-// hasFTSToken reports whether s contains a rune the default FTS5
-// tokenizer (unicode61) emits as part of a token — a Unicode letter or
-// digit. Punctuation-only terms tokenize to nothing, so a MATCH built
-// from them is a syntax error; callers drop them. Mirrors the helper of
-// the same name in internal/store (the two packages keep parallel
-// minimal abstractions rather than share a dependency).
-func hasFTSToken(s string) bool {
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return true
-		}
-	}
-	return false
+	return matches, subjectTerms
 }

@@ -8,11 +8,13 @@ import (
 	"io"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/tui/termtext"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -45,7 +47,7 @@ func TestRunEmbeddingsPruneRemovesOrphansWithoutEmbeddingCalls(t *testing.T) {
 		{MessageID: 9001, Vector: []float32{1, 0, 0, 0}},
 	}))
 	require.NoError(t, backend.Close())
-	require.NoError(t, mainStore.Close())
+	invocationFromContext(testCtx).archive = mainStore
 
 	var output bytes.Buffer
 	command := &cobra.Command{Use: "prune"}
@@ -93,7 +95,7 @@ func TestRunEmbeddingsOptimizeBuildsFromStoredVectorsWithoutProvider(t *testing.
 	}
 	require.NoError(t, backend.Upsert(testCtx, generation, chunks))
 	require.NoError(t, backend.Close())
-	require.NoError(t, mainStore.Close())
+	invocationFromContext(testCtx).archive = mainStore
 
 	originalWorker := runAcceleratorWorkerSubprocess
 	runAcceleratorWorkerSubprocess = func(
@@ -110,7 +112,7 @@ func TestRunEmbeddingsOptimizeBuildsFromStoredVectorsWithoutProvider(t *testing.
 	command.SetContext(testCtx)
 	command.SetOut(&stdout)
 	command.SetErr(&stderr)
-	require.NoError(t, runEmbeddingsOptimize(command, []string{strconv.FormatInt(int64(generation), 10)}))
+	require.NoError(t, runEmbeddingsOptimizeManaged(command, []string{strconv.FormatInt(int64(generation), 10)}, nil))
 	assert.Contains(t, stdout.String(), "accelerator ready (512 vectors)")
 	assert.Contains(t, stderr.String(), "Training accelerator")
 
@@ -127,7 +129,7 @@ func TestRunEmbeddingsOptimizeBuildsFromStoredVectorsWithoutProvider(t *testing.
 	require.NoError(t, reopened.RetireGeneration(testCtx, generation, false))
 	require.NoError(t, command.Flags().Set("drop", "true"))
 	stdout.Reset()
-	require.NoError(t, runEmbeddingsOptimize(command, []string{strconv.FormatInt(int64(generation), 10)}))
+	require.NoError(t, runEmbeddingsOptimizeManaged(command, []string{strconv.FormatInt(int64(generation), 10)}, nil))
 	assert.Contains(t, stdout.String(), "accelerator dropped")
 	status, err = reopened.Accelerator(testCtx, generation)
 	require.NoError(t, err)
@@ -244,16 +246,11 @@ func TestRunEmbeddingsActivate_ContextualRequiresConvergenceUnlessForced(t *test
 	require.NoError(backend.AdvanceDocumentChangeWatermark(testCtx, gen, 1))
 	require.NoError(backend.SetDocumentReconcileCursor(testCtx, gen, "done:2"))
 	require.NoError(backend.Close())
-	require.NoError(mainStore.Close())
+	invocationFromContext(testCtx).archive = mainStore
 
-	oldYes, oldForce := embeddingsActivateYes, embeddingsActivateForce
-	t.Cleanup(func() { embeddingsActivateYes, embeddingsActivateForce = oldYes, oldForce })
-	embeddingsActivateYes = true
-	embeddingsActivateForce = false
-	cmd := embeddingsActivateCmd
-	previousContext := cmd.Context()
+	cmd := newEmbeddingsActivateCmd()
 	cmd.SetContext(testCtx)
-	t.Cleanup(func() { cmd.SetContext(previousContext) })
+	require.NoError(cmd.Flags().Set("yes", "true"))
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	t.Cleanup(func() { cmd.SetOut(nil) })
@@ -263,7 +260,7 @@ func TestRunEmbeddingsActivate_ContextualRequiresConvergenceUnlessForced(t *test
 	require.Error(err)
 	assert.Contains(err.Error(), "journal=1/2")
 
-	embeddingsActivateForce = true
+	require.NoError(cmd.Flags().Set("force", "true"))
 	require.NoError(runEmbeddingsActivate(cmd, []string{genArg}))
 	assert.Contains(output.String(), "Generation "+genArg+" activated")
 }
@@ -312,17 +309,13 @@ func TestRunEmbeddingsActivateOpenAIBlocksMissingPersonCoverage(t *testing.T) {
 	gen, err := backend.CreateGeneration(testCtx, c.Vector.Embeddings.Model, 4, c.Vector.GenerationFingerprint())
 	require.NoError(err)
 	require.NoError(backend.Close())
-	require.NoError(mainStore.Close())
+	invocationFromContext(testCtx).archive = mainStore
 
-	oldYes, oldForce := embeddingsActivateYes, embeddingsActivateForce
-	t.Cleanup(func() { embeddingsActivateYes, embeddingsActivateForce = oldYes, oldForce })
-	embeddingsActivateYes = true
-	embeddingsActivateForce = false
-	previousContext := embeddingsActivateCmd.Context()
-	embeddingsActivateCmd.SetContext(testCtx)
-	t.Cleanup(func() { embeddingsActivateCmd.SetContext(previousContext) })
+	cmd := newEmbeddingsActivateCmd()
+	cmd.SetContext(testCtx)
+	require.NoError(cmd.Flags().Set("yes", "true"))
 
-	err = runEmbeddingsActivate(embeddingsActivateCmd,
+	err = runEmbeddingsActivate(cmd,
 		[]string{strconv.FormatInt(int64(gen), 10)})
 	require.Error(err)
 	assert.Contains(err.Error(), "person_coverage_complete=false")
@@ -331,10 +324,10 @@ func TestRunEmbeddingsActivateOpenAIBlocksMissingPersonCoverage(t *testing.T) {
 	assert.Contains(err.Error(), "msgvault embeddings resume --backstop")
 	assert.Contains(err.Error(), "--force")
 	assert.NotContains(err.Error(), "activate automatically")
-	assertManualGenerationState(t, gen, vector.GenerationBuilding)
+	assertManualGenerationState(cmd.Context(), t, gen, vector.GenerationBuilding)
 }
 
-func setupManualContextualGeneration(t *testing.T, fingerprint string, retire bool) vector.GenerationID {
+func setupManualContextualGeneration(t *testing.T, fingerprint string, retire bool) (*cobra.Command, vector.GenerationID) {
 	t.Helper()
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "msgvault.db")
@@ -365,21 +358,16 @@ func setupManualContextualGeneration(t *testing.T, fingerprint string, retire bo
 		require.NoError(t, backend.RetireGeneration(testCtx, gen, false))
 	}
 	require.NoError(t, backend.Close())
-	require.NoError(t, mainStore.Close())
+	invocationFromContext(testCtx).archive = mainStore
 
-	oldYes, oldForce := embeddingsActivateYes, embeddingsActivateForce
-	t.Cleanup(func() { embeddingsActivateYes, embeddingsActivateForce = oldYes, oldForce })
-	embeddingsActivateYes = true
-	embeddingsActivateForce = false
-	previousContext := embeddingsActivateCmd.Context()
-	embeddingsActivateCmd.SetContext(testCtx)
-	t.Cleanup(func() { embeddingsActivateCmd.SetContext(previousContext) })
-	return gen
+	cmd := newEmbeddingsActivateCmd()
+	cmd.SetContext(testCtx)
+	require.NoError(t, cmd.Flags().Set("yes", "true"))
+	return cmd, gen
 }
 
-func assertManualGenerationState(t *testing.T, gen vector.GenerationID, want vector.GenerationState) {
+func assertManualGenerationState(ctx context.Context, t *testing.T, gen vector.GenerationID, want vector.GenerationState) {
 	t.Helper()
-	ctx := embeddingsActivateCmd.Context()
 	db, rebind, closeDB, err := openEmbeddingsMetadataDB(ctx)
 	require.NoError(t, err)
 	defer closeDB()
@@ -390,21 +378,21 @@ func assertManualGenerationState(t *testing.T, gen vector.GenerationID, want vec
 
 func TestRunEmbeddingsActivate_ContextualLifecycleRefusalsStayNonActivating(t *testing.T) {
 	t.Run("wrong generation fingerprint", func(t *testing.T) {
-		gen := setupManualContextualGeneration(t,
+		cmd, gen := setupManualContextualGeneration(t,
 			"voyage-context-4:4:p1-111111:c32768:e1:avoyage-contextual:v0", false)
-		err := runEmbeddingsActivate(embeddingsActivateCmd,
+		err := runEmbeddingsActivate(cmd,
 			[]string{strconv.FormatInt(int64(gen), 10)})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "does not match config")
-		assertManualGenerationState(t, gen, vector.GenerationBuilding)
+		assertManualGenerationState(cmd.Context(), t, gen, vector.GenerationBuilding)
 	})
 	t.Run("retired generation", func(t *testing.T) {
-		gen := setupManualContextualGeneration(t, "", true)
-		err := runEmbeddingsActivate(embeddingsActivateCmd,
+		cmd, gen := setupManualContextualGeneration(t, "", true)
+		err := runEmbeddingsActivate(cmd,
 			[]string{strconv.FormatInt(int64(gen), 10)})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `is "retired", not "building"`)
-		assertManualGenerationState(t, gen, vector.GenerationRetired)
+		assertManualGenerationState(cmd.Context(), t, gen, vector.GenerationRetired)
 	})
 }
 
@@ -420,12 +408,13 @@ func TestRunEmbeddingsListDoesNotWriteDuringEmbeddingJob(t *testing.T) {
 	cfg.Vector.Embed.Scope.Accounts = []string{"catalogue@example.test"}
 	ctx := withTestConfig(t, cfg)
 	main := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	invocationFromContext(ctx).archive = main
 	_, err := main.GetOrCreateSource("gmail", "catalogue@example.test")
 	require.NoError(err)
 	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainDB: main.DB(), Dimension: 4})
 	require.NoError(err)
 	defer func() { require.NoError(backend.Close()) }()
-	_, err = backend.CreateGeneration(ctx, "example-model", 4, "example-fingerprint")
+	_, err = backend.CreateGeneration(ctx, "日本語の埋め込みモデル", 4, "example-fingerprint")
 	require.NoError(err)
 	writer, err := backend.DB().Conn(ctx)
 	require.NoError(err)
@@ -450,7 +439,11 @@ func TestRunEmbeddingsListDoesNotWriteDuringEmbeddingJob(t *testing.T) {
 	cmd.SetContext(ctx)
 	cmd.SetOut(&output)
 	require.NoError(runEmbeddingsList(cmd, nil))
-	assert.Contains(output.String(), "example-model")
+	header, row, _ := strings.Cut(output.String(), "\n")
+	beforeDim, _, _ := strings.Cut(header, "DIM")
+	beforeValue, _, found := strings.Cut(row, "4  ")
+	require.True(found, row)
+	assert.Equal(termtext.DisplayWidth(beforeDim), termtext.DisplayWidth(beforeValue))
 }
 
 func TestEmbeddingsListRequiresUpgradeWithoutWritingOldMetadata(t *testing.T) {
@@ -464,6 +457,7 @@ func TestEmbeddingsListRequiresUpgradeWithoutWritingOldMetadata(t *testing.T) {
 	cfg.Vector.Embeddings.Dimension = 4
 	ctx := withTestConfig(t, cfg)
 	main := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	invocationFromContext(ctx).archive = main
 	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainDB: main.DB(), Dimension: 4})
 	require.NoError(err)
 	defer func() { require.NoError(backend.Close()) }()

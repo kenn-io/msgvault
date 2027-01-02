@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 )
 
 type sweepCLIFixture struct {
@@ -81,7 +83,7 @@ func TestPeopleSweepThroughDaemonRouterAndCobra(t *testing.T) {
 	st, personID, cfg := newPersonSweepCommandStore(t, false)
 	profile, err := cfg.Profile()
 	require.NoError(err)
-	_, err = st.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: "run-fixture", Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, ProgramFingerprint: "program", CatalogFingerprint: "catalog", ProviderFingerprint: profile.Fingerprint, StartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
+	_, err = sweep.New(st).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: "run-fixture", Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, ProgramFingerprint: "program", CatalogFingerprint: "catalog", ProviderFingerprint: profile.Fingerprint, StartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
 	require.NoError(err)
 	backend, fixture := newSweepMCPBackend(t, localPersonSweepCommandDeps(cfg, st), st)
 	run := func(args map[string]any) map[string]any {
@@ -202,7 +204,7 @@ func TestPeopleSweepApprovedRunUsesProductionWorker(t *testing.T) {
 		full := config.NewDefaultConfig()
 		full.Data.DataDir = dataDir
 		full.People.Sweep = sweep
-		return newProductionPersonSweepWorker(full, st)
+		return newProductionPersonSweepWorker(full, st, os.LookupEnv)
 	}
 	backend, _ := newSweepMCPBackend(t, deps, st)
 	args := map[string]any{"person_id": selected, "limit": 1, "backstop": true, "provider_fingerprint": profile.Fingerprint}
@@ -258,7 +260,7 @@ func TestPeopleSweepFixedArgumentsAndSafeErrors(t *testing.T) {
 	check.Nil(pos)
 	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"private diagnostic"}`))
+		_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"msgvault activity has been running for 9m26s"}`))
 	})
 	backend := newDaemonMCPOperations(client, nil)
 	backend.supported = []string{"get_people_sweep_status"}
@@ -267,6 +269,7 @@ func TestPeopleSweepFixedArgumentsAndSafeErrors(t *testing.T) {
 	must.True(result.IsError)
 	data, err := json.Marshal(result.Output)
 	must.NoError(err)
+	check.Equal("daemon busy: msgvault activity has been running for 9m26s; retry later", result.Text)
 	check.JSONEq(`{"error":"operation_in_progress","operation_may_have_completed":false}`, string(data))
 	for _, tc := range []struct {
 		name, stderr, body, want string

@@ -5,12 +5,15 @@ import (
 	"errors"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 type BookRoles struct {
-	WriteTarget  bool
-	Subscribed   bool
-	LookupSource bool
+	WriteTarget   bool
+	Subscribed    bool
+	LookupSource  bool
+	PublishPolicy *string
+	ChatHandles   *bool
 	// Expected, when set, is the state the change was approved against.
 	Expected *store.CardDAVBookRoleExpectation
 }
@@ -29,12 +32,12 @@ type PublicationView struct {
 	PersonID                int64
 	State                   PublicationState
 	Desired                 bool
-	PendingOperation        store.CardDAVMutationOperation
+	PendingOperation        carddavrecord.MutationOperation
 	AddressBook             *AddressBookIdentity
 	ConflictID              *int64
 }
 
-func (s *Service) ListBooks(ctx context.Context) ([]store.CardDAVAddressBook, error) {
+func (s *Service) ListBooks(ctx context.Context) ([]carddavrecord.AddressBook, error) {
 	if s == nil || s.store == nil {
 		return nil, errors.New("CardDAV service is not configured")
 	}
@@ -48,10 +51,21 @@ func (s *Service) SetBookRoles(ctx context.Context, bookID int64, roles BookRole
 	if err := s.requireOwnBook(ctx, bookID); err != nil {
 		return err
 	}
-	return s.store.SetCardDAVBookRolesContext(ctx, bookID, store.CardDAVBookRoles{
+	return roles.Apply(ctx, s.store, bookID)
+}
+
+// Apply is shared by connection-scoped and directory-wide role changes.
+func (roles BookRoles) Apply(ctx context.Context, st *store.Store, bookID int64) error {
+	var policy string
+	if roles.PublishPolicy != nil {
+		policy = *roles.PublishPolicy
+	}
+	return st.SetCardDAVBookRolesContext(ctx, bookID, store.CardDAVBookRoles{
+		PublishPolicy:  policy,
 		IsWriteTarget:  roles.WriteTarget,
 		IsSubscribed:   roles.Subscribed,
 		IsLookupSource: roles.LookupSource,
+		ChatHandles:    roles.ChatHandles,
 	}, roles.Expected)
 }
 
@@ -95,9 +109,9 @@ func publicationViewFromSource(source *store.CardDAVPublicationStateSource) *Pub
 	return view
 }
 
-func (s *Service) Publication(ctx context.Context, personID int64) (*store.CardDAVPublication, error) {
+func (s *Service) Publication(ctx context.Context, personID int64) (*carddavrecord.Publication, error) {
 	if s == nil || s.store == nil || personID <= 0 {
 		return nil, errors.New("CardDAV service is not configured")
 	}
-	return s.store.GetCardDAVPublicationContext(ctx, personID)
+	return s.repo.GetPublication(ctx, personID)
 }

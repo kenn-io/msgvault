@@ -6,10 +6,12 @@ import (
 	"encoding/json/v2"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"go.kenn.io/kit/pack"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 )
 
 // backupFreezeWatchdogTimeout bounds how long a backup freeze may hold the
@@ -20,10 +22,17 @@ import (
 const backupFreezeWatchdogTimeout = 5 * time.Minute
 
 // backupFreezeQuiesceTimeout bounds how long Begin waits for daemon-owned
-// readers outside the operation gate, such as analytics cache builds, to stop.
-// Stopping is a context cancellation and a lock wait, so a reader still
-// running after this long is reported to the backup instead of waited for.
+// readers outside the operation gate, such as analytics cache builds and
+// in-flight API reads, to stop. Stopping is a context cancellation and a lock
+// or drain wait, so a reader still running after this long is reported to the
+// backup instead of waited for.
 const backupFreezeQuiesceTimeout = 30 * time.Second
+
+// backupFreezeReadGraceTimeout bounds how long Begin lets in-flight API reads
+// finish on their own before canceling their contexts. Short interactive reads
+// complete undisturbed while slow queries are interrupted promptly instead of
+// blocking the WAL checkpoint.
+const backupFreezeReadGraceTimeout = 5 * time.Second
 
 const (
 	backupFreezeBeginPath = "/api/v1/backup/freeze/begin"
@@ -105,7 +114,7 @@ type backupFreezeEndResponse struct{}
 // while a freeze is already active is rejected without touching the gate.
 func (s *Server) handleBackupFreezeBegin(w http.ResponseWriter, r *http.Request) {
 	if s.requestAuthentication(r).Mode != AuthModeCaller && (!isSameHostRequest(r) || !s.apiRequestAuthorized(r)) {
-		writeError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
 		return
 	}
 
@@ -113,7 +122,7 @@ func (s *Server) handleBackupFreezeBegin(w http.ResponseWriter, r *http.Request)
 	state.mu.Lock()
 	if state.active {
 		state.mu.Unlock()
-		writeError(w, http.StatusConflict, "backup_freeze_active", "a backup freeze is already active")
+		apiwire.WriteError(w, http.StatusConflict, "backup_freeze_active", "a backup freeze is already active")
 		return
 	}
 	state.active = true
@@ -135,40 +144,64 @@ func (s *Server) handleBackupFreezeBegin(w http.ResponseWriter, r *http.Request)
 	}
 
 	quiesceCtx, cancelQuiesce := context.WithTimeout(r.Context(), backupFreezeQuiesceTimeout)
-	resumeIdentity, err := s.identityRefresh.pause(quiesceCtx, s)
-	if err != nil {
+	var cleanups []func()
+	runCleanups := func() {
+		for _, cleanup := range slices.Backward(cleanups) {
+			cleanup()
+		}
+	}
+	failQuiesce := func(err error) {
 		cancelQuiesce()
+		runCleanups()
 		done()
 		state.mu.Lock()
 		state.active = false
 		state.mu.Unlock()
 		s.logger.Warn("backup freeze could not stop daemon archive readers", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "backup_readers_busy", err.Error())
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "backup_readers_busy", err.Error())
+	}
+
+	resumeIdentity, err := s.identityRefresh.pause(quiesceCtx, s)
+	if err != nil {
+		failQuiesce(err)
 		return
 	}
-	release := func() {
-		resumeIdentity()
-		done()
-	}
+	cleanups = append(cleanups, resumeIdentity)
+
 	if s.backupQuiesce != nil {
 		resume, err := s.backupQuiesce(quiesceCtx)
-		cancelQuiesce()
 		if err != nil {
-			release()
-			state.mu.Lock()
-			state.active = false
-			state.mu.Unlock()
-			s.logger.Warn("backup freeze could not stop daemon archive readers", "error", err)
-			writeError(w, http.StatusServiceUnavailable, "backup_readers_busy", err.Error())
+			failQuiesce(err)
 			return
 		}
-		release = func() {
-			resume()
-			resumeIdentity()
-			done()
-		}
-	} else {
-		cancelQuiesce()
+		cleanups = append(cleanups, resume)
+	}
+
+	resumeAPIReads, err := s.backupReads.Pause(quiesceCtx, backupFreezeReadGraceTimeout, s.clockNow, s.logger)
+	if err != nil {
+		failQuiesce(err)
+		return
+	}
+	cleanups = append(cleanups, resumeAPIReads)
+
+	resumeStats, err := s.statsSnapshots.Pause(quiesceCtx, "stats refresh")
+	if err != nil {
+		failQuiesce(err)
+		return
+	}
+	cleanups = append(cleanups, resumeStats)
+
+	resumeVirtualAccounts, err := s.virtualAccountSnapshots.Pause(quiesceCtx, "virtual account catalog refresh")
+	if err != nil {
+		failQuiesce(err)
+		return
+	}
+	cleanups = append(cleanups, resumeVirtualAccounts)
+	cancelQuiesce()
+
+	release := func() {
+		runCleanups()
+		done()
 	}
 
 	token := pack.NewPackID()
@@ -180,7 +213,7 @@ func (s *Server) handleBackupFreezeBegin(w http.ResponseWriter, r *http.Request)
 	})
 	state.mu.Unlock()
 
-	writeJSON(w, http.StatusOK, backupFreezeBeginResponse{Token: token})
+	apiwire.WriteJSON(w, http.StatusOK, backupFreezeBeginResponse{Token: token})
 }
 
 // handleBackupFreezeEnd closes a backup freeze window opened by Begin,
@@ -189,30 +222,30 @@ func (s *Server) handleBackupFreezeBegin(w http.ResponseWriter, r *http.Request)
 // backup must fail rather than silently proceed unfrozen.
 func (s *Server) handleBackupFreezeEnd(w http.ResponseWriter, r *http.Request) {
 	if s.requestAuthentication(r).Mode != AuthModeCaller && (!isSameHostRequest(r) || !s.apiRequestAuthorized(r)) {
-		writeError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
 		return
 	}
 
 	var req backupFreezeEndRequest
 	dec := jsontext.NewDecoder(r.Body)
 	if err := json.UnmarshalDecode(dec, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
 	}
-	if !requireSingleJSONValue(w, dec, "invalid_request") {
+	if !apiwire.RequireSingleJSONValue(w, dec, "invalid_request") {
 		return
 	}
 
 	release, ok := s.clearBackupFreeze(req.Token)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "backup_freeze_not_active",
+		apiwire.WriteError(w, http.StatusBadRequest, "backup_freeze_not_active",
 			"no active backup freeze with that token")
 		return
 	}
 	if release != nil {
 		release()
 	}
-	writeJSON(w, http.StatusOK, backupFreezeEndResponse{})
+	apiwire.WriteJSON(w, http.StatusOK, backupFreezeEndResponse{})
 }
 
 // releaseBackupFreezeOnWatchdog fires when a backup freeze outlives

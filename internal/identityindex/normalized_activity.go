@@ -49,12 +49,12 @@ WITH message_facts AS (
 	       (m.deleted_from_source_at IS NOT NULL) AS deleted_from_source,
 	       (u.message_id IS NOT NULL) AS unsent,
 	       %s AS email_invite,
-	       year(m.sent_at)::SMALLINT AS occurred_year,
+	       year(m.sent_at)::BIGINT AS occurred_year,
 	       m.sender_id::BIGINT AS sender_id,
 	       m.owner_participant_id::BIGINT AS owner_participant_id
 	FROM %s m
-	JOIN read_parquet('%s') s ON s.id = m.source_id
-	LEFT JOIN read_parquet('%s') c ON c.id = m.conversation_id
+	JOIN read_parquet('%s', hive_partitioning=false) s ON s.id = m.source_id
+	LEFT JOIN read_parquet('%s', hive_partitioning=false) c ON c.id = m.conversation_id
 	LEFT JOIN %s u ON u.message_id = m.id
 	WHERE year(m.sent_at) = %d
 ), canon AS (
@@ -111,8 +111,8 @@ FROM message_facts m`, EntryKindSQL("m.message_type"),
 		calevent.EmailInviteSQL("m.message_type", "s.source_type", "COALESCE(m.archive_only, FALSE)"),
 		messages, quoteSQLString(path("sources")),
 		quoteSQLString(path("conversations")), unsentMessages, occurredYear,
-		CanonicalParticipantsSQL(fmt.Sprintf("read_parquet('%s')", quoteSQLString(path("participants"))), fmt.Sprintf("read_parquet('%s')", quoteSQLString(path("participant_clusters")))),
-		OwnerCanonicalsSQL(fmt.Sprintf("read_parquet('%s')", quoteSQLString(path("owner_participants"))), "canon"), recipients,
+		CanonicalParticipantsSQL(fmt.Sprintf("read_parquet('%s', hive_partitioning=false)", quoteSQLString(path("participants"))), fmt.Sprintf("read_parquet('%s', hive_partitioning=false)", quoteSQLString(path("participant_clusters")))),
+		OwnerCanonicalsSQL(fmt.Sprintf("read_parquet('%s', hive_partitioning=false)", quoteSQLString(path("owner_participants"))), "canon"), recipients,
 		SenderEnvelopeDomainExpr("mr.email_address"), recipients)
 }
 
@@ -251,5 +251,5 @@ func RelayAbsentExpr(messageID, recipients string) string {
 
 // ParticipantIdentifierExpr selects a service ID for display when no name is known.
 func ParticipantIdentifierExpr(alias, prefix string) string {
-	return "(SELECT pi.identifier_value FROM " + prefix + "participant_identifiers pi WHERE pi.participant_id = " + alias + ".id AND pi.identifier_type IN ('x_user', 'line') ORDER BY CASE WHEN pi.identifier_type = 'x_user' THEN 0 ELSE 1 END, pi.identifier_value LIMIT 1)"
+	return "(SELECT pi.identifier_value FROM " + prefix + "participant_identifiers pi WHERE pi.participant_id = " + alias + ".id AND (pi.identifier_type IN ('x_user', 'line', 'google_voice') OR (pi.identifier_type = 'synctech_sms' AND SUBSTR(pi.identifier_value, 1, 13) <> 'unknown-call:')) ORDER BY CASE pi.identifier_type WHEN 'x_user' THEN 0 WHEN 'synctech_sms' THEN 2 ELSE 1 END, pi.identifier_value LIMIT 1)"
 }

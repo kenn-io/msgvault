@@ -182,14 +182,13 @@ func TestReauthAliasMismatchUnchangedForWriteGrant(t *testing.T) {
 // rendering, which repeats the current run's grant mode rather than the
 // account's recorded one — no token exists yet at that point.
 func TestAddAccountGrantFlagSuffix(t *testing.T) {
-	saveAddAccountFlags(t)
-	oauthAppName = ""
+	opts := addAccountOptions{}
 
-	readonlyGrant = false
-	assert.Empty(t, addAccountGrantFlagSuffix())
+	opts.readonlyGrant = false
+	assert.Empty(t, opts.addAccountGrantFlagSuffix())
 
-	readonlyGrant = true
-	assert.Equal(t, " --readonly", addAccountGrantFlagSuffix())
+	opts.readonlyGrant = true
+	assert.Equal(t, " --readonly", opts.addAccountGrantFlagSuffix())
 }
 
 // TestAddAccountAuthorizeErrorRepeatsReadonly is the behavioural half: a
@@ -197,25 +196,25 @@ func TestAddAccountGrantFlagSuffix(t *testing.T) {
 // that would request write access.
 func TestAddAccountAuthorizeErrorRepeatsReadonly(t *testing.T) {
 	assert := assert.New(t)
-	saveAddAccountFlags(t)
-	oauthAppName = ""
+
+	opts := addAccountOptions{}
 
 	mismatch := &oauth.TokenMismatchError{
 		Expected: "alias@gmail.com",
 		Actual:   "primary@gmail.com",
 	}
 
-	readonlyGrant = true
-	err := addAccountAuthorizeError(mismatch, false)
+	opts.readonlyGrant = true
+	err := opts.addAccountAuthorizeError(mismatch, false)
 	assert.Contains(err.Error(), "msgvault add-account primary@gmail.com --readonly")
 
-	readonlyGrant = false
-	err = addAccountAuthorizeError(mismatch, false)
+	opts.readonlyGrant = false
+	err = opts.addAccountAuthorizeError(mismatch, false)
 	assert.Contains(err.Error(), "msgvault add-account primary@gmail.com")
 	assert.NotContains(err.Error(), "--readonly")
 
-	oauthAppName = "work"
-	readonlyGrant = true
-	err = addAccountAuthorizeError(mismatch, false)
+	opts.oauthApp = "work"
+	opts.readonlyGrant = true
+	err = opts.addAccountAuthorizeError(mismatch, false)
 	assert.Contains(err.Error(), "msgvault add-account primary@gmail.com --oauth-app 'work' --readonly")
 }

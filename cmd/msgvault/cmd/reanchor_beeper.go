@@ -11,10 +11,12 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/chatsync"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-func newSyncBeeperReanchorCmd() *cobra.Command {
+func newSyncBeeperReanchorCmd(run func(*cobra.Command, chatsync.BeeperReanchorOptions) (*beeper.ReanchorReport, error)) *cobra.Command {
 	var account string
 	var apply bool
 	var anchors []string
@@ -57,28 +59,10 @@ Examples:
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			if !isDaemonCLISubprocess() {
+			if run == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			imp, _, accountIDs, _, cleanup, err := openBeeperImporterWithMode(cmd.Context(), []string{account}, state, true, apply)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
-			defer stop()
-
-			report, reanchorErr := imp.Reanchor(ctx, beeper.ReanchorOptions{
-				AccountID:   accountIDs[0],
-				Apply:       apply,
-				Resolutions: resolutions,
-			})
+			report, reanchorErr := run(cmd, chatsync.BeeperReanchorOptions{Account: account, Apply: apply, Resolutions: resolutions})
 			if report != nil {
 				if writeErr := writeBeeperReanchorReport(cmd.OutOrStdout(), report, anchors, jsonOutput); writeErr != nil {
 					return errors.Join(reanchorErr, writeErr)
@@ -137,7 +121,7 @@ func writeBeeperReanchorReport(out io.Writer, report *beeper.ReanchorReport, anc
 					textutil.SanitizeTerminal(ch.Anchor.ArchivedSourceMessageID),
 					textutil.SanitizeTerminal(ch.Anchor.LiveMessageID),
 					ch.Anchor.Timestamp.UTC().Format(time.RFC3339),
-					ch.OverlapMatched, plural(int64(ch.OverlapMatched), "match", "matches"))
+					ch.OverlapMatched, clioutput.Plural(int64(ch.OverlapMatched), "match", "matches"))
 				if ch.Status == beeper.ReanchorChatResolved {
 					warning := ch.Reason
 					if warning == "" {

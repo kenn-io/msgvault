@@ -7,7 +7,6 @@ import (
 	"math"
 	"os"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -77,7 +79,7 @@ func TestActivityIntersectionsUseTheSameStableRefsAndIndependentPages(t *testing
 	assert.Equal(int64(2), personDay.ActivityTotalCount)
 	assert.Equal(int64(2), personDay.EntryTotalCount)
 	assert.Equal(firstEntry.ID, personDay.Entries[0].ID)
-	assert.Equal(store.RefKindMessage, personDay.Activity[0].Kind)
+	assert.Equal(activityrecord.RefKindMessage, personDay.Activity[0].Kind)
 	assert.Equal("UTC", personDay.Activity[0].Timezone)
 	assert.Equal("sent_at", personDay.Activity[0].DateOrigin)
 	assert.Equal("timestamp", personDay.Activity[0].DatePrecision)
@@ -291,14 +293,14 @@ func TestDayPaginationAndReferenceMetadataAreDeterministic(t *testing.T) {
 			meeting = ref
 		}
 	}
-	assert.Equal(store.RefKindMeeting, meeting.Kind)
+	assert.Equal(activityrecord.RefKindMeeting, meeting.Kind)
 	assert.Equal("meeting:"+strconv.FormatInt(meetingID, 10), meeting.Ref)
 	assert.Equal("sent_at", meeting.DateOrigin)
 	assert.Equal("day", meeting.DatePrecision)
 	assert.Equal("UTC", meeting.Timezone)
 	assert.Zero(meeting.UTCOffsetMinutes)
-	assert.Equal(store.RoleOrganizer, meeting.Role)
-	assert.Equal(store.EvidenceDirect, meeting.Evidence)
+	assert.Equal(activityrecord.RoleOrganizer, meeting.Role)
+	assert.Equal(activityrecord.EvidenceDirect, meeting.Evidence)
 	assert.Equal("2026-07-30", meeting.LocalDate)
 
 	var dayMeeting store.ActivityRef
@@ -390,7 +392,7 @@ func TestContactStateDerivesCadenceAndDirectChannelAtReadTime(t *testing.T) {
 	require.NotNil(state.CadenceDueAt)
 	assert.Equal(last.AddDate(0, 0, 2), *state.CadenceDueAt)
 	assert.Equal(store.CadenceOK, state.CadenceStatus)
-	assert.Equal(store.ChannelEmail, state.InferredChannel)
+	assert.Equal(activityrecord.ChannelEmail, state.InferredChannel)
 
 	state, err = f.Store.ContactStateContext(t.Context(), personID, last.AddDate(0, 0, 2).Add(time.Nanosecond))
 	require.NoError(err)
@@ -408,17 +410,17 @@ func TestContactStateDerivesCadenceAndDirectChannelAtReadTime(t *testing.T) {
 func TestContactStateMarksExistingProjectionStaleWhileQueueIsPending(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	f, personID := activityProjectionFixture(t)
-	revisions, err := f.Store.ContactRevisionsContext(t.Context())
+	f, personID := activityfixture.New(t)
+	revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 	require.NoError(err)
-	seedActivityReconciledEpoch(t, f.Store, revisions)
+	activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 	occurredAt := time.Date(2026, 7, 30, 12, 0, 0, 0, time.UTC)
 	messageID := f.NewMessage().
 		WithSourceMessageID("contact-state-pending-existing").
 		WithSentAt(occurredAt).
 		Create(t, f.Store)
-	_, err = f.Store.ProjectActivityBatchContext(t.Context(), []store.ActivityProjection{
-		activityProjectionForMessage(t, f, messageID, personID, occurredAt),
+	_, err = activityrepo.New(f.Store).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{
+		activityfixture.ForMessage(t, f, messageID, personID, occurredAt),
 	})
 	require.NoError(err)
 
@@ -426,8 +428,8 @@ func TestContactStateMarksExistingProjectionStaleWhileQueueIsPending(t *testing.
 	require.NoError(err)
 	assert.False(fresh.Stale)
 
-	_, err = activityExec(t.Context(), f.Store,
-		`UPDATE messages SET metadata = ? WHERE id = ?`, activityTouch("queued change"), messageID)
+	_, err = activityfixture.Exec(t.Context(), f.Store,
+		`UPDATE messages SET metadata = ? WHERE id = ?`, activityfixture.Touch("queued change"), messageID)
 	require.NoError(err)
 	pending, err := f.Store.ContactStateContext(t.Context(), personID, occurredAt)
 	require.NoError(err)
@@ -447,7 +449,7 @@ func TestContactStateMarksExistingProjectionStaleWhileQueueIsPending(t *testing.
 func TestProjectorClassifiesImportedMeetingTranscriptAsMeeting(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, personID := activityProjectionFixture(t)
+	f, personID := activityfixture.New(t)
 	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, "owner@example.com", "manual"))
 	var attendeeParticipantID int64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
@@ -472,7 +474,7 @@ func TestProjectorClassifiesImportedMeetingTranscriptAsMeeting(t *testing.T) {
 	require.NoError(f.Store.ReplaceMessageRecipients(
 		messageID, "to", []int64{attendeeParticipantID}, []string{"Activity Contact"}))
 
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25,
 	})
 	require.NoError(err)
@@ -483,16 +485,16 @@ func TestProjectorClassifiesImportedMeetingTranscriptAsMeeting(t *testing.T) {
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
 		`SELECT ref_kind, channel, direction FROM activity_events WHERE message_id = ?`),
 		messageID).Scan(&refKind, &channel, &direction))
-	assert.Equal(string(store.RefKindMeeting), refKind)
-	assert.Equal(string(store.ChannelMeeting), channel)
-	assert.Equal(string(store.DirectionOutbound), direction)
+	assert.Equal(string(activityrecord.RefKindMeeting), refKind)
+	assert.Equal(string(activityrecord.ChannelMeeting), channel)
+	assert.Equal(string(activityrecord.DirectionOutbound), direction)
 
 	var role string
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 		SELECT role FROM activity_event_persons
 		WHERE message_id = ? AND person_id = ?`),
 		messageID, personID).Scan(&role))
-	assert.Equal(string(store.RoleAttendee), role,
+	assert.Equal(string(activityrecord.RoleAttendee), role,
 		"the addressed person is a meeting attendee, not an email recipient")
 }
 
@@ -506,7 +508,7 @@ func TestProjectorClassifiesImportedMeetingTranscriptAsMeeting(t *testing.T) {
 func TestRepairedParticipantEmailReprojectsActivity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, personID := activityProjectionFixture(t)
+	f, personID := activityfixture.New(t)
 	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, "owner@example.com", "manual"))
 	var contactParticipantID int64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
@@ -527,7 +529,7 @@ func TestRepairedParticipantEmailReprojectsActivity(t *testing.T) {
 	require.NoError(f.Store.ReplaceMessageRecipients(
 		messageID, "to", []int64{contactParticipantID}, []string{"Activity Contact"}))
 
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25,
 	})
 	require.NoError(err)
@@ -541,7 +543,7 @@ func TestRepairedParticipantEmailReprojectsActivity(t *testing.T) {
 			messageID).Scan(&direction))
 		return direction
 	}
-	require.Equal(string(store.DirectionObserved), readDirection(),
+	require.Equal(string(activityrecord.DirectionObserved), readDirection(),
 		"a mangled owner email matches no identity, so nothing owns the message")
 
 	// The encoding repair rewrites the address and, in the same transaction,
@@ -554,7 +556,7 @@ func TestRepairedParticipantEmailReprojectsActivity(t *testing.T) {
 
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
-	assert.Equal(string(store.DirectionOutbound), readDirection(),
+	assert.Equal(string(activityrecord.DirectionOutbound), readDirection(),
 		"the incremental projector must reclassify under the repaired owner email")
 
 	isFromMe, err := f.Store.GetMessageIsFromMe(t.Context(), messageID)
@@ -568,48 +570,6 @@ func TestRepairedParticipantEmailReprojectsActivity(t *testing.T) {
 		messageID, personID).Scan(&directLinks))
 	assert.Equal(1, directLinks,
 		"the addressed person becomes direct contact evidence on the outbound message")
-}
-
-// TestRecomputeContactStateLocksAcrossPersonChunks drives contact recompute
-// with more person IDs than one lock chunk (500), so the evidence and
-// contact-state lock queries run in several chunked statements; an unchunked
-// placeholder list would exceed SQLite's bound-variable limit at maximum
-// projection batch sizes.
-func TestRecomputeContactStateLocksAcrossPersonChunks(t *testing.T) {
-	require := require.New(t)
-	f, personID := activityProjectionFixture(t)
-	f.Store.SetActivityContactLockChunkForTest(10)
-
-	const extraPersons = 25
-	values := make([]string, 0, extraPersons)
-	args := make([]any, 0, extraPersons)
-	for i := range extraPersons {
-		values = append(values, "(?)")
-		args = append(args, fmt.Sprintf("chunk-lock-person-%d", i))
-	}
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
-		`INSERT INTO persons (vcard_uid) VALUES `+strings.Join(values, ",")), args...)
-	require.NoError(err, "seed persons across several lock chunks")
-
-	personIDs := []int64{personID}
-	rows, err := f.Store.DB().QueryContext(
-		t.Context(),
-		`SELECT id FROM persons WHERE vcard_uid LIKE 'chunk-lock-person-%'`)
-	require.NoError(err)
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var id int64
-		require.NoError(rows.Scan(&id))
-		personIDs = append(personIDs, id)
-	}
-	require.NoError(rows.Err())
-	require.Len(personIDs, extraPersons+1)
-
-	revisions, err := f.Store.ContactRevisionsContext(t.Context())
-	require.NoError(err)
-	require.NoError(
-		f.Store.RecomputeContactStateContext(t.Context(), personIDs, revisions),
-		"recompute must lock and process more persons than one chunk holds")
 }
 
 // TestSourceNativeOwnershipScopedToSender pins the counterpart owner rule for
@@ -647,7 +607,7 @@ func TestSourceNativeOwnershipScopedToSender(t *testing.T) {
 		author, coauthor, messageID)
 	require.NoError(err)
 
-	candidates, err := f.Store.LoadActivityCandidatesByIDContext(
+	candidates, err := activityrepo.New(f.Store).LoadActivityCandidatesByIDContext(
 		t.Context(), []int64{messageID})
 	require.NoError(err)
 	require.Len(candidates, 1)
@@ -662,7 +622,7 @@ func TestSourceNativeOwnershipScopedToSender(t *testing.T) {
 	assert.True(owners[author], "the resolved sender carries source-native ownership")
 	assert.False(owners[coauthor], "a co-author From row must stay a counterpart")
 
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25,
 	})
 	require.NoError(err)
@@ -674,7 +634,7 @@ func TestSourceNativeOwnershipScopedToSender(t *testing.T) {
 		FROM activity_event_persons
 		WHERE message_id = ? AND person_id = ?`),
 		messageID, coauthorPerson.ID).Scan(&projectedRole))
-	assert.Equal(string(store.RoleSender), projectedRole,
+	assert.Equal(string(activityrecord.RoleSender), projectedRole,
 		"the external co-author must remain in projected contact activity")
 
 	require.NoError(f.Store.AddAccountIdentity(
@@ -701,7 +661,7 @@ func TestSourceNativeOwnershipScopedToSender(t *testing.T) {
 		author, envelopeCoauthor, envelopeMessageID)
 	require.NoError(err)
 
-	candidates, err = f.Store.LoadActivityCandidatesByIDContext(
+	candidates, err = activityrepo.New(f.Store).LoadActivityCandidatesByIDContext(
 		t.Context(), []int64{envelopeMessageID})
 	require.NoError(err)
 	require.Len(candidates, 1)
@@ -725,17 +685,13 @@ func TestAttachActivityCounterpartsChunksLargeBatches(t *testing.T) {
 	recipient := f.EnsureParticipant(
 		"chunk-recipient@example.com", "Chunk Recipient", "example.com")
 	const total = 520
-	ids := make([]int64, 0, total)
-	for i := range total {
-		messageID := f.NewMessage().
-			WithSourceMessageID(fmt.Sprintf("chunk-batch-%d", i)).
-			Create(t, f.Store)
-		require.NoError(f.Store.ReplaceMessageRecipients(
-			messageID, "to", []int64{recipient}, []string{"Chunk Recipient"}))
-		ids = append(ids, messageID)
-	}
+	ids := insertFillerMessages(t, f, total)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
+		INSERT INTO message_recipients (message_id, participant_id, recipient_type)
+		SELECT id, CAST(? AS BIGINT), 'to' FROM messages`), recipient)
+	require.NoError(err)
 
-	candidates, err := f.Store.LoadActivityCandidatesByIDContext(t.Context(), ids)
+	candidates, err := activityrepo.New(f.Store).LoadActivityCandidatesByIDContext(t.Context(), ids)
 	require.NoError(err)
 	require.Len(candidates, total)
 	for _, candidate := range candidates {
@@ -760,9 +716,9 @@ func TestActivityCandidatesCarrySourceNativeOwnership(t *testing.T) {
 		WithSourceMessageID("candidate-counterpart").
 		Create(t, f.Store)
 
-	candidates, err := f.Store.LoadQueuedActivityCandidatesContext(t.Context(), 10)
+	candidates, err := activityrepo.New(f.Store).LoadQueuedActivityCandidatesContext(t.Context(), 10)
 	require.NoError(err)
-	byID := make(map[int64]store.ActivityCandidate, len(candidates))
+	byID := make(map[int64]activityrecord.Candidate, len(candidates))
 	for _, candidate := range candidates {
 		byID[candidate.MessageID] = candidate
 	}
@@ -779,17 +735,17 @@ func TestActivityCandidatesCarrySourceNativeOwnership(t *testing.T) {
 func TestContactStateStaysStaleDuringActivePolicyTransitions(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	f, personID := activityProjectionFixture(t)
-	revisions, err := f.Store.ContactRevisionsContext(t.Context())
+	f, personID := activityfixture.New(t)
+	revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 	require.NoError(err)
-	seedActivityReconciledEpoch(t, f.Store, revisions)
+	activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 	occurredAt := time.Date(2026, 7, 30, 12, 0, 0, 0, time.UTC)
 	messageID := f.NewMessage().
 		WithSourceMessageID("contact-state-policy-transition").
 		WithSentAt(occurredAt).
 		Create(t, f.Store)
-	_, err = f.Store.ProjectActivityBatchContext(t.Context(), []store.ActivityProjection{
-		activityProjectionForMessage(t, f, messageID, personID, occurredAt),
+	_, err = activityrepo.New(f.Store).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{
+		activityfixture.ForMessage(t, f, messageID, personID, occurredAt),
 	})
 	require.NoError(err)
 
@@ -797,24 +753,24 @@ func TestContactStateStaysStaleDuringActivePolicyTransitions(t *testing.T) {
 	require.NoError(err)
 	require.False(fresh.Stale, "drained queue and reconciled epoch start fresh")
 
-	directLimit, err := f.Store.ClaimActivityDirectLimitTransitionContext(t.Context(), 5)
+	directLimit, err := activityrepo.New(f.Store).ClaimActivityDirectLimitTransitionContext(t.Context(), 5)
 	require.NoError(err)
 	require.True(directLimit.Active)
 	midReplay, err := f.Store.ContactStateContext(t.Context(), personID, occurredAt)
 	require.NoError(err)
 	assert.True(midReplay.Stale,
 		"an active direct-counterpart transition must hold the freshness barrier")
-	require.NoError(f.Store.CompleteActivityDirectLimitTransitionContext(
+	require.NoError(activityrepo.New(f.Store).CompleteActivityDirectLimitTransitionContext(
 		t.Context(), directLimit))
 
-	timezone, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "UTC")
+	timezone, err := activityrepo.New(f.Store).ClaimActivityTimezoneTransitionContext(t.Context(), "UTC")
 	require.NoError(err)
 	require.True(timezone.Active)
 	timezoneReplay, err := f.Store.ContactStateContext(t.Context(), personID, occurredAt)
 	require.NoError(err)
 	assert.True(timezoneReplay.Stale,
 		"an active timezone transition must hold the freshness barrier")
-	require.NoError(f.Store.CompleteActivityTimezoneTransitionContext(
+	require.NoError(activityrepo.New(f.Store).CompleteActivityTimezoneTransitionContext(
 		t.Context(), timezone))
 
 	settled, err := f.Store.ContactStateContext(t.Context(), personID, occurredAt)
@@ -825,10 +781,10 @@ func TestContactStateStaysStaleDuringActivePolicyTransitions(t *testing.T) {
 func TestContactStateMarksMissingProjectionStaleForPendingSenderBinding(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	f, personID := activityProjectionFixture(t)
-	revisions, err := f.Store.ContactRevisionsContext(t.Context())
+	f, personID := activityfixture.New(t)
+	revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 	require.NoError(err)
-	seedActivityReconciledEpoch(t, f.Store, revisions)
+	activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 	var senderID int64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 		SELECT participant_id FROM person_participants WHERE person_id = ?
@@ -849,7 +805,7 @@ func TestContactStateMarksMissingProjectionStaleForPendingSenderBinding(t *testi
 	assert.True(pending.Stale,
 		"a missing contact row must stay stale while a new sender binding is queued")
 
-	_, err = activityExec(t.Context(), f.Store, `
+	_, err = activityfixture.Exec(t.Context(), f.Store, `
 		UPDATE activity_projection_queue SET processed_revision = revision
 		WHERE message_id = ?
 	`, messageID)
@@ -875,10 +831,10 @@ func TestContactStateHandlesMissingProjectionAndMalformedCadence(t *testing.T) {
 	assert.True(state.Stale)
 	assert.Equal(int64(1), state.InteractionCount,
 		"a stale summary is refreshed from current Full activity before the projection catches up")
-	assert.Equal(store.ChannelEmail, state.InferredChannel)
+	assert.Equal(activityrecord.ChannelEmail, state.InferredChannel)
 	assert.Equal(store.CadenceUnknown, state.CadenceStatus)
 
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone: "UTC", BatchSize: 2, MaxDirectCounterparts: 25,
 	})
 	require.NoError(err)
@@ -954,7 +910,7 @@ func TestContactStateInfersOnlyDirectEvidenceWithDeterministicChannelTie(t *test
 	state, err := f.Store.ContactStateContext(
 		t.Context(), personID, time.Date(2026, 7, 31, 0, 0, 0, 0, time.UTC))
 	require.NoError(err)
-	assert.Equal(store.ChannelEmail, state.InferredChannel)
+	assert.Equal(activityrecord.ChannelEmail, state.InferredChannel)
 }
 
 func TestContactCadenceAcceptanceMatrixAndNoteSeparation(t *testing.T) {
@@ -1248,7 +1204,7 @@ func seedProjectedActivity(
 		require.NoError(t, f.Store.ReplaceMessageRecipients(
 			messageID, "to", []int64{owner}, []string{"Owner"}))
 	}
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone:              "UTC",
 		BatchSize:             2,
 		MaxDirectCounterparts: 25,
@@ -1284,7 +1240,7 @@ func seedProjectedMeetingActivity(
 		messageID, "to", []int64{owner}, []string{"Owner"}))
 	require.NoError(t, f.Store.SetMessageMetadata(
 		messageID, sql.NullString{String: `{"all_day":true}`, Valid: true}))
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone:              "UTC",
 		BatchSize:             2,
 		MaxDirectCounterparts: 25,

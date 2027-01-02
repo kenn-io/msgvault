@@ -49,6 +49,9 @@ msgvault query --format table "SELECT from_email, message_count FROM v_senders L
 | `csv` | Standard CSV with a header row |
 | `table` | Aligned text table with separator line and `(N rows)` footer |
 
+A result can use up to 256 MiB of memory. A larger one ends with an error. Add a
+`LIMIT`, select fewer columns, or split the query, for example by year.
+
 ## Available views
 
 ### Base views
@@ -91,21 +94,23 @@ to recover them separately from verified original values before
 `msgvault build-cache --full-rebuild` can include them. See the
 [encoding repair limits](../cli-reference.md#repair-encoding).
 
-`message_records` holds the order, delivery, invoice, flight, lodging and
-event records embedded as schema.org JSON-LD in email or
-[supplied by an importer](message-import.md#transactional-records), one row
-per claim. Use `get_message_records` to read the claims on one message.
-`kind` is one of `order`, `shipment`, `invoice`, `flight`, `lodging` or
-`event_ticket`. The `basis` column distinguishes `jsonld` from `import`.
-Typed columns such as `amount` and `starts_at` passed a syntax check.
-They cannot prove a purchase happened. A `starts_at` or `ends_at` given as a
-date without a time is stored as midnight UTC. `extra` holds the whole record as
-JSON, including fields without their own column and each field's trust and
-`markup_only` hint. Messages that carry a sign-in code or credential link, or
-whose HTML is over 1 MiB, have no rows. URLs are never fetched. The records
-are rebuilt from the archive. The next cache refresh re-reads a message whose claims, body,
-attachments or conversation title changed, and `build-cache --full-rebuild`
-re-reads all.
+`message_records` holds order, delivery, invoice, flight, lodging, and event
+records embedded as schema.org JSON-LD in email or
+[supplied by an importer](message-import.md#transactional-records), with one row
+per claim. To read the claims on a single message, use `get_message_records`.
+The `kind` column is one of `order`, `shipment`, `invoice`, `flight`, `lodging`,
+or `event_ticket`, and `basis` distinguishes `jsonld` from `import`. Typed
+columns such as `amount` and `starts_at` have passed a syntax check, though they
+cannot prove a purchase happened. When `starts_at` or `ends_at` is given as a
+date without a time, msgvault stores it as midnight UTC. The `extra` column
+holds the whole record as JSON, including fields without their own column, each
+field's trust, and the record's `markup_only` hint.
+
+Messages that carry a sign-in code or credential link, or whose HTML is over
+1 MiB, have no rows, and msgvault never fetches URLs. The records are rebuilt
+from the archive: the next cache refresh re-reads any message whose claims,
+body, attachments, or conversation title changed, while
+`build-cache --full-rebuild` re-reads all messages.
 
 For example, count claimed shipments by carrier:
 

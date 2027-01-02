@@ -14,7 +14,7 @@ func TestGetPersonProfileReturnsEveryValueKindWithOneRevision(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
-	personID := newTestPerson(t, st)
+	personID := storetest.NewPerson(t, st)
 	seedFullProfile(t, st, personID)
 	profile, err := st.GetPersonProfileContext(t.Context(), personID)
 	require.NoError(err)
@@ -33,7 +33,7 @@ func TestProfileInputsPreserveExplicitZeroOrdinal(t *testing.T) {
 	assert := assert.New(t)
 	st := storetest.New(t).Store
 	ctx := t.Context()
-	personID := newTestPerson(t, st)
+	personID := storetest.NewPerson(t, st)
 	first := store.ValueEnvelopeInput{Source: store.ProvenanceUser}
 	explicitZero := store.ValueEnvelopeInput{Source: store.ProvenanceUser, Ordinal: new(0)}
 
@@ -109,7 +109,7 @@ func TestApplyPersonProfilePatchIsAtomicUnderRevision(t *testing.T) {
 	assert := assert.New(t)
 	st := storetest.New(t).Store
 	ctx := t.Context()
-	personID := newTestPerson(t, st)
+	personID := storetest.NewPerson(t, st)
 	person, err := st.GetPersonContext(ctx, personID)
 	require.NoError(err)
 	patched, err := st.ApplyPersonProfilePatchContext(ctx, personID, person.Revision, store.PersonProfilePatch{
@@ -135,31 +135,12 @@ func TestApplyPersonProfilePatchIsAtomicUnderRevision(t *testing.T) {
 	require.ErrorIs(err, store.ErrPersonRevisionConflict)
 }
 
-func TestApplyPersonProfilePatchPublishesIdentityEnrichment(t *testing.T) {
-	requirements := require.New(t)
-	checks := assert.New(t)
-	f := newEnrichmentWorkFixture(t)
-	person, err := f.store.GetPersonContext(t.Context(), f.person.ID)
-	requirements.NoError(err)
-	patched, err := f.store.ApplyPersonProfilePatchContext(
-		t.Context(), person.ID, person.Revision, store.PersonProfilePatch{
-			Names: &store.PersonNamePatch{Add: []store.PersonNameInput{{
-				NameKind: store.PersonNameNickname, Formatted: new("Profile Nickname"),
-				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-			}}},
-		})
-	requirements.NoError(err)
-	work := f.work(t)
-	requirements.Len(work, 1)
-	checks.Equal("revision:"+strconv.FormatInt(patched.Person.Revision, 10), work[0].TriggerGeneration)
-}
-
 func TestFailedPatchRollsBackEveryCollection(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
 	ctx := t.Context()
-	personID := newTestPerson(t, st)
+	personID := storetest.NewPerson(t, st)
 	person, err := st.GetPersonContext(ctx, personID)
 	require.NoError(err)
 	_, err = st.ApplyPersonProfilePatchContext(ctx, personID, person.Revision, store.PersonProfilePatch{
@@ -184,7 +165,7 @@ func TestPatchSupersedeMovesValuesIntoHistoryOnly(t *testing.T) {
 	assert := assert.New(t)
 	st := storetest.New(t).Store
 	ctx := t.Context()
-	personID := newTestPerson(t, st)
+	personID := storetest.NewPerson(t, st)
 	seedFullProfile(t, st, personID)
 	before, err := st.GetPersonProfileContext(ctx, personID)
 	require.NoError(err)
@@ -204,7 +185,7 @@ func TestPatchRejectsEmptyAndOversizedRequests(t *testing.T) {
 	require := require.New(t)
 	st := storetest.New(t).Store
 	ctx := t.Context()
-	personID := newTestPerson(t, st)
+	personID := storetest.NewPerson(t, st)
 	person, err := st.GetPersonContext(ctx, personID)
 	require.NoError(err)
 	_, err = st.ApplyPersonProfilePatchContext(ctx, personID, person.Revision, store.PersonProfilePatch{})
@@ -286,7 +267,7 @@ func seedFullProfile(t *testing.T, st *store.Store, personID int64) {
 	})
 	require.NoError(err)
 	_, err = st.AddPersonDateContext(ctx, personID, store.PersonDateInput{
-		DateKind: store.PersonDateBirthday, Date: partialDate(0, 4, 12),
+		DateKind: store.PersonDateBirthday, Date: storetest.PartialDate(0, 4, 12),
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(err)

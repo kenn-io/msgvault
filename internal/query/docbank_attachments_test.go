@@ -7,40 +7,31 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestDocbankAttachmentQueryReceipts(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
-	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), store.DocbankAttachmentConsumerKey("dest"))
+	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), docbank.DocbankAttachmentConsumerKey("dest"))
 	require.NoError(t, err)
 	hash := strings.Repeat("a", 64)
 	mid := f.CreateMessage("stored")
 	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Size: 20, StoragePath: "aa/" + hash}))
-	require.NoError(t, f.Store.RecordDocbankAttachment(t.Context(), "dest", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1"}, ""))
-	t.Run("DuckDB scanner", func(t *testing.T) {
-		require := require.New(t)
-		assert := assert.New(t)
-		if f.Store.IsPostgreSQL() {
-			t.Skip("DuckDB scanner reads SQLite")
-		}
-		var sequence int
-		var name, path string
-		require.NoError(f.Store.DB().QueryRowContext(t.Context(), `PRAGMA database_list`).Scan(&sequence, &name, &path))
-		engine, err := query.NewDuckDBEngine(t.Context(), "", path, nil)
-		require.NoError(err)
-		t.Cleanup(func() { _ = engine.Close() })
-		if !query.HasSQLiteScanner(engine) {
-			t.Skip("DuckDB sqlite_scanner extension unavailable")
-		}
-		msg, err := engine.GetMessage(t.Context(), mid)
-		require.NoError(err)
-		require.Len(msg.Attachments, 1)
-		assert.Equal(hash, msg.Attachments[0].ContentHash)
-		assert.Equal([]store.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1", BlobHash: hash}}, msg.Attachments[0].Docbank)
-	})
+	require.NoError(t, docbank.New(f.Store).RecordDocbankAttachment(t.Context(), "dest", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1"}, ""))
+	engine := query.NewSQLiteEngine(f.Store.DB())
+	if f.Store.IsPostgreSQL() {
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
+	}
+	msg, err := engine.GetMessage(t.Context(), mid)
+	require.NoError(t, err)
+	require.Len(t, msg.Attachments, 1)
+	assert.Equal(t, hash, msg.Attachments[0].ContentHash)
+	assert.Equal(t, []ledger.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1", BlobHash: hash}}, msg.Attachments[0].Docbank)
 }
 
 func TestDocbankAttachmentQueryAliasReceipts(t *testing.T) {
@@ -48,13 +39,13 @@ func TestDocbankAttachmentQueryAliasReceipts(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), store.DocbankAttachmentConsumerKey("dest"))
+	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), docbank.DocbankAttachmentConsumerKey("dest"))
 	require.NoError(err)
 	hash := strings.Repeat("a", 64)
-	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "dest", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{NodeID: 8, VersionID: "v1"}, ""))
+	require.NoError(docbank.New(f.Store).RecordDocbankAttachment(t.Context(), "dest", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{NodeID: 8, VersionID: "v1"}, ""))
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	mid := f.CreateMessage("slack:alias")
 	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{StoragePath: "aa/" + hash, SourceAttachmentID: "slack:alias"}))

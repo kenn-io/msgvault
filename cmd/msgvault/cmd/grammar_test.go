@@ -12,10 +12,31 @@ import (
 	"go.kenn.io/msgvault/internal/cligrammar"
 )
 
-func TestCLIGrammarCanonicalAndLegacyCommands(t *testing.T) {
+// TestCLIGrammar runs its checks in one child process, since each start of the
+// test binary costs more than the checks do.
+func TestCLIGrammar(t *testing.T) {
 	if helpTestSubprocess(t) {
 		return
 	}
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"cligrammar canonical and legacy commands", testCLIGrammarCanonicalAndLegacyCommands},
+		{"cligrammar subcommand move preserves beeper reanchor", testCLIGrammarSubcommandMovePreservesBeeperReanchor},
+		{"cligrammar legacy notice goes to stderr not stdout", testCLIGrammarLegacyNoticeGoesToStderrNotStdout},
+		{"cligrammar daemon forwarding sends legacy wire names", testCLIGrammarDaemonForwardingSendsLegacyWireNames},
+		{"cligrammar agent delegated canonical parity", testCLIGrammarAgentDelegatedCanonicalParity},
+		{"cligrammar import group validation", testCLIGrammarImportGroupValidation},
+		{"commands refuse unused args", testCommandsRefuseUnusedArgs},
+		{"aliases for show search and account", testAliasesForShowSearchAndAccount},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func testCLIGrammarCanonicalAndLegacyCommands(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -51,10 +72,8 @@ func flagNames(fs *pflag.FlagSet) []string {
 	return names
 }
 
-func TestCLIGrammarSubcommandMovePreservesBeeperReanchor(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCLIGrammarSubcommandMovePreservesBeeperReanchor(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -81,10 +100,8 @@ func TestCLIGrammarSubcommandMovePreservesBeeperReanchor(t *testing.T) {
 	assert.Contains(stdout.String(), "reanchor")
 }
 
-func TestCLIGrammarLegacyNoticeGoesToStderrNotStdout(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCLIGrammarLegacyNoticeGoesToStderrNotStdout(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -107,10 +124,8 @@ func TestCLIGrammarLegacyNoticeGoesToStderrNotStdout(t *testing.T) {
 	assert.NotEmpty(stdout.String())
 }
 
-func TestCLIGrammarDaemonForwardingSendsLegacyWireNames(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCLIGrammarDaemonForwardingSendsLegacyWireNames(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -138,10 +153,8 @@ func TestCLIGrammarDaemonForwardingSendsLegacyWireNames(t *testing.T) {
 	}
 }
 
-func TestCLIGrammarAgentDelegatedCanonicalParity(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCLIGrammarAgentDelegatedCanonicalParity(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -169,10 +182,8 @@ func TestCLIGrammarAgentDelegatedCanonicalParity(t *testing.T) {
 	}
 }
 
-func TestCLIGrammarImportGroupValidation(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCLIGrammarImportGroupValidation(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -189,6 +200,52 @@ func TestCLIGrammarImportGroupValidation(t *testing.T) {
 	assert.Contains(stderr.String(), `unknown import format "not-a-format"`)
 	assert.Contains(stderr.String(), "mbox")
 	assert.Contains(stderr.String(), "hint: run 'msgvault import --help' for flags and examples")
+}
+
+func testCommandsRefuseUnusedArgs(t *testing.T) {
+	t.Helper()
+	ensureHelpLayout(rootCmd)
+	ensureSilenceUsageWrapped(rootCmd)
+	home := t.TempDir()
+	for _, tc := range []struct{ args, want, hint string }{
+		{"deduplicate alice@example.com --yes --content-hash", `"alice@example.com"`, "use --account <name>"},
+		{"deduplicate --account alice bob", `"bob"`, "deduplicate --help"},
+		{"deduplicate --collection work bob", `"bob"`, "deduplicate --help"},
+		{"deduplicate --undo batch1 batch2", `"batch2"`, "repeat --undo <batch-id>"},
+		// tui declares no Args, label list declares cobra.NoArgs, and
+		// list-labels is a deprecated spelling with its own Args check.
+		{"tui x", `unknown command "x" for "msgvault tui"`, ""},
+		{"label list x", `unknown command "x" for "msgvault label list"`, ""},
+		{"list-labels x", `unknown command "x" for "msgvault list-labels"`, ""},
+		{"deletion execute a b", "accepts at most 1 arg(s), received 2", ""},
+		{"help source slak", `unknown help topic "source slak"`, "msgvault --help"},
+		{"help bogus", `unknown help topic "bogus"`, "msgvault --help"},
+	} {
+		var stdout, stderr bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(&stderr)
+		rootCmd.SetArgs(append(strings.Fields(tc.args), "--home", home))
+		err := executeRootContext(t.Context(), rootCmd)
+		require.Error(t, err, tc.args)
+		assert.Equal(t, 2, ExitCode(err), tc.args)
+		assert.Empty(t, stdout.String(), tc.args)
+		assert.Contains(t, stderr.String(), tc.want, tc.args)
+		assert.Contains(t, stderr.String(), tc.hint, tc.args)
+	}
+	for _, tc := range []struct{ args, want string }{
+		{"help completion bash", "msgvault completion [bash|zsh|fish|powershell]"},
+		{"help deduplicate alice@example.com", "msgvault deduplicate"},
+	} {
+		stdout, stderr, err := runRoot(t, rootCmd, strings.Fields(tc.args)...)
+		require.NoError(t, err, tc.args)
+		assert.Empty(t, stderr, tc.args)
+		assert.Contains(t, stdout, tc.want, tc.args)
+	}
+	for _, path := range []string{"source feeds add", "source feeds sync", "source caldav sync"} {
+		cmd, _, err := rootCmd.Find(strings.Fields(path))
+		require.NoError(t, err, path)
+		assert.NoError(t, cmd.ValidateArgs([]string{"a", "b"}), path)
+	}
 }
 
 func TestLauncherArgsMuesliHook(t *testing.T) {
@@ -215,10 +272,8 @@ func TestCanonicalHelpTextAvoidsDoublePrefixAndPreservesPaths(t *testing.T) {
 	assert.Equal("--build-cache", canonicalHelpText("--build-cache"))
 }
 
-func TestAliasesForShowSearchAndAccount(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testAliasesForShowSearchAndAccount(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 

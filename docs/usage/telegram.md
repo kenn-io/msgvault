@@ -1,10 +1,10 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-21"
 title: Telegram
-description: Sync text messages from your own Telegram account.
+description: Sync messages and media from your own Telegram account.
 ---
 
-Sync text messages from your own Telegram account into the archive, without
+Sync messages and media from your own Telegram account into the archive, without
 an export and without a bridge. msgvault signs in as a separate session and
 downloads new messages when you run `sync-telegram` or on a daemon schedule.
 
@@ -74,11 +74,18 @@ chats of your accounts, click **Refresh chat list**: only then does msgvault
 ask Telegram. While a sync uses an account, the refresh cannot list its
 chats; try again when the sync ends.
 
-An empty `chats` means every chat. `exclude_chats` skips chats and wins over
-`chats`. A broadcast channel (`TYPE` `channel`) that `chats` lists always
-syncs. With an empty `chats`, broadcast channels sync only with
-`channels = true`. A supergroup has a `channel` key but `TYPE` `group`, and
-syncs like other groups. See
+When `chats` is empty, msgvault selects every chat, except that broadcast
+channels (`TYPE` `channel`) sync only with `channels = true`. A broadcast
+channel listed in `chats` syncs regardless of `channels`, while `exclude_chats`
+skips matching chats and wins over `chats`. A supergroup has a `channel` key but
+`TYPE` `group`, and it syncs like other groups. When a basic group (`chat<id>`)
+is upgraded to a supergroup (`channel<id>`), msgvault follows the migration so
+your `chats` or `exclude_chats` choice for the old key still applies to the new
+supergroup.
+
+If a key in `chats` or `exclude_chats` matches no dialog, sync fails before
+archiving messages and names the missing key. With several Telegram accounts,
+sync [only warns](../configuration.md#filters-that-match-nothing). See
 [`[telegram]`](../configuration.md#telegram).
 
 ## Sync messages
@@ -105,8 +112,43 @@ Later syncs continue from the last stored message of each chat.
   it, chats that the first run did not reach download their whole history.
 - **Chats without access.** A chat that you left or were removed from is
   skipped and reported.
-- **Other errors.** The other chats still sync, and the command reports the
-  failure.
+- **Other Telegram errors.** The other chats still sync, and the command
+  reports the failure.
+- **Attachment storage errors** (such as a full disk). The account's sync
+  stops, and the next sync downloads the files that are still missing.
+
+## Media
+
+Not in the latest release yet.
+
+Media download is off by default. Set `media = true` to turn it on. Then
+each sync downloads the photos, files, videos, voice and video notes, audio,
+stickers, and GIFs of new messages. A shared contact is stored as a vCard.
+Video thumbnails, locations, polls, link previews, and stories are not
+downloaded.
+
+If a sync stops while it downloads media (rate limit, Ctrl-C, or the daemon
+pauses it for other work), the next sync resumes unfinished downloads if
+media is still on and the files haven't changed. Resuming with `--no-media`
+or `media = false` marks unfinished downloads as skipped. Later syncs don't
+retry failed or skipped downloads, including media from messages archived
+before you turned media on.
+
+View-once and self-destructing media is never downloaded.
+
+```toml
+[telegram]
+media = true      # default false: media is marked skipped
+max_media_mb = 8  # larger files are skipped; same default as Telegram export
+```
+
+- **`--no-media`.** This run does not download media.
+- **Errors.** A failed download is marked failed and the sync continues. The
+  run counts it as an error in Sources.
+- **Large groups.** There is no participant limit: media of every synced chat
+  is downloaded. Use `exclude_chats` or `media = false` to limit it.
+
+**Settings > Sources > Attachments > Telegram** in the Web UI edits the same keys.
 
 ## Sync on a schedule
 
@@ -132,17 +174,14 @@ other accounts still sync.
 
 ## What is archived
 
-- Text, sender, time, replies, forwards, and the edited flag.
+- Text (including formatted rich-message blocks), sender, outgoing status (including posts made as an anonymous admin or as your own channel), time, replies, forwards, and the edited flag.
 - Link targets next to their text, as in exports.
 - The username of each person and of public groups and channels. When a
   person changes the username, the old one stays as history. Exports do not
   include usernames, so importing an export records none.
 
-Service messages (joins, calls, pins) are skipped. Media files are not
-downloaded yet, but sync records each message's raw Telegram payload and a
-pending attachment slot for photos, documents, stickers, voice/video notes, and
-contacts so a later media sync can fetch their files by ID without re-reading
-every chat. Captions are stored as text; media messages without a caption
+Service messages (joins, calls, pins) are skipped. [Media](#media) is
+stored as attachments. Captions are stored as text; media messages without a caption
 appear with empty text and count toward `--limit`. Reactions, later edits, and
 deletions are not synced. Forum topics are stored as one conversation, as in
 exports. Secret chats are not available to any API client.

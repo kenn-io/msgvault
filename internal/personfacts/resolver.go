@@ -292,29 +292,13 @@ func (r Resolver) prepareCandidate(
 
 	for _, evidence := range claim.Evidence {
 		status := statuses[effectiveEvidenceTupleKey(evidence)]
-		if !status.supported || evidence.PolicyExcluded {
+		if !EvidenceUsable(evidence, status.supported) {
 			continue
 		}
-		if evidence.PersonID != input.PersonID || evidence.Input.PersonID != input.PersonID ||
-			evidence.Input.SubjectPersonID == nil || *evidence.Input.SubjectPersonID != input.PersonID ||
-			evidence.Input.IdentityScore < r.Policy.MinimumIdentityScore {
+		if failure := r.validateCandidateEvidence(input.PersonID, evidence); failure != nil {
 			candidate.decision = Decision{
 				PersonID: input.PersonID, ClaimKey: claim.ClaimKey,
-				Action: DecisionIdentityRejected, Reason: ReasonIdentityMismatch,
-			}
-			return candidate, nil
-		}
-		if validationErr := validateEvidenceInput(evidence.Input); validationErr != nil {
-			reason := ReasonMalformedValue
-			action := DecisionInvalid
-			if typed, ok := errors.AsType[*evidenceValidationError](validationErr); ok {
-				reason = typed.reason
-				if reason == ReasonIdentityMismatch {
-					action = DecisionIdentityRejected
-				}
-			}
-			candidate.decision = Decision{
-				PersonID: input.PersonID, ClaimKey: claim.ClaimKey, Action: action, Reason: reason,
+				Action: failure.Action, Reason: failure.Reason,
 			}
 			return candidate, nil
 		}
@@ -330,6 +314,42 @@ func (r Resolver) prepareCandidate(
 	candidate.score = r.scoreClaim(input.ResolvedAt, claim, candidate.supportedEvidence)
 	candidate.eligible = true
 	return candidate, nil
+}
+
+func (r Resolver) validateCandidateEvidence(personID int64, evidence Evidence) *ValidationFailure {
+	if evidence.PersonID != personID || evidence.Input.PersonID != personID ||
+		evidence.Input.SubjectPersonID == nil || *evidence.Input.SubjectPersonID != personID ||
+		evidence.Input.IdentityScore < r.Policy.MinimumIdentityScore {
+		return &ValidationFailure{Action: DecisionIdentityRejected, Reason: ReasonIdentityMismatch}
+	}
+	if err := validateEvidenceInput(evidence.Input); err != nil {
+		reason := ReasonMalformedValue
+		action := DecisionInvalid
+		if typed, ok := errors.AsType[*evidenceValidationError](err); ok {
+			reason = typed.reason
+			if reason == ReasonIdentityMismatch {
+				action = DecisionIdentityRejected
+			}
+		}
+		return &ValidationFailure{Action: action, Reason: reason}
+	}
+	return nil
+}
+
+// ClaimEvidenceSupport checks already resolved evidence using the resolver's identity rules.
+// It returns whether evidence supports the claim and whether the claim is valid.
+func (r Resolver) ClaimEvidenceSupport(personID int64, claim ResolvedClaim) (bool, bool) {
+	supported := false
+	for _, evidence := range claim.Evidence {
+		if !EvidenceUsable(evidence, evidence.Supported) {
+			continue
+		}
+		if r.validateCandidateEvidence(personID, evidence) != nil {
+			return false, false
+		}
+		supported = true
+	}
+	return supported, true
 }
 
 func (r Resolver) scoreClaim(
@@ -802,6 +822,11 @@ func canonicalResolverURL(raw string) string {
 	return parsed.String()
 }
 
+// EvidenceUsable reports whether effective source status and policy permit evidence.
+func EvidenceUsable(evidence Evidence, supported bool) bool {
+	return supported && !evidence.PolicyExcluded
+}
+
 func collectEffectiveEvidenceStatuses(
 	input ResolutionInput,
 ) (map[string]effectiveEvidenceStatus, error) {
@@ -1107,11 +1132,9 @@ func resolverInputFingerprint(
 			TransactionTime: portableFactTime(item.TransactionTime).Format(time.RFC3339Nano), Declared: item.Declared,
 		}
 	}
-	sort.Slice(current, func(i, j int) bool {
-		left, _ := json.Marshal(current[i], json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-		right, _ := json.Marshal(current[j], json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-		return string(left) < string(right)
-	})
+	if err := sortByCanonicalJSON(current, func(item resolverFingerprintCurrent) any { return item }); err != nil {
+		return "", err
+	}
 
 	claims := make([]resolverFingerprintClaim, len(input.Claims))
 	for index, item := range input.Claims {
@@ -1143,11 +1166,9 @@ func resolverInputFingerprint(
 				},
 			})
 		}
-		sort.Slice(view.Evidence, func(i, j int) bool {
-			left, _ := json.Marshal(view.Evidence[i], json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-			right, _ := json.Marshal(view.Evidence[j], json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-			return string(left) < string(right)
-		})
+		if err := sortByCanonicalJSON(view.Evidence, func(item resolverFingerprintEvidence) any { return item }); err != nil {
+			return "", err
+		}
 		claims[index] = view
 	}
 	sort.Slice(claims, func(i, j int) bool {

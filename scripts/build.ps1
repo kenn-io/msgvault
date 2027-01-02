@@ -212,6 +212,8 @@ function Initialize-Arm64Toolchain {
     )
 
     # Match the verified toolchain used by the Windows ARM64 release job.
+    # After an update, change the name and the checksum below too.
+    # renovate: datasource=github-releases depName=mstorsjo/llvm-mingw versioning=loose
     $toolchainVersion = '20260602'
     $toolchainName = 'llvm-mingw-20260602-ucrt-aarch64'
     $toolchainSha256 = 'cb5c20fbe1808e31ada5cbe4efd9daa2fee19c91dac6ec5ca1ac46a9c7247e37'
@@ -439,6 +441,8 @@ try {
 
     $tags = @('fts5', 'sqlite_vec')
     $includeDir = Initialize-SqliteHeader $cacheRoot
+    # Setting CGO_CFLAGS replaces Go's default. Without -O2, SQLite runs unoptimized.
+    if (-not $env:CGO_CFLAGS) { $env:CGO_CFLAGS = '-O2 -g' }
     Add-CgoFlag 'CGO_CFLAGS' (Format-CgoPathFlag '-I' $includeDir)
     Add-CgoFlag 'CGO_CFLAGS' '-fgnu89-inline'
     Add-CgoFlag 'CGO_LDFLAGS' '-Wl,--allow-multiple-definition'

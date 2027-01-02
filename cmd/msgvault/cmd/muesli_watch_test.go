@@ -12,9 +12,9 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
@@ -23,38 +23,18 @@ import (
 )
 
 func TestMuesliWatchRejectsPartialOrForcedScans(t *testing.T) {
-	oldMeetingID := syncMuesliMeetingID
-	oldWatch, oldLimit, oldAfter, oldFull := syncMuesliWatch, syncMuesliLimit, syncMuesliAfter, syncMuesliFull
-	t.Cleanup(func() {
-		syncMuesliMeetingID = oldMeetingID
-		syncMuesliWatch, syncMuesliLimit, syncMuesliAfter, syncMuesliFull = oldWatch, oldLimit, oldAfter, oldFull
-	})
 	cfg := config.NewDefaultConfig()
 	cfg.Remote.URL = "https://archive.example.com"
 	off := false
 	cfg.Muesli = []config.MuesliSource{{DBPath: filepath.Join(t.TempDir(), "muesli.db"), Contacts: &off, Identifier: "recorder", AccountEmail: "user@example.com", Enabled: true, Schedule: "* * * * *"}}
 	for _, flag := range []string{"limit", "after", "full", "build-cache", "meeting-id"} {
 		t.Run(flag, func(t *testing.T) {
-			syncMuesliMeetingID = 0
-			syncMuesliWatch = true
-			syncMuesliLimit = 0
-			syncMuesliAfter = ""
-			syncMuesliFull = false
-			command := addManualSyncCacheFlags(&cobra.Command{Use: "sync-muesli"})
+			command := newSyncMuesliCmd()
 			command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-			switch flag {
-			case "meeting-id":
-				syncMuesliMeetingID = 42
-			case "limit":
-				syncMuesliLimit = 1
-			case "after":
-				syncMuesliAfter = "2026-09-01"
-			case "full":
-				syncMuesliFull = true
-			case "build-cache":
-				require.NoError(t, command.Flags().Set("build-cache", "true"))
-			}
-			err := syncMuesliCmd.RunE(command, nil)
+			require.NoError(t, command.Flags().Set("watch", "true"))
+			values := map[string]string{"meeting-id": "42", "limit": "1", "after": "2026-09-01", "full": "true", "build-cache": "true"}
+			require.NoError(t, command.Flags().Set(flag, values[flag]))
+			err := command.RunE(command, nil)
 			require.ErrorContains(t, err, "--watch cannot combine")
 		})
 	}
@@ -86,11 +66,13 @@ func TestMuesliWatchFailureReasonsDoNotEchoValues(t *testing.T) {
 }
 
 func TestMuesliWatchBusyMessageDoesNotEchoDaemonValues(t *testing.T) {
+	synctest.Test(t, testMuesliWatchBusyMessage)
+}
+
+func testMuesliWatchBusyMessage(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
-	oldWatch, oldID := syncMuesliWatch, syncMuesliMeetingID
-	t.Cleanup(func() { syncMuesliWatch, syncMuesliMeetingID = oldWatch, oldID })
-	syncMuesliWatch, syncMuesliMeetingID = true, 0
 	path := filepath.Join(t.TempDir(), "muesli.db")
 	db, err := sql.Open("sqlite3", path)
 	require.NoError(err)
@@ -102,7 +84,7 @@ func TestMuesliWatchBusyMessageDoesNotEchoDaemonValues(t *testing.T) {
 	var requests atomic.Int32
 	// Exercise the daemon's existing operation_in_progress HTTP contract.
 	// A scheduled-sync gate label can contain account identity values.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("/api/v1/import/muesli", r.URL.Path)
 		assert.Equal("synthetic-owner-key", r.Header.Get("X-Api-Key"))
 		w.Header().Set("Content-Type", "application/json")
@@ -114,17 +96,20 @@ func TestMuesliWatchBusyMessageDoesNotEchoDaemonValues(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"unchanged","source_id":1}`))
 		cancel()
 	}))
-	defer server.Close()
+	previousTransport := http.DefaultTransport
+	http.DefaultTransport = server.Client().Transport
+	t.Cleanup(func() { http.DefaultTransport = previousTransport })
 	cfg := config.NewDefaultConfig()
-	cfg.Remote = config.RemoteConfig{URL: server.URL, APIKey: "synthetic-owner-key", AllowInsecure: true}
+	cfg.Remote = config.RemoteConfig{URL: "http://127.0.0.1", APIKey: "synthetic-owner-key", AllowInsecure: true}
 	off := false
 	cfg.Muesli = []config.MuesliSource{{Identifier: "recorder", AccountEmail: "user@example.com", DBPath: path, Contacts: &off, Enabled: true, Schedule: "* * * * *"}}
-	command := &cobra.Command{Use: "sync-muesli"}
+	command := newSyncMuesliCmd()
+	require.NoError(command.Flags().Set("watch", "true"))
 	command.SetContext(testInvocationContext(ctx, cfg, invocationOptions{}))
 	command.SetOut(io.Discard)
 	var diagnostics bytes.Buffer
 	command.SetErr(&diagnostics)
-	err = syncMuesliCmd.RunE(command, []string{"recorder"})
+	err = command.RunE(command, []string{"recorder"})
 	require.ErrorIs(err, context.Canceled)
 	assert.Equal(int32(2), requests.Load())
 	assert.Contains(diagnostics.String(), "daemon is busy; waiting to retry")
@@ -132,16 +117,15 @@ func TestMuesliWatchBusyMessageDoesNotEchoDaemonValues(t *testing.T) {
 }
 
 func TestMuesliRemoteRejectsNegativeMeetingSelector(t *testing.T) {
-	oldWatch, oldID := syncMuesliWatch, syncMuesliMeetingID
-	t.Cleanup(func() { syncMuesliWatch, syncMuesliMeetingID = oldWatch, oldID })
-	syncMuesliWatch, syncMuesliMeetingID = true, -1
 	cfg := config.NewDefaultConfig()
 	cfg.Remote.URL = "https://archive.example.com"
 	off := false
 	cfg.Muesli = []config.MuesliSource{{Identifier: "recorder", AccountEmail: "user@example.com", DBPath: filepath.Join(t.TempDir(), "missing.db"), Contacts: &off, Enabled: true, Schedule: "* * * * *"}}
-	command := &cobra.Command{Use: "sync-muesli"}
+	command := newSyncMuesliCmd()
+	require.NoError(t, command.Flags().Set("watch", "true"))
+	require.NoError(t, command.Flags().Set("meeting-id", "-1"))
 	command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	err := syncMuesliCmd.RunE(command, []string{"recorder"})
+	err := command.RunE(command, []string{"recorder"})
 	require.ErrorContains(t, err, "--meeting-id must be positive")
 }
 

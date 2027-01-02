@@ -1,4 +1,4 @@
-package api
+package api_test
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	msgexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/query"
@@ -23,6 +26,10 @@ import (
 )
 
 func TestSourceMergePreservesLegacyAttachmentDownloads(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	sender, err := st.EnsureParticipant("sender@example.test", "Example Sender", "example.test")
+	require.NoError(t, err)
 	for _, scenario := range []struct {
 		name           string
 		partKey        string
@@ -41,15 +48,13 @@ func TestSourceMergePreservesLegacyAttachmentDownloads(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
-			from, err := st.GetOrCreateSource("beeper", "history-example")
+			// The scenarios share an archive, so each has its own sources and bytes.
+			from, err := st.GetOrCreateSource("beeper", "history-"+scenario.name)
 			require.NoError(err)
-			into, err := st.GetOrCreateSource("beeper", "live-example")
-			require.NoError(err)
-			sender, err := st.EnsureParticipant("sender@example.test", "Example Sender", "example.test")
+			into, err := st.GetOrCreateSource("beeper", "live-"+scenario.name)
 			require.NoError(err)
 			cfg := &config.Config{Server: config.ServerConfig{APIPort: 8080}, Data: config.DataConfig{DataDir: t.TempDir()}}
-			content := []byte("synthetic legacy attachment bytes")
+			content := []byte("synthetic legacy attachment bytes: " + scenario.name)
 			digest := sha256.Sum256(content)
 			hash := hex.EncodeToString(digest[:])
 			var attachmentIDs []int64
@@ -87,8 +92,8 @@ func TestSourceMergePreservesLegacyAttachmentDownloads(t *testing.T) {
 				require.NoError(os.MkdirAll(filepath.Dir(filename), 0o700))
 				require.NoError(os.WriteFile(filename, content, 0o600))
 			}
-			srv := NewServerWithOptions(ServerOptions{
-				Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger(),
+			srv := api.NewServerWithOptions(api.ServerOptions{
+				Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: slog.New(slog.DiscardHandler),
 			})
 			// Cleanup runs after t.Context() is canceled.
 			t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })

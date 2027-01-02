@@ -1,19 +1,18 @@
 package cmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 )
 
 func newMCPStatusCommand() *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "status",
 		Short: "List running HTTP MCP listeners",
@@ -29,39 +28,38 @@ func newMCPStatusCommand() *cobra.Command {
 			command.SilenceUsage = true
 			return nil
 		},
-		RunE: func(command *cobra.Command, _ []string) error {
-			inv := invocationFromCommand(command)
-			if inv == nil {
-				return errors.New("missing invocation state")
-			}
-			cfg, err := config.LoadClientWithOverrides(inv.options.cfgFile, inv.options.homeDir, config.RuntimeOverrides{})
+	}
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) ([]mcpdiscovery.Endpoint, error) {
+		inv := invocationFromCommand(command)
+		if inv == nil {
+			return nil, errors.New("missing invocation state")
+		}
+		cfg, err := config.LoadClientWithOverrides(inv.options.cfgFile, inv.options.homeDir, config.RuntimeOverrides{})
+		if err != nil {
+			return nil, err
+		}
+		inv.cfg = cfg
+		directory := filepath.Join(cfg.HomeDir, "mcp")
+		return mcpdiscovery.List(directory)
+	}, clioutput.WriteCompactJSON, func(w io.Writer, endpoints []mcpdiscovery.Endpoint) error {
+		if len(endpoints) == 0 {
+			_, err := fmt.Fprintln(w, "No HTTP MCP listeners are running.")
 			if err != nil {
-				return err
-			}
-			inv.cfg = cfg
-			directory := filepath.Join(cfg.HomeDir, "mcp")
-			endpoints, err := mcpdiscovery.List(directory)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), endpoints, json.Deterministic(true))
-			}
-			if len(endpoints) == 0 {
-				_, err := fmt.Fprintln(command.OutOrStdout(), "No HTTP MCP listeners are running.")
-				if err != nil {
-					return fmt.Errorf("write MCP status: %w", err)
-				}
-				return nil
-			}
-			for _, endpoint := range endpoints {
-				if _, err := fmt.Fprintf(command.OutOrStdout(), "MCP %s (pid %d)\n", endpoint.URL, endpoint.PID); err != nil {
-					return fmt.Errorf("write MCP status: %w", err)
-				}
+				return fmt.Errorf("write MCP status: %w", err)
 			}
 			return nil
-		},
-	}
-	command.Flags().BoolVar(&jsonOutput, "json", false, "Print listener discovery as JSON")
+		}
+		for _, endpoint := range endpoints {
+			suffix := ""
+			if endpoint.PIDUnchecked {
+				suffix = ", unchecked"
+			}
+			if _, err := fmt.Fprintf(w, "MCP %s (pid %d%s)\n", endpoint.URL, endpoint.PID, suffix); err != nil {
+				return fmt.Errorf("write MCP status: %w", err)
+			}
+		}
+		return nil
+	})
+	command.Flags().Lookup(flagJSON).Usage = "Print listener discovery as JSON"
 	return command
 }

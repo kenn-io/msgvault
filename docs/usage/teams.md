@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-30"
+last_edited: "2026-12-22"
 title: Microsoft Teams
 description: Archive Microsoft Teams chats and channels through delegated Microsoft Graph sync.
 ---
@@ -82,6 +82,12 @@ without advancing that chat's cursor, so the next sync fetches the missing
 messages. After an interrupted `--full` sync, unfinished chats and channels have
 no saved cursor yet and are reread from the start on the next sync.
 
+Later runs also archive new and edited replies in channel threads active since
+the last run, however old the thread is. The first run after upgrading reads
+every channel thread once to pick up replies that earlier runs missed, so it
+takes longer. Later runs with `--limit` skip this catch-up; the next run without
+`--limit` picks up those replies.
+
 When Graph refuses access to a chat or cannot read it, msgvault records the chat
 and reason in Sources (with recovery guidance) and continues syncing other
 chats. If msgvault cannot save a Teams deletion, Sources names the failed post
@@ -99,10 +105,18 @@ and the next sync retries it.
   channel replies.
 - Plain-text bodies derived from Graph HTML bodies, along with the original
   HTML body when present.
+- Emoji, and the text of cards posted by apps, including titles, facts, and
+  tables. If older messages are missing these, run
+  `msgvault source teams sync <email> --full` once.
 - Senders and conversation members as participants, so your Teams contacts can
   appear in the same contact graph as your email and text-message contacts.
+  Members of your own organization are joined to the contact with their email
+  address. Another organization can give its accounts any address, so its members
+  stay separate contacts that show the reported address.
 - The original Graph message JSON in raw-message storage with format
   `teams_json`.
+- The original text of forwarded messages, under a
+  `---------- Forwarded message ----------` line in the message body.
 - Link attachments as attachment references.
 - Inline hosted-content images downloaded into msgvault's attachment store.
 - Call-recording event links in the searchable body text.

@@ -3,6 +3,7 @@ package emlx
 import (
 	"bytes"
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -69,6 +70,45 @@ func TestEmlxMergePartIdentityAndAmbiguousLayout(t *testing.T) {
 	rejected, err := MergeAttachments(original, candidate, broken, []RestorationPart{{Key: "2", State: RestorationSupplied}}, 4096, nil, nil)
 	r.Error(err)
 	a.Equal(broken, rejected.Raw)
+}
+
+func TestEmlxMergeShortCachedFile(t *testing.T) {
+	const prefix = "Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: application/octet-stream\n"
+	encoded := func(content string) []byte {
+		return []byte(prefix + "Content-Transfer-Encoding: base64\n\n" +
+			base64.StdEncoding.EncodeToString([]byte(content)) + "\n--b--\n")
+	}
+	full := strings.Repeat("a", 42)
+	for _, tc := range []struct {
+		name     string
+		archived []byte
+		cached   string
+		want     string
+		header   string // extra line in the part header
+	}{
+		{name: "longer than archived replaces", archived: encoded("abc"), cached: "abcdef", want: "abcdef"},
+		{name: "one byte short keeps archived", archived: encoded(full), cached: full[:41], want: full,
+			header: "X-Note: a\x01b\n"},
+		{name: "empty sibling with recorded size", archived: encoded(full), cached: "", want: full},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, a := require.New(t), assert.New(t)
+			withHeader := func(raw []byte) []byte {
+				return bytes.Replace(raw, []byte("--b\n"), []byte("--b\n"+tc.header), 1)
+			}
+			original := []byte(prefix + "X-Apple-Content-Length: 60\n\n\n--b--\n")
+			original = withHeader(original)
+			archived := withHeader(tc.archived)
+			path := writePartial(t, t.TempDir(), 7, string(original),
+				map[string][]byte{"1/a.bin": []byte(tc.cached)})
+			merged, err := MergeAttachmentsFromFile(t.Context(), original, archived, path, 4096, nil, nil)
+			r.NoError(err)
+			parsed, err := mime.Parse(merged.Raw)
+			r.NoError(err)
+			r.Len(parsed.Attachments, 1)
+			a.Equal(tc.want, string(parsed.Attachments[0].Content))
+		})
+	}
 }
 
 // Splitting is byte preserving even when a parser-recoverable message reaches

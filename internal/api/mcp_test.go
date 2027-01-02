@@ -104,12 +104,12 @@ func TestNativeMCPEnvelopeDeadlineAndGate(t *testing.T) {
 			_, bounded := r.Context().Deadline()
 			assert.False(bounded, "native MCP must preserve the nested CLI execution policy")
 			nested := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/saved-views", nil)
-			gated, _, err := operationGateRequest(nested, requestAuthentication{Mode: AuthModeAPIKey})
+			kind, _, err := classifyRequestGate(nested, requestAuthentication{Mode: AuthModeAPIKey})
 			if !assert.NoError(err) {
 				http.Error(w, "gate classification failed", http.StatusInternalServerError)
 				return
 			}
-			assert.True(gated)
+			assert.Equal(requestGateMutation, kind)
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			defer cancel()
 			release, ok := gate.BeginWorkContext(ctx)

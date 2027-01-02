@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
 )
@@ -90,7 +91,7 @@ func TestCallRecordingCapAndFormat(t *testing.T) {
 				require.NoError(err)
 				assert.Equal(tc.payload, payload)
 			}
-			candidates, err := st.ListBeeperMediaCandidates(t.Context(), 0, 100)
+			candidates, err := docbank.New(st).ListBeeperMediaCandidates(t.Context(), 0, 100)
 			require.NoError(err)
 			assert.NotEmpty(candidates, "the real stored call reaches shared Docbank discovery")
 			ordinaryRefs, err := st.MessageProviderAttachments(t.Context(), contractArchivedMessageID(t, st, "902"), "chatwoot:")

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 // CardDAVParticipantBindingOptions selects a snapshot preview or an ownership-only undo.
@@ -32,6 +34,8 @@ type CardDAVParticipantBindingResult struct {
 type cardDAVParticipantBinding struct {
 	personID, participantID int64
 	owned                   bool
+	// matched is set for a member that only an automatic match added.
+	matched bool
 }
 type cardDAVParticipantBindingPlan struct {
 	result      CardDAVParticipantBindingResult
@@ -43,11 +47,7 @@ type cardDAVParticipantBindingPlan struct {
 // snapshot. Apply always recomputes under the identity mutation lock.
 func (s *Store) ReconcileCardDAVParticipantBindingsContext(ctx context.Context, options CardDAVParticipantBindingOptions) (*CardDAVParticipantBindingResult, error) {
 	var result *CardDAVParticipantBindingResult
-	run := s.withTxContext
-	if options.DryRun {
-		run = s.withReadSnapshotContext
-	}
-	err := run(ctx, func(tx *loggedTx) error {
+	reconcile := func(tx *loggedTx) error {
 		if !options.DryRun {
 			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 				return err
@@ -64,7 +64,13 @@ func (s *Store) ReconcileCardDAVParticipantBindingsContext(ctx context.Context, 
 		}
 		result = &plan.result
 		return nil
-	})
+	}
+	var err error
+	if options.DryRun {
+		err = s.withReadSnapshotContext(ctx, reconcile)
+	} else {
+		err = s.withCardDAVWrite(ctx, "reconcile CardDAV participant bindings", nil, reconcile)
+	}
 	return result, err
 }
 
@@ -91,13 +97,13 @@ func (s *Store) cleanupCardDAVParticipantBindingsTx(ctx context.Context, tx *log
 func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, undo, cleanupOnly bool) (*cardDAVParticipantBindingPlan, error) {
 	plan := &cardDAVParticipantBindingPlan{result: CardDAVParticipantBindingResult{ConflictDetails: []CardDAVParticipantBindingConflict{}}}
 	bindings := map[int64]cardDAVParticipantBinding{}
-	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id, carddav_owned FROM person_participants ORDER BY participant_id`)
+	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id, carddav_owned, match_owned FROM person_participants ORDER BY participant_id`)
 	if err != nil {
 		return nil, fmt.Errorf("read CardDAV membership ownership: %w", err)
 	}
 	for rows.Next() {
 		var binding cardDAVParticipantBinding
-		if err := rows.Scan(&binding.personID, &binding.participantID, &binding.owned); err != nil {
+		if err := rows.Scan(&binding.personID, &binding.participantID, &binding.owned, &binding.matched); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -155,14 +161,15 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 				hasSupportedClaim = true
 				wanted[personID] = struct{}{}
 			}
-			// An unreadable address may still support an existing automatic member.
+			// An unreadable address may still support an existing automatic member,
+			// but not one that came from a match instead of a card.
 			if binding, ok := bindings[id]; ok && binding.owned {
 				if _, kept := retained[id][binding.personID]; kept {
 					hasSupportedClaim = true
 					wanted[binding.personID] = struct{}{}
 				}
 				kinds := uncertain[binding.personID]
-				if kinds[""] || kinds[ContactAddressEmail] && participantKinds[id][ContactAddressEmail] || kinds[ContactAddressPhone] && participantKinds[id][ContactAddressPhone] {
+				if !binding.matched && (kinds[""] || kinds[ContactAddressEmail] && participantKinds[id][ContactAddressEmail] || kinds[ContactAddressPhone] && participantKinds[id][ContactAddressPhone]) {
 					wanted[binding.personID] = struct{}{}
 					uncertainOwners[binding.personID] = struct{}{}
 				}
@@ -247,14 +254,23 @@ func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *logge
 		if _, err := tx.ExecContext(ctx, `DELETE FROM person_participants WHERE person_id = ? AND participant_id = ? AND carddav_owned = TRUE`, binding.personID, binding.participantID); err != nil {
 			return fmt.Errorf("release CardDAV participant binding: %w", err)
 		}
-		changed[binding.personID] = struct{}{}
-	}
-	for _, binding := range plan.add {
-		if _, err := s.bindPersonParticipantsOwnedTx(ctx, tx, binding.personID, []int64{binding.participantID}, true); err != nil {
+		if err := s.pruneDeliveryApprovedChatsTx(ctx, tx, binding.personID); err != nil {
 			return err
 		}
 		changed[binding.personID] = struct{}{}
 	}
+	for _, binding := range plan.add {
+		if _, err := s.bindPersonParticipantsOwnedTx(ctx, tx, binding.personID, []int64{binding.participantID}, personMemberOwner{cardDAV: true}); err != nil {
+			return err
+		}
+		changed[binding.personID] = struct{}{}
+	}
+	return s.finishAutomaticMemberChangesTx(ctx, tx, changed)
+}
+
+// finishAutomaticMemberChangesTx updates what depends on the members of people,
+// after automatic members came or went.
+func (s *Store) finishAutomaticMemberChangesTx(ctx context.Context, tx *loggedTx, changed cardDAVPersonSet) error {
 	if len(changed) == 0 {
 		return nil
 	}
@@ -263,7 +279,7 @@ func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *logge
 			return err
 		}
 
-		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
+		if err := activityrecord.MarkContactsDirty(ctx, s.coreTx(tx), personID); err != nil {
 			return err
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {

@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,9 +13,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 const (
@@ -79,6 +77,7 @@ func TestRemoteClientRoutes(t *testing.T) { //nolint:paralleltest // swaps the p
 	writer := newRemoteClientFixture(t, true)
 	id := strconv.FormatInt(reader.withRaw, 10)
 	create := `{"name":"reader","accounts":["owner@example.com"]}`
+	rename := `{"name":"reader","new_name":"archive"}`
 	type routeCase struct {
 		f                         *remoteClientFixture
 		key, method, target, body string
@@ -122,7 +121,9 @@ func TestRemoteClientRoutes(t *testing.T) { //nolint:paralleltest // swaps the p
 		routeCase{writer, remoteClientTestReaderKey, http.MethodGet, "/api/v1/cli/collection/members?name=reader", "", http.StatusOK},
 		routeCase{writer, remoteClientTestReaderKey, http.MethodPatch, "/api/v1/cli/collections/reader/sources", sources, http.StatusOK},
 		routeCase{writer, remoteClientTestReaderKey, http.MethodDelete, "/api/v1/cli/collections/reader/sources", sources, http.StatusOK},
-		routeCase{writer, remoteClientTestReaderKey, http.MethodDelete, "/api/v1/cli/collections/reader", "", http.StatusOK},
+		routeCase{reader, remoteClientTestReaderKey, http.MethodPatch, "/api/v1/cli/collections", rename, http.StatusForbidden},
+		routeCase{writer, remoteClientTestReaderKey, http.MethodPatch, "/api/v1/cli/collections", rename, http.StatusOK},
+		routeCase{writer, remoteClientTestReaderKey, http.MethodDelete, "/api/v1/cli/collections/archive", "", http.StatusOK},
 	))
 
 	// The search route above starts real asynchronous index maintenance. Finish
@@ -147,7 +148,7 @@ func TestRemoteClientRoutes(t *testing.T) { //nolint:paralleltest // swaps the p
 	}
 	w := writer.do(t, remoteClientTestReaderKey, http.MethodPost, "/api/v1/cli/collections", create)
 	require.Equal(http.StatusServiceUnavailable, w.Code, w.Body.String())
-	var busy ErrorResponse
+	var busy apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &busy))
 	assert.Equal("another operation is running", busy.Message)
 	w = writer.do(t, remoteClientTestOwnerKey, http.MethodPost, "/api/v1/cli/collections", create)
@@ -165,7 +166,10 @@ func (s sizedAttachmentStore) OpenStream(context.Context, string) (io.ReadCloser
 	return io.NopCloser(strings.NewReader("attachment")), s.size, nil
 }
 
-func TestRemoteClientLimits(t *testing.T) {
+func TestRemoteClientLimits(t *testing.T) { //nolint:paralleltest // swaps the package-level remoteMessageBytes
+	limit := remoteMessageBytes
+	remoteMessageBytes = 64 << 10
+	t.Cleanup(func() { remoteMessageBytes = limit })
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newRemoteClientFixture(t, false)
@@ -215,15 +219,11 @@ func TestRemoteClientLimits(t *testing.T) {
 	w = f.do(t, remoteClientTestOwnerKey, http.MethodGet, "/api/v1/cli/message/raw?id="+id, "")
 	assert.Equal(http.StatusOK, w.Code)
 
-	var convID int64
-	require.NoError(f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT conversation_id FROM messages WHERE id = ?`), f.withRaw).Scan(&convID))
-	for i := 2; i <= query.ThreadMaxLimit; i++ {
-		_, err := f.st.PersistMessage(&store.MessagePersistData{Message: &store.Message{
-			SourceID: f.sourceID, ConversationID: convID, SourceMessageID: fmt.Sprintf("thread-member-%d", i),
-			MessageType: "email", SentAt: sql.NullTime{Time: time.Date(2026, 2, 1, 0, 0, i, 0, time.UTC), Valid: true},
-		}})
-		require.NoError(err)
-	}
+	_, err = f.st.DB().ExecContext(t.Context(), f.st.Rebind(`WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sent_at)
+		SELECT m.source_id, m.conversation_id, 'thread-member-' || n.i, 'email', m.sent_at FROM messages m, n WHERE m.id = ?`), query.ThreadMaxLimit, f.withRaw)
+	require.NoError(err)
+
 	w = f.do(t, remoteClientTestReaderKey, http.MethodGet, "/api/v1/cli/message/thread?id="+id+"&all=true", "")
 	assert.Equal(http.StatusRequestEntityTooLarge, w.Code, w.Body.String())
 	w = f.do(t, remoteClientTestOwnerKey, http.MethodGet, "/api/v1/cli/message/thread?id="+id+"&all=true", "")

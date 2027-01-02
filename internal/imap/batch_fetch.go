@@ -14,7 +14,6 @@ import (
 	imap "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	gomessage "github.com/emersion/go-message"
-	gomail "github.com/emersion/go-message/mail"
 	gmailapi "go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/mime"
 )
@@ -81,19 +80,20 @@ func rawMIMEMessageID(rawMIME []byte) string {
 	if entity == nil {
 		return ""
 	}
-	header := gomail.Header{Header: entity.Header}
-	msgID, err := header.MessageID()
-	if err != nil {
-		// Historical messages can carry bare IDs or other non-RFC syntax
-		// that the archive's MIME parser preserves. Use that same fallback
-		// for folder membership and deduplication, otherwise an archived
-		// message can become unidentifiable when its headers are refreshed.
-		msgID, _ = mime.ParseMessageIDs(rawMIME)
-	}
+	// Parse the whole field before recovering historical IDs. A successful
+	// read of just the first ID can hide a second one.
+	msgID := mime.NormalizeMessageID(entity.Header.Get("Message-ID"))
 	if msgID == "" {
-		msgID = mime.NormalizeLegacyMessageID(header.Get("Message-ID"))
+		msgID = mime.NormalizeLegacyMessageID(entity.Header.Get("Message-ID"))
 	}
 	return msgID
+}
+
+// firstCopy is the first email with a Message-ID that this run met. The hash is
+// zero if the run validated that email without fetching it.
+type firstCopy struct {
+	hash            [32]byte
+	sourceMessageID string
 }
 
 func normalizeRFC822MessageID(value string) string {
@@ -143,6 +143,24 @@ func (c *Client) applyFetchResults(
 		}
 		c.loadSourceMessageAliases(mailbox, uids)
 	})
+	// Inspect the whole batch before stubbing its first copy: a different
+	// folder may already have seeded this ID.
+	ids := make(map[imap.UID]string, len(msgs))
+	first := make(map[string]imap.UID, len(msgs))
+	for _, msg := range msgs {
+		if _, requested := uidToIdx[msg.UID]; !requested || len(msg.BodySection) == 0 {
+			continue
+		}
+		id := rawMIMEMessageID(msg.BodySection[0].Bytes)
+		if id == "" {
+			continue
+		}
+		ids[msg.UID] = id
+		if uid, ok := first[id]; ok && uid != msg.UID {
+			c.recordRepeatedIDLocked(mailbox, id)
+		}
+		first[id] = msg.UID
+	}
 	for _, msgBuf := range msgs {
 		idx, ok := uidToIdx[msgBuf.UID]
 		if !ok {
@@ -164,7 +182,7 @@ func (c *Client) applyFetchResults(
 		// Return a non-nil stub with empty Raw so the caller treats this as a
 		// skip, not a fetch error.
 		msgID := compositeID(mailbox, msgBuf.UID)
-		rfc822MessageID := rawMIMEMessageID(rawMIME)
+		rfc822MessageID := ids[msgBuf.UID]
 		target, forced := c.relocationTargets[msgID]
 		if state, observed := c.observedFolderStates[mailbox]; forced &&
 			(!observed || c.selectedUIDValidity != state.UIDValidity) {
@@ -179,6 +197,7 @@ func (c *Client) applyFetchResults(
 		}
 		canonicalSourceMessageID := ""
 		var rawSHA256 [32]byte
+		repeated := len(c.repeatedIDs[rfc822MessageID]) > 0
 		if rfc822MessageID == "" && c.preferredRawSourceIDs != nil {
 			rawSHA256 = sha256.Sum256(rawMIME)
 			if mailbox == c.allMailFolder {
@@ -215,16 +234,21 @@ func (c *Client) applyFetchResults(
 			results[idx].Err = nil
 			continue
 		}
+		sharedMessageID := ""
 		if !forced && c.seenRFC822IDs != nil && rfc822MessageID != "" {
-			if forceFullRaw {
-				// This copy must reach sync for raw-byte identity proof. Record
-				// its Message-ID first so ordinary copies in the following batch
-				// can still become dedup stubs.
-				c.seenRFC822IDs[rfc822MessageID] = true
+			copyHash := sha256.Sum256(rawMIME)
+			first, seen := c.seenRFC822IDs[rfc822MessageID]
+			if !seen || first.hash == ([32]byte{}) {
+				c.seenRFC822IDs[rfc822MessageID] = firstCopy{hash: copyHash, sourceMessageID: msgID}
+			}
+			if forceFullRaw || mailbox == c.allMailFolder || repeated {
+				// This copy must reach sync for raw-byte identity proof. Its
+				// Message-ID is recorded so ordinary copies in the following
+				// batch can still become dedup stubs.
 				if c.isSentPlacementMailboxLocked(mailbox) {
 					c.seenTrustedRFC822IDs[rfc822MessageID] = true
 				}
-			} else if c.seenRFC822IDs[rfc822MessageID] {
+			} else if seen {
 				// A duplicate copy in Sent placement still gets its full
 				// raw — once per identity per run — because that copy may
 				// be the one that must refresh a stale archived snapshot;
@@ -236,16 +260,27 @@ func (c *Client) applyFetchResults(
 				// preserved.
 				if !c.isSentPlacementMailboxLocked(mailbox) ||
 					c.seenTrustedRFC822IDs[rfc822MessageID] {
-					results[idx].Message = &gmailapi.RawMessage{ID: msgID}
-					results[idx].Err = nil
-					continue
-				}
-				c.seenTrustedRFC822IDs[rfc822MessageID] = true
-			} else {
-				c.seenRFC822IDs[rfc822MessageID] = true
-				if c.isSentPlacementMailboxLocked(mailbox) {
+					folders, known := c.repeatedIDs[rfc822MessageID]
+					legacySpelling := known && folders == nil // the archive cannot be searched for this ID
+					if first.hash == copyHash {
+						if c.copyOf == nil {
+							c.copyOf = make(map[string]string)
+						}
+						c.copyOf[msgID] = first.sourceMessageID
+					}
+					if first.hash == copyHash || legacySpelling {
+						results[idx].Message = &gmailapi.RawMessage{ID: msgID}
+						results[idx].Err = nil
+						continue
+					}
+					// The sender chooses the Message-ID, so this can be a
+					// different email. Sync compares it with the archive.
+					sharedMessageID = rfc822MessageID
+				} else {
 					c.seenTrustedRFC822IDs[rfc822MessageID] = true
 				}
+			} else if c.isSentPlacementMailboxLocked(mailbox) {
+				c.seenTrustedRFC822IDs[rfc822MessageID] = true
 			}
 		}
 
@@ -256,12 +291,13 @@ func (c *Client) applyFetchResults(
 		labels := c.labelsForMessage(mailbox, rfc822MessageID)
 
 		results[idx].Message = &gmailapi.RawMessage{
-			ID:           msgID,
-			ThreadID:     msgID,
-			LabelIDs:     labels,
-			InternalDate: msgBuf.InternalDate.UnixMilli(),
-			SizeEstimate: msgBuf.RFC822Size,
-			Raw:          rawMIME,
+			ID:              msgID,
+			ThreadID:        msgID,
+			LabelIDs:        labels,
+			InternalDate:    msgBuf.InternalDate.UnixMilli(),
+			SizeEstimate:    msgBuf.RFC822Size,
+			Raw:             rawMIME,
+			SharedMessageID: sharedMessageID,
 		}
 		results[idx].Err = nil
 	}
@@ -329,7 +365,8 @@ func (c *Client) selectBatchMailbox(
 // fetchChunk runs one UID FETCH, reconnecting and retrying once on network
 // errors. fatal reports that the connection or selected mailbox could not be
 // re-established and the whole batch should be abandoned; otherwise a non-nil
-// error is local to this chunk.
+// error is local to this chunk. After a second network error the connection is
+// cleared, so the next command starts on a new one.
 func (c *Client) fetchChunk(
 	ctx context.Context,
 	mailbox string,
@@ -355,6 +392,9 @@ func (c *Client) fetchChunk(
 	msgs, err = c.fetchCommand(ctx, uidSet, fetchOpts)
 	if err != nil {
 		c.logger.Warn("UID FETCH failed after reconnect", "mailbox", mailbox, "error", err)
+		if isNetworkError(err) {
+			c.invalidateConnLocked(c.conn)
+		}
 		return nil, false, fmt.Errorf("UID FETCH after reconnect in mailbox %q: %w", mailbox, err)
 	}
 	return msgs, false, nil
@@ -391,8 +431,8 @@ func (c *Client) fetchMessageIDChunk(
 	}
 
 	full, fatal, err := c.fetchChunk(ctx, mailbox, emptySet, fullHeaderFetchOptions())
-	if fatal {
-		return nil, true, err
+	if fatal || answeredNo(err) {
+		return nil, fatal, err
 	}
 	if err != nil {
 		// The first response stands; its empty sections surface to the caller
@@ -409,11 +449,129 @@ func (c *Client) fetchMessageIDChunk(
 	return msgs, false, nil
 }
 
-// fetchMailboxBatch fetches all items of one mailbox in chunks of
-// fetchChunkSize (huge UID FETCH commands time out on large mailboxes).
-// When a chunk fails non-fatally, the chunk's items are marked with the
-// error, the mailbox's remaining items are marked as skipped, and the
-// mailbox is abandoned. A non-nil return error aborts the whole batch.
+func answeredNo(err error) bool {
+	var response *imap.Error
+	return errors.As(err, &response) && response.Type == imap.StatusResponseTypeNo
+}
+
+// A damaged message can cause a NO for every FETCH that includes it.
+// Don't turn a server's request to slow down into more requests.
+func fetchRefused(err error) bool {
+	var response *imap.Error
+	if !errors.As(err, &response) || response.Type != imap.StatusResponseTypeNo {
+		return false
+	}
+	_, throttled := commandRetryDelay(err)
+	return !throttled && !folderFetchFailure(response.Code)
+}
+
+func folderFetchFailure(code imap.ResponseCode) bool {
+	switch strings.ToUpper(string(code)) {
+	case string(imap.ResponseCodeUnavailable), string(imap.ResponseCodeInUse), string(imap.ResponseCodeNoPerm), string(imap.ResponseCodeAuthenticationFailed),
+		string(imap.ResponseCodeAuthorizationFailed), string(imap.ResponseCodeExpired), string(imap.ResponseCodePrivacyRequired):
+		return true
+	}
+	return false
+}
+
+// fetchMailboxItems fetches items and rechecks the ones a response omits. A
+// single omission isn't proof of expunge: rechecking keeps HIGHESTMODSEQ from
+// advancing past a message that may never be reported again. apply returns the
+// omitted items, and omitted receives the ones left out of both responses.
+func fetchMailboxItems(
+	ctx context.Context,
+	items []batchFetchItem,
+	fetch func(imap.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error),
+	markError func([]batchFetchItem, error),
+	apply func([]batchFetchItem, []*imapclient.FetchMessageBuffer) []batchFetchItem,
+	omitted func([]batchFetchItem),
+) error {
+	_, err := fetchMailboxChunks(ctx, items, fetch, markError, func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) (bool, error) {
+		return fetchMailboxChunks(ctx, apply(chunk, msgs), fetch, markError, func(group []batchFetchItem, retry []*imapclient.FetchMessageBuffer) (bool, error) {
+			omitted(apply(group, retry))
+			return false, nil
+		})
+	})
+	return err
+}
+
+// maxLoneFetchFailures is how many messages in a row may each fail on their own
+// with a network error before a pass stops asking the server.
+const maxLoneFetchFailures = 2
+
+// fetchMailboxChunks retries refused chunks one UID at a time. A chunk that
+// ends in a network error may be too large to finish before the server closes
+// the connection, so it is retried in halves, down to single messages. Other
+// non-fatal failures stop this pass, and fatal errors stop the batch. stopped
+// reports that the server denied or throttled the folder, or kept dropping the
+// connection, so the caller must not send it more requests.
+func fetchMailboxChunks(
+	ctx context.Context,
+	items []batchFetchItem,
+	fetch func(imap.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error),
+	markError func([]batchFetchItem, error),
+	apply func([]batchFetchItem, []*imapclient.FetchMessageBuffer) (bool, error),
+) (stopped bool, err error) {
+	// Chunks before reducedUntil hold at most size items.
+	size, reducedUntil, loneFailures := fetchChunkSize, 0, 0
+	for chunkStart := 0; chunkStart < len(items); {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+
+		if chunkStart >= reducedUntil {
+			size = fetchChunkSize
+		}
+		end := min(chunkStart+size, len(items))
+		chunk := items[chunkStart:end]
+
+		var uidSet imap.UIDSet
+		for _, item := range chunk {
+			uidSet.AddNum(item.uid)
+		}
+
+		msgs, fatal, err := fetch(uidSet)
+		if fatal {
+			return false, err
+		}
+		refused, dropped := fetchRefused(err), isNetworkError(err)
+		if (refused || dropped) && len(chunk) > 1 {
+			size = 1
+			if dropped {
+				size = len(chunk) / 2
+			}
+			reducedUntil = max(reducedUntil, end)
+			continue
+		}
+		if dropped {
+			loneFailures++
+		} else {
+			loneFailures = 0
+		}
+		if refused || dropped && loneFailures < maxLoneFetchFailures {
+			markError(chunk, err)
+			chunkStart = end
+			continue
+		}
+		if err != nil {
+			markError(chunk, err)
+			markError(items[end:], errIMAPSkippedAfterChunkFailed)
+			return answeredNo(err) || dropped, nil
+		}
+		chunkStart = end
+
+		stopped, err := apply(chunk, msgs)
+		if err != nil {
+			return false, err
+		}
+		if stopped {
+			markError(items[end:], errIMAPSkippedAfterChunkFailed)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (c *Client) fetchMailboxBatch(
 	ctx context.Context,
 	mailbox string,
@@ -427,85 +585,19 @@ func (c *Client) fetchMailboxBatch(
 		uidToIdx[item.uid] = item.idx
 	}
 
-	for chunkStart := 0; chunkStart < len(items); chunkStart += fetchChunkSize {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		end := min(chunkStart+fetchChunkSize, len(items))
-		chunk := items[chunkStart:end]
-
-		var uidSet imap.UIDSet
-		for _, item := range chunk {
-			uidSet.AddNum(item.uid)
-		}
-
-		msgs, fatal, err := c.fetchChunk(ctx, mailbox, uidSet, fetchOpts)
-		if fatal {
-			return err
-		}
-		if err != nil {
-			markRawBatchError(results, chunk, err)
-			markRawBatchError(results, items[end:], errIMAPSkippedAfterChunkFailed)
-			return nil
-		}
-
-		omitted := c.applyFetchResults(
-			results, uidToIdx, mailbox, chunk, msgs, forceFullRaw)
-		if len(omitted) > 0 {
-			var fatalErr error
-			omitted, fatalErr = c.recheckOmittedRaw(
-				ctx, results, uidToIdx, mailbox, omitted, fetchOpts, forceFullRaw)
-			if fatalErr != nil {
-				return fatalErr
-			}
-		}
+	fetch := func(uidSet imap.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
+		return c.fetchChunk(ctx, mailbox, uidSet, fetchOpts)
+	}
+	markError := func(chunk []batchFetchItem, err error) {
+		markRawBatchError(results, chunk, err)
+	}
+	apply := func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) []batchFetchItem {
+		return c.applyFetchResults(results, uidToIdx, mailbox, chunk, msgs, forceFullRaw)
+	}
+	return fetchMailboxItems(ctx, items, fetch, markError, apply, func(omitted []batchFetchItem) {
 		c.markOmittedOutcome(ctx, mailbox, omitted,
 			func(item batchFetchItem, err error) { results[item.idx].Err = err })
-	}
-	return nil
-}
-
-// recheckOmittedRaw re-asks the server for the UIDs a chunk's FETCH response
-// left out, and returns the ones it leaves out a second time.
-//
-// A UID missing from a FETCH response is not an expunge notice. The server can
-// drop a UID for its own reasons, and believing the first omission loses the
-// message outright on a QRESYNC account: the run acknowledges the UID, stores
-// no membership for it, and still advances HIGHESTMODSEQ, so no later
-// CHANGEDSINCE fetch has any reason to report it. Only the paths that
-// reconcile a mailbox by message count recover on their own.
-//
-// The recheck costs one extra FETCH for a chunk that had an omission, and
-// nothing at all for a chunk that did not. When the recheck itself fails
-// nothing was learned, so the UIDs are recorded as fetch errors rather than
-// absences, which holds the commit back instead of acting on a guess.
-func (c *Client) recheckOmittedRaw(
-	ctx context.Context,
-	results []gmailapi.RawMessageBatchResult,
-	uidToIdx map[imap.UID]int,
-	mailbox string,
-	omitted []batchFetchItem,
-	fetchOpts *imap.FetchOptions,
-	forceFullRaw bool,
-) ([]batchFetchItem, error) {
-	var uidSet imap.UIDSet
-	for _, item := range omitted {
-		uidSet.AddNum(item.uid)
-	}
-	msgs, fatal, err := c.fetchChunk(ctx, mailbox, uidSet, fetchOpts)
-	if fatal {
-		// Without a connection and selected mailbox, later chunks cannot run.
-		return nil, err
-	}
-	if err != nil {
-		c.logger.Warn("could not recheck UIDs missing from a FETCH response",
-			"mailbox", mailbox, "uids", len(omitted), "error", err)
-		markRawBatchError(results, omitted, err)
-		return nil, nil
-	}
-	return c.applyFetchResults(
-		results, uidToIdx, mailbox, omitted, msgs, forceFullRaw), nil
+	})
 }
 
 // confirmOmittedPresent asks the server which of the UIDs it left out of both
@@ -547,8 +639,11 @@ func (c *Client) confirmOmittedPresent(
 			mailbox, err)
 	}
 
-	for _, uid := range searchData.AllUIDs() {
-		present[uid] = true
+	found, _ := searchData.All.(imap.UIDSet)
+	for _, uid := range omitted {
+		if found.Contains(uid) {
+			present[uid] = true
+		}
 	}
 	return present, nil
 }
@@ -741,66 +836,19 @@ func (c *Client) fetchMailboxLabelBatch(
 		uidToIdx[item.uid] = item.idx
 	}
 
-	for chunkStart := 0; chunkStart < len(items); chunkStart += fetchChunkSize {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		end := min(chunkStart+fetchChunkSize, len(items))
-		chunk := items[chunkStart:end]
-		var uidSet imap.UIDSet
-		for _, item := range chunk {
-			uidSet.AddNum(item.uid)
-		}
-
-		msgs, fatal, err := c.fetchMessageIDChunk(ctx, mailbox, uidSet)
-		if fatal {
-			return err
-		}
-		if err != nil {
-			markLabelBatchError(results, chunk, err)
-			markLabelBatchError(results, items[end:], errIMAPSkippedAfterChunkFailed)
-			return nil
-		}
-		omitted := c.applyLabelFetchResults(results, uidToIdx, mailbox, chunk, msgs)
-		if len(omitted) > 0 {
-			var fatalErr error
-			omitted, fatalErr = c.recheckOmittedLabels(
-				ctx, results, uidToIdx, mailbox, omitted)
-			if fatalErr != nil {
-				return fatalErr
-			}
-		}
+	fetch := func(uidSet imap.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
+		return c.fetchMessageIDChunk(ctx, mailbox, uidSet)
+	}
+	markError := func(chunk []batchFetchItem, err error) {
+		markLabelBatchError(results, chunk, err)
+	}
+	apply := func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) []batchFetchItem {
+		return c.applyLabelFetchResults(results, uidToIdx, mailbox, chunk, msgs)
+	}
+	return fetchMailboxItems(ctx, items, fetch, markError, apply, func(omitted []batchFetchItem) {
 		c.markOmittedOutcome(ctx, mailbox, omitted,
 			func(item batchFetchItem, err error) { results[item.idx].Err = err })
-	}
-	return nil
-}
-
-// recheckOmittedLabels is recheckOmittedRaw for the label fetch. See that
-// function for why one omission is not enough to call a message gone.
-func (c *Client) recheckOmittedLabels(
-	ctx context.Context,
-	results []gmailapi.MessageLabelsBatchResult,
-	uidToIdx map[imap.UID]int,
-	mailbox string,
-	omitted []batchFetchItem,
-) ([]batchFetchItem, error) {
-	var uidSet imap.UIDSet
-	for _, item := range omitted {
-		uidSet.AddNum(item.uid)
-	}
-	msgs, fatal, err := c.fetchMessageIDChunk(ctx, mailbox, uidSet)
-	if fatal {
-		return nil, err
-	}
-	if err != nil {
-		c.logger.Warn("could not recheck UIDs missing from a label FETCH response",
-			"mailbox", mailbox, "uids", len(omitted), "error", err)
-		markLabelBatchError(results, omitted, err)
-		return nil, nil
-	}
-	return c.applyLabelFetchResults(results, uidToIdx, mailbox, omitted, msgs), nil
+	})
 }
 
 // GetMessageLabelsBatch fetches only the Message-ID header needed to recover
@@ -908,10 +956,29 @@ func (c *Client) sourceMessageIDEpochMatches(
 	return prior.UIDValidity == observed.UIDValidity, true, nil
 }
 
-// SeedValidatedMessageDedup records a fetched RFC822 identity only after sync
-// has validated the exact source ID and reconciled its labels.
+func (c *Client) recordRepeatedIDLocked(mailbox, id string) {
+	if c.repeatedIDs == nil {
+		c.repeatedIDs = make(map[string]map[string]bool)
+	}
+	if folders, known := c.repeatedIDs[id]; known && folders == nil {
+		return // An archived legacy spelling already matched this ID.
+	} else if !known {
+		c.repeatedIDs[id] = make(map[string]bool)
+	}
+	c.repeatedIDs[id][mailbox] = true
+}
+
+// MailboxRepeatsMessageID reports whether multiple UIDs share this header.
+func (c *Client) MailboxRepeatsMessageID(mailbox, id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.repeatedIDs[mime.NormalizeMessageID(id)][mailbox]
+}
+
+// SeedValidatedMessageDedup records a fetched RFC822 identity after sync
+// validates the exact source ID.
 func (c *Client) SeedValidatedMessageDedup(
-	messageID, rfc822MessageID string,
+	messageID, rfc822MessageID string, legacy bool,
 ) error {
 	mailbox, _, err := parseCompositeID(messageID)
 	if err != nil {
@@ -920,12 +987,20 @@ func (c *Client) SeedValidatedMessageDedup(
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if legacy {
+		if c.repeatedIDs == nil {
+			c.repeatedIDs = make(map[string]map[string]bool)
+		}
+		c.repeatedIDs[rfc822MessageID] = nil
+	}
 	seedDedup := mailbox == c.allMailFolder ||
 		(c.allMailFolder == "" && c.labelMapComplete)
 	if seedDedup &&
 		c.seenRFC822IDs != nil &&
 		rfc822MessageID != "" {
-		c.seenRFC822IDs[rfc822MessageID] = true
+		if _, seen := c.seenRFC822IDs[rfc822MessageID]; !seen {
+			c.seenRFC822IDs[rfc822MessageID] = firstCopy{}
+		}
 	}
 	return nil
 }

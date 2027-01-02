@@ -7,7 +7,13 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/rawmessage"
+	"go.kenn.io/msgvault/internal/store/syncstatus"
 )
+
+// ReanchorBaselineMarker identifies cursor repairs that fetched no messages.
+const ReanchorBaselineMarker = syncstatus.ReanchorBaselineMarker
 
 // ErrSyncAlreadyRunning reports that a source cannot be modified while a sync
 // run for that source is still active.
@@ -503,9 +509,9 @@ func scanBeeperArchivedMessage(sc scanner) (BeeperArchivedMessage, error) {
 		return msg, err
 	}
 	if raw != nil {
-		decoded, err := decodeMessageRaw(raw, compression)
+		decoded, err := rawmessage.Decode(raw, compression)
 		switch {
-		case errors.Is(err, ErrInvalidMessageRaw):
+		case errors.Is(err, rawmessage.ErrInvalid):
 			// Leave Raw nil so fallback fields are loaded by PK.
 		case err != nil:
 			return msg, fmt.Errorf("decode raw for message %d: %w", msg.ID, err)
@@ -801,11 +807,11 @@ func (s *Store) ApplyBeeperReanchor(
 			INSERT INTO sync_runs (
 				source_id, sync_type, started_at, completed_at, status,
 				messages_processed, messages_added, messages_updated, errors_count,
-				cursor_after
+				cursor_after, request_fingerprint
 			)
-			VALUES (?, 'beeper', %s, %s, 'completed', 0, 0, ?, 0, ?)
+			VALUES (?, 'beeper', %s, %s, 'completed', 0, 0, ?, 0, ?, ?)
 			RETURNING id
-		`, now, now), sourceID, result.RekeyedCount, req.SyncStateJSON).Scan(&syncRunID); err != nil {
+		`, now, now), sourceID, result.RekeyedCount, req.SyncStateJSON, ReanchorBaselineMarker).Scan(&syncRunID); err != nil {
 			return fmt.Errorf("record beeper re-anchor sync baseline: %w", err)
 		}
 		result.SyncRunID = syncRunID
@@ -823,7 +829,8 @@ func (s *Store) ApplyBeeperReanchor(
 			if !owned {
 				return fmt.Errorf("gone conversation %d not found on source %d", convID, sourceID)
 			}
-			if err := s.invalidateMessagingRouteEvidenceWith(boundQuerier{ctx: ctx, q: tx}, convID, ""); err != nil {
+			inv := routeInvalidation{gone: true}
+			if err := s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, convID, false, inv.apply); err != nil {
 				return fmt.Errorf("invalidate route evidence for gone conversation %d: %w", convID, err)
 			}
 		}

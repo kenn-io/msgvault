@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-28"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -11,7 +11,7 @@ your contact directory, and check whether sync and indexing jobs have finished.
 It comes embedded in the release binary and runs under `msgvault serve`, and
 you do not need a separate web application process.
 
-AI assistants reach the same archive through the [MCP server](usage/chat.md),
+[AI assistants](usage/ai-assistant.md) reach the same archive through MCP,
 and scripts use the [HTTP API](api-server.md). Any saved views, staged
 deletions, or people edits you make in one place show up in the others.
 
@@ -40,11 +40,12 @@ restores its saved state when you leave. On
 windows narrower than 900 pixels, **Open navigation** opens a drawer instead.
 
 Across the top bar, you have global search and **Display**. **Display** sets
-the theme and density for the current tab, and on the ungrouped Messages table
-it also offers **Columns**. **Reader position** appears when the results area
-is at least 960 pixels wide. To clear temporary theme and density overrides and
-return to the saved defaults in [Settings](#settings-and-restart-behavior),
-select **Use Settings defaults**.
+the theme and density, and on the ungrouped Messages table it also offers
+**Columns**. **Reader position** appears when the results area is at least 960
+pixels wide. You can also change the theme and density under **Appearance** in
+[Settings](#settings-and-restart-behavior). Your browser remembers them for each
+web address. By default, the port changes if the daemon's saved port is missing or
+unavailable when it starts. To keep the same port, set a fixed `server.api_port`.
 
 Global search works from every workspace. Press `/` outside a text field to
 focus the search box. In Messages and Files, results update as you type, and
@@ -63,7 +64,7 @@ browser. You can also run `serve` directly and let default startup maintenance
 build a missing or stale cache in the background.
 
 When the daemon starts in the foreground, it prints `API server: http://HOST:PORT`.
-By default, `server.api_port = 0` picks a free port. Local CLI commands find
+By default, `server.api_port = 0` reuses the last automatic port if available. Otherwise, msgvault picks a free port. Local CLI commands find
 that address through the private daemon runtime record under your configured
 msgvault home, while browsers use the printed URL. If you want a stable remote
 bookmark, configure a fixed port:
@@ -74,11 +75,16 @@ bind_addr = "127.0.0.1"
 api_port = 8080
 ```
 
-The default loopback deployment is trusted. When an API key is active and a
-request is not loopback-trusted, `/` still loads the public shell and the UI
-prompts you for the key. A successful login creates an expiring, in-memory
-browser session that ends on daemon restart, logout, expiry, or API-key
-activation. Existing bearer-key API clients work the same way as before.
+Without an API key, the daemon treats every program on its computer as you. This
+is convenient if only you use the computer. If other people have an account on
+it, or a proxy, tunnel, or container passes requests on to the daemon,
+[set an API key](api-server.md#use-an-api-key-on-a-shared-computer).
+
+When an API key is active and a request is not loopback-trusted, `/` still loads
+the public shell and the UI prompts you for the key. A successful login creates
+an expiring, in-memory browser session that ends on daemon restart, logout,
+expiry, or API-key activation. Existing bearer-key API clients work the same way
+as before.
 
 ## Remote access and HTTPS
 
@@ -176,9 +182,15 @@ Search mode is always explicit:
 
 A coverage notice below the toolbar reports semantic coverage across six
 distinct states: disabled, building, stale, incomplete, unavailable, and ready.
-msgvault never silently switches the mode you asked for. Semantic-only results
-cannot include unembedded content, while Hybrid keeps full-text coverage and
-labels the semantic contribution.
+Semantic-only results cannot include unembedded content, while Hybrid keeps
+full-text coverage and labels the semantic contribution.
+
+msgvault switches the mode you asked for only when search by meaning is off or
+was never set up. A Semantic or Hybrid search then shows word matches, and the
+mode control reads **Full text**. In **Everything**, a hint below the results
+also says search by meaning is off; **Files** shows no hint. The tab stays on
+**Full text** until you pick another mode, and your saved default search mode
+doesn't change.
 
 If a search fails, the UI explains what happened and preserves your query.
 **Timed out** means the selected search backend did not finish within the
@@ -187,9 +199,9 @@ result, and your query and filters remain available to retry. **Incompatible
 mode** means the daemon, browser contract, or current index cannot safely honor
 the mode you selected. Update or rebuild the named component, or switch to a
 supported mode. msgvault does not quietly fall back to full-text search for
-either state. When search by meaning is disabled or its index needs a restart
-or rebuild, the error offers **Open Settings** to jump straight to
-**Settings → Overview**.
+either state. When search by meaning is starting, couldn't start, or its index
+needs a restart or rebuild, the error offers **Open Settings** to jump straight
+to **Settings → Overview**.
 
 ### Recording matches
 
@@ -235,6 +247,8 @@ lists follow the same **Person** filter.
 
 ## Read messages
 
+A **Draft** chip marks an unsent draft in search results and in threads.
+
 Open a `/messages/<id>` link to jump straight to that message in the reader.
 CLI `search --json` and `show-message --json` responses include a `web_url`
 whenever the selected daemon has an HTTP address. That link uses the daemon's
@@ -256,7 +270,7 @@ size. On windows 640 pixels wide or narrower, the reader fills the results
 area, and **Back to results** or Escape returns you to the list. Above 640
 pixels, the preview drops below the results whenever the results area is
 narrower than 960 pixels, then restores your right-side layout once there is
-room again. Escape closes the reader. Next/previous result shortcuts move
+room again. Escape clears any selected rows first, then closes the reader. Next/previous result shortcuts move
 between ordinary message previews and are inactive while a recording match is
 open.
 
@@ -339,7 +353,8 @@ names the zone above the results.
   People page.
 - **Around** shows the entries just before and after one entry. Select
   **Around** on any row, or enter a date. **Before** and **After** set how many
-  neighbors to show, up to 50 each.
+  neighbors to show, up to 50 each. Your daily notes for the date you chose and
+  the days shown are listed too, and don't count toward **Before** or **After**.
 
 A row's title opens the message, or the transcript of a meeting that has one.
 **Conversation** opens the whole thread. A row whose message has hidden text
@@ -407,10 +422,21 @@ conversations**. Those directions reflect the containing messages and do not
 identify people pictured in an image.
 
 To describe image or video content, or to search with a JPEG, PNG, or WebP
-query image, turn on **Visual search**. The UI tells you that the query goes to
-the configured provider. Visual search requires the separate
-[visual index](/docs/usage/vector-search/#visual-attachment-search); ordinary
-filename browsing does not use that provider.
+query image, turn on **Visual search**. With built-in local photo search, text
+descriptions search archived photos on your computer without a hosted account,
+while searching by a query image requires a hosted visual provider, and **Query
+image** appears only with one.
+
+With built-in local photo search, your first image search downloads the photo
+models, about 650 MB, as a line beside the search box says. Until photos are
+indexed, a notice says whether the models are downloading or photos are being
+indexed, and the list shows files that match your other filters. The notice does
+not update by itself; press Enter to search again.
+
+Files shows **Set up** instead of **Visual search** until a hosted provider's
+separate [visual index](/docs/usage/vector-search/#visual-attachment-search) is
+ready, or after you retire a local one. Ordinary filename browsing does not use
+that provider.
 
 On a phone-width window, **Visual search** lives inside **Filter**, and **Clear
 filters** clears the visual query and query image there too.
@@ -455,7 +481,7 @@ saved profiles, including people with no archived messages. To link observed
 identities, check multiple observed people and select **Merge**. To delete
 saved profiles in bulk, select them from the list.
 
-With **People** sorted by **Closest**, the list also shows saved people’s keep-in-touch list or custom frequency and due status. In **Filter**, **Keep in touch** narrows the ranked People list to overdue, due within 0–3660 UTC days (including overdue), no list, or unknown due date. Clear search, Saved, and profile filters to use it. Unsaved clusters have no cadence. **Due date updating** marks stale cadence without claiming a current due date.
+When you sort **People** by **Closest**, the list also shows any keep-in-touch list or custom frequency and any due status for saved people. Open **Filter** and choose **Keep in touch** to narrow the ranked People list to people who are overdue, due within 0–3660 UTC days (including overdue), on no list, or with an unknown due date. To use the **Keep in touch** filter, sort by **Closest** and clear search, **Saved**, and profile filters; unsaved clusters have no cadence. **Due date updating** marks stale cadence without claiming a current due date.
 
 Selecting a person or domain opens three tabs: **Messages**, **Files**, and
 **Details**. **Messages** uses the same table and reader as the Messages
@@ -643,9 +669,10 @@ hides the view and gives you eight seconds to select **Undo** before removing
 it for every connected browser.
 
 An incompatible view stays dimmed with its reason in the tooltip, and its menu
-offers only **Delete**. Updates and deletions carry the record revision. If
-another browser changes the view first, msgvault reports a conflict or restores
-the row after a failed deletion.
+offers only **Delete**. A view filtered to specific accounts is dimmed once you
+remove all of them; while any remain, it shows their items. Updates and
+deletions carry the record revision. If another browser changes the view first,
+msgvault reports a conflict or restores the row after a failed deletion.
 
 The daemon validates new definitions against the saved view vocabulary. Schema
 3 preserves local date bounds, schema 2 uses UTC dates, and schema 1 views keep
@@ -657,10 +684,14 @@ All three read the same records and see the same revisions.
 ## Sources and sync status
 
 Sources displays a table with **Source**, **Status**, **Last good sync**, and
-**Sync now**. **Status** shows Running, Succeeded, Partial, Failed, Paused,
-Queued, Cancelled, or Never synced. Contacts accounts appear in their own
+**Sync now**. **Status** shows Running, Succeeded, Partial, Failed, Needs
+sign-in, Paused, Queued, Cancelled, or Never synced. Contacts accounts appear in their own
 group. Sources stays usable while contacts status loads, and contacts-only runs
 keep polling.
+
+The Sources table hides sources retired by a merge.
+Unmerged history-only sources stay visible. To inspect merge history, run
+[`msgvault account list --include-retired`](cli-reference.md#list-accounts).
 
 Select any source to open its panel and inspect its Schedule, Next sync, and
 attachment rules. Once a source fails three or more syncs in a row, its panel
@@ -675,6 +706,24 @@ Mail account panels (Gmail, IMAP, and Microsoft) let you change each account's
 schedule and import rules (**Skip Spam and Trash** for Gmail, **Skip folders**
 for IMAP). Save the changes and select **Restart now** to apply them.
 **Settings › Sources** controls **Download remote images in email**.
+
+### Reconnect a Gmail account {#reconnect-gmail}
+
+A Gmail account shows **Needs sign-in** when its Google sign-in expired, was
+revoked, or is missing. Select **Reconnect**, then **Open sign-in page**, and
+approve access for the same account. The account keeps its OAuth app and its
+existing permissions, including read-only access, and a sync starts when
+sign-in finishes. If the account's saved token is missing or unreadable, msgvault
+can't tell what access it had and asks for read-only access; run
+`msgvault add-account you@gmail.com --force` on the server to allow changes in
+Gmail again. Nothing changes if you cancel, decline, or choose a different
+account. A sign-in expires after ten minutes.
+
+If your browser runs on another computer, Google's last page is a
+`http://localhost:8089/callback?...` address that doesn't load. Copy that whole
+address, paste it into the Reconnect window, and select **Finish**. The code in
+it works once, only for the sign-in you started. To skip this step, see
+[Return to a remote Web UI](guides/oauth-setup.md#return-to-a-remote-web-ui).
 
 A contacts panel shows its repair reason and **Open Settings › Contacts** for
 sign-in recovery. That editor keeps the selected OAuth app and gives you
@@ -695,9 +744,11 @@ bounded backoff to show the run and live progress without opening a streaming
 connection; polling pauses when the tab is hidden and resumes when you return.
 Status and **Sync now** requests time out after 20 seconds. If a sync fails to
 start, **Sync now** becomes **Retry**; select **Refresh** to check source
-status without starting another sync. If **Sync now** times out, refresh before
-trying again; the daemon may have accepted the request. A failed first load keeps its error on screen until you
-select **Retry**.
+status without starting another sync. While an archive upgrade is running, the
+page asks you to try again in a few minutes, and the button stays **Sync now**.
+The notice goes away once the upgrade is done. If **Sync now** times out, refresh
+before trying again; the daemon may have accepted the request. A failed first
+load keeps its error on screen until you select **Retry**.
 
 When the scheduler holds the sync lock without an active run, the UI makes up
 to eight automatic refresh attempts, including failed or timed-out requests.
@@ -736,7 +787,10 @@ email address it belongs to, then select **Import**; it runs
 
 A notice at the top of Sources follows the import while you use other pages.
 Select **Cancel** to stop it; importing the same file again resumes where it
-stopped. When the import ends, the notice shows the importer's summary, or
+stopped. Reloading or closing the page also stops the import, so the browser
+asks first. If you leave, a source row marked Cancelled says how to resume,
+including which email address to use; if there's no such row, import the file
+again. When the import ends, the notice shows the importer's summary, or
 its error with what it imported before failing, and Sources reloads. After a
 failure, select **Add source** to reopen the form with the file and address filled in.
 
@@ -773,7 +827,7 @@ Select a run to inspect its timestamps, counters, error, related status, and
 advertised actions, then select **All runs** to return to the list. Related
 status opens Sources, Contacts settings, or live visual index counts. **Start
 CardDAV sync**, **Build visual index**, and **Resume visual index** appear only
-when the daemon advertises them. Sources keeps **Sync now** and opens filtered
+when the daemon advertises them. With a hosted provider, Past runs warns that building the visual index sends it attachments and photos in email bodies and, for Voyage, part of the message text. Sources keeps **Sync now** and opens filtered
 history through **Sync history**, while Contacts settings opens filtered
 history through **View CardDAV operations**.
 
@@ -810,7 +864,7 @@ The **Staged deletions** workspace lists batches by creation date, message
 count, and status. Select a row to see its account and inspect its description,
 summary, execution counts, and failed message IDs; if the account cannot be
 read, the panel shows "Account unavailable". **Cancel batch** appears for
-staged or running batches and asks for confirmation before cancelling. Turn on
+staged, running, or failed batches and asks for confirmation before cancelling. Turn on
 **Show cancelled** to include cancelled batches in page history. When there are
 no batches, the workspace says "Nothing staged". The sidebar entry appears
 while a listed batch is pending, running, or failed, and **Go to Staged
@@ -827,7 +881,7 @@ Tab keeps its normal browser meaning. Outside inputs and content viewers:
 | `Home` / `End` | Move to the first or last row |
 | `PgUp` / `PgDn` | Move up or down one page |
 | `Enter` | Open or drill into the focused row |
-| `Esc` | Close the current layer or restore the prior context |
+| `Esc` | Clear the selection, then close the current layer or restore the prior context. A reader or person page that covers the list closes first |
 | `/` | Focus search |
 | `Space` | Toggle selection of the focused row |
 | `⇧ Space` | Extend the selection to the focused row |
@@ -860,12 +914,12 @@ Settings opens on **Overview**, showing status and setup or build actions for
 background features. The **Settings** heading sits in the category rail, with
 **Refresh feature status** beside the **Overview** heading to update status
 after background work changes. **Build index** appears when the daemon offers
-it and asks for confirmation before starting a full rebuild.
+it and asks for confirmation before building.
 
 Settings is organized into eight categories: **Overview**, **Appearance**,
 **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,
 and **Advanced**. **Appearance** holds theme, density, and default search mode.
-**Search by meaning** has **Turn on** like **Overview**, configures text and visual embeddings, and displays any
+**Search by meaning** has **Turn on** and **Turn off** like **Overview**, configures text and visual embeddings, and displays any
 shared local embedding server recorded for msgvault when no dedicated provider
 is configured. **People** holds **People lookups**, named enrichment providers,
 People sweep profiles, **Fields kept updated** (the fields **Keep this profile
@@ -929,12 +983,10 @@ Saving makes targeted edits to `config.toml` while preserving your comments. If
 another browser or a hand edit changes the configuration first, msgvault
 rejects the stale edit; reload before saving again.
 
-A theme or density saved under **Appearance** applies to the open tab at once
-unless a **Display** menu override is active in that tab, in which case the
-override still wins. To return to the saved values, choose **Use Settings
-defaults** in **Display**. A saved default search mode does not change the
-search you already have open, and tabs you open later in this browser without a
-mode in their link use it.
+Changes to the theme and density under **Appearance** apply at once, without
+**Save changes**. They affect only the browser you're using. A saved
+default search mode does not change the search you already have open, and tabs
+you open later in this browser without a mode in their link use it.
 
 Host-managed values, such as the listener address and the server API key
 (`server.api_key`), show their current value under **Set in config.toml**.
@@ -966,6 +1018,12 @@ it from the browser.
 Credentials carry a separate revision from `config.toml`. When you change both
 an endpoint or model and its credential, save the endpoint or model first, then
 save the credential. This binds the key to the destination it was entered for.
+
+A key from an environment variable is also bound to its server. If you move the
+text or visual embedding endpoint to another server, Settings clears its
+`api_key_env`. A person-enrichment provider always names a variable, so Settings
+refuses to move it while the daemon has that key. To use an environment key with
+the new server, edit `config.toml` on the daemon's computer.
 
 ### CardDAV contacts
 

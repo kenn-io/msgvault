@@ -1,6 +1,7 @@
 package signalandroid
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -14,11 +15,12 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 const reactionTypeEmoji = "emoji"
@@ -53,9 +55,11 @@ type run struct {
 	selfRecipientID int64
 
 	participants    map[int64]int64
+	corroborated    map[int64]int64
 	participantErrs map[int64]error
 	authorTokens    map[int64][]string
 	pendingReplies  map[string]bool
+	deletedKeys     map[string]bool
 	written         int64
 }
 
@@ -94,9 +98,11 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		imp: imp, db: db, schema: sch, opts: opts,
 		summary:         &ImportSummary{},
 		participants:    make(map[int64]int64),
+		corroborated:    make(map[int64]int64),
 		authorTokens:    make(map[int64][]string),
 		participantErrs: make(map[int64]error),
 		pendingReplies:  make(map[string]bool),
+		deletedKeys:     make(map[string]bool),
 	}
 	if r.recipients, err = fetchRecipients(ctx, db, sch); err != nil {
 		return nil, err
@@ -113,7 +119,7 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		}
 	}
 
-	source, err := imp.store.GetOrCreateSource(SourceType, r.opts.Phone)
+	source, err := imp.store.GetOrCreateSourceContext(ctx, SourceType, r.opts.Phone)
 	if err != nil {
 		return nil, fmt.Errorf("get or create source: %w", err)
 	}
@@ -128,9 +134,9 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		archived[id] = true
 	}
 	if opts.DisplayName != "" {
-		_ = imp.store.UpdateSourceDisplayName(source.ID, opts.DisplayName)
+		_ = imp.store.UpdateSourceDisplayNameContext(ctx, source.ID, opts.DisplayName)
 	}
-	syncID, err := imp.store.StartSync(source.ID, "signal_import")
+	syncID, err := imp.store.StartSyncContext(ctx, source.ID, "signal_import")
 	if err != nil {
 		return r.summary, fmt.Errorf("start sync: %w", err)
 	}
@@ -148,13 +154,14 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		if err := r.imp.store.RecomputeConversationStatsContext(finalCtx, source.ID); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("recompute conversation stats: %w", err))
 		}
-		if err := r.checkpoint(); err != nil {
+		retErr = errors.Join(retErr, scoped.store.RecordImportFailuresContext(finalCtx, syncID, r.summary.failures))
+		if err := r.checkpoint(finalCtx); err != nil {
 			retErr = errors.Join(retErr, err)
 		}
 		if retErr != nil {
-			_ = r.imp.store.FailSync(syncID, retErr.Error())
+			_ = r.imp.store.FailSyncContext(finalCtx, syncID, retErr.Error())
 		} else {
-			retErr = r.imp.store.CompleteSync(syncID, "")
+			retErr = r.imp.store.CompleteSyncContext(finalCtx, syncID, "")
 		}
 		if retErr == nil {
 			r.summary.Duration = time.Since(startTime)
@@ -169,6 +176,9 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 
 	threads, err := fetchThreads(ctx, db, sch)
 	if err != nil {
+		return r.summary, err
+	}
+	if err := r.resolveCorroboratedDirectRecipients(ctx, threads, archived); err != nil {
 		return r.summary, err
 	}
 	for _, thread := range threads {
@@ -223,7 +233,7 @@ func (r *run) resolveSelf(ctx context.Context) error {
 				return errors.New("--phone matches another contact in this Signal backup, not the account that made it")
 			}
 		}
-		slog.WarnContext(ctx, "signal backup does not record its own number; using --phone", "recipient_id", r.selfRecipientID)
+		r.logger().WarnContext(ctx, "signal backup does not record its own number; using --phone", "recipient_id", r.selfRecipientID)
 		self.E164 = r.opts.Phone
 		r.recipients[r.selfRecipientID] = self
 	}
@@ -315,6 +325,12 @@ func (r *run) bindPNI(ctx context.Context, target int64, pni, aci, phone string)
 				return nil
 			}
 		}
+		// Never merge two independently established contacts (for example, an
+		// email-backed ACI contact and a separate phone-backed PNI owner on a
+		// conflicted/recycled number).
+		if identity.HasPhoneOrEmail(existing) && identity.HasPhoneOrEmail(target) {
+			return nil
+		}
 		if err := r.mergeParticipant(ctx, existing, target); err != nil {
 			return err
 		}
@@ -331,6 +347,11 @@ func (r *run) bindPNI(ctx context.Context, target int64, pni, aci, phone string)
 func (r *run) participant(ctx context.Context, recipientID int64) (pid int64, ok bool, err error) {
 	if pid, cached := r.participants[recipientID]; cached {
 		return pid, pid != 0, r.participantErrs[recipientID]
+	}
+	if pid, matched := r.corroborated[recipientID]; matched {
+		r.participants[recipientID] = pid
+		r.summary.Participants++
+		return pid, true, nil
 	}
 	recipient, found := r.recipients[recipientID]
 	switch {
@@ -361,12 +382,34 @@ func (r *run) aciParticipant(ctx context.Context, recipient sigRecipient) (int64
 		return 0, err
 	}
 	if recipient.PNI != "" {
-		return pid, r.bindPNI(ctx, pid, recipient.PNI, recipient.ACI, recipient.E164)
+		return pid, r.bindPNI(ctx, pid, recipient.PNI, recipient.ACI, "")
 	}
 	return pid, nil
 }
 
 func (r *run) phoneParticipant(ctx context.Context, recipient sigRecipient) (int64, error) {
+	existingPhonePID, err := r.imp.store.ParticipantByPhoneContext(ctx, recipient.E164)
+	if err != nil {
+		return 0, err
+	}
+	if recipient.ACI != "" && existingPhonePID != 0 {
+		existingACIPID, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, ACIIdentifierType, recipient.ACI)
+		if err != nil {
+			return 0, fmt.Errorf("look up Signal identity: %w", err)
+		}
+		if existingACIPID != 0 && existingACIPID != existingPhonePID {
+			aciIdentity, err := r.imp.store.GetParticipantIdentityContext(ctx, []int64{existingACIPID})
+			if err != nil {
+				return 0, err
+			}
+			if aciIdentity.HasPhoneOrEmail(existingACIPID) {
+				// Both contacts already exist with their own phone or email
+				// (for example, a recycled number from another source). Keep
+				// both separate under their existing identities.
+				return r.aciParticipant(ctx, recipient)
+			}
+		}
+	}
 	pid, err := r.imp.store.EnsureParticipantByPhone(ctx, recipient.E164, "", SourceType)
 	if err != nil {
 		return 0, err
@@ -434,46 +477,101 @@ func (r *run) tokens(ctx context.Context, recipientID int64, direct bool) ([]str
 	return tokens, nil
 }
 
-// recipientAliases follows a PNI-only group author back to their uniquely
-// matched ACI and its known author tokens. A phone number alone can belong to
-// a different participant.
+// archivedACICandidates returns all distinct archived signal_aci values
+// associated with a PNI-only or phone-only recipient across current PNI,
+// current phone, and historical Signal phone identifiers.
+func (r *run) archivedACICandidates(ctx context.Context, recipient sigRecipient) ([]string, error) {
+	if recipient.ACI != "" {
+		if norm := normalizeACI(recipient.ACI); norm != "" {
+			return []string{norm}, nil
+		}
+		return nil, nil
+	}
+	var pniPID, phonePID, identPhonePID int64
+	var err error
+	if recipient.PNI != "" {
+		pniPID, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, PNIIdentifierType, recipient.PNI)
+		if err != nil {
+			return nil, fmt.Errorf("look up Signal PNI: %w", err)
+		}
+	}
+	if recipient.E164 != "" {
+		phonePID, err = r.imp.store.ParticipantByPhoneContext(ctx, recipient.E164)
+		if err != nil {
+			return nil, fmt.Errorf("look up Signal phone: %w", err)
+		}
+		identPhonePID, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, SourceType, recipient.E164)
+		if err != nil {
+			return nil, fmt.Errorf("look up Signal phone identifier: %w", err)
+		}
+	}
+	var pids []int64
+	addPID := func(id int64) {
+		if id != 0 && !slices.Contains(pids, id) {
+			pids = append(pids, id)
+		}
+	}
+	addPID(pniPID)
+	addPID(phonePID)
+	addPID(identPhonePID)
+	if len(pids) == 0 {
+		return nil, nil
+	}
+	identity, err := r.imp.store.GetParticipantIdentityContext(ctx, pids)
+	if err != nil {
+		return nil, fmt.Errorf("read Signal participant identity: %w", err)
+	}
+	var acis []string
+	for _, pid := range pids {
+		var found string
+		ambiguous := false
+		for _, identifier := range identity.Identifiers {
+			if identifier.ParticipantID != pid || identifier.Type != ACIIdentifierType {
+				continue
+			}
+			norm := normalizeACI(identifier.Value)
+			if norm == "" || (found != "" && found != norm) {
+				ambiguous = true
+				break
+			}
+			found = norm
+		}
+		if !ambiguous && found != "" && !slices.Contains(acis, found) {
+			acis = append(acis, found)
+		}
+	}
+	return acis, nil
+}
+
+// recipientAliases follows a PNI-only or phone-only group author back to
+// archived ACIs associated with their current or historical identifiers and
+// their known author tokens. Group message IDs include both group ID and
+// millisecond timestamp, so a recycled number only matches archived messages
+// written by the original author at that exact timestamp.
 func (r *run) recipientAliases(ctx context.Context, recipient sigRecipient) ([]string, error) {
 	if recipient.ACI != "" {
 		return r.authorTokenAliases(ctx, recipient.ACI)
 	}
-	if recipient.PNI == "" || recipient.E164 != "" {
-		return nil, nil
-	}
-	pid, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, PNIIdentifierType, recipient.PNI)
-	if err != nil {
-		return nil, fmt.Errorf("look up Signal PNI: %w", err)
-	}
-	if pid == 0 {
-		return nil, nil
-	}
-	identity, err := r.imp.store.GetParticipantIdentityContext(ctx, []int64{pid})
-	if err != nil {
-		return nil, fmt.Errorf("read Signal PNI identity: %w", err)
-	}
-	var aci string
-	for _, identifier := range identity.Identifiers {
-		if identifier.Type != ACIIdentifierType {
-			continue
-		}
-		norm := normalizeACI(identifier.Value)
-		if norm == "" || aci != "" {
-			return nil, nil // no unambiguous archived ACI
-		}
-		aci = norm
-	}
-	if aci == "" {
-		return nil, nil
-	}
-	aliases, err := r.authorTokenAliases(ctx, aci)
-	if err != nil {
+	acis, err := r.archivedACICandidates(ctx, recipient)
+	if err != nil || len(acis) == 0 {
 		return nil, err
 	}
-	return append([]string{aci}, aliases...), nil
+	var all []string
+	for _, aci := range acis {
+		if !slices.Contains(all, aci) {
+			all = append(all, aci)
+		}
+		aliases, err := r.authorTokenAliases(ctx, aci)
+		if err != nil {
+			return nil, err
+		}
+		for _, alias := range aliases {
+			if !slices.Contains(all, alias) {
+				all = append(all, alias)
+			}
+		}
+	}
+	return all, nil
 }
 
 func (r *run) directChatTitle(recipientID int64) string {
@@ -496,9 +594,13 @@ func (r *run) displayName(recipientID int64) string {
 	return "Signal user"
 }
 
+func (r *run) logger() *slog.Logger {
+	return cmp.Or(r.opts.Logger, slog.Default())
+}
+
 // checkpoint records the run's counters on its sync run.
-func (r *run) checkpoint() error {
-	return r.imp.store.UpdateSyncCheckpoint(r.syncID, &store.Checkpoint{
+func (r *run) checkpoint(ctx context.Context) error {
+	return r.imp.store.UpdateSyncCheckpointContext(ctx, r.syncID, &store.Checkpoint{
 		MessagesProcessed: r.summary.MessagesProcessed,
 		MessagesAdded:     r.summary.MessagesAdded,
 		MessagesUpdated:   r.summary.MessagesUpdated,
@@ -529,6 +631,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 	conversationID, err := r.imp.store.EnsureConversationWithTypeContext(ctx, r.sourceID, sourceConvID, convType, title)
 	if err != nil {
 		r.summary.Errors++
+		r.summary.failures = append(r.summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 		r.imp.progress.OnError(fmt.Errorf("ensure conversation %s: %w", sourceConvID, err))
 		return nil
 	}
@@ -544,6 +647,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 		groupMembers, err := fetchGroupMembers(ctx, r.db, chat.GroupID)
 		if err != nil {
 			r.summary.Errors++
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: progressTitle, Err: err})
 			r.imp.progress.OnError(fmt.Errorf("members of %s: %w", progressTitle, err))
 			return nil
 		}
@@ -576,6 +680,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 		messages, err := fetchMessages(ctx, r.db, r.schema, thread.ID, afterRowID, r.opts.BatchSize)
 		if err != nil {
 			r.summary.Errors++
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: progressTitle, Err: err})
 			r.imp.progress.OnError(fmt.Errorf("messages in %s: %w", progressTitle, err))
 			break
 		}
@@ -588,7 +693,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 			return err
 		}
 		chatAdded += added
-		if err := r.checkpoint(); err != nil {
+		if err := r.checkpoint(context.WithoutCancel(ctx)); err != nil {
 			return err
 		}
 		r.imp.progress.OnProgress(r.summary.MessagesProcessed, r.summary.MessagesAdded, r.summary.MessagesSkipped)
@@ -597,6 +702,56 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 		}
 	}
 	r.imp.progress.OnChatComplete(sourceConvID, chatAdded)
+	return nil
+}
+
+// resolveCorroboratedDirectRecipients resolves phone-only or PNI-only direct
+// chat recipients to their archived Signal ACI when exactly one candidate
+// archived ACI chat carries corroborating message timestamps. Running this
+// pass before importing threads guarantees that group membership, older group
+// messages, and reactions attribute to the corroborated ACI contact regardless
+// of whether the group thread appears before or after the direct chat.
+func (r *run) resolveCorroboratedDirectRecipients(ctx context.Context, threads []sigThread, archived map[string]bool) error {
+	for _, thread := range threads {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		chat := r.recipients[thread.RecipientID]
+		if thread.RecipientID == r.selfRecipientID || chat.GroupID != "" || chat.ACI != "" {
+			continue
+		}
+		candidates, err := r.archivedACICandidates(ctx, chat)
+		if err != nil {
+			return err
+		}
+		var matchedACI string
+		var matchCount int
+		for _, aci := range candidates {
+			if !archived[directACIPrefix+aci] {
+				continue
+			}
+			matched, err := r.threadMatchesArchivedChat(ctx, thread.ID, directACIPrefix+aci)
+			if err != nil {
+				return err
+			}
+			if matched {
+				matchedACI = aci
+				matchCount++
+			}
+		}
+		if matchCount != 1 {
+			continue
+		}
+		aciPID, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, ACIIdentifierType, matchedACI)
+		if err != nil {
+			return fmt.Errorf("look up Signal ACI participant: %w", err)
+		}
+		if aciPID != 0 {
+			r.corroborated[thread.RecipientID] = aciPID
+		}
+		chat.ACI = matchedACI
+		r.recipients[thread.RecipientID] = chat
+	}
 	return nil
 }
 
@@ -636,6 +791,50 @@ func (r *run) chatArchive(ctx context.Context, thread sigThread, archived map[st
 		}
 	}
 	return chat, owned, nil
+}
+
+// threadMatchesArchivedChat reports whether any message in threadID matches an
+// already-archived message in sourceConvID by direction and sent timestamp.
+func (r *run) threadMatchesArchivedChat(ctx context.Context, threadID int64, sourceConvID string) (bool, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT COALESCE(o.date_sent, m.date_sent), m.type
+		FROM message m
+		LEFT JOIN message o ON o._id = m.original_message_id
+		WHERE m.thread_id = ? AND m.latest_revision_id IS NULL
+		  AND COALESCE(o.date_sent, m.date_sent) > 0`, threadID)
+	if err != nil {
+		return false, fmt.Errorf("read Signal thread timestamps: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var candidates []string
+	seen := make(map[string]bool)
+	for rows.Next() {
+		var dateSent, msgType int64
+		if err := rows.Scan(&dateSent, &msgType); err != nil {
+			return false, fmt.Errorf("scan Signal thread timestamp: %w", err)
+		}
+		token := "peer"
+		if isOutgoing(msgType) {
+			token = "self"
+		}
+		key := fmt.Sprintf("%s:%s:%d", sourceConvID, token, dateSent)
+		if !seen[key] {
+			seen[key] = true
+			candidates = append(candidates, key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate Signal thread timestamps: %w", err)
+	}
+	if len(candidates) == 0 {
+		return false, nil
+	}
+	found, err := r.imp.store.MessageExistsBatchContext(ctx, r.sourceID, candidates)
+	if err != nil {
+		return false, fmt.Errorf("match Signal archived chat messages: %w", err)
+	}
+	return len(found) > 0, nil
 }
 
 // renumberable reports whether key is an archived PNI or phone chat.
@@ -719,9 +918,15 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		return 0, nil
 	}
 
-	existing, err := r.imp.store.MessageExistsBatchContext(ctx, r.sourceID, ids)
+	stored, err := r.imp.store.StoredMessagesContext(ctx, r.sourceID, rawFormat, ids)
 	if err != nil {
 		return 0, fmt.Errorf("look up archived Signal messages: %w", err)
+	}
+	existing := make(map[string]int64, len(stored))
+	storedByID := make(map[int64]store.StoredMessage, len(stored))
+	for k, v := range stored {
+		existing[k] = v.ID
+		storedByID[v.ID] = v
 	}
 	attachments, err := fetchAttachments(ctx, r.db, r.schema, lookupRows)
 	if err != nil {
@@ -739,15 +944,42 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 	if err != nil {
 		return 0, fmt.Errorf("read Signal mentions: %w", err)
 	}
+	polls, err := fetchPolls(ctx, r.db, r.schema, lookupRows)
+	if err != nil {
+		return 0, fmt.Errorf("read Signal polls: %w", err)
+	}
 
 	var added int64
+	markDeleted := func(p pendingMessage) {
+		r.deletedKeys[p.id] = true
+		for _, alias := range p.aliases {
+			r.deletedKeys[alias] = true
+		}
+	}
+	isDeletedInRun := func(p pendingMessage) bool {
+		if r.deletedKeys[p.id] {
+			return true
+		}
+		for _, alias := range p.aliases {
+			if r.deletedKeys[alias] {
+				return true
+			}
+		}
+		return false
+	}
 	for _, p := range pending {
 		if r.limitReached() {
 			break
 		}
+		p.row.Poll = polls[p.row.RowID]
 		rowAttachments := attachments[p.row.RowID]
 		archivedID, isExisting := r.resolveArchivedID(ctx, existing, &p)
 		if p.row.RemoteDeleted != 0 && !isExisting {
+			markDeleted(p)
+			r.summary.MessagesSkipped++
+			continue
+		}
+		if p.row.RemoteDeleted == 0 && !isExisting && isDeletedInRun(p) {
 			r.summary.MessagesSkipped++
 			continue
 		}
@@ -755,10 +987,24 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		if reactionsRead {
 			rowReactions = reactions[p.rootID]
 		}
-		messageID, err := r.writeMessage(ctx, conversationID, archivedID, conversation, members, p, rowAttachments,
+		archivedMsg := storedByID[archivedID]
+		messageID, skipped, err := r.writeMessage(ctx, conversationID, archivedID, archivedMsg, conversation, members, p, rowAttachments,
 			reactionsRead, rowReactions, mentions[p.row.RowID])
+		if skipped {
+			r.summary.MessagesSkipped++
+			continue
+		}
 		if messageID != 0 {
 			added += r.recordWrite(existing, p, messageID, isExisting)
+			deletedAt := archivedMsg.DeletedFromSourceAt
+			if p.row.RemoteDeleted != 0 && !deletedAt.Valid {
+				deletedAt = sql.NullTime{Time: time.Now(), Valid: true}
+			}
+			storedByID[messageID] = store.StoredMessage{
+				ID:                  messageID,
+				SenderID:            archivedMsg.SenderID,
+				DeletedFromSourceAt: deletedAt,
+			}
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -831,9 +1077,6 @@ func (r *run) persistMessage(ctx context.Context, archivedID int64, p pendingMes
 		if messageID, err = st.PersistMessageContext(ctx, data); err != nil {
 			return err
 		}
-		if err := st.ClearMessageDeletedFromSourceContext(ctx, r.sourceID, p.id); err != nil {
-			return fmt.Errorf("clear Signal message deletion: %w", err)
-		}
 		return nil
 	})
 	return messageID, err
@@ -866,19 +1109,58 @@ func keepArchivedID(existing map[string]int64, p *pendingMessage) (int64, bool) 
 	return 0, false
 }
 
+func trimCaptions(body string, attachments []sigAttachment) string {
+	for _, a := range slices.Backward(attachments) {
+		if a.Caption != "" {
+			body = strings.TrimSuffix(body, "\n\n"+a.Caption)
+		}
+	}
+	return body
+}
+
+func appendCaptions(body string, attachments []sigAttachment) string {
+	for _, a := range attachments {
+		if a.Caption != "" && a.Caption != body {
+			if body != "" {
+				body += "\n\n"
+			}
+			body += a.Caption
+		}
+	}
+	return body
+}
+
+func isOlderRevision(incoming, archived sigMessage) bool {
+	if archived.RevisionDateSent > 0 && incoming.RevisionDateSent < archived.RevisionDateSent {
+		return true
+	}
+	if archived.RevisionDateSent > 0 && incoming.RevisionDateSent == archived.RevisionDateSent &&
+		archived.OriginalRowID.Valid && !incoming.OriginalRowID.Valid {
+		return true
+	}
+	return false
+}
+
 func (r *run) writeMessage(
-	ctx context.Context, conversationID, archivedID int64, conversation store.ConversationPersistData, members []int64, p pendingMessage,
+	ctx context.Context, conversationID, archivedID int64, archivedMsg store.StoredMessage, conversation store.ConversationPersistData, members []int64, p pendingMessage,
 	attachments []sigAttachment, reactionsRead bool, reactions []sigReaction, mentions []sigMention,
-) (int64, error) {
+) (int64, bool, error) {
+	archivedDeleted := archivedMsg.DeletedFromSourceAt.Valid
 	m := p.row
 	st := r.imp.store
 	if m.RemoteDeleted != 0 {
 		// Keep the archived text, as the unsend row has none. The body can be
 		// the only copy of a long message: the raw record holds just a preview.
 		if err := st.MarkMessageDeletedContext(ctx, r.sourceID, p.id); err != nil {
-			return 0, fmt.Errorf("mark Signal message deleted: %w", err)
+			return 0, false, fmt.Errorf("mark Signal message deleted: %w", err)
 		}
-		return archivedID, nil
+		return archivedID, false, nil
+	}
+	if archivedID != 0 && archivedDeleted {
+		// A message deleted for everyone in Signal is permanent; replaying an
+		// older backup that still holds a live copy must not un-delete or
+		// overwrite it.
+		return 0, true, nil
 	}
 	var previous sigMessage
 	var archivedBody string
@@ -888,15 +1170,22 @@ func (r *run) writeMessage(
 		var err error
 		archivedBody, archivedRaw, err = st.GetMessageBodyAndRawContext(ctx, archivedID)
 		if err != nil {
-			return 0, fmt.Errorf("read archived Signal revision: %w", err)
+			return 0, false, fmt.Errorf("read archived Signal revision: %w", err)
 		}
 		previousValid = json.Unmarshal(archivedRaw, &previous) == nil
+		if previousValid && isOlderRevision(m, previous) {
+			// Keep the newer archived revision (and its preview/attachment
+			// state) when replaying an older backup.
+			return 0, true, nil
+		}
 	}
 	var found, missing int64
 	body, preservedBody := "", false
 	if m.Body.Valid {
 		body = applyMentions(m.Body.String, mentions, r.displayName)
 	}
+	archivedText := trimCaptions(archivedBody, attachments)
+	sameRevision := previousValid && previous.RevisionDateSent == m.RevisionDateSent && previous.Body == m.Body
 	for _, a := range attachments {
 		if a.ContentType == "text/x-signal-plain" {
 			found++
@@ -910,38 +1199,55 @@ func (r *run) writeMessage(
 						err = fmt.Errorf("long text exceeds maximum attachment size of %d bytes", r.opts.MaxAttachmentSize)
 					}
 				}
-				if err == nil && len(full) > 0 {
-					body = applyMentions(string(full), mentions, r.displayName)
-					continue
+				if err == nil && len(full) > 0 && !strings.HasPrefix(m.Body.String, string(full)) {
+					text := applyMentions(string(full), mentions, r.displayName)
+					if !sameRevision || strings.HasPrefix(text, archivedText) {
+						body = text
+						continue
+					}
 				}
 				if err != nil {
 					r.summary.Errors++
+					r.summary.failures = append(r.summary.failures, store.ImportError{Name: cmp.Or(a.FileName, name), Err: err})
 					r.imp.progress.OnError(fmt.Errorf("read long text: %w", err))
 				}
 			}
 			missing++
-			if archivedBody != "" && previousValid && previous.RevisionDateSent == m.RevisionDateSent && previous.Body == m.Body {
+			if sameRevision && !strings.HasPrefix(body, archivedText) {
 				body, preservedBody = archivedBody, true
 			}
 		}
 	}
-	for _, a := range attachments {
-		if !preservedBody && a.Caption != "" && a.Caption != body {
-			if body != "" {
-				body += "\n\n"
-			}
-			body += a.Caption
+	if !preservedBody {
+		body = appendCaptions(body, attachments)
+		if m.Poll == nil && !r.schema.hasPolls && sameRevision && previous.Poll != nil {
+			m.Poll = previous.Poll
 		}
+		body = formatPollText(body, m.Poll)
+	}
+	if cards := contactCardText(m.SharedContacts); !preservedBody && cards != "" {
+		if body != "" {
+			body += "\n\n"
+		}
+		body += cards
 	}
 
 	var senderID sql.NullInt64
-	pid, ok, err := r.participant(ctx, p.senderID)
-	if err != nil {
-		// Writing now would clear the archived sender; leave the message as is.
-		return 0, err
-	}
-	if ok {
-		senderID = sql.NullInt64{Int64: pid, Valid: true}
+	// Preserve the archived sender when replaying an older ACI-less backup over
+	// an existing group message so group attribution never depends on import
+	// order or gets reassigned to a new holder of a recycled phone number.
+	if archivedID != 0 && archivedMsg.SenderID.Valid && conversation.ConversationType == "group_chat" &&
+		p.senderID != r.selfRecipientID && r.recipients[p.senderID].ACI == "" {
+		senderID = archivedMsg.SenderID
+	} else {
+		pid, ok, err := r.participant(ctx, p.senderID)
+		if err != nil {
+			// Writing now would clear the archived sender; leave the message as is.
+			return 0, false, err
+		}
+		if ok {
+			senderID = sql.NullInt64{Int64: pid, Valid: true}
+		}
 	}
 	msg := store.Message{
 		ConversationID:  conversationID,
@@ -952,7 +1258,7 @@ func (r *run) writeMessage(
 		ReceivedAt:      millisTime(m.DateReceived),
 		SenderID:        senderID,
 		IsFromMe:        isOutgoing(m.Type),
-		Snippet:         sql.NullString{String: textutil.PrefixRunes(body, snippetRunes), Valid: body != ""},
+		Snippet:         sql.NullString{String: textcut.PrefixRunes(body, snippetRunes), Valid: body != ""},
 		// Signal marks a message sent only once the server accepted it;
 		// outbox, sending and failed messages did not leave the phone.
 		IsSent:                  sql.NullBool{Bool: isSent(m.Type), Valid: true},
@@ -962,12 +1268,12 @@ func (r *run) writeMessage(
 	}
 	raw, err := json.Marshal(m, json.Deterministic(true))
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	prepared, mediaFound, mediaMissing := r.prepareAttachments(ctx, attachments)
 	writes, err := r.attachmentChanges(ctx, archivedID, prepared, mediaMissing > 0)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if senderID.Valid {
 		conversation.Participants = []store.ConversationParticipantRef{{ParticipantID: senderID.Int64, Role: "member"}}
@@ -986,24 +1292,24 @@ func (r *run) writeMessage(
 	to, err := r.toRecipients(ctx, members, senderID)
 	if err != nil {
 		// Group recipients are written only once, so archiving now would lose them.
-		return 0, err
+		return 0, false, err
 	}
 	if len(to.ParticipantIDs) > 0 && (archivedID == 0 || conversation.ConversationType == "direct_chat") {
 		data.Recipients = append(data.Recipients, to)
 	}
 	parentID, err := r.quotedMessageID(ctx, p.chatID, conversation.ConversationType == "direct_chat", m)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if parentID != "" {
 		metadata, err := json.Marshal(map[string]string{"referenced_message_id": parentID})
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		data.Metadata = &sql.NullString{String: string(metadata), Valid: true}
 		existing, err := st.MessageExistsBatchContext(ctx, r.sourceID, []string{parentID})
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if id, ok := existing[parentID]; ok {
 			msg.ReplyToMessageID = sql.NullInt64{Int64: id, Valid: true}
@@ -1017,7 +1323,7 @@ func (r *run) writeMessage(
 		for _, reaction := range reactions {
 			pid, ok, err := r.participant(ctx, reaction.AuthorID)
 			if err != nil {
-				return 0, err
+				return 0, false, err
 			}
 			if !ok || reaction.Emoji == "" {
 				continue
@@ -1031,11 +1337,11 @@ func (r *run) writeMessage(
 	}
 	messageID, err := r.persistMessage(ctx, archivedID, p, &data)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if archivedID != 0 && mediaMissing == 0 {
 		if err := r.reconcileAttachments(ctx, messageID, prepared); err != nil {
-			return messageID, err
+			return messageID, false, err
 		}
 	}
 	r.summary.AttachmentsFound += found + mediaFound
@@ -1053,7 +1359,7 @@ func (r *run) writeMessage(
 	} else if m.QuoteID > 0 && m.QuoteAuthor > 0 && parentID == "" {
 		r.summary.RepliesUnresolved++
 	}
-	return messageID, nil
+	return messageID, false, nil
 }
 
 // toRecipients lists the members other than the sender, skipping members
@@ -1332,6 +1638,7 @@ func (r *run) prepareAttachments(ctx context.Context, attachments []sigAttachmen
 		storagePath, contentHash, size, err := r.storeAttachment(ctx, filepath.Join(r.opts.AttachmentFilesDir, name))
 		if err != nil {
 			r.summary.Errors++
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: cmp.Or(a.FileName, name), Err: err})
 			r.imp.progress.OnError(fmt.Errorf("store %s: %w", name, err))
 		}
 		if err != nil || storagePath == "" {
@@ -1360,7 +1667,7 @@ func (r *run) storeAttachment(ctx context.Context, source string) (string, strin
 	if err != nil {
 		return "", "", 0, err
 	}
-	blobs, err := attachmentstore.New(store.NewPackCatalog(r.imp.store), r.opts.AttachmentsDir)
+	blobs, err := attachmentstore.New(packcatalog.New(r.imp.store), r.opts.AttachmentsDir)
 	if err != nil {
 		return "", hash, size, err
 	}

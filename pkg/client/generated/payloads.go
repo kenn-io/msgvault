@@ -50,6 +50,8 @@ type MergeCLIAccountsBody = MergeRequest
 
 type PlanCLIAddCalendarBody = CLIAddCalendarPlanRequest
 
+type RenameCLICollectionBody = RenameRequest
+
 type CreateCLICollectionBody = CreateRequest
 
 type RemoveCLICollectionSourcesBody = SourcesRequest
@@ -69,6 +71,8 @@ type CreateCLIDeletionManifestBody = Manifest
 type ExecuteCLIDeletionPurgeBody = CliDeletionPurgeExecuteRequest
 
 type PlanCLIDeletionPurgeBody = CliDeletionPurgePlanRequest
+
+type RunDraftBody = DraftRequest
 
 type PlanCLIEmbeddingsBody = CLIEmbeddingsPlanRequest
 
@@ -154,9 +158,15 @@ type CreateKataIssueBody = KataIssueCreateRequest
 
 type LinkKataEvidenceBody = KataEvidenceLinkRequest
 
+type SetCommitmentDecisionBody = CommitmentDecisionRequest
+
 type SnoozeLoopBody = SnoozeLoopRequest
 
 type StartMailSignInBody = MailSignInRequest
+
+type CompleteMailSignInBody = MailSignInCallbackRequest
+
+type ReconnectGmailSourceBody = GmailReconnectRequest
 
 type McpEventsSubscribeBody = MCPEventsSubscribeRequest
 

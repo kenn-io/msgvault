@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"mime"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -24,20 +26,30 @@ func isMediaWarning(value string) bool {
 }
 
 // mediaWrites prepares fixed slots before the message transaction. Existing
-// slots with bytes are left intact, even when a later export renames files.
-func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Message, opts ImportOptions, summary *ImportSummary) ([]store.AttachmentWrite, error) {
+// slots with bytes are left intact, newly introduced media slots on verified
+// edits are accepted, and unedited exports only fill slots already declared for
+// the archived message.
+func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Message, priorRaw []byte, opts ImportOptions, summary *ImportSummary) ([]store.AttachmentWrite, error) {
 	if m.Photo == "" && m.File == "" && m.Thumbnail == "" && m.ContactVCard == "" {
 		if m.PendingMedia != nil && messageID == 0 {
 			return pendingMediaWrites(m.PendingMedia, summary), nil
 		}
 		return nil, nil
 	}
-	var missing map[string]bool
+	var existingBySlot map[string]store.AttachmentRef
+	var prior priorMessageMeta
+	var hasPrior bool
 	if messageID != 0 {
-		var err error
-		missing, err = st.MissingMIMEAttachmentSlotsContext(ctx, messageID)
+		refs, err := st.MessageMIMEAttachmentsContext(ctx, messageID)
 		if err != nil {
 			return nil, err
+		}
+		existingBySlot = make(map[string]store.AttachmentRef, len(refs))
+		for _, ref := range refs {
+			existingBySlot[ref.SourcePartKey] = ref
+		}
+		if len(priorRaw) > 0 && json.Unmarshal(priorRaw, &prior) == nil {
+			hasPrior = true
 		}
 	}
 	var writes []store.AttachmentWrite
@@ -45,8 +57,22 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 		if slot.path == "" {
 			continue
 		}
-		if messageID != 0 && !missing[slot.key] {
-			continue
+		var hasSlot bool
+		if messageID != 0 {
+			var ref store.AttachmentRef
+			ref, hasSlot = existingBySlot[slot.key]
+			if hasSlot && ref.ContentHash != "" {
+				// Preserve already-archived bytes.
+				continue
+			}
+			if !hasSlot {
+				// Only introduce a new slot on an existing message when it
+				// belongs to a verified edit (or was already declared in the
+				// saved raw payload of this revision).
+				if !m.edited() && (!hasPrior || prior.slotPath(slot.key) != slot.path) {
+					continue
+				}
+			}
 		}
 		write := store.AttachmentWrite{SourcePartKey: slot.key, MediaType: m.MediaType, Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics}
 		if write.MediaType == "" {
@@ -63,8 +89,11 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 		}
 		if isMediaWarning(slot.path) || invalidPath {
 			summary.AttachmentsMissing++
-			if messageID == 0 {
+			if messageID == 0 || !hasSlot {
 				write.Filename = slot.key
+				if slot.key == "file" && m.FileName != "" {
+					write.Filename = m.FileName
+				}
 				writes = append(writes, write)
 			}
 			continue
@@ -84,14 +113,14 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 		}
 		if opts.AttachmentsDir != "" {
 			source := filepath.Join(opts.RootDir, slot.path)
-			file, err := export.OpenAttachmentSource(source, 0)
+			file, _, err := fileutil.OpenRegularInDir(opts.RootDir, slot.path)
 			if err == nil {
 				write.StoragePath, write.ContentHash, write.Size, err = export.StoreAttachmentStream(ctx, opts.AttachmentsDir, file, 0)
 				err = errors.Join(err, file.Close())
-			}
-			pathErr, sourceError := errors.AsType[*os.PathError](err)
-			if err != nil && (!sourceError || pathErr.Path != source) {
-				return nil, fmt.Errorf("telegram: store media %q: %w", slot.path, err)
+				pathErr, sourceError := errors.AsType[*os.PathError](err)
+				if err != nil && (!sourceError || pathErr.Path != file.Name()) {
+					return nil, fmt.Errorf("telegram: store media %q: %w", slot.path, err)
+				}
 			}
 			if err != nil {
 				if opts.Logger != nil {
@@ -102,7 +131,7 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 		}
 		if write.ContentHash == "" {
 			summary.AttachmentsMissing++
-			if messageID != 0 {
+			if messageID != 0 && hasSlot {
 				continue
 			}
 		} else {
@@ -114,6 +143,11 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 }
 
 func pendingMediaWrites(pm *PendingMedia, summary *ImportSummary) []store.AttachmentWrite {
+	summary.AttachmentsMissing++
+	return []store.AttachmentWrite{PendingMediaWrite(pm)}
+}
+
+func PendingMediaWrite(pm *PendingMedia) store.AttachmentWrite {
 	slot := pm.Slot
 	if slot == "" {
 		slot = "file"
@@ -137,10 +171,11 @@ func pendingMediaWrites(pm *PendingMedia, summary *ImportSummary) []store.Attach
 		MediaType:     mediaType,
 		Role:          store.AttachmentRoleStandalone,
 		RoleSource:    store.AttachmentRoleSourceImporterSemantics,
+		State:         pm.State,
+		SkipReason:    pm.SkipReason,
 	}
 	if mediaType == "sticker" {
 		write.Role, write.RoleSource = store.AttachmentRoleSticker, store.AttachmentRoleSourceProviderExplicit
 	}
-	summary.AttachmentsMissing++
-	return []store.AttachmentWrite{write}
+	return write
 }

@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -23,6 +25,7 @@ type memoryRemote struct {
 	cards   map[string][]byte
 	etags   map[string]string
 	version int
+	pullErr error
 	puts    int
 	// writeErr, when set, fails every write before it is sent.
 	writeErr error
@@ -43,23 +46,26 @@ func (m *memoryRemote) set(href string, body []byte) {
 func (m *memoryRemote) Discover(context.Context, string) (Discovery, error) { return Discovery{}, nil }
 
 func (m *memoryRemote) Pull(
-	_ context.Context, _ store.CardDAVAddressBook, _ string, _ *Budget,
-) (store.CardDAVSyncPlan, error) {
-	plan := store.CardDAVSyncPlan{ReplaceAll: true, NextSyncToken: strconv.Itoa(m.version)}
+	_ context.Context, _ carddavrecord.AddressBook, _ string, _ *Budget,
+) (carddavrecord.SyncPlan, error) {
+	if m.pullErr != nil {
+		return carddavrecord.SyncPlan{}, m.pullErr
+	}
+	plan := carddavrecord.SyncPlan{ReplaceAll: true, NextSyncToken: strconv.Itoa(m.version)}
 	for href, body := range m.cards {
 		resource, err := parseRemoteResource(href, m.etags[href], body)
 		if err != nil {
-			return store.CardDAVSyncPlan{}, err
+			return carddavrecord.SyncPlan{}, err
 		}
 		plan.Upserts = append(plan.Upserts, resource)
 	}
 	return plan, nil
 }
 
-func (m *memoryRemote) Get(_ context.Context, href string) (store.CardDAVRemoteResource, bool, error) {
+func (m *memoryRemote) Get(_ context.Context, href string) (carddavrecord.RemoteResource, bool, error) {
 	body, ok := m.cards[href]
 	if !ok {
-		return store.CardDAVRemoteResource{Href: href}, true, nil
+		return carddavrecord.RemoteResource{Href: href}, true, nil
 	}
 	resource, err := parseRemoteResource(href, m.etags[href], body)
 	return resource, false, err
@@ -97,19 +103,24 @@ func (m *memoryRemote) CreateHref(collectionURL, uid string) (string, error) {
 
 func (m *memoryRemote) Limits() (time.Duration, int64) { return time.Minute, defaultOperationBytes }
 
-func TestServiceSyncsAndPublishesThroughAnyRemote(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-
+func memoryBook(t *testing.T) (*store.Store, carddavrecord.AddressBook) {
+	t.Helper()
 	st := testutil.NewTestStore(t)
 	allowed := true
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
 		BaseURL: "https://memory.test", Username: "alice", PrincipalURL: "https://memory.test/principal/", HomeURL: "https://memory.test/books/",
 		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://memory.test/books/personal/", DisplayName: "Personal", CanCreate: &allowed}},
 	})
-	require.NoError(err)
-	book := books[0]
+	require.NoError(t, err)
+	return st, books[0]
+}
+
+func TestServiceSyncsAndPublishesThroughAnyRemote(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	st, book := memoryBook(t)
 	remote := newMemoryRemote()
 	remote.set(book.CanonicalURL+"bob", []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:bob\r\nFN:Bob Remote\r\nEMAIL:bob@example.test\r\nEND:VCARD\r\n"))
 	service := NewRemoteService(st, remote)
@@ -129,7 +140,7 @@ func TestServiceSyncsAndPublishesThroughAnyRemote(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(0, result.Created+result.Updated+result.Removed)
 	assert.Equal(1, remote.puts, "a settled publication sends nothing on the next sync")
-	conflicts, err := st.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(st.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 }
@@ -151,7 +162,7 @@ func TestPullStopsFallbackAfterRetryAfter(t *testing.T) {
 	_, err := service.Sync(t.Context(), SyncOptions{})
 	require.Error(err)
 	assert.Equal(int32(1), requests.Load(), "the snapshot fallback must not run after a pause")
-	gate, err := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, err := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.NotNil(gate)
 }
@@ -170,7 +181,7 @@ func TestCanonicalAbsentReadSavesRetryAfter(t *testing.T) {
 	_, absent, err := service.fetchCanonical(t.Context(), book.CanonicalURL+"gone.vcf")
 	require.NoError(err)
 	require.True(absent)
-	gate, err := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, err := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(gate)
 }
@@ -212,7 +223,7 @@ func TestWritesBlockedOnSignInResumeWithoutConflict(t *testing.T) {
 	remote.writeErr = nil
 	require.NoError(service.UnpublishPerson(t.Context(), personID))
 	require.NotContains(remote.cards, href)
-	conflicts, err := st.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(st.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.Empty(conflicts)
 }

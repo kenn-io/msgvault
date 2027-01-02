@@ -62,7 +62,10 @@ var (
 	ErrProviderConfiguration = errors.New("visual provider configuration is invalid")
 	ErrProviderRejected      = errors.New("visual provider rejected the input")
 	ErrProviderRetryable     = errors.New("visual provider request is retryable")
-	ErrProviderMalformed     = errors.New("visual provider returned a malformed response")
+	// ErrProviderRefused marks a retryable error where the provider refused the
+	// request without saying whether the input or the setup is at fault.
+	ErrProviderRefused   = errors.New("visual provider refused the request without a reason")
+	ErrProviderMalformed = errors.New("visual provider returned a malformed response")
 )
 
 type ProviderError struct {
@@ -74,6 +77,9 @@ type ProviderError struct {
 }
 
 func (e *ProviderError) Error() string {
+	if errors.Is(e.Cause, ErrModelsMissing) {
+		return "Photo models aren't installed. Run an image search or build the visual index to download them."
+	}
 	if e.StatusCode > 0 {
 		return fmt.Sprintf("visual provider HTTP %d: %v", e.StatusCode, e.Kind)
 	}

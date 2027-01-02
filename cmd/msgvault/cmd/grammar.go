@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.kenn.io/kit/cliargs"
 	"go.kenn.io/msgvault/internal/cligrammar"
 )
 
@@ -77,13 +78,11 @@ func ensureCommandGrammar(root *cobra.Command) {
 		if directCommand(parent, name) != nil {
 			panic("duplicate canonical CLI path: " + move.Canonical)
 		}
-		canonical := cloneCommandDefinition(original, name)
-		markLegacyCommandTree(original, move.Canonical)
-		parent.AddCommand(canonical)
+		parent.AddCommand(cloneCommandDefinition(original, name))
 	}
 	// Commands added after the grammar have only canonical paths.
 	directCommand(root, "message").AddCommand(newMessageSendCommand())
-	directCommand(root, "deletion").AddCommand(newDeletionPurgeCommand(), newDeletionMarkCommand())
+	directCommand(root, "deletion").AddCommand(newDeletionPurgeCommand(), newDeletionMarkCommand(nil), newMarkMissingCmd(nil, ""))
 	configureImportGroup()
 	var updateHelp func(*cobra.Command)
 	updateHelp = func(cmd *cobra.Command) {
@@ -114,6 +113,26 @@ func ensureCommandGrammar(root *cobra.Command) {
 	}
 	if search := directCommand(root, "search"); search != nil && !slices.Contains(search.Aliases, "find") {
 		search.Aliases = append(search.Aliases, "find")
+	}
+	refuseExtraHelpWords(root)
+	cliargs.RefuseExtra(root)
+	// Marking gives a command an Args check, which RefuseExtra would leave as is.
+	for _, move := range cligrammar.Moves() {
+		markLegacyCommandTree(directCommand(root, move.Legacy), move.Canonical)
+	}
+}
+
+// RefuseExtra leaves Cobra's help command alone, and Cobra's help drops words
+// after a topic. Keep that for commands without subcommands, but refuse it
+// for groups, where the word may be a mistyped subcommand.
+func refuseExtraHelpWords(root *cobra.Command) {
+	root.InitDefaultHelpCmd()
+	directCommand(root, "help").Args = func(cmd *cobra.Command, args []string) error {
+		if target, rest, err := cmd.Root().Find(args); err != nil || (len(rest) > 0 && target.HasSubCommands()) {
+			err := usageErr(cmd, fmt.Errorf("unknown help topic %q", strings.Join(args, " ")))
+			return withHint(err, "run 'msgvault --help' to list commands")
+		}
+		return nil
 	}
 }
 
@@ -201,8 +220,6 @@ func cloneCommandDefinition(source *cobra.Command, name string) *cobra.Command {
 }
 
 func configureImportGroup() {
-	importCmd.Hidden = false
-	importCmd.Deprecated = ""
 	importCmd.Short = grammarGroups["import"].short
 	importCmd.Long = `Import messages or calendar files from a local export.
 Choose the matching format subcommand below, then run 'msgvault import <format> --help'
@@ -214,15 +231,10 @@ and duplicate handling.`
 	importCmd.Example = `  msgvault import mbox you@example.com ./all-mail.mbox
   msgvault import maildir ./Maildir --identifier you@example.com
   msgvault import whatsapp ./msgstore.db --phone +15551234567`
-	importCmd.Use = "import"
-	importCmd.Flags().VisitAll(func(flag *pflag.Flag) { flag.Hidden = true })
 	if slackdump := directCommand(importCmd, "slackdump"); slackdump != nil {
 		slackdump.SuggestFor = append(slackdump.SuggestFor, "slack")
 	}
 	importCmd.Args = func(cmd *cobra.Command, args []string) error {
-		if cmd.Flags().Changed("type") {
-			return cobra.ExactArgs(1)(cmd, args)
-		}
 		if len(args) > 0 {
 			formats := make([]string, 0, len(cmd.Commands()))
 			for _, child := range cmd.Commands() {
@@ -233,13 +245,6 @@ and duplicate handling.`
 			return usageErr(cmd, fmt.Errorf("unknown import format %q; choose: %s", args[0], strings.Join(formats, ", ")))
 		}
 		return nil
-	}
-	run := importCmd.RunE
-	importCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if len(args) == 0 {
-			return cmd.Help()
-		}
-		return run(cmd, args)
 	}
 }
 

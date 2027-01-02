@@ -56,11 +56,12 @@ type tokenFile struct {
 // registration, the interactive PKCE browser flow, and per-account token
 // files under tokensDir (mirroring microsoft.GraphManager).
 type Manager struct {
-	provider  Provider
-	tokensDir string
-	endpoint  string
-	http      *http.Client
-	logger    *slog.Logger
+	authOutput io.Writer
+	provider   Provider
+	tokensDir  string
+	endpoint   string
+	http       *http.Client
+	logger     *slog.Logger
 
 	// Test hooks.
 	redirectPort  string
@@ -77,7 +78,7 @@ func NewManager(provider Provider, endpoint, tokensDir string, logger *slog.Logg
 		logger = slog.Default()
 	}
 	return &Manager{
-		provider:      provider,
+		authOutput: os.Stdout, provider: provider,
 		tokensDir:     tokensDir,
 		endpoint:      endpoint,
 		http:          &http.Client{Timeout: 30 * time.Second},
@@ -85,6 +86,12 @@ func NewManager(provider Provider, endpoint, tokensDir string, logger *slog.Logg
 		redirectPort:  provider.RedirectPort,
 		openBrowserFn: openBrowser,
 	}
+}
+
+func (m *Manager) WithAuthorizationOutput(out io.Writer) *Manager {
+	current := *m
+	current.authOutput = out
+	return &current
 }
 
 // Endpoint returns the MCP endpoint this manager authorizes against.
@@ -328,6 +335,8 @@ func (m *Manager) browserFlow(ctx context.Context, conf *oauth2.Config) (*oauth2
 	if err != nil {
 		return nil, fmt.Errorf("port %s is already in use — ensure no other process is using it and retry: %w", m.redirectPort, err)
 	}
+	// Cover callback setup before Serve takes ownership of the listener.
+	defer func() { _ = ln.Close() }()
 
 	verifier := oauth2.GenerateVerifier()
 	stateBytes := make([]byte, 16)
@@ -394,15 +403,15 @@ func (m *Manager) browserFlow(ctx context.Context, conf *oauth2.Config) (*oauth2
 		oauth2.S256ChallengeOption(verifier),
 		oauth2.SetAuthURLParam("resource", m.endpoint),
 	)
-	fmt.Printf("Opening browser for %s authorization...\n", m.provider.Name)
-	fmt.Printf("If the browser doesn't open, visit:\n%s\n\n", authURL)
+	_, _ = fmt.Fprintf(m.authOutput, "Opening browser for %s authorization...\n", m.provider.Name)
+	_, _ = fmt.Fprintf(m.authOutput, "If the browser doesn't open, visit:\n%s\n\n", authURL)
 	if err := m.openBrowserFn(ctx, authURL); err != nil {
 		m.logger.Warn("failed to open browser", "error", err)
 	}
 
 	select {
 	case code := <-codeChan:
-		token, err := conf.Exchange(ctx, code,
+		token, err := conf.Exchange(context.WithValue(ctx, oauth2.HTTPClient, m.tokenClient()), code,
 			oauth2.VerifierOption(verifier),
 			oauth2.SetAuthURLParam("resource", m.endpoint),
 		)
@@ -469,6 +478,14 @@ func (r *refreshingTokenSource) Token() (*oauth2.Token, error) {
 	return &tokCopy, nil
 }
 
+// tokenClient sends authorization codes and refresh tokens. It returns a
+// redirect as the response, so neither reaches another address.
+func (m *Manager) tokenClient() *http.Client {
+	client := *m.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
+}
+
 // refreshGrant runs one refresh_token grant against the persisted token
 // endpoint, keeping the old refresh token when the server doesn't rotate it.
 func (m *Manager) refreshGrant(ctx context.Context, tf *tokenFile) (*oauth2.Token, error) {
@@ -486,7 +503,7 @@ func (m *Manager) refreshGrant(ctx context.Context, tf *tokenFile) (*oauth2.Toke
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := m.http.Do(req)
+	resp, err := m.tokenClient().Do(req)
 	if err != nil {
 		return nil, err
 	}

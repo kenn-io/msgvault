@@ -38,7 +38,7 @@ func clearAttachmentRepairDeferrals(q boundQuerier, messageID int64) error {
 // must already be published. Conflicting evidence leaves every row untouched.
 // Incomplete MIME retains any larger expected attachment count.
 func (s *Store) RestoreMIMEAttachmentRecordsContext(ctx context.Context, expected MessageIdentityGuard, writes []AttachmentWrite, incomplete bool) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withTxContext(withSQLiteWriter(ctx), func(tx *loggedTx) error {
 		if err := s.requireSyncMessageSourceTx(tx, expected.ID); err != nil {
 			return err
 		}
@@ -57,7 +57,7 @@ func (s *Store) RestoreMIMEAttachmentRecordsContext(ctx context.Context, expecte
 		}
 		changed := false
 		for _, write := range writes {
-			write = write.normalized()
+			write = write.Normalized()
 			if err := write.validate(); err != nil {
 				return err
 			}

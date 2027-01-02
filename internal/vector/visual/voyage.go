@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/vector/internal/searchhttp"
 )
 
 // VoyageConfig assembles the docbank Voyage transport for this archive.
@@ -59,7 +60,7 @@ func NewVoyageProvider(config VoyageConfig) (*VoyageProvider, error) {
 	}
 	base := httpClient.Transport
 	if base == nil {
-		base = http.DefaultTransport
+		base = searchhttp.NewTransport()
 	}
 	httpClient.Transport = visualPolicyTransport{base: base}
 	client, err := voyage.NewClient(policy, voyage.ClientConfig{

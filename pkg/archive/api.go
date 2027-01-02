@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 )
 
 // Store provides msgvault's archive storage operations.
@@ -29,6 +30,10 @@ type Operation = api.Operation
 // QueryEngine provides archive queries and aggregates.
 type QueryEngine = query.Engine
 
+// OperationHistory returns the archive's run history for
+// ServerOptions.OperationHistoryReader.
+func OperationHistory(st *Store) *operationlog.Log { return operationlog.New(st) }
+
 // WithSourceScope restricts Handler reads to the supplied archive source IDs.
 // It copies the IDs; nil and empty both authorize no sources. Requests without
 // a scope keep their existing behavior. The caller owns authentication and
@@ -46,7 +51,10 @@ func WithSourceScope(ctx context.Context, sourceIDs []int64) context.Context {
 // NewServer constructs the API without starting a listener. It registers the
 // same operations as the daemon; configured services determine availability.
 // Use Handler for caller-owned HTTP policy or Router for daemon middleware.
-// Call Shutdown and drain requests before closing the underlying archive.
+// With agent access it also checks messages for sign-in codes in the background.
+// Agents that may not see codes can only search messages that were checked, so
+// the archive must be writable. Call Shutdown and drain requests before closing
+// the underlying archive.
 func NewServer(options ServerOptions) *Server {
 	if options.Config == nil {
 		options.Config = &Config{}
@@ -54,5 +62,7 @@ func NewServer(options ServerOptions) *Server {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	return api.NewServerWithOptions(options)
+	server := api.NewServerWithOptions(options)
+	server.StartMessageCodeChecks()
+	return server
 }

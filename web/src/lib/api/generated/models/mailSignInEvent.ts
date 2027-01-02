@@ -4,6 +4,7 @@
 
 export interface MailSignInEvent {
   error?: string;
+  loopback?: boolean;
   readonly?: boolean;
   type: string;
   url?: string;

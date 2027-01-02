@@ -10,9 +10,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cliauth"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/fileutil"
 )
@@ -113,13 +113,9 @@ api_key_file = "work.key"
 	require.Equal(config.RemoteConfig{URL: "https://work.example.com", APIKeyFile: "work.key"}, saved.Remotes["work"])
 }
 
-func TestExportTokenUploadsOnlyToTheNamedRemote(t *testing.T) { //nolint:paralleltest // command flags are legacy globals
+func TestExportTokenUploadsOnlyToTheNamedRemote(t *testing.T) { //nolint:paralleltest // process environment
 	assert := assert.New(t)
 	require := require.New(t)
-	previousURL, previousKey := exportTokenTo, exportTokenAPIKey
-	t.Cleanup(func() { exportTokenTo, exportTokenAPIKey = previousURL, previousKey })
-	exportTokenTo, exportTokenAPIKey = "", ""
-
 	var mu sync.Mutex
 	received := map[string][]string{}
 	tokenServer := func(name string) *httptest.Server {
@@ -154,11 +150,9 @@ allow_insecure = true
 	require.NoError(os.MkdirAll(cfg.TokensDir(), 0o700))
 	require.NoError(fileutil.SecureWriteFile(filepath.Join(cfg.TokensDir(), "account@example.test.json"), []byte(`{"access_token":"synthetic-access-token"}`), 0o600))
 
-	command := &cobra.Command{}
-	command.Flags().String("api-key", "", "")
-	command.Flags().Bool("allow-insecure", false, "")
+	command := cliauth.NewExportTokenCommand(exportTokenConfig)
 	command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{remoteName: "work"}))
-	require.NoError(runExportTokenWithClient(command, []string{"account@example.test"}, http.DefaultClient))
+	require.NoError(command.RunE(command, []string{"account@example.test"}))
 
 	assert.Empty(received["environment"], "the environment's server receives nothing under --remote")
 	assert.Equal([]string{"work-remote-key", "work-remote-key"}, received["work"], "token upload and account registration")

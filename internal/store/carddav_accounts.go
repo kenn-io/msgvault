@@ -9,13 +9,9 @@ import (
 	"net"
 	"net/url"
 	"strings"
-)
 
-const (
-	// AllCardDAVAccounts selects every account in aggregate read operations.
-	AllCardDAVAccounts int64 = 0
-	// DefaultCardDAVAccountID is reserved for the original unnamed connection.
-	DefaultCardDAVAccountID int64 = 1
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // CardDAVDiscoveryInput is one complete, successfully enumerated discovery
@@ -50,44 +46,12 @@ type CardDAVDiscoveredBook struct {
 	CanDelete              *bool
 }
 
-type CardDAVAccount struct {
-	ID                   int64
-	ConnectionName       string
-	BaseURL              string
-	Username             string
-	PrincipalURL         string
-	HomeURL              string
-	HomeURLs             []string
-	ConnectionGeneration int64
-	DiscoveryRevision    int64
-}
-
-type CardDAVAddressBook struct {
-	ID                     int64
-	AccountID              int64
-	CanonicalURL           string
-	DiscoveryAliasURL      string
-	DisplayName            string
-	DiscoveryIndex         int
-	SupportsSyncCollection bool
-	SupportsMultiget       bool
-	SupportedVCardVersions []string
-	CanCreate              *bool
-	CanUpdate              *bool
-	CanDelete              *bool
-	IsWriteTarget          bool
-	IsSubscribed           bool
-	IsLookupSource         bool
-	SyncToken              string
-	SyncRevision           int64
-	NeedsFullReconcile     bool
-	LastSeenRevision       int64
-}
-
 type CardDAVBookRoles struct {
+	ChatHandles    *bool // nil preserves consent while the book remains the write target.
 	IsWriteTarget  bool
 	IsSubscribed   bool
 	IsLookupSource bool
+	PublishPolicy  string // Empty preserves the policy while the book remains the write target.
 }
 
 // CardDAVBookRoleExpectation is the state a role change was approved against:
@@ -100,14 +64,25 @@ type CardDAVBookRoleExpectation struct {
 }
 
 var (
-	ErrCardDAVAddressBookNotFound     = errors.New("CardDAV address book not found")
-	ErrCardDAVWriteTargetSubscribed   = errors.New("CardDAV write target must remain subscribed")
-	ErrCardDAVReadOnlyAddressBook     = errors.New("CardDAV address book is read-only")
-	ErrCardDAVRoleChangePending       = errors.New("CardDAV role change would strand remote ownership or intent")
-	ErrCardDAVRolesChanged            = errors.New("CardDAV address book roles changed since they were read")
-	ErrCardDAVCredentialChangePending = errors.New("CardDAV credential change blocked by pending remote-first state")
-	ErrCardDAVIdentityChangeOwned     = errors.New("CardDAV identity change blocked by owned remote state")
+	ErrCardDAVPublishPolicyNeedsWriteTarget = errors.New("automatic publication requires a subscribed CardDAV write target")
+	ErrCardDAVInvalidPublishPolicy          = errors.New("CardDAV publish policy must be manual or all")
+	ErrCardDAVAddressBookNotFound           = errors.New("CardDAV address book not found")
+	ErrCardDAVWriteTargetSubscribed         = errors.New("CardDAV write target must remain subscribed")
+	ErrCardDAVReadOnlyAddressBook           = errors.New("CardDAV address book is read-only")
+	ErrCardDAVRoleChangePending             = errors.New("CardDAV role change would strand remote ownership or intent")
+	ErrCardDAVRolesChanged                  = errors.New("CardDAV address book roles changed since they were read")
+
+	ErrCardDAVChatHandlesTarget = errors.New("chat handles require a subscribed CardDAV write target")
 )
+
+// CardDAVRoleError describes a role refusal using only public, fixed text.
+type CardDAVRoleError struct {
+	cause   error
+	message string
+}
+
+func (e *CardDAVRoleError) Error() string { return e.message }
+func (e *CardDAVRoleError) Unwrap() error { return e.cause }
 
 // ReplaceCardDAVDiscoveryContext atomically replaces the complete discovery
 // snapshot. Existing role choices survive rediscovery; deliberately ignored
@@ -115,7 +90,7 @@ var (
 // absence. Only the first complete discovery may choose a write target.
 func (s *Store) ReplaceCardDAVDiscoveryContext(
 	ctx context.Context, input CardDAVDiscoveryInput,
-) (_ *CardDAVAccount, _ []CardDAVAddressBook, retErr error) {
+) (*carddavrecord.Account, []carddavrecord.AddressBook, error) {
 	if err := validateCardDAVDiscoveryInput(input); err != nil {
 		return nil, nil, err
 	}
@@ -128,32 +103,28 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin CardDAV discovery replacement: %w", err)
 	}
-	defer func() {
-		if retErr != nil {
-			_ = tx.Rollback()
-		}
-	}()
-	logged := &loggedTx{Tx: tx, rebind: s.Rebind}
+	defer dbcore.RollbackUnlessDone(tx)
+	logged := &loggedTx{Tx: tx, rebind: s.Rebind, postgres: s.IsPostgreSQL()}
 	if err := lockCardDAVDiscoveryReplacement(ctx, tx, s.Rebind, s.IsPostgreSQL()); err != nil {
 		return nil, nil, err
 	}
 
-	account, err := getCardDAVAccountForUpdateFrom(ctx, tx, s.Rebind, s.dialect.SelectForUpdate(), name)
+	account, err := carddavrecord.GetAccountByName(ctx, tx, s.Rebind, s.dialect.SelectForUpdate(), name)
 	if err != nil {
 		return nil, nil, err
 	}
 	identityChanged := account != nil &&
 		(account.BaseURL != input.BaseURL || account.Username != input.Username)
 	if account != nil && (identityChanged || input.CredentialsChanged) {
-		if err := cardDAVConnectionChangeBlocker(ctx, logged, identityChanged, account.ID); err != nil {
+		if err := carddavrecord.ConnectionChangeBlocker(ctx, logged, identityChanged, account.ID); err != nil {
 			return nil, nil, err
 		}
 	}
-	accountID := DefaultCardDAVAccountID
+	accountID := carddavrecord.DefaultAccountID
 	if account != nil {
 		accountID = account.ID
 	} else if name != "default" {
-		if err := tx.QueryRowContext(ctx, s.Rebind(`SELECT COALESCE(MAX(id), ?) + 1 FROM carddav_accounts`), DefaultCardDAVAccountID).Scan(&accountID); err != nil {
+		if err := tx.QueryRowContext(ctx, s.Rebind(`SELECT COALESCE(MAX(id), ?) + 1 FROM carddav_accounts`), carddavrecord.DefaultAccountID).Scan(&accountID); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -163,7 +134,7 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 	if err := s.lockCardDAVAccountBooksTx(ctx, logged, accountID); err != nil {
 		return nil, nil, err
 	}
-	existing, err := listCardDAVBooksFrom(ctx, tx, s.Rebind, accountID)
+	existing, err := carddavrecord.ListAddressBooks(ctx, tx, s.Rebind, accountID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -195,7 +166,7 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 	}
 	firstDiscovery := account == nil || account.DiscoveryRevision == 0 || identityChanged
 	if account == nil {
-		account = &CardDAVAccount{ID: accountID, ConnectionName: name, ConnectionGeneration: 1}
+		account = &carddavrecord.Account{ID: accountID, ConnectionName: name, ConnectionGeneration: 1}
 	} else if identityChanged || input.CredentialsChanged {
 		account.ConnectionGeneration++
 	}
@@ -236,7 +207,7 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 		}
 	}
 
-	matches := make([]*CardDAVAddressBook, len(input.Books))
+	matches := make([]*carddavrecord.AddressBook, len(input.Books))
 	claimedBookIDs := make(map[int64]bool, len(input.Books))
 	for index, discovered := range input.Books {
 		matches[index], err = matchDiscoveredCardDAVBook(existing, discovered)
@@ -344,10 +315,12 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 		if ignored {
 			continue
 		}
-		protected, err := cardDAVBookHasProtectedStateTx(ctx, logged, stale.ID,
-			cardDAVProtectedStateScope{IncludeAllConflicts: true})
-		if err != nil {
-			return nil, nil, err
+		var protected bool
+		if err := logged.QueryRowContext(ctx, `SELECT
+			EXISTS (SELECT 1 FROM carddav_publications WHERE address_book_id = ?)
+			OR EXISTS (SELECT 1 FROM carddav_conflicts WHERE address_book_id = ?)`,
+			stale.ID, stale.ID).Scan(&protected); err != nil {
+			return nil, nil, fmt.Errorf("check CardDAV address book protected state: %w", err)
 		}
 		if protected {
 			continue
@@ -362,7 +335,7 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 			return nil, nil, fmt.Errorf("prune unseen CardDAV address book: %w", err)
 		}
 	}
-	books, err := listCardDAVBooksFrom(ctx, tx, s.Rebind, accountID)
+	books, err := carddavrecord.ListAddressBooks(ctx, tx, s.Rebind, accountID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -375,73 +348,69 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 	return account, books, nil
 }
 
-// ValidateCardDAVConnectionChangeContext is the no-network admission check
-// used by account setup. ReplaceCardDAVDiscoveryContext repeats the check
-// under the discovery transaction so a racing writer still fails closed.
-func (s *Store) ValidateCardDAVConnectionChangeContext(
-	ctx context.Context, baseURL, username string, credentialsChanged bool, name string,
-) error {
-	account, err := s.GetCardDAVAccountByNameContext(ctx, name)
-	if err != nil || account == nil {
-		return err
+func checkCardDAVWritePrivileges(canCreate, canUpdate, canDelete sql.NullBool) error {
+	var missing []string
+	if cardDAVCapabilityDenied(canCreate) {
+		missing = append(missing, "DAV:bind")
 	}
-	identityChanged := account.BaseURL != baseURL || account.Username != username
-	if !identityChanged && !credentialsChanged {
-		return nil
+	if cardDAVCapabilityDenied(canUpdate) {
+		missing = append(missing, "DAV:write-content")
 	}
-	return cardDAVConnectionChangeBlocker(ctx, s.db, identityChanged, account.ID)
-}
-
-func cardDAVConnectionChangeBlocker(
-	ctx context.Context, queryer contextRowQuerier, identityChanged bool, accountID int64,
-) error {
-	query := `SELECT
-		EXISTS (SELECT 1 FROM carddav_publications WHERE address_book_id IN (SELECT id FROM carddav_address_books WHERE account_id = ?) AND pending_operation IS NOT NULL)
-		OR EXISTS (SELECT 1 FROM carddav_conflicts WHERE address_book_id IN (SELECT id FROM carddav_address_books WHERE account_id = ?) AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL))`
-	want := ErrCardDAVCredentialChangePending
-	if identityChanged {
-		query = `SELECT
-			EXISTS (SELECT 1 FROM carddav_publications WHERE address_book_id IN (SELECT id FROM carddav_address_books WHERE account_id = ?))
-			OR EXISTS (SELECT 1 FROM carddav_conflicts WHERE address_book_id IN (SELECT id FROM carddav_address_books WHERE account_id = ?))`
-		want = ErrCardDAVIdentityChangeOwned
+	if cardDAVCapabilityDenied(canDelete) {
+		missing = append(missing, "DAV:unbind")
 	}
-	var blocked bool
-	if err := queryer.QueryRowContext(ctx, query, accountID, accountID).Scan(&blocked); err != nil {
-		return fmt.Errorf("check CardDAV connection change ownership: %w", err)
-	}
-	if blocked {
-		return want
+	if len(missing) > 0 {
+		return &CardDAVRoleError{
+			cause:   ErrCardDAVReadOnlyAddressBook,
+			message: ErrCardDAVReadOnlyAddressBook.Error() + ": server does not grant " + strings.Join(missing, ", "),
+		}
 	}
 	return nil
 }
 
-type cardDAVProtectedStateScope struct {
-	IncludeCurrentWriteTarget  bool
-	IncludeUnresolvedConflicts bool
-	IncludeAllConflicts        bool
-}
-
-func cardDAVBookHasProtectedStateTx(
-	ctx context.Context, tx *loggedTx, bookID int64, scope cardDAVProtectedStateScope,
-) (bool, error) {
-	var protected bool
+// checkCardDAVRoleChangeTx names the work that blocks a role change. pendingOnly
+// ignores settled publications and conflicts that have no queued write.
+func checkCardDAVRoleChangeTx(
+	ctx context.Context, tx *loggedTx, bookID int64, includeCurrentWriteTarget, pendingOnly bool,
+) error {
+	var settledPublications, pendingPublications, conflicts, pendingConflictWork bool
 	if err := tx.QueryRowContext(ctx, `WITH affected_books AS (
 		SELECT id FROM carddav_address_books
 		WHERE id = ? OR (? AND is_write_target = TRUE)
 	)
 	SELECT
 		EXISTS (SELECT 1 FROM carddav_publications
-			WHERE address_book_id IN (SELECT id FROM affected_books))
-		OR EXISTS (SELECT 1 FROM carddav_conflicts
+			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NULL),
+		EXISTS (SELECT 1 FROM carddav_publications
+			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NOT NULL),
+		EXISTS (SELECT 1 FROM carddav_conflicts
+			WHERE address_book_id IN (SELECT id FROM affected_books) AND status = 'unresolved'),
+		EXISTS (SELECT 1 FROM carddav_conflicts
 			WHERE address_book_id IN (SELECT id FROM affected_books)
-			  AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL
-			       OR (? AND status = 'unresolved') OR ?))`,
-		bookID, scope.IncludeCurrentWriteTarget, scope.IncludeUnresolvedConflicts,
-		scope.IncludeAllConflicts,
-	).Scan(&protected); err != nil {
-		return false, fmt.Errorf("check CardDAV address book protected state: %w", err)
+			  AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL))`,
+		bookID, includeCurrentWriteTarget).Scan(&settledPublications, &pendingPublications, &conflicts, &pendingConflictWork); err != nil {
+		return fmt.Errorf("check CardDAV address book protected state: %w", err)
 	}
-	return protected, nil
+	var reasons []string
+	if pendingPublications {
+		reasons = append(reasons, "pending publications")
+	}
+	if settledPublications && !pendingOnly {
+		reasons = append(reasons, "existing publications")
+	}
+	if pendingConflictWork {
+		reasons = append(reasons, "pending conflict operations")
+	}
+	if conflicts && !pendingOnly {
+		reasons = append(reasons, "unresolved conflicts")
+	}
+	if len(reasons) > 0 {
+		return &CardDAVRoleError{
+			cause:   ErrCardDAVRoleChangePending,
+			message: "CardDAV role change blocked by " + strings.Join(reasons, " and "),
+		}
+	}
+	return nil
 }
 
 func lockCardDAVDiscoveryReplacement(
@@ -487,57 +456,6 @@ func insertCardDAVBookURLIdentities(
 	return nil
 }
 
-func (s *Store) GetCardDAVAccountByNameContext(ctx context.Context, name string) (*CardDAVAccount, error) {
-	return getCardDAVAccountForUpdateFrom(ctx, s.db.DB, s.Rebind, "", name)
-}
-
-func (s *Store) GetCardDAVAccountByIDContext(ctx context.Context, id int64) (*CardDAVAccount, error) {
-	return getCardDAVAccountMatchingFrom(ctx, s.db.DB, s.Rebind, "id = ?", id, "")
-}
-
-func (s *Store) GetCardDAVAccountForBookContext(ctx context.Context, bookID int64) (*CardDAVAccount, error) {
-	return getCardDAVAccountForBookFrom(ctx, s.db.DB, s.Rebind, bookID)
-}
-
-func getCardDAVAccountForBookFrom(ctx context.Context, queryer SQLReader, rebind func(string) string, bookID int64) (*CardDAVAccount, error) {
-	return getCardDAVAccountMatchingFrom(ctx, queryer, rebind,
-		"id = (SELECT account_id FROM carddav_address_books WHERE id = ?)", bookID, "")
-}
-
-func (s *Store) ListCardDAVAccountsContext(ctx context.Context) ([]CardDAVAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM carddav_accounts ORDER BY id`)
-	if err != nil {
-		return nil, fmt.Errorf("list CardDAV accounts: %w", err)
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, err
-	}
-	accounts := make([]CardDAVAccount, 0, len(ids))
-	for _, id := range ids {
-		account, err := s.GetCardDAVAccountByIDContext(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if account != nil {
-			accounts = append(accounts, *account)
-		}
-	}
-	return accounts, nil
-}
-
-func (s *Store) ListCardDAVAddressBooksContext(ctx context.Context, accountID int64) ([]CardDAVAddressBook, error) {
-	return listCardDAVBooksFrom(ctx, s.db.DB, s.Rebind, accountID)
-}
-
 // SetCardDAVBookRolesContext applies one complete role state. The account row
 // serializes write-target swaps, while sync revisions fence pulls and pending
 // writes prepared against the previous state. A non-nil expected refuses with
@@ -547,6 +465,15 @@ func (s *Store) SetCardDAVBookRolesContext(
 ) error {
 	if bookID <= 0 {
 		return ErrCardDAVAddressBookNotFound
+	}
+	if roles.PublishPolicy != "" && roles.PublishPolicy != "manual" && roles.PublishPolicy != "all" {
+		return ErrCardDAVInvalidPublishPolicy
+	}
+	if roles.PublishPolicy == "all" && (!roles.IsWriteTarget || !roles.IsSubscribed) {
+		return ErrCardDAVPublishPolicyNeedsWriteTarget
+	}
+	if roles.ChatHandles != nil && *roles.ChatHandles && !roles.IsWriteTarget {
+		return ErrCardDAVChatHandlesTarget
 	}
 	if roles.IsWriteTarget && !roles.IsSubscribed {
 		return ErrCardDAVWriteTargetSubscribed
@@ -578,19 +505,23 @@ func (s *Store) SetCardDAVBookRolesContext(
 		if err := errors.Join(accounts.Err(), accounts.Close()); err != nil {
 			return fmt.Errorf("close CardDAV account role locks: %w", err)
 		}
-		books, err := tx.QueryContext(ctx, `SELECT id, is_write_target FROM carddav_address_books
+		books, err := tx.QueryContext(ctx, `SELECT id, is_write_target, chat_handles FROM carddav_address_books
 			WHERE id = ? OR (? AND is_write_target = TRUE)
 			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, lockTarget)
 		if err != nil {
 			return fmt.Errorf("lock CardDAV address book roles: %w", err)
 		}
 		var currentTarget int64
+		var currentHandles bool
 		for books.Next() {
 			var id int64
-			var target bool
-			if err := books.Scan(&id, &target); err != nil {
+			var target, handles bool
+			if err := books.Scan(&id, &target, &handles); err != nil {
 				_ = books.Close()
 				return fmt.Errorf("read CardDAV address book role lock: %w", err)
+			}
+			if id == bookID {
+				currentHandles = handles
 			}
 			if target {
 				currentTarget = id
@@ -603,10 +534,10 @@ func (s *Store) SetCardDAVBookRolesContext(
 		var current CardDAVBookRoles
 		var canCreate, canUpdate, canDelete sql.NullBool
 		if err := tx.QueryRowContext(ctx, `SELECT can_create, can_update, can_delete, is_write_target,
-			is_subscribed, is_lookup_source FROM carddav_address_books
+			is_subscribed, is_lookup_source, publish_policy FROM carddav_address_books
 			WHERE id = ?`+s.dialect.SelectForUpdate(), bookID).Scan(
 			&canCreate, &canUpdate, &canDelete,
-			&current.IsWriteTarget, &current.IsSubscribed, &current.IsLookupSource,
+			&current.IsWriteTarget, &current.IsSubscribed, &current.IsLookupSource, &current.PublishPolicy,
 		); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrCardDAVAddressBookNotFound
@@ -618,34 +549,39 @@ func (s *Store) SetCardDAVBookRolesContext(
 			currentTarget != expected.WriteTargetBookID) {
 			return ErrCardDAVRolesChanged
 		}
-		if roles.IsWriteTarget && (cardDAVCapabilityDenied(canCreate) ||
-			cardDAVCapabilityDenied(canUpdate) || cardDAVCapabilityDenied(canDelete)) {
-			return ErrCardDAVReadOnlyAddressBook
-		}
-		if current == roles {
-			return nil
-		}
-		protectedScope := cardDAVProtectedStateScope{}
-		checkProtectedState := false
-		if current.IsWriteTarget != roles.IsWriteTarget {
-			checkProtectedState = true
-			protectedScope.IncludeCurrentWriteTarget = true
-			protectedScope.IncludeUnresolvedConflicts = true
-		}
-		removesMaterializedMappings := (current.IsSubscribed && !roles.IsSubscribed) ||
-			(current.IsLookupSource && !roles.IsSubscribed && !roles.IsLookupSource)
-		if removesMaterializedMappings {
-			checkProtectedState = true
-			protectedScope.IncludeUnresolvedConflicts = true
-		}
-		if checkProtectedState {
-			protected, err := cardDAVBookHasProtectedStateTx(ctx, tx, bookID,
-				protectedScope)
-			if err != nil {
+		// Lost permissions must not trap consent on a settled target. The
+		// pending-write guard below still applies before disabling sharing.
+		withdrawing := current.IsWriteTarget && currentHandles && roles.ChatHandles != nil && !*roles.ChatHandles
+		if roles.IsWriteTarget && !withdrawing {
+			if err := checkCardDAVWritePrivileges(canCreate, canUpdate, canDelete); err != nil {
 				return err
 			}
-			if protected {
-				return ErrCardDAVRoleChangePending
+		}
+		if roles.PublishPolicy == "" {
+			roles.PublishPolicy = current.PublishPolicy
+			if !roles.IsWriteTarget {
+				roles.PublishPolicy = "manual"
+			}
+		}
+		handles := currentHandles
+		if roles.ChatHandles != nil {
+			handles = *roles.ChatHandles
+		}
+		handles = handles && roles.IsWriteTarget
+		if currentHandles == handles && current.IsWriteTarget == roles.IsWriteTarget &&
+			current.IsSubscribed == roles.IsSubscribed && current.IsLookupSource == roles.IsLookupSource &&
+			current.PublishPolicy == roles.PublishPolicy {
+			return nil
+		}
+		changesWriteTarget := current.IsWriteTarget != roles.IsWriteTarget
+		removesMaterializedMappings := (current.IsSubscribed && !roles.IsSubscribed) ||
+			(current.IsLookupSource && !roles.IsSubscribed && !roles.IsLookupSource)
+		changesRoles := changesWriteTarget || removesMaterializedMappings
+		// Recovery can replay a frozen body. Never disable sharing while
+		// that body could still be sent, but allow settled publications.
+		if changesRoles || (currentHandles && !handles) {
+			if err := checkCardDAVRoleChangeTx(ctx, tx, bookID, changesWriteTarget, !changesRoles); err != nil {
+				return err
 			}
 		}
 
@@ -654,7 +590,7 @@ func (s *Store) SetCardDAVBookRolesContext(
 		}
 		if roles.IsWriteTarget && !current.IsWriteTarget {
 			if _, err := tx.ExecContext(ctx, `UPDATE carddav_address_books SET
-				is_write_target = FALSE, sync_revision = sync_revision + 1,
+				is_write_target = FALSE, publish_policy = 'manual', chat_handles = FALSE, sync_revision = sync_revision + 1,
 				updated_at = `+s.dialect.Now()+`
 				WHERE is_write_target = TRUE AND id <> ?`, bookID); err != nil {
 				return fmt.Errorf("release previous CardDAV write target: %w", err)
@@ -676,14 +612,14 @@ func (s *Store) SetCardDAVBookRolesContext(
 		}
 
 		result, err := tx.ExecContext(ctx, `UPDATE carddav_address_books SET
-			is_write_target = ?, is_subscribed = ?, is_lookup_source = ?,
+			is_write_target = ?, is_subscribed = ?, is_lookup_source = ?, publish_policy = ?, chat_handles = ?,
 			needs_full_reconcile = CASE
 				WHEN ? THEN FALSE
 				WHEN ? THEN TRUE
 				ELSE needs_full_reconcile
 			END, sync_revision = sync_revision + 1,
 			updated_at = `+s.dialect.Now()+` WHERE id = ?`,
-			roles.IsWriteTarget, roles.IsSubscribed, roles.IsLookupSource,
+			roles.IsWriteTarget, roles.IsSubscribed, roles.IsLookupSource, roles.PublishPolicy, handles,
 			!roles.IsSubscribed && !roles.IsLookupSource, widened, bookID)
 		if err != nil {
 			return fmt.Errorf("set CardDAV address book roles: %w", err)
@@ -705,99 +641,6 @@ func cardDAVDiscoveredBookSupportsWriteLifecycle(book CardDAVDiscoveredBook) boo
 
 func cardDAVCapabilityDenied(capability sql.NullBool) bool {
 	return capability.Valid && !capability.Bool
-}
-
-func getCardDAVAccountForUpdateFrom(
-	ctx context.Context, queryer SQLReader, rebind func(string) string, suffix, name string,
-) (*CardDAVAccount, error) {
-	return getCardDAVAccountMatchingFrom(ctx, queryer, rebind, "connection_name = ?", name, suffix)
-}
-
-func getCardDAVAccountMatchingFrom(ctx context.Context, queryer SQLReader, rebind func(string) string, predicate string, value any, suffix string) (*CardDAVAccount, error) {
-	var account CardDAVAccount
-	err := queryer.QueryRowContext(ctx, rebind(`
-		SELECT id, connection_name, base_url, username, principal_url, home_url,
-		       connection_generation, discovery_revision
-		FROM carddav_accounts WHERE `+predicate)+suffix, value).Scan(
-		&account.ID, &account.ConnectionName, &account.BaseURL, &account.Username, &account.PrincipalURL,
-		&account.HomeURL, &account.ConnectionGeneration, &account.DiscoveryRevision,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil //nolint:nilnil // An unconfigured account is a valid absence state.
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get CardDAV account: %w", err)
-	}
-	rows, err := queryer.QueryContext(ctx, rebind(`
-		SELECT home_url FROM carddav_account_home_urls
-		WHERE account_id = ? ORDER BY discovery_index`), account.ID)
-	if err != nil {
-		return nil, fmt.Errorf("list CardDAV account home URLs: %w", err)
-	}
-	defer rows.Close() //nolint:errcheck // read-only cursor
-	for rows.Next() {
-		var homeURL string
-		if err := rows.Scan(&homeURL); err != nil {
-			return nil, fmt.Errorf("scan CardDAV account home URL: %w", err)
-		}
-		account.HomeURLs = append(account.HomeURLs, homeURL)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate CardDAV account home URLs: %w", err)
-	}
-	if len(account.HomeURLs) == 0 {
-		account.HomeURLs = []string{account.HomeURL}
-	}
-	return &account, nil
-}
-
-func listCardDAVBooksFrom(
-	ctx context.Context, queryer SQLReader, rebind func(string) string, accountID int64,
-) ([]CardDAVAddressBook, error) {
-	predicate := ""
-	var args []any
-	if accountID != AllCardDAVAccounts {
-		predicate = " WHERE account_id = ?"
-		args = append(args, accountID)
-	}
-	rows, err := queryer.QueryContext(ctx, rebind(`
-		SELECT id, account_id, canonical_url, discovery_alias_url, display_name,
-		       discovery_index, supports_sync_collection, supports_multiget,
-		       supported_vcard_versions, can_create, can_update, can_delete,
-		       is_write_target, is_subscribed, is_lookup_source,
-		       sync_token, sync_revision, needs_full_reconcile, last_seen_revision
-		FROM carddav_address_books`+predicate+`
-		ORDER BY discovery_index, id`), args...)
-	if err != nil {
-		return nil, fmt.Errorf("list CardDAV address books: %w", err)
-	}
-	defer rows.Close() //nolint:errcheck // read-only cursor
-	books := []CardDAVAddressBook{}
-	for rows.Next() {
-		var book CardDAVAddressBook
-		var alias sql.NullString
-		var versions []byte
-		if err := rows.Scan(
-			&book.ID, &book.AccountID, &book.CanonicalURL, &alias, &book.DisplayName,
-			&book.DiscoveryIndex, &book.SupportsSyncCollection, &book.SupportsMultiget,
-			&versions, &book.CanCreate, &book.CanUpdate, &book.CanDelete,
-			&book.IsWriteTarget, &book.IsSubscribed, &book.IsLookupSource,
-			&book.SyncToken, &book.SyncRevision, &book.NeedsFullReconcile, &book.LastSeenRevision,
-		); err != nil {
-			return nil, fmt.Errorf("scan CardDAV address book: %w", err)
-		}
-		if alias.Valid {
-			book.DiscoveryAliasURL = alias.String
-		}
-		if err := json.Unmarshal(versions, &book.SupportedVCardVersions); err != nil {
-			return nil, fmt.Errorf("decode CardDAV supported vCard versions: %w", err)
-		}
-		books = append(books, book)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate CardDAV address books: %w", err)
-	}
-	return books, nil
 }
 
 func (s *Store) lockCardDAVAccountBooksTx(ctx context.Context, tx *loggedTx, accountID int64) error {
@@ -874,9 +717,9 @@ func cardDAVDiscoveryHomeURLs(input CardDAVDiscoveryInput) []string {
 }
 
 func matchDiscoveredCardDAVBook(
-	existing []CardDAVAddressBook, discovered CardDAVDiscoveredBook,
-) (*CardDAVAddressBook, error) {
-	var match *CardDAVAddressBook
+	existing []carddavrecord.AddressBook, discovered CardDAVDiscoveredBook,
+) (*carddavrecord.AddressBook, error) {
+	var match *carddavrecord.AddressBook
 	for index := range existing {
 		book := &existing[index]
 		if !cardDAVURLsOverlap(book.CanonicalURL, book.DiscoveryAliasURL, discovered.CanonicalURL, discovered.DiscoveryAliasURL) {

@@ -18,11 +18,14 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
 	"go.kenn.io/msgvault/pkg/client/generated"
+	"go.uber.org/fx"
 )
 
 var mcpForceSQL bool
@@ -89,51 +92,108 @@ Add to Claude Desktop config:
 		if err != nil {
 			return usageErr(cmd, err)
 		}
-		st, info, err := openMCPHTTPStore(cmd.Context())
-		if err != nil {
-			return fmt.Errorf("open daemon: %w", err)
+		ownKey := cmd.Flags().Changed("http-token-file") || cmd.Flags().Changed("http-token-env")
+		ctx, cancel := context.WithCancelCause(withInvocation(cmd.Context(), state))
+		defer cancel(nil)
+		listener := mcpListener{addr: httpAddr, key: inboundKey, ownKey: ownKey}
+		err = runClientCommand(ctx, serveMCP, fx.Supply(cmd, state, listener, cancel),
+			fx.Provide(openMCPBackend, newMCPHTTPOptions, newMCPServeOptions))
+		if errors.Is(context.Cause(ctx), errMCPServerKeyChanged) {
+			return errMCPServerKeyChanged
 		}
-		defer func() { _ = st.Close() }()
-		if httpAddr != "" {
-			if !cmd.Flags().Changed("http-token-file") && !cmd.Flags().Changed("http-token-env") {
-				// Local startup may have created the key. OpenHTTPStore refreshes
-				// it after discovering or starting the daemon that owns the archive.
-				inboundKey = cfg.Server.AuthenticationKey()
-			}
-			httpAddr, err = normalizeMCPHTTPAddr(httpAddr, mcpHTTPAllowInsecure, inboundKey != "")
-			if err != nil {
-				return usageErr(cmd, err)
-			}
-		}
-
-		// Derive from cmd.Context() so signal handling installed by
-		// the cobra root command (SIGINT/SIGTERM → ctx.Done()) reaches
-		// the MCP transport and can trigger ServeHTTPWithOptions's
-		// graceful shutdown.
-		ctx, cancel := context.WithCancel(cmd.Context())
-		defer cancel()
-
-		var opts mcpserver.ServeOptions
-		if isAgentMode(state) {
-			if opts, err = delegatedMCPServeOptions(ctx, st); err != nil {
-				return err
-			}
-		} else {
-			opts = daemonMCPServeOptions(ctx, st, state)
-		}
-		applyMCPWriteFlags(cmd, "", &opts)
-
-		if httpAddr != "" {
-			return serveMCPHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{
-				Addr:               httpAddr,
-				DiscoveryDirectory: filepath.Join(cfg.HomeDir, "mcp"),
-				BackendURL:         info.URL,
-				APIKey:             inboundKey,
-				AllowWrites:        mcpHTTPAllowWrites,
-			})
-		}
-		return serveMCPStdioWithOptions(ctx, opts)
+		return err
 	},
+}
+
+type mcpListener struct {
+	addr, key string
+	ownKey    bool
+}
+
+type mcpBackend struct {
+	client    *daemonclient.Client
+	info      HTTPStoreInfo
+	upgrading bool
+}
+
+func openMCPBackend(ctx context.Context, lc fx.Lifecycle, state *invocation, listener mcpListener, cancel context.CancelCauseFunc) (*mcpBackend, error) {
+	backend := &mcpBackend{}
+	backend.upgrading = listener.addr == "" && !isAgentMode(state) && !isRemoteModeFor(state) && mcpDaemonUpgradePending(ctx, state.cfg)
+	var err error
+	if backend.upgrading {
+		backend.client, err = openUpgradingMCPStore(ctx, lc, cancel)
+	} else {
+		// A listener borrowing the daemon key must stop when the owner rotates it.
+		var keyChanged func(error)
+		if listener.addr != "" && !listener.ownKey {
+			keyChanged = cancel
+		}
+		backend.client, backend.info, err = openMCPHTTPStore(ctx, keyChanged)
+		if err == nil {
+			lc.Append(fx.StopHook(backend.client.Close))
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open daemon: %w", err)
+	}
+	return backend, nil
+}
+
+func newMCPHTTPOptions(cmd *cobra.Command, state *invocation, listener mcpListener, backend *mcpBackend) (mcpserver.HTTPOptions, error) {
+	if listener.addr == "" {
+		return mcpserver.HTTPOptions{}, nil
+	}
+	if !listener.ownKey {
+		// Local startup may have created the key. Read it after daemon discovery.
+		listener.key = state.cfg.Server.AuthenticationKey()
+	}
+	addr, err := normalizeMCPHTTPAddr(listener.addr, mcpHTTPAllowInsecure, listener.key != "")
+	if err != nil {
+		return mcpserver.HTTPOptions{}, usageErr(cmd, err)
+	}
+	return mcpserver.HTTPOptions{
+		Addr:               addr,
+		DiscoveryDirectory: filepath.Join(state.cfg.HomeDir, "mcp"),
+		BackendURL:         backend.info.URL,
+		APIKey:             listener.key,
+		AllowWrites:        mcpHTTPAllowWrites,
+	}, nil
+}
+
+func newMCPServeOptions(ctx context.Context, cmd *cobra.Command, state *invocation, backend *mcpBackend) (mcpserver.ServeOptions, error) {
+	var opts mcpserver.ServeOptions
+	switch {
+	case isAgentMode(state):
+		var err error
+		opts, err = delegatedMCPServeOptions(ctx, backend.client)
+		if err != nil {
+			return opts, err
+		}
+	case backend.upgrading:
+		opts = upgradingMCPServeOptions(backend.client, state.cfg)
+	default:
+		var err error
+		opts, err = daemonMCPServeOptionsE(ctx, backend.client, state)
+		if err != nil {
+			return opts, err
+		}
+	}
+	applyMCPWriteFlags(cmd, "", &opts)
+	return opts, nil
+}
+
+type mcpSession struct {
+	fx.In
+
+	HTTP    mcpserver.HTTPOptions
+	Options mcpserver.ServeOptions
+}
+
+func serveMCP(ctx context.Context, session mcpSession) error {
+	if session.HTTP.Addr != "" {
+		return serveMCPHTTPWithOptions(ctx, session.Options, session.HTTP)
+	}
+	return serveMCPStdioWithOptions(ctx, session.Options)
 }
 
 // prepareMCPHTTP validates inbound sources and the address without creating keys.
@@ -201,6 +261,11 @@ func delegatedMCPServeOptions(ctx context.Context, st *daemonclient.Client) (mcp
 }
 
 func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *invocation) mcpserver.ServeOptions {
+	opts, _ := daemonMCPServeOptionsE(ctx, st, state)
+	return opts
+}
+
+func daemonMCPServeOptionsE(ctx context.Context, st *daemonclient.Client, state *invocation) (mcpserver.ServeOptions, error) {
 	if state == nil {
 		state = invocationFromContext(ctx)
 	}
@@ -212,9 +277,42 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 			log = state.logger
 		}
 	}
+	capabilities, discoveryErr := st.MCPCapabilities(ctx)
+	if discoveryErr != nil {
+		if apiErr, ok := errors.AsType[*daemonclient.APIError](discoveryErr); ok && apiErr.Status == http.StatusForbidden && apiErr.Code == "forbidden" {
+			return mcpserver.ServeOptions{}, apiErr
+		}
+		log.Warn("operational MCP tools disabled because daemon discovery failed", "error", discoveryErr)
+	}
+	health, healthErr := st.Health(ctx)
+	opts := buildDaemonMCPServeOptions(st, cfg, capabilities, health)
+	opts.DiscoverFamilies = func(ctx context.Context) *mcpserver.ArchiveFamilies { return discoverMCPFamilies(ctx, st, log) }
+	if healthErr != nil {
+		log.Warn("daemon-backed MCP tools disabled because the daemon health check failed", "error", healthErr)
+	} else {
+		opts.KataDocbank = probeKataDocbank(ctx, st, log)
+	}
+	return opts, nil
+}
+
+// The replacement runs this binary. Advertise its tools without probing
+// archive families or transcript support until the next session.
+func upgradingMCPServeOptions(st *daemonclient.Client, cfg *config.Config) mcpserver.ServeOptions {
+	capabilities := api.MCPCapabilities(api.OpenAPIDocument(), cfg.MCPEvents.Enabled)
+	health := &generated.HealthResponse{}
+	if cfg.Vector.AnyLaneEnabled() {
+		health.Vector = &generated.VectorHealth{TextEnabled: &cfg.Vector.Enabled, VisualEnabled: &cfg.Vector.Multimodal.Enabled}
+	}
+	if store.IsPostgresURL(cfg.DatabaseDSN()) {
+		mode := api.AnalyticsModePostgres
+		health.AnalyticsEngine = &mode
+	}
+	return buildDaemonMCPServeOptions(st, cfg, &capabilities, health)
+}
+
+func buildDaemonMCPServeOptions(st *daemonclient.Client, cfg *config.Config, capabilities *api.MCPCapabilitiesResponse, health *generated.HealthResponse) mcpserver.ServeOptions {
 	engine := daemonclient.NewEngineAdapter(st)
 	opts := mcpserver.ServeOptions{
-		DiscoverFamilies:   func(ctx context.Context) *mcpserver.ArchiveFamilies { return discoverMCPFamilies(ctx, st, log) },
 		Engine:             engine,
 		AttachmentReader:   st,
 		ManifestSaver:      daemonMCPManifestSaver{client: st},
@@ -226,10 +324,7 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 		opts.AttachmentsDir = cfg.AttachmentsDir()
 		opts.DataDir = cfg.Data.DataDir
 	}
-	capabilities, discoveryErr := st.MCPCapabilities(ctx)
-	if discoveryErr != nil {
-		log.Warn("operational MCP tools disabled because daemon discovery failed", "error", discoveryErr)
-	} else {
+	if capabilities != nil {
 		opts.CollectionScopesAvailable = mcpCollectionScopesAvailable(capabilities)
 		backend := newDaemonMCPOperations(st, capabilities)
 		opts.Operations = backend
@@ -239,10 +334,9 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 			opts.Events = st
 		}
 	}
-	health, healthErr := st.Health(ctx)
 	// Turn on can enable text search after this server starts.
 	activatable := mcpRequestPropertiesPresent(capabilities, "enableLocalEmbeddings")
-	lanes := healthErr == nil && health != nil && health.Vector != nil
+	lanes := health != nil && health.Vector != nil
 	if activatable || lanes && health.Vector.TextEnabled != nil && *health.Vector.TextEnabled {
 		opts.HybridSearcher = daemonMCPHybridSearcher{client: st}
 		opts.SimilarSearcher = daemonMCPSimilarSearcher{client: st}
@@ -253,8 +347,7 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	if activatable || lanes {
 		opts.EmbeddingStatus = st
 	}
-	if healthErr != nil {
-		log.Warn("daemon-backed MCP tools disabled because the daemon health check failed", "error", healthErr)
+	if health == nil {
 		return opts
 	}
 	people := daemonclient.NewPeopleBrowser(engine)
@@ -283,7 +376,6 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	opts.PersonTierBackend = st
 	opts.Kata = st
 	opts.KataLookup = true
-	opts.KataDocbank = probeKataDocbank(ctx, st, log)
 	if health.AnalyticsEngine == nil || *health.AnalyticsEngine != api.AnalyticsModePostgres {
 		opts.ArchiveSQLQuerier = engine
 	}
@@ -321,7 +413,7 @@ type daemonMCPPersonFileSearcher struct{ client *daemonclient.Client }
 
 func (s daemonMCPPersonFileSearcher) SearchPersonFiles(
 	ctx context.Context,
-	request mcpserver.PersonFileSearchRequest,
+	request searchapi.PersonFileSearchRequest,
 ) (generated.PersonFileSearchHTTPResponse, error) {
 	return s.client.SearchPersonFiles(ctx, daemonclient.PersonFileSearchOptions{
 		PersonID: request.PersonID, Directions: request.Directions,
@@ -332,7 +424,7 @@ func (s daemonMCPPersonFileSearcher) SearchPersonFiles(
 
 type daemonMCPVisualSearcher struct{ client *daemonclient.Client }
 
-func (s daemonMCPVisualSearcher) SearchVisualAttachments(ctx context.Context, request mcpserver.VisualSearchRequest) (*visual.SearchResponse, error) {
+func (s daemonMCPVisualSearcher) SearchVisualAttachments(ctx context.Context, request searchapi.VisualSearchRequest) (*visual.SearchResponse, error) {
 	return s.client.SearchVisualAttachmentsFiltered(ctx, daemonclient.VisualSearchOptions{
 		Text: request.Text, Image: request.Image, Limit: request.Limit, Cursor: request.Cursor,
 		SenderPersonID: request.SenderPersonID, SourceID: request.SourceID, MessageID: request.MessageID,
@@ -356,41 +448,43 @@ func (s daemonMCPManifestSaver) SaveManifest(ctx context.Context, manifest *dele
 
 func (s daemonMCPHybridSearcher) SearchHybrid(
 	ctx context.Context,
-	req mcpserver.HybridSearchRequest,
-) (*mcpserver.HybridSearchResult, error) {
+	req searchapi.HybridSearchRequest,
+) (*searchapi.HybridSearchResult, error) {
 	resp, err := s.client.GetCLIHybridSearch(ctx, daemonclient.CLIHybridSearchRequest{
 		Query:          req.Query,
 		Account:        req.Account,
-		Filter:         query.MessageFilter{AccountScopes: search.CloneAccountScopes(req.AccountScopes)},
+		Filter:         query.MessageFilter{SourceID: req.SourceID, AccountScopes: search.CloneAccountScopes(req.AccountScopes)},
 		Collection:     req.Collection,
 		Mode:           req.Mode,
 		Limit:          req.Limit,
 		Offset:         req.Offset,
 		IncludeMatches: req.IncludeMatches,
 		MinScore:       req.MinScore,
+		Rerank:         req.Rerank,
 	})
 	if err != nil {
 		return nil, err
 	}
 	if resp == nil {
-		return &mcpserver.HybridSearchResult{}, nil
+		return &searchapi.HybridSearchResult{}, nil
 	}
 
-	hits := make([]mcpserver.HybridSearchHit, len(resp.Results))
+	hits := make([]searchapi.HybridSearchHit, len(resp.Results))
 	for i, hit := range resp.Results {
-		out := mcpserver.HybridSearchHit{
+		out := searchapi.HybridSearchHit{
 			ID:               hit.ID,
 			Summary:          new(hit.Message),
 			RRFScore:         hit.RRFScore,
 			BM25Score:        hit.BM25Score,
 			VectorScore:      hit.VectorScore,
+			RerankScore:      hit.RerankScore,
 			SubjectBoosted:   hit.SubjectBoosted,
 			MatchesTruncated: hit.MatchesTruncated,
 		}
 		if len(hit.Matches) > 0 {
-			out.Matches = make([]mcpserver.HybridSearchMatch, len(hit.Matches))
+			out.Matches = make([]searchapi.HybridSearchMatch, len(hit.Matches))
 			for j, match := range hit.Matches {
-				out.Matches[j] = mcpserver.HybridSearchMatch{
+				out.Matches[j] = searchapi.HybridSearchMatch{
 					CharOffset: match.CharOffset,
 					Snippet:    match.Snippet,
 					Line:       match.Line,
@@ -400,18 +494,20 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 		}
 		hits[i] = out
 	}
-	return &mcpserver.HybridSearchResult{
+	return &searchapi.HybridSearchResult{
 		Hits:          hits,
 		PoolSaturated: resp.PoolSaturated,
 		Accelerator:   resp.Accelerator,
 		HasMore:       resp.HasMore,
 		TookMS:        resp.TookMS,
-		Timings: mcpserver.HybridSearchTimings{
+		Timings: searchapi.HybridSearchTimings{
 			QueryEmbeddingMS: resp.Timings.QueryEmbeddingMS,
 			RetrievalMS:      resp.Timings.RetrievalMS,
 			HydrationMS:      resp.Timings.HydrationMS,
+			RerankMS:         resp.Timings.RerankMS,
 		},
-		Generation: mcpserver.HybridGeneration{
+		Rerank: mcpHybridRerank(resp.Rerank),
+		Generation: searchapi.HybridGeneration{
 			ID:          resp.Generation.ID,
 			Model:       resp.Generation.Model,
 			Dimension:   resp.Generation.Dimension,
@@ -421,15 +517,28 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 	}, nil
 }
 
+func mcpHybridRerank(rerank *daemonclient.CLIHybridRerank) *searchapi.HybridRerank {
+	if rerank == nil {
+		return nil
+	}
+	return &searchapi.HybridRerank{
+		Applied:    rerank.Applied,
+		Model:      rerank.Model,
+		Candidates: rerank.Candidates,
+		Fallback:   rerank.Fallback,
+	}
+}
+
 type daemonMCPSimilarSearcher struct {
 	client *daemonclient.Client
 }
 
 func (s daemonMCPSimilarSearcher) FindSimilar(
 	ctx context.Context,
-	req mcpserver.SimilarSearchRequest,
-) (*mcpserver.SimilarSearchResult, error) {
+	req searchapi.SimilarSearchRequest,
+) (*searchapi.SimilarSearchResult, error) {
 	resp, err := s.client.FindSimilarMessages(ctx, daemonclient.SimilarSearchRequest{
+		SourceID:      req.SourceID,
 		AccountScopes: search.CloneAccountScopes(req.AccountScopes),
 		MessageID:     req.MessageID,
 		Limit:         req.Limit,
@@ -443,12 +552,12 @@ func (s daemonMCPSimilarSearcher) FindSimilar(
 		return nil, err
 	}
 	if resp == nil {
-		return &mcpserver.SimilarSearchResult{SeedMessageID: req.MessageID}, nil
+		return &searchapi.SimilarSearchResult{SeedMessageID: req.MessageID}, nil
 	}
-	return &mcpserver.SimilarSearchResult{
+	return &searchapi.SimilarSearchResult{
 		SeedMessageID: resp.SeedMessageID,
 		Accelerator:   resp.Accelerator,
-		Generation: mcpserver.HybridGeneration{
+		Generation: searchapi.HybridGeneration{
 			ID:          resp.Generation.ID,
 			Model:       resp.Generation.Model,
 			Dimension:   resp.Generation.Dimension,
@@ -456,7 +565,7 @@ func (s daemonMCPSimilarSearcher) FindSimilar(
 			State:       resp.Generation.State,
 		},
 		TookMS: resp.TookMS,
-		Timings: mcpserver.SimilarSearchTimings{
+		Timings: searchapi.SimilarSearchTimings{
 			SeedLookupMS: resp.Timings.SeedLookupMS,
 			RetrievalMS:  resp.Timings.RetrievalMS,
 			HydrationMS:  resp.Timings.HydrationMS,

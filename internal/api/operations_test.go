@@ -16,44 +16,42 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
-const operationTestArchiveUID = "1234567890abcdef1234567890abcdef"
-
 type operationArchiveStore struct {
 	*mockStore
+	apitest.OperationKeyring
 
 	uid string
 	err error
 }
 
-var operationTestTokenKey = store.OperationTokenKey{
-	KeyID: strings.Repeat("1", 32), KeyBytes: bytes.Repeat([]byte{0x42}, 32),
-	State: store.OperationTokenKeyActive,
-}
-
 type operationArchiveRealStoreBackend interface {
 	MessageStore
 	ArchiveIdentifier
-	operationTokenKeyring
 	operationSourceLister
 	SourceStatusStore
 }
 
 type operationArchiveRealStore struct {
 	operationArchiveRealStoreBackend
+	operationhistory.Keyring
 
 	uid string
 }
 
 func newOperationArchiveRealStore(st *store.Store, uid string) *operationArchiveRealStore {
-	return &operationArchiveRealStore{operationArchiveRealStoreBackend: st, uid: uid}
+	return &operationArchiveRealStore{operationArchiveRealStoreBackend: st, Keyring: operationlog.New(st), uid: uid}
 }
 
 func (s *operationArchiveRealStore) ArchiveUIDContext(context.Context) (string, error) {
@@ -62,14 +60,6 @@ func (s *operationArchiveRealStore) ArchiveUIDContext(context.Context) (string, 
 
 func (s *operationArchiveStore) ArchiveUIDContext(context.Context) (string, error) {
 	return s.uid, s.err
-}
-
-func (*operationArchiveStore) ActiveOperationTokenKey(context.Context) (store.OperationTokenKey, error) {
-	return operationTestTokenKey, nil
-}
-
-func (*operationArchiveStore) OperationTokenKey(context.Context, string) (store.OperationTokenKey, error) {
-	return operationTestTokenKey, nil
 }
 
 type operationHistoryStub struct {
@@ -176,7 +166,7 @@ func operationRunForKindFixture(t *testing.T, kind operations.Kind, state operat
 		}
 	}
 	require.NotEmpty(t, lane)
-	run.ID = mustOperationIntID(t, kind, 17)
+	run.ID = apitest.MustOperationIntID(t, kind, 17)
 	run.Lane = lane
 	run.State = state
 	run.Counters = []operations.PublicCounter{}
@@ -346,7 +336,7 @@ func TestOperationStatusProjectsRealStoreRunsAndDegradesOnlyOneLane(t *testing.T
 	require.NoError(err)
 
 	srv := NewServerWithOptions(ServerOptions{
-		Config: config.NewDefaultConfig(), Store: st, OperationHistoryReader: st, Logger: testLogger(),
+		Config: config.NewDefaultConfig(), Store: st, OperationHistoryReader: operationlog.New(st), Logger: testLogger(),
 	})
 	w := doGet(t.Context(), srv, "/api/v1/operations/status")
 	require.Equalf(http.StatusOK, w.Code, "body: %s", w.Body.String())
@@ -388,7 +378,7 @@ func TestOperationStatusAdvertisesOnlySafeTypedActions(t *testing.T) {
 	controller, err := NewCardDAVController(cfg, st, slog.New(slog.DiscardHandler))
 	require.NoError(err)
 	srv := NewServerWithOptions(ServerOptions{
-		Config: cfg, Store: st, CardDAV: controller, OperationHistoryReader: st, Logger: testLogger(),
+		Config: cfg, Store: st, CardDAV: controller, OperationHistoryReader: operationlog.New(st), Logger: testLogger(),
 	})
 	srv.SetVisualOperations(func(context.Context, operations.PassScope) error { return nil }, func(context.Context, operations.PassScope) error { return nil },
 		nil, func(context.Context, bool) (visual.Status, error) {
@@ -433,13 +423,19 @@ func TestOperationStatusAdvertisesOnlySafeTypedActions(t *testing.T) {
 	controller.cfg.CardDAV.Username = "old-user"
 	controller.mu.Unlock()
 
+	consented := false
 	srv.SetVisualOperations(func(context.Context, operations.PassScope) error { return nil }, func(context.Context, operations.PassScope) error { return nil },
 		nil, func(context.Context, bool) (visual.Status, error) {
 			return visual.Status{
-				Generation:             store.VisualGeneration{State: store.VisualGenerationActive},
+				Generation:             store.VisualGeneration{State: store.VisualGenerationActive, Consented: consented},
 				ReconciliationComplete: true, JournalLag: 1,
 			}, nil
 		}, nil)
+	w = doGet(t.Context(), srv, "/api/v1/operations/status")
+	require.NoError(json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal([]operations.ActionID{operations.ActionVisualBuild}, body.Lanes[6].SupportedActions)
+
+	consented = true
 	w = doGet(t.Context(), srv, "/api/v1/operations/status")
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &body))
 	assert.Equal([]operations.ActionID{operations.ActionVisualResume}, body.Lanes[6].SupportedActions)
@@ -447,7 +443,7 @@ func TestOperationStatusAdvertisesOnlySafeTypedActions(t *testing.T) {
 	srv.SetVisualOperations(func(context.Context, operations.PassScope) error { return nil }, func(context.Context, operations.PassScope) error { return nil },
 		nil, func(context.Context, bool) (visual.Status, error) {
 			return visual.Status{
-				Generation:             store.VisualGeneration{State: store.VisualGenerationActive},
+				Generation:             store.VisualGeneration{State: store.VisualGenerationActive, Consented: true},
 				ReconciliationComplete: true, Converged: 2, ConvergenceTotal: 2,
 			}, nil
 		}, nil)
@@ -524,7 +520,7 @@ func TestOperationRunsPaginatesAndDeclaresUnavailableKinds(t *testing.T) {
 	require := require.New(t)
 	newest := operationRunFixture(t)
 	older := operationRunFixture(t)
-	older.ID = mustOperationIntID(t, operations.KindSourceSync, 16)
+	older.ID = apitest.MustOperationIntID(t, operations.KindSourceSync, 16)
 	older.StartedAt = newest.StartedAt.Add(-time.Hour)
 	position := operations.Position{StartedAt: newest.StartedAt, ID: newest.ID}
 	reader := &operationHistoryStub{snapshots: []operations.HistorySnapshot{
@@ -540,27 +536,27 @@ func TestOperationRunsPaginatesAndDeclaresUnavailableKinds(t *testing.T) {
 			MembershipRevision: 7,
 		},
 	}}
-	srv := newOperationTestServer(reader, &operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID})
+	srv := newOperationTestServer(reader, &operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID})
 
 	w := doGet(t.Context(), srv, "/api/v1/operations/runs?limit=1")
 	require.Equalf(http.StatusOK, w.Code, "body: %s", w.Body.String())
-	var body OperationRunsResponse
+	var body operationhistory.OperationRunsResponse
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &body))
 	require.Len(body.Runs, 1)
 	assert.NotEmpty(body.NextCursor)
 	assert.True(strings.HasPrefix(body.NextCursor, "op2."))
-	assert.Equal([]OperationUnavailableKind{
+	assert.Equal([]operationhistory.OperationUnavailableKind{
 		{Kind: operations.KindMessageEmbedding, Lane: operations.LaneMessages, UnavailableCode: "message_embedding_history_unavailable"},
 	}, body.UnavailableKinds)
 	assert.Equal(int64(7), body.MembershipRevision)
 	assert.Equal(1, reader.queries[0].Limit)
 	assert.Equal(operations.KindSourceSync, body.Runs[0].Kind)
 	assert.NotNil(body.Runs[0].Counters)
-	assert.NotContains(w.Body.String(), operationTestArchiveUID)
+	assert.NotContains(w.Body.String(), apitest.OperationArchiveUID)
 
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs?limit=1&cursor="+body.NextCursor)
 	require.Equalf(http.StatusOK, w.Code, "body: %s", w.Body.String())
-	var next OperationRunsResponse
+	var next operationhistory.OperationRunsResponse
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &next))
 	require.Len(next.Runs, 1)
 	assert.Empty(next.NextCursor)
@@ -584,16 +580,16 @@ func TestOperationRunsPaginatesSQLiteEnrichmentAtNanosecondPrecision(t *testing.
 		{"newest", startedAt.Add(time.Nanosecond)},
 		{"tied", startedAt},
 	} {
-		run, created, err := st.StartRun(t.Context(), personenrichment.RunStart{
+		run, created, err := enrichment.New(st).StartRun(t.Context(), personenrichment.RunStart{
 			Kind: "manual", RequestedBy: seed.key, RequestedAt: seed.at,
 		})
 		require.NoError(err)
 		require.True(created)
 		ids = append(ids, run.ID)
 	}
-	archive := newOperationArchiveRealStore(st, operationTestArchiveUID)
-	srv := newOperationTestServer(st, archive)
-	codec := newOperationTokenCodec(st)
+	archive := newOperationArchiveRealStore(st, apitest.OperationArchiveUID)
+	srv := newOperationTestServer(operationlog.New(st), archive)
+	codec := operationhistory.NewCodec(operationlog.New(st))
 	cursor := ""
 	// Timestamp order wins over ID order; equal timestamps use descending IDs.
 	for index, wantID := range []int64{ids[1], ids[2], ids[0]} {
@@ -603,12 +599,12 @@ func TestOperationRunsPaginatesSQLiteEnrichmentAtNanosecondPrecision(t *testing.
 		}
 		response := doGet(t.Context(), srv, target)
 		require.Equal(http.StatusOK, response.Code, response.Body.String())
-		var page OperationRunsResponse
+		var page operationhistory.OperationRunsResponse
 		require.NoError(json.Unmarshal(response.Body.Bytes(), &page))
 		require.Len(page.Runs, 1)
-		id, err := codec.decodeRunReference(t.Context(), page.Runs[0].ID, operationTestArchiveUID)
+		id, err := codec.DecodeRunReference(t.Context(), page.Runs[0].ID, apitest.OperationArchiveUID)
 		require.NoError(err)
-		require.Equal(mustOperationIntID(t, operations.KindPersonEnrichment, wantID), id)
+		require.Equal(apitest.MustOperationIntID(t, operations.KindPersonEnrichment, wantID), id)
 		if index < len(ids)-1 {
 			require.NotEmpty(page.NextCursor)
 		} else {
@@ -620,7 +616,7 @@ func TestOperationRunsPaginatesSQLiteEnrichmentAtNanosecondPrecision(t *testing.
 
 func TestOperationRunsRejectsInvalidQueriesAndUnavailableKinds(t *testing.T) {
 	t.Parallel()
-	srv := newOperationTestServer(&operationHistoryStub{}, &operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID})
+	srv := newOperationTestServer(&operationHistoryStub{}, &operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID})
 	tests := []struct {
 		name   string
 		target string
@@ -636,7 +632,7 @@ func TestOperationRunsRejectsInvalidQueriesAndUnavailableKinds(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			w := doGet(t.Context(), srv, test.target)
 			assert.Equal(t, test.status, w.Code)
-			assert.Equal(t, test.code, decodeErrorEnvelope(t, w).Error)
+			assert.Equal(t, test.code, apitest.DecodeErrorEnvelope(t, w).Error)
 		})
 	}
 }
@@ -648,17 +644,17 @@ func TestOperationRunsRejectsSingleDynamicallyUnavailableKind(t *testing.T) {
 		MembershipRevision: 4,
 	}}}
 	srv := newOperationTestServer(reader,
-		&operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID})
+		&operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID})
 	w := doGet(t.Context(), srv, "/api/v1/operations/runs?kind=message_embedding")
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
-	assert.Equal(t, "operation_history_unavailable", decodeErrorEnvelope(t, w).Error)
+	assert.Equal(t, "operation_history_unavailable", apitest.DecodeErrorEnvelope(t, w).Error)
 }
 
 func TestOperationRunsRejectsCursorSnapshotDrift(t *testing.T) {
 	t.Parallel()
 	newest := operationRunFixture(t)
 	older := operationRunFixture(t)
-	older.ID = mustOperationIntID(t, operations.KindSourceSync, 16)
+	older.ID = apitest.MustOperationIntID(t, operations.KindSourceSync, 16)
 	older.StartedAt = newest.StartedAt.Add(-time.Hour)
 	position := operations.Position{StartedAt: newest.StartedAt, ID: newest.ID}
 	first := operations.HistorySnapshot{
@@ -691,16 +687,16 @@ func TestOperationRunsRejectsCursorSnapshotDrift(t *testing.T) {
 			require := require.New(t)
 			reader := &operationHistoryStub{snapshots: []operations.HistorySnapshot{first, test.next}}
 			srv := newOperationTestServer(reader,
-				&operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID})
+				&operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID})
 			pageOne := doGet(t.Context(), srv, "/api/v1/operations/runs?limit=1")
 			require.Equalf(http.StatusOK, pageOne.Code, "body: %s", pageOne.Body.String())
-			var body OperationRunsResponse
+			var body operationhistory.OperationRunsResponse
 			require.NoError(json.Unmarshal(pageOne.Body.Bytes(), &body))
 			require.NotEmpty(body.NextCursor)
 
 			pageTwo := doGet(t.Context(), srv, "/api/v1/operations/runs?limit=1&cursor="+body.NextCursor)
 			assert.Equal(http.StatusConflict, pageTwo.Code)
-			assert.Equal("operation_history_conflict", decodeErrorEnvelope(t, pageTwo).Error)
+			assert.Equal("operation_history_conflict", apitest.DecodeErrorEnvelope(t, pageTwo).Error)
 		})
 	}
 
@@ -716,15 +712,15 @@ func TestOperationRunsRejectsCursorSnapshotDrift(t *testing.T) {
 		}
 		reader := &operationHistoryStub{snapshots: []operations.HistorySnapshot{firstForKind, secondForKind}}
 		srv := newOperationTestServer(reader,
-			&operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID})
+			&operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID})
 		pageOne := doGet(t.Context(), srv, "/api/v1/operations/runs?kind=source_sync&limit=1")
 		require.Equalf(http.StatusOK, pageOne.Code, "body: %s", pageOne.Body.String())
-		var body OperationRunsResponse
+		var body operationhistory.OperationRunsResponse
 		require.NoError(json.Unmarshal(pageOne.Body.Bytes(), &body))
 
 		pageTwo := doGet(t.Context(), srv, "/api/v1/operations/runs?kind=source_sync&limit=1&cursor="+body.NextCursor)
 		assert.Equal(http.StatusConflict, pageTwo.Code)
-		assert.Equal("operation_history_conflict", decodeErrorEnvelope(t, pageTwo).Error)
+		assert.Equal("operation_history_conflict", apitest.DecodeErrorEnvelope(t, pageTwo).Error)
 	})
 }
 
@@ -734,7 +730,7 @@ func TestOperationRunsRejectsCursorDateFilterDrift(t *testing.T) {
 	require := require.New(t)
 	newest := operationRunFixture(t)
 	older := operationRunFixture(t)
-	older.ID = mustOperationIntID(t, operations.KindSourceSync, 16)
+	older.ID = apitest.MustOperationIntID(t, operations.KindSourceSync, 16)
 	older.StartedAt = newest.StartedAt.Add(-time.Hour)
 	position := operations.Position{StartedAt: newest.StartedAt, ID: newest.ID}
 	reader := &operationHistoryStub{snapshots: []operations.HistorySnapshot{{
@@ -742,15 +738,15 @@ func TestOperationRunsRejectsCursorDateFilterDrift(t *testing.T) {
 		AvailableKinds: []operations.Kind{operations.KindSourceSync}, MembershipRevision: 7,
 	}}}
 	srv := newOperationTestServer(reader,
-		&operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID})
+		&operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID})
 	pageOne := doGet(t.Context(), srv, "/api/v1/operations/runs?kind=source_sync&limit=1&started_from=2026-08-01T00%3A00%3A00Z")
 	require.Equalf(http.StatusOK, pageOne.Code, "body: %s", pageOne.Body.String())
-	var body OperationRunsResponse
+	var body operationhistory.OperationRunsResponse
 	require.NoError(json.Unmarshal(pageOne.Body.Bytes(), &body))
 
 	pageTwo := doGet(t.Context(), srv, "/api/v1/operations/runs?kind=source_sync&limit=1&started_from=2026-08-02T00%3A00%3A00Z&cursor="+body.NextCursor)
 	assert.Equal(http.StatusBadRequest, pageTwo.Code)
-	assert.Equal("invalid_cursor", decodeErrorEnvelope(t, pageTwo).Error)
+	assert.Equal("invalid_cursor", apitest.DecodeErrorEnvelope(t, pageTwo).Error)
 }
 
 func TestOperationRunsRejectsBoundCursorAndFailsAtomically(t *testing.T) {
@@ -758,22 +754,22 @@ func TestOperationRunsRejectsBoundCursorAndFailsAtomically(t *testing.T) {
 	assert := assert.New(t)
 	run := operationRunFixture(t)
 	position := operations.Position{StartedAt: run.StartedAt, ID: run.ID}
-	archive := &operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID}
-	cursor, err := newOperationTokenCodec(archive).encodeCursor(t.Context(), operationCursorBinding{
+	archive := &operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID}
+	cursor, err := operationhistory.NewCodec(archive).EncodeCursor(t.Context(), operationhistory.CursorBinding{
 		Position: position, MembershipRevision: 1,
 		AvailableKinds: []operations.Kind{operations.KindSourceSync}, UnavailableKinds: []operations.Kind{},
-	}, operationHistoryFilter{}, operationTestArchiveUID)
+	}, operationhistory.Filter{}, apitest.OperationArchiveUID)
 	require.NoError(t, err)
 
 	reader := &operationHistoryStub{runs: []operations.Run{run}, listErr: errors.New("synthetic read failed")}
 	srv := newOperationTestServer(reader, archive)
 	w := doGet(t.Context(), srv, "/api/v1/operations/runs?cursor="+cursor+"&kind=source_sync")
 	assert.Equal(http.StatusBadRequest, w.Code)
-	assert.Equal("invalid_cursor", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("invalid_cursor", apitest.DecodeErrorEnvelope(t, w).Error)
 
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs")
 	assert.Equal(http.StatusInternalServerError, w.Code)
-	assert.Equal("operation_history_failed", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("operation_history_failed", apitest.DecodeErrorEnvelope(t, w).Error)
 	assert.NotContains(w.Body.String(), "runs")
 	assert.NotContains(w.Body.String(), "next_cursor")
 }
@@ -784,8 +780,8 @@ func TestOperationRunDetailUsesOpaqueIdentityAndExactErrors(t *testing.T) {
 	assert := assert.New(t)
 	run := operationRunFixture(t)
 	reader := &operationHistoryStub{run: run}
-	archive := &operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID}
-	ref, err := newOperationTokenCodec(archive).encodeRunReference(t.Context(), run.ID, operationTestArchiveUID)
+	archive := &operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID}
+	ref, err := operationhistory.NewCodec(archive).EncodeRunReference(t.Context(), run.ID, apitest.OperationArchiveUID)
 	require.NoError(err)
 	srv := newOperationTestServer(reader, archive)
 	w := doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
@@ -797,17 +793,17 @@ func TestOperationRunDetailUsesOpaqueIdentityAndExactErrors(t *testing.T) {
 
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs/not-a-reference")
 	assert.Equal(http.StatusBadRequest, w.Code)
-	assert.Equal("invalid_operation_run_id", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("invalid_operation_run_id", apitest.DecodeErrorEnvelope(t, w).Error)
 
-	reader.getErr = store.ErrOperationRunNotFound
+	reader.getErr = operationlog.ErrOperationRunNotFound
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
 	assert.Equal(http.StatusNotFound, w.Code)
-	assert.Equal("operation_run_not_found", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("operation_run_not_found", apitest.DecodeErrorEnvelope(t, w).Error)
 
 	reader.getErr = errors.New("private ordinary reader failure")
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
 	assert.Equal(http.StatusInternalServerError, w.Code)
-	assert.Equal("operation_history_failed", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("operation_history_failed", apitest.DecodeErrorEnvelope(t, w).Error)
 	assert.NotContains(w.Body.String(), "private ordinary reader failure")
 
 	reader.getErr = nil
@@ -816,12 +812,12 @@ func TestOperationRunDetailUsesOpaqueIdentityAndExactErrors(t *testing.T) {
 	})
 	w = doGet(t.Context(), crossArchive, "/api/v1/operations/runs/"+ref)
 	assert.Equal(http.StatusBadRequest, w.Code)
-	assert.Equal("invalid_operation_run_id", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("invalid_operation_run_id", apitest.DecodeErrorEnvelope(t, w).Error)
 
-	badPair := "1." + base64.RawURLEncoding.EncodeToString([]byte(`{"kind":"person_sweep","id_type":"int64","int_id":17,"archive_uid":"`+operationTestArchiveUID+`"}`))
+	badPair := "1." + base64.RawURLEncoding.EncodeToString([]byte(`{"kind":"person_sweep","id_type":"int64","int_id":17,"archive_uid":"`+apitest.OperationArchiveUID+`"}`))
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs/"+badPair)
 	assert.Equal(http.StatusBadRequest, w.Code)
-	assert.Equal("invalid_operation_run_id", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("invalid_operation_run_id", apitest.DecodeErrorEnvelope(t, w).Error)
 }
 
 func TestOperationRunDetailAddsOnlyRegistryStatusAndEligibleActions(t *testing.T) {
@@ -840,7 +836,7 @@ func TestOperationRunDetailAddsOnlyRegistryStatusAndEligibleActions(t *testing.T
 		})
 		archiveUID, err := st.ArchiveUIDContext(t.Context())
 		require.NoError(err)
-		ref, err := newOperationTokenCodec(st).encodeRunReference(t.Context(), run.ID, archiveUID)
+		ref, err := operationhistory.NewCodec(operationlog.New(st)).EncodeRunReference(t.Context(), run.ID, archiveUID)
 		require.NoError(err)
 
 		response := doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
@@ -884,7 +880,7 @@ func TestOperationRunDetailAddsOnlyRegistryStatusAndEligibleActions(t *testing.T
 		)
 		archiveUID, err := st.ArchiveUIDContext(t.Context())
 		require.NoError(err)
-		ref, err := newOperationTokenCodec(st).encodeRunReference(t.Context(), run.ID, archiveUID)
+		ref, err := operationhistory.NewCodec(operationlog.New(st)).EncodeRunReference(t.Context(), run.ID, archiveUID)
 		require.NoError(err)
 
 		response := doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
@@ -914,12 +910,12 @@ func TestVisualActionsUnavailableDuringActiveRun(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
-			begun, err := st.BeginOperationInvocation(t.Context(), operations.InvocationSpec{
+			begun, err := operationlog.New(st).Begin(t.Context(), operations.InvocationSpec{
 				Kind: operations.KindVisualEmbedding, Key: "active-visual-pass",
 				Trigger: operations.TriggerManual, StartedAt: time.Now().UTC(),
 			})
 			require.NoError(err)
-			srv := newOperationTestServer(st, newOperationArchiveRealStore(st, operationTestArchiveUID))
+			srv := newOperationTestServer(operationlog.New(st), newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
 			calls := 0
 			run := func(context.Context, operations.PassScope) error { calls++; return nil }
 			srv.SetVisualOperations(run, run, nil, func(context.Context, bool) (visual.Status, error) {
@@ -927,11 +923,11 @@ func TestVisualActionsUnavailableDuringActiveRun(t *testing.T) {
 					State: store.VisualGenerationBuilding, Consented: action.consented,
 				}}, nil
 			}, nil)
-			ref, err := newOperationTokenCodec(st).encodeRunReference(t.Context(), begun.ID, operationTestArchiveUID)
+			ref, err := operationhistory.NewCodec(operationlog.New(st)).EncodeRunReference(t.Context(), begun.ID, apitest.OperationArchiveUID)
 			require.NoError(err)
 			for _, active := range []bool{true, false} {
 				if !active {
-					require.NoError(st.FinishOperationInvocation(t.Context(), begun.ID,
+					require.NoError(operationlog.New(st).Finish(t.Context(), begun.ID,
 						operations.InvocationCounters{}, operations.StateSucceeded, nil))
 				}
 				response := doGet(t.Context(), srv, "/api/v1/operations/status")
@@ -942,7 +938,7 @@ func TestVisualActionsUnavailableDuringActiveRun(t *testing.T) {
 				require.Equal(http.StatusOK, response.Code)
 				var detail OperationRunDetail
 				require.NoError(json.Unmarshal(response.Body.Bytes(), &detail))
-				response = doRequest(t, srv.Router(), http.MethodPost, action.path, action.body, nil)
+				response = apitest.DoRequest(t, srv.Router(), http.MethodPost, action.path, action.body, nil)
 				if active {
 					assert.Empty(status.Lanes[6].SupportedActions)
 					assert.Empty(detail.SupportedActions)
@@ -990,7 +986,7 @@ func TestVisualActionsUnavailableWithoutHistory(t *testing.T) {
 						operations.KindVisualEmbedding: errors.New("synthetic history read failure"),
 					}
 				}
-				archive := &operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID}
+				archive := &operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID}
 				srv := newOperationTestServer(reader, archive)
 				calls := 0
 				worker := func(context.Context, operations.PassScope) error { calls++; return nil }
@@ -999,7 +995,7 @@ func TestVisualActionsUnavailableWithoutHistory(t *testing.T) {
 						State: store.VisualGenerationBuilding, Consented: action.consented,
 					}}, nil
 				}, nil)
-				ref, err := newOperationTokenCodec(archive).encodeRunReference(t.Context(), run.ID, operationTestArchiveUID)
+				ref, err := operationhistory.NewCodec(archive).EncodeRunReference(t.Context(), run.ID, apitest.OperationArchiveUID)
 				require.NoError(err)
 
 				response := doGet(t.Context(), srv, "/api/v1/operations/status")
@@ -1015,9 +1011,9 @@ func TestVisualActionsUnavailableWithoutHistory(t *testing.T) {
 				require.NoError(json.Unmarshal(response.Body.Bytes(), &detail))
 				assert.Empty(detail.SupportedActions)
 
-				response = doRequest(t, srv.Router(), http.MethodPost, action.path, action.body, nil)
+				response = apitest.DoRequest(t, srv.Router(), http.MethodPost, action.path, action.body, nil)
 				assert.Equal(http.StatusServiceUnavailable, response.Code)
-				assert.Equal("operation_history_unavailable", decodeErrorEnvelope(t, response).Error)
+				assert.Equal("operation_history_unavailable", apitest.DecodeErrorEnvelope(t, response).Error)
 				assert.Zero(calls)
 			})
 		}
@@ -1043,13 +1039,13 @@ func TestOperationActionsKeepExistingMutationBoundaries(t *testing.T) {
 		assert.Equal(http.StatusUnauthorized, response.Code, target)
 	}
 
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/multimodal/build", strings.NewReader(`{}`))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/multimodal/build", strings.NewReader(`{"consent":false}`))
 	request.Header.Set("X-Api-Key", apiKey)
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	srv.Router().ServeHTTP(response, request)
-	assert.Equal(http.StatusBadRequest, response.Code)
-	assert.Equal("visual_consent_required", decodeErrorEnvelope(t, response).Error)
+	assert.Equal(http.StatusServiceUnavailable, response.Code)
+	assert.Equal("visual_search_not_ready", apitest.DecodeErrorEnvelope(t, response).Error)
 
 	for _, target := range []string{
 		"/api/v1/operations/runs/opaque/retry",
@@ -1095,7 +1091,7 @@ func TestOperationHistoryAPIBypassesHeldOperationGate(t *testing.T) {
 	var logs bytes.Buffer
 	srv := NewServerWithOptions(ServerOptions{
 		Config:                 &config.Config{},
-		Store:                  &operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID},
+		Store:                  &operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID},
 		OperationHistoryReader: reader,
 		OperationGate:          gate,
 		Logger:                 slog.New(slog.NewTextHandler(&logs, nil)),
@@ -1103,10 +1099,10 @@ func TestOperationHistoryAPIBypassesHeldOperationGate(t *testing.T) {
 
 	list := doGet(t.Context(), srv, "/api/v1/operations/runs")
 	require.Equalf(http.StatusOK, list.Code, "body: %s", list.Body.String())
-	keyring, ok := srv.store.(operationTokenKeyring)
+	keyring, ok := srv.store.(operationhistory.Keyring)
 	require.True(ok)
-	ref, err := newOperationTokenCodec(keyring).encodeRunReference(
-		t.Context(), run.ID, operationTestArchiveUID)
+	ref, err := operationhistory.NewCodec(keyring).EncodeRunReference(
+		t.Context(), run.ID, apitest.OperationArchiveUID)
 	require.NoError(err)
 	detail := doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
 	require.Equalf(http.StatusOK, detail.Code, "body: %s", detail.Body.String())
@@ -1124,8 +1120,8 @@ func TestOperationHistoryAPIDependencyFailures(t *testing.T) {
 		status  int
 		code    string
 	}{
-		{name: "nil reader", archive: &operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID}, target: "/api/v1/operations/runs", status: 503, code: "operation_history_unavailable"},
-		{name: "nil reader detail", archive: &operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID}, target: "/api/v1/operations/runs/opaque", status: 503, code: "operation_history_unavailable"},
+		{name: "nil reader", archive: &operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID}, target: "/api/v1/operations/runs", status: 503, code: "operation_history_unavailable"},
+		{name: "nil reader detail", archive: &operationArchiveStore{mockStore: &mockStore{}, uid: apitest.OperationArchiveUID}, target: "/api/v1/operations/runs/opaque", status: 503, code: "operation_history_unavailable"},
 		{name: "nil archive", reader: &operationHistoryStub{}, target: "/api/v1/operations/runs", status: 503, code: "operation_history_unavailable"},
 		{name: "nil archive detail", reader: &operationHistoryStub{}, target: "/api/v1/operations/runs/opaque", status: 503, code: "operation_history_unavailable"},
 		{name: "archive failure", reader: &operationHistoryStub{}, archive: &operationArchiveStore{mockStore: &mockStore{}, err: errors.New("private archive failure")}, target: "/api/v1/operations/runs", status: 503, code: "operation_history_unavailable"},
@@ -1135,7 +1131,7 @@ func TestOperationHistoryAPIDependencyFailures(t *testing.T) {
 			srv := newOperationTestServer(test.reader, test.archive)
 			w := doGet(t.Context(), srv, test.target)
 			assert.Equal(t, test.status, w.Code)
-			env := decodeErrorEnvelope(t, w)
+			env := apitest.DecodeErrorEnvelope(t, w)
 			assert.Equal(t, test.code, env.Error)
 			assert.NotContains(t, strings.ToLower(w.Body.String()), "private")
 		})
@@ -1211,14 +1207,14 @@ func TestOperationHistoryAPIRealStoreSameSecondWalkAndPrivacy(t *testing.T) {
 
 	archiveStore := newOperationArchiveRealStore(st, sentinels.ArchiveUID)
 	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{}, Store: archiveStore, OperationHistoryReader: st, Logger: testLogger(),
+		Config: &config.Config{}, Store: archiveStore, OperationHistoryReader: operationlog.New(st), Logger: testLogger(),
 	})
 	privateMarkers := append(sentinels.values(),
 		"private-source-item-kind", "private-source-item-error", "private-person-catalog",
 		"private-person-uid", "private-person-attempt-id", "private-person-attempt-program",
 		"private-person-attempt-catalog", "987654321", "876543210", "765432109",
 	)
-	var summaries []OperationRunSummary
+	var summaries []operationhistory.OperationRunSummary
 	cursor := ""
 	firstCursor := ""
 	for {
@@ -1231,7 +1227,7 @@ func TestOperationHistoryAPIRealStoreSameSecondWalkAndPrivacy(t *testing.T) {
 		for _, marker := range privateMarkers {
 			assert.NotContains(withoutOpaqueOperationTokens(w.Body.String()), marker)
 		}
-		var page OperationRunsResponse
+		var page operationhistory.OperationRunsResponse
 		require.NoError(json.Unmarshal(w.Body.Bytes(), &page))
 		summaries = append(summaries, page.Runs...)
 		cursor = page.NextCursor
@@ -1260,22 +1256,22 @@ func TestOperationHistoryAPIRealStoreSameSecondWalkAndPrivacy(t *testing.T) {
 	for _, test := range []struct {
 		query       string
 		kind        operations.Kind
-		unavailable []OperationUnavailableKind
+		unavailable []operationhistory.OperationUnavailableKind
 	}{
-		{query: "kind=source_sync&state=succeeded", kind: operations.KindSourceSync, unavailable: []OperationUnavailableKind{}},
-		{query: "lane=contacts&state=failed", kind: operations.KindCardDAVSync, unavailable: []OperationUnavailableKind{}},
+		{query: "kind=source_sync&state=succeeded", kind: operations.KindSourceSync, unavailable: []operationhistory.OperationUnavailableKind{}},
+		{query: "lane=contacts&state=failed", kind: operations.KindCardDAVSync, unavailable: []operationhistory.OperationUnavailableKind{}},
 		{
 			query: "lane=messages", kind: operations.KindSourceSync,
-			unavailable: []OperationUnavailableKind{},
+			unavailable: []operationhistory.OperationUnavailableKind{},
 		},
 		{
 			query: "lane=person_facts", kind: operations.KindPersonSweep,
-			unavailable: []OperationUnavailableKind{},
+			unavailable: []operationhistory.OperationUnavailableKind{},
 		},
 	} {
 		w := doGet(t.Context(), srv, "/api/v1/operations/runs?"+test.query)
 		require.Equalf(http.StatusOK, w.Code, "body: %s", w.Body.String())
-		var page OperationRunsResponse
+		var page operationhistory.OperationRunsResponse
 		require.NoError(json.Unmarshal(w.Body.Bytes(), &page))
 		require.Len(page.Runs, 1)
 		assert.Equal(test.kind, page.Runs[0].Kind)
@@ -1284,7 +1280,7 @@ func TestOperationHistoryAPIRealStoreSameSecondWalkAndPrivacy(t *testing.T) {
 
 	w := doGet(t.Context(), srv, "/api/v1/operations/runs?lane="+string(operations.LaneVisualAttachments))
 	require.Equal(http.StatusOK, w.Code)
-	var page OperationRunsResponse
+	var page operationhistory.OperationRunsResponse
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &page))
 	assert.Empty(page.Runs)
 	assert.Empty(page.UnavailableKinds)
@@ -1292,12 +1288,12 @@ func TestOperationHistoryAPIRealStoreSameSecondWalkAndPrivacy(t *testing.T) {
 	crossArchive := NewServerWithOptions(ServerOptions{
 		Config:                 &config.Config{},
 		Store:                  newOperationArchiveRealStore(st, "abcdef1234567890abcdef1234567890"),
-		OperationHistoryReader: st,
+		OperationHistoryReader: operationlog.New(st),
 		Logger:                 testLogger(),
 	})
 	w = doGet(t.Context(), crossArchive, "/api/v1/operations/runs?limit=1&cursor="+firstCursor)
 	assert.Equal(http.StatusBadRequest, w.Code)
-	assert.Equal("invalid_cursor", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("invalid_cursor", apitest.DecodeErrorEnvelope(t, w).Error)
 }
 
 func operationAPITimestamp(st *store.Store, value time.Time, milliseconds bool) any {

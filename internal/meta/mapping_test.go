@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestImportReplayKeepsAnalyticsCacheCurrent(t *testing.T) {
@@ -100,6 +101,31 @@ func TestImportReplayKeepsAnalyticsCacheCurrent(t *testing.T) {
 	assert.Equal(updatedActor, fromName, "a cold room's omitted provider author must retain its known snapshot")
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT from_addr FROM messages_fts WHERE message_id = ?`, child.ID).Scan(&indexedName))
 	assert.Equal(updatedActor, indexedName)
+}
+
+// Graph can return only the ID of an author that an earlier comment named.
+func TestImportFindsCommentByAuthorNameSavedEarlier(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, f, imp, _ := setupImport(t)
+	from := func(id, name string) Object {
+		c := comment(id, "100_200", "a question")
+		c.From.Name = name
+		return *c
+	}
+	importComments := func(comments ...Object) {
+		f.comments["100_200"] = comments
+		_, err := imp.Import(t.Context(), "9", "100", ImportOptions{})
+		require.NoError(err)
+	}
+	importComments(from("100_201", "Bobbert"))
+	importComments(from("100_201", "Bobbert"), from("100_202", ""), from("100_203", "Robbert"))
+
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Bobbert", "Robbert")
+	assert.Equal(map[string][]string{
+		"Bobbert": {"100_201", "100_202"},
+		"Robbert": {"100_203"},
+	}, before, "the name a comment gives takes precedence over the saved one")
+	assert.Equal(before, after)
 }
 
 // markRoomCold sets a cold override on the room that holds messageID.

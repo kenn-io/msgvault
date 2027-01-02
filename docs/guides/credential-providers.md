@@ -1,14 +1,14 @@
 ---
+last_edited: "2026-12-29"
 title: External credential providers
-description: Obtain scoped message MCP or HTTP read access, or source read credentials, through a trusted local helper.
+description: Obtain remote API tokens, scoped read access, or source credentials through a trusted local helper.
 ---
 
 Use `go.kenn.io/msgvault/pkg/credentialprovider` when your application needs to
 ask a trusted local executable for access to a hosted message MCP endpoint or a
 hosted archive's HTTP API. Your application does not need an archive-owner token
-or its own login flow. The msgvault CLI uses the HTTP profile for any remote
-configured with a `credential_provider`; see
-[Read a remote through a helper](#read-a-remote-through-a-helper). The same
+or its own login flow. For CLI and MCP access, choose a [remote API token](#supply-a-remote-api-token)
+or a [delegated read credential](#read-a-remote-through-a-helper). The same
 package also lets msgvault ask a helper for a credential to read a mail source
 through an external endpoint; see
 [Read a source through a helper](#read-a-source-through-a-helper).
@@ -52,6 +52,54 @@ invalid input before performing a remote operation, and exit with `1` for other
 failures. On a nonzero exit, the client discards all stdout. Returned errors
 omit helper output and parser details so a credential cannot appear in a
 diagnostic.
+
+## Supply a remote API token
+
+When a [remote](../configuration.md#remote) has no `delegation` table, you can
+use `credential_provider` to supply a short-lived token for any API call the
+server permits. The CLI, TUI, and `msgvault mcp` all use the same protocol. This
+setting applies to msgvault's outgoing connection to the daemon; an HTTP MCP
+listener still uses [its own inbound authentication](../cli-reference.md#mcp).
+
+```toml
+[remote]
+url = "https://mail.example.test"
+credential_provider = ["example-credential-helper", "--account", "work"]
+```
+
+msgvault runs the command directly and writes one JSON object to stdin.
+The endpoint is the configured base URL, including any mount path.
+
+```json
+{"version":1,"endpoint":"https://mail.example.test"}
+```
+
+Check that the endpoint is one your helper serves. On success, write one
+JSON object to stdout and exit with status 0.
+
+```json
+{"version":1,"token":"synthetic-example-token","expires_at":"2030-01-02T15:04:05Z"}
+```
+
+Return the token without a `Bearer` prefix; only `expires_at` is optional, and
+when you include it, format it as an absolute RFC 3339 timestamp. The call fails
+on unknown, duplicate, or null fields, additional documents, invalid tokens, or
+expired credentials. The same 60-second and 16 KiB limits apply, and your helper
+is responsible for fetching a fresh token each time it runs.
+
+msgvault sends `Authorization: Bearer <token>` only to the configured origin and
+refuses redirects. Each client caches its token in memory, and concurrent
+requests share a single refresh. The client renews a token 30 seconds before it
+expires, or halfway through its lifetime for tokens lasting less than a minute.
+Both wall and monotonic elapsed time count against that lifetime, including the
+time spent running the helper. If you omit `expires_at`, the client keeps the
+token until a 401 response or process exit.
+
+A 401 retires only the credential used for that request. The caller receives
+the error and the next request asks for a fresh credential. msgvault never
+replays the failed request or falls back to a saved API key. This profile
+does not write a journal. Adding a `delegation` table selects the scoped
+[HTTP read protocol](#read-a-remote-through-a-helper) instead.
 
 ## Request exactly the approved access
 

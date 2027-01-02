@@ -1,26 +1,18 @@
 package store
 
 import (
-	"bytes"
-	"compress/zlib"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"path/filepath"
 	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
 func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := Open(filepath.Join(t.TempDir(), "capture.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStore(t)
 
 	survivorParticipant, err := st.EnsureParticipant("survivor@example.com", "Survivor", "example.com")
 	require.NoError(err)
@@ -43,7 +35,8 @@ func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *tes
 		Envelope: ValueEnvelopeInput{Source: ProvenanceVCardImport, SourceRef: new("card-2")},
 	})
 	require.NoError(err)
-	_, err = st.RetirePersonUIDAliasContext(t.Context(), "retired-before-merge", &survivor.ID, "test")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_uid_aliases
+		(retired_uid, surviving_person_id, reason) VALUES (?, ?, ?)`), "retired-before-merge", survivor.ID, "test")
 	require.NoError(err)
 	source, err := st.GetOrCreateSource("gmail", "snapshot@example.com")
 	require.NoError(err)
@@ -63,10 +56,10 @@ func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *tes
 		VALUES (?, ?, FALSE)`, candidate.ID+1000, candidate.ID)
 	require.NoError(err)
 
-	var snapshot personMergeSnapshot
+	var snapshot personmerge.Snapshot
 	require.NoError(st.withTxContext(t.Context(), func(tx *loggedTx) error {
 		var captureErr error
-		snapshot, captureErr = st.capturePersonMergeSnapshotTx(
+		snapshot, captureErr = personmerge.Capture(
 			t.Context(), tx, survivor.ID, absorbed.ID,
 		)
 		return captureErr
@@ -78,7 +71,7 @@ func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *tes
 	assert.Equal(absorbed.ID, snapshot.Persons[1].ID)
 	assert.Equal([]int64{absorbedParticipant}, snapshot.Persons[1].ParticipantIDs)
 
-	rowsByTable := make(map[string][]personMergeSnapshotRow)
+	rowsByTable := make(map[string][]personmerge.Row)
 	for _, row := range snapshot.Rows {
 		rowsByTable[row.TableName] = append(rowsByTable[row.TableName], row)
 	}
@@ -90,8 +83,8 @@ func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *tes
 	require.Len(rowsByTable["identity_match_evidence"], 1)
 	assert.Len(rowsByTable["identity_match_evidence_sources"], 1)
 	assert.Equal(evidence.ID, rowsByTable["identity_match_evidence"][0].RowID)
-	assert.Equal(personMergeOriginSurvivor, rowsByTable["person_names"][0].OriginSide)
-	assert.Equal(personMergeOriginAbsorbed, rowsByTable["person_names"][1].OriginSide)
+	assert.Equal(personmerge.Survivor, rowsByTable["person_names"][0].OriginSide)
+	assert.Equal(personmerge.Absorbed, rowsByTable["person_names"][1].OriginSide)
 	assert.NotEmpty(rowsByTable["person_names"][0].RowKey,
 		"numeric primary keys need a stable journal key")
 	assert.NotEmpty(rowsByTable["person_uid_aliases"][0].RowKey,
@@ -99,20 +92,16 @@ func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *tes
 	assert.NotEmpty(rowsByTable["identity_match_candidate_sources"][0].RowKey,
 		"composite primary keys need a stable journal key")
 
-	firstCompressed, firstHash, err := encodePersonMergeSnapshot(snapshot)
+	firstCompressed, firstHash, err := personmerge.Encode(snapshot)
 	require.NoError(err)
-	secondCompressed, secondHash, err := encodePersonMergeSnapshot(snapshot)
+	secondCompressed, secondHash, err := personmerge.Encode(snapshot)
 	require.NoError(err)
 	assert.Equal(firstHash, secondHash)
 	assert.Equal(firstCompressed, secondCompressed)
 }
 
 func TestPersonMergeTableInventoryClassifiesEveryPersonReference(t *testing.T) {
-	require := require.New(t)
-	st, err := Open(filepath.Join(t.TempDir(), "inventory.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStore(t)
 	assertPersonMergeTableInventory(t, st)
 }
 
@@ -160,11 +149,12 @@ func assertPersonMergeTableInventory(t *testing.T, st *Store) {
 	sort.Strings(actual)
 
 	classified := make([]string, 0)
-	for table, spec := range personMergeTableRegistry {
+	for table := range personmerge.Tables() {
+		spec, _ := personmerge.Lookup(table)
 		assert.Equal(table, spec.TableName)
 		assert.NotEmpty(spec.KeyColumn, "key column for %s", table)
 		for _, reference := range spec.PersonReferences {
-			if reference.Kind == personMergeReferenceDirect {
+			if reference.Kind == personmerge.Direct {
 				classified = append(classified, table+"."+reference.IDColumn)
 			}
 		}
@@ -181,93 +171,11 @@ func assertPersonMergeTableInventory(t *testing.T, st *Store) {
 		{table: "identity_match_candidates", idColumn: "left_id", kindColumn: "left_kind", kindValue: "person"},
 		{table: "identity_match_candidates", idColumn: "right_id", kindColumn: "right_kind", kindValue: "person"},
 	} {
-		spec, ok := personMergeTableRegistry[want.table]
+		spec, ok := personmerge.Lookup(want.table)
 		require.True(ok, "polymorphic person table %s is classified", want.table)
-		assert.Contains(spec.PersonReferences, personMergeReference{
-			Kind: personMergeReferencePolymorphic, IDColumn: want.idColumn,
+		assert.Contains(spec.PersonReferences, personmerge.Reference{
+			Kind: personmerge.Polymorphic, IDColumn: want.idColumn,
 			KindColumn: want.kindColumn, KindValue: want.kindValue,
 		}, "polymorphic reference %s.%s", want.table, want.idColumn)
 	}
-}
-
-func TestPersonMergeSnapshotCodecIsDeterministicAndDetectsCorruption(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	displayName := "Survivor"
-	participantID := int64(31)
-	snapshot := personMergeSnapshot{
-		Version: personMergeSnapshotVersion,
-		Persons: []personMergeSnapshotPerson{{
-			ID: 7, VCardUID: "uid-7", DisplayName: &displayName,
-			Revision: 2, VCardProjectionRevision: 4,
-			CreatedAt: "2026-08-18T12:00:00Z", UpdatedAt: "2026-08-19T01:02:03Z",
-			ParticipantIDs: []int64{31, 32},
-		}},
-		Rows: []personMergeSnapshotRow{{
-			TableName: "person_media", RowID: 9, OriginSide: personMergeOriginSurvivor,
-			ProvenanceKind: personMergeProvenanceParticipantExact,
-			ParticipantID:  &participantID,
-			Columns: []personMergeSnapshotColumn{
-				{Name: "id", Value: personMergeSnapshotValue{Kind: personMergeSnapshotInteger, Integer: new(int64(9))}},
-				{Name: "content_hash", Value: personMergeSnapshotValue{Kind: personMergeSnapshotText, Text: new("sha256:abc")}},
-				{Name: "inline_data", Value: personMergeSnapshotValue{Kind: personMergeSnapshotBytes, Bytes: []byte{0, 1, 2, 255}}},
-				{Name: "active_until", Value: personMergeSnapshotValue{Kind: personMergeSnapshotNull}},
-			},
-		}},
-	}
-
-	firstCompressed, firstHash, err := encodePersonMergeSnapshot(snapshot)
-	require.NoError(err)
-	secondCompressed, secondHash, err := encodePersonMergeSnapshot(snapshot)
-	require.NoError(err)
-	assert.Equal(firstHash, secondHash)
-	assert.True(bytes.Equal(firstCompressed, secondCompressed), "zlib output must be deterministic")
-
-	decoded, err := decodePersonMergeSnapshot(firstCompressed, firstHash)
-	require.NoError(err)
-	assert.Equal(snapshot, decoded)
-
-	badHash := firstHash[:63] + "0"
-	if badHash == firstHash {
-		badHash = firstHash[:63] + "1"
-	}
-	_, err = decodePersonMergeSnapshot(firstCompressed, badHash)
-	require.Error(err)
-	require.ErrorIs(err, ErrPersonMergeSnapshotCorrupt)
-
-	corrupt := append([]byte(nil), firstCompressed...)
-	corrupt[len(corrupt)/2] ^= 0xff
-	_, err = decodePersonMergeSnapshot(corrupt, firstHash)
-	require.Error(err)
-	require.ErrorIs(err, ErrPersonMergeSnapshotCorrupt)
-
-	unknownVersion := snapshot
-	unknownVersion.Version++
-	unknownCompressed, unknownHash := encodeUncheckedPersonMergeSnapshot(t, unknownVersion)
-	_, err = decodePersonMergeSnapshot(unknownCompressed, unknownHash)
-	require.ErrorIs(err, ErrPersonMergeSnapshotCorrupt)
-}
-
-func encodeUncheckedPersonMergeSnapshot(
-	t *testing.T, snapshot personMergeSnapshot,
-) ([]byte, string) {
-	t.Helper()
-	canonical, err := json.Marshal(snapshot)
-	require.NoError(t, err)
-	digest := sha256.Sum256(canonical)
-	var compressed bytes.Buffer
-	writer := zlib.NewWriter(&compressed)
-	_, err = writer.Write(canonical)
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-	return compressed.Bytes(), hex.EncodeToString(digest[:])
-}
-
-func TestNormalizePersonMergeSnapshotJSONPreservesLargeIntegers(t *testing.T) {
-	value, err := normalizePersonMergeSnapshotValue(
-		[]byte(`{"large":9007199254740993,"small":1}`), "JSON",
-	)
-	require.NoError(t, err)
-	require.NotNil(t, value.Text)
-	assert.Equal(t, `{"large":9007199254740993,"small":1}`, *value.Text)
 }

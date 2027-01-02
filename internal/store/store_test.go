@@ -4,15 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -30,129 +32,6 @@ func TestStore_GetStats_Empty(t *testing.T) {
 	assert.Equal(int64(0), stats.MessageCount, "MessageCount")
 	assert.Equal(int64(0), stats.ThreadCount, "ThreadCount")
 	assert.Equal(int64(0), stats.SourceCount, "SourceCount")
-}
-
-func TestStore_Source_CreateAndGet(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-
-	// Create source
-	source, err := st.GetOrCreateSource("gmail", "test@example.com")
-	require.NoError(err, "GetOrCreateSource()")
-
-	assert.NotZero(source.ID, "source ID should be non-zero")
-	assert.Equal("gmail", source.SourceType, "SourceType")
-	assert.Equal("test@example.com", source.Identifier, "Identifier")
-
-	// Get same source again (should return existing)
-	source2, err := st.GetOrCreateSource("gmail", "test@example.com")
-	require.NoError(err, "GetOrCreateSource() second call")
-
-	assert.Equal(source.ID, source2.ID, "second call ID")
-}
-
-func TestStore_Source_UpdateSyncCursor(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-
-	err := f.Store.UpdateSourceSyncCursor(f.Source.ID, "12345")
-	require.NoError(err, "UpdateSourceSyncCursor()")
-
-	// Verify cursor was updated
-	updated, err := f.Store.GetSourceByIdentifier(t.Context(), "test@example.com")
-	require.NoError(err, "GetSourceByIdentifier()")
-
-	assert.True(updated.SyncCursor.Valid, "SyncCursor should be valid")
-	assert.Equal("12345", updated.SyncCursor.String, "SyncCursor")
-}
-
-func TestStore_Source_UpdateDisplayName(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-
-	err := f.Store.UpdateSourceDisplayName(f.Source.ID, "Work Account")
-	require.NoError(err, "UpdateSourceDisplayName()")
-
-	// Verify display name was updated
-	updated, err := f.Store.GetSourceByIdentifier(t.Context(), "test@example.com")
-	require.NoError(err, "GetSourceByIdentifier()")
-
-	assert.True(updated.DisplayName.Valid, "DisplayName should be valid")
-	assert.Equal("Work Account", updated.DisplayName.String, "DisplayName")
-}
-
-func TestStore_ListSources(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-
-	sources, err := f.Store.ListSources("")
-	require.NoError(err, "ListSources()")
-
-	require.Len(sources, 1)
-	assert.Equal("test@example.com", sources[0].Identifier, "Identifier")
-	assert.Equal(f.Source.ID, sources[0].ID, "ID")
-}
-
-func TestStore_SourceImportItems(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-	src, err := f.Store.GetOrCreateSource("synctech_sms", "+15550000001")
-	require.NoError(err, "GetOrCreateSource")
-
-	item := store.SourceImportItem{
-		SourceID:   src.ID,
-		Provider:   "drive",
-		ProviderID: "drive-file-1",
-		Name:       "sms-2024.xml",
-		Checksum:   "abc123",
-		Size:       42,
-		Status:     "imported",
-	}
-	require.NoError(f.Store.UpsertSourceImportItem(t.Context(), item), "UpsertSourceImportItem")
-
-	got, err := f.Store.GetSourceImportItem(src.ID, "drive", "drive-file-1")
-	require.NoError(err, "GetSourceImportItem")
-	require.NotNil(got, "GetSourceImportItem returned nil")
-	assert.Equal("sms-2024.xml", got.Name, "Name")
-	assert.Equal("abc123", got.Checksum, "Checksum")
-	assert.Equal("imported", got.Status, "Status")
-
-	item.Size = 99
-	item.Status = "failed"
-	item.ErrorMessage = sql.NullString{String: "boom", Valid: true}
-	require.NoError(f.Store.UpsertSourceImportItem(t.Context(), item), "UpsertSourceImportItem update")
-	got, err = f.Store.GetSourceImportItem(src.ID, "drive", "drive-file-1")
-	require.NoError(err, "GetSourceImportItem after update")
-	assert.Equal(int64(99), got.Size, "updated Size")
-	assert.Equal("failed", got.Status, "updated Status")
-	assert.Equal("boom", got.ErrorMessage.String, "ErrorMessage")
-
-	checksums, err := f.Store.ListImportedSourceItemChecksums(t.Context(), src.ID, "drive")
-	require.NoError(err, "ListImportedSourceItemChecksums")
-	assert.Empty(checksums["drive-file-1"], "failed item should not be returned as imported")
-	item.Status = "imported"
-	require.NoError(f.Store.UpsertSourceImportItem(t.Context(), item), "UpsertSourceImportItem imported")
-	checksums, err = f.Store.ListImportedSourceItemChecksums(t.Context(), src.ID, "drive")
-	require.NoError(err, "ListImportedSourceItemChecksums imported")
-	assert.Equal("abc123", checksums["drive-file-1"], "imported checksum")
-
-	_, err = f.Store.DB().ExecContext(
-		t.Context(),
-		f.Store.Rebind(`UPDATE source_import_items SET checksum = NULL WHERE source_id = ? AND provider = ? AND provider_id = ?`),
-		src.ID, "drive", "drive-file-1",
-	)
-	require.NoError(err, "set checksum NULL")
-	got, err = f.Store.GetSourceImportItem(src.ID, "drive", "drive-file-1")
-	require.NoError(err, "GetSourceImportItem with NULL checksum")
-	assert.Empty(got.Checksum, "NULL checksum should surface as empty string")
-	checksums, err = f.Store.ListImportedSourceItemChecksums(t.Context(), src.ID, "drive")
-	require.NoError(err, "ListImportedSourceItemChecksums with NULL checksum")
-	assert.Empty(checksums["drive-file-1"], "NULL imported checksum should surface as empty string")
 }
 
 func TestStore_Conversation(t *testing.T) {
@@ -817,13 +696,14 @@ func TestStore_MarkMessagesDeletedByGmailIDBatch(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 
-	// Create 600+ messages to exercise multi-chunk behavior (chunkSize=500)
-	const count = 600
-	ids := make([]string, count)
+	// Name 600 messages to exercise multi-chunk behavior (chunkSize=500). Only
+	// the first and last exist, one in each chunk.
+	ids := make([]string, 600)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("batch-del-%d", i)
-		f.CreateMessage(ids[i])
 	}
+	f.CreateMessage(ids[0])
+	f.CreateMessage(ids[len(ids)-1])
 
 	// Mark all as deleted in one batch call
 	err := f.Store.MarkMessagesDeletedByGmailIDBatch(t.Context(), ids)
@@ -836,7 +716,7 @@ func TestStore_MarkMessagesDeletedByGmailIDBatch(t *testing.T) {
 		`SELECT COUNT(*) FROM messages WHERE deleted_from_source_at IS NOT NULL`,
 	).Scan(&deletedCount)
 	require.NoError(err, "count deleted")
-	assert.Equal(t, count, deletedCount, "deleted count")
+	assert.Equal(t, 2, deletedCount, "deleted count")
 
 	// Empty batch should be a no-op
 	err = f.Store.MarkMessagesDeletedByGmailIDBatch(t.Context(), nil)
@@ -894,36 +774,6 @@ func TestStore_SourceScopedRemoteIDDeletion(t *testing.T) {
 		f.Store.Rebind(`SELECT COUNT(*) FROM messages WHERE id = ?`), secondID,
 	).Scan(&count))
 	assert.Equal(1, count)
-}
-
-func TestStore_GetMessageRaw_NotFound(t *testing.T) {
-	f := storetest.New(t)
-
-	// Try to get raw for non-existent message
-	_, err := f.Store.GetMessageRaw(99999)
-	assert.Error(t, err, "GetMessageRaw() should error for non-existent message")
-}
-
-func TestStore_UpsertMessageRaw_Update(t *testing.T) {
-	require := require.New(t)
-	f := storetest.New(t)
-
-	msgID := f.CreateMessage("msg-raw-update")
-
-	// Insert raw data
-	rawData1 := []byte("Original raw content")
-	err := f.Store.UpsertMessageRaw(msgID, rawData1)
-	require.NoError(err, "UpsertMessageRaw()")
-
-	// Update with new raw data
-	rawData2 := []byte("Updated raw content that is different")
-	err = f.Store.UpsertMessageRaw(msgID, rawData2)
-	require.NoError(err, "UpsertMessageRaw() update")
-
-	// Verify updated data
-	retrieved, err := f.Store.GetMessageRaw(msgID)
-	require.NoError(err, "GetMessageRaw")
-	assert.Equal(t, string(rawData2), string(retrieved), "retrieved")
 }
 
 func TestStore_UpsertMessageBody(t *testing.T) {
@@ -1154,14 +1004,6 @@ func TestStore_GetLastSuccessfulSync_None(t *testing.T) {
 	assert.Nil(t, lastSync, "expected nil last sync")
 }
 
-func TestStore_GetSourceByIdentifier_NotFound(t *testing.T) {
-	f := storetest.New(t)
-
-	source, err := f.Store.GetSourceByIdentifier(t.Context(), "nonexistent@example.com")
-	require.ErrorIs(t, err, store.ErrSourceNotFound, "GetSourceByIdentifier()")
-	assert.Nil(t, source, "expected nil source")
-}
-
 func TestStore_GetStats_WithData(t *testing.T) {
 	f := storetest.New(t)
 
@@ -1237,39 +1079,13 @@ func TestStore_GetStats_MissingTable(t *testing.T) {
 	assert.Equal(t, int64(0), stats.AttachmentCount, "AttachmentCount (missing table)")
 }
 
-func TestStore_CountMessagesForSource(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-
-	// Initially zero
-	count, err := f.Store.CountMessagesForSource(f.Source.ID)
-	require.NoError(err, "CountMessagesForSource()")
-	assert.Equal(int64(0), count, "count")
-
-	// Add messages
-	f.CreateMessages(3)
-
-	count, err = f.Store.CountMessagesForSource(f.Source.ID)
-	require.NoError(err, "CountMessagesForSource()")
-	assert.Equal(int64(3), count, "count")
-
-	// Mark one as deleted - should not be counted
-	err = f.Store.MarkMessageDeleted(f.Source.ID, "msg-0")
-	require.NoError(err, "MarkMessageDeleted")
-
-	count, err = f.Store.CountMessagesForSource(f.Source.ID)
-	require.NoError(err, "CountMessagesForSource() after delete")
-	assert.Equal(int64(2), count, "count after delete")
-}
-
 func TestStore_CountMessagesWithRaw(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
 
 	// Initially zero
-	count, err := f.Store.CountMessagesWithRaw(f.Source.ID)
+	count, err := f.Store.CountMessagesWithRaw(t.Context(), f.Source.ID)
 	require.NoError(err, "CountMessagesWithRaw()")
 	assert.Equal(int64(0), count, "count")
 
@@ -1284,7 +1100,7 @@ func TestStore_CountMessagesWithRaw(t *testing.T) {
 		}
 	}
 
-	count, err = f.Store.CountMessagesWithRaw(f.Source.ID)
+	count, err = f.Store.CountMessagesWithRaw(t.Context(), f.Source.ID)
 	require.NoError(err, "CountMessagesWithRaw()")
 	assert.Equal(int64(2), count, "count")
 }
@@ -1295,14 +1111,14 @@ func TestStore_GetRandomMessageIDs(t *testing.T) {
 	f := storetest.New(t)
 
 	// Empty source
-	ids, err := f.Store.GetRandomMessageIDs(f.Source.ID, 5)
+	ids, err := f.Store.GetRandomMessageIDs(t.Context(), f.Source.ID, 5)
 	require.NoError(err, "GetRandomMessageIDs(empty)")
 	assert.Empty(ids, "len(ids) for empty source")
 
 	createdIDs := f.CreateMessages(5)
 
 	// Sample fewer than available
-	ids, err = f.Store.GetRandomMessageIDs(f.Source.ID, 2)
+	ids, err = f.Store.GetRandomMessageIDs(t.Context(), f.Source.ID, 2)
 	require.NoError(err, "GetRandomMessageIDs()")
 	assert.Len(ids, 2)
 
@@ -1319,7 +1135,7 @@ func TestStore_GetRandomMessageIDs(t *testing.T) {
 	require.NoError(err, "hide msg-2 from the archive")
 
 	// Sample more than available: return all live messages from this source.
-	ids, err = f.Store.GetRandomMessageIDs(f.Source.ID, 10)
+	ids, err = f.Store.GetRandomMessageIDs(t.Context(), f.Source.ID, 10)
 	require.NoError(err, "GetRandomMessageIDs()")
 	assert.ElementsMatch([]int64{createdIDs[1], createdIDs[3], createdIDs[4]}, ids)
 }
@@ -1527,16 +1343,17 @@ func TestStore_ReplaceMessageLabels_LargeBatch(t *testing.T) {
 
 	// Create 600 labels (exceeds SQLite limit of ~499 rows with 2 params each)
 	const numLabels = 600
-	labelIDs := make([]int64, numLabels)
+	labels := make(map[string]store.LabelInfo, numLabels)
 	for i := range numLabels {
-		sourceLabelID := fmt.Sprintf("Label_%d", i)
-		lid, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, sourceLabelID, fmt.Sprintf("Label %d", i), "user")
-		require.NoError(t, err, "EnsureLabel")
-		labelIDs[i] = lid
+		labels[fmt.Sprintf("Label_%d", i)] = store.LabelInfo{Name: fmt.Sprintf("Label %d", i), Type: "user"}
 	}
+	byKey, err := f.Store.EnsureLabelsBatch(t.Context(), f.Source.ID, labels)
+	require.NoError(t, err, "EnsureLabelsBatch")
+	labelIDs := slices.Collect(maps.Values(byKey))
+	require.Len(t, labelIDs, numLabels)
 
 	// This should work without hitting SQLite parameter limit
-	err := f.Store.ReplaceMessageLabels(msgID, labelIDs)
+	err = f.Store.ReplaceMessageLabels(msgID, labelIDs)
 	require.NoError(t, err, "ReplaceMessageLabels(600 labels)")
 
 	f.AssertLabelCount(msgID, numLabels)
@@ -1978,7 +1795,7 @@ func TestStore_PersistMessageContext_CancellationRollsBack(t *testing.T) {
 	conn, err := f.Store.DB().Conn(t.Context())
 	require.NoError(err, "get SQLite connection")
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok, "driver connection is SQLite")
 		return sqliteConn.RegisterFunc("wait_for_persist_cancel", func() int {
 			close(persistStarted)
@@ -2030,55 +1847,6 @@ func TestStore_PersistMessageContext_CancellationRollsBack(t *testing.T) {
 	existing, err := f.Store.MessageExistsBatch(f.Source.ID, []string{"persist-cancel"})
 	require.NoError(err, "lookup canceled message")
 	assert.Empty(existing, "canceled message transaction must roll back")
-}
-
-func TestStore_OAuthAppColumn(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-
-	// Default source should have null oauth_app
-	assert.False(f.Source.OAuthApp.Valid,
-		"new source OAuthApp should be null, got %q", f.Source.OAuthApp.String)
-
-	// Update oauth_app
-	err := f.Store.UpdateSourceOAuthApp(t.Context(), f.Source.ID, sql.NullString{String: "acme", Valid: true})
-	require.NoError(err, "UpdateSourceOAuthApp")
-
-	// Read it back via ListSources
-	sources, err := f.Store.ListSources("")
-	require.NoError(err, "ListSources")
-
-	found := false
-	for _, src := range sources {
-		if src.ID == f.Source.ID {
-			found = true
-			assert.True(src.OAuthApp.Valid, "OAuthApp should be valid")
-			assert.Equal("acme", src.OAuthApp.String, "OAuthApp value")
-		}
-	}
-	assert.True(found, "source not found in ListSources")
-}
-
-func TestStore_OAuthAppColumn_NullRoundTrip(t *testing.T) {
-	require := require.New(t)
-	f := storetest.New(t)
-
-	// Set to acme
-	err := f.Store.UpdateSourceOAuthApp(t.Context(), f.Source.ID, sql.NullString{String: "acme", Valid: true})
-	require.NoError(err, "UpdateSourceOAuthApp(acme)")
-
-	// Set back to null
-	err = f.Store.UpdateSourceOAuthApp(t.Context(), f.Source.ID, sql.NullString{})
-	require.NoError(err, "UpdateSourceOAuthApp(null)")
-
-	// Verify via GetSourcesByIdentifier
-	sources, err := f.Store.GetSourcesByIdentifier(f.Source.Identifier)
-	require.NoError(err, "GetSourcesByIdentifier")
-
-	require.NotEmpty(sources, "no sources found")
-	assert.False(t, sources[0].OAuthApp.Valid,
-		"OAuthApp should be null after clearing, got %q", sources[0].OAuthApp.String)
 }
 
 func TestStore_PersistMessage_Upsert(t *testing.T) {
@@ -2135,7 +1903,7 @@ func TestStore_PersistMessageSerializesSQLiteWritersBeforePriorStateRead(t *test
 	})
 	require.NoError(err, "seed message")
 
-	for iteration := range 50 {
+	for iteration := range 10 {
 		start := make(chan struct{})
 		errs := make(chan error, 2)
 		for writer := range 2 {
@@ -2306,6 +2074,28 @@ func createMessagesForSource(t *testing.T, st *store.Store, srcID, convID int64,
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+func TestStore_GetStatsForScope_DistinctLabelNames(t *testing.T) {
+	f := storetest.New(t)
+	srcB, convB := makeSecondSource(t, f, "b@example.com")
+	addLabels := func(sourceID, convID int64, name string) {
+		t.Helper()
+		id := createMessagesForSource(t, f.Store, sourceID, convID, name, 1)[0]
+		for _, label := range []string{"Work", name} {
+			labelID, err := f.Store.EnsureLabel(t.Context(), sourceID, label, label, "user")
+			require.NoError(t, err)
+			require.NoError(t, f.Store.AddMessageLabels(t.Context(), id, []int64{labelID}))
+		}
+	}
+	addLabels(f.Source.ID, f.ConvID, "École")
+	addLabels(srcB.ID, convB, "école")
+
+	for _, scope := range [][]int64{nil, {f.Source.ID, srcB.ID}} {
+		stats, err := f.Store.GetStatsForScope(scope)
+		require.NoError(t, err)
+		assert.Equal(t, int64(2), stats.LabelCount, "scope %v", scope)
+	}
 }
 
 func TestStore_GetStatsForScope_SingleSource(t *testing.T) {

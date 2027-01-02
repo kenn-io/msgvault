@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"os"
 	"strconv"
 	"testing"
 
@@ -19,7 +18,7 @@ import (
 // returns a runner for comment commands as the daemon runs them.
 func commentCommandFixture(t *testing.T) (*config.Config, *store.Store, int64, func(*cobra.Command, ...string) (string, error)) {
 	t.Helper()
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	t.Setenv("EXAMPLE_FACEBOOK_PAGE_TOKEN", "synthetic-page-token")
 	facebookHTTPFixture(t, false)
 	cfg := lifecycleTestConfig(t.TempDir())
@@ -29,7 +28,7 @@ func commentCommandFixture(t *testing.T) (*config.Config, *store.Store, int64, f
 	source, err := registerFacebookCommentsProfile(t.Context(), st, cfg.FacebookComments[0])
 	require.NoError(t, err)
 	// The fixture denies ad posts; the comment on the organic post is archived.
-	_, _ = importFacebookCommentsProfile(t.Context(), st, cfg.FacebookComments[0], meta.ImportOptions{})
+	_, _ = testChatRunner(t, st).ImportFacebookComments(t.Context(), cfg.FacebookComments[0], meta.ImportOptions{})
 	ids, err := st.MessageExistsBatch(source.ID, []string{"100_201"})
 	require.NoError(t, err)
 	require.NotZero(t, ids["100_201"])
@@ -38,7 +37,7 @@ func commentCommandFixture(t *testing.T) (*config.Config, *store.Store, int64, f
 		cmd.SetOut(&output)
 		cmd.SetErr(&output)
 		cmd.SetArgs(args)
-		cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+		cmd.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 		err := cmd.Execute()
 		return output.String(), err
 	}
@@ -57,7 +56,11 @@ func TestCommentModerateOptInAndConfirmation(t *testing.T) {
 	}
 
 	_, err := run(id, "--hide")
-	var refused *sourceCommandError
+	var refused interface {
+		error
+		ExitCode() int
+		Hint() string
+	}
 	require.ErrorAs(err, &refused)
 	assert.Equal(5, refused.ExitCode())
 	assert.Equal(`add "hide" to actions in that profile`, refused.Hint())
@@ -90,4 +93,18 @@ func TestCommentModerateOptInAndConfirmation(t *testing.T) {
 	require.NoError(err)
 	_, err = meta.ResolveCommentTarget(t.Context(), st, messageID)
 	require.ErrorIs(err, store.ErrMessageNotFound)
+}
+
+func TestCommentReplyPreviewRespectsAccountRule(t *testing.T) {
+	cfg, st, messageID, run := commentCommandFixture(t)
+	cfg.FacebookComments[0].Actions = []string{"reply"}
+	target, err := meta.ResolveCommentTarget(t.Context(), st, messageID)
+	require.NoError(t, err)
+	for i, policy := range []store.DeliveryPolicy{store.DeliveryOff, store.DeliveryDraftOnly} {
+		_, err = st.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{SourceID: target.SourceID, ExpectedRevision: int64(i + 1), Policy: policy, Actor: "owner", Reason: "pause"})
+		require.NoError(t, err)
+		out, err := run(newCommentReplyCmd(), strconv.FormatInt(messageID, 10), "--body", "Thanks", "--dry-run")
+		require.ErrorContains(t, err, "set send_allowed or remove the account rule")
+		assert.NotContains(t, out, "Would reply")
+	}
 }

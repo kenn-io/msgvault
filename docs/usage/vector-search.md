@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-28"
 title: Vector Search
 description: Find messages by meaning and set up separate people and visual search indexes.
 ---
@@ -59,32 +59,140 @@ indexing progress in that row, or close the page and keep using keyword
 search while it runs.
 
 If you turned on built-in search in another app, the shared model files are
-installed, and no provider is configured, MsgVault starts indexing a SQLite
-archive at launch. It does not download missing files at startup, and a
-configured provider takes precedence. PostgreSQL archives require an explicit
-setup.
+installed, `[vector] enabled` is unset, and no provider is configured, MsgVault
+starts indexing a SQLite archive at launch. It does not download missing files
+at startup, and a configured provider or explicit `[vector] enabled = false`
+takes precedence. PostgreSQL archives require an explicit setup.
 
 If another app recorded an embedding server for MsgVault to use, MsgVault uses
 that server in place of the built-in one under the same conditions, and
-**Settings** shows the server's address. When the server or its model changes,
+**Settings** shows the server's address. **Turn on** also uses that server when
+a SQLite archive has no provider configured, and leaves your saved settings
+unchanged apart from removing `[vector] enabled = false`. When the server or its model changes,
 MsgVault rebuilds the message index at its next start.
+Setting `[vector] enabled = false` in `config.toml` keeps search by meaning off
+even when a shared embedding server lists MsgVault.
 
-The built-in server uses Granite 30M. Existing setups using the standard built-in Nomic recipe migrate automatically at startup. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom built-in recipes and Ollama, OpenAI, Voyage, and named-server setups keep their models.
+The built-in server uses Granite 30M. At startup, MsgVault switches the default Nomic settings to Granite, including Ollama on localhost or 127.0.0.1 at port 11434 unless you use an Intel Mac. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom recipes, other Ollama setups, hosted providers, and named servers keep their models.
 
-One people-search consent covers every built-in model. Revoking it covers them all. Other embedding servers require their own consent.
+Your people-search consent carries over when MsgVault moves an Ollama setup to Granite. If you revoked consent for built-in models but consented to Ollama, MsgVault leaves you on Ollama while people search is on, until you consent again. If people search is off, you move to Granite and must consent again before using people search. One consent covers every built-in model. Revoking it covers them all, plus Nomic on local Ollama at the default addresses above without an API key. Other embedding servers require their own consent.
 
 The Granite index covers roughly the first 31,000 characters of very long messages. Keyword search can still find text beyond that point.
 
-If Ollama already serves `granite-embedding:30m`, **Turn on** uses it, and an
-existing Ollama configuration stays on Ollama. When you open the Web UI from
+If Ollama already serves `granite-embedding:30m`, **Turn on** uses it, and keeps
+that model on Ollama. When you open the Web UI from
 a remote address, the download line names the daemon host. You can also click
 the **Turn on** hint below full-text search results to open **Settings**.
+
+**Turn on** skips missing optional NVIDIA GPU packs. To add them, run
+`msgvault setup providers --local-embeddings` while no local embedding server
+is running. It shows the download size and proceeds without asking.
+
+## Turn off search by meaning
+
+Click **Turn off** in the same row while search by meaning is on, indexing, or
+failed to start. You don't need to restart MsgVault. It stops indexing messages
+and sending their text to the provider, and searches match words. If a tab is in
+Semantic or Hybrid mode, the Web UI switches it to **Full text** on its next
+search, and that tab stays on **Full text** until you pick another mode. Your
+saved default search mode doesn't change. Semantic people search uses the same
+provider, so it stops too. Photo search has its own setting and doesn't change.
+
+Search stays off after a restart, even if another app still shares its embedding
+server or built-in search with MsgVault. **Turn off** saves
+`[vector] enabled = false` in `config.toml` and keeps your provider settings and
+index.
+
+**Turn on** brings back the saved provider, whether it's the built-in one,
+Ollama, a hosted provider, or your own server. It picks up an unfinished index
+where it stopped if the model and settings haven't changed, then adds messages
+that arrived while search was off.
+
+While search is off, message searches that ask for `vector` or `hybrid` mode
+through the CLI, HTTP, or MCP fail with `vector_not_enabled`, and
+`msgvault embeddings build` won't run.
+
+## Use Nemotron for message search
+
+On SQLite, you can choose Nemotron 3.5 Embed 8B Q4_K_M on a running local or
+shared Kennembed server, while Granite remains the built-in default. This preset
+never installs a server or downloads the model. Use the exact model name below.
+The Kit version pinned by msgvault names this artifact under `maternion/`.
+
+```bash
+msgvault setup providers --embedding-server http://127.0.0.1:4600 \
+  --embedding-model 'maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M' --dry-run
+```
+
+Review the destination and backfill estimate, then remove `--dry-run` and accept
+the server prompt. If you pass a root URL, msgvault uses `/v1/embed`. Local and
+shared servers can run without authentication, and the preset reuses a stored
+key or `api_key_env` at the same origin (scheme, host, and port) without
+changing credentials. If a stored key belongs to another origin or an
+environment key would move to another origin, including a different loopback
+port, setup stops before writing. Keep the server's weights fixed for the
+selected model reference; if you replace them under the same name and URL, you
+need an explicit full rebuild.
+
+If another app recorded a Nemotron server for msgvault to use, you don't need to
+run setup. When no text embedding provider is configured in msgvault, msgvault
+uses that server at its next start and rebuilds the message index with this
+preset's chunk and batch sizes and the vector width recorded for the server. Any
+`batch_size` saved under `[vector.embeddings]` in `config.toml` is kept, and
+`config.toml` doesn't change. Search by meaning is unavailable until the rebuild
+finishes, while keyword search keeps working.
+
+To keep your current index searchable during the rebuild, switch with the setup
+command before msgvault restarts and follows the shared choice. If search
+currently inherits a shared provider, first save that provider in
+`[vector.embeddings]` and enable `[vector]`; the daemon needs those settings to
+keep serving the current index.
+
+If setup cannot resolve a required key, it stops. When vector search is enabled,
+setup also stops if people search has active consent for the current provider;
+revoke that consent with `msgvault person provider revoke --semantic-embeddings`
+and review people search separately after the switch.
+
+- **Setup and rebuilds.** On first use, setup saves the recipe, restarts the
+  daemon, and builds the index. When search is enabled, setup stages a
+  replacement for the current archive and scope, and the daemon saves the new
+  recipe at activation. If you repeat setup with a matching active index,
+  msgvault leaves it alone. Changing the server URL, including a loopback port,
+  selects a different generation and requires a rebuild.
+- **Backfill and retries.** During backfill, the previous index stays searchable
+  but stops adding messages. Use keyword search for new mail until the new index
+  catches up and activates. A failed build leaves that gap in place while the
+  unfinished generation exists. Check progress with `msgvault embeddings status`.
+  After you fix the failure, choose **Retry** in **Settings** or repeat setup to
+  resume the same generation. If the archive or account scope changed, review
+  the new scope and run setup again.
+- **Batching and chunking.** The client sends up to eight chunks per batch,
+  unless it follows a recorded server and `config.toml` has a saved
+  `batch_size`. Slow requests can time out and retry in smaller batches. The
+  client adds `passage: ` to each chunk and `query: ` to each search once. Each
+  chunk covers up to 2,048 source runes with 68 runes of overlap, and the
+  64-chunk cap reaches at most 126,788 runes (earlier breaks can shorten that
+  reach). The window is untuned, and real-model quality is unmeasured.
+- **Storage and PostgreSQL limits.** Each 4,096-dimensional float32 vector uses
+  16 KiB, compared with 1.5 KiB for Granite, and one million new chunks use
+  about 15.3 GiB. Setup counts in-scope messages and reports raw storage at one
+  chunk per message and at the 64-chunk ceiling, alongside your current index's
+  chunk count and average chunks per indexed message for comparison. Plan for
+  additional space to hold the old generation, SQLite, and index overhead. On
+  PostgreSQL, setup requires HNSW for this preset, so it refuses the full 4,096
+  dimensions above the 2,000-dimension HNSW limit; custom PostgreSQL models can
+  still use exact search at full width.
+- **Attachments.** Attachment processing and search stay in
+  [Docbank](../configuration.md#search-document-text-through-docbank), where
+  `document_profile` controls extraction and indexing and
+  `attachment_search_profile` selects the retrieval profile. Existing consent
+  and scope still apply.
 
 ## Prerequisites
 
 1. **An embedding provider.** Run `msgvault setup providers --local-embeddings`
-   to install and start the shared local server after confirming any missing
-   downloads. That option works even if you do not have a running endpoint yet.
+   to install and start the shared local server and download missing
+   files without a prompt. That option works even if you do not have a running endpoint yet.
    To move existing text (and eligible visual) search to a running Kit
    embedding server in one step, run
    `msgvault setup providers --embedding-server URL --embedding-model MODEL --embedding-dimensions N`
@@ -134,13 +242,15 @@ the **Turn on** hint below full-text search results to open **Settings**.
 
 On Windows, the sqlite-vec CGo binding needs `sqlite3.h` at compile time, and
 the MinGW 15 toolchain needs two extra flags to link arrow-go/v18's helpers.
+Setting `CGO_CFLAGS` replaces Go's default flags, so keep `-O2`. Without it,
+SQLite runs unoptimized.
 To set up everything automatically, run `powershell -File scripts/build.ps1`.
 If you prefer to invoke `go build` yourself from PowerShell, run:
 
 ```powershell
 C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed mingw-w64-x86_64-sqlite3
 $env:CGO_ENABLED = "1"
-$env:CGO_CFLAGS = "-IC:/msys64/mingw64/include -fgnu89-inline"
+$env:CGO_CFLAGS = "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
 $env:CGO_LDFLAGS = "-Wl,--allow-multiple-definition"
 go build -tags "fts5 sqlite_vec" -o msgvault.exe ./cmd/msgvault
 ```
@@ -826,7 +936,7 @@ body keywords.
 
 | Error | Meaning | Recovery |
 |---|---|---|
-| `vector_not_enabled` | The server or MCP process did not wire a vector backend, usually because `[vector] enabled = false`. | Set `enabled = true`, configure `[vector.embeddings]`, and start with a build that includes the needed backend (`sqlite_vec` or `pgvector`). |
+| `vector_not_enabled` | The server or MCP process did not wire a vector backend, usually because `[vector] enabled = false`. | If you turned search off, choose **Turn on** in **Settings**. Otherwise set `enabled = true`, configure `[vector.embeddings]`, and start with a build that includes the needed backend (`sqlite_vec` or `pgvector`). |
 | `index_stale` | Fingerprint mismatch: model, dimension, task prefixes, preprocessing policy, `max_input_chars`, output policy, or scope. | If a rebuild activated settings changed since startup, run `msgvault daemon restart`. For a CLI account-scoped index, set matching `[vector.embed.scope].accounts` and restart. Otherwise run `msgvault embeddings build --full-rebuild --yes`. If the daemon can't finish checking restart versus rebuild, it says to retry in a moment and checks again a few seconds later. |
 | `index_building` | No active generation yet; one is being built. | Finish running `msgvault embeddings build`, wait for the scheduler, or use the appropriate non-vector fallback. |
 | `missing_free_text` | `mode=vector` or `mode=hybrid` used with a filter-only query (no free text to embed). | Add free-text terms to `q`, or use the appropriate non-vector fallback. |
@@ -915,11 +1025,29 @@ same generation; see
 
 ## Visual attachment search
 
-Visual search finds archived images and videos from a text description, returning the attachment and its containing message. Searching by a similar image requires a hosted provider. When search by meaning is enabled without an explicit visual provider, photo search runs on this computer and downloads about 650 MB of models on first use. It indexes JPEG, PNG, and WebP photos up to 20 MiB and 64 megapixels. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
+Visual search finds archived images and videos from a text description, returning the attachment and its containing message. Searching by a similar image requires a hosted provider. When search by meaning is enabled and `[vector.multimodal]` leaves `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, and `capabilities_file` unset (with images enabled and video and GIFs off), [local photo search](#start-local-photo-search) is available on Apple Silicon Macs, Linux, and Windows. It indexes JPEG, PNG, and WebP photos up to 20 MiB and 64 megapixels on this computer, and needs no separate `multimodal build --yes` step. Set `enabled = false` under `[vector.multimodal]` to keep local photo search off. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
+
+Visual search includes photos in the body of an email, except GIFs, images under 240 pixels on the shorter side (such as small logos), and [remote images](remote-images.md) that msgvault downloaded. The same limits apply to attachments with a `Content-ID` header, which some mail apps add. Other attachments have no minimum size.
+
+For mail imported before v0.20.0, run `msgvault repair-attachment-roles` first to [identify photos in email bodies](../cli-reference.md#repair-attachment-roles). With a hosted provider, then run `msgvault multimodal build --yes`. Photos whose role the command can't determine stay out of visual search.
 
 To switch to a hosted provider, set `provider = "voyage"` or choose Vertex or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. Providers receive the text used as a query; hosted providers also receive images used as queries.
 
-### Enable and build
+### Start local photo search
+
+Search for an image by description in the Web UI under **Files** with **Visual search** on, or run:
+
+```bash
+msgvault multimodal search "dog on the beach"
+```
+
+Your first image search downloads the photo models, about 650 MB, and then indexes your photos. The search tells you the download has started; search again once photos are indexed. If the download fails, your next image search says so and tries again.
+
+Turning on search by meaning, scheduled runs, syncs, and upgrades never download the photo models. Once the models are on this computer, new photos are indexed on schedule.
+
+To download the models and build the index without searching, select **Build visual index** in **Settings › Overview** or run `msgvault multimodal build`.
+
+### Enable and build a hosted provider
 
 For Kit or Vertex, configure the provider, endpoint, and model using the [configuration reference](/docs/configuration/#vectormultimodal). Vertex uses Google Application Default Credentials. Kit services can use an API key or accept anonymous requests. Then run:
 
@@ -935,7 +1063,7 @@ For Voyage, first set `vector.multimodal.provider = "voyage"` in your configurat
 ```bash
 msgvault multimodal probe \
   --seeds /private/msgvault/visual-seeds \
-  --out ~/.msgvault/voyage-capabilities.json --yes
+  --output ~/.msgvault/voyage-capabilities.json --yes
 msgvault setup providers
 msgvault daemon restart
 msgvault multimodal build --yes
@@ -944,7 +1072,7 @@ msgvault multimodal status --json
 
 Review the Voyage manifest before enabling visual search. The manifest must be accessible on the daemon host. To configure the lane manually, set `enabled = true` and `capabilities_file` under `[vector.multimodal]`.
 
-Running `multimodal build --yes` records consent for the current generation and builds the index. If interrupted, run `multimodal resume` to continue. Changes to the generation or Voyage capability evidence require consent again. `multimodal status` reports coverage, stale items, retryable work, and pending changes.
+Running `multimodal build --yes` records consent for the current generation and builds the index. If interrupted, run `multimodal resume` to continue. Changes to the generation or Voyage capability evidence require consent again. After an upgrade, attachments keep indexing. To add photos in email bodies, rerun the build or select **Build visual index** in the web app. `multimodal status` reports coverage, stale items, retryable work, and pending changes.
 
 ### Search and maintain
 
@@ -955,8 +1083,10 @@ msgvault multimodal search "a receipt" --person 123 --direction from_person
 msgvault multimodal search "a diagram" --source 4 --after 2026-01-01 --json
 ```
 
-Pass either a single text query or `--image`, not both. Query images must be
-JPEG, PNG, or WebP, at most 20 MiB, and, for Voyage, allowed by your capability manifest. For paging, use `--limit` (1–100, default 20) together with the
+Pass either a single text query or `--image`, not both. Query images require a
+hosted visual provider (built-in local photo search accepts text descriptions
+only) and must be JPEG, PNG, or WebP, at most 20 MiB, and, for Voyage, allowed
+by your capability manifest. For paging, use `--limit` (1–100, default 20) together with the
 returned `--cursor`. You can also filter with `--message`, `--filename`,
 `--mime-prefix`, and `--before`.
 

@@ -3,6 +3,7 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"log/slog"
@@ -11,10 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -416,6 +419,10 @@ func TestImportUpdatesEditedMessageOnReimport(t *testing.T) {
 	assert.EqualValues(1, total)
 	require.Len(revised, 1)
 	assert.Contains(revised[0].Labels, "Keep")
+
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Sender", "Owner")
+	assert.Equal(map[string][]string{"Sender": {"user2:1"}}, before, "an edit keeps the archived sender")
+	assert.Equal(before, after)
 }
 
 func writeChatExport(t *testing.T, root string, messages ...string) {
@@ -436,7 +443,7 @@ func TestImportEditOrdering(t *testing.T) {
 		{`"edited_unixtime":"40"`, "newer", "newer", 1},
 		{`"edited_unixtime":"35"`, "older", "newer", 0},
 		{`"edited_unixtime":"40"`, "equal", "equal", 1},
-		{`"edited":"2021-01-18T00:00:00"`, "unknown", "unknown", 1},
+		{`"edited":"2021-01-18T00:00:00"`, "unknown", "equal", 0},
 	} {
 		writeChatExport(t, opts.RootDir, `{"id":1,"type":"message","date_unixtime":"1",`+tc.edit+`,"text":"`+tc.text+`"}`)
 		summary, err := Import(t.Context(), st, opts)
@@ -672,7 +679,7 @@ func TestImportStaleEditCannotFillMissingPhoto(t *testing.T) {
 }
 
 func TestImportMediaFailureIsRetryable(t *testing.T) {
-	for _, kind := range []string{"directory", "symlink", "storage", "escape", "absolute"} {
+	for _, kind := range []string{"directory", "symlink", "linked folder", "storage", "escape", "absolute"} {
 		t.Run(kind, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
@@ -688,6 +695,11 @@ func TestImportMediaFailureIsRetryable(t *testing.T) {
 				target := filepath.Join(t.TempDir(), "photo.jpg")
 				require.NoError(os.WriteFile(target, []byte("photo"), 0600))
 				require.NoError(os.Symlink(target, media))
+			case "linked folder":
+				outside := t.TempDir()
+				require.NoError(os.WriteFile(filepath.Join(outside, "photo.jpg"), []byte("photo"), 0600))
+				require.NoError(os.Symlink(outside, filepath.Join(root, "files")))
+				path, media = "files/photo.jpg", filepath.Join(root, "files", "photo.jpg")
 			case "storage":
 				require.NoError(os.WriteFile(media, []byte("photo"), 0600))
 				require.NoError(os.WriteFile(opts.AttachmentsDir, []byte("blocked"), 0600))
@@ -709,10 +721,12 @@ func TestImportMediaFailureIsRetryable(t *testing.T) {
 				require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM attachments WHERE source_part_key = 'photo' AND (content_hash IS NULL OR content_hash = '')").Scan(&missing))
 				assert.Equal(1, missing)
 			}
-			if kind == "directory" || kind == "symlink" {
+			if reason := map[string]string{
+				"directory": "not a regular file", "symlink": "path escapes from parent", "linked folder": "path escapes from parent",
+			}[kind]; reason != "" {
 				assert.Contains(warnings.String(), "level=WARN")
 				assert.Contains(warnings.String(), media)
-				assert.Contains(warnings.String(), "not a regular file")
+				assert.Contains(warnings.String(), reason)
 			}
 			sourceMissing := kind != "storage"
 			if sourceMissing {
@@ -729,7 +743,12 @@ func TestImportMediaFailureIsRetryable(t *testing.T) {
 				testutil.WriteFile(t, root, "result.json", []byte(`{"id":2,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1","text":"","photo":"photo.jpg"}]}`))
 				require.NoError(os.WriteFile(media, []byte("photo"), 0600))
 			} else if sourceMissing {
-				require.NoError(os.Remove(media))
+				if kind == "linked folder" {
+					require.NoError(os.Remove(filepath.Dir(media)))
+					require.NoError(os.Mkdir(filepath.Dir(media), 0700))
+				} else {
+					require.NoError(os.Remove(media))
+				}
 				require.NoError(os.WriteFile(media, []byte("photo"), 0600))
 			} else {
 				require.NoError(os.Remove(opts.AttachmentsDir))
@@ -872,6 +891,9 @@ func TestImportParticipantNameBackfill(t *testing.T) {
 			var name string
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT p.display_name FROM participants p JOIN participant_identifiers pi ON pi.participant_id = p.id WHERE pi.identifier_type = 'telegram' AND pi.identifier_value = ?"), sender).Scan(&name))
 			assert.Equal("Example Sender", name)
+			before, after := testutil.SearchAroundFTSRebuild(t, st, "Sender")
+			assert.Equal([]string{"user2:1", "user2:2"}, before["Sender"], "the export names the sender only once")
+			assert.Equal(before, after)
 		})
 	}
 }
@@ -894,7 +916,7 @@ func TestImportSearchMatchesRebuiltIndex(t *testing.T) {
 		for _, tc := range []struct {
 			term string
 			want int64
-		}{{"Chatneedle", 0}, {"Senderneedle", 0}, {"Bodyneedle", 1}} {
+		}{{"Chatneedle", 0}, {"Senderneedle", 1}, {"Bodyneedle", 1}} {
 			_, total, err := st.SearchMessages(tc.term, 0, 100)
 			require.NoError(err)
 			assert.Equal(tc.want, total, "term %s, rebuilt %t", tc.term, rebuilt)
@@ -1131,6 +1153,194 @@ func TestImportFreshCancellationReplacesCheckpoint(t *testing.T) {
 	assert.Equal(1, summary.ChatsProcessed)
 }
 
+func TestImportMarksBotChatMessagesAutomatedForTopicRanking(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	testutil.WriteFile(t, root, "result.json", []byte(`{
+		"personal_information": {"user_id": 1},
+		"chats": {
+			"list": [
+				{
+					"id": 2,
+					"type": "personal_chat",
+					"name": "Alice Human",
+					"messages": [
+						{"id": 10, "type": "message", "date_unixtime": "1700000000", "from": "Alice Human", "from_id": "user2", "text": "kubernetes ingress notes"}
+					]
+				},
+				{
+					"id": 99,
+					"type": "bot_chat",
+					"name": "Deploy Bot",
+					"messages": [
+						{"id": 20, "type": "message", "date_unixtime": "1700000010", "from": "Owner", "from_id": "user1", "text": "/status kubernetes"},
+						{"id": 21, "type": "message", "date_unixtime": "1700000020", "from": "Deploy Bot", "from_id": "user99", "text": "kubernetes deploy complete"}
+					]
+				},
+				{
+					"id": 500,
+					"type": "private_group",
+					"name": "Infra Group",
+					"messages": [
+						{"id": 30, "type": "message", "date_unixtime": "1700000030", "from": "Deploy Bot", "from_id": "user99", "text": "kubernetes alert in group"},
+						{"id": 31, "type": "message", "date_unixtime": "1700000040", "from": "Alice Human", "from_id": "user2", "text": "kubernetes group note"}
+					]
+				}
+			]
+		}
+	}`))
+
+	_, err := Import(ctx, st, ImportOptions{RootDir: root})
+	require.NoError(err)
+
+	var humanMsgID, ownerBotChatMsgID, botMsgID, botGroupMsgID, humanGroupMsgID int64
+	var humanMeta, ownerBotChatMeta, botMeta, botGroupMeta string
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id, COALESCE(CAST(metadata AS TEXT), '') FROM messages WHERE source_message_id = 'user2:10'`).Scan(&humanMsgID, &humanMeta))
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id, COALESCE(CAST(metadata AS TEXT), '') FROM messages WHERE source_message_id = 'user99:20'`).Scan(&ownerBotChatMsgID, &ownerBotChatMeta))
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id, COALESCE(CAST(metadata AS TEXT), '') FROM messages WHERE source_message_id = 'user99:21'`).Scan(&botMsgID, &botMeta))
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id, COALESCE(CAST(metadata AS TEXT), '') FROM messages WHERE source_message_id = 'chat500:30'`).Scan(&botGroupMsgID, &botGroupMeta))
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = 'chat500:31'`).Scan(&humanGroupMsgID))
+	assert.JSONEq(`{}`, humanMeta)
+	assert.JSONEq(`{}`, ownerBotChatMeta)
+	assert.JSONEq(`{"automated":true}`, botMeta)
+	assert.JSONEq(`{}`, botGroupMeta)
+
+	// Existing telegram participant identities stay unchanged.
+	var botPID, humanPID int64
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT participant_id FROM participant_identifiers WHERE identifier_type = 'telegram' AND identifier_value = 'user99'`).Scan(&botPID))
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT participant_id FROM participant_identifiers WHERE identifier_type = 'telegram' AND identifier_value = 'user2'`).Scan(&humanPID))
+
+	owner, err := st.OwnerFamilyContext(ctx)
+	require.NoError(err)
+	authors, err := st.TopicAuthorsContext(ctx, []int64{humanMsgID, ownerBotChatMsgID, botMsgID, botGroupMsgID, humanGroupMsgID}, owner)
+	require.NoError(err)
+	assert.True(authors[humanMsgID].Counts)
+	assert.True(authors[humanGroupMsgID].Counts)
+	assert.False(authors[ownerBotChatMsgID].Counts)
+	assert.False(authors[botMsgID].Counts)
+	assert.False(authors[botGroupMsgID].Counts, "bot group messages must be excluded via sender-wide automation")
+
+	// Declared ask_me_about values also exclude the bot person while keeping the human person.
+	humanPerson, _, err := st.CreatePersonFromParticipantContext(ctx, humanPID)
+	require.NoError(err)
+	botPerson, _, err := st.CreatePersonFromParticipantContext(ctx, botPID)
+	require.NoError(err)
+	topic := "kubernetes"
+	for _, personID := range []int64{humanPerson.ID, botPerson.ID} {
+		_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: personID, DefinitionSlug: store.AttributeSlugAskMeAbout,
+			Value: store.AttributeValue{Type: store.AttributeValueText, Text: &topic}, Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+	}
+	values, truncated, err := st.AskMeAboutValuesContext(ctx, owner, nil)
+	require.NoError(err)
+	assert.False(truncated)
+	require.Len(values, 1)
+	assert.Equal(humanPerson.ID, values[0].PersonID)
+}
+
+func TestImportNoResumeBackfillsBotChatAutomationMetadata(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	testutil.WriteFile(t, root, "result.json", []byte(`{
+		"personal_information": {"user_id": 1},
+		"chats": {
+			"list": [
+				{
+					"id": 2,
+					"type": "personal_chat",
+					"name": "Alice Human",
+					"messages": [
+						{"id": 10, "type": "message", "date_unixtime": "1700000000", "from": "Alice Human", "from_id": "user2", "text": "kubernetes ingress notes"}
+					]
+				},
+				{
+					"id": 99,
+					"type": "bot_chat",
+					"name": "Deploy Bot",
+					"messages": [
+						{"id": 20, "type": "message", "date_unixtime": "1700000010", "from": "Owner", "from_id": "user1", "text": "/status kubernetes"},
+						{"id": 21, "type": "message", "date_unixtime": "1700000020", "from": "Deploy Bot", "from_id": "user99", "forwarded_from": "Legacy Channel", "text": "kubernetes deploy complete"}
+					]
+				}
+			]
+		}
+	}`))
+
+	_, err := Import(ctx, st, ImportOptions{RootDir: root})
+	require.NoError(err)
+
+	var humanMsgID, botMsgID, ownerBotChatMsgID int64
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = 'user2:10'`).Scan(&humanMsgID))
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = 'user99:20'`).Scan(&ownerBotChatMsgID))
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = 'user99:21'`).Scan(&botMsgID))
+
+	// Simulate an older archive imported before automated metadata was written,
+	// preserving its existing forwarded_from metadata and body.
+	require.NoError(st.SetMessageMetadataContext(ctx, botMsgID, sql.NullString{String: `{"forwarded_from":"Legacy Channel"}`, Valid: true}))
+
+	var botPID, humanPID int64
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT participant_id FROM participant_identifiers WHERE identifier_type = 'telegram' AND identifier_value = 'user99'`).Scan(&botPID))
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT participant_id FROM participant_identifiers WHERE identifier_type = 'telegram' AND identifier_value = 'user2'`).Scan(&humanPID))
+	humanPerson, _, err := st.CreatePersonFromParticipantContext(ctx, humanPID)
+	require.NoError(err)
+	botPerson, _, err := st.CreatePersonFromParticipantContext(ctx, botPID)
+	require.NoError(err)
+	topic := "kubernetes"
+	for _, personID := range []int64{humanPerson.ID, botPerson.ID} {
+		_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: personID, DefinitionSlug: store.AttributeSlugAskMeAbout,
+			Value: store.AttributeValue{Type: store.AttributeValueText, Text: &topic}, Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+	}
+
+	owner, err := st.OwnerFamilyContext(ctx)
+	require.NoError(err)
+	beforeAuthors, err := st.TopicAuthorsContext(ctx, []int64{botMsgID}, owner)
+	require.NoError(err)
+	require.True(beforeAuthors[botMsgID].Counts, "precondition: unmarked legacy bot message is not yet filtered")
+
+	summary, err := Import(ctx, st, ImportOptions{RootDir: root, NoResume: true})
+	require.NoError(err)
+	assert.EqualValues(0, summary.MessagesAdded)
+	assert.EqualValues(3, summary.MessagesSkipped)
+
+	var botMeta, ownerMeta, humanMeta string
+	metaQuery := st.Rebind(`SELECT COALESCE(CAST(metadata AS TEXT), '') FROM messages WHERE id = ?`)
+	require.NoError(st.DB().QueryRowContext(ctx, metaQuery, botMsgID).Scan(&botMeta))
+	require.NoError(st.DB().QueryRowContext(ctx, metaQuery, ownerBotChatMsgID).Scan(&ownerMeta))
+	require.NoError(st.DB().QueryRowContext(ctx, metaQuery, humanMsgID).Scan(&humanMeta))
+	assert.JSONEq(`{"forwarded_from":"Legacy Channel","automated":true}`, botMeta)
+	assert.JSONEq(`{}`, ownerMeta)
+	assert.JSONEq(`{}`, humanMeta)
+
+	body, err := st.GetMessageBodyText(ctx, botMsgID)
+	require.NoError(err)
+	assert.Equal("kubernetes deploy complete", body)
+
+	var botPIDAfter int64
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT participant_id FROM participant_identifiers WHERE identifier_type = 'telegram' AND identifier_value = 'user99'`).Scan(&botPIDAfter))
+	assert.Equal(botPID, botPIDAfter)
+
+	afterAuthors, err := st.TopicAuthorsContext(ctx, []int64{humanMsgID, ownerBotChatMsgID, botMsgID}, owner)
+	require.NoError(err)
+	assert.True(afterAuthors[humanMsgID].Counts)
+	assert.False(afterAuthors[ownerBotChatMsgID].Counts)
+	assert.False(afterAuthors[botMsgID].Counts)
+
+	values, truncated, err := st.AskMeAboutValuesContext(ctx, owner, nil)
+	require.NoError(err)
+	assert.False(truncated)
+	require.Len(values, 1)
+	assert.Equal(humanPerson.ID, values[0].PersonID)
+}
+
 // recordBridgeTelegramIdentity records a Beeper bridge user's Telegram ID from
 // a Full room. Chat evidence supports matches only from Full rooms.
 func recordBridgeTelegramIdentity(t *testing.T, st *store.Store, bridge int64, key string) {
@@ -1146,4 +1356,471 @@ func recordBridgeTelegramIdentity(t *testing.T, st *store.Store, bridge int64, k
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
 	})
 	require.NoError(t, err)
+}
+
+func TestImportOmittedFileKeepsSuppliedFilename(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1610909872","text":"draft","file":"files/Lease-draft.pdf","file_name":"Lease-draft.pdf","media_type":"document"}`,
+		`{"id":2,"type":"message","date_unixtime":"1610909873","text":"signed","file":"(File exceeds maximum size. Change data exporting settings to download.)","file_name":"Lease-signed.pdf","media_type":"document"}`,
+	)
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: t.TempDir()}
+	for range 2 {
+		summary, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(summary.AttachmentsStored)
+	}
+	rows, err := st.DB().QueryContext(t.Context(), "SELECT filename FROM attachments ORDER BY filename")
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var name string
+		require.NoError(rows.Scan(&name))
+		names = append(names, name)
+	}
+	require.NoError(rows.Err())
+	assert.Equal([]string{"Lease-draft.pdf", "Lease-signed.pdf"}, names)
+	found, _, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("filename:Lease-signed.pdf"), 0, 10)
+	require.NoError(err)
+	require.Len(found, 1)
+	assert.Equal("signed", found[0].Snippet)
+	found, _, err = st.SearchMessagesQueryContext(t.Context(), search.Parse("filename:Lease"), 0, 10)
+	require.NoError(err)
+	assert.Len(found, 2)
+}
+
+func TestImportUnnamedForward(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1","text":"Question?","forwarded_from":null,"forwarded_from_id":"channel42"}`,
+		`{"id":2,"type":"message","date_unixtime":"2","text":"Question?","forwarded_from":"","forwarded_from_id":"user3"}`)
+	_, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "1"})
+	require.NoError(t, err)
+	for id, want := range map[string]string{"user2:1": `{"forwarded_from":"channel42"}`, "user2:2": `{"forwarded_from":"user3"}`} {
+		var metadata string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT metadata FROM messages WHERE source_message_id = ?"), id).Scan(&metadata))
+		assert.JSONEq(t, want, metadata)
+	}
+}
+
+func TestImportEditIntroducesNewMediaSlot(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, attDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: attDir}
+
+	// Step 1: Import text-only message 17.
+	writeChatExport(t, root,
+		`{"id":17,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Budget to follow"}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.EqualValues(1, s.MessagesAdded)
+
+	// Step 2: Re-import edited message 17 with newly attached budget.txt.
+	require.NoError(os.MkdirAll(filepath.Join(root, "files"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "budget.txt"), []byte("Q4 budget figures"), 0600))
+	writeChatExport(t, root,
+		`{"id":17,"type":"message","date_unixtime":"1700000100","edited":"2023-11-14T22:18:20","edited_unixtime":"1700000300","from":"Alice","from_id":"user2","file":"files/budget.txt","file_name":"budget.txt","mime_type":"text/plain","text":"Budget attached"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, s.AttachmentsStored)
+
+	var hasAtt bool
+	var attCount int
+	var storagePath, contentHash string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT m.has_attachments, m.attachment_count, a.storage_path, a.content_hash
+		FROM messages m JOIN attachments a ON a.message_id = m.id
+		WHERE m.source_message_id = 'user2:17'`).Scan(&hasAtt, &attCount, &storagePath, &contentHash))
+	assert.True(hasAtt)
+	assert.Equal(1, attCount)
+	assert.NotEmpty(contentHash)
+	gotBytes, err := os.ReadFile(filepath.Join(attDir, storagePath))
+	require.NoError(err)
+	assert.Equal("Q4 budget figures", string(gotBytes))
+
+	// Step 3: Later edit referencing a different file preserves already-archived bytes.
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "budget_v2.txt"), []byte("replaced bytes"), 0600))
+	writeChatExport(t, root,
+		`{"id":17,"type":"message","date_unixtime":"1700000100","edited":"2023-11-14T22:20:00","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","file":"files/budget_v2.txt","file_name":"budget_v2.txt","mime_type":"text/plain","text":"Budget revised"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.AttachmentsStored)
+	var afterHash string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT content_hash FROM attachments`).Scan(&afterHash))
+	assert.Equal(contentHash, afterHash)
+}
+
+func TestImportUneditedReplayDoesNotFillEditedMissingSlot(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, attDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: attDir}
+
+	// Step 1: Import edited message with missing north.txt.
+	writeChatExport(t, root,
+		`{"id":18,"type":"message","date_unixtime":"1700000100","edited":"2023-11-14T22:18:20","edited_unixtime":"1700000300","from":"Alice","from_id":"user2","file":"files/north.txt","file_name":"north.txt","mime_type":"text/plain","text":"Use Northgate"}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.EqualValues(1, s.MessagesAdded)
+	require.Equal(1, s.AttachmentsMissing)
+
+	// Step 2: Load unedited original export containing south.txt.
+	require.NoError(os.MkdirAll(filepath.Join(root, "files"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "south.txt"), []byte("Use Southgate"), 0600))
+	writeChatExport(t, root,
+		`{"id":18,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","file":"files/south.txt","file_name":"south.txt","mime_type":"text/plain","text":"Use Southgate"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.AttachmentsStored, "unedited export must not fill missing slot of an archived edit")
+
+	// Step 3: Load complete corrected export with north.txt present.
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "north.txt"), []byte("Use Northgate"), 0600))
+	writeChatExport(t, root,
+		`{"id":18,"type":"message","date_unixtime":"1700000100","edited":"2023-11-14T22:18:20","edited_unixtime":"1700000300","from":"Alice","from_id":"user2","file":"files/north.txt","file_name":"north.txt","mime_type":"text/plain","text":"Use Northgate"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, s.AttachmentsStored)
+
+	var storagePath string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&storagePath))
+	gotBytes, err := os.ReadFile(filepath.Join(attDir, storagePath))
+	require.NoError(err)
+	assert.Equal("Use Northgate", string(gotBytes))
+}
+
+func TestImportDesktopReactions(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1"}
+
+	// Message 2 was sent before a spring DST transition (2024-03-09T23:00:00
+	// UTC-6, unix 1710046800) with:
+	// - Alice reacting across DST using Telegram Desktop's naive local "date"
+	//   (no offset or date_unixtime -> stored as NULL / zero time rather than
+	//   shifting by 1h using the message's pre-DST offset),
+	// - Bob supplying date_unixtime (exact UTC),
+	// - Carol supplying an offset-qualified RFC3339 date (exact UTC).
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date":"2024-03-09T22:55:00","date_unixtime":"1710046500","from":"Alice","from_id":"user2","text":"Hello"}`,
+		`{"id":2,"type":"message","date":"2024-03-09T23:00:00","date_unixtime":"1710046800","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":3,"recent":[{"from":"Alice","from_id":"user2","date":"2024-03-10T10:00:00"},{"from":"Bob","from_id":"user3","date":"2024-03-10T10:01:00","date_unixtime":"1710082860"},{"from":"Carol","from_id":"user4","date":"2024-03-10T10:02:00-05:00"}]}]}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(2, s.MessagesAdded)
+	assert.Equal(3, s.ReactionsAdded)
+
+	var msg1ID, msg2ID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:1'`).Scan(&msg1ID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:2'`).Scan(&msg2ID))
+	rx, err := st.MessageReactionsBatchContext(t.Context(), []int64{msg2ID})
+	require.NoError(err)
+	require.Len(rx[msg2ID], 3)
+
+	var unknownCount int
+	var gotKnown []time.Time
+	for _, r := range rx[msg2ID] {
+		assert.Equal("emoji", r.Type)
+		assert.Equal("👍", r.Value)
+		if r.CreatedAt.IsZero() {
+			unknownCount++
+		} else {
+			gotKnown = append(gotKnown, r.CreatedAt.UTC())
+		}
+	}
+	assert.Equal(1, unknownCount, "naive local reaction date must leave created_at unknown")
+	assert.ElementsMatch([]time.Time{
+		time.Unix(1710082860, 0).UTC(),
+		time.Date(2024, time.March, 10, 15, 2, 0, 0, time.UTC),
+	}, gotKnown)
+
+	var nullCreatedAt int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ? AND created_at IS NULL`), msg2ID).Scan(&nullCreatedAt))
+	assert.Equal(1, nullCreatedAt)
+
+	// Unchanged replay reports zero new reactions.
+	sReplay, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(sReplay.ReactionsAdded)
+
+	// Re-importing adds newly exported reactions to previously archived message 1 without duplicating message 2's reactions.
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date":"2024-03-09T22:55:00","date_unixtime":"1710046500","from":"Alice","from_id":"user2","text":"Hello","reactions":[{"type":"emoji","emoji":"❤️","count":1,"recent":[{"from":"Owner","from_id":"user1","date":"2024-03-10T10:05:00"}]}]}`,
+		`{"id":2,"type":"message","date":"2024-03-09T23:00:00","date_unixtime":"1710046800","from":"Owner","from_id":"user1","text":"Sounds good","reactions":[{"type":"emoji","emoji":"👍","count":3,"recent":[{"from":"Alice","from_id":"user2","date":"2024-03-10T10:00:00"},{"from":"Bob","from_id":"user3","date":"2024-03-10T10:01:00","date_unixtime":"1710082860"},{"from":"Carol","from_id":"user4","date":"2024-03-10T10:02:00-05:00"}]}]}`)
+	sAdded, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, sAdded.ReactionsAdded)
+	rx, err = st.MessageReactionsBatchContext(t.Context(), []int64{msg1ID, msg2ID})
+	require.NoError(err)
+	require.Len(rx[msg1ID], 1)
+	assert.Equal("❤️", rx[msg1ID][0].Value)
+	assert.True(rx[msg1ID][0].CreatedAt.IsZero())
+	assert.Len(rx[msg2ID], 3)
+}
+
+func TestImportChecklistsInvoicesAndGiveaways(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	// Use Telegram Desktop's real field shapes: todo_list.answers and
+	// string-serialized invoice_information.
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"","todo_list":{"title":"Trip","answers":[{"text":"Buy tickets","id":1},{"text":"Book hotel","id":2}]}}`,
+		`{"id":2,"type":"message","date_unixtime":"1700000200","from":"ShopBot","from_id":"user3","text":"","invoice_information":"{\"title\":\"Order #42\",\"description\":\"Express shipping\",\"currency\":\"USD\",\"amount\":1500}"}`,
+		`{"id":3,"type":"message","date_unixtime":"1700000300","from":"Promo","from_id":"channel9","text":"","giveaway_information":{"quantity":5,"months":3}}`)
+	s, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "1"})
+	require.NoError(err)
+	assert.EqualValues(2, s.MessagesAdded)
+	assert.EqualValues(1, s.UnsupportedEntriesSkipped)
+
+	var checklistID, invoiceID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:1'`).Scan(&checklistID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:2'`).Scan(&invoiceID))
+
+	checklistBody, err := st.GetMessageBodyText(t.Context(), checklistID)
+	require.NoError(err)
+	assert.Equal("Trip\n- Buy tickets\n- Book hotel", checklistBody)
+
+	invoiceBody, err := st.GetMessageBodyText(t.Context(), invoiceID)
+	require.NoError(err)
+	assert.Equal("Order #42\nExpress shipping", invoiceBody)
+
+	_, hits, err := st.SearchMessagesContext(t.Context(), "tickets", 0, 10)
+	require.NoError(err)
+	assert.EqualValues(1, hits)
+}
+
+func TestImportRenumberedPhotoRepairsMissingSlot(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, attDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: attDir}
+
+	// Export 1: photo_1 is missing on disk.
+	writeChatExport(t, root,
+		`{"id":25,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","photo":"photos/photo_1@14-11-2023_22-15-00.jpg","text":"Sunset"}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.Equal(1, s.AttachmentsMissing)
+
+	// Export 2: Telegram Desktop renumbered the same photo to photo_12 and included the file.
+	require.NoError(os.MkdirAll(filepath.Join(root, "photos"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "photos", "photo_12@14-11-2023_22-15-00.jpg"), []byte("sunset jpeg"), 0600))
+	writeChatExport(t, root,
+		`{"id":25,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","photo":"photos/photo_12@14-11-2023_22-15-00.jpg","text":"Sunset"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, s.AttachmentsStored)
+	assert.Zero(s.AttachmentsMissing)
+	var storagePath string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&storagePath))
+	gotBytes, err := os.ReadFile(filepath.Join(attDir, storagePath))
+	require.NoError(err)
+	assert.Equal("sunset jpeg", string(gotBytes))
+}
+
+func TestImportCustomEmojiReactions(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1"}
+
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date":"2023-11-14T22:16:40","date_unixtime":"1700000200","from":"Owner","from_id":"user1","text":"Custom react","reactions":[{"type":"custom_emoji","document_id":"5368324170671202286","count":1,"recent":[{"from":"Alice","from_id":"user2","date":"2023-11-14T22:17:40"}]}]}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, s.ReactionsAdded)
+
+	var msgID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:1'`).Scan(&msgID))
+	rx, err := st.MessageReactionsBatchContext(t.Context(), []int64{msgID})
+	require.NoError(err)
+	require.Len(rx[msgID], 1)
+	assert.Equal("custom_emoji", rx[msgID][0].Type)
+	assert.Equal("5368324170671202286", rx[msgID][0].Value)
+}
+
+func TestImportBackfillsPreFixBlankChecklistsAndInvoices(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1"}
+
+	// Seed previously archived checklist and invoice with blank bodies/snippets
+	// (matching archives created before checklist/invoice text extraction).
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"","todo_list":{"title":"Trip","answers":[{"text":"Buy tickets","id":1}]}}`,
+		`{"id":2,"type":"message","date_unixtime":"1700000200","from":"ShopBot","from_id":"user3","text":"","invoice_information":"{\"title\":\"Order #42\",\"description\":\"Express shipping\"}"}`)
+	_, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET snippet = NULL, size_estimate = 0`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE message_bodies SET body_text = NULL`)
+	require.NoError(err)
+
+	// Replaying the unedited export backfills both bodies and FTS.
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(2, s.MessagesUpdated)
+
+	var checklistID, invoiceID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:1'`).Scan(&checklistID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:2'`).Scan(&invoiceID))
+
+	checklistBody, err := st.GetMessageBodyText(t.Context(), checklistID)
+	require.NoError(err)
+	assert.Equal("Trip\n- Buy tickets", checklistBody)
+	invoiceBody, err := st.GetMessageBodyText(t.Context(), invoiceID)
+	require.NoError(err)
+	assert.Equal("Order #42\nExpress shipping", invoiceBody)
+
+	// Replaying again is a no-op.
+	s2, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s2.MessagesUpdated)
+}
+
+func TestImportLocalEditMediaRevisionRules(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, attDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: attDir}
+
+	// Case 1: Identical local-only edit repairs a renumbered photo.
+	writeChatExport(t, root,
+		`{"id":30,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:16:00","from":"Alice","from_id":"user2","photo":"photos/photo_1@14-11-2023_16-15-00.jpg","text":"Edited"}`)
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.Equal(1, s.AttachmentsMissing)
+
+	require.NoError(os.MkdirAll(filepath.Join(root, "photos"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "photos", "photo_9@14-11-2023_16-15-00.jpg"), []byte("renumbered edit photo"), 0600))
+	writeChatExport(t, root,
+		`{"id":30,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:16:00","from":"Alice","from_id":"user2","photo":"photos/photo_9@14-11-2023_16-15-00.jpg","text":"Edited"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, s.AttachmentsStored)
+
+	// Case 2: Local-only edit without edited_unixtime cannot overwrite text,
+	// fill a missing slot, or introduce an obsolete new slot on a timestamped
+	// edit — and a subsequent newer edit can still attach the real file.
+	writeChatExport(t, root,
+		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:20:00","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","file":"files/newer.txt","file_name":"newer.txt","text":"Newer"}`,
+		`{"id":33,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:20:00","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","text":"Newer text only"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.Equal(1, s.AttachmentsMissing)
+
+	require.NoError(os.MkdirAll(filepath.Join(root, "files"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "older.txt"), []byte("stale older bytes"), 0600))
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "obsolete.txt"), []byte("obsolete attachment"), 0600))
+	writeChatExport(t, root,
+		`{"id":31,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:17:00","from":"Alice","from_id":"user2","file":"files/older.txt","file_name":"older.txt","text":"Older"}`,
+		`{"id":33,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:17:00","from":"Alice","from_id":"user2","file":"files/obsolete.txt","file_name":"obsolete.txt","text":"Older with obsolete file"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.MessagesUpdated)
+	assert.Zero(s.AttachmentsStored)
+
+	var msg31ID, msg33ID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:31'`).Scan(&msg31ID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:33'`).Scan(&msg33ID))
+	body31, err := st.GetMessageBodyText(t.Context(), msg31ID)
+	require.NoError(err)
+	assert.Equal("Newer", body31)
+	atts, err := st.MessageMIMEAttachmentsContext(t.Context(), msg31ID)
+	require.NoError(err)
+	require.Len(atts, 1)
+	assert.Empty(atts[0].ContentHash)
+
+	body33, err := st.GetMessageBodyText(t.Context(), msg33ID)
+	require.NoError(err)
+	assert.Equal("Newer text only", body33)
+	atts33, err := st.MessageMIMEAttachmentsContext(t.Context(), msg33ID)
+	require.NoError(err)
+	assert.Empty(atts33, "unverified local-only edit must not introduce an obsolete attachment slot")
+
+	// A subsequent newer edit with edited_unixtime can attach the real file.
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "correct.txt"), []byte("correct attachment"), 0600))
+	writeChatExport(t, root,
+		`{"id":33,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:25:00","edited_unixtime":"1700000500","from":"Alice","from_id":"user2","file":"files/correct.txt","file_name":"correct.txt","text":"Newest with correct file"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, s.MessagesUpdated)
+	assert.Equal(1, s.AttachmentsStored)
+	atts33, err = st.MessageMIMEAttachmentsContext(t.Context(), msg33ID)
+	require.NoError(err)
+	require.Len(atts33, 1)
+	got33, err := os.ReadFile(filepath.Join(attDir, atts33[0].StoragePath))
+	require.NoError(err)
+	assert.Equal("correct attachment", string(got33))
+
+	// Case 3: Different local-only edit without edited_unixtime cannot replace
+	// another local-only edit's text or introduce an attachment.
+	writeChatExport(t, root,
+		`{"id":34,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:20:00","from":"Alice","from_id":"user2","text":"Archived local edit"}`)
+	_, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	writeChatExport(t, root,
+		`{"id":34,"type":"message","date":"2023-11-14T16:15:00","date_unixtime":"1700000100","edited":"2023-11-14T16:18:00","from":"Alice","from_id":"user2","file":"files/obsolete.txt","file_name":"obsolete.txt","text":"Unverified local edit"}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.MessagesUpdated)
+	assert.Zero(s.AttachmentsStored)
+	var msg34ID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:34'`).Scan(&msg34ID))
+	body34, err := st.GetMessageBodyText(t.Context(), msg34ID)
+	require.NoError(err)
+	assert.Equal("Archived local edit", body34)
+	atts34, err := st.MessageMIMEAttachmentsContext(t.Context(), msg34ID)
+	require.NoError(err)
+	assert.Empty(atts34)
+
+	// Unedited text replay with reactions over an archived edit stays ignored consistently.
+	writeChatExport(t, root,
+		`{"id":32,"type":"message","date_unixtime":"1700000100","edited_unixtime":"1700000400","from":"Alice","from_id":"user2","text":"Edited text"}`)
+	_, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	writeChatExport(t, root,
+		`{"id":32,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Original text","reactions":[{"type":"emoji","emoji":"👍","count":1,"recent":[{"from":"Bob","from_id":"user3","date_unixtime":"1700000150"}]}]}`)
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.ReactionsAdded)
+}
+
+func TestImportFailedEditDoesNotCommitNewAttachment(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	root, attDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: attDir}
+
+	writeChatExport(t, root,
+		`{"id":40,"type":"message","date_unixtime":"1700000100","from":"Alice","from_id":"user2","text":"Original"}`)
+	_, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+
+	// Force message update failure to verify the edit's new attachment rolls back atomically.
+	_, err = st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER reject_edit_update BEFORE UPDATE OF snippet ON messages
+		WHEN OLD.source_message_id = 'user2:40'
+		BEGIN SELECT RAISE(ABORT, 'forced edit rollback'); END;`)
+	require.NoError(err)
+
+	require.NoError(os.MkdirAll(filepath.Join(root, "files"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(root, "files", "added.txt"), []byte("edit attachment"), 0600))
+	writeChatExport(t, root,
+		`{"id":40,"type":"message","date_unixtime":"1700000100","edited_unixtime":"1700000300","from":"Alice","from_id":"user2","file":"files/added.txt","file_name":"added.txt","text":"Edited"}`)
+	_, err = Import(t.Context(), st, opts)
+	require.ErrorContains(err, "forced edit rollback")
+
+	var msg40ID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'user2:40'`).Scan(&msg40ID))
+	atts, err := st.MessageMIMEAttachmentsContext(t.Context(), msg40ID)
+	require.NoError(err)
+	assert.Empty(atts, "attachment from rolled-back edit must not be committed")
 }

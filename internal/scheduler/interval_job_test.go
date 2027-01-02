@@ -73,13 +73,11 @@ func TestBackgroundJobDoesNotPreemptHolder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
-		oldPoll := yieldPollInterval
-		yieldPollInterval = time.Second
-		defer func() { yieldPollInterval = oldPoll }()
 
 		preempted := make(chan bool, 1)
 		var maintenance atomic.Int64
 		s := New(nil).WithWorkTracker(newSerialWorkTracker())
+		s.yieldPollInterval = time.Second
 		defer func() { <-s.Stop().Done() }()
 		require.NoError(s.AddJob(Job{Name: "long", Preemptible: true, Schedule: "0 0 1 1 *", Run: func(ctx context.Context) error {
 			time.Sleep(3 * preemptAfter)

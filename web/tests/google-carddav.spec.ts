@@ -10,12 +10,12 @@ test('Google Contacts opens sign-in and returns authorization to settings', asyn
     expect(body.email).toBe('person@example.com');
     expect(body.oauth_app).toBe('contacts');
     const callback = new URL(body.redirect_uri);
-    callback.searchParams.set('state', 'msgvault-carddav-synthetic-state');
+    callback.searchParams.set('state', 'msgvault-oauth-synthetic-state');
     callback.searchParams.set('code', 'synthetic-code');
-    await route.fulfill({ json: { url: callback.href, state: 'msgvault-carddav-synthetic-state' } });
+    await route.fulfill({ json: { url: callback.href, state: 'msgvault-oauth-synthetic-state' } });
   });
   await page.route('**/api/v1/carddav/google/callback', async (route) => {
-    expect(route.request().postDataJSON()).toEqual({ state: 'msgvault-carddav-synthetic-state', code: 'synthetic-code' });
+    expect(route.request().postDataJSON()).toEqual({ state: 'msgvault-oauth-synthetic-state', code: 'synthetic-code' });
     completed = true;
     await route.fulfill({ json: { status: 'ok', message: 'Google Contacts authorized' } });
   });

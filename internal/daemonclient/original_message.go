@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -81,6 +82,8 @@ func originalExportError(err error) error {
 		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrInvalidMessageRef}
 	case apiErrorCodeMessageNotFound:
 		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: store.ErrMessageNotFound}
+	case apiErrorCodeMessageHidden:
+		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: visibility.ErrMessageHidden}
 	case "thread_not_found":
 		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrThreadNotFound}
 	case "original_message_too_large":
@@ -143,6 +146,11 @@ func threadPageFromGenerated(page *generated.ThreadPage) *query.ThreadPage {
 			From:                addressesFromGenerated(msg.From),
 			To:                  addressesFromGenerated(msg.To),
 			Cc:                  addressesFromGenerated(msg.Cc),
+			IsDraft:             boolValue(msg.IsDraft),
+			IsEdited:            boolValue(msg.IsEdited),
+			Reactions:           reactionsFromGenerated(msg.Reactions),
+			ReplyToMessageID:    msg.ReplyToMessageID,
+			AttachmentNames:     msg.AttachmentNames,
 			HasRaw:              msg.HasRaw,
 			AttachmentCount:     int(msg.AttachmentCount),
 			DeletedFromSourceAt: copyTime(msg.DeletedFromSourceAt),

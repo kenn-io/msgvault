@@ -1,9 +1,11 @@
 package calcontrol
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -77,6 +79,195 @@ func (s *Service) selectScope(ctx context.Context, cal gcal.Calendar, event gcal
 	}
 	return nil, invalid("instance lookup exceeds 100 pages")
 }
+
+// occurrencesHaveGuests reports whether any occurrence of a series has guests.
+func (s *Service) occurrencesHaveGuests(ctx context.Context, calendarID, seriesID string) (bool, error) {
+	token := ""
+	seen := map[string]bool{}
+	for range 100 {
+		page, err := s.Client.ListInstances(ctx, calendarID, seriesID, gcal.EventsListParams{PageToken: token})
+		if err != nil {
+			return false, fmt.Errorf("check the guests of the series: %w", err)
+		}
+		if page == nil {
+			return false, errors.New("empty instance response")
+		}
+		if slices.ContainsFunc(page.Items, func(event gcal.Event) bool { return hasGuestAttendee(event.Attendees) }) {
+			return true, nil
+		}
+		if token = page.NextPageToken; token == "" {
+			return false, nil
+		}
+		if seen[token] {
+			return false, errors.New("repeated instance page token")
+		}
+		seen[token] = true
+	}
+	return false, invalid("guest check exceeds 100 pages; edit the series manually")
+}
+
+// seriesPatch returns the patch for a whole-series update. Bounds given for an
+// occurrence, named by its instance ID or original start, are applied to the
+// first meeting. A request that names only the series sets its bounds directly.
+func (s *Service) seriesPatch(ctx context.Context, cal gcal.Calendar, series, selected gcal.Event, r Request) (gcal.EventInput, error) {
+	clearsRecurrence := r.Event.Recurrence != nil && len(*r.Event.Recurrence) == 0
+	if (r.Event.Start == nil && r.Event.End == nil) || clearsRecurrence {
+		return r.Event, nil
+	}
+	if selected.RecurringEventID == "" {
+		if r.OriginalStart == "" {
+			return r.Event, nil
+		}
+		occurrence, err := s.selectScope(ctx, cal, series, Request{Scope: "single", OriginalStart: r.OriginalStart})
+		if err != nil {
+			return gcal.EventInput{}, err
+		}
+		selected = *occurrence
+	}
+	return applyToFirstMeeting(r.Event, series, selected, cal.TimeZone)
+}
+
+// applyToFirstMeeting keeps the date of the first meeting and takes the time of
+// day and the duration from bounds given for a later occurrence. Writing the
+// occurrence's own date to the series would drop every earlier meeting. Errors
+// omit dates because the caller may lack permission to read the event.
+func applyToFirstMeeting(input gcal.EventInput, series, occurrence gcal.Event, calendarTimeZone string) (gcal.EventInput, error) {
+	// Google can omit the current start of a cancelled occurrence.
+	if occurrence.Start.IsZero() {
+		occurrence.Start = occurrence.OriginalStartTime
+	}
+	// Compare all dates in the time zone of the series. An all-day series has
+	// no time zone, so its dates are the ones the request names.
+	timeZone := series.Start.TimeZone
+	if series.Start.IsAllDay() && input.Start != nil {
+		timeZone = cmp.Or(input.Start.TimeZone, timeZone)
+	}
+	first, err := boundIn(series.Start, timeZone, calendarTimeZone)
+	if err != nil {
+		return input, err
+	}
+	selected, err := boundIn(occurrence.Start, timeZone, calendarTimeZone)
+	if err != nil {
+		return input, err
+	}
+	from, start := occurrence.Start, first
+	if input.Start != nil {
+		from = *input.Start
+		requested, err := boundIn(from, timeZone, calendarTimeZone)
+		if err != nil {
+			return input, err
+		}
+		switch requested.Format(time.DateOnly) {
+		case first.Format(time.DateOnly):
+			return input, nil
+		case selected.Format(time.DateOnly):
+		default:
+			original, _ := occurrence.OriginalStartTime.Instant()
+			if original.Equal(first) {
+				return input, nil
+			}
+			return input, invalid("the start of a whole-series update must be on the date of the selected occurrence or of the first meeting; to move the series to another date, use the series event ID")
+		}
+		// The request can set another time zone for the series. Keep its local
+		// time there, and move it by whole days to the date of the first meeting
+		// in the series time zone.
+		local, err := boundIn(from, cmp.Or(from.TimeZone, timeZone), calendarTimeZone)
+		if err != nil {
+			return input, err
+		}
+		days := daysBetween(requested, first)
+		start = local.AddDate(0, 0, days)
+		// A clock change between the two dates can put a time near midnight on
+		// the day before or after the first meeting.
+		start = local.AddDate(0, 0, days+daysBetween(start.In(requested.Location()), first))
+		skipped := start.Format(time.TimeOnly) != local.Format(time.TimeOnly)
+		start = onSameSideOfClockChange(start, first)
+		if skipped || daysBetween(start.In(requested.Location()), first) != 0 {
+			return input, invalid("the clock change on the date of the first meeting skips the new start time")
+		}
+		input.Start = new(boundAt(from, start))
+	}
+	if input.End == nil {
+		return input, nil
+	}
+	if input.Start == nil {
+		// The selected occurrence cannot end by its own start. An end that early,
+		// on a date the first meeting covers, is already the series end.
+		end, err := boundIn(*input.End, timeZone, calendarTimeZone)
+		if err != nil {
+			return input, err
+		}
+		seriesEnd, err := boundIn(series.End, timeZone, calendarTimeZone)
+		if err != nil {
+			return input, err
+		}
+		if !end.After(selected) && daysBetween(first, end) >= 0 && daysBetween(end, seriesEnd) >= 0 {
+			return input, nil
+		}
+	}
+	if err := validateRange(&from, input.End); err != nil {
+		return input, err
+	}
+	fromInstant, _ := from.Instant()
+	endInstant, _ := input.End.Instant()
+	input.End = new(boundAt(*input.End, start.Add(endInstant.Sub(fromInstant))))
+	return input, nil
+}
+
+// daysBetween counts calendar days between two local dates.
+func daysBetween(from, to time.Time) int {
+	date := func(t time.Time) time.Time {
+		year, month, day := t.Date()
+		return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	}
+	return int(date(to).Sub(date(from)) / (24 * time.Hour))
+}
+
+// onSameSideOfClockChange picks between the two instants of a local time that
+// repeats when clocks go back. It keeps the UTC offset in force at reference,
+// because time.Date can return either instant.
+func onSameSideOfClockChange(value, reference time.Time) time.Time {
+	_, offset := value.Zone()
+	_, want := reference.In(value.Location()).Zone()
+	other := value.Add(time.Duration(offset-want) * time.Second)
+	if other.Format(time.DateTime) == value.Format(time.DateTime) {
+		return other
+	}
+	return value
+}
+
+// boundIn returns a bound in the given time zone, falling back to the
+// calendar's. An all-day date is midnight UTC.
+func boundIn(bound gcal.EventDateTime, timeZone, calendarTimeZone string) (time.Time, error) {
+	bound.TimeZone = ""
+	zoned, err := recurrenceTimeZone(&bound, timeZone, calendarTimeZone)
+	if err != nil {
+		return time.Time{}, err
+	}
+	instant, ok := zoned.Instant()
+	if !ok {
+		return time.Time{}, invalid("cannot determine recurring event bounds")
+	}
+	if zoned.IsAllDay() {
+		return instant, nil
+	}
+	loc, err := time.LoadLocation(zoned.TimeZone)
+	if err != nil {
+		return time.Time{}, invalid("invalid series time zone")
+	}
+	return instant.In(loc), nil
+}
+
+// boundAt moves a bound to another time and keeps its type and time zone.
+func boundAt(bound gcal.EventDateTime, value time.Time) gcal.EventDateTime {
+	if bound.IsAllDay() {
+		bound.Date = value.Format(time.DateOnly)
+	} else {
+		bound.DateTime = value
+	}
+	return bound
+}
+
 func parseOriginal(value string, start gcal.EventDateTime) (gcal.EventDateTime, error) {
 	if start.IsAllDay() {
 		if _, err := time.Parse("2006-01-02", value); err != nil {
@@ -129,10 +320,6 @@ func (s *Service) futurePlan(ctx context.Context, cal gcal.Calendar, master gcal
 	if err != nil {
 		return nil, err
 	}
-	opt, err := rrule.StrToROption(strings.TrimPrefix(master.Recurrence[0], "RRULE:"))
-	if err != nil {
-		return nil, invalid("invalid existing recurrence: %v", err)
-	}
 	loc := time.UTC
 	if !master.Start.IsAllDay() {
 		timeZone := master.Start.TimeZone
@@ -147,33 +334,29 @@ func (s *Service) futurePlan(ctx context.Context, cal gcal.Calendar, master gcal
 			return nil, invalid("invalid series time zone")
 		}
 	}
-	opt.Dtstart = start.In(loc)
-	rule, err := rrule.NewRRule(*opt)
-	if err != nil {
-		return nil, invalid("invalid series rule: %v", err)
+	// Prefer calrecur.ParseSet (which validates reachability), falling back to
+	// calrecur.ParseFallbackRuleSet for valid rules outside ParseSet's strict
+	// archive subset (such as DAILY with WKST/BYHOUR or YEARLY with BYSETPOS).
+	// Both share identical DST, civil-date, COUNT, and date-only UNTIL semantics.
+	set, err := calrecur.ParseSet(start, master.Start.IsAllDay(), master.Start.Date, loc, master.Recurrence)
+	if errors.Is(err, calrecur.ErrUnsupportedRecurrence) {
+		set, err = calrecur.ParseFallbackRuleSet(start, master.Start.IsAllDay(), master.Start.Date, loc, master.Recurrence[0])
 	}
-	iterator := rule.Iterator()
-	before := 0
-	var retained []time.Time
-	found := false
-	for range 10000 {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	if err != nil {
+		return nil, invalid("invalid existing recurrence: %v", err)
+	}
+	optVal, retained, found, err := set.SplitOccurrences(ctx, cutoff, 10000)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		occurrence, ok := iterator()
-		if !ok || occurrence.After(cutoff) {
-			break
-		}
-		if occurrence.Equal(cutoff) {
-			found = true
-			break
-		}
-		before++
-		retained = append(retained, occurrence)
+		return nil, invalid("invalid series rule: %v", err)
 	}
 	if !found {
 		return nil, invalid("original_start is not an occurrence within the first 10000 series instances")
 	}
+	opt := &optVal
+	before := len(retained)
 	if before == 0 {
 		action := r.Action
 		if action == "delete" {
@@ -356,6 +539,19 @@ func rejectFutureOverlap(ctx context.Context, master gcal.Event, retained []time
 		intervals = append(intervals, gcal.BusyPeriod{Start: start, End: end})
 	}
 	slices.SortFunc(intervals, func(a, b gcal.BusyPeriod) int { return a.Start.Compare(b.Start) })
+	// Merge overlapping/nested retained intervals so both Start and End are
+	// strictly non-decreasing and intervals[len-1].End is the true maximum end.
+	merged := intervals[:0]
+	for _, iv := range intervals {
+		if len(merged) > 0 && !iv.Start.After(merged[len(merged)-1].End) {
+			if iv.End.After(merged[len(merged)-1].End) {
+				merged[len(merged)-1].End = iv.End
+			}
+			continue
+		}
+		merged = append(merged, iv)
+	}
+	intervals = merged
 	newStart, err := overlapInstant(*input.Start, calendarTimeZone)
 	if err != nil {
 		return err
@@ -401,35 +597,38 @@ func rejectFutureOverlap(ctx context.Context, master gcal.Event, retained []time
 			return invalid("invalid replacement time zone")
 		}
 	}
+	if len(intervals) == 0 {
+		return nil
+	}
+	horizon := intervals[len(intervals)-1].End
+	if input.Start.IsAllDay() {
+		// Pad past the last local exclusive end so UTC civil-date iteration
+		// always covers the final retained date in every time zone.
+		horizon = horizon.UTC().Add(48 * time.Hour)
+	}
 	for _, line := range *input.Recurrence {
-		option, err := rrule.StrToROption(strings.TrimPrefix(line, "RRULE:"))
-		if err != nil {
-			return invalid("invalid replacement recurrence: %v", err)
-		}
-		option.Dtstart = initialStart.In(loc)
-		rule, err := rrule.NewRRule(*option)
-		if err != nil {
-			return invalid("invalid replacement recurrence: %v", err)
-		}
-		iterator := rule.Iterator()
 		index = 0
-		for count := 0; ; count++ {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			occurrence, ok := iterator()
-			if !ok {
-				break
-			}
-			if count == 10000 {
-				return invalid("future overlap check exceeds 10000 replacement instances")
-			}
+		set, err := calrecur.ParseSet(initialStart, input.Start.IsAllDay(), input.Start.Date, loc, []string{line})
+		if errors.Is(err, calrecur.ErrUnsupportedRecurrence) {
+			set, err = calrecur.ParseFallbackRuleSet(initialStart, input.Start.IsAllDay(), input.Start.Date, loc, line)
+		}
+		if err != nil {
+			return invalid("invalid replacement recurrence: %v", err)
+		}
+		exceeded, walkErr := set.WalkOccurrences(ctx, horizon, 10000, func(occurrence time.Time) (bool, error) {
 			if err := check(occurrence); err != nil {
-				return err
+				return false, err
 			}
-			if index == len(intervals) {
-				break
+			return index < len(intervals), nil
+		})
+		if walkErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
+			return walkErr
+		}
+		if exceeded {
+			return invalid("future overlap check exceeds 10000 replacement instances")
 		}
 	}
 	return nil
@@ -470,7 +669,7 @@ func validateFutureRecurrence(start gcal.EventDateTime, recurrence []string) err
 				return invalid("future recurrence UNTIL must match the replacement start type; supply a compatible recurrence rule")
 			}
 		}
-		option, err := rrule.StrToROption(strings.TrimPrefix(line, "RRULE:"))
+		option, err := calrecur.ParseRule(line, time.UTC)
 		if err != nil {
 			return invalid("invalid replacement recurrence: %v", err)
 		}

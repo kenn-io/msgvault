@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,16 +12,19 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
+	"go.kenn.io/msgvault/internal/scheduler/applejob"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestScheduledIMessageReportsUnreadableText(t *testing.T) {
-	local := time.Local
-	time.Local = time.FixedZone("test eastern", -5*60*60)
-	t.Cleanup(func() { time.Local = local })
+	// IANA's Etc/GMT+5 is a fixed UTC-05:00 zone.
+	if runInTimezoneProcess(t, "Etc/GMT+5") {
+		return
+	}
 	require := require.New(t)
 	assert := assert.New(t)
 	cfg := config.NewDefaultConfig()
@@ -38,7 +40,7 @@ INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	require.NoError(err)
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
 	oldCursor, err := json.Marshal(imessage.SyncCursor{Version: 1, FullReadDay: time.Now().Format(time.DateOnly), ROWID: 1, GUID: "old-message"})
 	require.NoError(err)
@@ -86,7 +88,7 @@ func TestRunScheduledIMessage(t *testing.T) {
 	cfg.IMessage.Me = "owner@example.test"
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	req.NoError(err)
 	_, err = chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
  CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
@@ -108,94 +110,6 @@ func TestRunScheduledIMessage(t *testing.T) {
 	var ids string
 	req.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(source_message_id, ',') FROM (SELECT source_message_id FROM messages ORDER BY source_message_id)`).Scan(&ids))
 	check.Equal("1,2,3,4", ids)
-	t.Run("retitling leaves the disabled cache stale", func(t *testing.T) {
-		req := require.New(t)
-		check := assert.New(t)
-		cfg := config.NewDefaultConfig()
-		cfg.Data.DataDir = t.TempDir()
-		cfg.Analytics.AutoBuildCache = false
-		path, chat := testutil.NewIMessageChatDB(t)
-		cfg.IMessage.DBPath = path
-		_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-	 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-	 INSERT INTO chat VALUES ('any;-;synthetic', NULL, 'peer@example.test');
-	 INSERT INTO message (date,text) VALUES (725760000,'hello');
-	 INSERT INTO chat_message_join VALUES (1,1)`)
-		req.NoError(err)
-		st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-		req.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		_, err = buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
-		req.NoError(err)
-		_, err = st.DB().ExecContext(t.Context(), `UPDATE participants SET display_name = 'Renamed peer' WHERE email_address = 'peer@example.test'`)
-		req.NoError(err)
-		req.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		var title string
-		req.NoError(st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations`).Scan(&title))
-		check.Equal("Renamed peer", title)
-		stale := cacheNeedsBuildForScheduledRefresh(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
-		check.True(stale.NeedsBuild)
-		check.True(stale.HasConversationTypeDrift)
-		check.False(stale.FullRebuild)
-	})
-
-	t.Run("scheduled import with automatic cache disabled", func(t *testing.T) {
-		require := require.New(t)
-		assert := assert.New(t)
-		cfg := config.NewDefaultConfig()
-		cfg.Data.DataDir = t.TempDir()
-		cfg.Analytics.AutoBuildCache = false
-		path, chat := testutil.NewIMessageChatDB(t)
-		cfg.IMessage.DBPath = path
-		cfg.IMessage.Me = "owner@example.test"
-		_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-	 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-	 INSERT INTO chat VALUES ('any;-;synthetic', NULL, 'peer@example.test');
-	 INSERT INTO message (date, text) VALUES (?, 'Synthetic message');
-	 INSERT INTO chat_message_join VALUES (1,1);`, time.Now().UnixNano()-978307200000000000)
-		require.NoError(err)
-		st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		src, err := resolveImessageSource(st)
-		require.NoError(err)
-		require.NoError(st.AddAccountIdentity(src.ID, cfg.IMessage.Me, "manual"))
-		_, err = buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
-		require.NoError(err)
-		assert.False(cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild)
-		_, err = chat.ExecContext(t.Context(), `UPDATE message SET text = 'Edited message'`)
-		require.NoError(err)
-		src, err = st.GetSourceByID(src.ID)
-		require.NoError(err)
-		var cursor imessage.SyncCursor
-		require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
-		cursor.FullReadDay = "2000-01-01"
-		encoded, err := json.Marshal(cursor)
-		require.NoError(err)
-		require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
-		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		edited := cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
-		assert.True(edited.NeedsBuild)
-		assert.True(edited.FullRebuild)
-		_, err = buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
-		require.NoError(err)
-		_, err = chat.ExecContext(t.Context(), `UPDATE message SET date = ?`, int64(math.MaxInt64))
-		require.NoError(err)
-		src, err = st.GetSourceByID(src.ID)
-		require.NoError(err)
-		require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
-		cursor.FullReadDay = "2000-01-01"
-		encoded, err = json.Marshal(cursor)
-		require.NoError(err)
-		require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
-		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		run, err := st.GetLastSuccessfulSyncByType(t.Context(), src.ID, "imessage_import")
-		require.NoError(err)
-		assert.Equal(int64(1), run.MessagesUpdated)
-		stale := cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
-		assert.True(stale.NeedsBuild)
-		assert.True(stale.FullRebuild)
-	})
 }
 
 func TestRunScheduledWhatsAppApple(t *testing.T) {
@@ -233,147 +147,116 @@ func TestRunScheduledWhatsAppApple(t *testing.T) {
 
 // An archived Apple source whose database cannot be opened must show the
 // failure, not the previous run's success, and must not force a full cache
-// rebuild on every scheduled attempt.
-func TestScheduledAppleImportFailingToOpenRecordsFailedRun(t *testing.T) {
-	missing := func(t *testing.T) string {
-		t.Helper()
-		return filepath.Join(t.TempDir(), "missing.sqlite")
-	}
-	for _, tc := range []struct {
-		name       string
-		sourceType string
-		run        func(ctx context.Context, st *store.Store, path string) error
-		fixture    func(t *testing.T) string
-	}{
-		{
-			name: "imessage", sourceType: sourceTypeAppleMessages,
-			run: func(ctx context.Context, st *store.Store, path string) error {
-				return runScheduledIMessage(ctx, st, config.IMessageConfig{DBPath: path})
-			},
-			fixture: func(t *testing.T) string {
-				t.Helper()
-				path, chat := testutil.NewIMessageChatDB(t)
-				_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
- CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
- INSERT INTO message (date, text) VALUES (725760000, 'hello')`)
-				require.NoError(t, err)
-				return path
-			},
-		},
-		{
-			name: "whatsapp", sourceType: "whatsapp",
-			run: func(ctx context.Context, st *store.Store, path string) error {
-				return runScheduledWhatsAppApple(ctx, st, config.WhatsAppAppleSource{Phone: "+15550000000", Path: path})
-			},
-			fixture: func(t *testing.T) string {
-				t.Helper()
-				return createWhatsAppIdentityFixture(t, false, false)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			cfg := config.NewDefaultConfig()
-			cfg.Data.DataDir = t.TempDir()
-			cfg.Analytics.AutoBuildCache = false
-			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-			path := tc.fixture(t)
-			require.NoError(tc.run(ctx, st, path))
-			_, err := buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
-			require.NoError(err)
-
-			runErr := tc.run(ctx, st, missing(t))
-			require.Error(runErr)
-
-			sources, err := st.ListSourcesContext(t.Context(), tc.sourceType)
-			require.NoError(err)
-			require.Len(sources, 1)
-			run, err := st.GetLatestSyncContext(t.Context(), sources[0].ID, 0)
-			require.NoError(err)
-			assert.Equal(store.SyncStatusFailed, run.Status)
-			require.True(run.ErrorMessage.Valid)
-			assert.Equal(runErr.Error(), run.ErrorMessage.String)
-			assert.False(cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild,
-				"an attempt that wrote nothing must not force a cache rebuild")
-
-			require.NoError(tc.run(ctx, st, path))
-			run, err = st.GetLatestSyncContext(t.Context(), sources[0].ID, 0)
-			require.NoError(err)
-			assert.Equal(store.SyncStatusCompleted, run.Status)
-		})
-	}
-
-	t.Run("never imported", func(t *testing.T) {
-		require := require.New(t)
-		cfg := config.NewDefaultConfig()
-		cfg.Data.DataDir = t.TempDir()
-		cfg.Analytics.AutoBuildCache = false
-		st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-		require.Error(runScheduledIMessage(ctx, st, config.IMessageConfig{DBPath: missing(t)}))
-		require.Error(runScheduledWhatsAppApple(ctx, st, config.WhatsAppAppleSource{Phone: "+15550000000", Path: missing(t)}))
-		var runs int
-		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
-		assert.Zero(t, runs)
-	})
-}
-
-func TestImportImessageRecordedPreservesCountersAfterCheckpointFailure(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	path, chat := testutil.NewIMessageChatDB(t)
-	_, err := chat.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000,'one'), (725760001,'two')`)
-	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
-	src, err := resolveImessageSource(st)
-	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_checkpoint BEFORE UPDATE OF cursor_before ON sync_runs
-		WHEN NEW.status = 'running'
-		BEGIN SELECT RAISE(ABORT, 'synthetic checkpoint failure'); END`)
-	require.NoError(err)
-	client, err := imessage.NewClient(t.Context(), path)
-	require.NoError(err)
-	t.Cleanup(func() { _ = client.Close() })
-	_, err = importImessageRecorded(t.Context(), st, client, src.ID)
-	require.ErrorContains(err, "synthetic checkpoint failure")
-	run, err := st.GetLatestSync(src.ID)
-	require.NoError(err)
-	assert.Equal("failed", run.Status)
-	assert.Equal(int64(2), run.MessagesProcessed)
-	assert.Equal(int64(2), run.MessagesAdded)
-}
-
-func TestImportImessageRecordedPreservesPartialCounters(t *testing.T) {
+// rebuild on every scheduled attempt. A run that changes messages must make the
+// cache stale.
+func TestScheduledAppleImportsMarkCacheStaleOnlyForChanges(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
+	missing := filepath.Join(t.TempDir(), "missing.sqlite")
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Analytics.AutoBuildCache = false
 	path, chat := testutil.NewIMessageChatDB(t)
-	_, err := chat.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000,'one'), (725760001,'two'), (725760002,'three')`)
+	cfg.IMessage.DBPath = path
+	cfg.IMessage.Me = "owner@example.test"
+	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+	 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+	 INSERT INTO chat VALUES ('any;-;synthetic', NULL, 'peer@example.test');
+	 INSERT INTO message (date, text) VALUES (?, 'Synthetic message');
+	 INSERT INTO chat_message_join VALUES (1,1);`, time.Now().UnixNano()-978307200000000000)
 	require.NoError(err)
-	root := t.TempDir()
-	require.NoError(os.WriteFile(filepath.Join(root, "synthetic.txt"), []byte("synthetic attachment"), 0600))
-	_, err = chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
- CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
- INSERT INTO attachment VALUES (?);
- INSERT INTO message_attachment_join VALUES (3,1);
- UPDATE message SET cache_has_attachments = 1 WHERE ROWID = 3`, filepath.Join(root, "synthetic.txt"))
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	whatsApp := config.WhatsAppAppleSource{Phone: "+15550000000", Path: createWhatsAppIdentityFixture(t, false, false)}
+	runIMessage := func(path string) error {
+		source := cfg.IMessage
+		source.DBPath = path
+		return runScheduledIMessage(ctx, st, source)
+	}
+	runWhatsApp := func(path string) error {
+		source := whatsApp
+		source.Path = path
+		return runScheduledWhatsAppApple(ctx, st, source)
+	}
+
+	require.Error(runIMessage(missing))
+	require.Error(runWhatsApp(missing))
+	var runs int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
+	assert.Zero(runs, "a source that was never imported has no run to show")
+
+	require.NoError(runIMessage(path))
+	require.NoError(runWhatsApp(whatsApp.Path))
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
-	src, err := resolveImessageSource(st)
+	require.NoError(st.AddAccountIdentity(src.ID, cfg.IMessage.Me, "manual"))
+	_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_message BEFORE INSERT ON messages WHEN NEW.source_message_id = '2' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END; CREATE TRIGGER fail_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'synthetic fatal failure'); END`)
+
+	for _, tc := range []struct {
+		sourceType, path string
+		run              func(string) error
+	}{
+		{sourceTypeAppleMessages, path, runIMessage},
+		{"whatsapp", whatsApp.Path, runWhatsApp},
+	} {
+		runErr := tc.run(missing)
+		require.Error(runErr, tc.sourceType)
+		sources, err := st.ListSourcesContext(t.Context(), tc.sourceType)
+		require.NoError(err)
+		require.Len(sources, 1)
+		run, err := st.GetLatestSyncContext(t.Context(), sources[0].ID, 0)
+		require.NoError(err)
+		assert.Equal(store.SyncStatusFailed, run.Status, tc.sourceType)
+		require.True(run.ErrorMessage.Valid)
+		assert.Equal(runErr.Error(), run.ErrorMessage.String)
+		assert.False(cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild,
+			"%s: an attempt that wrote nothing must not force a cache rebuild", tc.sourceType)
+
+		require.NoError(tc.run(tc.path))
+		run, err = st.GetLatestSyncContext(t.Context(), sources[0].ID, 0)
+		require.NoError(err)
+		assert.Equal(store.SyncStatusCompleted, run.Status, tc.sourceType)
+	}
+
+	// A new title alone repairs the conversations.
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE participants SET display_name = 'Renamed peer' WHERE email_address = 'peer@example.test'`)
 	require.NoError(err)
-	client, err := imessage.NewClient(t.Context(), path, imessage.WithAttachments(t.TempDir(), root, config.IMessageConfig{}.MediaPolicy()))
-	require.NoError(err)
-	t.Cleanup(func() { _ = client.Close() })
-	_, err = importImessageRecorded(t.Context(), st, client, src.ID)
-	require.ErrorContains(err, "synthetic fatal failure")
-	run, err := st.GetLatestSync(src.ID)
-	require.NoError(err)
-	assert.Equal("failed", run.Status)
-	assert.Equal(int64(3), run.MessagesProcessed)
-	assert.Equal(int64(2), run.MessagesAdded)
-	assert.Equal(int64(2), run.ErrorsCount)
+	require.NoError(runIMessage(path))
+	var title string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations WHERE source_id = ?`, src.ID).Scan(&title))
+	assert.Equal("Renamed peer", title)
+	retitled := cachebuild.NeedsBuildForScheduledRefresh(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
+	assert.True(retitled.NeedsBuild)
+	assert.True(retitled.HasConversationTypeDrift)
+	assert.False(retitled.FullRebuild)
+
+	// Edited text and a cleared date each count as an update, which needs a full rebuild.
+	for _, edit := range []struct {
+		statement string
+		value     any
+	}{
+		{`UPDATE message SET text = ?`, "Edited message"},
+		{`UPDATE message SET date = ?`, int64(math.MaxInt64)},
+	} {
+		_, err = chat.ExecContext(t.Context(), edit.statement, edit.value)
+		require.NoError(err)
+		src, err = st.GetSourceByID(src.ID)
+		require.NoError(err)
+		var cursor imessage.SyncCursor
+		require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
+		cursor.FullReadDay = "2000-01-01"
+		encoded, err := json.Marshal(cursor)
+		require.NoError(err)
+		require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
+		require.NoError(runIMessage(path))
+		run, err := st.GetLastSuccessfulSyncByType(t.Context(), src.ID, "imessage_import")
+		require.NoError(err)
+		assert.Equal(int64(1), run.MessagesUpdated, edit.statement)
+		stale := cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		assert.True(stale.NeedsBuild)
+		assert.True(stale.FullRebuild)
+	}
 }
 
 func TestRunScheduledIMessageFailureRequestsRefresh(t *testing.T) {
@@ -425,12 +308,12 @@ func TestImportImessageRecordedRecordsWarningsAndFailures(t *testing.T) {
 	dest := cfg.AttachmentsDir()
 	require.NoError(os.WriteFile(dest, []byte("synthetic blocker"), 0600))
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
 	client, err := imessage.NewClient(t.Context(), path, imessage.WithAttachments(dest, root, config.IMessageConfig{}.MediaPolicy()))
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
-	_, err = importImessageRecorded(t.Context(), st, client, src.ID)
+	_, err = applejob.ImportIMessage(t.Context(), st, client, src.ID)
 	require.ErrorIs(err, imessage.ErrAttachmentImport)
 	run, err := st.GetLatestSync(src.ID)
 	require.NoError(err)
@@ -457,382 +340,10 @@ func TestImportImessageRecordedRecordsWarningsAndFailures(t *testing.T) {
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'synthetic archive failure'); END`)
 	require.NoError(err)
-	_, err = importImessageRecorded(t.Context(), st, client, src.ID)
+	_, err = applejob.ImportIMessage(t.Context(), st, client, src.ID)
 	require.ErrorIs(err, imessage.ErrAttachmentImport)
 	require.ErrorContains(err, "synthetic archive failure")
 	run, err = st.GetLatestSync(src.ID)
 	require.NoError(err)
 	assert.Equal("failed", run.Status)
-}
-
-func TestScheduledIMessageIncremental(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = t.TempDir()
-	cfg.Analytics.AutoBuildCache = false
-	path, chat := testutil.NewIMessageChatDB(t)
-	cfg.IMessage.DBPath = path
-	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-		INSERT INTO message (guid,date,text) VALUES
-			('msg-1', 725760000, 'original'),
-			('msg-2', 725760000, 'original'),
-			('msg-3', 725760000, 'original')`)
-	require.NoError(err)
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	src, err := resolveImessageSource(st)
-	require.NoError(err)
-	run := func(want int64) {
-		t.Helper()
-		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		latest, err := st.GetLatestSync(src.ID)
-		require.NoError(err)
-		assert.Equal(want, latest.MessagesProcessed)
-	}
-	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-
-	before, err := st.GetSourceByID(src.ID)
-	require.NoError(err)
-	require.True(before.SyncCursor.Valid)
-	client, err := imessage.NewClient(t.Context(), path)
-	require.NoError(err)
-	t.Cleanup(func() { _ = client.Close() })
-	summary, err := importImessageRecorded(t.Context(), st, client, src.ID)
-	require.NoError(err)
-	assert.Equal(3, summary.MessagesImported+summary.Skipped)
-	after, err := st.GetSourceByID(src.ID)
-	require.NoError(err)
-	assert.Equal(before.SyncCursor, after.SyncCursor)
-
-	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text='retry edit' WHERE ROWID=1; INSERT INTO message (guid,date,text) VALUES ('msg-4',100,'retry')`)
-	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_imessage BEFORE INSERT ON messages WHEN NEW.source_message_id = '4' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
-	require.NoError(err)
-	run(1)
-	after, err = st.GetSourceByID(src.ID)
-	require.NoError(err)
-	assert.Equal(before.SyncCursor, after.SyncCursor)
-	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_imessage`)
-	require.NoError(err)
-	run(1)
-	run(0)
-	var body string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
-	assert.Equal("original", body)
-	var count int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id='4'`).Scan(&count))
-	assert.Equal(1, count)
-
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_edit BEFORE UPDATE ON messages WHEN OLD.source_message_id = '1' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
-	require.NoError(err)
-	src, err = st.GetSourceByID(src.ID)
-	require.NoError(err)
-	var cursor imessage.SyncCursor
-	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
-	cursor.FullReadDay = "2000-01-01"
-	encoded, err := json.Marshal(cursor)
-	require.NoError(err)
-	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
-	run(4)
-	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_edit`)
-	require.NoError(err)
-	run(4)
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
-	assert.Equal("retry edit", body)
-	run(0)
-}
-
-func TestScheduledIMessageCursorIdentity(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = t.TempDir()
-	cfg.Analytics.AutoBuildCache = false
-	path, chat := testutil.NewIMessageChatDB(t)
-	cfg.IMessage.DBPath = path
-	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT); CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER); INSERT INTO message (guid, date, text) VALUES ('first', 700000000, 'first')`)
-	require.NoError(t, err)
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	src, err := resolveImessageSource(st)
-	require.NoError(t, err)
-	run := func(want int64) {
-		t.Helper()
-		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
-		latest, err := st.GetLatestSync(src.ID)
-		require.NoError(t, err)
-		assert.Equal(t, want, latest.MessagesProcessed)
-	}
-	run(1)
-	run(0)
-	require.NoError(t, st.UpdateSourceSyncCursor(src.ID, `{invalid`))
-	run(1)
-	previousRun, err := st.GetLatestSync(src.ID)
-	require.NoError(t, err)
-	for _, cursor := range []string{
-		`{"version":4,"full_read_day":"` + time.Now().Format(time.DateOnly) + `","rowid":1,"guid":"first"}`,
-		`{"version":4,"rowid":"new format"}`,
-	} {
-		require.NoError(t, st.UpdateSourceSyncCursor(src.ID, cursor))
-		require.ErrorContains(t, runScheduledIMessage(ctx, st, cfg.IMessage), "unsupported iMessage cursor version 4")
-		after, err := st.GetSourceByID(src.ID)
-		require.NoError(t, err)
-		assert.Equal(t, cursor, after.SyncCursor.String)
-		lastRun, err := st.GetLatestSync(src.ID)
-		require.NoError(t, err)
-		assert.Equal(t, "failed", lastRun.Status)
-		assert.Greater(t, lastRun.ID, previousRun.ID)
-		previousRun = lastRun
-	}
-}
-
-func TestScheduledIMessageRefusesReplacedChatDB(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = t.TempDir()
-	cfg.Analytics.AutoBuildCache = false
-
-	pathA, chatA := testutil.NewIMessageChatDB(t)
-	_, err := chatA.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-		INSERT INTO message (guid, date, text) VALUES ('guid-a-1', 700000000, 'first from A'), ('guid-a-2', 700000001, 'second from A')`)
-	require.NoError(err)
-	cfg.IMessage.DBPath = pathA
-
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-
-	src, err := resolveImessageSource(st)
-	require.NoError(err)
-	var savedCursor imessage.SyncCursor
-	require.True(src.SyncCursor.Valid)
-	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &savedCursor))
-	assert.Equal(imessage.CursorVersion, savedCursor.Version)
-	assert.Equal(int64(1), savedCursor.FirstROWID)
-	assert.Equal("guid-a-1", savedCursor.FirstGUID)
-	assert.Equal(int64(2), savedCursor.ROWID)
-	assert.Equal("guid-a-2", savedCursor.GUID)
-	cursorBefore := src.SyncCursor.String
-
-	// Build a different chat.db with overlapping ROWIDs and different GUIDs.
-	pathB, chatB := testutil.NewIMessageChatDB(t)
-	_, err = chatB.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-		INSERT INTO message (guid, date, text) VALUES ('guid-b-1', 710000000, 'first from B'), ('guid-b-2', 710000001, 'second from B')`)
-	require.NoError(err)
-	cfg.IMessage.DBPath = pathB
-
-	err = runScheduledIMessage(ctx, st, cfg.IMessage)
-	require.ErrorIs(err, imessage.ErrSourceIdentityMismatch)
-	assert.Contains(err.Error(), "guid-a-1")
-	assert.Contains(err.Error(), "guid-b-1")
-
-	failedRun, err := st.GetLatestSync(src.ID)
-	require.NoError(err)
-	assert.Equal(store.SyncStatusFailed, failedRun.Status)
-	assert.Zero(failedRun.MessagesAdded)
-	assert.Zero(failedRun.MessagesUpdated)
-
-	afterSrc, err := st.GetSourceByID(src.ID)
-	require.NoError(err)
-	assert.Equal(cursorBefore, afterSrc.SyncCursor.String)
-
-	var body1 string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m JOIN message_bodies b ON b.message_id = m.id WHERE m.source_message_id = '1'`).Scan(&body1))
-	assert.Equal("first from A", body1)
-
-	// Pointing back to the original chat.db resumes cleanly.
-	cfg.IMessage.DBPath = pathA
-	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-	okRun, err := st.GetLatestSync(src.ID)
-	require.NoError(err)
-	assert.Equal(store.SyncStatusCompleted, okRun.Status)
-}
-
-func TestScheduledIMessageUpgradesVersion2CursorAndGuardsReplacedDB(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = t.TempDir()
-	cfg.Analytics.AutoBuildCache = false
-
-	pathA, chatA := testutil.NewIMessageChatDB(t)
-	_, err := chatA.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-		INSERT INTO message (guid, date, text) VALUES ('guid-a-1', 700000000, 'from A')`)
-	require.NoError(err)
-	cfg.IMessage.DBPath = pathA
-
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	src, err := resolveImessageSource(st)
-	require.NoError(err)
-
-	v2Cursor, err := json.Marshal(imessage.SyncCursor{
-		Version:     2,
-		FullReadDay: time.Now().Format(time.DateOnly),
-		ROWID:       1,
-		GUID:        "guid-a-1",
-	})
-	require.NoError(err)
-	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(v2Cursor)))
-
-	// Even with only a v2 cursor (no archived messages yet), a different DB at ROWID 1 is refused.
-	pathB, chatB := testutil.NewIMessageChatDB(t)
-	_, err = chatB.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-		INSERT INTO message (guid, date, text) VALUES ('guid-b-1', 710000000, 'from B')`)
-	require.NoError(err)
-	cfg.IMessage.DBPath = pathB
-	require.ErrorIs(runScheduledIMessage(ctx, st, cfg.IMessage), imessage.ErrSourceIdentityMismatch)
-
-	// Running against the matching DB A upgrades the v2 cursor to v3 with FirstROWID/FirstGUID.
-	cfg.IMessage.DBPath = pathA
-	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-	updatedSrc, err := st.GetSourceByID(src.ID)
-	require.NoError(err)
-	var upgraded imessage.SyncCursor
-	require.NoError(json.Unmarshal([]byte(updatedSrc.SyncCursor.String), &upgraded))
-	assert.Equal(imessage.CursorVersion, upgraded.Version)
-	assert.Equal(int64(1), upgraded.FirstROWID)
-	assert.Equal("guid-a-1", upgraded.FirstGUID)
-}
-
-func TestScheduledIMessageEmptyChatDBPreservesCursorAndDailyFullRead(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = t.TempDir()
-	cfg.Analytics.AutoBuildCache = false
-
-	pathA, chatA := testutil.NewIMessageChatDB(t)
-	_, err := chatA.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-		INSERT INTO message (guid, date, text) VALUES ('guid-a-1', 700000000, 'original text')`)
-	require.NoError(err)
-	cfg.IMessage.DBPath = pathA
-
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-
-	src, err := resolveImessageSource(st)
-	require.NoError(err)
-	// Simulate a new day where the daily full read has not run yet.
-	var priorCursor imessage.SyncCursor
-	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &priorCursor))
-	priorCursor.FullReadDay = "2000-01-01"
-	encodedPrior, err := json.Marshal(priorCursor)
-	require.NoError(err)
-	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encodedPrior)))
-
-	// First run of the day reads an empty chat.db; cursor must stay untouched so
-	// restoring the database still runs today's full read.
-	emptyPath, emptyChat := testutil.NewIMessageChatDB(t)
-	_, err = emptyChat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER)`)
-	require.NoError(err)
-	cfg.IMessage.DBPath = emptyPath
-	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-
-	afterEmpty, err := st.GetSourceByID(src.ID)
-	require.NoError(err)
-	assert.Equal(string(encodedPrior), afterEmpty.SyncCursor.String)
-
-	// Restore chatA with an edit on ROWID 1; the pending daily full read must pick it up.
-	_, err = chatA.ExecContext(t.Context(), `UPDATE message SET text = 'edited after restore' WHERE ROWID = 1`)
-	require.NoError(err)
-	cfg.IMessage.DBPath = pathA
-	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-
-	var body string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m JOIN message_bodies b ON b.message_id = m.id WHERE m.source_message_id = '1'`).Scan(&body))
-	assert.Equal("edited after restore", body)
-
-	afterRestore, err := st.GetSourceByID(src.ID)
-	require.NoError(err)
-	var restoredCursor imessage.SyncCursor
-	require.NoError(json.Unmarshal([]byte(afterRestore.SyncCursor.String), &restoredCursor))
-	assert.Equal(time.Now().Format(time.DateOnly), restoredCursor.FullReadDay)
-	assert.Equal(int64(1), restoredCursor.FirstROWID)
-	assert.Equal("guid-a-1", restoredCursor.FirstGUID)
-
-	// An empty chat.db also preserves an older v2 cursor without dropping ROWID/GUID.
-	v2Raw := `{"version":2,"full_read_day":"2000-01-01","rowid":1,"guid":"guid-a-1"}`
-	require.NoError(st.UpdateSourceSyncCursor(src.ID, v2Raw))
-	cfg.IMessage.DBPath = emptyPath
-	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-	afterV2Empty, err := st.GetSourceByID(src.ID)
-	require.NoError(err)
-	assert.Equal(v2Raw, afterV2Empty.SyncCursor.String)
-}
-
-// Evidence of a passed identity check is saved only when the archive holds
-// messages that overlap chat.db.
-func TestScheduledIMessageEvidenceGate(t *testing.T) {
-	setup := func(t *testing.T, seed string) (*config.Config, *store.Store, *store.Source) {
-		t.Helper()
-		cfg := config.NewDefaultConfig()
-		cfg.Data.DataDir = t.TempDir()
-		cfg.Analytics.AutoBuildCache = false
-		path, chat := testutil.NewIMessageChatDB(t)
-		cfg.IMessage.DBPath = path
-		_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-			CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);`+seed)
-		require.NoError(t, err)
-		st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-		src, err := resolveImessageSource(st)
-		require.NoError(t, err)
-		return cfg, st, src
-	}
-	cursorOf := func(t *testing.T, st *store.Store, srcID int64) imessage.SyncCursor {
-		t.Helper()
-		after, err := st.GetSourceByID(srcID)
-		require.NoError(t, err)
-		cursor, _, err := imessage.ParseSyncCursor(after.SyncCursor.String)
-		require.NoError(t, err)
-		return cursor
-	}
-
-	t.Run("import then repeat saves evidence", func(t *testing.T) {
-		cfg, st, src := setup(t, `INSERT INTO message (guid, date, text) VALUES ('first', 700000000, 'first')`)
-		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage)) // imports
-		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage)) // writes nothing
-		cursor := cursorOf(t, st, src.ID)
-		assert.NotEmpty(t, cursor.CheckedDigest)
-		assert.Positive(t, cursor.ArchiveRevision)
-	})
-
-	t.Run("anchor-only match saves no evidence and writes nothing", func(t *testing.T) {
-		cfg, st, src := setup(t, `INSERT INTO message (ROWID, guid, date, text) VALUES
-			(1, 'g-1', 700000001, 'one'), (2, 'anchor-2', 700000002, 'two'), (100, 'g-100', 700000100, 'hundred')`)
-		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-
-		// Legacy archived payloads lack a GUID; the one readable GUID sits at ROWID 500,
-		// which this chat.db lacks, so no archived GUID overlaps chat.db.
-		conversationID, err := st.EnsureConversationWithType(src.ID, "chat", "direct_chat", "")
-		require.NoError(t, err)
-		for rowID, payload := range map[string]string{"600": `{"text":"old"}`, "500": `{"guid":"archived-500"}`} {
-			_, err = st.PersistMessage(&store.MessagePersistData{
-				Message: &store.Message{
-					SourceID: src.ID, SourceMessageID: rowID, ConversationID: conversationID, MessageType: "imessage",
-				},
-				RawMIME:   []byte(payload),
-				RawFormat: "imessage_json",
-			})
-			require.NoError(t, err)
-		}
-		require.NoError(t, st.UpdateSourceSyncCursor(src.ID, fmt.Sprintf(
-			`{"version":3,"full_read_day":%q,"rowid":100,"guid":"g-100","first_rowid":2,"first_guid":"anchor-2"}`,
-			time.Now().Format(time.DateOnly))))
-
-		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
-		assert.Empty(t, cursorOf(t, st, src.ID).CheckedDigest)
-		var count int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-		assert.Equal(t, 2, count)
-	})
 }

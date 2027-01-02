@@ -9,6 +9,8 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/persontiers"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 const personTierPageSize = 500
@@ -38,7 +40,7 @@ func (s *Store) personTierReadiness(ctx context.Context, tx *loggedTx) (PersonTi
 	if stale {
 		result.Reasons = append(result.Reasons, "projection_pending")
 	}
-	watermark, err := activityWatermark(ctx, tx)
+	watermark, err := activityrecord.Watermark(ctx, tx)
 	if err != nil {
 		return result, err
 	}
@@ -84,7 +86,7 @@ func (s *Store) personTierSignals(ctx context.Context, tx *loggedTx, personIDs [
 			result[id] = persontiers.Signals{}
 		}
 	}
-	if err := personTierBindings(ctx, tx, int64Placeholders(len(personIDs)), personMergeSnapshotIDArgs(personIDs), result); err != nil {
+	if err := personTierBindings(ctx, tx, dbcore.Placeholders(len(personIDs)), appendInt64Args(nil, personIDs), result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -110,7 +112,7 @@ type tierSignalRow struct {
 // the projector's own predicate, so a sent copy that kept draft evidence after
 // dedup still counts.
 func (s *Store) personTierRows(ctx context.Context, tx *loggedTx, personIDs []int64, asOf time.Time, cfg persontiers.Config, after tierSignalRow) ([]tierSignalRow, error) {
-	args := personMergeSnapshotIDArgs(personIDs)
+	args := appendInt64Args(nil, personIDs)
 	args = append(args,
 		asOf.AddDate(0, 0, -(cfg.LongWindowDays-1)).Format(time.DateOnly),
 		asOf.Format(time.DateOnly),
@@ -127,7 +129,7 @@ func (s *Store) personTierRows(ctx context.Context, tx *loggedTx, personIDs []in
  JOIN messages m ON m.id=ae.message_id
  JOIN conversations c ON c.id=m.conversation_id
  JOIN sources src ON src.id=m.source_id
- WHERE aep.person_id IN (`+int64Placeholders(len(personIDs))+`) AND aep.evidence='direct'
+ WHERE aep.person_id IN (`+dbcore.Placeholders(len(personIDs))+`) AND aep.evidence='direct'
  AND aep.local_date BETWEEN ? AND ?
  AND (aep.person_id,aep.local_date,aep.message_id) > (?,?,?)
  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL AND (
@@ -171,14 +173,14 @@ func (s *Store) personTierBroadcast(ctx context.Context, tx *loggedTx, rows []ti
 			ids = append(ids, r.MessageID)
 		}
 	}
-	for start := 0; start < len(ids); start += activityCandidateIDChunk {
-		batch := ids[start:min(start+activityCandidateIDChunk, len(ids))]
-		candidates, err := s.loadActivityCandidatesByIDQueryerContext(ctx, tx, batch)
+	for start := 0; start < len(ids); start += activityrecord.CandidateIDChunk {
+		batch := ids[start:min(start+activityrecord.CandidateIDChunk, len(ids))]
+		candidates, err := activityrecord.LoadCandidates(ctx, tx, s.ActivityRules(), batch)
 		if err != nil {
 			return nil, fmt.Errorf("load tier audiences: %w", err)
 		}
 		for _, c := range candidates {
-			broadcast[c.MessageID] = ClassifyActivityCandidate(c, maxDirect).Broadcast
+			broadcast[c.MessageID] = activityrecord.Classify(c, maxDirect).Broadcast
 		}
 	}
 	return broadcast, nil

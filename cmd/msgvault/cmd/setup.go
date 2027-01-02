@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -78,10 +79,7 @@ func runSetup(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	bundleTimezone := cfg.Activity.Timezone
-	if activityTimezone != "" {
-		bundleTimezone = activityTimezone
-	}
+	bundleTimezone := cmp.Or(activityTimezone, configuredTimezone(cfg))
 
 	// Step 3: Optionally configure remote NAS
 	remoteURL, remoteAPIKey, err := setupRemoteServer(reader, secretsPath, cfg, bundleTimezone)
@@ -157,13 +155,30 @@ func setupActivityTimezone(reader *bufio.Reader, cfg *config.Config) (string, er
 	fmt.Print("Enter UTC or an IANA timezone name (press Enter to keep current): ")
 	zone, _ := reader.ReadString('\n')
 	zone = strings.TrimSpace(zone)
-	if zone == "" || zone == current {
+	if zone == "" {
 		return "", nil
 	}
 	if err := validateSetupActivityTimezone(zone); err != nil {
 		return "", err
 	}
 	return zone, nil
+}
+
+// configuredTimezone is the [activity] timezone the config file sets, or "".
+func configuredTimezone(cfg *config.Config) string {
+	if days := cfg.DayLocation(); days != time.Local {
+		return days.String()
+	}
+	return ""
+}
+
+// nasActivityBlock writes only a chosen time zone. Without one the NAS uses
+// the TZ value in the bundle's docker-compose.yml for meeting dates.
+func nasActivityBlock(zone string) string {
+	if zone == "" {
+		return ""
+	}
+	return fmt.Sprintf("[activity]\ntimezone = %q\n\n", zone)
 }
 
 func validateSetupActivityTimezone(zone string) error {
@@ -390,7 +405,9 @@ func setupRemoteServer(reader *bufio.Reader, oauthSecretsPath string, cfg *confi
 		fmt.Println("To deploy on your NAS:")
 		fmt.Println("  1. Copy the nas-bundle folder to your NAS")
 		fmt.Printf("  2. scp -r %s nas:/volume1/docker/msgvault\n", bundleDir)
-		fmt.Println("  3. SSH to NAS and run: docker-compose up -d")
+		fmt.Println("  3. SSH to NAS and, in that folder, save the account that owns your data:")
+		fmt.Println("     (echo MSGVAULT_UID=$(id -u); echo MSGVAULT_GID=$(id -g)) > .env")
+		fmt.Println("  4. Run: docker-compose up -d")
 	}
 
 	return url, apiKey, nil
@@ -415,9 +432,7 @@ func createNASBundle(bundleDir, apiKey, oauthSecretsPath string, port int, activ
 	if oauthSecretsPath != "" {
 		oauthBlock = "[oauth]\nclient_secrets = \"/data/client_secret.json\"\n\n"
 	}
-	activityConfig := config.ActivityConfig{Timezone: activityTimezone}
-	activityConfig.ApplyDefaults()
-	activityBlock := fmt.Sprintf("[activity]\ntimezone = %q\n\n", activityConfig.Timezone)
+	activityBlock := nasActivityBlock(activityTimezone)
 	nasConfig := fmt.Sprintf(`[server]
 bind_addr = "0.0.0.0"
 api_port = 8080
@@ -456,7 +471,7 @@ rate_limit_qps = 5
     image: ghcr.io/kenn-io/msgvault:latest
     pull_policy: always
     container_name: msgvault
-    user: root  # Required for Synology NAS ACLs
+    user: "${MSGVAULT_UID:?set it in .env}:${MSGVAULT_GID:?set it in .env}"
     restart: unless-stopped
     ports:
       - "%d:8080"
@@ -466,12 +481,6 @@ rate_limit_qps = 5
       - TZ=America/Los_Angeles  # Adjust to your timezone
       - MSGVAULT_HOME=/data
     command: ["serve"]
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
 `, port)
 
 	composePath := filepath.Join(bundleDir, "docker-compose.yml")

@@ -2,7 +2,6 @@ package store
 
 import (
 	"math"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,10 +15,7 @@ import (
 // Bloom filter makes every call read the rest of the archive's raw payloads.
 func TestArchivedRawScanPlansStopAtLimit(t *testing.T) {
 	require := require.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "scan.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "walk@example.test")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")

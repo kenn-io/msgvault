@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/duckdbutil"
 )
 
 // Mode selects the base population used to build the relationship index.
@@ -88,65 +90,17 @@ func Build(
 	db sqlExecutor,
 	opts BuildOptions,
 ) (result BuildResult, resultErr error) {
-	if db == nil {
-		return BuildResult{}, errors.New("build relationship index: nil database")
-	}
-	if err := validateBuildOptions(opts); err != nil {
+	b, err := newBuilder(db, opts)
+	if err != nil {
 		return BuildResult{}, err
 	}
-	if opts.Mode > ModeAppendRepair {
-		return BuildResult{}, fmt.Errorf("build relationship index: unknown mode %d", opts.Mode)
-	}
-
-	b := builder{db: db, opts: opts}
 	defer func() {
 		// Drop the build tables even when ctx was canceled mid-build.
 		resultErr = errors.Join(resultErr, b.dropBuildTables(context.WithoutCancel(ctx)))
 	}()
 
-	for _, dataset := range baseIdentityDatasets {
-		root := opts.StagedBaseRoot
-		if opts.Mode == ModeIndexOnly &&
-			!datasetContainsParquet(opts.StagedBaseRoot, dataset) {
-			root = opts.CommittedRoot
-		}
-		if err := requireParquetDataset(root, dataset); err != nil {
-			return BuildResult{}, fmt.Errorf("build relationship index in mode %d: %w", opts.Mode, err)
-		}
-	}
-	if opts.Mode == ModeIncremental {
-		if err := requireParquetDataset(opts.CommittedRoot, DatasetActivity); err != nil {
-			return BuildResult{}, fmt.Errorf("build incremental relationship index: %w", err)
-		}
-	}
-	// Standalone legacy fixtures may omit the optional policy projection. A
-	// current cache export always supplies it; inspect once before building facts.
-	columns, err := func() ([]string, error) {
-		rows, err := db.QueryContext(ctx, "SELECT * FROM "+b.messageRelation()+" LIMIT 0")
-		if err != nil {
-			return nil, fmt.Errorf("inspect message policy projection: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-		columns, columnsErr := rows.Columns()
-		rowsErr := rows.Err()
-		closeErr := rows.Close()
-		return columns, errors.Join(columnsErr, rowsErr, closeErr)
-	}()
+	b, err = b.buildActivity(ctx)
 	if err != nil {
-		return BuildResult{}, err
-	}
-	for _, column := range columns {
-		if column == "conversation_tier" {
-			b.hasConversationTier = true
-		}
-	}
-	for _, dataset := range RequiredDatasets {
-		if err := resetOutputDataset(opts.OutputRoot, dataset); err != nil {
-			return BuildResult{}, err
-		}
-	}
-
-	if err := b.copyRelationshipActivity(ctx); err != nil {
 		return BuildResult{}, err
 	}
 	activity := b.activityRelation()
@@ -227,6 +181,85 @@ func Build(
 	}, nil
 }
 
+// BuildActivity derives only the relationship activity dataset, the first step
+// of Build. The other derived datasets are removed from the output.
+func BuildActivity(ctx context.Context, db sqlExecutor, opts BuildOptions) error {
+	b, err := newBuilder(db, opts)
+	if err != nil {
+		return err
+	}
+	_, err = b.buildActivity(ctx)
+	return err
+}
+
+func newBuilder(db sqlExecutor, opts BuildOptions) (builder, error) {
+	if db == nil {
+		return builder{}, errors.New("build relationship index: nil database")
+	}
+	if err := validateBuildOptions(opts); err != nil {
+		return builder{}, err
+	}
+	if opts.Mode > ModeAppendRepair {
+		return builder{}, fmt.Errorf("build relationship index: unknown mode %d", opts.Mode)
+	}
+	return builder{db: db, opts: opts}, nil
+}
+
+// buildActivity returns the builder with what it learned about the base data.
+func (b builder) buildActivity(ctx context.Context) (builder, error) {
+	db, opts := b.db, b.opts
+	b.baseRoots = make(map[string]string, len(baseIdentityDatasets))
+	for _, dataset := range baseIdentityDatasets {
+		root := opts.StagedBaseRoot
+		if opts.Mode == ModeIndexOnly {
+			hasStaged, err := datasetContainsParquet(opts.StagedBaseRoot, dataset)
+			if err != nil {
+				return b, fmt.Errorf("build relationship index in mode %d: inspect staged %s: %w", opts.Mode, dataset, err)
+			}
+			if !hasStaged {
+				root = opts.CommittedRoot
+			}
+		}
+		if err := requireParquetDataset(root, dataset); err != nil {
+			return b, fmt.Errorf("build relationship index in mode %d: %w", opts.Mode, err)
+		}
+		b.baseRoots[dataset] = root
+	}
+	if opts.Mode == ModeIncremental {
+		if err := requireParquetDataset(opts.CommittedRoot, DatasetActivity); err != nil {
+			return b, fmt.Errorf("build incremental relationship index: %w", err)
+		}
+	}
+	// Standalone legacy fixtures may omit the optional policy projection. A
+	// current cache export always supplies it; inspect once before building facts.
+	columns, err := func() ([]string, error) {
+		rows, err := db.QueryContext(ctx, "SELECT * FROM "+b.messageRelation()+" LIMIT 0")
+		if err != nil {
+			return nil, fmt.Errorf("inspect message policy projection: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		columns, columnsErr := rows.Columns()
+		rowsErr := rows.Err()
+		closeErr := rows.Close()
+		return columns, errors.Join(columnsErr, rowsErr, closeErr)
+	}()
+	if err != nil {
+		return b, err
+	}
+	for _, column := range columns {
+		if column == "conversation_tier" {
+			b.hasConversationTier = true
+		}
+	}
+	for _, dataset := range RequiredDatasets {
+		if err := resetOutputDataset(opts.OutputRoot, dataset); err != nil {
+			return b, err
+		}
+	}
+
+	return b, b.copyRelationshipActivity(ctx)
+}
+
 var baseIdentityDatasets = []string{
 	"messages",
 	"sources",
@@ -245,6 +278,7 @@ type builder struct {
 	hasConversationTier bool
 	db                  sqlExecutor
 	opts                BuildOptions
+	baseRoots           map[string]string
 }
 
 func (b builder) stageSummaries(ctx context.Context, activity string, effectiveAt time.Time, repair contributionRepair) error {
@@ -285,9 +319,8 @@ func (b builder) stageSummaries(ctx context.Context, activity string, effectiveA
 }
 
 func (b builder) base(dataset string) string {
-	if b.opts.Mode == ModeIndexOnly &&
-		!datasetContainsParquet(b.opts.StagedBaseRoot, dataset) {
-		return b.committed(dataset)
+	if root, ok := b.baseRoots[dataset]; ok {
+		return parquetDatasetGlob(root, dataset)
 	}
 	return parquetDatasetGlob(b.opts.StagedBaseRoot, dataset)
 }
@@ -423,7 +456,11 @@ func (b builder) copyRelationshipActivity(ctx context.Context) error {
 			return fmt.Errorf("drop staged activity year: %w", err)
 		}
 	}
-	if !datasetContainsParquet(b.opts.OutputRoot, DatasetActivity) {
+	hasActivity, err := datasetContainsParquet(b.opts.OutputRoot, DatasetActivity)
+	if err != nil {
+		return fmt.Errorf("inspect staged %s: %w", DatasetActivity, err)
+	}
+	if !hasActivity {
 		if err := b.copyEmptyRelationshipActivity(ctx); err != nil {
 			return err
 		}
@@ -574,13 +611,17 @@ func collectActivityStats(
 }
 
 func requireParquetDataset(root, dataset string) error {
-	if !datasetContainsParquet(root, dataset) {
+	found, err := datasetContainsParquet(root, dataset)
+	if err != nil {
+		return fmt.Errorf("inspect %s Parquet shards: %w", dataset, err)
+	}
+	if !found {
 		return fmt.Errorf("%s has no Parquet shard", dataset)
 	}
 	return nil
 }
 
-func datasetContainsParquet(root, dataset string) bool {
+func datasetContainsParquet(root, dataset string) (bool, error) {
 	datasetRoot := filepath.Join(root, dataset)
 	found := false
 	err := filepath.WalkDir(datasetRoot, func(_ string, entry fs.DirEntry, walkErr error) error {
@@ -592,7 +633,13 @@ func datasetContainsParquet(root, dataset string) bool {
 		}
 		return nil
 	})
-	return err == nil && found
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return found, nil
 }
 
 func resetOutputDataset(root, dataset string) error {
@@ -611,19 +658,40 @@ func conversationParticipantsFingerprint(
 	db sqlExecutor,
 	path string,
 ) (string, error) {
-	// FingerprintConversationParticipants consumes these rows and checks rows.Err.
-	//nolint:rowserrcheck // the helper owns iteration and error checking
-	rows, err := db.QueryContext(ctx, `
+	return FingerprintDuckDB(ctx, db, FingerprintConversationParticipants, `
 		SELECT conversation_id::BIGINT, participant_id::BIGINT
-		FROM read_parquet(?)
+		FROM read_parquet(?, hive_partitioning=false)
 		ORDER BY conversation_id, participant_id
 	`, path)
+}
+
+// FingerprintDuckDB streams an ordered query on the build's private DuckDB.
+// With insertion order disabled, parallel ORDER BY can deliver separately
+// sorted runs. Preserve order only for the hash so it matches SQLite.
+func FingerprintDuckDB(
+	ctx context.Context,
+	db sqlExecutor,
+	fingerprint func(FingerprintRows) (string, error),
+	query string,
+	args ...any,
+) (result string, err error) {
+	if _, err := db.ExecContext(ctx, "SET preserve_insertion_order = true"); err != nil {
+		return "", fmt.Errorf("preserve fingerprint order: %w", err)
+	}
+	defer func() {
+		// Restore the build policy even if the query was canceled.
+		if _, restoreErr := db.ExecContext(context.WithoutCancel(ctx), "SET preserve_insertion_order = false"); restoreErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore DuckDB ordering: %w", restoreErr))
+		}
+	}()
+
+	//nolint:rowserrcheck // The fingerprint function consumes the rows and checks rows.Err.
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return "", fmt.Errorf("fingerprint conversation participants: %w", err)
+		return "", fmt.Errorf("query fingerprint rows: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-
-	return FingerprintConversationParticipants(rows)
+	return fingerprint(rows)
 }
 
 func collectCacheStats(
@@ -652,8 +720,8 @@ SELECT
 	(SELECT count(DISTINCT domain) FROM senders),
 	(SELECT min(year(sent_at)) FROM messages),
 	(SELECT max(year(sent_at)) FROM messages),
-	(SELECT coalesce(sum(size_estimate), 0) FROM messages),
-	(SELECT coalesce(sum(try_cast(a.size AS BIGINT)), 0) FROM %s a WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id=a.message_id))`,
+	(SELECT `+SaturatedSumSQL("size_estimate")+` FROM messages),
+	(SELECT `+SaturatedSumSQL("try_cast(a.size AS BIGINT)")+` FROM %s a WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id=a.message_id))`,
 		inputs.messages,
 		SenderAddressExpr("mr", "p"),
 		SenderDomainExpr("mr", "p"),
@@ -692,23 +760,23 @@ type cacheStatsRelations struct {
 	attachments  string
 }
 
-func readParquetRelation(paths []string, hivePartitioning bool) string {
+func readParquetRelation(paths []string, unionByName bool) string {
 	quotedPaths := make([]string, len(paths))
 	for i, path := range paths {
 		quotedPaths[i] = "'" + quoteSQLString(path) + "'"
 	}
-	options := ""
-	if hivePartitioning {
-		options = ", hive_partitioning=true, union_by_name=true"
+	options := ", hive_partitioning=false"
+	if unionByName {
+		options = ", hive_partitioning=false, union_by_name=true"
 	}
 	return "read_parquet([" + strings.Join(quotedPaths, ",") + "]" + options + ")"
 }
 
 func parquetDatasetGlob(root, dataset string) string {
 	if dataset == "messages" || dataset == DatasetActivity {
-		return filepath.Join(root, dataset, "**", "*.parquet")
+		return duckdbutil.ParquetGlob(root, dataset, "**", "*.parquet")
 	}
-	return filepath.Join(root, dataset, "*.parquet")
+	return duckdbutil.ParquetGlob(root, dataset, "*.parquet")
 }
 
 func quoteSQLString(value string) string {

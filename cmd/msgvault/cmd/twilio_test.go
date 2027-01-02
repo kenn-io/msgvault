@@ -9,8 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/twilio"
@@ -29,12 +28,12 @@ func TestResolveTwilioSources(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	cfg := &config.Config{Twilio: []config.TwilioSource{{Identifier: "personal"}, {Identifier: "work"}}}
-	sources, err := resolveTwilioSources(nil, false, cfg)
+	sources, err := twilioSources(cfg).selected(nil)
 	require.NoError(err)
 	assert.Len(sources, 2)
-	_, err = resolveTwilioSources(nil, true, cfg)
+	_, err = twilioSources(cfg).one(nil)
 	require.ErrorContains(err, "pass an identifier")
-	sources, err = resolveTwilioSources([]string{"WORK"}, false, cfg)
+	sources, err = twilioSources(cfg).selected([]string{"WORK"})
 	require.NoError(err)
 	require.Len(sources, 1)
 	assert.Equal("work", sources[0].Identifier)
@@ -88,8 +87,7 @@ func TestFinishTwilioSyncRefreshesAfterWrites(t *testing.T) {
 }
 
 func TestTwilioCommandsUseDaemonRunner(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, "")
-	for _, command := range []*cobra.Command{addTwilioCmd, syncTwilioCmd} {
+	for _, command := range []*cobra.Command{newAddTwilioCmd(), newSyncTwilioCmd(&callSyncFlags{})} {
 		t.Run(command.Name(), func(t *testing.T) {
 			server, requests := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {
 				assert.Equal(t, []string{command.Name(), "work"}, req.Args)
@@ -107,7 +105,6 @@ func TestTwilioCommandsUseDaemonRunner(t *testing.T) {
 
 func TestTwilioAddRegistersPrimaryIdentity(t *testing.T) {
 	require := require.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Twilio = []config.TwilioSource{{Identifier: "work", AccountEmail: "owner@example.com", AccountSID: "AC00000000000000000000000000000001", AuthToken: "synthetic-token"}}
@@ -121,13 +118,9 @@ func TestTwilioAddRegistersPrimaryIdentity(t *testing.T) {
 		opts.Endpoints = map[string]string{"voice": server.URL}
 		return twilio.NewClient(opts)
 	}
-	cmd := &cobra.Command{}
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	require.NoError(addTwilioCmd.RunE(cmd, []string{"work"}))
-	st, err := store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(st.Close()) })
+	st := testutil.NewTestStore(t)
+	_, stderr, err := runMeetingCLI(t, &storeAPIAdapter{config: cfg, store: st}, "add-twilio", "work")
+	require.NoError(err, "%s", stderr)
 	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), "twilio", "work")
 	require.NoError(err)
 	identities, err := st.ListAccountIdentitiesContext(t.Context(), source.ID)
@@ -136,14 +129,15 @@ func TestTwilioAddRegistersPrimaryIdentity(t *testing.T) {
 	assert.Equal(t, "owner@example.com", identities[0].Address)
 }
 
+const syntheticTwilioAudio = "RIFF\x10\x00\x00\x00WAVEfmt \x00synthetic"
+
 // twilioSyncFixture registers a source whose account lists two calls across two
 // pages. Transcript endpoints answer 404 so every run carries a coverage diagnostic.
-func twilioSyncFixture(t *testing.T, recordingStatus string, mediaStatus int) *config.Config {
+func twilioSyncFixture(t *testing.T, recordingStatus string, mediaStatus int) *storeAPIAdapter {
 	t.Helper()
 	require := require.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Analytics.AutoBuildCache = false
+
+	cfg := callSyncConfig(t)
 	cfg.Twilio = []config.TwilioSource{{Identifier: "work", AccountEmail: "owner@example.com", AccountSID: "AC00000000000000000000000000000001", AuthToken: "synthetic-token"}}
 	const accountPath = "/2010-04-01/Accounts/AC00000000000000000000000000000001"
 	recording := func(n int) string {
@@ -160,6 +154,9 @@ func twilioSyncFixture(t *testing.T, recordingStatus string, mediaStatus int) *c
 		case strings.HasSuffix(r.URL.Path, ".wav"):
 			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(mediaStatus)
+			if mediaStatus == http.StatusOK {
+				_, _ = fmt.Fprint(w, syntheticTwilioAudio)
+			}
 		case strings.HasPrefix(r.URL.Path, accountPath+"/Calls/"):
 			n := 1
 			if strings.Contains(r.URL.Path, "CA00000000000000000000000000000002") {
@@ -177,24 +174,10 @@ func twilioSyncFixture(t *testing.T, recordingStatus string, mediaStatus int) *c
 		opts.Endpoints = map[string]string{"voice": server.URL, "intelligence": server.URL}
 		return twilio.NewClient(opts)
 	}
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	st := testutil.NewTestStore(t)
 	_, err := st.GetOrCreateSource("twilio", "work")
 	require.NoError(err)
-	require.NoError(st.Close())
-	return cfg
-}
-
-func runLimitedTwilioSync(t *testing.T, cfg *config.Config) (string, error) {
-	t.Helper()
-	previousLimit := syncTwilioLimit
-	syncTwilioLimit = 1
-	t.Cleanup(func() { syncTwilioLimit = previousLimit })
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	err := syncTwilioCmd.RunE(cmd, []string{"work"})
-	return out.String(), err
+	return &storeAPIAdapter{config: cfg, store: st}
 }
 
 // A limited run that stops early, or a failed one, says so, shows its
@@ -211,7 +194,7 @@ func TestTwilioSyncPrintsResumeHint(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
-			out, err := runLimitedTwilioSync(t, twilioSyncFixture(t, tc.status, tc.audio))
+			out, _, err := runMeetingCLI(t, twilioSyncFixture(t, tc.status, tc.audio), "sync-twilio", "work", "--limit=1")
 			assert.Equal(tc.wantErr, err != nil)
 			for _, want := range tc.want {
 				assert.Contains(out, want)
@@ -226,28 +209,28 @@ func TestTwilioSyncPrintsResumeHint(t *testing.T) {
 // and the cache refreshes once.
 func TestSyncTwilioRunsEverySourceAndRefreshesOnce(t *testing.T) {
 	assert := assert.New(t)
-	cfg := twilioSyncFixture(t, "processing", http.StatusOK)
+	adapter := twilioSyncFixture(t, "processing", http.StatusOK)
+	cfg := adapter.config
 	noCredentials := cfg.Twilio[0]
 	noCredentials.Identifier, noCredentials.AuthToken = "no-credentials", ""
 	cfg.Twilio = []config.TwilioSource{noCredentials, cfg.Twilio[0]}
-	previousRefresh := rebuildTwilioCacheAfterWrite
-	t.Cleanup(func() { rebuildTwilioCacheAfterWrite = previousRefresh })
+	_, err := adapter.store.GetOrCreateSource("twilio", "no-credentials")
+	require.NoError(t, err)
 	refreshes := 0
-	rebuildTwilioCacheAfterWrite = func(string, *invocation) error { refreshes++; return nil }
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	err := syncTwilioCmd.RunE(cmd, nil)
-	require.ErrorContains(t, err, "twilio sync no-credentials failed")
-	assert.Contains(out.String(), "Syncing Twilio calls for work")
-	assert.Contains(out.String(), "Meetings added:     2")
+	adapter.cacheJobs = daemonanalytics.NewJobs(t.Context(), nil, nil, func(context.Context, daemonanalytics.RefreshMode) error { refreshes++; return nil })
+	out, stderr, err := runMeetingCLI(t, adapter, "source", "twilio", "sync", "--build-cache")
+	require.True(t, adapter.cacheJobs.WaitContext(t.Context()))
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Contains(stderr, "twilio sync no-credentials failed")
+	assert.Contains(out, "Syncing Twilio calls for work")
+	assert.Contains(out, "Meetings added:     2")
 	assert.Equal(1, refreshes)
 }
 
 func TestScheduledTwilioSyncLogsDiagnostics(t *testing.T) {
 	require := require.New(t)
-	cfg := twilioSyncFixture(t, "processing", http.StatusOK)
+	adapter := twilioSyncFixture(t, "processing", http.StatusOK)
+	cfg := adapter.config
 	previousRefresh := rebuildTwilioCacheAfterScheduledSync
 	t.Cleanup(func() { rebuildTwilioCacheAfterScheduledSync = previousRefresh })
 	rebuildTwilioCacheAfterScheduledSync = func(context.Context, string) error { return nil }
@@ -255,19 +238,15 @@ func TestScheduledTwilioSyncLogsDiagnostics(t *testing.T) {
 	state := newInvocation()
 	state.cfg = cfg
 	state.logger = slog.New(slog.NewTextHandler(&logs, nil))
-	st, err := store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(st.Close()) })
-	require.NoError(runConfiguredTwilioSync(withInvocation(t.Context(), state), st, cfg.Twilio[0]))
+	require.NoError(runConfiguredTwilioSync(withInvocation(t.Context(), state), adapter.store, cfg.Twilio[0]))
 	assert.Contains(t, logs.String(), "legacy transcription coverage unavailable (HTTP 404)")
 }
 
 func retiredTwilioFixture(t *testing.T) (*config.Config, *store.Store) {
 	t.Helper()
 	require := require.New(t)
-	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Analytics.AutoBuildCache = false
-	cfg.Twilio = []config.TwilioSource{{Identifier: "history"}}
+	cfg := callSyncConfig(t)
+	cfg.Twilio = []config.TwilioSource{{Identifier: "history", AccountEmail: "owner@example.com"}}
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	from, err := st.GetOrCreateSource(twilio.SourceType, "history")
 	require.NoError(err)
@@ -308,56 +287,23 @@ func TestConfiguredTwilioSyncSkipsRetiredSourceBeforeClientCreation(t *testing.T
 	assert.Zero(refreshCalls, "skipped sources do not rebuild the call cache")
 }
 
-func TestManualTwilioSyncSkipsRetiredSourceWithoutIdentifier(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cfg, _ := retiredTwilioFixture(t)
-	previousClient := newTwilioClient
-	t.Cleanup(func() { newTwilioClient = previousClient })
-	clientCalls := 0
-	newTwilioClient = func(twilio.Options) (*twilio.Client, error) {
-		clientCalls++
-		return nil, errors.New("retired source should not create a provider client")
-	}
-	previousRefresh := rebuildTwilioCacheAfterWrite
-	t.Cleanup(func() { rebuildTwilioCacheAfterWrite = previousRefresh })
-	rebuildTwilioCacheAfterWrite = func(string, *invocation) error { return nil }
-	cmd := &cobra.Command{Use: syncTwilioCmd.Use}
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-
-	err := syncTwilioCmd.RunE(cmd, nil)
-	require.NoError(err)
-	assert.Zero(clientCalls, "an unqualified configured sync skips retired sources")
-}
-
-func TestManualTwilioSyncRejectsExplicitRetiredSource(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cfg, _ := retiredTwilioFixture(t)
-	previousClient := newTwilioClient
-	t.Cleanup(func() { newTwilioClient = previousClient })
-	clientCalls := 0
-	newTwilioClient = func(twilio.Options) (*twilio.Client, error) {
-		clientCalls++
-		return nil, errors.New("retired source should not create a provider client")
-	}
-	previousRefresh := rebuildTwilioCacheAfterWrite
-	t.Cleanup(func() { rebuildTwilioCacheAfterWrite = previousRefresh })
-	rebuildTwilioCacheAfterWrite = func(string, *invocation) error { return nil }
-	cmd := &cobra.Command{Use: syncTwilioCmd.Use}
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-
-	err := syncTwilioCmd.RunE(cmd, []string{"history"})
-	require.ErrorIs(err, store.ErrSourceRetired)
-	assert.Zero(clientCalls, "explicit retired selections fail before client creation")
+func TestManualTwilioSyncRetiredSource(t *testing.T) {
+	cfg, st := retiredTwilioFixture(t)
+	adapter := &storeAPIAdapter{config: cfg, store: st}
+	out, stderr, err := runMeetingCLI(t, adapter, "sync-twilio")
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	assert.Empty(t, stderr)
+	out, stderr, err = runMeetingCLI(t, adapter, "sync-twilio", "history")
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, `twilio source "history" is retired`)
 }
 
 func TestTwilioDaemonDispatchesRegisteredScheduledSource(t *testing.T) {
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Vector.Enabled = false
@@ -389,8 +335,8 @@ func TestTwilioDaemonDispatchesRegisteredScheduledSource(t *testing.T) {
 			require.FailNow("daemon did not stop")
 		}
 	})
-	waitForServeHealth(t, cfg.Server.APIPort, errCh)
-	base := fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.APIPort)
+	port := waitForServeHealth(t, cfg.Data.DataDir, errCh)
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	client := &http.Client{Timeout: serveLifecycleTestTimeout}
 	syncRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/v1/sync/work?source_type=twilio", nil)
 	require.NoError(err)

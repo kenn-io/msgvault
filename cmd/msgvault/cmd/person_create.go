@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/githubsync"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/synccmd"
 	"go.kenn.io/msgvault/internal/textutil"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -54,6 +55,9 @@ func newPersonCreateCommand() *cobra.Command {
 		}
 		if flags.Changed("github") {
 			return runPersonCreateGitHub(cmd, args, githubLogin, input.IfExists, jsonOutput)
+		}
+		if inDaemon(cmd.Context()) {
+			return errors.New("person create requires --github")
 		}
 		input.Emails = parsePersonCreateContacts(emails)
 		input.Phones = parsePersonCreateContacts(phones)
@@ -131,7 +135,7 @@ func runPersonCreateGitHub(
 	if !githubsync.ValidLogin(login) {
 		return usageErr(cmd, fmt.Errorf("invalid GitHub login %q", login))
 	}
-	if !isDaemonCLISubprocess() {
+	if sourceRequestFrom(cmd) == nil {
 		return runDaemonCLICommandHTTPFromCobra(cmd, args)
 	}
 	if jsonOutput {
@@ -158,7 +162,7 @@ func runPersonCreateGitHub(
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
+	st, cleanup, err := requestStore(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -177,7 +181,7 @@ func runPersonCreateGitHub(
 	if person != nil {
 		person.Ensure = &store.PersonEnsureInfo{Status: store.PersonEnsureMatchedExisting, MatchBasis: []store.PersonMatchBasis{}, UnappliedContacts: []store.PersonUnappliedContact{}}
 	} else {
-		client, err := newConfiguredGitHubClient(state.cfg)
+		client, err := synccmd.OpenGitHub(state.cfg)
 		if err != nil {
 			return err
 		}

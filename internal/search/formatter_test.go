@@ -34,7 +34,7 @@ func TestFormatRoundTripsRepresentableQueryFields(t *testing.T) {
 		CcAddrs:         []string{"carol@example.com"},
 		BccAddrs:        []string{"archive@example.com"},
 		Filenames:       []string{"Budget Plan%.pdf", "界.csv"},
-		SubjectTerms:    []string{"project update"},
+		SubjectTerms:    []string{"project update", "«budget»", "“budget”", "„budget“", "‘budget’"},
 		Labels:          []string{`Important "Review"`},
 		HasAttachment:   &hasAttachment,
 		BeforeDate:      &before,

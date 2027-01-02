@@ -27,11 +27,9 @@ type RepairResult struct {
 	Subject         string
 }
 
-// RepairMessage fetches and strictly prepares one Gmail snapshot, publishes
-// all MIME attachment bytes durably, then invokes the guarded atomic store
-// replacement. Nothing before the final store call mutates archive rows, and
-// failed repairs remove any unreferenced blobs introduced by the attempt.
-func (s *Syncer) RepairMessage(ctx context.Context, request RepairRequest) (_ *RepairResult, repairErr error) {
+// ResolveRepairTarget applies the same Gmail and ambiguity checks for local
+// OAuth preflight and for the authoritative lookup on the daemon.
+func ResolveRepairTarget(ctx context.Context, st *store.Store, request RepairRequest) (*store.RepairMessageTarget, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -42,7 +40,7 @@ func (s *Syncer) RepairMessage(ctx context.Context, request RepairRequest) (_ *R
 	if request.SourceID < 0 {
 		return nil, errors.New("repair message source ID must be positive")
 	}
-	targets, err := s.store.FindRepairMessageTargetsContext(ctx, request.Reference, request.SourceID)
+	targets, err := st.FindRepairMessageTargetsContext(ctx, request.Reference, request.SourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -56,6 +54,22 @@ func (s *Syncer) RepairMessage(ctx context.Context, request RepairRequest) (_ *R
 	if target.SourceType != sourceTypeGmail {
 		return nil, fmt.Errorf("repair message source %d is %s, not gmail", target.SourceID, target.SourceType)
 	}
+	return &target, nil
+}
+
+// RepairMessage fetches and strictly prepares one Gmail snapshot, publishes
+// all MIME attachment bytes durably, then invokes the guarded atomic store
+// replacement. Nothing before the final store call mutates archive rows, and
+// failed repairs remove any unreferenced blobs introduced by the attempt.
+func (s *Syncer) RepairMessage(ctx context.Context, request RepairRequest) (*RepairResult, error) {
+	target, err := ResolveRepairTarget(ctx, s.store, request)
+	if err != nil {
+		return nil, err
+	}
+	return s.repairTarget(ctx, target)
+}
+
+func (s *Syncer) repairTarget(ctx context.Context, target *store.RepairMessageTarget) (_ *RepairResult, repairErr error) {
 	profile, err := s.client.GetProfile(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read authenticated Gmail account: %w", err)

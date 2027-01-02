@@ -4,7 +4,6 @@
 package mscalendar
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
@@ -20,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 // SourceType is the sources.source_type value for a Graph calendar.
@@ -102,7 +102,11 @@ func (c *Client) MailboxTimeZone(ctx context.Context) (string, error) {
 	if err := json.Unmarshal(body, &v); err != nil {
 		return "", fmt.Errorf("decode mailbox time zone: %w", err)
 	}
-	return calevent.GraphZone(v.Value), nil
+	zone := calevent.GraphZone(v.Value)
+	if _, err := calevent.LoadZone(zone); err != nil {
+		return "UTC", nil //nolint:nilerr // Keep syncing in UTC when Outlook supplies a custom mailbox zone.
+	}
+	return zone, nil
 }
 
 // Summary reports what one sync did.
@@ -153,7 +157,7 @@ func register(ctx context.Context, st *store.Store, email string, cals []Calenda
 	sources := make([]*store.Source, 0, len(cals))
 	kept := make([]Calendar, 0, len(cals))
 	for _, cal := range cals {
-		src, err := st.GetOrCreateSource(SourceType, email+"/"+cal.ID)
+		src, err := st.GetOrCreateSourceContext(context.WithoutCancel(ctx), SourceType, email+"/"+cal.ID)
 		if errors.Is(err, store.ErrSourceRetired) {
 			continue
 		}
@@ -182,7 +186,7 @@ func configure(ctx context.Context, st *store.Store, src *store.Source, email st
 	}
 	// Name a new source only, so a name set with update-account survives.
 	if !src.DisplayName.Valid || src.DisplayName.String == "" {
-		if err := st.UpdateSourceDisplayName(src.ID, email+" / "+cal.Name); err != nil {
+		if err := st.UpdateSourceDisplayNameContext(context.WithoutCancel(ctx), src.ID, email+" / "+cal.Name); err != nil {
 			return err
 		}
 	}
@@ -225,12 +229,17 @@ func Sync(ctx context.Context, st *store.Store, c *Client, email string, discove
 	for _, cal := range cals {
 		owned[cal.ID] = cal
 	}
-	known, err := st.GetSourcesByTypeAndAccount(SourceType, email)
+	known, err := st.GetSourcesByTypeAndAccountContext(context.WithoutCancel(ctx), SourceType, email)
 	if err != nil {
 		return nil, err
 	}
 	sum := &Summary{}
+	var failures []error
 	for _, src := range known {
+		if ctx.Err() != nil {
+			failures = append(failures, ctx.Err())
+			break
+		}
 		id := sourceCalendarID(src)
 		if src.MergedIntoSourceID != 0 || id == "" {
 			continue
@@ -240,48 +249,51 @@ func Sync(ctx context.Context, st *store.Store, c *Client, email string, discove
 			// A calendar that the mailbox no longer owns was deleted or moved
 			// away. Its events stay in the archive, marked deleted.
 			if err := retireCalendar(ctx, st, src); err != nil {
-				return sum, fmt.Errorf("calendar %s: %w", src.Identifier, err)
+				failures = append(failures, fmt.Errorf("calendar %s: %w", src.Identifier, err))
 			}
 			continue
 		}
 		if err := configure(ctx, st, src, email, cal); err != nil {
-			return sum, err
+			failures = append(failures, fmt.Errorf("calendar %s: %w", cal.Name, err))
+			continue
 		}
 		sum.Calendars++
 		if err := syncCalendar(ctx, st, c, src, cal, email, log, sum); err != nil {
-			return sum, fmt.Errorf("calendar %s: %w", cal.Name, err)
+			failures = append(failures, fmt.Errorf("calendar %s: %w", cal.Name, err))
 		}
 	}
 	sum.Duration = time.Since(start)
-	return sum, nil
+	return sum, errors.Join(failures...)
 }
 
 func retireCalendar(ctx context.Context, st *store.Store, src *store.Source) (err error) {
-	syncID, err := st.StartSync(src.ID, "full")
+	syncID, err := st.StartSyncContext(context.WithoutCancel(ctx), src.ID, "full")
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if err != nil {
-			_ = st.FailSync(syncID, err.Error())
+			_ = st.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error())
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &err) }()
 	if _, err := st.ScopedToSync(src.ID, syncID).ReconcileSourceMessageSnapshot(ctx, src.ID, map[string]struct{}{}); err != nil {
 		return err
 	}
-	return st.CompleteSync(syncID, "")
+	return st.CompleteSyncContext(context.WithoutCancel(ctx), syncID, "")
 }
 
 func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.Source, cal Calendar, email string, log *slog.Logger, sum *Summary) (err error) {
-	syncID, err := st.StartSync(src.ID, "full")
+	syncID, err := st.StartSyncContext(context.WithoutCancel(ctx), src.ID, "full")
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if err != nil {
-			_ = st.FailSync(syncID, err.Error())
+			_ = st.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error())
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &err) }()
 	scoped := st.ScopedToSync(src.ID, syncID)
 	ec := &eventContext{calendarID: cal.ID, email: email, mailbox: calevent.NormalizeEmail(cal.Owner.Address), zone: cal.Zone}
 	seen := map[string]struct{}{}
@@ -305,16 +317,18 @@ func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.So
 		}
 	}
 
-	var masters []string
+	type eventHead struct {
+		ID      string `json:"id"`
+		Type    string `json:"type"`
+		Subject string `json:"subject"`
+	}
+	var masters []eventHead
 	listURL := "/me/calendars/" + url.PathEscape(cal.ID) + "/events?$top=100&$select=" + eventSelect
 	_, err = msgraph.PageThrough(ctx, c.Client, listURL, func(page []jsontext.Value) {
 		for _, raw := range page {
-			var head struct {
-				ID   string `json:"id"`
-				Type string `json:"type"`
-			}
+			var head eventHead
 			if json.Unmarshal(raw, &head) == nil && head.Type == "seriesMaster" {
-				masters = append(masters, head.ID)
+				masters = append(masters, head)
 				continue
 			}
 			persist(raw)
@@ -335,12 +349,13 @@ func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.So
 		zone   string
 	}
 	seriesDates := map[string]seriesDate{}
-	for _, id := range masters {
+	for _, head := range masters {
+		id := head.ID
 		fetched[id] = true
 		raw, err := c.GetRaw(ctx, "/me/events/"+url.PathEscape(id)+"?$select="+eventSelect+
 			",cancelledOccurrences,exceptionOccurrences&$expand=exceptionOccurrences($select="+eventSelect+")")
 		if err != nil {
-			return fmt.Errorf("read series: %w", err)
+			return fmt.Errorf("read series %q (%s): %w", head.Subject, id, err)
 		}
 		persist(raw)
 		var detail struct {
@@ -348,7 +363,7 @@ func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.So
 			Next       string           `json:"exceptionOccurrences@odata.nextLink"`
 		}
 		if err := json.Unmarshal(raw, &detail); err != nil {
-			return fmt.Errorf("decode series: %w", err)
+			return fmt.Errorf("decode series %q (%s): %w", head.Subject, id, err)
 		}
 		// An expanded collection can page. A partial list would make the
 		// missing edits look undone.
@@ -356,20 +371,15 @@ func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.So
 			if _, err := msgraph.PageThrough(ctx, c.Client, detail.Next, func(page []jsontext.Value) {
 				detail.Exceptions = append(detail.Exceptions, page...)
 			}); err != nil {
-				return fmt.Errorf("read series edits: %w", err)
+				return fmt.Errorf("read edits of series %q (%s): %w", head.Subject, id, err)
 			}
 		}
 		master, err := calevent.DecodeGraphEvent(raw)
 		if err != nil {
-			return fmt.Errorf("decode series: %w", err)
+			return fmt.Errorf("decode series %q (%s): %w", head.Subject, id, err)
 		}
-		ec.seriesAllDay, ec.seriesZone = &master.IsAllDay, calevent.GraphZone(master.OriginalStartTimeZone)
-		// An all-day series takes its dates from its bounds, which follow its
-		// own zone. A timed series repeats in its recurrence zone.
-		if !master.IsAllDay && master.Recurrence != nil && master.Recurrence.Range.RecurrenceTimeZone != "" {
-			ec.seriesZone = calevent.GraphZone(master.Recurrence.Range.RecurrenceTimeZone)
-		}
-		ec.seriesZone = cmp.Or(ec.seriesZone, ec.zone)
+		ec.seriesAllDay = &master.IsAllDay
+		ec.seriesZone, _ = calevent.GraphSeriesZone(master, ec.zone)
 		seriesDates[master.ID] = seriesDate{allDay: master.IsAllDay, zone: ec.seriesZone}
 		for _, id := range master.CancelledOccurrences {
 			// Graph names a cancelled occurrence OID.<item id>.<original local date>.
@@ -522,7 +532,7 @@ func persistEvent(ctx context.Context, st *store.Store, sourceID int64, ec *even
 	// write below takes the source's account attribution lock.
 	ids := make([]int64, 0, len(participants))
 	for _, p := range participants {
-		id, err := st.EnsureParticipant(p.EmailAddress, p.DisplayName, p.Domain)
+		id, err := st.EnsureParticipantContext(context.WithoutCancel(ctx), p.EmailAddress, p.DisplayName, p.Domain)
 		if err != nil {
 			return "", false, fmt.Errorf("participant: %w", err)
 		}
@@ -640,40 +650,33 @@ func rfc3339(v struct {
 // serializeBody matches the Google body: title, time, location, description
 // and attendee names. Addresses reach full-text search through ToAddrs only.
 func serializeBody(g calevent.GraphEvent, start sql.NullTime, zone string) string {
-	var b strings.Builder
-	line := func(s string) {
-		if s = strings.TrimSpace(s); s != "" {
-			b.WriteString(s + "\n")
-		}
-	}
-	line(g.Subject)
+	var when string
 	if start.Valid {
 		if g.IsAllDay {
-			line("When: " + calevent.GraphAllDayDate(g.Start, g.OriginalStartTimeZone, zone) + " (all day)")
+			first, _ := time.Parse(time.DateOnly, calevent.GraphAllDayDate(g.Start, g.OriginalStartTimeZone, zone))
+			last, _ := time.Parse(time.DateOnly, calevent.GraphAllDayDate(g.End, g.OriginalStartTimeZone, zone))
+			when = calevent.WhenLine(first, last, true)
 		} else if end, err := calevent.GraphDateTime(g.End); err == nil {
 			// Show the clock of the event's zone, as the Google body does.
 			// Only a missing or unknown zone falls back to the mailbox's.
-			loc, err := time.LoadLocation(calevent.GraphZone(g.OriginalStartTimeZone))
-			if err != nil || g.OriginalStartTimeZone == "" {
+			eventZone, unknown := calevent.GraphSeriesZone(g, zone)
+			loc, err := time.LoadLocation(eventZone)
+			if err != nil || eventZone == "" {
 				if loc, err = calevent.GraphLocation("", zone); err != nil {
 					loc = time.UTC
 				}
 			}
-			line("When: " + start.Time.In(loc).Format("2006-01-02 15:04") + " - " + end.In(loc).Format("2006-01-02 15:04"))
+			when = calevent.WhenLine(start.Time.In(loc), end.In(loc), false)
+			if unknown {
+				when += "\nTime zone unknown; repeated times are approximate. Meetings may be an hour or a day off, and cancelled ones may still show."
+			}
 		}
 	}
-	if g.Location.DisplayName != "" {
-		line("Location: " + g.Location.DisplayName)
-	}
-	line(g.Body.Content)
 	var names []string
 	for _, a := range g.Attendees {
 		if a.EmailAddress.Name != "" && a.Type != "resource" {
 			names = append(names, a.EmailAddress.Name)
 		}
 	}
-	if len(names) > 0 {
-		line("Attendees: " + strings.Join(names, ", "))
-	}
-	return strings.TrimSpace(b.String())
+	return calevent.BodyText(g.Subject, when, g.Location.DisplayName, strings.TrimSpace(g.Body.Content), names)
 }

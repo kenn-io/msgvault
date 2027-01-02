@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"net/http"
@@ -11,33 +10,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/api/apiwire"
 )
-
-type unencodableResponse struct {
-	ID  int64    `json:"id"`
-	Bad chan int `json:"bad"`
-}
-
-func TestMarshalAPIJSONWritesNothingOnError(t *testing.T) {
-	var buf bytes.Buffer
-	err := marshalAPIJSON(&buf, unencodableResponse{ID: 1, Bad: make(chan int)})
-	require.Error(t, err)
-	assert.Empty(t, buf.String(), "a failed marshal must not leave a partial body")
-}
-
-func TestWriteJSONMarshalFailureReturns500WithBody(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	rec := httptest.NewRecorder()
-
-	writeJSON(rec, http.StatusOK, unencodableResponse{ID: 1, Bad: make(chan int)})
-
-	assert.Equal(http.StatusInternalServerError, rec.Code)
-	var got ErrorResponse
-	require.NoError(jsonv2.Unmarshal(rec.Body.Bytes(), &got), "body: %q", rec.Body.String())
-	assert.Equal("internal_error", got.Error)
-	assert.Equal("Failed to encode response", got.Message)
-}
 
 const truncatedEmojiSnippet = "Calendar: lunch \xf0\x9f" // an emoji cut after two bytes
 
@@ -46,7 +21,7 @@ func TestWriteJSONReplacesInvalidUTF8(t *testing.T) {
 	assert := assert.New(t)
 	rec := httptest.NewRecorder()
 
-	writeJSON(rec, http.StatusOK, cliMessageResponse{ID: 7, Subject: "ok", Snippet: truncatedEmojiSnippet, BodyText: "tail"})
+	apiwire.WriteJSON(rec, http.StatusOK, cliMessageResponse{ID: 7, Subject: "ok", Snippet: truncatedEmojiSnippet, BodyText: "tail"})
 
 	assert.Equal(http.StatusOK, rec.Code)
 	assert.Equal("nosniff", rec.Header().Get("X-Content-Type-Options"))

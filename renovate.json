@@ -29,7 +29,7 @@
       "groupSlug": "dockerfile-dependencies"
     },
     {
-      "matchManagers": ["github-actions", "custom.regex"],
+      "matchManagers": ["github-actions"],
       "groupName": "GitHub Actions dependencies",
       "groupSlug": "github-actions-dependencies",
       "separateMajorMinor": false,
@@ -53,6 +53,13 @@
       "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
       "groupName": "kenn-io dependencies",
       "groupSlug": "kenn-io-dependencies"
+    },
+    {
+      "description": ["gotd/td takes a reconnect policy of this version's type, so a new major version cannot replace it here."],
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/cenkalti/backoff/v4"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
     },
     {
       "matchPackageNames": ["j178/prek"],

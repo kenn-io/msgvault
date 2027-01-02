@@ -5,13 +5,16 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/discord"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -20,8 +23,8 @@ func TestSyncDiscordNoArgumentContinuesAfterFailureInSourceIDOrder(t *testing.T)
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	first, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	second, err := st.GetOrCreateSource("discord", testDiscordGuildB)
@@ -30,7 +33,7 @@ func TestSyncDiscordNoArgumentContinuesAfterFailureInSourceIDOrder(t *testing.T)
 	api := newDiscordCLIServer(t)
 	api.fail["/guilds/"+testDiscordGuildA] = http.StatusForbidden
 
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := testSyncDiscordCmd(testDiscordRunner(t, st, tokensDir, api.server.URL))
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)
@@ -54,8 +57,8 @@ func TestSyncDiscordNoArgumentSkipsRetiredGuilds(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	retired, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	active, err := st.GetOrCreateSource("discord", testDiscordGuildB)
@@ -65,12 +68,12 @@ func TestSyncDiscordNoArgumentSkipsRetiredGuilds(t *testing.T) {
 		IntoSourceID: active.ID,
 	})
 	require.NoError(err)
-	historical, err := resolveDiscordSources(st, "")
+	historical, err := chatsync.ResolveDiscordSources(t.Context(), st, "")
 	require.NoError(err)
 	assert.Len(historical, 2, "history-oriented selection retains both source records")
 	api := newDiscordCLIServer(t)
 
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := testSyncDiscordCmd(testDiscordRunner(t, st, tokensDir, api.server.URL))
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 	require.NoError(cmd.Execute())
@@ -98,7 +101,7 @@ func TestSyncDiscordExplicitRetiredGuildFailsBeforeCredentialLookup(t *testing.T
 	require.NoError(err)
 	api := newDiscordCLIServer(t)
 
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, t.TempDir(), api.server.URL))
+	cmd := testSyncDiscordCmd(testDiscordRunner(t, st, filepath.Join(t.TempDir(), "tokens"), api.server.URL))
 	cmd.SetArgs([]string{testDiscordGuildA})
 	err = cmd.Execute()
 	require.ErrorIs(err, store.ErrSourceRetired)
@@ -109,8 +112,8 @@ func TestSyncDiscordResolvesAliasSelector(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	alias := "Archive Guild"
@@ -118,7 +121,7 @@ func TestSyncDiscordResolvesAliasSelector(t *testing.T) {
 	require.NoError(err)
 	api := newDiscordCLIServer(t)
 
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := testSyncDiscordCmd(testDiscordRunner(t, st, tokensDir, api.server.URL))
 	cmd.SetArgs([]string{"archive guild"})
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
@@ -143,7 +146,7 @@ func TestResolveDiscordSourcesResolvesAliasSelector(t *testing.T) {
 	_, err = st.UpdateSourceSettingsContext(t.Context(), source.ID, store.SourceSettingsUpdate{Alias: &alias})
 	require.NoError(err)
 
-	sources, err := resolveDiscordSources(st, "archive guild")
+	sources, err := chatsync.ResolveDiscordSources(t.Context(), st, "archive guild")
 	require.NoError(err)
 	require.Len(sources, 1)
 	assert.Equal(source.ID, sources[0].ID)
@@ -153,8 +156,8 @@ func TestSyncDiscordResolvesUnambiguousDisplayNameAndForwardsBounds(t *testing.T
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	require.NoError(st.UpdateSourceDisplayName(source.ID, "Alpha Guild"))
@@ -169,7 +172,7 @@ func TestSyncDiscordResolvesUnambiguousDisplayNameAndForwardsBounds(t *testing.T
 		Content: "older than lower bound", Timestamp: time.Date(2018, 1, 1, 0, 0, 0, 0, time.UTC),
 	}}
 
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := testSyncDiscordCmd(testDiscordRunner(t, st, tokensDir, api.server.URL))
 	var output bytes.Buffer
 	cmd.SetArgs([]string{"Alpha Guild", "--full", "--after", "2026-01-01"})
 	cmd.SetOut(&output)
@@ -180,6 +183,26 @@ func TestSyncDiscordResolvesUnambiguousDisplayNameAndForwardsBounds(t *testing.T
 	var messageCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID).Scan(&messageCount))
 	assert.Zero(messageCount, "--after must exclude earlier Discord messages")
+}
+
+func TestSyncDiscordStubMissingOwnerID(t *testing.T) {
+	st := newDiscordCLIStore(t)
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(t, discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	src, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+	require.NoError(t, err)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "discord", SourceIdentifier: testDiscordGuildA, ConversationID: testDiscordChannel, Tier: conversationpolicy.Stub}}
+	_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	api := newDiscordCLIServer(t)
+	cmd := testSyncDiscordCmd(testDiscordRunner(t, st, tokensDir, api.server.URL))
+	var output bytes.Buffer
+	cmd.SetArgs([]string{testDiscordGuildA})
+	cmd.SetOut(&output)
+	cmd.SetErr(&output)
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, output.String(), fmt.Sprintf("general (%s): msgvault identity add --source-id %d <numeric-discord-user-id>", testDiscordChannel, src.ID))
 }
 
 func TestSyncDiscordReportsSanitizedCatalogAndContainerAccessIssues(t *testing.T) {
@@ -196,15 +219,15 @@ func TestSyncDiscordReportsSanitizedCatalogAndContainerAccessIssues(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newDiscordCLIStore(t)
-			tokensDir := t.TempDir()
-			require.NoError(t, discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+			tokensDir := filepath.Join(t.TempDir(), "tokens")
+			require.NoError(t, discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 			_, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 			require.NoError(t, err)
 			api := newDiscordCLIServer(t)
 			for _, path := range tc.paths {
 				api.fail["/channels/"+testDiscordChannel+path] = tc.status
 			}
-			cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+			cmd := testSyncDiscordCmd(testDiscordRunner(t, st, tokensDir, api.server.URL))
 			var output bytes.Buffer
 			cmd.SetArgs([]string{testDiscordGuildA})
 			cmd.SetOut(&output)
@@ -229,18 +252,15 @@ func TestSyncDiscordWarnsWhenGuildMembershipIsUnavailable(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	_, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	api := newDiscordCLIServer(t)
 	api.guildMemberCount = 0
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
-	deps.providerConfig = func() config.DiscordConfig {
-		return config.DiscordConfig{MediaMaxParticipants: 8}
-	}
+	runner := testDiscordRunner(t, st, tokensDir, api.server.URL, config.DiscordConfig{MediaMaxParticipants: 8})
 
-	cmd := newSyncDiscordLocalCmd(deps)
+	cmd := testSyncDiscordCmd(runner)
 	var output bytes.Buffer
 	cmd.SetArgs([]string{testDiscordGuildA})
 	cmd.SetOut(&output)
@@ -251,12 +271,12 @@ func TestSyncDiscordWarnsWhenGuildMembershipIsUnavailable(t *testing.T) {
 	assert.NotContains(output.String(), testDiscordBotToken)
 }
 
-func TestSyncDiscordRebuildsCacheAfterPartialDurableImportFailure(t *testing.T) {
+func TestSyncDiscordFailedPageKeepsParticipants(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	tokensDir := filepath.Join(t.TempDir(), "tokens")
+	require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	require.NoError(st.UpdateSourceDisplayName(source.ID, "Alpha Guild"))
@@ -269,14 +289,9 @@ func TestSyncDiscordRebuildsCacheAfterPartialDurableImportFailure(t *testing.T) 
 		Content:   "durable before the later failure",
 		Timestamp: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
-	rebuilds := 0
-	deps.rebuildCache = func(string) error {
-		rebuilds++
-		return nil
-	}
+	runner := testDiscordRunner(t, st, tokensDir, api.server.URL)
 
-	cmd := newSyncDiscordLocalCmd(deps)
+	cmd := testSyncDiscordCmd(runner)
 	cmd.SetArgs([]string{testDiscordGuildA})
 	err = cmd.Execute()
 	require.ErrorContains(err, "synthetic participant persistence failure")
@@ -292,10 +307,9 @@ func TestSyncDiscordRebuildsCacheAfterPartialDurableImportFailure(t *testing.T) 
 		st.Rebind("SELECT COUNT(*) FROM participant_identifiers WHERE identifier_value = ?"), "500000000000000001",
 	).Scan(&participantCount))
 	assert.Equal(1, participantCount, "participants commit before the page, so the failed attempt still wrote")
-	assert.Equal(1, rebuilds, "a failed importer attempt with durable writes must refresh analytics")
 }
 
-func TestSyncDiscordRebuildsCacheAfterRepairBeforeSyncSetupFailure(t *testing.T) {
+func TestSyncDiscordRepairsBeforeSyncSetupFailure(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
 		invalidState bool
@@ -311,8 +325,8 @@ func TestSyncDiscordRebuildsCacheAfterRepairBeforeSyncSetupFailure(t *testing.T)
 			require := require.New(t)
 			assert := assert.New(t)
 			st := newDiscordCLIStore(t)
-			tokensDir := t.TempDir()
-			require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+			tokensDir := filepath.Join(t.TempDir(), "tokens")
+			require.NoError(discord.NewTokenManager(tokensDir).Save(t.Context(), discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
 			source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 			require.NoError(err)
 			conversationID, err := st.EnsureConversationWithType(source.ID, testDiscordChannel, "channel", "general")
@@ -330,13 +344,8 @@ func TestSyncDiscordRebuildsCacheAfterRepairBeforeSyncSetupFailure(t *testing.T)
 				require.NoError(st.CompleteSync(runID, "not-json"))
 			}
 			api := newDiscordCLIServer(t)
-			deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
-			rebuilds := 0
-			deps.rebuildCache = func(string) error {
-				rebuilds++
-				return nil
-			}
-			cmd := newSyncDiscordLocalCmd(deps)
+			runner := testDiscordRunner(t, st, tokensDir, api.server.URL)
+			cmd := testSyncDiscordCmd(runner)
 			cmd.SetArgs([]string{testDiscordGuildA})
 			var output bytes.Buffer
 			cmd.SetOut(&output)
@@ -351,11 +360,9 @@ func TestSyncDiscordRebuildsCacheAfterRepairBeforeSyncSetupFailure(t *testing.T)
 			require.NoError(err)
 			if !tt.wantRepaired {
 				assert.False(metadata.Valid, "an import without source ownership must not repair messages")
-				assert.Zero(rebuilds, "an import that repaired nothing must not rebuild analytics")
 				return
 			}
 			assert.JSONEq(`{"discord_message_type":0,"discord_message_flags":8192}`, metadata.String)
-			assert.Equal(1, rebuilds, "repair writes must refresh analytics even if sync setup fails")
 		})
 	}
 }
@@ -400,10 +407,10 @@ func TestResolveDiscordSourcesRejectsAmbiguousDisplayName(t *testing.T) {
 		require.NoError(st.UpdateSourceDisplayName(source.ID, "Shared Name"))
 	}
 
-	_, err := resolveDiscordSources(st, "Shared Name")
+	_, err := chatsync.ResolveDiscordSources(t.Context(), st, "Shared Name")
 	require.ErrorContains(err, "ambiguous")
 
-	all, err := resolveDiscordSources(st, "")
+	all, err := chatsync.ResolveDiscordSources(t.Context(), st, "")
 	require.NoError(err)
 	assert.True(sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }))
 }

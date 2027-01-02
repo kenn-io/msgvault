@@ -276,6 +276,7 @@ func (s *Store) ExecutePurgeContext(
 	}
 
 	var deleted int64
+	var evidence []int64
 	err = s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
 		actual, err := s.planPurgeWith(ctx, tx, normalized)
 		if err != nil {
@@ -294,12 +295,13 @@ func (s *Store) ExecutePurgeContext(
 		if actual.Total == 0 {
 			return nil
 		}
-		deleted, err = s.purgeMessagesTx(ctx, tx, rawSQL, rawArgs, actual.Total)
+		deleted, err = s.purgeMessagesTx(ctx, tx, rawSQL, rawArgs, actual.Total, &evidence)
 		return err
 	})
 	if err != nil {
 		return 0, err
 	}
+	s.refreshRemovedSourceEvidence(context.WithoutCancel(ctx), evidence)
 	return deleted, nil
 }
 
@@ -313,6 +315,7 @@ func (s *Store) purgeMessagesTx(
 	rawTargetSQL string,
 	targetArgs []any,
 	expectedCount int64,
+	evidence *[]int64,
 ) (int64, error) {
 	targetSQL := `(` + rawTargetSQL + `) AND NOT (` + managedDraftRetainedMessageSQL + `)`
 	q := boundQuerier{ctx: ctx, q: tx}
@@ -400,8 +403,12 @@ func (s *Store) purgeMessagesTx(
 			deleted,
 		)
 	}
-	if err := s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction()); err != nil {
+	erased, err := s.eraseAndFindDeletedMessageEvidence(ctx, tx.callerTransaction(), 0)
+	if err != nil {
 		return 0, err
+	}
+	if evidence != nil {
+		*evidence = erased
 	}
 	for _, conversationID := range affectedConversationIDs {
 		if err := s.recomputeConversationStatsWith(

@@ -1,10 +1,8 @@
 package store
 
 import (
-	"database/sql"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,21 +31,22 @@ func TestBatchGetRecipientsAndLabels_ChunkLargeIDSets(t *testing.T) {
 	bobID, err := st.EnsureParticipant("bob@example.com", "Bob", "example.com")
 	require.NoError(err, "EnsureParticipant bob")
 
+	// Only the first and last ids exist; the ids between them fill the first
+	// chunk.
 	const total = batchQueryIDChunk + 3
-	sentAt := time.Date(2024, 9, 2, 12, 0, 0, 0, time.UTC)
 	ids := make([]int64, total)
-	for i := range total {
-		id, err := st.UpsertMessage(&Message{
+	for i := range ids {
+		ids[i] = -int64(i)
+	}
+	for _, i := range []int{0, total - 1} {
+		ids[i], err = st.UpsertMessage(&Message{
 			ConversationID:  convID,
 			SourceID:        src.ID,
 			SourceMessageID: fmt.Sprintf("batchchunk-msg-%d", i),
 			MessageType:     "email",
-			SentAt:          sql.NullTime{Time: sentAt, Valid: true},
-			Subject:         sql.NullString{String: "batchchunk", Valid: true},
 			SizeEstimate:    100,
 		})
 		require.NoError(err, "UpsertMessage %d", i)
-		ids[i] = id
 	}
 
 	require.NoError(st.ReplaceMessageRecipients(ids[0], "to", []int64{aliceID}, []string{"Alice"}),
@@ -62,11 +61,11 @@ func TestBatchGetRecipientsAndLabels_ChunkLargeIDSets(t *testing.T) {
 	require.NoError(err, "EnsureLabel second-chunk")
 	require.NoError(st.LinkMessageLabel(t.Context(), ids[total-1], secondLabelID))
 
-	recipients, err := st.batchGetRecipients(ctx, ids, "to")
+	recipients, err := st.batchGetRecipients(ctx, ids)
 	require.NoError(err, "batchGetRecipients")
-	assert.Equal([]string{"Alice <alice@example.com>"}, recipientDisplays(recipients[ids[0]]),
+	assert.Equal([]string{"Alice <alice@example.com>"}, recipientDisplays(recipients["to"][ids[0]]),
 		"a message hydrated in the first recipient chunk must carry its recipient")
-	assert.Equal([]string{"Bob <bob@example.com>"}, recipientDisplays(recipients[ids[total-1]]),
+	assert.Equal([]string{"Bob <bob@example.com>"}, recipientDisplays(recipients["to"][ids[total-1]]),
 		"a message hydrated in the second recipient chunk must carry its recipient too")
 
 	labels, err := st.batchGetLabels(ctx, ids)

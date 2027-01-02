@@ -58,7 +58,7 @@ func prepareSecretFixture(t *testing.T, path string, contents []byte) {
 func TestReadSecretFileRejectsEmptyAndOversized(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	for _, value := range []string{" \r\n", strings.Repeat("x", 65537)} {
+	for _, value := range []string{" \r\n", "\xEF\xBB\xBF \r\n", strings.Repeat("x", 65537)} {
 		path := filepath.Join(t.TempDir(), "secret")
 		require.NoError(os.WriteFile(path, []byte(value), 0o600))
 		file, err := os.Open(path)
@@ -69,6 +69,15 @@ func TestReadSecretFileRejectsEmptyAndOversized(t *testing.T) {
 		require.Error(err)
 		assert.Empty(t, got)
 	}
+}
+
+func TestReadSecretFileStripsUTF8BOM(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "secret-bom")
+	prepareSecretFixture(t, path, []byte("\xEF\xBB\xBFmy-api-key\r\n"))
+	got, err := ReadSecretFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "my-api-key", got)
 }
 
 func TestReadSecretFileAcceptsReadOnlyMountedInput(t *testing.T) {

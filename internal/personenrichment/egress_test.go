@@ -86,7 +86,7 @@ func TestEgressGateChecksSuppressionBeforeCredentialLookup(t *testing.T) {
 		Profile: profile,
 	})
 	requirements.ErrorIs(err, personenrichment.ErrSuppressed)
-	assert.Equal(t, []string{"consent", "key_ids", "suppression"}, events)
+	assert.Equal(t, []string{"consent", "key_ids", "suppression", "suppression"}, events)
 }
 
 func TestEgressGateBlocksKnownProviderIDAndNameCompanySuppressions(t *testing.T) {
@@ -94,6 +94,7 @@ func TestEgressGateBlocksKnownProviderIDAndNameCompanySuppressions(t *testing.T)
 		name       string
 		identity   personenrichment.Identity
 		knownIDs   []string
+		person     personenrichment.RequestInput
 		class      personenrichment.SuppressionIdentifierClass
 		version    string
 		normalized string
@@ -111,6 +112,22 @@ func TestEgressGateBlocksKnownProviderIDAndNameCompanySuppressions(t *testing.T)
 			class:      personenrichment.SuppressionNameCompany,
 			version:    personenrichment.CompositeNormalizationV1,
 			normalized: "13:alice example12:example labs",
+		},
+		{
+			name:     "email the request leaves out",
+			identity: personenrichment.Identity{Name: "Alice Example", CurrentCompany: "New Company"},
+			person: personenrichment.RequestInput{
+				Emails: []personenrichment.IdentityCandidate{{Value: "not an address"}, {Value: "Alice@example.com"}},
+			},
+			class:   personenrichment.SuppressionEmail,
+			version: personenrichment.EmailNormalizationV1, normalized: "alice@example.com",
+		},
+		{
+			name:     "person with new identifiers",
+			identity: personenrichment.Identity{Name: "Alice Newname", CurrentCompany: "New Company"},
+			person:   personenrichment.RequestInput{PersonUIDs: []string{"own-uid", "merged-uid"}},
+			class:    personenrichment.SuppressionProviderPersonID,
+			version:  personenrichment.ProviderPersonIDNormalizationV1, normalized: "msgvault-person:merged-uid",
 		},
 	}
 	for _, test := range tests {
@@ -138,7 +155,7 @@ func TestEgressGateBlocksKnownProviderIDAndNameCompanySuppressions(t *testing.T)
 
 			_, err = gate.Authorize(t.Context(), personenrichment.EgressInput{
 				Request: personenrichment.Request{Identity: test.identity},
-				Profile: profile, KnownProviderPersonIDs: test.knownIDs,
+				Profile: profile, KnownProviderPersonIDs: test.knownIDs, Person: test.person,
 			})
 			requirements.ErrorIs(err, personenrichment.ErrSuppressed)
 			assert.NotContains(t, events, "credential")
@@ -195,8 +212,10 @@ func TestEgressGateReturnsOnlyDisclosedSuppressibleIdentifiers(t *testing.T) {
 	}, classes)
 	checks.NotContains(classes, personenrichment.SuppressionProviderPersonID)
 	checks.Equal([]string{
-		"consent", "key_ids", "suppression", "suppression", "suppression",
-		"suppression", "suppression", "credential:PROVIDER_API_KEY",
+		"consent", "key_ids",
+		"suppression", "suppression", "suppression", "suppression",
+		"suppression", "suppression", "suppression", "suppression", "suppression",
+		"credential:PROVIDER_API_KEY",
 	}, events)
 
 	authorization.DisclosedIdentifiers[0].Digest[0] ^= 0xff
@@ -355,7 +374,280 @@ func TestEgressGateRejectsMissingCredentialAfterSuppressionChecks(t *testing.T) 
 		Profile: profile,
 	})
 	requirements.Error(err)
-	assert.Equal(t, []string{"consent", "key_ids", "suppression", "credential"}, events)
+	assert.Equal(t, []string{"consent", "key_ids", "suppression", "suppression", "credential"}, events)
+}
+
+func TestEgressGateBlocksGlobalSuppressionAcrossNewAndReaddressedProviders(t *testing.T) {
+	requirements := require.New(t)
+	hasher, err := personenrichment.NewSuppressionHasher(bytes.Repeat([]byte{0x44}, 32))
+	requirements.NoError(err)
+
+	exaOriginal := validProviderConfig(personenrichment.ProviderExa)
+	exaOriginal.AllowedIdentifiers = []personenrichment.IdentifierClass{
+		personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany,
+		personenrichment.IdentifierEmail, personenrichment.IdentifierPublicProfileURL,
+	}
+	exaOriginalProfile, err := exaOriginal.Profile(profileCatalog())
+	requirements.NoError(err)
+
+	exaReaddressed := exaOriginal
+	exaReaddressed.Endpoint = "https://mirror.exa.example/search"
+	exaReaddressedProfile, err := exaReaddressed.Profile(profileCatalog())
+	requirements.NoError(err)
+	requirements.NotEqual(exaOriginalProfile.ProviderNamespace, exaReaddressedProfile.ProviderNamespace)
+
+	sixtyfour := validProviderConfig(personenrichment.ProviderSixtyfour)
+	sixtyfour.AllowedIdentifiers = []personenrichment.IdentifierClass{
+		personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany,
+	}
+	sixtyfourProfile, err := sixtyfour.Profile(profileCatalog())
+	requirements.NoError(err)
+
+	blocked := hasher.Digest(
+		personenrichment.GlobalSuppressionNamespace,
+		personenrichment.SuppressionProviderPersonID,
+		personenrichment.ProviderPersonIDNormalizationV1,
+		personenrichment.LocalPersonIdentifier("person-uid-4201"),
+	)
+	for _, profile := range []personenrichment.ProviderProfile{
+		exaOriginalProfile, exaReaddressedProfile, sixtyfourProfile,
+	} {
+		t.Run(profile.ProviderNamespace, func(t *testing.T) {
+			events := []string{}
+			suppressions := &recordingSuppressionChecker{
+				events: &events, keyIDs: []string{blocked.KeyID},
+				suppressed: map[string]bool{string(blocked.Digest): true},
+			}
+			gate, gateErr := personenrichment.NewEgressGate(
+				recordingConsentChecker{events: &events, active: true}, suppressions, hasher,
+				func(string) (string, bool) {
+					events = append(events, "credential")
+					return "secret", true
+				},
+			)
+			requirements.NoError(gateErr)
+			_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+				Request: personenrichment.Request{Identity: personenrichment.Identity{
+					Name: "Ann Newname", CurrentCompany: "New Company",
+				}},
+				Profile: profile,
+				Person:  personenrichment.RequestInput{PersonUIDs: []string{"person-uid-4201"}},
+			})
+			requirements.ErrorIs(authErr, personenrichment.ErrSuppressed)
+			assert.NotContains(t, events, "credential")
+		})
+	}
+}
+
+func TestEgressGateBlocksSuppressedEmailOrPhoneEmbeddedInName(t *testing.T) {
+	requirements := require.New(t)
+	hasher, err := personenrichment.NewSuppressionHasher(bytes.Repeat([]byte{0x45}, 32))
+	requirements.NoError(err)
+	profile := egressProfile(t, []personenrichment.IdentifierClass{
+		personenrichment.IdentifierName,
+		personenrichment.IdentifierCurrentCompany,
+		personenrichment.IdentifierEmail,
+		personenrichment.IdentifierPhone,
+	})
+
+	for _, tc := range []struct {
+		name       string
+		identity   personenrichment.Identity
+		class      personenrichment.SuppressionIdentifierClass
+		version    string
+		normalized string
+	}{
+		{
+			name: "embedded email in display name",
+			identity: personenrichment.Identity{
+				Name:           "Alex <other@example.test>",
+				CurrentCompany: "Example Labs",
+				Email:          "primary@example.test",
+			},
+			class:      personenrichment.SuppressionEmail,
+			version:    personenrichment.EmailNormalizationV1,
+			normalized: "other@example.test",
+		},
+		{
+			name: "embedded apostrophe email in display name",
+			identity: personenrichment.Identity{
+				Name:           "Alex o'connor@example.test",
+				CurrentCompany: "Example Labs",
+				Email:          "primary@example.test",
+			},
+			class:      personenrichment.SuppressionEmail,
+			version:    personenrichment.EmailNormalizationV1,
+			normalized: "o'connor@example.test",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []string{}
+			blocked := hasher.Digest(personenrichment.GlobalSuppressionNamespace, tc.class, tc.version, tc.normalized)
+			suppressions := &recordingSuppressionChecker{
+				events: &events, keyIDs: []string{blocked.KeyID},
+				suppressed: map[string]bool{string(blocked.Digest): true},
+			}
+			gate, gateErr := personenrichment.NewEgressGate(
+				recordingConsentChecker{events: &events, active: true}, suppressions, hasher,
+				func(string) (string, bool) {
+					events = append(events, "credential")
+					return "secret", true
+				},
+			)
+			requirements.NoError(gateErr)
+			_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+				Request: personenrichment.Request{Identity: tc.identity},
+				Profile: profile,
+			})
+			requirements.ErrorIs(authErr, personenrichment.ErrSuppressed)
+			assert.NotContains(t, events, "credential")
+		})
+	}
+
+	for _, ambiguous := range []string{
+		"Alex first@example.test/opted-out@example.test",
+		"Alex first@example.test&opted-out@example.test",
+		"Alex first@example.test|opted-out@example.test",
+		`Alex first@example.test\opted-out@example.test`,
+		"Alex first@example.test/work",
+		"Alex sales/ops@example.test",
+		"Alex/ops@example.test",
+		`Alex "a b"@example.test`,
+	} {
+		t.Run("rejects ambiguous embedded email display name/"+ambiguous, func(t *testing.T) {
+			events := []string{}
+			probe := hasher.Digest(personenrichment.GlobalSuppressionNamespace,
+				personenrichment.SuppressionEmail, personenrichment.EmailNormalizationV1, "primary@example.test")
+			suppressions := &recordingSuppressionChecker{
+				events: &events, keyIDs: []string{probe.KeyID},
+				suppressed: map[string]bool{},
+			}
+			gate, gateErr := personenrichment.NewEgressGate(
+				recordingConsentChecker{events: &events, active: true}, suppressions, hasher,
+				func(string) (string, bool) {
+					events = append(events, "credential")
+					return "secret", true
+				},
+			)
+			requirements.NoError(gateErr)
+			_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+				Request: personenrichment.Request{Identity: personenrichment.Identity{
+					Name:           ambiguous,
+					CurrentCompany: "Example Labs",
+					Email:          "primary@example.test",
+				}},
+				Profile: profile,
+			})
+			requirements.ErrorContains(authErr, "ambiguous email")
+			assert.NotContains(t, events, "credential")
+		})
+	}
+
+	t.Run("slash local-part suppression matches whole address without blocking unrelated suffix address", func(t *testing.T) {
+		events := []string{}
+		blocked := hasher.Digest(personenrichment.GlobalSuppressionNamespace,
+			personenrichment.SuppressionEmail, personenrichment.EmailNormalizationV1, "sales/ops@example.test")
+		suppressions := &recordingSuppressionChecker{
+			events:     &events,
+			keyIDs:     []string{blocked.KeyID},
+			suppressed: map[string]bool{string(blocked.Digest): true},
+		}
+		gate, gateErr := personenrichment.NewEgressGate(
+			recordingConsentChecker{events: &events, active: true}, suppressions, hasher,
+			func(string) (string, bool) { return "secret", true },
+		)
+		requirements.NoError(gateErr)
+
+		_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+			Request: personenrichment.Request{Identity: personenrichment.Identity{
+				Name:           "Sales Ops",
+				CurrentCompany: "Example Labs",
+				Email:          "sales/ops@example.test",
+			}},
+			Person: personenrichment.RequestInput{
+				Names: []personenrichment.IdentityCandidate{{StableID: 1, Value: "Sales sales/ops@example.test"}},
+			},
+			Profile: profile,
+		})
+		requirements.ErrorIs(authErr, personenrichment.ErrSuppressed)
+
+		authorized, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+			Request: personenrichment.Request{Identity: personenrichment.Identity{
+				Name:           "Ops Team",
+				CurrentCompany: "Example Labs",
+				Email:          "ops@example.test",
+			}},
+			Profile: profile,
+		})
+		requirements.NoError(authErr)
+		assert.Equal(t, "secret", authorized.Credential)
+	})
+
+	for _, digitHeavy := range []string{
+		"Alex (+1 202-555-0100)",
+		"Alex +1\u2011202\u2011555\u20110100",
+		"Alex +49 30/123456",
+		"Alex +12025550100x123",
+		"Alex 202_555_0100",
+		"Alex ２０２５５５０１００",
+	} {
+		t.Run("rejects 7+ digit display name/"+digitHeavy, func(t *testing.T) {
+			events := []string{}
+			probe := hasher.Digest(personenrichment.GlobalSuppressionNamespace,
+				personenrichment.SuppressionPhone, personenrichment.PhoneNormalizationV1, "+14155550123")
+			suppressions := &recordingSuppressionChecker{
+				events: &events, keyIDs: []string{probe.KeyID},
+				suppressed: map[string]bool{},
+			}
+			gate, gateErr := personenrichment.NewEgressGate(
+				recordingConsentChecker{events: &events, active: true}, suppressions, hasher,
+				func(string) (string, bool) {
+					events = append(events, "credential")
+					return "secret", true
+				},
+			)
+			requirements.NoError(gateErr)
+			_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+				Request: personenrichment.Request{Identity: personenrichment.Identity{
+					Name:           digitHeavy,
+					CurrentCompany: "Example Labs",
+					Phone:          "+14155550123",
+				}},
+				Profile: profile,
+			})
+			requirements.ErrorContains(authErr, "7 or more digits")
+			assert.NotContains(t, events, "credential")
+		})
+	}
+
+	t.Run("rejects embedded email in display name when email identifier is not allowed", func(t *testing.T) {
+		events := []string{}
+		nameOnlyProfile := egressProfile(t, []personenrichment.IdentifierClass{
+			personenrichment.IdentifierName,
+			personenrichment.IdentifierCurrentCompany,
+		})
+		probe := hasher.Digest(personenrichment.GlobalSuppressionNamespace,
+			personenrichment.SuppressionEmail, personenrichment.EmailNormalizationV1, "probe@example.test")
+		gate, gateErr := personenrichment.NewEgressGate(
+			recordingConsentChecker{events: &events, active: true},
+			&recordingSuppressionChecker{events: &events, keyIDs: []string{probe.KeyID}, suppressed: map[string]bool{}},
+			hasher,
+			func(string) (string, bool) {
+				events = append(events, "credential")
+				return "secret", true
+			},
+		)
+		requirements.NoError(gateErr)
+		_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+			Request: personenrichment.Request{Identity: personenrichment.Identity{
+				Name:           "Alex <other@example.test>",
+				CurrentCompany: "Example Labs",
+			}},
+			Profile: nameOnlyProfile,
+		})
+		requirements.ErrorContains(authErr, "outside the provider profile")
+		assert.NotContains(t, events, "credential")
+	})
 }
 
 func TestEgressGateResolvesCredentialsByStableProviderProfile(t *testing.T) {

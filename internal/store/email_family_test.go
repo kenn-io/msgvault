@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
 )
 
@@ -230,9 +231,7 @@ func TestEmailFamilyCapsAtTheMemberLimit(t *testing.T) {
 			t.Helper()
 			a := newAttrFixture(t, "imap", "a@example.test")
 			id := a.persist(attrMail{raw: "Message-ID: <busy@example.test>\r\n\r\n", rfc822: "busy@example.test"})
-			for i := range 600 {
-				insertFamilyMail(t, a, fmt.Sprintf("copy-%d", i), "busy@example.test", a.conv, nil)
-			}
+			insertFamilyMails(t, a, 600, "'busy@example.test'", "")
 			return a.st, id, map[int64]string{id: "anchor"}
 		}},
 		{"exact copy among many replies", func(t *testing.T) (*store.Store, int64, map[int64]string) {
@@ -241,9 +240,7 @@ func TestEmailFamilyCapsAtTheMemberLimit(t *testing.T) {
 			b := newAttrFixtureOn(t, a.st, "imap", "b@example.test")
 			c := newAttrFixtureOn(t, a.st, "imap", "c@example.test")
 			id := a.persist(attrMail{raw: "Message-ID: <popular@example.test>\r\n\r\n", rfc822: "popular@example.test"})
-			for i := range 600 {
-				insertFamilyMail(t, c, fmt.Sprintf("reply-%d", i), fmt.Sprintf("r%d@example.test", i), c.conv, map[string][]string{"reply": {"popular@example.test"}})
-			}
+			insertFamilyMails(t, c, 600, "'r' || i || '@example.test'", "popular@example.test")
 			// The copy has the highest ID, so cutting by ID would drop it first.
 			copyID := b.persist(attrMail{raw: "Message-ID: <popular@example.test>\r\n\r\n", rfc822: "popular@example.test"})
 			return a.st, id, map[int64]string{copyID: "copy"}
@@ -255,9 +252,7 @@ func TestEmailFamilyCapsAtTheMemberLimit(t *testing.T) {
 			c := newAttrFixtureOn(t, a.st, "gmail", "c@example.test")
 			id := a.persist(attrMail{raw: "Message-ID: <opened@example.test>\r\n\r\n", rfc822: "opened@example.test"})
 			exact := b.persist(attrMail{raw: "Message-ID: <opened@example.test>\r\n\r\n", rfc822: "opened@example.test"})
-			for i := range 600 {
-				insertFamilyMail(t, b, fmt.Sprintf("thread-%d", i), fmt.Sprintf("t%d@example.test", i), b.conv, nil)
-			}
+			insertFamilyMails(t, b, 600, "'t' || i || '@example.test'", "")
 			reply := c.persist(attrMail{raw: "Message-ID: <reply@example.test>\r\nIn-Reply-To: <opened@example.test>\r\n\r\n", rfc822: "reply@example.test"})
 			return a.st, id, map[int64]string{exact: "copy", reply: "reply"}
 		}},
@@ -265,9 +260,7 @@ func TestEmailFamilyCapsAtTheMemberLimit(t *testing.T) {
 			t.Helper()
 			a := newAttrFixture(t, "gmail", "a@example.test")
 			id := a.persist(attrMail{raw: "Message-ID: <opened@example.test>\r\n\r\n", rfc822: "opened@example.test"})
-			for i := range 599 {
-				insertFamilyMail(t, a, fmt.Sprintf("thread-%d", i), fmt.Sprintf("t%d@example.test", i), a.conv, nil)
-			}
+			insertFamilyMails(t, a, 599, "'t' || i || '@example.test'", "")
 			return a.st, id, map[int64]string{id: "anchor"}
 		}},
 	} {
@@ -296,13 +289,11 @@ func TestEmailFamilyLookupPlansUseIndexes(t *testing.T) {
 	if a.st.IsPostgreSQL() {
 		t.Skip("EXPLAIN QUERY PLAN is SQLite-specific")
 	}
-	for i := range 200 {
-		a.persist(attrMail{
-			raw:    fmt.Sprintf("Message-ID: <m%d@example.test>\r\nIn-Reply-To: <p%d@example.test>\r\n\r\n", i, i),
-			rfc822: fmt.Sprintf("m%d@example.test", i),
-		})
-	}
-	_, err := a.st.DB().ExecContext(t.Context(), `ANALYZE`)
+	insertFamilyMails(t, a, 200, "'m' || i || '@example.test'", "")
+	_, err := a.st.DB().ExecContext(t.Context(), `INSERT INTO email_link_keys (message_id, kind, value)
+		SELECT id, 'reply', 'p' || id || '@example.test' FROM messages`)
+	require.NoError(err)
+	_, err = a.st.DB().ExecContext(t.Context(), `ANALYZE`)
 	require.NoError(err)
 	byOwnID, byKey := a.st.EmailFamilyLookupQueriesForTest("", "")
 	_, byDirectKey := a.st.EmailFamilyLookupQueriesForTest("", store.EmailFamilyDirectKindsForTest)
@@ -338,19 +329,24 @@ func TestEmailFamilyLookupPlansUseIndexes(t *testing.T) {
 	}
 }
 
-// insertFamilyMail adds an email without a raw payload, as bulk fixtures need,
-// with its own Message-ID and the identifiers it names.
-func insertFamilyMail(t *testing.T, f *attrFixture, key, ownID string, conv int64, keys map[string][]string) {
+// insertFamilyMails adds emails without raw payloads to the fixture's
+// conversation in one statement. ownID is the SQL expression for each email's
+// Message-ID, where i counts from 1. A non-empty repliesTo makes every email a
+// reply to that Message-ID.
+func insertFamilyMails(t *testing.T, f *attrFixture, count int, ownID, repliesTo string) {
 	t.Helper()
-	var id int64
-	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, rfc822_message_id, email_linkage_outcome)
-		VALUES (?, ?, ?, 'email', ?, 'complete') RETURNING id`), f.source.ID, conv, key, ownID).Scan(&id))
-	for kind, values := range keys {
-		for _, value := range values {
-			_, err := f.st.DB().ExecContext(t.Context(), f.st.Rebind(`INSERT INTO email_link_keys (message_id, kind, value) VALUES (?, ?, ?)`), id, kind, value)
-			require.NoError(t, err)
-		}
+	_, err := f.st.DB().ExecContext(t.Context(), f.st.Rebind(`
+		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, rfc822_message_id, email_linkage_outcome)
+		WITH RECURSIVE filler(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM filler WHERE i < ?)
+		SELECT CAST(? AS BIGINT), CAST(? AS BIGINT), 'filler-' || i, 'email', `+ownID+`, 'complete' FROM filler`),
+		count, f.source.ID, f.conv)
+	require.NoError(t, err)
+	if repliesTo == "" {
+		return
 	}
+	_, err = f.st.DB().ExecContext(t.Context(), f.st.Rebind(`INSERT INTO email_link_keys (message_id, kind, value)
+		SELECT id, 'reply', CAST(? AS TEXT) FROM messages WHERE source_id = ? AND source_message_id LIKE 'filler-%'`), repliesTo, f.source.ID)
+	require.NoError(t, err)
 }
 
 // The provider threads of the opened email and its exact copies join the
@@ -387,14 +383,20 @@ func TestEmailFamilyIncludesThreadsOfExactCopies(t *testing.T) {
 func TestEmailFamilyIgnoresDerivedConversations(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
+	st := testutil.NewTestStore(t)
 	for _, sourceType := range []string{"imap", "mbox", "eml", "emlx", "pst", "maildir", "msmail"} {
-		a := newAttrFixture(t, sourceType, "a@example.test")
-		b := newAttrFixtureOn(t, a.st, sourceType, "b@example.test")
-		id := a.persist(attrMail{raw: "Message-ID: <root-a@example.test>\r\nReferences: (note) <x@example.test>\r\n\r\n", rfc822: "root-a@example.test"})
-		a.persist(attrMail{raw: "Message-ID: <root-b@example.test>\r\nReferences: (note) <y@example.test>\r\n\r\n", rfc822: "root-b@example.test"})
-		b.persist(attrMail{raw: "Message-ID: <copy-b@example.test>\r\nIn-Reply-To: <root-b@example.test>\r\n\r\n", rfc822: "copy-b@example.test"})
+		a := newAttrFixtureOn(t, st, sourceType, "a@example.test")
+		b := newAttrFixtureOn(t, st, sourceType, "b@example.test")
+		// Each source type uses its own Message-IDs, so its mail relates to no other type's.
+		mail := func(name, headers string) attrMail {
+			id := name + "@" + sourceType + ".example.test"
+			return attrMail{raw: "Message-ID: <" + id + ">\r\n" + headers + "\r\n\r\n", rfc822: id}
+		}
+		id := a.persist(mail("root-a", "References: (note) <x@"+sourceType+".example.test>"))
+		a.persist(mail("root-b", "References: (note) <y@"+sourceType+".example.test>"))
+		b.persist(mail("copy-b", "In-Reply-To: <root-b@"+sourceType+".example.test>"))
 
-		family, err := a.st.EmailFamilyContext(t.Context(), id)
+		family, err := st.EmailFamilyContext(t.Context(), id)
 		require.NoError(err)
 		assert.Equal(map[int64]string{id: "anchor"}, familyEvidence(family), sourceType)
 	}
@@ -408,16 +410,11 @@ func TestEmailFamilyReportsTheIdentifierLimit(t *testing.T) {
 	a := newAttrFixture(t, "imap", "a@example.test")
 	b := newAttrFixtureOn(t, a.st, "imap", "b@example.test")
 	id := a.persist(attrMail{raw: "Message-ID: <hub@example.test>\r\n\r\n", rfc822: "hub@example.test"})
-	for i := range 60 {
-		refs := make([]string, 128)
-		for j := range refs {
-			refs[j] = fmt.Sprintf("ref-%d-%d@example.test", i, j)
-		}
-		b.persist(attrMail{
-			raw:    fmt.Sprintf("Message-ID: <m%d@example.test>\r\nIn-Reply-To: <hub@example.test>\r\nReferences: <%s>\r\n\r\n", i, strings.Join(refs, "> <")),
-			rfc822: fmt.Sprintf("m%d@example.test", i),
-		})
-	}
+	insertFamilyMails(t, b, 60, "'m' || i || '@example.test'", "hub@example.test")
+	_, err := a.st.DB().ExecContext(t.Context(), a.st.Rebind(`INSERT INTO email_link_keys (message_id, kind, value)
+		WITH RECURSIVE refs(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM refs WHERE j < 100)
+		SELECT m.id, 'reference', 'ref-' || m.id || '-' || j || '@example.test' FROM messages m CROSS JOIN refs WHERE m.source_id = ?`), b.source.ID)
+	require.NoError(err)
 	family, err := a.st.EmailFamilyContext(t.Context(), id)
 	require.NoError(err)
 	assert.Len(family.Members, 61)

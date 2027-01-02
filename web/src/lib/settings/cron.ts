@@ -131,9 +131,13 @@ export function joinCron(zone: string, expression: string): string {
   return `CRON_TZ=${zone} ${trimmed}`;
 }
 
-/** IANA zone names the browser knows, with UTC first. */
+/** Set by vite.config.ts. */
+declare const __BUILD_TIME_ZONES__: string[];
+
+/** IANA zone names the browser knows, or else the build's, with UTC first. */
 export function timeZoneNames(): string[] {
-  const supported = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
+  const supported =
+    typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : __BUILD_TIME_ZONES__;
   return ['UTC', ...supported.filter((zone) => zone !== 'UTC')];
 }
 

@@ -28,7 +28,7 @@
 </script>
 
 <script lang="ts">
-  import { formatShortDate } from '../../util/format';
+  import { allDayDate, formatShortDate } from '../../util/format';
   import GroupOverview from './GroupOverview.svelte';
   import { groupedByLabel } from '../../explore/labels';
   import { messageTitle } from '../../archive/message-title';
@@ -120,6 +120,8 @@
   const conversationRow = $derived(selection?.kind === 'entry' && selection.row.conversation_id &&
     selection.row.anchor_message_id ? selection.row : undefined);
   const counterpartParticipantId = $derived(selection?.kind === 'entry' ? selection.row.counterpart_participant_id : undefined);
+  // An all-day event sits at midnight UTC on its date, which a viewer's local day can miss.
+  const allDay = $derived(selection?.kind === 'entry' && Boolean(selection.row.all_day_date));
   const archiveMessage = $derived(selection?.kind === 'archive' ? selection.message : undefined);
   const conversationID = $derived(archiveMessage?.conversation_id ?? conversationRow?.conversation_id ?? conversationRefID);
   // The thread opens immediately at the entry's own anchor; an explicit
@@ -133,9 +135,9 @@
   });
   const metaStrip = $derived.by((): string => {
     if (!selection) return '';
-    if (selection.kind === 'archive') return `${entryKindPresentation('', selection.message.message_type).name} · ${formatShortDate(selection.message.sent_at)}`;
+    if (selection.kind === 'archive') return `${entryKindPresentation('', selection.message.message_type).name} · ${formatShortDate(selection.message.sent_at, allDayDate(selection.message.calendar))}`;
     if (selection.kind === 'entry') {
-      const { row } = selection, parts = [entryKindPresentation(row.kind, row.message_type).name, row.source_identifier, formatShortDate(row.occurred_at)];
+      const { row } = selection, parts = [entryKindPresentation(row.kind, row.message_type).name, row.source_identifier, formatShortDate(row.occurred_at, row.all_day_date)];
       if (row.message_count > 1) parts.push(`${row.message_count.toLocaleString()} items`);
       if (row.attachment_count > 0) parts.push(`${row.attachment_count.toLocaleString()} ${row.attachment_count === 1 ? 'file' : 'files'}`);
       return parts.filter(Boolean).join(' · ');
@@ -247,8 +249,8 @@
         titleAnchorId={archiveMessage?.id ?? conversationRow?.anchor_message_id ?? conversationTitleAnchorId ?? directTitleAnchorId ?? threadAnchorId}
         loadMissingTitle={conversationRefID !== undefined && conversationTitleAnchorId !== undefined}
         bind:anchorTitle
-        start={conversationStart}
-        end={conversationEnd}
+        start={allDay ? undefined : conversationStart}
+        end={allDay ? undefined : conversationEnd}
         onAnchorChange={(anchorId) => onConversationAnchorChange?.(anchorId)}
       />
     {:else if !selection}
@@ -385,6 +387,8 @@
     white-space: normal;
     overflow-wrap: anywhere;
   }
+
+  .reading-pane--back .pane-meta { white-space: normal; }
 
   .pane-body {
     display: flex;

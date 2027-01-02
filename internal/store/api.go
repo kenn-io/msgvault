@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -17,6 +18,10 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
+	"go.kenn.io/msgvault/internal/store/messagefilter"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // participantDisplaySQL formats a participant joined as `p` (with the
@@ -39,6 +44,13 @@ func participantContactValueSQL(kind ContactAddressKind, value string) string {
 		` THEN NULLIF(` + value + `, '') END`
 }
 
+const participantSenderJoinsSQL = `LEFT JOIN message_recipients mr ON mr.id = (
+			SELECT mr2.id FROM message_recipients mr2
+			WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from'
+			ORDER BY mr2.id LIMIT 1
+		)
+		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)`
+
 // participantSenderAddressSQL keeps a relayed author's envelope address and
 // otherwise uses the participant's eligible email.
 var participantSenderAddressSQL = `COALESCE(CASE WHEN mr.is_relayed THEN NULLIF(mr.email_address, '') END, ` +
@@ -49,32 +61,63 @@ var participantDisplaySQL = func() string {
 		participantNameValueSQL("p.display_name") + `)`
 	address := `COALESCE(` + participantSenderAddressSQL + `,` +
 		participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `)`
-	return `COALESCE(CASE
-		WHEN NULLIF(TRIM(` + name + `), '') IS NOT NULL
-		 AND NULLIF(` + address + `, '') IS NOT NULL
-		THEN ` + name + ` || ' <' || ` + address + ` || '>'
-		ELSE COALESCE(NULLIF(` + address + `, ''), NULLIF(TRIM(` + name + `), ''), ` + participantIdentifierSQL + `, '')
-	END, '')`
+	// Evaluate the eligibility checks once; repeating them makes PostgreSQL compile thousands of query functions.
+	return `(WITH display_values AS MATERIALIZED (SELECT ` + name + ` AS name, ` + address + ` AS address)
+		SELECT COALESCE(CASE
+			WHEN NULLIF(TRIM(name), '') IS NOT NULL AND NULLIF(address, '') IS NOT NULL
+			THEN name || ' <' || address || '>'
+			ELSE COALESCE(NULLIF(address, ''), NULLIF(TRIM(name), ''), ` + participantIdentifierSQL + `, '')
+		END, '') FROM display_values)`
 }()
 
 var (
-	participantSenderEmailSQL   = `COALESCE(` + participantSenderAddressSQL + `, '')`
-	participantSenderNameSQL    = `COALESCE(NULLIF(TRIM(COALESCE(` + participantNameValueSQL("mr.display_name") + `,` + participantNameValueSQL("p.display_name") + `)), ''), ` + participantIdentifierSQL + `, '')`
-	participantSenderPhoneSQL   = `COALESCE(` + participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `, '')`
-	participantSummarySenderSQL = participantDisplaySQL + ` as from_display,
-			` + participantSenderEmailSQL + ` as from_email,
-			` + participantSenderNameSQL + ` as from_name,
+	participantSenderEmailSQL     = `COALESCE(` + participantSenderAddressSQL + `, '')`
+	participantSenderKnownNameSQL = `COALESCE(` + participantNameValueSQL("mr.display_name") + `,` + participantNameValueSQL("p.display_name") + `, '')`
+	participantSenderNameSQL      = `COALESCE(NULLIF(` + participantSenderKnownNameSQL + `, ''), ` + participantIdentifierSQL + `, '')`
+	participantSenderPhoneSQL     = `COALESCE(` + participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `, '')`
+	// participantSummarySenderSQL feeds messageSender. It leaves the display
+	// string to Go, because repeating the eligibility checks doubles the time
+	// that PostgreSQL needs to plan the query.
+	participantSummarySenderSQL = participantSenderEmailSQL + ` as from_email,
+			` + participantSenderKnownNameSQL + ` as from_name,
+			COALESCE(` + participantIdentifierSQL + `, '') as from_identifier,
 			` + participantSenderPhoneSQL + ` as from_phone`
 )
+
+// messageSender receives the participantSummarySenderSQL columns.
+type messageSender struct {
+	email, name, identifier, phone string
+}
+
+// setOn fills the sender fields of m. From has the format of
+// participantDisplaySQL.
+func (sender messageSender) setOn(m *APIMessage) {
+	m.FromEmail = sender.email
+	m.FromName = cmp.Or(sender.name, sender.identifier)
+	m.FromPhone = sender.phone
+	address := cmp.Or(sender.email, sender.phone)
+	if sender.name != "" && address != "" {
+		m.From = sender.name + " <" + address + ">"
+	} else {
+		m.From = cmp.Or(address, m.FromName)
+	}
+}
 
 // APIMessage represents a message for API responses.
 type APIMessage struct {
 	senderclass.Readout
 
+	AttachmentNames []string          `json:"attachment_names,omitzero"`
+	IsDraft         bool              `json:"is_draft,omitzero"`
+	IsEdited        bool              `json:"is_edited,omitzero"`
+	Reactions       []MessageReaction `json:"reactions,omitempty"`
+
 	ImportedRecords  []mailrecords.ImportedRecord
 	LinkedMessageIDs []int64
+	RawVersions      []MessageRawVersion
 
 	SenderAuth           *senderauth.Verdict
+	ReplyToMessageID     *int64
 	RelatedMessageID     *int64
 	ConversationTitle    string
 	ConversationType     string
@@ -99,6 +142,7 @@ type APIMessage struct {
 	Snippet              string
 	Labels               []string
 	HasAttachments       bool
+	AttachmentCount      int
 	HiddenTextPresent    bool
 	SizeEstimate         int64
 	DeletedAt            *time.Time
@@ -137,7 +181,7 @@ type MessageRecipient struct {
 
 // APIAttachment represents attachment metadata for API responses.
 type APIAttachment struct {
-	Docbank     []DocbankAttachmentRef
+	Docbank     []ledger.DocbankAttachmentRef
 	ID          int64
 	Filename    string
 	MimeType    string
@@ -158,7 +202,7 @@ func listMessagesSourceFilter(ctx context.Context, sourceIDs []int64, column str
 	if sourceIDs != nil {
 		predicate := "0 = 1"
 		if len(sourceIDs) > 0 {
-			predicate, args = messageExportInClause(column, sourceIDs)
+			predicate, args = dbcore.InClause(column, sourceIDs)
 		}
 		clause = " AND " + predicate
 	}
@@ -171,15 +215,15 @@ func listMessagesCountSQL(ctx context.Context, sourceIDs []int64) (string, []any
 	scope, args := listMessagesSourceFilter(ctx, sourceIDs, "s.id")
 	query := `WITH scoped AS (SELECT s.id, s.source_type FROM sources s WHERE 1=1` + scope + `)
 		SELECT (SELECT COALESCE(SUM(smc.live_count), 0) FROM source_message_counts smc
-		JOIN scoped s ON s.id = smc.source_id WHERE s.source_type NOT IN (` + chatSourceTypes + `))
+		JOIN scoped s ON s.id = smc.source_id WHERE s.source_type NOT IN (` + messagefilter.ChatSourceTypes + `))
 		- (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
 		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
 		CROSS JOIN conversations c JOIN scoped s ON s.id = c.source_id
-		WHERE c.id = cp.conversation_id AND cp.effective_tier <> 'full' AND s.source_type NOT IN (` + chatSourceTypes + `)))
+		WHERE c.id = cp.conversation_id AND cp.effective_tier <> 'full' AND s.source_type NOT IN (` + messagefilter.ChatSourceTypes + `)))
 		+ (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
 		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
 		CROSS JOIN conversations c JOIN scoped s ON s.id = c.source_id
-		WHERE c.id = cp.conversation_id AND cp.effective_tier = 'full' AND s.source_type IN (` + chatSourceTypes + `)))`
+		WHERE c.id = cp.conversation_id AND cp.effective_tier = 'full' AND s.source_type IN (` + messagefilter.ChatSourceTypes + `)))`
 	return query, args
 }
 
@@ -229,7 +273,7 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE %s
-		ORDER BY COALESCE(m.sent_at, m.received_at, m.internal_date) DESC, m.id DESC
+		ORDER BY COALESCE(m.sent_at, m.received_at, m.internal_date) DESC NULLS LAST, m.id DESC
 		LIMIT ? OFFSET ?
 	`, participantSummarySenderSQL, LiveMessagesWhere("m", true)+scope)
 
@@ -325,26 +369,22 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 			m.size_estimate,
 			m.is_from_me,
 			m.deleted_from_source_at,
-			m.metadata
+			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id), m.reply_to_message_id
 		FROM messages m
-		LEFT JOIN message_recipients mr ON mr.id = (
-			SELECT mr2.id FROM message_recipients mr2
-			WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from'
-			ORDER BY mr2.id LIMIT 1
-		)
-		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
+		`+participantSenderJoinsSQL+`
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.id = ?%s
 	`, participantSummarySenderSQL, scope)
 
 	var m APIMessage
+	var sender messageSender
 	// sentAt is a COALESCE expression; use nullableTimestamp so
 	// SQLite TEXT results parse correctly. deletedAt is a real
 	// TIMESTAMP column but routing it through the same scanner
 	// keeps the API consistent and tolerant of either driver.
 	var sentAt, deletedAt nullableTimestamp
 	var isFromMe sql.NullBool
-	var metadata sql.NullString
+	var metadata, originalDate sql.NullString
 	err := s.db.QueryRowContext(ctx, query, append([]any{id}, scopeArgs...)...).Scan(
 		&m.ID,
 		&m.SourceID,
@@ -355,10 +395,10 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		&m.ConversationType,
 		&m.Subject,
 		&m.MessageType,
-		&m.From,
-		&m.FromEmail,
-		&m.FromName,
-		&m.FromPhone,
+		&sender.email,
+		&sender.name,
+		&sender.identifier,
+		&sender.phone,
 		&sentAt,
 		&m.Snippet,
 		&m.HasAttachments,
@@ -366,7 +406,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		&m.SizeEstimate,
 		&isFromMe,
 		&deletedAt,
-		&metadata,
+		&metadata, &originalDate, &m.ReplyToMessageID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("message %d: %w", id, ErrMessageNotFound)
@@ -374,15 +414,17 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	if err != nil {
 		return nil, err
 	}
+	sender.setOn(&m)
 	m.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
 	m.RelatedMessageID = RelatedMessageCandidate(m.ID, m.MessageType, metadata.String)
 	if m.MessageType == messageTypeCalendarEvent {
-		m.Calendar = ParseCalendarProjection(metadata.String)
+		m.Calendar = ParseCalendarProjection(metadata.String, originalDate.String)
 	}
 	messages := []APIMessage{m}
 	if err := s.populateRelatedMessages(ctx, messages); err != nil {
 		return nil, err
 	}
+	m.ReplyToMessageID = messages[0].ReplyToMessageID
 	m.RelatedMessageID = messages[0].RelatedMessageID
 	m.LinkedMessageIDs = messages[0].LinkedMessageIDs
 	m.IsFromMe = isFromMe.Bool
@@ -394,19 +436,13 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		m.DeletedAt = &t
 	}
 
-	// Get recipients (single message, per-row is fine)
-	m.To, err = s.getRecipients(ctx, m.ID, "to")
+	recipients, err := s.batchGetRecipients(ctx, []int64{m.ID})
 	if err != nil {
 		return nil, err
 	}
-	m.Cc, err = s.getRecipients(ctx, m.ID, "cc")
-	if err != nil {
-		return nil, err
-	}
-	m.Bcc, err = s.getRecipients(ctx, m.ID, "bcc")
-	if err != nil {
-		return nil, err
-	}
+	m.To = recipientDisplays(recipients["to"][m.ID])
+	m.Cc = recipientDisplays(recipients["cc"][m.ID])
+	m.Bcc = recipientDisplays(recipients["bcc"][m.ID])
 
 	// Get labels (single message, per-row is fine)
 	m.Labels, err = s.getLabels(ctx, m.ID)
@@ -443,9 +479,9 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		); err != nil {
 			return nil, fmt.Errorf("scan attachment: %w", err)
 		}
-		receiptHash := AttachmentReceiptHash(att.ContentHash, storagePath, sourceAttachmentID)
+		receiptHash := ledger.AttachmentReceiptHash(att.ContentHash, storagePath, sourceAttachmentID)
 		att.ContentHash = receiptHash
-		if IsURLStoragePath(storagePath) {
+		if ledger.IsURLStoragePath(storagePath) {
 			att.URL = storagePath
 		}
 		m.Attachments = append(m.Attachments, att)
@@ -458,7 +494,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	if err := attRows.Close(); err != nil {
 		return nil, err
 	}
-	refs, err := LoadDocbankAttachmentRefs(ctx, ReadDBContext(ctx, s.db.DB), s.Rebind, "", hashes)
+	refs, err := ledger.LoadDocbankAttachmentRefs(ctx, ReadDBContext(ctx, s.db.DB), s.Rebind, "", hashes)
 	if err != nil {
 		return nil, err
 	}
@@ -467,6 +503,11 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	}
 	m.Headers = make(map[string]string)
 
+	// Read history last so an edit observed in the body includes its predecessor.
+	m.RawVersions, err = MessageRawVersionsContext(ctx, ReadDBContext(ctx, s.DB()), s.Rebind, m.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &m, nil
 }
 
@@ -628,7 +669,7 @@ type searchOperator struct {
 
 const MaxExploreCandidateMessageIDs = 10_000
 
-const messageSearchDateOrder = "COALESCE(m.sent_at, m.received_at, m.internal_date) DESC, m.id DESC"
+const messageSearchDateOrder = "COALESCE(m.sent_at, m.received_at, m.internal_date) DESC NULLS LAST, m.id DESC"
 
 type messageSearchSQL struct {
 	operators  []searchOperator
@@ -673,6 +714,9 @@ func (s *Store) buildMessageSearchSQLMode(ctx context.Context, q *search.Query, 
 	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	scope += incoming
 	scopeArgs = append(scopeArgs, incomingArgs...)
+	if sourcescope.HidesCodes(ctx) && q.TestsContent() {
+		scope += " AND " + sourcescope.CodeFreeCondition("m")
+	}
 	plan.where += scope
 	plan.args = append(plan.args, scopeArgs...)
 	return plan
@@ -691,6 +735,8 @@ func (s *Store) buildMessageSearchSQLWithVisibilityMode(ctx context.Context, q *
 	plan.where = strings.Join(plan.conditions, " AND ")
 	return plan
 }
+
+var recipientEligibility = FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")
 
 func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs bool) messageSearchSQL {
 	if q.HasOR() {
@@ -772,8 +818,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			continue
 		}
 		conditions = append(conditions, fmt.Sprintf(`%s LIKE %s ESCAPE '\'`,
-			s.dialect.UnicodeLowerExpression("COALESCE(m.subject, '')"), s.dialect.UnicodeLowerExpression("?")))
-		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
+			s.dialect.FoldExpression("COALESCE(m.subject, '')"), s.dialect.FoldExpression("?")))
+		args = append(args, "%"+escapeLike(term)+"%")
 	}
 
 	// list: / list-id: filters. Each predicate is separate so repeated
@@ -789,7 +835,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 	for _, filename := range q.Filenames {
 		conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s LIKE %s ESCAPE '\')`,
-			s.dialect.UnicodeLowerExpression("COALESCE(fa.filename, '')"), s.dialect.UnicodeLowerExpression("?")))
+			s.dialect.FoldExpression("COALESCE(fa.filename, '')"), s.dialect.FoldExpression("?")))
 		args = append(args, "%"+escapeLike(filename)+"%")
 	}
 	// Structured Explore mailing-list filters use exact membership. Each
@@ -813,7 +859,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, accountArgs...)
 	}
 	// Structured scopes narrow candidates before any limit applies.
-	if scopeConditions, scopeArgs := search.AccountScopeConditions(q.AccountScopes, "m"); len(scopeConditions) > 0 {
+	if scopeConditions, scopeArgs := search.CandidateConditions(q.AccountScopes, q.ParticipantGroups, q.DomainGroups, "m"); len(scopeConditions) > 0 {
 		conditions = append(conditions, scopeConditions...)
 		args = append(args, scopeArgs...)
 	}
@@ -865,6 +911,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			"m.source_id IN ("+strings.Join(placeholders, ",")+")")
 	}
 
+	if scope := q.ConversationScope.Condition("m."); scope != "" {
+		conditions = append(conditions, scope)
+	}
 	// conversation_id: filters one or more internal conversation scopes.
 	// Repeated operators are alternatives within the same dimension.
 	if q.ConversationIDs != nil {
@@ -908,20 +957,15 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		timestampExpr = "julianday(" + timestampExpr + ")"
 		boundExpr = "julianday(?)"
 	}
-	if q.AfterDate != nil {
-		conditions = append(conditions, timestampExpr+" >= "+boundExpr)
-		args = append(args, q.AfterDate.UTC())
-	}
-	if q.BeforeDate != nil {
-		conditions = append(conditions, timestampExpr+" < "+boundExpr)
-		args = append(args, q.BeforeDate.UTC())
-	}
+	dateConditions, dateArgs := s.searchDateConditions(q, timestampExpr, boundExpr)
+	conditions = append(conditions, dateConditions...)
+	args = append(args, dateArgs...)
 
 	// Operators come last so a condition before them identifies a search
 	// already narrowed by another filter.
 	var operators []searchOperator
 	for _, address := range q.FromAddrs {
-		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: senderArgs})
 		}
@@ -933,37 +977,36 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, arg := recipientAddressMatch(addr)
-			if !rowIDs {
-				operators = append(operators, searchOperator{condition: len(conditions), matching: fmt.Sprintf(`SELECT mr2.message_id FROM message_recipients mr2 INDEXED BY idx_message_recipients_participant
-					WHERE mr2.recipient_type = '%s' AND mr2.participant_id IN
-					(SELECT p2.id FROM participants p2 WHERE %s
-					AND %s)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")), args: []any{arg}})
+			condition, matching, recipientArgs := search.RecipientLookup(group.role, addr, recipientEligibility, s.dialect.UnicodeLowerExpression, s.IsPostgreSQL())
+			if !rowIDs && matching != "" {
+				operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: recipientArgs})
 			}
-			conditions = append(conditions, fmt.Sprintf(`EXISTS (
-			SELECT 1 FROM message_recipients mr2
-			JOIN participants p2 ON p2.id = mr2.participant_id
-			WHERE mr2.message_id = m.id
-			AND mr2.recipient_type = '%s'
-			AND %s
-			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
-			args = append(args, arg)
+			conditions = append(conditions, condition)
+			args = append(args, recipientArgs...)
 		}
 	}
+	labelMatch := `ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE ` + s.dialect.FoldExpression("l2.name") + ` LIKE ` + s.dialect.FoldExpression("?") + ` ESCAPE '\')`
 	for _, lbl := range q.Labels {
-		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
+		arg := "%" + escapeLike(lbl) + "%"
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: `SELECT ml2.message_id FROM message_labels ml2
-				WHERE ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE LOWER(l2.name) LIKE ? ESCAPE '\')`, args: []any{arg}})
+				WHERE ` + labelMatch, args: []any{arg}})
 		}
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM message_labels ml2
+			WHERE ml2.message_id = m.id
+			AND `+labelMatch+`
+		)`)
+		args = append(args, arg)
+	}
+	for _, lbl := range q.ExactLabels {
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM message_labels ml2
 			JOIN labels l2 ON l2.id = ml2.label_id
 			WHERE ml2.message_id = m.id
-			AND LOWER(l2.name) LIKE ? ESCAPE '\'
+			AND LOWER(l2.name) = LOWER(?)
 		)`)
-		args = append(args, arg)
+		args = append(args, lbl)
 	}
 
 	// Excluded criteria (-word, -op:value). Placed after positive operators so
@@ -993,8 +1036,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			continue
 		}
 		conditions = append(conditions, fmt.Sprintf(`NOT (%s LIKE %s ESCAPE '\')`,
-			s.dialect.UnicodeLowerExpression("COALESCE(m.subject, '')"), s.dialect.UnicodeLowerExpression("?")))
-		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
+			s.dialect.FoldExpression("COALESCE(m.subject, '')"), s.dialect.FoldExpression("?")))
+		args = append(args, "%"+escapeLike(term)+"%")
 	}
 	for _, listID := range q.Exclude.ListIDs {
 		if strings.TrimSpace(listID) == "" {
@@ -1007,7 +1050,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 	for _, filename := range q.Exclude.Filenames {
 		conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s LIKE %s ESCAPE '\')`,
-			s.dialect.UnicodeLowerExpression("COALESCE(fa.filename, '')"), s.dialect.UnicodeLowerExpression("?")))
+			s.dialect.FoldExpression("COALESCE(fa.filename, '')"), s.dialect.FoldExpression("?")))
 		args = append(args, "%"+escapeLike(filename)+"%")
 	}
 	if exclAccountConds, exclAccountArgs := search.ExcludedAccountConditions(q, "m"); len(exclAccountConds) > 0 {
@@ -1066,7 +1109,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, q.Exclude.BeforeDate.UTC())
 	}
 	for _, address := range q.Exclude.FromAddrs {
-		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
@@ -1075,25 +1118,17 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, arg := recipientAddressMatch(addr)
-			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
-			SELECT 1 FROM message_recipients mr2
-			JOIN participants p2 ON p2.id = mr2.participant_id
-			WHERE mr2.message_id = m.id
-			AND mr2.recipient_type = '%s'
-			AND %s
-			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
-			args = append(args, arg)
+			condition, recipientArgs := search.RecipientExclusion(group.role, addr, recipientEligibility, s.dialect.UnicodeLowerExpression)
+			conditions = append(conditions, condition)
+			args = append(args, recipientArgs...)
 		}
 	}
 	for _, lbl := range q.Exclude.Labels {
-		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
+		arg := "%" + escapeLike(lbl) + "%"
 		conditions = append(conditions, `NOT EXISTS (
 			SELECT 1 FROM message_labels ml2
-			JOIN labels l2 ON l2.id = ml2.label_id
 			WHERE ml2.message_id = m.id
-			AND LOWER(l2.name) LIKE ? ESCAPE '\'
+			AND `+labelMatch+`
 		)`)
 		args = append(args, arg)
 	}
@@ -1112,6 +1147,15 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		operators: operators, conditions: conditions, join: ftsJoin, where: strings.Join(conditions, " AND "), orderBy: orderBy,
 		args: args, orderArgs: orderArgs, rank: rank, fts: ftsUsed,
 	}
+}
+
+func (s *Store) searchDateConditions(q *search.Query, timestampExpr, boundExpr string) ([]string, []any) {
+	var args []any
+	conditions := search.DateConditions(q.AfterDate, q.BeforeDate, q.TimedAfterDate, q.TimedBeforeDate, timestampExpr, s.IsPostgreSQL(), func(t time.Time) string {
+		args = append(args, t.UTC())
+		return boundExpr
+	})
+	return conditions, args
 }
 
 // newestMessageSearchPlan orders common searches by date, using the date index
@@ -1339,16 +1383,6 @@ func (s *Store) searchMessagesQueryNoFTS(
 	return s.searchMessagesQueryImpl(ctx, q, offset, limit, false)
 }
 
-// recipientAddressMatch compares participant p2's email address with one
-// to:, cc:, or bcc: value. A complete mailbox must match exactly, ignoring
-// case; any other value matches as a substring.
-func recipientAddressMatch(addr string) (string, any) {
-	if address, err := search.ParseAccountAddress(addr); err == nil {
-		return "LOWER(p2.email_address) = ?", address
-	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, "%" + escapeLike(strings.ToLower(addr)) + "%"
-}
-
 // escapeLike escapes SQL LIKE special characters (%, _) so they are
 // matched literally. The escaped string should be used with ESCAPE '\'.
 func escapeLike(s string) string {
@@ -1426,67 +1460,11 @@ func (s *Store) searchMessagesLike(query string, offset, limit int) ([]APIMessag
 	return messages, total, nil
 }
 
-// nullableTimestamp is a sql.Scanner that accepts time.Time (pgx/v5
-// stdlib for TIMESTAMP/TIMESTAMPTZ), string, []byte (SQLite for
-// computed COALESCE expressions whose declared datetime affinity is
-// lost), and nil. The sql.NullTime path that previously covered both
-// drivers is not sufficient for SQLite: when SELECT COALESCE(...) is
-// used over datetime columns, go-sqlite3 may surface the value as
-// TEXT because the COALESCE result has no column type info, and
-// NullTime's Scan rejects strings.
-type nullableTimestamp struct {
-	Time  time.Time
-	Valid bool
-}
-
-// Scan implements sql.Scanner. Strings and []byte are parsed via
-// parseSQLiteTime which already enumerates every layout SQLite emits;
-// unparseable values are treated as "not valid" rather than a hard
-// error so a single malformed row does not abort an entire listing.
-func (n *nullableTimestamp) Scan(src any) error {
-	if src == nil {
-		n.Time, n.Valid = time.Time{}, false
-		return nil
-	}
-	switch v := src.(type) {
-	case time.Time:
-		n.Time, n.Valid = v.UTC(), !v.IsZero()
-		return nil
-	case string:
-		t := parseSQLiteTime(v)
-		n.Time, n.Valid = t, !t.IsZero()
-		return nil
-	case []byte:
-		t := parseSQLiteTime(string(v))
-		n.Time, n.Valid = t, !t.IsZero()
-		return nil
-	default:
-		return fmt.Errorf("nullableTimestamp: unsupported scan type %T", src)
-	}
-}
-
-// requiredTimestamp rejects missing or malformed values. Feed watermarks are
-// cursor state, so silently treating corruption as a zero timestamp would make
-// consumers replay or skip data.
-type requiredTimestamp struct {
-	Time time.Time
-}
-
-func (r *requiredTimestamp) Scan(src any) error {
-	var timestamp nullableTimestamp
-	if err := timestamp.Scan(src); err != nil {
-		return fmt.Errorf("content_changed_at: %w", err)
-	}
-	if !timestamp.Valid {
-		return errors.New("content_changed_at is NULL or is not a valid timestamp")
-	}
-	r.Time = timestamp.Time
-	return nil
-}
+type nullableTimestamp = sqliteutil.NullableTimestamp
 
 // scanMessageRows scans the standard message row set
 // (id, source_id, source_message_id, conversation_id, source_conversation_id, subject,
-// message_type, from_display, from_email, from_name, from_phone, sent_at,
+// message_type, from_email, from_name, from_identifier, from_phone, sent_at,
 // snippet, has_attachments, hidden_text_present, size_estimate). All SELECT statements that feed
 // this scanner must produce the same column order.
 // Timestamps go through nullableTimestamp because the sent_at column
@@ -1494,11 +1472,12 @@ func (r *requiredTimestamp) Scan(src any) error {
 // expression with no declared datetime type, which on SQLite can come
 // back as TEXT and trip sql.NullTime.Scan. pgx/v5 still delivers
 // time.Time, which nullableTimestamp also handles.
-func scanMessageRows(rows *loggedRows) ([]APIMessage, []int64, error) {
+func scanMessageRows(rows *sqltrace.Rows) ([]APIMessage, []int64, error) {
 	var messages []APIMessage
 	var ids []int64
 	for rows.Next() {
 		var m APIMessage
+		var sender messageSender
 		var sentAt nullableTimestamp
 		err := rows.Scan(
 			&m.ID,
@@ -1508,10 +1487,10 @@ func scanMessageRows(rows *loggedRows) ([]APIMessage, []int64, error) {
 			&m.SourceConversationID,
 			&m.Subject,
 			&m.MessageType,
-			&m.From,
-			&m.FromEmail,
-			&m.FromName,
-			&m.FromPhone,
+			&sender.email,
+			&sender.name,
+			&sender.identifier,
+			&sender.phone,
 			&sentAt,
 			&m.Snippet,
 			&m.HasAttachments,
@@ -1521,6 +1500,7 @@ func scanMessageRows(rows *loggedRows) ([]APIMessage, []int64, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		sender.setOn(&m)
 		if sentAt.Valid {
 			m.SentAt = sentAt.Time
 		}
@@ -1547,19 +1527,14 @@ func (s *Store) batchPopulate(messages []APIMessage, ids []int64) error {
 // the count/result queries, instead of running to completion on a background
 // context after the request budget is exceeded.
 func (s *Store) batchPopulateContext(ctx context.Context, messages []APIMessage, ids []int64) error {
-	var recipientMap, ccMap, bccMap map[int64][]ParticipantDisplay
+	var recipients messageRecipients
 	var labelMap map[int64][]string
-	recipients := func(dest *map[int64][]ParticipantDisplay, recipientType string) func(context.Context) error {
-		return func(ctx context.Context) error {
-			var err error
-			*dest, err = s.batchGetRecipients(ctx, ids, recipientType)
-			return err
-		}
-	}
 	if err := RunIndependentReads(ctx, s.db.DB,
-		recipients(&recipientMap, "to"),
-		recipients(&ccMap, "cc"),
-		recipients(&bccMap, "bcc"),
+		func(ctx context.Context) error {
+			var err error
+			recipients, err = s.batchGetRecipients(ctx, ids)
+			return err
+		},
 		func(ctx context.Context) error {
 			var err error
 			labelMap, err = s.batchGetLabels(ctx, ids)
@@ -1569,10 +1544,10 @@ func (s *Store) batchPopulateContext(ctx context.Context, messages []APIMessage,
 		return err
 	}
 	for i := range messages {
-		messages[i].ToParticipants = recipientMap[messages[i].ID]
+		messages[i].ToParticipants = recipients["to"][messages[i].ID]
 		messages[i].To = recipientDisplays(messages[i].ToParticipants)
-		messages[i].Cc = recipientDisplays(ccMap[messages[i].ID])
-		messages[i].Bcc = recipientDisplays(bccMap[messages[i].ID])
+		messages[i].Cc = recipientDisplays(recipients["cc"][messages[i].ID])
+		messages[i].Bcc = recipientDisplays(recipients["bcc"][messages[i].ID])
 		messages[i].Labels = labelMap[messages[i].ID]
 	}
 	return nil
@@ -1587,16 +1562,16 @@ func (s *Store) batchPopulateContext(ctx context.Context, messages []APIMessage,
 // a different package's copy of the batch-hydration pattern.
 const batchQueryIDChunk = 500
 
-// batchGetRecipients loads recipients for multiple messages, chunked to stay
+// messageRecipients holds recipients by recipient type, then by message id.
+type messageRecipients map[string]map[int64][]ParticipantDisplay
+
+// batchGetRecipients loads to, cc, and bcc recipients, chunked to stay
 // under the SQLite bound-parameter ceiling.
-func (s *Store) batchGetRecipients(ctx context.Context, messageIDs []int64, recipientType string) (map[int64][]ParticipantDisplay, error) {
-	if len(messageIDs) == 0 {
-		return map[int64][]ParticipantDisplay{}, nil
-	}
-	result := make(map[int64][]ParticipantDisplay, len(messageIDs))
+func (s *Store) batchGetRecipients(ctx context.Context, messageIDs []int64) (messageRecipients, error) {
+	result := messageRecipients{"to": {}, "cc": {}, "bcc": {}}
 	for start := 0; start < len(messageIDs); start += batchQueryIDChunk {
 		end := min(start+batchQueryIDChunk, len(messageIDs))
-		if err := s.fetchRecipientsInto(ctx, messageIDs[start:end], recipientType, result); err != nil {
+		if err := s.fetchRecipientsInto(ctx, messageIDs[start:end], result); err != nil {
 			return nil, err
 		}
 	}
@@ -1604,25 +1579,24 @@ func (s *Store) batchGetRecipients(ctx context.Context, messageIDs []int64, reci
 }
 
 // fetchRecipientsInto runs one chunk's IN-list query and merges its rows
-// into result, keyed by message id. Every id belongs to exactly one chunk,
-// so no key is ever written by more than one call.
+// into result. Every id belongs to exactly one chunk, so no key is ever
+// written by more than one call.
 func (s *Store) fetchRecipientsInto(
-	ctx context.Context, messageIDs []int64, recipientType string, result map[int64][]ParticipantDisplay,
+	ctx context.Context, messageIDs []int64, result messageRecipients,
 ) error {
 	placeholders := make([]string, len(messageIDs))
-	args := make([]any, 0, len(messageIDs)+1)
+	args := make([]any, 0, len(messageIDs))
 	for i, id := range messageIDs {
 		placeholders[i] = "?"
 		args = append(args, id)
 	}
-	args = append(args, recipientType)
 
 	query := fmt.Sprintf(`
-		SELECT mr.message_id, p.id, %s, COALESCE(p.domain, ''),
+		SELECT mr.message_id, mr.recipient_type, p.id, %s, COALESCE(p.domain, ''),
 		       EXISTS (SELECT 1 FROM participant_links l WHERE l.participant_a = p.id OR l.participant_b = p.id)
 		FROM message_recipients mr
 		JOIN participants p ON p.id = mr.participant_id
-		WHERE mr.message_id IN (%s) AND mr.recipient_type = ?
+		WHERE mr.message_id IN (%s) AND mr.recipient_type IN ('to', 'cc', 'bcc')
 	`, participantDisplaySQL, strings.Join(placeholders, ","))
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -1633,17 +1607,18 @@ func (s *Store) fetchRecipientsInto(
 
 	for rows.Next() {
 		var msgID int64
+		var recipientType string
 		var recipient ParticipantDisplay
 		var domain string
 		var hasIdentityLink bool
-		if err := rows.Scan(&msgID, &recipient.ParticipantID, &recipient.Display, &domain, &hasIdentityLink); err != nil {
+		if err := rows.Scan(&msgID, &recipientType, &recipient.ParticipantID, &recipient.Display, &domain, &hasIdentityLink); err != nil {
 			return fmt.Errorf("scan recipient: %w", err)
 		}
 		if !hasIdentityLink && calevent.IsRoomAttendee("@"+domain, false) {
 			recipient.ParticipantID = 0
 		}
 		if recipient.Display != "" {
-			result[msgID] = append(result[msgID], recipient)
+			result[recipientType][msgID] = append(result[recipientType][msgID], recipient)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1705,37 +1680,6 @@ func (s *Store) fetchLabelsInto(ctx context.Context, messageIDs []int64, result 
 	return nil
 }
 
-// Single-message helpers (still used by GetMessage for single PK lookups)
-
-func (s *Store) getRecipients(ctx context.Context, messageID int64, recipientType string) ([]string, error) {
-	query := fmt.Sprintf(`
-		SELECT %s
-		FROM message_recipients mr
-		JOIN participants p ON p.id = mr.participant_id
-		WHERE mr.message_id = ? AND mr.recipient_type = ?
-	`, participantDisplaySQL)
-	rows, err := s.db.QueryContext(ctx, query, messageID, recipientType)
-	if err != nil {
-		return nil, fmt.Errorf("get recipients: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var recipients []string
-	for rows.Next() {
-		var display string
-		if err := rows.Scan(&display); err != nil {
-			return nil, fmt.Errorf("scan recipient: %w", err)
-		}
-		if display != "" {
-			recipients = append(recipients, display)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate recipients: %w", err)
-	}
-	return recipients, nil
-}
-
 // GetMessageRecipientsContext returns structured recipient relationships for a
 // message. Importers use this when provider identity lookup is temporarily
 // degraded and replacing an already verified relationship would lose data.
@@ -1789,8 +1733,10 @@ func (s *Store) GetMessageRecipientsContext(
 // inputs, not public feed fields.
 // Direction is not tracked and may change without moving the watermark.
 type ChangedMessage struct {
-	SenderID            int64
-	IsFromMe            bool
+	SenderID int64
+	// SentByOwner is false for an email that only has the owner's address as its
+	// sender, if the source marks sent mail and did not mark this message.
+	SentByOwner         bool
 	ID                  int64
 	SourceID            int64
 	SourceMessageID     string
@@ -1920,7 +1866,8 @@ func (c ChangedMessagesCursor) AfterID() (int64, bool) { return c.afterID, c.aft
 // rows are returned with their timestamps set, because a consumer mirroring the
 // archive must learn about removals — and a row filtered out after the cursor
 // passed it is indistinguishable from the end of a page.
-const changedMessagesSelect = `
+func changedMessagesSelect(dialect Dialect) string {
+	return `
 	SELECT id, source_id, COALESCE(source_message_id,''), COALESCE(conversation_id,0),
 	       COALESCE(message_type,''), list_id, COALESCE(subject,''), COALESCE(snippet,''),
 	       sent_at, received_at, internal_date, COALESCE(size_estimate,0),
@@ -1928,9 +1875,13 @@ const changedMessagesSelect = `
 	       deleted_at, deleted_from_source_at, content_changed_at,
 	       COALESCE(sender_id, (SELECT mr.participant_id FROM message_recipients mr
 	           WHERE mr.message_id = messages.id AND mr.recipient_type = 'from'
-	           ORDER BY mr.id LIMIT 1), 0), COALESCE(is_from_me,FALSE)
+	           ORDER BY mr.id LIMIT 1), 0),
+	       COALESCE(is_from_me,FALSE) AND (COALESCE(NULLIF(message_type,''),'email') <> 'email' OR EXISTS (
+	           SELECT 1 FROM sources src WHERE src.id = messages.source_id AND (NOT ` + sourceHasSentFolderSQL("src") + `
+	             OR ` + rawEmailImportSQL("messages") + ` OR ` + SentConfirmedSQL(dialect, "", "messages", "src") + ` OR ` + outboundEvidenceExistsSQL("messages") + `)))
 	FROM messages
 	WHERE content_changed_at >= ?`
+}
 
 const changedMessagesBounds = `
 	  AND content_changed_at < ?
@@ -2041,7 +1992,7 @@ func (s *Store) ListChangedMessages(
 
 	cursor := s.dialect.TimestampParam(since.At())
 	openInstant := s.dialect.TimestampParam(bounds.CommitBound)
-	query, args := changedMessagesSelect, []any{cursor}
+	query, args := changedMessagesSelect(s.dialect), []any{cursor}
 	if sinceID, ok := since.AfterID(); ok {
 		query += ` AND (content_changed_at > ? OR id > ?)`
 		args = append(args, cursor, sinceID)
@@ -2064,7 +2015,7 @@ func (s *Store) ListChangedMessages(
 		var sentAt, receivedAt, internalDate nullableTimestamp
 		var deletedAt, deletedFromSourceAt nullableTimestamp
 		var listID sql.NullString
-		var contentChangedAt requiredTimestamp
+		var contentChangedAt sqliteutil.RequiredTimestamp
 		if err := rows.Scan(
 			&m.ID,
 			&m.SourceID,
@@ -2084,7 +2035,7 @@ func (s *Store) ListChangedMessages(
 			&deletedFromSourceAt,
 			&contentChangedAt,
 			&m.SenderID,
-			&m.IsFromMe,
+			&m.SentByOwner,
 		); err != nil {
 			return ChangedMessagePage{}, fmt.Errorf("scan changed message: %w", err)
 		}

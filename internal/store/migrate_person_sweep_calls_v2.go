@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 func (s *Store) migratePersonSweepCallsV2(ctx context.Context) error {
@@ -136,7 +138,7 @@ func migratePersonSweepCallsV2PostgreSQL(ctx context.Context, tx *loggedTx) erro
 		return fmt.Errorf("load person sweep call journal primary key: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`ALTER TABLE person_sweep_batches DROP CONSTRAINT `+quoteIdentifier(primaryKey)); err != nil {
+		`ALTER TABLE person_sweep_batches DROP CONSTRAINT `+dbschema.QuoteIdentifier(primaryKey)); err != nil {
 		return fmt.Errorf("drop person sweep call journal primary key: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE person_sweep_batches

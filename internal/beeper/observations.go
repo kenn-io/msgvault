@@ -3,12 +3,14 @@ package beeper
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/bridge"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -58,7 +60,7 @@ type observationKey struct {
 
 type observationRecorder struct {
 	store    *store.Store
-	services *bridgeServiceResolver
+	services *bridge.Resolver
 
 	// PR 3 serializes observation and candidate identity keys in the database.
 	// This mutex and the run-local maps only avoid duplicate work inside one
@@ -75,7 +77,7 @@ type observationRecorder struct {
 func newObservationRecorder(s *store.Store) *observationRecorder {
 	return &observationRecorder{
 		store:      s,
-		services:   newBridgeServiceResolver(s),
+		services:   bridge.NewResolver(s),
 		seen:       map[observationKey]struct{}{},
 		classified: map[string]struct{}{},
 	}
@@ -86,7 +88,7 @@ func newObservationRecorder(s *store.Store) *observationRecorder {
 // A partial slice is returned alongside an error: what was written stays
 // written.
 func (r *observationRecorder) capture(
-	ctx context.Context, participantID int64, u *User, cc captureContext,
+	ctx context.Context, participantID int64, u *wire.User, cc captureContext,
 ) ([]*store.RecordContactObservationResult, error) {
 	if participantID == 0 || u == nil || strings.TrimSpace(u.ID) == "" {
 		return nil, nil
@@ -94,18 +96,18 @@ func (r *observationRecorder) capture(
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	bridgePrefix := bridgeServicePrefixFromUserID(u.ID)
+	bridgePrefix := bridge.ServicePrefixFromUserID(u.ID)
 	if bridgePrefix == "" {
 		bridgePrefix = cc.BridgePrefix
 	}
-	service, _, err := r.services.resolveBridge(
+	service, _, err := r.services.ResolveBridge(
 		ctx, cc.AccountID, cc.Network, bridgePrefix)
 	if err != nil {
 		return nil, err
 	}
-	slug := serviceSlugOf(service)
-	scopeKind, scopeValue := serviceScope(service, cc.AccountID, u.ID)
-	anchor := providerUserIDScoped(slug, cc.AccountID, scopeKind, scopeValue, u)
+	slug := bridge.ServiceSlugOf(service)
+	scopeKind, scopeValue := bridge.ServiceScope(service, cc.AccountID, u.ID)
+	anchor := bridge.ProviderUserIDScoped(slug, cc.AccountID, scopeKind, scopeValue, u)
 	if err := r.classifyAnchor(
 		ctx, u.ID, cc.AccountID, service, scopeKind, scopeValue,
 	); err != nil {
@@ -116,7 +118,7 @@ func (r *observationRecorder) capture(
 	sourceRef := observationSourceRef(cc.AccountID, u.ID)
 	var results []*store.RecordContactObservationResult
 	addresses := observedAddresses(u, anchor)
-	if key := telegramSharedKey(slug, u); key != "" {
+	if key := bridge.TelegramSharedKey(slug, u); key != "" {
 		addresses = append(addresses, observedAddress{Kind: store.ContactAddressProviderIdentity, Value: key})
 	}
 	for _, address := range addresses {
@@ -280,7 +282,7 @@ func (r *observationRecorder) record(
 	if !errors.Is(err, store.ErrNormalizationRejected) || request.ServiceSlug == nil {
 		return nil, err
 	}
-	slog.Warn("beeper observed value rejected by its service normalization; recording it unclassified",
+	logging.FromContext(ctx).Warn("beeper observed value rejected by its service normalization; recording it unclassified",
 		"service", *request.ServiceSlug, "address_kind", request.AddressKind,
 		"beeper_user_id", request.SourceUserID)
 
@@ -292,7 +294,7 @@ func (r *observationRecorder) record(
 	if err != nil {
 		if errors.Is(err, store.ErrNormalizationRejected) ||
 			errors.Is(err, store.ErrObservationValueMissing) {
-			slog.Warn("beeper observed value could not be recorded",
+			logging.FromContext(ctx).Warn("beeper observed value could not be recorded",
 				"address_kind", request.AddressKind,
 				"beeper_user_id", request.SourceUserID, "error", err)
 			return nil, errObservationSkipped
@@ -355,7 +357,7 @@ func (r *observationRecorder) classifyAnchor(
 // provider_user_id still drives matching, while the synthetic address kind
 // prevents the internal anchor from being promoted into an exportable contact
 // point.
-func observedAddresses(u *User, providerIdentity string) []observedAddress {
+func observedAddresses(u *wire.User, providerIdentity string) []observedAddress {
 	var addresses []observedAddress
 	for _, candidate := range []observedAddress{
 		{Kind: store.ContactAddressPhone, Value: u.PhoneNumber},

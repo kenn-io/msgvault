@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // SetMessagesDeletedFromSourceByID marks messages deleted at the source by
@@ -17,11 +19,11 @@ func (s *Store) SetMessagesDeletedFromSourceByID(ctx context.Context, messageIDs
 	uniqueIDs := slices.Clone(messageIDs)
 	slices.Sort(uniqueIDs)
 	uniqueIDs = slices.Compact(uniqueIDs)
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withTxContext(withSQLiteWriter(ctx), func(tx *loggedTx) error {
 		found := 0
 		err := queryInChunksContext(ctx, tx, uniqueIDs, nil,
 			`SELECT id FROM messages WHERE id IN (%s)`,
-			func(rows *loggedRows) error {
+			func(rows *sqltrace.Rows) error {
 				var id int64
 				if err := rows.Scan(&id); err != nil {
 					return err

@@ -125,7 +125,35 @@ docker buildx build --load --tag msgvault:dev .
 scripts/smoke-container.sh msgvault:dev
 ```
 
-For portable image archives, Docker Bake provides an `oci` target:
+On Linux AMD64 the default image uses DuckDB optimized for x86-64-v3.
+If your NAS or server lacks AVX2 or another
+[required CPU feature](setup.md#runtime-requirements), run these commands
+from the repository root to build and test a portable image.
+
+```bash
+docker buildx bake --load portable
+scripts/smoke-container.sh msgvault:dev-portable
+```
+
+You can also select the portable build with a Dockerfile argument.
+
+```bash
+docker buildx build --platform linux/amd64 --build-arg DUCKDB=portable \
+  --load --tag msgvault:dev-portable .
+```
+
+The portable build compiles DuckDB for baseline x86-64 and links it with
+`duckdb_use_static_lib`. It uses the same DuckDB revision and extensions as
+the default image. The first build takes longer and uses two compiler jobs
+by default. Add `--build-arg DUCKDB_BUILD_JOBS=1` to `docker buildx build`
+to reduce peak memory. You can also build on a faster AMD64 machine and
+transfer the image with `docker save` and `docker load`.
+
+To build both AMD64 images together, run `docker buildx bake --load amd64`.
+The local tags are `msgvault:dev` and `msgvault:dev-portable`.
+Set `OCI_VERSION` to replace `dev` in both tags.
+
+Use the `oci` target to export archives of the default images.
 
 ```bash
 docker buildx bake oci
@@ -143,8 +171,10 @@ initialization, a DuckDB query, and the embedded Web UI and its JavaScript
 asset. The runtime smoke also starts from environment variables without a
 config file and verifies that its minted daemon key survives a restart.
 `scripts/smoke-container.sh` repeats these checks in the loaded image
-with networking disabled. These commands build and check local artifacts; they
-do not publish them.
+with networking disabled, and waits for the image's health check to pass. The
+runtime image is distroless, so both mount Busybox for the shell and tools that
+`scripts/smoke-image.sh` needs. These commands build and check local artifacts;
+they do not publish them.
 
 Repository-owned release-publishing workflows and the old release/tagging
 scripts have been removed. Pushing a tag no longer invokes those publishers. The
@@ -193,7 +223,7 @@ x86-64-v3 instructions (AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE) on Windows and
 Linux AMD64. `internal/cpucheck` stops msgvault with a message on CPUs without
 them. Two CI jobs check this under emulation:
 
-- The Windows job runs the built `msgvault.exe` under Intel SDE as a Core 2
+- The `build-windows` job runs the built `msgvault.exe` under Intel SDE as a Core 2
   and as a Sandy Bridge CPU, and checks the message and exit code.
 - A Linux job runs the AMD64 executable under QEMU as a Core 2 (Penryn) and
   as a Sandy Bridge, and checks the same. It then runs the standalone check
@@ -248,30 +278,45 @@ exception without CGO or native-driver tags).
   because trimmed builds cannot fall back to `GOROOT`'s zone database and
   Windows has no system database.
 
-### Property tests (rapid)
+### Property tests (Hegel)
 
 Use properties for contracts over synthetic inputs, such as parsers and rollups.
-Write them with [rapid](https://pkg.go.dev/pgregory.net/rapid), the only
+Write them with [Hegel](https://pkg.go.dev/hegel.dev/go/hegel), the only
 property library in the repository: exercise production entry points and use
-testify directly with `*rapid.T`.
+testify directly with `*hegel.T`.
 
-`*rapid.T` is not a `*testing.T`. Fixture helpers that need `TempDir` or
-`Cleanup` take the enclosing test's `t`, so their cleanup runs when the whole
-test ends. Helpers that only assert and read a context can accept a small
-interface that both types satisfy.
+Hegel ships engines for Linux and Windows on amd64 and arm64, and for macOS on
+arm64. It has none for macOS on amd64. Put properties in a `*_property_test.go`
+file that starts with the build constraint the existing ones use, and keep
+deterministic tests and shared helpers in files without it.
 
-Each run uses a fresh random seed and 100 cases per property. rapid has no
-per-test case count, so keep each case cheap enough to run 100 times. Add
-`-rapid.checks=N` for a larger budget. When a property fails, rapid shrinks the
-input, prints the seed, and writes a fail file under the package's
-`testdata/rapid/` directory (ignored by Git). To replay it, rerun the same test
-with the printed `-rapid.failfile=...` or `-rapid.seed=...` flag. Turn useful
-shrunk inputs into ordinary regression cases.
+`*hegel.T` implements `testing.TB`, so shared helpers can take that interface.
+Its `TempDir`, `Cleanup`, and `Context` belong to the enclosing test, so cleanup
+runs when the whole test ends, not after each case. A failed `assert` ends the
+case at once, as `require` does. `t.Run` is not supported inside a property.
+
+Each property runs 100 cases, so keep each case cheap. Pass
+`hegel.WithTestCases(n)` when one property needs a different number. Set
+`HEGEL_TEST_CASES=N` for a larger budget in one run; it does not change a
+property that passes `WithTestCases`. `go test -short` runs 10 cases.
+
+Local runs use a fresh random seed. When Hegel detects CI (`CI=true`, for
+example), it uses a fixed seed, so pull request checks repeat the same inputs.
+`HEGEL_SEED=N` selects a seed in both.
+
+When a property fails, Hegel shrinks the input, prints the drawn values, and
+ends the report with a `hegel.WithReplay("...")` option. Add that option to the
+`hegel.Test` call to run only that input, and remove it after the fix, because a
+replay that no longer fails is an error. Local runs also save the failure in the
+package's `.hegel/` directory (ignored by Git) and try it first next time. CI
+saves nothing there. Turn useful shrunk inputs into ordinary regression cases.
 
 A weekly or manually dispatched property-discovery workflow runs
 `TestPropertyAnnualTemperatureRollups` and `TestPropertyMessageIDContract`
-with 10,000 cases each and keeps the seed, commit, test log, and fail files for 14 days
-when it fails.
+with 10,000 cases each and a fresh seed. When it fails, it keeps the seed,
+commit, and test log, which contains the replay option, for 14 days. To repeat
+the whole run, check out that commit and set the recorded `HEGEL_SEED` and
+`HEGEL_TEST_CASES`.
 
 ### Timing waits
 
@@ -337,8 +382,8 @@ is sufficient; the test role does not need superuser access.
 There are two PostgreSQL configurations to cover: the pgvector build
 (`make test-pg`) and the shipped build, which has no pgvector tag
 (`make test-pg-shipped`). Run `make test-pg-both` rather than both of those —
-the tag changes the test binary of only the packages listed in
-`PG_SHIPPED_ONLY_PKGS` in the Makefile, so the second full run would reprove
+the tag changes the test binary of only the packages that
+`scripts/pg-shipped-only-packages.sh` derives, so the second full run would reprove
 the first. Each test binary builds the schema once into a template — a
 SQLite file copied per test, or a PostgreSQL template database cloned per
 test with `CREATE DATABASE ... TEMPLATE` (`internal/testutil/sqlite_template.go`,
@@ -365,13 +410,13 @@ serial and explains why in a `// serial:` comment.
 
 ### Local test scheduling
 
-`make test` automatically overlaps the CLI, store, API, and query package shards
+`make test` automatically overlaps the CLI, cache builder, store, API, and query shards
 with the remaining SQLite packages when at least 32 CPUs and 64 GiB of available
 memory are detected. The planner reserves four test-process slots for the
 unsharded remainder, then divides the remaining slots across the sharded
 packages, up to 16 shards each. Each slot budgets two Go execution threads
-(`GOMAXPROCS=2`) and a 2 GiB memory allowance. For four sharded packages, a
-32-CPU budget permits three shards per package; 128 CPUs permits fifteen,
+(`GOMAXPROCS=2`) and a 2 GiB memory allowance. For five sharded packages, a
+32-CPU budget permits two shards per package and 128 CPUs permit twelve,
 provided memory also permits them. This changes scheduling, not test coverage.
 
 The planner emits the per-process and remainder settings with its shard count,
@@ -413,10 +458,10 @@ file; a missing file keeps round-robin assignment. Unlisted tests get the median
 recorded duration, and removed tests are ignored. Each successful shard line
 reports its summed top-level test-seconds. Refresh
 `internal/store/testdata/shard-weights-postgres.txt` from a recent successful
-main run's `test-postgres-sharded (store)` job with:
+main run's three `test-postgres-sharded (store-*)` jobs with:
 
 ```bash
-gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
+for job in <job-id> <job-id> <job-id>; do gh run view -R kenn-io/msgvault --job "$job" --log; done | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
 ```
 
 Make targets, shard scripts, and CI's whole-package test steps run Go tests in
@@ -443,11 +488,16 @@ looks for breakage between separately green pull requests:
 
 - `checks`: Linux lint, API contract, generated artifact, and vulnerability checks.
 - The Linux SQLite test suite: `test` and the three `test-sharded` jobs.
-- `frontend` and `web-e2e`.
+- `frontend`, `web-browser`, and `web-e2e`.
 - `release-linux-smoke` and `standalone-linux-runtime` for amd64 only.
-- `test-postgres-sharded (store)`, which runs the PostgreSQL schema, migration,
+- `test-postgres-sharded (store-1)` to `(store-3)`, which run the PostgreSQL schema, migration,
   and upgrade tests. The SQLite suite covers the same tests on SQLite, including
   `TestSchemaVersionContract`.
+
+Pull requests split the slowest jobs across runners with `TEST_PART=<index>/<count>`,
+which `make test-unsharded`, `make test-pg-shipped-unsharded`, and
+`scripts/test-package-shards.sh` read. The jobs that save the shared Go caches
+run whole on `main`, because each trims its cache to the packages it built.
 
 Windows, arm64, pgvector, and the other PostgreSQL jobs skip merge groups. The
 PostgreSQL CLI and API shards, the follow-up checks for the PostgreSQL library
@@ -455,13 +505,39 @@ without CGO, and the store concurrency repetitions skip them too. The skipped
 jobs still run on every push to `main`. Only `CI gate` is a required check, so
 this split needs no branch protection change.
 
-CI jobs use GitHub-hosted runners. The `CI gate`, `changes`, and
-`Sibling pins on main` jobs take seconds and run on the Namespace profile
-`namespace-profile-linux-1cpu`, so they do not wait in the GitHub-hosted queue.
-That profile uses Namespace's
+CI jobs for pull requests, pushes, schedules, and manual runs use GitHub-hosted
+runners. The `CI gate`, `changes`, `affected`, and `Sibling pins on main` jobs
+take seconds and always run on the Namespace profile `namespace-profile-linux-1cpu`.
+
+In the merge queue, every job runs on Namespace, so a shortage of GitHub-hosted
+runners cannot hold up a merge. Most build and test jobs use
+`namespace-profile-linux-4cpu`. `checks` and `release-linux-smoke` use
+`namespace-profile-linux-8cpu` because golangci-lint can exceed
+8 GB of memory and the release build can run out of memory on 8 GB. Both profiles run Ubuntu 24.04,
+while most of these jobs use `ubuntu-latest` on GitHub-hosted runners. If you add
+a job that runs on `merge_group`, give it the same `runs-on` expression as the
+others in `.github/workflows/ci.yml`. One queue job on a GitHub-hosted runner is
+enough to block every merge. Forks do not have these profiles, so the
+expressions select GitHub-hosted runners outside `kenn-io/msgvault`.
+
+These profiles use Namespace's
 [Restricted access level](https://namespace.so/docs/solutions/github-actions/runner-controls/access-levels),
 which disables workload access to Namespace features and APIs. GitHub fork
 approvals, token permissions, and secrets are separate controls.
+
+### Affected tests
+
+The `affected` job works out which Go packages a pull request can affect. It
+only reports for now: every test still runs. The Linux and Windows SQLite test
+jobs warn when a test fails that selection would have skipped, and show how much
+test time selection would have saved. Each saves its comparison as an
+`affected-tests-*` artifact, which `affected-tests gather` adds up.
+
+[`.github/affected-tests.json`](https://github.com/kenn-io/msgvault/blob/main/.github/affected-tests.json) lists what
+imports cannot show. When a test reads another package's files, or builds a
+command, add it under `inputs`. The
+[`affected-tests` action](https://github.com/kenn-io/actions/tree/main/affected-tests)
+explains the format and how to audit it.
 
 ## Lint & Format
 
@@ -514,10 +590,10 @@ cache once in an empty scratch directory, then reuse it:
 
 ```bash
 explore_bench_root=$(mktemp -d)
-go test -tags 'fts5 sqlite_vec' ./internal/query -run '^$' \
+go test -tags 'fts5 sqlite_vec' ./internal/query/analytics -run '^$' \
   -bench '^BenchmarkExploreScaleBuild$' -benchtime=1x \
   -args -relationship-bench-root="$explore_bench_root"
-go test -tags 'fts5 sqlite_vec' ./internal/query -run '^$' \
+go test -tags 'fts5 sqlite_vec' ./internal/query/analytics -run '^$' \
   -bench '^BenchmarkExploreScaleQueries$' -benchtime=4x \
   -args -relationship-bench-root="$explore_bench_root"
 ```
@@ -577,11 +653,11 @@ Use generated metadata to compare the Directory verifier and bounded filename
 suggestions without a private archive:
 
 ```bash
-go test -tags 'fts5 sqlite_vec' ./internal/store \
+go test -tags 'fts5 sqlite_vec' ./internal/api \
   -run '^TestFilenameDiscoverySyntheticRecall$' -count=1
 go test -tags 'fts5 sqlite_vec' ./internal/namematch -run '^$' \
   -bench '^BenchmarkDirectoryVerifier$' -benchmem -count=3
-go test -tags 'fts5 sqlite_vec sqlite_dbstat' ./internal/store -run '^$' \
+go test -tags 'fts5 sqlite_vec sqlite_dbstat' ./internal/api -run '^$' \
   -bench '^BenchmarkFilenameDiscovery$' -benchtime=3x -benchmem -count=3
 ```
 
@@ -681,13 +757,33 @@ ignored.
 
 ## API schema version maintenance
 
-When the HTTP API contract changes, bump `APISchemaVersion` in `internal/api/openapi.go`.
-Handler changes absent from the generated documents also need a bump.
-Add the marker path the test prints under `internal/api/testdata/api-version-contracts/`, with a
-one-line summary. Replace `<summary-sha256>` with `printf '%s' 'Your summary' | sha256sum | cut -d ' ' -f 1`.
+Leave `APISchemaVersion` in `internal/api/openapi.go` alone for an additive change: a new route,
+optional parameter, or response field, or a behavior change that keeps what existing routes and
+fields mean. A newer CLI can then connect to an older server that reports the same version but
+lacks the addition, so a new command fails there and a new parameter is ignored.
+
+Bump the version only when:
+
+- **The change breaks existing clients: take the next major.** Examples are a removed or renamed
+  route or field, a new required input, a changed type, or a change in what an existing route or
+  field means, even if the schema stays the same. Only a major bump makes an older CLI
+  refuse the newer server.
+- **The change is additive, but an older server would widen results or actions: take the next
+  minor.** For example, an older server that ignores a new filter returns or changes more than the
+  user asked for. The CLI then refuses servers that report an older version.
+
+CI detects neither a missing major bump for a breaking change nor a missing minor bump for a change
+an older server would widen results or actions for, such as a new filter. Review must check both.
+
+With each bump, add the marker path the test prints under `internal/api/testdata/api-version-contracts/`,
+with a one-line summary. Replace `<summary-sha256>` with `printf '%s' 'Your summary' | sha256sum | cut -d ' ' -f 1`.
 The suffix identifies the marker; the test does not check it against the summary.
-Keep every base marker. Replace a branch-only marker after changing its contract; if the version
-is used on the base, take the next minor and move feature minimums introduced by your change.
+If the API changes again before the bump lands, rename the new marker to match the digest the test prints.
+Keep every base marker, even when the API changes under the same version.
+If another change has taken your version on the base, take
+the next one of the same kind, even if the test suggests the next minor, and move feature minimums
+introduced by your change.
+
 The contract test skips locally when the base is unavailable and fails in CI.
 If the main branch is on `upstream`, fetch it and set the base before testing:
 
@@ -748,6 +844,12 @@ upgrade procedure.
   from the shared UI toolkit
 - **TUI**: Bubble Tea for model/update, lipgloss for styling
 - **Database**: All DB operations through the `Store` struct (`internal/store`)
+  or a repository package built on `Store.Core()`. `internal/store/carddavrepo`
+  owns transactions that touch only CardDAV tables, and `internal/store/activityrepo`
+  owns activity projection. Keep Store from importing either, or every edit there
+  rebuilds Store and its callers again. Statements that both sides run belong in
+  `internal/store/carddavrecord` and `internal/store/activityrecord` and take the
+  caller's transaction.
 - **Error handling**: Return `error`, wrap with context via `fmt.Errorf`
 - **Tests**: Table-driven tests
 - **Cancellation**: Context-based cancellation for long operations
@@ -821,11 +923,11 @@ WHERE EXISTS (
 | `svelte` | Embedded analytical Web UI |
 | `orval` | Typed browser API client generation |
 | `cobra` | CLI framework |
-| `charmbracelet/bubbletea` | TUI framework |
-| `charmbracelet/lipgloss` | TUI styling |
+| `charm.land/bubbletea/v2` | TUI framework |
+| `charm.land/lipgloss/v2` | TUI styling |
 | `mattn/go-sqlite3` | SQLite with CGO (FTS5) |
 | `duckdb/duckdb-go/v2` | DuckDB driver for Parquet |
-| `pgregory.net/rapid` | Property generation and shrinking for Go tests |
+| `hegel.dev/go/hegel` | Property generation and shrinking for Go tests |
 | `gogs/chardet` | Character set detection |
 | `golang.org/x/text` | Text encoding conversion |
 

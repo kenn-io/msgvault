@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/attachmentstore"
@@ -28,41 +30,42 @@ import (
 	msgexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestPostRepackBlobReadsThroughAPIMCPAndExports(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newAttachmentMaintenanceFixture(t)
+	f := packfixture.New(t, attachmentjobs.New, true)
 	live := []byte("post-repack bytes served through every daemon-backed reader")
-	liveHash := f.addLoose(live)
+	liveHash := f.AddLoose(live)
 	dead := make([]byte, (8<<20)+(256<<10))
 	_, err := crand.Read(dead)
 	require.NoError(err)
-	deadHash := f.addLoose(dead)
-	deadSmallHash := f.addLoose([]byte("second dead entry makes the source pack sparse"))
+	deadHash := f.AddLoose(dead)
+	deadSmallHash := f.AddLoose([]byte("second dead entry makes the source pack sparse"))
 
-	_, err = f.maintenance.pack(t.Context(), 0)
+	_, err = f.Maintenance.Pack(t.Context(), 0)
 	require.NoError(err)
-	oldEntry := f.packedEntry(liveHash)
+	oldEntry := f.PackedEntry(liveHash)
 	require.NotNil(oldEntry)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 		DELETE FROM attachments WHERE content_hash IN (?, ?)`), deadHash, deadSmallHash)
 	require.NoError(err)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 		UPDATE attachment_packs SET created_at = ? WHERE pack_id = ?`),
 		time.Now().UTC().Add(-48*time.Hour).Format(time.RFC3339), oldEntry.PackID)
 	require.NoError(err)
 
-	stats, err := f.maintenance.repack(t.Context(), 0)
+	stats, err := f.Maintenance.Repack(t.Context(), 0)
 	require.NoError(err)
 	assert.Equal(1, stats.PacksRewritten)
-	newEntry := f.packedEntry(liveHash)
+	newEntry := f.PackedEntry(liveHash)
 	require.NotNil(newEntry)
 	assert.NotEqual(oldEntry.PackID, newEntry.PackID)
 
-	assertBlobReadSurfaces(t, f.store, f.blob, f.dir, liveHash, live, "attachment-1.bin")
+	assertBlobReadSurfaces(t, f.Store, f.Maintenance.Blob, f.Dir, liveHash, live, "attachment-1.bin")
 }
 
 func TestPackedRestoreReadsThroughAPIMCPAndExports(t *testing.T) {
@@ -88,7 +91,7 @@ func TestPackedRestoreReadsThroughAPIMCPAndExports(t *testing.T) {
 	require.NoError(os.WriteFile(loosePath, content, 0o600))
 	require.NoError(st.UpsertAttachment(t.Context(), messageID, "restored.bin", "application/octet-stream",
 		hash[:2]+"/"+hash, hash, len(content)))
-	sourceBlobs, err := attachmentstore.New(store.NewPackCatalog(st), attachmentsDir)
+	sourceBlobs, err := attachmentstore.New(packcatalog.New(st), attachmentsDir)
 	require.NoError(err)
 	t.Cleanup(func() { _ = sourceBlobs.Close() })
 	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
@@ -109,7 +112,7 @@ func TestPackedRestoreReadsThroughAPIMCPAndExports(t *testing.T) {
 	restoredStore, err := store.OpenForTest(t.Context(), res.DBPath)
 	require.NoError(err)
 	t.Cleanup(func() { _ = restoredStore.Close() })
-	restoredBlobs, err := attachmentstore.New(store.NewPackCatalog(restoredStore), filepath.Join(target, "attachments"))
+	restoredBlobs, err := attachmentstore.New(packcatalog.New(restoredStore), filepath.Join(target, "attachments"))
 	require.NoError(err)
 	t.Cleanup(func() { _ = restoredBlobs.Close() })
 

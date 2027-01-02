@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/api"
 )
 
 func init() {
@@ -24,7 +25,7 @@ func newDraftGetCommand() *cobra.Command {
 			}
 			return cobra.MaximumNArgs(1)(cmd, args)
 		},
-		RunE: runDaemonCLICommandHTTPFromCobra,
+		RunE: runDraftCommand(api.DraftGet),
 	}
 	command.Flags().Int64("conversation", 0, "list local drafts for this chat conversation")
 	command.Flags().Bool("json", false, "emit one JSON result")
@@ -36,7 +37,7 @@ func newDraftEditCommand() *cobra.Command {
 		Use:   "draft-edit <draft-id>",
 		Short: "Replace the body of a managed draft",
 		Args:  cobra.ExactArgs(1),
-		RunE:  runDaemonCLICommandHTTPFromCobra,
+		RunE:  runDraftCommand(api.DraftEdit),
 	}
 	command.Flags().Int64("revision", 0, "current draft revision")
 	command.Flags().String("body", "", "replacement plain-text body")
@@ -52,7 +53,7 @@ func newDraftDeleteCommand() *cobra.Command {
 		Use:   "draft-delete <draft-id>",
 		Short: "Delete a managed draft",
 		Args:  cobra.ExactArgs(1),
-		RunE:  runDaemonCLICommandHTTPFromCobra,
+		RunE:  runDraftCommand(api.DraftDelete),
 	}
 	command.Flags().Int64("revision", 0, "current draft revision")
 	_ = command.MarkFlagRequired("revision")
@@ -65,7 +66,7 @@ func newDraftRecoverCommand() *cobra.Command {
 		Use:   "draft-recover <draft-id>",
 		Short: "Recover an interrupted managed IMAP draft edit or delete",
 		Args:  cobra.ExactArgs(1),
-		RunE:  runDaemonCLICommandHTTPFromCobra,
+		RunE:  runDraftCommand(api.DraftRecover),
 	}
 	command.Flags().Int64("revision", 0, "current draft revision")
 	_ = command.MarkFlagRequired("revision")
@@ -78,7 +79,7 @@ func newDraftSendAsCommand() *cobra.Command {
 		Use:   "draft-send-as <account>",
 		Short: "List Gmail send-as identities",
 		Args:  cobra.ExactArgs(1),
-		RunE:  runDaemonCLICommandHTTPFromCobra,
+		RunE:  runDraftCommand(api.DraftSendAs),
 	}
 	command.Flags().Bool("json", false, "emit one JSON result")
 	return command

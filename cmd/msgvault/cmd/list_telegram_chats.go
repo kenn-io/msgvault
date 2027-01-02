@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"text/tabwriter"
 	"time"
 
 	"github.com/gotd/td/tg"
@@ -194,7 +193,7 @@ Examples:
   msgvault list-telegram-chats user123456`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			return runListTelegramChats(cmd, args, listDialogs)
@@ -207,14 +206,12 @@ func runListTelegramChats(cmd *cobra.Command, args []string, listDialogs telegra
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	sources, err := telegramSyncSources(cmd.Context(), state, args)
+	sources, err := telegramSyncSources(cmd.Context(), sourceRequestFrom(cmd).env.Store, args)
 	if err != nil {
 		return err
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(w, "ACCOUNT\tKEY\tTYPE\tTITLE"); err != nil {
-		return fmt.Errorf("print Telegram chats: %w", err)
-	}
+	w := newTableWriter(cmd.OutOrStdout())
+	_, _ = fmt.Fprintln(w, "ACCOUNT\tKEY\tTYPE\tTITLE")
 	var failures []error
 	for _, src := range sources {
 		userID, err := telegramsync.ParseIdentifier(src.Identifier)
@@ -227,9 +224,10 @@ func runListTelegramChats(cmd *cobra.Command, args []string, listDialogs telegra
 			continue
 		}
 		for _, chat := range chats {
-			if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", src.Identifier, chat.Key, chat.Type, strings.ReplaceAll(textutil.SanitizeTerminal(chat.Title), "\t", " ")); err != nil {
-				return fmt.Errorf("print Telegram chats: %w", err)
+			if err := cmd.Context().Err(); err != nil {
+				return err
 			}
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", src.Identifier, chat.Key, chat.Type, strings.ReplaceAll(textutil.SanitizeTerminal(chat.Title), "\t", " "))
 		}
 	}
 	if err := w.Flush(); err != nil {
@@ -238,17 +236,13 @@ func runListTelegramChats(cmd *cobra.Command, args []string, listDialogs telegra
 	return errors.Join(failures...)
 }
 
-func telegramSyncSources(ctx context.Context, state *invocation, args []string) ([]*store.Source, error) {
-	s, cleanup, err := openReadOnlyStoreForInvocation(ctx, state)
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
+func telegramSyncSources(ctx context.Context, s *store.Store, args []string) ([]*store.Source, error) {
+	var err error
 	var candidates []*store.Source
 	if len(args) == 1 {
-		candidates, err = s.GetSourcesByIdentifierOrDisplayName(args[0])
+		candidates, err = s.GetSourcesByIdentifierOrDisplayNameContext(ctx, args[0])
 	} else {
-		candidates, err = s.ListSources(telegramsync.SourceType)
+		candidates, err = s.ListSourcesContext(ctx, telegramsync.SourceType)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("look up Telegram accounts: %w", err)

@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+
+	"go.kenn.io/msgvault/internal/mcp/contract"
 )
 
 type SweepUsage struct {
@@ -66,12 +68,12 @@ func peopleSweepDefinitions() []operationalDefinition {
 	person := func() *jsonschema.Schema { return safeIDSchema("Tracked durable person ID") }
 	return []operationalDefinition{
 		newOperationalDefinition("get_people_sweep_status", "Read redacted people sweep status. Maintenance may return operation_in_progress; retry later.", OperationFamilySweep, closedObject(map[string]*jsonschema.Schema{}), outputSchemaFor[SweepStatus](), false),
-		newOperationalDefinition("list_people_sweep_history", "Read redacted sweep history, optionally for a configured provider. Maintenance may return operation_in_progress; retry later.", OperationFamilySweep, closedObject(map[string]*jsonschema.Schema{toolArgPersonID: person(), toolArgLimit: boundedIntegerSchema("Maximum runs and attempts", 1, 200), "provider": stringSchema("Configured provider profile name")}), outputSchemaFor[SweepHistory](), false),
+		newOperationalDefinition("list_people_sweep_history", "Read redacted sweep history, optionally for a configured provider. Maintenance may return operation_in_progress; retry later.", OperationFamilySweep, closedObject(map[string]*jsonschema.Schema{contract.ArgPersonID: person(), contract.ArgLimit: boundedIntegerSchema("Maximum runs and attempts", 1, 200), "provider": stringSchema("Configured provider profile name")}), outputSchemaFor[SweepHistory](), false),
 		newOperationalDefinition("run_people_sweep", "Run bounded people maintenance with the daemon's configured provider and existing consent. Pass provider_fingerprint from get_people_sweep_status and a limit up to its work_batch_size. Requires approval; the run is refused before any work with provider_changed if the provider no longer matches.", OperationFamilySweep, closedObject(map[string]*jsonschema.Schema{
-			toolArgPersonID:        person(),
-			toolArgLimit:           {Type: "integer", Minimum: new(float64(1)), Description: "Maximum people to process, at most work_batch_size"},
+			contract.ArgPersonID:   person(),
+			contract.ArgLimit:      {Type: "integer", Minimum: new(float64(1)), Description: "Maximum people to process, at most work_batch_size"},
 			"backstop":             {Type: "boolean"},
 			"provider_fingerprint": stringSchema("provider_fingerprint from get_people_sweep_status"),
-		}, "provider_fingerprint", toolArgLimit), outputSchemaFor[SweepRun](), true),
+		}, "provider_fingerprint", contract.ArgLimit), outputSchemaFor[SweepRun](), true),
 	}
 }

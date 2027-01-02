@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestMicrosoftMailAppsRefreshOwnTokens(t *testing.T) {
@@ -85,28 +86,24 @@ func TestMicrosoftMailAppsRefreshOwnTokens(t *testing.T) {
 func TestAddO365StoresAndChangesAppBinding(t *testing.T) {
 	for _, graph := range []bool{false, true} {
 		t.Run(fmt.Sprintf("graph=%t", graph), func(t *testing.T) {
-			oldGraph, oldApp, oldIdentity := o365Graph, o365OAuthApp, noDefaultIdentityAddO365
-			t.Cleanup(func() { o365Graph, o365OAuthApp, noDefaultIdentityAddO365 = oldGraph, oldApp, oldIdentity })
 			cfg := lifecycleTestConfig(t.TempDir())
 			cfg.Microsoft.ClientID = "default"
 			cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"orgb": {ClientID: "b"}, "other": {ClientID: "c"}}
 			state := testInvocationWithConfig(cfg)
 			ctx := withInvocation(t.Context(), state)
 			email := "user@example.com"
+			s := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 			if !graph {
-				s, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-				require.NoError(t, err)
 				other, err := s.GetOrCreateSource(sourceTypeIMAP, "imaps://user@example.com@other.example:993")
 				require.NoError(t, err)
 				require.NoError(t, s.UpdateSourceSyncConfig(ctx, other.ID, `{"host":"other.example","username":"user@example.com","auth_method":"xoauth2"}`))
-				cleanup()
 			}
 			for _, tc := range []struct {
 				flag *string
 				want string
 			}{{new("orgb"), "orgb"}, {nil, "orgb"}, {new("other"), "other"}, {new(""), ""}} {
 				cmd := newAddO365LocalCmd()
-				cmd.SetContext(ctx)
+				cmd.SetContext(testSourceContext(ctx, t))
 				require.NoError(t, cmd.Flags().Set("oauth-preflighted", "true"))
 				require.NoError(t, cmd.Flags().Set("no-default-identity", "true"))
 				if graph {
@@ -126,8 +123,6 @@ func TestAddO365StoresAndChangesAppBinding(t *testing.T) {
 				}
 				require.NoError(t, os.WriteFile(path, []byte(`{"access_token":"token"}`), 0o600))
 				require.NoError(t, runAddO365Local(cmd, []string{email}))
-				s, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-				require.NoError(t, err)
 				sources, err := s.GetSourcesByDisplayName(email)
 				require.NoError(t, err)
 				require.Len(t, sources, 1)
@@ -137,30 +132,25 @@ func TestAddO365StoresAndChangesAppBinding(t *testing.T) {
 					require.NoError(t, err)
 					assert.Contains(t, other.SyncConfig.String, "other.example")
 				}
-				cleanup()
 			}
 		})
 	}
 }
 
 func TestAddO365ReportsUpdatedIdentifier(t *testing.T) {
-	oldGraph, oldApp, oldIdentity := o365Graph, o365OAuthApp, noDefaultIdentityAddO365
-	t.Cleanup(func() { o365Graph, o365OAuthApp, noDefaultIdentityAddO365 = oldGraph, oldApp, oldIdentity })
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Microsoft.ClientID = "client"
 	state := testInvocationWithConfig(cfg)
 	ctx := withInvocation(t.Context(), state)
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-	require.NoError(t, err)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	src, err := st.GetOrCreateSource(sourceTypeIMAP, "imaps://user@example.com@outlook.office.com:993")
 	require.NoError(t, err)
 	require.NoError(t, st.UpdateSourceSyncConfig(ctx, src.ID, `{"host":"outlook.office.com","username":"user@example.com","auth_method":"xoauth2"}`))
-	cleanup()
 	mgr := microsoft.NewManager("", "", "", cfg.TokensDir(), nil)
 	require.NoError(t, os.MkdirAll(cfg.TokensDir(), 0o700))
 	require.NoError(t, os.WriteFile(mgr.TokenPath("user@example.com"), []byte(`{"access_token":"token"}`), 0o600))
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(ctx)
+	cmd.SetContext(testSourceContext(ctx, t))
 	require.NoError(t, cmd.Flags().Set("oauth-preflighted", "true"))
 	require.NoError(t, cmd.Flags().Set("no-default-identity", "true"))
 	require.NoError(t, cmd.Flags().Set("result-json", "true"))
@@ -173,15 +163,12 @@ func TestAddO365ReportsUpdatedIdentifier(t *testing.T) {
 }
 
 func TestAddO365FailedRegistrationPreservesOldSource(t *testing.T) {
-	oldGraph, oldApp, oldIdentity := o365Graph, o365OAuthApp, noDefaultIdentityAddO365
-	t.Cleanup(func() { o365Graph, o365OAuthApp, noDefaultIdentityAddO365 = oldGraph, oldApp, oldIdentity })
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Microsoft.ClientID = "old-client"
 	cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"new": {ClientID: "new-client"}}
 	state := testInvocationWithConfig(cfg)
 	ctx := withInvocation(t.Context(), state)
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-	require.NoError(t, err)
+	s := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	identifier := "imaps://user@example.com@outlook.office365.com:993"
 	src, err := s.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
@@ -189,20 +176,16 @@ func TestAddO365FailedRegistrationPreservesOldSource(t *testing.T) {
 	require.NoError(t, s.UpdateSourceSyncConfig(ctx, src.ID, oldConfig))
 	_, err = s.DB().ExecContext(ctx, `CREATE TRIGGER fail_binding BEFORE UPDATE OF oauth_app ON sources BEGIN SELECT RAISE(ABORT, 'binding failed'); END`)
 	require.NoError(t, err)
-	cleanup()
 	_, dir, err := microsoftMailApp(cfg, "new")
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	newPath := microsoft.NewManager("", "", "", dir, nil).TokenPath("user@example.com")
 	require.NoError(t, os.WriteFile(newPath, []byte(`{"access_token":"new","scopes":["https://outlook.office.com/IMAP.AccessAsUser.All"]}`), 0o600))
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(ctx)
+	cmd.SetContext(testSourceContext(ctx, t))
 	require.NoError(t, cmd.Flags().Set("oauth-preflighted", "true"))
 	require.NoError(t, cmd.Flags().Set("oauth-app", "new"))
 	require.ErrorContains(t, runAddO365Local(cmd, []string{"user@example.com"}), "binding failed")
-	s, cleanup, err = openWritableStoreAndInitForIngestInvocation(ctx, state)
-	require.NoError(t, err)
-	defer cleanup()
 	saved, err := s.GetSourceByID(src.ID)
 	require.NoError(t, err)
 	assert.Equal(t, identifier, saved.Identifier)
@@ -211,27 +194,20 @@ func TestAddO365FailedRegistrationPreservesOldSource(t *testing.T) {
 }
 
 func TestAddO365FailedNewGraphBindingLeavesNoSource(t *testing.T) {
-	oldGraph, oldApp := o365Graph, o365OAuthApp
-	t.Cleanup(func() { o365Graph, o365OAuthApp = oldGraph, oldApp })
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Microsoft.ClientID = "default"
 	cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"new": {ClientID: "new-client"}}
 	state := testInvocationWithConfig(cfg)
 	ctx := withInvocation(t.Context(), state)
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
+	s := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, err := s.DB().ExecContext(ctx, `CREATE TRIGGER fail_binding BEFORE UPDATE OF oauth_app ON sources BEGIN SELECT RAISE(ABORT, 'binding failed'); END`)
 	require.NoError(t, err)
-	_, err = s.DB().ExecContext(ctx, `CREATE TRIGGER fail_binding BEFORE UPDATE OF oauth_app ON sources BEGIN SELECT RAISE(ABORT, 'binding failed'); END`)
-	require.NoError(t, err)
-	cleanup()
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(ctx)
+	cmd.SetContext(testSourceContext(ctx, t))
 	require.NoError(t, cmd.Flags().Set("oauth-preflighted", "true"))
 	require.NoError(t, cmd.Flags().Set("oauth-app", "new"))
 	require.NoError(t, cmd.Flags().Set("graph", "true"))
 	require.ErrorContains(t, runAddO365Local(cmd, []string{"user@example.com"}), "binding failed")
-	s, cleanup, err = openWritableStoreAndInitForIngestInvocation(ctx, state)
-	require.NoError(t, err)
-	defer cleanup()
 	_, err = s.GetSourceByIdentifier(ctx, "user@example.com")
 	require.ErrorIs(t, err, store.ErrSourceNotFound)
 }

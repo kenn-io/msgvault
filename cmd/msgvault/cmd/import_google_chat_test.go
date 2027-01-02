@@ -1,13 +1,9 @@
 package cmd
 
 import (
-	"bytes"
-	"database/sql"
 	"io"
-	"path/filepath"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -15,7 +11,7 @@ import (
 
 func TestImportGoogleChatRejectsClientFilesOnRemote(t *testing.T) {
 	server, requests := newDaemonCLIRunnerTestServer(t, nil, `{"type":"complete"}`)
-	command := newImportGoogleChatCmd()
+	command := newImportGoogleChatCmd(forwardImport)
 	command.SetContext(configureRemoteDaemonForTest(t, server.URL))
 	command.SetOut(io.Discard)
 	command.SetErr(io.Discard)
@@ -25,7 +21,7 @@ func TestImportGoogleChatRejectsClientFilesOnRemote(t *testing.T) {
 }
 
 func TestImportGoogleChatRequiresOwner(t *testing.T) {
-	command := newImportGoogleChatCmd()
+	command := newImportGoogleChatCmd(forwardImport)
 	command.SetOut(io.Discard)
 	command.SetErr(io.Discard)
 	command.SetArgs([]string{"part-a"})
@@ -34,22 +30,12 @@ func TestImportGoogleChatRequiresOwner(t *testing.T) {
 
 func TestImportGoogleChatRefreshesCacheAfterPartialFailure(t *testing.T) {
 	require := require.New(t)
-	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Data.DataDir = t.TempDir()
+	f := newDaemonImportFixture(t)
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "Groups/DM a/messages.json", []byte(`{"messages":[{"message_id":"a/topic/one","creator":{"email":"owner@example.com"},"text":"committed synthetic text","created_date":"Monday, January 18, 2021 at 1:27:33 PM UTC"}]}`))
+	testutil.WriteFile(t, root, "Groups/DM a/messages.json", []byte(`{"messages":[{"message_id":"a/topic/one","creator":{"email":"owner@example.com"},"text":"committed synthetic text","reactions":[{"emoji":{"unicode":"👍"},"reactor_emails":["peer@example.com"]}],"created_date":"Monday, January 18, 2021 at 1:27:33 PM UTC"}]}`))
 	testutil.WriteFile(t, root, "Groups/Space b/messages.json", []byte(`{"messages":[`))
-	command := &cobra.Command{Use: "google-chat"}
-	command.SetContext(withStoreResolverConfig(t, cfg))
-	var out bytes.Buffer
-	command.SetOut(&out)
-	command.SetErr(io.Discard)
-	err := runImportGoogleChat(command, []string{root}, googleChatCLIOptions{Me: "owner@example.com"})
+	stdout, _, err := f.run(t.Context(), "import", "google-chat", "--me=owner@example.com", root)
 	require.ErrorContains(err, "JSON")
-	db, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(db.Close()) })
-	var n int
-	require.NoError(db.QueryRowContext(t.Context(), `SELECT count(*) FROM read_parquet(?, hive_partitioning=true)`, filepath.Join(cfg.AnalyticsDir(), "messages", "**", "*.parquet")).Scan(&n))
-	assert.Equal(t, 1, n)
+	assert.Contains(t, stdout, "Reactions: 1 supplied")
+	f.assertBuilds(t, 1)
 }

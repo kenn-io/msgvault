@@ -13,62 +13,18 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
-// seedLiveMessages inserts n messages (one source, conversation, participant,
-// and a 'from' recipient each) so ListMessages exercises its real joins. Every
-// other message is marked deleted_from_source so the live-messages predicate is
-// selective, mirroring an archive that retains source-deleted messages.
 func seedLiveMessages(tb testing.TB, s *Store, n int) {
 	tb.Helper()
-	ctx := tb.Context()
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'bench@example.com')`)
-	require.NoError(tb, err)
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
-		 VALUES (1, 1, 'conv1', 'email')`)
-	require.NoError(tb, err)
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO participants (id, email_address, display_name) VALUES (1, 'sender@example.com', 'Sender')`)
-	require.NoError(tb, err)
-
-	tx, err := s.db.Begin()
-	require.NoError(tb, err)
-	msgStmt, err := tx.PrepareContext(tb.Context(), `INSERT INTO messages
-		(id, conversation_id, source_id, source_message_id, message_type,
-		 sent_at, subject, snippet, size_estimate, deleted_from_source_at)
-		VALUES (?, 1, 1, ?, 'email', ?, ?, ?, ?, ?)`)
-	require.NoError(tb, err)
-	defer func() { _ = msgStmt.Close() }()
-	recStmt, err := tx.PrepareContext(tb.Context(), `INSERT INTO message_recipients
-		(message_id, participant_id, recipient_type) VALUES (?, 1, 'from')`)
-	require.NoError(tb, err)
-	defer func() { _ = recStmt.Close() }()
-
-	base := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
-	for i := 1; i <= n; i++ {
-		sentAt := base.Add(time.Duration(i) * time.Minute)
-		var deleted any
-		if i%2 == 0 {
-			deleted = sentAt
-		}
-		_, err = msgStmt.ExecContext(tb.Context(), i, fmt.Sprintf("m%d", i), sentAt,
-			fmt.Sprintf("Subject %d", i), fmt.Sprintf("snippet %d", i), 1000+i, deleted)
-		require.NoError(tb, err)
-		_, err = recStmt.ExecContext(tb.Context(), i)
-		require.NoError(tb, err)
-	}
-	require.NoError(tb, tx.Commit())
+	dbtest.SeedLiveMessages(tb, s.DB(), n)
 }
 
 func TestSearchMessageIDs_HasAttachmentUsesIndex(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "attachment.db"))
-	requirements.NoError(err)
+	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "attachment.db"))
 	t.Cleanup(func() { requirements.NoError(s.Close()) })
-	requirements.NoError(s.InitSchema())
 	seedLiveMessages(t, s, 2000)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE messages SET has_attachments = 1 WHERE id IN (1, 3, 5, 6, 7)`)
+	_, err := s.db.ExecContext(t.Context(), `UPDATE messages SET has_attachments = 1 WHERE id IN (1, 3, 5, 6, 7)`)
 	requirements.NoError(err)
 	_, err = s.db.ExecContext(t.Context(), `UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = 7`)
 	requirements.NoError(err)
@@ -119,10 +75,8 @@ func explainPlan(t *testing.T, s *Store, sql string, args ...any) string {
 }
 
 func TestListMessagesManySelectedSources(t *testing.T) {
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "sources.db"))
-	require.NoError(t, err)
+	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "sources.db"))
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	require.NoError(t, s.InitSchema())
 	seedLiveMessages(t, s, 1)
 	ids := make([]int64, 7000)
 	for i := range ids {
@@ -215,10 +169,8 @@ func TestSearchMessages_DateBoundsUseInstantIndex(t *testing.T) {
 
 func TestConversationWindow_UsesConversationTimelineIndex(t *testing.T) {
 	requirements := require.New(t)
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "window-plan.db"))
-	requirements.NoError(err)
+	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "window-plan.db"))
 	t.Cleanup(func() { requirements.NoError(s.Close()) })
-	requirements.NoError(s.InitSchema())
 	seedLiveMessages(t, s, 2000)
 	start := time.Date(2015, 1, 1, 1, 0, 0, 0, time.UTC)
 	for _, dated := range []bool{false, true} {
@@ -261,6 +213,8 @@ func TestConversationWindow_UsesConversationTimelineIndex(t *testing.T) {
 				_, beforeArgs := conversationSegmentCounts(before)
 				_, afterArgs := conversationSegmentCounts(after)
 				countPlan := explainPlan(t, s, countSQL, append(beforeArgs, afterArgs...)...)
+				// SQLite 3.55 reports an index-only lookup as COVERING INDEX.
+				countPlan = strings.ReplaceAll(countPlan, "USING COVERING INDEX", "USING INDEX")
 				assertions.Contains(countPlan, "SEARCH m USING INDEX idx_messages_conversation_timeline")
 				assertions.NotContains(countPlan, "SCAN m")
 				assertions.NotContains(countPlan, "TEMP B-TREE")
@@ -270,6 +224,7 @@ func TestConversationWindow_UsesConversationTimelineIndex(t *testing.T) {
 				beforeArgs = append(beforeArgs, int64(1000))
 				beforeArgs = append(beforeArgs, afterArgs...)
 				plan := explainPlan(t, s, hydrateSQL, beforeArgs...)
+				plan = strings.ReplaceAll(plan, "USING COVERING INDEX", "USING INDEX")
 				assertions.Contains(plan, "SEARCH m USING INDEX idx_messages_conversation_timeline")
 				assertions.NotContains(plan, "SCAN m")
 			})

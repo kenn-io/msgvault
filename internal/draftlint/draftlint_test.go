@@ -11,6 +11,12 @@ func TestCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, kind, code, severity string
 	}{
+		{name: "signature", body: "Best, [Your Name]", code: CodeUnresolvedPlaceholder, severity: "error"},
+		{name: "formal greeting", body: "您好[Your Name]", code: CodeUnresolvedPlaceholder, severity: "error"},
+		{name: "greeting", body: "你好[NAME]，", code: CodeUnresolvedPlaceholder, severity: "error"},
+		{name: "emphasis", body: "_[NAME]_", code: CodeUnresolvedPlaceholder, severity: "error"},
+		{name: "name", body: "Hi [name]", code: CodeUnresolvedPlaceholder, severity: "error"},
+		{name: "company", body: "At [CoMpAnY]", code: CodeUnresolvedPlaceholder, severity: "error"},
 		{name: "placeholder", body: "Hi FIRST_NAME,\n\nThanks", code: CodeUnresolvedPlaceholder, severity: "error"},
 		{name: "double brace", body: "Hi {{name}}", code: CodeUnresolvedPlaceholder, severity: "error"},
 		{name: "angle", body: "see <URL>", code: CodeUnresolvedPlaceholder, severity: "warn"},
@@ -21,6 +27,8 @@ func TestCheck(t *testing.T) {
 		{name: "literal braces", body: "use {1,2}"},
 		{name: "empty", body: " \n", code: CodeEmptyBody, severity: "error"},
 		{name: "forward empty", kind: "forward"},
+		{name: "index", body: "row[name]"},
+		{name: "markdown link", body: "[company](url)"},
 		{name: "clean", body: "Thanks"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,4 +59,22 @@ func TestCheckIgnoresQuotedPlaceholders(t *testing.T) {
 	r = Check(Input{Channel: "chat", Body: body})
 	require.Len(t, r.Warnings, 1)
 	assert.Equal(t, CodeUnresolvedPlaceholder, r.Warnings[0].Code)
+}
+
+func TestCheckEmailEmptyAuthoredText(t *testing.T) {
+	quoted := "> Can we move the visit?\n"
+	r := Check(Input{Kind: "reply", Channel: "email", Body: quoted})
+	require.Len(t, r.Warnings, 1)
+	assert.Equal(t, CodeEmptyBody, r.Warnings[0].Code)
+	assert.True(t, r.Blocking())
+
+	assert.Empty(t, Check(Input{Kind: "reply", Channel: "email", Body: "Yes\n" + quoted}).Warnings)
+	assert.Empty(t, Check(Input{Kind: "forward", Channel: "email", Body: quoted}).Warnings)
+}
+
+func TestCheckEmailEmptyBodyIgnoresQuotesOutsideReplies(t *testing.T) {
+	for _, kind := range []string{"compose", "edit"} {
+		r := Check(Input{Kind: kind, Channel: "email", Body: ">50% approved\n"})
+		assert.Empty(t, r.Warnings, kind)
+	}
 }

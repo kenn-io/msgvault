@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -58,7 +60,7 @@ func withEmbedScopeContext(t *testing.T, cfg *config.Config, accounts []string) 
 func TestResolveEmbedScopeSourceIDs_ConfiguredAccounts(t *testing.T) {
 	cfg := testConfigValue()
 
-	f, accountID, _ := setupScopeFixture(t)
+	f, accountID, _ := clitest.NewScopeFixture(t)
 	testCtx := withEmbedScopeContext(t, cfg, []string{accountID})
 
 	require.NoError(t, resolveEmbedScopeSourceIDs(t.Context(), f.Store, invocationFromContext(testCtx)))
@@ -71,7 +73,7 @@ func TestResolveEmbedScopeSourceIDs_UnknownAccountFails(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	f, _, _ := setupScopeFixture(t)
+	f, _, _ := clitest.NewScopeFixture(t)
 	testCtx := withEmbedScopeContext(t, cfg, []string{"nobody@example.com"})
 
 	err := resolveEmbedScopeSourceIDs(t.Context(), f.Store, invocationFromContext(testCtx))
@@ -84,7 +86,7 @@ func TestResolveEmbedScopeSourceIDs_UnknownAccountFails(t *testing.T) {
 func TestResolveEmbedScopeSourceIDs_NoScopeLeavesCorpusWide(t *testing.T) {
 	cfg := testConfigValue()
 
-	f, _, _ := setupScopeFixture(t)
+	f, _, _ := clitest.NewScopeFixture(t)
 	testCtx := withEmbedScopeContext(t, cfg, nil)
 
 	require.NoError(t, resolveEmbedScopeSourceIDs(t.Context(), f.Store, invocationFromContext(testCtx)))
@@ -95,7 +97,7 @@ func TestResolveEmbedScopeSourceIDs_AccountFlagOverridesConfig(t *testing.T) {
 	cfg := testConfigValue()
 
 	require := require.New(t)
-	f, accountID, _ := setupScopeFixture(t)
+	f, accountID, _ := clitest.NewScopeFixture(t)
 	testCtx := withEmbedScopeContext(t, cfg, []string{accountID})
 
 	other, err := f.Store.GetOrCreateSource("gmail", "other@example.com")
@@ -111,12 +113,12 @@ func TestResolveEmbedScopeSourceIDs_CollectionFlagExpands(t *testing.T) {
 	cfg := testConfigValue()
 
 	require := require.New(t)
-	f, _, collectionName := setupScopeFixture(t)
+	f, _, collectionName := clitest.NewScopeFixture(t)
 	testCtx := withEmbedScopeContext(t, cfg, nil)
 
 	other, err := f.Store.GetOrCreateSource("gmail", "other@example.com")
 	require.NoError(err, "GetOrCreateSource")
-	_, err = f.Store.CreateCollection("both", "", []int64{f.Source.ID, other.ID})
+	_, err = f.Store.CreateCollectionContext(t.Context(), "both", "", []int64{f.Source.ID, other.ID})
 	require.NoError(err, "CreateCollection both")
 	// The fixture collection covers only f.Source; "both" covers both.
 	embedCollections = []string{collectionName, "both"}
@@ -130,12 +132,12 @@ func TestResolveEmbedScopeSourceIDs_EmptyCollectionFailsClosed(t *testing.T) {
 	cfg := testConfigValue()
 
 	require := require.New(t)
-	f, _, _ := setupScopeFixture(t)
+	f, _, _ := clitest.NewScopeFixture(t)
 	testCtx := withEmbedScopeContext(t, cfg, nil)
 
-	_, err := f.Store.CreateCollection("empty", "", []int64{f.Source.ID})
+	_, err := f.Store.CreateCollectionContext(t.Context(), "empty", "", []int64{f.Source.ID})
 	require.NoError(err, "CreateCollection")
-	require.NoError(f.Store.RemoveSourcesFromCollection("empty", []int64{f.Source.ID}), "empty collection")
+	require.NoError(f.Store.RemoveSourcesFromCollectionContext(t.Context(), "empty", []int64{f.Source.ID}), "empty collection")
 	embedCollections = []string{"empty"}
 
 	err = resolveEmbedScopeSourceIDs(t.Context(), f.Store, invocationFromContext(testCtx))
@@ -153,7 +155,7 @@ func TestResolvedVectorConfigLeavesGlobalUntouched(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	f, accountID, _ := setupScopeFixture(t)
+	f, accountID, _ := clitest.NewScopeFixture(t)
 	_ = withEmbedScopeContext(t, cfg, []string{accountID})
 	// Scope resolution is gated on the lane being enabled.
 	cfg.Vector.Enabled = true
@@ -176,7 +178,7 @@ func TestConfiguredEmbedBuildScope_ClassifiesResolutionFailures(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	f, accountID, _ := setupScopeFixture(t)
+	f, accountID, _ := clitest.NewScopeFixture(t)
 
 	testCtx := withEmbedScopeContext(t, cfg, []string{accountID})
 	scope, err := configuredEmbedBuildScope(t.Context(), f.Store, invocationFromContext(testCtx))
@@ -201,7 +203,7 @@ func TestDurableEmbedScopeRejectsDisplayNames(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	f, accountID, _ := setupScopeFixture(t)
+	f, accountID, _ := clitest.NewScopeFixture(t)
 	_, err := f.Store.DB().ExecContext(
 		t.Context(),
 		f.Store.Rebind(`UPDATE sources SET display_name = 'Work Mail' WHERE id = ?`), f.Source.ID)
@@ -231,7 +233,7 @@ func TestEmbedScopeDriftCheck(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	f, accountID, _ := setupScopeFixture(t)
+	f, accountID, _ := clitest.NewScopeFixture(t)
 	testCtx := withEmbedScopeContext(t, cfg, []string{accountID})
 	state := invocationFromContext(testCtx)
 	initialized := vector.NewBuildScope(nil, []int64{f.Source.ID})
@@ -259,10 +261,14 @@ func TestResolveEmbedScopeSourceIDs_ConfiguredNumericIDFails(t *testing.T) {
 	cfg := testConfigValue()
 
 	require := require.New(t)
-	f, _, _ := setupScopeFixture(t)
+	f, _, _ := clitest.NewScopeFixture(t)
 	testCtx := withEmbedScopeContext(t, cfg, []string{strconv.FormatInt(f.Source.ID, 10)})
 
 	err := resolveEmbedScopeSourceIDs(t.Context(), f.Store, invocationFromContext(testCtx))
 	require.Error(err, "durable account configuration must not accept source IDs")
 	assert.Nil(t, cfg.Vector.Embed.Scope.SourceIDs)
+}
+
+func resolveEmbedScopeSourceIDs(ctx context.Context, s *store.Store, state *invocation) error {
+	return resolveEmbedScopeSourceIDsFor(ctx, s, state, embedAccounts, embedCollections)
 }

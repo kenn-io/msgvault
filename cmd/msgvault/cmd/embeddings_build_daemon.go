@@ -14,12 +14,31 @@ import (
 // setupRetryConfigKey keeps setup retries on the published recipe while normal builds use saved settings.
 type setupRetryConfigKey struct{}
 
-func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
-	if !a.embeddingsBuildMu.TryLock() {
+// EmbeddingsBuildRunning includes time waiting for the archive gate between batches.
+func (a *storeAPIAdapter) EmbeddingsBuildRunning() bool {
+	return a.embeddingsBuildRunning.Load()
+}
+
+func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLIRunRequest, emit func(stream, data string) error) error {
+	// HTTP starts before the first policy pass. Persisted tiers can still
+	// admit text excluded by the current configuration until it succeeds.
+	if a.policyReady != nil {
+		select {
+		case <-a.policyReady:
+		default:
+			return errors.New("conversation policy is still initializing, retry the embedding build when ready")
+		}
+	}
+	if !a.embeddingsBuildRunning.CompareAndSwap(false, true) {
 		return errors.New("embeddings build is already running")
 	}
-	defer a.embeddingsBuildMu.Unlock()
-	return runManagedEmbeddingsCLI(ctx, req, emit, func(root *cobra.Command) {
+	defer a.embeddingsBuildRunning.Store(false)
+	if a.embeddingsScheduler != nil {
+		var finish func()
+		ctx, finish = a.embeddingsScheduler.EmbeddingContext(ctx)
+		defer finish()
+	}
+	err := runManagedCLI(ctx, req.Args, &commandOutput{emit: emit}, func(root *cobra.Command) {
 		newCommand := func(use string, rebuild bool) *cobra.Command {
 			var opts managedEmbedOptions
 			cmd := &cobra.Command{Use: use, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -47,7 +66,7 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 						// Adopt a migration candidate or settings applied from the shared choice.
 						if ok && api.ExplicitVectorConfig(cmd.Context()) {
 							saved.Vector = published
-						} else if ok && published.Enabled && !saved.Vector.TextProviderConfigured() {
+						} else if ok && published.Enabled && !saved.Vector.TextProviderConfigured() && !saved.Vector.ExplicitlyDisabled() {
 							saved.Vector.Enabled = published.Enabled
 							saved.Vector.Embeddings = published.Embeddings
 						}
@@ -93,4 +112,13 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 		group.AddCommand(newCommand("build", true), newCommand("resume", false))
 		root.AddCommand(group, newCommand("build-embeddings", true))
 	})
+	return canceledCause(ctx, errors.Join(err, ctx.Err()))
+}
+
+// canceledCause says why a canceled run failed, such as search being turned off.
+func canceledCause(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("embeddings build stopped: %w", context.Cause(ctx))
+	}
+	return err
 }

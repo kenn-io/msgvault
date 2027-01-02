@@ -89,8 +89,9 @@ func mediaWrites(ctx context.Context, st *store.Store, root *os.Root, messageID 
 		}
 		if ok && dest != "" {
 			// Stat before open avoids blocking on FIFOs and rejects other nonregular sources.
+			// An empty file is treated as missing so a later import can fill the slot.
 			info, err := root.Stat(relative)
-			if err == nil && info.Mode().IsRegular() && info.Size() <= attachmentpolicy.DefaultChatMaxBytes {
+			if err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= attachmentpolicy.DefaultChatMaxBytes {
 				f, openErr := root.Open(relative)
 				if openErr == nil {
 					write.StoragePath, write.ContentHash, write.Size, err = export.StoreAttachmentStream(ctx, dest, f, attachmentpolicy.DefaultChatMaxBytes)

@@ -5,9 +5,10 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 // Detection contains each current counterparty's unanswered turn.
@@ -29,7 +30,7 @@ func Detect(conv store.LoopConversation, r Reader) (Detection, error) {
 		if err != nil {
 			return Detection{}, err
 		}
-		if w.isSettledParticipantMessage(m) {
+		if (m.Forwarded && !m.HasFileAttachment) || w.isSettledParticipantMessage(m) {
 			continue
 		}
 		neutral, err := w.neutral(m)
@@ -62,9 +63,9 @@ func Detect(conv store.LoopConversation, r Reader) (Detection, error) {
 			loop := turns[key]
 			loop.Kind, loop.Counterparty, loop.Anchor = kind, cp, m
 			loop.ConversationID, loop.SourceID = conv.ConversationID, conv.SourceID
-			loop.Channel = store.ChannelEmail
+			loop.Channel = activityrecord.ChannelEmail
 			if !w.email {
-				loop.Channel = store.ChannelChat
+				loop.Channel = activityrecord.ChannelChat
 			}
 			loop.Summary, loop.OwedSince, loop.LastActivity = summary(m), m.OccurredAt, latest[key]
 			loop.Questions = append(loop.Questions, m)
@@ -92,7 +93,7 @@ func Detect(conv store.LoopConversation, r Reader) (Detection, error) {
 // inbound message, or the awaited recipient of an outbound one.
 func (w *walker) activityKey(m store.LoopMessage) loopParticipantIdentity {
 	cp := m.Sender
-	if m.Direction == store.DirectionOutbound {
+	if m.Direction == activityrecord.DirectionOutbound {
 		cp, _ = w.awaitedParticipant(m)
 	}
 	return participantIdentity(cp)
@@ -165,9 +166,9 @@ func (w *walker) isSettledParticipantMessage(m store.LoopMessage) bool {
 		return false
 	}
 	switch m.Direction {
-	case store.DirectionInbound:
+	case activityrecord.DirectionInbound:
 		return w.isSettledParticipant(m.Sender)
-	case store.DirectionOutbound:
+	case activityrecord.DirectionOutbound:
 		relevant := false
 		for _, recipient := range m.Recipients {
 			if recipient.IsOwner || (recipient.Type != "to" && recipient.Type != "cc" && recipient.Type != "bcc") {
@@ -201,10 +202,10 @@ func (w *walker) facts(id int64) (store.LoopMessageEvidence, error) {
 
 // neutral applies the message columns and cached body and attachment facts.
 func (w *walker) neutral(m store.LoopMessage) (bool, error) {
-	if m.Direction != store.DirectionInbound && m.Direction != store.DirectionOutbound {
+	if m.Direction != activityrecord.DirectionInbound && m.Direction != activityrecord.DirectionOutbound {
 		return true, nil
 	}
-	inbound := m.Direction == store.DirectionInbound
+	inbound := m.Direction == activityrecord.DirectionInbound
 	senderAddress := m.FromAddress
 	if senderAddress == "" {
 		senderAddress = m.Sender.Address
@@ -256,7 +257,7 @@ func (w *walker) vouched(m store.LoopMessage) (bool, error) {
 // something, its original leaves it in play, and you can name who it waits on.
 // Anchor choice and lastAsk share it, so both count the same questions.
 func (w *walker) opens(m store.LoopMessage) (kind string, counterparty store.LoopParticipant, ok bool, err error) {
-	if w.answered[m.ID] || (m.Direction == store.DirectionInbound && !w.addressedToOwner(m)) {
+	if m.Forwarded || w.answered[m.ID] || (m.Direction == activityrecord.DirectionInbound && !w.addressedToOwner(m)) {
 		return "", store.LoopParticipant{}, false, nil
 	}
 	evidence, err := w.facts(m.ID)
@@ -266,7 +267,7 @@ func (w *walker) opens(m store.LoopMessage) (kind string, counterparty store.Loo
 	if vouched, err := w.vouched(m); err != nil || !vouched {
 		return "", store.LoopParticipant{}, false, err
 	}
-	if m.Direction == store.DirectionInbound {
+	if m.Direction == activityrecord.DirectionInbound {
 		return ReplyOwed, m.Sender, true, nil
 	}
 	counterparty, ok = w.awaitedParticipant(m)
@@ -296,7 +297,7 @@ func (w *walker) answers(run []store.LoopMessage, sender store.LoopParticipant) 
 // settle. Replies can settle older outbound questions, and recipient-matched
 // outbound messages can settle older inbound questions.
 func (w *walker) settle(m store.LoopMessage) error {
-	if m.Direction == store.DirectionInbound {
+	if m.Direction == activityrecord.DirectionInbound {
 		w.replies = append(w.replies, m)
 		answered, err := w.answeredByNewerOutbound(m.Sender)
 		if err != nil {
@@ -317,7 +318,7 @@ func (w *walker) settle(m store.LoopMessage) error {
 		}
 		return nil
 	}
-	if m.Direction != store.DirectionOutbound {
+	if m.Direction != activityrecord.DirectionOutbound {
 		return nil
 	}
 	counterparty, ok := w.awaitedParticipant(m)
@@ -406,5 +407,5 @@ func summary(m store.LoopMessage) string {
 	if text == "" {
 		text = strings.TrimSpace(m.Snippet)
 	}
-	return textutil.PrefixRunes(text, 200)
+	return textcut.PrefixRunes(text, 200)
 }

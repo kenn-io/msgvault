@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -67,8 +68,13 @@ func decodeEmlxReceipt(s, id string) (emlxReceipt, bool) {
 		return r, false
 	}
 	for key, hash := range r.SourceParts {
-		i, err := strconv.Atoi(key)
-		if err != nil || i <= 0 || strconv.Itoa(i) != key || !store.IsEmlxDigest(hash) {
+		for component := range strings.SplitSeq(key, ".") {
+			i, err := strconv.Atoi(component)
+			if err != nil || i <= 0 || strconv.Itoa(i) != component {
+				return r, false
+			}
+		}
+		if !store.IsEmlxDigest(hash) {
 			return r, false
 		}
 	}

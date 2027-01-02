@@ -23,6 +23,9 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -40,7 +43,7 @@ func TestCardDAVMultipleConnectionsSaveAndRestart(t *testing.T) {
 	}
 	assertions.Equal("default", controller.cfg.CardDAV.Username)
 	assertions.Equal("work", controller.cfg.CardDAVConnections["work"].Username)
-	accounts, err := controller.store.ListCardDAVAccountsContext(t.Context())
+	accounts, err := carddavrepo.New(controller.store.Core()).ListAccounts(t.Context())
 	require.NoError(err)
 	require.Len(accounts, 2)
 	for _, name := range []string{"default", "work"} {
@@ -54,7 +57,7 @@ func TestCardDAVMultipleConnectionsSaveAndRestart(t *testing.T) {
 		books, err := selected.Current().ListBooks(t.Context())
 		require.NoError(err)
 		require.Len(books, 1)
-		owner, err := controller.store.GetCardDAVAccountForBookContext(t.Context(), books[0].ID)
+		owner, err := carddavrepo.New(controller.store.Core()).GetAccountForBook(t.Context(), books[0].ID)
 		require.NoError(err)
 		assertions.Equal(name, owner.ConnectionName)
 	}
@@ -134,9 +137,9 @@ func TestCardDAVMultipleConnectionsAggregateSyncReportsActiveAndUnavailable(t *t
 			Username: name, Password: name + "-synthetic-secret", Enabled: new(true)})
 		require.NoError(err)
 	}
-	work, err := controller.store.GetCardDAVAccountByNameContext(t.Context(), "work")
+	work, err := carddavrepo.New(controller.store.Core()).GetAccountByName(t.Context(), "work")
 	require.NoError(err)
-	active, err := controller.store.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: work.ID, Trigger: store.CardDAVSyncTriggerManual})
+	active, err := carddavrepo.New(controller.store.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: work.ID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
 	offline, err := controller.Select("offline", false)
 	require.NoError(err)
@@ -160,7 +163,7 @@ func TestCardDAVMultipleConnectionsAggregateSyncReportsActiveAndUnavailable(t *t
 	// Only one run starts here, so this checks that its count reaches the result.
 	require.NotNil(result.BindingConflicts)
 	assertions.Zero(*result.BindingConflicts)
-	runs, err := controller.store.ListCardDAVSyncRunsContext(t.Context(), 25, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(controller.store.Core()).ListSyncRuns(t.Context(), 25, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	assertions.Len(runs, 2, "unavailable and leased connections do not insert additional runs")
 	// Explicitly selected, disabled connections retain manual sync behavior.
@@ -181,7 +184,7 @@ func TestCardDAVMultipleConnectionsAggregateSyncReportsActiveAndUnavailable(t *t
 	assertions.Equal("failed", result.Status, "every selected enabled connection failed, and diagnostics remain available")
 	assertions.Len(result.Connections, 2)
 	assertions.NotContains(response.Body.String(), "synthetic-secret")
-	beforeRuns, err := controller.store.ListCardDAVSyncRunsContext(t.Context(), 25, nil, store.AllCardDAVAccounts)
+	beforeRuns, err := carddavrepo.New(controller.store.Core()).ListSyncRuns(t.Context(), 25, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	for _, name := range []string{"work", "offline"} {
 		_, err := controller.Save(t.Context(), CardDAVAccountRequest{Connection: name, BaseURL: baseURL,
@@ -190,7 +193,7 @@ func TestCardDAVMultipleConnectionsAggregateSyncReportsActiveAndUnavailable(t *t
 	}
 	_, err = controller.Sync(t.Context(), CardDAVSyncRequest{})
 	require.ErrorIs(err, carddav.ErrConnectionUnavailable)
-	afterRuns, err := controller.store.ListCardDAVSyncRunsContext(t.Context(), 25, nil, store.AllCardDAVAccounts)
+	afterRuns, err := carddavrepo.New(controller.store.Core()).ListSyncRuns(t.Context(), 25, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	assertions.Equal(beforeRuns, afterRuns, "no-enabled sync never creates a run")
 }
@@ -327,7 +330,7 @@ func TestCardDAVConcurrentNamedSaveAndReads(t *testing.T) {
 	}
 	group.Wait()
 	require.Empty(operationErrors, "concurrent saves and reads must succeed")
-	accounts, err := controller.store.ListCardDAVAccountsContext(t.Context())
+	accounts, err := carddavrepo.New(controller.store.Core()).ListAccounts(t.Context())
 	require.NoError(err)
 	assertions.Len(accounts, 2)
 	loaded, err := config.LoadConfigFile(mustReadMultipleConfig(t, controller.cfg.ConfigFilePath()), controller.cfg.HomeDir)
@@ -410,12 +413,12 @@ func TestCardDAVMultipleConnectionsOperationAttribution(t *testing.T) {
 	_, err := controller.Save(t.Context(), CardDAVAccountRequest{Connection: "work", BaseURL: baseURL,
 		Username: "work", Password: "work-synthetic-secret", Enabled: new(true)})
 	require.NoError(err)
-	account, err := controller.store.GetCardDAVAccountByNameContext(t.Context(), "work")
+	account, err := carddavrepo.New(controller.store.Core()).GetAccountByName(t.Context(), "work")
 	require.NoError(err)
-	run, err := controller.store.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: account.ID, Trigger: store.CardDAVSyncTriggerManual})
+	run, err := carddavrepo.New(controller.store.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: account.ID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
 	server := NewServerWithOptions(ServerOptions{Config: controller.cfg, Store: controller.store, CardDAV: controller,
-		OperationHistoryReader: controller.store, Logger: testLogger()})
+		OperationHistoryReader: operationlog.New(controller.store), Logger: testLogger()})
 	response := getCardDAVRead(t, server, "/api/v1/operations/status")
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	var status OperationStatusResponse
@@ -426,7 +429,7 @@ func TestCardDAVMultipleConnectionsOperationAttribution(t *testing.T) {
 	assertions.Equal(account.ID, lane.Active.AccountID)
 	assertions.Equal("work", lane.Active.Connection)
 	assertions.Empty(lane.SupportedActions, "an active connection disables aggregate sync")
-	_, err = controller.store.FinishCardDAVSyncRunContext(t.Context(), run.ID, store.CardDAVSyncRunFinish{State: store.CardDAVSyncRunSucceeded})
+	_, err = carddavrepo.New(controller.store.Core()).FinishSyncRun(t.Context(), run.ID, carddavrepo.SyncRunFinish{State: carddavrepo.SyncRunSucceeded})
 	require.NoError(err)
 	response = getCardDAVRead(t, server, "/api/v1/operations/status")
 	require.Equal(http.StatusOK, response.Code)
@@ -481,10 +484,10 @@ func TestCardDAVMultipleConnectionsSelectedRetryHeader(t *testing.T) {
 			Username: name, Password: name + "-synthetic-secret", Enabled: new(true)})
 		require.NoError(err)
 	}
-	work, err := controller.store.GetCardDAVAccountByNameContext(t.Context(), "work")
+	work, err := carddavrepo.New(controller.store.Core()).GetAccountByName(t.Context(), "work")
 	require.NoError(err)
-	require.NoError(controller.store.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(5*time.Minute), store.DefaultCardDAVAccountID))
-	require.NoError(controller.store.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(90*time.Second), work.ID))
+	require.NoError(carddavrepo.New(controller.store.Core()).SetRetryAfter(t.Context(), time.Now().Add(5*time.Minute), carddavrecord.DefaultAccountID))
+	require.NoError(carddavrepo.New(controller.store.Core()).SetRetryAfter(t.Context(), time.Now().Add(90*time.Second), work.ID))
 	server := cardDAVReadServer(t, controller.cfg, controller, nil)
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/carddav/sync", strings.NewReader(`{"connection":"work"}`))
 	request.Header.Set("Content-Type", "application/json")
@@ -559,15 +562,15 @@ func TestCardDAVMultipleConnectionsTransactionalRetryHeader(t *testing.T) {
 		_, err := controller.Save(t.Context(), CardDAVAccountRequest{Connection: name, BaseURL: baseURL, Username: name, Password: name + "-synthetic-secret", Enabled: new(true)})
 		require.NoError(err)
 	}
-	work, err := controller.store.GetCardDAVAccountByNameContext(t.Context(), "work")
+	work, err := carddavrepo.New(controller.store.Core()).GetAccountByName(t.Context(), "work")
 	require.NoError(err)
-	books, err := controller.store.ListCardDAVAddressBooksContext(t.Context(), work.ID)
+	books, err := carddavrepo.New(controller.store.Core()).ListAddressBooks(t.Context(), work.ID)
 	require.NoError(err)
 	require.NotEmpty(books)
-	require.NoError(controller.store.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(5*time.Minute), store.DefaultCardDAVAccountID))
-	require.NoError(controller.store.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(90*time.Second), work.ID))
+	require.NoError(carddavrepo.New(controller.store.Core()).SetRetryAfter(t.Context(), time.Now().Add(5*time.Minute), carddavrecord.DefaultAccountID))
+	require.NoError(carddavrepo.New(controller.store.Core()).SetRetryAfter(t.Context(), time.Now().Add(90*time.Second), work.ID))
 	_, err = controller.store.PrepareCardDAVPublicationContext(t.Context(), store.CardDAVPublicationPlan{PersonID: 1, AddressBookID: books[0].ID, Href: books[0].CanonicalURL + "synthetic.vcf"})
-	require.ErrorIs(err, store.ErrCardDAVRetryAfter)
+	require.ErrorIs(err, carddavrecord.ErrRetryAfter)
 	server := cardDAVReadServer(t, controller.cfg, controller, nil)
 	response := httptest.NewRecorder()
 	server.writeCardDAVOperationError(response, err, "Publication failed")

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 var (
@@ -372,7 +374,7 @@ func (s *Store) queryEmploymentsContext(
 	if paginated {
 		limit := filter.Limit
 		if limit <= 0 {
-			limit = DefaultEmploymentPageSize
+			limit = cmp.Or(s.employmentPageSizeOverride, DefaultEmploymentPageSize)
 		} else if limit > MaxEmploymentPageSize {
 			limit = MaxEmploymentPageSize
 		}
@@ -649,8 +651,7 @@ func (s *Store) claimEmploymentPeopleTx(
 		return err
 	}
 	for _, personID := range sortedUniqueInt64s(personIDs...) {
-		if err := s.rejectPersonEnrichmentDispatchInProgressTx(
-			ctx, tx, personID, ""); err != nil {
+		if err := ledger.RejectDispatchInProgress(ctx, s.coreTx(tx), s.personEnrichmentTime, personID, ""); err != nil {
 			return err
 		}
 	}

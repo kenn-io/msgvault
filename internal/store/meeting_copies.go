@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
 	"slices"
+
+	"go.kenn.io/msgvault/internal/calendarwindow"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 // meetingSuccessorSQL follows dedup history and the current visible calendar copy.
@@ -36,31 +40,13 @@ func meetingSeriesLinksSQL(condition string) string {
 	return `SELECT e.message_id,series.message_id,e.original_start_at,e.original_start_date FROM calendar_events e JOIN messages em ON em.id=e.message_id JOIN calendar_events series ON series.provider_event_id=e.series_provider_id AND series.kind='series' JOIN messages sm ON sm.id=series.message_id AND sm.source_id=em.source_id WHERE e.kind='exception' AND e.series_provider_id<>''` + condition
 }
 
-// The recursive graph plan can spend more time compiling than executing. Restore
-// the setting afterward because the transaction may serve other reads.
-func (s *Store) meetingGraphWithoutJIT(ctx context.Context, reader SQLReader) (func() error, error) {
-	if !s.IsPostgreSQL() {
-		return func() error { return nil }, nil
-	}
-	var previous, ignored string
-	if err := reader.QueryRowContext(ctx, `SELECT current_setting('jit')`).Scan(&previous); err != nil {
-		return nil, err
-	}
-	if err := reader.QueryRowContext(ctx, `SELECT set_config('jit', 'off', true)`).Scan(&ignored); err != nil {
-		return nil, err
-	}
-	return func() error {
-		return reader.QueryRowContext(ctx, `SELECT set_config('jit', ?, true)`, previous).Scan(&ignored)
-	}, nil
-}
-
 // meetingCopyLookup returns copies and, for a dated event, its series and edits.
-func (s *Store) meetingCopyLookup(ctx context.Context, endpoint meetingDecisionEndpoint) ([]int64, error) {
+func (s *Store) meetingCopyLookup(ctx context.Context, endpoint meetinglink.Endpoint) ([]int64, error) {
 	copyScope, args := sourceScopeClause(ctx, "m.source_id")
 	parentScope, parentArgs := sourceScopeClause(ctx, "parent.source_id")
 	series := ""
-	if endpoint.Kind == meetingRefEvent && endpoint.Key != "" {
-		ref, err := endpoint.meetingRef()
+	if endpoint.Kind == meetinglink.Event && endpoint.Key != "" {
+		ref, err := endpoint.MeetingRef()
 		if err != nil {
 			return nil, err
 		}
@@ -83,10 +69,6 @@ func (s *Store) meetingCopyLookup(ctx context.Context, endpoint meetingDecisionE
 	args = append(args, endpoint.ID)
 	query := `WITH RECURSIVE ` + meetingCopyGraphSQL(`SELECT 0,CAST(? AS BIGINT)`, copyScope, parentScope, series) + ` SELECT id FROM copies ORDER BY id`
 	reader := s.meetingSQLReader(ctx)
-	restore, err := s.meetingGraphWithoutJIT(ctx, reader)
-	if err != nil {
-		return nil, err
-	}
 	rows, err := reader.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -100,15 +82,15 @@ func (s *Store) meetingCopyLookup(ctx context.Context, endpoint meetingDecisionE
 		}
 		ids = append(ids, id)
 	}
-	return ids, errors.Join(rows.Err(), rows.Close(), restore())
+	return ids, errors.Join(rows.Err(), rows.Close())
 }
 
 func (s *Store) meetingCopies(ctx context.Context, id int64) ([]int64, error) {
-	return s.meetingCopyLookup(ctx, meetingDecisionEndpoint{ID: id})
+	return s.meetingCopyLookup(ctx, meetinglink.Endpoint{ID: id})
 }
 
 // meetingOccurrenceEdits finds the visible edits of one copied occurrence.
-func (s *Store) meetingOccurrenceEdits(ctx context.Context, endpoint meetingDecisionEndpoint, budget *int) ([]CalendarEventRow, error) {
+func (s *Store) meetingOccurrenceEdits(ctx context.Context, endpoint meetinglink.Endpoint, budget *int) ([]calendarwindow.Row, error) {
 	hasCopies, err := s.meetingHasCopies(ctx)
 	if err != nil || !hasCopies {
 		return nil, err
@@ -117,7 +99,7 @@ func (s *Store) meetingOccurrenceEdits(ctx context.Context, endpoint meetingDeci
 	if err != nil {
 		return nil, err
 	}
-	var edits []CalendarEventRow
+	var edits []calendarwindow.Row
 	for batch := range slices.Chunk(ids, 100) {
 		args := make([]any, len(batch))
 		for i, id := range batch {

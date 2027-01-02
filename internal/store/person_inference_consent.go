@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 )
 
 type personInferenceProfileProjection struct {
@@ -192,7 +194,7 @@ func (p *personInferenceProfileProjection) equal(expected personInferenceProfile
 		if options == "json" {
 			actualString, actualOK := actual.(string)
 			wantString, wantOK := want.(string)
-			if !actualOK || !wantOK || !equalJSON([]byte(actualString), []byte(wantString)) {
+			if !actualOK || !wantOK || !dbcore.EqualJSON([]byte(actualString), []byte(wantString)) {
 				return false
 			}
 			continue
@@ -205,7 +207,7 @@ func (p *personInferenceProfileProjection) equal(expected personInferenceProfile
 }
 
 func (p *personInferenceProfileProjection) profile() (peoplesweep.ProviderProfile, error) {
-	// Validate each entire JSON array before comparing it. equalJSON reads
+	// Validate each entire JSON array before comparing it. dbcore.EqualJSON reads
 	// only the first JSON value and would accept trailing garbage in SQLite.
 	var storedSources []peoplesweep.SourceClass
 	if err := json.Unmarshal([]byte(p.AllowedSources), &storedSources); err != nil {
@@ -237,7 +239,7 @@ func (p *personInferenceProfileProjection) profile() (peoplesweep.ProviderProfil
 	if err != nil {
 		return peoplesweep.ProviderProfile{}, err
 	}
-	if !equalJSON(profile.PolicyJSON, canonical.PolicyJSON) {
+	if !dbcore.EqualJSON(profile.PolicyJSON, canonical.PolicyJSON) {
 		return peoplesweep.ProviderProfile{}, errors.New(
 			"stored people inference profile does not match its immutable policy")
 	}
@@ -332,30 +334,56 @@ func scanPersonInferenceProfile(row scanner) (peoplesweep.ProviderProfile, error
 
 // GrantPersonInferenceConsent grants one exact existing profile. An already
 // active grant is returned as an idempotent success.
-func (s *Store) GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*ProviderConsent, bool, error) {
-	return s.grantConsent(ctx, ConsentPeopleInference, fingerprint, actor)
+func (s *Store) GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*providerconsent.Record, bool, error) {
+	return providerconsent.Grant(ctx, s.db, providerconsent.PeopleInference, fingerprint, actor)
 }
 
 // RevokePersonInferenceConsent stamps the current exact grant.
 func (s *Store) RevokePersonInferenceConsent(ctx context.Context, fingerprint, actor string) (bool, error) {
-	return revokeConsent(ctx, s.db, ConsentPeopleInference, fingerprint, actor)
+	return providerconsent.Revoke(ctx, s.db, providerconsent.PeopleInference, fingerprint, actor)
 }
 
-// RevokeAllPersonInferenceConsents stamps every active inference grant.
+// RevokeAllPersonInferenceConsents stamps every active inference and commitment grant.
 func (s *Store) RevokeAllPersonInferenceConsents(ctx context.Context, actor string) (int64, error) {
-	return revokeAllConsents(ctx, s.db, ConsentPeopleInference, actor)
+	var revoked int64
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+		for _, purpose := range []providerconsent.Purpose{providerconsent.PeopleInference, providerconsent.PeopleCommitments} {
+			count, err := providerconsent.RevokeAll(ctx, tx, purpose, actor)
+			if err != nil {
+				return err
+			}
+			revoked += count
+		}
+		return nil
+	})
+	return revoked, err
 }
 
 // HasActivePersonInferenceConsent implements the runner's narrow privacy gate.
 func (s *Store) HasActivePersonInferenceConsent(ctx context.Context, fingerprint string) (bool, error) {
-	return s.hasActiveConsent(ctx, ConsentPeopleInference, fingerprint)
+	return providerconsent.HasActive(ctx, s.db, providerconsent.PeopleInference, fingerprint)
 }
 
 func (s *Store) hasActivePersonInferenceConsentTx(ctx context.Context, tx *loggedTx, fingerprint string) (bool, error) {
-	return lockActiveConsentTx(ctx, tx, s.dialect, ConsentPeopleInference, fingerprint)
+	return providerconsent.LockActive(ctx, tx, s.dialect.SelectForUpdate(), providerconsent.PeopleInference, fingerprint)
 }
 
 // GetPersonInferenceConsentStatus reports exact current and historical state.
-func (s *Store) GetPersonInferenceConsentStatus(ctx context.Context, fingerprint string) (*ProviderConsentStatus, error) {
-	return consentStatus(ctx, s.db, ConsentPeopleInference, fingerprint)
+func (s *Store) GetPersonInferenceConsentStatus(ctx context.Context, fingerprint string) (*providerconsent.Status, error) {
+	return providerconsent.ReadStatus(ctx, s.db, providerconsent.PeopleInference, fingerprint)
+}
+
+// GrantPersonCommitmentConsent authorizes the separately disclosed two-sided lane.
+func (s *Store) GrantPersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (*providerconsent.Record, bool, error) {
+	return providerconsent.Grant(ctx, s.db, providerconsent.PeopleCommitments, fingerprint, actor)
+}
+
+// HasActivePersonCommitmentConsent reports whether commitment consent is active.
+func (s *Store) HasActivePersonCommitmentConsent(ctx context.Context, fingerprint string) (bool, error) {
+	return providerconsent.HasActive(ctx, s.db, providerconsent.PeopleCommitments, fingerprint)
+}
+
+// RevokePersonCommitmentConsent stops the separately authorized two-sided lane.
+func (s *Store) RevokePersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (bool, error) {
+	return providerconsent.Revoke(ctx, s.db, providerconsent.PeopleCommitments, fingerprint, actor)
 }

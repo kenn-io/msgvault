@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -92,7 +92,7 @@ func TestDeleteDedupedBatchesContext_CancellationRollsBackEveryBatch(t *testing.
 	conn, err := f.Store.DB().Conn(t.Context())
 	require.NoError(err, "get SQLite connection")
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok, "driver connection is SQLite")
 		return sqliteConn.RegisterFunc("wait_for_dedup_cancel", func() int {
 			close(secondBatchStarted)
@@ -215,7 +215,7 @@ func TestDeleteDedupedBatchesContext_PostgresCancellationRollsBackEveryBatch(t *
 	t.Cleanup(func() {
 		cancel()
 		_ = blocker.Rollback()
-		waitForPostgreSQLTestGoroutine(t, finished)
+		storetest.WaitForPostgreSQLTestGoroutine(t, finished)
 	})
 	go func() {
 		defer close(finished)
@@ -226,7 +226,7 @@ func TestDeleteDedupedBatchesContext_PostgresCancellationRollsBackEveryBatch(t *
 	// Observe the real DELETE waiting on this exact blocker, not an unrelated
 	// lock wait in another fixture/database. Polling only observes the barrier;
 	// elapsed time and machine throughput are not correctness oracles.
-	waitForPostgreSQLBlockedPID(ctx, t, st, blockerPID, "", "second batch did not block on the held row lock")
+	storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, blockerPID, "", "second batch did not block on the held row lock")
 	var called bool
 	var steps int64
 	require.NoError(st.DB().QueryRowContext(ctx, "SELECT is_called, last_value FROM dedup_delete_steps").Scan(&called, &steps))

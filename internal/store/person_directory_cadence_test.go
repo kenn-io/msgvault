@@ -9,7 +9,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 // A stale projection must never produce a trustworthy due-list entry.
@@ -19,9 +22,9 @@ func TestDirectoryCadenceFiltersAndCoverage(t *testing.T) {
 	f, personID := newActivityQueryFixture(t)
 	last := time.Now().UTC().AddDate(0, 0, -30).Truncate(time.Second)
 	seedProjectedActivity(t, f, personID, []time.Time{last})
-	revisions, err := f.Store.ContactRevisionsContext(t.Context())
+	revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 	require.NoError(err)
-	seedActivityReconciledEpoch(t, f.Store, revisions)
+	activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 	days := int64(21)
 	_, err = f.Store.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
 		PersonID: personID, DefinitionSlug: store.AttributeSlugContactFrequency,
@@ -62,10 +65,10 @@ func TestDirectoryCadenceNoListAndUnknown(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	p := createDirectoryPerson(t, st, "Example", "cadence@example.test", "friend", "inactive", "Example Co")
+	p := storetest.CreateDirectoryPerson(t, st, "Example", "cadence@example.test", "friend", "inactive", "Example Co")
 	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Cadence: "no_list"})
 	require.NoError(err)
-	assert.Equal([]int64{p.ID}, directoryPersonIDs(page.People))
+	assert.Equal([]int64{p.ID}, storetest.DirectoryPersonIDs(page.People))
 	for _, days := range []int64{0, 30} {
 		_, err = st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{PersonID: p.ID, DefinitionSlug: store.AttributeSlugContactFrequency, Value: store.AttributeValue{Type: store.AttributeValueInteger, Integer: &days}, Source: store.ProvenanceUser})
 		require.NoError(err)
@@ -86,8 +89,8 @@ func TestDirectoryCadenceFilterKeepsNonMatchingCandidates(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	listed := createDirectoryPerson(t, st, "Listed", "listed-cadence@example.test", "friend", "inactive", "Example Co")
-	unlisted := createDirectoryPerson(t, st, "Unlisted", "unlisted-cadence@example.test", "friend", "inactive", "Example Co")
+	listed := storetest.CreateDirectoryPerson(t, st, "Listed", "listed-cadence@example.test", "friend", "inactive", "Example Co")
+	unlisted := storetest.CreateDirectoryPerson(t, st, "Unlisted", "unlisted-cadence@example.test", "friend", "inactive", "Example Co")
 	days := int64(21)
 	_, err := st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
 		PersonID: listed.ID, DefinitionSlug: store.AttributeSlugContactFrequency,
@@ -104,8 +107,8 @@ func TestDirectoryCadenceCursor(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	createDirectoryPerson(t, st, "Alpha", "cadence-alpha@example.test", "friend", "inactive", "Example Co")
-	createDirectoryPerson(t, st, "Beta", "cadence-beta@example.test", "friend", "inactive", "Example Co")
+	storetest.CreateDirectoryPerson(t, st, "Alpha", "cadence-alpha@example.test", "friend", "inactive", "Example Co")
+	storetest.CreateDirectoryPerson(t, st, "Beta", "cadence-beta@example.test", "friend", "inactive", "Example Co")
 	q := store.DirectoryPeopleQuery{Sort: "next_due", Limit: 1}
 	first, err := st.DirectoryPeoplePageContext(t.Context(), q)
 	require.NoError(err)
@@ -148,7 +151,7 @@ func TestDirectoryCadenceValidation(t *testing.T) {
 
 func TestDirectoryCadenceRejectsConflictingAndMalformedFrequency(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	p := createDirectoryPerson(t, st, "Example", "invalid-cadence@example.test", "friend", "inactive", "Example Co")
+	p := storetest.CreateDirectoryPerson(t, st, "Example", "invalid-cadence@example.test", "friend", "inactive", "Example Co")
 	var definitionID int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM attribute_definitions WHERE universal_id = ?`), store.AttributeUniversalIDContactFrequency).Scan(&definitionID))
 	for _, tc := range []struct {
@@ -172,7 +175,7 @@ func TestDirectoryCadenceRejectsConflictingAndMalformedFrequency(t *testing.T) {
 			if tc.name == "custom" {
 				assert.Empty(page.People)
 			} else {
-				assert.Equal([]int64{p.ID}, directoryPersonIDs(page.People))
+				assert.Equal([]int64{p.ID}, storetest.DirectoryPersonIDs(page.People))
 			}
 		})
 	}
@@ -195,9 +198,9 @@ func TestDirectoryCadenceCursorRetainsEvaluationInstant(t *testing.T) {
 		_, err = f.Store.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{PersonID: id, DefinitionSlug: store.AttributeSlugContactFrequency, Value: store.AttributeValue{Type: store.AttributeValueInteger, Integer: &days}, Source: store.ProvenanceUser})
 		require.NoError(err)
 	}
-	revisions, err := f.Store.ContactRevisionsContext(t.Context())
+	revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 	require.NoError(err)
-	seedActivityReconciledEpoch(t, f.Store, revisions)
+	activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 	q := store.DirectoryPeopleQuery{Sort: "next_due", Limit: 1}
 	first, err := f.Store.DirectoryPeoplePageContext(t.Context(), q)
 	require.NoError(err)
@@ -255,9 +258,9 @@ func TestDirectoryCadenceDueIncludesWholeUTCHorizonDate(t *testing.T) {
 				})
 				require.NoError(err)
 			}
-			revisions, err := f.Store.ContactRevisionsContext(t.Context())
+			revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 			require.NoError(err)
-			seedActivityReconciledEpoch(t, f.Store, revisions)
+			activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 
 			days := tc.dueWithinDays
 			query := store.DirectoryPeopleQuery{Cadence: "due", DueWithinDays: &days, Sort: "next_due", Limit: 1}

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -14,10 +15,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personscope"
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
@@ -101,13 +106,19 @@ func (s *Store) LoadPersonSweepWindow(ctx context.Context, request peoplesweep.W
 			return window, hydrateErr
 		}
 		window.Seeds = append(window.Seeds, items...)
+		var stored []personfacts.Evidence
+		if len(found) < len(messageIDs) {
+			if stored, err = s.personSweepStoredEvidence(ctx, request.PersonID); err != nil {
+				return window, err
+			}
+		}
 		for _, id := range messageIDs {
 			if found[id] {
 				continue
 			}
 			for _, v := range slices.Backward(window.Changes) {
 				if v.MessageID == id {
-					tombstones, tombstoneErr := s.personSweepTombstones(ctx, request.PersonID, v)
+					tombstones, tombstoneErr := personSweepTombstones(request.PersonID, v, stored)
 					if tombstoneErr != nil {
 						return window, tombstoneErr
 					}
@@ -145,7 +156,7 @@ func (s *Store) personSweepFreshSourceUpperKey(ctx context.Context, lane peoples
 	var upper string
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		var err error
-		upper, err = s.personSweepSourceUpperKeyTx(ctx, tx, lane)
+		upper, err = ledger.SourceUpperKey(ctx, s.coreTx(tx), lane)
 		return err
 	})
 	if err != nil {
@@ -154,11 +165,7 @@ func (s *Store) personSweepFreshSourceUpperKey(ctx context.Context, lane peoples
 	return upper, nil
 }
 
-func (s *Store) personSweepTombstones(ctx context.Context, personID int64, change peoplesweep.ArchiveChange) ([]peoplesweep.EvidenceItem, error) {
-	evidence, err := s.personSweepStoredEvidence(ctx, personID)
-	if err != nil {
-		return nil, err
-	}
+func personSweepTombstones(personID int64, change peoplesweep.ArchiveChange, evidence []personfacts.Evidence) ([]peoplesweep.EvidenceItem, error) {
 	items := make([]peoplesweep.EvidenceItem, 0)
 	for _, stored := range evidence {
 		if stored.Input.SourceClass != personfacts.EvidenceArchive {
@@ -246,13 +253,14 @@ func (s *Store) personSweepReconcileChanges(ctx context.Context, request peoples
 	if request.Lane != peoplesweep.SourceConversationText && request.Lane != peoplesweep.SourceMeetingText {
 		return []peoplesweep.ArchiveChange{}, request.ReconcileUpper, true, nil
 	}
-	args := []any{after, upper}
+	eligible, args := s.personSweepEligibleSQL(ctx)
+	args = append(args, after, upper)
 	args = append(args, scopeArgs...)
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, s.Rebind(fmt.Sprintf(`
-		SELECT m.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+		SELECT m.id FROM messages m JOIN sources src ON src.id=m.source_id JOIN conversations c ON c.id = m.conversation_id
 		WHERE %s AND m.id > ? AND m.id <= ? AND %s AND (%s)
-		ORDER BY m.id LIMIT ?`, (LiveMessagesWhere("m", true)+" AND "+FullMessageWhere("m")), lane, predicate)), args...)
+		ORDER BY m.id LIMIT ?`, eligible, lane, predicate)), args...)
 	if err != nil {
 		return nil, request.ReconcileAfter, false, fmt.Errorf("scan person sweep reconciliation: %w", err)
 	}
@@ -356,42 +364,54 @@ func (s *Store) hydratePersonSweepMessageSet(
 	}
 	predicate, scopeArgs := personscope.MessagePredicate(resolution, "m", "c")
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(queryIDs)), ",")
-	laneSQL := "m.message_type <> 'meeting_transcript'"
-	if lane == peoplesweep.SourceMeetingText {
-		laneSQL = "m.message_type = 'meeting_transcript'"
-	}
+	laneSQL, laneArgs := personSweepHistoricalLanePredicate(ctx, []peoplesweep.SourceClass{lane})
 	boundSQL, boundArgs := personSweepJournalBoundPredicate(personID, throughSequence)
 	args := make([]any, 0, len(queryIDs)+len(scopeArgs)+len(boundArgs))
 	for _, id := range queryIDs {
 		args = append(args, id)
 	}
+	eligible, values := s.personSweepEligibleSQL(ctx)
+	args = append(args, values...)
+	args = append(args, laneArgs...)
 	args = append(args, scopeArgs...)
 	args = append(args, boundArgs...)
+	// Resolve the same displayed sender as GetMessageContext in the batch
+	// read. A relay's authenticated domain cannot identify the relayed author.
+	pins := peoplesweep.BriefEmailPins(ctx)
+	senderColumns, senderJoins := "0, ''", ""
+	if len(pins) > 0 && lane == peoplesweep.SourceConversationText {
+		senderColumns = `COALESCE(p.id, 0), CASE WHEN ` + briefIncomingEmailSQL + `
+			AND NOT COALESCE(mr.is_relayed, FALSE) THEN ` + participantSenderEmailSQL + ` ELSE '' END`
+		senderJoins = participantSenderJoinsSQL
+	}
 	rows, err := s.db.QueryContext(ctx, s.Rebind(fmt.Sprintf(`
-		SELECT m.id, m.source_id, s.source_type, COALESCE(m.source_message_id, ''),
-		       COALESCE(m.subject, ''), COALESCE(mb.body_text, ''), COALESCE(m.snippet, ''),
-		       COALESCE(m.sent_at, m.received_at, m.internal_date, m.archived_at), m.archived_at
+		SELECT m.id, m.source_id, src.source_type, COALESCE(m.source_message_id, ''),
+		       COALESCE(m.subject, ''), COALESCE(m.snippet, ''),
+		       COALESCE(m.sent_at, m.received_at, m.internal_date, m.archived_at), m.archived_at,
+		       COALESCE(m.hidden_text_present, FALSE), %s
 		FROM messages m JOIN conversations c ON c.id = m.conversation_id
-		JOIN sources s ON s.id = m.source_id
-		LEFT JOIN message_bodies mb ON mb.message_id = m.id
+		JOIN sources src ON src.id = m.source_id
+		%s
 		WHERE m.id IN (%s) AND %s AND %s AND (%s)%s
-		ORDER BY m.id`, placeholders, (LiveMessagesWhere("m", true)+" AND "+FullMessageWhere("m")), laneSQL, predicate,
+		ORDER BY m.id`, senderColumns, senderJoins, placeholders, eligible, laneSQL, predicate,
 		boundSQL)), args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read person sweep messages: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	type messageRow struct {
-		id, sourceID                                        int64
+		id, sourceID, senderID                              int64
+		from                                                string
 		sourceType, sourceMessageID, subject, body, snippet string
 		event, recorded                                     time.Time
+		hiddenText                                          bool
 	}
 	messageRowsByID := make(map[int64]messageRow, len(queryIDs))
 	messageIDs := make([]int64, 0, len(queryIDs))
 	for rows.Next() {
 		var row messageRow
-		var event, recorded requiredTimestamp
-		if err := rows.Scan(&row.id, &row.sourceID, &row.sourceType, &row.sourceMessageID, &row.subject, &row.body, &row.snippet, &event, &recorded); err != nil {
+		var event, recorded sqliteutil.RequiredTimestamp
+		if err := rows.Scan(&row.id, &row.sourceID, &row.sourceType, &row.sourceMessageID, &row.subject, &row.snippet, &event, &recorded, &row.hiddenText, &row.senderID, &row.from); err != nil {
 			return nil, nil, fmt.Errorf("scan person sweep message: %w", err)
 		}
 		row.event, row.recorded = event.Time.UTC(), recorded.Time.UTC()
@@ -415,9 +435,41 @@ func (s *Store) hydratePersonSweepMessageSet(
 		if prov == nil {
 			continue
 		}
+		// Read one body at a time: together they can be larger than the memory.
+		if row.body, err = s.personSweepBody(ctx, row.id, row.hiddenText); err != nil {
+			return nil, nil, err
+		}
+		if row.hiddenText {
+			if row.body == "" {
+				continue
+			}
+			// The snippet can start with the hidden text.
+			row.snippet = ""
+		}
+		authenticated := personSweepSourceAuthenticatesSender(row.sourceType)
+		versionPrefix := "message/v1:"
+		if trusted := pins[row.sourceID]; !authenticated && len(trusted) > 0 && row.from != "" &&
+			slices.Contains(prov.ParticipantIDs, row.senderID) {
+			if mime.IsRecoveryPlaceholder(row.body) {
+				continue
+			}
+			block, err := s.MessageHeaderBlockContext(ctx, id)
+			// Corrupt MIME cannot authenticate this row. A failed database
+			// read must still abort revalidation rather than withdraw trust.
+			if err != nil && !errors.As(err, new(messageHeaderDecodeError)) {
+				return nil, nil, fmt.Errorf("read person brief email headers: %w", err)
+			}
+			if err == nil && senderauth.VerifiedMailbox(block, trusted, row.from) {
+				authenticated = true
+				versionPrefix = briefEmailVersionPrefix
+				// Snippets are made before quote removal and can consist
+				// entirely of the owner's side of a reply.
+				row.body = preprocess.StripReplyQuotes(row.body)
+				row.snippet = ""
+			}
+		}
 		subjectPersonID, directness := personSweepAuthorship(
-			personID, prov, lane == peoplesweep.SourceConversationText,
-			personSweepSourceAuthenticatesSender(row.sourceType))
+			personID, prov, lane == peoplesweep.SourceConversationText, authenticated)
 		text := canonicalSweepMessageText(row.subject, row.body, row.snippet)
 		if slices.Contains(prov.Roles, personscope.RoleFrom) {
 			body, _ := preprocess.Preprocess("", row.body, 0, preprocess.Config{
@@ -430,12 +482,12 @@ func (s *Store) hydratePersonSweepMessageSet(
 			continue
 		}
 		fullHash := sweepSHA256(text)
-		excerpt := textutil.PrefixRunes(text, personfacts.MaxEvidenceExcerptRunes)
+		excerpt := textcut.PrefixRunes(text, personfacts.MaxEvidenceExcerptRunes)
 		item := peoplesweep.EvidenceItem{
 			Ref: peoplesweep.EvidenceRef{SourceLane: lane, SourceID: row.sourceID, MessageID: row.id,
 				SourceMessageID: row.sourceMessageID, SpanEnd: utf8.RuneCountInString(excerpt)},
 			PersonID: personID, SubjectPersonID: subjectPersonID, SourceClass: lane,
-			SourceVersion: "message/v1:" + fullHash, ContentSHA256: fullHash,
+			SourceVersion: versionPrefix + fullHash, ContentSHA256: fullHash,
 			EventTime: row.event, RecordedTime: row.recorded, Excerpt: excerpt,
 			Highlight: peoplesweep.TextSpan{End: utf8.RuneCountInString(excerpt)}, Provenance: *prov,
 			IdentityBasisPoints: 1000, Directness: directness, Authority: personfacts.AuthorityOrdinary,
@@ -445,6 +497,34 @@ func (s *Store) hydratePersonSweepMessageSet(
 	}
 	return items, found, nil
 }
+
+// personSweepBody reads one message's text. For a message flagged for hidden
+// text it returns only what the HTML shows.
+func (s *Store) personSweepBody(ctx context.Context, messageID int64, hiddenText bool) (string, error) {
+	column := "body_text"
+	if hiddenText {
+		column = "body_html"
+	}
+	var body string
+	err := s.db.QueryRowContext(ctx, s.Rebind(
+		`SELECT COALESCE(`+column+`, '') FROM message_bodies WHERE message_id = ?`), messageID).Scan(&body)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("read person sweep message body: %w", err)
+	}
+	if hiddenText {
+		body = mime.HTMLVisibleText(body)
+	}
+	return body, nil
+}
+
+// Keep email citations identifiable for pin revalidation without putting the
+// receiver configuration into a packet or a saved brief.
+const briefEmailVersionFamily = "verified-email/"
+const briefEmailVersionPrefix = briefEmailVersionFamily + "v1:"
+
+// Match IsEmailMessageType and exclude the owner's outbound mail on both
+// the candidate listing and direct reads of retained or last-contact items.
+const briefIncomingEmailSQL = emailMessagePredicate + ` AND NOT COALESCE(m.is_from_me, FALSE)`
 
 func canonicalSweepMessageText(subject, body, snippet string) string {
 	subject, body, snippet = strings.TrimSpace(subject), strings.TrimSpace(body), strings.TrimSpace(snippet)
@@ -511,24 +591,25 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 	if request.AuthoredByPerson {
 		// personscope's FromPerson direction is the same relation
 		// PersonProvenanceForMessages reports as RoleFrom: the person is the
-		// message's sender_id or its envelope 'from' recipient. Restricting the
-		// scope to it, together with the authenticated-source predicate below,
-		// reproduces personSweepAuthorship's subject decision in SQL.
+		// message's sender_id or its envelope 'from' recipient.
 		resolution.Directions = []personscope.Direction{personscope.FromPerson}
 	}
-	predicate, args := personscope.MessagePredicate(resolution, "m", "c")
-	lanePredicate := personSweepHistoricalLanePredicate(request.SourceClasses)
+	eligible, args := s.personSweepEligibleSQL(ctx)
+	predicate, scopeArgs := personscope.MessagePredicate(resolution, "m", "c")
+	args = append(args, scopeArgs...)
+	lanePredicate, laneArgs := personSweepHistoricalLanePredicate(ctx, request.SourceClasses)
+	args = append(args, laneArgs...)
 	authorshipPredicate := ""
 	if request.AuthoredByPerson {
-		sourceTypes := personSweepAuthenticatedSenderSourceTypes()
-		authorshipPredicate = ` AND EXISTS (
-			SELECT 1 FROM sources authored_src
-			WHERE authored_src.id = m.source_id
-			  AND LOWER(TRIM(authored_src.source_type)) IN (` +
-			strings.TrimSuffix(strings.Repeat("?,", len(sourceTypes)), ",") + `))`
-		for _, sourceType := range sourceTypes {
-			args = append(args, sourceType)
+		authenticated, sourceArgs := personSweepAuthenticatedSenderPredicate()
+		authorshipPredicate = " AND (" + authenticated
+		args = append(args, sourceArgs...)
+		emailSources := slices.Collect(maps.Keys(peoplesweep.BriefEmailPins(ctx)))
+		if ids, values := sortedIDPlaceholders(emailSources); ids != "" {
+			authorshipPredicate += ` OR (m.source_id IN (` + ids + `) AND ` + briefIncomingEmailSQL + `)`
+			args = append(args, values...)
 		}
+		authorshipPredicate += ")"
 	}
 	eventTime := "COALESCE(m.sent_at,m.received_at,m.internal_date,m.archived_at)"
 	datePredicate := ""
@@ -544,26 +625,45 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 	args = append(args, boundArgs...)
 	args = append(args, request.Limit)
 	return s.Rebind(fmt.Sprintf(`SELECT m.id FROM messages m
-		JOIN conversations c ON c.id=m.conversation_id WHERE %s AND (%s) AND (%s)%s%s%s
-		ORDER BY %s DESC,m.id DESC LIMIT ?`, (LiveMessagesWhere("m", true) + " AND " + FullMessageWhere("m")), predicate,
+		JOIN sources src ON src.id=m.source_id JOIN conversations c ON c.id=m.conversation_id WHERE %s AND (%s) AND (%s)%s%s%s
+		ORDER BY %s DESC,m.id DESC LIMIT ?`, eligible, predicate,
 		lanePredicate, authorshipPredicate, datePredicate, boundSQL, eventTime)), args, nil
 }
 
-func personSweepHistoricalLanePredicate(classes []peoplesweep.SourceClass) string {
-	if len(classes) == 0 {
-		return "TRUE"
+func personSweepAuthenticatedSenderPredicate() (string, []any) {
+	types := personSweepAuthenticatedSenderSourceTypes()
+	args := make([]any, len(types))
+	for i, typ := range types {
+		args[i] = typ
 	}
+	return `EXISTS (SELECT 1 FROM sources src WHERE src.id = m.source_id
+		AND LOWER(TRIM(src.source_type)) IN (` + placeholders(len(types)) + `))`, args
+}
+
+func personSweepHistoricalLanePredicate(ctx context.Context, classes []peoplesweep.SourceClass) (string, []any) {
+	if len(classes) == 0 {
+		return "TRUE", nil
+	}
+	var args []any
 	clauses := make([]string, 0, 3)
 	if sweepSourceAllowed(classes, peoplesweep.SourceConversationText) {
 		clauses = append(clauses, "m.message_type <> 'meeting_transcript'")
+		// Only pinned mail gets the legacy NULL exception. In particular,
+		// keep NULL chat rows out even if their source has a misplaced pin.
+		if ids, values := sortedIDPlaceholders(slices.Collect(maps.Keys(peoplesweep.BriefEmailPins(ctx)))); ids != "" {
+			authenticated, sourceArgs := personSweepAuthenticatedSenderPredicate()
+			clauses = append(clauses, `(m.message_type IS NULL AND m.source_id IN (`+ids+`)
+				AND NOT COALESCE(m.is_from_me, FALSE) AND NOT `+authenticated+`)`)
+			args = slices.Concat(values, sourceArgs)
+		}
 	}
 	if sweepSourceAllowed(classes, peoplesweep.SourceMeetingText) {
 		clauses = append(clauses, "m.message_type = 'meeting_transcript'")
 	}
 	if len(clauses) == 0 {
-		return "FALSE"
+		return "FALSE", nil
 	}
-	return strings.Join(clauses, " OR ")
+	return "(" + strings.Join(clauses, " OR ") + ")", args
 }
 
 // HydratePersonSweepMessages reads the named messages as evidence items. A

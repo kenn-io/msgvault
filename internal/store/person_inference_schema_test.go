@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 // TestPersonInferenceProviderV2RemovesPreProfileRows covers an archive created
@@ -49,12 +50,12 @@ func TestPersonInferenceProviderV2RemovesPreProfileRows(t *testing.T) {
 	require.NoError(err)
 	require.NoError(st.InitSchema())
 
-	assert.Contains(liveTableColumns(t, st, "person_inference_profiles"), "driver_version")
-	assert.Contains(liveTableColumns(t, st, "person_inference_profiles"), "credential_ref")
+	assert.Contains(storetest.LiveTableColumns(t, st, "person_inference_profiles"), "driver_version")
+	assert.Contains(storetest.LiveTableColumns(t, st, "person_inference_profiles"), "credential_ref")
 	assert.ElementsMatch([]string{
 		"profile_fingerprint", "checked_at", "driver_version", "output_mode",
 		"provider_request_id", "model_version",
-	}, liveTableColumns(t, st, "person_inference_checks"))
+	}, storetest.LiveTableColumns(t, st, "person_inference_checks"))
 	var profiles, checks, consents int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_inference_profiles`).Scan(&profiles))
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_inference_checks`).Scan(&checks))
@@ -104,7 +105,7 @@ func newUninitializedPersonInferenceMigrationStore(t *testing.T) *store.Store {
 func TestPersonInferenceConsentSchemaEnforcesAuditState(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 

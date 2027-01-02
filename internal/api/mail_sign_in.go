@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	imapclient "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/microsoft"
@@ -38,27 +39,30 @@ type mailSignInEvent struct {
 	URL      string `json:"url,omitempty"`
 	Error    string `json:"error,omitempty"`
 	Readonly bool   `json:"readonly,omitzero"`
+	// Loopback marks a sign-in URL that returns to this computer's loopback
+	// callback, which a browser on another computer can't load.
+	Loopback bool `json:"loopback,omitzero"`
 }
 
 var errMailAlreadyAdded = errors.New("mail account already added")
 
 var mailClientIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-func (s *Server) registerMailSignInRoutes(api huma.API) {
+func registerMailSignInRoutes(api huma.API) {
 	get := rawAPIV1Operation("getMailSignIn", http.MethodGet, "/mail-sign-in", "Get mail sign-in settings")
-	get.Responses = jsonResponsesFor[mailSignInStatus](api)
-	addErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusInternalServerError)
-	registerRawHumaRoute(api, get, s.handleGetMailSignIn)
-	registerAPIV1RawHumaNDJSONRouteWithRequest[mailSignInRequest, mailSignInEvent](api, "startMailSignIn", http.MethodPost, "/mail-sign-in", "Sign in to mail", s.handleStartMailSignIn)
+	get.Responses = apiwire.JSONResponsesFor[mailSignInStatus](api)
+	apiwire.AddErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusInternalServerError)
+	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetMailSignIn))
+	registerAPIV1RawHumaNDJSONRouteWithRequest[mailSignInRequest, mailSignInEvent](api, "startMailSignIn", http.MethodPost, "/mail-sign-in", "Sign in to mail", withServer((*Server).handleStartMailSignIn))
 }
 func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 	_, cfg, err := s.readPersistedSettings()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	status := mailSignInStatus{GoogleServiceAccount: cfg.OAuth.ServiceAccountKeyFor("") != "", GoogleClient: cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
-	writeJSON(w, http.StatusOK, status)
+	apiwire.WriteJSON(w, http.StatusOK, status)
 }
 func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	var req mailSignInRequest
@@ -68,12 +72,12 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	req.Email = strings.TrimSpace(req.Email)
 	address, err := mail.ParseAddress(req.Email)
 	if (req.Provider != sourceTypeGmail && req.Provider != "microsoft") || err != nil || address.Address != req.Email || (req.Provider == "microsoft" && req.ClientJSON != "") || (req.Provider == sourceTypeGmail && req.ClientID != "") {
-		writeError(w, http.StatusBadRequest, "bad_request", "Enter a valid email address and provider")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Enter a valid email address and provider")
 		return
 	}
 	snapshot, cfg, err := s.readPersistedSettings()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	if req.Provider == sourceTypeGmail {
@@ -85,7 +89,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	if req.Provider == "microsoft" {
 		if err := s.checkMicrosoftAccount(req.Email); err != nil {
 			if errors.Is(err, errMailAlreadyAdded) {
-				writeError(w, http.StatusConflict, "already_added", "This Microsoft account is already added. Use msgvault add-o365 to reauthorize it.")
+				apiwire.WriteError(w, http.StatusConflict, "already_added", "This Microsoft account is already added. Use msgvault add-o365 to reauthorize it.")
 			} else {
 				writeMailAccountError(w, err)
 			}
@@ -94,15 +98,15 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	app := cfg.Microsoft
 	if (req.Provider == sourceTypeGmail && req.ClientJSON != "" && (cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0)) || (req.Provider == "microsoft" && req.ClientID != "" && app.ClientID != "") {
-		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
+		apiwire.WriteError(w, http.StatusConflict, "client_configured", "A client is already configured")
 		return
 	}
 	if req.Provider == sourceTypeGmail && req.ClientJSON != "" {
 		if _, statErr := os.Stat(filepath.Join(cfg.TokensDir(), "google_client_secret.json")); statErr == nil {
-			writeError(w, http.StatusConflict, "client_file_exists", "Remove or move the existing google_client_secret.json in the tokens directory, then try again.")
+			apiwire.WriteError(w, http.StatusConflict, "client_file_exists", "Remove or move the existing google_client_secret.json in the tokens directory, then try again.")
 			return
 		} else if !errors.Is(statErr, os.ErrNotExist) {
-			writeError(w, http.StatusInternalServerError, "client_file_unavailable", "Could not check the Google client file")
+			apiwire.WriteError(w, http.StatusInternalServerError, "client_file_unavailable", "Could not check the Google client file")
 			return
 		}
 	}
@@ -128,27 +132,27 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 					message = "The saved Google client file is missing. Restore it on the server computer."
 				}
 			}
-			writeError(w, http.StatusBadRequest, "bad_client", message)
+			apiwire.WriteError(w, http.StatusBadRequest, "bad_client", message)
 			return
 		}
 		info, inspectErr := manager.InspectToken(r.Context(), req.Email)
 		if inspectErr != nil {
-			writeError(w, http.StatusInternalServerError, "token_lookup_failed", inspectErr.Error())
+			apiwire.WriteError(w, http.StatusInternalServerError, "token_lookup_failed", inspectErr.Error())
 			return
 		}
 		if !info.Exists || info.DifferentClient {
 			aliases, aliasErr := manager.SameClientEquivalentTokenEmails(r.Context(), req.Email)
 			if aliasErr != nil {
-				writeError(w, http.StatusInternalServerError, "token_lookup_failed", aliasErr.Error())
+				apiwire.WriteError(w, http.StatusInternalServerError, "token_lookup_failed", aliasErr.Error())
 				return
 			}
 			if len(aliases) > 0 {
-				writeError(w, http.StatusConflict, "account_alias", fmt.Sprintf("This Google account is already saved as %s. Enter that address.", aliases[0]))
+				apiwire.WriteError(w, http.StatusConflict, "account_alias", fmt.Sprintf("This Google account is already saved as %s. Enter that address.", aliases[0]))
 				return
 			}
 		}
 	} else if !mailClientIDPattern.MatchString(clientID) {
-		writeError(w, http.StatusBadRequest, "bad_client_id", "Paste the Application (client) ID from Overview.")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_client_id", "Paste the Application (client) ID from Overview.")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
@@ -216,10 +220,10 @@ func (s *Server) checkMicrosoftAccount(email string) error {
 
 func writeMailAccountError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errMailAlreadyAdded) {
-		writeError(w, http.StatusConflict, "already_added", "This mail account is already added. Use a different address.")
+		apiwire.WriteError(w, http.StatusConflict, "already_added", "This mail account is already added. Use a different address.")
 		return
 	}
-	writeError(w, http.StatusInternalServerError, "account_lookup_failed", err.Error())
+	apiwire.WriteError(w, http.StatusInternalServerError, "account_lookup_failed", err.Error())
 }
 
 func (s *Server) checkGmailAccount(email string) error {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 
@@ -30,7 +29,7 @@ func newAddDiscordCmd(deps discordCommandDeps) *cobra.Command {
 	cmd := newAddDiscordLocalCmd(deps)
 	runLocal := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
+		if sourceRequestFrom(cmd) == nil {
 			token, err := readDiscordBotToken(cmd.InOrStdin())
 			if err != nil {
 				return err
@@ -39,7 +38,7 @@ func newAddDiscordCmd(deps discordCommandDeps) *cobra.Command {
 				clirun.EnvDiscordToken: strings.TrimSpace(token),
 			})
 		}
-		token := strings.TrimSpace(os.Getenv(clirun.EnvDiscordToken))
+		token := strings.TrimSpace(sourceRequestFrom(cmd).credential(clirun.EnvDiscordToken))
 		if token == "" {
 			return errors.New("missing Discord bot token in daemon subprocess")
 		}
@@ -59,7 +58,8 @@ func newAddDiscordLocalCmd(deps discordCommandDeps) *cobra.Command {
 The token is read through a masked terminal prompt or piped stdin. It is never
 accepted as a command-line flag. When the bot can access one guild, that guild
 is selected automatically; otherwise repeat --guild with the desired guild IDs.`,
-		Args: cobra.NoArgs,
+		Args:    cobra.NoArgs,
+		PreRunE: refuseBlankFlags("guild"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if invocationFromContext(cmd.Context()) != nil && deps.bind != nil {
 				deps = deps.bind(cmd.Context())
@@ -132,7 +132,7 @@ func saveAndRegisterDiscordCredential(
 	selected []discord.Guild,
 	deps discordCommandDeps,
 ) error {
-	return manager.WithLifecycleLock(func() error {
+	return manager.WithLifecycleLock(ctx, func() error {
 		// Credential persistence is the first durable setup phase. If later
 		// source registration fails, rerunning the same bot binding rotates the
 		// protected record and resumes idempotent source upserts.
@@ -155,11 +155,11 @@ func saveAndRegisterDiscordCredential(
 }
 
 func registerDiscordGuild(ctx context.Context, st *store.Store, guild discord.Guild, binding string) error {
-	source, err := st.GetOrCreateSource(sourceTypeDiscord, guild.ID)
+	source, err := st.GetOrCreateSourceContext(ctx, sourceTypeDiscord, guild.ID)
 	if err != nil {
 		return fmt.Errorf("register Discord guild %s: %w", guild.ID, err)
 	}
-	if err := updateSourceDisplayNameForRegistration(st, source.ID, guild.Name, nil); err != nil {
+	if err := updateSourceDisplayNameForRegistration(ctx, st, source.ID, guild.Name, loggerFromContext(ctx)); err != nil {
 		return fmt.Errorf("set Discord guild name %s: %w", guild.ID, err)
 	}
 	if err := st.UpdateSourceOAuthApp(ctx, source.ID, nullableDiscordBinding(binding)); err != nil {
@@ -219,7 +219,7 @@ func saveDiscordCredential(ctx context.Context, st *store.Store, manager *discor
 	if newBot && len(nullBound) > 0 {
 		return errors.New("cannot add another Discord bot while NULL-bound guild sources exist; promote the existing credential with --oauth-app first")
 	}
-	if err := manager.Save(record); err != nil {
+	if err := manager.Save(ctx, record); err != nil {
 		return fmt.Errorf("store Discord bot credential: %w", err)
 	}
 	if record.Binding == "" {

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 )
 
@@ -98,7 +99,7 @@ func TestRunUnpackAttachmentsLocalRejectsConfiguredRemote(t *testing.T) {
 	_, statErr := os.Stat(cfg.DatabaseDSN())
 	require.ErrorIs(statErr, os.ErrNotExist,
 		"remote refusal must happen before initializing a local archive")
-	_, statErr = os.Stat(daemonOwnerLockPath(dataDir))
+	_, statErr = os.Stat(cliarchive.DaemonOwnerLockPath(dataDir))
 	require.ErrorIs(statErr, os.ErrNotExist,
 		"remote refusal must happen before claiming local daemon ownership")
 }
@@ -156,15 +157,15 @@ func TestRunUnpackAttachmentsLocalHoldsDaemonLeaseBeforePostgresStoreOpen(t *tes
 	go func() { errCh <- runUnpackAttachmentsLocal(cmd) }()
 	<-claimed
 
-	contender, err := tryAcquireDaemonOwnerLock(dataDir)
+	contender, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	assert.Nil(t, contender)
-	require.ErrorAs(err, &daemonOwnerLockHeldError{},
+	require.ErrorAs(err, &cliarchive.DaemonOwnerLockHeldError{},
 		"simulated daemon startup must lose while unpack owns daemon.lock")
 	close(release)
 	require.ErrorContains(<-errCh, "msgvault daemon stop",
 		"runtime ping remains defense in depth after ownership is claimed")
 
-	contender, err = tryAcquireDaemonOwnerLock(dataDir)
+	contender, err = cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err, "unpack must release daemon.lock on return")
 	require.NoError(contender.Close())
 }
@@ -188,7 +189,7 @@ func TestRunUnpackAttachmentsLocalReportsHeldDaemonLease(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
 	useLocal = false
-	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(owner.Close()) })
 	cmd := &cobra.Command{}
@@ -197,6 +198,6 @@ func TestRunUnpackAttachmentsLocalReportsHeldDaemonLease(t *testing.T) {
 
 	err = runUnpackAttachmentsLocal(cmd)
 	require.Error(err)
-	require.ErrorAs(err, &daemonOwnerLockHeldError{})
+	require.ErrorAs(err, &cliarchive.DaemonOwnerLockHeldError{})
 	require.ErrorContains(err, "msgvault daemon stop")
 }

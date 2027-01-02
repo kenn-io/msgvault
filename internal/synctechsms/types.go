@@ -2,10 +2,12 @@ package synctechsms
 
 import (
 	"database/sql"
+	"log/slog"
 	"time"
 )
 
 const (
+	DefaultMaxAttachmentBytes = 25 << 20
 	AdapterName               = "synctech-sms"
 	SourceType                = "synctech_sms"
 	ParticipantIdentifierType = "synctech_sms"
@@ -136,7 +138,9 @@ type MMSPart struct {
 	Charset     sql.NullString
 	Text        sql.NullString
 	Data        []byte
-	RawAttrs    map[string]string
+	// Damaged reports data that is not valid base64. RawAttrs still has it.
+	Damaged  bool `json:",omitzero"`
+	RawAttrs map[string]string
 }
 
 type MMSAddress struct {
@@ -165,6 +169,10 @@ type ImportOptions struct {
 	IncludeCalls       bool
 	IncludeAttachments bool
 	NoResume           bool
+	// NoDefaultIdentity skips recording OwnerPhone as this source's own identity.
+	NoDefaultIdentity bool
+	// Logger defaults to slog.Default().
+	Logger *slog.Logger
 }
 
 type ImportSummary struct {
@@ -176,5 +184,7 @@ type ImportSummary struct {
 	MMSImported         int
 	CallsImported       int
 	AttachmentsImported int
+	AttachmentsTooLarge int
+	UnpairedSurrogates  int
 	MessageIDs          []int64
 }

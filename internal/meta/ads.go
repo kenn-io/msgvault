@@ -3,10 +3,11 @@ package meta
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
+
+	"go.kenn.io/msgvault/internal/logging"
 )
 
 // adCreativesEdge visits the Instagram media used by an ad account's
@@ -116,18 +117,18 @@ func (r *importRun) adMedia(ctx context.Context, id string) (Object, bool, error
 		reason = "the configured account does not own it"
 	}
 	if reason != "" {
-		slog.WarnContext(ctx, "skipping Instagram ad media", "media_id", id, "reason", reason)
+		logging.FromContext(ctx).WarnContext(ctx, "skipping Instagram ad media", "media_id", id, "reason", reason)
 		r.sum.AdMediaSkipped++
 		return Object{}, false, nil
 	}
 	return Object{ID: media.ID, Message: media.Caption, CreatedTime: media.Timestamp, InstagramMedia: &media}, true, nil
 }
 
-// mediaUnreadable reports Graph's "object missing" (100 with subcode 33, per
-// Meta's error reference) and permission (10, 200-299) codes, or a bare 403/404.
+// mediaUnreadable reports Graph's "object missing" and permission (10, 200-299)
+// codes, or a bare 403/404.
 func mediaUnreadable(e *APIError) bool {
 	switch {
-	case e.Code == 100 && e.Subcode == 33, e.Code == 10, e.Code >= 200 && e.Code <= 299:
+	case e.objectMissing(), e.Code == 10, e.Code >= 200 && e.Code <= 299:
 		return true
 	case e.Code == 0:
 		return e.Status == http.StatusForbidden || e.Status == http.StatusNotFound

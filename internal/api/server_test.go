@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
@@ -180,7 +181,7 @@ func TestLoggerMiddlewareLogsInProgressRequest(t *testing.T) {
 		}()
 
 		synctest.Sleep(srv.inProgressThreshold)
-		inProgress := findJSONLogLine(t, buf.String(), "http request in progress")
+		inProgress := apitest.FindJSONLogLine(t, buf.String(), "http request in progress")
 		assert.Equal("WARN", inProgress["level"])
 		assert.NotEmpty(inProgress["request_id"], "in-progress line must carry request_id")
 		assert.Equal(queryEndpointPath, inProgress["path"])
@@ -250,25 +251,6 @@ func TestPprofEndpointRequiresAuthWhenKeyConfigured(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, resp.Code, "body: %s", resp.Body.String())
 		})
 	}
-}
-
-// findJSONLogLine returns the first JSON slog record whose msg matches.
-func findJSONLogLine(t *testing.T, out, msg string) map[string]any {
-	t.Helper()
-	for line := range strings.SplitSeq(out, "\n") {
-		if line == "" {
-			continue
-		}
-		var rec map[string]any
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			continue
-		}
-		if rec["msg"] == msg {
-			return rec
-		}
-	}
-	require.FailNowf(t, "log line not found", "msg=%q out=%s", msg, out)
-	return nil
 }
 
 // testLogger returns a logger for tests that discards output.
@@ -499,6 +481,10 @@ func (m *mockStore) SearchMessageIDsQueryContext(_ context.Context, q *search.Qu
 	return ids, total, err
 }
 
+func (m *mockStore) SearchMessageIDsFTSContext(ctx context.Context, q *search.Query, limit int) ([]int64, int64, error) {
+	return m.SearchMessageIDsQueryContext(ctx, q, limit)
+}
+
 func (m *mockStore) SearchMessagesQuery(q *search.Query, offset, limit int) ([]APIMessage, int64, error) {
 	m.searchMessagesQueryCalls.Add(1)
 	m.searchMessagesQueryLimits = append(m.searchMessagesQueryLimits, limit)
@@ -554,15 +540,15 @@ func (m *mockStore) GetSourcesByTypeAndAccount(string, string) ([]*store.Source,
 	return nil, nil
 }
 
-func (m *mockStore) GetCollectionSourceIDs(name string) ([]int64, error) {
-	c, err := m.GetCollectionByName(name)
+func (m *mockStore) GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error) {
+	c, err := m.GetCollectionByNameContext(ctx, name)
 	if err != nil {
 		return nil, err
 	}
 	return c.SourceIDs, nil
 }
 
-func (m *mockStore) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
+func (m *mockStore) GetCollectionByNameContext(_ context.Context, name string) (*store.CollectionWithSources, error) {
 	if m.collections != nil {
 		if coll, ok := m.collections[name]; ok {
 			return coll, nil
@@ -571,11 +557,12 @@ func (m *mockStore) GetCollectionByName(name string) (*store.CollectionWithSourc
 	return nil, store.ErrCollectionNotFound
 }
 
-func (m *mockStore) ListCollections() ([]*store.CollectionWithSources, error) {
+func (m *mockStore) ListCollectionsContext(context.Context) ([]*store.CollectionWithSources, error) {
 	return nil, nil
 }
 
-func (m *mockStore) CreateCollection(
+func (m *mockStore) CreateCollectionContext(
+	context.Context,
 	string,
 	string,
 	[]int64,
@@ -583,15 +570,19 @@ func (m *mockStore) CreateCollection(
 	return &store.Collection{}, nil
 }
 
-func (m *mockStore) AddSourcesToCollection(string, []int64) error {
+func (m *mockStore) AddSourcesToCollectionContext(context.Context, string, []int64) error {
 	return nil
 }
 
-func (m *mockStore) RemoveSourcesFromCollection(string, []int64) error {
+func (m *mockStore) RemoveSourcesFromCollectionContext(context.Context, string, []int64) error {
 	return nil
 }
 
-func (m *mockStore) DeleteCollection(string) error {
+func (m *mockStore) RenameCollectionContext(context.Context, string, string) error {
+	return nil
+}
+
+func (m *mockStore) DeleteCollectionContext(context.Context, string) error {
 	return nil
 }
 

@@ -17,11 +17,17 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	internalmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -62,6 +68,7 @@ func TestNewClientUnreadableChatDBHintsFullDiskAccess(t *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 	}
 	require.ErrorContains(t, err, "Full Disk Access")
+	require.ErrorContains(t, err, "msgvault daemon restart")
 }
 
 func TestNewClientImportsEscapedChatDBWithoutWAL(t *testing.T) {
@@ -293,16 +300,16 @@ func TestImportCountsUnreadableAttachmentFailuresOnce(t *testing.T) {
 }
 
 // Not parallel: CancelAfterCommit replaces the process-wide slog default.
-func TestImportCanceledAfterSaveKeepsMessageSearchable(t *testing.T) {
+func TestImportCanceledAfterSaveKeepsMessagesSearchable(t *testing.T) {
 	require := require.New(t)
 	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000, ?)`, "savedmarker")
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000, 'savedmarker'), (725760001, 'savedmarker'), (725760002, 'savedmarker')`)
 	require.NoError(err)
 	client, err := NewClient(t.Context(), path)
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	st := testutil.NewTestStore(t)
-	if !st.FTS5Available() {
+	if !st.IsPostgreSQL() && !st.FTS5Available() {
 		t.Skip("FTS5 not available")
 	}
 	src, err := st.GetOrCreateSource("apple_messages", "fixture")
@@ -317,7 +324,7 @@ func TestImportCanceledAfterSaveKeepsMessageSearchable(t *testing.T) {
 	require.ErrorIs(err, context.Canceled)
 	ids, _, err := st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"savedmarker"}}, 10)
 	require.NoError(err)
-	require.Len(ids, 1)
+	require.Len(ids, 3)
 }
 
 func TestImportIndexesMessageBodies(t *testing.T) {
@@ -412,6 +419,10 @@ func TestImportPreservesArchivedBodyWhenAttributedBodyCannotBeDecoded(t *testing
 	assert.Equal([]int64{id}, ids)
 	assert.Equal(1, summary.BodiesUndecoded)
 	assert.Contains(logs.String(), `level=WARN msg="failed to decode attributed body" rowid=1 archived_text_kept=true`)
+}
+
+func TestArchivedMessageBodyKeepsAttachmentMarkers(t *testing.T) {
+	assert.Equal(t, "\uFFFC", archivedMessageBody([]byte(`{"body":"\uFFFC"}`), ""))
 }
 
 func TestArchivedMessageBodyKeepsStoredTextOnMismatch(t *testing.T) {
@@ -559,6 +570,138 @@ func TestImportFTSFailureContinues(t *testing.T) {
 	assert.Equal(2, recipients)
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels WHERE message_id = ?`, id).Scan(&labels))
 	assert.Equal(1, labels)
+}
+
+func TestReceivedMessageActivity(t *testing.T) {
+	for _, tc := range []struct {
+		owner, guid string
+		want        activityrecord.Direction
+	}{
+		{"+12025550100", "any;-;peer", activityrecord.DirectionInbound},
+		{"me@example.test", "any;-;peer", activityrecord.DirectionInbound},
+		{"", "any;-;peer", activityrecord.DirectionInbound},
+		{"", "any;+;group", activityrecord.DirectionObserved},
+	} {
+		t.Run(tc.owner+tc.guid, func(t *testing.T) {
+			f := newChatFixture(t)
+			f.addChatMessage(t, 1)
+			_, err := f.chat.ExecContext(t.Context(), "INSERT INTO chat VALUES (?, '', 'peer')", tc.guid)
+			require.NoError(t, err)
+			_, err = f.chat.ExecContext(t.Context(), "INSERT INTO chat_message_join VALUES (1,1); INSERT INTO chat_handle_join VALUES (1,1)")
+			require.NoError(t, err)
+			f.importChat(t, f.client(t, WithOwnerHandle(tc.owner)))
+			candidates, err := activityrepo.New(f.st).ScanAllActivityCandidatesContext(t.Context(), 0, 10)
+			require.NoError(t, err)
+			require.Len(t, candidates, 1)
+			assert.Equal(t, tc.want, activityrecord.Classify(candidates[0], 0).Direction)
+			ids, err := f.st.ListAccountIdentities(f.srcID)
+			require.NoError(t, err)
+			if tc.owner == "" {
+				assert.Empty(t, ids)
+			} else {
+				require.Len(t, ids, 1)
+				assert.Equal(t, tc.owner, ids[0].Address)
+			}
+		})
+	}
+}
+
+func TestGroupReimportUsesConfirmedHandle(t *testing.T) {
+	f := newChatFixture(t)
+	f.addChatMessage(t, 1)
+	_, err := f.chat.ExecContext(t.Context(), `INSERT INTO chat VALUES ('any;+;group', '', 'group');
+		INSERT INTO chat_message_join VALUES (1,1); INSERT INTO chat_handle_join VALUES (1,1)`)
+	require.NoError(t, err)
+	f.importChat(t, f.client(t, WithOwnerHandle("me@example.test")))
+	f.importChat(t, f.client(t))
+	assert.Equal(t, activityrecord.DirectionInbound, testutil.MessageDirection(t, f.st, "message 1"))
+}
+
+func TestMissingChatDoesNotInferRecipient(t *testing.T) {
+	f := newChatFixture(t)
+	f.addChatMessage(t, 1)
+	f.importChat(t, f.client(t))
+	assert.Equal(t, activityrecord.DirectionObserved, testutil.MessageDirection(t, f.st, "message 1"))
+}
+
+func TestReimportRepairsReceivedActivity(t *testing.T) {
+	ctx := t.Context()
+	f := newChatFixture(t)
+	f.addChatMessage(t, 1)
+	_, err := f.chat.ExecContext(ctx, `INSERT INTO chat VALUES ('any;-;peer', '', 'peer');
+		INSERT INTO chat_message_join VALUES (1,1); INSERT INTO chat_handle_join VALUES (1,1)`)
+	require.NoError(t, err)
+	f.importChat(t, f.client(t))
+	projector, err := activity.NewProjector(activityrepo.New(f.st), activity.Options{})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(ctx)
+	require.NoError(t, err)
+	// Restore the earlier projection and simulate opening the old archive.
+	_, err = f.st.DB().ExecContext(ctx, "UPDATE activity_events SET direction = 'observed', owner_source_id = NULL")
+	require.NoError(t, err)
+	_, err = f.st.DB().ExecContext(ctx, "DELETE FROM applied_migrations WHERE name = 'apple_direct_activity'")
+	require.NoError(t, err)
+	require.NoError(t, f.st.InitSchema())
+	f.importChat(t, f.client(t))
+	_, err = projector.RunOnce(ctx)
+	require.NoError(t, err)
+	var direction string
+	require.NoError(t, f.st.DB().QueryRowContext(ctx, "SELECT direction FROM activity_events").Scan(&direction))
+	assert.Equal(t, "inbound", direction)
+}
+
+func TestImportIgnoresOwnerName(t *testing.T) {
+	f := newChatFixture(t)
+	f.addChatMessage(t, 1)
+	_, err := f.chat.ExecContext(t.Context(), "UPDATE message SET is_from_me=1")
+	require.NoError(t, err)
+	f.importChat(t, f.client(t, WithOwnerHandle("Rod")))
+	var missing bool
+	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), "SELECT sender_id IS NULL FROM messages").Scan(&missing))
+	assert.True(t, missing)
+}
+
+func TestImportShortCodeAndNamedSenders(t *testing.T) {
+	for _, handle := range []string{"72404", "ParcelDesk"} {
+		t.Run(handle, func(t *testing.T) {
+			ctx := t.Context()
+			f := newChatFixture(t)
+			f.addChatMessage(t, 1)
+			_, err := f.chat.ExecContext(ctx, "UPDATE handle SET id=?", handle)
+			require.NoError(t, err)
+			_, err = f.chat.ExecContext(ctx, `INSERT INTO chat SELECT 'SMS;-;' || id, '', id FROM handle;
+				INSERT INTO chat_message_join VALUES (1,1);
+				INSERT INTO chat_handle_join VALUES (1,1);`)
+			require.NoError(t, err)
+			var dialect querydialect.Dialect = querydialect.SQLite{}
+			if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+				dialect = querydialect.PostgreSQL{}
+			}
+			engine := query.NewEngineWithDialect(f.st.DB(), dialect)
+			for range 2 {
+				f.importChat(t, f.client(t))
+
+				var messageID int64
+				var name string
+				require.NoError(t, f.st.DB().QueryRowContext(ctx, f.st.Rebind(`
+				SELECT m.id, p.display_name FROM messages m
+				JOIN participants p ON p.id=m.sender_id
+				JOIN conversation_participants cp ON cp.conversation_id=m.conversation_id AND cp.participant_id=p.id
+				WHERE m.source_id=?`), f.srcID).Scan(&messageID, &name))
+				assert.Equal(t, handle, name)
+
+				rows, err := engine.TextAggregate(ctx, query.TextViewContactNames, query.TextAggregateOptions{})
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				assert.Equal(t, handle, rows[0].Key)
+				assert.Equal(t, int64(1), rows[0].Count)
+
+				ids, _, err := f.st.SearchMessageIDsQueryContext(ctx, search.Parse("from:"+handle), 10)
+				require.NoError(t, err)
+				assert.Equal(t, []int64{messageID}, ids)
+			}
+		})
+	}
 }
 
 func TestImportEmailHandlesKeepSourceEvidenceAndRecipientAddresses(t *testing.T) {
@@ -829,7 +972,7 @@ func TestImportCancellationIsNotAnAttachmentFailure(t *testing.T) {
 	conn, err := c.db.Conn(t.Context())
 	require.NoError(err)
 	require.NoError(conn.Raw(func(raw any) error {
-		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(raw)
 		require.True(ok)
 		sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
 			if action == sqlite3.SQLITE_READ && table == "attachment" {
@@ -1009,9 +1152,13 @@ func TestImportRevisionText(t *testing.T) {
 		attributed, blob []byte
 		dateEdited       int64
 		archived, edited bool
+		wantSnippet      string
 		want             string
 		unreadable       int
 	}{
+		{name: "attachment only", text: "\uFFFC"},
+		{name: "multiple attachments", attributed: makeAttributedBodyBlob("\uFFFC\n\uFFFC")},
+		{name: "caption", wantSnippet: "see here", text: "see \uFFFC here", want: "see \uFFFC here"},
 		{name: "edit without date", edited: true, text: "oldmarker", blob: edit, want: "newmarker"},
 		{name: "edit and retraction at UTF-16 offsets", edited: true, text: "😀oldmarker", blob: mixed, archived: true, want: "newmarker"},
 		{name: "partial retraction", edited: true, text: "oldmarker", blob: partial, want: "marker"},
@@ -1048,11 +1195,64 @@ func TestImportRevisionText(t *testing.T) {
 			var snippet sql.NullString
 			require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id, is_edited, snippet FROM messages`).Scan(&id, &edited, &snippet))
 			assert.Equal(t, tc.edited, edited)
-			assert.Equal(t, tc.want, snippet.String)
+			if tc.wantSnippet != "" {
+				assert.Equal(t, tc.wantSnippet, snippet.String)
+			} else {
+				assert.Equal(t, tc.want, snippet.String)
+			}
 			body, err := st.GetMessageBodyText(ctx, id)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, body)
 		})
+	}
+}
+
+func TestImportRCS(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	_, err := db.ExecContext(ctx, `UPDATE message SET service = 'RCS'`)
+	require.NoError(t, err)
+	require.Equal(t, 1, run().MessagesAdded)
+	var id, sourceID int64
+	var typ string
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id, source_id, message_type FROM messages`).Scan(&id, &sourceID, &typ))
+	assert.Equal(t, "rcs", typ)
+	rcs, err := st.EnsureLabel(ctx, sourceID, "RCS", "RCS", "user")
+	require.NoError(t, err)
+	labels, err := st.MessageLabelIDsContext(ctx, id)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{rcs}, labels)
+
+	// Recreate an older import with the correct raw service but the wrong type and label.
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET message_type = 'imessage' WHERE id = ?`), id)
+	require.NoError(t, err)
+	require.NoError(t, st.RemoveMessageLabels(ctx, id, []int64{rcs}))
+	old, err := st.EnsureLabel(ctx, sourceID, "iMessage", "iMessage", "user")
+	require.NoError(t, err)
+	require.NoError(t, st.LinkMessageLabel(ctx, id, old))
+	custom, err := st.EnsureLabel(ctx, sourceID, "custom", "custom", "user")
+	require.NoError(t, err)
+	require.NoError(t, st.LinkMessageLabel(ctx, id, custom))
+	assert.Equal(t, 1, run().MessagesUpdated)
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT message_type FROM messages WHERE id = ?`), id).Scan(&typ))
+	assert.Equal(t, "rcs", typ)
+	labels, err = st.MessageLabelIDsContext(ctx, id)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{rcs, custom}, labels)
+	assert.Zero(t, run().MessagesUpdated)
+
+	sms, err := st.EnsureLabel(ctx, sourceID, "SMS", "SMS", "user")
+	require.NoError(t, err)
+	for _, change := range []struct {
+		service string
+		label   int64
+	}{{"SMS", sms}, {"RCS", rcs}} {
+		_, err = db.ExecContext(ctx, `UPDATE message SET service = ?`, change.service)
+		require.NoError(t, err)
+		require.Equal(t, 1, run().MessagesUpdated)
+		labels, err = st.MessageLabelIDsContext(ctx, id)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int64{change.label, custom}, labels)
 	}
 }
 
@@ -1185,6 +1385,8 @@ func TestImportFailedRecipientResolutionPreservesArchive(t *testing.T) {
 			originalRecipient := "peer@example.test"
 			if tt.failOwner {
 				originalRecipient = "first@example.test"
+				_, err = st.RemoveAccountIdentity(src.ID, originalRecipient)
+				require.NoError(err)
 				client.ownerHandle = ""
 			}
 			require.Equal(originalRecipient, recipient)
@@ -1245,6 +1447,25 @@ func TestImportOwnerChangeRefreshesRecipients(t *testing.T) {
 	idle, err := client.Import(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Zero(idle.MessagesUpdated)
+}
+
+func TestImportIgnoresSavedLabelAsOwnerHandle(t *testing.T) {
+	require := require.New(t)
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text,is_from_me) VALUES (725760000,'sent',1)`)
+	require.NoError(err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "local")
+	require.NoError(err)
+	require.NoError(st.AddAccountIdentityContext(t.Context(), src.ID, "my-label", "manual"))
+	client, err := NewClient(t.Context(), path)
+	require.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.NoError(err)
+	var sender string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT p.email_address FROM messages m JOIN participants p ON p.id = m.sender_id`).Scan(&sender))
+	assert.Equal(t, defaultOwnerEmail, sender)
 }
 
 func TestImportChangedMessageRollsBackOnRawFailure(t *testing.T) {
@@ -1333,7 +1554,8 @@ func TestResolveParticipantExistingIdentity(t *testing.T) {
 			}
 			client := &Client{}
 			summary := &ImportSummary{}
-			resolved, err := client.resolveParticipant(t.Context(), st, tc.address, map[string]int64{}, map[string]int64{}, summary)
+			phone, email, _ := resolveHandle(tc.address)
+			resolved, err := client.resolveParticipant(t.Context(), st, phone, email, map[string]int64{}, map[string]int64{}, summary)
 			require.NoError(t, err)
 			assert.Equal(t, primary, resolved)
 			assert.Equal(t, 1, summary.ParticipantsResolved)
@@ -1350,6 +1572,477 @@ func TestResolveParticipantExistingIdentity(t *testing.T) {
 				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT count(*) FROM participants WHERE `+column+` = ?`), tc.address).Scan(&count))
 				assert.Zero(t, count, "absorbed participant must not be recreated")
 			}
+		})
+	}
+}
+
+func TestImportOutgoingFirstDirectChatTitle(t *testing.T) {
+	ctx := t.Context()
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(ctx, `
+ INSERT INTO message (guid,date,text,is_from_me,handle_id) VALUES
+ ('sent',700000000,'Hello',1,NULL),('reply',700000001,'Hi',0,1);
+ INSERT INTO chat VALUES ('any;-;peer@example.test','', 'peer@example.test');
+ INSERT INTO chat_message_join VALUES (1,1),(1,2);
+ INSERT INTO chat_handle_join VALUES (1,1);`)
+	require.NoError(t, err)
+	client, err := NewClient(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("apple_messages", "outgoing-first")
+	require.NoError(t, err)
+
+	for i := range 2 {
+		if i == 1 {
+			// Simulate an archive imported before the title fallback.
+			_, err = st.DB().ExecContext(ctx, "UPDATE conversations SET title = ''")
+			require.NoError(t, err)
+		}
+		_, err = client.Import(ctx, st, source.ID)
+		require.NoError(t, err)
+		var title string
+		require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COALESCE(title, '') FROM conversations").Scan(&title))
+		assert.Equal(t, "peer@example.test", title)
+	}
+}
+
+func TestImportRetractionClearsRawHistory(t *testing.T) {
+	parts := originalParts{"0": {"lo": 0, "le": 3}, "1": {"lo": 3, "le": 6}}
+	for _, tc := range []struct {
+		name      string
+		edit      bool
+		retracted []int
+	}{
+		{"full", false, []int{0, 1}},
+		{"partial", false, []int{0}},
+		{"after edit", true, []int{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db, st, run := revisionFixture(t)
+			addRevisionColumns(t, db)
+			_, err := db.ExecContext(ctx, "UPDATE message SET text = 'oldmarker'")
+			require.NoError(t, err)
+			run()
+			checkHistory := func(want int) {
+				t.Helper()
+				var count int
+				require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
+				require.Equal(t, want, count)
+			}
+			if tc.edit {
+				edit := revisionBlob(t, parts, editHistory{"0": {{"t": makeStreamtypedBlob("new")}}})
+				_, err = db.ExecContext(ctx, "UPDATE message SET message_summary_info = ?", edit)
+				require.NoError(t, err)
+				run()
+				checkHistory(1)
+			}
+			_, err = db.ExecContext(ctx, "UPDATE message SET message_summary_info = ?", revisionBlob(t, parts, nil, tc.retracted...))
+			require.NoError(t, err)
+			run()
+			checkHistory(0)
+		})
+	}
+}
+
+func TestImportRetractionKeepsLaterEdits(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	addRevisionColumns(t, db)
+	parts := originalParts{"0": {"lo": 0, "le": 3}, "1": {"lo": 3, "le": 6}}
+	_, err := db.ExecContext(ctx, "UPDATE message SET text = 'oldmarker'")
+	require.NoError(t, err)
+	run()
+	edits := editHistory{}
+	for _, text := range []string{"", "first", "second"} {
+		if text != "" {
+			edits["1"] = append(edits["1"], map[string]any{"t": makeStreamtypedBlob(text)})
+		}
+		_, err = db.ExecContext(ctx, "UPDATE message SET message_summary_info = ?", revisionBlob(t, parts, edits, 0))
+		require.NoError(t, err)
+		run()
+	}
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
+	require.Equal(t, 2, count)
+}
+
+func TestImportRetractionSwitchesParts(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	addRevisionColumns(t, db)
+	parts := originalParts{"0": {"lo": 0, "le": 3}, "1": {"lo": 3, "le": 6}}
+	for _, part := range []int{0, 1} {
+		_, err := db.ExecContext(ctx, "UPDATE message SET text = 'oldmarker', message_summary_info = ?", revisionBlob(t, parts, nil, part))
+		require.NoError(t, err)
+		run()
+	}
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
+	require.Zero(t, count)
+}
+
+func TestImportLimitCountsSuccessfulRowsAfterBatchRetry(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite trigger injection")
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date, text) VALUES (725760000, 'one'), (725760001, 'two'), (725760002, 'three'), (725760003, 'four'), (725760004, 'five')`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "local")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_second BEFORE INSERT ON messages WHEN NEW.source_message_id = '2' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path, WithLimit(3))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Skipped)
+	assert.Equal(t, 3, summary.MessagesAdded)
+	assert.Equal(t, 3, summary.MessagesImported)
+	assert.EqualValues(t, 4, summary.LastROWID)
+	var ids string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT group_concat(source_message_id, ',' ORDER BY source_message_id) FROM messages`).Scan(&ids))
+	assert.Equal(t, "1,3,4", ids)
+}
+
+func TestNewClientUnreadableMessagesRootNamesDaemon(t *testing.T) {
+	require := require.New(t)
+	parent := filepath.Join(t.TempDir(), "locked")
+	root := filepath.Join(parent, "Messages")
+	require.NoError(os.MkdirAll(root, 0o700))
+	chatDB, db := testutil.NewIMessageChatDB(t)
+	require.NoError(db.Close())
+	require.NoError(os.Chmod(parent, 0))
+	t.Cleanup(func() { require.NoError(os.Chmod(parent, 0o700)) })
+	if _, err := os.Stat(root); err == nil {
+		t.Skip("requires a user subject to filesystem permissions")
+	}
+
+	client, err := NewClient(t.Context(), chatDB, WithAttachments(t.TempDir(), root, attachmentpolicy.Policy{}))
+	if client != nil {
+		t.Cleanup(func() { _ = client.Close() })
+	}
+	require.ErrorIs(err, os.ErrPermission)
+	require.ErrorContains(err, "msgvault daemon restart")
+}
+
+func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
+	const (
+		oldGUID = "iMessage;-;+15555550102"
+		newGUID = "any;-;+15555550102"
+	)
+	for _, tc := range []struct {
+		name                           string
+		saved, resumed, after, dstFull bool
+	}{
+		{"saved", true, false, false, false},
+		{"configured", false, false, false, false},
+		{"saved, resumed", true, true, false, false},
+		{"configured, resumed", false, true, false, false},
+		{"saved, date filtered", true, false, true, false},
+		{"configured, date filtered", false, false, true, false},
+		{"date filtered preserves explicit full", true, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, db := testutil.NewIMessageChatDB(t)
+			_, err := db.ExecContext(t.Context(), `
+				UPDATE handle SET id = '+15555550102' WHERE ROWID = 1;
+				INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES (1, ?, '+15555550102', '');
+				INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 1);
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+					VALUES (1, 'msg-1', 'first cold message', 725760000000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1);
+				-- A reaction is not archived as a message.
+				ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+				ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service, associated_message_type, associated_message_guid)
+					VALUES (2, 'tapback-1', 'Loved', 725760030000000000, 0, 1, 'iMessage', 2000, 'p:0/msg-1');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 2);
+			`, oldGUID)
+			require.NoError(t, err)
+
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "local")
+			require.NoError(t, err)
+
+			client1, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			first, err := client1.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+			require.NoError(t, client1.Close())
+
+			settings := conversationpolicy.DefaultSettings()
+			if tc.saved {
+				require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, oldGUID, conversationpolicy.Cold))
+			} else {
+				settings.Overrides = []conversationpolicy.Override{{
+					SourceType:       "apple_messages",
+					SourceIdentifier: src.Identifier,
+					ConversationID:   oldGUID,
+					Tier:             conversationpolicy.Cold,
+				}}
+				_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+				require.NoError(t, err)
+			}
+
+			// Simulate macOS 26 renaming the chat GUID from iMessage;-;... to any;-;...
+			_, err = db.ExecContext(t.Context(), `
+				UPDATE chat SET guid = ? WHERE ROWID = 1;
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+					VALUES (3, 'msg-2', 'second cold message', 725760060000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 3);
+			`, newGUID)
+			require.NoError(t, err)
+
+			if tc.dstFull {
+				_, err = st.EnsureConversationWithTypeContext(t.Context(), src.ID, newGUID, "direct_chat", "")
+				require.NoError(t, err)
+				require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, newGUID, conversationpolicy.Full))
+			}
+
+			var clientOpts []ClientOption
+			if tc.after {
+				// Message 1 is at 725760000s after Apple epoch (2001-01-01); message 3 is 60s later.
+				clientOpts = append(clientOpts, WithAfterDate(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC).Add(725760045*time.Second)))
+			}
+			client2, err := NewClient(t.Context(), path, clientOpts...)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client2.Close() })
+			wantConv1 := newGUID
+			if tc.resumed || tc.after {
+				wantConv1 = oldGUID
+			}
+			if tc.resumed {
+				client2.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+			}
+			_, err = client2.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+
+			tierOf := func(sourceMsgID string) (string, string) {
+				t.Helper()
+				var convKey, tier string
+				err := st.DB().QueryRowContext(t.Context(), st.Rebind(`
+					SELECT c.source_conversation_id, COALESCE(p.effective_tier, 'full')
+					FROM messages m
+					JOIN conversations c ON c.id = m.conversation_id
+					LEFT JOIN conversation_policy p ON p.conversation_id = m.conversation_id
+					WHERE m.source_id = ? AND m.source_message_id = ?`), src.ID, sourceMsgID).Scan(&convKey, &tier)
+				require.NoError(t, err)
+				return convKey, tier
+			}
+
+			wantTier2 := "cold"
+			if tc.dstFull {
+				wantTier2 = "full"
+			}
+			conv1, tier1 := tierOf("1")
+			conv2, tier2 := tierOf("3")
+			assert.Equal(t, wantConv1, conv1)
+			assert.Equal(t, newGUID, conv2)
+			assert.Equal(t, "cold", tier1)
+			assert.Equal(t, wantTier2, tier2)
+
+			_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+			require.NoError(t, err)
+			_, tier1After := tierOf("1")
+			_, tier2After := tierOf("3")
+			assert.Equal(t, "cold", tier1After)
+			assert.Equal(t, wantTier2, tier2After)
+		})
+	}
+}
+
+// A recent-first import archives the newest messages. After a rename, a later
+// import of older history reads nothing that is archived already.
+func TestImportOlderHistoryOfRenamedChatKeepsColdPolicy(t *testing.T) {
+	const newGUID = "any;-;+15555550102"
+	for _, tc := range []struct {
+		name string
+		opts []ClientOption
+		want map[string]string
+	}{
+		{"limited", []ClientOption{WithLimit(1)}, map[string]string{"1": "cold", "3": "cold"}},
+		{"before a date", []ClientOption{WithBeforeDate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))}, map[string]string{"1": "cold", "2": "cold", "3": "cold"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, db := testutil.NewIMessageChatDB(t)
+			stamp := func(day int) int64 {
+				return time.Date(2024, 1, day, 0, 0, 0, 0, time.UTC).Sub(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)).Nanoseconds()
+			}
+			_, err := db.ExecContext(t.Context(), `
+				UPDATE handle SET id = '+15555550102' WHERE ROWID = 1;
+				INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES (1, 'iMessage;-;+15555550102', '+15555550102', '');
+				INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 1);
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service) VALUES
+					(1, 'msg-1', 'oldest', ?, 0, 1, 'iMessage'),
+					(2, 'msg-2', 'older', ?, 0, 1, 'iMessage'),
+					(3, 'msg-3', 'newest', ?, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1), (1, 2), (1, 3);
+			`, stamp(1), stamp(1), stamp(3))
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "local")
+			require.NoError(t, err)
+			runImport := func(opts ...ClientOption) {
+				t.Helper()
+				client, err := NewClient(t.Context(), path, opts...)
+				require.NoError(t, err)
+				defer func() { _ = client.Close() }()
+				client.pageSize = 1
+				_, err = client.Import(t.Context(), st, src.ID)
+				require.NoError(t, err)
+			}
+
+			runImport(WithAfterDate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)))
+			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "iMessage;-;+15555550102", conversationpolicy.Cold))
+			_, err = db.ExecContext(t.Context(), `UPDATE chat SET guid = ? WHERE ROWID = 1`, newGUID)
+			require.NoError(t, err)
+			runImport(tc.opts...)
+
+			rows, err := st.DB().QueryContext(t.Context(), `
+				SELECT m.source_message_id, COALESCE(p.effective_tier, 'full') FROM messages m
+				LEFT JOIN conversation_policy p ON p.conversation_id = m.conversation_id`)
+			require.NoError(t, err)
+			defer func() { _ = rows.Close() }()
+			got := map[string]string{}
+			for rows.Next() {
+				var id, tier string
+				require.NoError(t, rows.Scan(&id, &tier))
+				got[id] = tier
+			}
+			require.NoError(t, rows.Err())
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// A message in two chats is archived under the higher-numbered one. It must not
+// decide the policy of the other chat.
+func TestImportSharedMessageKeepsChatPoliciesApart(t *testing.T) {
+	for _, tc := range []struct {
+		name, coldGUID, wantOwn, wantShared string
+	}{
+		{"renamed chat is cold", "iMessage;+;chat-a", "cold", "full"},
+		{"other chat is cold", "iMessage;+;chat-b", "full", "cold"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, db := testutil.NewIMessageChatDB(t)
+			_, err := db.ExecContext(t.Context(), `
+				INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES
+					(1, 'iMessage;+;chat-a', 'chat-a', 'A'), (2, 'iMessage;+;chat-b', 'chat-b', 'B');
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service) VALUES
+					(1, 'msg-1', 'only in A', 725760000000000000, 0, 1, 'iMessage'),
+					(3, 'msg-3', 'in both', 725760060000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1), (1, 3), (2, 3);
+			`)
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "local")
+			require.NoError(t, err)
+			first, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			_, err = first.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+			require.NoError(t, first.Close())
+			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, tc.coldGUID, conversationpolicy.Cold))
+
+			_, err = db.ExecContext(t.Context(), `
+				UPDATE chat SET guid = 'any;+;chat-a' WHERE ROWID = 1;
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+					VALUES (2, 'msg-2', 'late, only in A', 725760030000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 2);
+			`)
+			require.NoError(t, err)
+			client, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+			client.ResumeAfter(t.Context(), 1, "msg-1")
+			_, err = client.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+
+			for id, want := range map[string]string{"2": tc.wantOwn, "3": tc.wantShared} {
+				var tier string
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+					SELECT COALESCE(p.effective_tier, 'full') FROM messages m
+					LEFT JOIN conversation_policy p ON p.conversation_id = m.conversation_id
+					WHERE m.source_id = ? AND m.source_message_id = ?`), src.ID, id).Scan(&tier))
+				assert.Equal(t, want, tier, "message %s", id)
+			}
+		})
+	}
+}
+
+// A message of a cold chat is added to another chat after it was archived. That
+// does not make the other chat cold.
+func TestImportLaterSharedMessageKeepsOtherChatFull(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		resumed, renamed bool
+	}{{name: "full import"}, {name: "resumed import", resumed: true}, {name: "full import after chat A got a new GUID", renamed: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, db := testutil.NewIMessageChatDB(t)
+			_, err := db.ExecContext(t.Context(), `
+				INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES
+					(1, 'iMessage;+;chat-a', 'chat-a', 'A'), (2, 'iMessage;+;chat-b', 'chat-b', 'B');
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+					VALUES (1, 'msg-1', 'archived in A', 725760000000000000, 1, NULL, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1);
+				INSERT INTO handle (ROWID, id) VALUES (2, 'other@example.test');
+				INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 1), (2, 2);`)
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "local")
+			require.NoError(t, err)
+			first, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			_, err = first.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+			require.NoError(t, first.Close())
+			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "iMessage;+;chat-a", conversationpolicy.Cold))
+
+			_, err = db.ExecContext(t.Context(), `
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+					VALUES (2, 'msg-2', 'new in B', 725760060000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (2, 1), (2, 2);`)
+			require.NoError(t, err)
+			client, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+			if tc.renamed {
+				_, err = db.ExecContext(t.Context(), `UPDATE chat SET guid = 'iMessage;+;chat-a-new' WHERE ROWID = 1`)
+				require.NoError(t, err)
+			}
+			if tc.resumed {
+				client.ResumeAfter(t.Context(), 1, "msg-1")
+			}
+			_, err = client.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+
+			var tier string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT COALESCE(p.effective_tier, 'full') FROM messages m
+				LEFT JOIN conversation_policy p ON p.conversation_id = m.conversation_id
+				WHERE m.source_id = ? AND m.source_message_id = '2'`), src.ID).Scan(&tier))
+			assert.Equal(t, "full", tier)
+			var archivedIn string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT c.source_conversation_id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+				WHERE m.source_id = ? AND m.source_message_id = '1'`), src.ID).Scan(&archivedIn))
+			assert.Equal(t, "iMessage;+;chat-a", archivedIn, "the text stays in the cold chat")
+			var recipient string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT p.email_address FROM messages m JOIN message_recipients r ON r.message_id = m.id JOIN participants p ON p.id = r.participant_id
+				WHERE m.source_id = ? AND m.source_message_id = '1' AND r.recipient_type = 'to'`), src.ID).Scan(&recipient))
+			assert.Equal(t, "peer@example.test", recipient)
+			var id int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+				`SELECT id FROM messages WHERE source_id = ? AND source_message_id = '1'`), src.ID).Scan(&id))
+			raw, err := st.GetMessageRawContext(t.Context(), id)
+			require.NoError(t, err)
+			assert.Contains(t, string(raw), `"chat_identifier":"chat-a"`)
 		})
 	}
 }

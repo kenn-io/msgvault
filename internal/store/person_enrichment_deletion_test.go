@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 func TestDeletePersonWithEnrichmentSuppressionsCopiesDigestsAndCascades(t *testing.T) {
@@ -18,15 +20,15 @@ func TestDeletePersonWithEnrichmentSuppressionsCopiesDigestsAndCascades(t *testi
 
 	err := f.store.DeletePersonWithEnrichmentSuppressionsContext(t.Context(), DeletePersonEnrichmentInput{
 		PersonID: f.person.ID, ExpectedRevision: f.person.Revision,
-		Actor: "test", Reason: PersonEnrichmentSuppressionDeletion,
-		CurrentIdentifiers: []PersonEnrichmentSuppressionInput{f.returned[1]},
+		Actor: "test", Reason: ledger.SuppressionDeletion,
+		CurrentIdentifiers: []ledger.SuppressionInput{f.returned[1]},
 	})
 	requirements.NoError(err)
 
 	_, err = f.store.GetPersonContext(t.Context(), f.person.ID)
 	requirements.ErrorIs(err, ErrPersonNotFound)
-	for _, digest := range append([]PersonEnrichmentSuppressionInput{f.disclosed}, f.returned...) {
-		found, lookupErr := f.store.HasPersonEnrichmentSuppressionContext(
+	for _, digest := range append([]ledger.SuppressionInput{f.disclosed}, f.returned...) {
+		found, lookupErr := f.repo.HasPersonEnrichmentSuppressionContext(
 			t.Context(), deletionSuppressionLookup(digest))
 		requirements.NoError(lookupErr)
 		checks.True(found, "%s", digest.IdentifierClass)
@@ -38,7 +40,7 @@ func TestDeletePersonWithEnrichmentSuppressionsCopiesDigestsAndCascades(t *testi
 	} {
 		checks.Equal(int64(0), enrichmentTableCount(t, f.store, table), table)
 	}
-	checks.Equal(int64(3), enrichmentTableCount(t, f.store, "person_enrichment_suppressions"))
+	checks.Equal(int64(4), enrichmentTableCount(t, f.store, "person_enrichment_suppressions"))
 }
 
 func TestDeletePersonWithEnrichmentSuppressionsRollsBackOnSuppressionFailure(t *testing.T) {
@@ -66,8 +68,8 @@ func TestDeletePersonWithEnrichmentSuppressionsRollsBackOnSuppressionFailure(t *
 
 	err = f.store.DeletePersonWithEnrichmentSuppressionsContext(t.Context(), DeletePersonEnrichmentInput{
 		PersonID: f.person.ID, ExpectedRevision: f.person.Revision,
-		Actor: "test", Reason: PersonEnrichmentSuppressionDeletion,
-		CurrentIdentifiers: []PersonEnrichmentSuppressionInput{f.returned[1]},
+		Actor: "test", Reason: ledger.SuppressionDeletion,
+		CurrentIdentifiers: []ledger.SuppressionInput{f.returned[1]},
 	})
 	requirements.ErrorContains(err, "synthetic suppression failure")
 
@@ -84,8 +86,8 @@ func TestDeletePersonContextCopiesPreviouslyRecordedEnrichmentDigests(t *testing
 	f := newEnrichmentDeletionFixture(t)
 	require.NoError(t, f.store.DeletePersonContext(t.Context(), f.person.ID, f.person.Revision))
 
-	for _, digest := range append([]PersonEnrichmentSuppressionInput{f.disclosed}, f.returned...) {
-		found, err := f.store.HasPersonEnrichmentSuppressionContext(t.Context(), deletionSuppressionLookup(digest))
+	for _, digest := range append([]ledger.SuppressionInput{f.disclosed}, f.returned...) {
+		found, err := f.repo.HasPersonEnrichmentSuppressionContext(t.Context(), deletionSuppressionLookup(digest))
 		require.NoError(t, err)
 		assert.True(t, found, "%s", digest.IdentifierClass)
 	}
@@ -98,7 +100,7 @@ func TestPersonEnrichmentReimportRemainsSuppressedAfterDeletion(t *testing.T) {
 	requirements.NoError(f.store.DeletePersonWithEnrichmentSuppressionsContext(
 		t.Context(), DeletePersonEnrichmentInput{
 			PersonID: f.person.ID, ExpectedRevision: f.person.Revision,
-			Actor: "test", Reason: PersonEnrichmentSuppressionDeletion,
+			Actor: "test", Reason: ledger.SuppressionDeletion,
 		}))
 
 	participantID, err := f.store.EnsureParticipantContext(
@@ -109,7 +111,7 @@ func TestPersonEnrichmentReimportRemainsSuppressedAfterDeletion(t *testing.T) {
 	checks.True(created)
 	checks.NotEqual(f.person.ID, person.ID)
 
-	gate, err := personenrichment.NewEgressGate(f.store, f.store, f.hasher,
+	gate, err := personenrichment.NewEgressGate(f.repo, f.repo, f.hasher,
 		func(string) (string, bool) { return "unused-test-credential", true })
 	requirements.NoError(err)
 	_, err = gate.Authorize(t.Context(), personenrichment.EgressInput{
@@ -122,12 +124,13 @@ func TestPersonEnrichmentReimportRemainsSuppressedAfterDeletion(t *testing.T) {
 }
 
 type enrichmentDeletionFixture struct {
+	repo      *enrichment.Store
 	store     *Store
 	person    *Person
 	profile   personenrichment.ProviderProfile
 	hasher    *personenrichment.SuppressionHasher
-	disclosed PersonEnrichmentSuppressionInput
-	returned  []PersonEnrichmentSuppressionInput
+	disclosed ledger.SuppressionInput
+	returned  []ledger.SuppressionInput
 }
 
 func newEnrichmentDeletionFixture(t *testing.T) enrichmentDeletionFixture {
@@ -146,23 +149,23 @@ func newEnrichmentDeletionFixture(t *testing.T) enrichmentDeletionFixture {
 
 	person, err := f.store.GetPersonContext(t.Context(), f.person.ID)
 	require.NoError(t, err)
-	run, created, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "deletion-disclosed-attempt", RequestedAt: f.now.Add(time.Minute),
+	run, created, err := f.repo.StartRun(t.Context(), personenrichment.RunStart{
+		Kind: "scheduled", RequestedBy: "deletion-disclosed-attempt", RequestedAt: f.now.Add(time.Minute),
 	})
 	require.NoError(t, err)
 	require.True(t, created)
-	require.NoError(t, f.store.PutPersonEnrichmentWorkContext(t.Context(), PersonEnrichmentWorkInput{
+	require.NoError(t, f.repo.PutPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkInput{
 		PersonID: person.ID, ProfileFingerprint: f.profile.Fingerprint,
 		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerManual, Generation: "manual:deletion"},
 		DueAt:   f.now.Add(time.Minute),
 	}))
-	lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+	lease, err := f.repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: run.ID, Owner: "deletion-worker", ProviderName: f.profile.Name, ProfileFingerprint: f.profile.Fingerprint,
 		Now: f.now.Add(time.Minute), LeaseDuration: time.Minute,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, lease)
-	_, created, err = f.store.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
+	_, created, err = f.repo.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
 		RunID: run.ID, PersonID: person.ID, ProfileFingerprint: f.profile.Fingerprint,
 		PayloadHash: strings.Repeat("7", 64), RequestHash: strings.Repeat("8", 64),
 		PersonRevision: person.Revision, Trigger: lease.Trigger,
@@ -173,29 +176,29 @@ func newEnrichmentDeletionFixture(t *testing.T) enrichmentDeletionFixture {
 
 	sealed, err := f.commit.VerifiedReturnedIdentifierDigests()
 	require.NoError(t, err)
-	returned := make([]PersonEnrichmentSuppressionInput, len(sealed))
+	returned := make([]ledger.SuppressionInput, len(sealed))
 	for i := range sealed {
 		returned[i] = deletionSuppressionInput(sealed[i])
 	}
 	person, err = f.store.GetPersonContext(t.Context(), f.person.ID)
 	require.NoError(t, err)
 	return enrichmentDeletionFixture{
-		store: f.store, person: person, profile: f.profile, hasher: hasher,
+		store: f.store, repo: f.repo, person: person, profile: f.profile, hasher: hasher,
 		disclosed: disclosed, returned: returned,
 	}
 }
 
-func deletionSuppressionInput(digest personenrichment.SuppressionDigest) PersonEnrichmentSuppressionInput {
-	return PersonEnrichmentSuppressionInput{
+func deletionSuppressionInput(digest personenrichment.SuppressionDigest) ledger.SuppressionInput {
+	return ledger.SuppressionInput{
 		ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 		NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
 		Digest: append([]byte(nil), digest.Digest...),
-		Reason: PersonEnrichmentSuppressionDeletion, Actor: "test",
+		Reason: ledger.SuppressionDeletion, Actor: "test",
 	}
 }
 
-func deletionSuppressionLookup(input PersonEnrichmentSuppressionInput) PersonEnrichmentSuppressionLookup {
-	return PersonEnrichmentSuppressionLookup{
+func deletionSuppressionLookup(input ledger.SuppressionInput) personenrichment.SuppressionLookup {
+	return personenrichment.SuppressionLookup{
 		ProviderNamespace: input.ProviderNamespace, IdentifierClass: input.IdentifierClass,
 		NormalizationVersion: input.NormalizationVersion, KeyID: input.KeyID,
 		Digest: append([]byte(nil), input.Digest...),
@@ -208,8 +211,8 @@ func TestDeletePersonWithEnrichmentSuppressionsRejectsInvalidInputWithoutMutatio
 	input.Digest = []byte("not-a-digest")
 	err := f.store.DeletePersonWithEnrichmentSuppressionsContext(t.Context(), DeletePersonEnrichmentInput{
 		PersonID: f.person.ID, ExpectedRevision: f.person.Revision,
-		Actor: "test", Reason: PersonEnrichmentSuppressionDeletion,
-		CurrentIdentifiers: []PersonEnrichmentSuppressionInput{input},
+		Actor: "test", Reason: ledger.SuppressionDeletion,
+		CurrentIdentifiers: []ledger.SuppressionInput{input},
 	})
 	require.Error(t, err)
 	_, err = f.store.GetPersonContext(t.Context(), f.person.ID)
@@ -226,7 +229,7 @@ func TestDeletePersonWithEnrichmentSuppressionsRejectsRecordedAttemptKeyMismatch
 	requirements.NoError(err)
 	err = f.store.DeletePersonWithEnrichmentSuppressionsContext(t.Context(), DeletePersonEnrichmentInput{
 		PersonID: f.person.ID, ExpectedRevision: f.person.Revision,
-		Actor: "test", Reason: PersonEnrichmentSuppressionDeletion,
+		Actor: "test", Reason: ledger.SuppressionDeletion,
 		ConfiguredKeyID: configuredKeyID,
 	})
 	requirements.ErrorIs(err, personenrichment.ErrSuppressionKeyMismatch)

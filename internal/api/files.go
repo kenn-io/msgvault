@@ -18,9 +18,13 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
@@ -140,19 +144,19 @@ type FileGroupsHTTPResponse struct {
 }
 
 type FileMetadataResponse struct {
-	Docbank          []store.DocbankAttachmentRef `json:"docbank,omitempty"`
-	ID               int64                        `json:"id"`
-	MessageID        int64                        `json:"message_id"`
-	MessageType      string                       `json:"message_type"`
-	ConversationID   int64                        `json:"conversation_id"`
-	EntryKey         string                       `json:"entry_key"`
-	Filename         string                       `json:"filename"`
-	MimeType         string                       `json:"mime_type"`
-	Size             int64                        `json:"size_bytes"`
-	ContentHash      string                       `json:"content_hash,omitempty"`
-	URL              string                       `json:"url,omitempty"`
-	ContentState     FileContentState             `json:"content_state" enum:"metadata_only,url_only,missing_blob,local_content" doc:"File details check whether content can be opened; read or integrity errors can still occur."`
-	ContentAvailable bool                         `json:"content_available"`
+	Docbank          []ledger.DocbankAttachmentRef `json:"docbank,omitempty"`
+	ID               int64                         `json:"id"`
+	MessageID        int64                         `json:"message_id"`
+	MessageType      string                        `json:"message_type"`
+	ConversationID   int64                         `json:"conversation_id"`
+	EntryKey         string                        `json:"entry_key"`
+	Filename         string                        `json:"filename"`
+	MimeType         string                        `json:"mime_type"`
+	Size             int64                         `json:"size_bytes"`
+	ContentHash      string                        `json:"content_hash,omitempty"`
+	URL              string                        `json:"url,omitempty"`
+	ContentState     FileContentState              `json:"content_state" enum:"metadata_only,url_only,missing_blob,local_content" doc:"File details check whether content can be opened; read or integrity errors can still occur."`
+	ContentAvailable bool                          `json:"content_available"`
 }
 
 type visualRevisionSource interface {
@@ -183,23 +187,23 @@ type fileMetadataCatalog interface {
 	GetFileMetadataBatch(ctx context.Context, ids []int64) (map[int64]store.FileMetadata, error)
 }
 
-func (s *Server) registerFilesRoutes(api huma.API) {
-	s.registerFileSuggestionRoutes(api)
+func registerFilesRoutes(api huma.API) {
+	registerFileSuggestionRoutes(api)
 	registerExploreRoute[FileSearchHTTPRequest, FileSearchHTTPResponse](
-		api, "searchFiles", "/files/search", "Search analytical files", s.handleSearchFiles,
+		api, "searchFiles", "/files/search", "Search analytical files", withServer((*Server).handleSearchFiles),
 	)
 	registerPersonFileRoute(api, "searchParticipantFiles", "/participants/{id}/files/search",
-		"Search one participant cluster's analytical files", "", s.handleSearchParticipantFiles)
+		"Search one participant cluster's analytical files", "", withServer((*Server).handleSearchParticipantFiles))
 	registerPersonFileRoute(api, "searchPersonFiles", "/people/{id}/files/search",
-		"Search one durable person's analytical files", "Durable person ID", s.handleSearchPersonFiles)
+		"Search one durable person's analytical files", "Durable person ID", withServer((*Server).handleSearchPersonFiles))
 	registerExploreRoute[FileSearchHTTPRequest, FileSearchHTTPResponse](
-		api, "searchDomainFiles", "/domains/{domain}/files/search", "Search one domain's analytical files", s.handleSearchDomainFiles,
+		api, "searchDomainFiles", "/domains/{domain}/files/search", "Search one domain's analytical files", withServer((*Server).handleSearchDomainFiles),
 	)
 	registerExploreRoute[FileGroupsHTTPRequest, FileGroupsHTTPResponse](
-		api, "groupFiles", "/files/groups", "Group analytical files", s.handleGroupFiles,
+		api, "groupFiles", "/files/groups", "Group analytical files", withServer((*Server).handleGroupFiles),
 	)
 	registerAPIV1RawHumaJSONRoute[FileMetadataResponse](
-		api, "getFile", http.MethodGet, "/files/{id}", "Get authoritative file metadata", s.handleGetFile,
+		api, "getFile", http.MethodGet, "/files/{id}", "Get authoritative file metadata", withServer((*Server).handleGetFile),
 	)
 }
 
@@ -212,16 +216,16 @@ func registerPersonFileRoute(
 	op.Tags = []string{"Exploration"}
 	if idDescription != "" {
 		op.Parameters = append(op.Parameters, &huma.Param{
-			Name: "id", In: pathKey, Required: true, Description: idDescription,
-			Schema: &huma.Schema{Type: huma.TypeInteger, Format: formatInt64},
+			Name: "id", In: apiwire.PathKey, Required: true, Description: idDescription,
+			Schema: &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64},
 		})
 	}
-	op.RequestBody = jsonRequestBodyFor[PersonFileSearchHTTPRequest](api)
-	op.Responses = jsonResponsesFor[PersonFileSearchHTTPResponse](api)
-	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict,
+	op.RequestBody = apiwire.JSONRequestBodyFor[PersonFileSearchHTTPRequest](api)
+	op.Responses = apiwire.JSONResponsesFor[PersonFileSearchHTTPResponse](api)
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	op.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, op, handler)
+	op.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
+	apiwire.RegisterRawRoute(api, op, handler)
 }
 
 func (s *Server) handleGroupFiles(w http.ResponseWriter, r *http.Request) {
@@ -235,12 +239,12 @@ func (s *Server) handleGroupFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(request.Grouping) != 1 {
-		writeError(w, http.StatusBadRequest, "invalid_grouping", "exactly one grouping dimension is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_grouping", "exactly one grouping dimension is required")
 		return
 	}
 	dimension := ExploreGroupDimension(strings.ToLower(strings.TrimSpace(string(request.Grouping[0]))))
 	if !slices.Contains(exploreGroupDimensions, dimension) {
-		writeError(w, http.StatusBadRequest, "invalid_grouping", fmt.Sprintf("unknown grouping dimension %q", dimension))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_grouping", fmt.Sprintf("unknown grouping dimension %q", dimension))
 		return
 	}
 	request.FilenameQuery = strings.TrimSpace(request.FilenameQuery)
@@ -253,12 +257,12 @@ func (s *Server) handleGroupFiles(w http.ResponseWriter, r *http.Request) {
 		request.Limit = exploreDefaultLimit
 	}
 	if request.Limit < 1 || request.Limit > filesMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", filesMaxLimit))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", filesMaxLimit))
 		return
 	}
 	sortSpec := query.SortSpec{Field: "count", Direction: apiSortDirectionDesc}
 	if len(request.Sort) > 1 {
-		writeError(w, http.StatusBadRequest, "invalid_sort", "at most one group sort is supported")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_sort", "at most one group sort is supported")
 		return
 	}
 	if len(request.Sort) == 1 {
@@ -268,7 +272,7 @@ func (s *Server) handleGroupFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		if !slices.Contains([]string{"key", "count", "estimated_bytes", "latest_at"}, sortSpec.Field) ||
 			!slices.Contains([]string{"asc", apiSortDirectionDesc}, sortSpec.Direction) {
-			writeError(w, http.StatusBadRequest, "invalid_sort", "unknown group sort field or direction")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_sort", "unknown group sort field or direction")
 			return
 		}
 		request.Sort = []ExploreGroupSort{{Field: sortSpec.Field, Direction: sortSpec.Direction}}
@@ -289,7 +293,7 @@ func (s *Server) handleGroupFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	grouper, ok := s.queryEngineForContext(r.Context()).(query.FileGrouper)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	result, err := grouper.GroupFiles(r.Context(), query.FileGroupRequest{
@@ -303,7 +307,7 @@ func (s *Server) handleGroupFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if request.Cursor != "" && cursor.Revision != result.CacheRevision {
-		writeError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
+		apiwire.WriteError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
 		return
 	}
 	response := FileGroupsHTTPResponse{
@@ -316,7 +320,7 @@ func (s *Server) handleGroupFiles(w http.ResponseWriter, r *http.Request) {
 			SearchRevision: exploreResolvedSearchRevision(searchSpec), Snapshot: snapshotID,
 		})
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
@@ -337,7 +341,7 @@ func (s *Server) handleSearchPersonFiles(w http.ResponseWriter, r *http.Request)
 	raw := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/people/"), "/files/search")
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || id < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_person_id", "person ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_person_id", "person ID must be a positive integer")
 		return
 	}
 	s.handleSearchPersonFilesReference(w, r, resolver.Reference{
@@ -356,7 +360,7 @@ func (s *Server) handleSearchPersonFilesReference(
 	}
 	_, _, err := resolver.NormalizeDirections(personRequest.Directions)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_person_file_directions", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_person_file_directions", err.Error())
 		return
 	}
 	resolved, err := resolver.Resolve(r.Context(), s.store, reference, personRequest.Directions)
@@ -399,12 +403,12 @@ func (s *Server) handleSearchFilesRequest(
 	visualQuery := visual.SearchQuery{Text: strings.TrimSpace(request.VisualQuery), Limit: 100}
 	if request.VisualImageBase64 != "" {
 		if visualQuery.Text != "" {
-			writeError(w, http.StatusBadRequest, "invalid_visual_query", "Provide visual_query or visual_image_base64, not both")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_query", "Provide visual_query or visual_image_base64, not both")
 			return
 		}
 		image, decodeErr := base64.StdEncoding.DecodeString(request.VisualImageBase64)
 		if decodeErr != nil || int64(len(image)) > visual.MaxQueryImageBytes {
-			writeError(w, http.StatusBadRequest, "invalid_visual_query", "Visual query image is invalid or too large")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_query", "Visual query image is invalid or too large")
 			return
 		}
 		s.vectorMu.RLock()
@@ -415,7 +419,7 @@ func (s *Server) handleSearchFilesRequest(
 		}
 		visualQuery.Image, decodeErr = service.DecodeQueryImage(image)
 		if decodeErr != nil {
-			writeError(w, http.StatusUnsupportedMediaType, "unsupported_image_query", decodeErr.Error())
+			apiwire.WriteError(w, http.StatusUnsupportedMediaType, "unsupported_image_query", decodeErr.Error())
 			return
 		}
 	}
@@ -428,7 +432,7 @@ func (s *Server) handleSearchFilesRequest(
 		request.Limit = 100
 	}
 	if request.Limit < 1 || request.Limit > filesMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", filesMaxLimit))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", filesMaxLimit))
 		return
 	}
 	if request.Sort.Field == "" {
@@ -450,13 +454,13 @@ func (s *Server) handleSearchFilesRequest(
 	}
 	if scope != nil {
 		if err := applyIdentityScope(&predicate.query.Context, *scope); err != nil {
-			writeError(w, http.StatusConflict, "identity_scope_conflict", err.Error())
+			apiwire.WriteError(w, http.StatusConflict, "identity_scope_conflict", err.Error())
 			return
 		}
 	}
 	searcher, ok := s.queryEngineForContext(r.Context()).(query.FileSearcher)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	fileRequest := query.FileSearchRequest{
@@ -496,11 +500,11 @@ func (s *Server) handleSearchFilesRequest(
 	}
 	if err != nil {
 		if errors.Is(err, visual.ErrSearchNotReady) {
-			writeError(w, http.StatusServiceUnavailable, "visual_search_not_ready", err.Error())
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "visual_search_not_ready", err.Error())
 			return
 		}
 		if errors.Is(err, visual.ErrInvalidCursor) {
-			writeError(w, http.StatusConflict, "visual_cursor_stale",
+			apiwire.WriteError(w, http.StatusConflict, "visual_cursor_stale",
 				"The visual query vector for this cursor is no longer available; restart pagination")
 			return
 		}
@@ -515,21 +519,21 @@ func (s *Server) handleSearchFilesRequest(
 	visualRevision := preVisualRevision
 	if request.Cursor != "" {
 		if cursor.VisualGeneration != visualGeneration {
-			writeError(w, http.StatusConflict, "visual_generation_changed", "The active visual index generation changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "visual_generation_changed", "The active visual index generation changed; restart pagination")
 			return
 		}
 		if cursor.VisualRevision != visualRevision {
-			writeError(w, http.StatusConflict, "visual_index_changed", "The visual index changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "visual_index_changed", "The visual index changed; restart pagination")
 			return
 		}
 		if cursor.Revision != result.CacheRevision {
-			writeError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
 			return
 		}
 	}
 	catalog, ok := s.store.(fileMetadataCatalog)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
 		return
 	}
 	ids := make([]int64, len(result.Files))
@@ -538,10 +542,10 @@ func (s *Server) handleSearchFilesRequest(
 	}
 	metadata, err := catalog.GetFileMetadataBatch(r.Context(), ids)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
-		writeError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
 		return
 	}
 	response := FileSearchHTTPResponse{
@@ -552,7 +556,7 @@ func (s *Server) handleSearchFilesRequest(
 	for _, file := range result.Files {
 		authority, found := metadata[file.ID]
 		if !found {
-			writeError(w, http.StatusConflict, "file_metadata_changed", "The authoritative file metadata changed; refresh the Files workspace")
+			apiwire.WriteError(w, http.StatusConflict, "file_metadata_changed", "The authoritative file metadata changed; refresh the Files workspace")
 			return
 		}
 		state, available := fileContentState(authority)
@@ -576,7 +580,7 @@ func (s *Server) handleSearchFilesRequest(
 		})
 	}
 	if person == nil {
-		writeJSON(w, http.StatusOK, response)
+		apiwire.WriteJSON(w, http.StatusOK, response)
 		return
 	}
 	personResponse := PersonFileSearchHTTPResponse{
@@ -586,7 +590,7 @@ func (s *Server) handleSearchFilesRequest(
 	}
 	for i, file := range result.Files {
 		if file.PersonProvenance == nil {
-			writeError(w, http.StatusInternalServerError, "person_file_provenance_unavailable",
+			apiwire.WriteError(w, http.StatusInternalServerError, "person_file_provenance_unavailable",
 				"Person file provenance is unavailable")
 			return
 		}
@@ -594,7 +598,7 @@ func (s *Server) handleSearchFilesRequest(
 			FileSearchRow: response.Files[i], PersonProvenance: *file.PersonProvenance,
 		})
 	}
-	writeJSON(w, http.StatusOK, personResponse)
+	apiwire.WriteJSON(w, http.StatusOK, personResponse)
 }
 
 // applyVisualSearchScope maps the request's hard filters onto the visual
@@ -646,6 +650,9 @@ func (s *Server) searchFilesWithVisual(
 		if err != nil {
 			return nil, nil, 0, err
 		}
+	} else if _, err := analytics.ValidateFileSearchFilters(request); err != nil {
+		// With no filename search to validate filters, reject them before embedding can start a download.
+		return nil, nil, 0, err
 	}
 	// Scopes without a native vector-index predicate (participants, labels,
 	// multiple accounts) are applied by the candidate fetch below, so one
@@ -818,11 +825,11 @@ func decodeFileSearchJSON[T any](w http.ResponseWriter, r *http.Request, dst *T)
 	decoder := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, envelopeBytes), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(decoder, dst); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body: "+err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid request body: "+err.Error())
 		return false
 	}
 	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
 		return false
 	}
 	return true
@@ -847,24 +854,24 @@ func canonicalScopedFileSearchHash(
 func (s *Server) handleGetFile(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_id", "File ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_id", "File ID must be a positive integer")
 		return
 	}
 	catalog, ok := s.store.(fileMetadataCatalog)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
 		return
 	}
 	file, err := catalog.GetFileMetadata(r.Context(), id)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
-		writeError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
 		return
 	}
 	if file == nil {
-		writeError(w, http.StatusNotFound, "file_not_found", "File not found")
+		apiwire.WriteError(w, http.StatusNotFound, "file_not_found", "File not found")
 		return
 	}
 	state, _ := fileContentState(*file)
@@ -874,14 +881,14 @@ func (s *Server) handleGetFile(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, os.ErrNotExist) {
 			state, available = FileContentMissingBlob, false
 		} else if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to open file content")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to open file content")
 			return
 		} else {
 			_ = content.Close()
 			state, available = FileContentLocal, true
 		}
 	}
-	writeJSON(w, http.StatusOK, FileMetadataResponse{
+	apiwire.WriteJSON(w, http.StatusOK, FileMetadataResponse{
 		ID: file.ID, MessageID: file.MessageID, MessageType: file.MessageType, ConversationID: file.ConversationID,
 		EntryKey: fileEntryKey(*file),
 		Filename: file.Filename, MimeType: file.MimeType, Size: file.Size,
@@ -892,34 +899,34 @@ func (s *Server) handleGetFile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetFileContent(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_id", "File ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_id", "File ID must be a positive integer")
 		return
 	}
 	catalog, ok := s.store.(fileMetadataCatalog)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
 		return
 	}
 	file, err := catalog.GetFileMetadata(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "file_metadata_unavailable", "Authoritative file metadata is unavailable")
 		return
 	}
 	if file == nil {
-		writeError(w, http.StatusNotFound, "file_not_found", "File not found")
+		apiwire.WriteError(w, http.StatusNotFound, "file_not_found", "File not found")
 		return
 	}
 	if file.URL != "" || file.ContentHash == "" {
-		writeError(w, http.StatusNotFound, "file_content_unavailable", "File content is not available")
+		apiwire.WriteError(w, http.StatusNotFound, "file_content_unavailable", "File content is not available")
 		return
 	}
 	content, length, err := s.openFileContent(r.Context(), *file)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			writeError(w, http.StatusNotFound, "file_content_unavailable", "File content is not available")
+			apiwire.WriteError(w, http.StatusNotFound, "file_content_unavailable", "File content is not available")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to open file content")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to open file content")
 		return
 	}
 	contentType := file.MimeType

@@ -5,11 +5,12 @@ import (
 	"errors"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 // observePendingCreateUnlocked always reads the canonical href before offering
 // authorization or cancellation. An existing resource is settled or conflicted.
-func (s *Service) observePendingCreateUnlocked(ctx context.Context, pending *store.CardDAVPublication) (bool, error) {
+func (s *Service) observePendingCreateUnlocked(ctx context.Context, pending *carddavrecord.Publication) (bool, error) {
 	if err := s.requireOwnBook(ctx, pending.AddressBookID); err != nil {
 		return false, err
 	}
@@ -21,14 +22,14 @@ func (s *Service) observePendingCreateUnlocked(ctx context.Context, pending *sto
 		return true, nil
 	}
 	err = s.commitCardDAVCanonicalMutation(ctx, store.CardDAVCanonicalMutation{Publication: *pending, Remote: remote})
-	if errors.Is(err, store.ErrCardDAVPublicationMismatch) {
+	if errors.Is(err, carddavrecord.ErrPublicationMismatch) {
 		err = s.captureCardDAVCreateConflict(ctx, pending, remote)
 	}
 	return false, err
 }
 
 func (s *Service) pendingPublicationSourceUnlocked(ctx context.Context, personID int64) (*store.CardDAVPublicationReviewSource, error) {
-	identity, err := s.store.GetCardDAVPublicationContext(ctx, personID)
+	identity, err := s.repo.GetPublication(ctx, personID)
 	if err != nil {
 		return nil, err
 	}
@@ -39,8 +40,8 @@ func (s *Service) pendingPublicationSourceUnlocked(ctx context.Context, personID
 	if err != nil {
 		return nil, err
 	}
-	if pending.PendingOperation != store.CardDAVMutationCreate {
-		return nil, store.ErrCardDAVPublicationPending
+	if pending.PendingOperation != carddavrecord.MutationCreate {
+		return nil, carddavrecord.ErrPublicationPending
 	}
 	absent, err := s.observePendingCreateUnlocked(ctx, pending)
 	if errors.Is(err, ErrGroupCard) {
@@ -71,11 +72,18 @@ func pendingPublicationPreview(source *store.CardDAVPublicationReviewSource) (*P
 	if err := checkPublicationPreviewSize(source.Publication.OutgoingBody); err != nil {
 		return nil, err
 	}
-	fence := store.CardDAVPendingReviewFence(source)
+	fence, err := store.CardDAVPendingReviewFence(source)
+	if err != nil {
+		return nil, err
+	}
+	token, err := store.CardDAVReviewToken(fence)
+	if err != nil {
+		return nil, err
+	}
 	reviewRequired := !source.Publication.HasExactBodyApproval() ||
 		source.Publication.LocalHash != source.Snapshot.Fingerprint ||
-		source.Inference.ReviewRequired(source.ConnectionGeneration, source.Book.ID)
-	return &PublicationPreview{PersonID: source.Person.ID, AddressBook: publicAddressBookIdentity(source.Book.ID, source.Book.DisplayName), Kind: PublicationReviewPending, VCard: string(source.Publication.OutgoingBody), ApprovalToken: store.CardDAVReviewToken(fence), ReviewRequired: reviewRequired}, nil
+		source.Inference.ReviewRequired(source.ConnectionGeneration, source.Book.ID, source.PublicationVersion())
+	return &PublicationPreview{PersonID: source.Person.ID, AddressBook: publicAddressBookIdentity(source.Book.ID, source.Book.DisplayName), Kind: PublicationReviewPending, VCard: string(source.Publication.OutgoingBody), ApprovalToken: token, ReviewRequired: reviewRequired}, nil
 }
 
 func (s *Service) publishReviewedPendingUnlocked(ctx context.Context, personID int64, token string) error {
@@ -86,8 +94,15 @@ func (s *Service) publishReviewedPendingUnlocked(ctx context.Context, personID i
 	if source == nil {
 		return store.ErrCardDAVReviewStale
 	}
-	fence := store.CardDAVPendingReviewFence(source)
-	if token != store.CardDAVReviewToken(fence) {
+	fence, err := store.CardDAVPendingReviewFence(source)
+	if err != nil {
+		return err
+	}
+	current, err := store.CardDAVReviewToken(fence)
+	if err != nil {
+		return err
+	}
+	if token != current {
 		return store.ErrCardDAVReviewStale
 	}
 	pending, err := s.store.ApprovePendingCardDAVCreateContext(ctx, store.CardDAVPendingCreateApprovalPlan{Fence: fence, Body: source.Publication.OutgoingBody, ApprovalToken: token})
@@ -98,7 +113,7 @@ func (s *Service) publishReviewedPendingUnlocked(ctx context.Context, personID i
 	return s.executeMutation(ctx, pending)
 }
 
-func (s *Service) cancelPendingCreateUnlocked(ctx context.Context, pending *store.CardDAVPublication, expectedBookID int64) error {
+func (s *Service) cancelPendingCreateUnlocked(ctx context.Context, pending *carddavrecord.Publication, expectedBookID int64) error {
 	if err := s.requireOwnBook(ctx, pending.AddressBookID); err != nil {
 		return err
 	}

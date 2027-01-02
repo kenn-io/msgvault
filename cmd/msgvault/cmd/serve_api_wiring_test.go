@@ -18,18 +18,22 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tasklinks"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/cachetest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 type wiringTaskOperations struct {
-	api.TaskLinkOperations
+	taskbackend.LinkOperations
 
 	identities []tasklinks.MessageIdentity
 }
@@ -60,28 +64,16 @@ func TestStoreAPIAdapterResolvesTaskMessageIdentity(t *testing.T) {
 	assertions.Equal(uid, identity.ArchiveUID)
 }
 
-func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
-	t.Helper()
+func TestPersonRenameHTTPRefreshesCachedPeople(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmp := t.TempDir()
-	dbPath := filepath.Join(tmp, "msgvault.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	alice, err := st.EnsureParticipant("alice@example.com", "Alice Observed", "example.com")
+	fixture := newRelationshipIndexHTTPFixture(t)
+	st, dbPath, analyticsDir := fixture.store, fixture.dbPath, fixture.analyticsDir
+	tmp := filepath.Dir(dbPath)
+	person, _, err := st.CreatePersonFromParticipant(fixture.personID)
 	require.NoError(err)
-	source, err := st.GetOrCreateSource("gmail", "user@example.com")
-	require.NoError(err)
-	conv := insertExportMessagesConversation(t, st, source.ID, "conversation", "Test")
-	insertExportMessagesMessage(t, st, source.ID, conv, "message", time.Now().UTC(), "body")
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE source_id = ?`), alice, source.ID)
-	require.NoError(err)
-	person, _, err := st.CreatePersonFromParticipant(alice)
-	require.NoError(err)
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(err)
-	messagesBefore := snapshotMessagesDatasetBytes(t, analyticsDir)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(engine.Close()) })
 
@@ -113,10 +105,10 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 			}
 			return commandErr
 		}
-		// os.Executable returns the test runner; retain production arguments
-		// and environment, substituting only the freshly built native CLI.
-		command.Path, command.Args[0] = binary, binary
-		err := runBuildCacheSubprocessCommand(command, nil)
+		_, stderr, err := runChildCommandForTest(ctx, command)
+		if err != nil {
+			err = fmt.Errorf("%w: %s", err, stderr)
+		}
 		select {
 		case refreshDone <- refreshResult{mode: mode, err: err}:
 		case <-ctx.Done():
@@ -136,9 +128,8 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 	for _, test := range []struct {
 		body, label string
 	}{
-		{`{"display_name":"Alice Curated"}`, "Alice Curated"},
-		{`{"display_name":"  Alice Curated  "}`, "Alice Curated"},
-		{`{"display_name":null}`, "Alice Observed"},
+		{`{"display_name":"  Alex Curated  "}`, "Alex Curated"},
+		{`{"display_name":null}`, "Alex Example"},
 	} {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodPatch,
 			fmt.Sprintf("/api/v1/people/%d", person.ID), strings.NewReader(test.body))
@@ -150,8 +141,8 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 		person = new(store.Person)
 		require.NoError(json.Unmarshal(response.Body.Bytes(), person))
 		// PATCH waits only up to the bounded refresh budget before returning;
-		// wait for the background derived-cache subprocess it started so a
-		// slow race-instrumented child finishes before inspecting the cache.
+		// wait for the background cache refresh it started before inspecting
+		// the cache.
 		select {
 		case refresh := <-refreshDone:
 			require.NoError(refresh.err)
@@ -160,12 +151,12 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 			stacktest.Dump(t)
 			require.Fail("timed out waiting for derived cache refresh")
 		}
-		assert.False(cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
+		assert.False(cachebuild.NeedsBuild(dbPath, analyticsDir).NeedsBuild)
 		people, err := engine.SearchPeople(t.Context(), query.PersonSearchRequest{Query: test.label})
 		require.NoError(err)
 		require.Len(people.Rows, 1)
 		assert.Equal(test.label, people.Rows[0].DisplayLabel)
-		assert.Equal(messagesBefore, snapshotMessagesDatasetBytes(t, analyticsDir))
+		assert.Equal(messagesBefore, cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir))
 	}
 }
 

@@ -273,6 +273,7 @@ func (e *TokenMismatchError) Error() string {
 // Manager handles OAuth2 token acquisition and storage.
 type Manager struct {
 	authURLHandler        func(context.Context, string) error
+	authOutput            io.Writer
 	beforeTokenSave       func() error
 	authorizationExpected *tokenExpectation
 	tokenStore            *TokenStore
@@ -294,6 +295,13 @@ type Manager struct {
 	// a real HTTP server and browser. When nil, the real browserFlow
 	// is used.
 	browserFlowFn func(ctx context.Context, email string, launchBrowser bool) (*oauth2.Token, error)
+}
+
+// WithAuthorizationOutput directs browser sign-in instructions to this request.
+func (m *Manager) WithAuthorizationOutput(out io.Writer) *Manager {
+	selected := *m
+	selected.authOutput = out
+	return &selected
 }
 
 // WithAuthURLHandler presents authorization URLs to the caller instead of opening a browser.
@@ -435,7 +443,7 @@ func PrintHeadlessCommand(out io.Writer, args ...string) {
 // readonly echoes --readonly back into the printed commands so the operator
 // authorizes on the browser machine with the same narrowed grant they asked
 // for here.
-func PrintHeadlessInstructions(email, tokensDir, oauthApp string, readonly bool) {
+func PrintHeadlessInstructions(out io.Writer, email, tokensDir, oauthApp string, readonly bool) {
 	// Use same sanitization as tokenPath for consistency
 	tokenFile := sanitizeEmail(email) + ".json"
 	tokenPath := filepath.Join(tokensDir, tokenFile)
@@ -444,44 +452,44 @@ func PrintHeadlessInstructions(email, tokensDir, oauthApp string, readonly bool)
 
 	addArgs := HeadlessAccountArgs("add-account", email, oauthApp, readonly, false)
 
-	fmt.Println()
-	fmt.Println("=== Headless Server Setup ===")
-	fmt.Println()
-	fmt.Println("Google's OAuth device flow does not support Gmail scopes, so --headless")
-	fmt.Println("cannot directly authorize. Instead, authorize on a machine with a browser")
-	fmt.Println("and copy the token to your server.")
-	fmt.Println()
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "=== Headless Server Setup ===")
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "Google's OAuth device flow does not support Gmail scopes, so --headless")
+	_, _ = fmt.Fprintln(out, "cannot directly authorize. Instead, authorize on a machine with a browser")
+	_, _ = fmt.Fprintln(out, "and copy the token to your server.")
+	_, _ = fmt.Fprintln(out)
 	step := 1
 	if hasToken {
-		fmt.Printf("Step %d: Copy the existing token from the headless server to the browser machine:\n", step)
-		fmt.Println()
-		fmt.Printf("    mkdir -p %s\n", shellQuote(tokensDir))
-		fmt.Printf("    scp user@server:%s %s\n", shellQuote(tokenPath), shellQuote(tokenPath))
-		fmt.Println()
+		_, _ = fmt.Fprintf(out, "Step %d: Copy the existing token from the headless server to the browser machine:\n", step)
+		_, _ = fmt.Fprintln(out)
+		_, _ = fmt.Fprintf(out, "    mkdir -p %s\n", shellQuote(tokensDir))
+		_, _ = fmt.Fprintf(out, "    scp user@server:%s %s\n", shellQuote(tokenPath), shellQuote(tokenPath))
+		_, _ = fmt.Fprintln(out)
 		step++
 	}
-	fmt.Printf("Step %d: On a machine with a browser, run:\n", step)
-	fmt.Println()
+	_, _ = fmt.Fprintf(out, "Step %d: On a machine with a browser, run:\n", step)
+	_, _ = fmt.Fprintln(out)
 	browserArgs := slices.Clone(addArgs)
 	if hasToken {
 		browserArgs = append(browserArgs, "--force")
 	}
-	PrintHeadlessCommand(os.Stdout, browserArgs...)
-	fmt.Println()
+	PrintHeadlessCommand(out, browserArgs...)
+	_, _ = fmt.Fprintln(out)
 	step++
-	fmt.Printf("Step %d: Copy the token file to your headless server:\n", step)
-	fmt.Println()
-	fmt.Printf("    ssh user@server mkdir -p %s\n", shellQuote(tokensDir))
-	fmt.Printf("    scp %s user@server:%s\n", shellQuote(tokenPath), shellQuote(tokenPath))
-	fmt.Println()
+	_, _ = fmt.Fprintf(out, "Step %d: Copy the token file to your headless server:\n", step)
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintf(out, "    ssh user@server mkdir -p %s\n", shellQuote(tokensDir))
+	_, _ = fmt.Fprintf(out, "    scp %s user@server:%s\n", shellQuote(tokenPath), shellQuote(tokenPath))
+	_, _ = fmt.Fprintln(out)
 	step++
-	fmt.Printf("Step %d: On the headless server, register the account:\n", step)
-	fmt.Println()
-	PrintHeadlessCommand(os.Stdout, addArgs...)
-	fmt.Println()
-	fmt.Println("The token will be detected and the account registered. No browser needed.")
-	fmt.Println("All msgvault commands (sync, tui, etc.) will work normally.")
-	fmt.Println()
+	_, _ = fmt.Fprintf(out, "Step %d: On the headless server, register the account:\n", step)
+	_, _ = fmt.Fprintln(out)
+	PrintHeadlessCommand(out, addArgs...)
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "The token will be detected and the account registered. No browser needed.")
+	_, _ = fmt.Fprintln(out, "All msgvault commands (sync, tui, etc.) will work normally.")
+	_, _ = fmt.Fprintln(out)
 }
 
 // PrintCalendarHeadlessInstructions prints setup instructions for adding
@@ -491,52 +499,52 @@ func PrintHeadlessInstructions(email, tokensDir, oauthApp string, readonly bool)
 // REPLACES the granted scopes, so the browser machine must keep existing
 // permissions plus Calendar checked or access is dropped.
 // tokensDir should be the configured tokens directory (e.g., cfg.TokensDir()).
-func PrintCalendarHeadlessInstructions(email, tokensDir, oauthApp string, write ...bool) {
+func PrintCalendarHeadlessInstructions(out io.Writer, email, tokensDir, oauthApp string, write ...bool) {
 	tokenFile := sanitizeEmail(email) + ".json"
 	tokenPath := filepath.Join(tokensDir, tokenFile)
 
 	addArgs := HeadlessAccountArgs("add-calendar", email, oauthApp, false, len(write) > 0 && write[0])
 	syncArgs := HeadlessAccountArgs("sync-calendar", email, oauthApp, false, false)
 
-	fmt.Println()
-	fmt.Println("=== Headless Server Calendar Setup ===")
-	fmt.Println()
-	fmt.Println("A headless server cannot complete Google's browser consent, and the OAuth")
-	fmt.Println("device flow does not support Calendar scopes. Authorize on a machine with a")
-	fmt.Println("browser and copy the token to your server.")
-	fmt.Println()
-	fmt.Println("Step 0: If this account already has a token on the headless server, copy")
-	fmt.Println("        that existing token to the browser machine first. This lets")
-	fmt.Println("        add-calendar preserve Drive or other previously granted scopes:")
-	fmt.Println()
-	fmt.Printf("    mkdir -p %s\n", shellQuote(tokensDir))
-	fmt.Printf("    scp user@server:%s %s\n", shellQuote(tokenPath), shellQuote(tokenPath))
-	fmt.Println()
-	fmt.Println("        Skip this step only when no token exists yet.")
-	fmt.Println()
-	fmt.Println("Step 1: On a machine with a browser (using the SAME client_secret.json as the")
-	fmt.Println("        server), run:")
-	fmt.Println()
-	PrintHeadlessCommand(os.Stdout, addArgs...)
-	fmt.Println()
-	fmt.Println("        On the consent screen, keep all existing permissions plus Calendar")
-	fmt.Println("        checked — re-consent REPLACES scopes, so unchecking an existing")
-	fmt.Println("        permission would drop that access.")
-	fmt.Println()
-	fmt.Println("Step 2: Copy the token file to your headless server, replacing the existing one:")
-	fmt.Println()
-	fmt.Printf("    ssh user@server mkdir -p %s\n", shellQuote(tokensDir))
-	fmt.Printf("    scp %s user@server:%s\n", shellQuote(tokenPath), shellQuote(tokenPath))
-	fmt.Println()
-	fmt.Println("Step 3: On the headless server, register the calendars (no browser needed)")
-	fmt.Println("        and sync:")
-	fmt.Println()
-	PrintHeadlessCommand(os.Stdout, addArgs...)
-	PrintHeadlessCommand(os.Stdout, syncArgs...)
-	fmt.Println()
-	fmt.Println("The copied token carries Calendar plus the existing Google permissions,")
-	fmt.Println("so current sync jobs keep working.")
-	fmt.Println()
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "=== Headless Server Calendar Setup ===")
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "A headless server cannot complete Google's browser consent, and the OAuth")
+	_, _ = fmt.Fprintln(out, "device flow does not support Calendar scopes. Authorize on a machine with a")
+	_, _ = fmt.Fprintln(out, "browser and copy the token to your server.")
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "Step 0: If this account already has a token on the headless server, copy")
+	_, _ = fmt.Fprintln(out, "        that existing token to the browser machine first. This lets")
+	_, _ = fmt.Fprintln(out, "        add-calendar preserve Drive or other previously granted scopes:")
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintf(out, "    mkdir -p %s\n", shellQuote(tokensDir))
+	_, _ = fmt.Fprintf(out, "    scp user@server:%s %s\n", shellQuote(tokenPath), shellQuote(tokenPath))
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "        Skip this step only when no token exists yet.")
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "Step 1: On a machine with a browser (using the SAME client_secret.json as the")
+	_, _ = fmt.Fprintln(out, "        server), run:")
+	_, _ = fmt.Fprintln(out)
+	PrintHeadlessCommand(out, addArgs...)
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "        On the consent screen, keep all existing permissions plus Calendar")
+	_, _ = fmt.Fprintln(out, "        checked — re-consent REPLACES scopes, so unchecking an existing")
+	_, _ = fmt.Fprintln(out, "        permission would drop that access.")
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "Step 2: Copy the token file to your headless server, replacing the existing one:")
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintf(out, "    ssh user@server mkdir -p %s\n", shellQuote(tokensDir))
+	_, _ = fmt.Fprintf(out, "    scp %s user@server:%s\n", shellQuote(tokenPath), shellQuote(tokenPath))
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "Step 3: On the headless server, register the calendars (no browser needed)")
+	_, _ = fmt.Fprintln(out, "        and sync:")
+	_, _ = fmt.Fprintln(out)
+	PrintHeadlessCommand(out, addArgs...)
+	PrintHeadlessCommand(out, syncArgs...)
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "The copied token carries Calendar plus the existing Google permissions,")
+	_, _ = fmt.Fprintln(out, "so current sync jobs keep working.")
+	_, _ = fmt.Fprintln(out)
 }
 
 // sanitizeEmail sanitizes an email for use in a filename.
@@ -804,21 +812,25 @@ func (m *Manager) browserFlow(
 	}
 	authURL := m.config.AuthCodeURL(state, authOpts...)
 
+	out := m.authOutput
+	if out == nil {
+		out = os.Stdout
+	}
 	if m.authURLHandler != nil {
 		if err := m.authURLHandler(ctx, authURL); err != nil {
 			return nil, err
 		}
 	} else if launchBrowser {
-		fmt.Printf("Opening browser for authorization...\n")
-		fmt.Printf("If browser doesn't open, visit:\n%s\n\n", authURL)
+		_, _ = fmt.Fprintf(out, "Opening browser for authorization...\n")
+		_, _ = fmt.Fprintf(out, "If browser doesn't open, visit:\n%s\n\n", authURL)
 		if err := openBrowser(ctx, authURL); err != nil {
 			m.logger.Warn("failed to open browser", "error", err)
 		}
 	} else {
-		fmt.Printf("\n=== Re-authorization required for %s ===\n\n", email)
-		fmt.Printf("Open this URL in your browser and select the account %s:\n\n", email)
-		fmt.Printf("  %s\n\n", authURL)
-		fmt.Printf("Waiting for authorization...\n")
+		_, _ = fmt.Fprintf(out, "\n=== Re-authorization required for %s ===\n\n", email)
+		_, _ = fmt.Fprintf(out, "Open this URL in your browser and select the account %s:\n\n", email)
+		_, _ = fmt.Fprintf(out, "  %s\n\n", authURL)
+		_, _ = fmt.Fprintf(out, "Waiting for authorization...\n")
 	}
 
 	// Wait for callback

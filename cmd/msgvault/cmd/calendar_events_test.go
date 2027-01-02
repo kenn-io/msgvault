@@ -13,19 +13,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type calendarEventsFakeClient struct {
 	err      error
-	page     store.CalendarOccurrencePage
+	page     calendarwindow.CalendarOccurrencePage
 	from, to time.Time
 }
 
-func (f *calendarEventsFakeClient) ListCalendarOccurrencesContext(_ context.Context, from, to time.Time) (store.CalendarOccurrencePage, error) {
+func (f *calendarEventsFakeClient) ListCalendarOccurrencesContext(_ context.Context, from, to time.Time) (calendarwindow.CalendarOccurrencePage, error) {
 	f.from, f.to = from, to
 	return f.page, f.err
 }
@@ -35,15 +35,15 @@ func TestCalendarEventsCommand(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string
 		args                       []string
-		page                       store.CalendarOccurrencePage
+		page                       calendarwindow.CalendarOccurrencePage
 		want, wantErr, wantWarning string
 		err                        error
 	}{
-		{name: "table", page: store.CalendarOccurrencePage{Occurrences: []store.CalendarOccurrence{{MessageID: 378, SeriesMessageID: 377, Ref: "evt:377@20270302T170000Z", Subject: "Standup", Status: "confirmed", Start: start, End: start.Add(time.Hour)}, {MessageID: 412, Ref: "evt:412", Subject: "Offsite", Status: "confirmed", AllDay: true, StartDate: "2027-03-03", EndDate: "2027-03-04"}}, Unexpandable: []store.CalendarUnexpandable{{MessageID: 500, Reason: "unsupported recurrence"}}}, want: "Standup", wantWarning: "1 event could not be expanded: message 500 (unsupported recurrence)"},
+		{name: "table", page: calendarwindow.CalendarOccurrencePage{Occurrences: []calendarwindow.CalendarOccurrence{{MessageID: 378, SeriesMessageID: 377, Ref: "evt:377@20270302T170000Z", Subject: "Standup", Status: "confirmed", Start: start, End: start.Add(time.Hour)}, {MessageID: 412, Ref: "evt:412", Subject: "Offsite", Status: "confirmed", AllDay: true, StartDate: "2027-03-03", EndDate: "2027-03-04"}}, Unexpandable: []calendarwindow.CalendarUnexpandable{{MessageID: 500, Reason: "unsupported recurrence"}}}, want: "Standup", wantWarning: "1 event could not be expanded: message 500 (unsupported recurrence)"},
 		{name: "empty", want: "No archived calendar events from 2027-03-01 to 2027-04-01."},
-		{name: "json", args: []string{"--json"}, page: store.CalendarOccurrencePage{Occurrences: []store.CalendarOccurrence{{MessageID: 378, SeriesMessageID: 377, Subject: "Standup", Start: start, End: start.Add(time.Hour)}}, Unexpandable: []store.CalendarUnexpandable{}}, want: `"message_id":378`},
-		{name: "deleted", page: store.CalendarOccurrencePage{Occurrences: []store.CalendarOccurrence{{MessageID: 378, Subject: "Removed event", Status: "confirmed", DeletedFromSource: true, Start: start, End: start.Add(time.Hour)}}}, want: "deleted"},
-		{name: "terminal controls", page: store.CalendarOccurrencePage{Occurrences: []store.CalendarOccurrence{{MessageID: 378, Subject: "Planning\x1b[31m red\x1b[0m\nmeeting", Status: "confirmed", Start: start, End: start.Add(time.Hour)}}}, want: "Planning red meeting"},
+		{name: "json", args: []string{"--json"}, page: calendarwindow.CalendarOccurrencePage{Occurrences: []calendarwindow.CalendarOccurrence{{MessageID: 378, SeriesMessageID: 377, Subject: "Standup", Start: start, End: start.Add(time.Hour)}}, Unexpandable: []calendarwindow.CalendarUnexpandable{}}, want: `"message_id":378`},
+		{name: "deleted", page: calendarwindow.CalendarOccurrencePage{Occurrences: []calendarwindow.CalendarOccurrence{{MessageID: 378, Subject: "Removed event", Status: "confirmed", DeletedFromSource: true, Start: start, End: start.Add(time.Hour)}}}, want: "deleted"},
+		{name: "terminal controls", page: calendarwindow.CalendarOccurrencePage{Occurrences: []calendarwindow.CalendarOccurrence{{MessageID: 378, Subject: "Planning\x1b[31m red\x1b[0m\nmeeting", Status: "confirmed", Start: start, End: start.Add(time.Hour)}}}, want: "Planning red meeting"},
 		{name: "too broad", err: &daemonclient.APIError{Status: 400, Code: "query_too_broad", Message: "calendar query is too broad; long-running series count steps from their start; a narrower window may not reduce the work"}, wantErr: "calendar query is too broad; long-running series count steps from their start; a narrower window may not reduce the work"},
 		{name: "series cap", err: &daemonclient.APIError{Status: 400, Code: "query_too_broad", Message: "calendar query is too broad: more than 2000 recurring series overlap the window; a narrower window will not reduce open-ended series"}, wantErr: "calendar query is too broad: more than 2000 recurring series overlap the window; a narrower window will not reduce open-ended series"},
 		{name: "account", args: []string{"--account", "calendar@example.com"}, wantErr: "--account is only valid"},
@@ -73,7 +73,7 @@ func TestCalendarEventsCommand(t *testing.T) {
 				requirements.ErrorContains(err, tc.wantErr)
 				if tc.name == "too broad" || tc.name == "series cap" {
 					requirements.EqualError(err, tc.wantErr)
-					requirements.ErrorIs(err, store.ErrQueryTooBroad)
+					requirements.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 				}
 				return
 			}
@@ -99,7 +99,7 @@ func TestCalendarEventsCommand(t *testing.T) {
 				assertions.Contains(out.String(), "evt:412")
 			}
 			if tc.name == "json" {
-				var page store.CalendarOccurrencePage
+				var page calendarwindow.CalendarOccurrencePage
 				requirements.NoError(json.Unmarshal(out.Bytes(), &page))
 				requirements.Len(page.Occurrences, 1)
 				assertions.Equal("Standup", page.Occurrences[0].Subject)
@@ -132,13 +132,10 @@ func TestCalendarEventsRFC3339Bounds(t *testing.T) {
 }
 
 func TestCalendarEventsDateBoundsSkippedMidnight(t *testing.T) {
+	if runInTimezoneProcess(t, "America/Sao_Paulo") {
+		return
+	}
 	assert, require := assert.New(t), require.New(t)
-	t.Setenv("TZ", "America/Sao_Paulo")
-	zone, err := time.LoadLocation("America/Sao_Paulo")
-	require.NoError(err)
-	previous := time.Local
-	time.Local = zone
-	t.Cleanup(func() { time.Local = previous })
 	fake := &calendarEventsFakeClient{}
 	cmd := newCalendarEventsCommand(func(context.Context) (calendarEventsClient, func(), error) { return fake, func() {}, nil })
 	cmd.SetOut(&bytes.Buffer{})
@@ -175,14 +172,11 @@ func TestCalendarEventsInvalidBounds(t *testing.T) {
 }
 
 func TestCalendarEventsSkippedMidnightWindow(t *testing.T) {
+	if runInTimezoneProcess(t, "America/Sao_Paulo") {
+		return
+	}
 	assertions, requirements := assert.New(t), require.New(t)
-	t.Setenv("TZ", "America/Sao_Paulo")
-	zone, err := time.LoadLocation("America/Sao_Paulo")
-	requirements.NoError(err)
-	previous := time.Local
-	time.Local = zone
-	t.Cleanup(func() { time.Local = previous })
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gcal", "calendar@example.com")
 	requirements.NoError(err)
 	var ids []int64
@@ -226,7 +220,7 @@ func TestCalendarEventsSkippedMidnightWindow(t *testing.T) {
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"--from", tc.from, "--to", tc.to, "--json"})
 			requirements.NoError(cmd.Execute())
-			var page store.CalendarOccurrencePage
+			var page calendarwindow.CalendarOccurrencePage
 			requirements.NoError(json.Unmarshal(out.Bytes(), &page))
 			got := make([]int64, 0, len(page.Occurrences))
 			for _, occurrence := range page.Occurrences {
@@ -239,14 +233,11 @@ func TestCalendarEventsSkippedMidnightWindow(t *testing.T) {
 }
 
 func TestCalendarEventsSkippedDateWindow(t *testing.T) {
+	if runInTimezoneProcess(t, "Pacific/Apia") {
+		return
+	}
 	assertions, requirements := assert.New(t), require.New(t)
-	t.Setenv("TZ", "Pacific/Apia")
-	zone, err := time.LoadLocation("Pacific/Apia")
-	requirements.NoError(err)
-	previous := time.Local
-	time.Local = zone
-	t.Cleanup(func() { time.Local = previous })
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gcal", "calendar@example.com")
 	requirements.NoError(err)
 	for _, raw := range []string{
@@ -291,7 +282,7 @@ func TestCalendarEventsSkippedDateWindow(t *testing.T) {
 			cmd.SetErr(&bytes.Buffer{})
 			cmd.SetArgs([]string{"--from", tc.from, "--to", tc.to, "--json"})
 			requirements.NoError(cmd.Execute())
-			var page store.CalendarOccurrencePage
+			var page calendarwindow.CalendarOccurrencePage
 			requirements.NoError(json.Unmarshal(out.Bytes(), &page))
 			var got []string
 			for _, occurrence := range page.Occurrences {

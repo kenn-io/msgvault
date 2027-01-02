@@ -11,12 +11,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
-func removePublishedScalarNameOwner(t *testing.T, st *store.Store, personID int64, book store.CardDAVAddressBook) {
+func removePublishedScalarNameOwner(t *testing.T, st *store.Store, personID int64, book carddavrecord.AddressBook) {
 	t.Helper()
-	resource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+	resource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 	require.NoError(t, err)
 	record, err := st.GetVCardResourceEnvelopeContext(t.Context(), "carddav:"+strconv.FormatInt(book.ID, 10), resource.Href)
 	require.NoError(t, err)
@@ -76,7 +78,7 @@ func TestLegacyPublicationNamePreservesImportedHistory(t *testing.T) {
 	service, st, personID, book := seededMutationService(t, fixture)
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	removePublishedScalarNameOwner(t, st, personID, book)
-	resource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+	resource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 	require.NoError(err)
 	sourceRef := "carddav:" + strconv.FormatInt(book.ID, 10)
 	name, err := st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
@@ -102,7 +104,7 @@ func TestLegacyPublicationNameSurvivesFirstRemoteEditBeforeReconciliation(t *tes
 	service, st, personID, book := seededMutationService(t, fixture)
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	removePublishedScalarNameOwner(t, st, personID, book)
-	resource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+	resource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 	require.NoError(err)
 	require.True(resource.LocallyPublished)
 
@@ -113,7 +115,7 @@ func TestLegacyPublicationNameSurvivesFirstRemoteEditBeforeReconciliation(t *tes
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
 
-	hasHistory, err := st.HasCardDAVImportedNameHistoryContext(t.Context(), book.ID, personID, resource.Href)
+	hasHistory, err := carddavrepo.New(st.Core()).HasImportedNameHistory(t.Context(), book.ID, personID, resource.Href)
 	require.NoError(err)
 	assert.False(hasHistory)
 	person, err := st.GetPersonContext(t.Context(), personID)
@@ -141,27 +143,27 @@ func TestRemoteMatchedCardKeepsUnownedFullNameAfterPublication(t *testing.T) {
 	semanticHash, err := SemanticHash(body)
 	require.NoError(err)
 	fixture.body, fixture.etag, fixture.href = append([]byte(nil), body...), `"one"`, "/books/personal/person.vcf"
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision,
-		Upserts: []store.CardDAVRemoteResource{{
+		Upserts: []carddavrecord.RemoteResource{{
 			Href: href, RemoteUID: "person", RemoteETag: fixture.etag, RemoteBody: body,
 			SemanticHash: semanticHash, DisplayName: "Remote Example",
 		}},
 	})
 	require.NoError(err)
-	hasImportedNameHistory, err := st.HasCardDAVImportedNameHistoryContext(t.Context(), book.ID, personID, href)
+	hasImportedNameHistory, err := carddavrepo.New(st.Core()).HasImportedNameHistory(t.Context(), book.ID, personID, href)
 	require.NoError(err)
 	assert.False(hasImportedNameHistory)
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 	require.NoError(err)
-	assert.Equal(store.CardDAVGovernanceLocal, resource.Governance)
+	assert.Equal(carddavrecord.GovernanceLocal, resource.Governance)
 	assert.False(resource.LocallyPublished)
 
 	require.NoError(service.PublishPerson(t.Context(), personID))
-	resource, err = st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+	resource, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 	require.NoError(err)
 	assert.False(resource.LocallyPublished)
 	assert.Equal(0, fixture.puts, string(fixture.body))
@@ -175,7 +177,7 @@ func TestRemoteMatchedCardKeepsUnownedFullNameAfterPublication(t *testing.T) {
 	require.NoError(err)
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	assert.Equal(1, fixture.puts)
-	resource, err = st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+	resource, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 	require.NoError(err)
 	assert.False(resource.LocallyPublished)
 	person, err = st.GetPersonContext(t.Context(), personID)
@@ -231,18 +233,18 @@ func TestLegacyPublicationNameAdoptionBoundaries(t *testing.T) {
 			envelope.OriginalRawBytes = body(tc.original)
 			envelope.SourceRef, envelope.SourceResourceUID = "carddav:1", "https://contacts.example/books/personal/person.vcf"
 			person := store.Person{ID: 1, VCardUID: "person", DisplayName: new("New Example")}
-			publication := &store.CardDAVPublication{Desired: !tc.undesired, PersonID: 1, AddressBookID: 1, Href: envelope.SourceResourceUID}
+			publication := &carddavrecord.Publication{Desired: !tc.undesired, PersonID: 1, AddressBookID: 1, Href: envelope.SourceResourceUID}
 			if tc.pending {
-				publication.PendingOperation = store.CardDAVMutationUpdate
+				publication.PendingOperation = carddavrecord.MutationUpdate
 			}
-			governance := store.CardDAVGovernanceLocal
+			governance := carddavrecord.GovernanceLocal
 			if tc.remote {
-				governance = store.CardDAVGovernanceRemote
+				governance = carddavrecord.GovernanceRemote
 			}
 			source := &store.CardDAVPublicationReviewSource{
 				Person: person, Snapshot: &store.PersonVCardSnapshot{Profile: store.PersonProfile{Person: person}},
-				Book: store.CardDAVAddressBook{ID: 1, SupportedVCardVersions: []string{"4.0"}}, Publication: publication,
-				Resource: &store.CardDAVResource{Governance: governance, Href: envelope.SourceResourceUID, LocallyPublished: tc.localPublication},
+				Book: carddavrecord.AddressBook{ID: 1, SupportedVCardVersions: []string{"4.0"}}, Publication: publication,
+				Resource: &carddavrecord.Resource{Governance: governance, Href: envelope.SourceResourceUID, LocallyPublished: tc.localPublication},
 				Envelope: &store.VCardResourceEnvelopeRecord{ResourceEnvelope: envelope},
 			}
 			prepared, err := service.preparePublicationEnvelope(source)
@@ -271,11 +273,11 @@ func TestPublicationBlankNameRemainsValid(t *testing.T) {
 			person := store.Person{ID: 1, VCardUID: "person", DisplayName: new("Initial Example")}
 			source := &store.CardDAVPublicationReviewSource{
 				Person: person, Snapshot: &store.PersonVCardSnapshot{Profile: store.PersonProfile{Person: person}},
-				Book: store.CardDAVAddressBook{ID: 1, CanonicalURL: "https://contacts.example/books/personal/", SupportedVCardVersions: []string{string(version)}},
+				Book: carddavrecord.AddressBook{ID: 1, CanonicalURL: "https://contacts.example/books/personal/", SupportedVCardVersions: []string{string(version)}},
 			}
 			first, err := service.preparePublicationEnvelope(source)
 			require.NoError(err)
-			source.Resource = &store.CardDAVResource{}
+			source.Resource = &carddavrecord.Resource{}
 			source.Envelope = &store.VCardResourceEnvelopeRecord{ResourceEnvelope: first}
 			source.Person.DisplayName, source.Snapshot.Profile.Person.DisplayName = nil, nil
 			cleared, err := service.preparePublicationEnvelope(source)
@@ -309,9 +311,9 @@ func TestLegacyPublicationNameRepairWithEqualTypedName(t *testing.T) {
 	envelope.NativeMappings = []vcard.NativeMapping{{Identity: names[1].Identity, SourceRef: envelope.SourceRef, Table: "person_names", RowID: 10, Field: "formatted", Kind: vcard.HandlingNative}}
 	person := store.Person{ID: 1, VCardUID: "person", DisplayName: new("Initial Example")}
 	source := &store.CardDAVPublicationReviewSource{
-		Person: person, Book: store.CardDAVAddressBook{ID: 1, SupportedVCardVersions: []string{"4.0"}},
-		Publication: &store.CardDAVPublication{PersonID: 1, AddressBookID: 1, Href: envelope.SourceResourceUID, Desired: true},
-		Resource:    &store.CardDAVResource{Governance: store.CardDAVGovernanceLocal, LocallyPublished: true, Href: envelope.SourceResourceUID},
+		Person: person, Book: carddavrecord.AddressBook{ID: 1, SupportedVCardVersions: []string{"4.0"}},
+		Publication: &carddavrecord.Publication{PersonID: 1, AddressBookID: 1, Href: envelope.SourceResourceUID, Desired: true},
+		Resource:    &carddavrecord.Resource{Governance: carddavrecord.GovernanceLocal, LocallyPublished: true, Href: envelope.SourceResourceUID},
 		Envelope:    &store.VCardResourceEnvelopeRecord{ResourceEnvelope: envelope},
 		Snapshot: &store.PersonVCardSnapshot{Profile: store.PersonProfile{Person: person, Names: []store.PersonName{{
 			Envelope: store.ValueEnvelope{ID: 10, Source: store.ProvenanceUser}, NameKind: store.PersonNameFormatted, Formatted: new("Initial Example"),
@@ -334,7 +336,7 @@ func TestLegacyPublicationOriginMigrationRepairsPublishedCard(t *testing.T) {
 	service, st, personID, book := seededMutationService(t, fixture)
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	removePublishedScalarNameOwner(t, st, personID, book)
-	publishedResource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+	publishedResource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 	require.NoError(err)
 	// Use unambiguous ordering evidence; same-second ambiguity is covered in store tests.
 	_, err = st.DB().Exec(st.Rebind(`UPDATE carddav_publications SET created_at = ?
@@ -347,7 +349,7 @@ func TestLegacyPublicationOriginMigrationRepairsPublishedCard(t *testing.T) {
 	_, err = st.DB().Exec(st.Rebind(`DELETE FROM applied_migrations WHERE name = ?`), "carddav_local_publication_origin_v1")
 	require.NoError(err)
 	require.NoError(st.InitSchemaContext(t.Context()))
-	resource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+	resource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 	require.NoError(err)
 	assert.True(resource.LocallyPublished)
 
@@ -379,13 +381,14 @@ func TestLegacyPublicationNameRemovalBeforeAdoptionRequiresConflict(t *testing.T
 			require.NoError(service.PublishPerson(t.Context(), personID))
 			removePublishedScalarNameOwner(t, st, personID, book)
 
+			fixture.body = changeRemoteStructuredName(t, fixture.body, "N:;;;;")
 			fixture.body = bytes.Replace(fixture.body, []byte("FN:Alice Example\r\n"), []byte(tc.replacement), 1)
 			fixture.etag = `"remote-removal"`
 			_, err := service.Sync(t.Context(), SyncOptions{Full: true})
 			require.NoError(err)
-			resource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+			resource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 			require.NoError(err)
-			conflict, err := st.GetUnresolvedCardDAVConflictForMappingContext(t.Context(), book.ID, resource.Href)
+			conflict, err := carddavrepo.New(st.Core()).GetUnresolvedConflictForMapping(t.Context(), book.ID, resource.Href)
 			require.NoError(err, "a pull must not let the label replace the removed name")
 
 			require.NoError(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepRemote))
@@ -413,12 +416,12 @@ func TestRemoteMatchedCardNameRemovalRequiresConflict(t *testing.T) {
 	semanticHash, err := SemanticHash(body)
 	require.NoError(err)
 	fixture.body, fixture.etag, fixture.href = append([]byte(nil), body...), `"one"`, "/books/personal/person.vcf"
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision,
-		Upserts: []store.CardDAVRemoteResource{{
+		Upserts: []carddavrecord.RemoteResource{{
 			Href: href, RemoteUID: "person", RemoteETag: fixture.etag, RemoteBody: body,
 			SemanticHash: semanticHash, DisplayName: "Remote Example",
 		}},
@@ -433,7 +436,7 @@ func TestRemoteMatchedCardNameRemovalRequiresConflict(t *testing.T) {
 	fixture.mu.Unlock()
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
-	_, err = st.GetUnresolvedCardDAVConflictForMappingContext(t.Context(), book.ID, href)
+	_, err = carddavrepo.New(st.Core()).GetUnresolvedConflictForMapping(t.Context(), book.ID, href)
 	require.NoError(err, "a pull must not let the local label replace the removed name")
 }
 
@@ -450,9 +453,9 @@ func TestLegacyPublicationNameKeepRemote(t *testing.T) {
 			})
 			require.NoError(err)
 		})
-		resource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+		resource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 		require.NoError(err)
-		hasHistory, err := st.HasCardDAVImportedNameHistoryContext(t.Context(), book.ID, personID, resource.Href)
+		hasHistory, err := carddavrepo.New(st.Core()).HasImportedNameHistory(t.Context(), book.ID, personID, resource.Href)
 		require.NoError(err)
 		assert.False(hasHistory, "keep_remote must not import an unchanged legacy name")
 
@@ -473,9 +476,9 @@ func TestLegacyPublicationNameKeepRemote(t *testing.T) {
 			_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, new("Local Example"))
 			require.NoError(err)
 		})
-		resource, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+		resource, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 		require.NoError(err)
-		hasHistory, err := st.HasCardDAVImportedNameHistoryContext(t.Context(), book.ID, personID, resource.Href)
+		hasHistory, err := carddavrepo.New(st.Core()).HasImportedNameHistory(t.Context(), book.ID, personID, resource.Href)
 		require.NoError(err)
 		assert.True(hasHistory)
 		puts := fixture.puts
@@ -489,7 +492,7 @@ func TestLegacyPublicationNameKeepRemote(t *testing.T) {
 // remote NOTE edit, and resolves the resulting conflict with keep_remote.
 func legacyKeepRemoteConflict(
 	t *testing.T, localEdit func(*store.Store, int64),
-) (*conflictMutationServer, *Service, *store.Store, int64, store.CardDAVAddressBook) {
+) (*conflictMutationServer, *Service, *store.Store, int64, carddavrecord.AddressBook) {
 	t.Helper()
 	fixture := &conflictMutationServer{}
 	server := httptest.NewServer(fixture.handler(t))

@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 var (
@@ -99,13 +101,14 @@ type MessageIDResolver interface {
 var _ MessageIDResolver = (*SQLiteEngine)(nil)
 
 // ResolveMessageID resolves live archive messages, trying a positive internal ID before an unambiguous provider message ID.
+// A hidden internal ID returns visibility.ErrMessageHidden and never tries the provider message ID.
 func (e *SQLiteEngine) ResolveMessageID(ctx context.Context, ref string) (int64, string, error) {
 	if n, err := strconv.ParseInt(ref, 10, 64); err == nil && n > 0 {
-		record, err := e.resolveMessageRecord(ctx, MessageRef{ID: n}, nil)
+		record, err := e.resolveMessageRef(ctx, MessageRef{ID: n}, nil)
 		if err == nil {
 			return record.MessageID, record.SourceMessageID, nil
 		}
-		if !errors.Is(err, store.ErrMessageNotFound) {
+		if !errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, visibility.ErrMessageHidden) {
 			return 0, "", err
 		}
 	}
@@ -123,7 +126,7 @@ func (e *SQLiteEngine) ReadOriginalMessage(ctx context.Context, ref MessageRef, 
 	if maxBytes < 0 || maxBytes == math.MaxInt64 {
 		return nil, errors.New("maxBytes must be non-negative and less than MaxInt64")
 	}
-	record, err := e.resolveMessageRecord(ctx, ref, nil)
+	record, err := e.resolveMessageRef(ctx, ref, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -131,11 +134,11 @@ func (e *SQLiteEngine) ReadOriginalMessage(ctx context.Context, ref MessageRef, 
 	var compressed []byte
 	var format, compression sql.NullString
 	var storedBytes int64
-	rawColumn, rawSize := messageRawColumns("", maxBytes)
-	err = e.queryRowContext(ctx, fmt.Sprintf(`
+	rawColumn := messageRawColumn(maxBytes)
+	err = e.QueryRowContext(ctx, fmt.Sprintf(`
 		SELECT %s, mr.raw_format, mr.compression, %s
 		FROM message_raw mr WHERE mr.message_id = ?
-	`, rawColumn, rawSize), record.MessageID).Scan(&compressed, &format, &compression, &storedBytes)
+	`, rawColumn, messageRawSizeSQL), record.MessageID).Scan(&compressed, &format, &compression, &storedBytes)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && format.String != "mime") {
 		return nil, fmt.Errorf("message %d: %w", record.MessageID, ErrOriginalMIMEUnavailable)
 	}
@@ -150,6 +153,34 @@ func (e *SQLiteEngine) ReadOriginalMessage(ctx context.Context, ref MessageRef, 
 		return nil, fmt.Errorf("decode original MIME for message %d: %w", record.MessageID, err)
 	}
 	return &OriginalMessage{MessageRecord: *record, MIME: mime}, nil
+}
+
+// resolveMessageRef resolves ref and reports visibility.ErrMessageHidden when its
+// internal ID names a hidden duplicate the caller may otherwise read.
+func (e *SQLiteEngine) resolveMessageRef(ctx context.Context, ref MessageRef, sourceIDs []int64) (*MessageRecord, error) {
+	record, err := e.resolveMessageRecord(ctx, ref, sourceIDs)
+	if ref.ID == 0 || !errors.Is(err, store.ErrMessageNotFound) {
+		return record, err
+	}
+	conditions, args := []string{"m.id = ?", "NOT (" + store.LiveMessagesWhere("m", false) + ")"}, []any{ref.ID}
+	if ref.Account != "" {
+		conditions, args = append(conditions, "s.identifier = ?"), append(args, ref.Account)
+	}
+	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
+	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
+	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	var hidden bool
+	if err := e.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM messages m JOIN sources s ON s.id = m.source_id
+			WHERE `+strings.Join(conditions, " AND ")+`
+		)`, args...).Scan(&hidden); err != nil {
+		return nil, fmt.Errorf("check hidden message: %w", err)
+	}
+	if hidden {
+		return nil, visibility.ErrMessageHidden
+	}
+	return nil, err
 }
 
 func (e *SQLiteEngine) resolveMessageRecord(ctx context.Context, ref MessageRef, sourceIDs []int64) (*MessageRecord, error) {
@@ -172,7 +203,7 @@ func (e *SQLiteEngine) resolveMessageRecord(ctx context.Context, ref MessageRef,
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	rows, err := e.queryContext(ctx, `
+	rows, err := e.QueryContext(ctx, `
 		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.conversation_id, 0),
 		       COALESCE(conv.source_conversation_id, ''),
 		       s.id, s.identifier, s.source_type, s.last_sync_at
@@ -291,8 +322,15 @@ type ThreadQuery struct {
 
 // ThreadMessage is one archived message in a conversation listing.
 type ThreadMessage struct {
+	IsDraft          bool                    `json:"is_draft,omitzero"`
+	IsEdited         bool                    `json:"is_edited,omitzero"`
+	Reactions        []store.MessageReaction `json:"reactions,omitempty"`
+	ReplyToMessageID *int64                  `json:"reply_to_message_id,omitempty"`
+	AttachmentNames  []string                `json:"attachment_names,omitzero"`
+
 	ID                  int64      `json:"id"`
 	SourceMessageID     string     `json:"source_message_id"`
+	MessageType         string     `json:"-"`
 	Subject             string     `json:"subject"`
 	SentAt              *time.Time `json:"sent_at,omitzero"`
 	From                []Address  `json:"from"`
@@ -344,7 +382,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	if q.ThreadID != "" {
 		header, err = e.resolveThreadRecord(ctx, q.ThreadID, q.Account, q.SourceIDs)
 	} else {
-		header, err = e.resolveMessageRecord(ctx, q.MessageRef, q.SourceIDs)
+		header, err = e.resolveMessageRef(ctx, q.MessageRef, q.SourceIDs)
 	}
 	if err != nil {
 		return nil, err
@@ -356,14 +394,14 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	where := strings.Join(conditions, " AND ")
 	page := &ThreadPage{MessageRecord: *header, Offset: offset, Messages: []ThreadMessage{}}
 	if !q.All {
-		if err := e.queryRowContext(ctx, `
+		if err := e.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM messages m WHERE `+where, args...).Scan(&page.Total); err != nil {
 			return nil, fmt.Errorf("count thread messages: %w", err)
 		}
 	}
 
 	statement := `
-		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.subject, ''), m.sent_at,
+		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.message_type, ''), COALESCE(m.subject, ''), m.sent_at,
 		       COALESCE(m.attachment_count, 0), m.deleted_from_source_at,
 		       CASE WHEN EXISTS (
 		           SELECT 1 FROM message_raw mr
@@ -379,7 +417,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	if q.All && q.MaxMembers > 0 {
 		statement += fmt.Sprintf(" LIMIT %d", q.MaxMembers+1)
 	}
-	rows, err := e.queryContext(ctx, statement, args...)
+	rows, err := e.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list thread messages: %w", err)
 	}
@@ -388,7 +426,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 		var msg ThreadMessage
 		var sentAt, deletedAt sql.NullTime
 		var hasRaw int
-		if err := rows.Scan(&msg.ID, &msg.SourceMessageID, &msg.Subject, &sentAt,
+		if err := rows.Scan(&msg.ID, &msg.SourceMessageID, &msg.MessageType, &msg.Subject, &sentAt,
 			&msg.AttachmentCount, &deletedAt, &hasRaw); err != nil {
 			return nil, fmt.Errorf("scan thread message: %w", err)
 		}
@@ -433,7 +471,7 @@ func (e *SQLiteEngine) resolveThreadRecord(ctx context.Context, threadID, accoun
 	}
 	filtered, args := appendSourceFilter([]string{conditions}, args, "conv.", nil, sourceIDs)
 	filtered, args = appendSourceFilter(filtered, args, "conv.", nil, sourcescope.IDs(ctx))
-	rows, err := e.queryContext(ctx, `
+	rows, err := e.QueryContext(ctx, `
 		SELECT conv.id, conv.source_conversation_id, s.id, s.identifier, s.source_type, s.last_sync_at
 		FROM conversations conv
 		JOIN sources s ON s.id = conv.source_id
@@ -480,7 +518,7 @@ func (e *SQLiteEngine) fillThreadParticipants(ctx context.Context, messages []Th
 		ids[i] = msg.ID
 		placeholders[i] = "?"
 	}
-	rows, err := e.queryContext(ctx, fmt.Sprintf(`
+	rows, err := e.QueryContext(ctx, fmt.Sprintf(`
 		SELECT message_id, recipient_type, address, display_name
 		FROM (
 			SELECT mr.message_id, mr.recipient_type,
@@ -503,7 +541,7 @@ func (e *SQLiteEngine) fillThreadParticipants(ctx context.Context, messages []Th
 			  )
 		) participants
 		ORDER BY message_id, recipient_id
-	`, recipientNameExpr("mr", "p"), strings.Join(placeholders, ","), participantNameExpr("p")), slices.Concat(ids, ids)...)
+	`, parquetviews.RecipientNameExpr("mr", "p"), strings.Join(placeholders, ","), participantNameExpr("p")), slices.Concat(ids, ids)...)
 	if err != nil {
 		return fmt.Errorf("fetch thread participants: %w", err)
 	}

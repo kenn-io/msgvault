@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 )
@@ -17,8 +18,8 @@ type IMAPFolderState struct {
 }
 
 // GetIMAPFolderStates returns the saved per-mailbox sync states for a source.
-func (s *Store) GetIMAPFolderStates(sourceID int64) ([]IMAPFolderState, error) {
-	rows, err := s.db.Query(`
+func (s *Store) GetIMAPFolderStates(ctx context.Context, sourceID int64) ([]IMAPFolderState, error) {
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT mailbox, uidvalidity, uidnext, highest_modseq
 		FROM imap_folder_state
 		WHERE source_id = ?

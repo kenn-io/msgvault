@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestScreenViewsFollowPresentationAndUserActivity(t *testing.T) {
@@ -38,7 +39,7 @@ func TestScreenViewsFollowPresentationAndUserActivity(t *testing.T) {
 		updated, command := m.Update(msg)
 		m = asModel(t, updated)
 		if command != nil {
-			_ = runBatchCommand(t, command)
+			_ = tuitest.RunBatch(t, command)
 		}
 	}
 	update(tea.BackgroundColorMsg{})
@@ -56,7 +57,7 @@ func TestScreenViewsFollowPresentationAndUserActivity(t *testing.T) {
 	m.mode = modePeople
 	m.transitionBuffer = ""
 	update(key(','))
-	assertions.True(m.settings.active)
+	assertions.True(m.settings.Active())
 	assertions.Equal("settings", screens[len(screens)-1])
 	update(keyEsc())
 	assertions.Equal("directory", screens[len(screens)-1])
@@ -83,7 +84,7 @@ func TestMessageOpenedFollowsReadableTransitions(t *testing.T) {
 				updated, cmd := m.Update(msg)
 				m = asModel(t, updated)
 				if cmd != nil {
-					_ = runBatchCommand(t, cmd)
+					_ = tuitest.RunBatch(t, cmd)
 				}
 			}
 			update(tea.WindowSizeMsg{Width: 100, Height: 24})
@@ -92,9 +93,9 @@ func TestMessageOpenedFollowsReadableTransitions(t *testing.T) {
 			update(key('x'))
 			update(tea.WindowSizeMsg{Width: 110, Height: 24})
 			assert.Equal(1, calls, "unrelated updates do not retry a failed report")
-			m.settings.active = true
+			m.settings, _ = m.settings.Update(key(','))
 			update(tea.WindowSizeMsg{Width: 100, Height: 24})
-			m.settings.active = false
+			m.settings, _ = m.settings.Update(keyEsc())
 			update(tea.WindowSizeMsg{Width: 100, Height: 24})
 			assert.Equal(2, calls, "returning to cached readable content is a new transition")
 			m.messageDetail.ID, m.meetingState.detail.ID = 2, 2

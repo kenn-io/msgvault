@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -18,6 +20,34 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
 )
+
+func TestDaemonProcessCreateTimeStableAcrossBootTimeSkew(t *testing.T) {
+	// Isolate gopsutil's process-wide boot time cache from other tests.
+	if os.Getenv("MSGVAULT_TEST_BOOT_TIME") != "1" {
+		executable, err := os.Executable()
+		require.NoError(t, err)
+		cmd := exec.CommandContext(t.Context(), executable, "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), "MSGVAULT_TEST_BOOT_TIME=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+
+	root := t.TempDir()
+	t.Setenv("HOST_PROC", root)
+	pid := os.Getpid()
+	require.NoError(t, os.Symlink("/proc/self", filepath.Join(root, strconv.Itoa(pid))))
+	// Linux uses stat on hosts and uptime in Docker and LXC guests.
+	writeBootTime := func(offset int) {
+		require.NoError(t, os.WriteFile(filepath.Join(root, "stat"), fmt.Appendf(nil, "btime %d\n", 1700000000+offset), 0600))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "uptime"), fmt.Appendf(nil, "%d.00 0.00\n", 3600-offset), 0600))
+	}
+	writeBootTime(0)
+	created, ok := processCreateTimeMillis(pid)
+	require.True(t, ok)
+	writeBootTime(1)
+	assert.True(t, processCreateTimeMatches(pid, strconv.FormatInt(created, 10)))
+}
 
 func TestListLiveDaemonRuntimeRecordsKeepsForeignRecord(t *testing.T) {
 	require := require.New(t)
@@ -77,6 +107,9 @@ var daemonPIDNamespaceProbe struct {
 	err    error
 }
 
+// runDaemonPIDNamespace runs a helper test under Bubblewrap. Merge-queue runners
+// block pivot_root, so list every test that calls this in PID_NAMESPACE_TESTS in
+// .github/workflows/ci.yml, which runs them in a container there.
 func runDaemonPIDNamespace(t *testing.T, dataDir, mode string) {
 	t.Helper()
 	bwrap, err := exec.LookPath("bwrap")
@@ -192,7 +225,7 @@ func TestDaemonRuntimePIDNamespaceHelper(t *testing.T) {
 		})
 	}
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	owner, err := claimServeOwnership(ctx, cfg, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(ctx, cfg, 8123, "v-test")
 	requirements.NoError(err, "serve starts over the dead sibling record")
 	if mode == "restart" {
 		t.Cleanup(func() { requirements.NoError(owner.Close()) })

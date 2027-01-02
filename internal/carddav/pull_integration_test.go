@@ -10,12 +10,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func integrationRemoteResource(href, uid, etag string) store.CardDAVRemoteResource {
+func integrationRemoteResource(href, uid, etag string) carddavrecord.RemoteResource {
 	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:" + uid + "\r\nEMAIL:" + uid + "@example.test\r\nEND:VCARD\r\n")
-	return store.CardDAVRemoteResource{
+	return carddavrecord.RemoteResource{
 		Href: href, RemoteUID: uid, RemoteETag: etag, RemoteBody: body,
 		SemanticHash: "semantic-" + uid, DisplayName: uid, Emails: []string{uid + "@example.test"},
 	}
@@ -31,18 +33,18 @@ func TestSnapshot507NeverTombstonesOmittedResources(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	service, st, book := newPullService(t, server, false)
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	seed := integrationRemoteResource(server.URL+"/books/personal/keep.vcf", "keep", `"seed"`)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, ReplaceAll: true, Upserts: []store.CardDAVRemoteResource{seed},
+		SyncRevision: book.SyncRevision, ReplaceAll: true, Upserts: []carddavrecord.RemoteResource{seed},
 	})
 	require.NoError(err)
 
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.ErrorIs(err, ErrTruncatedSnapshot)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, seed.Href)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, seed.Href)
 	require.NoError(err)
 }
 
@@ -55,18 +57,18 @@ func TestSnapshotHTTP507NeverTombstonesOmittedResources(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	service, st, book := newPullService(t, server, false)
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	seed := integrationRemoteResource(server.URL+"/books/personal/keep.vcf", "keep", `"seed"`)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, ReplaceAll: true, Upserts: []store.CardDAVRemoteResource{seed},
+		SyncRevision: book.SyncRevision, ReplaceAll: true, Upserts: []carddavrecord.RemoteResource{seed},
 	})
 	require.NoError(err)
 
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.ErrorIs(err, ErrTruncatedSnapshot)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, seed.Href)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, seed.Href)
 	require.NoError(err)
 }
 
@@ -89,7 +91,7 @@ func TestSnapshotAcceptsEquivalentCollectionURLWithTrailingSlash(t *testing.T) {
 	result, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
 	assert.Equal(t, 1, result.Created)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID,
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID,
 		server.URL+"/books/personal/alice.vcf")
 	require.NoError(err)
 }
@@ -114,7 +116,7 @@ func TestSnapshotMovesResourceByAddressBookScopedRemoteUID(t *testing.T) {
 	first, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
 	assert.Equal(1, first.Created)
-	oldMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, oldHref)
+	oldMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, oldHref)
 	require.NoError(err)
 	require.NotNil(oldMapping.PersonID)
 	personID := *oldMapping.PersonID
@@ -125,13 +127,13 @@ func TestSnapshotMovesResourceByAddressBookScopedRemoteUID(t *testing.T) {
 	assert.Equal(0, second.Created)
 	assert.Equal(1, second.Updated)
 	assert.Equal(0, second.Removed)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, oldHref)
-	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
-	newMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, newHref)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, oldHref)
+	require.ErrorIs(err, carddavrecord.ErrResourceNotFound)
+	newMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, newHref)
 	require.NoError(err)
 	require.NotNil(newMapping.PersonID)
 	assert.Equal(personID, *newMapping.PersonID)
-	resources, err := st.ListCardDAVResourcesContext(t.Context(), book.ID)
+	resources, err := carddavrepo.New(st.Core()).ListResources(t.Context(), book.ID)
 	require.NoError(err)
 	assert.Len(resources, 1)
 	_, err = st.GetVCardResourceEnvelopeContext(t.Context(), "carddav:1", oldHref)
@@ -160,7 +162,7 @@ func TestSnapshotDuplicateRemoteUIDClaimsPreviousHrefOnlyOnce(t *testing.T) {
 
 	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
-	oldMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, oldHref)
+	oldMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, oldHref)
 	require.NoError(err)
 	require.NotNil(oldMapping.PersonID)
 	personID := *oldMapping.PersonID
@@ -171,9 +173,9 @@ func TestSnapshotDuplicateRemoteUIDClaimsPreviousHrefOnlyOnce(t *testing.T) {
 	assert.Equal(1, result.Created)
 	assert.Equal(1, result.Updated)
 	assert.Zero(result.Removed)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, oldHref)
-	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
-	resources, err := st.ListCardDAVResourcesContext(t.Context(), book.ID)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, oldHref)
+	require.ErrorIs(err, carddavrecord.ErrResourceNotFound)
+	resources, err := carddavrepo.New(st.Core()).ListResources(t.Context(), book.ID)
 	require.NoError(err)
 	require.Len(resources, 2)
 	for _, resource := range resources {
@@ -202,7 +204,7 @@ func TestSyncRefetchesOneStalePlanThenAborts(t *testing.T) {
 	st, bookID = opened, book.ID
 
 	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
-	require.ErrorIs(t, err, store.ErrCardDAVStalePlan)
+	require.ErrorIs(t, err, carddavrecord.ErrStalePlan)
 	assert.Equal(t, 2, requests)
 }
 
@@ -266,12 +268,12 @@ func TestETagOnlyChurnUpdatesLedgerWithoutDuplicatingPerson(t *testing.T) {
 
 	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
-	before, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
+	before, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
 	require.NoError(err)
 	etag = `&quot;two&quot;`
 	_, err = service.Sync(t.Context(), SyncOptions{})
 	require.NoError(err)
-	after, err := st.GetCardDAVResourceContext(t.Context(), book.ID, before.Href)
+	after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, before.Href)
 	require.NoError(err)
 	assert.Equal(`"two"`, after.RemoteETag)
 	assert.Equal(before.PersonID, after.PersonID)
@@ -349,12 +351,12 @@ func TestSyncCanonicalizesEquivalentHrefSpellingsForUpdatesAndTombstones(t *test
 	require.NoError(err)
 	assert.Equal(1, second.Updated)
 	assert.Equal(1, second.Removed)
-	updated, err := st.GetCardDAVResourceContext(t.Context(), book.ID, updateHref)
+	updated, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, updateHref)
 	require.NoError(err)
 	assert.Equal(`"two"`, updated.RemoteETag)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, deleteHref)
-	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
-	resources, err := st.ListCardDAVResourcesContext(t.Context(), book.ID)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, deleteHref)
+	require.ErrorIs(err, carddavrecord.ErrResourceNotFound)
+	resources, err := carddavrepo.New(st.Core()).ListResources(t.Context(), book.ID)
 	require.NoError(err)
 	require.Len(resources, 1)
 	assert.Equal(updateHref, resources[0].Href)
@@ -379,7 +381,7 @@ func TestSnapshotKeepsCardWithNonE164PhoneWithoutAbortingOtherImports(t *testing
 	require.NoError(err)
 	assert.Equal(2, result.Created)
 	localHref := server.URL + "/books/personal/local.vcf"
-	local, err := st.GetCardDAVResourceContext(t.Context(), book.ID, localHref)
+	local, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, localHref)
 	require.NoError(err)
 	require.NotNil(local.PersonID)
 	points, err := st.ListPersonContactPointsContext(t.Context(), *local.PersonID, true)
@@ -388,7 +390,7 @@ func TestSnapshotKeepsCardWithNonE164PhoneWithoutAbortingOtherImports(t *testing
 	envelope, err := st.GetVCardResourceEnvelopeContext(t.Context(), "carddav:1", localHref)
 	require.NoError(err)
 	assert.Equal(localCard, envelope.StoredBody)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/valid.vcf")
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+"/books/personal/valid.vcf")
 	require.NoError(err)
 }
 
@@ -425,10 +427,10 @@ func TestSyncRebasesUntouchedRemoteProjectionAndPreservesUserOwnedPersonOnTombst
 	assert.Equal(2, result.Created)
 	aliceHref := server.URL + "/books/personal/alice.vcf"
 	bobHref := server.URL + "/books/personal/bob.vcf"
-	aliceMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, aliceHref)
+	aliceMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, aliceHref)
 	require.NoError(err)
 	require.NotNil(aliceMapping.PersonID)
-	bobMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, bobHref)
+	bobMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, bobHref)
 	require.NoError(err)
 	require.NotNil(bobMapping.PersonID)
 
@@ -477,8 +479,8 @@ func TestSyncRebasesUntouchedRemoteProjectionAndPreservesUserOwnedPersonOnTombst
 		WHERE entry_id = ? AND person_id = ?`), noteID, *bobMapping.PersonID).Scan(&links)
 	require.NoError(err)
 	assert.Equal(1, links)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, bobHref)
-	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, bobHref)
+	require.ErrorIs(err, carddavrecord.ErrResourceNotFound)
 	_, err = st.GetVCardResourceEnvelopeContext(t.Context(), "carddav:1", bobHref)
 	require.ErrorIs(err, store.ErrVCardResourceNotFound)
 }
@@ -504,7 +506,7 @@ func TestSnapshotPreservesLiteralCRLFAddressDataBytes(t *testing.T) {
 	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
 	resourceHref := server.URL + href
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, resourceHref)
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, resourceHref)
 	require.NoError(err)
 	assert.Equal([]byte(card), resource.RemoteBody)
 	envelope, err := st.GetVCardResourceEnvelopeContext(t.Context(), "carddav:1", resourceHref)
@@ -549,7 +551,7 @@ func TestSyncCarriesRedirectedCollectionURLIntoRelativeHrefsAndMultiget(t *testi
 	require.NoError(err)
 	assert.Equal(1, result.Created)
 	assert.Equal(1, redirects, "multiget must use the effective collection URL")
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
 	require.NoError(err)
 }
 
@@ -574,7 +576,7 @@ func TestSnapshotPreservesCDATAAddressDataBytes(t *testing.T) {
 	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
 	resourceHref := server.URL + href
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, resourceHref)
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, resourceHref)
 	require.NoError(err)
 	assert.Equal([]byte(card), resource.RemoteBody)
 	envelope, err := st.GetVCardResourceEnvelopeContext(t.Context(), "carddav:1", resourceHref)

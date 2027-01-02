@@ -9,17 +9,19 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/cliauth"
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -36,6 +38,10 @@ const (
 // runStartupMigrationsContext uses the invocation's config and logger for the
 // migration. Callers with a cancellable command context pass it through.
 func runStartupMigrationsContext(ctx context.Context, s *store.Store, state *invocation) error {
+	return runStartupMigrationsWithNotice(ctx, s, state, os.Stderr)
+}
+
+func runStartupMigrationsWithNotice(ctx context.Context, s *store.Store, state *invocation, notices io.Writer) error {
 	currentCfg, currentLogger := invocationConfigLogger(state)
 	if currentCfg == nil {
 		return errors.New("configuration is unavailable")
@@ -60,7 +66,7 @@ func runStartupMigrationsContext(ctx context.Context, s *store.Store, state *inv
 			"sources", res.SourceCount)
 	}
 	if res.Notice != "" {
-		fmt.Fprintln(os.Stderr, res.Notice)
+		_, _ = fmt.Fprintln(notices, res.Notice)
 	}
 	return nil
 }
@@ -88,6 +94,9 @@ func runStartupMigrationsForIngest(s *store.Store) error {
 func runPostSourceCreateMigrationsForInvocation(ctx context.Context, s *store.Store, state *invocation) error {
 	if state == nil {
 		return errors.New("invocation state is required")
+	}
+	if state.command != nil {
+		return runStartupMigrationsWithNotice(ctx, s, state, state.command.ErrOrStderr())
 	}
 	return runStartupMigrationsContext(ctx, s, state)
 }
@@ -199,7 +208,11 @@ type HTTPStoreInfo struct {
 	URL                      string
 	StartedLocalDaemon       bool
 	DaemonLogPath            string
-	StartupCacheBuildOutcome startupCacheBuildOutcome
+	StartupCacheBuildOutcome daemonanalytics.Outcome
+
+	// localToken is the private runtime token of the local daemon.
+	localToken string
+	remoteHTTP *http.Client // shares pinned trust and the helper lease with auxiliary requests
 }
 
 // IsRemoteMode returns true when CLI requests should target the configured
@@ -229,7 +242,7 @@ func isRemoteModeFor(state *invocation) bool {
 // daemon is discovered or started so SQLite remains owned by one long-lived
 // process.
 func OpenHTTPStore(ctx context.Context) (*daemonclient.Client, HTTPStoreInfo, error) {
-	return openHTTPStoreWithStartupCacheIntent(ctx, startupCacheBuildIntentNone)
+	return openHTTPStoreWithStartupCacheIntent(ctx, daemonanalytics.IntentNone)
 }
 
 // newLocalDaemonClient connects to the local daemon described by rt.
@@ -239,6 +252,7 @@ func newLocalDaemonClient(ctx context.Context, cfg *config.Config, rt *DaemonRun
 		APIKey:           cfg.Server.AuthenticationKey(),
 		LocalDaemonToken: rt.Record.Metadata[runtimeShutdownToken],
 		AllowInsecure:    true,
+		HTTPClient:       provedDaemonHTTPClient(onlyDaemonRecord(rt.Record), currentDaemonRecords(cfg.Data.DataDir)),
 	})
 	if err != nil {
 		return nil, err
@@ -249,7 +263,7 @@ func newLocalDaemonClient(ctx context.Context, cfg *config.Config, rt *DaemonRun
 
 func openHTTPStoreWithStartupCacheIntent(
 	ctx context.Context,
-	intent startupCacheBuildIntent,
+	intent daemonanalytics.Intent,
 ) (*daemonclient.Client, HTTPStoreInfo, error) {
 	inv := invocationFromContext(ctx)
 	// Agent-delegated mode is checked first: it operates without a local config.
@@ -264,14 +278,7 @@ func openHTTPStoreWithStartupCacheIntent(
 		return nil, HTTPStoreInfo{}, errors.New("nil config")
 	}
 	if isRemoteModeFor(inv) {
-		st, err := openRemoteStore(ctx, inv)
-		if err != nil {
-			return nil, HTTPStoreInfo{}, err
-		}
-		return st, HTTPStoreInfo{
-			Kind: HTTPStoreConfiguredRemote,
-			URL:  currentCfg.Remote.URL,
-		}, nil
+		return openRemoteStore(ctx, currentCfg)
 	}
 
 	rt, startup, err := ensureLocalDaemonRuntimeWithStartupCacheIntent(ctx, currentCfg, intent)
@@ -293,6 +300,7 @@ func openHTTPStoreWithStartupCacheIntent(
 		StartedLocalDaemon:       startup.Started,
 		DaemonLogPath:            startup.LogPath,
 		StartupCacheBuildOutcome: startup.Outcome,
+		localToken:               rt.Record.Metadata[runtimeShutdownToken],
 	}, nil
 }
 
@@ -308,38 +316,38 @@ func newDaemonCLIClient(ctx context.Context, clientConfig daemonclient.Config) (
 	return daemonclient.New(clientConfig)
 }
 
-func openRemoteStore(ctx context.Context, state *invocation) (*daemonclient.Client, error) {
-	state = invocationState(ctx, state)
-	if state == nil || state.cfg == nil {
-		return nil, errors.New("invocation state is required")
+func openRemoteStore(ctx context.Context, cfg *config.Config) (*daemonclient.Client, HTTPStoreInfo, error) {
+	httpClient, err := cliauth.RemoteHTTPClient(cfg, http.DefaultClient)
+	if err != nil {
+		return nil, HTTPStoreInfo{}, err
 	}
-	currentCfg := state.cfg
 	clientConfig := daemonclient.Config{
-		URL:           currentCfg.Remote.URL,
-		AllowInsecure: currentCfg.Remote.AllowInsecure,
+		URL:           cfg.Remote.URL,
+		AllowInsecure: cfg.Remote.AllowInsecure,
+		HTTPClient:    httpClient,
 	}
-	if len(currentCfg.Remote.CredentialProvider) > 0 {
-		source, err := remoteCredentialSource(currentCfg)
+	if cfg.Remote.CredentialProvider == nil {
+		if err := cfg.ResolveRemoteKey(); err != nil {
+			return nil, HTTPStoreInfo{}, err
+		}
+		clientConfig.APIKey = cfg.Remote.AuthenticationKey()
+	} else if cfg.Remote.Delegation != nil {
+		source, err := remoteCredentialSource(cfg)
 		if err != nil {
-			return nil, err
+			return nil, HTTPStoreInfo{}, err
 		}
 		clientConfig.Credential = source.Token
-	} else {
-		if err := currentCfg.ResolveRemoteKey(); err != nil {
-			return nil, err
-		}
-		clientConfig.APIKey = currentCfg.Remote.AuthenticationKey()
 	}
 	st, err := newDaemonCLIClient(ctx, clientConfig)
 	if err != nil {
-		return nil, err
+		return nil, HTTPStoreInfo{}, err
 	}
 	st.SetBusyNotifier(reportDaemonBusyWait)
 	if err := verifyRemoteAPISchemaVersion(ctx, st); err != nil {
 		_ = st.Close()
-		return nil, err
+		return nil, HTTPStoreInfo{}, err
 	}
-	return st, nil
+	return st, HTTPStoreInfo{Kind: HTTPStoreConfiguredRemote, URL: cfg.Remote.URL, remoteHTTP: httpClient}, nil
 }
 
 func invocationState(ctx context.Context, state *invocation) *invocation {
@@ -387,13 +395,22 @@ func verifyRemoteAPISchemaVersion(ctx context.Context, client *daemonclient.Clie
 type localDaemonStartupInfo struct {
 	Started bool
 	LogPath string
-	Outcome startupCacheBuildOutcome
+	Outcome daemonanalytics.Outcome
+}
+
+// A supervisor owns the lifecycle when auto-start is off. Never replace
+// a daemon with one this configuration cannot start.
+func localDaemonRestartPolicy(c *config.Config, configErr error) string {
+	if !c.Server.DaemonAutoStartEnabled() || configErr != nil {
+		return config.DaemonAutoRestartNever
+	}
+	return c.Server.DaemonAutoRestart
 }
 
 func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	ctx context.Context,
 	c *config.Config,
-	intent startupCacheBuildIntent,
+	intent daemonanalytics.Intent,
 ) (*DaemonRuntime, localDaemonStartupInfo, error) {
 	if c == nil {
 		return nil, localDaemonStartupInfo{}, errors.New("nil config")
@@ -401,16 +418,9 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	if err := c.ResolveServerKey(); err != nil {
 		return nil, localDaemonStartupInfo{}, err
 	}
-	// With auto-start disabled a supervisor owns the daemon lifecycle, and
-	// replacing a daemon means starting its successor, so reuse any compatible
-	// daemon that is running instead of restarting it.
 	autoStart := c.Server.DaemonAutoStartEnabled()
-	restartPolicy := c.Server.DaemonAutoRestart
-	// A daemon must not be replaced by one this config cannot start.
 	configErr := c.DaemonConfigError()
-	if !autoStart || configErr != nil {
-		restartPolicy = config.DaemonAutoRestartNever
-	}
+	restartPolicy := localDaemonRestartPolicy(c, configErr)
 	if err := os.MkdirAll(c.Data.DataDir, 0o700); err != nil {
 		return nil, localDaemonStartupInfo{}, fmt.Errorf("create data directory: %w", err)
 	}
@@ -450,7 +460,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	if !ok {
 		_, _ = fmt.Fprintf(os.Stderr,
 			"Another msgvault daemon start is in progress; waiting up to %s for readiness.\n",
-			compactDuration(localDaemonAutoStartReadyTimeout))
+			cliprogress.CompactDuration(localDaemonAutoStartReadyTimeout))
 		rt, acquiredLock, err := waitForUsableBackgroundRuntimeOrLaunchLock(
 			ctx, c.Data.DataDir, restartPolicy, localDaemonAutoStartReadyTimeout,
 		)
@@ -518,7 +528,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	)
 	if err != nil {
 		startupErr := backgroundServeStartupError(err, proc)
-		if intent != startupCacheBuildIntentNone && ctx.Err() != nil {
+		if intent != daemonanalytics.IntentNone && ctx.Err() != nil {
 			stopErr := stopBackgroundServeStartupForRun(proc)
 			if stopErr != nil {
 				startupErr = errors.Join(startupErr,
@@ -533,7 +543,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 			localDaemonAutoStartReadyTimeout, proc.PID, proc.LogPath,
 		)
 	}
-	if intent != startupCacheBuildIntentNone {
+	if intent != daemonanalytics.IntentNone {
 		outcomeTimeout := time.Until(startupDeadline)
 		if outcomeTimeout <= 0 {
 			outcomeTimeout = time.Nanosecond
@@ -555,7 +565,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	}
 	stopProgress()
 	stopProgress = func() {}
-	if intent != startupCacheBuildIntentNone {
+	if intent != daemonanalytics.IntentNone {
 		_, _ = fmt.Fprintf(os.Stderr, "Daemon ready after %s.\n",
 			time.Since(startedAt).Round(time.Second))
 	}
@@ -592,7 +602,7 @@ func waitForStartupCacheBuildOutcome(
 	proc *backgroundServeProcess,
 	rt *DaemonRuntime,
 	timeout time.Duration,
-) (*DaemonRuntime, startupCacheBuildOutcome, error) {
+) (*DaemonRuntime, daemonanalytics.Outcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -612,9 +622,9 @@ func waitForStartupCacheBuildOutcome(
 		current := refreshDaemonRuntimeRecord(dataDir, rt)
 		current, outcome, outcomeErr := observeStartupCacheBuildOutcome(dataDir, current)
 		if outcomeErr != nil {
-			return nil, startupCacheBuildOutcomeNone, outcomeErr
+			return nil, daemonanalytics.OutcomeNone, outcomeErr
 		}
-		if outcome != startupCacheBuildOutcomeNone {
+		if outcome != daemonanalytics.OutcomeNone {
 			return current, outcome, nil
 		}
 		select {
@@ -622,20 +632,20 @@ func waitForStartupCacheBuildOutcome(
 			current = refreshDaemonRuntimeRecord(dataDir, current)
 			current, outcome, outcomeErr = observeStartupCacheBuildOutcome(dataDir, current)
 			if outcomeErr != nil {
-				return nil, startupCacheBuildOutcomeNone, outcomeErr
+				return nil, daemonanalytics.OutcomeNone, outcomeErr
 			}
-			if outcome != startupCacheBuildOutcomeNone {
+			if outcome != daemonanalytics.OutcomeNone {
 				return current, outcome, nil
 			}
 			if err == nil {
 				err = errors.New("server process exited before startup cache outcome")
 			}
-			return nil, startupCacheBuildOutcomeNone, err
+			return nil, daemonanalytics.OutcomeNone, err
 		case <-ctx.Done():
-			return nil, startupCacheBuildOutcomeNone, ctx.Err()
+			return nil, daemonanalytics.OutcomeNone, ctx.Err()
 		case <-ticker.C:
 		case <-timer.C:
-			return nil, startupCacheBuildOutcomeNone, fmt.Errorf(
+			return nil, daemonanalytics.OutcomeNone, fmt.Errorf(
 				"daemon did not publish startup cache outcome within %s", timeout)
 		}
 	}
@@ -644,19 +654,19 @@ func waitForStartupCacheBuildOutcome(
 func observeStartupCacheBuildOutcome(
 	dataDir string,
 	rt *DaemonRuntime,
-) (*DaemonRuntime, startupCacheBuildOutcome, error) {
-	if outcome := startupCacheBuildOutcomeFromRuntime(rt); outcome != startupCacheBuildOutcomeNone {
-		if outcome == startupCacheBuildOutcomeFatal && rt != nil {
+) (*DaemonRuntime, daemonanalytics.Outcome, error) {
+	if outcome := startupCacheBuildOutcomeFromRuntime(rt); outcome != daemonanalytics.OutcomeNone {
+		if outcome == daemonanalytics.OutcomeFatal && rt != nil {
 			_, _, _ = consumeDurableStartupCacheBuildOutcome(dataDir, rt.Record)
 		}
 		return rt, outcome, nil
 	}
 	if rt == nil {
-		return nil, startupCacheBuildOutcomeNone, nil
+		return nil, daemonanalytics.OutcomeNone, nil
 	}
 	outcome, found, err := consumeDurableStartupCacheBuildOutcome(dataDir, rt.Record)
 	if err != nil || !found {
-		return rt, startupCacheBuildOutcomeNone, err
+		return rt, daemonanalytics.OutcomeNone, err
 	}
 	observed := *rt
 	observed.Record.Metadata = maps.Clone(rt.Record.Metadata)
@@ -693,7 +703,12 @@ func backgroundServeStartupError(err error, proc *backgroundServeProcess) error 
 	if proc == nil {
 		return fmt.Errorf("server exited before becoming ready: %w", err)
 	}
-	lastLog := humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath))
+	// Look for the error first, because the last line is often the hint printed
+	// after it. Use the last line only when no error is found.
+	lastLog, _ := daemon.StartupError(proc.LogPath, proc.LogOffset)
+	if lastLog == "" {
+		lastLog = cliprogress.HumanizeDaemonLogLine(cliprogress.LatestDaemonLogLine(proc.LogPath, proc.LogOffset))
+	}
 	if lastLog != "" {
 		return fmt.Errorf(
 			"server exited before becoming ready: %w\nLast log: %s\nLogs: %s",
@@ -726,7 +741,7 @@ func reportLocalDaemonStartup(ctx context.Context, proc *backgroundServeProcess)
 		timer := time.NewTimer(localDaemonStartupProgressDelay)
 		defer timer.Stop()
 		started := time.Now()
-		state := daemonStartupProgressState{}
+		state := cliprogress.DaemonStartup{}
 		announced := false
 		for {
 			select {
@@ -743,11 +758,11 @@ func reportLocalDaemonStartup(ctx context.Context, proc *backgroundServeProcess)
 				announced = true
 				_, _ = fmt.Fprintf(os.Stderr,
 					"Waiting for the daemon to become ready (large archives may run migrations; timeout %s).\n",
-					compactDuration(localDaemonAutoStartReadyTimeout))
+					cliprogress.CompactDuration(localDaemonAutoStartReadyTimeout))
 			}
 
 			elapsed := time.Since(started).Round(time.Second)
-			message := state.Next(latestDaemonLogLine(proc.LogPath))
+			message := state.Next(cliprogress.LatestDaemonLogLine(proc.LogPath, proc.LogOffset))
 			if message == "still waiting" && proc.LogPath != "" {
 				_, _ = fmt.Fprintf(os.Stderr,
 					"Daemon startup (%s): still waiting. Logs: %s\n",
@@ -763,261 +778,6 @@ func reportLocalDaemonStartup(ctx context.Context, proc *backgroundServeProcess)
 		close(done)
 		<-finished
 	}
-}
-
-// compactDuration renders a duration without zero-valued trailing units,
-// so a 30-minute timeout reads "30m" instead of "30m0s".
-func compactDuration(d time.Duration) string {
-	s := d.String()
-	if strings.HasSuffix(s, "m0s") {
-		s = strings.TrimSuffix(s, "0s")
-	}
-	if strings.HasSuffix(s, "h0m") {
-		s = strings.TrimSuffix(s, "0m")
-	}
-	return s
-}
-
-// daemonStartupStepLabels maps internal startup step names to what a user
-// should read while waiting. The label must stay truthful for the fast
-// no-op case: init_archive_schema runs idempotent CREATEs and only
-// sometimes migrates, so it reads "checking", not "migrating".
-var daemonStartupStepLabels = map[string]string{
-	"open_archive_database": "opening the archive database",
-	"init_archive_schema":   "checking the database schema",
-	"build_analytics_cache": "building the analytics cache",
-	"init_analytics_engine": "starting the analytics engine",
-	"init_vector_backend":   "initializing vector search",
-	"skip_vector_backend":   "vector search disabled",
-	"start_api_server":      "starting the API server",
-}
-
-type daemonStartupProgressState struct {
-	lastLine   string
-	activeStep string
-}
-
-func (s *daemonStartupProgressState) Next(line string) string {
-	if line == s.lastLine {
-		if s.activeStep != "" {
-			return "still " + s.activeStep
-		}
-		return "still waiting"
-	}
-	s.lastLine = line
-	fields, ok := parseLogfmt(strings.TrimSpace(line))
-	if ok && fields["step"] != "" {
-		switch fields["msg"] {
-		case "daemon startup step":
-			s.activeStep = daemonStartupStepLabel(fields["step"])
-		case "daemon startup step complete", "daemon startup step failed":
-			s.activeStep = ""
-		}
-	}
-	return humanizeDaemonLogLine(line)
-}
-
-func daemonStartupStepLabel(step string) string {
-	if label, ok := daemonStartupStepLabels[step]; ok {
-		return label
-	}
-	return strings.ReplaceAll(step, "_", " ")
-}
-
-// humanizeDaemonLogLineKnownKeys are the logfmt keys the humanizer knows how
-// to summarize or safely drop. A line carrying any other key (e.g. a panic
-// record's panic/stack attrs) is returned raw instead, so summarizing never
-// hides critical diagnostics.
-var humanizeDaemonLogLineKnownKeys = map[string]bool{
-	"time":   true,
-	"level":  true,
-	"msg":    true,
-	"step":   true,
-	"detail": true,
-	"error":  true,
-	"run_id": true,
-	"source": true,
-}
-
-// humanizeDaemonLogLine turns a logfmt serve.log line into something
-// readable for an interactive user. It keeps the msg value, appends
-// the step (underscores replaced by spaces), and appends any error,
-// dropping time/level/run_id/detail. When the line carries any key the
-// humanizer does not recognize (e.g. panic/stack), it returns the raw line so
-// no information is hidden. On any parse trouble it also returns the raw line.
-// Either way the result is capped at maxDaemonLogLineLen — a raw "sql slow"
-// record can embed a multi-kilobyte statement — with the full line always
-// available in serve.log, whose path the startup progress already prints.
-func humanizeDaemonLogLine(line string) string {
-	return truncateDaemonLogLine(summarizeDaemonLogLine(line))
-}
-
-func summarizeDaemonLogLine(line string) string {
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return line
-	}
-	fields, ok := parseLogfmt(line)
-	if !ok {
-		return line
-	}
-	msg, hasMsg := fields["msg"]
-	if !hasMsg || msg == "" {
-		return line
-	}
-	var sb strings.Builder
-	step := fields["step"]
-	switch {
-	// The startup-step records repeat their own context in msg
-	// ("daemon startup step: init archive schema" under a "Daemon
-	// startup (2s):" prefix); collapse them to their user-facing
-	// label. These records carry arbitrary progress attrs (database,
-	// bind, enabled), which are detail — never a reason to fall back
-	// to the raw line, so they skip the unknown-key guard below.
-	case msg == "daemon startup step" && step != "":
-		label := daemonStartupStepLabel(step)
-		sb.WriteString(label)
-		if step == "build_analytics_cache" && fields["reason"] != "" {
-			sb.WriteString(" (")
-			if fields["full_rebuild"] == "true" {
-				sb.WriteString("full rebuild: ")
-			}
-			sb.WriteString(fields["reason"])
-			sb.WriteString(")")
-		}
-	case msg == "daemon startup step complete" && step != "":
-		sb.WriteString(daemonStartupStepLabel(step))
-		sb.WriteString(" (done)")
-	case msg == "daemon startup step failed" && step != "":
-		sb.WriteString(daemonStartupStepLabel(step))
-		sb.WriteString(" (failed)")
-	// SQL logger records carry the full statement in stmt — schema
-	// migrations dump multiple kilobytes of SQL into a single line.
-	// Summarize to the duration; the statement stays in serve.log.
-	case msg == "sql slow":
-		sb.WriteString("running a slow SQL statement")
-		if ms := fields["duration_ms"]; ms != "" {
-			sb.WriteString(" (")
-			sb.WriteString(ms)
-			sb.WriteString("ms)")
-		}
-	default:
-		for key := range fields {
-			if !humanizeDaemonLogLineKnownKeys[key] {
-				return line
-			}
-		}
-		sb.WriteString(msg)
-		if step != "" {
-			sb.WriteString(": ")
-			sb.WriteString(daemonStartupStepLabel(step))
-		}
-	}
-	if errVal := fields["error"]; errVal != "" {
-		sb.WriteString(" : ")
-		sb.WriteString(errVal)
-	}
-	return sb.String()
-}
-
-// maxDaemonLogLineLen bounds startup progress lines echoed to the terminal.
-// Long enough to keep a panic record's message and value readable, short
-// enough that one log line cannot flood the screen.
-const maxDaemonLogLineLen = 240
-
-func truncateDaemonLogLine(line string) string {
-	if len(line) <= maxDaemonLogLineLen {
-		return line
-	}
-	return textutil.PrefixBytes(line, maxDaemonLogLineLen) + "…"
-}
-
-// parseLogfmt is a tolerant parser for slog's text output: space
-// separated key=value pairs where values may be bare or double
-// quoted with backslash escapes. It returns ok=false when the input
-// isn't logfmt-shaped (e.g. a token with no '='), so callers can
-// fall back to the raw line.
-func parseLogfmt(line string) (map[string]string, bool) {
-	fields := map[string]string{}
-	i, n := 0, len(line)
-	for i < n {
-		for i < n && line[i] == ' ' {
-			i++
-		}
-		if i >= n {
-			break
-		}
-		keyStart := i
-		for i < n && line[i] != '=' && line[i] != ' ' {
-			i++
-		}
-		if i >= n || line[i] != '=' {
-			return nil, false
-		}
-		key := line[keyStart:i]
-		i++ // consume '='
-		var val string
-		if i < n && line[i] == '"' {
-			i++
-			var sb strings.Builder
-			for i < n {
-				c := line[i]
-				if c == '\\' && i+1 < n {
-					sb.WriteByte(line[i+1])
-					i += 2
-					continue
-				}
-				if c == '"' {
-					i++
-					break
-				}
-				sb.WriteByte(c)
-				i++
-			}
-			val = sb.String()
-		} else {
-			valStart := i
-			for i < n && line[i] != ' ' {
-				i++
-			}
-			val = line[valStart:i]
-		}
-		if key != "" {
-			fields[key] = val
-		}
-	}
-	return fields, true
-}
-
-func latestDaemonLogLine(path string) string {
-	if path == "" {
-		return ""
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil {
-		return ""
-	}
-	const maxTailBytes int64 = 32 * 1024
-	start := max(st.Size()-maxTailBytes, 0)
-	if _, err := f.Seek(start, io.SeekStart); err != nil {
-		return ""
-	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return ""
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	for _, rawLine := range slices.Backward(lines) {
-		if line := strings.TrimSpace(rawLine); line != "" {
-			return line
-		}
-	}
-	return ""
 }
 
 func probeLocalDaemonAuth(ctx context.Context, rt *DaemonRuntime, c *config.Config) error {
@@ -1054,7 +814,7 @@ func probeLocalDaemonAuth(ctx context.Context, rt *DaemonRuntime, c *config.Conf
 	probeCtx, cancel := context.WithTimeout(ctx, localDaemonAuthProbeTimeout)
 	defer cancel()
 
-	client, err := localDaemonAPIClient(url, c.Server.AuthenticationKey())
+	client, err := localDaemonAPIClient(provedDaemonHTTPClient(onlyDaemonRecord(rt.Record)), url, c.Server.AuthenticationKey(), rt.Record.Metadata[runtimeShutdownToken])
 	if err != nil {
 		return fmt.Errorf("create local daemon auth probe: %w", err)
 	}

@@ -13,9 +13,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/testutil/docbanktest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -25,16 +28,17 @@ func TestDocbankAttachmentBackfillConsentAndRetry(t *testing.T) {
 	require := require.New(t)
 	t.Parallel()
 	f := storetest.New(t)
+	repo := docbank.New(f.Store)
 	mid := f.CreateMessage("backfill-message")
 	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{Filename: "report.pdf", MIMEType: "application/pdf", ContentHash: hash, Size: 20, StoragePath: "aa/" + hash, State: "stored"}))
 	cfg := config.NewDefaultConfig()
 	cfg.Integrations.Docbank = config.DocbankIntegrationConfig{Enabled: true, URL: "https://docbank.example.com"}
 	destination := "destination"
-	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), destination, store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{}, "forbidden"))
+	require.NoError(repo.RecordDocbankAttachment(t.Context(), destination, docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{}, "forbidden"))
 	sched := newMockScheduler()
 	sched.scheduledJobs = map[string]bool{DocbankAttachmentMirrorJob: true}
-	reader := &DocbankAttachmentReader{Store: f.Store, Destination: destination, Folder: "/msgvault"}
+	reader := &mediasearch.DocbankAttachmentReader{Store: repo, Destination: destination, Folder: "/msgvault"}
 	server := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: slog.New(slog.DiscardHandler)})
 	router := server.Router()
 	post := func() *httptest.ResponseRecorder {
@@ -44,7 +48,7 @@ func TestDocbankAttachmentBackfillConsentAndRetry(t *testing.T) {
 		return w
 	}
 	assert.Equal(http.StatusConflict, post().Code)
-	due, err := f.Store.SendingDocbankAttachments(t.Context(), destination)
+	due, err := docbank.New(f.Store).SendingDocbankAttachments(t.Context(), destination)
 	require.NoError(err)
 	assert.Empty(due)
 	server.docbankAttachments = reader
@@ -88,7 +92,7 @@ func TestDocbankAttachmentBackfillConsentAndRetry(t *testing.T) {
 		require.FailNow("backfill did not start the stored-media job")
 	}
 	assert.Equal(http.StatusAccepted, post().Code)
-	due, err = f.Store.SendingDocbankAttachments(t.Context(), destination)
+	due, err = docbank.New(f.Store).SendingDocbankAttachments(t.Context(), destination)
 	require.NoError(err)
 	assert.Len(due, 1)
 }
@@ -129,13 +133,14 @@ func TestDocbankAttachmentStatus(t *testing.T) {
 	assert.Contains(response.Body.String(), "attachment mirror store unavailable")
 
 	f := storetest.New(t)
+	repo := docbank.New(f.Store)
 	hash := strings.Repeat("a", 64)
 	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), f.CreateMessage("status"), store.AttachmentWrite{ContentHash: hash, Size: 20, StoragePath: "aa/" + hash, State: "stored"}))
-	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "destination", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{}, "forbidden"))
+	require.NoError(repo.RecordDocbankAttachment(t.Context(), "destination", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{}, "forbidden"))
 	sched := newMockScheduler()
 	sched.scheduledJobs = map[string]bool{DocbankAttachmentMirrorJob: true}
 	server = NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: slog.New(slog.DiscardHandler)})
-	server.docbankAttachments = &DocbankAttachmentReader{Store: f.Store, Destination: "destination", Folder: "/msgvault"}
+	server.docbankAttachments = &mediasearch.DocbankAttachmentReader{Store: repo, Destination: "destination", Folder: "/msgvault"}
 	get = func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		server.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/integrations/docbank/attachments", nil))
@@ -153,13 +158,13 @@ func TestDocbankAttachmentStatus(t *testing.T) {
 	sched.jobStatuses = []JobStatus{{Name: DocbankAttachmentMirrorJob, LastError: lastError}}
 	var withoutProfile DocbankAttachmentStatus
 	require.NoError(json.Unmarshal(get().Body.Bytes(), &withoutProfile))
-	assert.Empty(withoutProfile.LastError)
+	assert.Equal(lastError, withoutProfile.LastError)
 	assert.Nil(withoutProfile.Processing)
 
 	cfg.Integrations.Docbank.DocumentProfile = "documents"
-	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "destination", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{NodeID: 7, VersionID: "a"}, ""))
-	require.NoError(f.Store.SaveDocbankAttachmentProcessingFingerprint(t.Context(), "destination", "documents", "fp"))
-	require.NoError(f.Store.RecordDocbankAttachmentProcessing(t.Context(), "destination", store.DocbankAttachmentProcessing{ContentHash: hash, VersionID: "a", Fingerprint: "fp", Outcome: "requested", JobID: docbanktest.ProcessingJobID("a", "fp")}, time.Now().UTC().Add(time.Minute)))
+	require.NoError(docbank.New(f.Store).RecordDocbankAttachment(t.Context(), "destination", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ledger.DocbankAttachmentRef{NodeID: 7, VersionID: "a"}, ""))
+	require.NoError(docbank.New(f.Store).SaveDocbankAttachmentProcessingFingerprint(t.Context(), "destination", "documents", "fp"))
+	require.NoError(docbank.New(f.Store).RecordDocbankAttachmentProcessing(t.Context(), "destination", docbank.DocbankAttachmentProcessing{ContentHash: hash, VersionID: "a", Fingerprint: "fp", Outcome: "requested", JobID: docbanktest.ProcessingJobID("a", "fp")}, time.Now().UTC().Add(time.Minute)))
 	var processing DocbankAttachmentStatus
 	require.NoError(json.Unmarshal(get().Body.Bytes(), &processing))
 	require.NotNil(processing.Processing)
@@ -178,13 +183,13 @@ func TestDocbankAttachmentFileReceipt(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), store.DocbankAttachmentConsumerKey("dest"))
+	_, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), docbank.DocbankAttachmentConsumerKey("dest"))
 	require.NoError(err)
 	hash := strings.Repeat("a", 64)
 	mid := f.CreateMessage("alias")
 	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Size: 20, StoragePath: "aa/" + hash, State: "stored"}))
-	ref := store.DocbankAttachmentRef{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1", BlobHash: hash}
-	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "dest", store.DocbankAttachmentDelivery{ContentHash: hash}, ref, ""))
+	ref := ledger.DocbankAttachmentRef{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1", BlobHash: hash}
+	require.NoError(docbank.New(f.Store).RecordDocbankAttachment(t.Context(), "dest", docbank.DocbankAttachmentDelivery{ContentHash: hash}, ref, ""))
 	var id int64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind("SELECT id FROM attachments WHERE message_id=?"), mid).Scan(&id))
 	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Logger: slog.New(slog.DiscardHandler)})
@@ -194,5 +199,5 @@ func TestDocbankAttachmentFileReceipt(t *testing.T) {
 	var file FileMetadataResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &file))
 	assert.Equal(hash, file.ContentHash)
-	assert.Equal([]store.DocbankAttachmentRef{ref}, file.Docbank)
+	assert.Equal([]ledger.DocbankAttachmentRef{ref}, file.Docbank)
 }

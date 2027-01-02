@@ -16,7 +16,7 @@ import (
 )
 
 // Bump the version when parsing the same retained MIME produces different text or calendar events.
-const emailVersion = "email-v3"
+const emailVersion = "email-v7"
 
 // emailRetrySlots caps exact failed-row markers; later failures widen one
 // overflow range, so retry state is at most emailRetrySlots+2 ledger rows.
@@ -91,12 +91,16 @@ func repairEmail(ctx context.Context, w *emailWalk) (sum *Summary, err error) {
 	if err := w.scan(ctx, w.afterID, math.MaxInt64); err != nil {
 		return w.sum, err
 	}
-	if err := w.checkpoint(ctx); err != nil {
+	// The final read can exhaust the budget. Save the finished walk so
+	// the next job doesn't repeat the same scan.
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := w.checkpoint(finishCtx); err != nil {
 		return w.sum, err
 	}
 	w.sum.incomplete = w.slots > 0 || w.lo > 0
 	if w.sum.incomplete {
-		return w.sum, w.s.ReplaceMigrationContext(ctx, "", w.base+emailRetryPhase)
+		return w.sum, w.s.ReplaceMigrationContext(finishCtx, "", w.base+emailRetryPhase)
 	}
 	return w.sum, nil
 }
@@ -121,21 +125,23 @@ func retryEmail(ctx context.Context, w *emailWalk) (*Summary, error) {
 }
 
 // scan repairs each retained MIME row with afterID < id <= throughID.
+// Finish the current row and record any failure before honoring cancellation,
+// or a message slower than the job budget would block every later message.
 func (w *emailWalk) scan(ctx context.Context, afterID, throughID int64) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		item, err := w.s.ScanArchivedEmailContext(ctx, w.sourceID, afterID, throughID)
+		item, err := w.s.ScanArchivedEmailContext(context.WithoutCancel(ctx), w.sourceID, afterID, throughID)
 		if err != nil {
 			return err
 		}
 		if item == nil {
-			return ctx.Err()
+			return nil
 		}
-		failed, err := w.repairRow(ctx, item)
+		failed, err := w.repairRow(context.WithoutCancel(ctx), item)
 		if err == nil && failed {
-			err = w.record(ctx, item.MessageID)
+			err = w.record(context.WithoutCancel(ctx), item.MessageID)
 		}
 		if err != nil {
 			return err
@@ -143,7 +149,7 @@ func (w *emailWalk) scan(ctx context.Context, afterID, throughID int64) error {
 		afterID = item.MessageID
 		if w.checkpointing {
 			w.afterID = afterID
-			if w.sum.MessagesScanned%emailCheckpointRows == 0 {
+			if w.sum.MessagesScanned%int64(emailCheckpointRows) == 0 {
 				if err := w.checkpoint(ctx); err != nil {
 					return err
 				}

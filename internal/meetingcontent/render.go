@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"go.kenn.io/kit/textcut"
 )
 
 const packetSchemaVersion = 1
@@ -323,19 +326,21 @@ func largestTextPrefix(
 	options PacketOptions,
 	apply func(*Packet, string),
 ) (Packet, error) {
-	runes := []rune(text)
-	low, high := 1, len(runes)-1
+	low, high := 1, utf8.RuneCountInString(text)
 	best := packet
 	for low <= high {
 		middle := low + (high-low)/2
 		candidate := clonePacket(packet)
-		apply(&candidate, string(runes[:middle]))
+		value := textcut.PrefixRunes(text, middle)
+		apply(&candidate, value)
 		admitted, ok, err := candidateWithinBudget(candidate, originals, options)
 		if err != nil {
 			return Packet{}, err
 		}
 		if ok {
-			best = admitted
+			if value != "" { // the first character can span several code points
+				best = admitted
+			}
 			low = middle + 1
 		} else {
 			high = middle - 1
@@ -652,8 +657,25 @@ func markdownSingleLine(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }
 
+// markdownCode wraps value in a CommonMark code span that renders value
+// verbatim: the fence is one backtick longer than the longest backtick run in
+// value, and one space of padding on each side survives the parser's stripping.
 func markdownCode(value string) string {
-	return "`" + strings.ReplaceAll(value, "`", "\\`") + "`"
+	longest, run := 0, 0
+	for index := range len(value) {
+		if value[index] == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") ||
+		(strings.HasPrefix(value, " ") && strings.HasSuffix(value, " ") && strings.Trim(value, " ") != "") {
+		value = " " + value + " "
+	}
+	return fence + value + fence
 }
 
 func formatIDs(ids []int64) string {

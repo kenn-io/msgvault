@@ -20,7 +20,12 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
+	"go.kenn.io/msgvault/internal/promo"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/syncalert"
 )
 
@@ -28,10 +33,8 @@ const statusValue = "status"
 
 const (
 	backgroundServeReadyTimeout = 5 * time.Second
-	serveAPIShutdownTimeout     = 10 * time.Second
-	serveSchedulerStopTimeout   = 30 * time.Second
 	serveOperationDrainTimeout  = 30 * time.Minute
-	serveStopGraceTimeout       = serveAPIShutdownTimeout + serveSchedulerStopTimeout + serveOperationDrainTimeout + 5*time.Second
+	serveStopGraceTimeout       = daemonjobs.APIShutdownTimeout + daemonjobs.SchedulerStopTimeout + serveOperationDrainTimeout + 5*time.Second
 	serveBackgroundChildEnv     = "MSGVAULT_BACKGROUND_DAEMON"
 	// servePersistentChildEnv is an internal detached-child flag.
 	servePersistentChildEnv = "MSGVAULT_PERSISTENT_DAEMON"
@@ -51,6 +54,7 @@ var (
 	waitForBackgroundServeReadyForRun     = waitForBackgroundServeReady
 	stopDaemonRuntimeForUpgrade           = stopDaemonRuntimeForUpgradeImpl
 	requestDaemonShutdownForRun           = requestDaemonShutdown
+	findDaemonProcessForRun               = os.FindProcess
 	newServeBackgroundCommandForRun       = exec.Command
 	configureServeBackgroundCommandForRun = configureServeBackgroundCommand
 )
@@ -74,21 +78,35 @@ func newLifecycleCommand(name string, hidden bool) *cobra.Command {
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			return runServeStart(cmd, state.cfg)
+			if err := runServeStart(cmd, state.cfg); err != nil {
+				return err
+			}
+			promo.Show(state.cfg.Data.DataDir, state.cfg.DisablePromo, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return nil
 		}
 	case statusValue:
 		cmd.Short = "Show msgvault daemon status"
 		cmd.Long = `Report the daemon for this machine's archive: URL, pid, version, API
 schema, and uptime, plus vector and operation health when it answers.
-Prints "No msgvault daemon is running." when there is none and exits 0
-either way. It never checks [remote].url. Text output only.`
-		cmd.Example = "  msgvault daemon status"
+If there is none, prints "No msgvault daemon is running." and, if the
+background daemon has a log, the path to it. Exits 0 either way. With
+--check it exits 1 unless the daemon answers its health endpoint. It never
+checks [remote].url. Text output only.`
+		cmd.Example = "  msgvault daemon status\n  msgvault daemon status --check"
+		check := cmd.Flags().Bool("check", false, "exit 1 unless the daemon answers its health endpoint")
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			state := invocationFromCommand(cmd)
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			return runServeStatusWithAPIKey(cmd, state.cfg.Data.DataDir, bestEffortLifecycleAPIKey(state.cfg))
+			healthy, err := runServeStatusWithAPIKey(cmd, state.cfg.Data.DataDir, bestEffortLifecycleAPIKey(state.cfg))
+			if err != nil {
+				return err
+			}
+			if *check && !healthy {
+				return errors.New("msgvault daemon did not answer its health check")
+			}
+			return nil
 		}
 	case "stop":
 		cmd.Short = "Stop msgvault daemon"
@@ -106,7 +124,11 @@ either way. It never checks [remote].url. Text output only.`
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			return runServeRestart(cmd, state.cfg)
+			if err := runServeRestart(cmd, state.cfg); err != nil {
+				return err
+			}
+			promo.Show(state.cfg.Data.DataDir, state.cfg.DisablePromo, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return nil
 		}
 	default:
 		panic("unknown daemon lifecycle command: " + name)
@@ -147,26 +169,33 @@ reuse it. 'msgvault serve' runs it in the foreground instead.`,
 var daemonCmd = newDaemonCommand()
 
 func runServeStatus(cmd *cobra.Command, dataDir string) error {
-	return runServeStatusWithAPIKey(cmd, dataDir, "")
+	_, err := runServeStatusWithAPIKey(cmd, dataDir, "")
+	return err
 }
 
-func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string) error {
+// runServeStatusWithAPIKey prints the daemon's status and reports whether it
+// answered its health endpoint.
+func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string) (healthy bool, err error) {
 	out := cmd.OutOrStdout()
-	if rt := findDaemonRuntime(cmd.Context(), dataDir); rt != nil {
+	if rt := findAnyDaemonRuntimeContext(cmd.Context(), dataDir); rt != nil {
 		lines := serveStatusLines(rt)
-		if health := fetchDaemonHealthWithAPIKey(cmd.Context(), urlFromDaemonRuntime(rt), apiKey); health != nil {
+		health := fetchDaemonHealthWithAPIKey(cmd.Context(), provedDaemonHTTPClient(onlyDaemonRecord(rt.Record)), urlFromDaemonRuntime(rt), apiKey, rt.Record.Metadata[runtimeShutdownToken])
+		if health != nil {
 			lines = append(lines, vectorStatusLines(health.Vector)...)
 			lines = append(lines, operationStatusLines(health.Operation)...)
 			lines = append(lines, failingSourceStatusLines(health)...)
 		}
+		if daemonRuntimeCompatibilityError(rt) != nil {
+			lines = append(lines, fmt.Sprintf("Another version of the daemon is running; run %s with the newer of the two versions (this CLI is %s).", daemonRestartCommandFor(cmd.Context(), "msgvault"), Version))
+		}
 		for _, line := range lines {
 			_, _ = fmt.Fprintln(out, line)
 		}
-		return nil
+		return health != nil, nil
 	}
 	recs, err := listLiveDaemonRuntimeRecords(dataDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(recs) > 0 {
 		rec := recs[0]
@@ -176,16 +205,20 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 				_, _ = fmt.Fprintf(out, "  elapsed: %s\n", time.Since(rec.StartedAt).Round(time.Second))
 			}
 			_, _ = fmt.Fprintln(out, "Run `msgvault daemon status` again shortly.")
-			return nil
+			return false, nil
 		}
 		_, _ = fmt.Fprintf(out,
 			"msgvault process running (pid %d) but not responding to daemon ping.\n",
 			rec.PID,
 		)
-		return nil
+		return false, nil
 	}
 	_, _ = fmt.Fprintln(out, "No msgvault daemon is running.")
-	return nil
+	logPath := serveLogPath(dataDir)
+	if _, err := os.Stat(logPath); err == nil {
+		_, _ = fmt.Fprintf(out, "Logs: %s\n", logPath)
+	}
+	return false, nil
 }
 
 func serveStatusLines(rt *DaemonRuntime) []string {
@@ -213,25 +246,25 @@ func serveStatusLines(rt *DaemonRuntime) []string {
 // transport/decode failure returns nil and callers simply omit the health
 // details.
 func fetchDaemonHealth(ctx context.Context, baseURL string) *api.HealthResponse {
-	return fetchDaemonHealthWithAPIKey(ctx, baseURL, "")
+	return fetchDaemonHealthWithAPIKey(ctx, localDaemonHTTPClient, baseURL, "", "")
 }
 
 // fetchDaemonHealthWithAPIKey prefers the authenticated health endpoint so
 // local lifecycle commands can show detailed operation status when they have
 // the daemon's configured API key. It falls back to public /health for older
 // daemons, keyless callers, or auth mismatch.
-func fetchDaemonHealthWithAPIKey(ctx context.Context, baseURL string, apiKey string) *api.HealthResponse {
+func fetchDaemonHealthWithAPIKey(ctx context.Context, httpClient *http.Client, baseURL, apiKey, runtimeToken string) *api.HealthResponse {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	if health := fetchDaemonHealthEndpoint(ctx, baseURL, apiKey, false); health != nil {
+	if health := fetchDaemonHealthEndpoint(ctx, httpClient, baseURL, apiKey, runtimeToken, false); health != nil {
 		return health
 	}
-	return fetchDaemonHealthEndpoint(ctx, baseURL, "", true)
+	return fetchDaemonHealthEndpoint(ctx, localDaemonHTTPClient, baseURL, "", "", true)
 }
 
-func fetchDaemonHealthEndpoint(ctx context.Context, baseURL, apiKey string, public bool) *api.HealthResponse {
-	client, err := localDaemonAPIClient(baseURL, apiKey)
+func fetchDaemonHealthEndpoint(ctx context.Context, httpClient *http.Client, baseURL, apiKey, runtimeToken string, public bool) *api.HealthResponse {
+	client, err := localDaemonAPIClient(httpClient, baseURL, apiKey, runtimeToken)
 	if err != nil {
 		return nil
 	}
@@ -351,7 +384,7 @@ func daemonLifetimeLine(rt *DaemonRuntime) string {
 		return "  Stays running until msgvault daemon stop"
 	}
 	if timeout > 0 {
-		return "  Exits after " + compactDuration(timeout) + " idle (started automatically)"
+		return "  Exits after " + cliprogress.CompactDuration(timeout) + " idle (started automatically)"
 	}
 	return "  Stays running (started automatically)"
 }
@@ -372,7 +405,7 @@ type backgroundDaemonStartPreparation struct {
 type backgroundServeStartOptions struct {
 	Persistent       bool
 	ExecutablePath   string
-	CacheBuildIntent startupCacheBuildIntent
+	CacheBuildIntent daemonanalytics.Intent
 	Invocation       *invocationOptions
 }
 
@@ -412,7 +445,7 @@ func prepareBackgroundDaemonStart(
 		}
 		prep.Persistent = prep.Persistent || rt.Record.Metadata[runtimePersistent] == runtimeBackgroundValue
 	}
-	ownershipHeld, err := daemonOwnerLockHeld(c.Data.DataDir)
+	ownershipHeld, err := cliarchive.DaemonOwnerLockHeld(c.Data.DataDir)
 	if err != nil {
 		return backgroundDaemonStartPreparation{}, fmt.Errorf("inspect daemon ownership: %w", err)
 	}
@@ -438,13 +471,13 @@ func prepareBackgroundDaemonStart(
 			}
 		}
 	}
-	ownershipHeld, err = daemonOwnerLockHeld(c.Data.DataDir)
+	ownershipHeld, err = cliarchive.DaemonOwnerLockHeld(c.Data.DataDir)
 	if err != nil {
 		return backgroundDaemonStartPreparation{}, fmt.Errorf("recheck daemon ownership: %w", err)
 	}
 	if ownershipHeld {
-		return backgroundDaemonStartPreparation{}, daemonOwnerLockHeldError{
-			path: daemonOwnerLockPath(c.Data.DataDir),
+		return backgroundDaemonStartPreparation{}, cliarchive.DaemonOwnerLockHeldError{
+			Path: cliarchive.DaemonOwnerLockPath(c.Data.DataDir),
 		}
 	}
 	return prep, nil
@@ -590,7 +623,7 @@ func stopDaemonRuntimeForUpgradeImpl(c config.Config, rt *DaemonRuntime, logger 
 	if err := prepareServeConfig(&c); err != nil {
 		return fmt.Errorf("validate replacement daemon: %w", err)
 	}
-	if err := stopDaemonRuntimeRecord(os.Stdout, c.Data.DataDir, rt.Record,
+	if err := stopDaemonRuntimeRecord(os.Stderr, c.Data.DataDir, rt.Record,
 		c.Server.AuthenticationKey(), serveStopGraceTimeout, logger); err != nil {
 		return fmt.Errorf("stop pid %d: %w", rt.Record.PID, err)
 	}
@@ -607,7 +640,7 @@ func stopDaemonRuntimeRecord(
 ) error {
 	switch runtimeRecordIdentity(rec) {
 	case createTimeMatch:
-		return stopDaemonProcess(out, rec, apiKey, grace, logger)
+		return stopDaemonProcess(out, dataDir, rec, apiKey, grace, logger)
 	case createTimeMismatch:
 		proof, err := probeDaemonRuntimeIdentity(context.Background(), rec)
 		if err != nil {
@@ -627,7 +660,7 @@ func stopDaemonRuntimeRecord(
 		case daemonIdentityVerified:
 			return stopDaemonByAuthenticatedEndpoint(out, dataDir, rec, apiKey, grace)
 		case daemonIdentityUnsupported:
-			ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+			ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 			if ownershipErr != nil {
 				return fmt.Errorf("%w: inspect daemon ownership: %w",
 					errDaemonIdentityUnconfirmed, ownershipErr)
@@ -661,12 +694,19 @@ func processIdentityConfirmed(rec daemon.RuntimeRecord) bool {
 	return processCreateTimeMatches(rec.PID, rec.Metadata[runtimeCreateTime])
 }
 
-func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, grace time.Duration, logger *slog.Logger) error {
+func stopDaemonProcess(out io.Writer, dataDir string, rec daemon.RuntimeRecord, apiKey string, grace time.Duration, logger *slog.Logger) error {
 	logger = repairLogger(logger)
 	if !processIdentityConfirmed(rec) {
 		return fmt.Errorf("cannot confirm pid %d is the recorded msgvault daemon", rec.PID)
 	}
-	process, err := os.FindProcess(rec.PID)
+	process, err := findDaemonProcessForRun(rec.PID)
+	// Windows refuses to open a daemon started from an administrator window.
+	if errors.Is(err, os.ErrPermission) {
+		if stopErr := stopDaemonByAuthenticatedEndpoint(out, dataDir, rec, apiKey, grace); stopErr != nil {
+			return fmt.Errorf("find process: %w; stop by shutdown endpoint: %w", err, stopErr)
+		}
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("find process: %w", err)
 	}
@@ -687,7 +727,7 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 			return fmt.Errorf("signal process: %w", err)
 		}
 	}
-	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonProbeTick, recordedDaemonStillPresent) {
+	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonExitTick, recordedDaemonStillPresent) {
 		return nil
 	}
 	_, _ = fmt.Fprintf(out, "msgvault (pid %d) did not exit within %s; force-killing it.\n",
@@ -698,16 +738,17 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 	if err := killDaemonProcess(process); err != nil {
 		return fmt.Errorf("kill process: %w", err)
 	}
-	if waitForRecordedDaemonExit(rec, grace, daemonProbeTick, recordedDaemonStillPresent) {
+	if waitForRecordedDaemonExit(rec, grace, daemonExitTick, recordedDaemonStillPresent) {
 		return nil
 	}
 	return errors.New("process still alive")
 }
 
 // stopDaemonByAuthenticatedEndpoint is the only stop path permitted when OS
-// process identity is indeterminate. The caller has already verified endpoint
-// possession of the private runtime secret. This function deliberately never
-// opens or signals rec.PID; completion is established by release of the
+// process identity is indeterminate or the process cannot be opened. The caller
+// has already verified endpoint possession of the private runtime secret or
+// confirmed the process identity. This function deliberately never opens or
+// signals rec.PID; completion is established by release of the
 // daemon's ownership lock instead.
 func stopDaemonByAuthenticatedEndpoint(
 	out io.Writer,
@@ -740,7 +781,7 @@ func stopDaemonByShutdownEndpoint(
 	op *api.OperationHealth,
 	grace time.Duration,
 ) error {
-	ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+	ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 	if ownershipErr != nil {
 		return fmt.Errorf("inspect daemon ownership before shutdown: %w", ownershipErr)
 	}
@@ -750,7 +791,7 @@ func stopDaemonByShutdownEndpoint(
 	}
 	shutdownRequested, err := requestDaemonShutdownForRun(rec)
 	if err != nil {
-		ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+		ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 		if ownershipErr != nil {
 			return fmt.Errorf("inspect daemon ownership after shutdown request: %w", ownershipErr)
 		}
@@ -761,7 +802,7 @@ func stopDaemonByShutdownEndpoint(
 		return fmt.Errorf("request daemon shutdown: %w", err)
 	}
 	if !shutdownRequested {
-		ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+		ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 		if ownershipErr != nil {
 			return fmt.Errorf("inspect daemon ownership after unavailable shutdown: %w", ownershipErr)
 		}
@@ -771,9 +812,9 @@ func stopDaemonByShutdownEndpoint(
 		}
 		return errors.New("daemon shutdown endpoint is unavailable")
 	}
-	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonProbeTick,
+	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonExitTick,
 		func(daemon.RuntimeRecord) bool {
-			ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+			ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 			return ownershipErr != nil || ownershipHeld
 		}) {
 		return nil
@@ -788,7 +829,7 @@ func fetchDaemonOperation(rec daemon.RuntimeRecord, apiKey string) *api.Operatio
 	if url == "" {
 		return nil
 	}
-	health := fetchDaemonHealthWithAPIKey(context.Background(), url, apiKey)
+	health := fetchDaemonHealthWithAPIKey(context.Background(), provedDaemonHTTPClient(onlyDaemonRecord(rec)), url, apiKey, rec.Metadata[runtimeShutdownToken])
 	if health == nil {
 		return nil
 	}
@@ -886,7 +927,12 @@ func requestDaemonShutdown(rec daemon.RuntimeRecord) (bool, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	client, err := localDaemonAPIClient(url, "")
+	// Whoever has this token can also pass the identity check.
+	httpClient := provedDaemonHTTPClient(onlyDaemonRecord(rec))
+	if predatesDaemonIdentityProof(rec) {
+		httpClient = localDaemonHTTPClient
+	}
+	client, err := localDaemonAPIClient(httpClient, url, "", "")
 	if err != nil {
 		return false, fmt.Errorf("create shutdown client: %w", err)
 	}
@@ -953,7 +999,10 @@ type backgroundServeProcess struct {
 	Process     *os.Process
 	ProcessTree backgroundServeProcessTree
 	LogPath     string
-	Wait        <-chan error
+	// LogOffset is the log's size just before the child started, so a reader
+	// can skip lines from earlier attempts.
+	LogOffset int64
+	Wait      <-chan error
 }
 
 type backgroundServeProcessTree interface {
@@ -981,6 +1030,10 @@ var stopBackgroundServeStartupForRun = func(proc *backgroundServeProcess) error 
 	return stopBackgroundServeStartup(proc, backgroundServeStartupCancelGrace)
 }
 
+func serveLogPath(dataDir string) string {
+	return filepath.Join(dataDir, "serve.log")
+}
+
 func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOptions) (*backgroundServeProcess, error) {
 	exe := opts.ExecutablePath
 	if exe == "" {
@@ -990,22 +1043,21 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 			return nil, fmt.Errorf("find executable: %w", err)
 		}
 	}
-	logPath := filepath.Join(c.Data.DataDir, "serve.log")
+	logPath := serveLogPath(c.Data.DataDir)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open serve log: %w", err)
 	}
-	closeLog := true
-	defer func() {
-		if closeLog {
-			_ = logFile.Close()
-		}
-	}()
+	defer func() { _ = logFile.Close() }()
 	if _, err := fmt.Fprintf(logFile,
 		"\n--- msgvault serve background start %s ---\n",
 		time.Now().Format(time.RFC3339),
 	); err != nil {
 		return nil, fmt.Errorf("write serve log header: %w", err)
+	}
+	logInfo, err := logFile.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat serve log: %w", err)
 	}
 
 	devNull, err := os.Open(os.DevNull)
@@ -1026,6 +1078,16 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 	child.Stdin = devNull
 	child.Stdout = logFile
 	child.Stderr = logFile
+	proc, err := launchBackgroundServe(child)
+	if err != nil {
+		return nil, err
+	}
+	proc.LogPath = logPath
+	proc.LogOffset = logInfo.Size()
+	return proc, nil
+}
+
+func launchBackgroundServe(child *exec.Cmd) (*backgroundServeProcess, error) {
 	commandConfig, err := configureServeBackgroundCommandForRun(child)
 	if err != nil {
 		return nil, fmt.Errorf("configure background process tree: %w", err)
@@ -1048,8 +1110,6 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 		}
 	}
 	closeProcessTree = false
-	closeLog = false
-	_ = logFile.Close()
 
 	waitCh := make(chan error, 1)
 	go func() {
@@ -1059,7 +1119,6 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 		PID:         child.Process.Pid,
 		Process:     child.Process,
 		ProcessTree: processTree,
-		LogPath:     logPath,
 		Wait:        waitCh,
 	}, nil
 }

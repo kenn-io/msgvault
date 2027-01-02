@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 type PersonDateKind string
@@ -38,6 +40,64 @@ type PersonDate struct {
 	OriginalValue string         `json:"original_value"`
 }
 
+// PersonDateVCardProjection contains the property value and parameters
+// rendered from a stored date. CardDAV inference review uses the same
+// projection.
+type PersonDateVCardProjection struct {
+	Property      string  `json:"property"`
+	Value         string  `json:"value"`
+	ValueType     string  `json:"value_type"`
+	CalendarScale *string `json:"calendar_scale"`
+}
+
+func (date PersonDate) VCardProjection() (PersonDateVCardProjection, bool) {
+	var property string
+	switch date.DateKind {
+	case PersonDateBirthday:
+		property = "BDAY"
+	case PersonDateAnniversary:
+		property = "ANNIVERSARY"
+	case PersonDateDeath:
+		property = "DEATHDATE"
+	default:
+		return PersonDateVCardProjection{}, false
+	}
+	value := vcardPartialDate(date.Date)
+	valueType := "date"
+	if date.DateText != nil && strings.TrimSpace(*date.DateText) != "" {
+		value = vcard.EscapeText(*date.DateText)
+		valueType = "text"
+	}
+	if value == "" {
+		return PersonDateVCardProjection{}, false
+	}
+	return PersonDateVCardProjection{
+		Property:      property,
+		Value:         value,
+		ValueType:     valueType,
+		CalendarScale: vcardProjectionParameterValue(date.CalendarScale),
+	}, true
+}
+
+func vcardPartialDate(date PartialDate) string {
+	switch {
+	case date.Year != nil && date.Month != nil && date.Day != nil:
+		return fmt.Sprintf("%04d%02d%02d", *date.Year, *date.Month, *date.Day)
+	case date.Year != nil && date.Month != nil:
+		return fmt.Sprintf("%04d-%02d", *date.Year, *date.Month)
+	case date.Year != nil:
+		return fmt.Sprintf("%04d", *date.Year)
+	case date.Month != nil && date.Day != nil:
+		return fmt.Sprintf("--%02d%02d", *date.Month, *date.Day)
+	case date.Month != nil:
+		return fmt.Sprintf("--%02d", *date.Month)
+	case date.Day != nil:
+		return fmt.Sprintf("---%02d", *date.Day)
+	default:
+		return ""
+	}
+}
+
 type PersonDateInput struct {
 	DateKind      PersonDateKind     `json:"date_kind"`
 	Label         *string            `json:"label,omitzero" nullable:"false"`
@@ -61,13 +121,20 @@ func (s *Store) AddPersonDateContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := ensureProfilePersonTx(ctx, tx, personID); err != nil {
+		if err := s.lockEmploymentPeopleTx(ctx, tx, personID); err != nil {
 			return err
 		}
 		var err error
 		result, err = s.addPersonDateTx(ctx, tx, personID, input)
 		if err != nil {
 			return err
+		}
+		if result.Envelope.ActiveUntil == nil && result.Envelope.SupersededAt == nil && provenanceIsInferred(result.Envelope.Source) {
+			if _, ok := result.VCardProjection(); ok {
+				if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+					return err
+				}
+			}
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
 			return err
@@ -77,18 +144,6 @@ func (s *Store) AddPersonDateContext(
 	return result, err
 }
 
-func (s *Store) ListPersonDatesContext(
-	ctx context.Context, personID int64, currentOnly bool,
-) ([]PersonDate, error) {
-	var dates []PersonDate
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		var err error
-		dates, err = s.listPersonDatesTx(ctx, tx, personID, currentOnly)
-		return err
-	})
-	return dates, err
-}
-
 func (s *Store) SupersedePersonDateContext(
 	ctx context.Context, personID, dateID int64, activeUntil *time.Time,
 ) error {
@@ -96,8 +151,25 @@ func (s *Store) SupersedePersonDateContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
+		if err := s.lockEmploymentPeopleTx(ctx, tx, personID); err != nil {
+			if errors.Is(err, ErrPersonNotFound) {
+				return ErrProfileValueNotFound
+			}
+			return err
+		}
+		before, err := getPersonDateTx(ctx, tx, personID, dateID)
+		if err != nil {
+			return err
+		}
 		if err := s.supersedePersonDateTx(ctx, tx, personID, dateID, activeUntil); err != nil {
 			return err
+		}
+		if before.Envelope.ActiveUntil == nil && before.Envelope.SupersededAt == nil && provenanceIsInferred(before.Envelope.Source) {
+			if _, ok := before.VCardProjection(); ok {
+				if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+					return err
+				}
+			}
 		}
 		return s.bumpPersonRevisionsTx(ctx, tx, personID)
 	})

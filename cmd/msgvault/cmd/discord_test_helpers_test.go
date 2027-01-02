@@ -3,13 +3,18 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
 	"go.kenn.io/msgvault/internal/store"
@@ -94,14 +99,15 @@ func (f *discordCLIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeDiscordCLIJSON(f.testing, w, map[string]any{"threads": []discord.Channel{}, "has_more": false})
 	case "/channels/" + testDiscordChannel + "/messages":
 		writeDiscordCLIJSON(f.testing, w, filterDiscordCLIMessages(f.messages[testDiscordChannel], r))
-	case "/channels/" + testDiscordChannel + "/messages/400000000000000001":
-		messages := f.messages[testDiscordChannel]
-		if len(messages) == 0 {
-			http.NotFound(w, r)
-			return
-		}
-		writeDiscordCLIJSON(f.testing, w, messages[0])
 	default:
+		for channelID, messages := range f.messages {
+			for _, message := range messages {
+				if r.URL.Path == "/channels/"+channelID+"/messages/"+message.ID {
+					writeDiscordCLIJSON(f.testing, w, message)
+					return
+				}
+			}
+		}
 		http.NotFound(w, r)
 	}
 }
@@ -146,21 +152,52 @@ func (f *discordCLIServer) requestURIs() []string {
 func testDiscordCommandDeps(t *testing.T, st *store.Store, tokensDir, baseURL string) discordCommandDeps {
 	t.Helper()
 	return discordCommandDeps{
-		openReadOnlyStore: func() (*store.Store, func(), error) { return st, func() {}, nil },
-		openStore:         func() (*store.Store, func(), error) { return st, func() {}, nil },
-		tokenManager:      func() *discord.TokenManager { return discord.NewTokenManager(tokensDir) },
-		apiBaseURL:        func() string { return baseURL },
-		providerConfig: func() config.DiscordConfig {
-			provider := config.DiscordConfig{}
-			provider.ApplyDefaults()
-			return provider
-		},
-		attachmentsDir:       func() string { return t.TempDir() },
-		databaseDSN:          func() string { return "" },
-		rebuildCache:         func(string) error { return nil },
+		openReadOnlyStore:    func() (*store.Store, func(), error) { return st, func() {}, nil },
+		openStore:            func() (*store.Store, func(), error) { return st, func() {}, nil },
+		tokenManager:         func() *discord.TokenManager { return discord.NewTokenManager(tokensDir) },
+		apiBaseURL:           func() string { return baseURL },
 		postSourceMigrations: func(*store.Store) error { return nil },
 		registerGuild:        registerDiscordGuild,
 	}
+}
+
+// testDiscordRunner uses the credentials saved in tokensDir, which must be the
+// tokens directory of its own data directory.
+func testDiscordRunner(t *testing.T, st *store.Store, tokensDir, baseURL string, provider ...config.DiscordConfig) chatsync.Runner {
+	t.Helper()
+	cfg := lifecycleTestConfig(filepath.Dir(tokensDir))
+	cfg.Discord = config.DiscordConfig{}
+	if len(provider) > 0 {
+		cfg.Discord = provider[0]
+	} else {
+		cfg.Discord.ApplyDefaults()
+	}
+	require.Equal(t, tokensDir, cfg.TokensDir())
+	runner := newChatRunner(testInvocationWithConfig(cfg), st, io.Discard)
+	runner.DiscordAPIURL = baseURL
+	return runner
+}
+
+func testSyncDiscordCmd(runner chatsync.Runner) *cobra.Command {
+	return newSyncDiscordCmd(func(cmd *cobra.Command, opts chatsync.DiscordOptions) error {
+		runner.Out = cmd.OutOrStdout()
+		return runner.SyncDiscord(cmd.Context(), opts)
+	})
+}
+
+func testBackfillDiscordMediaCmd(runner chatsync.Runner) *cobra.Command {
+	return newBackfillDiscordMediaCmd(func(cmd *cobra.Command, guild string, onlyIncomplete bool) error {
+		runner.Out = cmd.OutOrStdout()
+		return runner.BackfillDiscordMedia(cmd.Context(), guild, onlyIncomplete)
+	})
+}
+
+func runDiscordMediaBackfill(t *testing.T, runner chatsync.Runner, onlyIncomplete bool) string {
+	t.Helper()
+	var out strings.Builder
+	runner.Out = &out
+	require.NoError(t, runner.BackfillDiscordMedia(t.Context(), testDiscordGuildA, onlyIncomplete))
+	return out.String()
 }
 
 func newDiscordCLIStore(t *testing.T) *store.Store {

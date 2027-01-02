@@ -46,7 +46,7 @@ func discoverDir(dir string) ([]BackupFile, error) {
 		}
 		files, err := classifyPath(path)
 		if err != nil {
-			return nil //nolint:nilerr // unclassifiable files are skipped, not fatal to the walk
+			files = []BackupFile{damagedFile(path, err)}
 		}
 		out = append(out, files...)
 		return nil
@@ -64,8 +64,11 @@ func classifyPath(path string) ([]BackupFile, error) {
 		return nil, fmt.Errorf("open backup file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	kind, ok := classifyXML(f)
-	if !ok {
+	kind, err := classifyXML(f)
+	if err != nil {
+		return nil, fmt.Errorf("read backup file %s: %w", path, err)
+	}
+	if kind == "" {
 		return nil, nil
 	}
 	info, err := os.Stat(path)
@@ -98,11 +101,16 @@ func discoverZip(path string) ([]BackupFile, error) {
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil, fmt.Errorf("open zip entry %s: %w", f.Name, err)
+			out = append(out, damagedFile(f.Name, err))
+			continue
 		}
-		kind, ok := classifyXML(rc)
+		kind, err := classifyXML(rc)
 		_ = rc.Close()
-		if !ok {
+		if err != nil {
+			out = append(out, damagedFile(f.Name, err))
+			continue
+		}
+		if kind == "" {
 			continue
 		}
 		name := f.Name
@@ -149,24 +157,31 @@ func (z zipEntryReadCloser) Close() error {
 	return err2
 }
 
-func classifyXML(r io.Reader) (BackupKind, bool) {
-	dec := xml.NewDecoder(r)
+// damagedFile stands for a file that cannot be read, so that an import reports
+// it after the others.
+func damagedFile(name string, err error) BackupFile {
+	return BackupFile{Name: name, Opener: func() (io.ReadCloser, error) { return nil, err }}
+}
+
+// classifyXML returns no kind for XML that is not a backup.
+func classifyXML(r io.Reader) (BackupKind, error) {
+	dec := xml.NewDecoder(newSurrogateReader(r))
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return "", false
+			return "", fmt.Errorf("read XML root: %w", err)
 		}
 		start, ok := tok.(xml.StartElement)
 		if !ok {
 			continue
 		}
 		switch start.Name.Local {
-		case "smses":
-			return KindMessages, true
+		case "smses", "allsms":
+			return KindMessages, nil
 		case "calls":
-			return KindCalls, true
+			return KindCalls, nil
 		default:
-			return "", false
+			return "", nil
 		}
 	}
 }

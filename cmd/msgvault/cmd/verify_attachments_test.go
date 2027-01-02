@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -13,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/attachmentverify"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
 )
 
 func TestVerifyAttachmentsArgumentValidation(t *testing.T) {
@@ -34,23 +35,20 @@ func TestVerifyAttachmentsArgumentValidation(t *testing.T) {
 func TestVerifyAttachmentsDaemonUsesSharedReaderWithoutChildOrMaintenance(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newAttachmentMaintenanceFixture(t)
+	f := packfixture.New(t, attachmentjobs.New, true)
 	payload := []byte("packed daemon verification payload")
-	hash := f.addLoose(payload)
-	_, err := f.maintenance.pack(t.Context(), 0)
+	hash := f.AddLoose(payload)
+	_, err := f.Maintenance.Pack(t.Context(), 0)
 	require.NoError(err)
-	entry := f.packedEntry(hash)
+	entry := f.PackedEntry(hash)
 	require.NotNil(entry)
-	f.maintenance.packPending.Store(false)
-	f.maintenance.verifyPending.Store(false)
-	adapter := &storeAPIAdapter{store: f.store, attachmentMaintenance: f.maintenance}
+	require.False(f.Maintenance.PackPending())
+	require.False(f.Maintenance.VerificationPending())
+	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 	var stdout strings.Builder
-	err = adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: []string{"attachment", "verify", "--json"}}, func(event api.CLIRunEvent) error {
+	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"attachment", "verify", "--json"}}, func(event api.CLIRunEvent) error {
 		_, err := stdout.WriteString(event.Data)
 		require.NoError(err)
-		return nil
-	}, func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-		require.FailNow("diagnostic must run with shared daemon reader")
 		return nil
 	})
 	require.NoError(err)
@@ -65,11 +63,11 @@ func TestVerifyAttachmentsDaemonUsesSharedReaderWithoutChildOrMaintenance(t *tes
 	assert.Equal(attachmentverify.Verified, report.References[0].Status)
 	assert.Equal(int64(len(payload)), report.References[0].BytesRead)
 	assert.Equal(entry.PackID, report.References[0].PackID)
-	assert.False(f.maintenance.packPending.Load())
-	assert.False(f.maintenance.verifyPending.Load())
+	assert.False(f.Maintenance.PackPending())
+	assert.False(f.Maintenance.VerificationPending())
 	// Transport/write failures must be returned rather than becoming success.
 	failure := errors.New("output rejected")
-	err = adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: []string{"attachment", "verify", "--json"}}, func(api.CLIRunEvent) error { return failure }, nil)
+	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"attachment", "verify", "--json"}}, func(api.CLIRunEvent) error { return failure })
 	require.ErrorIs(err, failure)
 }
 

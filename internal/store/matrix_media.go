@@ -16,7 +16,10 @@ func MediaConversation(conversation attachmentpolicy.Conversation) attachmentpol
 }
 
 // ListMatrixLegacyMediaMessagesContext pages archived messages without Matrix attachment markers.
-func (s *Store) ListMatrixLegacyMediaMessagesContext(ctx context.Context, sourceID, afterID int64, include, exclude []string, policy attachmentpolicy.Policy) ([]PendingAttachmentMessage, error) {
+func (s *Store) ListMatrixLegacyMediaMessagesContext(ctx context.Context, sourceID, afterID int64, limit int, include, exclude []string, policy attachmentpolicy.Policy) ([]PendingAttachmentMessage, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
 	var query strings.Builder
 	query.WriteString(`SELECT m.id, m.source_message_id, c.source_conversation_id,
 		c.conversation_type, COALESCE(c.participant_count, 0), COALESCE(CAST(c.metadata AS TEXT), '')
@@ -28,8 +31,9 @@ func (s *Store) ListMatrixLegacyMediaMessagesContext(ctx context.Context, source
 	filter, filterArgs := matrixRoomFilter(include, exclude)
 	query.WriteString(filter)
 	args := append([]any{sourceID, afterID}, filterArgs...)
-	query.WriteString(" ORDER BY m.id LIMIT 100")
-	rows, err := s.db.QueryContext(ctx, query.String(), args...)
+	query.WriteString(" ORDER BY m.id LIMIT ?")
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(query.String()), args...)
 	if err != nil {
 		return nil, err
 	}

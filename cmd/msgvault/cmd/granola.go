@@ -2,25 +2,18 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/granola"
+	"go.kenn.io/msgvault/internal/meetingsync"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 var (
-	syncGranolaLimit int
-	syncGranolaAfter string
-	syncGranolaFull  bool
-)
-
-var (
 	newGranolaClient                      = granola.NewClient
-	rebuildGranolaCacheAfterWrite         = rebuildCacheAfterManualSync
 	rebuildGranolaCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
 )
 
@@ -44,10 +37,11 @@ func granolaSources(cfg *config.Config) meetingSources[config.GranolaSource] {
 	return sources
 }
 
-var addGranolaCmd = &cobra.Command{
-	Use:   "add-granola [identifier]",
-	Short: "Register a Granola account and validate its API key",
-	Long: `Register a configured Granola account as a msgvault source.
+func newAddGranolaCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "add-granola [identifier]",
+		Short: "Register a Granola account and validate its API key",
+		Long: `Register a configured Granola account as a msgvault source.
 
 Reads the API key from the matching [[granola]] entry in config.toml and
 validates it with a live API call. Granola API keys are created in the
@@ -56,62 +50,48 @@ desktop app's settings and require a Business plan.
 Examples:
   msgvault add-granola
   msgvault add-granola you@example.com`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-
-		src, err := granolaSources(cfg).one(args)
-		if err != nil {
-			return err
-		}
-		accountEmail, err := src.EffectiveAccountEmail()
-		if err != nil {
-			return err
-		}
-		if src.APIKey == "" {
-			return fmt.Errorf("[[granola]] entry %q has no api_key\n\n%s", src.Identifier, granolaConfigHint)
-		}
-
-		// Live probe: one note is enough to prove the key works.
-		client := granola.NewClient(granola.DefaultBaseURL, src.APIKey)
-		if _, err := client.ListNotes(cmd.Context(), granola.ListNotesParams{PageSize: 1}); err != nil {
-			return fmt.Errorf("validate Granola API key: %w", err)
-		}
-
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-
-		if _, err := registerMeetingSource(
-			cmd.OutOrStdout(), s, sourceTypeGranola, src.Identifier, accountEmail,
-		); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nGranola account registered successfully!\n")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n\n", src.Identifier)
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-granola %s\n", src.Identifier)
-		return nil
-	},
+		Args: cobra.MaximumNArgs(1),
+		RunE: runDaemonCLICommandHTTPFromCobra,
+	}
 }
 
-var syncGranolaCmd = &cobra.Command{
-	Use:   "sync-granola [identifier]",
-	Short: "Sync Granola meeting notes and transcripts",
-	Long: `Sync meeting notes and transcripts from Granola.
+func (a *storeAPIAdapter) addGranola(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	src, err := granolaSources(cfg).one(args)
+	if err != nil {
+		return err
+	}
+	accountEmail, err := src.EffectiveAccountEmail()
+	if err != nil {
+		return err
+	}
+	if src.APIKey == "" {
+		return fmt.Errorf("[[granola]] entry %q has no api_key\n\n%s", src.Identifier, granolaConfigHint)
+	}
+
+	// Live probe: one note is enough to prove the key works.
+	client := newGranolaClient(granola.DefaultBaseURL, src.APIKey)
+	if _, err := client.ListNotes(cmd.Context(), granola.ListNotesParams{PageSize: 1}); err != nil {
+		return fmt.Errorf("validate Granola API key: %w", err)
+	}
+
+	if err := a.registerMeeting(cmd.Context(), cmd, sourceTypeGranola, src.Identifier, accountEmail); err != nil {
+		return err
+	}
+
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nGranola account registered successfully!\n")
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n\n", src.Identifier)
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-granola %s\n", src.Identifier)
+	return nil
+}
+
+func newSyncGranolaCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "sync-granola [identifier]",
+		PreRunE: refuseBlankFlags("after"),
+		Short:   "Sync Granola meeting notes and transcripts",
+		Long: `Sync meeting notes and transcripts from Granola.
 
 Incremental by default: only notes updated since the last successful run are
 fetched. With no identifier, every configured [[granola]] source is synced.
@@ -124,101 +104,62 @@ Examples:
   msgvault sync-granola
   msgvault sync-granola you@example.com --limit 5
   msgvault sync-granola --full --after 2024-01-01`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
+		Args: cobra.MaximumNArgs(1),
+		RunE: runDaemonCLICommandHTTPFromCobra,
+	}
 
-		sources, err := granolaSources(cfg).selected(args)
-		if err != nil {
+	cmd.Flags().Int("limit", 0, "max notes per run (0 = no limit)")
+	cmd.Flags().String("after", "", "full-sync only notes created after this date (YYYY-MM-DD; implies --full)")
+	cmd.Flags().Bool("full", false, "ignore stored cursor and re-fetch every note (repairs existing rows in place)")
+	return addManualSyncCacheFlags(cmd)
+}
+
+func (a *storeAPIAdapter) syncGranola(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	ctx := cmd.Context()
+	sources, err := granolaSources(cfg).selected(args)
+	if err != nil {
+		return err
+	}
+
+	opts, err := manualMeetingOptions(cmd)
+	if err != nil {
+		return err
+	}
+	for _, src := range sources {
+		if _, err := src.EffectiveAccountEmail(); err != nil {
 			return err
 		}
-
-		var after time.Time
-		if syncGranolaAfter != "" {
-			t, err := time.Parse("2006-01-02", syncGranolaAfter)
-			if err != nil {
-				return usageErr(cmd, fmt.Errorf("invalid --after %q (expected YYYY-MM-DD): %w", syncGranolaAfter, err))
-			}
-			after = t.UTC()
+		if src.APIKey == "" {
+			return fmt.Errorf("[[granola]] entry %q has no api_key", src.Identifier)
 		}
-		type validatedGranolaSource struct {
-			source       config.GranolaSource
-			accountEmail string
-		}
-		validatedSources := make([]validatedGranolaSource, 0, len(sources))
-		for _, src := range sources {
-			accountEmail, err := src.EffectiveAccountEmail()
-			if err != nil {
-				return err
-			}
-			if src.APIKey == "" {
-				return fmt.Errorf("[[granola]] entry %q has no api_key", src.Identifier)
-			}
-			validatedSources = append(validatedSources, validatedGranolaSource{
-				source: src, accountEmail: accountEmail,
-			})
-		}
-
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
+	}
+	for _, src := range sources {
+		opts.Identifier = src.Identifier
+		opts.AccountEmail, _ = src.EffectiveAccountEmail()
+		if err := writeMeetingSyncStart(cmd, "Granola", src.Identifier); err != nil {
 			return err
 		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
-
-		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Finishing current note...")
-		defer stop()
-
-		var pendingWrites int64
-		finish := func(identifier string, err error) error {
-			run := meetingSyncRun{
-				provider: "granola", identifier: identifier, writes: pendingWrites, err: err,
-			}
-			return run.finish(func() error { return rebuildGranolaCacheAfterWrite(dbPath, state) })
+		sum, err := opts.Granola(ctx, a.store, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
+		if ctx.Err() != nil {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-granola to resume.")
+			err = ctx.Err()
 		}
-		for _, validated := range validatedSources {
-			src := validated.source
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Granola for %s\n\n", src.Identifier)
-
-			imp := granola.NewImporter(s, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
-			sum, err := imp.Import(ctx, granola.ImportOptions{
-				Identifier:   src.Identifier,
-				AccountEmail: validated.accountEmail,
-				Full:         syncGranolaFull || !after.IsZero(),
-				Limit:        syncGranolaLimit,
-				CreatedAfter: after,
-				Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
-			})
-			if sum != nil {
-				pendingWrites += sum.NotesAdded + sum.NotesUpdated
-			}
-			if ctx.Err() != nil {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-granola to resume.")
-				return finish(src.Identifier, ctx.Err())
-			}
-			if finishErr := finish(src.Identifier, err); finishErr != nil {
-				return finishErr
-			}
-
-			_, _ = fmt.Fprintln(cmd.OutOrStdout())
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Granola sync complete!")
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:        %s\n", sum.Duration.Round(time.Second))
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Notes processed: %d\n", sum.NotesProcessed)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Notes added:     %d\n", sum.NotesAdded)
-			if sum.Errors > 0 {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:          %d\n", sum.Errors)
-			}
+		if err != nil {
+			return fmt.Errorf("granola sync %s failed: %w", src.Identifier, err)
 		}
 
-		return rebuildGranolaCacheAfterWrite(dbPath, state)
-	},
+		_, _ = fmt.Fprintln(cmd.OutOrStdout())
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Granola sync complete!")
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:        %s\n", sum.Duration.Round(time.Second))
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Notes processed: %d\n", sum.NotesProcessed)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Notes added:     %d\n", sum.NotesAdded)
+		if sum.Errors > 0 {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:          %d\n", sum.Errors)
+		}
+	}
+
+	return nil
 }
 
 // runConfiguredGranolaSync is the daemon-scheduler entry point for one
@@ -243,11 +184,8 @@ func runConfiguredGranolaSync(ctx context.Context, st *store.Store, src config.G
 	if err != nil {
 		return recordSyncAttempt(ctx, granola.SourceType, src.Identifier, err)
 	}
-	imp := granola.NewImporter(st, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
-	sum, err := imp.Import(ctx, granola.ImportOptions{
-		Identifier:   src.Identifier,
-		AccountEmail: accountEmail,
-	})
+	opts := meetingsync.Options{Identifier: src.Identifier, AccountEmail: accountEmail, Location: dayLocation(invocationFromContext(ctx))}
+	sum, err := opts.Granola(ctx, st, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
 	var writes int64
 	if sum != nil {
 		writes = sum.NotesAdded + sum.NotesUpdated
@@ -259,9 +197,5 @@ func runConfiguredGranolaSync(ctx context.Context, st *store.Store, src config.G
 }
 
 func init() {
-	syncGranolaCmd.Flags().IntVar(&syncGranolaLimit, "limit", 0, "max notes per run (0 = no limit)")
-	syncGranolaCmd.Flags().StringVar(&syncGranolaAfter, "after", "", "full-sync only notes created after this date (YYYY-MM-DD; implies --full)")
-	syncGranolaCmd.Flags().BoolVar(&syncGranolaFull, "full", false, "ignore stored cursor and re-fetch every note (repairs existing rows in place)")
-	rootCmd.AddCommand(addGranolaCmd)
-	rootCmd.AddCommand(addManualSyncCacheFlags(syncGranolaCmd))
+	rootCmd.AddCommand(newAddGranolaCmd(), newSyncGranolaCmd())
 }

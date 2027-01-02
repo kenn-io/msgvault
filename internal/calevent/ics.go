@@ -11,6 +11,8 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/mail"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -21,6 +23,7 @@ import (
 	ical "github.com/emersion/go-ical"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 // EmailInviteSQL identifies email-derived events; source merges preserve source types.
@@ -32,8 +35,14 @@ func EmailInviteSQL(messageType, sourceType, archiveOnly string) string {
 // tasks or journal entries.
 var ErrNoEvent = errors.New("calendar has no VEVENT")
 
+// maxRetainedICSBytes bounds what one calendar's events retain together. Each
+// event of a larger file repeats the shared calendar lines.
+var maxRetainedICSBytes = 256 << 20
+
 // ICSMetadata records the accepted revision independently of the retained raw.
 type ICSMetadata struct {
+	// SeriesID links an exception whose organizer differs from its series.
+	SeriesID string    `json:"series_id,omitempty"`
 	Status   string    `json:"status,omitempty"`
 	AllDay   bool      `json:"all_day"`
 	Sequence int64     `json:"sequence"`
@@ -43,8 +52,13 @@ type ICSMetadata struct {
 	ICalUID  string    `json:"ical_uid,omitempty"`
 	Stamp    time.Time `json:"ics_stamp"`
 	// Superseded marks an occurrence edit that a calendar server undid while
-	// keeping its series. It stays archived but overrides nothing.
+	// keeping its series, or that a later emailed series update left without
+	// its occurrence. It stays archived but overrides nothing.
 	Superseded bool `json:"superseded,omitzero"`
+	// Organizer replaces the retained event's organizer in its IDs once a later
+	// import added or removed one, so a series and its edited dates stay linked.
+	// It is empty when that import named no organizer.
+	Organizer *string `json:"organizer,omitzero"`
 }
 
 type ICSComponent struct {
@@ -58,9 +72,19 @@ type ICSComponent struct {
 
 // ICSMessageID is source-local and stable across input ordering and revisions.
 func ICSMessageID(organizer, uid, recurrenceID string) string {
-	b, _ := json.Marshal([]string{organizer, uid, recurrenceID})
-	sum := sha256.Sum256(b)
+	sum := sha256.Sum256([]byte(textutil.JSONStrings(organizer, uid, recurrenceID)))
 	return "calendar-invite:" + hex.EncodeToString(sum[:])
+}
+
+func (e *Event) setICSIdentity(organizer, uid string) {
+	var recurrenceID string
+	if e.Original != nil {
+		recurrenceID = e.Original.Key()
+	}
+	e.ProviderEventID = ICSMessageID(organizer, uid, recurrenceID)
+	if e.SeriesProviderID != "" {
+		e.SeriesProviderID = ICSMessageID(organizer, uid, "")
+	}
 }
 
 // DecodeICS reads a retained event; metadata carries the accepted status.
@@ -82,6 +106,12 @@ func DecodeICS(raw, metadata []byte, calendarZone string) (Event, bool, error) {
 	}
 	e := components[0].Event
 	e.ICalUID = components[0].UID
+	if meta.Organizer != nil {
+		e.setICSIdentity(*meta.Organizer, e.ICalUID)
+	}
+	if e.Original != nil && meta.SeriesID != "" {
+		e.SeriesProviderID = meta.SeriesID
+	}
 	if meta.Status != "" {
 		e.Status = meta.Status
 		if e.Status == "cancelled" && e.Kind == kindException {
@@ -105,8 +135,28 @@ func icsEventZoneComponents(zones []*ical.Component, event *ical.Component, cale
 func encodeICSEvent(cal *ical.Calendar, zones []*ical.Component, event *ical.Component, calendarZone string) ([]byte, error) {
 	retained := ical.NewCalendar()
 	retained.Props = maps.Clone(cal.Props)
+	if retained.Props == nil {
+		retained.Props = make(ical.Props)
+	}
+	if retained.Props.Get(ical.PropProductID) == nil {
+		retained.Props.SetText(ical.PropProductID, "-//msgvault//retained//EN")
+	}
+	if retained.Props.Get(ical.PropVersion) == nil {
+		retained.Props.SetText(ical.PropVersion, "2.0")
+	}
 	retained.Props.SetText("X-WR-TIMEZONE", calendarZone)
-	retained.Children = append(slices.Clone(zones), event)
+
+	retainedEvent := event
+	if event.Props.Get(ical.PropDateTimeStamp) == nil {
+		copied := *event
+		copied.Props = maps.Clone(event.Props)
+		if copied.Props == nil {
+			copied.Props = make(ical.Props)
+		}
+		copied.Props.SetDateTime(ical.PropDateTimeStamp, time.Unix(0, 0).UTC())
+		retainedEvent = &copied
+	}
+	retained.Children = append(slices.Clone(zones), retainedEvent)
 	var buf bytes.Buffer
 	err := ical.NewEncoder(&buf).Encode(retained)
 	return buf.Bytes(), err
@@ -130,8 +180,14 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 	// without declaring it. Convert it as email text is; the caller still
 	// retains the original bytes.
 	text := raw
-	if !utf8.Valid(raw) {
-		text = []byte(textutil.EnsureUTF8(string(raw)))
+	if !utf8.Valid(text) {
+		// A fold can split a UTF-8 character (RFC 5545 §3.1).
+		text = []byte(textutil.UnfoldICS(string(raw)))
+		decoded, name := textutil.DecodeDeclared(text, "", false)
+		if name == "" {
+			decoded = textutil.EnsureUTF8(string(text))
+		}
+		text = []byte(decoded)
 	}
 	decoder := ical.NewDecoder(bytes.NewReader(bytes.TrimPrefix(text, []byte{0xef, 0xbb, 0xbf})))
 	cal, err := decoder.Decode()
@@ -164,6 +220,7 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 			zoneComponents = append(zoneComponents, comp)
 		}
 	}
+	retainedBytes := 0
 	for index, event := range events {
 		comp := event.Component
 		loc, err := LoadZone(calendarZone)
@@ -175,6 +232,9 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 			retained, err = encodeICSEvent(cal, icsEventZoneComponents(zoneComponents, comp, calendarZone), comp, calendarZone)
 			if err != nil {
 				return nil, fmt.Errorf("retain VEVENT %d: %w", index+1, err)
+			}
+			if retainedBytes += len(retained); retainedBytes > maxRetainedICSBytes {
+				return nil, fmt.Errorf("calendar is too large: its events retain more than %d bytes", maxRetainedICSBytes)
 			}
 		}
 		if err := normalizeICSParams(comp.Props); err != nil {
@@ -210,17 +270,35 @@ func icsMethod(cal *ical.Calendar, method string) (string, error) {
 }
 
 func propText(props ical.Props, name string) (string, error) {
-	text, err := props.Text(name)
+	prop := props.Get(name)
+	if prop == nil {
+		return "", nil
+	}
+	parts, err := prop.TextList()
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	text := parts[0]
+	switch name {
+	case "UID", "SUMMARY", "LOCATION", "DESCRIPTION", "X-ALT-DESC":
+		// These fields contain one string, even when the sender left commas unescaped.
+		text = strings.Join(parts, ",")
 	}
 	return textutil.ReplaceNUL(text), nil
 }
 
-// Resolve Windows IDs and libical's prefixed IANA names.
+var icsDates = regexp.MustCompile(`^[0-9]{8}(,[0-9]{8})*$`)
+
+// Normalize bare dates and resolve Windows IDs and libical's prefixed IANA names.
 func normalizeICSParams(props ical.Props) error {
 	for name, values := range props {
 		for i, prop := range values {
+			switch name {
+			case "DTSTART", "DTEND", "RECURRENCE-ID", "RDATE", "EXDATE":
+				if prop.Params.Get("VALUE") == "" && icsDates.MatchString(prop.Value) {
+					prop.Params.Set("VALUE", "DATE")
+				}
+			}
 			zone := normalizeICSZone(prop.Params.Get("TZID"))
 			parsedTime := (name == "DTSTART" || name == "DTEND" || name == "RECURRENCE-ID" || name == "DTSTAMP") && i == 0 && prop.ValueType() != ical.ValueDate && !strings.HasSuffix(prop.Value, "Z")
 			if zone != "" && !parsedTime {
@@ -313,6 +391,13 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 			return ICSComponent{}, err
 		}
 		*target = text
+	}
+	if strings.TrimSpace(c.Description) == "" {
+		alt, err := propText(p, "X-ALT-DESC")
+		if err != nil {
+			return ICSComponent{}, err
+		}
+		c.Description = alt
 	}
 
 	e := Event{Kind: "single", Status: "confirmed", CalendarTimeZone: loc.String()}
@@ -478,9 +563,15 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		e.Kind = "series"
 		e.SeriesProviderID = e.ProviderEventID
 	}
+	organizer := p.Get("ORGANIZER")
+	organizerAttendeeEmail := ""
+	if organizer != nil {
+		organizerAttendeeEmail = icsAttendeeEmail(organizer)
+	}
 	organizerSeen := false
 	for _, a := range p.Values("ATTENDEE") {
-		email := icsEmail(&a)
+		email := icsAttendeeEmail(&a)
+		name := a.Params.Get("CN")
 		role := "required"
 		switch {
 		case IsRoomAttendee(email, strings.EqualFold(a.Params.Get("CUTYPE"), "RESOURCE") || strings.EqualFold(a.Params.Get("CUTYPE"), "ROOM")):
@@ -488,8 +579,11 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		case strings.EqualFold(a.Params.Get("ROLE"), "OPT-PARTICIPANT"):
 			role = "optional"
 		}
-		if c.OrganizerEmail != "" && email == c.OrganizerEmail {
+		if (email != "" && email == organizerAttendeeEmail) || (organizer != nil && strings.TrimSpace(organizer.Value) != "" && strings.TrimSpace(a.Value) == strings.TrimSpace(organizer.Value)) {
 			organizerSeen = true
+			if strings.TrimSpace(name) == "" {
+				name = organizer.Params.Get("CN")
+			}
 			role = "organizer"
 		}
 		rsvp := "unknown"
@@ -503,7 +597,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		case "", "NEEDS-ACTION":
 			rsvp = "needs_action"
 		}
-		e.Attendees = append(e.Attendees, Attendee{Email: email, DisplayName: textutil.ReplaceNUL(a.Params.Get("CN")), Role: role, RSVP: rsvp})
+		e.Attendees = append(e.Attendees, Attendee{Email: email, DisplayName: textutil.ReplaceNUL(name), Role: role, RSVP: rsvp})
 	}
 	if organizer := p.Get("ORGANIZER"); c.OrganizerEmail != "" && !organizerSeen {
 		e.Attendees = append(e.Attendees, Attendee{Email: c.OrganizerEmail, DisplayName: textutil.ReplaceNUL(organizer.Params.Get("CN")), Role: "organizer", RSVP: "unknown"})
@@ -512,7 +606,8 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 	if err != nil {
 		return ICSComponent{}, fmt.Errorf("DTSTAMP: %w", err)
 	}
-	// Stored projections encode instants as JSON, which allows years 0 to 9999.
+	// Stored projections encode instants as JSON, which allows years up to 9999,
+	// and PostgreSQL dates have no year 0.
 	instants := []time.Time{stamp}
 	if e.Start != nil {
 		instants = append(instants, *e.Start)
@@ -521,11 +616,17 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		instants = append(instants, *e.End)
 	}
 	if e.Original != nil {
-		instants = append(instants, e.Original.Instant)
+		original := e.Original.Instant
+		if e.Original.AllDay {
+			if original, err = time.Parse(time.DateOnly, e.Original.Date); err != nil {
+				return ICSComponent{}, fmt.Errorf("RECURRENCE-ID: %w", err)
+			}
+		}
+		instants = append(instants, original)
 	}
 	for _, instant := range instants {
-		if year := instant.UTC().Year(); year < 0 || year > 9999 {
-			return ICSComponent{}, errors.New("event time is outside years 0 to 9999")
+		if year := instant.UTC().Year(); year < 1 || year > 9999 {
+			return ICSComponent{}, errors.New("event time is outside years 1 to 9999")
 		}
 	}
 	c.Event, c.Stamp = e, stamp
@@ -536,5 +637,31 @@ func icsEmail(p *ical.Prop) string {
 	if p == nil || !strings.HasPrefix(strings.ToLower(p.Value), "mailto:") {
 		return ""
 	}
-	return textutil.ReplaceNUL(strings.ToLower(strings.TrimSpace(p.Value[len("mailto:"):])))
+	addr := strings.TrimSpace(p.Value[len("mailto:"):])
+	// RFC 6068 percent-encodes mailbox characters such as "+" as %2B, so decode
+	// them to keep one mailbox under one spelling. A malformed escape or one
+	// that decodes to invalid UTF-8 keeps the address as written.
+	if decoded, err := url.PathUnescape(addr); err == nil && utf8.ValidString(decoded) {
+		addr = decoded
+	}
+	return textutil.ReplaceNUL(strings.ToLower(addr))
+}
+
+func icsAttendeeEmail(p *ical.Prop) string {
+	if strings.HasPrefix(strings.ToLower(p.Value), "mailto:") {
+		return icsEmail(p)
+	}
+	values := p.Params.Values("EMAIL")
+	if len(values) != 1 {
+		return ""
+	}
+	decoded, err := vcard.DecodeParameterValue(values[0])
+	if err != nil || strings.Contains(decoded, "\n") {
+		return ""
+	}
+	parsed, err := mail.ParseAddress(strings.TrimSpace(decoded))
+	if err != nil || parsed.Name != "" {
+		return ""
+	}
+	return textutil.ReplaceNUL(strings.ToLower(parsed.Address))
 }

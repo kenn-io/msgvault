@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 // IMAPMembershipObservation records one observed mailbox UID and its message identity.
@@ -26,7 +29,8 @@ type IMAPMembershipObservation struct {
 	RawSize                  int64
 	Flags                    []string
 	// ArchivedMessageID is the internal ID of the message a flag-only
-	// observation's stored membership points at. It takes precedence over
+	// observation's stored membership points at, or that sync matched a copy
+	// with. It takes precedence over
 	// CanonicalSourceMessageID, which relocation can move to another copy
 	// within the same run. Zero means unknown.
 	ArchivedMessageID int64
@@ -50,8 +54,8 @@ type normalizedIMAPMailboxDelta struct {
 }
 
 // GetIMAPKnownUIDs returns the saved UIDs for each mailbox in a source.
-func (s *Store) GetIMAPKnownUIDs(sourceID int64) (map[string][]uint32, error) {
-	rows, err := s.db.Query(`
+func (s *Store) GetIMAPKnownUIDs(ctx context.Context, sourceID int64) (map[string][]uint32, error) {
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT state.mailbox, membership.uid
 		FROM imap_folder_state state
 		LEFT JOIN imap_message_memberships membership
@@ -95,13 +99,11 @@ const aliasUIDChunkSize = 900
 // for the UIDs one run actually fetches: resolving the whole source instead
 // reads every stored membership to use a handful of them.
 func (s *Store) GetIMAPSourceMessageAliases(
-	sourceID int64,
-	mailbox string,
-	uids []uint32,
+	ctx context.Context, sourceID int64, mailbox string, uids []uint32,
 ) (map[string]string, error) {
 	aliases := make(map[string]string, len(uids))
 	for chunk := range slices.Chunk(uids, aliasUIDChunkSize) {
-		if err := s.readIMAPMessageAliases(sourceID, mailbox, chunk, aliases); err != nil {
+		if err := s.readIMAPMessageAliases(ctx, sourceID, mailbox, chunk, aliases); err != nil {
 			return nil, err
 		}
 	}
@@ -111,6 +113,7 @@ func (s *Store) GetIMAPSourceMessageAliases(
 // readIMAPMessageAliases adds one chunk of UIDs to aliases. It is a separate
 // function so each chunk closes its rows before the next query runs.
 func (s *Store) readIMAPMessageAliases(
+	ctx context.Context,
 	sourceID int64,
 	mailbox string,
 	uids []uint32,
@@ -124,7 +127,7 @@ func (s *Store) readIMAPMessageAliases(
 	for _, uid := range uids {
 		args = append(args, uid)
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT membership.uid, messages.source_message_id
 		FROM imap_message_memberships membership
 		JOIN imap_folder_state state
@@ -798,7 +801,7 @@ func (s *Store) captureUntrackedIMAPMessageIDs(
 	if sqlite {
 		boundSQL, redactedSQL = s.dialect.ContentChangedNow(), "0"
 	}
-	var bound requiredTimestamp
+	var bound sqliteutil.RequiredTimestamp
 	var redacted int
 	if err := tx.QueryRowContext(ctx, "SELECT "+boundSQL+", "+redactedSQL).Scan(&bound, &redacted); err != nil {
 		return fmt.Errorf("read IMAP capture bound: %w", err)
@@ -1503,7 +1506,7 @@ func (r *imapMembershipResolver) resolveRawSHA256(
 			if err := rows.Scan(&messageID, &rawData, &compression); err != nil {
 				return 0, false, fmt.Errorf("scan IMAP raw membership identity: %w", err)
 			}
-			decoded, err := decodeMessageRaw(rawData, compression)
+			decoded, err := rawmessage.Decode(rawData, compression)
 			if err != nil {
 				return 0, false, fmt.Errorf("decode IMAP raw membership identity: %w", err)
 			}
@@ -1745,4 +1748,70 @@ func distinctIMAPMembershipMessageIDs(ctx context.Context, tx *loggedTx, sourceI
 		return nil, fmt.Errorf("iterate IMAP membership message IDs: %w", err)
 	}
 	return messageIDs, nil
+}
+
+// ErrIMAPMembershipNotCurrent reports a message whose stored mailbox UID is not
+// part of the mailbox's last synced state.
+var ErrIMAPMembershipNotCurrent = errors.New("message has no current mailbox record; sync the account and try again")
+
+// IMAPUIDValidityForMessagesContext returns the synced UIDVALIDITY of every
+// mailbox named by the given "mailbox|uid" source message IDs. A server that
+// renumbers a mailbox changes this value, and the same ID then names another
+// message. Every ID must be in the synced state of its mailbox.
+func (s *Store) IMAPUIDValidityForMessagesContext(
+	ctx context.Context, sourceID int64, sourceMessageIDs []string,
+) (map[string]uint32, error) {
+	mailboxes := make(map[string]uint32)
+	current := make(map[string]bool, len(sourceMessageIDs))
+	for chunk := range slices.Chunk(sourceMessageIDs, aliasUIDChunkSize) {
+		if err := s.readIMAPUIDValidity(ctx, sourceID, chunk, mailboxes, current); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range sourceMessageIDs {
+		if !current[id] {
+			return nil, fmt.Errorf("IMAP message %q: %w", id, ErrIMAPMembershipNotCurrent)
+		}
+	}
+	return mailboxes, nil
+}
+
+func (s *Store) readIMAPUIDValidity(
+	ctx context.Context, sourceID int64, ids []string, mailboxes map[string]uint32, current map[string]bool,
+) error {
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, sourceID)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.source_message_id, membership.mailbox, membership.uidvalidity, membership.uid
+		FROM messages m
+		JOIN imap_message_memberships membership
+		  ON membership.message_id = m.id
+		 AND membership.source_id = m.source_id
+		JOIN imap_folder_state state
+		  ON state.source_id = membership.source_id
+		 AND state.mailbox = membership.mailbox
+		 AND state.uidvalidity = membership.uidvalidity
+		WHERE m.source_id = ?
+		  AND m.source_message_id IN (?`+strings.Repeat(",?", len(ids)-1)+`)
+	`, args...)
+	if err != nil {
+		return fmt.Errorf("query IMAP mailbox state for messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var sourceMessageID, mailbox string
+		var uidValidity, uid uint32
+		if err := rows.Scan(&sourceMessageID, &mailbox, &uidValidity, &uid); err != nil {
+			return fmt.Errorf("scan IMAP mailbox state for messages: %w", err)
+		}
+		// A message can be in several mailboxes; its ID names one of them.
+		if sourceMessageID == fmt.Sprintf("%s|%d", mailbox, uid) {
+			mailboxes[mailbox] = uidValidity
+			current[sourceMessageID] = true
+		}
+	}
+	return rows.Err()
 }

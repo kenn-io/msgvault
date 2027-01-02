@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -14,6 +15,9 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/emailattribution"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // Account attribution maps each email and calendar row to the confirmed
@@ -381,8 +385,9 @@ func sourceHasSentFolderSQL(src string) string {
 // outboundEvidenceExistsSQL is true when message m is mail the account wrote:
 // it carries a Sent or Drafts label of its own source, the IMAP \Draft flag,
 // or messages.draft_authored, which keeps a draft snapshot written after its
-// draft evidence is gone. src must be m's source row.
-func outboundEvidenceExistsSQL(m, src string) string {
+// draft evidence is gone. The query must name the source row of m "src".
+func outboundEvidenceExistsSQL(m string) string {
+	const src = "src"
 	return `(` + m + `.draft_authored
 		OR EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
 		WHERE ml.message_id = ` + m + `.id AND l.source_id = ` + m + `.source_id
@@ -478,7 +483,7 @@ func deliveryFromMIME(raw []byte) deliveryInput {
 // repair reader sees, so ingest and repair find the same block.
 func headerBlock(raw []byte) []byte {
 	prefix := raw[:min(len(raw), emailattribution.MaxHeaderBytes+1)]
-	if end := mimeHeaderEnd(prefix); end > 0 {
+	if end := rawmessage.HeaderEnd(prefix); end > 0 {
 		return prefix[:end]
 	}
 	if len(prefix) > emailattribution.MaxHeaderBytes {
@@ -492,7 +497,7 @@ func parseDeliveryBlock(block []byte) (emailattribution.Headers, bool, error) {
 }
 
 func terminateHeaderBlock(block []byte) []byte {
-	if mimeHeaderEnd(block) == 0 {
+	if rawmessage.HeaderEnd(block) == 0 {
 		// A header-only payload has no blank line; terminate it for the reader.
 		block = append(slices.Clip(block), "\r\n\r\n"...)
 	}
@@ -518,7 +523,7 @@ func (s *Store) refreshAccountAttributionTx(
 		SELECT m.source_id, COALESCE(m.message_type, ''), m.account_address, m.account_path,
 		       src.source_type, COALESCE(src.identifier, ''), src.sync_config
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, id,
+		WHERE m.id = `+bigintParam, id,
 	).Scan(&sourceID, &messageType, &oldAddress, &oldPath, &sourceType, &identifier, &syncConfig)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -587,10 +592,10 @@ func (s *Store) refreshAccountAttributionTx(
 	// written after an edit or delete retires the draft and its evidence.
 	var sent, draft, authored, hasSentFolder bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT `+outboundEvidenceExistsSQL("m", "src")+`, `+draftEvidenceSQL("m", "src")+`, m.draft_authored,
+		SELECT `+outboundEvidenceExistsSQL("m")+`, `+draftEvidenceSQL("m", "src")+`, m.draft_authored,
 		       `+sourceHasSentFolderSQL("src")+`
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, id,
+		WHERE m.id = `+bigintParam, id,
 	).Scan(&sent, &draft, &authored, &hasSentFolder); err != nil {
 		return malformed, fmt.Errorf("read outbound evidence for message %d: %w", id, err)
 	}
@@ -725,6 +730,10 @@ func (s *Store) calendarAccountAddressTx(
 	return address, nil
 }
 
+type messageHeaderDecodeError struct{ error }
+
+func (e messageHeaderDecodeError) Unwrap() error { return e.error }
+
 // MessageHeaderBlockContext returns a bounded outer MIME header block.
 func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte, error) {
 	prefix, compression, err := s.messageRawHeaderPrefix(ctx, ReadDBContext(ctx, s.db.DB), id)
@@ -734,9 +743,9 @@ func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte
 	if err != nil {
 		return nil, fmt.Errorf("read raw MIME headers for message %d: %w", id, err)
 	}
-	block, err := decodeMessageRawHeaderBounded(prefix, compression, emailattribution.MaxHeaderBytes)
+	block, err := rawmessage.DecodeHeader(prefix, compression, emailattribution.MaxHeaderBytes)
 	if err != nil {
-		return nil, err
+		return nil, messageHeaderDecodeError{err}
 	}
 	return terminateHeaderBlock(block), nil
 }
@@ -754,7 +763,7 @@ func (s *Store) readDeliveryHeadersTx(
 	if err != nil {
 		return emailattribution.Headers{}, false, fmt.Errorf("read raw MIME headers for message %d: %w", id, err)
 	}
-	headers, malformed := decodeDeliveryHeaders(prefix, compression)
+	headers, malformed := decodeDeliveryHeaders(prefix, compression, cmp.Or(s.accountHeaderBytesOverride, emailattribution.MaxHeaderBytes))
 	return headers, malformed, nil
 }
 
@@ -763,14 +772,14 @@ func (s *Store) messageRawHeaderPrefix(ctx context.Context, reader SQLReader, id
 	var compression sql.NullString
 	err := reader.QueryRowContext(ctx, s.Rebind(`
 		SELECT `+s.dialect.BlobPrefixSQL("raw_data")+`, compression
-		FROM message_raw WHERE message_id = ? AND raw_format = 'mime'`), accountHeaderRawPrefix, id).Scan(&prefix, &compression)
+		FROM message_raw WHERE message_id = ? AND raw_format = 'mime'`), cmp.Or(s.accountRawPrefixOverride, accountHeaderRawPrefix), id).Scan(&prefix, &compression)
 	return prefix, compression, err
 }
 
 // decodeDeliveryHeaders reads delivery evidence from a stored blob prefix.
 // A payload that cannot be decoded yields no evidence and reports malformed.
-func decodeDeliveryHeaders(prefix []byte, compression sql.NullString) (emailattribution.Headers, bool) {
-	block, decodeErr := decodeMessageRawHeaderBounded(prefix, compression, emailattribution.MaxHeaderBytes)
+func decodeDeliveryHeaders(prefix []byte, compression sql.NullString, maxBytes int64) (emailattribution.Headers, bool) {
+	block, decodeErr := rawmessage.DecodeHeader(prefix, compression, maxBytes)
 	if decodeErr != nil {
 		return emailattribution.Headers{}, true
 	}
@@ -802,7 +811,7 @@ func deliveryAddressSet(headers emailattribution.Headers) []deliveryAddress {
 
 func loadDeliveryAddressRowsTx(ctx context.Context, tx *loggedTx, id int64) ([]deliveryAddress, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT kind, address FROM message_delivery_addresses WHERE message_id = ? ORDER BY kind, address`, id)
+		`SELECT kind, address FROM message_delivery_addresses WHERE message_id = `+bigintParam+` ORDER BY kind, address`, id)
 	if err != nil {
 		return nil, fmt.Errorf("read delivery addresses for message %d: %w", id, err)
 	}
@@ -920,9 +929,9 @@ func (s *Store) refreshAccountAttributionIfOutboundChangedTx(
 	var path sql.NullString
 	var outbound, authored bool
 	err := tx.QueryRowContext(ctx, `
-		SELECT m.account_path, `+outboundEvidenceExistsSQL("m", "src")+`, m.draft_authored
+		SELECT m.account_path, `+outboundEvidenceExistsSQL("m")+`, m.draft_authored
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, messageID).Scan(&path, &outbound, &authored)
+		WHERE m.id = `+bigintParam, messageID).Scan(&path, &outbound, &authored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -944,7 +953,7 @@ func (s *Store) requeueActivityProjectionTx(ctx context.Context, tx *loggedTx, m
 	if err := s.lockMeetingEvidenceWith(ctx, tx, messageID); err != nil {
 		return fmt.Errorf("lock draft activity for message %d: %w", messageID, err)
 	}
-	candidates, err := s.loadActivityCandidateRowsByIDQueryerContext(ctx, tx, []int64{messageID})
+	candidates, err := activityrecord.LoadCandidateRows(ctx, tx, s.ActivityRules(), []int64{messageID})
 	if err != nil {
 		return fmt.Errorf("load draft activity for message %d: %w", messageID, err)
 	}
@@ -958,7 +967,7 @@ func (s *Store) requeueActivityProjectionTx(ctx context.Context, tx *loggedTx, m
 		return fmt.Errorf("read draft activity event for message %d: %w", messageID, err)
 	}
 	if candidate.Queue.Revision > candidate.Queue.ProcessedRevision || (candidate.Eligible && !hasEvent) || (candidate.Unsent && hasEvent) {
-		_, err = tx.ExecContext(ctx, requeueActivityProjectionSQL(`
+		_, err = tx.ExecContext(ctx, activityrecord.RequeueSQL(`
 			SELECT ?, 1, CURRENT_TIMESTAMP`), messageID)
 		if err != nil {
 			return fmt.Errorf("requeue draft activity for message %d: %w", messageID, err)
@@ -1072,7 +1081,7 @@ func (s *Store) applyLabelOutboundFlipsTx(f *labelOutboundFlips) error {
 	slices.Sort(ids)
 	after := make(map[int64]string, len(ids))
 	err := queryInChunksContext(ctx, tx, ids, []any{f.sourceID},
-		outboundEvidenceByLabelQuery("l.id IN (%s)"), func(rows *loggedRows) error {
+		outboundEvidenceByLabelQuery("l.id IN (%s)"), func(rows *sqltrace.Rows) error {
 			var id int64
 			var sent string
 			if err := rows.Scan(&id, &sent); err != nil {
@@ -1113,7 +1122,7 @@ func (s *Store) applyLabelOutboundFlipsTx(f *labelOutboundFlips) error {
 		SELECT m.id FROM messages m
 		WHERE m.source_id = ?
 		  AND EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN (%s))`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
 				return fmt.Errorf("scan label member: %w", err)
@@ -1205,7 +1214,7 @@ func (s *Store) markAccountAttributionPendingForAddressesTx(
 		return nil, nil
 	}
 	ids := make(map[int64]struct{})
-	scan := func(rows *loggedRows) error {
+	scan := func(rows *sqltrace.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return fmt.Errorf("scan account attribution target: %w", err)
@@ -1294,7 +1303,7 @@ func (s *Store) deriveAccountAttributionAfterCommit(ctx context.Context, sourceI
 	}
 }
 
-func scanIDsTx(ctx context.Context, tx *loggedTx, scan func(*loggedRows) error, query string, args ...any) error {
+func scanIDsTx(ctx context.Context, tx *loggedTx, scan func(*sqltrace.Rows) error, query string, args ...any) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("find account attribution targets: %w", err)
@@ -1323,7 +1332,7 @@ func participantFallbackMessageIDsTx(
 		sourceFilter, prefix = "m.source_id = ? AND ", []any{*sourceID}
 	}
 	var out []int64
-	scan := func(rows *loggedRows) error {
+	scan := func(rows *sqltrace.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return fmt.Errorf("scan participant fallback message: %w", err)
@@ -1400,7 +1409,7 @@ func (s *Store) RepairAccountAttributionContext(
 	return s.deriveAccountAttributionPagesContext(ctx, sourceID, progress,
 		func(tx *loggedTx, after int64, limit int) ([]int64, error) {
 			var ids []int64
-			err := scanIDsTx(ctx, tx, func(rows *loggedRows) error {
+			err := scanIDsTx(ctx, tx, func(rows *sqltrace.Rows) error {
 				var id int64
 				if err := rows.Scan(&id); err != nil {
 					return err

@@ -12,7 +12,6 @@ func TestMetadataTrigramSubsetCopy(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := metadataTrigramStore(t)
-	require.NoError(st.InitSchema())
 	destination := filepath.Join(t.TempDir(), "subset")
 	_, err := CopySubset(t.Context(), st.dbPath, destination, 10, false)
 	require.NoError(err)
@@ -20,6 +19,6 @@ func TestMetadataTrigramSubsetCopy(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(copied.Close()) })
 	assert.Equal(1, metadataTrigramCount(t, copied, "messages_metadata_fts", "eedle"))
-	assert.Equal(1, metadataTrigramCount(t, copied, "participants_metadata_fts", "école"))
+	assert.Equal(1, metadataTrigramCount(t, copied, "participants_metadata_fts", "ecole"))
 	assert.Equal(1, metadataTrigramCount(t, copied, "recipients_metadata_fts", "rrence"))
 }

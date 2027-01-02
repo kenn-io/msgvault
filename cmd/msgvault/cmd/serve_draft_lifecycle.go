@@ -6,10 +6,10 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"strconv"
+	"net/mail"
+	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
@@ -18,18 +18,21 @@ import (
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 type draftLifecycleIntent struct {
 	draftLintOptions
 
-	lint         draftlint.Result
-	Operation    string
-	DraftID      string
-	Revision     int64
-	Body         string
-	JSON         bool
-	MetadataOnly bool // Set by delegated authorization, never by CLI arguments.
+	lint      draftlint.Result
+	Operation string
+	DraftID   string
+	Revision  int64
+	Body      string
+	JSON      bool
+	// Set by delegated authorization, never by CLI arguments.
+	MetadataOnly         bool
+	WithholdVerification bool
 	// ConversationID lists a conversation's local chat drafts in place of DraftID.
 	ConversationID int64
 }
@@ -57,6 +60,7 @@ type draftLifecycleObservation struct {
 }
 
 type draftLifecycleOutput struct {
+	draftEnvelope
 	draftRecipientAdvisory
 
 	Status               string                     `json:"status"`
@@ -76,117 +80,6 @@ type draftLifecycleOutput struct {
 	ProviderObservation  *draftLifecycleObservation `json:"provider_observation,omitempty"`
 	Observation          *draftLifecycleObservation `json:"observation,omitempty"`
 	ManualReconciliation bool                       `json:"manual_reconciliation,omitempty"`
-}
-
-func parseDraftLifecycleArgs(args []string) (draftLifecycleIntent, error) {
-	if !api.IsCLIRunDraftLifecycle(args) {
-		return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("expected a draft lifecycle command"))
-	}
-	intent := draftLifecycleIntent{Operation: args[0]}
-	lintSeen := map[string]bool{}
-	var positional string
-	var revisionSet, bodySet, jsonSet bool
-	rest := args[1:]
-	for len(rest) > 0 {
-		arg := rest[0]
-		rest = rest[1:]
-		nameValue, ok := strings.CutPrefix(arg, "--")
-		if !ok {
-			if positional != "" {
-				return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("expected exactly one draft ID"))
-			}
-			positional = arg
-			continue
-		}
-		name, value, hasValue := strings.Cut(nameValue, "=")
-		switch name {
-		case "revision":
-			if !hasValue {
-				if len(rest) == 0 {
-					return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("--revision requires a value"))
-				}
-				value, rest = rest[0], rest[1:]
-			}
-			if revisionSet {
-				return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("--revision given more than once"))
-			}
-			parsed, err := strconv.ParseInt(value, 10, 64)
-			if err != nil || parsed <= 0 {
-				return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("--revision must be a positive integer"))
-			}
-			intent.Revision, revisionSet = parsed, true
-		case "body":
-			if !hasValue {
-				if len(rest) == 0 {
-					return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("--body requires a value"))
-				}
-				value, rest = rest[0], rest[1:]
-			}
-			if bodySet {
-				return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("--body given more than once"))
-			}
-			intent.Body, bodySet = value, true
-		case "conversation":
-			if !hasValue {
-				if len(rest) == 0 {
-					return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("--conversation requires a value"))
-				}
-				value, rest = rest[0], rest[1:]
-			}
-			parsed, err := strconv.ParseInt(value, 10, 64)
-			if err != nil || parsed <= 0 || intent.ConversationID != 0 || intent.Operation != api.CLIRunDraftGetCommand {
-				return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("draft-get accepts one positive --conversation"))
-			}
-			intent.ConversationID = parsed
-		case "strict", "validate-only":
-			if err := setDraftLintFlag(&intent.draftLintOptions, lintSeen, name, value, hasValue); err != nil {
-				return draftLifecycleIntent{}, err
-			}
-		case "json":
-			if jsonSet || (hasValue && value != "true") {
-				return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("--json accepts one flag without a value"))
-			}
-			intent.JSON, jsonSet = true, true
-		case "log-level", "verbose", "log-sql", "log-sql-slow-ms":
-			if !hasValue && name != "verbose" && name != "log-sql" && len(rest) > 0 {
-				rest = rest[1:]
-			}
-		default:
-			return draftLifecycleIntent{}, draftReplyError("invalid_args", fmt.Errorf("unknown flag --%s", name))
-		}
-	}
-	if intent.Operation != api.CLIRunDraftEditCommand && intent.draftLintOptions != (draftLintOptions{}) {
-		return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("lint flags require draft-edit"))
-	}
-	if intent.ConversationID != 0 {
-		if positional != "" || revisionSet || bodySet {
-			return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("draft-get --conversation accepts only --json"))
-		}
-		return intent, nil
-	}
-	if positional == "" || !utf8.ValidString(positional) || strings.TrimSpace(positional) == "" || strings.ContainsAny(positional, "\x00\r\n") {
-		return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("draft ID is required"))
-	}
-	intent.DraftID = positional
-	switch intent.Operation {
-	case api.CLIRunDraftGetCommand:
-		if revisionSet || bodySet {
-			return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("draft-get accepts only --json"))
-		}
-	case api.CLIRunDraftEditCommand:
-		if !revisionSet || !bodySet {
-			return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("draft-edit requires --revision and --body"))
-		}
-	case api.CLIRunDraftDeleteCommand:
-		if !revisionSet || bodySet {
-			return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("draft-delete requires --revision and no body"))
-		}
-	case api.CLIRunDraftRecoverCommand:
-		if !revisionSet || bodySet {
-			return draftLifecycleIntent{}, draftReplyError("invalid_args", errors.New("draft-recover requires --revision and no body"))
-		}
-	}
-	return intent, nil
 }
 
 func draftLifecycleReceiptOutput(receipt store.IMAPDraftReceipt) draftLifecycleReceipt {
@@ -275,6 +168,32 @@ func (a *storeAPIAdapter) draftRecoveryOutput(
 	return a.draftLifecycleOutput(ctx, draft, status, providerObservation, observation)
 }
 
+// withholdsContent reports whether the agent gets only the metadata of a draft
+// whose stored and pending MIME are given.
+func (i draftLifecycleIntent) withholdsContent(mimes ...string) bool {
+	if i.MetadataOnly {
+		return true
+	}
+	return i.WithholdVerification && slices.ContainsFunc(mimes, func(raw string) bool {
+		return raw != "" && draftHasVerificationContent([]byte(raw))
+	})
+}
+
+func draftHasVerificationContent(raw []byte) bool {
+	parsed, err := msgmime.Parse(raw)
+	if err != nil {
+		return true
+	}
+	content := verification.Content{Subject: parsed.Subject, Text: parsed.BodyText, HTML: parsed.BodyHTML}
+	for _, attachment := range parsed.Attachments {
+		if api.CheckAttachmentVerification(&content, attachment.Filename, attachment.ContentType, attachment.Content) {
+			return true
+		}
+		content.Filenames = append(content.Filenames, attachment.Filename)
+	}
+	return verification.Is(content)
+}
+
 func emitDraftLifecycleOutput(
 	emit func(api.CLIRunEvent) error,
 	stream string,
@@ -285,10 +204,13 @@ func emitDraftLifecycleOutput(
 	if emit == nil {
 		return nil
 	}
-	if intent.MetadataOnly {
+	if intent.withholdsContent(output.RawMIME, output.CandidateContent) {
 		output.Content = ""
 		output.RawMIME = ""
 		output.CandidateContent = ""
+	}
+	if intent.Operation == api.DraftGet && output.RawMIME != "" {
+		output.draftEnvelope = readDraftEnvelope(output.RawMIME)
 	}
 	if intent.JSON {
 		data, err := jsonv2.Marshal(output)
@@ -303,6 +225,7 @@ func emitDraftLifecycleOutput(
 	fmt.Fprintf(&data, "status: %s\n", textutil.SanitizeTerminal(output.Status))
 	fmt.Fprintf(&data, "receipt (revision %d): %s\n",
 		output.Revision, textutil.SanitizeTerminal(formatDraftLifecycleReceipt(output.Receipt)))
+	output.writeText(&data)
 	fmt.Fprintf(&data, "content:\n%s\n",
 		strings.TrimRight(textutil.SanitizeTerminalMultiline(output.Content), "\n"))
 	if output.PendingOperation != "" {
@@ -401,54 +324,34 @@ func localDraftEvidenceContext(ctx context.Context) (context.Context, context.Ca
 	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 }
 
-func (a *storeAPIAdapter) releaseDraftSourceAndRefreshCache(ctx context.Context, source *store.Source, execution *store.SyncExecution) {
-	if err := execution.Release(); err != nil {
-		if a.logger != nil {
-			a.logger.Error("release source after draft write", "source_id", source.ID, "error", err)
-		}
-	}
-	// Committed changes must reach the cache even if cleanup or output fails.
-	refreshCtx, cancel := localDraftEvidenceContext(ctx)
-	defer cancel()
-	a.refreshDraftCache(refreshCtx, source)
-}
-
-func (a *storeAPIAdapter) runCLIDraftLifecycle(
-	ctx context.Context,
-	req api.CLIRunRequest,
+func (a *storeAPIAdapter) runDraftLifecycle(
+	ctx context.Context, intent draftLifecycleIntent, grant *agentgrant.Grant,
 	emit func(api.CLIRunEvent) error,
 ) error {
-	if len(req.Env) != 0 || req.Cwd != "" {
-		return draftReplyError("invalid_args", errors.New("draft lifecycle commands accept no environment or working directory"))
-	}
-	intent, err := parseDraftLifecycleArgs(req.Args)
-	if err != nil {
-		return err
-	}
 	if intent.ConversationID != 0 || strings.HasPrefix(intent.DraftID, store.ChatDraftIDPrefix) {
-		return a.runCLIChatDraftLifecycle(ctx, intent, req.Grant, emit)
+		return a.runCLIChatDraftLifecycle(ctx, intent, grant, emit)
 	}
 	draft, err := a.store.GetIMAPDraftContext(ctx, intent.DraftID)
 	if err != nil {
 		if errors.Is(err, store.ErrIMAPDraftNotFound) {
 			beeperDraft, beeperErr := a.store.GetBeeperDraftContext(ctx, intent.DraftID)
 			if beeperErr == nil {
-				return a.runBeeperDraftLifecycle(ctx, intent, req.Grant, beeperDraft, emit)
+				return a.runBeeperDraftLifecycle(ctx, intent, grant, beeperDraft, emit)
 			}
 			if !errors.Is(beeperErr, store.ErrBeeperDraftNotFound) {
-				if req.Grant != nil {
+				if grant != nil {
 					return draftReplyNotPermitted(beeperErr)
 				}
 				return draftReplyError("draft_read_failed", beeperErr)
 			}
 		}
-		if req.Grant != nil {
-			return a.runDelegatedGmailDraftLifecycle(ctx, intent, req.Grant, err, emit)
+		if grant != nil {
+			return a.runDelegatedGmailDraftLifecycle(ctx, intent, grant, err, emit)
 		}
 		if errors.Is(err, store.ErrIMAPDraftNotFound) {
 			gmailDraft, gmailErr := a.store.GetGmailDraftContext(ctx, intent.DraftID)
 			if gmailErr == nil {
-				if intent.Operation == api.CLIRunDraftRecoverCommand {
+				if intent.Operation == api.DraftRecover {
 					return draftReplyError("not_supported", errors.New("draft-recover supports IMAP drafts only"))
 				}
 				return a.runCLIGmailDraftLifecycle(ctx, intent, gmailDraft, nil, emit)
@@ -459,40 +362,41 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 		}
 		return draftReplyError("draft_not_found", err)
 	}
-	if req.Grant != nil && intent.Operation != api.CLIRunDraftRecoverCommand {
-		canReadContent, err := a.authorizeDelegatedDraftLifecycle(ctx, intent, req.Grant, draft.SourceID, draft.CurrentMessageID)
+	if grant != nil && intent.Operation != api.DraftRecover {
+		canReadContent, err := a.authorizeDelegatedDraftLifecycle(ctx, intent, grant, draft.SourceID, draft.CurrentMessageID)
 		if err != nil {
 			return err
 		}
 		intent.MetadataOnly = !canReadContent
+		intent.WithholdVerification = !grant.HasPermission(agentgrant.PermissionVerificationRead)
 	}
-	if intent.Operation == api.CLIRunDraftGetCommand {
+	if intent.Operation == api.DraftGet {
 		provider := &draftLifecycleObservation{State: "not_checked", Code: "not_checked"}
 		output, err := a.draftLifecycleOutput(ctx, draft, "ok", provider, nil)
 		if err != nil {
 			return draftReplyError("draft_read_failed", err)
 		}
-		if req.Grant != nil {
-			if err := a.authorizeDelegatedDraftOutput(ctx, intent, req.Grant, draft.SourceID, output.RawMIME, output.CandidateContent); err != nil {
+		if grant != nil {
+			if err := a.authorizeDelegatedDraftOutput(ctx, intent, grant, draft.SourceID, output.RawMIME, output.CandidateContent); err != nil {
 				return err
 			}
 		}
 		return emitDraftLifecycleOutput(emit, cliStreamStdout, intent, output)
 	}
-	if intent.Operation == api.CLIRunDraftRecoverCommand {
-		return a.runDraftRecover(ctx, intent, draft, req.Grant, emit)
+	if intent.Operation == api.DraftRecover {
+		return a.runDraftRecover(ctx, intent, draft, grant, emit)
 	}
 	if draft.Revision != intent.Revision {
 		return draftReplyError("revision_mismatch", fmt.Errorf("expected revision %d, found %d", intent.Revision, draft.Revision))
 	}
 	if draft.DiscardedAt != nil {
-		if intent.Operation == api.CLIRunDraftDeleteCommand {
+		if intent.Operation == api.DraftDelete {
 			output, err := a.draftLifecycleOutput(ctx, draft, "already_discarded", nil, nil)
 			if err != nil {
 				return draftReplyError("draft_read_failed", err)
 			}
-			if req.Grant != nil {
-				if err := a.authorizeDelegatedDraftOutput(ctx, intent, req.Grant, draft.SourceID, output.RawMIME, output.CandidateContent); err != nil {
+			if grant != nil {
+				if err := a.authorizeDelegatedDraftOutput(ctx, intent, grant, draft.SourceID, output.RawMIME, output.CandidateContent); err != nil {
 					return err
 				}
 			}
@@ -507,7 +411,7 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 	if err != nil {
 		return err
 	}
-	if intent.Operation == api.CLIRunDraftEditCommand && intent.ValidateOnly {
+	if intent.Operation == api.DraftEdit && intent.ValidateOnly {
 		if draft.Pending != nil {
 			return draftReplyError("pending_operation", store.ErrIMAPDraftPending)
 		}
@@ -515,8 +419,8 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 		if readErr != nil {
 			return draftReplyError("draft_read_failed", readErr)
 		}
-		if req.Grant != nil {
-			if _, err := a.authorizeDelegatedDraftContent(ctx, intent, req.Grant, source.ID, currentRaw); err != nil {
+		if grant != nil {
+			if _, err := a.authorizeDelegatedDraftContent(ctx, intent, grant, source.ID, currentRaw); err != nil {
 				return err
 			}
 		}
@@ -533,23 +437,17 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 		}
 		intent.lint = lint
 	}
-	execution, err := a.store.AcquireSyncExecutionContext(ctx, source.ID)
+	write, err := a.ownSource(ctx, source)
 	if err != nil {
-		if errors.Is(err, store.ErrSyncAlreadyActive) {
-			return draftReplyError("sync_active", err)
-		}
-		return draftReplyError("sync_lock_failed", err)
+		return err
 	}
-	defer func() { _ = execution.Release() }()
+	defer write.release()
 	draft, err = a.store.GetIMAPDraftContext(ctx, intent.DraftID)
 	if err != nil {
 		return draftReplyError("draft_not_found", err)
 	}
-	// Sync can replace the archived sender without advancing the draft revision.
-	if req.Grant != nil {
-		if _, err := a.authorizeDelegatedDraftLifecycle(ctx, intent, req.Grant, draft.SourceID, draft.CurrentMessageID); err != nil {
-			return err
-		}
+	if err := a.authorizeLockedDraft(ctx, intent, grant, draft.SourceID, draft.CurrentMessageID); err != nil {
+		return err
 	}
 	if draft.Revision != intent.Revision {
 		return draftReplyError("revision_mismatch", errors.New("draft changed while acquiring source ownership"))
@@ -566,14 +464,14 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 		return draftReplyError("draft_read_failed", err)
 	}
 	var replacement imaplib.ReplyDraft
-	if intent.Operation == api.CLIRunDraftEditCommand {
+	if intent.Operation == api.DraftEdit {
 		replacement, err = imaplib.BuildIMAPDraftReplacement(currentRaw, intent.Body, time.Now(), "")
 		if err != nil {
 			return draftReplyError("invalid_draft", err)
 		}
 	}
 	if draft.Pending != nil {
-		if intent.Operation == api.CLIRunDraftEditCommand {
+		if intent.Operation == api.DraftEdit {
 			current, err := msgmime.Parse(currentRaw)
 			if err != nil {
 				return draftReplyError("draft_read_failed", err)
@@ -586,9 +484,9 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 		if err != nil {
 			return draftReplyError("cleanup_local_failed", err)
 		}
-		defer a.releaseDraftSourceAndRefreshCache(ctx, source, execution)
+		defer write.releaseAndRefresh(ctx)
 		status := "edited"
-		if intent.Operation == api.CLIRunDraftDeleteCommand {
+		if intent.Operation == api.DraftDelete {
 			status = "deleted"
 		} else {
 			intent.lint = draftlint.Check(draftlint.Input{Kind: draftEditLintKind(replacement.Raw), Channel: keyEmail, Body: intent.Body})
@@ -602,7 +500,7 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 		}
 		return nil
 	}
-	if intent.Operation == api.CLIRunDraftEditCommand {
+	if intent.Operation == api.DraftEdit {
 		lint, done, lintErr := a.gateDraftLint(emailDraftLintInput(draftEditLintKind(replacement.Raw), intent.Body, replacement), intent.draftLintOptions, intent.JSON, emit)
 		if done || lintErr != nil {
 			return lintErr
@@ -610,7 +508,7 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 		intent.lint = lint
 	}
 	var attachmentWrites []store.AttachmentWrite
-	if intent.Operation == api.CLIRunDraftEditCommand {
+	if intent.Operation == api.DraftEdit {
 		attachmentWrites, err = a.forwardDraftAttachmentWrites(ctx, draft.CurrentMessageID, replacement)
 		if err != nil {
 			return draftReplyError("invalid_draft", err)
@@ -651,23 +549,22 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 		}
 		return draftReplyError(code, errors.New("provider draft inspection refused mutation"))
 	}
-	if intent.Operation == api.CLIRunDraftEditCommand {
-		return a.runDraftEdit(ctx, intent, draft, source, client, currentRaw, replacement, attachmentWrites, inspection, execution, emit)
+	if intent.Operation == api.DraftEdit {
+		return a.runDraftEdit(ctx, intent, draft, write, client, currentRaw, replacement, attachmentWrites, inspection, emit)
 	}
-	return a.runDraftDelete(ctx, intent, draft, source, client, inspection, execution, emit)
+	return a.runDraftDelete(ctx, intent, draft, write, client, inspection, emit)
 }
 
 func (a *storeAPIAdapter) runDraftEdit(
 	ctx context.Context,
 	intent draftLifecycleIntent,
 	draft store.IMAPDraft,
-	source *store.Source,
+	write *sourceWrite,
 	client *imaplib.Client,
 	currentRaw []byte,
 	replacement imaplib.ReplyDraft,
 	attachmentWrites []store.AttachmentWrite,
 	inspection imaplib.DraftObservation,
-	execution *store.SyncExecution,
 	emit func(api.CLIRunEvent) error,
 ) error {
 	claimed, err := a.store.ClaimIMAPDraftContext(ctx, intent.DraftID, intent.Revision, store.IMAPDraftOperationEdit, replacement.Raw)
@@ -722,7 +619,7 @@ func (a *storeAPIAdapter) runDraftEdit(
 		}
 		return draftReplyError(code, err)
 	}
-	receipt := store.IMAPDraftReceipt{SourceID: source.ID, Mailbox: draft.CurrentReceipt.Mailbox, UIDValidity: appendResult.UIDValidity, UID: appendResult.UID}
+	receipt := store.IMAPDraftReceipt{SourceID: write.source.ID, Mailbox: draft.CurrentReceipt.Mailbox, UIDValidity: appendResult.UIDValidity, UID: appendResult.UID}
 	evidenceCtx, cancel := localDraftEvidenceContext(ctx)
 	defer cancel()
 	if err := a.store.RecordIMAPDraftOutcomeContext(evidenceCtx, intent.DraftID, intent.Revision, appendResult.Code, &receipt); err != nil {
@@ -763,12 +660,12 @@ func (a *storeAPIAdapter) runDraftEdit(
 	if replyToErr != nil {
 		return reportAcceptedLocalFailure(replyToErr)
 	}
-	participants, build := draftLifecyclePersistData(currentMessage.ConversationID, replyTo, replacement, receipt, attachmentWrites)
-	published, err := a.store.PublishIMAPDraftReplacementContext(evidenceCtx, intent.DraftID, intent.Revision, participants, build)
+	record := imapReplacementRecord(currentMessage.ConversationID, replyTo, replacement, receipt, attachmentWrites)
+	published, err := a.store.PublishIMAPDraftReplacementContext(evidenceCtx, intent.DraftID, intent.Revision, record.participants(), record.build)
 	if err != nil {
 		return reportAcceptedLocalFailure(err)
 	}
-	defer a.releaseDraftSourceAndRefreshCache(ctx, source, execution)
+	defer write.releaseAndRefresh(ctx)
 	if ctx.Err() != nil {
 		output, outputErr := a.draftLifecycleOutput(evidenceCtx, published, laneStatePending, nil, nil)
 		if outputErr == nil {
@@ -840,10 +737,9 @@ func (a *storeAPIAdapter) runDraftDelete(
 	ctx context.Context,
 	intent draftLifecycleIntent,
 	draft store.IMAPDraft,
-	source *store.Source,
+	write *sourceWrite,
 	client *imaplib.Client,
 	inspection imaplib.DraftObservation,
-	execution *store.SyncExecution,
 	emit func(api.CLIRunEvent) error,
 ) error {
 	claimed, err := a.store.ClaimIMAPDraftContext(ctx, intent.DraftID, intent.Revision, store.IMAPDraftOperationDelete, nil)
@@ -891,7 +787,7 @@ func (a *storeAPIAdapter) runDraftDelete(
 		a.emitDraftLifecyclePending(evidenceCtx, intent, claimed, nil, draftLifecycleObservationOutput(inspection), removed, emit)
 		return draftReplyError("cleanup_local_failed", err)
 	}
-	defer a.releaseDraftSourceAndRefreshCache(ctx, source, execution)
+	defer write.releaseAndRefresh(ctx)
 	output, err := a.draftLifecycleOutput(evidenceCtx, finished, "deleted", nil, draftLifecycleObservationOutput(removed))
 	if err != nil {
 		return draftReplyError("draft_read_failed", err)
@@ -940,6 +836,22 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftLifecycle(
 	return a.authorizeDelegatedDraftContent(ctx, intent, grant, sourceID, raw)
 }
 
+// authorizeLockedDraft checks a delegated edit or delete again once the command
+// owns the source. Until then the archived sender can change without advancing
+// the draft revision.
+func (a *storeAPIAdapter) authorizeLockedDraft(
+	ctx context.Context,
+	intent draftLifecycleIntent,
+	grant *agentgrant.Grant,
+	sourceID, currentMessageID int64,
+) error {
+	if grant == nil {
+		return nil
+	}
+	_, err := a.authorizeDelegatedDraftLifecycle(ctx, intent, grant, sourceID, currentMessageID)
+	return err
+}
+
 // authorizeDelegatedDraftOutput checks the snapshots actually returned. Sync
 // may replace current MIME while a pending edit still holds a different sender.
 func (a *storeAPIAdapter) authorizeDelegatedDraftOutput(
@@ -974,7 +886,7 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftContent(
 	if selected, ok := grant.MatchingSource(ref); !ok || len(selected.IncomingSenderKeys) > 0 {
 		return false, draftReplyNotPermitted(fmt.Errorf("source %d is not permitted for draft lifecycle in grant %s for %s", source.ID, grant.ID, intent.Operation))
 	}
-	for _, permission := range api.CLIRunDraftLifecyclePermissions(intent.Operation) {
+	for _, permission := range api.DraftLifecyclePermissions(intent.Operation) {
 		if !grant.Allows(permission, ref) {
 			continue
 		}
@@ -983,6 +895,11 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftContent(
 			return false, draftReplyNotPermitted(fmt.Errorf("load managed draft sender: %w", err))
 		}
 		if grant.AllowsSender(permission, ref, senderKey) {
+			// An edit keeps the subject and attachments. With new text beside
+			// it, a code in them might no longer be recognized.
+			if intent.Operation == api.DraftEdit && !grant.HasPermission(agentgrant.PermissionVerificationRead) && draftHasVerificationContent(raw) {
+				return false, draftReplyNotPermitted(errors.New("the draft has verification content, which needs verification.read"))
+			}
 			return grant.AllowsSender(agentgrant.PermissionDraftCreate, ref, senderKey) ||
 				grant.AllowsSender(agentgrant.PermissionDraftEdit, ref, senderKey), nil
 		}
@@ -1131,8 +1048,8 @@ func (a *storeAPIAdapter) publishRecoveredDraftReplacement(
 	if err != nil {
 		return store.IMAPDraft{}, err
 	}
-	participants, build := draftLifecyclePersistData(message.ConversationID, replyTo, replacement, receipt, attachmentWrites)
-	return a.store.PublishIMAPDraftReplacementContext(ctx, draft.DraftID, draft.Revision, participants, build)
+	record := imapReplacementRecord(message.ConversationID, replyTo, replacement, receipt, attachmentWrites)
+	return a.store.PublishIMAPDraftReplacementContext(ctx, draft.DraftID, draft.Revision, record.participants(), record.build)
 }
 
 func (a *storeAPIAdapter) runDraftRecover(
@@ -1150,20 +1067,16 @@ func (a *storeAPIAdapter) runDraftRecover(
 	if settled || err != nil {
 		return err
 	}
-	execution, err := a.store.AcquireSyncExecutionContext(ctx, source.ID)
+	write, err := a.ownSource(ctx, source)
 	if err != nil {
-		if errors.Is(err, store.ErrSyncAlreadyActive) {
-			return draftReplyError("sync_active", err)
-		}
-		return draftReplyError("sync_lock_failed", err)
+		return err
 	}
 	refreshScheduled := false
 	defer func() {
+		write.release()
 		if refreshScheduled {
-			a.releaseDraftSourceAndRefreshCache(ctx, source, execution)
-			return
+			write.refresh(ctx)
 		}
-		_ = execution.Release()
 	}()
 
 	draft, err = a.store.GetIMAPDraftContext(ctx, intent.DraftID)
@@ -1324,91 +1237,75 @@ func (a *storeAPIAdapter) runDraftRecover(
 	return nil
 }
 
-func draftLifecyclePersistData(
-	conversationID int64,
-	replyTo sql.NullInt64,
-	replacement imaplib.ReplyDraft,
-	receipt store.IMAPDraftReceipt,
-	attachmentWrites []store.AttachmentWrite,
-) ([]store.ParticipantPersistData, func([]int64) *store.MessagePersistData) {
-	parsed := replacement.Parsed
-	addresses := append([]msgmime.Address(nil), parsed.From...)
-	addresses = append(addresses, parsed.To...)
-	addresses = append(addresses, parsed.Cc...)
-	addresses = append(addresses, parsed.Bcc...)
-	participants := make([]store.ParticipantPersistData, len(addresses))
-	for i, address := range addresses {
-		participants[i] = store.ParticipantPersistData{EmailAddress: address.Email, DisplayName: address.Name, Domain: address.Domain}
+func imapReplacementRecord(
+	conversationID int64, replyTo sql.NullInt64, replacement imaplib.ReplyDraft,
+	receipt store.IMAPDraftReceipt, attachments []store.AttachmentWrite,
+) draftRecord {
+	record := draftRecord{
+		sourceID: receipt.SourceID, sourceMessageID: store.IMAPDraftSourceMessageID(receipt),
+		parsed: replacement.Parsed, raw: replacement.Raw, replyTo: replyTo, conversationID: conversationID,
 	}
-	fromCount, toCount := len(parsed.From), len(parsed.To)
-	ccCount, bccCount := len(parsed.Cc), len(parsed.Bcc)
-	build := func(ids []int64) *store.MessagePersistData {
-		at := 0
-		fromIDs := ids[at : at+fromCount]
-		at += fromCount
-		toIDs := ids[at : at+toCount]
-		at += toCount
-		ccIDs := ids[at : at+ccCount]
-		at += ccCount
-		bccIDs := ids[at : at+bccCount]
-		toAddresses := addressStrings(parsed.To)
-		ccAddresses := addressStrings(parsed.Cc)
-		bccAddresses := addressStrings(parsed.Bcc)
-		fromAddresses := addressStrings(parsed.From)
-		rfc822 := msgmime.NormalizeMessageID(parsed.MessageID)
-		if rfc822 != "" {
-			rfc822 = "<" + rfc822 + ">"
-		}
-		message := &store.Message{
-			SourceID: receipt.SourceID, SourceMessageID: store.IMAPDraftSourceMessageID(receipt),
-			RFC822MessageID: sql.NullString{String: rfc822, Valid: rfc822 != ""},
-			ConversationID:  conversationID,
-			MessageType:     store.MessageTypeEmail, IsFromMe: true, IdentityDerivedIsFromMe: true,
-			SenderID:         sql.NullInt64{Int64: fromIDs[0], Valid: len(fromIDs) > 0},
-			ReplyToMessageID: replyTo,
-			ListID:           sql.NullString{String: parsed.ListID, Valid: parsed.ListID != ""},
-			Subject:          sql.NullString{String: parsed.Subject, Valid: parsed.Subject != ""},
-			Snippet:          sql.NullString{String: strings.TrimSpace(parsed.BodyText), Valid: parsed.BodyText != ""},
-			SentAt:           sql.NullTime{Time: parsed.Date, Valid: !parsed.Date.IsZero()},
-			InternalDate:     sql.NullTime{Time: parsed.Date, Valid: !parsed.Date.IsZero()},
-			SizeEstimate:     int64(len(replacement.Raw)), ArchivedAt: time.Now(),
-		}
-		data := &store.MessagePersistData{
-			Message: message, BodyText: sql.NullString{String: parsed.BodyText, Valid: true},
-			RawMIME: replacement.Raw, RawFormat: "mime",
-			Recipients: []store.RecipientSet{
-				{Type: "from", ParticipantIDs: fromIDs, EmailAddresses: fromAddresses},
-				{Type: "to", ParticipantIDs: toIDs, EmailAddresses: toAddresses},
-				{Type: "cc", ParticipantIDs: ccIDs, EmailAddresses: ccAddresses},
-				{Type: "bcc", ParticipantIDs: bccIDs, EmailAddresses: bccAddresses},
-			},
-			FTS: &store.FTSDoc{
-				Subject:  parsed.Subject,
-				Body:     parsed.BodyText,
-				FromAddr: firstAddress(parsed.From),
-				ToAddrs:  strings.Join(toAddresses, " "),
-				CcAddrs:  strings.Join(ccAddresses, " "),
-			},
-		}
-		if attachmentWrites != nil {
-			data.MIMEAttachmentReplacement = &attachmentWrites
-		}
-		return data
+	if attachments != nil {
+		record.attachments = &attachments
 	}
-	return participants, build
+	return record
 }
 
-func addressStrings(addresses []msgmime.Address) []string {
-	result := make([]string, len(addresses))
-	for i, address := range addresses {
-		result[i] = address.Email
-	}
-	return result
+type draftEnvelope struct {
+	From        string           `json:"from,omitempty"`
+	Recipients  *draftRecipients `json:"recipients,omitempty"`
+	Subject     string           `json:"subject,omitempty"`
+	Attachments []string         `json:"attachments,omitempty"`
 }
 
-func firstAddress(addresses []msgmime.Address) string {
-	if len(addresses) == 0 {
-		return ""
+func readDraftEnvelope(raw string) draftEnvelope {
+	msg, err := msgmime.Parse([]byte(raw))
+	if err != nil {
+		return draftEnvelope{}
 	}
-	return addresses[0].Email
+	message, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		return draftEnvelope{}
+	}
+	addresses := func(name string) []string {
+		list, err := imaplib.HeaderAddresses(message.Header, name)
+		if err != nil {
+			return message.Header[name]
+		}
+		values := make([]string, len(list))
+		for i, addr := range list {
+			values[i] = draftMailbox(addr.Address)
+			if addr.Name != "" {
+				values[i] = fmt.Sprintf("%q <%s>", addr.Name, values[i])
+			}
+		}
+		return values
+	}
+	envelope := draftEnvelope{
+		From: strings.Join(addresses("From"), ", "), Subject: msg.Subject,
+		Recipients: &draftRecipients{To: addresses("To"), Cc: addresses("Cc"), Bcc: addresses("Bcc")},
+	}
+	for _, part := range msg.Attachments {
+		if part.Filename != "" {
+			envelope.Attachments = append(envelope.Attachments, part.Filename)
+		}
+	}
+	return envelope
+}
+
+func (e draftEnvelope) writeText(out *strings.Builder) {
+	if e.Recipients == nil {
+		return
+	}
+	line := func(label, value string) {
+		if value != "" {
+			fmt.Fprintf(out, "%s: %s\n", label, textutil.SanitizeTerminal(value))
+		}
+	}
+	line("from", e.From)
+	line("to", strings.Join(e.Recipients.To, ", "))
+	line("cc", strings.Join(e.Recipients.Cc, ", "))
+	line("bcc", strings.Join(e.Recipients.Bcc, ", "))
+	line("subject", e.Subject)
+	line("attachments", strings.Join(e.Attachments, ", "))
 }

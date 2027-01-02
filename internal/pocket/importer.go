@@ -31,13 +31,22 @@ type ImportSummary struct {
 type Importer struct {
 	store  *store.Store
 	source Source
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 func NewImporter(st *store.Store, source Source) *Importer {
-	return &Importer{store: st, source: source}
+	return &Importer{store: st, source: source, location: time.Local}
 }
 
-func RegisterSource(st *store.Store, identifier string, account Account) (*store.Source, error) {
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (i *Importer) WithLocation(loc *time.Location) *Importer {
+	i.location = loc
+	return i
+}
+
+func RegisterSource(ctx context.Context, st *store.Store, identifier string, account Account) (*store.Source, error) {
 	account, err := normalizedAccount(account)
 	if err != nil {
 		return nil, err
@@ -45,20 +54,20 @@ func RegisterSource(st *store.Store, identifier string, account Account) (*store
 	if strings.TrimSpace(identifier) == "" {
 		return nil, errors.New("pocket identifier is required")
 	}
-	src, err := st.GetOrCreateSource(SourceType, identifier)
+	src, err := st.GetOrCreateSourceContext(ctx, SourceType, identifier)
 	if err != nil {
 		return nil, err
 	}
-	if err = st.BindMeetingSourceIdentity(src.ID, SourceType, account.Email, account.UserID); err != nil {
+	if err = st.BindMeetingSourceIdentity(ctx, src.ID, SourceType, account.Email, account.UserID); err != nil {
 		return nil, err
 	}
-	if err = st.UpdateSourceDisplayName(src.ID, identifier); err != nil {
+	if err = st.UpdateSourceDisplayNameContext(ctx, src.ID, identifier); err != nil {
 		return nil, err
 	}
-	if err = st.AddAccountIdentity(src.ID, account.Email, "account-email"); err != nil {
+	if err = st.AddAccountIdentityContext(ctx, src.ID, account.Email, "account-email"); err != nil {
 		return nil, err
 	}
-	return st.GetSourceByID(src.ID)
+	return st.GetSourceByIDContext(ctx, src.ID)
 }
 
 func ValidateOwner(src *store.Source, account Account) error {
@@ -244,11 +253,17 @@ func (i *Importer) Import(ctx context.Context, opts ImportOptions) (summary *Imp
 		cp.MessagesAdded = summary.MeetingsAdded
 		cp.MessagesUpdated = summary.MeetingsUpdated
 		cp.ErrorsCount = summary.Errors
-		return scoped.UpdateSyncCheckpoint(runID, cp)
+		return scoped.UpdateSyncCheckpointContext(ctx, runID, cp)
 	}
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			err = errors.New("unexpected internal failure")
+		}
 		if err != nil {
-			err = errors.Join(err, scoped.FailSyncWithCheckpoint(runID, err.Error(), cp))
+			cleanup, cancel := meetingarchive.CheckpointContext(ctx)
+			defer cancel()
+			err = errors.Join(err, scoped.FailSyncWithCheckpointContext(cleanup, runID, err.Error(), cp))
 		}
 	}()
 	// Save the previous valid traversal before discovery, so an incomplete
@@ -316,7 +331,7 @@ func (i *Importer) Import(ctx context.Context, opts ImportOptions) (summary *Imp
 		}
 		if readErr == nil {
 			var snapshot meetingarchive.Snapshot
-			snapshot, readErr = buildSnapshot(ctx, scoped, src.ID, account, rec)
+			snapshot, readErr = buildSnapshot(ctx, scoped, src.ID, account, rec, i.location)
 			if readErr == nil && (opts.StartedAfter.IsZero() || (!snapshot.StartedAt.IsZero() && !snapshot.StartedAt.Before(opts.StartedAfter))) {
 				result, readErr = archiver.Upsert(ctx, snapshot, meetingarchive.UpsertOptions{Force: opts.Full || !opts.StartedAfter.IsZero()})
 			}

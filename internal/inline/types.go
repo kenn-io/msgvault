@@ -44,6 +44,7 @@ type Message struct {
 	ID, ChatID, SenderID int64
 	Text, SenderName     string
 	SentAt, EditedAt     time.Time
+	Revision             int64
 	IsFromMe             bool
 	ReplyToMessageID     int64
 	Media                []Media

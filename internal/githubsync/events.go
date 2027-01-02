@@ -3,10 +3,10 @@ package githubsync
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
-	"github.com/google/go-github/v88/github"
+	"github.com/google/go-github/v93/github"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 func eventThread(event *github.Event) (threadState, bool, error) {
@@ -62,7 +62,7 @@ func (c *Client) discoverEvents(ctx context.Context, login string) ([]threadStat
 		for _, event := range events {
 			thread, ok, err := eventThread(event)
 			if err != nil {
-				slog.Warn("skipping invalid GitHub event", "error", err)
+				sqltrace.FromContext(ctx).Logger.Warn("skipping invalid GitHub event", "error", err)
 				continue
 			}
 			if ok {

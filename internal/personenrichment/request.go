@@ -6,13 +6,17 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/mail"
 	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"golang.org/x/text/unicode/norm"
 )
 
 type RequestInput struct {
@@ -23,8 +27,11 @@ type RequestInput struct {
 	Phones            []IdentityCandidate
 	CurrentCompanies  []IdentityCandidate
 	PublicProfileURLs []IdentityCandidate
-	Catalog           personfacts.Catalog
-	Trigger           Trigger
+	// PersonUIDs holds msgvault's permanent ID for this person and every ID that
+	// a merge or split retired. They are checked for an opt-out and never disclosed.
+	PersonUIDs []string
+	Catalog    personfacts.Catalog
+	Trigger    Trigger
 }
 
 type IdentityCandidate struct {
@@ -54,6 +61,8 @@ type RequestHashes struct {
 	RequestHash string
 }
 
+var errMissingIdentity = errors.New("request has no eligible identity")
+
 func BuildRequest(input RequestInput, profile ProviderProfile) (Request, RequestHashes, error) {
 	if input.PersonID <= 0 {
 		return Request{}, RequestHashes{}, errors.New("person ID must be positive")
@@ -63,6 +72,9 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 		return Request{}, RequestHashes{}, err
 	}
 	identity, err := requestIdentity(input, profile.AllowedIdentifiers)
+	if errors.Is(err, errMissingIdentity) {
+		return unsentRequest(input, profile, err)
+	}
 	if err != nil {
 		return Request{}, RequestHashes{}, err
 	}
@@ -78,9 +90,9 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 		identity.CurrentCompany = ""
 	}
 	if err := validateRequestIdentityForProfile(identity, profile); err != nil {
-		return Request{}, RequestHashes{}, err
+		return unsentRequest(input, profile, fmt.Errorf("%w: %w", errMissingIdentity, err))
 	}
-	payloadHash, err := PayloadHash(profile.Fingerprint, identity, targets)
+	payloadHash, err := PayloadHash(profile.Fingerprint, identity, profile.Targets)
 	if err != nil {
 		return Request{}, RequestHashes{}, err
 	}
@@ -91,6 +103,18 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 	return Request{RequestHash: requestHash, Identity: identity, Targets: targets}, RequestHashes{
 		PayloadHash: payloadHash, RequestHash: requestHash,
 	}, nil
+}
+
+func unsentRequest(input RequestInput, profile ProviderProfile, reason error) (Request, RequestHashes, error) {
+	payload, err := hashPayload(profile.Fingerprint, Identity{}, profile.Targets)
+	if err != nil {
+		return Request{}, RequestHashes{}, err
+	}
+	request, err := RequestHash(input.PersonID, payload, input.Trigger)
+	if err != nil {
+		return Request{}, RequestHashes{}, err
+	}
+	return Request{}, RequestHashes{PayloadHash: payload, RequestHash: request}, reason
 }
 
 func validateRequestIdentityForProfile(identity Identity, profile ProviderProfile) error {
@@ -119,31 +143,262 @@ func validateRequestIdentityForProfile(identity Identity, profile ProviderProfil
 
 func requestIdentity(input RequestInput, allowed []IdentifierClass) (Identity, error) {
 	identity := Identity{}
-	seen := make(map[IdentifierClass]struct{}, len(allowed))
+	allowedSet := make(map[IdentifierClass]struct{}, len(allowed))
 	for _, class := range allowed {
-		if _, duplicate := seen[class]; duplicate {
-			continue
-		}
-		seen[class] = struct{}{}
 		switch class {
-		case IdentifierName:
-			identity.Name = selectIdentityCandidate(class, input.Names)
-		case IdentifierEmail:
-			identity.Email = selectIdentityCandidate(class, input.Emails)
-		case IdentifierPhone:
-			identity.Phone = selectIdentityCandidate(class, input.Phones)
-		case IdentifierCurrentCompany:
-			identity.CurrentCompany = selectIdentityCandidate(class, input.CurrentCompanies)
-		case IdentifierPublicProfileURL:
-			identity.PublicProfileURLs = selectPublicProfileURLs(input.PublicProfileURLs)
+		case IdentifierName, IdentifierEmail, IdentifierPhone,
+			IdentifierCurrentCompany, IdentifierPublicProfileURL:
+			allowedSet[class] = struct{}{}
 		default:
 			return Identity{}, fmt.Errorf("unsupported allowed identifier class %q", class)
 		}
 	}
+	if _, ok := allowedSet[IdentifierName]; ok {
+		_, allowEmail := allowedSet[IdentifierEmail]
+		identity.Name = selectNameCandidate(input.Names, allowEmail)
+	}
+	if _, ok := allowedSet[IdentifierEmail]; ok {
+		identity.Email = selectIdentityCandidate(IdentifierEmail, input.Emails)
+	}
+	if _, ok := allowedSet[IdentifierPhone]; ok {
+		identity.Phone = selectIdentityCandidate(IdentifierPhone, input.Phones)
+	}
+	if _, ok := allowedSet[IdentifierCurrentCompany]; ok {
+		identity.CurrentCompany = selectIdentityCandidate(IdentifierCurrentCompany, input.CurrentCompanies)
+	}
+	if _, ok := allowedSet[IdentifierPublicProfileURL]; ok {
+		identity.PublicProfileURLs = selectPublicProfileURLs(input.PublicProfileURLs)
+	}
 	if !hasIdentity(identity) {
-		return Identity{}, errors.New("request has no eligible identity")
+		return Identity{}, errMissingIdentity
 	}
 	return identity, nil
+}
+
+func selectNameCandidate(candidates []IdentityCandidate, allowEmail bool) string {
+	filtered := make([]IdentityCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		emails, uncertain := scanEmbeddedEmails(candidate.Value)
+		if uncertain || (!allowEmail && len(emails) > 0) {
+			continue
+		}
+		if displayNameHasPhoneDigits(candidate.Value) {
+			continue
+		}
+		filtered = append(filtered, candidate)
+	}
+	return selectIdentityCandidate(IdentifierName, filtered)
+}
+
+const maxDisplayNameDigits = 6
+
+// displayNameHasPhoneDigits reports whether raw contains 7 or more decimal
+// digits after NFKC normalization. Display names carrying 7+ digits are never
+// sent to external providers so phone-like strings cannot bypass phone
+// disclosure controls or opt-out checks regardless of formatting.
+func displayNameHasPhoneDigits(raw string) bool {
+	digits := 0
+	for _, r := range norm.NFKC.String(raw) {
+		if unicode.IsDigit(r) {
+			digits++
+			if digits > maxDisplayNameDigits {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ExtractEmbeddedEmails finds email addresses contained in a display name
+// after NFKC normalization while keeping valid RFC 5322 local-parts whole
+// (for example, sales/ops@example.test or o'connor@example.test).
+func ExtractEmbeddedEmails(raw string) []string {
+	emails, _ := scanEmbeddedEmails(raw)
+	return emails
+}
+
+// scanEmbeddedEmails extracts embedded email addresses and reports uncertain=true
+// whenever raw carries an @-bearing token that cannot be read as a single
+// unambiguous email address (such as joined addresses like a@x.test/b@x.test or
+// a@x.test&b@x.test, non-domain suffixes, quoted local-parts, or local-parts
+// containing separator characters like '/', '&', '|', or '\'). Callers must
+// omit or reject uncertain display names rather than sending them to providers.
+func scanEmbeddedEmails(raw string) ([]string, bool) {
+	normalized := strings.TrimSpace(norm.NFKC.String(raw))
+	if normalized == "" || !strings.Contains(normalized, "@") {
+		return nil, false
+	}
+	seen := make(map[string]struct{})
+	var found []string
+	add := func(addr string) {
+		addr = strings.ToLower(strings.TrimSpace(addr))
+		if addr == "" {
+			return
+		}
+		if _, dup := seen[addr]; dup {
+			return
+		}
+		seen[addr] = struct{}{}
+		found = append(found, addr)
+	}
+	if addr, err := mail.ParseAddress(normalized); err == nil && strings.Contains(addr.Address, "@") {
+		add(addr.Address)
+	}
+	uncertain := false
+	for rawToken := range strings.FieldsFuncSeq(normalized, isEmailStructuralDelimiter) {
+		if !strings.Contains(rawToken, "@") {
+			continue
+		}
+		token := strings.Trim(rawToken, ".,;:!?'")
+		if len(token) >= len("mailto:") && strings.EqualFold(token[:len("mailto:")], "mailto:") {
+			token = strings.Trim(token[len("mailto:"):], ".,;:!?'")
+		}
+		if !strings.Contains(token, "@") {
+			continue
+		}
+		if local, domain, ok := splitValidEmailToken(token); ok {
+			add(local + "@" + domain)
+			if strings.ContainsAny(local, "/&|\\") {
+				uncertain = true
+			}
+			continue
+		}
+		if tokenMayContainEmail(token) {
+			uncertain = true
+			extractJoinedEmailTokens(token, add)
+		}
+	}
+	return found, uncertain
+}
+
+func isEmailStructuralDelimiter(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("<>()[]{},;:\"\u2013\u2014", r)
+}
+
+func splitValidEmailToken(token string) (string, string, bool) {
+	local, domain, ok := strings.Cut(token, "@")
+	if !ok || strings.Contains(domain, "@") {
+		return "", "", false
+	}
+	if !isValidEmailLocalPart(local) || !isValidEmailDomain(domain) {
+		return "", "", false
+	}
+	return local, domain, true
+}
+
+func isValidEmailLocalPart(local string) bool {
+	if local == "" || strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
+		return false
+	}
+	for _, r := range local {
+		if !isEmailLocalRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isEmailLocalRune(r rune) bool {
+	if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+		return true
+	}
+	if strings.ContainsRune(".!#$%&'*+-/=?^_`{|}~", r) {
+		return true
+	}
+	return r >= 0x80 && unicode.IsGraphic(r) && !isEmailStructuralDelimiter(r)
+}
+
+func isValidEmailDomain(domain string) bool {
+	if domain == "" || !strings.ContainsRune(domain, '.') {
+		return false
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+		for _, r := range label {
+			if !isEmailDomainLabelRune(r) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isEmailDomainLabelRune(r rune) bool {
+	if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+		return true
+	}
+	return r >= 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r))
+}
+
+func tokenMayContainEmail(token string) bool {
+	if strings.Count(token, "@") > 1 {
+		return true
+	}
+	_, after, ok := strings.Cut(token, "@")
+	return ok && strings.ContainsRune(after, '.')
+}
+
+// extractJoinedEmailTokens recovers individual addresses from an invalid
+// @-bearing token (such as a@example.test/b@example.test or
+// a@example.test&b@example.test) by ending each domain at the first non-domain
+// rune, keeping valid local-parts before each '@' intact.
+func extractJoinedEmailTokens(token string, add func(string)) {
+	start := 0
+	for start < len(token) {
+		relAt := strings.IndexByte(token[start:], '@')
+		if relAt < 0 {
+			return
+		}
+		at := start + relAt
+		local := strings.Trim(token[start:at], ".,;:!?'")
+		domainStart := at + 1
+		domainEnd := domainStart
+		for domainEnd < len(token) {
+			r, size := utf8.DecodeRuneInString(token[domainEnd:])
+			if r == '.' || isEmailDomainLabelRune(r) {
+				domainEnd += size
+				continue
+			}
+			break
+		}
+		// Only emit when the domain did not run directly into another '@'
+		// (e.g., a@example.test-b@example.test has an ambiguous '-' boundary).
+		stoppedAtAt := domainEnd < len(token) && token[domainEnd] == '@'
+		if !stoppedAtAt {
+			domain := strings.TrimRight(token[domainStart:domainEnd], ".")
+			if isValidEmailLocalPart(local) && isValidEmailDomain(domain) {
+				add(local + "@" + domain)
+			}
+		}
+		if domainEnd >= len(token) {
+			return
+		}
+		// Advance past the non-domain separator (or past '@' if stuck at '@').
+		next := domainEnd
+		for next < len(token) {
+			r, size := utf8.DecodeRuneInString(token[next:])
+			if r == '@' {
+				start = next + 1
+				break
+			}
+			if !isEmailDomainLabelRune(r) && r != '.' {
+				next += size
+				start = next
+				continue
+			}
+			start = next
+			break
+		}
+		if next >= len(token) {
+			return
+		}
+	}
 }
 
 type eligibleCandidate struct {
@@ -205,6 +460,19 @@ func selectPublicProfileURLs(candidates []IdentityCandidate) []string {
 	return urls
 }
 
+// MatchesTarget permits changes to descriptions only for the fixed Exa people schema.
+func (p ProviderProfile) MatchesTarget(consented, current personfacts.TargetDescriptor) bool {
+	if p.Kind == ProviderExa && p.Mode == "people" && consented.Description != current.Description {
+		current.Description = consented.Description
+		revision, err := personfacts.DescriptorRevision(current)
+		if err != nil {
+			return false
+		}
+		current.Revision = revision
+	}
+	return reflect.DeepEqual(canonicalTarget(consented), canonicalTarget(current))
+}
+
 func requestTargets(catalog personfacts.Catalog, profile ProviderProfile) ([]personfacts.TargetDescriptor, error) {
 	current := make(map[string]personfacts.TargetDescriptor, len(catalog.Targets))
 	for _, target := range catalog.Targets {
@@ -230,10 +498,10 @@ func requestTargets(catalog personfacts.Catalog, profile ProviderProfile) ([]per
 			return nil, fmt.Errorf("target %q is sensitive but sensitive targets are not allowed", requested.Key)
 		}
 		catalogTarget, ok := current[key]
-		if !ok || !reflect.DeepEqual(requested, catalogTarget) {
+		if !ok || !profile.MatchesTarget(requested, catalogTarget) {
 			return nil, fmt.Errorf("target %q descriptor does not match the current catalog", requested.Key)
 		}
-		targets = append(targets, requested)
+		targets = append(targets, catalogTarget)
 	}
 	sortTargets(targets)
 	return targets, nil
@@ -264,6 +532,10 @@ func PayloadHash(
 	if err != nil {
 		return "", err
 	}
+	return hashPayload(profileFingerprint, canonicalIdentity, targets)
+}
+
+func hashPayload(profileFingerprint string, canonicalIdentity Identity, targets []personfacts.TargetDescriptor) (string, error) {
 	canonicalTargets := cloneTargets(targets)
 	sortTargets(canonicalTargets)
 	encoded, err := json.Marshal(struct {

@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -11,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/caldav"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -22,14 +22,14 @@ func TestCalDAVAccountFailureCountsAgainstEachCalendar(t *testing.T) {
 		_, err := st.GetOrCreateSourceContext(ctx, caldav.SourceType, identifier)
 		require.NoError(t, err)
 	}
-	attempts := newSyncAttempts(ctx, st, nil, slog.New(slog.DiscardHandler))
-	require.NoError(t, attempts.monitor.Refresh(ctx))
-	ctx = withInvocation(ctx, &invocation{syncAttempts: attempts})
+	attempts := syncattempt.New(ctx, st, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, attempts.Monitor.Refresh(ctx))
+	ctx = withInvocation(ctx, &invocation{cfg: &config.Config{}, syncAttempts: attempts})
 	src := config.CalDAVSource{Name: "work", URL: "https://caldav.example.com/", Username: "me@example.com", PasswordFile: filepath.Join(t.TempDir(), "missing.password")}
 
 	for range 2 {
-		err := attempts.wrap(func(ctx context.Context) error {
-			return syncCalDAVAccount(ctx, io.Discard, st, src)
+		err := attempts.Wrap(func(ctx context.Context) error {
+			return runConfiguredCalDAVSync(ctx, st, src)
 		})(ctx)
 		require.ErrorContains(t, err, "password")
 	}

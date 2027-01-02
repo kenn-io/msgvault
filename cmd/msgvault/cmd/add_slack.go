@@ -18,11 +18,6 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-var (
-	addSlackTokenFile         string
-	noDefaultIdentityAddSlack bool
-)
-
 func newAddSlackCmd() *cobra.Command {
 	return newAddSlackCmdWithClientFactory(func(credentials slack.Credentials) (*slack.Client, error) {
 		return slack.NewClientWithCredentials("", credentials)
@@ -31,6 +26,8 @@ func newAddSlackCmd() *cobra.Command {
 
 func newAddSlackCmdWithClientFactory(clientFactory func(slack.Credentials) (*slack.Client, error)) *cobra.Command {
 	var cookieFile string
+	var addSlackTokenFile string
+	var noDefaultIdentityAddSlack bool
 	cmd := &cobra.Command{
 		Use:   "add-slack",
 		Short: "Add a Slack workspace as an archive source",
@@ -83,8 +80,8 @@ Examples:
 				return errors.New("configuration is unavailable")
 			}
 			cfg := state.cfg
-			if !isDaemonCLISubprocess() {
-				token, err := readAddSlackToken(cmd)
+			if sourceRequestFrom(cmd) == nil {
+				token, err := readAddSlackToken(cmd, addSlackTokenFile)
 				if err != nil {
 					return err
 				}
@@ -102,11 +99,11 @@ Examples:
 				})
 			}
 
-			token := os.Getenv(clirun.EnvSlackToken)
+			token := sourceRequestFrom(cmd).credential(clirun.EnvSlackToken)
 			if token == "" {
 				return errors.New("missing Slack token in daemon subprocess (set MSGVAULT_SLACK_TOKEN)")
 			}
-			credentials := slack.Credentials{Token: token, Cookie: os.Getenv(clirun.EnvSlackCookie)}
+			credentials := slack.Credentials{Token: token, Cookie: sourceRequestFrom(cmd).credential(clirun.EnvSlackCookie)}
 			if err := credentials.Validate(); err != nil {
 				return err
 			}
@@ -123,19 +120,19 @@ Examples:
 				return fmt.Errorf("save slack token: %w", err)
 			}
 
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			s, cleanup, err := registrationStore(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer cleanup()
 
 			identifier := auth.TeamID + ":" + auth.UserID
-			source, err := s.GetOrCreateSource(sourceTypeSlack, identifier)
+			source, err := s.GetOrCreateSourceContext(cmd.Context(), sourceTypeSlack, identifier)
 			if err != nil {
 				return fmt.Errorf("create source for %s: %w", identifier, err)
 			}
 			displayName := "Slack " + auth.Team
-			if err := updateSourceDisplayNameForRegistration(s, source.ID, displayName, state.logger); err != nil {
+			if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, displayName, state.logger); err != nil {
 				return fmt.Errorf("set display name for %s: %w", identifier, err)
 			}
 			if !noDefaultIdentityAddSlack {
@@ -187,7 +184,7 @@ func readAddSlackCookie(path string) (string, error) {
 
 // readAddSlackToken resolves the user token: env var, then --token-file,
 // then interactive masked prompt / piped stdin.
-func readAddSlackToken(cmd *cobra.Command) (string, error) {
+func readAddSlackToken(cmd *cobra.Command, addSlackTokenFile string) (string, error) {
 	if envToken := os.Getenv(clirun.EnvSlackToken); envToken != "" {
 		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Using token from %s environment variable\n", clirun.EnvSlackToken); err != nil {
 			return "", fmt.Errorf("write token source notice: %w", err)

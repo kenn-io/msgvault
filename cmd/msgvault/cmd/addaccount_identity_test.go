@@ -22,7 +22,6 @@ import (
 )
 
 func TestAddAccountRejectsInvalidAddress(t *testing.T) {
-	saveAddAccountFlags(t)
 	for _, email := range []string{"not-an-email", "", "User <user@example.com>", "user@example.com,other@example.com", " user@example.com", "user@example.com\n"} {
 		t.Run(email, func(t *testing.T) {
 			cmd := newAddAccountCmd()
@@ -34,7 +33,6 @@ func TestAddAccountRejectsInvalidAddress(t *testing.T) {
 }
 
 func TestAddAccountAcceptsEmailAddress(t *testing.T) {
-	saveAddAccountFlags(t)
 	for _, email := range []string{"user@example.com", "User.Name+archive@gmail.com", "user@googlemail.com"} {
 		t.Run(email, func(t *testing.T) {
 			cmd := newAddAccountCmd()
@@ -66,13 +64,9 @@ func (tr gmailProfileTransport) RoundTrip(req *http.Request) (*http.Response, er
 
 // gmailProfileContext supplies only the external Gmail profile response.
 // Account registration, token loading, and all database writes remain real.
-// The in-memory transport accepts a cancelled context so an unexpected fallthrough
-// to browser authorization fails before opening a browser or callback listener.
 func gmailProfileContext(t *testing.T, email string) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	return context.WithValue(ctx, oauth2.HTTPClient, &http.Client{
+	return context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{
 		Transport: gmailProfileTransport{email: email, statusCode: http.StatusOK},
 	})
 }
@@ -83,13 +77,16 @@ func TestAddAccountCachedTokenIdentity(t *testing.T) {
 	cfg := testConfigValue()
 	logger := testLoggerValue()
 
+	home := t.TempDir()
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(home, "msgvault.db"))
 	for _, existing := range []bool{false, true} {
 		for _, legacy := range []bool{false, true} {
 			for _, profile := range []string{"user@example.com", "other@example.com", "unavailable"} {
 				t.Run(fmt.Sprintf("existing=%t/legacy=%t/profile=%s", existing, legacy, profile), func(t *testing.T) {
 					assert, require := assert.New(t), require.New(t)
-					saveAddAccountFlags(t)
-					home := t.TempDir()
+
+					_, err := s.DB().ExecContext(t.Context(), `DELETE FROM sources`)
+					require.NoError(err, "each case starts without accounts")
 					secrets := filepath.Join(home, "client.json")
 					require.NoError(os.WriteFile(secrets, []byte(fakeClientSecrets), 0600))
 					savedCfg, savedLogger := cfg, logger
@@ -106,7 +103,6 @@ func TestAddAccountCachedTokenIdentity(t *testing.T) {
 					require.NoError(err)
 					tokenPath := oauth.TokenFilePath(cfg.TokensDir(), "user@example.com")
 					require.NoError(os.WriteFile(tokenPath, token, 0600))
-					s := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 					if existing {
 						source, err := s.GetOrCreateSource("gmail", "user@example.com")
 						require.NoError(err)
@@ -123,10 +119,10 @@ func TestAddAccountCachedTokenIdentity(t *testing.T) {
 					registerAddAccountFlags(cmd)
 					cmd.SetContext(ctx)
 					cmd.SetArgs([]string{"user@example.com", "--display-name", "Updated", "--no-default-identity"})
-					err = cmd.ExecuteContext(ctx)
+					err = cmd.ExecuteContext(testSourceContext(ctx, t))
 					if profile == "user@example.com" {
 						require.NoError(err)
-						source, err := findGmailSource(s, "user@example.com")
+						source, err := findGmailSource(t.Context(), s, "user@example.com")
 						require.NoError(err)
 						assert.Equal("Updated", source.DisplayName.String)
 						return
@@ -143,7 +139,7 @@ func TestAddAccountCachedTokenIdentity(t *testing.T) {
 					} else {
 						assert.Contains(err.Error(), "HTTP 503")
 					}
-					source, lookupErr := findGmailSource(s, "user@example.com")
+					source, lookupErr := findGmailSource(t.Context(), s, "user@example.com")
 					if existing {
 						require.NoError(lookupErr)
 						assert.Equal("Original", source.DisplayName.String)

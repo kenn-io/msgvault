@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -15,10 +16,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/namematch"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 const (
@@ -149,8 +152,8 @@ func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirect
 		cadence:        normalizeDirectoryText(query.Cadence),
 		cursor:         strings.TrimSpace(query.Cursor),
 		contactState:   normalizeDirectoryText(query.ContactState),
-		category:       normalizeDirectoryText(query.Category),
-		organization:   normalizeDirectoryText(query.Organization),
+		category:       directoryFilterText(query.Category),
+		organization:   directoryFilterText(query.Organization),
 		organizationID: query.OrganizationID,
 		primaryChannel: normalizeDirectoryText(query.PrimaryChannel),
 		sort:           strings.TrimSpace(query.Sort),
@@ -308,7 +311,8 @@ func (s *Store) selectDirectoryPeopleTx(ctx context.Context, tx *loggedTx, query
 	if after != nil {
 		rawAfter = &directoryRawCandidateCursor{quality: after.Quality, sortKey: after.SortKey, orderName: after.OrderKey, personID: after.PersonID}
 	}
-	target, chunkSize := query.limit+1, directoryRawCandidateChunkSize(query.limit)
+	target := query.limit + 1
+	chunkSize := cmp.Or(s.directoryInitialChunkOverride, directoryRawCandidateChunkSize(query.limit))
 	verified := make([]directoryPersonCandidate, 0, target)
 	for query.all || len(verified) < target {
 		raw, err := s.selectDirectoryRawCandidateChunkTx(ctx, tx, querySQL, args, rawAfter, chunkSize, query.sort)
@@ -592,11 +596,12 @@ func directoryCandidateQuality(tokens, terms []string) (int, bool) {
 	quality := 0
 	for _, term := range terms {
 		best, found := 3, false
+		cjk := strings.ContainsFunc(term, directoryCJK)
 		for _, token := range tokens {
 			switch {
 			case token == term:
 				best, found = 0, true
-			case strings.HasPrefix(token, term) && best > 1:
+			case best > 1 && (strings.HasPrefix(token, term) || cjk && strings.Contains(token, term)):
 				best, found = 1, true
 			case utf8.RuneCountInString(term) >= 4 && directoryEditDistanceAtMostOne(token, term) && best > 2:
 				best, found = 2, true
@@ -616,10 +621,18 @@ func directoryEditDistanceAtMostOne(left, right string) bool {
 	return namematch.AtMostOne(left, right)
 }
 
+func directoryCJK(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
 func directoryTermProjectionSQL(term string, index int) (string, []any) {
 	key, end := directoryKey(term), directoryPrefixEnd(directoryKey(term))
 	parts := []string{`SELECT person_id, 0 AS match_quality, ` + strconv.Itoa(index) + ` AS term_index FROM directory_person_tokens WHERE token_key = ?`, `SELECT person_id, 1 AS match_quality, ` + strconv.Itoa(index) + ` AS term_index FROM directory_person_tokens WHERE token_key >= ? AND token_key < ?`}
 	args := []any{key, key, end}
+	if strings.ContainsFunc(term, directoryCJK) {
+		parts = append(parts, `SELECT person_id, 1 AS match_quality, `+strconv.Itoa(index)+` AS term_index FROM directory_person_tokens WHERE token_key LIKE ?`)
+		args = append(args, "%"+key+"%")
+	}
 	if utf8.RuneCountInString(term) >= 4 {
 		deletes := append([]string{term}, directoryDeleteKeys(term)...)
 		parts = append(parts, `SELECT person_id, 2 AS match_quality, `+strconv.Itoa(index)+` AS term_index FROM directory_person_token_deletes WHERE delete_key IN (`+directoryPlaceholders(len(deletes))+`)`)
@@ -776,8 +789,8 @@ func decodeDirectoryPeopleCursor(value string) (directoryPeopleCursor, error) {
 
 	if err := json.UnmarshalDecode(decoder, &cursor); err != nil ||
 		cursor.Version != directoryCursorVersion ||
-		!validLowerSHA256(cursor.Fingerprint) ||
-		!validLowerSHA256(cursor.AnchorHash) ||
+		!dbcore.ValidLowerSHA256(cursor.Fingerprint) ||
+		!dbcore.ValidLowerSHA256(cursor.AnchorHash) ||
 		cursor.Quality < 0 || cursor.Quality > 2 ||
 		cursor.PersonID <= 0 {
 		return directoryPeopleCursor{}, ErrInvalidDirectoryCursor

@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -18,7 +19,10 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/timeline"
 )
@@ -37,11 +41,7 @@ func newTimelineTestServer(t *testing.T) timelineAPIFixture {
 	t.Helper()
 	require := require.New(t)
 
-	dbPath := filepath.Join(t.TempDir(), "timeline-api.db")
-	st, err := store.Open(dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStore(t)
 
 	ctx := t.Context()
 	src1, err := st.GetOrCreateSource("gmail", "owner@example.test")
@@ -126,7 +126,7 @@ func newTimelineTestServer(t *testing.T) timelineAPIFixture {
 	})
 	require.NoError(err)
 
-	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC"})
+	projector, err := activity.NewProjector(activityrepo.New(st), activity.Options{Timezone: "UTC"})
 	require.NoError(err)
 	_, err = projector.RunOnce(ctx)
 	require.NoError(err)
@@ -141,6 +141,7 @@ func newTimelineTestServer(t *testing.T) timelineAPIFixture {
 		Logger:    testLogger(),
 		Scheduler: newMockScheduler(),
 	})
+	t.Cleanup(func() { shutdownLoopServer(t, srv) })
 	srv.agentGrants = reg
 	srv.clock = func() time.Time { return sentAt.Add(time.Hour) }
 	return timelineAPIFixture{
@@ -152,6 +153,80 @@ func newTimelineTestServer(t *testing.T) timelineAPIFixture {
 		msg1ID: msg1ID,
 		evtRef: "evt:" + strconv.FormatInt(evtID, 10),
 	}
+}
+
+func TestTimelineFillsLoopEvidenceAfterBuildError(t *testing.T) {
+	t.Parallel()
+	fx := newTimelineTestServer(t)
+	t.Cleanup(func() { shutdownLoopServer(t, fx.srv) })
+	// Relationship timelines read loops before validating the history window.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?with=alice@example.test&date=invalid", nil)
+	req.Header.Set("X-Api-Key", "owner-key")
+	rec := httptest.NewRecorder()
+	fx.srv.Router().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+	fx.srv.importWG.Wait()
+	var saved int
+	require.NoError(t, fx.st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence WHERE message_id = ? AND facts IS NOT NULL`, fx.msg1ID).Scan(&saved))
+	assert.Equal(t, 1, saved)
+}
+
+func TestTimelineContinuesLoopEvidence(t *testing.T) { //nolint:paralleltest // overrides the package-wide evidence budget
+	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(0))
+	fx := newTimelineTestServer(t)
+	read := func(query string) timeline.Timeline {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?"+query, nil)
+		req.Header.Set("X-Api-Key", "owner-key")
+		rec := httptest.NewRecorder()
+		fx.srv.Router().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var tl timeline.Timeline
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+		return tl
+	}
+	const alice = "with=alice@example.test"
+	require.True(t, read(alice).LoopsIncomplete)
+	fx.srv.importWG.Wait()
+	require.False(t, read(alice).LoopsIncomplete)
+
+	// Bob's messages should still need preparation after viewing Alice.
+	const day = "date=2026-10-22"
+	require.True(t, read(day).LoopsIncomplete)
+	fx.srv.importWG.Wait()
+	assert.False(t, read(day).LoopsIncomplete)
+}
+
+type timelineScanStore struct {
+	*store.Store
+
+	cfg   *config.Config
+	scans int
+}
+
+func (s *timelineScanStore) TimelineSources() (timeline.Sources, error) {
+	return timeline.NewStoreSources(s.Store, s.cfg)
+}
+
+func (s *timelineScanStore) LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error] {
+	s.scans++
+	return s.Store.LoopConversationsContext(ctx, q)
+}
+
+func TestTimelineSharesDetectionWithOpenLoops(t *testing.T) {
+	t.Parallel()
+	fx := newTimelineTestServer(t)
+	require.NoError(t, loops.Warm(t.Context(), fx.st, 0))
+	st := &timelineScanStore{Store: fx.st, cfg: fx.srv.cfg}
+	fx.srv.store = st
+	for _, path := range []string{"/api/v1/timeline?date=2026-10-22", "/api/v1/loops"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		req.Header.Set("X-Api-Key", "owner-key")
+		rec := httptest.NewRecorder()
+		fx.srv.Router().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	assert.Zero(t, st.scans, "Open Loops should reuse the day view's detection")
 }
 
 func TestTimelineHTTPEndpoint(t *testing.T) {
@@ -358,7 +433,7 @@ func TestTimelineHTTPEndpoint(t *testing.T) {
 		require.NoError(err)
 		require.NoError(fx.st.UpsertMessageBody(otpEvtID, sql.NullString{String: "Your verification code is 482913", Valid: true}, sql.NullString{}))
 
-		projector, err := activity.NewProjector(fx.st, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(fx.st), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(ctx)
 		require.NoError(err)
@@ -435,12 +510,10 @@ func TestTimelineHTTPEndpoint(t *testing.T) {
 	t.Run("owner timeline stays read-only while operationGate is held", func(t *testing.T) {
 		require, assert := require.New(t), assert.New(t)
 		ctx := t.Context()
-		// Clear any cached loop evidence and install a busy operationGate.
-		_, err := fx.st.DB().ExecContext(ctx, `DELETE FROM loop_message_evidence`)
-		require.NoError(err)
-		prevGate := fx.srv.operationGate
+		// Earlier requests can still be saving evidence in the background.
+		// Use a separate archive and server before blocking this request's writes.
+		fx := newTimelineTestServer(t)
 		fx.srv.operationGate = busyOperationGate{}
-		t.Cleanup(func() { fx.srv.operationGate = prevGate })
 
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil)
 		req.Header.Set("X-Api-Key", "owner-key")
@@ -448,6 +521,7 @@ func TestTimelineHTTPEndpoint(t *testing.T) {
 		fx.srv.Router().ServeHTTP(rec, req)
 		require.Equal(http.StatusOK, rec.Code, rec.Body.String())
 
+		fx.srv.importWG.Wait()
 		var cached int
 		require.NoError(fx.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&cached))
 		assert.Equal(0, cached, "timeline GET must not write loop evidence while operationGate is busy")
@@ -467,12 +541,12 @@ func TestTimelineReadQueuesProjection(t *testing.T) {
 	}{
 		{"rebuild refused", http.StatusServiceUnavailable, func(t *testing.T, f *storetest.Fixture) {
 			t.Helper()
-			_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
+			_, err := activityrepo.New(f.Store).ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
 			require.NoError(t, err)
 		}},
 		{"pending", http.StatusOK, func(t *testing.T, f *storetest.Fixture) {
 			t.Helper()
-			projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+			projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 			require.NoError(t, err)
 			_, err = projector.RunOnce(t.Context())
 			require.NoError(t, err)
@@ -491,4 +565,87 @@ func TestTimelineReadQueuesProjection(t *testing.T) {
 			assert.Equal(t, []string{ActivityProjectionJob}, sched.startedJobs)
 		})
 	}
+}
+
+func TestFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
+	for _, endpoint := range []string{"loops", "timeline"} {
+		t.Run(endpoint, func(t *testing.T) {
+			f := storetest.New(t)
+			f.PersistEmail(storetest.EmailSpec{From: "no-reply@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: time.Now().Add(-48 * time.Hour)})
+			srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+			t.Cleanup(func() { shutdownLoopServer(t, srv) })
+			if endpoint == "loops" {
+				rec := httptest.NewRecorder()
+				srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/loops", nil))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+				var list LoopListResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+				assert.False(t, list.CoverageIncomplete)
+			} else {
+				projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
+				require.NoError(t, err)
+				_, err = projector.RunOnce(t.Context())
+				require.NoError(t, err)
+				rec := httptest.NewRecorder()
+				srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				var tl timeline.Timeline
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+				assert.False(t, tl.LoopsIncomplete)
+			}
+			srv.importWG.Wait()
+			result, err := loops.List(t.Context(), f.Store, loops.Options{}, time.Now())
+			require.NoError(t, err)
+			assert.False(t, result.Unchecked)
+		})
+	}
+}
+
+func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	sentAt := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
+	f.PersistChatQuestion("whatsapp", sentAt, "")
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	gate := NewSerialOperationGate()
+	srv := NewServerWithOptions(ServerOptions{OperationGate: gate, Config: cfg, Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+	srv.clock = func() time.Time { return sentAt.Add(48 * time.Hour) }
+	t.Cleanup(func() { shutdownLoopServer(t, srv) })
+	requestTimeline := func() {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var tl timeline.Timeline
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+		require.Len(t, tl.OpenLoops, 1)
+		assert.False(t, tl.LoopsIncomplete)
+	}
+	release, ok := gate.BeginWorkContext(t.Context())
+	require.True(t, ok)
+	t.Cleanup(release)
+	requestTimeline()
+	srv.importMu.Lock()
+	running := srv.loopEvidenceRunning
+	srv.importMu.Unlock()
+	require.True(t, running)
+	requestTimeline()
+	srv.importMu.Lock()
+	pending := slices.Contains(srv.loopEvidencePending, int64(0))
+	srv.importMu.Unlock()
+	assert.True(t, pending)
+	var saved int
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&saved))
+	assert.Zero(t, saved)
+
+	release()
+	srv.importWG.Wait()
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence WHERE facts IS NOT NULL`).Scan(&saved))
+	assert.Equal(t, 1, saved)
 }

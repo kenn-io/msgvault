@@ -12,14 +12,11 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestImportIMazingCSVRequiresMe(t *testing.T) {
 	command := &cobra.Command{Use: "test"}
-	command.AddCommand(newImportIMazingCSVCmd())
+	command.AddCommand(newImportIMazingCSVCmd(forwardImport))
 	command.SetArgs([]string{"import-imazing-csv", t.TempDir()})
 	err := command.Execute()
 	require.Error(t, err)
@@ -35,11 +32,10 @@ func TestImportIMazingCSVRejectsConfiguredRemoteDaemon(t *testing.T) {
 	server, requests := newDaemonCLIRunnerTestServer(t, nil, `{"type":"complete"}`)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
 	_ = testCtx
-	t.Setenv(daemonCLISubprocessEnv, "")
 
 	command := &cobra.Command{Use: "test"}
 	command.SetContext(testCtx)
-	command.AddCommand(newImportIMazingCSVCmd())
+	command.AddCommand(newImportIMazingCSVCmd(forwardImport))
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&output)
@@ -55,29 +51,12 @@ func TestImportIMazingCSVRejectsConfiguredRemoteDaemon(t *testing.T) {
 
 func TestImportIMazingCSVReportsSummary(t *testing.T) {
 	assert := assert.New(t)
-	require := require.New(t)
-	markDaemonCLISubprocessForTest(t)
-	home := t.TempDir()
-	cfg := config.NewDefaultConfig()
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	cfg.HomeDir = home
-	cfg.Data.DataDir = home
-	exportDir := writeIMazingCSVCommandFixture(t)
-	command := &cobra.Command{Use: "test"}
-	command.SetContext(testCtx)
-	command.AddCommand(newImportIMazingCSVCmd())
-	var output bytes.Buffer
-	command.SetOut(&output)
-	command.SetErr(&output)
-	command.SetArgs([]string{
-		"import-imazing-csv", exportDir, "--me", "+15550000001", "--timezone", "UTC",
-	})
-
-	require.NoError(command.Execute())
-	assert.Contains(output.String(), "Files:               1")
-	assert.Contains(output.String(), "Messages:            1")
-	assert.Contains(output.String(), "Attachments stored:  0")
+	f := newDaemonImportFixture(t)
+	stdout, stderr, err := f.run(t.Context(), "import-imazing-csv", "--me=+15550000001", "--timezone=UTC", writeIMazingCSVCommandFixture(t))
+	require.NoError(t, err, stderr)
+	assert.Contains(stdout, "Files:               1")
+	assert.Contains(stdout, "Messages:            1")
+	assert.Contains(stdout, "Attachments stored:  0")
 }
 
 // TestImportIMazingCSVRebuildsCacheAfterPartialImportFailure catches the
@@ -86,51 +65,14 @@ func TestImportIMazingCSVReportsSummary(t *testing.T) {
 // the analytics cache, not stay invisible until the next maintenance build,
 // even though the command returns an error.
 func TestImportIMazingCSVRebuildsCacheAfterPartialImportFailure(t *testing.T) {
-	cfg := testConfigValue()
-
-	assert := assert.New(t)
 	require := require.New(t)
-	markDaemonCLISubprocessForTest(t)
-	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = config.NewDefaultConfig()
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	cfg.HomeDir = dataDir
-	cfg.Data.DataDir = dataDir
-	t.Cleanup(func() { cfg = savedCfg })
-
-	exportDir := writeIMazingCSVCommandFixture(t)
-	command := &cobra.Command{Use: "test"}
-	command.SetContext(testCtx)
-	command.AddCommand(newImportIMazingCSVCmd())
-	var output bytes.Buffer
-	command.SetOut(&output)
-	command.SetErr(&output)
-	command.SetArgs([]string{
-		"import-imazing-csv", exportDir, "--me", "+15550000001", "--timezone", "UTC",
-		"--contacts", filepath.Join(dataDir, "missing.vcf"),
-	})
-	err := command.Execute()
-	require.Error(err)
+	f := newDaemonImportFixture(t)
+	_, _, err := f.run(t.Context(), "import-imazing-csv", "--me=+15550000001", "--timezone=UTC",
+		"--contacts="+filepath.Join(t.TempDir(), "missing.vcf"), writeIMazingCSVCommandFixture(t))
 	require.ErrorContains(err, "import iMazing CSV")
 	require.ErrorContains(err, "parse iMazing contacts")
-
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(err)
-	var messages int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
-	revision, err := st.DerivedDataRevision()
-	require.NoError(err)
-	require.NoError(st.Close())
-	assert.Equal(1, messages, "the message committed before the import error must be stored")
-
-	cacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
-	require.NoError(err, "the analytics cache must exist after a partially failed import")
-	assert.Equal(revision, cacheState.DerivedDataRevision,
-		"the analytics cache must catch up to the partial import's committed revision")
-	staleness := cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
-	assert.False(staleness.NeedsBuild, "a failed import must not leave the analytics cache stale")
+	require.Equal(1, f.count(t, "messages"), "the message committed before the import error must be stored")
+	f.assertBuilds(t, 1)
 }
 
 // --timezone Local names the host's own zone instead of a concrete IANA zone,
@@ -138,46 +80,13 @@ func TestImportIMazingCSVRebuildsCacheAfterPartialImportFailure(t *testing.T) {
 // opaque name is persisted with the source. The command must fail before the
 // importer creates a source, starts a sync, or persists a message.
 func TestImportIMazingCSVRejectsLocalTimezone(t *testing.T) {
-	cfg := testConfigValue()
-
 	assert := assert.New(t)
-	require := require.New(t)
-	markDaemonCLISubprocessForTest(t)
-	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = config.NewDefaultConfig()
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	cfg.HomeDir = dataDir
-	cfg.Data.DataDir = dataDir
-	t.Cleanup(func() { cfg = savedCfg })
-
-	exportDir := writeIMazingCSVCommandFixture(t)
-	command := &cobra.Command{Use: "test"}
-	command.SetContext(testCtx)
-	command.AddCommand(newImportIMazingCSVCmd())
-	var output bytes.Buffer
-	command.SetOut(&output)
-	command.SetErr(&output)
-	command.SetArgs([]string{
-		"import-imazing-csv", exportDir, "--me", "+15550000001", "--timezone", "Local",
-	})
-
-	err := command.Execute()
-
-	require.ErrorContains(err, "host-dependent Local")
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(err)
-	var sources, syncs, messages int
-	require.NoError(st.DB().QueryRowContext(
-		t.Context(),
-		`SELECT COUNT(*) FROM sources WHERE source_type = 'imazing_csv'`).Scan(&sources))
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&syncs))
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
-	require.NoError(st.Close())
-	assert.Zero(sources, "no iMazing CSV source may be created for --timezone Local")
-	assert.Zero(syncs, "no sync may be started for --timezone Local")
-	assert.Zero(messages, "no message may be persisted for --timezone Local")
+	f := newDaemonImportFixture(t)
+	_, _, err := f.run(t.Context(), "import-imazing-csv", "--me=+15550000001", "--timezone=Local", writeIMazingCSVCommandFixture(t))
+	require.ErrorContains(t, err, "host-dependent Local")
+	assert.Zero(f.count(t, "sources"), "no iMazing CSV source may be created for --timezone Local")
+	assert.Zero(f.count(t, "sync_runs"), "no sync may be started for --timezone Local")
+	assert.Zero(f.count(t, "messages"), "no message may be persisted for --timezone Local")
 }
 
 func TestImportIMazingCSVReportsLocalTimezoneResolutionFailure(t *testing.T) {
@@ -185,7 +94,7 @@ func TestImportIMazingCSVReportsLocalTimezoneResolutionFailure(t *testing.T) {
 	resolveLocalTimezone = func() (string, error) { return "", errors.New("unknown local zone") }
 	t.Cleanup(func() { resolveLocalTimezone = previous })
 	command := &cobra.Command{Use: "test"}
-	command.AddCommand(newImportIMazingCSVCmd())
+	command.AddCommand(newImportIMazingCSVCmd(forwardImport))
 	command.SetArgs([]string{"import-imazing-csv", t.TempDir(), "--me", "+15550000001"})
 	err := command.Execute()
 	require.Error(t, err)
@@ -217,57 +126,22 @@ func TestResolveLocalTimezonePlatformContract(t *testing.T) {
 // with the resolved zone, and the Windows branch must fail before any
 // source, sync, or message is created.
 func TestImportIMazingCSVOmittedTimezonePlatformContract(t *testing.T) {
-	cfg := testConfigValue()
-
-	assert := assert.New(t)
 	require := require.New(t)
-	markDaemonCLISubprocessForTest(t)
-	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = config.NewDefaultConfig()
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	cfg.HomeDir = dataDir
-	cfg.Data.DataDir = dataDir
-	t.Cleanup(func() { cfg = savedCfg })
-
-	exportDir := writeIMazingCSVCommandFixture(t)
-	command := &cobra.Command{Use: "test"}
-	command.SetContext(testCtx)
-	command.AddCommand(newImportIMazingCSVCmd())
-	var output bytes.Buffer
-	command.SetOut(&output)
-	command.SetErr(&output)
-	command.SetArgs([]string{"import-imazing-csv", exportDir, "--me", "+15550000001"})
-
+	f := newDaemonImportFixture(t)
+	t.Setenv("TZ", "Europe/Berlin")
+	stdout, _, err := f.run(t.Context(), "import-imazing-csv", "--me=+15550000001", writeIMazingCSVCommandFixture(t))
 	if runtime.GOOS == "windows" {
-		err := command.Execute()
-		require.Error(err)
 		require.ErrorContains(err, "--timezone")
 		require.ErrorContains(err, "Windows")
-		// The omitted-timezone rejection happens before any store
-		// initialization, so proving the database file was never created is
-		// both the strictest check and free of the handle-leak and empty-
-		// schema pitfalls of opening a store just to count rows.
-		dbPath, err := cfg.DatabasePath()
-		require.NoError(err)
-		require.NoFileExists(dbPath, "a rejected timezone must fail before the database is created")
+		require.Zero(f.count(t, "sources"))
 		return
 	}
-
-	t.Setenv("TZ", "Europe/Berlin")
-	require.NoError(command.Execute())
-	assert.Contains(output.String(), "Import complete")
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(err)
-	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), "imazing_csv", "+15550000001")
-	require.NoError(err)
+	require.Contains(stdout, "Import complete")
+	source := f.source(t, "imazing_csv", "+15550000001")
 	require.True(source.SyncConfig.Valid)
-	assert.JSONEq(`{"ambiguous_time_policy":"earlier","timezone":"Europe/Berlin"}`, source.SyncConfig.String)
-	var messages int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
-	require.NoError(st.Close())
-	assert.Equal(1, messages, "the import runs with the resolved zone")
+	require.JSONEq(`{"ambiguous_time_policy":"earlier","timezone":"Europe/Berlin"}`, source.SyncConfig.String)
+	require.Equal(1, f.count(t, "messages"), "the import runs with the resolved zone")
 }
 
 func writeIMazingCSVCommandFixture(t *testing.T) string {

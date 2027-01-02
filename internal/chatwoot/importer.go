@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -14,6 +13,8 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/callsync"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 type ImportOptions struct {
@@ -87,7 +88,7 @@ func (imp *Importer) Register(ctx context.Context, inboxes []Inbox) ([]*store.So
 		if err := ctx.Err(); err != nil {
 			return sources, err
 		}
-		source, err := imp.store.GetOrCreateSource(SourceType, SourceIdentifier(imp.client.baseURL, imp.client.accountID, inbox.ID))
+		source, err := imp.store.GetOrCreateSourceContext(context.WithoutCancel(ctx), SourceType, SourceIdentifier(imp.client.baseURL, imp.client.accountID, inbox.ID))
 		if err != nil {
 			return sources, err
 		}
@@ -216,10 +217,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			blob, marshalErr := state.marshal()
 			resultErr = errors.Join(resultErr, marshalErr)
 			if marshalErr == nil {
-				resultErr = errors.Join(resultErr, imp.store.FailSyncWithCheckpoint(syncID, "Chatwoot sync did not complete", &store.Checkpoint{PageToken: blob, MessagesAdded: int64(sum.MessagesAdded), MessagesProcessed: int64(sum.MessagesProcessed), ErrorsCount: errorCount}))
+				resultErr = errors.Join(resultErr, imp.store.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, "Chatwoot sync did not complete", &store.Checkpoint{PageToken: blob, MessagesAdded: int64(sum.MessagesAdded), MessagesProcessed: int64(sum.MessagesProcessed), ErrorsCount: errorCount}))
 			}
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &resultErr) }()
 	// Preserve resumed progress before any network request can fail.
 	if err = imp.checkpoint(ctx, syncID, state, sum); err != nil {
 		return sum, err
@@ -233,7 +235,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			imp.agents[a.ID] = a
 		}
 	} else {
-		slog.Warn("Chatwoot agent lookup failed; continuing with message sender evidence", "error", agentErr)
+		sqltrace.FromContext(ctx).Logger.Warn("Chatwoot agent lookup failed; continuing with message sender evidence", "error", agentErr)
 	}
 	if err = imp.syncSelfAgents(ctx, source.ID, opts.SelfAgentIDs); err != nil {
 		return sum, err
@@ -304,7 +306,7 @@ func (imp *Importer) syncSelfAgents(ctx context.Context, sourceID int64, selfAge
 		if enriched, ok := imp.agents[id]; ok {
 			a = enriched
 		}
-		if _, err := imp.resolveActor(ctx, sourceID, a); err != nil {
+		if _, err := imp.resolveActor(ctx, sourceID, a, ""); err != nil {
 			return err
 		}
 		address := imp.actorIdentifier(a)

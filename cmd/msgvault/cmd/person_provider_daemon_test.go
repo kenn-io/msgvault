@@ -24,7 +24,6 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type inProcessPersonProviderDaemonStore struct {
@@ -101,7 +100,7 @@ func TestSavedPersonProviderCheckForwardsExactCredentialThroughDaemon(t *testing
 		}
 		received.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"ok\":true}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"claims\":[]}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
 	}))
 	t.Cleanup(provider.Close)
 	peopleConfig := personProviderTestConfig()
@@ -116,11 +115,11 @@ func TestSavedPersonProviderCheckForwardsExactCredentialThroughDaemon(t *testing
 	saved.People.Sweep = peopleConfig
 	require.NoError(saved.Save())
 	st := &inProcessPersonProviderDaemonStore{
-		storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t)},
+		storeAPIAdapter: &storeAPIAdapter{store: lendEmptyArchive(t)},
 		config:          peopleConfig, httpClient: provider.Client(),
 	}
 	daemon := api.NewServerWithOptions(api.ServerOptions{
-		Config: daemonConfig, Store: st, Logger: slog.New(slog.DiscardHandler),
+		Config: daemonConfig, Store: st, PeopleInferenceStore: st.store, Logger: slog.New(slog.DiscardHandler),
 		OperationGate: api.NewSerialOperationGate(),
 	})
 	server := httptest.NewServer(daemon.Router())
@@ -197,7 +196,7 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 		w.Header().Set("X-Request-ID", "req-daemon")
 		_, _ = io.WriteString(w, `{
 			"model":"test-model",
-			"choices":[{"message":{"content":"{\"ok\":true}"}}],
+			"choices":[{"message":{"content":"{\"claims\":[]}"}}],
 			"usage":{"prompt_tokens":9,"completion_tokens":2}
 		}`)
 	}))
@@ -207,7 +206,7 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 	mutateConfiguredPersonProvider(&peopleConfig, func(config *peoplesweep.ProviderConfig) {
 		config.Endpoint = provider.URL + "/v1"
 	})
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	requestsToDaemon := make(chan api.CLIRunRequest, 4)
 	daemonConfig := &config.Config{People: config.PeopleConfig{Sweep: peopleConfig}}
 	daemonStore := &inProcessPersonProviderDaemonStore{
@@ -219,7 +218,7 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 	var daemonLogs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&daemonLogs, nil))
 	daemon := api.NewServerWithOptions(api.ServerOptions{
-		Config: daemonConfig, Store: daemonStore, Logger: logger,
+		Config: daemonConfig, Store: daemonStore, PeopleInferenceStore: st, Logger: logger,
 		OperationGate: api.NewSerialOperationGate(),
 	})
 	rawDaemonBodies := make(chan []byte, 4)
@@ -270,7 +269,7 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 	require.Len(messages, 2)
 	message, ok := messages[1].(map[string]any)
 	require.True(ok)
-	assert.Equal("Return an object with ok set to true.", message["content"])
+	assert.Equal("Return an object with claims set to an empty array.", message["content"])
 	assert.NotContains(string(mustJSON(t, captured.Body)), "archive")
 	for range 3 {
 		req := <-requestsToDaemon
@@ -307,7 +306,7 @@ func TestPersonProviderStoredCheckKeepsSecretOutOfDaemonMetadata(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"model":"test-model",
-			"choices":[{"message":{"content":"{\"ok\":true}"}}],
+			"choices":[{"message":{"content":"{\"claims\":[]}"}}],
 			"usage":{"prompt_tokens":1,"completion_tokens":1}
 		}`)
 	}))
@@ -322,7 +321,7 @@ func TestPersonProviderStoredCheckKeepsSecretOutOfDaemonMetadata(t *testing.T) {
 	peopleConfig.Providers = map[string]peoplesweep.ProviderConfig{"stored": stored}
 	credentialStore := peoplesweep.NewStoredCredentials(t.TempDir())
 	savePeopleCredentialForTest(t, credentialStore, "stored", stored.Endpoint, secretCanary)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	daemonConfig := &config.Config{People: config.PeopleConfig{Sweep: peopleConfig}}
 	daemonStore := &inProcessPersonProviderDaemonStore{
 		storeAPIAdapter: &storeAPIAdapter{store: st},
@@ -332,7 +331,7 @@ func TestPersonProviderStoredCheckKeepsSecretOutOfDaemonMetadata(t *testing.T) {
 		requests:        requests,
 	}
 	daemon := api.NewServerWithOptions(api.ServerOptions{
-		Config: daemonConfig, Store: daemonStore, Logger: slog.New(slog.DiscardHandler),
+		Config: daemonConfig, Store: daemonStore, PeopleInferenceStore: st, Logger: slog.New(slog.DiscardHandler),
 		OperationGate: api.NewSerialOperationGate(),
 	})
 	daemonHTTP := httptest.NewServer(daemon.Router())
@@ -372,23 +371,23 @@ func TestPeopleInferenceSettingsWithDaemonStore(t *testing.T) {
 	require := require.New(t)
 	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("/v1/chat/completions", r.URL.Path)
-		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}`)
+		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}]}`)
 	}))
 	defer providerServer.Close()
 	configured := config.NewDefaultConfig()
 	configured.HomeDir = t.TempDir()
 	configured.Data.DataDir = configured.HomeDir
 	require.NoError(configured.Save())
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	before, err := config.ReadConfigFile(configured.ConfigFilePath())
 	require.NoError(err)
 	provider := configuredPersonProvider(personProviderTestConfig())
 	provider.Endpoint = providerServer.URL + "/v1"
 	provider.Auth, provider.Credential, provider.CredentialEnv = peoplesweep.AuthNone, peoplesweep.CredentialNone, ""
-	created, err := personenrollment.NewService(configured.ConfigFilePath(), st).CreateProfile(before.ETag, "local", provider)
+	created, err := personenrollment.NewService(configured, st, "web").CreateProfile(before.ETag, "local", provider)
 	require.NoError(err)
 	srv := api.NewServerWithOptions(api.ServerOptions{
-		Config: configured, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler),
+		Config: configured, Store: &storeAPIAdapter{store: st}, PeopleInferenceStore: st, Logger: slog.New(slog.DiscardHandler),
 		OperationGate: api.NewSerialOperationGate(),
 	})
 	const profilePath = "/api/v1/settings/people-inference/providers/local"
@@ -456,7 +455,7 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 	require.NotEqual(runningProfile.Fingerprint, savedProfile.Fingerprint)
 	saved.People.Sweep.Provider.Name = "default"
 	require.NoError(saved.Save())
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	for _, profile := range []peoplesweep.ProviderProfile{runningProfile, savedProfile} {
 		_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 		require.NoError(err)
@@ -469,7 +468,7 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 	}
 	adapter := &storeAPIAdapter{store: st}
 	srv := api.NewServerWithOptions(api.ServerOptions{
-		Config: startup, Store: adapter, Logger: slog.New(slog.DiscardHandler),
+		Config: startup, Store: adapter, PeopleInferenceStore: st, Logger: slog.New(slog.DiscardHandler),
 		DaemonVersion: Version, OperationGate: api.NewSerialOperationGate(),
 	})
 	daemon := httptest.NewServer(srv.Router())
@@ -487,7 +486,7 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 		_, err = executePersonProviderCommand(t, localPersonProviderDeps(saved.People.Sweep, st, nil), argv[2:]...)
 		return err
 	}
-	runner, err := newProductionStructuredRunner(startup, st)
+	runner, err := newProductionStructuredRunner(startup, st, os.LookupEnv)
 	require.NoError(err)
 	request := peoplesweep.StructuredRequest{
 		ProgramID: "removal-test", ProgramVersion: "1", InputText: "synthetic input", SchemaName: "removal_test",

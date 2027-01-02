@@ -10,11 +10,8 @@ import (
 
 func TestInitSchemaUpgradesBeforeSourceResourceIdentityIndexes(t *testing.T) {
 	require := require.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "pre-source-resource.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
-	_, err = st.db.Exec(`DROP INDEX idx_person_names_property_identity`)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "pre-source-resource.db"))
+	_, err := st.db.Exec(`DROP INDEX idx_person_names_property_identity`)
 	require.NoError(err)
 	_, err = st.db.Exec(`ALTER TABLE person_names DROP COLUMN source_resource_uid`)
 	require.NoError(err)

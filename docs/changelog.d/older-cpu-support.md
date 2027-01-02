@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- On x86-64 CPUs without AVX2, msgvault no longer dies with an illegal-instruction error and no output. Windows builds, and Linux builds from source or the Dockerfile, link a DuckDB library that needs AVX, AVX2, FMA, BMI1, BMI2, LZCNT, and MOVBE; on such CPUs they now print which features are missing and exit. Other builds no longer load DuckDB's downloaded SQLite scanner extension on such CPUs, because it needs the same instructions, and use the built-in SQLite path instead.
+- **Prevent crashes on older x86-64 CPUs.** On x86-64 CPUs without AVX2/x86-64-v3, msgvault no longer dies with an unexplained illegal instruction: Windows builds and Linux source or Docker builds now print the missing CPU features and exit, and other builds skip DuckDB's x86-64-v3 SQLite scanner extension and use the built-in SQLite path instead.

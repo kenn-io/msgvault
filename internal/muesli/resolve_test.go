@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 // resolveFixture is a Muesli database, a Contacts folder, and an archive
@@ -46,7 +47,7 @@ func (f resolveFixture) sync(t *testing.T, opts ImportOptions) *ImportSummary {
 
 func (f resolveFixture) project(t *testing.T) {
 	t.Helper()
-	projector, err := activity.NewProjector(f.st, activity.Options{Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25})
+	projector, err := activity.NewProjector(activityrepo.New(f.st), activity.Options{Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 25})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)
@@ -352,6 +353,9 @@ func TestDeletedContactsCardKeepsPresentAttendeeHistory(t *testing.T) {
 	observations, err := f.st.ListParticipantObservationsContext(t.Context(), alice, true)
 	require.NoError(err)
 	require.Len(observations, 1)
+	// The user confirmed the link, so it outlasts the observation.
+	_, err = f.st.LinkParticipants(alice, f.phoneID)
+	require.NoError(err)
 	require.NoError(f.st.SupersedeParticipantObservationContext(t.Context(), alice, observations[0].Envelope.ID, nil))
 	contactsDB := newFixtureDB(t, filepath.Join(f.contacts, "Sources", "A", addressBookFile), "")
 	_, err = contactsDB.ExecContext(t.Context(), `DELETE FROM ZABCDRECORD WHERE ZUNIQUEID='CARD-A:ABPerson'`)

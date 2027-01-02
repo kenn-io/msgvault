@@ -10,7 +10,12 @@ import (
 	"unicode/utf8"
 )
 
-const catalogVersion = "1"
+const (
+	catalogVersion = "1"
+
+	AttributeUniversalIDContactFrequency = "34b52841-dcf5-40c6-a24e-628b049e85b2"
+	AttributeUniversalIDPersonality      = "64142a35-ab0f-43cc-9828-87aaa362c693"
+)
 
 // BuildCatalog constructs the inference target catalog from portable attribute
 // definitions and fixed structured targets.

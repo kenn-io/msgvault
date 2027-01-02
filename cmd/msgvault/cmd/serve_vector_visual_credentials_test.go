@@ -11,11 +11,15 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,9 +31,16 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/docbank/document/voyage/voyagetest"
+	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/embedlocal/embedassets"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -54,13 +65,13 @@ func TestSetupVisualConsentMatchesCurrentGenerationAndManifest(t *testing.T) {
 	require.NoError(writeVisualCapabilityManifest(c.Vector.Multimodal.CapabilitiesFile, manifest))
 	fingerprint, err := policy.Fingerprint(manifest)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	generation, err := st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{
 		Fingerprint: c.Vector.MultimodalGenerationFingerprint(),
 		Model:       c.Vector.Multimodal.Model, Dimension: c.Vector.Multimodal.Dimension,
 	})
 	require.NoError(err)
-	require.NoError(st.ConsentVisualGeneration(t.Context(), generation.ID, fingerprint))
+	require.NoError(st.ConsentVisualGeneration(t.Context(), generation.ID, c.Vector.MultimodalPolicyFingerprint(fingerprint)))
 	assert.True(setupConsentFromStore(t.Context(), c, st).Visual, "matching building generation")
 	_, err = st.ActivateVisualGeneration(t.Context(), generation.ID, 0)
 	require.NoError(err)
@@ -83,8 +94,9 @@ func TestSetupVisualConsentMatchesCurrentGenerationAndManifest(t *testing.T) {
 	assert.Equal([]string{"msgvault multimodal build --yes"}, lane.Next)
 	changedFingerprint, err := policy.Fingerprint(changed)
 	require.NoError(err)
+	changedFingerprint = c.Vector.MultimodalPolicyFingerprint(changedFingerprint)
 	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: changedFingerprint}
-	require.ErrorContains(requireVisualConsent(t.Context(), vf), "different capability manifest")
+	require.ErrorContains(requireVisualConsent(t.Context(), vf), "changed since you consented")
 	require.NoError(st.ConsentVisualGeneration(t.Context(), generation.ID, changedFingerprint))
 	require.NoError(requireVisualConsent(t.Context(), vf))
 	assert.True(setupConsentFromStore(t.Context(), c, st).Visual, "new policy consent")
@@ -114,7 +126,7 @@ func TestSetupVisualConsentResolvesAccountScope(t *testing.T) {
 	require.NoError(writeVisualCapabilityManifest(c.Vector.Multimodal.CapabilitiesFile, manifest))
 	policyFingerprint, err := policy.Fingerprint(manifest)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "visual@example.com")
 	require.NoError(err)
 	// Runtime generations bind source IDs, not the account names in TOML.
@@ -125,7 +137,7 @@ func TestSetupVisualConsentResolvesAccountScope(t *testing.T) {
 		Model:       c.Vector.Multimodal.Model, Dimension: c.Vector.Multimodal.Dimension,
 	})
 	require.NoError(err)
-	require.NoError(st.ConsentVisualGeneration(t.Context(), generation.ID, policyFingerprint))
+	require.NoError(st.ConsentVisualGeneration(t.Context(), generation.ID, runtimeConfig.MultimodalPolicyFingerprint(policyFingerprint)))
 	assert.True(setupConsentFromStore(t.Context(), c, st).Visual, "matching building account scope")
 	_, err = st.ActivateVisualGeneration(t.Context(), generation.ID, 0)
 	require.NoError(err)
@@ -224,6 +236,10 @@ func TestNewVisualRuntimeUsesStoredCredentialSnapshotAndRejectsRedirectReplay(t 
 		visualRuntimeCredential{APIKey: apiKey, HTTPClient: httpClient},
 	)
 	require.NoError(t, err)
+	search := visualSearchFixture(t, cfg, runtime)
+	response := search("")
+	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), visual.ErrSearchNotReady.Error())
 	_, _, err = runtime.Provider.EmbedQuery(testCtx, visual.QueryInput{Text: "private query"})
 	require.Error(t, err)
 	assert.Equal(t, "Bearer stored-at-startup", authorization)
@@ -286,7 +302,7 @@ func TestBuiltinVisualRetrySkipsMissingFilesAndActivatesSearch(t *testing.T) {
 	cfg.Vector.Multimodal.Enabled = true
 	cfg.Vector.Multimodal.Provider = "builtin"
 	cfg.Vector.ApplyDefaults()
-	runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context) (string, error) { return server.URL + "/v1", nil }})
+	runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context, bool) (string, error) { return server.URL + "/v1", nil }})
 	require.NoError(t, err)
 	builtin, ok := runtime.Provider.(*visual.BuiltinProvider)
 	require.True(t, ok)
@@ -320,11 +336,14 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			images := make([][]byte, 2)
 			for i, shade := range []uint8{50, 200} {
-				width, height := 2, 2
-				if i == 0 {
-					width, height = 4001, 4000
+				images[i] = mediatest.PNG(2, 2, color.RGBA{R: shade, A: 255})
+				if i == 0 && !tc.retryable {
+					// Voyage's limit is 16 million pixels. A Kit server has none.
+					// One bit per pixel keeps such an image small.
+					var large bytes.Buffer
+					require.NoError(t, png.Encode(&large, image.NewPaletted(image.Rect(0, 0, 4001, 4000), color.Palette{color.RGBA{R: shade, A: 255}, color.White})))
+					images[i] = large.Bytes()
 				}
-				images[i] = mediatest.PNG(width, height, color.RGBA{R: shade, A: 255})
 				require.LessOrEqual(t, len(images[i]), 20<<20)
 			}
 			documentRequests := 0
@@ -382,8 +401,13 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 			cfg.Vector.Multimodal.Dimension = 1024
 			cfg.Vector.Multimodal.APIKeyEnv = ""
 			cfg.Vector.Multimodal.CapabilitiesFile = ""
-			runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), APIKey: "synthetic-kit-key"})
-			require.NoError(t, err)
+			start := func() *visualFeatures {
+				t.Helper()
+				runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), APIKey: "synthetic-kit-key"})
+				require.NoError(t, err)
+				return runtime
+			}
+			runtime := start()
 			require.NoError(t, st.ConsentVisualGeneration(t.Context(), runtime.Generation.ID, runtime.PolicyFingerprint))
 			assert.True(t, setupVisualConsent(t.Context(), cfg, st))
 			for range 10 {
@@ -412,6 +436,88 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 			require.Len(t, response.Results, 2)
 			assert.Equal(t, 2, documentRequests)
 			assert.Equal(t, messages[0], response.Results[0].MessageID)
+
+			// Reproduce an archive whose last scan skipped a body photo under the old policy.
+			ctx := t.Context()
+			hash := strings.Repeat("c3", 32)
+			opener[hash] = mediatest.PNG(320, 240, color.White)
+			require.NoError(t, st.UpsertAttachmentRecord(ctx, messages[0], store.AttachmentWrite{
+				Filename: "body.png", MIMEType: "image/png", StoragePath: hash[:2] + "/" + hash, ContentHash: hash,
+				Size: int64(len(opener[hash])), Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceMIMEDisposition, SourcePartKey: "part:2",
+			}))
+			key := "visual/" + generation.Fingerprint
+			_, err = st.SyncVisualGenerationCapabilityFingerprint(ctx, generation.ID, key, generation.Fingerprint)
+			require.NoError(t, err)
+			require.NoError(t, st.ConsentVisualGeneration(ctx, generation.ID, generation.Fingerprint))
+			consumer, err := st.GetAttachmentChangeConsumer(ctx, key)
+			require.NoError(t, err)
+			require.NoError(t, st.CompleteAttachmentChangeReconciliation(ctx, key, consumer.BaselineSequence))
+
+			cfg.Vector.Multimodal.Schedule.Cron = "0 0 1 1 *"
+			runtime = start()
+			assert.Equal(t, generation.ID, runtime.Generation.ID)
+			assert.False(t, setupVisualConsent(ctx, cfg, st))
+			needsScan, err := runtime.Reconciler.NeedsFullReconcile(ctx)
+			require.NoError(t, err)
+			assert.False(t, needsScan)
+			search, err = visual.NewSearchService(st, runtime.Provider, runtime.Backend, true)
+			require.NoError(t, err)
+			response, err = search.Search(ctx, visual.SearchQuery{Text: "beach at sunset", Limit: 5})
+			require.NoError(t, err)
+			assert.Len(t, response.Results, 2)
+
+			srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, OperationHistoryReader: operationlog.New(st), Store: &storeAPIAdapter{store: st}, Logger: testDiscardLogger()})
+			sched := scheduler.New(nil)
+			t.Cleanup(func() {
+				assert.NoError(t, srv.Shutdown(context.WithoutCancel(ctx)))
+				<-sched.Stop().Done()
+			})
+			publishVisualVectorFeatures(st, srv, sched, &vectorFeatures{Cfg: cfg.Vector, Visual: runtime}, &invocation{cfg: cfg, logger: testDiscardLogger()})
+			newBody := strings.Repeat("e5", 32)
+			opener[newBody] = mediatest.PNG(320, 240, color.Black)
+			require.NoError(t, st.UpsertAttachmentRecord(ctx, messages[1], store.AttachmentWrite{
+				Filename: "inline.png", MIMEType: "image/png", StoragePath: newBody[:2] + "/" + newBody, ContentHash: newBody,
+				Size: int64(len(opener[newBody])), Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceMIMEDisposition, SourcePartKey: "part:3",
+			}))
+			attachment := strings.Repeat("d4", 32)
+			opener[attachment] = mediatest.PNG(64, 64, color.Black)
+			require.NoError(t, st.UpsertAttachmentRecord(ctx, messages[1], store.AttachmentWrite{
+				Filename: "attached.png", MIMEType: "image/png", StoragePath: attachment[:2] + "/" + attachment, ContentHash: attachment,
+				Size: int64(len(opener[attachment])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceMIMEDisposition, SourcePartKey: "part:2",
+			}))
+			status := httptest.NewRecorder()
+			srv.Router().ServeHTTP(status, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/operations/status", nil))
+			require.Equal(t, http.StatusOK, status.Code)
+			var body api.OperationStatusResponse
+			require.NoError(t, json.Unmarshal(status.Body.Bytes(), &body))
+			assert.Equal(t, []operations.ActionID{operations.ActionVisualBuild}, body.Lanes[6].SupportedActions)
+			require.NoError(t, sched.TriggerJob("multimodal-attachments"))
+			require.Equal(t, 3, documentRequests)
+			response, err = search.Search(ctx, visual.SearchQuery{Text: "beach at sunset", Limit: 5})
+			require.NoError(t, err)
+			require.Len(t, response.Results, 3)
+			for _, photo := range response.Results {
+				assert.NotEqual(t, hash, photo.BlobHash)
+				assert.NotEqual(t, newBody, photo.BlobHash)
+			}
+
+			router := srv.Router()
+			retry := fmt.Sprintf(`{"message_id":%d,"blob_hash":"%s"}`, messages[0], hash)
+			result := serveVisualOperationRequest(t, router, "/api/v1/multimodal/retry", retry)
+			assert.Equal(t, http.StatusBadGateway, result.Code, result.Body.String())
+			result = serveVisualOperationRequest(t, router, "/api/v1/multimodal/run", "")
+			require.Equal(t, http.StatusOK, result.Code, result.Body.String())
+			assert.Equal(t, 3, documentRequests)
+			result = serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":true}`)
+			require.Equal(t, http.StatusOK, result.Code, result.Body.String())
+			require.NoError(t, sched.TriggerJob("multimodal-attachments"))
+			assert.Equal(t, 5, documentRequests)
+			response, err = search.Search(ctx, visual.SearchQuery{Text: "beach at sunset", Limit: 5})
+			require.NoError(t, err)
+			assert.Len(t, response.Results, 5)
+			needsScan, err = start().Reconciler.NeedsFullReconcile(ctx)
+			require.NoError(t, err)
+			assert.False(t, needsScan)
 		})
 	}
 }
@@ -486,10 +592,21 @@ func TestKitVisualSetupReportsCredentials(t *testing.T) {
 	assert.Equal(t, laneStateOn, visualSearchLane(cfg, env).State)
 }
 
-func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
-	var fail atomic.Bool
+type builtinVisualFixture struct {
+	server   *httptest.Server
+	fail     atomic.Bool
+	st       *store.Store
+	backend  *sqlitevec.Backend
+	opener   kitTestOpener
+	cfg      *config.Config
+	addPhoto func([]byte) int64
+}
+
+func newBuiltinVisualFixture(t *testing.T) *builtinVisualFixture {
+	t.Helper()
+	f := &builtinVisualFixture{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if fail.Load() {
+		if f.fail.Load() {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -534,31 +651,37 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
 	require.NoError(t, err)
 	opener := kitTestOpener{}
-	var ids []int64
-	for i := range 3 {
+	f.server, f.st, f.backend, f.opener = server, st, backend, opener
+	f.addPhoto = func(data []byte) int64 {
+		t.Helper()
+		i := len(opener) + 1
 		id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: fmt.Sprintf("photo-%d", i), MessageType: "email"})
 		require.NoError(t, err)
-		hash := fmt.Sprintf("%064x", i+1)
-		opener[hash] = mediatest.JPEG(64, 64, color.White)
-		switch i {
-		case 1:
-			opener[hash] = opener[hash][:len(opener[hash])-2]
-			_, _, err := image.DecodeConfig(bytes.NewReader(opener[hash]))
-			require.NoError(t, err)
-			_, _, err = image.Decode(bytes.NewReader(opener[hash]))
-			require.Error(t, err)
-		case 0:
-			opener[hash] = mediatest.JPEG(64, 64, color.Black)
-		case 2:
-			ids = append(ids, id)
-		}
-		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(opener[hash])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+		hash := fmt.Sprintf("%064x", i)
+		opener[hash] = data
+		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "beach.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(data)), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+		return id
 	}
-	cfg := config.NewDefaultConfig()
-	cfg.Vector.Multimodal.Enabled = true
-	cfg.Vector.Multimodal.Provider = "builtin"
-	cfg.Vector.ApplyDefaults()
-	runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context) (string, error) { return server.URL + "/v1", nil }})
+	f.cfg = config.NewDefaultConfig()
+	f.cfg.Vector.Multimodal.Enabled = true
+	f.cfg.Vector.Multimodal.Provider = "builtin"
+	f.cfg.Vector.ApplyDefaults()
+	return f
+}
+
+func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
+	f := newBuiltinVisualFixture(t)
+	st, opener := f.st, f.opener
+	f.addPhoto(mediatest.JPEG(64, 64, color.Black))
+	photo := mediatest.JPEG(64, 64, color.White)
+	truncated := photo[:len(photo)-2]
+	_, _, err := image.DecodeConfig(bytes.NewReader(truncated))
+	require.NoError(t, err)
+	_, _, err = image.Decode(bytes.NewReader(truncated))
+	require.Error(t, err)
+	f.addPhoto(truncated)
+	id := f.addPhoto(photo)
+	runtime, err := newVisualRuntime(t.Context(), f.cfg.Vector, st, f.backend, opener, visualRuntimeCredential{HTTPClient: f.server.Client(), ConnectBuiltin: func(context.Context, bool) (string, error) { return f.server.URL + "/v1", nil }})
 	require.NoError(t, err)
 	builtin, ok := runtime.Provider.(*visual.BuiltinProvider)
 	require.True(t, ok)
@@ -581,25 +704,14 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	response, err := search.Search(t.Context(), visual.SearchQuery{Text: "dog on the beach", Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, response.Results, 1)
-	found := make([]int64, 0, 1)
-	for _, result := range response.Results {
-		found = append(found, result.MessageID)
-	}
-	assert.ElementsMatch(t, ids, found)
-	for i := 3; i < 5; i++ {
-		id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: fmt.Sprintf("photo-%d", i), MessageType: "email"})
-		require.NoError(t, err)
-		hash := fmt.Sprintf("%064x", i+1)
-		opener[hash] = opener[fmt.Sprintf("%064x", 3)]
-		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(opener[hash])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
-		if i == 3 {
-			require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
-			response, err := search.Search(t.Context(), visual.SearchQuery{Text: "dog on the beach", Limit: 10})
-			require.NoError(t, err)
-			require.Len(t, response.Results, 2)
-		}
-	}
-	fail.Store(true)
+	assert.Equal(t, id, response.Results[0].MessageID)
+	f.addPhoto(photo)
+	require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
+	response, err = search.Search(t.Context(), visual.SearchQuery{Text: "dog on the beach", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, response.Results, 2)
+	f.addPhoto(photo)
+	f.fail.Store(true)
 	err = runBuiltinVisualJob(t.Context(), runtime, builtin)
 	require.ErrorIs(t, err, visual.ErrProviderUnauthorized)
 }
@@ -639,7 +751,7 @@ func TestBuiltinVisualOutageDoesNotReplaceGeneration(t *testing.T) {
 			cfg.Vector.Multimodal.Enabled = true
 			cfg.Vector.Multimodal.Provider = "builtin"
 			cfg.Vector.ApplyDefaults()
-			runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context) (string, error) { return server.URL + "/v1", nil }})
+			runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context, bool) (string, error) { return server.URL + "/v1", nil }})
 			require.NoError(t, err)
 			builtin, ok := runtime.Provider.(*visual.BuiltinProvider)
 			require.True(t, ok)
@@ -658,4 +770,232 @@ func TestBuiltinVisualOutageDoesNotReplaceGeneration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func builtinWithoutSetup(t *testing.T) (*builtinVisualFixture, *visualFeatures) {
+	t.Helper()
+	f := newBuiltinVisualFixture(t)
+	connect := func(context.Context, bool) (string, error) {
+		assert.Fail(t, "rejected requests must not start photo setup")
+		return "", visual.ErrModelsMissing
+	}
+	vf, err := newVisualRuntime(t.Context(), f.cfg.Vector, f.st, f.backend, f.opener, visualRuntimeCredential{ConnectBuiltin: connect})
+	require.NoError(t, err)
+	return f, vf
+}
+
+func TestBuiltinVisualScheduledOffline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("kennembed.exe cannot be a shell script")
+	}
+	files, err := embedassets.CurrentBundleNativeFiles()
+	if err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin", embedassets.BundleTag)
+	require.NoError(t, os.MkdirAll(bin, 0o700))
+	for _, name := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("x"), 0o600))
+	}
+	const script = `#!/bin/sh
+orig="$*"
+model=""
+offline=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --data-dir)
+      [ "$#" -ge 2 ] || exit 1
+      shift 2
+      ;;
+    --resolve-model)
+      shift
+      [ "$#" -ge 1 ] || exit 1
+      model="$1"
+      shift
+      ;;
+    --offline)
+      offline=1
+      shift
+      ;;
+    *)
+      exit 1
+      ;;
+  esac
+done
+[ -n "$model" ] || exit 1
+printf '%s|%s\n' "$LLAMA_CACHE" "$orig" >> "$PROBES"
+[ "$offline" = 1 ] || exit 3
+case "$model" in
+  nomic-embed-multimodal-v1.5) exit "$PHOTO_EXIT" ;;
+  *) exit "$TEXT_EXIT" ;;
+esac
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "kennembed"), []byte(script), 0o700))
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	for _, key := range []string{"LLAMA_CACHE", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	oldDir, oldEndpoint, oldTransport := localEmbeddingsDir, localEmbeddingEndpoint, http.DefaultTransport
+	t.Cleanup(func() {
+		localEmbeddingsDir, localEmbeddingEndpoint, http.DefaultTransport = oldDir, oldEndpoint, oldTransport
+	})
+	localEmbeddingsDir = func() (string, error) { return dir, nil }
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "http://127.0.0.1:0/v1", nil }
+	http.DefaultTransport = visualCredentialRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		assert.Fail(t, "unexpected download", "%s", r.URL)
+		return nil, errors.New("unexpected download")
+	})
+
+	f := newBuiltinVisualFixture(t)
+	for _, tc := range []struct {
+		name, textExit, photoExit string
+		explicitCache             bool
+	}{
+		{"no models", "1", "1", false},
+		{"missing photo model", "0", "1", false},
+		{"photo resolver error", "0", "2", false},
+		{"explicit cache/no models", "1", "1", true},
+		{"explicit cache/missing photo model", "0", "1", true},
+		{"explicit cache/photo resolver error", "0", "2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := filepath.Join(dir, "hf")
+			if tc.explicitCache {
+				cache = filepath.Join(t.TempDir(), "models")
+				t.Setenv("LLAMA_CACHE", cache)
+			}
+			log := filepath.Join(t.TempDir(), "probes")
+			t.Setenv("PROBES", log)
+			t.Setenv("TEXT_EXIT", tc.textExit)
+			t.Setenv("PHOTO_EXIT", tc.photoExit)
+			f.cfg.Vector.Multimodal.Schedule.Cron = "0 0 1 1 *"
+			vf, err := newVisualRuntime(t.Context(), f.cfg.Vector, f.st, f.backend, f.opener, visualRuntimeCredential{HTTPClient: f.server.Client()})
+			require.NoError(t, err)
+			sched := scheduler.New(nil)
+			t.Cleanup(func() { <-sched.Stop().Done() })
+			require.NoError(t, registerVisualJob(sched, vf, f.cfg))
+			jobErr := sched.TriggerJob("multimodal-attachments")
+			textProbe := "--resolve-model " + embedassets.DefaultTextHFRef + " --data-dir " + dir + " --offline\n"
+			want := cache + "|" + textProbe
+			if tc.textExit != "0" && !tc.explicitCache {
+				// Kit also checks the inherited cache for existing models.
+				want += "|" + textProbe
+			}
+			if tc.textExit == "0" {
+				want += cache + "|--data-dir " + dir + " --resolve-model nomic-embed-multimodal-v1.5 --offline\n"
+			}
+			got, err := os.ReadFile(log)
+			require.NoError(t, err)
+			assert.Equal(t, want, string(got))
+			if tc.photoExit == "2" {
+				var exit *exec.ExitError
+				require.ErrorAs(t, jobErr, &exit)
+				assert.Equal(t, 2, exit.ExitCode())
+				require.NotErrorIs(t, jobErr, visual.ErrModelsMissing)
+			} else {
+				require.NoError(t, jobErr)
+			}
+		})
+	}
+}
+
+func TestBuiltinVisualFirstSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		installed bool
+	}{
+		{name: "retry"},
+		{name: "installed without schedule", installed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBuiltinVisualFixture(t)
+			f.addPhoto(mediatest.JPEG(64, 64, color.White))
+			cfg, st := f.cfg, f.st
+			cfg.Vector.Multimodal.Schedule.Cron = ""
+			var downloads atomic.Int32
+			release := make(chan struct{})
+			connect := func(ctx context.Context, download bool) (string, error) {
+				if download {
+					if downloads.Add(1) == 1 {
+						return "", errors.New("download failed")
+					}
+					select {
+					case <-ctx.Done():
+						return "", ctx.Err()
+					case <-release:
+					}
+				} else if !tc.installed {
+					return "", visual.ErrModelsMissing
+				}
+				return f.server.URL + "/v1", nil
+			}
+			vf, err := newVisualRuntime(t.Context(), cfg.Vector, st, f.backend, f.opener, visualRuntimeCredential{HTTPClient: f.server.Client(), ConnectBuiltin: connect})
+			require.NoError(t, err)
+			search := visualSearchFixture(t, cfg, vf)
+			response := search("!")
+			require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "visual_cursor_changed")
+
+			notice := func(check assert.TestingT, message string) {
+				t.Helper()
+				response := search("")
+				assert.Equal(check, http.StatusServiceUnavailable, response.Code, response.Body.String())
+				assert.Contains(check, response.Body.String(), "visual_search_not_ready")
+				assert.Contains(check, response.Body.String(), message)
+			}
+			var want int32
+			if tc.installed {
+				notice(t, "Indexing photos.")
+			} else {
+				notice(t, "Downloading photo models (about 650 MB).")
+				provider, ok := vf.Provider.(*visual.BuiltinProvider)
+				require.True(t, ok)
+				require.Eventually(t, provider.DownloadFailed, 5*time.Second, time.Millisecond)
+				want = 2
+				require.EventuallyWithT(t, func(c *assert.CollectT) {
+					notice(c, "The last photo model download failed. Trying again (about 650 MB).")
+					assert.Equal(c, want, downloads.Load())
+				}, 5*time.Second, 100*time.Millisecond)
+				notice(t, "about 650 MB")
+				assert.Empty(t, visualOperationRuns(t, st))
+				close(release)
+			}
+			require.Eventually(t, func() bool {
+				gen, err := st.ActiveVisualGeneration(t.Context())
+				return err == nil && gen.Consented
+			}, 5*time.Second, 10*time.Millisecond)
+			response = search("")
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "beach.jpg")
+			assert.Equal(t, want, downloads.Load())
+		})
+	}
+}
+
+func TestBuiltinVisualInvalidFilesFiltersSkipSetup(t *testing.T) {
+	f, vf := builtinWithoutSetup(t)
+	engine, err := analytics.Open(t.Context(), "", "", f.st.DB())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
+	router := visualHTTPFixture(t, f.cfg, vf, engine)
+	for filter, message := range map[string]string{
+		`"sort":{"field":"bogus","direction":"desc"}`: "unknown file sort field",
+		`"mime_families":["bogus"]`:                   "unknown MIME family",
+	} {
+		response := serveVisualOperationRequest(t, router, "/api/v1/files/search", `{"predicate":{},"visual_query":"beach",`+filter+`}`)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), message)
+		assert.Contains(t, response.Body.String(), "bogus")
+	}
+}
+
+func TestBuiltinVisualBuildAfterRetireSkipsDownload(t *testing.T) {
+	f, vf := builtinWithoutSetup(t)
+	router := visualHTTPFixture(t, f.cfg, vf, nil)
+	require.NoError(t, f.st.RetireVisualGeneration(t.Context(), vf.Generation.ID))
+	response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":true}`)
+	require.Equal(t, http.StatusBadGateway, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "restart the daemon")
 }

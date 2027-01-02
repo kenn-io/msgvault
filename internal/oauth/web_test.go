@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -225,4 +226,68 @@ func TestWebAuthorizationRetryableCallbackFailures(t *testing.T) {
 			required.True(unavailable, "%v", err)
 		})
 	}
+}
+
+func TestRedirectForReturnsToThePageOnlyWhenTheClientAcceptsIt(t *testing.T) {
+	const callback = "http://localhost:8089/callback"
+	for _, tc := range []struct {
+		name, page string
+		web        []string // nil for a Desktop client
+		want       string
+		direct     bool
+		wantErr    string
+	}{
+		{name: "desktop client on this computer", page: "http://127.0.0.1:8080/", want: "http://127.0.0.1:8080/", direct: true},
+		{name: "desktop client over plain HTTP", page: "http://archive.example:8080/", want: callback},
+		{name: "desktop client over HTTPS", page: "https://archive.example/", want: callback},
+		{name: "desktop client over loopback HTTPS", page: "https://localhost:8443/", want: callback},
+		{name: "no page", page: "/", want: callback},
+		{name: "web client lists the page", page: "https://archive.example/", web: []string{callback, "https://archive.example/"}, want: "https://archive.example/", direct: true},
+		{name: "web client lists only the callback", page: "https://archive.example/", web: []string{callback}, want: callback},
+		{name: "web client lists a plain HTTP page", page: "http://archive.example/", web: []string{"http://archive.example/"}, wantErr: "add " + callback},
+		{name: "web client lists neither", page: "https://archive.example/", web: []string{"https://other.example/"}, wantErr: "add https://archive.example/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := setupTestManager(t, Scopes)
+			mgr.webRedirectURIs = tc.web
+			got, direct, err := mgr.RedirectFor(tc.page)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.direct, direct)
+		})
+	}
+}
+
+func TestServeLoopbackCallbackPassesOnGoogleAnswer(t *testing.T) {
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	mgr := setupTestManager(t, Scopes)
+	mgr.callbackAddress, mgr.callbackListener = address, listener
+	var got [][2]string
+	stop, err := mgr.ServeLoopbackCallback(t.Context(), func(state, code string) bool {
+		got = append(got, [2]string{state, code})
+		return state == "waiting"
+	})
+	require.NoError(t, err)
+	status := func(query string) int {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address+"/callback?"+query, nil)
+		require.NoError(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		return resp.StatusCode
+	}
+	assert.Equal(t, http.StatusBadRequest, status("state=finished&code=stale"), "an old page must not disturb the waiting sign-in")
+	assert.Equal(t, http.StatusOK, status("state=waiting&code=one-time"))
+	assert.Equal(t, http.StatusOK, status("state=waiting&error=access_denied"))
+	stop()
+	assert.Equal(t, [][2]string{{"finished", "stale"}, {"waiting", "one-time"}, {"waiting", ""}}, got)
+	again, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
+	require.NoError(t, err, "stop releases the port")
+	require.NoError(t, again.Close())
 }

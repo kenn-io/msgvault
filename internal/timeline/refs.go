@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -61,7 +62,8 @@ func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 		if err != nil {
 			return anchorRef{}, fmt.Errorf("%w: invalid date anchor", ErrInvalidRequest)
 		}
-		return anchorRef{kind: "date", raw: trimmed, date: trimmed, at: t.Add(12 * time.Hour).UTC()}, nil
+		noon := time.Date(t.Year(), t.Month(), t.Day(), 12, 0, 0, 0, loc)
+		return anchorRef{kind: "date", raw: trimmed, date: trimmed, at: noon.UTC()}, nil
 	}
 	if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
 		return anchorRef{kind: "datetime", raw: trimmed, at: parsed.UTC()}, nil
@@ -81,7 +83,7 @@ func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 		}
 		return anchorRef{kind: strings.ToLower(prefix), id: id, raw: strings.ToLower(prefix) + ":" + strconv.FormatInt(id, 10)}, nil
 	case "evt":
-		parsed, err := store.ParseMeetingLinkRef(trimmed)
+		parsed, err := meetinglink.Parse(trimmed)
 		if err != nil || parsed.Kind != "evt" {
 			return anchorRef{}, errAnchorFormat
 		}

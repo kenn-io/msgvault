@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ErrAlreadyLinked is returned by LinkParticipants when the requested edge
@@ -27,13 +28,13 @@ var ErrParticipantNotFound = errors.New("participant not found")
 // ErrParticipantNotFound.
 var ErrInvalidParticipantID = errors.New("invalid participant id")
 
-const identityRevisionKey = "identity_revision"
+const identityRevisionKey = dbcore.IdentityRevisionKey
 
 // linkEdge is one row of participant_links, always normalized so a < b.
 type linkEdge struct{ a, b int64 }
 
 // rowsScanner is satisfied by both *sql.Rows (non-transactional queries) and
-// *loggedRows (queries issued through a *loggedTx), letting store read paths
+// *sqltrace.Rows (queries issued through a *loggedTx), letting store read paths
 // share scan routines without depending on one concrete query type.
 type rowsScanner interface {
 	Next() bool
@@ -183,31 +184,9 @@ type contextRowQuerier interface {
 // readIdentityRevision reads the archive_metadata identity revision
 // through q (0 if the row does not exist yet).
 func readIdentityRevision(q rowQuerier) (int64, error) {
-	return scanIdentityRevision(q.QueryRow(
+	return dbcore.ScanIdentityRevision(q.QueryRow(
 		`SELECT value FROM archive_metadata WHERE key = ?`, identityRevisionKey,
 	))
-}
-
-func readIdentityRevisionContext(ctx context.Context, q contextRowQuerier) (int64, error) {
-	return scanIdentityRevision(q.QueryRowContext(ctx,
-		`SELECT value FROM archive_metadata WHERE key = ?`, identityRevisionKey,
-	))
-}
-
-func scanIdentityRevision(row scanner) (int64, error) {
-	var value string
-	err := row.Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("read identity revision: %w", err)
-	}
-	revision, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse identity revision %q: %w", value, err)
-	}
-	return revision, nil
 }
 
 // IdentityRevision returns the current identity revision (0 if never
@@ -231,7 +210,7 @@ func (s *Store) currentIdentityRevisionTx(tx *loggedTx) (int64, error) {
 func (s *Store) currentIdentityRevisionTxContext(
 	ctx context.Context, tx *loggedTx,
 ) (int64, error) {
-	return readIdentityRevisionContext(ctx, tx)
+	return dbcore.IdentityRevision(ctx, tx)
 }
 
 // bumpIdentityRevision increments the revision inside tx and returns the
@@ -367,7 +346,7 @@ func (s *Store) restoreConfirmedMembershipsTx(ctx context.Context, tx *loggedTx,
 	if err := extendActivePersonMergeLineageTx(ctx, tx, personID, lo, hi, edges, false); err != nil {
 		return false, err
 	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, false)
+	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, personMemberOwner{})
 	if err != nil || !changed {
 		return changed, err
 	}
@@ -398,9 +377,20 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 		return 0, false, fmt.Errorf("link participants: ids must be distinct positive IDs (got %d, %d): %w",
 			a, b, ErrInvalidParticipantID)
 	}
-	lo, hi := normalizeEdge(a, b)
-
 	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+		var linkErr error
+		revision, linked, linkErr = s.linkParticipantsTx(ctx, tx, a, b, ownerCandidateID, false, guard, afterLink)
+		return linkErr
+	})
+	return revision, linked, err
+}
+
+func (s *Store) linkParticipantsTx(
+	ctx context.Context, tx *loggedTx, a, b, ownerCandidateID int64, automatic bool,
+	guard, afterLink func(context.Context, *loggedTx) error,
+) (revision int64, linked bool, err error) {
+	lo, hi := normalizeEdge(a, b)
+	err = func() error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
@@ -409,7 +399,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 				return err
 			}
 		}
-		confirmMembership := ownerCandidateID == 0
+		confirmMembership := !automatic
 		if ownerCandidateID != 0 {
 			var decidedBy string
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(decided_by, 'system') FROM identity_match_candidates WHERE id = ?`, ownerCandidateID).Scan(&decidedBy); err != nil {
@@ -431,7 +421,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 			return err
 		}
 		if confirmMembership && personID != 0 {
-			if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, unionMembers); err != nil {
+			if err := confirmPersonMembersTx(ctx, tx, personID, unionMembers); err != nil {
 				return err
 			}
 		}
@@ -539,7 +529,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 				if err != nil {
 					return err
 				}
-				changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
+				changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, personMemberOwner{cardDAV: owned, match: true})
 			}
 			if err != nil {
 				return err
@@ -572,7 +562,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 			err = afterLink(ctx, tx)
 		}
 		return err
-	})
+	}()
 	return revision, linked, err
 }
 
@@ -639,6 +629,17 @@ func extendActivePersonMergeLineageTx(
 	slices.Sort(mergeIDs)
 	for _, mergeID := range mergeIDs {
 		mergeLineage := lineage[mergeID]
+		// This merge and later ones added links between two people. Lineage
+		// doesn't pass over those, so each merge stays reversible.
+		localEdges := slices.DeleteFunc(slices.Clone(edges), func(e linkEdge) bool {
+			return slices.ContainsFunc(mergeIDs, func(id int64) bool {
+				a, hasA := lineage[id][e.a]
+				b, hasB := lineage[id][e.b]
+				return id >= mergeID && hasA && hasB && a.origin != b.origin
+			})
+		})
+		left := sortedComponentMembers(lo, localEdges)
+		right := sortedComponentMembers(hi, localEdges)
 		leftState, leftPresent, leftUnambiguous := activePersonMergeComponentState(
 			left, mergeLineage,
 		)
@@ -777,6 +778,10 @@ func (s *Store) UnlinkParticipants(a, b int64) (int64, error) {
 		}
 		if n == 0 {
 			revision, err = s.currentIdentityRevisionTx(tx)
+			return err
+		}
+		// Unlinking evidence does not change who belongs to a saved person.
+		if err := confirmMatchedMembersTx(context.Background(), tx, affectedMembers); err != nil {
 			return err
 		}
 		if err := s.rejectAcceptedIdentityMatchesAcrossUnlinkTx(

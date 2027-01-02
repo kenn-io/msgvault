@@ -3,6 +3,9 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,11 +14,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	configpkg "go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -70,7 +74,7 @@ func TestProductionPersonSweepCodexUsesReleasedIsolationGate(t *testing.T) {
 	fullConfig.People.Sweep = config
 	st := testutil.NewTestStore(t)
 
-	worker, err := newProductionPersonSweepWorker(fullConfig, st)
+	worker, err := newProductionPersonSweepWorker(fullConfig, st, os.LookupEnv)
 	must.ErrorIs(err, peoplesweep.ErrCodexIsolationUnreleased)
 	checks.Nil(worker)
 	checks.NoDirExists(fullConfig.TokensDir())
@@ -137,7 +141,7 @@ func TestProductionPersonSweepConstructsEveryHTTPProtocolAndCredentialSource(t *
 					"production", test.provider.Endpoint, test.credential.Value())
 			}
 
-			runner, err := newProductionStructuredRunner(fullConfig, st)
+			runner, err := newProductionStructuredRunner(fullConfig, st, os.LookupEnv)
 			must.NoError(err)
 			profile, err := fullConfig.People.Sweep.Profile()
 			must.NoError(err)
@@ -215,6 +219,23 @@ func TestPeopleSweepSchedulerRejectsInvalidCron(t *testing.T) {
 	assert.False(t, sched.IsJobScheduled(peopleSweepJobName))
 }
 
+func TestProductionPersonSweepBriefPins(t *testing.T) {
+	st, _, sweep := newPersonSweepCommandStore(t, true)
+	cfg := configpkg.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.People.Sweep = sweep
+	cfg.People.Sweep.Brief.VerifiedEmail = true
+	cfg.SenderAuth.Sources = []configpkg.SenderAuthSource{
+		{SourceID: 7, TrustedAuthservIDs: []string{"mx.example.test"}},
+	}
+
+	worker, err := newProductionPersonSweepWorker(cfg, st, os.LookupEnv)
+	require.NoError(t, err)
+	cfg.SenderAuth.Sources[0].TrustedAuthservIDs[0] = "replacement.example.test"
+	assert.Equal(t, []string{"mx.example.test"}, worker.SenderAuthPins[7])
+}
+
 func TestPeopleSweepSchedulerRecoversJournalGap(t *testing.T) {
 	must := require.New(t)
 	st, personID, config := newPersonSweepCommandStore(t, true)
@@ -224,7 +245,7 @@ func TestPeopleSweepSchedulerRecoversJournalGap(t *testing.T) {
 	must.NoError(err)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	must.NoError(err)
-	_, err = st.EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
+	_, err = sweep.New(st).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
 		PersonID: personID, SourceLane: profile.AllowedSources[0],
 		ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint,
 	}})
@@ -275,21 +296,21 @@ func TestPersonBriefManualRunResultReportsThePersonsAttempt(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		result peoplesweep.RunResult
-		want   api.PersonBriefRun
+		want   directory.PersonBriefRun
 	}{
 		{
 			name: "stored version",
 			result: peoplesweep.RunResult{RunID: "run-1", People: []peoplesweep.PersonRunResult{
 				{PersonID: 7, AttemptID: "attempt-1", BriefVersion: 3},
 			}},
-			want: api.PersonBriefRun{RunID: "run-1", AttemptID: "attempt-1", BriefVersion: 3},
+			want: directory.PersonBriefRun{RunID: "run-1", AttemptID: "attempt-1", BriefVersion: 3},
 		},
 		{
 			name: "deferred brief",
 			result: peoplesweep.RunResult{RunID: "run-2", People: []peoplesweep.PersonRunResult{
 				{PersonID: 7, AttemptID: "attempt-2", BriefFailureClass: peoplesweep.FailureBudget},
 			}},
-			want: api.PersonBriefRun{RunID: "run-2", AttemptID: "attempt-2",
+			want: directory.PersonBriefRun{RunID: "run-2", AttemptID: "attempt-2",
 				BriefFailureClass: string(peoplesweep.FailureBudget)},
 		},
 		{
@@ -297,16 +318,56 @@ func TestPersonBriefManualRunResultReportsThePersonsAttempt(t *testing.T) {
 			result: peoplesweep.RunResult{RunID: "run-3", People: []peoplesweep.PersonRunResult{
 				{PersonID: 9, AttemptID: "attempt-9", BriefVersion: 1},
 			}},
-			want: api.PersonBriefRun{RunID: "run-3"},
+			want: directory.PersonBriefRun{RunID: "run-3"},
 		},
 		{
 			name:   "no attempt claimed",
 			result: peoplesweep.RunResult{RunID: "run-4"},
-			want:   api.PersonBriefRun{RunID: "run-4"},
+			want:   directory.PersonBriefRun{RunID: "run-4"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assert.Equal(t, test.want, personBriefRunResult(7, test.result))
 		})
 	}
+}
+
+func TestProductionSharedRunnerReadsCurrentOffer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	content := "[people.sweep.shared]\nlabel='App'\nendpoint='" + server.URL + "/v1'\nmodel='model'\n"
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	full, err := configpkg.Load(path, t.TempDir())
+	require.NoError(t, err)
+	offer := full.People.Sweep.Shared
+	config := personProviderTestConfig()
+	mutateConfiguredPersonProvider(&config, func(p *peoplesweep.ProviderConfig) {
+		supplied := offer.ProviderConfig()
+		p.PresetID, p.SupplierLabel, p.Endpoint, p.Model = supplied.PresetID, supplied.SupplierLabel, supplied.Endpoint, supplied.Model
+		p.Auth, p.Credential, p.CredentialEnv = supplied.Auth, supplied.Credential, ""
+	})
+	full.People.Sweep = config
+	st := testutil.NewTestStore(t)
+	runner, err := newProductionStructuredRunner(full, st, os.LookupEnv)
+	require.NoError(t, err)
+	_, err = runner.Check(t.Context())
+	require.NoError(t, err)
+	deps := defaultPersonProviderCommandDeps()
+	checker, err := deps.newChecker(config, st, personProviderSetupDeps{sharedOffer: configpkg.SharedOfferReader(path)})
+	require.NoError(t, err)
+	_, err = checker.Check(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	_, err = checker.Check(t.Context())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	_, err = runner.Check(t.Context())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	restarted, err := newProductionStructuredRunner(full, st, os.LookupEnv)
+	require.NoError(t, err)
+	_, err = restarted.Check(t.Context())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 }

@@ -9,11 +9,14 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -34,7 +37,7 @@ func (s *Server) verificationWithheld(w http.ResponseWriter, r *http.Request, id
 	}
 	withheld, err := s.classifyVerification(r.Context(), ids)
 	if err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
 		return nil, false
 	}
 	return withheld, true
@@ -45,11 +48,15 @@ var errVerificationUnavailable = errors.New("message content classification is u
 func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int64]bool, error) {
 	loader, ok := s.store.(MessageBodyLoader)
 	withheld := make(map[int64]bool, len(ids))
+	batchSize := s.verificationBatchSize
+	if batchSize <= 0 {
+		batchSize = apiwire.MaxPageSize
+	}
 	// Only one page of bodies is held at a time; verdicts outlive their batch.
-	for start := 0; start < len(ids); start += maxPageSize {
-		messages := make([]store.APIMessage, min(maxPageSize, len(ids)-start))
-		for i := range messages {
-			messages[i].ID = ids[start+i]
+	for batch := range slices.Chunk(ids, batchSize) {
+		messages := make([]store.APIMessage, len(batch))
+		for i, id := range batch {
+			messages[i].ID = id
 		}
 		if !ok || loader.PopulateMessageBodiesContext(ctx, messages) != nil {
 			return nil, errVerificationUnavailable
@@ -58,8 +65,7 @@ func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int
 		var wg sync.WaitGroup
 		for i, msg := range messages {
 			wg.Go(func() {
-				content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
-				results[i] = verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords)
+				results[i] = store.HasVerificationContent(msg)
 			})
 		}
 		wg.Wait()
@@ -82,8 +88,8 @@ func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (ma
 	}
 	checkers := make(map[int64]verification.FieldChecker, len(unique))
 	// Only one page of bodies is held at a time; compact field checkers outlive their batch.
-	for start := 0; start < len(unique); start += maxPageSize {
-		messages := make([]store.APIMessage, min(maxPageSize, len(unique)-start))
+	for start := 0; start < len(unique); start += apiwire.MaxPageSize {
+		messages := make([]store.APIMessage, min(apiwire.MaxPageSize, len(unique)-start))
 		for i := range messages {
 			messages[i].ID = unique[start+i]
 		}
@@ -112,7 +118,7 @@ func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (ma
 	return checkers, nil
 }
 
-func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences []store.CalendarOccurrence) error {
+func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences []calendarwindow.CalendarOccurrence) error {
 	if len(occurrences) == 0 {
 		return nil
 	}
@@ -152,12 +158,12 @@ func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences
 	return nil
 }
 
-func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []store.CalendarOccurrence) bool {
+func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []calendarwindow.CalendarOccurrence) bool {
 	if !s.withholdsVerification(r) || len(occurrences) == 0 {
 		return true
 	}
 	if err := s.maskCalendarOccurrencesContext(r.Context(), occurrences); err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
 		return false
 	}
 	return true
@@ -192,8 +198,90 @@ func withholdRows[T any](s *Server, w http.ResponseWriter, r *http.Request, rows
 	return withheld, ok
 }
 
+// foreignContactReader finds contact details that a source scope does not cover.
+type foreignContactReader interface {
+	ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64]store.ForeignContactValues, error)
+}
+
+// foreignContacts returns the names and phone numbers to leave out of each
+// message, because only accounts outside the caller's sources provide them.
+func (s *Server) foreignContacts(ctx context.Context, ids ...int64) (map[int64]store.ForeignContactValues, error) {
+	if !sourcescope.Restricted(ctx) {
+		return map[int64]store.ForeignContactValues{}, nil
+	}
+	reader, ok := s.store.(foreignContactReader)
+	if !ok {
+		return nil, errVerificationUnavailable
+	}
+	values, err := reader.ForeignContactValuesContext(ctx, ids)
+	if err != nil {
+		s.logger.Error("check contact details against source scope", "error", err)
+		return nil, errVerificationUnavailable
+	}
+	return values, nil
+}
+
+func cleanContactAddresses(addresses []query.Address, foreign store.ForeignContactValues) {
+	for i := range addresses {
+		addresses[i].Name, addresses[i].Email = foreign.Clean(addresses[i].Name, addresses[i].Email)
+	}
+}
+
+func cleanContactLabels(labels []string, foreign store.ForeignContactValues) {
+	for i := range labels {
+		labels[i] = foreign.CleanLabel(labels[i])
+	}
+}
+
+// cleanSender applies foreign to the separate fields of a sender.
+func cleanSender(name, email, phone *string, foreign store.ForeignContactValues) {
+	address := *email
+	if address == "" {
+		address = *phone
+	}
+	*name, _ = foreign.Clean(*name, address)
+	_, *email = foreign.Clean("", *email)
+	_, *phone = foreign.Clean("", *phone)
+}
+
+// maskForeignContacts applies foreignContacts to each row.
+func maskForeignContacts[T any](s *Server, w http.ResponseWriter, r *http.Request, rows []T, id func(*T) int64, mask func(*T, store.ForeignContactValues)) bool {
+	ids := make([]int64, len(rows))
+	for i := range rows {
+		ids[i] = id(&rows[i])
+	}
+	foreign, err := s.foreignContacts(r.Context(), ids...)
+	if err != nil {
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Contact details could not be checked against the granted sources"))
+		return false
+	}
+	for i := range rows {
+		if values, ok := foreign[id(&rows[i])]; ok {
+			mask(&rows[i], values)
+		}
+	}
+	return true
+}
+
 func (s *Server) maskMessageSummaries(w http.ResponseWriter, r *http.Request, rows []MessageSummary, contexts []BodySearchContext) bool {
+	return s.maskMessageSummariesWithHandler(w, r, rows, contexts, apiwire.WriteIfContextError)
+}
+
+func (s *Server) maskMessageSummariesWithHandler(w http.ResponseWriter, r *http.Request, rows []MessageSummary, contexts []BodySearchContext, handleContextError func(http.ResponseWriter, error) bool) bool {
+	if !fillMessageMarksWithHandler(s, w, r, rows, func(row *MessageSummary) int64 { return row.ID }, func(row *MessageSummary, m store.MessageMarks) {
+		row.IsDraft, row.IsEdited, row.Reactions = m.IsDraft, m.IsEdited, m.Reactions
+		row.ReplyToMessageID, row.AttachmentNames = m.ReplyToMessageID, m.AttachmentNames
+		row.AttachmentCount = &m.AttachmentCount
+	}, handleContextError) {
+		return false
+	}
+	if !maskForeignContacts(s, w, r, rows, func(row *MessageSummary) int64 { return row.ID }, removeForeignFromSummary) {
+		return false
+	}
 	withheld, ok := withholdRows(s, w, r, rows, func(row *MessageSummary) int64 { return row.ID }, func(row *MessageSummary) {
+		for j := range row.AttachmentNames {
+			row.AttachmentNames[j] = verification.Masked
+		}
 		row.Subject, row.Snippet = verification.Masked, verification.Masked
 	})
 	for i := range contexts {
@@ -206,9 +294,54 @@ func (s *Server) maskMessageSummaries(w http.ResponseWriter, r *http.Request, ro
 	return ok
 }
 
+func maskForeignStoreMessages(s *Server, w http.ResponseWriter, r *http.Request, messages []store.APIMessage) bool {
+	return maskForeignContacts(s, w, r, messages, func(message *store.APIMessage) int64 { return message.ID }, func(message *store.APIMessage, foreign store.ForeignContactValues) {
+		removeForeignFromStoreMessage(&message, foreign)
+	})
+}
+
+func removeForeignFromStoreMessage(row **store.APIMessage, foreign store.ForeignContactValues) {
+	msg := *row
+	msg.From = foreign.CleanLabel(msg.From)
+	cleanSender(&msg.FromName, &msg.FromEmail, &msg.FromPhone, foreign)
+	for _, labels := range [][]string{msg.To, msg.Cc, msg.Bcc} {
+		cleanContactLabels(labels, foreign)
+	}
+	for i := range msg.ToParticipants {
+		msg.ToParticipants[i].Display = foreign.CleanLabel(msg.ToParticipants[i].Display)
+	}
+}
+
+func removeForeignFromSummary(row *MessageSummary, foreign store.ForeignContactValues) {
+	row.From = foreign.CleanLabel(row.From)
+	cleanSender(&row.FromName, &row.FromEmail, &row.FromPhone, foreign)
+	for _, labels := range [][]string{row.To, row.Cc, row.Bcc} {
+		cleanContactLabels(labels, foreign)
+	}
+	if row.Recipients != nil {
+		for _, addresses := range [][]query.Address{row.Recipients.To, row.Recipients.Cc, row.Recipients.Bcc} {
+			cleanContactAddresses(addresses, foreign)
+		}
+	}
+}
+
 func (s *Server) maskQuerySummaries(w http.ResponseWriter, r *http.Request, rows []query.MessageSummary) bool {
+	if !s.fillQuerySummaryMarks(w, r, rows) {
+		return false
+	}
+	if !maskForeignContacts(s, w, r, rows, func(row *query.MessageSummary) int64 { return row.ID }, func(row *query.MessageSummary, foreign store.ForeignContactValues) {
+		cleanSender(&row.FromName, &row.FromEmail, &row.FromPhone, foreign)
+		for _, addresses := range [][]query.Address{row.To, row.Cc, row.Bcc} {
+			cleanContactAddresses(addresses, foreign)
+		}
+	}) {
+		return false
+	}
 	_, ok := withholdRows(s, w, r, rows, func(row *query.MessageSummary) int64 { return row.ID }, func(row *query.MessageSummary) {
 		row.Subject, row.Snippet, row.MatchSnippet, row.ConversationTitle = verification.Masked, verification.Masked, verification.Masked, verification.Masked
+		for j := range row.BodyContextSnippets {
+			row.BodyContextSnippets[j] = verification.Masked
+		}
 		for j := range row.AttachmentNames {
 			row.AttachmentNames[j] = verification.Masked
 		}
@@ -222,11 +355,41 @@ func (s *Server) maskQuerySummaries(w http.ResponseWriter, r *http.Request, rows
 }
 
 func (s *Server) maskThread(w http.ResponseWriter, r *http.Request, rows []query.ThreadMessage) bool {
-	_, ok := withholdRows(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage) { row.Subject = verification.Masked })
+	if !fillMessageMarks(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage, m store.MessageMarks) {
+		row.IsDraft, row.IsEdited, row.Reactions = m.IsDraft, m.IsEdited, m.Reactions
+		row.ReplyToMessageID, row.AttachmentNames = m.ReplyToMessageID, m.AttachmentNames
+	}) {
+		return false
+	}
+	if !maskForeignContacts(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage, foreign store.ForeignContactValues) {
+		for _, addresses := range [][]query.Address{row.From, row.To, row.Cc} {
+			cleanContactAddresses(addresses, foreign)
+		}
+	}) {
+		return false
+	}
+	_, ok := withholdRows(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage) {
+		row.Subject = verification.Masked
+		for i := range row.AttachmentNames {
+			row.AttachmentNames[i] = verification.Masked
+		}
+	})
 	return ok
 }
 
-func (s *Server) maskMessageDetail(r *http.Request, msg *query.MessageDetail) {
+func (s *Server) maskMessageDetail(w http.ResponseWriter, r *http.Request, msg *query.MessageDetail) bool {
+	if !fillMessageMarks(s, w, r, []*query.MessageDetail{msg}, func(row **query.MessageDetail) int64 { return (*row).ID }, func(row **query.MessageDetail, m store.MessageMarks) {
+		(*row).IsDraft, (*row).IsEdited, (*row).Reactions = m.IsDraft, m.IsEdited, m.Reactions
+	}) {
+		return false
+	}
+	if !maskForeignContacts(s, w, r, []*query.MessageDetail{msg}, func(msg **query.MessageDetail) int64 { return (*msg).ID }, func(msg **query.MessageDetail, foreign store.ForeignContactValues) {
+		for _, addresses := range [][]query.Address{(*msg).From, (*msg).To, (*msg).Cc, (*msg).Bcc} {
+			cleanContactAddresses(addresses, foreign)
+		}
+	}) {
+		return false
+	}
 	if s.withholdsVerification(r) {
 		content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
 		if verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords) {
@@ -239,9 +402,18 @@ func (s *Server) maskMessageDetail(r *http.Request, msg *query.MessageDetail) {
 		}
 	}
 	msg.ConversationTitle = sourcescope.ConversationTitle(r.Context(), msg.SourceID, msg.ConversationTitle)
+	return true
 }
 
-func (s *Server) maskStoreMessage(r *http.Request, msg *store.APIMessage) {
+func (s *Server) maskStoreMessage(w http.ResponseWriter, r *http.Request, msg *store.APIMessage) bool {
+	if !fillMessageMarks(s, w, r, []*store.APIMessage{msg}, func(row **store.APIMessage) int64 { return (*row).ID }, func(row **store.APIMessage, m store.MessageMarks) {
+		(*row).IsDraft, (*row).IsEdited, (*row).Reactions = m.IsDraft, m.IsEdited, m.Reactions
+	}) {
+		return false
+	}
+	if !maskForeignContacts(s, w, r, []*store.APIMessage{msg}, func(msg **store.APIMessage) int64 { return (*msg).ID }, removeForeignFromStoreMessage) {
+		return false
+	}
 	if s.withholdsVerification(r) {
 		content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
 		if verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords) {
@@ -254,6 +426,7 @@ func (s *Server) maskStoreMessage(r *http.Request, msg *store.APIMessage) {
 		}
 	}
 	msg.ConversationTitle = sourcescope.ConversationTitle(r.Context(), msg.SourceID, msg.ConversationTitle)
+	return true
 }
 
 func (s *Server) attachmentWithheld(w http.ResponseWriter, r *http.Request, candidates []query.AttachmentInfo) (withheld, ok bool) {
@@ -276,11 +449,11 @@ var nestedEncoding = regexp.MustCompile(`(?im)^content-transfer-encoding[ \t]*:`
 // The caller owns content. Sniffing preserves the original download bytes.
 // The withheld result lets callers mask download filenames with the same parent check.
 // A nil reader with no error means classification already wrote the response.
-func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, content io.Reader, candidates []query.AttachmentInfo) (io.Reader, bool, *apiHTTPError) {
+func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, content io.Reader, candidates []query.AttachmentInfo) (io.Reader, bool, *apiwire.HTTPError) {
 	if !s.withholdsVerification(r) {
 		return content, false, nil
 	}
-	denied := newAPIHTTPError(403, "verification_masked", "Attachment text requires verification.read")
+	denied := apiwire.NewHTTPError(403, "verification_masked", "Attachment text requires verification.read")
 	text := false
 	html := false
 	names := make([]string, len(candidates))
@@ -296,7 +469,7 @@ func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, co
 	reader := bufio.NewReaderSize(content, 512)
 	prefix, err := reader.Peek(512)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, false, newAPIHTTPError(500, "internal_error", "Failed to read attachment")
+		return nil, false, apiwire.NewHTTPError(500, "internal_error", "Failed to read attachment")
 	}
 	sniffed := http.DetectContentType(prefix)
 	withheld, ok := s.attachmentWithheld(w, r, candidates)
@@ -311,16 +484,64 @@ func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, co
 	}
 	data, err := io.ReadAll(io.LimitReader(reader, verification.MaxFieldBytes))
 	if err != nil {
-		return nil, false, newAPIHTTPError(500, "internal_error", "Failed to read attachment")
+		return nil, false, apiwire.NewHTTPError(500, "internal_error", "Failed to read attachment")
 	}
-	body := string(data)
-	c := verification.Content{Filenames: names}
-	c.Text = body
-	if html || strings.HasPrefix(sniffed, "text/html") {
-		c.HTML = body
-	}
-	if bytes.ContainsRune(data, 0) || !utf8.Valid(data) || nestedEncoding.MatchString(body) || verification.Is(c) {
+	if withholdsAttachmentText(names, html || strings.HasPrefix(sniffed, "text/html"), data) {
 		return nil, false, denied
 	}
 	return bytes.NewReader(data), false, nil
+}
+
+func withholdsAttachmentText(names []string, html bool, data []byte) bool {
+	body := string(data)
+	c := verification.Content{Filenames: names, Text: body}
+	if html {
+		c.HTML = body
+	}
+	return bytes.ContainsRune(data, 0) || !utf8.Valid(data) || nestedEncoding.MatchString(body) || verification.Is(c)
+}
+
+// CheckAttachmentVerification applies the rules of attachment downloads to a file
+// whose content is at hand. It adds the text of a file that passes to content, so
+// that the caller can check it together with the message.
+func CheckAttachmentVerification(content *verification.Content, filename, mimeType string, data []byte) (withheld bool) {
+	declared, sniffed := strings.ToLower(mimeType), http.DetectContentType(data)
+	if strings.HasPrefix(declared, "message/") || strings.EqualFold(filepath.Ext(filename), ".eml") {
+		return true
+	}
+	if !strings.HasPrefix(declared, "text/") && !strings.HasPrefix(sniffed, "text/") {
+		return false
+	}
+	html := strings.HasPrefix(declared, "text/html") || strings.HasPrefix(sniffed, "text/html")
+	if withholdsAttachmentText([]string{filename}, html, data) {
+		return true
+	}
+	if html {
+		content.HTMLFiles = append(content.HTMLFiles, string(data))
+	} else {
+		content.Files = append(content.Files, string(data))
+	}
+	return false
+}
+
+func (s *Server) maskSearchResults(w http.ResponseWriter, r *http.Request, rows []query.MessageSummary, hits []query.ConversationHit) bool {
+	if !s.maskQuerySummaries(w, r, rows) {
+		return false
+	}
+	if len(hits) == 0 || !sourcescope.Restricted(r.Context()) {
+		return true
+	}
+	type participant struct {
+		messageID int64
+		label     *string
+	}
+	var labels []participant
+	for _, hit := range hits {
+		for i, id := range hit.ParticipantMessageIDs {
+			labels = append(labels, participant{id, &hit.Participants[i]})
+		}
+	}
+	return maskForeignContacts(s, w, r, labels, func(p *participant) int64 { return p.messageID }, func(p *participant, foreign store.ForeignContactValues) {
+		*p.label = foreign.CleanLabel(*p.label)
+	})
 }

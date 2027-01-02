@@ -3,6 +3,7 @@ package synctechsms
 import (
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -80,9 +81,75 @@ func TestParseRejectsUnsupportedRoot(t *testing.T) {
 	assert.ErrorContains(t, err, "unsupported SMS Backup & Restore XML root")
 }
 
-func TestParseRejectsInvalidBase64Part(t *testing.T) {
-	xml := `<smses count="1"><mms date="1" msg_box="1"><parts><part seq="0" ct="image/png" data="%%%"/></parts></mms></smses>`
-	_, err := Parse(strings.NewReader(xml))
-	require.Error(t, err, "Parse returned nil error for invalid base64")
-	assert.ErrorContains(t, err, "decode MMS part data")
+func TestParseLegacyAllSMSRoot(t *testing.T) {
+	const backup = `<allsms count="2" backup_set="legacy-2015" backup_date="1433116800000">
+  <sms protocol="0" address="+15551234567" date="1433116800000" type="1" body="hello from 2015" read="1" status="-1" contact_name="Alice" />
+  <mms date="1433116860000" msg_box="2" m_id="legacy-mms">
+    <parts><part seq="0" ct="text/plain" text="legacy photo" /></parts>
+    <addrs><addr address="+15551234567" type="151" /></addrs>
+  </mms>
+</allsms>`
+
+	doc, err := Parse(strings.NewReader(backup))
+	require.NoError(t, err, "Parse")
+	assert.Equal(t, KindMessages, doc.Kind)
+	assert.Equal(t, "legacy-2015", doc.BackupSet)
+	require.Len(t, doc.SMS, 1)
+	assert.Equal(t, "hello from 2015", doc.SMS[0].Body)
+	require.Len(t, doc.MMS, 1)
+	require.Len(t, doc.MMS[0].Parts, 1)
+	assert.Equal(t, "legacy photo", doc.MMS[0].Parts[0].Text.String)
+
+	var seenSMS, seenMMS int
+	require.NoError(t, ParseEach(strings.NewReader(backup), func(record Record) error {
+		switch record.Kind {
+		case RecordSMS:
+			seenSMS++
+		case RecordMMS:
+			seenMMS++
+		case RecordCall:
+		}
+		return nil
+	}))
+	assert.Equal(t, 1, seenSMS)
+	assert.Equal(t, 1, seenMMS)
+}
+
+func TestParseKeepsRecordsWithDamagedValues(t *testing.T) {
+	const backup = "<smses><sms body=\"a&#1;b&#x0;c&#xFFFF;d\x02e&#9;f\" date=\"253402300800000\"/>" +
+		"<sms body=\"next\" date=\"253402300799999\"/>" +
+		`<mms date="1" msg_box="1"><parts><part ct="image/png" data="%%%"/><part ct="text/plain" text="kept"/></parts></mms></smses>`
+	var sms []SMS
+	var mms []MMS
+	require.NoError(t, ParseEach(strings.NewReader(backup), func(record Record) error {
+		if record.SMS != nil {
+			sms = append(sms, *record.SMS)
+		} else {
+			mms = append(mms, *record.MMS)
+		}
+		return nil
+	}))
+	require.Len(t, sms, 2)
+	assert.Equal(t, "a\ufffdb\ufffdc\ufffdd\ufffde\tf", sms[0].Body)
+	assert.True(t, sms[0].Timestamp.IsZero(), "no archive date can be after the year 9999")
+	assert.Equal(t, "253402300800000", sms[0].RawAttrs["date"])
+	assert.Equal(t, 9999, sms[1].Timestamp.Year())
+	require.Len(t, mms, 1)
+	require.Len(t, mms[0].Parts, 2)
+	assert.True(t, mms[0].Parts[0].Damaged)
+	assert.Empty(t, mms[0].Parts[0].Data)
+	assert.Equal(t, "kept", mms[0].Parts[1].Text.String)
+}
+
+func TestParseEachSurrogateReferences(t *testing.T) {
+	const backup = `<smses><sms body="😀 &#55357;&#56832;&#xD83D;&#56832; &#128512; &amp;#55357; &#55357;!&#56832; &#55357;&#55357;&#56832;"/></smses>`
+	const want = "😀 😀😀 😀 &#55357; �!� �😀"
+	var bodies []string
+	err := ParseEach(iotest.OneByteReader(strings.NewReader(backup)), func(record Record) error {
+		assert.Equal(t, want, record.SMS.RawAttrs["body"])
+		bodies = append(bodies, record.SMS.Body)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{want}, bodies)
 }

@@ -6,11 +6,17 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/render"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 // TestFooterPositionDisplay verifies footer position indicator in message list view.
@@ -221,6 +227,48 @@ func TestHighlightedColumnsAligned(t *testing.T) {
 	}
 }
 
+// TestListSizesSurviveWideCharacters verifies that rows with an attachment
+// marker or double-width characters keep the columns to their right on screen.
+func TestListSizesSurviveWideCharacters(t *testing.T) {
+	const wide = "山田太郎 会議の議事録"
+	msg := query.MessageSummary{
+		ID: 1, SourceID: 7, FromName: wide, Subject: wide, SizeEstimate: 648,
+		HasAttachments: true,
+	}
+	row := query.AggregateRow{Key: wide, Count: 3, TotalSize: 648, AttachmentSize: 512}
+	m := NewBuilder().WithMessages(msg).WithRows(row).WithSize(100, 24).Build()
+	m.threadMessages = []query.MessageSummary{msg}
+	m.accounts = []query.AccountInfo{{ID: 7, Identifier: "notes@example.com"}}
+	m.meetingState.messages = []query.MessageSummary{msg}
+	m.textState.aggregateRows = []query.AggregateRow{row}
+	m.textState.conversations = []query.ConversationRow{{
+		Title: wide, SourceType: "whatsapp", MessageCount: 3,
+		LastMessageAt: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local),
+	}}
+
+	for _, tc := range []struct {
+		name, screen, want string // want is the end of the data row
+	}{
+		{"messages", m.messageListView(), "648 B"},
+		{"thread", m.threadView(), "648 B"},
+		{"aggregates", m.aggregateTableView(), "648 B        512 B"},
+		{"text conversations", m.textConversationsView(), "2026-01-02 15:04"},
+		{"text aggregates", m.textAggregateView(), "648 B        512 B"},
+		{"meetings", m.meetingListView(), "notes@ex..."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dataRow string
+			for line := range strings.SplitSeq(tuitest.StripANSI(tc.screen), "\n") {
+				if strings.Contains(line, "山田") {
+					dataRow = line
+					break
+				}
+			}
+			assert.Contains(t, dataRow, tc.want)
+		})
+	}
+}
+
 // TestViewTypeRestoredAfterEscFromSubAggregate verifies viewType is restored when
 // navigating back from sub-aggregate to message list.
 
@@ -252,7 +300,7 @@ func TestHeaderShowsTitleBar(t *testing.T) {
 
 			require.GreaterOrEqual(t, len(lines), 2, "expected at least 2 header lines")
 
-			titleText := stripANSI(lines[0])
+			titleText := tuitest.StripANSI(lines[0])
 			assert.Contains(titleText, "msgvault", "title bar")
 			if tt.wantVersion {
 				assert.Contains(titleText, tt.wantText, "title bar version")
@@ -455,6 +503,38 @@ func TestViewFitsTerminalHeightAtMessageList(t *testing.T) {
 	assert.Contains(t, lines[0], "msgvault", "First line should be title bar")
 }
 
+// TestViewFitsTerminalHeightAtLongThread verifies that a thread longer than the
+// screen leaves the footer and the cursor row visible.
+func TestViewFitsTerminalHeightAtLongThread(t *testing.T) {
+	assert := assert.New(t)
+	model := NewBuilder().WithLevel(levelThreadView).Build()
+	model.threadMessages = makeMessages(40)
+
+	terminalHeight := 20
+	model = resizeModel(t, model, 100, terminalHeight)
+
+	for i := range model.threadMessages {
+		if i > 0 {
+			model, _ = sendKey(t, model, keyDown())
+		}
+		view := model.View().Content
+		assertViewFitsHeight(t, view, terminalHeight)
+		assert.Contains(view, "▶", "cursor row at message %d", i+1)
+		assert.Contains(view, fmt.Sprintf(" %d/40 ", i+1), "position counter")
+	}
+
+	// Shrinking leaves the scroll position stale for the new height.
+	terminalHeight = 10
+	model = resizeModel(t, model, 100, terminalHeight)
+
+	for _, key := range []rune{tea.KeyPgDown, tea.KeyPgUp} {
+		model, _ = sendKey(t, model, tea.KeyPressMsg{Code: key})
+		view := model.View().Content
+		assertViewFitsHeight(t, view, terminalHeight)
+		assert.Contains(view, "▶", "cursor row after %s", tea.KeyPressMsg{Code: key})
+	}
+}
+
 // TestViewFitsTerminalHeightStartupSequence simulates the real startup sequence
 // to verify line counts at each stage of initialization.
 func TestViewFitsTerminalHeightStartupSequence(t *testing.T) {
@@ -572,7 +652,7 @@ func TestListIDRenderingSanitizesTerminalControls(t *testing.T) {
 	table := model.aggregateTableView()
 	assert.NotContains(table, "\x1b[2J")
 	assert.NotContains(table, "\u009b")
-	assert.Contains(stripANSI(table), wantListID)
+	assert.Contains(tuitest.StripANSI(table), wantListID)
 	assert.Equal(rawListID, model.rows[0].Key, "rendering must preserve the raw drill key")
 
 	model.level = levelDrillDown
@@ -736,7 +816,7 @@ func TestListsViewRendersDistinctHeaderAndBreadcrumb(t *testing.T) {
 		WithViewType(query.ViewLists).
 		Build()
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(t, view, "List ID")
 	assert.Equal(t, "LI", viewTypePrefix(query.ViewLists))
@@ -833,14 +913,39 @@ func TestBuildDetailLinesBodyAlternatives(t *testing.T) {
 	}
 }
 
+func TestMissingMessageDate(t *testing.T) {
+	model := NewBuilder().WithSize(100, 24).WithMessages(query.MessageSummary{ID: 42, Subject: "Plans"}).Build()
+	assert.Contains(t, model.messageListView(), "unknown")
+	model.messageDetail = &query.MessageDetail{ID: 42}
+	assert.Contains(t, model.buildDetailLines(), "Date: unknown")
+
+	model.threadMessages = model.messages
+	assert.Contains(t, model.threadView(), "unknown")
+
+	model.textState.conversations = []query.ConversationRow{{ConversationID: 1, Title: "Plans"}}
+	assert.Contains(t, model.textConversationsView(), "unknown")
+	model.textState.messages = model.messages
+	assert.Contains(t, model.textTimelineView(), "unknown")
+
+	model.meetingState.messages = model.messages
+	assert.Contains(t, model.meetingListView(), "unknown")
+	model.meetingState.detail = model.messageDetail
+	assert.Contains(t, model.meetingDetailLines(), "When: unknown")
+}
+
 func TestBuildDetailLinesSanitizesMultilineBody(t *testing.T) {
 	assert := assert.New(t)
 	model := NewBuilder().WithSize(80, 24).Build()
 	model.messageDetail = &query.MessageDetail{
+		Subject:  "re\u202eport",
+		From:     []query.Address{{Name: "A\u202ena", Email: "ana@example.org"}},
 		BodyText: "first line\n\x1b]52;c;evil\x07second line\u009b",
 	}
 
 	output := strings.Join(model.buildDetailLines(), "\n")
+	assert.NotContains(output, "\u202e")
+	assert.Contains(output, "report")
+	assert.Contains(output, "Ana")
 	assert.Contains(output, "first line\nsecond line")
 	assert.NotContains(output, "\x1b")
 	assert.NotContains(output, "\x07")
@@ -853,7 +958,7 @@ func TestBuildDetailLinesSanitizesMultilineBody(t *testing.T) {
 // Note: This test mutates the global lipgloss color profile. Do not add t.Parallel().
 func TestModalCompositingPreservesANSI(t *testing.T) {
 	assert := assert.New(t)
-	forceColorProfile(t)
+	tuitest.ForceColorProfile(t)
 
 	model := NewBuilder().
 		WithRows(
@@ -919,7 +1024,7 @@ func TestExportAttachmentsModal(t *testing.T) {
 	// Should have all attachments selected by default
 	assert.Len(m.exportSelection, 2)
 	assert.True(m.exportSelection[0] && m.exportSelection[1], "expected all attachments to be selected by default")
-	modal := stripANSI(m.renderExportAttachmentsModal())
+	modal := tuitest.StripANSI(m.renderExportAttachmentsModal())
 	assert.Contains(modal, "[d] Download")
 	assert.Contains(modal, "[o] Open")
 	assert.Contains(modal, "[Enter] Export zip")
@@ -968,7 +1073,7 @@ func TestAttachmentActionResultOpensResultModal(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageDetail).Build()
 	model.loading = true
 
-	m := sendMsg(t, model, ExportResultMsg{
+	m := sendMsg(t, model, actions.ExportResultMsg{
 		Title:  "Download Complete",
 		Result: "Saved to /tmp/invoice.pdf",
 	})
@@ -977,7 +1082,7 @@ func TestAttachmentActionResultOpensResultModal(t *testing.T) {
 	assert.Equal("Download Complete", m.modalResultTitle)
 	assert.Equal("Saved to /tmp/invoice.pdf", m.modalResult)
 	assert.False(m.loading)
-	view := stripANSI(m.renderExportResultModal())
+	view := tuitest.StripANSI(m.renderExportResultModal())
 	assert.Contains(view, "Download Complete")
 	assert.Contains(view, "/tmp/invoice.pdf")
 }
@@ -1092,7 +1197,7 @@ func TestHeaderUpdateNoticeNamesUpgradeCommand(t *testing.T) {
 			model := NewBuilder().WithSize(140, 24).WithDistribution(tc.distribution).Build()
 			updated, _ := model.Update(updateCheckMsg{version: "v2.0.0"})
 
-			title := stripANSI(asModel(t, updated).buildTitleBar())
+			title := tuitest.StripANSI(asModel(t, updated).buildTitleBar())
 
 			assert.Contains(t, title, tc.want)
 			assert.NotContains(t, title, tc.notWant)
@@ -1131,11 +1236,11 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%dx%d", tt.name, size.width, size.height), func(t *testing.T) {
 				model := NewBuilder().WithSize(size.width, size.height).Build()
 				model.loading = false
-				noData := stripANSI(model.aggregateTableView())
+				noData := tuitest.StripANSI(model.aggregateTableView())
 				assert.Contains(t, noData, "No data")
 				updated, _ := model.Update(tt.message)
 				model = asModel(t, updated)
-				view := stripANSI(model.aggregateTableView())
+				view := tuitest.StripANSI(model.aggregateTableView())
 				for _, want := range tt.want {
 					assert.Contains(t, view, want)
 				}
@@ -1148,10 +1253,10 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 		t.Run(fmt.Sprintf("short terminal keeps the command and height/%dx%d", size.width, size.height), func(t *testing.T) {
 			model := NewBuilder().WithSize(size.width, size.height).Build()
 			model.loading = false
-			noData := stripANSI(model.aggregateTableView())
+			noData := tuitest.StripANSI(model.aggregateTableView())
 			updated, _ := model.Update(accountsLoadedMsg{})
 			model = asModel(t, updated)
-			view := stripANSI(model.aggregateTableView())
+			view := tuitest.StripANSI(model.aggregateTableView())
 			assert.Contains(t, strings.Join(strings.Fields(view), " "), "msgvault add-account <email>")
 			assert.Contains(t, view, "web UI")
 			assert.Equal(t, strings.Count(noData, "\n"), strings.Count(view, "\n"))
@@ -1168,4 +1273,222 @@ func TestDetailViewsShowLinkedMessages(t *testing.T) {
 		assert.Contains(t, lines, "Linked message: 7")
 		assert.Contains(t, lines, "Linked message: 9")
 	}
+}
+
+func TestSearchFooterPosition(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		level       viewLevel
+		query       string
+		total       int64
+		allMessages bool
+		fromThread  bool
+		want        string
+	}{
+		{name: "list", level: levelMessageList, query: "garden", total: 4, want: "1/4 "},
+		{name: "list from All Messages", level: levelMessageList, query: "garden", total: 4, allMessages: true, want: "1/4 "},
+		{name: "list with unknown total", level: levelMessageList, query: "garden", total: -1, want: "1/4+"},
+		{name: "All Messages without a search", level: levelMessageList, allMessages: true, want: "1 of 12 "},
+		{name: "message", level: levelMessageDetail, query: "garden", total: 4, allMessages: true, want: "msg 1/4 "},
+		{name: "message with unknown total", level: levelMessageDetail, query: "garden", total: -1, want: "msg 1/4+"},
+		{name: "message from a thread", level: levelMessageDetail, query: "garden", total: -1, fromThread: true, want: "msg 1/6 "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := NewBuilder().WithMessages(makeMessages(4)...).
+				WithSize(100, 30).WithLevel(tc.level).
+				WithStats(&query.TotalStats{MessageCount: 12}).Build()
+			model.searchQuery, model.searchTotalCount = tc.query, tc.total
+			model.allMessages = tc.allMessages
+			model.threadMessages, model.detailFromThread = makeMessages(6), tc.fromThread
+
+			assert.Contains(t, model.footerView(), tc.want)
+		})
+	}
+}
+
+// TestBreadcrumbNamesEveryFilter verifies the title names each filter that is
+// on, and marks the ones it leaves out on a narrow screen (#3833).
+func TestBreadcrumbNamesEveryFilter(t *testing.T) {
+	sender := query.MessageFilter{Sender: "bob@b.example"}
+	sender.TimeRange.Period = "2024-06"
+	threeDeep := sender
+	threeDeep.ListID = "<l3.x>"
+	long := query.MessageFilter{Sender: "a-very-long-address@subdomain.example.com"}
+	long.TimeRange.Period = "2024-06"
+
+	for _, tc := range []struct {
+		name     string
+		level    viewLevel
+		filter   query.MessageFilter
+		viewType query.ViewType
+		search   string
+		width    int
+		want     string
+	}{
+		{"list", levelMessageList, threeDeep, query.ViewTime, "", 100, "S: bob@b.example > LI: <l3.x> > T: 2024-06"},
+		{"narrow list", levelMessageList, threeDeep, query.ViewTime, "", 65, "S: bob@b.example > … > T: 2024-06"},
+		{"narrow sub-group", levelDrillDown, threeDeep, query.ViewDomains, "", 80, "S: bob@b.example > … > T: 2024-06 (by Domain)"},
+		{"first filter only", levelMessageList, threeDeep, query.ViewTime, "", 50, "S: bob@b.example > …"},
+		{"two long values", levelMessageList, long, query.ViewTime, "", 50, "S: a-very-long-... > …"},
+		{"one long value", levelMessageList, query.MessageFilter{Sender: long.Sender}, query.ViewTime, "", 50, "S: a-very-long-addr..."},
+		{"wide", levelMessageList, query.MessageFilter{Sender: strings.Repeat("長い名前", 12)}, query.ViewSenders, "", 80, "S: 長い名前長い名前長い名前長い名前長い..."},
+		{"search", levelMessageList, query.MessageFilter{}, query.ViewSenders, "invoice", 80, "Search Results"},
+		{"search inside group", levelMessageList, query.MessageFilter{Sender: sender.Sender}, query.ViewSenders, "invoice", 80, "S: bob@b.example > Search Results"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := NewBuilder().
+				WithSize(tc.width, 24).WithLevel(tc.level).WithViewType(tc.viewType).
+				WithContextStats(&query.TotalStats{MessageCount: 1}).Build()
+			model.drillViewType = query.ViewSenders
+			model.drillFilter = tc.filter
+			model.searchQuery = tc.search
+
+			assert.Equal(t, tc.want, model.buildBreadcrumb())
+			assert.LessOrEqual(t, lipgloss.Width(model.headerView()), tc.width)
+		})
+	}
+}
+
+func TestThreadViewMarksDrafts(t *testing.T) {
+	model := NewBuilder().WithLevel(levelThreadView).Build()
+	model.threadMessages = []query.MessageSummary{
+		{ID: 1, FromEmail: "alice@example.com", Subject: "Plan"},
+		{ID: 2, FromEmail: "me@example.com", Subject: "Re: Plan", IsDraft: true},
+	}
+	model = resizeModel(t, model, 100, 20)
+
+	view := tuitest.StripANSI(model.View().Content)
+	assert.Contains(t, view, "[DRAFT] me@example.com: Re: Plan")
+	assert.NotContains(t, view, "[DRAFT] alice@example.com")
+}
+
+func TestMessageListMarksDrafts(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).WithMessages(
+		query.MessageSummary{ID: 1, FromEmail: "alice@example.com", Subject: "Plan"},
+		query.MessageSummary{ID: 2, FromEmail: "me@example.com", Subject: "Re: Plan", IsDraft: true},
+	).Build()
+	model = resizeModel(t, model, 100, 20)
+
+	view := tuitest.StripANSI(model.View().Content)
+	assert.Contains(t, view, "[DRAFT] Re: Plan")
+	assert.NotContains(t, view, "[DRAFT] Plan")
+}
+
+func TestTextTimelineMarksDrafts(t *testing.T) {
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{
+		{ID: 1, FromName: "Ann", Snippet: "Friday?"},
+		{ID: 2, FromName: "Me", Snippet: "Yes", IsDraft: true},
+	}
+
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "[DRAFT] Me")
+	assert.NotContains(t, view, "[DRAFT] Ann")
+}
+
+func TestTextTimelineShowsRepliesAndReactions(t *testing.T) {
+	dinner, gone := int64(1), int64(99)
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{
+		{ID: 1, FromName: "Ann", Snippet: "Dinner on Friday?"},
+		{ID: 2, FromName: "Ann", Snippet: "Cancel Saturday?", Reactions: []store.MessageReaction{
+			{Type: "emoji", Value: "👎"}, {Type: "emoji", Value: "👍"}, {Type: "emoji", Value: "👍"},
+		}},
+		{ID: 3, FromName: "Bo", Snippet: "yes", ReplyToMessageID: &dinner},
+		{ID: 4, FromName: "Bo", Snippet: "sure", ReplyToMessageID: &gone},
+	}
+
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "↳ replying to Ann: Dinner on Friday?")
+	assert.Contains(t, view, "Reactions: 👎 👍 ×2")
+	assert.Contains(t, view, "↳ replying to an earlier message")
+}
+
+func TestTextTimelineShowsReactionsWhenImportedListIsOffscreen(t *testing.T) {
+	for _, source := range []string{"fbmessenger", "instagram"} {
+		t.Run(source, func(t *testing.T) {
+			model := NewBuilder().WithSize(40, 11).Build()
+			model.textState.messages = []query.MessageSummary{{
+				ID: 1, MessageType: source, Snippet: strings.Repeat("a", 170) + "\n\n[reacted: 👍 (Ann)]",
+				Reactions: []store.MessageReaction{{Type: "emoji", Value: "👍"}},
+			}}
+			view := tuitest.StripANSI(model.textTimelineView())
+			assert.Contains(t, view, "Reactions: 👍")
+		})
+	}
+}
+
+func TestTextTimelineKeepsImportedReactorNamesAlongsideSummary(t *testing.T) {
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{{
+		ID: 1, MessageType: "instagram", BodyText: "Dinner?\n\n[reacted: 👍 (Ann)]",
+		Reactions: []store.MessageReaction{{Type: "emoji", Value: "👍"}},
+	}}
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "Reactions: 👍")
+	assert.Contains(t, view, "Ann")
+}
+
+func TestTextTimelineShowsImportedReactionsWhenPreviewCutsThem(t *testing.T) {
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{{
+		ID: 1, MessageType: "fbmessenger", Snippet: strings.Repeat("a", 185) + "\n\n[reacted: no ",
+		Reactions: []store.MessageReaction{{Type: "emoji", Value: "no"}},
+	}}
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "[reacted: ")
+	assert.Contains(t, view, "Reactions: no")
+}
+
+func TestTextTimelineKeepsLastMessageTextOnScreen(t *testing.T) {
+	first := int64(1)
+	many := make([]store.MessageReaction, 60)
+	for i := range many {
+		many[i] = store.MessageReaction{Type: "emoji", Value: "👍"}
+	}
+	distinct := make([]store.MessageReaction, 60)
+	for i := range distinct {
+		distinct[i] = store.MessageReaction{Type: "emoji", Value: fmt.Sprintf("r%02d", i)}
+	}
+	tests := []struct {
+		name      string
+		last      query.MessageSummary
+		reactions string
+	}{
+		{"long body", query.MessageSummary{
+			BodyText: strings.Repeat(" a long answer", 120), Reactions: []store.MessageReaction{{Type: "emoji", Value: "👎"}},
+		}, "Reactions: 👎"},
+		{"reply with reaction and file", query.MessageSummary{
+			ReplyToMessageID: &first, Reactions: many[:1],
+			HasAttachments: true, AttachmentCount: 1, AttachmentNames: []string{"a.jpg"},
+		}, "Reactions: 👍"},
+		{"repeated reactions", query.MessageSummary{Reactions: many}, "Reactions: 👍 ×60"},
+		{"distinct reactions", query.MessageSummary{Reactions: distinct}, "Reactions: r00 r01"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			model := NewBuilder().WithSize(80, 11).Build()
+			for i := range 13 {
+				model.textState.messages = append(model.textState.messages,
+					query.MessageSummary{ID: int64(i + 1), FromName: "Ann", Snippet: "hi"})
+			}
+			last := tt.last
+			last.ID, last.FromName = 14, "Bo"
+			last.BodyText = "yes cancel it" + last.BodyText
+			model.textState.messages = append(model.textState.messages, last)
+			model.textState.cursor = 13
+
+			view := tuitest.StripANSI(model.textTimelineView())
+			assert.Contains(t, view, "▶  Bo")
+			assert.Contains(t, view, "yes cancel it")
+			assert.Contains(t, view, tt.reactions)
+		})
+	}
+}
+
+func TestRenderInfoLineIdleEmitsUnstyledSpaces(t *testing.T) {
+	model := NewBuilder().WithSize(80, 24).Build()
+	model.styles = render.NewStyles(true)
+	got := model.renderInfoLine("", false)
+	assert.Equal(t, strings.Repeat(" ", 80), got)
 }

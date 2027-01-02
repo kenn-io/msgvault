@@ -1,6 +1,7 @@
 package search
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -29,19 +30,19 @@ func TestParseQuotedAddressRegression(t *testing.T) {
 		q := ParseOR("from:'a | b'")
 		require.NoError(t, q.Err())
 		assert.Empty(t, q.Alternatives)
-		assert.Equal(t, []string{"'a | b'"}, q.FromAddrs)
+		assert.Equal(t, []string{"a | b"}, q.FromAddrs)
 	})
 	t.Run("quoted address before pipe", func(t *testing.T) {
 		q := ParseOR("from:'Dana Smith' | subject:Budget")
 		require.NoError(t, q.Err())
 		require.Len(t, q.Alternatives, 2)
-		assert.Equal(t, []string{"'dana smith'"}, q.Alternatives[0].FromAddrs)
+		assert.Equal(t, []string{"dana smith"}, q.Alternatives[0].FromAddrs)
 		assert.Equal(t, []string{"Budget"}, q.Alternatives[1].SubjectTerms)
 	})
 	t.Run("negated address before subject", func(t *testing.T) {
 		q := Parse("-from:'Dana Smith' subject:Minutes")
 		require.NoError(t, q.Err())
-		assert.Equal(t, []string{"'dana smith'"}, q.Exclude.FromAddrs)
+		assert.Equal(t, []string{"dana smith"}, q.Exclude.FromAddrs)
 		assert.Equal(t, []string{"Minutes"}, q.SubjectTerms)
 	})
 }
@@ -60,14 +61,14 @@ func TestParsePipeOR(t *testing.T) {
 		branchError string
 	}{
 		{input: "alpha beta | gamma", branches: 2, plain: []string{"alpha", "beta", "|", "gamma"}, branchTerms: [][]string{{"alpha", "beta"}, {"gamma"}}},
-		{input: "foo\tbar", terms: []string{"foo\tbar"}, plain: []string{"foo\tbar"}},
-		{input: "foo\u00a0bar", terms: []string{"foo\u00a0bar"}, plain: []string{"foo\u00a0bar"}},
-		{input: "foo\t| bar", terms: []string{"foo\t|", "bar"}, plain: []string{"foo\t|", "bar"}},
-		{input: "foo |\u00a0bar", terms: []string{"foo", "|\u00a0bar"}, plain: []string{"foo", "|\u00a0bar"}},
+		{input: "foo\tbar", terms: []string{"foo", "bar"}, plain: []string{"foo", "bar"}},
+		{input: "foo\u00a0bar", terms: []string{"foo", "bar"}, plain: []string{"foo", "bar"}},
+		{input: "foo\t| bar", terms: []string{"foo", "|", "bar"}, plain: []string{"foo", "|", "bar"}},
+		{input: "foo |\u00a0bar", terms: []string{"foo", "|", "bar"}, plain: []string{"foo", "|", "bar"}},
 		{input: "alpha|beta", terms: []string{"alpha|beta"}},
 		{input: "a | b | c | d | e | f | g | h", branches: 8},
-		{input: "alpha\t|\nbeta", terms: []string{"alpha\t|\nbeta"}},
-		{input: "alpha\u2003|\u2003beta", terms: []string{"alpha\u2003|\u2003beta"}},
+		{input: "alpha\t|\nbeta", terms: []string{"alpha", "|", "beta"}},
+		{input: "alpha\u2003|\u2003beta", terms: []string{"alpha", "|", "beta"}},
 		{input: "label:a|b", labels: []string{"a|b"}},
 		{input: "subject:foo|bar", subjects: []string{"foo|bar"}},
 		{input: "list:a|b", lists: []string{"a|b"}},
@@ -116,6 +117,10 @@ func TestParsePipeOR(t *testing.T) {
 			assert.Equal(tc.lists, q.ListIDs)
 		})
 	}
+}
+
+func TestQuotedWhitespace(t *testing.T) {
+	assert.Equal(t, []string{"annual\tplan"}, Parse(`"annual	plan"`).TextTerms)
 }
 
 func TestParse(t *testing.T) {
@@ -425,9 +430,9 @@ func TestParse(t *testing.T) {
 			name: "DomainNormalization",
 			tests: []testCase{
 				{
-					name:  "from bare domain gets @ prefix",
+					name:  "from bare domain remains ambiguous",
 					query: "from:example.com",
-					want:  Query{FromAddrs: []string{"@example.com"}},
+					want:  Query{FromAddrs: []string{"example.com"}},
 				},
 				{
 					name:  "from with @ prefix unchanged",
@@ -440,19 +445,9 @@ func TestParse(t *testing.T) {
 					want:  Query{FromAddrs: []string{"alice@example.com"}},
 				},
 				{
-					name:  "to bare domain gets @ prefix",
-					query: "to:example.com",
-					want:  Query{ToAddrs: []string{"@example.com"}},
-				},
-				{
 					name:  "from bare word without dot unchanged",
 					query: "from:alice",
 					want:  Query{FromAddrs: []string{"alice"}},
-				},
-				{
-					name:  "from subdomain gets @ prefix",
-					query: "from:mail.example.co.uk",
-					want:  Query{FromAddrs: []string{"@mail.example.co.uk"}},
 				},
 				{
 					name:  "from dotted local part unchanged",
@@ -463,21 +458,6 @@ func TestParse(t *testing.T) {
 					name:  "dotted local part with three segments unchanged",
 					query: "to:first.middle.last",
 					want:  Query{ToAddrs: []string{"first.middle.last"}},
-				},
-				{
-					name:  "from two-letter ccTLD detected as domain",
-					query: "from:company.io",
-					want:  Query{FromAddrs: []string{"@company.io"}},
-				},
-				{
-					name:  "new gTLD email detected as domain",
-					query: "from:contact.email",
-					want:  Query{FromAddrs: []string{"@contact.email"}},
-				},
-				{
-					name:  "new gTLD news detected as domain",
-					query: "from:brand.news",
-					want:  Query{FromAddrs: []string{"@brand.news"}},
 				},
 			},
 		},
@@ -597,6 +577,7 @@ func TestParse_InvalidOperatorValues(t *testing.T) {
 		wantValue string
 		wantOp    string
 	}{
+		{"ambiguous slash date", "after:02/05/2026", "YYYY-MM-DD", "after:"},
 		{"before bad date", "test before:2025-13-45", "2025-13-45", "before:"},
 		{"after bad date", "after:2025-99-01", "2025-99-01", "after:"},
 		{"larger bad size", "larger:5X", "5X", "larger:"},
@@ -627,12 +608,16 @@ func TestParse_ValidOperatorValues_NoError(t *testing.T) {
 		"test",
 		"from:alice@example.com meeting",
 		"before:2024-01-01 after:2023-01-01",
+		"before:20/05/2026", "before:05/20/2026", "before:05/05/2026",
 		"larger:5M smaller:1G",
 		"older_than:7d newer_than:1w",
 		"has:attachment",
 		"has:attachments",
-		"subject:",  // empty value: intentional no-op, not an error
-		"label:",    // empty value: intentional no-op, not an error
+		"subject:", // empty value: intentional no-op, not an error
+		"label:",   // empty value: intentional no-op, not an error
+		`"is:unread"`,
+		`-"in:spam"`,
+		`is:" "`,
 		"foo:bar",   // unknown operator: kept as text, not an error
 		"list:name", // supported List-Id filter
 	}
@@ -754,6 +739,11 @@ func TestLiteralORWarnings(t *testing.T) {
 			assert.Equal(t, tc.warn, len(LiteralORWarnings(tc.query)) > 0)
 		})
 	}
+	assert.Equal(t, LiteralORWarnings("subject:(annual plan) {annual plan}"), LiteralORWarnings("subject:( annual plan ) { annual plan }"))
+	assert.Empty(t, LiteralORWarnings("( ) { } annual"))
+	assert.Empty(t, LiteralORWarnings(`"subject:(budget)" -"from:{alice}" :( (: () {…} (`))
+	assert.Len(t, LiteralORWarnings("annual NOT plan AND AND subject:(annual plan) {{annual noodles}}"), 4)
+	assert.Empty(t, LiteralORWarnings(`"NOT" 'AND' subject:"(annual)" “{plan}”`))
 }
 
 func TestParseNegation(t *testing.T) {
@@ -851,9 +841,9 @@ func TestParseNegation(t *testing.T) {
 			query: `-from:alice@example.com -from:spam.org -to:bob@example.com -cc:team.io -bcc:archive@example.com`,
 			want: Query{
 				Exclude: Exclusions{
-					FromAddrs: []string{"alice@example.com", "@spam.org"},
+					FromAddrs: []string{"alice@example.com", "spam.org"},
 					ToAddrs:   []string{"bob@example.com"},
-					CcAddrs:   []string{"@team.io"},
+					CcAddrs:   []string{"team.io"},
 					BccAddrs:  []string{"archive@example.com"},
 				},
 			},
@@ -1031,4 +1021,147 @@ func TestParseNegationRepeatedBoundsOrderIndependent(t *testing.T) {
 		assert.Equal(t, want, *q1.Exclude.AfterDate)
 		assert.Equal(t, want, *q2.Exclude.AfterDate)
 	})
+}
+
+// TestParse_RelativeMonthsClampToMonthEnd covers kenn-io/msgvault#3014:
+// subtracting months or years from a day the target month lacks must clamp
+// to the end of that month instead of rolling forward into the next month or
+// keeping now's clock, so a cutoff never moves backwards as now advances.
+func TestParse_RelativeMonthsClampToMonthEnd(t *testing.T) {
+	receipt := time.Date(2026, 2, 28, 12, 0, 0, 0, time.UTC)
+	marchFirst := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	days := []struct {
+		now        time.Time
+		wantCutoff time.Time
+	}{
+		{time.Date(2026, 3, 28, 9, 30, 0, 0, time.UTC), time.Date(2026, 2, 28, 9, 30, 0, 0, time.UTC)},
+		{time.Date(2026, 3, 28, 23, 59, 59, 0, time.UTC), time.Date(2026, 2, 28, 23, 59, 59, 0, time.UTC)},
+		{time.Date(2026, 3, 30, 0, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 3, 30, 18, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 3, 30, 23, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 3, 31, 1, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 3, 31, 9, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 4, 2, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)},
+		{time.Date(2026, 4, 3, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 3, 0, 0, 0, 0, time.UTC)},
+	}
+	var hits []bool
+	var prev time.Time
+	for _, d := range days {
+		p := &Parser{Now: func() time.Time { return d.now }}
+		q := p.Parse("newer_than:1m")
+		require.NoError(t, q.Err())
+		require.NotNil(t, q.AfterDate)
+		assert.Equal(t, d.wantCutoff, *q.AfterDate, "now=%s", d.now)
+		assert.False(t, q.AfterDate.Before(prev), "cutoff moved backwards at now=%s", d.now)
+		prev = *q.AfterDate
+		hits = append(hits, !receipt.Before(*q.AfterDate))
+	}
+	assert.Equal(t, []bool{true, false, false, false, false, false, false, false, false, false, false}, hits)
+
+	tests := []struct {
+		name  string
+		now   time.Time
+		query string
+		want  Query
+	}{
+		{
+			name:  "31st into 30-day month",
+			now:   time.Date(2025, 5, 31, 9, 30, 0, 0, time.UTC),
+			query: "newer_than:1m",
+			want:  Query{AfterDate: new(ptr.Date(2025, 5, 1))},
+		},
+		{
+			name:  "leap day minus one year",
+			now:   time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC),
+			query: "older_than:1y",
+			want:  Query{BeforeDate: new(ptr.Date(2023, 3, 1))},
+		},
+		{
+			name:  "months crossing a year into leap February",
+			now:   time.Date(2024, 12, 31, 0, 0, 0, 0, time.UTC),
+			query: "older_than:10m",
+			want:  Query{BeforeDate: new(ptr.Date(2024, 3, 1))},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &Parser{Now: func() time.Time { return tt.now }}
+			got := p.Parse(tt.query)
+			assertQueryEqual(t, *got, tt.want)
+		})
+	}
+}
+
+func TestParseUnsupportedOperators(t *testing.T) {
+	for _, tc := range []struct{ input, hint string }{
+		{"is:unread", ", see label:"},
+		{"in:inbox party", ", see label:"},
+		{"-in:spam", ", see label:"},
+		{"category:updates", ", see label:"},
+		{"older:2020", ", see before:/older_than:"},
+		{"newer:2020", ", see after:/newer_than:"},
+		{"size:10", ", see larger:"},
+		{"deliveredto:alice", ", see received:"},
+		{"rfc822msgid:abc", ""},
+		{"header:x", ""},
+		{"IS:unread", ", see label:"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			q := Parse(tc.input)
+			input, negated := strings.CutPrefix(tc.input, "-")
+			op, _, _ := splitOperatorToken(input)
+			require.Error(t, q.Err())
+			assert.True(t, strings.HasSuffix(q.Err().Error(), "; "+op+": not supported"+tc.hint), q.Err())
+			if negated {
+				assert.Equal(t, strings.Fields(input), q.Exclude.TextTerms)
+			} else {
+				assert.Equal(t, strings.Fields(input), q.TextTerms)
+			}
+		})
+	}
+	require.ErrorContains(t, Parse("rfc822msgid:abc").Err(), `quote "rfc822msgid:abc" (in a shell, escape it, quotes included)`)
+	require.ErrorContains(t, Parse("-in:spam").Err(), `quote -"in:spam" (in a shell, escape it, quotes included)`)
+	assert.ErrorContains(t, ParseOR("party | is:unread").Err(), "see label:")
+}
+
+func TestTypographicQuotes(t *testing.T) {
+	for _, phrase := range []string{"‘annual | plan’", "“annual | plan”", "„annual | plan“", "„annual | plan”", "«annual | plan»"} {
+		assert.Equal(t, []string{"annual | plan"}, ParseOR(phrase).TextTerms)
+		assert.Equal(t, []string{"annual | plan"}, ParseOR("from:"+phrase).FromAddrs)
+	}
+}
+
+func TestSingleQuoteBoundaries(t *testing.T) {
+	assert.Equal(t, []string{"class of '26 | reunion"}, ParseOR("subject:'class of '26 | reunion'").SubjectTerms)
+	assert.Equal(t, []string{"2026 | budget"}, ParseOR("'26 subject:'2026 | budget'").SubjectTerms)
+	q := ParseOR("subject:'2026 | budget'")
+	assert.Empty(t, q.Alternatives)
+	assert.Equal(t, []string{"2026 | budget"}, q.SubjectTerms)
+	assert.Equal(t, []string{"annual plan"}, Parse("'26 subject:'annual plan'").SubjectTerms)
+	assert.Equal(t, []string{"the", "26 plan for the boys", "trip"}, Parse("the '26 plan for the boys' trip").TextTerms)
+	assert.Equal(t, []string{"o’neil smith"}, Parse("-from:‘O’Neil Smith’").Exclude.FromAddrs)
+	assert.Equal(t, []string{"the", "'26", "plan"}, Parse("the '26 plan").TextTerms)
+	assert.Equal(t, []string{"rock", "n", "roll"}, Parse("rock 'n' roll").TextTerms)
+	assert.Equal(t, []string{"o'neil smith"}, Parse("-from:'O'Neil Smith'").Exclude.FromAddrs)
+
+	q = Parse("‘26 -from:‘Alice Smith’")
+	assert.Equal(t, []string{"alice smith"}, q.Exclude.FromAddrs)
+	assert.Equal(t, []string{"‘26"}, q.TextTerms)
+}
+
+func TestPastedAddresses(t *testing.T) {
+	q := Parse(`from:"alice@example.com <alice@example.com>"`)
+	require.NoError(t, q.Err())
+	assert.Equal(t, []string{"alice@example.com"}, q.FromAddrs)
+	q = Parse(`from:"alice@example.com, bob@example.com"`)
+	require.NoError(t, q.Err())
+	assert.Equal(t, []string{"alice@example.com, bob@example.com"}, q.FromAddrs)
+	q = Parse(`from:"Example, Alice <Alice@example.com>", to:<alice@example.com> cc:alice@example.com, -bcc:"alice@example.com";`)
+	assert.Empty(t, q.TextTerms)
+	for _, a := range [][]string{q.FromAddrs, q.ToAddrs, q.CcAddrs, q.Exclude.BccAddrs} {
+		assert.Equal(t, []string{"alice@example.com"}, a)
+	}
+	require.Error(t, Parse("-to:;").Err())
 }

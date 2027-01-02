@@ -13,7 +13,7 @@ import (
 func apiV1PolicyOperations(t *testing.T) map[string]*huma.Operation {
 	t.Helper()
 	operations := make(map[string]*huma.Operation)
-	for path, item := range openAPIClientDocument().Paths {
+	for path, item := range OpenAPIClientDocument().Paths {
 		if !strings.HasPrefix(path, "/api/v1/") {
 			continue
 		}
@@ -67,6 +67,7 @@ func TestLegacyOperationAdmissionIsPreserved(t *testing.T) {
 		"exportCLIMessages": true,
 	}
 	wantRemoteWrite := map[string]bool{
+		"renameCLICollection": true,
 		"createCLICollection": true, "addCLICollectionSources": true, "removeCLICollectionSources": true, "deleteCLICollection": true,
 	}
 	operations := apiV1PolicyOperations(t)

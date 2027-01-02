@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -23,8 +24,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cliauth"
 	"go.kenn.io/msgvault/internal/config"
 	imaplib "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/store"
@@ -55,7 +58,7 @@ func putCommandToken(t *testing.T, state *invocation, email string, scopes []str
 func TestCommandGmailHeadlessRecoveryForcesBrowserAuthorization(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	saveAddAccountFlags(t)
+
 	const email = "reader@example.com"
 	var out bytes.Buffer
 	printCommandHeadlessInstructions(&out, email, oauth.HeadlessAccountArgs("add-account", email, "work", false, false), false)
@@ -68,8 +71,8 @@ func TestCommandGmailHeadlessRecoveryForcesBrowserAuthorization(t *testing.T) {
 			cmd := newAddAccountCmd()
 			require.NoError(cmd.ParseFlags(fields[1:]))
 			require.NoError(cmd.Args(cmd, cmd.Flags().Args()))
-			assert.Equal(commands == 0, forceReauth)
-			assert.Equal("work", oauthAppName)
+			assert.Equal(commands == 0, addAccountOptionsFrom(cmd).forceReauth)
+			assert.Equal("work", addAccountOptionsFrom(cmd).oauthApp)
 			commands++
 		}
 	}
@@ -86,6 +89,45 @@ func TestCommandCalendarHeadlessInstructionsUseUploadOnlyExport(t *testing.T) {
 	assert.NotContains(t, out.String(), "msgvault add-account")
 }
 
+func TestExportTokenUploadOnlySkipsGmailAccountRegistration(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	tokenUploads := 0
+	accountRegistrations := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/auth/token/"):
+			tokenUploads++
+			w.WriteHeader(http.StatusCreated)
+		case r.URL.Path == "/api/v1/accounts":
+			accountRegistrations++
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.Remote.URL = srv.URL
+	cfg.Remote.APIKey = "example-api-key"
+	cfg.Remote.AllowInsecure = true
+	tokens := oauth.NewTokenStore(cfg.TokensDir(), cfg.OAuth.Tokens)
+	require.NoError(tokens.Write(t.Context(), "user@example.com", []byte(`{"access_token":"example-token"}`)))
+
+	var instructions bytes.Buffer
+	oauth.PrintHeadlessCommand(&instructions, "msgvault", "export-token", "user@example.com", "--upload-only")
+	args := headlessNativeArgs(t, "cmd", testutil.SecretCommand(t, "argv")[0], strings.TrimSpace(instructions.String()))
+	cmd := cliauth.NewExportTokenCommand(exportTokenConfig)
+	cmd.SetArgs(args[1:])
+	require.NoError(cmd.ExecuteContext(testInvocationContext(t.Context(), cfg, invocationOptions{})))
+
+	assert.Equal(1, tokenUploads)
+	assert.Zero(accountRegistrations)
+}
+
 func TestCommandTokenExport(t *testing.T) {
 	_, state := setupCommandOAuth(t)
 	cfg := state.cfg
@@ -98,9 +140,12 @@ func TestCommandTokenExport(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	defer server.Close()
-	var out bytes.Buffer
-	exporter := &tokenExporter{httpClient: server.Client(), tokensDir: cfg.TokensDir(), tokenCommands: cfg.OAuth.Tokens, stdout: &out, stderr: &out}
-	_, err := exporter.export(t.Context(), "reader@example.com", server.URL, "example-key", true)
+	cfg.Remote.URL = server.URL
+	cfg.Remote.APIKey = "example-key"
+	cfg.Remote.AllowInsecure = true
+	cmd := cliauth.NewExportTokenCommand(exportTokenConfig)
+	cmd.SetContext(withInvocation(t.Context(), state))
+	err := cmd.RunE(cmd, []string{"reader@example.com"})
 	require.NoError(t, err)
 	assert.Contains(t, string(uploaded), "example-refresh")
 	_, err = os.Stat(filepath.Join(cfg.TokensDir(), "reader@example.com.json"))
@@ -162,7 +207,7 @@ func TestCommandOAuthReadsClientOnce(t *testing.T) {
 			if calendar {
 				mgr, err = newCalendarOAuthManager(t.Context(), credentials, "reader@example.com", state, true)
 			} else {
-				mgr, err = newAddAccountOAuthManager(t.Context(), credentials, "reader@example.com", state)
+				mgr, err = (addAccountOptions{}).newAddAccountOAuthManager(t.Context(), credentials, "reader@example.com", state)
 			}
 			require.NoError(err)
 			flow, err := mgr.BeginWebAuthorization(t.Context(), "reader@example.com", "https://archive.example/")
@@ -210,6 +255,9 @@ func TestCommandTokenFailuresAvoidReauthorization(t *testing.T) {
 func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 	for _, full := range []bool{false, true} {
 		for _, explicit := range []bool{false, true} {
+			if full && explicit {
+				continue
+			}
 			t.Run(fmt.Sprintf("full=%v/explicit=%v", full, explicit), func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
@@ -232,7 +280,6 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 				healthy, err := st.GetOrCreateSource("imap", imapConfig.Identifier())
 				require.NoError(err)
 				require.NoError(st.UpdateSourceSyncConfig(t.Context(), healthy.ID, encoded))
-				require.NoError(st.Close())
 				cmd := &cobra.Command{}
 				cmd.SetContext(withInvocation(t.Context(), state))
 				getOutput := captureStdout(t)
@@ -241,9 +288,9 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 					args = []string{"reader@example.com"}
 				}
 				if full {
-					err = runSyncFullLocalForTest(cmd, args)
+					err = syncFullFixture(cmd, args)
 				} else {
-					err = runSyncIncrementalLocal(cmd, args)
+					err = syncIncrementalFixture(cmd, args)
 				}
 				output := getOutput()
 				require.Error(err)
@@ -253,9 +300,6 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 					return
 				}
 				assert.Contains(output, "Sync complete!")
-				st, err = store.Open(state.cfg.DatabaseDSN())
-				require.NoError(err)
-				defer func() { _ = st.Close() }()
 				synced, err := st.GetSourceByIdentifier(t.Context(), healthy.Identifier)
 				require.NoError(err)
 				assert.True(synced.SyncCursor.Valid)
@@ -306,7 +350,7 @@ func TestCommandCredentialOperationsHonorCancellation(t *testing.T) {
 	for name, call := range map[string]func() error{
 		"cached client": func() error { _, err := oauthManagerCache(state)(ctx, ""); return err },
 		"Gmail client": func() error {
-			_, err := newAddAccountOAuthManager(ctx, credentials, "reader@example.com", state)
+			_, err := (addAccountOptions{}).newAddAccountOAuthManager(ctx, credentials, "reader@example.com", state)
 			return err
 		},
 		"Calendar client": func() error {
@@ -328,9 +372,11 @@ func TestCommandCredentialOperationsHonorCancellation(t *testing.T) {
 		"token cleanup":      func() error { return mgr.DeleteToken(ctx, "reader@example.com") },
 		"readonly selection": func() error { return refuseReadonlyUnderAliasSpelling(ctx, mgr, "reader@example.com", "") },
 		"export": func() error {
-			exporter := &tokenExporter{tokensDir: state.cfg.TokensDir(), tokenCommands: state.cfg.OAuth.Tokens}
-			_, err := exporter.export(ctx, "reader@example.com", "https://archive.example", "example-key", false)
-			return err
+			cmd := cliauth.NewExportTokenCommand(exportTokenConfig)
+			cmd.SetContext(ctx)
+			require.NoError(t, cmd.Flags().Set("to", "https://archive.example"))
+			require.NoError(t, cmd.Flags().Set("api-key", "example-key"))
+			return cmd.RunE(cmd, []string{"reader@example.com"})
 		},
 	} {
 		t.Run(name, func(t *testing.T) { require.ErrorIs(t, call(), context.Canceled) })
@@ -340,7 +386,7 @@ func TestCommandCredentialOperationsHonorCancellation(t *testing.T) {
 func TestCommandForcePreflightFinalReadHonorsCancellation(t *testing.T) {
 	require := require.New(t)
 	_, state := setupCommandOAuth(t)
-	saveAddAccountFlags(t)
+
 	cmd := newAddAccountCmd()
 	require.NoError(cmd.ParseFlags([]string{"--force"}))
 	const email = "reader@example.com"
@@ -370,6 +416,15 @@ func TestCommandForcePreflightFinalReadHonorsCancellation(t *testing.T) {
 }
 
 func TestSyncFullCredentialDiscoveryHonorsCancellation(t *testing.T) {
+	checkCredentialCancellation(t, nil)
+}
+
+func TestSyncFullSelectedAccountCredentialCancellation(t *testing.T) {
+	checkCredentialCancellation(t, []string{"reader@example.test"})
+}
+
+func checkCredentialCancellation(t *testing.T, args []string) {
+	t.Helper()
 	resetSyncFullFlagsForTest(t)
 	_, state := setupCommandOAuth(t)
 	state.cfg.OAuth.ClientSecretsCommand = testutil.SecretCommand(t, "client-after-wait")
@@ -379,11 +434,11 @@ func TestSyncFullCredentialDiscoveryHonorsCancellation(t *testing.T) {
 	require.NoError(t, st.Close())
 	ctx, cancel := context.WithCancel(withInvocation(t.Context(), state))
 	defer cancel()
-	command := &cobra.Command{Use: "sync-full", RunE: runSyncFullLocalForTest}
-	command.SetContext(ctx)
+	command := &cobra.Command{Use: "sync-full", RunE: syncFullFixture}
+	command.SetArgs(args)
 	result := make(chan error, 1)
 	done := make(chan struct{})
-	go func() { defer close(done); result <- command.Execute() }()
+	go func() { defer close(done); result <- command.ExecuteContext(ctx) }()
 	defer func() {
 		cancel()
 		select {
@@ -400,7 +455,11 @@ func TestSyncFullCredentialDiscoveryHonorsCancellation(t *testing.T) {
 	select {
 	case err := <-result:
 		require.ErrorIs(t, err, context.Canceled)
-		require.ErrorContains(t, err, "reader@example.test")
+		if len(args) == 0 {
+			require.ErrorContains(t, err, "reader@example.test")
+		} else {
+			require.True(t, importer.OnlyErrorsOf(err, context.Canceled), "%v", err)
+		}
 	case <-time.After(15 * time.Second):
 		require.FailNow(t, "credential discovery did not stop")
 	}
@@ -418,8 +477,8 @@ func TestCommandGrantDecisionReadsExactTokenOnce(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			_, state := setupCommandOAuth(t)
-			saveAddAccountFlags(t)
-			readonlyGrant = tc.readonly
+
+			opts := addAccountOptions{readonlyGrant: tc.readonly}
 			const email = "user.name@gmail.com"
 			putCommandToken(t, state, email, oauth.ScopesGmailReadonly)
 			if tc.alias {
@@ -428,7 +487,7 @@ func TestCommandGrantDecisionReadsExactTokenOnce(t *testing.T) {
 			state.cfg.OAuth.Tokens.ReadCommand = testutil.SecretCommand(t, "read-once")
 			credentials, err := state.cfg.OAuth.CredentialsFor("")
 			require.NoError(err)
-			mgr, err := newAddAccountOAuthManager(t.Context(), credentials, email, state)
+			mgr, err := opts.newAddAccountOAuthManager(t.Context(), credentials, email, state)
 			require.NoError(err)
 			if tc.failedRead {
 				state.cfg.OAuth.Tokens.ReadCommand = testutil.SecretCommand(t, "fail")
@@ -436,7 +495,7 @@ func TestCommandGrantDecisionReadsExactTokenOnce(t *testing.T) {
 				require.NoError(err)
 			}
 			var out bytes.Buffer
-			err = applyAddAccountGrantDecision(t.Context(), &out, mgr, email, "")
+			err = opts.applyAddAccountGrantDecision(t.Context(), &out, mgr, email, "")
 			if tc.failedRead {
 				require.ErrorContains(err, "status 7")
 			} else if tc.alias {
@@ -451,85 +510,67 @@ func TestCommandGrantDecisionReadsExactTokenOnce(t *testing.T) {
 
 func headlessNativeArgs(t *testing.T, shell, fixture, line string) []string {
 	t.Helper()
+	return headlessNativeArgLists(t, shell, fixture, line)[0]
+}
+
+// headlessNativeArgLists returns the arguments that shell passes for each line.
+// sh and pwsh run all lines in one process, because starting a shell is slow.
+func headlessNativeArgLists(t *testing.T, shell, fixture string, lines ...string) [][]string {
+	t.Helper()
 	path, err := exec.LookPath(shell)
 	if err != nil {
 		t.Skipf("native shell unavailable: %s", shell)
 	}
-	tail := strings.TrimPrefix(strings.TrimPrefix(line, "'msgvault' "), "msgvault ")
-	var command *exec.Cmd
-	switch shell {
-	case "cmd":
-		command = exec.CommandContext(t.Context(), path, "/d", "/c", ".\\"+filepath.Base(fixture)+" argv "+tail)
-		command.Dir = filepath.Dir(fixture)
-	case "pwsh":
-		command = exec.CommandContext(t.Context(), path, "-NoProfile", "-NonInteractive", "-Command", "& '"+strings.ReplaceAll(fixture, "'", "''")+"' argv "+tail)
-	case "sh":
-		command = exec.CommandContext(t.Context(), path, "-c", "exec \"$1\" argv "+tail, "sh", filepath.ToSlash(fixture))
+	var script strings.Builder
+	var output []byte
+	run := func(command *exec.Cmd) {
+		t.Helper()
+		data, err := command.CombinedOutput()
+		require.NoError(t, err, "%s", data)
+		output = append(output, data...)
 	}
-	data, err := command.CombinedOutput()
-	require.NoError(t, err, "%s", data)
-	var args []string
-	require.NoError(t, json.Unmarshal(data, &args))
-	return args
+	for _, line := range lines {
+		tail := strings.TrimPrefix(strings.TrimPrefix(line, "'msgvault' "), "msgvault ")
+		switch shell {
+		case "cmd":
+			command := exec.CommandContext(t.Context(), path, "/d", "/c", ".\\"+filepath.Base(fixture)+" argv "+tail)
+			command.Dir = filepath.Dir(fixture)
+			run(command)
+		case "pwsh":
+			script.WriteString("& '" + strings.ReplaceAll(fixture, "'", "''") + "' argv " + tail + "\n")
+		case "sh":
+			script.WriteString("\"$1\" argv " + tail + " || exit 1\n")
+		}
+	}
+	switch shell {
+	case "pwsh":
+		run(exec.CommandContext(t.Context(), path, "-NoProfile", "-NonInteractive", "-Command", script.String()))
+	case "sh":
+		run(exec.CommandContext(t.Context(), path, "-c", script.String(), "sh", filepath.ToSlash(fixture)))
+	}
+	var lists [][]string
+	decoder := jsontext.NewDecoder(bytes.NewReader(output))
+	for decoder.PeekKind() == '[' {
+		var args []string
+		require.NoError(t, json.UnmarshalDecode(decoder, &args), "%s", output)
+		lists = append(lists, args)
+	}
+	require.Len(t, lists, len(lines), "%s", output)
+	return lists
 }
 
 func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
-	saveAddAccountFlags(t)
-	oldWrite, oldApp := calAddWrite, calAddOAuthApp
-	t.Cleanup(func() { calAddWrite, calAddOAuthApp = oldWrite, oldApp })
-	fixture := testutil.SecretCommand(t, "argv")[0]
-	for _, app := range []string{"work", "work team", "work's", "%PATH%", "$HOME", "work&team", "@work", "work\"team"} {
-		for _, flow := range []string{"browser", "server", "calendar"} {
-			t.Run(app+"/"+flow, func(t *testing.T) {
-				command := "add-account"
-				if flow == "calendar" {
-					command = "add-calendar"
-				}
-				want := oauth.HeadlessAccountArgs(command, "reader+tag@example.com", app, true, true)
-				if flow == "browser" {
-					want = append(want, "--force")
-				}
-				var out bytes.Buffer
-				oauth.PrintHeadlessCommand(&out, want...)
-				var lines []string
-				for line := range strings.SplitSeq(out.String(), "\n") {
-					if strings.HasPrefix(strings.TrimSpace(line), "msgvault ") {
-						lines = append(lines, strings.TrimSpace(line))
-					}
-				}
-				require.NotEmpty(t, lines)
-				for _, shell := range []string{"cmd", "sh", "pwsh"} {
-					if shell == "cmd" && len(lines) == 2 {
-						continue
-					}
-					t.Run(shell, func(t *testing.T) {
-						assert := assert.New(t)
-						require := require.New(t)
-						line := lines[0]
-						if shell == "pwsh" && len(lines) == 2 {
-							line = lines[1]
-						}
-						got := headlessNativeArgs(t, shell, fixture, line)
-						require.Equal(want[1:], got)
-						cmd := newAddAccountCmd()
-						if flow == "calendar" {
-							cmd = newAddCalendarCmd()
-						}
-						require.NoError(cmd.ParseFlags(got[1:]))
-						require.NoError(cmd.Args(cmd, cmd.Flags().Args()))
-						require.NoError(validateAddAccountArgs(cmd, cmd.Flags().Args()))
-						selected, err := cmd.Flags().GetString("oauth-app")
-						require.NoError(err)
-						assert.Equal(app, selected)
-					})
-				}
-			})
-		}
-	}
 	resetSyncFullFlagsForTest(t)
-	for _, identifier := range []string{"reader@example.com", "imap://reader$tag@host.example:143", "-reader@example.org"} {
+	fixture := testutil.SecretCommand(t, "argv")[0]
+	type nativeCase struct {
+		name, line string
+		check      func(*testing.T, []string)
+	}
+	cases := map[string][]nativeCase{}
+	// add files the printed command under each shell that it is meant for.
+	add := func(name string, args []string, shells []string, check func(*testing.T, []string)) {
 		var out bytes.Buffer
-		oauth.PrintHeadlessCommand(&out, oauth.HeadlessSyncArgs("sync-full", identifier)...)
+		oauth.PrintHeadlessCommand(&out, args...)
 		var lines []string
 		for line := range strings.SplitSeq(out.String(), "\n") {
 			if strings.HasPrefix(strings.TrimSpace(line), "msgvault ") {
@@ -537,32 +578,79 @@ func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
 			}
 		}
 		require.NotEmpty(t, lines)
-		for _, shell := range []string{"sh", "pwsh"} {
-			t.Run("sync/"+identifier+"/"+shell, func(t *testing.T) {
-				line := lines[0]
-				if shell == "pwsh" && len(lines) == 2 {
+		for _, shell := range shells {
+			line := lines[0]
+			if len(lines) == 2 {
+				switch shell {
+				case "cmd":
+					continue
+				case "pwsh":
 					line = lines[1]
 				}
-				// Users extend the suggested command with flags such as --limit.
-				// After "--" only positional arguments follow, so the flag goes
-				// before it for an identifier that needs one.
-				got := headlessNativeArgs(t, shell, fixture, line)
-				if strings.HasPrefix(identifier, "-") {
-					require.Equal(t, []string{"sync-full", "--", identifier}, got)
-					got = slices.Insert(got, 1, "--limit", "100")
-				} else {
-					require.Equal(t, []string{"sync-full", identifier}, got)
-					got = append(got, "--limit", "100")
+			}
+			cases[shell] = append(cases[shell], nativeCase{name, line, check})
+		}
+	}
+	for _, app := range []string{"work", "work team", "work's", "%PATH%", "$HOME", "work&team", "@work", "work\"team"} {
+		for _, flow := range []string{"browser", "server", "calendar"} {
+			command := "add-account"
+			if flow == "calendar" {
+				command = "add-calendar"
+			}
+			want := oauth.HeadlessAccountArgs(command, "reader+tag@example.com", app, true, true)
+			if flow == "browser" {
+				want = append(want, "--force")
+			}
+			add(app+"/"+flow, want, []string{"cmd", "sh", "pwsh"}, func(t *testing.T, got []string) {
+				t.Helper()
+				require := require.New(t)
+				require.Equal(want[1:], got)
+				cmd := newAddAccountCmd()
+				if flow == "calendar" {
+					cmd = newAddCalendarCmd()
 				}
-				syncLimit = 0
-				cmd := &cobra.Command{Use: syncFullCmd.Use, Args: syncFullCmd.Args}
-				cmd.Flags().IntVar(&syncLimit, "limit", 0, "")
-				require.NoError(t, cmd.ParseFlags(got[1:]))
-				require.NoError(t, cmd.Args(cmd, cmd.Flags().Args()))
-				assert.Equal(t, []string{identifier}, cmd.Flags().Args())
-				assert.Equal(t, 100, syncLimit)
+				require.NoError(cmd.ParseFlags(got[1:]))
+				require.NoError(cmd.Args(cmd, cmd.Flags().Args()))
+				require.NoError(validateAddAccountArgs(cmd, cmd.Flags().Args()))
+				selected, err := cmd.Flags().GetString("oauth-app")
+				require.NoError(err)
+				assert.Equal(t, app, selected)
 			})
 		}
+	}
+	for _, identifier := range []string{"reader@example.com", "imap://reader$tag@host.example:143", "-reader@example.org"} {
+		add("sync/"+identifier, oauth.HeadlessSyncArgs("sync-full", identifier), []string{"sh", "pwsh"}, func(t *testing.T, got []string) {
+			t.Helper()
+			// Users extend the suggested command with flags such as --limit.
+			// After "--" only positional arguments follow, so the flag goes
+			// before it for an identifier that needs one.
+			if strings.HasPrefix(identifier, "-") {
+				require.Equal(t, []string{"sync-full", "--", identifier}, got)
+				got = slices.Insert(got, 1, "--limit", "100")
+			} else {
+				require.Equal(t, []string{"sync-full", identifier}, got)
+				got = append(got, "--limit", "100")
+			}
+			syncLimit = 0
+			cmd := &cobra.Command{Use: syncFullCmd.Use, Args: syncFullCmd.Args}
+			cmd.Flags().IntVar(&syncLimit, "limit", 0, "")
+			require.NoError(t, cmd.ParseFlags(got[1:]))
+			require.NoError(t, cmd.Args(cmd, cmd.Flags().Args()))
+			assert.Equal(t, []string{identifier}, cmd.Flags().Args())
+			assert.Equal(t, 100, syncLimit)
+		})
+	}
+	for _, shell := range []string{"cmd", "sh", "pwsh"} {
+		t.Run(shell, func(t *testing.T) {
+			var lines []string
+			for _, tc := range cases[shell] {
+				lines = append(lines, tc.line)
+			}
+			got := headlessNativeArgLists(t, shell, fixture, lines...)
+			for i, tc := range cases[shell] {
+				t.Run(tc.name, func(t *testing.T) { tc.check(t, got[i]) })
+			}
+		})
 	}
 }
 

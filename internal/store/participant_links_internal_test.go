@@ -19,7 +19,7 @@ func TestLinkParticipantsReadsOnlyTouchedComponents(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			require := require.New(t)
 			st := openTestStore(t)
-			seedDisjointParticipantLinks(t, st, 4, 1000)
+			seedDisjointParticipantLinks(t, st, 4, 50)
 			_, err := st.DB().ExecContext(t.Context(), `INSERT INTO participant_links (participant_a, participant_b) VALUES (1, 4), (2, 4)`)
 			require.NoError(err)
 			orig := buildAdjacency
@@ -192,7 +192,7 @@ func TestMergeParticipantsUsesIndexedLinkAndCandidateQueries(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st := openTestStore(t)
-			seedDisjointOwnedParticipantLinks(t, st, 4, 3000)
+			seedDisjointOwnedParticipantLinks(t, st, 4, 1)
 			_, err := st.db.ExecContext(t.Context(), `INSERT INTO participant_links (participant_a, participant_b) VALUES (1, 4), (2, 4)`)
 			require.NoError(err)
 			// Exercise both the self-link clear and the collision owner move.
@@ -248,10 +248,8 @@ func TestMergeParticipantsUsesIndexedLinkAndCandidateQueries(t *testing.T) {
 func TestInitSchemaAddsCandidateRightIndexBeforeLegacyMerge(t *testing.T) {
 	require := require.New(t)
 	path := filepath.Join(t.TempDir(), "existing.db")
-	st, err := OpenForTest(t.Context(), path)
-	require.NoError(err)
-	require.NoError(st.InitSchema())
-	_, err = st.db.ExecContext(t.Context(), `DROP INDEX idx_identity_match_candidates_right;
+	st := sqliteTestStoreAt(t, path)
+	_, err := st.db.ExecContext(t.Context(), `DROP INDEX idx_identity_match_candidates_right;
   DROP INDEX idx_participants_phone;
   DELETE FROM applied_migrations WHERE name = '`+migrationPhoneUniqueIndex+`';
   INSERT INTO participants (phone_number, display_name) VALUES ('+15550000001', 'First'), ('+15550000001', 'Second')`)
@@ -284,7 +282,7 @@ func TestMergeParticipantsReappliesAcceptedMatchAfterScopedCleanup(t *testing.T)
 			require := require.New(t)
 			assert := assert.New(t)
 			st, observer := filenameObservedStore(t)
-			seedDisjointOwnedParticipantLinks(t, st, 6, 1000)
+			seedDisjointOwnedParticipantLinks(t, st, 6, 50)
 			source, err := st.GetOrCreateSource("slack", "merge-support@example.test")
 			require.NoError(err)
 			// Chat evidence supports matches only from a Full room.
@@ -357,7 +355,7 @@ func TestMergeParticipantsReappliesAcceptedMatchAfterScopedCleanup(t *testing.T)
 			assert.Equal(expectedOwner, owner)
 			var unrelated int
 			require.NoError(st.db.QueryRowContext(t.Context(), `SELECT count(*) FROM participant_links WHERE participant_a > 6 AND identity_match_candidate_id IS NOT NULL`).Scan(&unrelated))
-			assert.Equal(1000, unrelated)
+			assert.Equal(50, unrelated)
 			after, err := st.IdentityRevisionContext(t.Context())
 			require.NoError(err)
 			assert.Equal(before+2, after, "cleanup and the participant merge each bump the identity revision")

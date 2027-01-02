@@ -5,14 +5,15 @@ import (
 	"database/sql"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/imessage"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/scheduler/applejob"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -38,7 +39,7 @@ func TestBuildCacheAfterIMessageSentinelDates(t *testing.T) {
 	}
 	dbPath := filepath.Join(tmp, "msgvault.db")
 	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	src, err := resolveImessageSource(st)
+	src, err := applejob.ResolveIMessageSource(t.Context(), st)
 	require.NoError(err)
 	require.NoError(st.AddAccountIdentity(src.ID, "owner@example.test", "manual"))
 	c, err := imessage.NewClient(t.Context(), chatPath, imessage.WithOwnerHandle("owner@example.test"))
@@ -55,7 +56,7 @@ func TestBuildCacheAfterIMessageSentinelDates(t *testing.T) {
 	assert.Equal(2, undated)
 	require.NoError(st.Close())
 	analyticsDir := filepath.Join(tmp, "analytics")
-	result, err := buildCache(t.Context(), dbPath, analyticsDir, true)
+	result, err := cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err, "sentinel placeholders must not break identity validation")
 	assert.False(result.Skipped)
 
@@ -69,39 +70,24 @@ func TestBuildCacheAfterIMessageSentinelDates(t *testing.T) {
 	assert.Equal(2, exported)
 }
 
+// A cleared date keeps its message ID, so only a forced re-export removes the
+// message from the dated analytics. The real cache child does it.
 func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
+	testutil.SkipIfPostgres(t, "reads the analytics cache of a SQLite archive")
 	assert, require := assert.New(t), require.New(t)
-	tmp := t.TempDir()
-	chatPath, chat := testutil.NewIMessageChatDB(t)
-	_, err := chat.ExecContext(t.Context(), `
- INSERT INTO chat VALUES ('any;-;synthetic', NULL, 'peer@example.test');
- INSERT INTO message VALUES ('synthetic-1', NULL, NULL, 725760000000000000, 0, 'SMS', 0, NULL);
- INSERT INTO message VALUES ('synthetic-2', NULL, NULL, 725846400000000000, 0, 'SMS', 0, NULL);
- INSERT INTO chat_message_join VALUES (1,1);
- INSERT INTO chat_message_join VALUES (1,2);
- `)
-	require.NoError(err)
-
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = tmp
-	dbPath := cfg.DatabaseDSN()
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	src, err := resolveImessageSource(st)
-	require.NoError(err)
-	require.NoError(st.AddAccountIdentity(src.ID, "owner@example.test", "manual"))
-	c, err := imessage.NewClient(t.Context(), chatPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = c.Close() })
-	summary, err := c.Import(t.Context(), st, src.ID)
-	require.NoError(err)
-	assert.Equal(2, summary.MessagesImported)
-	assert.Zero(summary.Skipped)
-	_ = retitleImessageChats(t.Context(), st)
-	require.NoError(st.Close())
-	result, err := buildCache(t.Context(), dbPath, cfg.AnalyticsDir(), true)
-	require.NoError(err)
-	assert.False(result.Skipped)
-
+	f := newDaemonImportFixture(t)
+	f.runCacheChildren(t)
+	runChild := streamCacheBuild
+	streamCacheBuild = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
+		f.modes = append(f.modes, mode)
+		return runChild(ctx, mode, emit)
+	}
+	path := writeTwoIMessages(t)
+	run := func() string {
+		stdout, stderr, err := f.run(t.Context(), "import-imessage", "--no-attachments", "--db-path="+path)
+		require.NoError(err, stderr)
+		return stdout
+	}
 	cachedMessages := func(sourceMessageID string) int {
 		analytics, err := sql.Open("duckdb", "")
 		require.NoError(err)
@@ -109,101 +95,50 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 		var count int
 		require.NoError(analytics.QueryRowContext(t.Context(), `
  SELECT COUNT(*) FROM read_parquet(?, hive_partitioning=true)
- WHERE source_message_id = ?`, filepath.Join(cfg.AnalyticsDir(), "messages", "**", "*.parquet"), sourceMessageID).Scan(&count))
+ WHERE source_message_id = ?`, filepath.Join(f.cfg.AnalyticsDir(), "messages", "**", "*.parquet"), sourceMessageID).Scan(&count))
 		return count
 	}
+	assert.Contains(run(), "2 imported, 2 added, 0 updated")
 	assert.Equal(1, cachedMessages("1"), "initial cache should contain the dated message")
 
-	st, err = store.Open(dbPath)
+	chat, err := sql.Open("sqlite3", path)
 	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
+	t.Cleanup(func() { _ = chat.Close() })
 	_, err = chat.ExecContext(t.Context(), `UPDATE message SET date = ? WHERE ROWID = 1`, int64(math.MaxInt64))
 	require.NoError(err)
-	summary, err = c.Import(t.Context(), st, src.ID)
-	require.NoError(err)
-	assert.Equal(2, summary.MessagesImported)
-	var sentAt, internalDate sql.NullTime
-	require.NoError(st.DB().QueryRowContext(t.Context(), `
- SELECT sent_at, internal_date FROM messages WHERE source_id = ? AND source_message_id = '1'`, src.ID).Scan(&sentAt, &internalDate))
-	assert.False(sentAt.Valid)
-	assert.False(internalDate.Valid)
-
-	state := &invocation{cfg: cfg}
-	require.Equal(1, summary.DatesCleared)
-	// An interrupted import reaches finishImessageImport with its context
-	// already cancelled; the cache refresh must still run.
-	interrupted, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.NoError(finishImessageImport(interrupted, st, state, summary))
+	f.modes = nil
+	assert.Contains(run(), "Dates cleared:    1")
+	assert.Equal(1, f.count(t, "messages WHERE sent_at IS NULL AND internal_date IS NULL"))
+	assert.Equal([]buildCacheMode{buildCacheModeMessages}, f.modes)
 	assert.Equal(0, cachedMessages("1"), "the cache must drop the message whose date was cleared")
+	assert.Equal(1, cachedMessages("2"))
 }
 
-func TestFinishImessageImportSkipsCacheBuildForPostgres(t *testing.T) {
+func TestImportImessageAppliesContactsAndRetitlesChats(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
-	src, err := resolveImessageSource(st)
+	f := newDaemonImportFixture(t)
+	path, chat := testutil.NewIMessageChatDB(t)
+	_, err := chat.ExecContext(t.Context(), `
+		INSERT INTO chat VALUES ('any;-;peer@example.test', NULL, 'peer@example.test');
+		INSERT INTO chat_handle_join VALUES (1, 1);
+		INSERT INTO message VALUES ('synthetic-1', 'hello', NULL, 725760000000000000, 0, 'SMS', 0, 1);
+		INSERT INTO chat_message_join VALUES (1, 1);
+	`)
 	require.NoError(err)
-	participantID, err := st.EnsureParticipant("peer@example.test", "Synthetic Person", "example.test")
-	require.NoError(err)
-	conversationID, err := st.EnsureConversationWithType(
-		src.ID, "synthetic-chat", "direct_chat", "peer@example.test",
-	)
-	require.NoError(err)
-	require.NoError(st.EnsureConversationParticipant(conversationID, participantID, "member"))
-
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DatabaseURL = "postgres://user:pass@example.test:5432/msgvault"
-	state := &invocation{cfg: cfg}
-	require.NoError(finishImessageImport(t.Context(), st, state, &imessage.ImportSummary{}))
-	var title string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations WHERE id = ?`, conversationID).Scan(&title))
-	assert.Equal("Synthetic Person", title)
-}
-
-func TestPrintImessageSummaryReportsCountersAndClearedDates(t *testing.T) {
-	assert := assert.New(t)
-	done := captureStdout(t)
-	printImessageSummary(&imessage.ImportSummary{BodiesUndecoded: 2, DatesCleared: 2, MessagesImported: 3, MessagesAdded: 1, MessagesUpdated: 2}, time.Now())
-	output := done()
-	assert.Contains(output, "  Unreadable text:  2 errors\n")
-	assert.Contains(output, "  Dates cleared:    2\n")
-	assert.Contains(output, "3 imported, 1 added, 2 updated")
-
-	done = captureStdout(t)
-	printImessageSummary(&imessage.ImportSummary{}, time.Now())
-	assert.NotContains(done(), "Dates cleared")
-}
-
-func TestPrintImessageSummaryUsesSingularError(t *testing.T) {
-	done := captureStdout(t)
-	printImessageSummary(&imessage.ImportSummary{BodiesUndecoded: 1}, time.Now())
-	assert.Contains(t, done(), "  Unreadable text:  1 error\n")
-}
-
-func TestPrintImessageSummaryPointsAtMessagesRootForCustomDatabase(t *testing.T) {
-	assert := assert.New(t)
-	previousDB, previousRoot := importImessageDBPath, importImessageMessagesRoot
-	t.Cleanup(func() { importImessageDBPath, importImessageMessagesRoot = previousDB, previousRoot })
-	summary := &imessage.ImportSummary{AttachmentsUnavailable: 1}
-
-	importImessageDBPath, importImessageMessagesRoot = "/copy/chat.db", ""
-	done := captureStdout(t)
-	printImessageSummary(summary, time.Now())
-	assert.Contains(done(), "--messages-root")
-
-	importImessageDBPath, importImessageMessagesRoot = "", ""
-	done = captureStdout(t)
-	printImessageSummary(summary, time.Now())
-	assert.NotContains(done(), "--messages-root")
-
-	skipped := &imessage.ImportSummary{AttachmentsSkipped: 1}
-	importImessageDBPath, importImessageMessagesRoot = "/copy/chat.db", ""
-	done = captureStdout(t)
-	printImessageSummary(skipped, time.Now())
-	assert.Contains(done(), "--messages-root")
-
-	importImessageDBPath, importImessageMessagesRoot = "/copy/chat.db", "/copy"
-	done = captureStdout(t)
-	printImessageSummary(skipped, time.Now())
-	assert.NotContains(done(), "--messages-root")
+	var handle string
+	require.NoError(chat.QueryRowContext(t.Context(), `SELECT id FROM handle WHERE ROWID = 1`).Scan(&handle))
+	field := "TEL"
+	if strings.Contains(handle, "@") {
+		field = "EMAIL"
+	}
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "contacts.vcf", []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Synthetic Person\r\n"+field+":"+handle+"\r\nEND:VCARD\r\n"))
+	stdout, stderr, err := f.runIn(t.Context(), dir, "import-imessage", "--no-attachments", "--contacts=contacts.vcf", "--db-path="+path)
+	require.NoError(err, stderr)
+	assert.Contains(stdout, "Contacts applied:\n  Source:           contacts.vcf (1 entries)")
+	assert.Equal(1, f.count(t, "participants WHERE display_name = 'Synthetic Person'"))
+	assert.Equal(1, f.count(t, "conversations WHERE title = 'Synthetic Person'"))
+	if !f.store.IsPostgreSQL() {
+		assert.Equal([]buildCacheMode{buildCacheModeMessages}, f.modes)
+	}
 }

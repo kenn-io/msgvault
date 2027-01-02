@@ -18,8 +18,10 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/gcal"
+	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 const (
@@ -67,6 +69,7 @@ type Options struct {
 type Result struct {
 	CalendarsSynced int
 	EventsAdded     int
+	EventsUpdated   int
 	EventsCancelled int
 	InsertedIDs     []int64
 }
@@ -119,10 +122,12 @@ func (s *Syncer) Full(ctx context.Context) (Result, error) {
 
 	var result Result
 	var firstErr error
+	foundCalendars := make(map[string]bool, len(s.opts.Calendars))
 	for _, cal := range cals {
 		if !s.includeCalendar(cal) {
 			continue
 		}
+		foundCalendars[cal.ID] = true
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
@@ -140,6 +145,9 @@ func (s *Syncer) Full(ctx context.Context) (Result, error) {
 		result.CalendarsSynced++
 	}
 	s.enqueue(ctx, result.InsertedIDs)
+	if missingErr := missingCalendarsError(s.opts.Calendars, foundCalendars); missingErr != nil {
+		firstErr = errors.Join(firstErr, missingErr)
+	}
 	return result, firstErr
 }
 
@@ -160,10 +168,12 @@ func (s *Syncer) RegisterCalendars(ctx context.Context) ([]gcal.Calendar, error)
 		return nil, fmt.Errorf("enumerate calendars: %w", err)
 	}
 	var registered []gcal.Calendar
+	foundCalendars := make(map[string]bool, len(s.opts.Calendars))
 	for _, cal := range cals {
 		if !s.includeCalendar(cal) {
 			continue
 		}
+		foundCalendars[cal.ID] = true
 		src, err := s.getOrCreateCalendarSource(ctx, cal)
 		if err != nil {
 			return nil, fmt.Errorf("get/create source for %s: %w", cal.ID, err)
@@ -175,6 +185,9 @@ func (s *Syncer) RegisterCalendars(ctx context.Context) ([]gcal.Calendar, error)
 			return nil, err
 		}
 		registered = append(registered, cal)
+	}
+	if missingErr := missingCalendarsError(s.opts.Calendars, foundCalendars); missingErr != nil {
+		return registered, missingErr
 	}
 	return registered, nil
 }
@@ -267,9 +280,14 @@ func (s *Syncer) syncCalendarFull(
 	limitHit := false
 
 	fail := func(e error) error {
-		_ = s.store.FailSync(syncID, e.Error())
+		_ = s.store.FailSyncContext(context.WithoutCancel(ctx), syncID, e.Error())
 		return e
 	}
+	defer func() {
+		if syncerr.Recovered(recover(), &retErr) {
+			_ = fail(retErr)
+		}
+	}()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -286,6 +304,12 @@ func (s *Syncer) syncCalendarFull(
 		if err != nil {
 			return fail(fmt.Errorf("events.list: %w", err))
 		}
+		if page.AccessRole != "" && page.AccessRole != cal.AccessRole {
+			cal.AccessRole = page.AccessRole
+			if err := s.store.UpdateSourceSyncConfig(ctx, src.ID, s.sourceConfigJSON(cal)); err != nil {
+				return fail(fmt.Errorf("write sync config: %w", err))
+			}
+		}
 
 		for i := range page.Items {
 			if s.opts.Limit > 0 && ingested >= s.opts.Limit {
@@ -293,7 +317,7 @@ func (s *Syncer) syncCalendarFull(
 				break
 			}
 			ev := page.Items[i]
-			added, cancelled, err := s.persistOne(ctx, src.ID, cal, ev, result)
+			added, updated, err := s.persistOne(ctx, src.ID, cal, ev, result)
 			if err != nil {
 				return fail(fmt.Errorf("persist event %s: %w", ev.ID, err))
 			}
@@ -302,7 +326,7 @@ func (s *Syncer) syncCalendarFull(
 			if added {
 				cp.MessagesAdded++
 			}
-			if cancelled {
+			if updated {
 				cp.MessagesUpdated++
 			}
 		}
@@ -320,7 +344,7 @@ func (s *Syncer) syncCalendarFull(
 		if resumeEligible {
 			checkpoint := cp
 			checkpoint.PageToken = encodeCalendarFullCheckpoint(pageToken)
-			if err := s.store.UpdateSyncCheckpoint(syncID, &checkpoint); err != nil {
+			if err := s.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &checkpoint); err != nil {
 				return fail(fmt.Errorf("checkpoint: %w", err))
 			}
 		}
@@ -356,7 +380,7 @@ func (s *Syncer) syncCalendarFull(
 	_ = s.store.CheckpointWALPassive(ctx)
 	s.logger.Info("calendar full sync complete",
 		"calendar", cal.ID, "events_processed", cp.MessagesProcessed,
-		"events_added", cp.MessagesAdded, "events_cancelled", cp.MessagesUpdated)
+		"events_added", cp.MessagesAdded, "events_updated_or_cancelled", cp.MessagesUpdated)
 	return nil
 }
 
@@ -398,26 +422,57 @@ func decodeCalendarFullCheckpoint(raw sql.NullString) (string, bool) {
 }
 
 // persistOne routes an event to ingest or cancellation handling and updates the
-// run result. Returns (added, cancelled).
+// run result. Returns (added, updated or cancelled).
 func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calendar, ev gcal.Event, result *Result) (bool, bool, error) {
 	if ev.IsCancelled() {
-		id, inserted, err := s.flagCancelled(ctx, sourceID, cal, ev)
+		id, changed, err := s.flagCancelled(ctx, sourceID, cal, ev)
 		if err != nil {
 			return false, false, err
 		}
-		result.EventsCancelled++
-		if id != 0 {
+		if changed {
+			result.EventsCancelled++
 			result.InsertedIDs = append(result.InsertedIDs, id)
 		}
-		return inserted, true, nil
+		return false, changed, nil
+	}
+	key := deriveSourceMessageID(ev)
+	stored, err := s.store.StoredMessagesContext(ctx, sourceID, gcal.RawFormat, []string{key})
+	if err != nil {
+		return false, false, err
+	}
+	old, exists := stored[key]
+	statusChanged := false
+	if exists {
+		if metaRow, merr := s.store.GetMessageMetadataContext(ctx, old.ID); merr == nil && metaRow.Valid {
+			var priorMeta struct {
+				Status string `json:"status"`
+			}
+			if json.Unmarshal([]byte(metaRow.String), &priorMeta) == nil && priorMeta.Status == gcal.StatusCancelled {
+				statusChanged = true
+			}
+		}
+	}
+	if exists && redactsPrivateEvents(cal) && isRedactedPrivate(ev) {
+		if err := mergeRedactedPrivate(old.Raw, &ev); err != nil {
+			return false, false, err
+		}
+	}
+	ev.Raw, err = eventRaw(ev)
+	if err != nil {
+		return false, false, err
 	}
 	id, err := s.ingestEvent(ctx, sourceID, cal, ev)
 	if err != nil {
 		return false, false, err
 	}
-	result.EventsAdded++
 	result.InsertedIDs = append(result.InsertedIDs, id)
-	return true, false, nil
+	changed := exists && (statusChanged || !meetingarchive.JSONEvidenceEqual(old.Raw, ev.Raw))
+	if !exists {
+		result.EventsAdded++
+	} else if changed {
+		result.EventsUpdated++
+	}
+	return !exists, changed, nil
 }
 
 // enqueue forwards ingested ids to the embed worker if vector search is enabled.
@@ -442,6 +497,25 @@ func (s *Syncer) includeCalendar(cal gcal.Calendar) bool {
 		return true
 	}
 	return accessRoleRank(cal.AccessRole) >= accessRoleRank(s.minAccessRole())
+}
+
+func missingCalendarsError(requested []string, found map[string]bool) error {
+	if len(requested) == 0 {
+		return nil
+	}
+	var missing []string
+	seen := make(map[string]bool, len(requested))
+	for _, id := range requested {
+		if found[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		missing = append(missing, id)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("calendar(s) not found: %s", strings.Join(missing, ", "))
 }
 
 func (s *Syncer) includeRegisteredCalendar(cal gcal.Calendar) bool {
@@ -479,7 +553,7 @@ func accessRoleRank(role string) int {
 	switch role {
 	case accessRoleOwner:
 		return 3
-	case accessRoleWriter:
+	case accessRoleWriter, "writerWithoutPrivateAccess":
 		return 2
 	case accessRoleReader:
 		return 1
@@ -536,7 +610,7 @@ func (s *Syncer) getOrCreateCalendarSource(
 		source = migrate
 	}
 	if source == nil {
-		source, err = s.store.GetOrCreateSource(gcal.SourceType, identifier)
+		source, err = s.store.GetOrCreateSourceContext(context.WithoutCancel(ctx), gcal.SourceType, identifier)
 		if err != nil {
 			return nil, err
 		}
@@ -548,9 +622,19 @@ func (s *Syncer) getOrCreateCalendarSource(
 }
 
 // ValidateWritableCalendars refuses archive writes to calendars whose only
-// matching source has been retired. It performs no source migration or other
+// matching source has been retired. With notify set it also refuses calendars
+// whose account or live source has sending off. It performs no source migration or other
 // archive mutation, so callers can run it before changing the provider.
-func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []string) error {
+func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []string, notify bool) error {
+	if notify {
+		off, err := s.store.GmailSendingBlockedContext(ctx, s.opts.AccountEmail)
+		if err != nil {
+			return fmt.Errorf("read Google account delivery policy: %w", err)
+		}
+		if off {
+			return store.ErrAccountSendingBlocked
+		}
+	}
 	sources, err := s.store.GetSourcesByTypeAndAccountContext(ctx, gcal.SourceType, s.opts.AccountEmail)
 	if err != nil {
 		return fmt.Errorf("find existing calendar sources: %w", err)
@@ -559,22 +643,52 @@ func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []st
 		if calendarID == "" {
 			continue
 		}
-		retiredMatch := false
-		liveMatch := false
-		for _, src := range sources {
-			if parseSourceConfig(src.SyncConfig).CalendarID != calendarID {
-				continue
-			}
-			if src.MergedIntoSourceID != 0 {
-				retiredMatch = true
-				continue
-			}
-			liveMatch = true
-			break
-		}
-		if !liveMatch && retiredMatch {
+		live, retiredMatch := calendarSourceMatches(sources, calendarID)
+		if len(live) == 0 && retiredMatch {
 			identifier := s.opts.AccountEmail + "/" + calendarID
 			return fmt.Errorf("calendar source %q is retired: %w", identifier, store.ErrSourceRetired)
+		}
+		if notify {
+			identifier := s.sourceIdentifier(gcal.Calendar{ID: calendarID})
+			source, err := s.store.GetSourceByTypeAndIdentifier(ctx, gcal.SourceType, identifier)
+			if err != nil && !errors.Is(err, store.ErrSourceNotFound) {
+				return fmt.Errorf("find calendar source by identifier: %w", err)
+			}
+			if err == nil && source.MergedIntoSourceID == 0 && !slices.ContainsFunc(live, func(src *store.Source) bool { return src.ID == source.ID }) {
+				live = append(live, source)
+			}
+			if err := s.validateSourcesMaySend(ctx, live); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// calendarSourceMatches returns the live sources for calendarID and whether a
+// retired source also matches it.
+func calendarSourceMatches(sources []*store.Source, calendarID string) (live []*store.Source, retired bool) {
+	for _, src := range sources {
+		if parseSourceConfig(src.SyncConfig).CalendarID != calendarID {
+			continue
+		}
+		if src.MergedIntoSourceID != 0 {
+			retired = true
+			continue
+		}
+		live = append(live, src)
+	}
+	return live, retired
+}
+
+func (s *Syncer) validateSourcesMaySend(ctx context.Context, sources []*store.Source) error {
+	for _, src := range sources {
+		policy, err := s.store.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{SourceID: src.ID})
+		if err != nil {
+			return fmt.Errorf("read calendar delivery policy: %w", err)
+		}
+		if policy.BlocksPublicDelivery() {
+			return store.ErrAccountSendingBlocked
 		}
 	}
 	return nil

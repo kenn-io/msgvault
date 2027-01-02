@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +26,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestExportEMLUsesLocalDaemonHTTPAndPreservesFileOutput(t *testing.T) {
@@ -111,7 +111,7 @@ func TestExportEMLHTTPErrors(t *testing.T) {
 }
 
 func TestExportEMLRejectsNonMIMERaw(t *testing.T) {
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, err := st.GetOrCreateSource("message_import", "north@example.test")
 	require.NoError(t, err)
 	convID, err := st.EnsureConversation(t.Context(), src.ID, "room", "Room")
@@ -176,6 +176,22 @@ func TestWriteExportedEMLDefaultsToSourceMessageIDFilename(t *testing.T) {
 	assert.Contains(out.String(), "Exported message to: INBOX___42.eml")
 }
 
+func TestWriteExportedEMLKeepsLongIMAPMessagesApart(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cmd := &cobra.Command{Use: "export-eml"}
+	cmd.SetOut(io.Discard)
+	// The UID that tells messages apart comes after the mailbox name.
+	mailbox := strings.Repeat("a", 240)
+	for _, uid := range []string{"1", "2"} {
+		require.NoError(t, writeExportedEML(cmd, mailbox+"|"+uid, "", []byte("message "+uid)))
+	}
+	for _, uid := range []string{"1", "2"} {
+		got, err := os.ReadFile(mailbox + "_" + uid + ".eml")
+		require.NoError(t, err)
+		assert.Equal(t, "message "+uid, string(got))
+	}
+}
+
 func TestWriteExportedEMLWritesRawBytesToStdout(t *testing.T) {
 	raw := []byte("From: alice@example.com\r\nSubject: Raw\r\n\r\nBody")
 	var out bytes.Buffer
@@ -236,7 +252,7 @@ func emlHTTPErrorDaemon(t *testing.T, status int, body string) *httptest.Server 
 func TestExportEMLThreadWritesEveryOriginalInOrder(t *testing.T) {
 	must := require.New(t)
 	checks := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 
 	src, err := st.GetOrCreateSource("imap", "owner@example.com")
 	must.NoError(err)
@@ -316,7 +332,7 @@ func emlArchiveCommand(t *testing.T, st *store.Store, beforeRequest func(*http.R
 func TestExportEMLThreadResolvesNumericReferencesAndAccount(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), src.ID, "wanted-thread", "Wanted")
@@ -369,7 +385,7 @@ func TestExportEMLThreadHandlesOriginalReadFailures(t *testing.T) {
 		t.Run(missing, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 			require.NoError(err)
 			conv, err := st.EnsureConversation(t.Context(), src.ID, "partial-thread", "Partial")
@@ -426,7 +442,7 @@ func TestExportEMLThreadHandlesOriginalReadFailures(t *testing.T) {
 func TestExportEMLThreadKeepsInitialMembershipDuringInsert(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), src.ID, "large-thread", "Large")
@@ -439,9 +455,17 @@ func TestExportEMLThreadKeepsInitialMembershipDuringInsert(t *testing.T) {
 		}, RawMIME: []byte(name)})
 		return err
 	}
-	for i := 1; i <= 501; i++ {
-		require.NoError(persist(fmt.Sprintf("original-%03d", i), base.Add(time.Duration(i)*time.Minute)))
-	}
+	at := func(position int) time.Time { return base.Add(time.Duration(position) * time.Minute) }
+	require.NoError(persist("original-001", at(1)))
+	require.NoError(persist("original-002", at(2)))
+	// Pass the 500 messages that one internal batch holds. The filler has no
+	// original MIME, so the export lists it without downloading it.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+		WITH RECURSIVE filler(i) AS (SELECT 3 UNION ALL SELECT i + 1 FROM filler WHERE i < 500)
+		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sent_at)
+		SELECT ?, ?, 'filler-' || i, 'email', ? FROM filler`), src.ID, conv, at(3))
+	require.NoError(err)
+	require.NoError(persist("original-501", at(501)))
 	var inserted sync.Once
 	cmd, out, dataDir := emlArchiveCommand(t, st, func(r *http.Request) {
 		if r.URL.Path == "/api/v1/cli/message/original" ||
@@ -453,9 +477,61 @@ func TestExportEMLThreadKeepsInitialMembershipDuringInsert(t *testing.T) {
 	require.NoError(runExportEMLThread(cmd, "original-001", "", outDir))
 	entries, err := os.ReadDir(outDir)
 	require.NoError(err)
-	require.Len(entries, 501)
-	for i, entry := range entries {
-		assert.Equal(fmt.Sprintf("%03d-original-%03d.eml", i+1, i+1), entry.Name())
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
 	}
-	assert.Contains(out.String(), "Exported 501 of 501 messages")
+	assert.Equal([]string{"001-original-001.eml", "002-original-002.eml", "501-original-501.eml"}, names)
+	assert.Contains(out.String(), "Exported 3 of 501 messages")
+}
+
+// Some providers number their messages, so a hidden archive ID can equal
+// another message's provider ID.
+func TestHiddenNumericIDNeverOpensProviderMatch(t *testing.T) {
+	st := lendTestArchive(t)
+	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
+	require.NoError(t, err)
+	persist := func(thread, provider, body string) int64 {
+		conv, err := st.EnsureConversation(t.Context(), src.ID, thread, thread)
+		require.NoError(t, err)
+		id, err := st.PersistMessage(&store.MessagePersistData{
+			Message:  &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: provider, MessageType: "email"},
+			BodyText: sql.NullString{String: body, Valid: true},
+			RawMIME:  []byte("Subject: " + body + "\r\n\r\n" + body),
+		})
+		require.NoError(t, err)
+		return id
+	}
+	keep, hidden := persist("copies", "keep", "copy"), persist("copies", "drop", "copy")
+	ref := strconv.FormatInt(hidden, 10)
+	persist("unrelated", ref, "unrelated")
+	_, err = st.MergeDuplicates(t.Context(), keep, []int64{hidden}, "batch")
+	require.NoError(t, err)
+
+	cmd, out, dataDir := emlArchiveCommand(t, st, nil)
+	exportDir := filepath.Join(dataDir, "export")
+	for name, run := range map[string]func() error{
+		"show":                func() error { return showHTTPMessage(cmd, ref) },
+		"export attachments":  func() error { return runExportAttachmentsHTTP(cmd, ref) },
+		"export eml":          func() error { return runExportEML(cmd, ref, stdoutSentinel) },
+		"export eml --thread": func() error { return runExportEMLThread(cmd, ref, "", exportDir) },
+		"show thread": func() error {
+			thread := newShowThreadCmd()
+			thread.SetContext(cmd.Context())
+			thread.SetOut(out)
+			return thread.RunE(thread, []string{ref})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out.Reset()
+			err := run()
+			require.Error(t, err)
+			classified := classifyCLIError(cmd, err)
+			assert.Equal(t, "message_hidden", classified.Code)
+			assert.Equal(t, 4, classified.ExitCode)
+			assert.Contains(t, classified.Message+classified.Hint, "deduplicate --undo")
+			assert.Empty(t, out.String(), "stdout")
+			assert.NoDirExists(t, exportDir)
+		})
+	}
 }

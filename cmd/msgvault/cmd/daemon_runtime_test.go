@@ -2,11 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -18,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
 )
@@ -27,7 +31,7 @@ func TestListLiveDaemonRuntimeRecordsEmptyDoesNotProbeOwnership(t *testing.T) {
 	dataDir := t.TempDir()
 	// Denying read-write access makes an ownership probe observable without
 	// racing startup for the lock.
-	lockPath := daemonOwnerLockPath(dataDir)
+	lockPath := cliarchive.DaemonOwnerLockPath(dataDir)
 	require.NoError(os.WriteFile(lockPath, nil, 0o400))
 	t.Cleanup(func() { require.NoError(os.Chmod(lockPath, 0o600)) })
 	lock, err := os.OpenFile(lockPath, os.O_RDWR, 0)
@@ -89,6 +93,7 @@ func TestWriteDaemonRuntimePublishesKitRecord(t *testing.T) {
 	assert.Equal(strconv.Itoa(8123), rec.Metadata[runtimePort], "port metadata")
 	assert.Equal(strconv.Itoa(daemonAPIVersion), rec.Metadata[runtimeAPIVersion], "api version metadata")
 	assert.Equal(api.APISchemaVersion, rec.Metadata[runtimeAPISchemaVersion], "api schema metadata")
+	require.ErrorContains(compareAPISchemas(rec.Metadata[runtimeAPISchemaVersion], "6.0.0"), "incompatible", "older CLIs only request consent for attachment uploads")
 	assert.Equal(daemonAPIKeyFingerprint("test-api-key"), rec.Metadata[runtimeAuthFingerprint], "api key fingerprint metadata")
 	assert.Equal(shutdownToken, rec.Metadata[runtimeShutdownToken], "shutdown token metadata")
 	assert.Equal(daemonStartupPhaseInitial, rec.Metadata[runtimeStartupPhase], "startup phase metadata")
@@ -698,7 +703,7 @@ func TestListLiveDaemonRuntimeRecordsDoesNotTrustAnotherDaemonsLeaseForServingMi
 	assert := assert.New(t)
 	dataDir := t.TempDir()
 
-	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err, "acquire daemon ownership")
 	t.Cleanup(func() { require.NoError(owner.Close(), "release daemon ownership") })
 
@@ -913,4 +918,50 @@ func TestListLiveDaemonRuntimeRecordsSkipsUnverifiableMismatchWithoutDeleting(t 
 	require.NoError(err, "list live records")
 	assert.Empty(records, "unverifiable identity mismatch must not count as live")
 	assertRuntimeRecordFileExists(t, dataDir)
+}
+
+// TestHelperProcess is a cross-platform subprocess for daemon lifecycle tests.
+// It re-execs the test binary rather than depending on an external shell (sh),
+// which may be absent on minimal Linux images and on Windows.
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	switch os.Getenv("GO_HELPER_MODE") {
+	case "startup-error":
+		_, _ = fmt.Fprintln(os.Stderr, "Error: start API server: listen tcp 127.0.0.1:8080: bind: address already in use")
+		_, _ = fmt.Fprintln(os.Stderr, "hint: check 'msgvault daemon status'")
+		os.Exit(7)
+	case "startup-silent":
+		os.Exit(7)
+	case "startup-no-error-line":
+		_, _ = fmt.Fprintln(os.Stderr, "applying database upgrade")
+		os.Exit(7)
+	case "stdout-stderr-ok":
+		_, _ = fmt.Fprintln(os.Stdout, "cache build detail")
+		_, _ = fmt.Fprintln(os.Stderr, "cache build warning")
+		os.Exit(0)
+	case "block":
+		select {}
+	case "spawn-blocking-child":
+		child := helperProcessCommand(t.Context(), "block")
+		if err := child.Start(); err != nil {
+			os.Exit(10)
+		}
+		pidPath := os.Getenv("GO_HELPER_CHILD_PID_PATH")
+		if err := os.WriteFile(pidPath, []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+			_ = child.Process.Kill()
+			os.Exit(11)
+		}
+		_ = child.Wait()
+		os.Exit(0)
+	default:
+		os.Exit(0)
+	}
+}
+
+func helperProcessCommand(ctx context.Context, mode string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestHelperProcess") //nolint:gosec // os.Args[0] is the test binary; args are fixed test flags.
+	cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "GO_HELPER_MODE="+mode)
+	return cmd
 }

@@ -4,11 +4,11 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"encoding/json/v2"
 	"fmt"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // ParticipantIdentityContext is the live-store detail omitted from the
@@ -17,6 +17,25 @@ type ParticipantIdentityContext struct {
 	Members     []ParticipantIdentityMember
 	Identifiers []ParticipantIdentifierContext
 	Links       []ParticipantLinkContext
+}
+
+// HasPhoneOrEmail reports whether participantID already carries a phone or
+// email address on its participant row or identifiers.
+func (c *ParticipantIdentityContext) HasPhoneOrEmail(participantID int64) bool {
+	if c == nil {
+		return false
+	}
+	for _, member := range c.Members {
+		if member.ParticipantID == participantID && (member.Phone != "" || member.Email != "") {
+			return true
+		}
+	}
+	for _, ident := range c.Identifiers {
+		if ident.ParticipantID == participantID && (ident.Type == "phone" || ident.Type == "email") && ident.Value != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ParticipantIdentityMember describes a participant in the requested cluster.
@@ -230,8 +249,7 @@ type ParticipantAddress struct {
 }
 
 func addressIdentityKey(service, scopeKind, scopeValue, normalized string) string {
-	key, _ := json.Marshal([4]string{service, scopeKind, scopeValue, normalized})
-	return string(key)
+	return textutil.JSONStrings(service, scopeKind, scopeValue, normalized)
 }
 
 func participantAddresses(identities *ParticipantIdentityContext, observations []ParticipantContactObservation) ([]ParticipantAddress, []int64) {

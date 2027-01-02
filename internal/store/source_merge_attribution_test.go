@@ -9,6 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
 )
 
 func TestMergeSourcesRebuildsAccountAttribution(t *testing.T) {
@@ -126,9 +129,9 @@ func TestMergeSourcesPreservesUnsentDraft(t *testing.T) {
 			live := newAttrFixture(t, "imap", "imaps://live%40example.test@mail.example.test:993")
 			history := newAttrFixtureOn(t, live.st, "imap", "imaps://history%40example.test@mail.example.test:993")
 			id := history.persist(attrMail{from: []string{"history@example.test"}, to: []string{"recipient@example.test"}})
-			_, err := activityExec(t.Context(), live.st, `UPDATE messages SET sent_at = CURRENT_TIMESTAMP WHERE id = ?`, id)
+			_, err := activityfixture.Exec(t.Context(), live.st, `UPDATE messages SET sent_at = CURRENT_TIMESTAMP WHERE id = ?`, id)
 			require.NoError(err)
-			_, err = activityExec(t.Context(), live.st, `INSERT INTO imap_message_memberships
+			_, err = activityfixture.Exec(t.Context(), live.st, `INSERT INTO imap_message_memberships
 				(source_id, mailbox, uidvalidity, uid, message_id, flags)
 				VALUES (?, 'Scratch', 7, 1, ?, ?)`, history.source.ID, id, `["\\Draft"]`)
 			require.NoError(err)
@@ -142,25 +145,25 @@ func TestMergeSourcesPreservesUnsentDraft(t *testing.T) {
 			if sentEvidence == "origin" {
 				require.NoError(live.st.SetMessageMetadata(id, sql.NullString{String: `{"imap_content_origin":"sent"}`, Valid: true}))
 			}
-			before, err := live.st.LoadActivityCandidatesByIDContext(t.Context(), []int64{id})
+			before, err := activityrepo.New(live.st).LoadActivityCandidatesByIDContext(t.Context(), []int64{id})
 			require.NoError(err)
 			require.Len(before, 1)
 			require.Equal(sentEvidence == "none", before[0].Unsent)
 			var originalIsSent sql.NullBool
-			require.NoError(activityQueryRow(t.Context(), live.st, `SELECT is_sent FROM messages WHERE id = ?`, id).Scan(&originalIsSent))
+			require.NoError(activityfixture.QueryRow(t.Context(), live.st, `SELECT is_sent FROM messages WHERE id = ?`, id).Scan(&originalIsSent))
 
 			_, err = live.st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
 				FromSourceID: history.source.ID, IntoSourceID: live.source.ID,
 			})
 			require.NoError(err)
-			after, err := live.st.LoadActivityCandidatesByIDContext(t.Context(), []int64{id})
+			after, err := activityrepo.New(live.st).LoadActivityCandidatesByIDContext(t.Context(), []int64{id})
 			require.NoError(err)
 			require.Len(after, 1)
 			assert.Equal(live.source.ID, after[0].SourceID)
 			assert.Equal(sentEvidence == "none", after[0].Unsent)
 			assert.Equal(sentEvidence != "none", after[0].Eligible)
 			var isSent sql.NullBool
-			require.NoError(activityQueryRow(t.Context(), live.st, `SELECT is_sent FROM messages WHERE id = ?`, id).Scan(&isSent))
+			require.NoError(activityfixture.QueryRow(t.Context(), live.st, `SELECT is_sent FROM messages WHERE id = ?`, id).Scan(&isSent))
 			assert.Equal(originalIsSent, isSent)
 
 			labels, err := live.st.EnsureLabelsBatch(t.Context(), live.source.ID, map[string]store.LabelInfo{
@@ -168,12 +171,12 @@ func TestMergeSourcesPreservesUnsentDraft(t *testing.T) {
 			})
 			require.NoError(err)
 			require.NoError(live.st.AddMessageLabels(t.Context(), id, []int64{labels["sent"]}))
-			after, err = live.st.LoadActivityCandidatesByIDContext(t.Context(), []int64{id})
+			after, err = activityrepo.New(live.st).LoadActivityCandidatesByIDContext(t.Context(), []int64{id})
 			require.NoError(err)
 			require.Len(after, 1)
 			assert.False(after[0].Unsent)
 			assert.True(after[0].Eligible, "Sent evidence makes the former draft contact activity")
-			require.NoError(activityQueryRow(t.Context(), live.st, `SELECT is_sent FROM messages WHERE id = ?`, id).Scan(&isSent))
+			require.NoError(activityfixture.QueryRow(t.Context(), live.st, `SELECT is_sent FROM messages WHERE id = ?`, id).Scan(&isSent))
 			assert.Equal(originalIsSent, isSent)
 		})
 	}
@@ -278,6 +281,7 @@ func TestMergeSourcesPreservesLabelSystemRoles(t *testing.T) {
 }
 
 func TestMergeSourcesPreservesGmailLabelRoles(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, test := range []struct {
 		name, sourceType, providerID, incomingName string
 		incomingRole, destinationRole, wantRole    string
@@ -305,7 +309,8 @@ func TestMergeSourcesPreservesGmailLabelRoles(t *testing.T) {
 				liveIdentifier = "imaps://live%40example.test@mail.example.test:993"
 				historyIdentifier = "imaps://history%40example.test@mail.example.test:993"
 			}
-			live := newAttrFixture(t, sourceType, liveIdentifier)
+			store.EmptyArchiveForTest(t, shared)
+			live := newAttrFixtureOn(t, shared, sourceType, liveIdentifier)
 			history := newAttrFixtureOn(t, live.st, sourceType, historyIdentifier)
 			live.confirm("live@example.test")
 			history.confirm("history@example.test")

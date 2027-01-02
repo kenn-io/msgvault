@@ -19,23 +19,14 @@ var (
 	ErrInvalidProfile  = errors.New("people provider profile is invalid")
 	ErrProfileActive   = errors.New("active people provider must be disabled before removal")
 	ErrOnlyProfile     = errors.New("selected people provider is the only remaining profile")
+	// ErrConsentRevoked accompanies a removal that failed after revoking consent.
+	ErrConsentRevoked = errors.New("exact people provider consent remains revoked")
 )
-
-type CheckConsentStore interface {
-	HasSuccessfulPersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
-	HasActivePersonInferenceConsent(ctx context.Context, fingerprint string) (bool, error)
-}
-
-type RevocationStore interface {
-	CheckConsentStore
-	RevokePersonInferenceConsent(ctx context.Context, fingerprint, actor string) (bool, error)
-	InvalidatePersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
-}
 
 // ProfileRevocationStore also lists saved policies, so authority can be
 // revoked for every policy that used a key whose profile is gone.
 type ProfileRevocationStore interface {
-	RevocationStore
+	peoplesweep.ProviderAuthority
 	ListPersonInferenceProfiles(ctx context.Context) ([]peoplesweep.ProviderProfile, error)
 }
 
@@ -81,13 +72,8 @@ func RemoveUnconfiguredKey(ctx context.Context, removal UnconfiguredKeyRemoval) 
 	if removal.RunningFingerprint != "" && !slices.Contains(fingerprints, removal.RunningFingerprint) {
 		fingerprints = append(fingerprints, removal.RunningFingerprint)
 	}
-	for _, fingerprint := range fingerprints {
-		if _, err := removal.Store.RevokePersonInferenceConsent(ctx, fingerprint, removal.Actor); err != nil {
-			return err
-		}
-		if _, err := removal.Store.InvalidatePersonInferenceCheck(ctx, fingerprint); err != nil {
-			return err
-		}
+	if err := peoplesweep.RevokeProviderAuthority(ctx, removal.Store, removal.Actor, fingerprints...); err != nil {
+		return err
 	}
 	if _, err := removal.Credentials.DeleteIfRevision(removal.Name, revision); err != nil {
 		return err
@@ -117,12 +103,16 @@ func storedKeyFingerprints(ctx context.Context, st ProfileRevocationStore, name 
 // Service writes named policies with config ETags and gates selection on the
 // exact check and consent records. It does not hold credentials in memory.
 type Service struct {
-	configPath string
-	store      CheckConsentStore
+	running    *config.Config
+	store      ProfileRevocationStore
+	actor      string
+	editTables func(path, ifMatch string, edits []config.TableEdit) (config.ConfigFile, error)
 }
 
-func NewService(configPath string, store CheckConsentStore) *Service {
-	return &Service{configPath: configPath, store: store}
+// NewService uses the daemon's running policy as well as the saved settings
+// because a restart can be pending when a credential changes.
+func NewService(running *config.Config, store ProfileRevocationStore, actor string) *Service {
+	return &Service{running: running, store: store, actor: actor, editTables: config.EditConfigTables}
 }
 
 type Selection struct {
@@ -161,7 +151,7 @@ func (s *Service) CreateProfile(ifMatch, name string, provider peoplesweep.Provi
 	if err := config.ValidateConfigTableEdits(snapshot, edits); err != nil {
 		return Selection{}, err
 	}
-	written, err := config.EditConfigTables(s.configPath, ifMatch, edits)
+	written, err := config.EditConfigTables(s.running.ConfigFilePath(), ifMatch, edits)
 	if err != nil {
 		return Selection{}, err
 	}
@@ -205,7 +195,7 @@ func (s *Service) SelectProfile(ctx context.Context, ifMatch, name string) (Sele
 	if !consented {
 		return Selection{}, ErrConsentRequired
 	}
-	written, err := config.EditConfigTables(s.configPath, ifMatch, []config.TableEdit{{
+	written, err := config.EditConfigTables(s.running.ConfigFilePath(), ifMatch, []config.TableEdit{{
 		Path:   []string{"people", "sweep"},
 		Values: map[string]any{"enabled": true, "provider": name},
 	}})
@@ -215,19 +205,32 @@ func (s *Service) SelectProfile(ctx context.Context, ifMatch, name string) (Sele
 	return Selection{Name: name, Fingerprint: profile.Fingerprint, ETag: written.ETag}, nil
 }
 
+func (s *Service) runningFingerprint(name string) (string, error) {
+	live := s.running.People.Sweep
+	if !live.Enabled || live.Provider.Name != name {
+		return "", nil
+	}
+	profile, err := live.Profile()
+	if err != nil {
+		return "", ErrRunningProfile
+	}
+	return profile.Fingerprint, nil
+}
+
 // Disable revokes authority for the configured and still-running policies
 // before changing the saved enable flag. A daemon with a pending restart can
 // therefore finish in-flight requests under their original policy, while new
 // dispatches fail the existing consent gate immediately.
-func (s *Service) Disable(
-	ctx context.Context, ifMatch, runningFingerprint, actor string,
-) (Selection, error) {
+func (s *Service) Disable(ctx context.Context, ifMatch string) (Selection, error) {
+	runningFingerprint, err := s.runningFingerprint(s.running.People.Sweep.Provider.Name)
+	if err != nil {
+		return Selection{}, err
+	}
 	snapshot, configured, err := s.readConfig(ifMatch)
 	if err != nil {
 		return Selection{}, err
 	}
-	revocations, ok := s.store.(RevocationStore)
-	if !ok {
+	if s.store == nil {
 		return Selection{}, errors.New("people provider consent store is unavailable")
 	}
 	fingerprints := make(map[string]struct{})
@@ -243,11 +246,14 @@ func (s *Service) Disable(
 		}
 	}
 	for fingerprint := range fingerprints {
-		if _, err := revocations.RevokePersonInferenceConsent(ctx, fingerprint, actor); err != nil {
+		if _, err := s.store.RevokePersonInferenceConsent(ctx, fingerprint, s.actor); err != nil {
+			return Selection{}, err
+		}
+		if _, err := s.store.RevokePersonCommitmentConsent(ctx, fingerprint, s.actor); err != nil {
 			return Selection{}, err
 		}
 	}
-	written, err := config.EditConfigTables(s.configPath, snapshot.ETag, []config.TableEdit{{
+	written, err := config.EditConfigTables(s.running.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{
 		Path: []string{"people", "sweep"}, Values: map[string]any{"enabled": false},
 	}})
 	if err != nil {
@@ -261,9 +267,13 @@ func (s *Service) Disable(
 // removes the leftover stored key instead; see RemoveUnconfiguredKey. The stored key observed before the config
 // edit is deleted after the edit succeeds, and only if it is unchanged.
 func (s *Service) RemoveProfile(
-	ctx context.Context, ifMatch, name, runningFingerprint, actor string, credentials peoplesweep.CredentialStore,
+	ctx context.Context, ifMatch, name string, credentials peoplesweep.CredentialStore,
 ) (Selection, error) {
 	if err := peoplesweep.ValidateProviderProfileName(name); err != nil {
+		return Selection{}, err
+	}
+	runningFingerprint, err := s.runningFingerprint(name)
+	if err != nil {
 		return Selection{}, err
 	}
 	snapshot, configured, err := s.readConfig(ifMatch)
@@ -272,7 +282,7 @@ func (s *Service) RemoveProfile(
 	}
 	provider, exists := configured.People.Sweep.Providers[name]
 	if !exists {
-		if err := s.removeUnconfiguredKey(ctx, name, runningFingerprint, actor, credentials); err != nil {
+		if err := s.removeUnconfiguredKey(ctx, name, runningFingerprint, credentials); err != nil {
 			return Selection{}, err
 		}
 		return Selection{Name: name, ETag: snapshot.ETag}, nil
@@ -316,53 +326,51 @@ func (s *Service) RemoveProfile(
 		}
 		revision, present, err = credentials.Revision(name, provider.Endpoint)
 		if err != nil {
-			return Selection{}, err
+			return Selection{}, fmt.Errorf("preflight stored people provider credential deletion: %w", err)
 		}
 	}
-	revocations, ok := s.store.(RevocationStore)
-	if !ok {
+	if s.store == nil {
 		return Selection{}, errors.New("people provider consent store is unavailable")
 	}
 	fingerprints := []string{profile.Fingerprint}
 	if runningFingerprint != "" && runningFingerprint != profile.Fingerprint {
 		fingerprints = append(fingerprints, runningFingerprint)
 	}
-	for _, fingerprint := range fingerprints {
-		if _, err := revocations.RevokePersonInferenceConsent(ctx, fingerprint, actor); err != nil {
-			return Selection{}, err
-		}
-		if _, err := revocations.InvalidatePersonInferenceCheck(ctx, fingerprint); err != nil {
-			return Selection{}, err
-		}
-	}
-	written, err := config.EditConfigTables(s.configPath, snapshot.ETag, edits)
-	if err != nil {
+	if err := peoplesweep.RevokeProviderAuthority(ctx, s.store, s.actor, fingerprints...); err != nil {
 		return Selection{}, err
+	}
+	written, err := s.editTables(s.running.ConfigFilePath(), snapshot.ETag, edits)
+	if errors.Is(err, config.ErrConfigChanged) {
+		// The profile is gone from the file, but its key is not deleted yet.
+		_, restoreErr := config.RestoreConfigFile(s.running.ConfigFilePath(), written, snapshot)
+		err = errors.Join(err, restoreErr)
+	}
+	if err != nil {
+		return Selection{}, errors.Join(err, ErrConsentRevoked)
 	}
 	if present {
 		if _, err := credentials.DeleteIfRevision(name, revision); err != nil {
-			_, restoreErr := config.RestoreConfigFile(s.configPath, written, snapshot)
-			return Selection{}, errors.Join(err, restoreErr)
+			_, restoreErr := config.RestoreConfigFile(s.running.ConfigFilePath(), written, snapshot)
+			return Selection{}, errors.Join(err, restoreErr, ErrConsentRevoked)
 		}
 	}
 	return Selection{Name: name, Fingerprint: profile.Fingerprint, ETag: written.ETag}, nil
 }
 
 func (s *Service) removeUnconfiguredKey(
-	ctx context.Context, name, runningFingerprint, actor string, credentials peoplesweep.CredentialStore,
+	ctx context.Context, name, runningFingerprint string, credentials peoplesweep.CredentialStore,
 ) error {
 	if credentials == nil {
 		return ErrProfileMissing
 	}
-	st, ok := s.store.(ProfileRevocationStore)
-	if !ok {
+	if s.store == nil {
 		return errors.New("people provider consent store is unavailable")
 	}
 	return RemoveUnconfiguredKey(ctx, UnconfiguredKeyRemoval{
-		Name: name, RunningFingerprint: runningFingerprint, Actor: actor,
-		Store: st, Credentials: credentials,
+		Name: name, RunningFingerprint: runningFingerprint, Actor: s.actor,
+		Store: s.store, Credentials: credentials,
 		Unconfigured: func() (bool, error) {
-			current, err := config.ReadConfigFile(s.configPath)
+			current, err := config.ReadConfigFile(s.running.ConfigFilePath())
 			if err != nil {
 				return false, err
 			}
@@ -377,7 +385,7 @@ func (s *Service) removeUnconfiguredKey(
 }
 
 func (s *Service) readConfig(ifMatch string) (config.ConfigFile, *config.Config, error) {
-	snapshot, err := config.ReadConfigFile(s.configPath)
+	snapshot, err := config.ReadConfigFile(s.running.ConfigFilePath())
 	if err != nil {
 		return config.ConfigFile{}, nil, err
 	}

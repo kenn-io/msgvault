@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/testutil/storetest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/emailtags"
@@ -136,7 +138,7 @@ func TestApplyIMAPMailboxDeltas_PersistsMembershipsFlagsLabelsAndKnownUIDs(t *te
 	}
 	require.NoError(f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{delta}))
 
-	known, err := f.store.GetIMAPKnownUIDs(f.source.ID)
+	known, err := f.store.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 	require.NoError(err)
 	assert.Equal(map[string][]uint32{"INBOX": {101, 102}}, known)
 	assert.Equal(2, membershipCount(t, f.store, f.source.ID))
@@ -150,7 +152,7 @@ func TestApplyIMAPMailboxDeltas_PersistsMembershipsFlagsLabelsAndKnownUIDs(t *te
 	assert.Equal([]string{"INBOX"}, messageLabels(t, f.store, exactID))
 	assert.Equal([]string{"INBOX"}, messageLabels(t, f.store, fallbackID))
 
-	states, err := f.store.GetIMAPFolderStates(f.source.ID)
+	states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 	require.NoError(err)
 	assert.Equal([]store.IMAPFolderState{delta.State}, states)
 
@@ -188,7 +190,7 @@ func TestApplyIMAPMailboxDeltas_RFC822FallbackDoesNotCrossSources(t *testing.T) 
 	require.Error(err)
 	assert.Contains(err.Error(), "no message matches")
 	assert.Zero(membershipCount(t, f.store, f.source.ID))
-	states, statesErr := f.store.GetIMAPFolderStates(f.source.ID)
+	states, statesErr := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 	require.NoError(statesErr)
 	assert.Empty(states)
 }
@@ -209,10 +211,10 @@ func TestApplyIMAPMailboxDeltas_NormalizesOmittedMembershipIdentity(t *testing.T
 
 	gotMessageID, _ := membershipMessageAndFlags(t, f.store, f.source.ID, 17, 1)
 	assert.Equal(messageID, gotMessageID)
-	known, err := f.store.GetIMAPKnownUIDs(f.source.ID)
+	known, err := f.store.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 	require.NoError(err)
 	assert.Equal(map[string][]uint32{"INBOX": {1}}, known)
-	states, err := f.store.GetIMAPFolderStates(f.source.ID)
+	states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 	require.NoError(err)
 	assert.Equal([]store.IMAPFolderState{{
 		Mailbox: "INBOX", UIDValidity: 17, UIDNext: 2, HighestModSeq: 100,
@@ -228,7 +230,7 @@ func TestGetIMAPKnownUIDs_PreservesEmptyMailboxBaseline(t *testing.T) {
 		State:   store.IMAPFolderState{Mailbox: "Empty", UIDValidity: 8, UIDNext: 1, HighestModSeq: 80},
 	}}))
 
-	known, err := f.store.GetIMAPKnownUIDs(f.source.ID)
+	known, err := f.store.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 	require.NoError(err)
 	require.Contains(known, "Empty")
 	assert.NotNil(known["Empty"])
@@ -271,7 +273,7 @@ func TestApplyIMAPMailboxDeltas_VanishedMembershipReconcilesLabelsAndTombstone(t
 
 	assert.False(messageTombstoned(t, f.store, messageID))
 	assert.Equal([]string{"Archive"}, messageLabels(t, f.store, messageID))
-	known, err := f.store.GetIMAPKnownUIDs(f.source.ID)
+	known, err := f.store.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 	require.NoError(err)
 	assert.Equal(map[string][]uint32{"Archive": {7}, "INBOX": {}}, known)
 
@@ -421,7 +423,7 @@ func TestApplyIMAPMailboxDeltas_UIDValidityResetDeletesOldEpoch(t *testing.T) {
 	}}))
 
 	assert.Equal(1, membershipCount(t, f.store, f.source.ID))
-	known, err := f.store.GetIMAPKnownUIDs(f.source.ID)
+	known, err := f.store.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 	require.NoError(err)
 	assert.Equal(map[string][]uint32{"INBOX": {9}}, known)
 	assert.True(messageTombstoned(t, f.store, removedID))
@@ -465,7 +467,7 @@ func TestApplyIMAPMailboxDeltas_RetiresMailboxesAbsentFromAuthoritativeTopology(
 			},
 		}}))
 
-		states, err := f.store.GetIMAPFolderStates(f.source.ID)
+		states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 		require.NoError(err)
 		assert.Equal([]store.IMAPFolderState{{
 			Mailbox: "INBOX", UIDValidity: 1, UIDNext: 2, HighestModSeq: 11,
@@ -502,7 +504,7 @@ func TestApplyIMAPMailboxDeltas_RetiresMailboxesAbsentFromAuthoritativeTopology(
 			}},
 		}}))
 
-		states, err := f.store.GetIMAPFolderStates(f.source.ID)
+		states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 		require.NoError(err)
 		assert.Equal([]store.IMAPFolderState{{
 			Mailbox: "New", UIDValidity: 4, UIDNext: 2, HighestModSeq: 40,
@@ -528,7 +530,7 @@ func TestApplyIMAPMailboxDeltas_RetiresMailboxesAbsentFromAuthoritativeTopology(
 
 		require.NoError(f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{}))
 
-		states, err := f.store.GetIMAPFolderStates(f.source.ID)
+		states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 		require.NoError(err)
 		assert.Empty(states)
 		assert.Zero(membershipCount(t, f.store, f.source.ID))
@@ -554,7 +556,7 @@ func TestApplyIMAPMailboxDeltas_RetiresMailboxesAbsentFromAuthoritativeTopology(
 		err := f.store.ApplyIMAPMailboxDeltas(f.source.ID, nil)
 		require.ErrorContains(err, "nil authoritative topology")
 
-		states, statesErr := f.store.GetIMAPFolderStates(f.source.ID)
+		states, statesErr := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 		require.NoError(statesErr)
 		assert.Equal([]store.IMAPFolderState{{
 			Mailbox: "Preserved", UIDValidity: 6, UIDNext: 2, HighestModSeq: 60,
@@ -570,8 +572,8 @@ func TestApplyIMAPMailboxDeltas_PreservesMergedLabels(t *testing.T) {
 	destination, err := f.store.GetOrCreateSource("imap", "destination@example.test")
 	require.NoError(t, err)
 	recipients := []string{"recipient@example.test"}
-	historyID := emailMergeFixtureMessage(t, f.store, f.source.ID, "history", recipients, true)
-	liveID := emailMergeFixtureMessage(t, f.store, destination.ID, "live", recipients, true)
+	historyID := storetest.EmailMergeMessage(t, f.store, f.source.ID, "history", recipients, true)
+	liveID := storetest.EmailMergeMessage(t, f.store, destination.ID, "live", recipients, true)
 	historyLabel, err := f.store.EnsureLabel(t.Context(), f.source.ID, "Old folder", "Old folder", "user")
 	require.NoError(t, err)
 	require.NoError(t, f.store.ReplaceMessageLabels(historyID, []int64{historyLabel}))
@@ -965,10 +967,10 @@ func TestApplyIMAPMailboxDeltas_UnresolvedIdentityRollsBackEverything(t *testing
 	assert.Equal(1, membershipCount(t, f.store, f.source.ID))
 	gotMessageID, _ := membershipMessageAndFlags(t, f.store, f.source.ID, 1, 1)
 	assert.Equal(messageID, gotMessageID)
-	known, knownErr := f.store.GetIMAPKnownUIDs(f.source.ID)
+	known, knownErr := f.store.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 	require.NoError(knownErr)
 	assert.Equal(map[string][]uint32{"INBOX": {1}}, known)
-	states, statesErr := f.store.GetIMAPFolderStates(f.source.ID)
+	states, statesErr := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 	require.NoError(statesErr)
 	sort.Slice(states, func(i, j int) bool { return states[i].Mailbox < states[j].Mailbox })
 	assert.Equal([]store.IMAPFolderState{initial.State}, states,
@@ -1052,10 +1054,10 @@ func TestApplyIMAPMailboxDeltas_ConflictingDeltaIdentityRollsBackEverything(t *t
 			assert.Equal(1, membershipCount(t, f.store, f.source.ID))
 			gotMessageID, _ := membershipMessageAndFlags(t, f.store, f.source.ID, 1, 1)
 			assert.Equal(messageID, gotMessageID)
-			known, knownErr := f.store.GetIMAPKnownUIDs(f.source.ID)
+			known, knownErr := f.store.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 			require.NoError(knownErr)
 			assert.Equal(map[string][]uint32{"INBOX": {1}}, known)
-			states, statesErr := f.store.GetIMAPFolderStates(f.source.ID)
+			states, statesErr := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 			require.NoError(statesErr)
 			assert.Equal([]store.IMAPFolderState{initial.State}, states)
 			assert.Equal([]string{"INBOX"}, messageLabels(t, f.store, messageID))
@@ -1085,14 +1087,14 @@ func TestGetIMAPSourceMessageAliases_ReturnsOnlyRequestedUIDs(t *testing.T) {
 		},
 	}}))
 
-	aliases, err := f.store.GetIMAPSourceMessageAliases(f.source.ID, "INBOX", []uint32{1, 3})
+	aliases, err := f.store.GetIMAPSourceMessageAliases(t.Context(), f.source.ID, "INBOX", []uint32{1, 3})
 	require.NoError(err)
 	assert.Equal(map[string]string{
 		"INBOX|1": "[Gmail]/All Mail|1",
 		"INBOX|3": "INBOX|3",
 	}, aliases, "UID 2 was not asked for, so it must not be read")
 
-	empty, err := f.store.GetIMAPSourceMessageAliases(f.source.ID, "INBOX", nil)
+	empty, err := f.store.GetIMAPSourceMessageAliases(t.Context(), f.source.ID, "INBOX", nil)
 	require.NoError(err)
 	assert.Empty(empty, "a run that lists nothing must not query at all")
 }
@@ -1121,7 +1123,7 @@ func TestGetIMAPSourceMessageAliases_AccumulatesEveryUIDChunk(t *testing.T) {
 	for i := range uids {
 		uids[i] = uint32(i + 1)
 	}
-	aliases, err := f.store.GetIMAPSourceMessageAliases(f.source.ID, "INBOX", uids)
+	aliases, err := f.store.GetIMAPSourceMessageAliases(t.Context(), f.source.ID, "INBOX", uids)
 	require.NoError(err)
 	assert.Equal(map[string]string{
 		"INBOX|1":   "INBOX|1",
@@ -1309,7 +1311,7 @@ func TestApplyIMAPMailboxDeltas_ResetWritesOnlyChangedMemberships(t *testing.T) 
 
 	assert.Equal(1, membershipsWritten(t, f.store, f.source.ID),
 		"only the arrival is written; the kept UID keeps its stamp")
-	known, err := f.store.GetIMAPKnownUIDs(f.source.ID)
+	known, err := f.store.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 	require.NoError(err)
 	assert.Equal(map[string][]uint32{"INBOX": {2, 3}}, known)
 	gotKeptID, _ := membershipMessageAndFlags(t, f.store, f.source.ID, 5, 2)
@@ -1451,7 +1453,7 @@ func TestApplyIMAPMailboxDeltas_RetiresMembershipOnlyDraftMailbox(t *testing.T) 
 		}}
 	})
 	requirements.NoError(err)
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	requirements.NoError(err)
 	requirements.Empty(states)
 	requirements.Equal(1, membershipCount(t, st, source.ID))

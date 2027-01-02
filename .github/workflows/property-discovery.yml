@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
       - name: Install SQLite development headers
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
       - name: Run properties with a fresh seed
@@ -29,16 +29,14 @@ jobs:
           mkdir -p property-discovery
           {
             echo "SHA: $(git rev-parse HEAD)"
-            echo "rapid.seed=$seed"
-            echo "rapid.checks=$checks"
+            echo "HEGEL_SEED=$seed"
+            echo "HEGEL_TEST_CASES=$checks"
           } | tee property-discovery/run.txt >> "$GITHUB_STEP_SUMMARY"
-          go test -json -tags "fts5 sqlite_vec" -count=1 -run '^TestProperty(AnnualTemperatureRollups|MessageIDContract)$' ./internal/identityindex ./internal/imap -rapid.seed="$seed" -rapid.checks="$checks" 2>&1 | tee property-discovery/test.json
+          HEGEL_SEED="$seed" HEGEL_TEST_CASES="$checks" go test -json -timeout 25m -tags "fts5 sqlite_vec" -count=1 -run '^TestProperty(AnnualTemperatureRollups|MessageIDContract)$' ./internal/identityindex ./internal/imap 2>&1 | tee property-discovery/test.json
       - name: Retain failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: property-discovery-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            property-discovery/
-            internal/**/testdata/rapid/
+          path: property-discovery/
           retention-days: 14

@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -44,10 +42,10 @@ func TestCreateSubsetVCardResourcesRequireFlag(t *testing.T) {
 	ctx := t.Context()
 
 	dataDir := t.TempDir()
-	testCfg := lifecycleTestConfig(dataDir)
+	testCfg := sourceTestConfig(t)
+	testCfg.Data.DataDir = dataDir
 	testCtx := withStoreResolverConfig(t, testCfg)
 	_ = testCtx
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
 	st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
 	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
@@ -90,18 +88,13 @@ func TestCreateSubsetVCardResourcesRequireFlag(t *testing.T) {
 		PersonID: person.ID, Envelope: envelope,
 	})
 	require.NoError(err)
-	_, err = st.RetirePersonUIDAliasContext(ctx, "retired-bob", &person.ID, "merge")
-	require.NoError(err)
-	require.NoError(st.Close(), "close test archive")
-
-	oldRows, oldOutput := subsetRows, subsetOutput
-	oldProfiles, oldResources := subsetIncludeProfiles, subsetIncludeVCardResources
-	t.Cleanup(func() {
-		subsetRows, subsetOutput = oldRows, oldOutput
-		subsetIncludeProfiles, subsetIncludeVCardResources = oldProfiles, oldResources
-	})
-	subsetRows = 1
-
+	testutil.InsertPersonUIDAlias(t, st, "retired-bob", &person.ID, "merge")
+	a := &storeAPIAdapter{store: st, config: testCfg}
+	var subsetOutput string
+	run := func(flags ...string) (string, error) {
+		_, stderr, err := runDaemonSource(testCtx, t, a, append([]string{"create-subset", "--rows=1", "--output", subsetOutput}, flags...)...)
+		return stderr, err
+	}
 	openSubset := func(dir string) *store.Store {
 		subset, err := store.Open(filepath.Join(dir, "msgvault.db"))
 		require.NoError(err, "open subset archive")
@@ -109,17 +102,13 @@ func TestCreateSubsetVCardResourcesRequireFlag(t *testing.T) {
 		return subset
 	}
 
-	flag := createSubsetCmd.Flags().Lookup("include-vcard-resources")
+	flag := newCreateSubsetCmd().Flags().Lookup("include-vcard-resources")
 	require.NotNil(flag, "the opt-in must be reachable from the CLI")
 	assert.Equal("false", flag.DefValue, "native vCard resources stay private by default")
 
 	subsetOutput = filepath.Join(t.TempDir(), "profiles")
-	subsetIncludeProfiles, subsetIncludeVCardResources = true, false
-	profilesStderr := captureStderrDuring(t, func() {
-		cmd := &cobra.Command{Use: "create-subset"}
-		cmd.SetContext(testCtx)
-		require.NoError(runCreateSubset(cmd, nil))
-	})
+	profilesStderr, err := run("--include-profiles")
+	require.NoError(err, profilesStderr)
 	assert.NotContains(profilesStderr, "--include-vcard-resources",
 		"an unset opt-in must not warn about vCard bodies")
 	assert.Contains(profilesStderr, "WARNING: 1 attachment file(s), including thumbnails",
@@ -128,32 +117,23 @@ func TestCreateSubsetVCardResourcesRequireFlag(t *testing.T) {
 	_, err = profiles.GetVCardResourceEnvelopeContext(ctx, "address-book", "source-bob")
 	require.ErrorIs(err, store.ErrVCardResourceNotFound,
 		"--include-profiles alone must not copy opaque vCard bodies")
-	_, err = profiles.ResolveRetiredPersonUIDContext(ctx, "retired-bob")
-	require.ErrorIs(err, store.ErrPersonUIDAliasNotFound)
+	assert.False(testutil.PersonUIDAliasExists(t, profiles, "retired-bob"))
 
 	// The bodies cannot be copied without the profiles they project into,
 	// and the command must say so up front rather than warn about copying
 	// them and then copy nothing.
 	subsetOutput = filepath.Join(t.TempDir(), "orphan-resources")
-	subsetIncludeProfiles, subsetIncludeVCardResources = false, true
-	orphanStderr := captureStderrDuring(t, func() {
-		cmd := &cobra.Command{Use: "create-subset"}
-		cmd.SetContext(testCtx)
-		err := runCreateSubset(cmd, nil)
-		require.ErrorContains(err, "--include-vcard-resources requires --include-profiles")
-	})
+	orphanStderr, err := run("--include-vcard-resources")
+	require.Error(err)
+	assert.Contains(orphanStderr, "--include-vcard-resources requires --include-profiles")
 	assert.NotContains(orphanStderr, "WARNING: --include-vcard-resources",
 		"a refused run must not announce a copy it will not make")
 	_, err = os.Stat(filepath.Join(subsetOutput, "msgvault.db"))
 	require.ErrorIs(err, os.ErrNotExist, "a refused run must create no archive")
 
 	subsetOutput = filepath.Join(t.TempDir(), "resources")
-	subsetIncludeProfiles, subsetIncludeVCardResources = true, true
-	resourcesStderr := captureStderrDuring(t, func() {
-		cmd := &cobra.Command{Use: "create-subset"}
-		cmd.SetContext(testCtx)
-		require.NoError(runCreateSubset(cmd, nil))
-	})
+	resourcesStderr, err := run("--include-profiles", "--include-vcard-resources")
+	require.NoError(err, resourcesStderr)
 	assert.Contains(resourcesStderr, "WARNING: --include-vcard-resources",
 		"the opt-in must state what it exposes before copying it")
 	assert.Contains(resourcesStderr,
@@ -163,8 +143,29 @@ func TestCreateSubsetVCardResourcesRequireFlag(t *testing.T) {
 		ctx, "address-book", "source-bob")
 	require.NoError(err)
 	assert.Equal(raw, copied.OriginalRawBytes)
-	alias, err := resources.ResolveRetiredPersonUIDContext(ctx, "retired-bob")
+	alias, err := resources.GetPersonByUIDContext(ctx, "retired-bob")
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(person.ID, *alias.SurvivingPersonID)
+	assert.Equal(person.ID, alias.ID)
+}
+
+func TestDaemonSubsetRetryAfterPanic(t *testing.T) {
+	cfg := sourceTestConfig(t)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "one", "Example", "body")
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: st, config: cfg}
+	dst := t.TempDir()
+	marker := filepath.Join(dst, "keep")
+	require.NoError(t, os.WriteFile(marker, nil, 0600))
+	args := []string{"create-subset", "--rows=1", "--output", dst}
+	created := filepath.Join(dst, "msgvault.db")
+	crashRequest(t, a, newCreateSubsetCmd(), func() bool {
+		_, err := os.Stat(created)
+		return err == nil
+	}, args...)
+	require.FileExists(t, marker)
+	require.NoFileExists(t, created)
+	out, stderr, err := runDaemonSource(t.Context(), t, a, args...)
+	require.NoError(t, err, stderr)
+	assert.Contains(t, out, "Messages:      1")
 }

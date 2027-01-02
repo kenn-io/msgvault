@@ -3,6 +3,7 @@
 package importer
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,7 +28,9 @@ func TestImportEmlxEmptyReplacementUpdatesExportedAttachment(t *testing.T) {
 			r, a := require.New(t), assert.New(t)
 			st, tmp := openTestStore(t)
 			root := filepath.Join(tmp, "Inbox.mbox")
-			mkMailboxDir(t, root, map[string][]byte{"1.partial.emlx": partialRaw(nil, "part.bin", "uncached.bin")})
+			raw := bytes.ReplaceAll(partialRaw(nil, "part.bin", "uncached.bin"),
+				[]byte("X-Apple-Content-Length: 12"), []byte("X-Apple-Content-Length: 0"))
+			mkMailboxDir(t, root, map[string][]byte{"1.partial.emlx": raw})
 			cacheAttachment(t, root, "1", "2", "part.bin", []byte("original attachment"))
 			opts := EmlxImportOptions{Identifier: "owner@example.test", AttachmentsDir: filepath.Join(tmp, "blobs")}
 			first, err := ImportEmlxDir(t.Context(), st, root, opts)
@@ -73,4 +76,47 @@ func TestImportEmlxEmptyReplacementUpdatesExportedAttachment(t *testing.T) {
 			a.Equal(int64(1), warm.FilesUnchanged)
 		})
 	}
+}
+
+func TestImportEmlxShortCacheKeepsArchivedAttachment(t *testing.T) {
+	r, a := require.New(t), assert.New(t)
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "Inbox.mbox")
+	full := "Item,Amount\nDeposit,100\nRefund,-20\n"
+	mkMailboxDir(t, root, map[string][]byte{"1.partial.emlx": partialRaw(nil, "statement.csv")})
+	cached := filepath.Join(root, "Attachments", "1", "2", "statement.csv")
+	cacheAttachment(t, root, "1", "2", "statement.csv", []byte(full))
+	opts := EmlxImportOptions{Identifier: "owner@example.test", AttachmentsDir: filepath.Join(tmp, "blobs")}
+	importOnce := func() *EmlxImportSummary {
+		summary, err := ImportEmlxDir(t.Context(), st, root, opts)
+		r.NoError(err)
+		r.False(summary.HardErrors)
+		return summary
+	}
+	archived := func() string {
+		var messageID int64
+		r.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages").Scan(&messageID))
+		stored, err := st.GetMessageRawContext(t.Context(), messageID)
+		r.NoError(err)
+		parsed, err := mime.Parse(stored)
+		r.NoError(err)
+		r.Len(parsed.Attachments, 1)
+		return string(parsed.Attachments[0].Content)
+	}
+	importOnce()
+	r.NoError(os.Remove(cached))
+	importOnce()
+
+	cacheAttachment(t, root, "1", "2", "statement.csv", []byte("Item,Amount\n"))
+	for range 2 {
+		summary := importOnce()
+		a.Equal(int64(0), summary.AttachmentsRestored)
+		a.Equal(int64(0), summary.Errors)
+		a.Equal(full, archived())
+	}
+
+	longer := full + "Fee,-1\n"
+	cacheAttachment(t, root, "1", "2", "statement.csv", []byte(longer))
+	importOnce()
+	a.Equal(longer, archived())
 }

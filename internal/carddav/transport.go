@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -19,9 +18,11 @@ import (
 	"time"
 
 	"github.com/icholy/digest"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/netguard"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // Client sends authenticated DAV requests only to its credential origin.
@@ -226,13 +227,13 @@ func logRequestFailure(ctx context.Context, method string, status int, body []by
 	const excerptLimit = 512
 	excerpt := strings.TrimSpace(string(body))
 	if len(excerpt) > excerptLimit {
-		excerpt = excerpt[:excerptLimit] + "..."
+		excerpt = textcut.PrefixBytes(excerpt, excerptLimit) + "..."
 	}
 	excerpt = strings.ToValidUTF8(excerpt, "")
 	if !isAbsentStatusCode(status) && status != http.StatusPreconditionFailed {
-		slog.WarnContext(ctx, "CardDAV request failed", "method", method, "status", status)
+		sqltrace.FromContext(ctx).Logger.WarnContext(ctx, "CardDAV request failed", "method", method, "status", status)
 	}
-	slog.DebugContext(ctx, "CardDAV request failed", "method", method, "status", status, "body", excerpt)
+	sqltrace.FromContext(ctx).Logger.DebugContext(ctx, "CardDAV request failed", "method", method, "status", status, "body", excerpt)
 }
 
 func davErrorPrecondition(body []byte) string {

@@ -1,0 +1,1117 @@
+// Package personmerge captures and decodes the archive rows needed to undo a person merge.
+package personmerge
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"maps"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.kenn.io/msgvault/internal/jsonexact"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
+)
+
+const SnapshotVersion = 1
+
+const (
+	IdentityMatchCandidatesTableName       = "identity_match_candidates"
+	IdentityMatchCandidateSourcesTableName = "identity_match_candidate_sources"
+	IdentityMatchEvidenceTableName         = "identity_match_evidence"
+	IdentityMatchEvidenceSourcesTableName  = "identity_match_evidence_sources"
+	PersonAttributeValuesTableName         = "person_attribute_values"
+	PersonContactPointsTableName           = "person_contact_points"
+	ReviewCandidatesTableName              = "person_merge_review_candidates"
+	PersonRelationshipsTableName           = "person_relationships"
+	PersonRelationshipReviewsTableName     = "person_relationship_reviews"
+)
+
+var ErrInvalid = errors.New("invalid person merge")
+
+var ErrSnapshotCorrupt = errors.New("person merge snapshot is corrupt")
+
+type OriginSide string
+
+const (
+	Survivor OriginSide = "survivor"
+	Absorbed OriginSide = "absorbed"
+)
+
+type ProvenanceKind string
+
+const (
+	ParticipantExact ProvenanceKind = "participant_exact"
+	AbsorbedProfile  ProvenanceKind = "absorbed_profile"
+	Derived          ProvenanceKind = "derived"
+	InboundReference ProvenanceKind = "inbound_reference"
+)
+
+type ValueKind string
+
+const (
+	Null    ValueKind = "null"
+	Integer ValueKind = "integer"
+	Real    ValueKind = "real"
+	Boolean ValueKind = "boolean"
+	Text    ValueKind = "text"
+	Bytes   ValueKind = "bytes"
+)
+
+// Value is a portable, typed SQL value. A compile-time
+// table registry chooses each column's kind, keeping SQLite and PostgreSQL
+// driver representations from changing canonical JSON.
+type Value struct {
+	Kind    ValueKind `json:"kind"`
+	Integer *int64    `json:"integer,omitzero" nullable:"false"`
+	Real    *float64  `json:"real,omitzero" nullable:"false"`
+	Boolean *bool     `json:"boolean,omitzero" nullable:"false"`
+	Text    *string   `json:"text,omitzero" nullable:"false"`
+	Bytes   []byte    `json:"bytes,omitempty"`
+}
+
+type Column struct {
+	Name  string `json:"name"`
+	Value Value  `json:"value"`
+}
+
+type Person struct {
+	ID                      int64   `json:"id"`
+	VCardUID                string  `json:"vcard_uid"`
+	DisplayName             *string `json:"display_name,omitzero" nullable:"false"`
+	DisplayNameSourceNameID *int64  `json:"display_name_source_name_id,omitzero" nullable:"false"`
+	Revision                int64   `json:"revision"`
+	VCardProjectionRevision int64   `json:"vcard_projection_revision"`
+	CreatedAt               string  `json:"created_at"`
+	UpdatedAt               string  `json:"updated_at"`
+	ParticipantIDs          []int64 `json:"participant_ids"`
+}
+
+type Row struct {
+	TableName      string         `json:"table_name"`
+	RowID          int64          `json:"row_id"`
+	RowKey         string         `json:"row_key,omitempty"`
+	OriginSide     OriginSide     `json:"origin_side"`
+	ProvenanceKind ProvenanceKind `json:"provenance_kind"`
+	ParticipantID  *int64         `json:"participant_id,omitzero" nullable:"false"`
+	Columns        []Column       `json:"columns"`
+}
+
+type Snapshot struct {
+	Version int      `json:"version"`
+	Persons []Person `json:"persons"`
+	Rows    []Row    `json:"rows"`
+}
+
+type ReferenceKind string
+
+const (
+	Direct      ReferenceKind = "direct"
+	Polymorphic ReferenceKind = "polymorphic"
+)
+
+type Reference struct {
+	Kind       ReferenceKind
+	IDColumn   string
+	KindColumn string
+	KindValue  string
+}
+
+type TableSpec struct {
+	TableName        string
+	KeyColumn        string
+	KeyColumns       []string
+	PersonReferences []Reference
+	Snapshot         bool
+}
+
+func (s TableSpec) KeyNames() []string {
+	if len(s.KeyColumns) > 0 {
+		return s.KeyColumns
+	}
+	if s.KeyColumn == "" {
+		return nil
+	}
+	return []string{s.KeyColumn}
+}
+
+func directPersonReference(column string) Reference {
+	return Reference{Kind: Direct, IDColumn: column}
+}
+
+func polymorphicPersonReference(idColumn, kindColumn string) Reference {
+	return Reference{
+		Kind: Polymorphic, IDColumn: idColumn,
+		KindColumn: kindColumn, KindValue: "person",
+	}
+}
+
+const PersonIDColumn = "person_id"
+
+// registry is the closed allowlist for every table that can
+// point at a person. Operation tables are classified but not recursively
+// snapshotted; their targeted lineage updates are journaled separately.
+var registry = map[string]TableSpec{
+	"person_participants": {
+		TableName: "person_participants", KeyColumn: "participant_id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_tracking": {
+		TableName: "person_tracking", KeyColumn: "person_id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"vcard_resource_envelopes": {
+		TableName: "vcard_resource_envelopes", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"carddav_resources": {
+		TableName: "carddav_resources", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"carddav_publication_optouts": {
+		TableName: "carddav_publication_optouts", KeyColumn: PersonIDColumn, Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"carddav_publications": {
+		TableName: "carddav_publications", KeyColumn: "person_id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_carddav_inference_state": {
+		TableName: "person_carddav_inference_state", KeyColumn: "person_id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_uid_aliases": {
+		TableName: "person_uid_aliases", KeyColumn: "retired_uid", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("surviving_person_id")},
+	},
+	PersonRelationshipsTableName: {
+		TableName: PersonRelationshipsTableName, KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{
+			directPersonReference("source_person_id"),
+			directPersonReference("target_person_id"),
+		},
+	},
+	PersonRelationshipReviewsTableName: {
+		TableName: PersonRelationshipReviewsTableName, KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{
+			directPersonReference("person_id"),
+			directPersonReference("matched_person_id"),
+		},
+	},
+	PersonAttributeValuesTableName: {
+		TableName: PersonAttributeValuesTableName, KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{
+			directPersonReference("person_id"),
+			polymorphicPersonReference("value_record_id", "value_record_type"),
+		},
+	},
+	"organization_attribute_values": {
+		TableName: "organization_attribute_values", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{
+			polymorphicPersonReference("value_record_id", "value_record_type"),
+		},
+	},
+	"person_merges": {
+		TableName: "person_merges", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("current_person_id")},
+	},
+	ReviewCandidatesTableName: {
+		TableName: ReviewCandidatesTableName, KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("survivor_person_id")},
+	},
+	// Sweep rows are derived scheduling, cursor, and attempt history. They stay
+	// scoped to the person that produced them and cascade with an absorbed root
+	// instead of becoming survivor profile state.
+	"person_sweep_changes": {
+		TableName: "person_sweep_changes", KeyColumn: "sequence", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"person_sweep_work": {
+		TableName: "person_sweep_work", KeyColumn: PersonIDColumn, Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"person_sweep_cursors": {
+		TableName: "person_sweep_cursors", KeyColumn: PersonIDColumn, Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"person_sweep_attempts": {
+		TableName: "person_sweep_attempts", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	// Enrichment rows are derived work, provider identity, audit, and accounting
+	// state. They stay scoped to the person that produced them and cascade with
+	// an absorbed root instead of becoming survivor profile state.
+	"person_enrichment_work": {
+		TableName: "person_enrichment_work", KeyColumn: PersonIDColumn, Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"person_enrichment_attempts": {
+		TableName: "person_enrichment_attempts", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"person_enrichment_provider_identities": {
+		TableName: "person_enrichment_provider_identities", KeyColumn: PersonIDColumn, Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"person_enrichment_citations": {
+		TableName: "person_enrichment_citations", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"person_enrichment_person_day_counters": {
+		TableName: "person_enrichment_person_day_counters", KeyColumn: PersonIDColumn, Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	// Fact-ledger history remains scoped to the person whose identity produced
+	// it, so an absorbed person's ledger cascades with that root. Explicit pin
+	// events are profile state, however, and must survive an exact split.
+	"person_fact_generations": {
+		TableName: "person_fact_generations", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_fact_evidence": {
+		TableName: "person_fact_evidence", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_fact_claims": {
+		TableName: "person_fact_claims", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_fact_evidence_status_events": {
+		TableName: "person_fact_evidence_status_events", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_fact_resolutions": {
+		TableName: "person_fact_resolutions", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_fact_decisions": {
+		TableName: "person_fact_decisions", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_fact_pin_events": {
+		TableName: "person_fact_pin_events", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	// Brief enrollment is profile state, like tracking, and moves to the
+	// survivor. Brief versions belong to the fact generation that produced
+	// them, so they cascade with an absorbed root exactly as the ledger does;
+	// person_brief_evidence has no person reference and cascades with its
+	// version.
+	"person_brief_enrollments": {
+		TableName: "person_brief_enrollments", KeyColumn: PersonIDColumn, Snapshot: true,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"person_briefs": {
+		TableName: "person_briefs", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"person_names": {
+		TableName: "person_names", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	PersonContactPointsTableName: {
+		TableName: PersonContactPointsTableName, KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_addresses": {
+		TableName: "person_addresses", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_dates": {
+		TableName: "person_dates", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_categories": {
+		TableName: "person_categories", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_media": {
+		TableName: "person_media", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	IdentityMatchCandidatesTableName: {
+		TableName: IdentityMatchCandidatesTableName, KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{
+			polymorphicPersonReference("left_id", "left_kind"),
+			polymorphicPersonReference("right_id", "right_kind"),
+		},
+	},
+	"identity_match_candidate_redirects": {
+		TableName: "identity_match_candidate_redirects", KeyColumn: "retired_candidate_id",
+	},
+	IdentityMatchCandidateSourcesTableName: {
+		TableName: IdentityMatchCandidateSourcesTableName, KeyColumn: "candidate_id",
+		KeyColumns: []string{"candidate_id", "source_id"},
+	},
+	IdentityMatchEvidenceTableName: {
+		TableName: IdentityMatchEvidenceTableName, KeyColumn: "id",
+	},
+	IdentityMatchEvidenceSourcesTableName: {
+		TableName: IdentityMatchEvidenceSourcesTableName, KeyColumn: "evidence_id",
+		KeyColumns: []string{"evidence_id", "source_id"},
+	},
+	"employments": {
+		TableName: "employments", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"activity_event_persons": {
+		TableName: "activity_event_persons", KeyColumn: "message_id",
+		KeyColumns: []string{"message_id", "person_id"}, Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"person_contact_state": {
+		TableName: "person_contact_state", KeyColumn: "person_id", Snapshot: false,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+	"delivery_policies": {
+		TableName: "delivery_policies", KeyColumn: PersonIDColumn,
+		KeyColumns: []string{PersonIDColumn, "mailbox"}, Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"delivery_policy_approved_chats": {
+		TableName: "delivery_policy_approved_chats", KeyColumn: PersonIDColumn,
+		KeyColumns: []string{PersonIDColumn, "conversation_id"}, Snapshot: false,
+		PersonReferences: []Reference{directPersonReference(PersonIDColumn)},
+	},
+	"daily_note_entry_persons": {
+		TableName: "daily_note_entry_persons", KeyColumn: "entry_id",
+		KeyColumns: []string{"entry_id", "person_id"}, Snapshot: true,
+		PersonReferences: []Reference{directPersonReference("person_id")},
+	},
+}
+
+// Lookup returns an independent copy of the merge policy for a table.
+func Lookup(table string) (TableSpec, bool) {
+	spec, ok := registry[table]
+	spec.KeyColumns = slices.Clone(spec.KeyColumns)
+	spec.PersonReferences = slices.Clone(spec.PersonReferences)
+	return spec, ok
+}
+
+// Tables enumerates the table names covered by the merge policy.
+func Tables() iter.Seq[string] { return maps.Keys(registry) }
+
+// Reader runs queries in the caller's existing merge transaction.
+type Reader interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func Capture(
+	ctx context.Context, tx Reader, survivorID, absorbedID int64,
+) (Snapshot, error) {
+	snapshot := Snapshot{
+		Version: SnapshotVersion,
+		Persons: make([]Person, 0, 2),
+		Rows:    []Row{},
+	}
+	for _, personID := range []int64{survivorID, absorbedID} {
+		person, err := captureRoot(ctx, tx, personID)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		snapshot.Persons = append(snapshot.Persons, person)
+	}
+
+	tables := make([]string, 0, len(registry))
+	for table, spec := range registry {
+		if spec.Snapshot {
+			tables = append(tables, table)
+		}
+	}
+	sort.Strings(tables)
+	for _, table := range tables {
+		rows, err := captureTable(
+			ctx, tx, registry[table], survivorID, absorbedID,
+		)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		snapshot.Rows = append(snapshot.Rows, rows...)
+	}
+	operationRows, err := captureOperationReferences(ctx, tx, absorbedID)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snapshot.Rows = append(snapshot.Rows, operationRows...)
+	dependentRows, err := captureIdentityDependents(
+		ctx, tx, snapshot.Rows, absorbedID,
+	)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snapshot.Rows = append(snapshot.Rows, dependentRows...)
+	relationshipDependents, err := captureRelationshipDependents(
+		ctx, tx, snapshot.Rows, absorbedID,
+	)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snapshot.Rows = appendUniqueRows(snapshot.Rows, relationshipDependents...)
+	sort.SliceStable(snapshot.Rows, func(i, j int) bool {
+		if snapshot.Rows[i].TableName != snapshot.Rows[j].TableName {
+			return snapshot.Rows[i].TableName < snapshot.Rows[j].TableName
+		}
+		if snapshot.Rows[i].RowID != snapshot.Rows[j].RowID {
+			return snapshot.Rows[i].RowID < snapshot.Rows[j].RowID
+		}
+		return snapshot.Rows[i].RowKey < snapshot.Rows[j].RowKey
+	})
+	return snapshot, nil
+}
+
+func captureRelationshipDependents(
+	ctx context.Context,
+	tx Reader,
+	primaryRows []Row,
+	absorbedID int64,
+) ([]Row, error) {
+	relationshipOrigins := make(map[int64]OriginSide)
+	for _, row := range primaryRows {
+		if row.TableName == PersonRelationshipsTableName {
+			relationshipOrigins[row.RowID] = row.OriginSide
+		}
+	}
+	ids := sortedIDs(relationshipOrigins)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := CaptureQuery(ctx, tx,
+		registry[PersonRelationshipReviewsTableName],
+		`SELECT * FROM person_relationship_reviews
+		 WHERE accepted_relationship_id IN (`+placeholders(len(ids))+`)
+		 ORDER BY id`, idArgs(ids), absorbedID)
+	if err != nil {
+		return nil, err
+	}
+	setDependentSnapshotOrigins(rows, relationshipOrigins, "accepted_relationship_id")
+	return rows, nil
+}
+
+func appendUniqueRows(
+	rows []Row, extra ...Row,
+) []Row {
+	seen := make(map[string]struct{}, len(rows)+len(extra))
+	for _, row := range rows {
+		seen[row.TableName+"\x00"+row.RowKey] = struct{}{}
+	}
+	for _, row := range extra {
+		key := row.TableName + "\x00" + row.RowKey
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func captureOperationReferences(
+	ctx context.Context, tx Reader, absorbedID int64,
+) ([]Row, error) {
+	queries := []struct {
+		table string
+		query string
+	}{
+		{
+			table: "person_merges",
+			query: `SELECT id, current_person_id FROM person_merges
+				WHERE current_person_id = ? ORDER BY id`,
+		},
+		{
+			table: ReviewCandidatesTableName,
+			query: `SELECT id, survivor_person_id, state, reviewed_at
+				FROM person_merge_review_candidates
+				WHERE survivor_person_id = ? ORDER BY id`,
+		},
+	}
+	result := []Row{}
+	for _, item := range queries {
+		rows, err := CaptureQuery(
+			ctx, tx, registry[item.table], item.query, []any{absorbedID}, absorbedID,
+		)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, rows...)
+	}
+	return result, nil
+}
+
+func captureRoot(
+	ctx context.Context, tx Reader, personID int64,
+) (Person, error) {
+	var (
+		person                  Person
+		displayName             sql.NullString
+		displayNameSourceNameID sql.NullInt64
+		createdAt               any
+		updatedAt               any
+	)
+	err := tx.QueryRowContext(ctx, `SELECT
+		id, vcard_uid, display_name, display_name_source_name_id,
+		revision, vcard_projection_revision,
+		created_at, updated_at
+		FROM persons WHERE id = ?`, personID).Scan(
+		&person.ID, &person.VCardUID, &displayName, &displayNameSourceNameID,
+		&person.Revision,
+		&person.VCardProjectionRevision, &createdAt, &updatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Person{}, sql.ErrNoRows
+	}
+	if err != nil {
+		return Person{}, fmt.Errorf("capture person %d root: %w", personID, err)
+	}
+	if displayName.Valid {
+		person.DisplayName = &displayName.String
+	}
+	if displayNameSourceNameID.Valid {
+		person.DisplayNameSourceNameID = &displayNameSourceNameID.Int64
+	}
+	person.CreatedAt = textValue(createdAt)
+	person.UpdatedAt = textValue(updatedAt)
+	person.ParticipantIDs = []int64{}
+
+	rows, err := tx.QueryContext(ctx, `SELECT participant_id
+		FROM person_participants WHERE person_id = ? ORDER BY participant_id`, personID)
+	if err != nil {
+		return Person{}, fmt.Errorf("capture person %d bindings: %w", personID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var participantID int64
+		if err := rows.Scan(&participantID); err != nil {
+			return Person{}, fmt.Errorf("scan person %d binding: %w", personID, err)
+		}
+		person.ParticipantIDs = append(person.ParticipantIDs, participantID)
+	}
+	if err := rows.Err(); err != nil {
+		return Person{}, fmt.Errorf("iterate person %d bindings: %w", personID, err)
+	}
+	return person, nil
+}
+
+func captureTable(
+	ctx context.Context,
+	tx Reader,
+	spec TableSpec,
+	survivorID, absorbedID int64,
+) ([]Row, error) {
+	predicates := make([]string, 0, len(spec.PersonReferences))
+	args := make([]any, 0, len(spec.PersonReferences)*3)
+	keyColumns := spec.KeyNames()
+	if len(keyColumns) == 0 {
+		return nil, fmt.Errorf("capture %s: no stable key columns", spec.TableName)
+	}
+	orderColumns := append([]string(nil), keyColumns...)
+	for _, reference := range spec.PersonReferences {
+		switch reference.Kind {
+		case Direct:
+			predicates = append(predicates,
+				fmt.Sprintf("(%s = ? OR %s = ?)", reference.IDColumn, reference.IDColumn))
+			args = append(args, survivorID, absorbedID)
+		case Polymorphic:
+			predicates = append(predicates, fmt.Sprintf(
+				"(%s = ? AND (%s = ? OR %s = ?))",
+				reference.KindColumn, reference.IDColumn, reference.IDColumn))
+			args = append(args, reference.KindValue, survivorID, absorbedID)
+		default:
+			return nil, fmt.Errorf("capture %s: unknown reference kind %q", spec.TableName, reference.Kind)
+		}
+		orderColumns = appendUniqueString(orderColumns, reference.IDColumn)
+		if reference.KindColumn != "" {
+			orderColumns = appendUniqueString(orderColumns, reference.KindColumn)
+		}
+	}
+	if len(predicates) == 0 {
+		return nil, fmt.Errorf("capture %s: no person reference", spec.TableName)
+	}
+	query := fmt.Sprintf("SELECT * FROM %s WHERE %s ORDER BY %s",
+		spec.TableName, strings.Join(predicates, " OR "), strings.Join(orderColumns, ", "))
+	return CaptureQuery(ctx, tx, spec, query, args, absorbedID)
+}
+
+func CaptureQuery(
+	ctx context.Context,
+	tx Reader,
+	spec TableSpec,
+	query string,
+	args []any,
+	absorbedID int64,
+) ([]Row, error) {
+	keyColumns := spec.KeyNames()
+	if len(keyColumns) == 0 {
+		return nil, fmt.Errorf("capture %s: no stable key columns", spec.TableName)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("capture %s rows: %w", spec.TableName, err)
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, fmt.Errorf("read %s snapshot columns: %w", spec.TableName, err)
+	}
+	columnTypes, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, fmt.Errorf("read %s snapshot column types: %w", spec.TableName, err)
+	}
+	indexes := make(map[string]int, len(columns))
+	for i, column := range columns {
+		indexes[column] = i
+	}
+
+	result := []Row{}
+	for rows.Next() {
+		values := make([]any, len(columns))
+		destinations := make([]any, len(columns))
+		for i := range values {
+			destinations[i] = &values[i]
+		}
+		if err := rows.Scan(destinations...); err != nil {
+			return nil, fmt.Errorf("scan %s snapshot row: %w", spec.TableName, err)
+		}
+		row := Row{
+			TableName:      spec.TableName,
+			OriginSide:     rowOrigin(values, indexes, spec.PersonReferences, absorbedID),
+			ProvenanceKind: rowProvenance(spec.TableName, values, indexes, absorbedID),
+			Columns:        make([]Column, 0, len(columns)),
+		}
+		for i, column := range columns {
+			value, normalizeErr := NormalizeValue(
+				values[i], columnTypes[i].DatabaseTypeName(),
+			)
+			if normalizeErr != nil {
+				return nil, fmt.Errorf("normalize %s.%s: %w", spec.TableName, column, normalizeErr)
+			}
+			row.Columns = append(row.Columns, Column{Name: column, Value: value})
+		}
+		if len(keyColumns) == 1 {
+			if id, ok := int64Value(values[indexes[keyColumns[0]]]); ok {
+				row.RowID = id
+			}
+		}
+		row.RowKey, err = CanonicalRowKey(row.Columns, keyColumns)
+		if err != nil {
+			return nil, fmt.Errorf("key %s snapshot row: %w", spec.TableName, err)
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate %s snapshot rows: %w", spec.TableName, err)
+	}
+	return result, nil
+}
+
+func rowProvenance(
+	table string, values []any, indexes map[string]int, absorbedID int64,
+) ProvenanceKind {
+	if table == PersonAttributeValuesTableName {
+		if index, ok := indexes["person_id"]; ok {
+			if id, valid := int64Value(values[index]); valid && id == absorbedID {
+				return AbsorbedProfile
+			}
+		}
+		return InboundReference
+	}
+	return tableProvenance(table)
+}
+
+func CanonicalRowKey(
+	columns []Column, keyColumns []string,
+) (string, error) {
+	byName := make(map[string]Value, len(columns))
+	for _, column := range columns {
+		byName[column.Name] = column.Value
+	}
+	key := make([]Column, 0, len(keyColumns))
+	for _, name := range keyColumns {
+		value, ok := byName[name]
+		if !ok {
+			return "", fmt.Errorf("missing key column %q", name)
+		}
+		key = append(key, Column{Name: name, Value: value})
+	}
+	encoded, err := json.Marshal(key, json.Deterministic(true))
+	if err != nil {
+		return "", fmt.Errorf("encode stable row key: %w", err)
+	}
+	return string(encoded), nil
+}
+
+func captureIdentityDependents(
+	ctx context.Context,
+	tx Reader,
+	primaryRows []Row,
+	absorbedID int64,
+) ([]Row, error) {
+	candidateOrigins := make(map[int64]OriginSide)
+	for _, row := range primaryRows {
+		if row.TableName == IdentityMatchCandidatesTableName {
+			candidateOrigins[row.RowID] = row.OriginSide
+		}
+	}
+	candidateIDs := sortedIDs(candidateOrigins)
+	if len(candidateIDs) == 0 {
+		return nil, nil
+	}
+	candidateArgs := idArgs(candidateIDs)
+	candidatePlaceholders := placeholders(len(candidateIDs))
+
+	result := []Row{}
+	redirectArgs := append(append([]any(nil), candidateArgs...), candidateArgs...)
+	redirects, err := CaptureQuery(ctx, tx,
+		registry["identity_match_candidate_redirects"],
+		`SELECT * FROM identity_match_candidate_redirects
+		 WHERE retired_candidate_id IN (`+candidatePlaceholders+`)
+		    OR surviving_candidate_id IN (`+candidatePlaceholders+`)
+		 ORDER BY retired_candidate_id`, redirectArgs, absorbedID)
+	if err != nil {
+		return nil, err
+	}
+	setDependentSnapshotOrigins(redirects, candidateOrigins,
+		"surviving_candidate_id", "retired_candidate_id")
+	result = append(result, redirects...)
+
+	sources, err := CaptureQuery(ctx, tx,
+		registry[IdentityMatchCandidateSourcesTableName],
+		`SELECT * FROM identity_match_candidate_sources
+		 WHERE candidate_id IN (`+candidatePlaceholders+`)
+		 ORDER BY candidate_id, source_id`, candidateArgs, absorbedID)
+	if err != nil {
+		return nil, err
+	}
+	setDependentSnapshotOrigins(sources, candidateOrigins, "candidate_id")
+	result = append(result, sources...)
+
+	evidenceRows, err := CaptureQuery(ctx, tx,
+		registry[IdentityMatchEvidenceTableName],
+		`SELECT * FROM identity_match_evidence
+		 WHERE candidate_id IN (`+candidatePlaceholders+`)
+		 ORDER BY id`, candidateArgs, absorbedID)
+	if err != nil {
+		return nil, err
+	}
+	setDependentSnapshotOrigins(evidenceRows, candidateOrigins, "candidate_id")
+	result = append(result, evidenceRows...)
+
+	evidenceOrigins := make(map[int64]OriginSide, len(evidenceRows))
+	for _, row := range evidenceRows {
+		evidenceOrigins[row.RowID] = row.OriginSide
+	}
+	evidenceIDs := sortedIDs(evidenceOrigins)
+	if len(evidenceIDs) == 0 {
+		return result, nil
+	}
+	evidenceArgs := idArgs(evidenceIDs)
+	evidenceSources, err := CaptureQuery(ctx, tx,
+		registry[IdentityMatchEvidenceSourcesTableName],
+		`SELECT * FROM identity_match_evidence_sources
+		 WHERE evidence_id IN (`+placeholders(len(evidenceIDs))+`)
+		 ORDER BY evidence_id, source_id`, evidenceArgs, absorbedID)
+	if err != nil {
+		return nil, err
+	}
+	setDependentSnapshotOrigins(evidenceSources, evidenceOrigins, "evidence_id")
+	result = append(result, evidenceSources...)
+	return result, nil
+}
+
+func setDependentSnapshotOrigins(
+	rows []Row,
+	origins map[int64]OriginSide,
+	columns ...string,
+) {
+	for i := range rows {
+		for _, column := range columns {
+			id, ok := RowInteger(rows[i], column)
+			if !ok {
+				continue
+			}
+			if origin, exists := origins[id]; exists {
+				rows[i].OriginSide = origin
+				break
+			}
+		}
+	}
+}
+
+func RowInteger(row Row, name string) (int64, bool) {
+	for _, column := range row.Columns {
+		if column.Name == name && column.Value.Integer != nil {
+			return *column.Value.Integer, true
+		}
+	}
+	return 0, false
+}
+
+func sortedIDs(origins map[int64]OriginSide) []int64 {
+	ids := make([]int64, 0, len(origins))
+	for id := range origins {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func idArgs(ids []int64) []any {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return args
+}
+
+func placeholders(count int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
+}
+
+func rowOrigin(
+	values []any,
+	indexes map[string]int,
+	references []Reference,
+	absorbedID int64,
+) OriginSide {
+	for _, reference := range references {
+		if reference.Kind == Polymorphic &&
+			textValue(values[indexes[reference.KindColumn]]) != reference.KindValue {
+			continue
+		}
+		if id, ok := int64Value(values[indexes[reference.IDColumn]]); ok && id == absorbedID {
+			return Absorbed
+		}
+	}
+	return Survivor
+}
+
+func tableProvenance(table string) ProvenanceKind {
+	switch table {
+	case "activity_event_persons", "person_contact_state":
+		return Derived
+	case "organization_attribute_values", "person_uid_aliases", PersonRelationshipsTableName,
+		PersonRelationshipReviewsTableName, IdentityMatchCandidatesTableName,
+		"identity_match_candidate_redirects", IdentityMatchCandidateSourcesTableName,
+		IdentityMatchEvidenceTableName, IdentityMatchEvidenceSourcesTableName, "person_merges",
+		ReviewCandidatesTableName, "daily_note_entry_persons":
+		return InboundReference
+	default:
+		return AbsorbedProfile
+	}
+}
+
+func NormalizeValue(raw any, databaseType string) (Value, error) {
+	if raw == nil {
+		return Value{Kind: Null}, nil
+	}
+	databaseType = strings.ToUpper(databaseType)
+	switch {
+	case strings.Contains(databaseType, "BOOL"):
+		value, err := boolValue(raw)
+		return Value{Kind: Boolean, Boolean: &value}, err
+	case strings.Contains(databaseType, "INT"):
+		value, ok := int64Value(raw)
+		if !ok {
+			return Value{}, fmt.Errorf("%T is not an integer", raw)
+		}
+		return Value{Kind: Integer, Integer: &value}, nil
+	case strings.Contains(databaseType, "REAL") || strings.Contains(databaseType, "FLOA") ||
+		strings.Contains(databaseType, "DOUBL") || strings.Contains(databaseType, "NUMERIC"):
+		value, err := float64Value(raw)
+		return Value{Kind: Real, Real: &value}, err
+	case strings.Contains(databaseType, "BLOB") || strings.Contains(databaseType, "BYTEA"):
+		value, err := bytesValue(raw)
+		return Value{Kind: Bytes, Bytes: value}, err
+	default:
+		value := textValue(raw)
+		if strings.Contains(databaseType, "JSON") {
+			var decoded any
+			decoder := jsontext.NewDecoder(strings.NewReader(value), jsonexact.PreserveNumbers)
+
+			if err := json.UnmarshalDecode(decoder, &decoded); err != nil {
+				return Value{}, err
+			}
+			var trailing any
+			if err := json.UnmarshalDecode(decoder, &trailing); !errors.Is(err, io.EOF) {
+				if err == nil {
+					err = errors.New("multiple JSON values")
+				}
+				return Value{}, err
+			}
+			canonical, err := json.Marshal(decoded, json.Deterministic(true))
+			if err != nil {
+				return Value{}, err
+			}
+			value = string(canonical)
+		}
+		return Value{Kind: Text, Text: &value}, nil
+	}
+}
+
+func int64Value(raw any) (int64, bool) {
+	switch value := raw.(type) {
+	case int64:
+		return value, true
+	case int32:
+		return int64(value), true
+	case int:
+		return int64(value), true
+	case bool:
+		if value {
+			return 1, true
+		}
+		return 0, true
+	case []byte:
+		parsed, err := strconv.ParseInt(string(value), 10, 64)
+		return parsed, err == nil
+	case string:
+		parsed, err := strconv.ParseInt(value, 10, 64)
+		return parsed, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func boolValue(raw any) (bool, error) {
+	if value, ok := raw.(bool); ok {
+		return value, nil
+	}
+	if value, ok := int64Value(raw); ok {
+		return value != 0, nil
+	}
+	parsed, err := strconv.ParseBool(textValue(raw))
+	if err != nil {
+		return false, fmt.Errorf("parse snapshot boolean: %w", err)
+	}
+	return parsed, nil
+}
+
+func float64Value(raw any) (float64, error) {
+	switch value := raw.(type) {
+	case float64:
+		return value, nil
+	case float32:
+		return float64(value), nil
+	case int64:
+		return float64(value), nil
+	case []byte:
+		parsed, err := strconv.ParseFloat(string(value), 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse snapshot float bytes: %w", err)
+		}
+		return parsed, nil
+	case string:
+		parsed, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse snapshot float: %w", err)
+		}
+		return parsed, nil
+	default:
+		return 0, fmt.Errorf("%T is not a real number", raw)
+	}
+}
+
+func bytesValue(raw any) ([]byte, error) {
+	switch value := raw.(type) {
+	case []byte:
+		return append([]byte(nil), value...), nil
+	case string:
+		return []byte(value), nil
+	default:
+		return nil, fmt.Errorf("%T is not bytes", raw)
+	}
+}
+
+func textValue(raw any) string {
+	switch value := raw.(type) {
+	case string:
+		return value
+	case []byte:
+		return string(value)
+	case time.Time:
+		return value.UTC().Format(time.RFC3339Nano)
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(value)
+	}
+}
+
+func appendUniqueString(values []string, value string) []string {
+	if slices.Contains(values, value) {
+		return values
+	}
+	return append(values, value)
+}
+
+func Encode(snapshot Snapshot) ([]byte, string, error) {
+	if snapshot.Version != SnapshotVersion {
+		return nil, "", fmt.Errorf("%w: unsupported snapshot version %d",
+			ErrInvalid, snapshot.Version)
+	}
+	canonical, err := json.Marshal(snapshot, json.Deterministic(true))
+	if err != nil {
+		return nil, "", fmt.Errorf("marshal person merge snapshot: %w", err)
+	}
+	digest := sha256.Sum256(canonical)
+
+	var compressed bytes.Buffer
+	writer, err := zlib.NewWriterLevel(&compressed, zlib.BestCompression)
+	if err != nil {
+		return nil, "", fmt.Errorf("create person merge snapshot compressor: %w", err)
+	}
+	if _, err := writer.Write(canonical); err != nil {
+		_ = writer.Close()
+		return nil, "", fmt.Errorf("compress person merge snapshot: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, "", fmt.Errorf("finish person merge snapshot compression: %w", err)
+	}
+	return compressed.Bytes(), hex.EncodeToString(digest[:]), nil
+}
+
+func Decode(compressed []byte, wantSHA256 string) (Snapshot, error) {
+	reader, err := zlib.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("%w: open zlib stream: %w",
+			ErrSnapshotCorrupt, err)
+	}
+	canonical, readErr := io.ReadAll(reader)
+	closeErr := reader.Close()
+	if readErr != nil {
+		return Snapshot{}, fmt.Errorf("%w: read zlib stream: %w",
+			ErrSnapshotCorrupt, readErr)
+	}
+	if closeErr != nil {
+		return Snapshot{}, fmt.Errorf("%w: close zlib stream: %w",
+			ErrSnapshotCorrupt, closeErr)
+	}
+	digest := sha256.Sum256(canonical)
+	if hex.EncodeToString(digest[:]) != wantSHA256 {
+		return Snapshot{}, fmt.Errorf("%w: SHA-256 mismatch",
+			ErrSnapshotCorrupt)
+	}
+
+	var snapshot Snapshot
+	if err := json.Unmarshal(canonical, &snapshot); err != nil {
+		return Snapshot{}, fmt.Errorf("%w: decode JSON: %w",
+			ErrSnapshotCorrupt, err)
+	}
+	if snapshot.Version != SnapshotVersion {
+		return Snapshot{}, fmt.Errorf("%w: unsupported version %d",
+			ErrSnapshotCorrupt, snapshot.Version)
+	}
+	return snapshot, nil
+}

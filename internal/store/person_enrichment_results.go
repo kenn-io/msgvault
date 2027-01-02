@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
@@ -20,11 +19,11 @@ import (
 
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 )
 
-var _ personenrichment.ClaimSink = (*Store)(nil)
-
-var errPersonEnrichmentResultEnvelopeChanged = errors.New("person enrichment result envelope changed")
+var _ personenrichment.Archive = (*Store)(nil)
 
 const (
 	maxEnrichmentCitationKeyRunes       = 256
@@ -32,21 +31,6 @@ const (
 	maxEnrichmentCitationPublisherRunes = 500
 	providerIdentityLockDomainV1        = "msgvault/person-enrichment/provider-identity/v1"
 )
-
-// PersonEnrichmentCitation is the bounded public citation metadata linked to
-// provider attempts. It contains no credential or private identifier.
-type PersonEnrichmentCitation struct {
-	ID           int64      `json:"id"`
-	PersonID     int64      `json:"person_id"`
-	CitationKey  string     `json:"citation_key"`
-	CanonicalURL string     `json:"canonical_url"`
-	Title        string     `json:"title"`
-	Publisher    string     `json:"publisher"`
-	Excerpt      string     `json:"excerpt"`
-	PublishedAt  *time.Time `json:"published_at,omitempty"`
-	RetrievedAt  time.Time  `json:"retrieved_at"`
-	CreatedAt    time.Time  `json:"created_at"`
-}
 
 type preparedEnrichmentCommit struct {
 	Commit                      personenrichment.ClaimCommit
@@ -162,7 +146,7 @@ func (s *Store) preparePersonEnrichmentCommit(
 		return nil, err
 	}
 	if attempt.LeaseFence != commit.LeaseFence {
-		return nil, ErrStaleLease
+		return nil, ledger.ErrStaleLease
 	}
 	if attempt.State == "starting" {
 		if err := verifyPersonEnrichmentCommitAttemptIdentity(commit, attempt); err != nil {
@@ -172,17 +156,17 @@ func (s *Store) preparePersonEnrichmentCommit(
 			attempt.AdapterVersion.Valid || attempt.SchemaVersion.Valid || attempt.GeneratedSchema ||
 			attempt.GeneratedSchemaHash.Valid || attempt.ProgramFingerprint.Valid {
 			return nil, fmt.Errorf(
-				"%w: partial synchronous provider metadata", errPersonEnrichmentResultEnvelopeChanged)
+				"%w: partial synchronous provider metadata", ledger.ErrResultEnvelopeChanged)
 		}
 	} else if err := verifyPersonEnrichmentCommitAttemptEnvelope(commit, result, attempt); err != nil {
 		return nil, err
 	}
-	profile, err := s.loadPersonEnrichmentProfile(ctx, s.db, commit.ProfileFingerprint, false)
+	profile, err := ledger.LoadProfile(ctx, s.db, commit.ProfileFingerprint, "")
 	if err != nil {
 		return nil, err
 	}
 	if profile.ProviderNamespace != commit.ProviderNamespace {
-		return nil, fmt.Errorf("%w: provider namespace", errPersonEnrichmentResultEnvelopeChanged)
+		return nil, fmt.Errorf("%w: provider namespace", ledger.ErrResultEnvelopeChanged)
 	}
 	completionTime := s.personEnrichmentTime()
 	if attempt.CompletedAt.Valid {
@@ -282,7 +266,7 @@ func (s *Store) commitPreparedPersonEnrichmentResult(
 		return nil, err
 	}
 	if costViolation {
-		return nil, ErrProviderCostBoundExceeded
+		return nil, ledger.ErrProviderCostBoundExceeded
 	}
 	return outcome, nil
 }
@@ -292,10 +276,10 @@ func (s *Store) commitPreparedPersonEnrichmentResultTx(
 	outcome *personenrichment.ClaimOutcome, costViolation *bool,
 ) error {
 	return s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
-		if s.personEnrichmentTxBarrier != nil {
-			s.personEnrichmentTxBarrier("result_before_authority_lock")
+		if s.enrichmentHooks.Tx != nil {
+			s.enrichmentHooks.Tx("result_before_authority_lock")
 		}
-		if err := s.lockPersonEnrichmentAuthorityMutationTx(ctx, tx); err != nil {
+		if err := ledger.LockAuthority(ctx, s.coreTx(tx)); err != nil {
 			return err
 		}
 		// The nested fact resolver needs the catalog after recheck locks the
@@ -341,8 +325,7 @@ func (s *Store) commitPreparedPersonEnrichmentResultTx(
 			return fmt.Errorf("invalid person enrichment result disposition %q", disposition.Status)
 		}
 		result := prepared.Commit.Result()
-		*costViolation, err = reconcilePersonEnrichmentCostTx(
-			ctx, tx, s.dialect, prepared.Commit.AttemptID, result.Cost,
+		*costViolation, err = ledger.ReconcileCost(ctx, s.coreTx(tx), prepared.Commit.AttemptID, result.Cost,
 			result.Cost == (personenrichment.Cost{}), prepared.CompletionTime)
 		if err != nil {
 			return err
@@ -389,15 +372,15 @@ func (s *Store) recheckPersonEnrichmentCommitTx(
 	ownershipGeneration personfacts.PreparedGeneration,
 ) (enrichmentCommitDisposition, error) {
 	result := commit.Result()
-	if s.personEnrichmentTxBarrier != nil {
-		s.personEnrichmentTxBarrier("result_before_person_lock")
+	if s.enrichmentHooks.Tx != nil {
+		s.enrichmentHooks.Tx("result_before_person_lock")
 	}
-	currentRevision, err := lockPersonEnrichmentPersonTx(ctx, tx, s.dialect, commit.PersonID)
+	currentRevision, err := ledger.LockPerson(ctx, s.coreTx(tx), commit.PersonID)
 	if err != nil {
 		return enrichmentCommitDisposition{}, err
 	}
-	if s.personEnrichmentTxBarrier != nil {
-		s.personEnrichmentTxBarrier("result_person_locked")
+	if s.enrichmentHooks.Tx != nil {
+		s.enrichmentHooks.Tx("result_person_locked")
 	}
 	// Lock the work row BEFORE the attempt row. Every other lease path
 	// (RenewLease, BeginAttempt, AuthorizeAttemptDispatch, the schedule and
@@ -409,16 +392,15 @@ func (s *Store) recheckPersonEnrichmentCommitTx(
 	// is taken by key alone, without verifying the lease: a replayed commit
 	// whose work row has already been settled must still reach the replay
 	// disposition below, and the lease itself is verified afterwards.
-	if err := lockEnrichmentWorkRowForOrderingTx(
-		ctx, tx, s.dialect, commit.PersonID, commit.ProfileFingerprint); err != nil {
+	if err := ledger.LockWorkRowForOrdering(ctx, s.coreTx(tx), commit.PersonID, commit.ProfileFingerprint); err != nil {
 		return enrichmentCommitDisposition{}, err
 	}
 	attempt, err := s.loadPersonEnrichmentCommitAttempt(ctx, tx, commit.AttemptID, true)
 	if err != nil {
 		return enrichmentCommitDisposition{}, err
 	}
-	if s.personEnrichmentTxBarrier != nil {
-		s.personEnrichmentTxBarrier("result_attempt_locked")
+	if s.enrichmentHooks.Tx != nil {
+		s.enrichmentHooks.Tx("result_attempt_locked")
 	}
 	if attempt.State == "starting" {
 		programFingerprint, fingerprintErr := personenrichment.ProgramFingerprint(
@@ -439,16 +421,16 @@ func (s *Store) recheckPersonEnrichmentCommitTx(
 			  AND provider_request_id IS NULL AND provider_job_id IS NULL
 			  AND adapter_version IS NULL AND schema_version IS NULL
 			  AND generated_schema = FALSE AND generated_schema_hash IS NULL
-			  AND program_fingerprint IS NULL`, nullableOpaqueID(result.RequestID),
-			nullableOpaqueID(result.JobID), strings.TrimSpace(result.AdapterVersion),
+			  AND program_fingerprint IS NULL`, ledger.NullableOpaqueID(result.RequestID),
+			ledger.NullableOpaqueID(result.JobID), strings.TrimSpace(result.AdapterVersion),
 			strings.TrimSpace(result.SchemaVersion), result.GeneratedSchema,
-			nullableTrimmed(result.GeneratedSchemaHash), programFingerprint,
+			ledger.NullableTrimmed(result.GeneratedSchemaHash), programFingerprint,
 			attempt.ID, attempt.RunID, attempt.LeaseOwner.String, attempt.LeaseFence)
 		if updateErr != nil {
 			return enrichmentCommitDisposition{}, fmt.Errorf(
 				"bind synchronous person enrichment result: %w", updateErr)
 		}
-		if err := requireOneLeaseRow(updated); err != nil {
+		if err := ledger.RequireOneLeaseRow(updated); err != nil {
 			return enrichmentCommitDisposition{}, err
 		}
 		attempt, err = s.loadPersonEnrichmentCommitAttempt(ctx, tx, commit.AttemptID, true)
@@ -465,13 +447,13 @@ func (s *Store) recheckPersonEnrichmentCommitTx(
 		ownershipKey := ownershipGeneration.GenerationKey()
 		if generationKey != normalKey && generationKey != ownershipKey {
 			return enrichmentCommitDisposition{}, fmt.Errorf(
-				"%w: fact generation key", errPersonEnrichmentResultEnvelopeChanged)
+				"%w: fact generation key", ledger.ErrResultEnvelopeChanged)
 		}
 		switch attempt.State {
-		case personEnrichmentStateSucceeded:
+		case ledger.StateSucceeded:
 			if generationKey != normalKey {
 				return enrichmentCommitDisposition{}, fmt.Errorf(
-					"%w: succeeded ownership generation", errPersonEnrichmentResultEnvelopeChanged)
+					"%w: succeeded ownership generation", ledger.ErrResultEnvelopeChanged)
 			}
 			return enrichmentCommitDisposition{
 				Status: personenrichment.ClaimApplied, Replay: true, GenerationKey: generationKey,
@@ -482,28 +464,28 @@ func (s *Store) recheckPersonEnrichmentCommitTx(
 			}, nil
 		default:
 			return enrichmentCommitDisposition{}, fmt.Errorf(
-				"%w: terminal generation state", errPersonEnrichmentResultEnvelopeChanged)
+				"%w: terminal generation state", ledger.ErrResultEnvelopeChanged)
 		}
 	}
 	token := enrichmentCommitLeaseToken(commit, attempt.LeaseOwner.String)
-	if err := verifyEnrichmentLeaseTx(ctx, tx, s.dialect, token); err != nil {
+	if err := ledger.VerifyLease(ctx, s.coreTx(tx), token); err != nil {
 		return enrichmentCommitDisposition{}, err
 	}
 	if attempt.State != "pending" && attempt.State != "starting" {
 		return enrichmentCommitDisposition{}, fmt.Errorf(
-			"%w: attempt state %q", errPersonEnrichmentResultEnvelopeChanged, attempt.State)
+			"%w: attempt state %q", ledger.ErrResultEnvelopeChanged, attempt.State)
 	}
 	if currentRevision != attempt.PersonRevision {
 		return enrichmentCommitDisposition{}, fmt.Errorf(
-			"%w: person revision", errPersonEnrichmentResultEnvelopeChanged)
+			"%w: person revision", ledger.ErrResultEnvelopeChanged)
 	}
-	currentProfile, err := s.loadPersonEnrichmentProfile(ctx, tx, commit.ProfileFingerprint, true)
+	currentProfile, err := ledger.LoadProfile(ctx, tx, commit.ProfileFingerprint, s.dialect.SelectForUpdate())
 	if err != nil {
 		return enrichmentCommitDisposition{}, err
 	}
 	if !reflect.DeepEqual(currentProfile, profile) {
 		return enrichmentCommitDisposition{}, fmt.Errorf(
-			"%w: immutable profile", errPersonEnrichmentResultEnvelopeChanged)
+			"%w: immutable profile", ledger.ErrResultEnvelopeChanged)
 	}
 	catalogDisposition, err := s.recheckPersonEnrichmentCatalogTx(ctx, tx, profile)
 	if err != nil {
@@ -521,25 +503,34 @@ func (s *Store) recheckPersonEnrichmentCommitTx(
 	if !tracked {
 		return enrichmentCommitDisposition{Status: personenrichment.ClaimPolicyRejected}, nil
 	}
-	active, err := lockActiveConsentTx(ctx, tx, s.dialect, ConsentPersonEnrichment, profile.Fingerprint)
+	active, err := providerconsent.LockActive(ctx, tx, s.dialect.SelectForUpdate(), providerconsent.PersonEnrichment, profile.Fingerprint)
 	if err != nil {
 		return enrichmentCommitDisposition{}, fmt.Errorf("lock enrichment consent: %w", err)
 	}
-	if !active {
+	if !active || (attempt.FailureClass.Valid && attempt.FailureClass.String == string(personenrichment.FailurePolicy)) {
 		return enrichmentCommitDisposition{Status: personenrichment.ClaimPolicyRejected}, nil
 	}
 	digests, err := commit.VerifiedReturnedIdentifierDigests()
 	if err != nil {
 		return enrichmentCommitDisposition{}, err
 	}
-	disclosedDigests, err := s.loadPersonEnrichmentAttemptIdentifiersTx(
-		ctx, tx, commit.AttemptID)
+	legacyDeletionDigests, err := commit.VerifiedLegacyDeletionReturnedIdentifierDigests()
+	if err != nil {
+		return enrichmentCommitDisposition{}, err
+	}
+	disclosedDigests, err := ledger.LoadAttemptIdentifiers(ctx, s.coreTx(tx), commit.AttemptID)
 	if err != nil {
 		return enrichmentCommitDisposition{}, err
 	}
 	allDigests := append([]personenrichment.SuppressionDigest(nil), disclosedDigests...)
 	allDigests = append(allDigests, digests...)
-	if err := s.recheckPersonEnrichmentSuppressionsTx(ctx, tx, allDigests); err != nil {
+	if err := ledger.RecheckSuppressions(ctx, s.coreTx(tx), allDigests); err != nil {
+		if errors.Is(err, personenrichment.ErrSuppressed) {
+			return enrichmentCommitDisposition{Status: personenrichment.ClaimSuppressed}, nil
+		}
+		return enrichmentCommitDisposition{}, err
+	}
+	if err := ledger.RecheckDeletionSuppressions(ctx, s.coreTx(tx), legacyDeletionDigests); err != nil {
 		if errors.Is(err, personenrichment.ErrSuppressed) {
 			return enrichmentCommitDisposition{Status: personenrichment.ClaimSuppressed}, nil
 		}
@@ -612,7 +603,7 @@ func (s *Store) insertPersonEnrichmentEvidenceMetadataTx(
 			citation.Excerpt, nullableEnrichmentTime(citation.PublishedAt), citation.RetrievedAt); err != nil {
 			return fmt.Errorf("insert person enrichment citation: %w", err)
 		}
-		stored, err := scanPersonEnrichmentCitation(tx.QueryRowContext(ctx, `SELECT
+		stored, err := ledger.ScanCitation(tx.QueryRowContext(ctx, `SELECT
 			id, person_id, citation_key, canonical_url, title, publisher, excerpt,
 			published_at, retrieved_at, created_at
 			FROM person_enrichment_citations WHERE person_id = ? AND citation_key = ?`,
@@ -696,8 +687,8 @@ func (s *Store) completePersonEnrichmentClaimTx(
 	token.Owner = owner
 	if status == personenrichment.ClaimApplied {
 		refreshAt := completionTime.Add(profile.RefreshInterval)
-		return s.completePersonEnrichmentAttemptTx(ctx, tx, token, personEnrichmentAttemptCompletion{
-			State: personEnrichmentStateSucceeded, ActualCost: commit.Result().Cost,
+		return ledger.CompleteAttempt(ctx, s.coreTx(tx), s.personEnrichmentTime, token, ledger.AttemptCompletion{
+			State: ledger.StateSucceeded, ActualCost: commit.Result().Cost,
 			ActualCostMissing: commit.Result().Cost == (personenrichment.Cost{}),
 			FactGenerationKey: generation.GenerationKey, CompletedAt: completionTime,
 			RefreshAt: &refreshAt, RefreshGeneration: "refresh:" + generation.GenerationKey,
@@ -737,12 +728,12 @@ func (s *Store) completePersonEnrichmentRejectedAttemptTx(
 		return fmt.Errorf("load rejected enrichment completion owner: %w", err)
 	}
 	token := enrichmentCommitLeaseToken(commit, owner)
-	if err := verifyEnrichmentLeaseTx(ctx, tx, s.dialect, token); err != nil {
+	if err := ledger.VerifyLease(ctx, s.coreTx(tx), token); err != nil {
 		return err
 	}
 	if !costReconciled {
 		result := commit.Result()
-		if _, err := reconcilePersonEnrichmentCostTx(ctx, tx, s.dialect, commit.AttemptID,
+		if _, err := ledger.ReconcileCost(ctx, s.coreTx(tx), commit.AttemptID,
 			result.Cost, result.Cost == (personenrichment.Cost{}), completionTime); err != nil {
 			return err
 		}
@@ -751,15 +742,18 @@ func (s *Store) completePersonEnrichmentRejectedAttemptTx(
 		SET state = ?, failure_class = ?, fact_generation_key = ?, completed_at = ?,
 		    next_action_at = NULL, lease_owner = NULL, lease_until = NULL
 		WHERE id = ? AND run_id = ? AND lease_owner = ? AND lease_fence = ?`,
-		state, failure, nullableTrimmed(generationKey), completionTime,
+		state, failure, ledger.NullableTrimmed(generationKey), completionTime,
 		commit.AttemptID, commit.RunID, owner, commit.LeaseFence)
 	if err != nil {
 		return fmt.Errorf("complete rejected person enrichment attempt: %w", err)
 	}
-	if err := requireOneLeaseRow(updated); err != nil {
+	if err := ledger.RequireOneLeaseRow(updated); err != nil {
 		return err
 	}
-	return deleteTerminalEnrichmentWorkTx(ctx, tx, token)
+	if failure == personenrichment.FailurePolicy {
+		return ledger.SettleTerminalWork(ctx, s.coreTx(tx), token, nil)
+	}
+	return ledger.DeleteTerminalWork(ctx, s.coreTx(tx), token)
 }
 
 func (s *Store) terminatePersonEnrichmentCostViolationTx(
@@ -771,7 +765,7 @@ func (s *Store) terminatePersonEnrichmentCostViolationTx(
 		return fmt.Errorf("load cost-violating enrichment completion owner: %w", err)
 	}
 	token := enrichmentCommitLeaseToken(commit, owner)
-	if err := verifyEnrichmentLeaseTx(ctx, tx, s.dialect, token); err != nil {
+	if err := ledger.VerifyLease(ctx, s.coreTx(tx), token); err != nil {
 		return err
 	}
 	updated, err := tx.ExecContext(ctx, `UPDATE person_enrichment_attempts
@@ -783,10 +777,10 @@ func (s *Store) terminatePersonEnrichmentCostViolationTx(
 	if err != nil {
 		return fmt.Errorf("complete cost-violating person enrichment attempt: %w", err)
 	}
-	if err := requireOneLeaseRow(updated); err != nil {
+	if err := ledger.RequireOneLeaseRow(updated); err != nil {
 		return err
 	}
-	return deleteTerminalEnrichmentWorkTx(ctx, tx, token)
+	return ledger.DeleteTerminalWork(ctx, s.coreTx(tx), token)
 }
 
 func (s *Store) lockPersonEnrichmentProviderIdentityOwnershipTx(
@@ -816,67 +810,20 @@ func (s *Store) lockPersonEnrichmentProviderIdentityOwnershipTx(
 	return owner, true, nil
 }
 
-func (s *Store) ListPersonEnrichmentAttemptCitationsContext(
-	ctx context.Context, attemptID int64,
-) ([]PersonEnrichmentCitation, error) {
-	if attemptID <= 0 {
-		return nil, errors.New("person enrichment attempt ID must be positive")
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT c.id, c.person_id, c.citation_key,
-		c.canonical_url, c.title, c.publisher, c.excerpt, c.published_at,
-		c.retrieved_at, c.created_at
-		FROM person_enrichment_attempt_citations ac
-		JOIN person_enrichment_citations c ON c.id = ac.citation_id
-		WHERE ac.attempt_id = ? ORDER BY c.citation_key, c.id`, attemptID)
-	if err != nil {
-		return nil, fmt.Errorf("list person enrichment attempt citations: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	result := make([]PersonEnrichmentCitation, 0)
-	for rows.Next() {
-		citation, scanErr := scanPersonEnrichmentCitation(rows)
-		if scanErr != nil {
-			return nil, fmt.Errorf("scan person enrichment attempt citation: %w", scanErr)
-		}
-		result = append(result, citation)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate person enrichment attempt citations: %w", err)
-	}
-	return result, nil
-}
-
-func scanPersonEnrichmentCitation(row scanner) (PersonEnrichmentCitation, error) {
-	var citation PersonEnrichmentCitation
-	var published, retrieved, created nullableTimestamp
-	if err := row.Scan(&citation.ID, &citation.PersonID, &citation.CitationKey,
-		&citation.CanonicalURL, &citation.Title, &citation.Publisher, &citation.Excerpt,
-		&published, &retrieved, &created); err != nil {
-		return citation, err
-	}
-	if !retrieved.Valid || !created.Valid {
-		return citation, errors.New("person enrichment citation has invalid timestamps")
-	}
-	citation.PublishedAt = optionalTimestamp(published)
-	citation.RetrievedAt = retrieved.Time
-	citation.CreatedAt = created.Time
-	return citation, nil
-}
-
 type personEnrichmentCommitAttempt struct {
-	ID, RunID, PersonID, PersonRevision, LeaseFence                        int64
-	ProfileFingerprint, TriggerKind, TriggerGeneration, RequestHash, State string
-	ProviderRequestID, ProviderJobID, AdapterVersion, SchemaVersion        sql.NullString
-	GeneratedSchema                                                        bool
-	GeneratedSchemaHash, ProgramFingerprint, LeaseOwner, FactGenerationKey sql.NullString
-	CompletedAt                                                            nullableTimestamp
+	ID, RunID, PersonID, PersonRevision, LeaseFence                                      int64
+	ProfileFingerprint, TriggerKind, TriggerGeneration, RequestHash, State               string
+	ProviderRequestID, ProviderJobID, AdapterVersion, SchemaVersion                      sql.NullString
+	GeneratedSchema                                                                      bool
+	GeneratedSchemaHash, ProgramFingerprint, LeaseOwner, FactGenerationKey, FailureClass sql.NullString
+	CompletedAt                                                                          nullableTimestamp
 }
 
 const personEnrichmentCommitAttemptSelect = `SELECT id, run_id, person_id,
 	profile_fingerprint, trigger_kind, trigger_generation, person_revision,
 	request_hash, state, provider_request_id, provider_job_id, adapter_version,
 	schema_version, generated_schema, generated_schema_hash, program_fingerprint,
-	lease_owner, lease_fence, fact_generation_key, completed_at
+	lease_owner, lease_fence, fact_generation_key, failure_class, completed_at
 	FROM person_enrichment_attempts WHERE id = ?`
 
 func (s *Store) loadPersonEnrichmentCommitAttempt(
@@ -894,97 +841,11 @@ func (s *Store) loadPersonEnrichmentCommitAttempt(
 		&attempt.ProviderJobID, &attempt.AdapterVersion, &attempt.SchemaVersion,
 		&attempt.GeneratedSchema, &attempt.GeneratedSchemaHash, &attempt.ProgramFingerprint,
 		&attempt.LeaseOwner, &attempt.LeaseFence, &attempt.FactGenerationKey,
-		&attempt.CompletedAt)
+		&attempt.FailureClass, &attempt.CompletedAt)
 	if err != nil {
 		return attempt, fmt.Errorf("load person enrichment result attempt: %w", err)
 	}
 	return attempt, nil
-}
-
-type storedPersonEnrichmentPolicy struct {
-	Kind                            string                             `json:"kind"`
-	ProviderNamespace               string                             `json:"provider_namespace"`
-	CatalogFingerprint              string                             `json:"catalog_fingerprint"`
-	Endpoint                        string                             `json:"endpoint"`
-	PollEndpoint                    string                             `json:"poll_endpoint"`
-	APIKeyEnv                       string                             `json:"api_key_env"`
-	Mode                            string                             `json:"mode"`
-	Tier                            string                             `json:"tier"`
-	NumResults                      int                                `json:"num_results"`
-	AllowedIdentifiers              []personenrichment.IdentifierClass `json:"allowed_identifiers"`
-	Targets                         []personfacts.TargetDescriptor     `json:"targets"`
-	AllowSensitiveTargets           bool                               `json:"allow_sensitive_targets"`
-	RetentionPosture                string                             `json:"retention_posture"`
-	TrainingPosture                 string                             `json:"training_posture"`
-	RefreshInterval                 int64                              `json:"refresh_interval"`
-	MaxRequestsPerRun               int64                              `json:"max_requests_per_run"`
-	MaxRequestsPerDay               int64                              `json:"max_requests_per_day"`
-	MaxCostUSDMicrosPerPersonPerDay int64                              `json:"max_cost_usd_micros_per_person_per_day"`
-	MaxCostUSDMicrosPerRun          int64                              `json:"max_cost_usd_micros_per_run"`
-	MaxCostUSDMicrosPerDay          int64                              `json:"max_cost_usd_micros_per_day"`
-}
-
-func (s *Store) loadPersonEnrichmentProfile(
-	ctx context.Context, queryer contextRowQuerier, fingerprint string, lock bool,
-) (personenrichment.ProviderProfile, error) {
-	var storedFingerprint, name, kind, namespace, endpoint, apiKeyEnv, policyJSON string
-	query := `SELECT fingerprint, provider_name, provider_kind, provider_namespace,
-		endpoint, api_key_env, CAST(policy_json AS TEXT)
-		FROM person_enrichment_profiles WHERE fingerprint = ?`
-	if lock {
-		query += s.dialect.SelectForUpdate()
-	}
-	if err := queryer.QueryRowContext(ctx, query, fingerprint).Scan(
-		&storedFingerprint, &name, &kind, &namespace, &endpoint, &apiKeyEnv, &policyJSON); err != nil {
-		return personenrichment.ProviderProfile{}, fmt.Errorf("load person enrichment profile: %w", err)
-	}
-	var policy storedPersonEnrichmentPolicy
-	if err := json.Unmarshal([]byte(policyJSON), &policy); err != nil {
-		return personenrichment.ProviderProfile{}, fmt.Errorf("decode person enrichment profile: %w", err)
-	}
-	targetKeys := make([]string, len(policy.Targets))
-	for i := range policy.Targets {
-		targetKeys[i] = policy.Targets[i].Key
-	}
-	profile, err := (personenrichment.ProviderConfig{
-		Name: name, Kind: policy.Kind, Enabled: true,
-		Endpoint: policy.Endpoint, PollEndpoint: policy.PollEndpoint, APIKeyEnv: policy.APIKeyEnv,
-		Mode: policy.Mode, Tier: policy.Tier, NumResults: policy.NumResults,
-		AllowedIdentifiers: slices.Clone(policy.AllowedIdentifiers), TargetKeys: targetKeys,
-		AllowSensitiveTargets: policy.AllowSensitiveTargets,
-		RetentionPosture:      policy.RetentionPosture, TrainingPosture: policy.TrainingPosture,
-		RefreshInterval: time.Duration(policy.RefreshInterval), RequestTimeout: time.Second,
-		PollInterval: time.Second, MaxJobAge: time.Second,
-		MaxRequestsPerRun: policy.MaxRequestsPerRun, MaxRequestsPerDay: policy.MaxRequestsPerDay,
-		MaxCostUSDMicrosPerPersonPerDay: policy.MaxCostUSDMicrosPerPersonPerDay,
-		MaxCostUSDMicrosPerRun:          policy.MaxCostUSDMicrosPerRun,
-		MaxCostUSDMicrosPerDay:          policy.MaxCostUSDMicrosPerDay,
-	}).Profile(personfacts.Catalog{Targets: policy.Targets})
-	if err != nil {
-		return personenrichment.ProviderProfile{}, fmt.Errorf("reconstruct person enrichment profile: %w", err)
-	}
-	if storedFingerprint != profile.Fingerprint || kind != profile.Kind ||
-		namespace != profile.ProviderNamespace || endpoint != profile.Endpoint ||
-		apiKeyEnv != profile.APIKeyEnv || !equalJSON([]byte(policyJSON), profile.PolicyJSON) {
-		return personenrichment.ProviderProfile{}, fmt.Errorf(
-			"%w: stored profile policy", errPersonEnrichmentResultEnvelopeChanged)
-	}
-	return profile, nil
-}
-
-// LoadProviderProfile returns the exact immutable policy bound to one durable
-// work item. Runtime-only timeouts and credentials are deliberately absent.
-func (s *Store) LoadProviderProfile(
-	ctx context.Context, fingerprint string,
-) (personenrichment.ProviderProfile, error) {
-	profile, err := s.loadPersonEnrichmentProfile(ctx, s.db, fingerprint, false)
-	if err != nil {
-		return personenrichment.ProviderProfile{}, err
-	}
-	if err := profile.Validate(); err != nil {
-		return personenrichment.ProviderProfile{}, fmt.Errorf("validate loaded person enrichment profile: %w", err)
-	}
-	return profile, nil
 }
 
 func verifyPersonEnrichmentCommitAttemptEnvelope(
@@ -1000,7 +861,7 @@ func verifyPersonEnrichmentCommitAttemptEnvelope(
 		attempt.SchemaVersion.String != result.SchemaVersion ||
 		attempt.GeneratedSchema != result.GeneratedSchema ||
 		attempt.GeneratedSchemaHash.String != result.GeneratedSchemaHash {
-		return fmt.Errorf("%w: provider result metadata", errPersonEnrichmentResultEnvelopeChanged)
+		return fmt.Errorf("%w: provider result metadata", ledger.ErrResultEnvelopeChanged)
 	}
 	return nil
 }
@@ -1011,7 +872,7 @@ func verifyPersonEnrichmentCommitAttemptIdentity(
 	if attempt.ID != commit.AttemptID || attempt.RunID != commit.RunID ||
 		attempt.PersonID != commit.PersonID || attempt.ProfileFingerprint != commit.ProfileFingerprint ||
 		attempt.RequestHash != commit.RequestHash {
-		return errPersonEnrichmentResultEnvelopeChanged
+		return ledger.ErrResultEnvelopeChanged
 	}
 	return nil
 }
@@ -1210,28 +1071,28 @@ func (s *Store) recheckPersonEnrichmentCatalogTx(
 	for _, target := range profile.Targets {
 		actual, ok := byKey[target.Key]
 		if !ok {
-			return "", fmt.Errorf("%w: target catalog", errPersonEnrichmentResultEnvelopeChanged)
+			return "", fmt.Errorf("%w: target catalog", ledger.ErrResultEnvelopeChanged)
 		}
 		if actual.Sensitive && !profile.AllowSensitiveTargets {
 			return personenrichment.ClaimPolicyRejected, nil
 		}
-		if !reflect.DeepEqual(actual, target) {
-			return "", fmt.Errorf("%w: target descriptor", errPersonEnrichmentResultEnvelopeChanged)
+		if !profile.MatchesTarget(target, actual) {
+			return "", fmt.Errorf("%w: target descriptor", ledger.ErrResultEnvelopeChanged)
 		}
-		current = append(current, actual)
+		current = append(current, target)
 	}
 	fingerprint, err := personfacts.CatalogFingerprint(current)
 	if err != nil {
 		return "", err
 	}
 	if fingerprint != profile.CatalogFingerprint {
-		return "", fmt.Errorf("%w: catalog fingerprint", errPersonEnrichmentResultEnvelopeChanged)
+		return "", fmt.Errorf("%w: catalog fingerprint", ledger.ErrResultEnvelopeChanged)
 	}
 	return personenrichment.ClaimApplied, nil
 }
 
 func personEnrichmentCitationMatches(
-	stored PersonEnrichmentCitation, citation personenrichment.Citation,
+	stored ledger.Citation, citation personenrichment.Citation,
 ) bool {
 	// The citation keeps its first retrieval time; each attempt's evidence
 	// records that attempt's retrieval time.
@@ -1260,17 +1121,6 @@ func enrichmentProviderIdentityLockKey(namespace, providerPersonID string) strin
 	digest := sha256.Sum256([]byte(
 		providerIdentityLockDomainV1 + "\x00" + namespace + "\x00" + providerPersonID))
 	return hex.EncodeToString(digest[:])
-}
-
-func personEnrichmentSuppressionLockKey(
-	namespace string, class personenrichment.SuppressionIdentifierClass,
-	normalizationVersion, keyID string, digest []byte,
-) string {
-	data := []byte("msgvault/person-enrichment/suppression/v1\x00" + namespace + "\x00" +
-		string(class) + "\x00" + normalizationVersion + "\x00" + keyID + "\x00")
-	data = append(data, digest...)
-	hash := sha256.Sum256(data)
-	return hex.EncodeToString(hash[:])
 }
 
 func isCanonicalEnrichmentHTTPSURL(value string) bool {

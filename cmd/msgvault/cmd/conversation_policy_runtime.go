@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"time"
 
-	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
@@ -56,6 +56,9 @@ func initializeConversationPolicySettings(ctx context.Context, st *store.Store, 
 		if _, err := st.ExpireConversationPolicy(ctx, now); err != nil {
 			return fmt.Errorf("expire conversation policy: %w", err)
 		}
+		if _, err := st.ReconfigureConversationPolicy(ctx, now); err != nil {
+			return fmt.Errorf("reconfigure conversation policy: %w", err)
+		}
 	}
 	if err := cleanupConversationPolicyRuntime(ctx, st); err != nil {
 		loggerFromContext(ctx).Warn("conversation policy derived cleanup pending", "error", err)
@@ -66,10 +69,14 @@ func initializeConversationPolicySettings(ctx context.Context, st *store.Store, 
 func refreshConversationPolicyRuntime(ctx context.Context, st *store.Store, settings conversationpolicy.Settings, now time.Time) error {
 	_, configureErr := st.ConfigureConversationPolicy(ctx, settings, now)
 	_, expireErr := st.ExpireConversationPolicy(ctx, now)
-	return errors.Join(configureErr, expireErr, cleanupConversationPolicyRuntime(ctx, st))
+	var reconfigureErr error
+	if expireErr == nil {
+		_, reconfigureErr = st.ReconfigureConversationPolicy(ctx, now)
+	}
+	return errors.Join(configureErr, expireErr, reconfigureErr, cleanupConversationPolicyRuntime(ctx, st))
 }
 
-func cleanupConversationPolicyRuntime(ctx context.Context, st *store.Store) error {
+func cleanupConversationPolicyRuntime(ctx context.Context, st *store.Store) (err error) {
 	_, pending, err := st.ConversationPolicyCleanupPending(ctx)
 	if err != nil || !pending {
 		return err
@@ -78,7 +85,8 @@ func cleanupConversationPolicyRuntime(ctx context.Context, st *store.Store) erro
 	if err != nil {
 		return err
 	}
-	return errors.Join(reconcileConversationPolicyCleanup(ctx, st, lanes), closeLanes())
+	defer func() { err = errors.Join(err, closeLanes()) }()
+	return reconcileConversationPolicyCleanup(ctx, st, lanes)
 }
 
 func refreshConversationPolicyFromSource(ctx context.Context, st *store.Store, source func() (conversationpolicy.Settings, error), now time.Time) error {
@@ -90,7 +98,11 @@ func refreshConversationPolicyFromSource(ctx context.Context, st *store.Store, s
 		stored, readErr := st.ConversationPolicySettingsContext(ctx)
 		if readErr != nil {
 			_, expiryErr := st.ExpireConversationPolicy(ctx, now)
-			return errors.Join(reloadErr, readErr, expiryErr, cleanupConversationPolicyRuntime(ctx, st))
+			var reconfigureErr error
+			if expiryErr == nil {
+				_, reconfigureErr = st.ReconfigureConversationPolicy(ctx, now)
+			}
+			return errors.Join(reloadErr, readErr, expiryErr, reconfigureErr, cleanupConversationPolicyRuntime(ctx, st))
 		}
 		if !conversationPolicyRefreshDue(ctx, st, stored, now) {
 			return errors.Join(reloadErr, cleanupConversationPolicyRuntime(ctx, st))
@@ -129,7 +141,7 @@ func refreshConversationPolicyForSync(ctx context.Context, st *store.Store, sour
 	return initializeConversationPolicySettings(ctx, st, settings, now)
 }
 
-func withMaintenanceWork(ctx context.Context, idle *api.IdleTracker, fn func()) bool {
+func withMaintenanceWork(ctx context.Context, idle *idletrack.Tracker, fn func()) bool {
 	done, ok := idle.BeginMaintenanceWorkContext(ctx)
 	if !ok {
 		return false
@@ -139,7 +151,7 @@ func withMaintenanceWork(ctx context.Context, idle *api.IdleTracker, fn func()) 
 	return true
 }
 
-func runConversationPolicyRuntime(ctx context.Context, st *store.Store, idle *api.IdleTracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, nowFunc func() time.Time, afterRefresh func(error)) {
+func runConversationPolicyRuntime(ctx context.Context, st *store.Store, idle *idletrack.Tracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, nowFunc func() time.Time, afterRefresh func(error)) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -199,7 +211,7 @@ func runConversationPolicyBackground(
 	ctx context.Context,
 	st *store.Store,
 	cfg *config.Config,
-	idle *api.IdleTracker,
+	idle *idletrack.Tracker,
 	upgradeReady <-chan struct{},
 	policyReady chan<- struct{},
 	source func() (conversationpolicy.Settings, error),

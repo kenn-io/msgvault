@@ -62,13 +62,24 @@ func (s Settings) Validate() error {
 		if strings.TrimSpace(o.SourceType) == "" || strings.TrimSpace(o.SourceIdentifier) == "" || strings.TrimSpace(o.ConversationID) == "" {
 			return errors.New("conversation override requires source and room identifiers")
 		}
-		if o.Tier != Full && o.Tier != Cold {
-			return errors.New("conversation override supports only full and cold")
+		if err := ValidateOverride(o.SourceType, o.Tier); err != nil {
+			return err
 		}
 		if seen[key] {
 			return errors.New("duplicate conversation override")
 		}
 		seen[key] = true
+	}
+	return nil
+}
+
+// ValidateOverride limits import filtering to providers that implement it.
+func ValidateOverride(source string, tier Tier) error {
+	if _, err := ParseTier(string(tier)); err != nil {
+		return err
+	}
+	if (tier == Stub || tier == Skip) && !Supported(source) && source != "discord_package" {
+		return fmt.Errorf("source %s does not support tier %s", source, tier)
 	}
 	return nil
 }

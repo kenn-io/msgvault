@@ -74,12 +74,16 @@ type Importer struct {
 	logger *slog.Logger
 
 	beforeCheckpoint func()
+	releaseSource    func(*store.SyncExecution) error
 }
 
 // NewImporter returns an importer whose errors and logs name kind, such as
 // "meeting import".
 func NewImporter(s *store.Store, kind string, hooks Hooks) *Importer {
-	return &Importer{store: s, kind: kind, hooks: hooks, logger: slog.Default()}
+	return &Importer{
+		store: s, kind: kind, hooks: hooks, logger: slog.Default(),
+		releaseSource: (*store.SyncExecution).Release,
+	}
 }
 
 // WithLogger sets the logger used for best-effort post-import work.
@@ -94,7 +98,11 @@ func (i *Importer) Available() bool {
 	return i != nil && i.store != nil
 }
 
-func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr error) {
+// Import sets up the item's source, archives the item, and then refreshes the
+// analytics cache. An error does not mean nothing was archived: the write can
+// commit before a later step fails.
+func (i *Importer) Import(ctx context.Context, item Item) (Result, error) {
+	var result Result
 	if !i.Available() {
 		return Result{}, ErrUnavailable
 	}
@@ -139,58 +147,88 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 			return result, fmt.Errorf("run post-source setup: %w", err)
 		}
 	}
-	execution, err := i.store.AcquireSyncExecutionContext(ctx, source.ID)
-	if err != nil {
-		return result, fmt.Errorf("acquire %s source: %w", i.kind, err)
+	refresh, err := i.archive(ctx, source.ID, item, &result)
+	if refresh {
+		// Archived changes need a refresh even when the request was canceled.
+		i.refreshCache(context.WithoutCancel(ctx), src.Type+":"+src.Identifier, source.ID, item.SourceMessageID)
 	}
-	defer func() {
-		if err := execution.Release(); err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("release %s source: %w", i.kind, err))
-		}
-	}()
-	dirty := false
-	if item.Unchanged != nil {
-		latest, err := i.store.GetLatestSyncContext(ctx, source.ID, 0)
-		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-			return result, fmt.Errorf("lookup latest %s sync: %w", i.kind, err)
-		}
-		dirty = err == nil && latest.Status != store.SyncStatusCompleted
-	}
-	if item.Unchanged != nil && !dirty {
-		messageID, ok, err := item.Unchanged(ctx, i.store, source.ID)
-		if err != nil {
-			return result, err
-		}
-		if ok {
-			result.MessageID = messageID
-			result.Status = StatusUpdated
-			if err := execution.Release(); err != nil {
-				return result, fmt.Errorf("release %s source: %w", i.kind, err)
-			}
-			i.refreshCache(ctx, src.Type+":"+src.Identifier, source.ID, item.SourceMessageID)
-			return result, nil
-		}
-	}
+	return result, err
+}
 
-	syncID, err := execution.StartSyncContext(ctx, src.Type, "")
+// archive writes the item while it owns the source. When it returns, the sync
+// run is final and the source has been released. refresh reports whether the
+// analytics cache may be behind the archive, which a failed import can also
+// cause.
+func (i *Importer) archive(
+	ctx context.Context, sourceID int64, item Item, result *Result,
+) (refresh bool, retErr error) {
+	execution, err := i.store.AcquireSyncExecutionContext(ctx, sourceID)
 	if err != nil {
-		return result, fmt.Errorf("start %s sync: %w", i.kind, err)
+		return false, fmt.Errorf("acquire %s source: %w", i.kind, err)
 	}
-	st := i.store.ScopedToSync(source.ID, syncID)
-	checkpoint := &store.Checkpoint{}
+	// Deferred so that a panicking writer cannot keep the source.
 	defer func() {
-		if retErr == nil {
+		err := i.releaseSource(execution)
+		if err == nil {
 			return
 		}
-		// The failed run must be recorded even when the request was canceled.
-		if failErr := st.FailSyncWithCheckpointContext(
-			context.WithoutCancel(ctx), syncID, retErr.Error(), checkpoint,
-		); failErr != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("record failed %s sync: %w", i.kind, failErr))
-		}
+		// The source can still be owned, which would block every later
+		// import. Release does nothing if ownership has already ended.
+		err = errors.Join(err, i.releaseSource(execution))
+		retErr = errors.Join(retErr, fmt.Errorf("release %s source: %w", i.kind, err))
 	}()
 
-	write, writeErr := item.Write(ctx, st, source.ID)
+	repairStats := false
+	if item.Unchanged != nil {
+		latest, err := i.store.GetLatestSyncContext(ctx, sourceID, 0)
+		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
+			return false, fmt.Errorf("lookup latest %s sync: %w", i.kind, err)
+		}
+		repairStats = err == nil && latest.Status != store.SyncStatusCompleted
+		if !repairStats {
+			messageID, ok, err := item.Unchanged(ctx, i.store, sourceID)
+			if err != nil {
+				return false, err
+			}
+			if ok {
+				result.MessageID = messageID
+				result.Status = StatusUpdated
+				i.store.AttachSavedContacts(ctx)
+				// The account identity can have re-attributed earlier
+				// messages; the refresh's own staleness check decides
+				// whether a build is due.
+				return true, nil
+			}
+		}
+	}
+
+	syncID, err := execution.StartSyncContext(ctx, item.Source.Type, "")
+	if err != nil {
+		return false, fmt.Errorf("start %s sync: %w", i.kind, err)
+	}
+	st := i.store.ScopedToSync(sourceID, syncID)
+	checkpoint := &store.Checkpoint{}
+	changed, err := i.runSync(ctx, st, sourceID, syncID, item, repairStats, checkpoint, result)
+	if err == nil {
+		return true, nil
+	}
+	// The failed run must be recorded even when the request was canceled.
+	if failErr := st.FailSyncWithCheckpointContext(
+		context.WithoutCancel(ctx), syncID, err.Error(), checkpoint,
+	); failErr != nil {
+		err = errors.Join(err, fmt.Errorf("record failed %s sync: %w", i.kind, failErr))
+	}
+	return changed, err
+}
+
+// runSync writes the item and completes its sync run. Completion is the last
+// step, so an error always means the run still has to be recorded as failed.
+// changed and checkpoint report what the write committed, also on an error.
+func (i *Importer) runSync(
+	ctx context.Context, st *store.Store, sourceID, syncID int64, item Item,
+	repairStats bool, checkpoint *store.Checkpoint, result *Result,
+) (changed bool, err error) {
+	write, err := item.Write(ctx, st, sourceID)
 	if write.MessageID != 0 {
 		result.MessageID = write.MessageID
 		result.Status = StatusUpdated
@@ -205,45 +243,31 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 	if write.Counts != nil {
 		*checkpoint = *write.Counts
 	}
-	label := src.Type + ":" + src.Identifier
-	defer func() {
-		if retErr != nil && write.Changed {
-			// A committed item still needs a refresh after a failed or canceled import.
-			i.refreshCache(context.WithoutCancel(ctx), label, source.ID, item.SourceMessageID)
-		}
-	}()
-	if writeErr != nil {
-		return result, writeErr
+	if err != nil {
+		return write.Changed, err
 	}
-	if dirty {
-		if err := st.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
-			return result, fmt.Errorf("repair %s conversation stats: %w", i.kind, err)
+	if repairStats {
+		if err := st.RecomputeConversationStatsContext(ctx, sourceID); err != nil {
+			return write.Changed, fmt.Errorf("repair %s conversation stats: %w", i.kind, err)
 		}
 	}
 	if i.beforeCheckpoint != nil {
 		i.beforeCheckpoint()
 	}
 	if err := st.UpdateSyncCheckpointContext(ctx, syncID, checkpoint); err != nil {
-		return result, fmt.Errorf("checkpoint %s sync: %w", i.kind, err)
+		return write.Changed, fmt.Errorf("checkpoint %s sync: %w", i.kind, err)
 	}
 	if err := st.CompleteSyncContext(ctx, syncID, ""); err != nil {
-		return result, fmt.Errorf("complete %s sync: %w", i.kind, err)
+		return write.Changed, fmt.Errorf("complete %s sync: %w", i.kind, err)
 	}
-	if err := execution.Release(); err != nil {
-		return result, fmt.Errorf("release %s source: %w", i.kind, err)
-	}
-	// Even an unchanged item can follow an account identity that
-	// re-attributed earlier messages; the refresh's own staleness check
-	// decides whether a build is due.
-	i.refreshCache(ctx, label, source.ID, item.SourceMessageID)
-	return result, nil
+	return write.Changed, nil
 }
 
 func (i *Importer) refreshCache(ctx context.Context, label string, sourceID int64, sourceMessageID string) {
 	if i.hooks.RefreshCache == nil {
 		return
 	}
-	// The import has completed before this best-effort hook runs.
+	// Best effort: the import's result is already decided.
 	if err := i.hooks.RefreshCache(ctx, label); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return

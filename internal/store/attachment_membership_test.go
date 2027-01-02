@@ -67,6 +67,7 @@ func newMembershipFixture(
 // ever accumulate, so a conversation whose membership shrank below the
 // threshold would otherwise stay excluded forever.
 func TestAttachmentConversationAppliesProviderMembershipRecord(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name       string
 		sourceType string
@@ -106,7 +107,7 @@ func TestAttachmentConversationAppliesProviderMembershipRecord(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
+			store.EmptyArchiveForTest(t, st)
 			fixture := newMembershipFixture(t, st, tc.sourceType, tc.observed, tc.metadata)
 
 			conversation, err := st.AttachmentConversation(fixture.messageID)

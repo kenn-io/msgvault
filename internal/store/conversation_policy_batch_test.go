@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,10 +11,7 @@ import (
 
 func newConversationPolicyBatchTestStore(t *testing.T) *Store {
 	t.Helper()
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
+	st := sqliteTestStore(t)
 	return st
 }
 

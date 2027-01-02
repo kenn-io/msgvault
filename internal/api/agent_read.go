@@ -10,11 +10,43 @@ import (
 	"sync"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/queryapi"
+	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
-func agentReadDenied(permission agentgrant.Permission) *apiHTTPError {
-	return newAPIHTTPError(http.StatusForbidden, "permission_denied", "Agent grant requires "+string(permission)+" on the requested sources")
+func agentReadDenied(permission agentgrant.Permission) *apiwire.HTTPError {
+	return apiwire.NewHTTPError(http.StatusForbidden, "permission_denied", "Agent grant requires "+string(permission)+" on the requested sources")
+}
+
+// agentTokenUseMiddleware refuses a request whose token ended while it waited
+// behind another operation, and marks the token as in use until the request is
+// done. An account merge waits for that, so that the request sees the accounts
+// that its token was issued for.
+func (s *Server) agentTokenUseMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if grant := s.requestAuthentication(r).Grant; grant != nil && s.agentGrants != nil {
+			done, ok := s.agentGrants.Use(grant.ID)
+			if !ok {
+				apiwire.WriteHTTPError(w, apiwire.NewHTTPError(http.StatusUnauthorized, "unauthorized", "The agent token is no longer valid"))
+				return
+			}
+			defer done()
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// refuseCalendarEvent answers a request for a calendar event that the grant does
+// not let the agent read as an event, and reports whether it did.
+func (s *Server) refuseCalendarEvent(w http.ResponseWriter, r *http.Request, messageType string) bool {
+	grant := s.requestAuthentication(r).Grant
+	if messageType != gcal.MessageTypeCalendarEvent || grant == nil || grant.HasPermission(agentgrant.PermissionCalendarEventRead) {
+		return false
+	}
+	apiwire.WriteHTTPError(w, agentReadDenied(agentgrant.PermissionCalendarEventRead))
+	return true
 }
 
 func (s *Server) agentObjectSourceAllowed(r *http.Request, sourceID int64) bool {
@@ -48,7 +80,7 @@ func (s *Server) agentReadScopeLabel(r *http.Request) string {
 	return "authorized sources"
 }
 
-func agentReadPermission(operation string, grant *agentgrant.Grant) (agentgrant.Permission, *apiHTTPError) {
+func agentReadPermission(operation string, grant *agentgrant.Grant) (agentgrant.Permission, *apiwire.HTTPError) {
 	permission := operationPolicies[operation].AgentReadPermission
 	if permission == "" {
 		// Other delegated operations use their own handler checks.
@@ -57,7 +89,7 @@ func agentReadPermission(operation string, grant *agentgrant.Grant) (agentgrant.
 	if operation == "listCLIAccounts" || operation == "listCLICollections" {
 		permission = agentDiscoveryPermission(grant)
 		if permission == "" {
-			return "", newAPIHTTPError(http.StatusForbidden, "permission_denied", "Agent grant requires search.read, message.read, attachment.read, or stats.read on the requested sources")
+			return "", apiwire.NewHTTPError(http.StatusForbidden, "permission_denied", "Agent grant requires search.read, message.read, attachment.read, or stats.read on the requested sources")
 		}
 		return permission, nil
 	}
@@ -80,15 +112,15 @@ type agentReadSnapshotStore interface {
 
 // beginAgentRead binds req to one read snapshot and authorizes its source scope.
 // The returned release frees the snapshot and its concurrency slot.
-func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agentgrant.Grant, permission agentgrant.Permission) (func(), *apiHTTPError) {
+func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agentgrant.Grant, permission agentgrant.Permission) (func(), *apiwire.HTTPError) {
 	snapshotStore, ok := s.store.(agentReadSnapshotStore)
 	if !ok {
-		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
+		return nil, apiwire.NewHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
 	}
 	select {
 	case s.readSnapshotSlots <- struct{}{}:
 	case <-req.Context().Done():
-		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "agent_read_busy", "Agent reads are at capacity; retry later")
+		return nil, apiwire.NewHTTPError(http.StatusServiceUnavailable, "agent_read_busy", "Agent reads are at capacity; retry later")
 	}
 	indexGeneration := s.ftsRebuildGen.Load()
 	indexComplete := s.ftsIndexComplete.Load()
@@ -100,7 +132,7 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 		})
 		if !ok {
 			<-s.readSnapshotSlots
-			return nil, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
+			return nil, apiwire.NewHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
 		}
 		begin = feedStore.BeginChangedMessagesReadSnapshotContext
 	}
@@ -108,13 +140,13 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 	if err != nil {
 		<-s.readSnapshotSlots
 		if operation == "listChangedMessages" {
-			if apiErr := contextAPIHTTPError(err); apiErr != nil {
+			if apiErr := apiwire.ContextError(err); apiErr != nil {
 				return nil, apiErr
 			}
 			s.logger.Error("changed messages query failed", "error", err)
-			return nil, newAPIHTTPError(http.StatusInternalServerError, "internal_error", "Message change query failed")
+			return nil, apiwire.NewHTTPError(http.StatusInternalServerError, "internal_error", "Message change query failed")
 		}
-		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
+		return nil, apiwire.NewHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
 	}
 	var once sync.Once
 	release := func() {
@@ -129,6 +161,9 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 	if s.queryEngineForContext(readContext) != nil {
 		engine := newScopedSQLEngine(snapshotStore, ftsSearchReady)
 		readContext = context.WithValue(readContext, analyticsEngineContextKey{}, &analyticsEngineState{engine: engine, mode: AnalyticsModeSQL})
+	}
+	if grant != nil && !grant.HasPermission(agentgrant.PermissionVerificationRead) {
+		readContext = sourcescope.WithoutCodes(readContext)
 	}
 	*req = *req.WithContext(readContext)
 	if apiErr := s.authorizeAgentRead(req, operation, grant, permission, indexGeneration, indexComplete); apiErr != nil {
@@ -172,14 +207,22 @@ func installAgentReadScope(r *http.Request, allowed []int64, incoming map[int64]
 	*r = *r.WithContext(context.WithValue(ctx, agentReadScopeKey{}, scope))
 }
 
-func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *agentgrant.Grant, permission agentgrant.Permission, indexGeneration uint64, indexComplete bool) *apiHTTPError {
+func resolveAgentReadScope(r *http.Request, st CLIStore, bySourceID bool) (cliScope, error) {
+	q := r.URL.Query()
+	if bySourceID {
+		return resolveCLIReadScope(r, st, q.Get("account"), q.Get("collection"))
+	}
+	return resolveCLIStatsScope(r.Context(), st, q.Get("account"), q.Get("collection"))
+}
+
+func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *agentgrant.Grant, permission agentgrant.Permission, indexGeneration uint64, indexComplete bool) *apiwire.HTTPError {
 	resolver, ok := s.store.(operationSourceLister)
 	if !ok {
-		return newAPIHTTPError(503, "source_scope_unavailable", "Source authorization is unavailable")
+		return apiwire.NewHTTPError(503, "source_scope_unavailable", "Source authorization is unavailable")
 	}
 	sources, err := resolver.ListSourcesContext(r.Context(), "")
 	if err != nil {
-		return newAPIHTTPError(503, "source_scope_unavailable", "Source authorization is unavailable")
+		return apiwire.NewHTTPError(503, "source_scope_unavailable", "Source authorization is unavailable")
 	}
 	allowed := make([]int64, 0)
 	incoming := make(map[int64][]string)
@@ -226,20 +269,31 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 		installAgentReadScope(r, allowed, incoming, agentReadScope{ids: allowed})
 		return nil
 	}
-	requested := []int64(nil)
+	single, hasSingle, err := apiwire.QueryInt64(r, "source_id")
+	if err != nil {
+		return apiwire.NewHTTPError(400, "invalid_source", err.Error())
+	}
+	if !hasSingle && r.URL.Query().Has("source_id") {
+		return apiwire.NewHTTPError(400, "invalid_source", "source_id must not be empty")
+	}
+	ids, hasMultiple, err := apiwire.QueryInt64s(r, "source_ids")
+	if err != nil {
+		return apiwire.NewHTTPError(400, "invalid_source", err.Error())
+	}
+	var requested []int64
+	bySourceID := operation == "searchCLI" && hasSingle && !hasMultiple
 	var resolved cliScope
 	q := r.URL.Query()
-	if q.Get("account") != "" || q.Get("collection") != "" {
+	if q.Get("account") != "" || q.Get("collection") != "" || bySourceID {
 		st, apiErr := s.cliStore()
 		if apiErr != nil {
 			return apiErr
 		}
-		scope, err := resolveCLIStatsScope(r.Context(), bindCLIStoreContext(r.Context(), st), q.Get("account"), q.Get("collection"))
+		scope, err := resolveAgentReadScope(r, bindCLIStoreContext(r.Context(), st), bySourceID)
 		if err != nil {
 			return agentReadDenied(permission)
 		}
-		resolved = scope
-		requested = scope.sourceIDs()
+		resolved, requested = scope, scope.sourceIDs()
 		if requested == nil {
 			requested = []int64{}
 		}
@@ -249,14 +303,6 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 				return agentReadDenied(permission)
 			}
 		}
-	}
-	single, hasSingle, err := queryInt64(r, "source_id")
-	if err != nil {
-		return newAPIHTTPError(400, "invalid_source", err.Error())
-	}
-	ids, hasMultiple, err := queryInt64s(r, "source_ids")
-	if err != nil {
-		return newAPIHTTPError(400, "invalid_source", err.Error())
 	}
 	if hasMultiple || hasSingle {
 		// Match appendSourceFilter: plural IDs override the validated scalar.
@@ -275,14 +321,14 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 	if requested == nil {
 		requested = allowed
 	}
-	requested = normalizeSourceIDs(requested)
+	requested = queryapi.NormalizeSourceIDs(requested)
 	for _, id := range requested {
 		if !slices.Contains(allowed, id) {
 			return agentReadDenied(permission)
 		}
 	}
 	if mode := q.Get("mode"); operation == "searchMessages" && mode != "" && mode != "fts" {
-		return newAPIHTTPError(400, "unsupported_agent_scope", "Agent search supports fts mode only")
+		return apiwire.NewHTTPError(400, "unsupported_agent_scope", "Agent search supports fts mode only")
 	}
 	q.Del("account")
 	q.Del("collection")
@@ -294,7 +340,7 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 	installAgentReadScope(r, allowed, incoming, agentReadScope{ids: requested, scope: resolved})
 	if operation == "deepSearch" {
 		if len(requested) != 1 {
-			return newAPIHTTPError(400, "unsupported_agent_scope", "Deep search requires exactly one granted source")
+			return apiwire.NewHTTPError(400, "unsupported_agent_scope", "Deep search requires exactly one granted source")
 		}
 		q.Set("source_id", strconv.FormatInt(requested[0], 10))
 	} else {
@@ -331,7 +377,7 @@ func agentReadSourceIDs(r *http.Request) []int64 {
 func (s *Server) agentScopedStats(w http.ResponseWriter, r *http.Request, cli bool) {
 	st, apiErr := s.cliStore()
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	scope, _ := r.Context().Value(agentReadScopeKey{}).(agentReadScope)
@@ -340,15 +386,15 @@ func (s *Server) agentScopedStats(w http.ResponseWriter, r *http.Request, cli bo
 		if scope.scope.Collection != nil {
 			collection = scope.scope.Collection.Name
 		}
-		writeError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(scope.scope.Account.Input, collection))
+		apiwire.WriteError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(scope.scope.Account.Input, collection))
 		return
 	}
 	stats, err := getCLIStatsForScope(r.Context(), bindCLIStoreContext(r.Context(), st), scope.ids)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
-		writeError(w, 500, "stats_failed", "Could not retrieve scoped statistics")
+		apiwire.WriteError(w, 500, "stats_failed", "Could not retrieve scoped statistics")
 		return
 	}
 	granted := scope.sourceCount()
@@ -361,9 +407,9 @@ func (s *Server) agentScopedStats(w http.ResponseWriter, r *http.Request, cli bo
 		if scope.scope.Account.Input != "" {
 			label = scope.scope.displayName()
 		}
-		writeJSON(w, 200, cliStatsResponse{Stats: resp, ScopeLabel: label, ScopeSourceCount: granted})
+		apiwire.WriteJSON(w, 200, cliStatsResponse{Stats: resp, ScopeLabel: label, ScopeSourceCount: granted})
 	} else {
-		writeJSON(w, 200, resp)
+		apiwire.WriteJSON(w, 200, resp)
 	}
 }
 

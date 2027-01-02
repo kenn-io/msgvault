@@ -19,6 +19,35 @@ var (
 
 const SeriesReadBudget, RequestReadBudget = 50000, 500000
 
+const (
+	// maxRuleBytes is longer than any rule that lists each selector once.
+	maxRuleBytes = 4096
+	// maxRuleInterval steps past year 9999 in days, the shortest supported unit,
+	// so a longer interval never reaches a second date. rrule-go adds the
+	// interval to an int date field, which overflows for very large values.
+	maxRuleInterval = 9999 * 366
+)
+
+// ParseRule reads one RRULE line and rejects rules that rrule-go cannot step
+// through safely. Its iterator has no cancellation, and it can scan every
+// second of a year for a sub-daily rule that matches nothing.
+func ParseRule(line string, loc *time.Location) (*rrule.ROption, error) {
+	if len(line) > maxRuleBytes {
+		return nil, fmt.Errorf("%w: RRULE is longer than %d bytes", ErrUnsupportedRecurrence, maxRuleBytes)
+	}
+	opt, err := rrule.StrToROptionInLocation(strings.TrimPrefix(line, "RRULE:"), loc)
+	if err != nil {
+		return nil, unsupported(line, err)
+	}
+	if opt.Interval > maxRuleInterval {
+		return nil, unsupported(line, fmt.Errorf("INTERVAL is greater than %d", maxRuleInterval))
+	}
+	if opt.Freq > rrule.DAILY {
+		return nil, unsupported(line, errors.New("only daily, weekly, monthly and yearly recurrence is supported"))
+	}
+	return opt, nil
+}
+
 type Set struct {
 	DTStart         time.Time
 	AllDay          bool
@@ -119,8 +148,16 @@ func unsupported(line string, err error) error {
 }
 
 func (s Set) parseRule(line string) (*rrule.ROption, error) {
-	if !strings.HasPrefix(line, "RRULE:") || strings.ContainsAny(line, "\r\n") {
+	if len(line) <= maxRuleBytes && (!strings.HasPrefix(line, "RRULE:") || strings.ContainsAny(line, "\r\n")) {
 		return nil, unsupported(line, errors.New("expected RRULE"))
+	}
+	loc := s.location()
+	if s.AllDay {
+		loc = time.UTC
+	}
+	opt, err := ParseRule(line, loc)
+	if err != nil {
+		return nil, err
 	}
 	start, err := s.start()
 	if err != nil {
@@ -137,14 +174,6 @@ func (s Set) parseRule(line string) (*rrule.ROption, error) {
 			return nil, unsupported(line, errors.New("invalid or repeated rule parameter"))
 		}
 		seen[key] = true
-	}
-	loc := s.location()
-	if s.AllDay {
-		loc = time.UTC
-	}
-	opt, err := rrule.StrToROptionInLocation(strings.TrimPrefix(line, "RRULE:"), loc)
-	if err != nil {
-		return nil, unsupported(line, err)
 	}
 	if seen["COUNT"] && opt.Count <= 0 || seen["INTERVAL"] && opt.Interval <= 0 {
 		return nil, unsupported(line, errors.New("COUNT and INTERVAL must be positive"))
@@ -169,6 +198,61 @@ func (s Set) parseRule(line string) (*rrule.ROption, error) {
 	return opt, nil
 }
 
+// ParseFallbackRuleSet builds a single-RRULE Set using ParseRule's broader
+// grammar (allowing parameters outside ParseSet's strict archive subset such
+// as DAILY WKST/BYHOUR or YEARLY BYSETPOS) so callers share the exact same
+// DST, civil-date, COUNT, and date-only UNTIL expansion semantics as ParseSet.
+func ParseFallbackRuleSet(dtstart time.Time, allDay bool, startDate string, zone *time.Location, line string) (Set, error) {
+	s := Set{DTStart: dtstart, AllDay: allDay, StartDate: startDate, Zone: zone}
+	start, err := s.start()
+	if err != nil {
+		return Set{}, unsupported("DTSTART", err)
+	}
+	if len(line) <= maxRuleBytes && (!strings.HasPrefix(line, "RRULE:") || strings.ContainsAny(line, "\r\n")) {
+		return Set{}, unsupported(line, errors.New("expected RRULE"))
+	}
+	loc := s.location()
+	parseLoc := loc
+	if s.AllDay {
+		parseLoc = time.UTC
+	}
+	opt, err := ParseRule(line, parseLoc)
+	if err != nil {
+		return Set{}, err
+	}
+	untilValue := ""
+	hasCount := false
+	for part := range strings.SplitSeq(strings.TrimPrefix(line, "RRULE:"), ";") {
+		key, value, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "UNTIL":
+			untilValue = value
+		case "COUNT":
+			hasCount = true
+		}
+	}
+	if hasCount && opt.Count <= 0 {
+		return Set{}, unsupported(line, errors.New("COUNT must be positive"))
+	}
+	if !s.AllDay && len(untilValue) == len(keyDateLayout) {
+		until, err := time.Parse(keyDateLayout, untilValue)
+		if err != nil {
+			return Set{}, unsupported(line, err)
+		}
+		next, _, err := CivilDateBoundary(until.AddDate(0, 0, 1).Format(dateLayout), loc)
+		if err != nil {
+			return Set{}, unsupported(line, err)
+		}
+		opt.Until = next.Add(-time.Second)
+	}
+	opt.Dtstart = start
+	s.rules = []rrule.ROption{*opt}
+	return s, nil
+}
+
 // UNTIL is checked only after rrule-go finds a matching date. Verify that
 // selector and interval combinations can reach a date before building an
 // iterator, so Next cannot scan to the library's maximum year without
@@ -176,9 +260,6 @@ func (s Set) parseRule(line string) (*rrule.ROption, error) {
 // within one Gregorian cycle: at most 146097 daily, 4800 monthly, or 400 yearly
 // periods. Every active weekly period contains a selected weekday.
 func supportedRule(opt *rrule.ROption, seen map[string]bool, start time.Time) error {
-	if opt.Freq < rrule.YEARLY || opt.Freq > rrule.DAILY {
-		return errors.New("only daily, weekly, monthly and yearly recurrence is supported")
-	}
 	for key := range seen {
 		allowed := false
 		switch key {

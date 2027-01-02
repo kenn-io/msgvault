@@ -8,9 +8,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/kataevidence"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/mediadelivery"
+	"go.kenn.io/msgvault/internal/mediasubmit"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -19,25 +21,27 @@ func TestKataDocbankSourceEditBeforeReconciliation(t *testing.T) {
 		t.Run(transcript, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := newBeeperMediaFixture(t)
-			audio := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "voice1", strings.Repeat("a", 64))
+			f := mediafixture.NewBeeperMedia(t)
+			audio := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "voice1", strings.Repeat("a", 64))
 			writeRaw := func(text string) {
 				raw := []byte(fmt.Sprintf(`{"id":"voice1","attachments":[{"id":"mxc://audio/voice1","isVoiceNote":true,"transcription":{"transcription":%q}}]}`, text))
-				require.NoError(f.Store.UpsertMessageRawWithFormat(audio.messageID, raw, "beeper_json"))
+				require.NoError(f.Store.UpsertMessageRawWithFormat(audio.MessageID, raw, "beeper_json"))
 			}
 			writeRaw("original transcript")
-			revision := func(ctx context.Context, id int64) (string, error) { return beeper.MediaRevision(ctx, f.Store, id) }
-			original, err := revision(t.Context(), audio.attachmentID)
+			revision := func(ctx context.Context, id int64) (string, error) {
+				return mediasubmit.MediaRevision(ctx, f.Store, id)
+			}
+			original, err := revision(t.Context(), audio.AttachmentID)
 			require.NoError(err)
-			mapping := audio.mapping("destination", original, "processing")
-			retainAudio(t, f.Store, mapping, "occurrence")
+			mapping := audio.Mapping("destination", original, "processing")
+			mediafixture.RetainAudio(t, f.Store, mapping, "occurrence")
 			_, err = f.Store.DB().ExecContext(t.Context(), "UPDATE beeper_media_deliveries SET supplied_input_id='input'")
 			require.NoError(err)
-			binding, err := f.Store.KataDocbankBinding(t.Context(), "destination", audio.attachmentID)
+			binding, err := f.Store.KataDocbankBinding(t.Context(), "destination", audio.AttachmentID)
 			require.NoError(err)
 			writeRaw(transcript)
 			reader := kataevidence.NewDocbankReader(f.Store, nil, func(context.Context) (string, error) { return "destination", nil }, revision)
-			result, err := reader.LoadKataEvidenceSource(t.Context(), kataevidence.Selector{Kind: "docbank_rendition", MessageID: audio.messageID, AttachmentID: audio.attachmentID, MaxChars: new(10)})
+			result, err := reader.LoadKataEvidenceSource(t.Context(), kataevidence.Selector{Kind: "docbank_rendition", MessageID: audio.MessageID, AttachmentID: audio.AttachmentID, MaxChars: new(10)})
 			require.ErrorIs(err, kataevidence.ErrChanged)
 			assert.Empty(result.Text)
 			ref := binding.Reference
@@ -150,46 +154,46 @@ func TestKataDocbankBindingDeliverySelection(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := newBeeperMediaFixture(t)
-			audio := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "voice1", strings.Repeat("a", 64))
-			mapping := audio.mapping("destination", "revision", "processing")
+			f := mediafixture.NewBeeperMedia(t)
+			audio := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "voice1", strings.Repeat("a", 64))
+			mapping := audio.Mapping("destination", "revision", "processing")
 			if name == "generated" {
 				mapping.ProcessingProfile = "audio-transcript"
 			}
 			destination := mapping.DestinationKey
 			if name == "pending" || name == "revoked" {
-				require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), mapping))
-				prepared, err := f.Store.PrepareBeeperMediaOperation(t.Context(), retainOperation(mapping))
+				require.NoError(docbank.New(f.Store).ReconcileBeeperMediaMapping(t.Context(), mapping))
+				prepared, err := docbank.New(f.Store).PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(mapping))
 				require.NoError(err)
 				if name == "revoked" {
-					applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), prepared, store.BeeperMediaResult{ErrorCode: "revoked", Revoked: true})
+					applied, err := docbank.New(f.Store).FinishBeeperMediaOperation(t.Context(), prepared, mediadelivery.Result{ErrorCode: "revoked", Revoked: true})
 					require.NoError(err)
 					require.True(applied)
 				}
 			} else {
-				retainAudio(t, f.Store, mapping, "occurrence")
+				mediafixture.RetainAudio(t, f.Store, mapping, "occurrence")
 			}
 			uid, err := f.Store.ArchiveUIDContext(t.Context())
 			require.NoError(err)
 			ref := kataevidence.Reference{Version: kataevidence.Version, Kind: "docbank_rendition", ArchiveUID: uid,
-				MessageID: audio.messageID, AttachmentID: audio.attachmentID, SourceType: "beeper", SourceIdentifier: "signal",
+				MessageID: audio.MessageID, AttachmentID: audio.AttachmentID, SourceType: "beeper", SourceIdentifier: "signal",
 				SourceMessageID: "voice1", OccurrenceKey: mapping.OccurrenceRef}
 			switch name {
 			case "replaced revision":
 				mapping.Revision = "new-revision"
 				mapping.OccurrenceJSON = `{"ref":"msgvault:voice1","revision":"new-revision"}`
-				retainAudio(t, f.Store, mapping, "new-occurrence")
+				mediafixture.RetainAudio(t, f.Store, mapping, "new-occurrence")
 			case "different destination":
 				destination = "other-destination"
 			case "deleted at source":
-				_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET deleted_from_source_at=CURRENT_TIMESTAMP WHERE id=?"), audio.messageID)
+				_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET deleted_from_source_at=CURRENT_TIMESTAMP WHERE id=?"), audio.MessageID)
 				require.NoError(err)
 			case "content refresh":
-				changed := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "voice1", strings.Repeat("b", 64))
-				require.Equal(audio.attachmentID, changed.attachmentID)
+				changed := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "voice1", strings.Repeat("b", 64))
+				require.Equal(audio.AttachmentID, changed.AttachmentID)
 			case "reused attachment":
 				_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE attachments SET content_hash=?, source_attachment_id=?, source_part_key=? WHERE id=?"),
-					strings.Repeat("c", 64), "beeper:mxc://audio/other", "beeper:mxc://audio/other", audio.attachmentID)
+					strings.Repeat("c", 64), "beeper:mxc://audio/other", "beeper:mxc://audio/other", audio.AttachmentID)
 				require.NoError(err)
 			}
 			inputID := ""
@@ -198,7 +202,7 @@ func TestKataDocbankBindingDeliverySelection(t *testing.T) {
 				_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE beeper_media_deliveries SET supplied_input_id='input' WHERE destination_key=? AND processing_key=?"), mapping.DestinationKey, mapping.ProcessingKey)
 				require.NoError(err)
 			}
-			binding, err := f.Store.KataDocbankBinding(t.Context(), destination, audio.attachmentID)
+			binding, err := f.Store.KataDocbankBinding(t.Context(), destination, audio.AttachmentID)
 			if name != "retained" && name != "replaced revision" && name != "generated" {
 				require.ErrorIs(err, kataevidence.ErrUnavailable)
 			} else {
@@ -206,13 +210,13 @@ func TestKataDocbankBindingDeliverySelection(t *testing.T) {
 				assert.Equal(kataevidence.DocbankBinding{
 					Reference: ref,
 					Revision:  mapping.Revision, SourceID: "source-aaaa", SourceVersionID: "version", SuppliedInputID: inputID,
-					VaultUID: "vault", ContentVersionID: "content", ContentSHA256: audio.hash, Profile: mapping.ProcessingProfile,
+					VaultUID: "vault", ContentVersionID: "content", ContentSHA256: audio.Hash, Profile: mapping.ProcessingProfile,
 					Display: kataevidence.Display{Filename: "voice.wav"},
 				}, binding)
 			}
 			switch name {
 			case "content refresh", "revoked":
-				sources, err := f.Store.KataCitationSource(t.Context(), audio.messageID, audio.attachmentID)
+				sources, err := f.Store.KataCitationSource(t.Context(), audio.MessageID, audio.AttachmentID)
 				require.NoError(err)
 				var renditions []kataevidence.Reference
 				for _, source := range sources {
@@ -223,7 +227,7 @@ func TestKataDocbankBindingDeliverySelection(t *testing.T) {
 				require.Len(renditions, 1)
 				assert.Equal(kataevidence.SourceKeys(ref), kataevidence.SourceKeys(renditions[0]))
 			case "reused attachment":
-				sources, err := f.Store.KataCitationSource(t.Context(), audio.messageID, audio.attachmentID)
+				sources, err := f.Store.KataCitationSource(t.Context(), audio.MessageID, audio.AttachmentID)
 				require.NoError(err)
 				for _, source := range sources {
 					assert.NotEqual("docbank_rendition", source.Kind)

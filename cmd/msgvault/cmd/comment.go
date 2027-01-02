@@ -8,9 +8,11 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/opserr"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -61,7 +63,7 @@ func newCommentModerateCmd() *cobra.Command {
 					return "", err
 				}
 				if err := meta.ModerateComment(cmd.Context(), c.st, client, c.target, action); err != nil {
-					return "", metaSourceStateError(err, c.profile.command)
+					return "", sourceops.StateError(err, c.profile.command)
 				}
 				done := map[meta.CommentAction]string{meta.ActionHide: "Hid", meta.ActionUnhide: "Unhid", meta.ActionDelete: "Deleted"}[action]
 				return done + " " + c.description, nil
@@ -93,10 +95,13 @@ func newCommentReplyCmd() *cobra.Command {
 			return runCommentCommand(cmd, args, meta.ActionReply, func(c commentCommand) (string, error) {
 				switch {
 				case dryRun:
+					if err := meta.CheckReplyDelivery(cmd.Context(), c.st, c.target.SourceID); err != nil {
+						return "", sourceops.StateError(err, c.profile.command)
+					}
 					return fmt.Sprintf("Would reply to %s: %s\nReply: %s", c.description, textutil.SanitizeTerminal(c.target.Text), textutil.SanitizeTerminal(body)), nil
 				case clearUnknown:
 					if err := meta.ClearUnknownReply(cmd.Context(), c.st, c.target, body); err != nil {
-						return "", metaSourceStateError(err, c.profile.command)
+						return "", sourceops.StateError(err, c.profile.command)
 					}
 					return "Cleared the unknown reply to " + c.description + "; run the command again without --clear-unknown to send it", nil
 				}
@@ -111,11 +116,11 @@ func newCommentReplyCmd() *cobra.Command {
 					cause := strings.TrimPrefix(err.Error(), meta.ErrReplyNotArchived.Error()+": ")
 					return done + "\nNot archived yet; the next sync archives it: " + textutil.SanitizeTerminal(cause), nil
 				case errors.Is(err, meta.ErrReplySent):
-					return "", &sourceCommandError{err: err, code: 6, hint: "change the text to post another reply"}
+					return "", opserr.WithExit(err, 6, "change the text to post another reply")
 				case errors.Is(err, meta.ErrReplyUnknown):
-					return "", &sourceCommandError{err: err, code: 6, hint: fmt.Sprintf("check the comment on %s; if the reply is not there, run again with --clear-unknown, then send it", c.target.Provider())}
+					return "", opserr.WithExit(err, 6, fmt.Sprintf("check the comment on %s; if the reply is not there, run again with --clear-unknown, then send it", c.target.Provider()))
 				case err != nil:
-					return "", metaSourceStateError(err, c.profile.command)
+					return "", sourceops.StateError(err, c.profile.command)
 				}
 				return done, nil
 			})
@@ -147,10 +152,10 @@ func runCommentCommand(cmd *cobra.Command, args []string, action meta.CommentAct
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	if !isDaemonCLISubprocess() {
+	if sourceRequestFrom(cmd) == nil {
 		return runDaemonCLICommandHTTPFromCobra(cmd, args)
 	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+	st, cleanup, err := registrationStore(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -192,14 +197,14 @@ func commentProfileFor(cfg *config.Config, target meta.CommentTarget, action met
 	case meta.SourceType:
 		for _, p := range cfg.FacebookComments {
 			if meta.SourceIdentifier(p.AppID, p.PageID) == target.SourceIdentifier {
-				found = &commentProfile{command: "facebook-comments", actions: p.Actions, client: func() (*meta.Client, error) { return configuredFacebookCommentsClient(p) }}
+				found = &commentProfile{command: "facebook-comments", actions: p.Actions, client: func() (*meta.Client, error) { return chatsync.FacebookCommentsClient(p) }}
 			}
 		}
 	case meta.InstagramSourceType:
 		for _, p := range cfg.InstagramComments {
 			if meta.InstagramSourceIdentifier(p.AppID, p.PageID, p.InstagramAccountID) == target.SourceIdentifier {
 				found = &commentProfile{command: "instagram-comments", actions: p.Actions, client: func() (*meta.Client, error) {
-					client, err := configuredInstagramCommentsClient(p)
+					client, err := chatsync.InstagramCommentsClient(p)
 					if err != nil {
 						return nil, fmt.Errorf("instagram profile %s: %w", p.Identifier, err)
 					}
@@ -210,14 +215,10 @@ func commentProfileFor(cfg *config.Config, target meta.CommentTarget, action met
 	}
 	section := "[[" + target.SourceType + "]]"
 	if found == nil {
-		return commentProfile{}, &sourceCommandError{err: fmt.Errorf("no %s profile matches source %s", section, target.SourceIdentifier), code: 5, hint: "configure the profile that synced this comment"}
+		return commentProfile{}, opserr.WithExit(fmt.Errorf("no %s profile matches source %s", section, target.SourceIdentifier), 5, "configure the profile that synced this comment")
 	}
 	if !slices.Contains(found.actions, action.ProfileAction()) {
-		return commentProfile{}, &sourceCommandError{
-			err:  fmt.Errorf("the %s profile for this comment does not allow %s", section, action),
-			code: 5,
-			hint: fmt.Sprintf("add %q to actions in that profile", action.ProfileAction()),
-		}
+		return commentProfile{}, opserr.WithExit(fmt.Errorf("the %s profile for this comment does not allow %s", section, action), 5, fmt.Sprintf("add %q to actions in that profile", action.ProfileAction()))
 	}
 	return *found, nil
 }

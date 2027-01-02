@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -1513,7 +1514,7 @@ func TestPersistRepairMessageSerializesIdentityGuardRevalidation(t *testing.T) {
 	}()
 
 	if fixture.Store.IsPostgreSQL() {
-		waitForPostgreSQLLockWait(t, fixture.Store,
+		activityfixture.WaitForLockWait(t, fixture.Store,
 			"%SELECT id, source_id, source_message_id%FROM messages%FOR UPDATE%")
 	} else {
 		require.Eventually(func() bool {
@@ -1572,7 +1573,7 @@ func TestPersistRepairMessageLocksParticipantDirectoryBeforeIdentityGuard(t *tes
 		)
 		result <- persistErr
 	}()
-	waitForPostgreSQLLockWait(t, fixture.Store, "%pg_advisory_xact_lock%")
+	activityfixture.WaitForLockWait(t, fixture.Store, "%pg_advisory_xact_lock%")
 
 	var messageID int64
 	require.NoError(blocker.QueryRowContext(ctx,
@@ -1831,6 +1832,8 @@ func TestMigrateSourceMessageIDTransfersLoopDecisionBeforeDeletingLegacyTeamsCha
 		ID: legacyID,
 	}})
 	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO commitment_decisions(message_id, state) VALUES (?, 'done')`), legacyID)
+	require.NoError(err)
 
 	var baseline int64
 	if !st.IsPostgreSQL() {
@@ -1843,10 +1846,11 @@ func TestMigrateSourceMessageIDTransfersLoopDecisionBeforeDeletingLegacyTeamsCha
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE seq > ? AND dataset = 'message_facts' AND message_id = ?`, baseline, legacyID).Scan(&count))
 		assert.Equal(1, count)
 	}
-	var state string
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT state
-		FROM loop_decisions WHERE message_id = ?`), scopedID).Scan(&state))
-	assert.Equal(store.LoopStateDone, state)
+	for _, table := range []string{"loop_decisions", "commitment_decisions"} {
+		var state string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT state FROM `+table+` WHERE message_id = ?`), scopedID).Scan(&state), table)
+		assert.Equal(store.LoopStateDone, state, table)
+	}
 }
 
 func TestListUnresolvedMessageRepliesReturnsOnlyUnlinkedProviderMetadata(t *testing.T) {
@@ -1941,7 +1945,7 @@ func TestListUnresolvedMessageRepliesAfterUsesBoundedConversationKeysetPages(t *
 	assert.Equal(ids[0], filtered[0].MessageID)
 }
 
-func TestMigrateSourceMessageIDClearsTombstone(t *testing.T) {
+func TestMigrateSourceMessageIDPreservesTombstone(t *testing.T) {
 	const scopedID = "chat:19:x@thread.v2:m1"
 	for _, tc := range []struct {
 		name   string
@@ -1966,7 +1970,7 @@ func TestMigrateSourceMessageIDClearsTombstone(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.exists, existed)
 			if tc.exists {
-				assertSourceMessageIDNotDeleted(t, st, source.ID, scopedID)
+				assertMessageDeletedFromSource(t, st, source.ID, scopedID, true)
 			}
 		})
 	}
@@ -2654,7 +2658,7 @@ func TestEnsurePhoneParticipantContextCancelsBlockedNameBackfill(t *testing.T) {
 			assert.Fail(t, "phone participant write did not stop after releasing its blocker")
 		}
 	})
-	waitForPostgreSQLLockWait(t, st, "%UPDATE participants SET display_name =%")
+	activityfixture.WaitForLockWait(t, st, "%UPDATE participants SET display_name =%")
 	cancel()
 	select {
 	case err := <-result:
@@ -2668,4 +2672,76 @@ func TestEnsurePhoneParticipantContextCancelsBlockedNameBackfill(t *testing.T) {
 		`SELECT COALESCE(display_name, '') FROM participants WHERE id = ?`),
 		participantID).Scan(&name))
 	assert.Empty(t, name, "cancelled name backfill must roll back")
+}
+
+func TestGetMessageIDsByRFC822ID(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	const header = "scan@example.test"
+	other, err := f.Store.GetOrCreateSource("imap", "other@example.test")
+	require.NoError(t, err)
+	convID, err := f.Store.EnsureConversation(t.Context(), other.ID, "other-thread", "Other Thread")
+	require.NoError(t, err)
+	_, err = f.Store.UpsertMessage(&store.Message{
+		SourceID: other.ID, SourceMessageID: "INBOX|1", ConversationID: convID,
+		MessageType: store.MessageTypeEmail, RFC822MessageID: sql.NullString{String: header, Valid: true},
+	})
+	require.NoError(t, err)
+
+	var want []int64
+	for _, key := range []string{"INBOX|2", "INBOX|1"} {
+		id, err := f.Store.UpsertMessage(&store.Message{
+			SourceID: f.Source.ID, SourceMessageID: key, ConversationID: f.ConvID,
+			MessageType: store.MessageTypeEmail, RFC822MessageID: sql.NullString{String: header, Valid: true},
+		})
+		require.NoError(t, err)
+		want = append(want, id)
+	}
+	ids, err := f.Store.GetMessageIDsByRFC822ID(t.Context(), f.Source.ID, header)
+	require.NoError(t, err)
+	assert.Equal(t, want, ids)
+	first, err := f.Store.GetMessageIDByRFC822ID(t.Context(), f.Source.ID, header)
+	require.NoError(t, err)
+	assert.Equal(t, want[0], first)
+}
+
+func TestArchivedReactionEventKeepsItsReaction(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	participantID := f.EnsureParticipant("member@example.test", "Member", "example.test")
+	messageID := f.CreateMessage("$message")
+	reactions := func() []store.ReactionRef {
+		stored, err := f.Store.MessageReactionsBatchContext(t.Context(), []int64{messageID})
+		require.NoError(err)
+		return stored[messageID]
+	}
+	long := strings.Repeat("a", 300)
+	for _, value := range []string{long, long[:256]} { // a later version shortens it
+		require.NoError(f.Store.UpsertReactionWithSourceID(
+			t.Context(), messageID, participantID, "emoji", value, "$reaction", time.Now().UTC()))
+	}
+	require.Len(reactions(), 1)
+	deleted, err := f.Store.DeleteReactionBySourceID(t.Context(), f.Source.ID, f.ConvID, "$reaction")
+	require.NoError(err)
+	require.True(deleted)
+	require.Empty(reactions())
+}
+
+func TestUpsertMessageRecountsPreviousConversation(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("beeper", "signal")
+	require.NoError(t, err)
+	old, err := st.EnsureConversation(t.Context(), src.ID, "old", "Old")
+	require.NoError(t, err)
+	msg := &store.Message{SourceID: src.ID, SourceMessageID: "m1", ConversationID: old, MessageType: "beeper"}
+	_, err = st.UpsertMessageContext(t.Context(), msg)
+	require.NoError(t, err)
+	require.NoError(t, st.RecomputeConversationStats(src.ID))
+	msg.ConversationID, err = st.EnsureConversation(t.Context(), src.ID, "new", "New")
+	require.NoError(t, err)
+	_, err = st.UpsertMessageContext(t.Context(), msg)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_count FROM conversations WHERE id = ?"), old).Scan(&count))
+	assert.Zero(t, count)
 }

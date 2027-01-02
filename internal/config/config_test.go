@@ -473,12 +473,11 @@ func TestWebAndTaskIntegrationConfig(t *testing.T) {
 	require := require.New(t)
 	cfg := NewDefaultConfig()
 	assert.Equal("full_text", cfg.Web.DefaultSearchMode)
-	assert.Equal("system", cfg.Web.Theme)
-	assert.Equal("compact", cfg.Web.Density)
 
 	path := filepath.Join(t.TempDir(), "config.toml")
 	content := "[web]\n" +
 		"default_search_mode = \"hybrid\"\n" +
+		// Removed keys that an older config.toml may still hold.
 		"theme = \"dark\"\n" +
 		"density = \"comfortable\"\n\n" +
 		"[integrations.tasks]\n" +
@@ -490,8 +489,6 @@ func TestWebAndTaskIntegrationConfig(t *testing.T) {
 	loaded, err := Load(path, "")
 	require.NoError(err)
 	assert.Equal("hybrid", loaded.Web.DefaultSearchMode)
-	assert.Equal("dark", loaded.Web.Theme)
-	assert.Equal("comfortable", loaded.Web.Density)
 	assert.True(loaded.Integrations.Tasks.Enabled)
 	assert.Equal("https://tasks.example.com", loaded.Integrations.Tasks.Endpoint)
 	assert.Equal("test-secret", loaded.Integrations.Tasks.APIKey)
@@ -525,8 +522,6 @@ func TestWebConfigRejectsInvalidValues(t *testing.T) {
 		value string
 	}{
 		{key: "default_search_mode", value: "magic"},
-		{key: "theme", value: "sepia"},
-		{key: "density", value: "roomy"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.key, func(t *testing.T) {
@@ -667,24 +662,6 @@ enabled = false
 	assert.Equal("test@gmail.com", cfg.Accounts[0].Email)
 	assert.Equal("0 2 * * *", cfg.Accounts[0].Schedule)
 	assert.True(cfg.Accounts[0].Enabled)
-}
-
-func TestLoadWithServerDaemonIdleTimeout(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := t.TempDir()
-
-	configContent := `
-[server]
-daemon_idle_timeout = "6h"
-`
-	configPath := filepath.Join(tmpDir, "config.toml")
-	require.NoError(os.WriteFile(configPath, []byte(configContent), 0o644), "WriteFile()")
-
-	cfg, err := Load(configPath, "")
-	require.NoError(err, "Load()")
-
-	assert.Equal(6*time.Hour, cfg.Server.DaemonIdleTimeout)
 }
 
 func TestLoadWithServerDaemonAutoStart(t *testing.T) {
@@ -992,6 +969,79 @@ oauth_app = "personal"
 	require.Truef(src.Backend == "drive" && src.OwnerPhone == "+15550000001" && src.FolderID == "drive-folder-id" && src.GoogleAccount == "user@example.com" && src.StableAfter == "10m", "source mismatch: %#v", src)
 }
 
+func TestAddSynctechSMSSourcePreservesDisabledAccountSchedule(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const original = `[[accounts]]
+email = "disabled@example.com"
+enabled = false
+schedule = "@hourly"
+`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+	require.NoError(t, AddSynctechSMSSource(path, source))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(string(got), original))
+	require.Contains(t, string(got), "[[synctech_sms.sources]]")
+}
+
+func TestAddSynctechSMSSourceRejectsInlineSources(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const original = `[synctech_sms]
+sources = [{name="old", backend="drive", owner_phone="+15550000001", folder_id="old-folder", google_account="user@example.com", include_sms=true}]
+`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+	err := AddSynctechSMSSource(path, source)
+	require.ErrorIs(t, err, ErrAmbiguousConfigTarget)
+	require.ErrorContains(t, err, "synctech_sms sources must use array tables")
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, original, string(got))
+}
+
+func TestAddSynctechSMSSourcePreservesEmptyListComments(t *testing.T) {
+	for _, original := range []string{
+		"[synctech_sms]\nsources = [] # note",
+		"synctech_sms = { sources = [] } # note",
+		"[synctech_sms]\nsources = [\n  # { name = \"old\" },\n] # note",
+		"synctech_sms = { sources = [\n  # { name = \"old\" },\n] } # note",
+	} {
+		t.Run(original, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+			require.NoError(t, AddSynctechSMSSource(path, source))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Contains(t, string(data), "# note")
+			if strings.Contains(original, "old") {
+				require.Contains(t, string(data), `# { name = "old" },`)
+			}
+		})
+	}
+}
+
+func TestAddSynctechSMSSourceEmptyList(t *testing.T) {
+	for _, original := range []string{"[synctech_sms]\nsources = []", "synctech_sms = { sources = [] }"} {
+		t.Run(original, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			require.NoError(t, os.Chmod(path, 0o644))
+			source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+			require.NoError(t, AddSynctechSMSSource(path, source))
+			cfg, err := Load(path, "")
+			require.NoError(t, err)
+			require.NotNil(t, cfg.GetSynctechSMSSource("new"))
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+			}
+		})
+	}
+}
+
 func TestSynctechSMSScheduledSources(t *testing.T) {
 	cfg := NewDefaultConfig()
 	cfg.SynctechSMS.Sources = []SynctechSMSSource{
@@ -1111,24 +1161,6 @@ func TestExpandPath(t *testing.T) {
 	// Windows allows quotes in file names, so an import path must keep them.
 	// expandPath strips them there, so this calls ExpandTilde directly.
 	assert.Equal(t, "'archive.mbox'", ExpandTilde("'archive.mbox'"))
-}
-
-func TestUnquoteWindowsPath(t *testing.T) {
-	tests := []struct {
-		name, goos, input, want string
-	}{
-		{"windows double quotes", "windows", `"C:\a b\x.mbox"`, `C:\a b\x.mbox`},
-		{"windows leaves single quotes", "windows", `'x.mbox'`, `'x.mbox'`},
-		{"windows unquoted", "windows", `C:\x.mbox`, `C:\x.mbox`},
-		{"windows lone quote", "windows", `"`, `"`},
-		{"linux keeps quotes", "linux", `"C:archive.mbox"`, `"C:archive.mbox"`},
-		{"windows empty quotes", "windows", `""`, ``},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, unquoteWindowsPath(tt.input, tt.goos))
-		})
-	}
 }
 
 func TestLoadEmptyPath(t *testing.T) {
@@ -2196,6 +2228,43 @@ func TestLoadMultimodalSectionPresence(t *testing.T) {
 	}
 }
 
+func TestLoadVectorEnabledPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name, content                        string
+		missingFile                          bool
+		wantEnabled, wantSet, wantExplicitly bool
+	}{
+		{name: "missing file", missingFile: true},
+		{name: "empty file"},
+		{name: "vector table without enabled", content: "[vector]\nbackend = \"sqlite-vec\"\n"},
+		{name: "multimodal disabled leaves vector enabled unset", content: "[vector.multimodal]\nenabled = false\n"},
+		{name: "explicit false", content: "[vector]\nenabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "mixed-case false", content: "[vector]\nEnabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "mixed-case table and key false", content: "[Vector]\nEnabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "dotted explicit false", content: "vector.enabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "dotted mixed-case false", content: "Vector.Enabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "explicit true", content: "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"test-model\"\ndimension = 384\n", wantEnabled: true, wantSet: true},
+		{name: "mixed-case true", content: "[vector]\nEnabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"test-model\"\ndimension = 384\n", wantEnabled: true, wantSet: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var cfg *Config
+			var err error
+			if tc.missingFile {
+				cfg, err = Load("", dir)
+			} else {
+				path := filepath.Join(dir, "config.toml")
+				require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+				cfg, err = Load(path, "")
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantEnabled, cfg.Vector.Enabled)
+			assert.Equal(t, tc.wantSet, cfg.Vector.EnabledSet)
+			assert.Equal(t, tc.wantExplicitly, cfg.Vector.ExplicitlyDisabled())
+		})
+	}
+}
+
 func TestLoadRejectsInvalidEnabledMultimodalConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.toml")
@@ -2445,6 +2514,26 @@ func TestDatabasePath(t *testing.T) {
 	})
 }
 
+func TestDatabaseLabelHidesCredentials(t *testing.T) {
+	for dsn, want := range map[string]string{
+		"/data/msgvault.db":        "/data/msgvault.db",
+		"file:/data/my%20db?x=1":   "file:/data/my%20db?x=1",
+		"file:///data/msgvault.db": "file:///data/msgvault.db",
+		"postgres://user:synthetic-password@db.example.test:5432/mail":            "postgres://db.example.test:5432/mail",
+		"postgresql://db.example.test/mail?user=user&password=synthetic-password": "postgresql://db.example.test/mail",
+		"postgres://user:synthetic-password%zz@db.example.test/mail":              "postgres://<redacted>",
+	} {
+		cfg := &Config{}
+		cfg.Data.DatabaseURL = dsn
+		assert.Equal(t, want, cfg.DatabaseLabel())
+		_, err := cfg.DatabasePath()
+		if strings.HasPrefix(dsn, "postgres") {
+			require.ErrorContains(t, err, want)
+			assert.NotContains(t, err.Error(), "synthetic-password")
+		}
+	}
+}
+
 func TestLoadWithBackupConfig(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -2511,6 +2600,24 @@ zstd_level = 20
 // same tilde-expansion pass every other configured path gets (mirrors
 // TestLoadExpandsVectorDBPath). Before the fix, repo = "~/backups" stayed
 // literal instead of resolving to the user's home directory.
+func TestLoadExpandsSynctechSMSSourcePathTilde(t *testing.T) {
+	require := require.New(t)
+
+	home, err := os.UserHomeDir()
+	require.NoError(err)
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(os.WriteFile(configPath, []byte(`
+[[synctech_sms.sources]]
+name = "phone"
+path = "~/sms"
+`), 0o600))
+
+	cfg, err := Load(configPath, "")
+	require.NoError(err)
+	require.Len(cfg.SynctechSMS.Sources, 1)
+	assert.Equal(t, filepath.Join(home, "sms"), cfg.SynctechSMS.Sources[0].Path)
+}
+
 func TestLoadExpandsBackupRepoTilde(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -2556,6 +2663,75 @@ repo = "backups"
 
 	expected := filepath.Join(tmpDir, "backups")
 	assert.Equal(expected, cfg.Backup.Repo)
+}
+
+func TestLoadResolvesDatabaseURL(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err, "UserHomeDir")
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	absolutePath := filepath.Join(t.TempDir(), "m.db")
+	t.Setenv("MSGVAULT_HOME", configDir)
+
+	tests := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{"tilde path", "~/db/m.db", filepath.Join(home, "db", "m.db")},
+		{"relative path", "db/m.db", filepath.Join(configDir, "db", "m.db")},
+		{"bare file name", "m.db", filepath.Join(configDir, "m.db")},
+		{"file name with equals sign", "archive=work.db", filepath.Join(configDir, "archive=work.db")},
+		{"path with SQLite options", "db/m.db?_busy_timeout=120000", filepath.Join(configDir, "db", "m.db?_busy_timeout=120000")},
+		{"absolute path", absolutePath, absolutePath},
+		{"postgres URL", "postgres://user@host:5432/db?sslmode=require", "postgres://user@host:5432/db?sslmode=require"},
+		{"postgresql URL", "postgresql://user@host/db", "postgresql://user@host/db"},
+		{"in-memory database", ":memory:", ":memory:"},
+		{"absolute file URI", "file:/var/lib/m.db?_busy_timeout=120000", "file:/var/lib/m.db?_busy_timeout=120000"},
+		{"relative file URI", "file:m.db", "file:m.db"},
+	}
+	otherHome := t.TempDir()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := fmt.Sprintf("[data]\ndata_dir = %q\ndatabase_url = %q\n", t.TempDir(), tt.url)
+			require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600), "WriteFile")
+
+			// Default config, --config, and --config with a different --home
+			// must all open the same archive.
+			cases := []struct {
+				path    string
+				homeDir string
+			}{
+				{"", ""},
+				{configPath, ""},
+				{configPath, otherHome},
+			}
+			for _, c := range cases {
+				cfg, err := Load(c.path, c.homeDir)
+				require.NoError(t, err, "Load(%q, %q)", c.path, c.homeDir)
+				assert.Equal(t, tt.want, cfg.DatabaseDSN(), "Load(%q, %q)", c.path, c.homeDir)
+			}
+		})
+	}
+
+	t.Run("relative config path stays stable across save and reload", func(t *testing.T) {
+		workDir := t.TempDir()
+		relDir := filepath.Join(workDir, "conf")
+		require.NoError(t, os.MkdirAll(relDir, 0o700))
+		relConfig := filepath.Join("conf", "config.toml")
+		require.NoError(t, os.WriteFile(filepath.Join(relDir, "config.toml"), []byte("[data]\ndatabase_url = \"m.db\"\n"), 0o600))
+		t.Chdir(workDir)
+
+		want := filepath.Join(relDir, "m.db")
+		cfg, err := Load(relConfig, "")
+		require.NoError(t, err)
+		assert.Equal(t, want, cfg.DatabaseDSN())
+
+		require.NoError(t, cfg.Save())
+		reloaded, err := Load(relConfig, "")
+		require.NoError(t, err)
+		assert.Equal(t, want, reloaded.DatabaseDSN())
+	})
 }
 
 func TestLoadNormalizesMultimodalCapabilitiesFile(t *testing.T) {
@@ -2792,4 +2968,86 @@ func TestBuiltinVisualDefaults(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadVectorRerankConfigGuards(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	// Custom rerank endpoint must not inherit OPENROUTER_API_KEY from defaults.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(os.WriteFile(path, []byte(`
+[vector]
+enabled = true
+
+[vector.embeddings]
+endpoint = "http://127.0.0.1:11434/v1"
+model = "nomic-embed-text"
+dimension = 768
+
+[vector.rerank]
+enabled = true
+endpoint = "http://127.0.0.1:8000/v1"
+model = "BAAI/bge-reranker-v2-m3"
+`), 0o600))
+	cfg, err := Load(path, dir)
+	require.NoError(err)
+	assert.Empty(cfg.Vector.Rerank.APIKeyEnv)
+	assert.Empty(cfg.Vector.Rerank.EffectiveAPIKeyEnv())
+
+	// Saving default config and later switching to a custom rerank endpoint must
+	// not persist or forward OPENROUTER_API_KEY.
+	savedDir := t.TempDir()
+	savedPath := filepath.Join(savedDir, "config.toml")
+	defCfg, err := Load("", savedDir)
+	require.NoError(err)
+	assert.Empty(defCfg.Vector.Rerank.APIKeyEnv)
+	assert.Equal("OPENROUTER_API_KEY", defCfg.Vector.Rerank.EffectiveAPIKeyEnv())
+	require.NoError(defCfg.Save())
+	rawSaved, err := os.ReadFile(savedPath)
+	require.NoError(err)
+	assert.NotContains(string(rawSaved), "OPENROUTER_API_KEY")
+
+	defCfg.Vector.Rerank.Endpoint = "https://custom.example/v1"
+	require.NoError(defCfg.Save())
+	reloaded, err := Load(savedPath, savedDir)
+	require.NoError(err)
+	assert.Empty(reloaded.Vector.Rerank.APIKeyEnv)
+	assert.Empty(reloaded.Vector.Rerank.EffectiveAPIKeyEnv())
+
+	// Enabling rerank with omitted vector.enabled and no configured text
+	// provider is valid so shared/automatic built-in search servers can enable
+	// reranking at startup, while invalid rerank settings still fail.
+	sharedPath := filepath.Join(dir, "shared.toml")
+	require.NoError(os.WriteFile(sharedPath, []byte(`
+[vector.rerank]
+enabled = true
+`), 0o600))
+	sharedCfg, err := Load(sharedPath, dir)
+	require.NoError(err)
+	assert.False(sharedCfg.Vector.Enabled)
+	assert.True(sharedCfg.Vector.Rerank.Enabled)
+
+	// Saving writes vector.enabled = false for the omitted setting. The daemon
+	// must still start from the file it saved.
+	require.NoError(sharedCfg.Save())
+	resavedCfg, err := Load(sharedCfg.ConfigFilePath(), sharedCfg.HomeDir)
+	require.NoError(err)
+	assert.False(resavedCfg.Vector.Enabled)
+	assert.True(resavedCfg.Vector.Rerank.Enabled)
+
+	sharedBadPath := filepath.Join(dir, "shared_bad.toml")
+	require.NoError(os.WriteFile(sharedBadPath, []byte(`
+[vector.rerank]
+enabled = true
+candidates = 101
+`), 0o600))
+	_, err = Load(sharedBadPath, dir)
+	require.ErrorContains(err, "vector.rerank.candidates")
+
+	// Reranking cannot run while the configured provider is disabled.
+	badPath := filepath.Join(dir, "configured_provider_disabled.toml")
+	require.NoError(os.WriteFile(badPath, []byte("[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"nomic-embed-text\"\n\n[vector.rerank]\nenabled = true\n"), 0o600))
+	_, err = Load(badPath, dir)
+	require.ErrorContains(err, "vector.rerank.enabled")
 }

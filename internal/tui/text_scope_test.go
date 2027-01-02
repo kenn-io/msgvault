@@ -3,6 +3,7 @@ package tui
 import (
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
@@ -58,4 +59,40 @@ func TestTextConversationsResetPreservesSelectedAccount(t *testing.T) {
 	require.NoError(model.err)
 	require.Len(model.textState.conversations, 1)
 	assert.Equal(t, int64(701), model.textState.conversations[0].ConversationID)
+}
+
+func TestContactDrillTimelineShowsBothSides(t *testing.T) {
+	for _, view := range []query.TextViewType{query.TextViewContacts, query.TextViewContactNames} {
+		t.Run(view.String(), func(t *testing.T) {
+			require := require.New(t)
+			tdb := dbtest.NewTestDB(t, "../store/schema.sql")
+			dbtest.SeedTextTimeline(t, tdb.DB, "imessage")
+			_, err := tdb.DB.Exec(`
+				INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, is_from_me)
+					VALUES (802, 701, 7, 'message-802', 'imessage', '2026-01-01 11:00:00', 1);
+			`)
+			require.NoError(err)
+			model := New(query.NewSQLiteEngine(tdb.DB), Options{DataDir: t.TempDir(), Version: "test"})
+			model.mode = modeTexts
+			model.textState.viewType = view
+			model.textState.level = textLevelAggregate
+			model = sendMsg(t, model, model.loadTextAggregate()())
+			for i, row := range model.textState.aggregateRows {
+				if row.Key == "sender@example.com" || row.Key == "Original" {
+					model.textState.cursor = i
+				}
+			}
+
+			for range 2 { // contact, then conversation
+				var cmd tea.Cmd
+				model, cmd = sendKey(t, model, keyEnter())
+				require.NotNil(cmd)
+				model = sendMsg(t, model, cmd())
+			}
+
+			require.NoError(model.err)
+			require.Equal(textLevelTimeline, model.textState.level)
+			assert.Len(t, model.textState.messages, 2)
+		})
+	}
 }

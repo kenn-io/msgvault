@@ -221,12 +221,8 @@ func TestPersonDirectoryCommandHumanOutputShowsRecentContactFields(t *testing.T)
 	assert := assert.New(t)
 	require := require.New(t)
 	_, testCtx := personDirectoryTestResponse(t, http.StatusOK, personDirectoryCLIPayload)
-	savedJSON := personJSON
-	personJSON = true
-	t.Cleanup(func() { personJSON = savedJSON })
 	output, err := runPersonDirectoryCommand(testCtx, t)
 	require.NoError(err)
-	assert.True(personJSON)
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	require.Len(lines, 4)
 	columns := regexp.MustCompile(` {2,}`)
@@ -277,7 +273,6 @@ func personDirectoryLocalTestDaemon(t *testing.T, handler http.HandlerFunc) *con
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	runtime := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint(localCfg.Server.APIKey))
-	runtime.Record.Metadata[runtimeShutdownToken] = "local-directory-runtime-token"
 	_, err := daemonRuntimeStore(localCfg.Data.DataDir).Write(runtime.Record)
 	require.NoError(t, err)
 	return localCfg
@@ -491,6 +486,17 @@ func TestPersonDirectoryCadence(t *testing.T) {
 		_, err := runPersonDirectoryCommand(ctx, t, args...)
 		require.Error(err)
 	}
+}
+
+func TestPersonDirectoryDistinguishesMissingListFromUnknownDueDate(t *testing.T) {
+	_, ctx := personDirectoryTestResponse(t, http.StatusOK, `{"people":[
+		{"id":1,"display_name":"Alex","cadence":{"status":"unknown"}},
+		{"id":2,"display_name":"Blair","cadence":{"frequency_days":17,"status":"unknown"}}
+	]}`)
+	output, err := runPersonDirectoryCommand(ctx, t)
+	require.NoError(t, err)
+	assert.Regexp(t, `Alex +- +- +- +no_list`, output)
+	assert.Regexp(t, `Blair +17 days +- +- +unknown`, output)
 }
 
 func TestPersonDirectoryCadenceHumanColumns(t *testing.T) {

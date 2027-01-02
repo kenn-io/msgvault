@@ -29,7 +29,7 @@ func TestShowThreadDelegatedThroughRoot(t *testing.T) {
 	previousCheck := remoteAPISchemaCheckEnabled
 	remoteAPISchemaCheckEnabled = true
 	t.Cleanup(func() { remoteAPISchemaCheckEnabled = previousCheck })
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.org", "message-1", "Plan", "Synthetic reply")
 	requirements.NoError(err)
 	other, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "other@example.org", "message-2", "Other", "Outside the grant")
@@ -92,9 +92,10 @@ func TestRemoteAgentReadCommands(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "message-1", "glacier", "synthetic body")
 	requirements.NoError(err)
+	requirements.NoError(testutil.CheckMessageCodes(t.Context(), st))
 	cfg := &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st}, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: slog.New(slog.DiscardHandler)})
 	server := httptest.NewServer(srv.Router())
@@ -104,7 +105,7 @@ func TestRemoteAgentReadCommands(t *testing.T) {
 	t.Cleanup(func() { _ = owner.Close() })
 	grant, err := owner.IssueAgentToken(t.Context(), "reader", []string{"search.read", "message.read", "stats.read"}, []int64{src.ID}, nil, nil, time.Time{})
 	requirements.NoError(err)
-	_, err = st.CreateCollection("selected", "", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "selected", "", []int64{src.ID})
 	requirements.NoError(err)
 	tokenFile := filepath.Join(t.TempDir(), "agent.token")
 	requirements.NoError(os.WriteFile(tokenFile, []byte(grant.Secret), 0600))

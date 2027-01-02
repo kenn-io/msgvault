@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -16,23 +14,15 @@ import (
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/synccmd"
 )
 
 const chatwootConfigHint = `Add a [[chatwoot]] profile with identifier, url, account_id and api_key_env to config.toml.
 Set the named token environment variable on the daemon host`
 
-var (
-	rebuildChatwootCacheAfterWrite         = rebuildCacheAfterManualSync
-	rebuildChatwootCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
-)
-
-type chatwootRunOptions struct {
-	Inboxes []int64
-	Limit   int
-	Full    bool
-	NoMedia bool
-}
+var rebuildChatwootCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
 
 func resolveChatwootProfiles(args []string, cfg *config.Config, inboxScoped bool) ([]config.ChatwootSource, error) {
 	if len(cfg.Chatwoot) == 0 {
@@ -51,159 +41,15 @@ func resolveChatwootProfiles(args []string, cfg *config.Config, inboxScoped bool
 	return cfg.Chatwoot, nil
 }
 
+// newChatwootAPIClient is a variable so tests can skip the request pacing.
+var newChatwootAPIClient = chatwoot.NewClient
+
 func configuredChatwootClient(src config.ChatwootSource) (*chatwoot.Client, error) {
 	token := os.Getenv(src.APIKeyEnv)
 	if strings.TrimSpace(token) == "" {
 		return nil, fmt.Errorf("chatwoot profile %q needs %s in the daemon environment", src.Identifier, src.APIKeyEnv)
 	}
-	return chatwoot.NewClient(src.URL, src.AccountID, token)
-}
-
-func warnUnavailableChatwootInboxes(src config.ChatwootSource, ids []int64, inboxes []chatwoot.Inbox) {
-	for _, id := range ids {
-		if src.InboxIncluded(id) && !slices.ContainsFunc(inboxes, func(inbox chatwoot.Inbox) bool { return inbox.ID == id }) {
-			slog.Warn("Configured Chatwoot inbox is inaccessible", "inbox", id, "profile", src.Identifier)
-		}
-	}
-}
-
-func registerChatwootProfile(ctx context.Context, st *store.Store, src config.ChatwootSource) ([]*store.Source, error) {
-	client, err := configuredChatwootClient(src)
-	if err != nil {
-		return nil, err
-	}
-	inboxes, err := client.ListInboxes(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("discover Chatwoot inboxes: %w", err)
-	}
-	warnUnavailableChatwootInboxes(src, src.Inboxes, inboxes)
-	var selected []chatwoot.Inbox
-	for _, inbox := range inboxes {
-		if src.InboxIncluded(inbox.ID) {
-			selected = append(selected, inbox)
-		}
-	}
-	if len(selected) == 0 {
-		return nil, errors.New("no accessible Chatwoot inboxes selected by this profile")
-	}
-	return chatwoot.NewImporter(st, client).Register(ctx, selected)
-}
-
-func resolveChatwootSyncInboxes(ctx context.Context, st *store.Store, src config.ChatwootSource, requested []int64) ([]int64, error) {
-	sources, err := st.ListSourcesContext(ctx, chatwoot.SourceType)
-	if err != nil {
-		return nil, fmt.Errorf("list registered Chatwoot sources: %w", err)
-	}
-	canonical, err := chatwoot.CanonicalURL(src.URL)
-	if err != nil {
-		return nil, err
-	}
-	registered := map[int64]*store.Source{}
-	retiredIncluded := false
-	var ids []int64
-	for _, source := range sources {
-		baseURL, accountID, id, ok := chatwoot.ParseSourceIdentifier(source.Identifier)
-		if !ok || baseURL != canonical || accountID != src.AccountID {
-			continue
-		}
-		registered[id] = source
-		if src.InboxIncluded(id) {
-			if source.MergedIntoSourceID != 0 {
-				retiredIncluded = true
-				continue
-			}
-			ids = append(ids, id)
-		}
-	}
-	for _, id := range src.Inboxes {
-		if src.InboxIncluded(id) && registered[id] == nil {
-			slog.Warn("Configured Chatwoot inbox is not registered; run add-chatwoot", "inbox", id, "profile", src.Identifier)
-		}
-	}
-	if len(requested) > 0 {
-		ids = nil
-		for _, id := range requested {
-			if !src.InboxIncluded(id) {
-				return nil, fmt.Errorf("chatwoot inbox %d is excluded by profile %q", id, src.Identifier)
-			}
-			if registered[id] == nil {
-				return nil, fmt.Errorf("chatwoot inbox %d is not registered; run msgvault add-chatwoot %s", id, src.Identifier)
-			}
-			if registered[id].MergedIntoSourceID != 0 {
-				return nil, fmt.Errorf("chatwoot inbox %d: %w", id, store.ErrSourceRetired)
-			}
-			if !slices.Contains(ids, id) {
-				ids = append(ids, id)
-			}
-		}
-	}
-	if len(ids) == 0 {
-		if retiredIncluded && len(requested) == 0 {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("no included Chatwoot inboxes registered for %q; run msgvault add-chatwoot %s", src.Identifier, src.Identifier)
-	}
-	slices.Sort(ids)
-	return ids, nil
-}
-
-func chatwootImportOptions(src config.ChatwootSource, inboxID int64, cfg *config.Config) chatwoot.ImportOptions {
-	return chatwoot.ImportOptions{
-		InboxID: inboxID, SelfAgentIDs: src.SelfAgentIDs, IncludePrivate: src.PrivateIncluded(),
-		ReconcileInterval: src.ReconcileInterval(), Policy: src.MediaPolicy(),
-		RecordingMaxBytes: src.EffectiveRecordingMaxBytes(),
-		AttachmentsDir:    cfg.AttachmentsDir(),
-	}
-}
-
-func importChatwootProfile(ctx context.Context, st *store.Store, src config.ChatwootSource, run chatwootRunOptions, cfg *config.Config) (*chatwoot.ImportSummary, error) {
-	ids, err := resolveChatwootSyncInboxes(ctx, st, src, run.Inboxes)
-	if err != nil || len(ids) == 0 {
-		return nil, err
-	}
-	client, err := configuredChatwootClient(src)
-	if err != nil {
-		for _, id := range ids {
-			_ = recordSyncAttempt(ctx, chatwoot.SourceType, chatwoot.SourceIdentifier(src.URL, src.AccountID, id), err)
-		}
-		return nil, err
-	}
-	inboxes, err := client.ListInboxes(ctx)
-	if err != nil {
-		for _, id := range ids {
-			_ = recordSyncAttempt(ctx, chatwoot.SourceType, chatwoot.SourceIdentifier(src.URL, src.AccountID, id), err)
-		}
-		return nil, fmt.Errorf("discover Chatwoot inboxes: %w", err)
-	}
-	warnUnavailableChatwootInboxes(src, ids, inboxes)
-	ids = slices.DeleteFunc(ids, func(id int64) bool {
-		return !slices.ContainsFunc(inboxes, func(inbox chatwoot.Inbox) bool { return inbox.ID == id })
-	})
-	imp := chatwoot.NewImporter(st, client)
-	sum := &chatwoot.ImportSummary{}
-	var errs []error
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			errs = append(errs, err)
-			break
-		}
-		opts := chatwootImportOptions(src, id, cfg)
-		opts.Limit, opts.Full, opts.NoMedia = run.Limit, run.Full, run.NoMedia
-		got, err := imp.Import(ctx, opts)
-		_ = recordSyncAttempt(ctx, chatwoot.SourceType, chatwoot.SourceIdentifier(src.URL, src.AccountID, id), err)
-		if got != nil {
-			sum.Sources += got.Sources
-			sum.MessagesAdded += got.MessagesAdded
-			sum.MessagesProcessed += got.MessagesProcessed
-			sum.Meetings += got.Meetings
-			sum.MediaFailures += got.MediaFailures
-			sum.Partial = sum.Partial || got.Partial
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("chatwoot inbox %d: %w", id, err))
-		}
-	}
-	return sum, errors.Join(errs...)
+	return newChatwootAPIClient(src.URL, src.AccountID, token)
 }
 
 func printChatwootSummary(out io.Writer, identifier string, sum *chatwoot.ImportSummary) {
@@ -214,11 +60,11 @@ func printChatwootSummary(out io.Writer, identifier string, sum *chatwoot.Import
 }
 
 func runConfiguredChatwootSync(ctx context.Context, st *store.Store, src config.ChatwootSource) error {
-	state := invocationFromContext(ctx)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
+	env, err := sourceEnv(ctx, st)
+	if err != nil {
+		return err
 	}
-	sum, err := importChatwootProfile(ctx, st, src, chatwootRunOptions{}, state.cfg)
+	sum, err := env.Chatwoot(ctx, src, synccmd.ChatwootOptions{}, configuredChatwootClient)
 	if sum == nil {
 		return err
 	}
@@ -229,13 +75,13 @@ func runConfiguredChatwootSync(ctx context.Context, st *store.Store, src config.
 	return errors.Join(err, rebuildChatwootCacheAfterScheduledSync(context.WithoutCancel(ctx), job))
 }
 
-func registerScheduledChatwootJob(sched *scheduler.Scheduler, src config.ChatwootSource, maintenance *attachmentMaintenance, run func(context.Context) error) error {
+func registerScheduledChatwootJob(sched *scheduler.Scheduler, src config.ChatwootSource, maintenance *attachmentjobs.Maintenance, run func(context.Context) error) error {
 	job, ok := api.ChatwootJobNameForAccount(src.URL, src.AccountID)
 	if !ok {
 		return errors.New("invalid Chatwoot scheduler identity")
 	}
 	return sched.AddJob(scheduler.Job{Name: job, Schedule: src.Schedule, Run: func(ctx context.Context) error {
-		return runScheduledSource(ctx, maintenance, true, run)
+		return attachmentjobs.RunScheduledSource(ctx, maintenance, true, run)
 	}})
 }
 
@@ -244,19 +90,15 @@ func newAddChatwootCmd() *cobra.Command {
 		Use: "add-chatwoot [identifier]", Short: "Register Chatwoot inboxes",
 		Long: "Register inboxes selected by configured [[chatwoot]] profiles. With no identifier, process all profiles. Tokens are read from the daemon environment.",
 		Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			cfg := state.cfg
-			if !isDaemonCLISubprocess() {
+			request := sourceRequestFrom(cmd)
+			if request == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			profiles, err := resolveChatwootProfiles(args, cfg, false)
+			profiles, err := resolveChatwootProfiles(args, request.cfg, false)
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			env, cleanup, err := request.open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -267,15 +109,12 @@ func newAddChatwootCmd() *cobra.Command {
 					errs = append(errs, cmd.Context().Err())
 					break
 				}
-				sources, err := registerChatwootProfile(cmd.Context(), st, src)
+				sources, err := env.RegisterChatwoot(cmd.Context(), src, configuredChatwootClient)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("chatwoot profile %s: %w", src.Identifier, err))
 					continue
 				}
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered %d Chatwoot inbox(es) for %s\n", len(sources), src.Identifier)
-			}
-			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-				errs = append(errs, fmt.Errorf("post-source-create migrations: %w", err))
 			}
 			return errors.Join(errs...)
 		}}
@@ -294,7 +133,7 @@ func parseChatwootInboxIDs(inboxes []string) ([]int64, error) {
 }
 
 func newSyncChatwootCmd() *cobra.Command {
-	run := chatwootRunOptions{}
+	run := synccmd.ChatwootOptions{}
 	var inboxes []string
 	cmd := &cobra.Command{
 		Use: "sync-chatwoot [identifier]", Short: "Sync Chatwoot inboxes",
@@ -311,32 +150,28 @@ func newSyncChatwootCmd() *cobra.Command {
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			cfg := state.cfg
-			if !isDaemonCLISubprocess() {
+			request := sourceRequestFrom(cmd)
+			if request == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			profiles, err := resolveChatwootProfiles(args, cfg, len(run.Inboxes) > 0)
+			profiles, err := resolveChatwootProfiles(args, request.cfg, len(run.Inboxes) > 0)
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			env, cleanup, err := request.open(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Chatwoot checkpoints...")
-			defer stop()
+			defer noteInterrupt(cmd, "\nInterrupted. Saving Chatwoot checkpoints...")()
+			ctx := cmd.Context()
 			var errs []error
 			for _, src := range profiles {
 				if err := ctx.Err(); err != nil {
 					errs = append(errs, err)
 					break
 				}
-				sum, err := importChatwootProfile(ctx, st, src, run, cfg)
+				sum, err := env.Chatwoot(ctx, src, run, configuredChatwootClient)
 				if sum != nil {
 					printChatwootSummary(cmd.OutOrStdout(), src.Identifier, sum)
 				}
@@ -344,19 +179,15 @@ func newSyncChatwootCmd() *cobra.Command {
 					errs = append(errs, fmt.Errorf("chatwoot profile %s: %w", src.Identifier, err))
 				}
 			}
-			// Refresh successful partial writes even after cancellation or another profile fails.
-			if err := rebuildChatwootCacheAfterWrite(cfg.DatabaseDSN(), state); err != nil {
-				errs = append(errs, err)
-			}
 			return errors.Join(errs...)
 		}}
 	cmd.Flags().StringSliceVar(&inboxes, "inbox", nil, "inbox ID to sync (repeatable; requires identifier with several profiles; default: included registered inboxes)")
 	cmd.Flags().IntVar(&run.Limit, "limit", 0, "max history messages per conversation this run; artifact refreshes are additional (0 = no limit)")
 	cmd.Flags().BoolVar(&run.Full, "full", false, "reread all history and update existing rows in place")
 	cmd.Flags().BoolVar(&run.NoMedia, "no-media", false, "defer attachment downloads this run; recent files retry on later syncs")
-	return cmd
+	return addManualSyncCacheFlags(cmd)
 }
 
 func init() {
-	rootCmd.AddCommand(newAddChatwootCmd(), addManualSyncCacheFlags(newSyncChatwootCmd()))
+	rootCmd.AddCommand(newAddChatwootCmd(), newSyncChatwootCmd())
 }

@@ -143,6 +143,13 @@ func (s *Store) MergeSourcesContext(ctx context.Context, req MergeSourcesRequest
 		if from.MergedIntoSourceID != 0 || into.MergedIntoSourceID != 0 {
 			return ErrSourceRetired
 		}
+		policy, err := deliveryScopePolicyTx(ctx, tx, DeliveryPolicyQuery{SourceID: from.ID})
+		if err != nil {
+			return err
+		}
+		if policy != "" && policy != DeliverySendAllowed {
+			return invalidSourceMerge("sending is off or draft_only on the source being merged; change its delivery policy first")
+		}
 		// Active provider receipts and local chat drafts remain bound to their
 		// source. Discarded provider receipts are retained as audit evidence and
 		// do not block retirement unless an operation is still unresolved.
@@ -174,8 +181,17 @@ func (s *Store) MergeSourcesContext(ctx context.Context, req MergeSourcesRequest
 		if err != nil {
 			return err
 		}
+		overrides, err := s.conversationOverridesTx(ctx, tx, policyState.sourceRooms)
+		if err != nil {
+			return fmt.Errorf("read conversation overrides: %w", err)
+		}
 		if err := s.applySourceMergePlan(ctx, tx, req.FromSourceID, req.IntoSourceID, plan); err != nil {
 			return fmt.Errorf("transfer source archive: %w", err)
+		}
+		for _, conversation := range plan.conversations {
+			if err := s.carryConversationOverrideTx(ctx, tx, overrides, conversation.id, conversation.destination); err != nil {
+				return err
+			}
 		}
 		if result.MessagesMoved > 0 {
 			// Moved IDs can precede a partial repair cursor or a completed pass.

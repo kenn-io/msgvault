@@ -6,24 +6,16 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/bland"
+	"go.kenn.io/msgvault/internal/callsync"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 var (
-	syncBlandLimit int
-	syncBlandAfter string
-	syncBlandFull  bool
-	syncBlandProbe bool
-)
-
-var (
 	newBlandClient                      = bland.NewClient
-	rebuildBlandCacheAfterWrite         = rebuildCacheAfterManualSync
 	rebuildBlandCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
 )
 
@@ -83,66 +75,53 @@ func probeNote(out io.Writer, what string, err error) bool {
 	return true
 }
 
-func configuredBlandClient(source config.BlandSource) *bland.Client {
-	client := newBlandClient(bland.DefaultBaseURL, source.APIKey)
-	client.EncryptedKey = source.EncryptedKey
-	return client
-}
-
 // newBlandSourceClient checks one source's API key and builds its client.
 func newBlandSourceClient(source config.BlandSource) (*bland.Client, error) {
 	if strings.TrimSpace(source.APIKey) == "" {
 		return nil, fmt.Errorf("[[bland]] entry %q has no API key\n\n%s", source.Identifier, blandConfigHint)
 	}
-	return configuredBlandClient(source), nil
+	client := newBlandClient(bland.DefaultBaseURL, source.APIKey)
+	client.EncryptedKey = source.EncryptedKey
+	return client, nil
 }
 
-var addBlandCmd = &cobra.Command{
-	Use:   "add-bland [identifier]",
-	Short: "Register and validate a Bland recorded calls source",
-	Args:  cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		source, err := blandSources(cfg).one(args)
-		if err != nil {
-			return err
-		}
-		client, err := newBlandSourceClient(*source)
-		if err != nil {
-			return err
-		}
-		if err := runBlandProbe(cmd.Context(), cmd.OutOrStdout(), client); err != nil {
-			return err
-		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, bland.SourceType,
-			source.Identifier, source.AccountEmail); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nBland call source %s registered.\n", source.Identifier)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-bland %s\n", source.Identifier)
-		return nil
-	},
+func newAddBlandCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "add-bland [identifier]",
+		Short: "Register and validate a Bland recorded calls source",
+		Args:  cobra.MaximumNArgs(1),
+		RunE:  runDaemonCLICommandHTTPFromCobra,
+	}
 }
 
-var syncBlandCmd = &cobra.Command{
-	Use:   "sync-bland [identifier]",
-	Short: "Sync Bland recorded calls",
-	Long: `Archive Bland calls, their summaries, retained transcripts and recordings as meetings.
+func (a *storeAPIAdapter) addBland(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	source, err := blandSources(cfg).one(args)
+	if err != nil {
+		return err
+	}
+	client, err := newBlandSourceClient(*source)
+	if err != nil {
+		return err
+	}
+	if err := runBlandProbe(cmd.Context(), cmd.OutOrStdout(), client); err != nil {
+		return err
+	}
+
+	if err := a.registerMeeting(cmd.Context(), cmd, bland.SourceType, source.Identifier, source.AccountEmail); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nBland call source %s registered.\n", source.Identifier)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-bland %s\n", source.Identifier)
+	return nil
+}
+
+func newSyncBlandCmd(flags *callSyncFlags) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "sync-bland [identifier]",
+		PreRunE: refuseBlankFlags("after"),
+		Short:   "Sync Bland recorded calls",
+		Long: `Archive Bland calls, their summaries, retained transcripts and recordings as meetings.
 With no identifier, sync every configured [[bland]] source. --limit bounds the
 calls fetched, and a limited run that stops early prints the command that
 resumes it. --after uses a UTC date and implies
@@ -151,146 +130,40 @@ command does not place calls or request webhooks.
 Recordings are stored as MP3 or WAV with a 1 GiB default cap per recording.
 Configure max_media_mb to change the cap. Oversized recordings are skipped;
 raise the cap and run --full to retry them.`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		var sources []config.BlandSource
-		var err error
-		if syncBlandProbe {
-			// The probe reads one source, so it needs one named or configured.
-			var source *config.BlandSource
-			if source, err = blandSources(cfg).one(args); err == nil {
-				sources = []config.BlandSource{*source}
-			}
-		} else {
-			sources, err = blandSources(cfg).selected(args)
-		}
-		if err != nil {
-			return err
-		}
+		Args: cobra.MaximumNArgs(1),
+		RunE: runDaemonCLICommandHTTPFromCobra,
+	}
 
-		var after time.Time
-		if syncBlandAfter != "" {
-			parsed, err := time.Parse(time.DateOnly, syncBlandAfter)
-			if err != nil {
-				return usageErr(cmd, fmt.Errorf("invalid --after %q (expected YYYY-MM-DD): %w", syncBlandAfter, err))
-			}
-			after = parsed.UTC()
-		}
-		if syncBlandProbe {
-			client, err := newBlandSourceClient(sources[0])
-			if err != nil {
-				return err
-			}
-			return runBlandProbe(cmd.Context(), cmd.OutOrStdout(), client)
-		}
+	cmd.Flags().IntVar(&flags.limit, "limit", 0,
+		"max calls fetched per run (0 = unlimited)")
+	cmd.Flags().StringVar(&flags.after, "after", "",
+		"UTC creation lower bound (YYYY-MM-DD; implies --full)")
+	cmd.Flags().BoolVar(&flags.full, "full", false,
+		"recheck full history and terminal artifact availability")
+	cmd.Flags().BoolVar(&flags.probe, "probe", false,
+		"validate capabilities and result shape without printing meeting content")
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
-		// Each source syncs even when another fails; the cache refreshes once.
-		written := &bland.ImportSummary{}
-		var errs []error
-		for _, source := range sources {
-			registered, err := requireBlandRegistered(cmd.Context(), st, source.Identifier)
-			if err == nil && registered.MergedIntoSourceID != 0 {
-				if len(args) == 0 {
-					continue
-				}
-				err = fmt.Errorf("bland call source %q is retired: %w", source.Identifier, store.ErrSourceRetired)
-			}
-			var client *bland.Client
-			if err == nil {
-				client, err = newBlandSourceClient(source)
-			}
-			if err != nil {
-				errs = append(errs, fmt.Errorf("bland sync %s failed: %w", source.Identifier, err))
-				continue
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Bland calls for %s\n\n", source.Identifier)
-			summary, importErr := bland.NewImporter(st, client).Import(cmd.Context(), bland.ImportOptions{
-				Identifier: source.Identifier, AccountEmail: source.AccountEmail,
-				Full: syncBlandFull || !after.IsZero(), Limit: syncBlandLimit,
-				CreatedAfter: after, AttachmentsDir: cfg.AttachmentsDir(), MediaPolicy: source.MediaPolicy(),
-			})
-			accumulateCallWrites(written, summary)
-			if summary != nil {
-				writeCallSyncSummary(cmd.OutOrStdout(), "Bland", "sync-bland", source.Identifier, summary, importErr != nil, callResumeFlags(syncBlandLimit, syncBlandAfter, syncBlandFull))
-			}
-			if importErr != nil {
-				errs = append(errs, fmt.Errorf("bland sync %s failed: %w", source.Identifier, importErr))
-			}
-		}
-		return finishCallSync(errors.Join(errs...), written, func() error { return rebuildBlandCacheAfterWrite(dbPath, state) })
-	},
+	return addManualSyncCacheFlags(cmd)
 }
 
-// requireBlandRegistered checks the source is registered before its API key,
-// so an unregistered entry names the command that registers it.
-func requireBlandRegistered(ctx context.Context, st *store.Store, identifier string) (*store.Source, error) {
-	registered, err := st.GetSourceByTypeAndIdentifier(ctx, bland.SourceType, identifier)
-	if err != nil {
-		if errors.Is(err, store.ErrSourceNotFound) {
-			return nil, fmt.Errorf("bland call source %q is not registered; run msgvault add-bland %s first", identifier, identifier)
-		}
-		return nil, err
+func blandCallSource(source config.BlandSource) callsync.Source {
+	return callsync.Source{
+		Type: bland.SourceType, Label: "Bland",
+		Options: callsync.Options{Identifier: source.Identifier, AccountEmail: source.AccountEmail, MediaPolicy: source.MediaPolicy()},
+		Open: func(st *store.Store) (callsync.Importer, error) {
+			client, err := newBlandSourceClient(source)
+			if err != nil {
+				return nil, err
+			}
+			return bland.NewImporter(st, client), nil
+		},
 	}
-	return registered, nil
 }
 
 func runConfiguredBlandSync(ctx context.Context, st *store.Store, source config.BlandSource) error {
-	registered, err := requireBlandRegistered(ctx, st, source.Identifier)
-	if err != nil {
-		return recordSyncAttempt(ctx, bland.SourceType, source.Identifier, err)
-	}
-	if registered.MergedIntoSourceID != 0 {
-		return nil
-	}
-	state := invocationFromContext(ctx)
-	if state == nil || state.cfg == nil {
-		return recordSyncAttempt(ctx, bland.SourceType, source.Identifier, errors.New("configuration is unavailable"))
-	}
-	client, err := newBlandSourceClient(source)
-	if err != nil {
-		return recordSyncAttempt(ctx, bland.SourceType, source.Identifier, err)
-	}
-	summary, importErr := bland.NewImporter(st, client).Import(ctx, bland.ImportOptions{
-		Identifier: source.Identifier, AccountEmail: source.AccountEmail,
-		AttachmentsDir: state.cfg.AttachmentsDir(), MediaPolicy: source.MediaPolicy(),
-	})
-	if summary != nil && state.logger != nil {
-		for _, diagnostic := range summary.Diagnostics {
-			state.logger.Warn("bland sync diagnostic", "source", source.Identifier, "diagnostic", diagnostic)
-		}
-	}
-	_ = recordSyncAttempt(ctx, bland.SourceType, source.Identifier, importErr)
-	refreshCtx := context.WithoutCancel(ctx)
-	refresh := func() error { return rebuildBlandCacheAfterScheduledSync(refreshCtx, "bland:"+source.Identifier) }
-	if importErr != nil {
-		importErr = fmt.Errorf("bland sync %s failed: %w", source.Identifier, importErr)
-	}
-	return finishCallSync(importErr, summary, refresh)
+	return runScheduledCallSync(ctx, st, blandCallSource(source), rebuildBlandCacheAfterScheduledSync)
 }
 
 func init() {
-	syncBlandCmd.Flags().IntVar(&syncBlandLimit, "limit", 0,
-		"max calls fetched per run (0 = unlimited)")
-	syncBlandCmd.Flags().StringVar(&syncBlandAfter, "after", "",
-		"UTC creation lower bound (YYYY-MM-DD; implies --full)")
-	syncBlandCmd.Flags().BoolVar(&syncBlandFull, "full", false,
-		"recheck full history and terminal artifact availability")
-	syncBlandCmd.Flags().BoolVar(&syncBlandProbe, "probe", false,
-		"validate capabilities and result shape without printing meeting content")
-	rootCmd.AddCommand(addBlandCmd)
-	rootCmd.AddCommand(addManualSyncCacheFlags(syncBlandCmd))
+	rootCmd.AddCommand(newAddBlandCmd(), newSyncBlandCmd(&callSyncFlags{}))
 }

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -17,8 +16,10 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/logging"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -66,7 +67,7 @@ func (imp *Importer) recordMissingMedia(ctx context.Context, messageID int64, co
 
 // Stickers omit msgtype, so downloads use image content while the occurrence keeps its sticker role.
 func mediaContent(evt *event.Event) *event.MessageEventContent {
-	content := evt.Content.AsMessage()
+	content := messageContent(evt)
 	if evt.Type != event.EventSticker {
 		return content
 	}
@@ -89,13 +90,16 @@ func pendingMediaOptions(opts ImportOptions) ImportOptions {
 }
 
 // Count archived message rows, including text-only messages, rather than media downloads.
-var legacyMediaDiscoveryBudget = 10_000
+var (
+	legacyMediaDiscoveryBudget   = 10_000
+	legacyMediaDiscoveryPageSize = 100
+)
 
 func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, state *SyncState, opts ImportOptions) (bool, error) {
 	after := state.MediaDiscoveryAfter
 	complete := !state.MediaDiscoveryIncomplete
 	for scanned := 0; scanned < legacyMediaDiscoveryBudget; {
-		items, err := imp.store.ListMatrixLegacyMediaMessagesContext(ctx, sourceID, after, opts.Rooms, opts.ExcludeRooms, opts.MediaPolicy)
+		items, err := imp.store.ListMatrixLegacyMediaMessagesContext(ctx, sourceID, after, legacyMediaDiscoveryPageSize, opts.Rooms, opts.ExcludeRooms, opts.MediaPolicy)
 		if err != nil {
 			return false, err
 		}
@@ -111,7 +115,7 @@ func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, st
 				if errors.Is(err, errUnsupportedMediaContentVersion) || errors.Is(err, errReadMediaMetadata) || errors.Is(err, errReadArchivedEvent) {
 					return false, err
 				}
-				slog.Warn("skip unreadable Matrix media event", "message_id", item.MessageID, "error", err)
+				logging.FromContext(ctx).Warn("skip unreadable Matrix media event", "message_id", item.MessageID, "error", err)
 				continue
 			}
 			if archived.Type != event.EventMessage && archived.Type != event.EventSticker {
@@ -131,7 +135,7 @@ func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, st
 					if errors.Is(err, mautrix.MUnknownToken) || (errors.As(err, &httpErr) && httpErr.IsStatus(http.StatusUnauthorized)) {
 						return false, fmt.Errorf("authenticate legacy Matrix edit lookup: %w", err)
 					}
-					slog.Warn("skip unavailable legacy Matrix edit", "message_id", item.MessageID, "error", err)
+					logging.FromContext(ctx).Warn("skip unavailable legacy Matrix edit", "message_id", item.MessageID, "error", err)
 					if temporaryMediaError(err) {
 						complete = false
 					}
@@ -147,7 +151,7 @@ func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, st
 						continue
 					}
 				}
-				if !parseContent(edit) || !validReplacement(archived, edit) || edit.Content.AsMessage().RelatesTo.GetReplaceID() != archived.ID {
+				if !parseContent(edit) || !validReplacement(archived, edit) || messageContent(edit).RelatesTo.GetReplaceID() != archived.ID {
 					continue
 				}
 				content = mediaContent(edit).NewContent
@@ -180,16 +184,17 @@ func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, st
 }
 
 func mediaDiscoveryScope(opts ImportOptions) string {
-	if len(opts.Rooms) == 0 && len(opts.ExcludeRooms) == 0 {
+	exclude := combinedExcludeRooms(opts)
+	if len(opts.Rooms) == 0 && len(exclude) == 0 {
 		return ""
 	}
-	filters := [2][]string{slices.Clone(opts.Rooms), slices.Clone(opts.ExcludeRooms)}
+	filters := [2][]string{slices.Clone(opts.Rooms), slices.Clone(exclude)}
 	for i := range filters {
 		slices.Sort(filters[i])
 		filters[i] = slices.Compact(filters[i])
 	}
-	encoded, _ := json.Marshal(filters)
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(encoded))
+	encoded := "[" + textutil.JSONStrings(filters[0]...) + "," + textutil.JSONStrings(filters[1]...) + "]"
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(encoded)))
 }
 
 // applyMedia reconciles attachments and estimates with the selected content.
@@ -235,7 +240,7 @@ func (imp *Importer) retryArchivedMedia(ctx context.Context, sourceID int64, opt
 				if errors.Is(err, errUnsupportedMediaContentVersion) || errors.Is(err, errReadMediaMetadata) || errors.Is(err, errReadArchivedEvent) {
 					return err
 				}
-				slog.Warn("skip unreadable Matrix media event", "message_id", item.MessageID, "error", err)
+				logging.FromContext(ctx).Warn("skip unreadable Matrix media event", "message_id", item.MessageID, "error", err)
 				continue
 			}
 			if err := imp.applyMedia(ctx, item.MessageID, content, archived.Type, conversation, opts, sum); err != nil {
@@ -521,7 +526,7 @@ func (imp *Importer) downloadMedia(ctx context.Context, messageID int64, content
 		var httpErr mautrix.HTTPError
 		if errors.As(err, &httpErr) && httpErr.IsStatus(http.StatusNotFound) && errors.Is(err, mautrix.MUnrecognized) {
 			*imp.mediaUnavailable = true
-			slog.Warn("Matrix homeserver lacks authenticated media downloads; media stays pending for this run")
+			logging.FromContext(ctx).Warn("Matrix homeserver lacks authenticated media downloads; media stays pending for this run")
 			return nil
 		}
 		// A redirect target never receives the token, so its 401 rejects only this file.
@@ -621,7 +626,7 @@ func (imp *Importer) persistMediaTransientFailure(ctx context.Context, messageID
 	*imp.mediaTransientFailures++
 	if *imp.mediaTransientFailures >= 3 {
 		*imp.mediaUnavailable = true
-		slog.Warn("Matrix media downloads stopped after three consecutive transient failures; media stays pending for this run")
+		logging.FromContext(ctx).Warn("Matrix media downloads stopped after three consecutive transient failures; media stays pending for this run")
 	}
 	metadata.Attempts++
 	backoff := min(time.Hour<<min(max(metadata.Attempts-1, 0), 5), 24*time.Hour)

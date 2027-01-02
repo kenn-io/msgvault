@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/teambition/rrule-go"
 )
 
 type instance struct {
@@ -140,4 +142,76 @@ func iter(ctx context.Context, s Set, until time.Time, budgetCounter *candidateB
 			}
 		}
 	}
+}
+
+// HasStartOutside checks non-excluded starts outside [from, to) through the series end.
+func HasStartOutside(ctx context.Context, s Set, from, to, end time.Time, budget int) (bool, int, error) {
+	counter := &candidateBudget{ctx: ctx, limit: budget}
+	if !end.After(to) {
+		end = from.Add(-time.Nanosecond)
+	}
+	found := false
+	err := iter(ctx, s, end, counter, func(i instance) bool {
+		found = i.Start.Before(from) || !i.Start.Before(to)
+		return !found
+	})
+	return found, counter.used, err
+}
+
+// SplitOccurrences returns the parsed rule option and every non-excluded
+// occurrence before cutoff, checking at most limit occurrences (including
+// cutoff). It reports whether cutoff is among those occurrences.
+func (s Set) SplitOccurrences(ctx context.Context, cutoff time.Time, limit int) (rrule.ROption, []time.Time, bool, error) {
+	if len(s.rules) != 1 || limit <= 0 {
+		return rrule.ROption{}, nil, false, unsupported("RRULE", errors.New("split requires one rule and a positive limit"))
+	}
+	budget := &candidateBudget{ctx: ctx, limit: max(SeriesReadBudget, limit*2)}
+	var retained []time.Time
+	found := false
+	err := iter(ctx, s, cutoff, budget, func(i instance) bool {
+		if i.Start.Equal(cutoff) {
+			found = true
+			return false
+		}
+		retained = append(retained, i.Start)
+		return len(retained) < limit
+	})
+	if err != nil {
+		return rrule.ROption{}, nil, false, err
+	}
+	return s.rules[0], retained, found, nil
+}
+
+// WalkOccurrences calls yield for each non-excluded occurrence up through
+// horizon, stopping early if yield returns continue=false or an error. It
+// reports exceeded=true when more than limit occurrences exist up through
+// horizon.
+func (s Set) WalkOccurrences(ctx context.Context, horizon time.Time, limit int, yield func(time.Time) (bool, error)) (bool, error) {
+	if limit <= 0 {
+		return false, unsupported("RRULE", errors.New("walk requires a positive limit"))
+	}
+	budget := &candidateBudget{ctx: ctx, limit: max(SeriesReadBudget, limit*2)}
+	count := 0
+	exceeded := false
+	var yieldErr error
+	err := iter(ctx, s, horizon, budget, func(i instance) bool {
+		if count == limit {
+			exceeded = true
+			return false
+		}
+		count++
+		keepGoing, err := yield(i.Start)
+		if err != nil {
+			yieldErr = err
+			return false
+		}
+		return keepGoing
+	})
+	if yieldErr != nil {
+		return false, yieldErr
+	}
+	if err != nil {
+		return false, err
+	}
+	return exceeded, nil
 }

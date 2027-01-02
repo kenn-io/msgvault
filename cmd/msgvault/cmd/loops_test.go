@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -87,6 +88,7 @@ func TestLoopsListRejectsBadFlags(t *testing.T) {
 		{"list", "--limit", "201"}, {"list", "--limit", "0"},
 		{"list", "--person", "0"}, {"list", "--person", "-1"},
 		{"done", "7", "--questions", "7,0"}, {"snooze", "7", "--until", "48h", "--questions", "-1"},
+		{"done", "c12", "--questions", "99"}, {"done", "c0"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			require := require.New(t)
@@ -98,18 +100,23 @@ func TestLoopsListRejectsBadFlags(t *testing.T) {
 }
 
 func TestLoopsDoneAndSnooze(t *testing.T) {
-	local := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = local })
+	if runInTimezoneProcess(t, "UTC") {
+		return
+	}
 	assert := assert.New(t)
 	require := require.New(t)
 	ctx, anchor, _ := loopsDaemon(t)
+	reopen := func() {
+		t.Helper()
+		_, err := runLoops(ctx, t, "reopen", strconv.FormatInt(anchor, 10))
+		require.NoError(err)
+	}
 
 	output, err := runLoops(ctx, t, "snooze", strconv.FormatInt(anchor, 10), "--until", "48h")
 	require.NoError(err)
 	assert.Regexp(fmt.Sprintf(`^Snoozed %d until \w{3} \w{3} \d{1,2} \d{1,2}:\d{2} [AP]M \S+\.\n$`, anchor), output)
 
-	ctx, anchor, _ = loopsDaemon(t)
+	reopen()
 	date := time.Now().UTC().AddDate(0, 0, 3).Format(time.DateOnly)
 	start, err := time.Parse(time.DateOnly, date)
 	require.NoError(err)
@@ -121,7 +128,7 @@ func TestLoopsDoneAndSnooze(t *testing.T) {
 	_, err = runLoops(ctx, t, "done", strconv.FormatInt(missing, 10))
 	require.EqualError(err, fmt.Sprintf("%d isn't an open loop.", missing))
 
-	ctx, anchor, _ = loopsDaemon(t)
+	reopen()
 	_, err = runLoops(ctx, t, "done", strconv.FormatInt(anchor, 10), "--questions", fmt.Sprintf("%d,%d", anchor, missing))
 	require.EqualError(err, fmt.Sprintf("%d isn't an open loop.", anchor), "a listed question outside the loop refuses the action")
 	output, err = runLoops(ctx, t, "done", strconv.FormatInt(anchor, 10), "--questions", strconv.FormatInt(anchor, 10))
@@ -187,8 +194,8 @@ Showing the oldest 50. Use --limit up to 200 to see more.
 	assert.Equal("No open loops.\n1 stored message could not be read, so a reply in it may have settled a loop.\n", out.String())
 
 	out.Reset()
-	require.NoError(writeLoops(&out, generated.LoopListResponse{CoverageIncomplete: true}, 50, now))
-	assert.Equal("No open loops.\nMore history remains. Run the list again to continue checking.\n", out.String())
+	require.NoError(writeLoops(&out, generated.LoopListResponse{CoverageIncomplete: true, BehindSources: []generated.LoopBehindSource{{}}}, 50, now))
+	assert.Contains(out.String(), "No open loops.\nMore history remains. Run the list again to continue checking.\nNewer messages may be missing from 1 account:\n")
 
 	out.Reset()
 	require.NoError(writeLoops(&out, generated.LoopListResponse{Items: []generated.LoopItem{
@@ -218,4 +225,77 @@ func TestLoopsReopenClearsDecision(t *testing.T) {
 		anchors = append(anchors, item.AnchorMessageID)
 	}
 	assert.Contains(anchors, anchor)
+}
+
+func TestLoopsListsPromises(t *testing.T) {
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.Local)
+	due, truncated := "2026-10-23", true
+	var out bytes.Buffer
+	require.NoError(t, writeLoops(&out, generated.LoopListResponse{
+		Commitments: []generated.LoopCommitment{
+			{
+				ID: "c99", MessageID: 99, Direction: generated.OwedTo, PromisedAt: now.Add(-3 * 24 * time.Hour),
+				Counterparty: generated.LoopCounterparty{DisplayName: "Alex"},
+				Promises:     []generated.CommitmentPromise{{Quote: "I'll review it."}},
+			},
+			{
+				ID: "c100", MessageID: 100, Direction: generated.OwedBy, PromisedAt: now.Add(-14 * 24 * time.Hour),
+				Counterparty: generated.LoopCounterparty{DisplayName: "Sam"},
+				Promises: []generated.CommitmentPromise{
+					{Quote: "I'll send the\ndeck by 2026-10-23.", DueOn: &due}, {Quote: "I'll book a room tomorrow."},
+				},
+			},
+		},
+		CommitmentsTruncated: &truncated,
+	}, 50, now))
+	assert.Equal(t, `Promises you made
+  c100   Sam   2026-10-06 (14d)
+    "I'll send the deck by 2026-10-23."   due 2026-10-23
+    "I'll book a room tomorrow."
+Promises to you
+  c99   Alex   2026-10-17 (3d)
+    "I'll review it."
+
+Showing up to 50 messages with promises. Use --limit up to 200 to see more.
+`, out.String())
+}
+
+func TestLoopActionNotFoundExits4(t *testing.T) {
+	notOpen := loopActionError(999999, &daemonclient.APIError{Status: http.StatusNotFound, Code: daemonclient.LoopNotFoundCode, Message: "not found"})
+	require.EqualError(t, notOpen, "999999 isn't an open loop.")
+	assert.Equal(t, 4, ExitCode(notOpen))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/loops/999999/done", "/api/v1/loops/999999/snooze":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"loop_not_found","message":"not open"}`))
+		case "/api/v1/loops/999999/reopen":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"loop_decision_not_found","message":"no decision"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "done", args: []string{"done", "999999"}, wantErr: "999999 isn't an open loop."},
+		{name: "snooze", args: []string{"snooze", "999999", "--until", "2h"}, wantErr: "999999 isn't an open loop."},
+		{name: "reopen", args: []string{"reopen", "999999"}, wantErr: "999999 has no done or snooze decision."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newLoopsCommand()
+			cmd.SetContext(configureRemoteSyncTest(t, server.URL))
+			cmd.SetArgs(tc.args)
+			err := cmd.Execute()
+			require.EqualError(t, err, tc.wantErr)
+			assert.Equal(t, 4, ExitCode(err))
+		})
+	}
 }

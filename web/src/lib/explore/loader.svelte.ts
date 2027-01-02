@@ -19,7 +19,7 @@ import { parseArchiveMeetingSelection } from '../meetings/archive-selection';
 import { parseRecordingSelection } from '../archive/recording-selection';
 import { parseArchiveSelection } from '../archive/selection';
 import { parseGroupSelection } from './group-context';
-import { LOAD_THROUGH_END_MAX_PAGES } from './paging';
+import { END_BULK_PAGES, EXPLORE_BULK_ROWS, LOAD_THROUGH_END_MAX_PAGES } from './paging';
 import { canonicalFingerprint, predicateFingerprint } from './selection';
 import type { ExploreState } from './state.svelte';
 
@@ -49,6 +49,10 @@ const REVISION_CHANGED_NOTICE = 'Results changed while loading another page. Rel
 export const END_PAUSE_NOTICE =
   'End paused loading to keep the table responsive; press End again to continue or refine the filters.';
 const CACHE_BUILD_RETRY_DELAY_MS = 1_000;
+export const ARCHIVE_PROBE_MS = 5_000;
+
+/** Whether the list came straight from the archive, not the analytics cache. */
+export const servedFromArchive = (cacheRevision: string): boolean => cacheRevision.startsWith('live-');
 
 function samePageAuthority(
   next: Pick<ExploreResult, 'cacheRevision' | 'searchProvenance' | 'candidateSnapshotId'>,
@@ -126,12 +130,15 @@ export class ExploreLoader {
   private selectionFingerprint = '';
   private cacheBuildRetry: ReturnType<typeof setTimeout> | undefined;
   private stopRefreshWatch: (() => void) | undefined;
+  private archiveProbe: ReturnType<typeof setTimeout> | undefined;
+  private readonly scoped: boolean;
   #retryRevision = $state(0);
 
   constructor(client: APIClient, state: ExploreState, callbacks: ExploreLoaderCallbacks, scope?: TimelineScope) {
     this.state = state;
     this.client = client;
     this.api = createExploreAPI(client, scope);
+    this.scoped = scope !== undefined;
     this.callbacks = callbacks;
 
     // Declared as a constructor-local (rather than a class field) because a
@@ -151,6 +158,7 @@ export class ExploreLoader {
     const submitted = untrack(() => this.submitted);
     this.submitted = false;
     this.clearCacheBuildRetry();
+    clearTimeout(this.archiveProbe);
     const workspace = this.state.current.workspace;
     const restorationEpoch = this.state.restorationEpoch;
     void this.#retryRevision;
@@ -252,6 +260,11 @@ export class ExploreLoader {
           this.groupRows = [];
           this.resultFingerprint = fingerprint;
           this.pageAuthority = entryResult;
+          const empty = entryResult.rows.length === 0;
+          const archive = servedFromArchive(entryResult.cacheRevision);
+          if (!this.scoped && !predicate.query && archive && (empty || entryResult.rows[0]?.not_in_cache)) {
+            this.watchArchive(generation, controller, predicate, empty);
+          }
         } else {
           const groupResult = loaded.result as ExploreGroupResult;
           this.result = {
@@ -276,6 +289,14 @@ export class ExploreLoader {
       .catch((cause: unknown) => {
         if (generation !== this.requestGeneration) return;
         if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        if (cause instanceof ExploreAPIError && cause.code === 'vector_not_enabled' && predicate.search_mode !== 'full_text') {
+          // Search by meaning is off, so the same search runs again by words. Retiring
+          // this request keeps its error, loading end, and restoration from applying.
+          this.requestGeneration += 1;
+          this.submitted = submitted;
+          this.state.applySearchMode('full_text');
+          return;
+        }
         this.rows = [];
         this.groupRows = [];
         this.result = undefined;
@@ -291,6 +312,11 @@ export class ExploreLoader {
       });
   }
 
+  /** The newest row matching `predicate`, the whole archive by default, with its cache revision. */
+  private probeArchive(controller: AbortController, predicate: ExplorePredicate = { filters: [] }): ReturnType<ExploreAPI['explore']> {
+    return this.api.explore({ ...predicate, grouping: undefined, presentation: 'table', limit: 1 }, controller.signal);
+  }
+
   /** While the daemon still prepares its analytical cache, the cache can
    * replace what this view shows. Once the refresh ends or the engine serving
    * requests changes, reload if the cache revision changed. */
@@ -298,7 +324,7 @@ export class ExploreLoader {
     this.clearCacheBuildRetry();
     this.stopRefreshWatch = watchCacheRefresh(this.client, servedBy, async () => {
       if (generation !== this.requestGeneration || controller.signal.aborted) return;
-      const probe = await this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
+      const probe = await this.probeArchive(controller);
       if (generation !== this.requestGeneration || controller.signal.aborted) return;
       if (probe.status === 'unavailable' || probe.result.cacheRevision !== this.pageAuthority?.cacheRevision) {
         this.#retryRevision += 1;
@@ -306,6 +332,30 @@ export class ExploreLoader {
         this.watchCacheRefresh(generation, controller, probe.servedEngine);
       }
     });
+  }
+
+  /** A first sync saves mail without the daemon announcing a refresh. Recheck
+   * while the tab is visible, and reload an empty list once a row for it exists,
+   * or a list served from the archive once the cache has published. */
+  private watchArchive(generation: number, controller: AbortController, predicate: ExplorePredicate, empty: boolean): void {
+    this.archiveProbe = setTimeout(() => {
+      void (async () => {
+        if (document.visibilityState === 'visible') {
+          try {
+            const probe = await this.probeArchive(controller, predicate);
+            if (generation !== this.requestGeneration) return;
+            if (probe.status !== 'unavailable' &&
+              (empty ? probe.result.rows.length > 0 : !servedFromArchive(probe.result.cacheRevision))) {
+              this.#retryRevision += 1;
+              return;
+            }
+          } catch {
+            // The next probe tries again.
+          }
+        }
+        if (generation === this.requestGeneration) this.watchArchive(generation, controller, predicate, empty);
+      })();
+    }, ARCHIVE_PROBE_MS);
   }
 
   /** A deep-restoration walk behaves like one composite initial load: its
@@ -329,7 +379,7 @@ export class ExploreLoader {
     return { status: 'failed' };
   }
 
-  private async performLoadMore(): Promise<PageLoadOutcome> {
+  private async performLoadMore(limit?: number): Promise<PageLoadOutcome> {
     if (!this.nextCursor || !this.pagePredicate || !this.requestController || !this.pageAuthority) {
       return { status: 'exhausted' };
     }
@@ -352,7 +402,7 @@ export class ExploreLoader {
             this.pageGrouping, this.requestController.signal
           )
           : await this.api.groups(predicate, this.pageGrouping, this.requestController.signal))
-        : await this.api.explore({ ...predicate, grouping: undefined, presentation: 'table' }, this.requestController.signal);
+        : await this.api.explore({ ...predicate, limit: limit ?? predicate.limit, grouping: undefined, presentation: 'table' }, this.requestController.signal);
       if (generation !== this.requestGeneration) return { status: 'stale' };
       if (loaded.status === 'unavailable') {
         if (this.restoring) {
@@ -412,9 +462,9 @@ export class ExploreLoader {
 
   /** Dedupes concurrent callers (e.g. a keyboard repeat and a scroll-edge
    * trigger firing in the same tick) onto one in-flight page request. */
-  loadMore = (): Promise<PageLoadOutcome> => {
+  loadMore = (limit?: number): Promise<PageLoadOutcome> => {
     if (this.pageRequest) return this.pageRequest;
-    const pending = this.performLoadMore();
+    const pending = this.performLoadMore(limit);
     this.pageRequest = pending;
     void pending.finally(() => {
       if (this.pageRequest === pending) this.pageRequest = undefined;
@@ -422,17 +472,23 @@ export class ExploreLoader {
     return pending;
   };
 
-  /** Drains cursor pages until exhausted, capped at
-   * `LOAD_THROUGH_END_MAX_PAGES` per press so a huge view cannot spiral into
-   * thousands of round-trips; pressing End again continues from the cursor. */
   loadThroughEnd = async (): Promise<void> => {
+    const entries = this.pageKind === 'entries';
+    const maxPages = entries ? END_BULK_PAGES : LOAD_THROUGH_END_MAX_PAGES;
+    const stopAt = this.rows.length + END_BULK_PAGES * EXPLORE_BULK_ROWS;
+    // Count an in-flight scroll page toward the row budget, not as a bulk request.
+    if (entries && this.pageRequest) {
+      const outcome = await this.pageRequest;
+      if (outcome.status !== 'advanced' && outcome.status !== 'exhausted') return;
+    }
     let pages = 0;
     while (this.nextCursor && !this.requestController?.signal.aborted) {
-      if (pages >= LOAD_THROUGH_END_MAX_PAGES) {
+      const remaining = stopAt - this.rows.length;
+      if (pages >= maxPages || (entries && remaining <= 0)) {
         this.callbacks.onPagingNotice(END_PAUSE_NOTICE);
         return;
       }
-      const outcome = await this.loadMore();
+      const outcome = await this.loadMore(entries ? Math.min(remaining, EXPLORE_BULK_ROWS) : undefined);
       if (outcome.status !== 'advanced') break;
       pages += 1;
     }
@@ -476,13 +532,17 @@ export class ExploreLoader {
       }
       return;
     }
+    const savedRows = (this.state.current.scrollAnchor?.row ?? -1) + 1;
     while (
       generation === this.requestGeneration &&
       this.state.peekRestorationEpoch() === epoch &&
       this.nextCursor &&
       keys.some((key) => !this.hasRestorationKey(key))
     ) {
-      const outcome = await this.loadMore();
+      // Ask only as far as the saved position; past it, or without one, page as usual.
+      const page = this.pagePredicate?.limit ?? 500;
+      const ahead = Math.ceil((savedRows - this.rows.length) / page) * page;
+      const outcome = await this.loadMore(Math.min(EXPLORE_BULK_ROWS, Math.max(page, ahead)));
       if (outcome.status === 'advanced') continue;
       if (outcome.status !== 'exhausted') return;
       break;
@@ -512,6 +572,7 @@ export class ExploreLoader {
 
   destroy = (): void => {
     this.clearCacheBuildRetry();
+    clearTimeout(this.archiveProbe);
     this.requestGeneration += 1;
     this.requestController?.abort();
   };

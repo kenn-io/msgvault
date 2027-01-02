@@ -38,6 +38,7 @@
   import {
     Button,
     Checkbox,
+    isComposingKey,
     LoadError,
     MEDIA,
     overlayScrollbars,
@@ -73,6 +74,7 @@
   import { rebaseVirtualScroll, RowGeometry, tableViewportHeight } from '../../theme/preferences.svelte';
   import { formatBytes } from '../../util/format';
   import { reportError, reportAction, reportSearch, reportWhenVisible } from '../../telemetry/actions';
+  import { VISUAL_MODELS_DOWNLOAD } from '../../operations/labels';
   import { visualReadiness } from '../../search/visual-ready.svelte';
   import RowKind from '../explore/RowKind.svelte';
   import FileFilters from './FileFilters.svelte';
@@ -143,6 +145,8 @@
     onPersonDirectionsChange?: (directions: PersonFileDirection[]) => void;
     onRestorationComplete?: (epoch: number) => void;
     onConfigureVisualSearch?: () => void;
+    /** A search by meaning found it off; the caller changes the predicate to search by words. */
+    onSearchByMeaningOff?: () => void;
     onOpenTaskSettings?: () => void;
     onOpenItem?: (entryKey: string) => void;
     onOpenConversation?: (entryKey: string, messageID: number, conversationID: number) => void;
@@ -175,6 +179,7 @@
     onPersonDirectionsChange = undefined,
     onRestorationComplete = undefined,
     onConfigureVisualSearch = undefined,
+    onSearchByMeaningOff = undefined,
     onOpenTaskSettings = undefined,
     onOpenItem = undefined,
     onOpenConversation = undefined,
@@ -225,16 +230,26 @@
   let hostedVisualSearch = $state(false);
   let visualQuery = $state('');
   let visualQueryDraft = $state('');
+  // Why the built-in model can't rank this listing yet; while set, its pages are ordinary matches.
+  let visualNotice = $state('');
   let visualQueryDebounce: ReturnType<typeof setTimeout> | undefined;
+  // Set only while one input event is being handled.
+  let composingInput = false;
   // Each committed visual query is a billable hosted embedding request, so
   // keystrokes edit a local draft and commit only after a typing pause.
   function commitVisualQuery(value: string) {
     visualQueryDraft = value;
-    if (value) removeVisualImage();
     clearTimeout(visualQueryDebounce);
+    if (composingInput) return;
+    if (value) removeVisualImage();
     visualQueryDebounce = setTimeout(() => {
       visualQuery = visualQueryDraft.trim();
     }, 600);
+  }
+  // Closing Filter removes the box before any compositionend, so take its text then.
+  function commitVisualQueryOnRemoval(box: Element) {
+    const input = box.querySelector('input')!;
+    return () => commitVisualQuery(input.value);
   }
   let visualImageBase64 = $state('');
   let visualImageName = $state('');
@@ -436,6 +451,7 @@
     loadFailure = undefined;
     pageError = '';
     unavailable = undefined;
+    visualNotice = '';
     pendingRestoration = undefined;
     completingRestoration = '';
     loading = true;
@@ -474,7 +490,7 @@
       sort,
       limit: 500,
       ...(filenameQuery ? { filename_query: filenameQuery } : {}),
-      ...(hostedVisualSearch && visualQuery.trim() ? { visual_query: visualQuery.trim() } : {}),
+      ...(hostedVisualSearch && !visualNotice && visualQuery.trim() ? { visual_query: visualQuery.trim() } : {}),
       ...(hostedVisualSearch && visualImageBase64 ? { visual_image_base64: visualImageBase64 } : {}),
       ...(effectiveMIMEFamilies.length ? { mime_families: effectiveMIMEFamilies } : {}),
       ...(cursor ? { cursor } : {}),
@@ -541,6 +557,15 @@
       if (cursor) {
         if (isRetryableStatus(response.status)) pageError = message;
         else failPaging(message);
+      } else if (visual?.local && body.visual_query && new ExploreAPIError(response.status, responseError).code === 'visual_search_not_ready') {
+        visualNotice = message;
+        visual.downloadUnannounced = false;
+        loading = true;
+        return requestPage(currentGeneration, undefined, signal);
+      } else if (onSearchByMeaningOff && requestPredicate.search_mode !== 'full_text' && new ExploreAPIError(response.status, responseError).code === 'vector_not_enabled') {
+        loading = true;
+        submitted = searchSubmitted;
+        onSearchByMeaningOff();
       } else if (response.status === 503 && isCacheUnavailable(responseError)) {
         unavailable = responseError;
         if (responseError.readiness === 'building') {
@@ -569,6 +594,7 @@
       return false;
     }
     if (!cursor) {
+      if (visual && body.visual_query) visual.downloadUnannounced = false;
       reportWhenVisible(() => reportSearch(client, requestPredicate.query ?? '', requestPredicate.search_mode ?? 'full_text', searchSubmitted && !body.visual_query && !body.visual_image_base64 ? (result.files ?? []).length : undefined), signal);
       if (body.visual_query || body.visual_image_base64) reportWhenVisible(() => {
         if (searchSubmitted && (result.files ?? []).length === 0) void reportAction(client, 'search_empty', 'search_type', 'semantic');
@@ -705,9 +731,13 @@
     loadingMore = true;
     await loadPage(generation, nextCursor, controller.signal);
   }
+  // The last ticked box can't be cleared: a person's files need a direction.
+  function isOnlyPersonDirection(direction: PersonFileDirection): boolean {
+    return personDirections.length === 1 && personDirections[0] === direction;
+  }
+
   function togglePersonDirection(direction: PersonFileDirection): void {
     if (personDirections.includes(direction)) {
-      if (personDirections.length === 1) return;
       personDirections = personDirections.filter((value) => value !== direction);
       onPersonDirectionsChange?.(personDirections);
       return;
@@ -898,46 +928,62 @@
         <Checkbox
           checked={personDirections.includes('from_person')}
           label="From them"
+          disabled={isOnlyPersonDirection('from_person')}
           onchange={() => togglePersonDirection('from_person')}
         />
         <Checkbox
           checked={personDirections.includes('to_person')}
           label="To them"
+          disabled={isOnlyPersonDirection('to_person')}
           onchange={() => togglePersonDirection('to_person')}
         />
         <Checkbox
           checked={personDirections.includes('group')}
           label="Group conversations"
+          disabled={isOnlyPersonDirection('group')}
           onchange={() => togglePersonDirection('group')}
         />
       </div>
     {/if}
     {#if visual?.ready}<Toggle bind:checked={hostedVisualSearch} label="Visual search" />{:else if onConfigureVisualSearch}<span>Visual search · <Button size="sm" label="Set up" onclick={onConfigureVisualSearch} /></span>{/if}
     {#if hostedVisualSearch}
-      <label>
-        Visual query
+      <!-- A word an input method is still composing waits. Capture reads that before the
+           box reports the text; no composition outlives its event, since a rebuilt box
+           never gets its compositionend. -->
+      <label
+        {@attach commitVisualQueryOnRemoval}
+        oninputcapture={(event) => { composingInput = (event as unknown as InputEvent).isComposing; }}
+        oninput={() => { composingInput = false; }}
+        oncompositionstart={() => clearTimeout(visualQueryDebounce)}
+        oncompositionend={(event) => commitVisualQuery((event.target as HTMLInputElement).value)}
+      >
+        {#if !visual?.local}Visual query{/if}
         <SearchInput
           value={visualQueryDraft}
           ariaLabel="Search attachment pixels"
           placeholder="Describe what is visible"
           oninput={commitVisualQuery}
-          onkeydown={(event) => { if (event.key === 'Enter' && visualQueryDraft.trim()) { clearTimeout(visualQueryDebounce); submitted = true; visualQuery = visualQueryDraft.trim(); } }}
+          onkeydown={(event) => { if (!isComposingKey(event) && event.key === 'Enter' && visualQueryDraft.trim()) { clearTimeout(visualQueryDebounce); submitted = true; visualQuery = visualQueryDraft.trim(); } }}
         />
       </label>
-      <label>
-        Query image
-        <input
-          type="file"
-          bind:this={visualImageInput}
-          accept="image/jpeg,image/png,image/webp"
-          onchange={(event) => void chooseVisualImage(event)}
-        />
-      </label>
-      {#if visualImageName}
-        <span>{visualImageName}</span>
-        <Button size="sm" surface="outline" label="Remove query image" onclick={removeVisualImage} />
+      {#if !visual?.local}
+        <label>
+          Query image
+          <input
+            type="file"
+            bind:this={visualImageInput}
+            accept="image/jpeg,image/png,image/webp"
+            onchange={(event) => void chooseVisualImage(event)}
+          />
+        </label>
+        {#if visualImageName}
+          <span>{visualImageName}</span>
+          <Button size="sm" surface="outline" label="Remove query image" onclick={removeVisualImage} />
+        {/if}
+        <span class="hosted-disclosure">The query is sent to the configured visual embedding provider.</span>
+      {:else if visual.downloadUnannounced}
+        <span class="hosted-disclosure">{VISUAL_MODELS_DOWNLOAD}</span>
       {/if}
-      <span class="hosted-disclosure">The query is sent to the configured visual embedding provider.</span>
     {/if}
   </div>
   {/snippet}
@@ -952,6 +998,9 @@
     </div>
   {/if}
 
+  {#if visualNotice}
+    <InlineNotice tone="info" message={`${visualNotice.replace(/\.?$/, '.')} Showing files that match your other filters.`} />
+  {/if}
 
   {#if personScoped && personPresentation === 'media'}
     <PersonMediaGallery

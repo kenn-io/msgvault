@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -40,7 +43,7 @@ func manualSyncCLICommand(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	if args[0] == "source" {
+	if args[0] == sourceCommandName {
 		if len(args) < 3 {
 			return false
 		}
@@ -62,9 +65,27 @@ func manualSyncCLICommand(args []string) bool {
 		// The daemon refreshes the cache after the import, so --json output
 		// stays free of cache progress.
 		return true
-	case "sync-slack", "sync-teams", "sync-beeper", "sync-chatwoot", "sync-discord", "sync-matrix", "sync-telegram", "sync-inline", "backfill-inline-media", "sync-circleback", "sync-plaud",
+	case "sync-slack", "sync-teams", syncBeeperCommandName, "sync-chatwoot", "sync-discord", "sync-matrix", "sync-telegram", "sync-inline", "backfill-inline-media", "sync-circleback", "sync-plaud",
 		"sync-pocket", "sync-notion-meetings", "sync-twenty", "sync-muesli", "sync-hex", "sync-granola", "sync-omi", "sync-calendar", "sync-synctech-sms", "sync-twilio", "sync-bland":
-		if args[0] == "sync-beeper" && len(args) > 1 && args[1] == "reanchor" {
+		if args[0] == syncBeeperCommandName && len(args) > 1 && args[1] == "repair-merged" {
+			yes, undo := false, false
+			for _, arg := range args[2:] {
+				if arg == "--yes" {
+					yes = true
+				}
+				if arg == "--undo" || strings.HasPrefix(arg, "--undo=") {
+					undo = true
+				}
+				if value, ok := strings.CutPrefix(arg, "--yes="); ok {
+					enabled, err := strconv.ParseBool(value)
+					if err == nil {
+						yes = enabled
+					}
+				}
+			}
+			return yes || undo
+		}
+		if args[0] == syncBeeperCommandName && len(args) > 1 && args[1] == "reanchor" {
 			return false
 		}
 		if args[0] == "sync-circleback" || args[0] == "sync-plaud" || args[0] == "sync-pocket" || args[0] == "sync-notion-meetings" || args[0] == "sync-twilio" || args[0] == "sync-bland" || args[0] == "sync-twenty" || args[0] == "sync-inline" {
@@ -94,6 +115,37 @@ func commentWriteCLICommand(args []string) bool {
 	return true
 }
 
+// deduplicateWriteCLICommand reports a deduplicate command that can hide or
+// restore messages. Dry runs never write, even when combined with --yes.
+func deduplicateWriteCLICommand(args []string) bool {
+	if len(args) == 0 || (args[0] != deduplicateCommandName && args[0] != "dedup" && args[0] != "dedupe") {
+		return false
+	}
+	var yes, undo, dryRun bool
+	for _, arg := range args[1:] {
+		if arg == "--" {
+			break
+		}
+		switch {
+		case arg == "--yes" || arg == "-y":
+			yes = true
+		case strings.HasPrefix(arg, "--yes="):
+			if enabled, err := strconv.ParseBool(strings.TrimPrefix(arg, "--yes=")); err == nil {
+				yes = enabled
+			}
+		case arg == "--undo" || strings.HasPrefix(arg, "--undo="):
+			undo = true
+		case arg == "--dry-run":
+			dryRun = true
+		case strings.HasPrefix(arg, "--dry-run="):
+			if enabled, err := strconv.ParseBool(strings.TrimPrefix(arg, "--dry-run=")); err == nil {
+				dryRun = enabled
+			}
+		}
+	}
+	return (yes || undo) && !dryRun
+}
+
 func manualSyncCacheFlagValues(args []string) (force, skip bool) {
 	for _, arg := range args {
 		switch arg {
@@ -110,10 +162,14 @@ func manualSyncCacheFlagValues(args []string) (force, skip bool) {
 	return force, skip
 }
 
-// queueCacheRefreshAfterManualSync runs in the daemon, after its CLI child
-// returns. The background builder validates files before applying the rebuild
+// queueCacheRefreshAfterManualSync runs after a manual write.
+// The background builder validates files before applying the rebuild
 // interval, so a recent marker cannot postpone repair of a damaged publication.
 func (a *storeAPIAdapter) queueCacheRefreshAfterManualSync(force, skip bool) error {
+	return a.queueCacheRefreshAfterWrite(force, skip, force)
+}
+
+func (a *storeAPIAdapter) queueCacheRefreshAfterWrite(force, skip, bypassInterval bool) error {
 	if a == nil || a.cacheJobs == nil || skip {
 		return nil
 	}
@@ -125,20 +181,20 @@ func (a *storeAPIAdapter) queueCacheRefreshAfterManualSync(force, skip bool) err
 	if !force && !cfg.Analytics.AutoBuildCache {
 		return nil
 	}
-	if a.cacheJobs.ctx.Err() != nil {
-		return nil //nolint:nilerr // Shutdown must not turn a completed sync into a failure.
+	if a.cacheJobs.Stopped() {
+		return nil // Shutdown must not turn a completed sync into a failure.
 	}
 	if store.IsPostgresURL(cfg.DatabaseDSN()) {
 		return nil
 	}
-	mode := buildCacheModeScheduledAuto
-	if force {
-		mode = buildCacheModeAuto
+	mode := daemonanalytics.RefreshScheduled
+	if force || bypassInterval {
+		mode = daemonanalytics.RefreshAuto
 	}
-	job, err := a.cacheJobs.acceptAfterWrite(mode)
+	job, err := a.cacheJobs.AcceptAfterWrite(mode)
 	if err != nil {
-		if a.cacheJobs.ctx.Err() != nil {
-			return nil //nolint:nilerr // Shutdown must not turn a completed sync into a failure.
+		if a.cacheJobs.Stopped() {
+			return nil // Shutdown must not turn a completed sync into a failure.
 		}
 		return fmt.Errorf("queue analytics cache build after sync: %w", err)
 	}

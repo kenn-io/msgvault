@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 
@@ -24,7 +25,7 @@ IMAP accounts, along with message count. This helps you
   --skip-folder on the sync command.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			return runListFoldersLocal(cmd, args)
@@ -40,17 +41,13 @@ func runListFoldersLocal(cmd *cobra.Command, args []string) error {
 	}
 	cfg := state.cfg
 	logger := state.logger
-	s, cleanup, err := openReadOnlyStoreForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	s := sourceRequestFrom(cmd).env.Store
 
 	ctx := cmd.Context()
 
 	var sources []*store.Source
 	if len(args) == 1 {
-		matches, err := s.GetSourcesByIdentifierOrDisplayName(args[0])
+		matches, err := s.GetSourcesByIdentifierOrDisplayNameContext(ctx, args[0])
 		if err != nil {
 			return fmt.Errorf("lookup source: %w", err)
 		}
@@ -63,7 +60,7 @@ func runListFoldersLocal(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("account %q is not an IMAP source (type: %s)", args[0], matches[0].SourceType)
 		}
 	} else {
-		all, err := s.ListSources(sourceTypeIMAP)
+		all, err := s.ListSourcesContext(ctx, sourceTypeIMAP)
 		if err != nil {
 			return fmt.Errorf("list IMAP sources: %w", err)
 		}
@@ -75,16 +72,16 @@ func runListFoldersLocal(cmd *cobra.Command, args []string) error {
 
 	for i, src := range sources {
 		if i > 0 {
-			fmt.Println()
+			_, _ = fmt.Fprintln(cmd.OutOrStdout())
 		}
-		if err := listFolders(ctx, src, cfg, logger); err != nil {
+		if err := listFolders(ctx, cmd.OutOrStdout(), src, cfg, logger); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func listFolders(ctx context.Context, src *store.Source, cfg *config.Config, logger *slog.Logger) error {
+func listFolders(ctx context.Context, out io.Writer, src *store.Source, cfg *config.Config, logger *slog.Logger) error {
 	if cfg == nil {
 		return errors.New("configuration not loaded")
 	}
@@ -92,14 +89,14 @@ func listFolders(ctx context.Context, src *store.Source, cfg *config.Config, log
 	if src.DisplayName.Valid && src.DisplayName.String != "" {
 		displayID = src.DisplayName.String
 	}
-	fmt.Printf("Account: %s\n", displayID)
+	_, _ = fmt.Fprintf(out, "Account: %s\n", displayID)
 
 	skip, err := imapSkipReason(src, cfg, logger)
 	if err != nil {
 		return err
 	}
 	if skip != "" {
-		fmt.Println(skip)
+		_, _ = fmt.Fprintln(out, skip)
 		return nil
 	}
 
@@ -117,37 +114,42 @@ func listFolders(ctx context.Context, src *store.Source, cfg *config.Config, log
 			return err
 		}
 		if !msMgr.HasToken(imapCfg.Username) {
-			fmt.Println("  Microsoft token not found — run 'add-o365' first")
+			_, _ = fmt.Fprintln(out, "  Microsoft token not found — run 'add-o365' first")
 			return fmt.Errorf("no Microsoft token for %s", imapCfg.Username)
 		}
 		tokenFn, err = msMgr.TokenSource(ctx, imapCfg.Username)
 		if err != nil {
-			fmt.Printf("  Failed to load token: %v (run 'add-o365' first)\n", err)
+			_, _ = fmt.Fprintf(out, "  Failed to load token: %v (run 'add-o365' first)\n", err)
 			return fmt.Errorf("load Microsoft token: %w", err)
 		}
 	default:
 		password, err = imapclient.LoadCredentials(cfg.TokensDir(), src.Identifier)
 		if err != nil {
-			fmt.Println("  Credentials not found — run 'add-imap' first")
+			_, _ = fmt.Fprintln(out, "  Credentials not found — run 'add-imap' first")
 			return fmt.Errorf("load credentials: %w", err)
 		}
 	}
 
-	folders, err := imapclient.NewClient(imapCfg, password, imapclient.WithTokenSource(tokenFn)).ListMailboxes(ctx)
+	client := imapclient.NewClient(imapCfg, password, imapclient.WithTokenSource(tokenFn), imapclient.WithLogger(logger))
+	defer func() { _ = client.Close() }()
+	folders, err := client.ListMailboxes(ctx)
 	if err != nil {
 		return fmt.Errorf("list mailboxes: %w", err)
 	}
 
-	fmt.Printf("\n  %-35s %10s\n", "Folder", "Messages")
-	fmt.Println("  " + strings.Repeat("-", 46))
+	_, _ = fmt.Fprintf(out, "\n  %-35s %10s\n", "Folder", "Messages")
+	_, _ = fmt.Fprintln(out, "  "+strings.Repeat("-", 46))
 	for _, f := range folders {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if f.NumMessages == -1 {
-			fmt.Printf("  %-35s %10s\n", textutil.SanitizeTerminal(f.Mailbox), "??")
+			_, _ = fmt.Fprintf(out, "  %s %10s\n", padRight(textutil.SanitizeTerminal(f.Mailbox), 35), "??")
 		} else {
-			fmt.Printf("  %-35s %10d\n", textutil.SanitizeTerminal(f.Mailbox), f.NumMessages)
+			_, _ = fmt.Fprintf(out, "  %s %10d\n", padRight(textutil.SanitizeTerminal(f.Mailbox), 35), f.NumMessages)
 		}
 	}
-	fmt.Println()
+	_, _ = fmt.Fprintln(out)
 	return nil
 }
 

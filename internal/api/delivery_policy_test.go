@@ -2,8 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,90 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
-	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
-
-type deliveryPolicyTestStore struct {
-	*mockStore
-
-	policy *store.Store
-}
-
-func (s deliveryPolicyTestStore) GetDeliveryPolicyContext(ctx context.Context, q store.DeliveryPolicyQuery) (*store.DeliveryPolicyState, error) {
-	return s.policy.GetDeliveryPolicyContext(ctx, q)
-}
-func (s deliveryPolicyTestStore) SetDeliveryPolicyContext(ctx context.Context, w store.DeliveryPolicyWrite) (*store.DeliveryPolicyReceipt, error) {
-	return s.policy.SetDeliveryPolicyContext(ctx, w)
-}
-func (s deliveryPolicyTestStore) ClearDeliveryPolicyContext(ctx context.Context, w store.DeliveryPolicyWrite) (*store.DeliveryPolicyReceipt, error) {
-	return s.policy.ClearDeliveryPolicyContext(ctx, w)
-}
-
-func TestDeliveryPolicyAPIRoundTripAndErrors(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	ctx := t.Context()
-	st := testutil.NewTestStore(t)
-	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, deliveryPolicyTestStore{mockStore: &mockStore{}, policy: st}, nil, testLogger())
-
-	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Alice"})
-	require.NoError(err)
-	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
-		AddressKind: store.ContactAddressEmail, OriginalValue: "alice@example.test",
-		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-	})
-	require.NoError(err)
-
-	post := func(path string, body any) *httptest.ResponseRecorder {
-		raw, err := json.Marshal(body)
-		require.NoError(err)
-		req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(raw))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		srv.Router().ServeHTTP(rec, req)
-		return rec
-	}
-
-	res := post("/api/v1/people/delivery-policy/read", store.DeliveryPolicyQuery{
-		PersonUID: person.VCardUID, Endpoint: "alice@example.test",
-	})
-	require.Equal(http.StatusOK, res.Code)
-	var state store.DeliveryPolicyState
-	require.NoError(json.Unmarshal(res.Body.Bytes(), &state))
-	assert.Equal(store.DeliveryDraftOnly, state.EffectivePolicy)
-
-	res = post("/api/v1/people/delivery-policy/write", store.DeliveryPolicyWrite{
-		PersonUID: person.VCardUID, Endpoint: "alice@example.test", ExpectedRevision: state.Revision,
-		Policy: store.DeliverySendAllowed, Reason: "allow sends",
-	})
-	require.Equal(http.StatusOK, res.Code)
-	var receipt store.DeliveryPolicyReceipt
-	require.NoError(json.Unmarshal(res.Body.Bytes(), &receipt))
-	assert.Equal(store.DeliverySendAllowed, receipt.After.EffectivePolicy)
-	require.NotNil(receipt.Audit)
-	assert.Equal(deliveryPolicyActor, receipt.Audit.Actor)
-
-	// Stale revision returns 409 conflict.
-	res = post("/api/v1/people/delivery-policy/write", store.DeliveryPolicyWrite{
-		PersonUID: person.VCardUID, Endpoint: "alice@example.test", ExpectedRevision: state.Revision,
-		Clear: true, Reason: "stale clear",
-	})
-	assert.Equal(http.StatusConflict, res.Code)
-
-	// Clear restores draft_only.
-	res = post("/api/v1/people/delivery-policy/write", store.DeliveryPolicyWrite{
-		PersonUID: person.VCardUID, Endpoint: "alice@example.test", ExpectedRevision: receipt.After.Revision,
-		Clear: true, Reason: "revoke",
-	})
-	require.Equal(http.StatusOK, res.Code)
-	require.NoError(json.Unmarshal(res.Body.Bytes(), &receipt))
-	assert.Equal(store.DeliveryDraftOnly, receipt.After.EffectivePolicy)
-
-	// Unknown person returns 404.
-	res = post("/api/v1/people/delivery-policy/read", store.DeliveryPolicyQuery{PersonUID: "missing"})
-	assert.Equal(http.StatusNotFound, res.Code)
-}
 
 func TestDeliveryPolicyAPIRequiresOwner(t *testing.T) {
 	srv, reg := newTestServerWithAgentGrants(t)

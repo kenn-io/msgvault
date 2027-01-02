@@ -1,11 +1,13 @@
 ---
-last_edited: "2026-12-16"
-title: MCP Server
-description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
+last_edited: "2026-12-30"
+title: MCP tool reference
+description: Tools, parameters, transports, and write controls for the msgvault MCP server.
 ---
 
-Connect an AI assistant to your msgvault archive so it can find messages,
-retrieve attachments, and help you remember people and conversations. The
+This page is the reference for the msgvault MCP server: the tools it offers,
+their parameters and limits, and how to serve it and control writes. To connect
+and use an assistant, see [Use an AI assistant](ai-assistant.md). For AI
+agents, start with the [agent quickstart](../guides/agent-quickstart.md). The
 server talks to your selected daemon: if `[remote].url` is unset, it starts or
 reuses the local daemon; if `[remote].url` is set, it uses that remote server.
 
@@ -15,10 +17,20 @@ connection fails before a request is sent, the proxy retries once. Once the
 connection succeeds, failures are not replayed. If recovery fails, the tool
 returns `daemon_unavailable` and suggests checking `msgvault daemon status`.
 
+After you upgrade msgvault, the old local daemon can take a while to finish its
+work and exit. If your assistant starts `msgvault mcp` over stdio during that
+time, it connects and gets its tool list right away. Tool calls wait until the
+new daemon is ready. If the new daemon can't start, `msgvault mcp` exits with
+the error. If you close the assistant before the new daemon is ready, the
+daemon may stay stopped. Run `msgvault daemon start` to bring it and its
+scheduled syncs back.
+
 Through the daemon, MCP can search your archive, manage drafts, and edit native
 email tags. It cannot send email or read Google credentials. Semantic search
 sends queries to your configured embedding endpoint, so use a local or
-self-hosted endpoint when search text needs to stay on your machine or network.
+self-hosted endpoint to keep that step on your machine or network. When search
+reranking is enabled (`[vector.rerank]` in `config.toml`), each reranked query
+and the text of its top candidates also go to the configured reranking provider.
 See [vector search](/docs/usage/vector-search/).
 
 By default, stdio clients can edit native email tags, manage Saved Views,
@@ -46,18 +58,38 @@ never deletes archive messages.
 
 ## Message collections
 
-Owner clients can call `list_message_collections` when the daemon advertises collection discovery and membership lookup. Pass a collection name to `search_metadata`, `search_messages`, `search_message_bodies`, `semantic_search_messages`, `get_message`, `list_messages`, or `aggregate` to restrict that read to its current sources. Do not combine `collection` with `account`; an empty `collection` value is refused. An empty collection matches no messages. Body search requires at most one source; a collection with multiple sources is refused. Semantic search includes every source in a collection. Other reads, including similar-message, thread, domain and in-message searches, do not accept a collection scope.
+In an owner session, your assistant can call `list_message_collections` when the daemon advertises both collection discovery and membership lookup. To restrict a read to a collection's current sources, pass its name as `collection` to `search_metadata`, `search_messages`, `search_message_bodies`, `semantic_search_messages`, `get_message`, `list_messages`, or `aggregate`. Other reads, including similar-message, thread, domain, and in-message searches, do not accept a collection scope.
+
+Do not combine `collection` with `account` or `source_id`. Passing an empty `collection` value is refused, while a collection with no sources matches no messages. Body search requires at most one source, and a collection with multiple sources is refused. Semantic search includes every source in the collection.
+
+## Accounts that share an address
+
+If one address has several sources, such as a Takeout import and a Gmail sync, `account` cannot tell them apart. The error lists each source's type and ID. Pass one ID as `source_id` to `search_metadata`, `search_messages`, `search_message_bodies`, `semantic_search_messages`, `find_similar_messages`, `list_messages`, `aggregate`, or `stage_deletion`, without `account` or `collection`. `get_stats` lists the same IDs.
 
 ## Calendar control
 
+Ask [`search_tools`](#find-tools-for-a-task) a question such as “Am I free
+tomorrow?” or “Would this meeting double-book me?”
+
+- `calendar_freebusy` checks a proposed time by showing when your Google
+  Calendars are busy. It doesn't reserve the time.
+- `calendar_conflicts` checks live availability for busy periods that overlap
+  between two or more Google Calendars.
+- `list_calendar_events` lists synced and imported events. If your archive has
+  only imported `.ics` files, you won't see the live calendar tools.
+- `calendar_create` adds an event to Google Calendar. Try “Schedule lunch tomorrow.”
+  If the full tool list has no calendar write tool, this session can't change events.
+
 Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google, Microsoft 365/Outlook.com, and CalDAV calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. Pass an occurrence's `ref` to `get_meeting_record` for linked notes. Delegated grants require `calendar.event.read` and see only events from granted sources; without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
 
-With daemon API schema 3.1.0 or newer, you get seven calendar tools:
+With daemon API schema 3.1.0 or newer, MCP can expose seven live calendar tools:
 `calendar_create`, `calendar_update`, `calendar_delete`, `calendar_move`,
 `calendar_respond`, `calendar_freebusy`, and `calendar_conflicts`. Every tool
 requires `account`, and event mutations also require `calendar_id`.
 Availability checks require `time_min` and `time_max`, and accept
 `calendar_ids`; `calendar_id` applies only when `calendar_ids` is empty.
+`calendar_conflicts` requires at least two different calendars in
+`calendar_ids`.
 Mutation tools appear only when you pass `--allow-calendar-writes`, and HTTP
 also requires `--http-allow-writes` and protocol `2026-07-28` or newer.
 
@@ -201,18 +233,19 @@ available by default, while draft writes require `--http-allow-writes`.
 
 ### Draft lint and validation
 
-Draft creation and edits check the submitted body and the computed envelope. Findings appear in `warnings` with a code, severity, message, and, for placeholders, a code-point span. Clean receipts omit warnings.
+When you create or edit a draft, msgvault checks the submitted body and the computed envelope. Any findings appear in `warnings` with a code, severity, message, and, for placeholders, a code-point span. Clean receipts omit `warnings`.
 
 | Code | Severity | Channels |
 |---|---|---|
 | `empty_body` | error | All; forwards may have an empty note |
-| `unresolved_placeholder` | error; `<UPPER>` and `{name}` are warnings | All |
+| `unresolved_placeholder` | error; `<UPPER>`, `{name}`, `XXX`, and `TODO:` are warnings | All |
 | `recipient_provenance` | warn | Email creation |
 
-Set `strict: true` (CLI `--strict`) to refuse writes when lint reports an error. Technical text such as `see <URL>` and `use {id}` stays advisory.
-Quoted email history does not trigger placeholder findings.
+To refuse writes when lint reports an error, set `strict: true` (or pass `--strict` on the CLI). Technical text such as `see <URL>` and `use {id}` stays advisory even with `strict: true`, and quoted email history does not trigger placeholder findings.
 
-Set `validate_only: true` (`--validate-only`) to compute the envelope and lint without a provider call or write. The result includes `status: "validated"`, `valid`, `warnings`, and `recipients`. Email recipients contain `to`, `cc`, and `bcc` arrays; chat and Beeper return `recipients: null`. Beeper compose previews require the chat to be archived under the selected source. A blank Beeper body returns `valid: false` with `empty_body`. Beeper previews don't inspect the live composer, so a valid preview doesn't guarantee creation will succeed. Validation succeeds even when `valid` is false, and uses the command's existing permissions and destination checks. Recipient provenance is computed after creation and is absent from previews and refusals.
+To compute the envelope and run lint without making a provider call or writing a draft, set `validate_only: true` (or pass `--validate-only` on the CLI). The response returns `status: "validated"`, `valid`, `warnings`, and `recipients`, where email drafts include `to`, `cc`, and `bcc` arrays and chat and Beeper drafts return `recipients: null`. Validation uses the command's existing permissions and destination checks, and the call itself succeeds even when `valid` is false. Recipient provenance is computed after creation and is absent from previews and refusals.
+
+Beeper compose previews require the chat to be archived under the selected source. A blank Beeper body returns `valid: false` with `empty_body`. Beeper previews do not inspect the live composer, so a valid preview does not guarantee that creation succeeds.
 
 ### Recipient evidence on new drafts
 
@@ -260,20 +293,23 @@ body-only edits do not recompute it.
 
 ## Archive a message
 
-Use `archive_message` with `message_id` and `archived: true` to remove a Gmail
-message from its inbox. Set `archived: false` to restore it. Optional `dry_run`
-previews the change. Repeated calls preserve the requested state and leave
-unrelated labels unchanged. For a Beeper message, pass `whole_chat: true` to
-archive or unarchive its entire chat. This needs
-owner access or a source-wide grant without incoming sender restrictions;
-results include `chat_id`. Other providers return `archive_unsupported`.
+To remove a Gmail message from its inbox, call `archive_message` with
+`message_id` and `archived: true`. Pass `archived: false` to put the message
+back in the inbox, and pass the optional `dry_run` parameter to preview the
+change. Repeated calls preserve the requested state and leave unrelated labels
+unchanged.
+
+To archive or unarchive a Beeper message, pass `whole_chat: true` to act on its
+entire chat. Beeper archiving needs owner access or a source-wide grant without
+incoming sender restrictions, and its results include `chat_id`. Other
+providers return `archive_unsupported`.
 
 Delegated sessions list `archive_message` when the grant includes
-`message.archive`; the daemon checks the message's source.
-Owners can restrict incoming senders with
-[`--incoming-sender`](../cli-reference.md#restrict-incoming-senders).
-The restriction also applies to reads and reply parents. HTTP sessions also require
-`--http-allow-writes`. See
+`message.archive`, and the daemon checks the message's source. Owners can
+restrict incoming senders with
+[`--incoming-sender`](../cli-reference.md#restrict-incoming-senders), and that
+incoming-sender restriction also applies to reads and reply parents. Owner HTTP
+sessions also require `--http-allow-writes`. See
 [message archiving](../api-server.md#message-archiving) for provider consent,
 readback, and errors.
 
@@ -357,24 +393,24 @@ To join or separate copies, or clear a saved choice, use `link_meeting`,
 ## Setup
 
 The `mcp` command starts a [Model Context Protocol](https://modelcontextprotocol.io/)
-(MCP) server that exposes your archive as a set of tools. That lets AI
-assistants like Claude Desktop search, read, and analyze your archived email,
-chats, calendar events, and meeting notes directly.
-
-### Claude Code and Codex
-
-Run `msgvault agent setup` to install skills and register the MCP server for
-Claude Code and Codex. To check readiness, run `msgvault agent setup --check`.
-To print manual MCP commands instead, run `msgvault agent setup --print`.
+(MCP) server that exposes your archive as a set of tools. For Claude Code,
+Codex, and Claude Desktop setup steps, see
+[Connect your assistant](ai-assistant.md#connect-your-assistant).
 
 ### Tools available for your archive
 
 MCP lists calendar, meeting, chat, Slack, and draft tools when your archive has
 a source that supports them. CardDAV tools require a configured connection, and
 Kata tools, including `get_person_agenda`, require `[integrations.kata]` to be
-enabled with an endpoint. An mbox-only archive still includes search, messages,
+enabled with an endpoint. If `get_person_agenda` fails with
+`person_profile_not_found`, check the person ID. If it fails with
+`kata_unavailable`, check that Kata is running. An mbox-only archive still includes search, messages,
 attachments, people, and Saved Views. After you add a source or integration,
 reconnect to refresh the tool list, including on the native daemon endpoints.
+If you connected while an upgrade was replacing the old daemon, the list can
+include tools your archive can't use and omit how to
+[cite Docbank transcripts](kata-issues.md#cite-a-docbank-transcript) until you
+reconnect.
 Each discovery read has its own 10-second deadline. If a read fails, MCP hides
 its families while keeping tools from successful reads available. Family
 discovery controls which tools appear in listings; HTTP calls still use the
@@ -385,32 +421,8 @@ require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
-(including output schemas) is capped in tests at 267,380 bytes for an mbox-only
-archive and 330,913 bytes with every family available.
-
-### Claude Desktop configuration
-
-To connect Claude Desktop to msgvault:
-
-1. Open your Claude Desktop config file:
-    - **macOS.** `~/Library/Application Support/Claude/claude_desktop_config.json`
-    - **Windows.** `%APPDATA%\Claude\claude_desktop_config.json`
-2. Add the `msgvault` server entry:
-
-    ```json
-    {
-      "mcpServers": {
-        "msgvault": {
-          "command": "msgvault",
-          "args": ["mcp"]
-        }
-      }
-    }
-    ```
-
-    If `msgvault` is not on your PATH, use the full path to the binary.
-
-3. Save the file and restart Claude Desktop.
+(including output schemas) is capped in tests at 370,000 bytes for an mbox-only
+archive and 440,000 bytes with every family available.
 
 ### Native daemon endpoints
 
@@ -442,9 +454,14 @@ Until startup discovery finishes, `/mcp` returns HTTP 503. Discovery takes at
 most 30 seconds; after a timeout, the endpoint serves a smaller catalog and the
 daemon log names the missing tools.
 
-Unlike the standalone `mcp --http` listener, remote MCP clients share the
-daemon's per-IP request limit of 10 requests per second with a burst of 20.
-Authenticated same-host callers are exempt.
+Unlike the standalone `mcp --http` listener, native daemon endpoints use the
+daemon's general rate limits ([Rate Limiting](../api-server.md#rate-limiting)):
+signed-in remote callers using a valid owner key get 100 requests per second
+with a burst of 200 per credential (`auth_rate_limit_rps` /
+`auth_rate_limit_burst`; `auth_rate_limit_rps = 0` disables it), while callers
+without a valid key share the per-IP limit of 10 requests per second with a
+burst of 20 (`rate_limit_rps` / `rate_limit_burst`). Trusted loopback requests
+with a valid owner key skip the general limiter.
 
 Native endpoints share the daemon lifecycle and do not create a separate MCP
 discovery record. Keep using `msgvault mcp --http` when you need a separate
@@ -543,7 +560,8 @@ variable holding the key. Both flags require `--http`, and the file flag takes
 priority over the environment variable. If the selected source is empty,
 missing, or unreadable, the command fails before connecting to the backend.
 When you pass neither flag, the effective `[server]` key remains the inbound
-credential. See [Configuration](../configuration.md#server) for file security
+credential. If you replace that key and restart the daemon, the MCP server
+stops, because it would still accept the old key. Start it again. See [Configuration](../configuration.md#server) for file security
 and remote backend environment controls. You can also set `MSGVAULT_REMOTE_URL`,
 `MSGVAULT_REMOTE_API_KEY_FILE`, and `MSGVAULT_REMOTE_ALLOW_INSECURE` to select
 a backend without config seeding.
@@ -577,9 +595,13 @@ though an abrupt exit can leave them behind.
 
 Run `msgvault mcp status` on the same machine and with the same msgvault home
 as the MCP process. It reads existing listener records without starting a
-daemon or checking backend health. Stdio sessions and stopped processes do not
-appear, and an empty list means no running HTTP listener was found in that
-home.
+daemon or checking backend health. Stdio sessions do not appear.
+
+A Linux container running as the same user can list host listeners by mounting
+the msgvault home. When the container can't check a host PID, status marks it
+`unchecked` (`"pid_unchecked": true` in JSON). The server may have stopped.
+To connect over loopback and read the token file, share the host network and
+mount the home at the same path.
 
 ## Check context before asking again
 
@@ -609,6 +631,9 @@ required fields. Check `tools/list` for complete schemas before calling a
 matched tool. Discovery searches tool metadata locally; it does not search
 messages, run matched tools, or call an embedding service.
 
+To find `calendar_create`, search for “book an appointment”. If it isn't listed,
+see [calendar control](#calendar-control) for the permissions and flags it needs.
+
 `query` must contain non-whitespace text and be at most 512 UTF-8 bytes.
 `limit` is an integer from 1 to 20 and defaults to 5. Results arrive in a
 stable relevance order with tool-name tie breaking. If nothing matches, the
@@ -632,17 +657,17 @@ The MCP server exposes these tools to connected AI clients:
 |---|---|---|
 | `search_tools` | Find available tools for a task; see [task discovery](#find-tools-for-a-task). | `query` (string, required), `limit` (int, 1–20, default 5) |
 | `msgvault_skills` | List the bundled guides, or read one as Markdown. Available in every session, including delegated ones; reads no archive data. See [skills and the MCP server](../guides/agent-skills.md#skills-and-the-mcp-server). | `name` (string, optional); omit to list |
-| `search_messages` | Deprecated compatibility wrapper. Omitted mode dispatches to `search_metadata`; `vector`/`hybrid` dispatch to `semantic_search_messages`. | `query` (string, required), `mode` (string: `vector`/`hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
-| `search_metadata` | Search message metadata with a subset of Gmail query syntax (not full Gmail compatibility). Matches subject, snippet, and sender/recipient metadata, not message bodies. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
-| `search_message_bodies` | Keyword full-text search inside message bodies. Returns `matches` excerpts (up to 5 per message), ordered newest-first. Backend excerpts may omit `char_offset` and `line`; use `search_in_message` when exact locations are needed. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
-| `semantic_search_messages` | Semantic search over preprocessed message subjects and bodies when [vector search](/docs/usage/vector-search/) is configured. Returns scored chunk excerpts; `min_score` filters excerpts, not ranked messages. | `query` (string, required), `mode` (string: `vector`/`hybrid`, default `hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
+| `search_messages` | Deprecated compatibility wrapper. Omitted mode dispatches to `search_metadata`; `vector`/`hybrid` dispatch to `semantic_search_messages`. | `query` (string, required), `mode` (string: `vector`/`hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `source_id` (positive int), `account` (string), `collection` (string) |
+| `search_metadata` | Search message metadata with a subset of Gmail query syntax (not full Gmail compatibility). Matches subject, snippet, and sender/recipient metadata, not message bodies. Excludes messages deleted from their source. | `query` (string, required), `limit` (int), `offset` (int), `source_id` (positive int), `account` (string), `collection` (string), `group_by` (string, `conversation`) |
+| `search_message_bodies` | Keyword full-text search inside message bodies. Returns `matches` excerpts (up to 5 per message), ordered newest-first. Excludes messages deleted from their source. To find them, use the CLI with [`--deletion-scope`](searching.md#source-deleted-messages). Backend excerpts may omit `char_offset` and `line`; use `search_in_message` when exact locations are needed. | `query` (string, required), `limit` (int), `offset` (int), `source_id` (positive int), `account` (string), `collection` (string), `group_by` (string, `conversation`) |
+| `semantic_search_messages` | Semantic search over preprocessed message subjects and bodies when [vector search](/docs/usage/vector-search/) is configured. Returns scored chunk excerpts; `min_score` filters excerpts, not ranked messages. | `query` (string, required), `mode` (string: `vector`/`hybrid`, default `hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `source_id` (positive int), `account` (string), `collection` (string) |
 | `search_in_message` | Find case-insensitive literal matches within one message body, with raw-body offsets and line numbers. | `id` (int, required), `query` (string, required), `limit` (int), `offset` (int) |
-| `find_similar_messages` | Nearest-neighbor search from a seed message's embedding. Requires vector search to be configured and an active index generation. | `message_id` (int, required), `limit` (int), `account` (string), `message_type` (string), `after` (string), `before` (string), `has_attachment` (bool) |
+| `find_similar_messages` | Nearest-neighbor search from a seed message's embedding. Requires vector search to be configured and an active index generation. | `message_id` (int, required), `limit` (int), `source_id` (positive int), `account` (string), `message_type` (string), `after` (string), `before` (string), `has_attachment` (bool) |
 | `search_by_domains` | Find messages where any participant (`from`, `to`, or `cc`) belongs to one of several domains, regardless of direction. Returns `data`, `returned`, `offset`, and `has_more`; add `returned` to `offset` to page while `has_more` is true. | `domains` (comma-separated string, required), `limit` (int, default 100, max 500), `offset` (int), `after` (string), `before` (string) |
 | `get_message` | Get message details with windowed body paging | `id` (int, required), `offset` (int), `center_at` (int), `max_chars` (int), `body_format` (string: `auto`/`text`/`html`), `full_body` (bool), `include_segments` (bool), `collection` (string) |
 | `get_message_records` | Read order, delivery, invoice and reservation records an email carries as schema.org markup | `message_id` (int, required) |
 | `list_message_collections` | List named collections and their source IDs; owner clients only, when the daemon advertises collection discovery. Empty collections match no messages. | — |
-| `list_messages` | List messages with filters | `from` (string), `to` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool), `conversation_id` (int), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
+| `list_messages` | List messages with filters | `from` (string), `to` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool), `conversation_id` (int), `limit` (int), `offset` (int), `source_id` (positive int), `account` (string), `collection` (string) |
 | `list_thread` | List visible archived messages in one conversation, oldest first, with `has_raw` marking messages whose original `.eml` is stored. See [Export original emails](#export-original-emails). | exactly one of `id` (int), `source_message_id` (string), or `thread_id` (string); `account` (string), `limit` (1–500, default 100), `offset` (int) |
 | `export_eml` | Export one email's original `.eml` bytes in verified chunks. See [Export original emails](#export-original-emails). | exactly one of `id` (int) or `source_message_id` (string); `account` (string), `offset` (int), `length` (1–4194304, default 1048576), `sha256` (string, required after offset 0) |
 | `export_person_messages` | Export one person's messages as native JSONL. Encoded MCP response limited to 512 KiB. | `person_id` (int), `start` (RFC3339), `end` (RFC3339); optional `sources` (string array), `message_types` (string array) |
@@ -650,7 +675,7 @@ The MCP server exposes these tools to connected AI clients:
 | `export_attachment` | Save attachment to filesystem | `attachment_id` (int), `destination` (string) |
 | `get_stats` | Archive overview statistics, plus each account's `LastSyncAt` and its `virtual_accounts`, whose keys the `account` argument takes. Includes vector index state when configured. | — |
 | `get_embeddings_status` | Read daemon coverage, worker activity, and batch timings. See [embeddings status](../cli-reference.md#embeddings-status). | `source_id` (positive int, optional) |
-| `aggregate` | Grouped statistics (top senders, recipients, domains, labels, mailing lists, or message volume by calendar year) | `group_by` (string: sender/recipient/domain/label/list/time), `limit` (int), `after` (string), `before` (string), `account` (string), `collection` (string) |
+| `aggregate` | Grouped statistics (top senders, recipients, domains, labels, mailing lists, or message volume by calendar year) | `group_by` (string: sender/recipient/domain/label/list/time), `limit` (int), `after` (string), `before` (string), `source_id` (positive int), `account` (string), `collection` (string) |
 | `query_sql` | Advanced read-only SQL over the published analytics cache. Returns rows and freshness metadata, or an accepted refresh job. | `sql` (string, required), `fresh` (bool, default false) |
 | `get_message_tags` | Read native Gmail labels, IMAP keywords, or Microsoft Graph categories. Read-only. | `message_id` (int, required), `mailbox` (string, IMAP only) |
 | `archive_message` | Set a Gmail message or its entire Beeper chat archive state; requires `message.archive` for delegated calls | `message_id` (int, required), `archived` (bool, required), `dry_run` (bool), `whole_chat` (bool, required true for Beeper; source-wide grants only) |
@@ -664,7 +689,7 @@ The MCP server exposes these tools to connected AI clients:
 | `list_deletions` | List staged deletion batches, optionally by status. | Optional `status`: `pending`, `in_progress`, `completed`, `failed`, or `cancelled` |
 | `get_deletion` | Read a staged batch lifecycle receipt. | Required `batch_id` |
 | `explore_deletion_selection` | Browse native rows and get the predicate, revisions, and row keys for a `stage_deletion` selection. Owner sessions with writes enabled, when the daemon supports selection staging. | Native explore fields: `query`, `search_mode`, `filters`, `sort`, `limit`, `cursor` |
-| `stage_deletion` | Stage every match its source can delete (creates manifest only); refuses above 100000 Gmail, Microsoft Graph, or IMAP matches | `query` (string) OR structured filters: `from` (string), `domain` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool); optional: `account` (string); OR only `selection` (object) when the daemon supports selection staging |
+| `stage_deletion` | Stage every match its source can delete (creates manifest only); refuses above 100000 Gmail, Microsoft Graph, or IMAP matches | `query` (string) OR structured filters: `from` (string), `domain` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool); optional: `account` (string) or `source_id` (positive int); OR only `selection` (object) when the daemon supports selection staging |
 | `find_contact_candidates` | Find durable people by saved or observed names; returns stable UIDs and explicit ambiguity. Available with daemon API schema 3.20.0 or newer. | `query` (required), `limit` (1–100, default 20), `after_id` |
 | `get_email_family` | Read the other archived copies, replies and forwards of an email across accounts, with each copy's direction and the header evidence connecting it. Owner-only and read-only. Available with daemon API schema 5.12.0 or newer. | `message_id` (int, required) |
 | `get_person_messaging_routes` | Resolve a selected UID to curated points, bound observations, unreviewed suggestions and exact archived routes, with status and evidence. | `person_uid` (required), `network`, `source_id`, `limit` (1–100 per section, default 20), `after_conversation_id`, `after_contact_point_id`, `after_observation_id`, `after_suggestion_id` |
@@ -685,33 +710,39 @@ The MCP server exposes these tools to connected AI clients:
 | `list_directory_people` | List durable Directory people with filtering and last-contact ordering when the daemon supports API schema 2.13.0 or newer. `organization_id` selects current employment at an active canonical organization; unknown, merged or retired IDs return no people. `address` requires API schema 3.29.0 or newer and matches a literal, case-insensitive substring of current bound participant addresses and identifiers or curated contact points on saved people. Sparse or absent address matches can scan all saved people; combine a known `query` to narrow candidates. `last_contact_after` and `last_contact_before` accept inclusive RFC3339 timestamps or `YYYY-MM-DD` dates (midnight UTC). Pages default to 50 rows and are capped at 100. Sort defaults to `last_contact_desc`; allowed values are `last_contact_desc`, `last_contact_asc`, `name`, `most_overdue`, and `next_due`. Cadence filters require API schema 5.18.0 or newer; see [contact lists](people.md#keep-in-touch-with-contact-lists). Rows include identity, revision, contact state, last contact time, primary channel, categories, and organizations; API schema 3.10.0 or newer also provides the vCard UID and CardDAV bindings. Older daemons return empty values for those fields. `next_cursor` is opaque and belongs to the same filter set. `search_people` remains the separate observed-contact and profile search on older compatible daemons. | `query`, `address`, `cursor`, `limit`, `sort`, `last_contact_after`, `last_contact_before`, `contact_state`, `category`, `organization`, `organization_id`, `primary_channel`, `cadence`, `due_within_days` |
 | `list_relationships` | List ranked observed relationships, strongest first, with the saved person ID, contact-list cadence, and last-contact channel when the counterpart is a saved person. Unsaved contacts stay in the ranking without cadence. `cadence` (`overdue`, `due`, `no_list`, `unknown`) keeps only saved people and filters the full ranking before paging; `due_within_days` (0–3660) applies only with `cadence=due`. `show_all` includes inbound-only relationships. Pages default to 50 rows and are capped at 500. See [contact lists](people.md#keep-in-touch-with-contact-lists). | `cadence`, `due_within_days`, `show_all`, `cursor`, `limit` |
 
-Owner sessions can use `list_carddav_connections`,
-`list_carddav_books`, `list_carddav_runs`, `list_carddav_conflicts` and
-`get_carddav_conflict` to inspect configured CardDAV state. Books and runs
-accept an optional exact `connection`; runs also accept `limit` (1–100) and
-`before_id`. Use the returned book and conflict IDs with
-`update_carddav_book_roles` and `resolve_carddav_conflict`. A role change
-is refused with `carddav_roles_changed` if the book's roles or the current
-write target changed after approval; read the books again. A resolution
-applies only to the conflict version the approval showed; if a sync replaced
-it, the call is refused and the conflict must be read again. For
-`unpublish_carddav_person`, use a durable person ID from Directory or profile
-reads. It removes the contact only from the book the approval named; if the
-person was republished elsewhere or the write target moved, the call is
-refused with `carddav_publication_changed`. Each write requires approval. Standalone `msgvault mcp` requires
-`--allow-carddav-writes`, plus `--http-allow-writes` for HTTP. Native
-`msgvault serve` requires `--mcp-allow-writes` and
-`--mcp-allow-carddav-writes` on `/mcp/writes`. Both HTTP paths require
-protocol `2026-07-28` or newer. Unpublication can remove the remote contact
-immediately. `sync_carddav` and `get_carddav_sync_status`
-also accept `connection`; a named selection is refused when the daemon cannot
-prove it supports the selector. Tools are advertised only when their native
-contracts are available. When every saved connection is orphaned, the list,
-conflict detail and book-role tools stay available for the stored state, while
-conflict resolution, unpublication, sync, status and publication tools
-(`get_carddav_publication`, `preview_carddav_publication`,
-`approve_carddav_publication`) stay hidden. Publication preview and approval
-remain separate.
+In an owner session, you can inspect configured CardDAV state with
+`list_carddav_connections`, `list_carddav_books`, `list_carddav_runs`,
+`list_carddav_conflicts`, and `get_carddav_conflict`. Book and run listings
+accept an optional exact `connection`, and run listings also accept `limit`
+(1–100) and `before_id`. `sync_carddav` and `get_carddav_sync_status` also
+accept `connection`; a named selection is refused when the daemon cannot prove
+it supports the selector.
+
+Pass the book and conflict IDs from those reads to `update_carddav_book_roles`
+and `resolve_carddav_conflict`. If the book's roles or the current write target
+changed after approval, the role update is refused with
+`carddav_roles_changed`; read the books again. Conflict resolution applies only
+to the conflict version shown in the approval; if a sync replaced that version,
+the call is refused and you must read the conflict again.
+
+For `unpublish_carddav_person`, pass a durable person ID from Directory or
+profile reads. This tool removes the contact only from the book named in the
+approval and can remove the remote contact immediately. If the person was
+republished elsewhere or the write target moved, the call is refused with
+`carddav_publication_changed`.
+
+Every CardDAV write requires approval, and publication preview and approval
+remain separate calls. To enable CardDAV writes, pass `--allow-carddav-writes`
+to standalone `msgvault mcp` (plus `--http-allow-writes` over HTTP), or pass
+`--mcp-allow-writes` and `--mcp-allow-carddav-writes` to native
+`msgvault serve` for `/mcp/writes`. Both HTTP paths (standalone HTTP and
+`/mcp/writes`) require protocol `2026-07-28` or newer.
+
+CardDAV tools are advertised only when their native contracts are available.
+When every saved connection is orphaned, the list, conflict detail, and
+book-role tools stay available for the stored state, while conflict resolution,
+unpublication, sync, status, and publication tools (`get_carddav_publication`,
+`preview_carddav_publication`, `approve_carddav_publication`) stay hidden.
 
 `query_sql` requires a SQLite daemon with API schema 2.31.0 or newer. It can
 read archive analytics files and views, while DuckDB file access outside the
@@ -762,10 +793,11 @@ preferred values first, while email-shaped service handles stay in
 contact time and channel; its `brief` is `null` until a current brief exists.
 
 `search_metadata`, `search_message_bodies`, `semantic_search_messages`, and
-`list_messages` return paginated JSON. `search_metadata` reports an exact
-`total`, whereas `search_message_bodies`, `semantic_search_messages`, and
-`list_messages` return `total = -1` because they do not run a separate count
-query:
+`list_messages` return paginated JSON. `search_metadata` and
+`search_message_bodies` include `attachment_count` on each matching message.
+Ungrouped `search_metadata` reports an exact `total`, whereas `search_message_bodies`,
+`semantic_search_messages`, and `list_messages` return `total = -1` because
+they do not run a separate count query:
 
 ```json
 {
@@ -776,6 +808,16 @@ query:
   "has_more": true
 }
 ```
+
+On newer `main` builds, to page by conversation, pass
+`"group_by": "conversation"` to `search_metadata` or `search_message_bodies`.
+Both tools return `total = -1` and order rows by newest match; use `has_more`
+to continue paging. Within each conversation, `search_metadata` returns the
+newest match with its stored `snippet`, while `search_message_bodies` returns
+the best-ranked match, using recency to break ties, along with `matches`
+excerpts. The `newest_at`, `message_count`, and `participants` (senders and
+To/Cc recipients) fields cover every message in the conversation that search
+can show, matching or not. Pass the row's `id` to `list_thread`.
 
 `from:` accepts a sender name, address, or domain. See
 [sender matching](https://msgvault.io/docs/usage/searching/#domain-search) for
@@ -797,7 +839,9 @@ message-type filtering.
 `get_message_records` parses up to 20 schema.org Order, ParcelDelivery,
 Invoice, FlightReservation, LodgingReservation, or EventReservation records
 from one message's HTML. It makes no provider calls and stores nothing, and
-malformed or oversized HTML returns no records. Records represent sender
+malformed or oversized HTML returns no records. Local fragment links such as
+`#outbound` resolve only when the extractor can check the entire JSON-LD graph
+in that script and find a single definition. Records represent sender
 claims: `typed` trust means the syntax passed validation, while `markup_only`
 flags values that do not appear in the visible text. Because markup does not
 identify who wrote it, field origin is `unknown`. For email sources with
@@ -821,8 +865,9 @@ leading `>` markers, or 1 for an attribution line or unprefixed history block.
 
 Outlook history blocks count as quoted for both replies and forwards. To match,
 a block requires consecutive `From:` and `Sent:` lines, then a `Subject:` line
-within the first 64 lines, before any blank line. Header names may be bold,
-as in `*From:*`, which is how Outlook's HTML-only replies read as text.
+within the first 64 lines, before any blank line. Header names may have
+asterisks, as in `*From:*`, which is how older archived text shows bold headers
+from Outlook's HTML-only replies. Newly archived replies read `From:`.
 `Date:` can
 replace `Sent:` only when a divider of at least ten underscores precedes the
 block. Recognized separators are:
@@ -872,6 +917,12 @@ store a `sequence` of 0, a `null` sequence usually means 0.
 `get_message` returns `is_from_me`, which is true when the archive attributes
 the message to the account owner or a confirmed alias.
 
+For a reply, `get_message` returns `reply_to_message_id`. Pass it to
+`get_message` as `id` to read the parent message, such as the question
+behind a "Yes please". The field is left out when no parent is linked or the
+parent is not visible to you; see
+[message details](../api-server.md#get-apiv1messagesid).
+
 `get_message` and `search_in_message` include a best-effort
 `hidden_text_present` flag. True means the stored HTML likely hides readable
 text; false does not guarantee all text is visible. Many newsletters hide a
@@ -899,11 +950,17 @@ routes for a person:
 
 `archive_verified` means the route matches stored direct-chat evidence. Groups
 stay `group_context`, and Beeper merged containers stay `merged_container` with
-member IDs that need independent evidence. `unresolved` and `reasons` explain
-missing metadata, incomplete membership, stale sources, and failures. Curated
-phone numbers, names, provider IDs, and unreviewed suggestions do not prove
-WhatsApp, and archive evidence neither authorizes sending nor confirms live
-reachability.
+member IDs that need independent evidence. After Beeper merges chats again,
+an incoming message from a participant bound to the person can identify the
+new container even when its roster omits that participant. Look for
+`sender_only` in the route's `reasons`.
+
+Only incoming messages already archived in the new chat can identify a missing roster member. A departed roster member can be found again after a later inbound message. Unverified chats named in a merged container's `member_chat_ids` on the same source are omitted; `archive_verified` direct endpoints remain listed. Beeper chats confirmed missing have the `chat_gone` reason and appear after current chats, ordered by conversation ID within each group. A later listing clears that reason.
+
+Other reasons explain missing metadata, incomplete membership, stale sources,
+and failures. Curated phone numbers, names, provider IDs, and unreviewed
+suggestions do not prove WhatsApp, and archive evidence neither authorizes
+sending nor confirms live reachability.
 
 Follow each section's `has_more` and `next_after_id`, including on empty
 filtered route pages. Discovery never creates drafts, sends messages, accepts
@@ -969,7 +1026,8 @@ tools require a daemon with API schema `2.33.0` or newer.
 ### `search_metadata` and `search_message_bodies` / `semantic_search_messages` query syntax
 
 Supported operators are `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `label:` (or
-`l:`), `list:` (or `list-id:`), `has:attachment`, `before:`/`after:`
+`l:`), `list:` (or `list-id:`), `message_type:`, `conversation_id:`,
+`filename:`, `has:attachment`, `before:`/`after:`
 (YYYY-MM-DD), `older_than:`/`newer_than:` (for example `7d`, `2w`, `1m`, `1y`),
 `larger:`/`smaller:` (for example `5M`), and `received:`/`account:` (an exact
 confirmed address). Bare domains on `from:`/`to:` match any address at that
@@ -982,9 +1040,12 @@ example `alpha beta | gamma`. Spaces bind more tightly than `|`. To search for
 a literal pipe, quote it as `"a | b"` or `'a | b'`. Queries allow up to 8
 branches, and OR results sort by date. Pipe OR works in full-text message
 search, while semantic, hybrid, and exact body-only search treat pipes as
-literal text.
+literal text. When a `search_message_bodies` query contains `OR` or a standalone
+`|`, the response includes a warning to run one search for each alternative.
 
-Negation (`-has:attachment`) and parentheses grouping are not supported.
+Put `-` before a term or filter to exclude its matches, as in `plan -annual` or
+`-has:attachment`. Body and semantic searches still need at least one term that
+is not excluded. Parentheses do not group terms.
 
 In `search_metadata`, free text matches subject, snippet, and sender/recipient
 metadata only. For keyword body search, use `search_message_bodies`; for
@@ -1117,20 +1178,6 @@ explicitly requested. StreamableHTTP hides those tools by default; pass
 their own opt-in on both transports, and HTTP requires both write flags.
 Deleting a Saved View removes only the query definition, never archive
 messages.
-
-## Example usage with Claude
-
-Once configured, you can ask Claude questions like:
-
-- *"Search my email for messages from alice@example.com about the project proposal"*
-- *"How many emails did I receive last month?"*
-- *"Show me the top 10 senders in my archive"*
-- *"Find all messages with attachments larger than 5MB"*
-- *"Stage all messages from linkedin.com for deletion"*
-- *"Stage promotional emails from before 2023 for deletion"*
-
-Claude automatically calls the matching msgvault tools to retrieve and analyze
-your messages.
 
 ## Brief text is data
 
@@ -1281,9 +1328,14 @@ Check the list's warnings before acting:
 - **`coverage_incomplete`.** The daemon stopped before checking all history.
   Call `list_open_loops` again to continue.
 - **`truncated`.** More loops are open than `limit`. Narrow the call with
-  `person_id`; there is no cursor.
+  `person_id`; this tool doesn't accept `next_cursor`.
 - **`skipped_unparseable`.** Some stored emails could not be read, and a reply
   in one of them may have answered a listed loop.
+- **`behind_sources`.** These
+  [accounts are behind](open-loops.md#accounts-that-are-behind), so a new
+  question or reply may be missing. Each `hint` says what to run or where to look.
+- **`behind_sources_unknown`.** msgvault couldn't check which accounts are
+  behind, so don't read an empty `behind_sources` as up to date.
 
 If a decision fails with `loop_scan_incomplete`, nothing was saved. Wait at
 least one second, then make a new call, which requires approval again; MCP
@@ -1319,11 +1371,15 @@ before retrying.
 
 ## People sweep
 
-Owner sessions can read `get_people_sweep_status` and `list_people_sweep_history` without enabling writes. These tools need daemon API schema 5.55.0 or newer; older daemons hide them. Status reports the configured `provider`, its `provider_fingerprint`, and the `work_batch_size` that caps a run. History accepts an optional configured `provider`, `person_id`, and `limit` from 1 to 200. Maintenance can refuse either read with `operation_in_progress`; retry later.
+In an owner session, your assistant can call `get_people_sweep_status` and `list_people_sweep_history` without enabling writes when the daemon supports API schema 5.55.0 or newer; older daemons hide these tools. `get_people_sweep_status` reports the configured `provider`, its `provider_fingerprint`, and `work_batch_size`, which caps the `limit` for a run. `list_people_sweep_history` accepts an optional configured `provider`, `person_id`, and a `limit` from 1 to 200. During maintenance, either read can be refused with `operation_in_progress`; retry later.
 
-For `run_people_sweep`, standalone `msgvault mcp` needs `--allow-sweep-writes`; standalone HTTP also needs `--http-allow-writes`. For the daemon's `/mcp/writes` endpoint, use `msgvault serve --mcp-allow-sweep-writes --mcp-allow-writes`. Both HTTP paths require protocol `2026-07-28` or newer.
+To expose `run_people_sweep` in standalone `msgvault mcp`, pass `--allow-sweep-writes` (and `--http-allow-writes` over HTTP). To expose it on the daemon's `/mcp/writes` endpoint, run `msgvault serve --mcp-allow-sweep-writes --mcp-allow-writes`. Both HTTP paths require protocol `2026-07-28` or newer.
 
-Each run requires `provider_fingerprint` from status and a `limit` from 1 to `work_batch_size`; `person_id` and `backstop` are optional. A run naming `person_id` processes only that tracked person. Without it, the run first queues due work for every tracked person, and `backstop` makes that work due now; later scheduled sweeps continue it. The approval shows the provider, its fingerprint, the limit, and the batch size. If the daemon's provider no longer has that fingerprint, the run is refused with `provider_changed` before any work, so read status again. The run uses the provider's existing consent. Environment-backed provider credentials come from the daemon's environment; providers can also use stored credentials or no credentials. MCP does not forward credentials. `provider_changed`, `invalid_limit`, `person_not_tracked`, and `people_sweep_disabled` mean the run did not start. A response with `operation_may_have_completed: true` leaves the outcome uncertain.
+Each `run_people_sweep` call requires `provider_fingerprint` from status and a `limit` from 1 to `work_batch_size`, with optional `person_id` and `backstop` parameters. Naming `person_id` processes only that tracked person. Without `person_id`, the run first queues due work for every tracked person (and `backstop` makes that work due now), while later scheduled sweeps continue any remaining work.
+
+Before a run starts, the approval prompt shows the provider, its fingerprint, the limit, and the batch size. If the daemon's provider no longer has that fingerprint, the run is refused with `provider_changed` before any work starts, so read status again. The run uses the provider's existing consent. Environment-backed provider credentials come from the daemon's environment, and providers can also use stored credentials or no credentials; MCP does not forward credentials.
+
+If a call returns `provider_changed`, `invalid_limit`, `person_not_tracked`, or `people_sweep_disabled`, the run did not start. A response with `operation_may_have_completed: true` leaves the outcome uncertain.
 
 ## Person facts
 
@@ -1376,7 +1432,11 @@ Enable only the write categories your assistant session needs:
 | Calendar events | `--allow-calendar-writes` | `--http-allow-writes --allow-calendar-writes` |
 | Kata issues and evidence links | `--allow-kata-writes` | `--http-allow-writes --allow-kata-writes` |
 
-`get_enrichment_policy` reads existing provider enabled states, numeric limits, the settings ETag, and restart state. `update_enrichment_policy` accepts that exact ETag and changes only enabled state or numeric limits after approval. Provider setup remains operator-managed. After editing, restart the daemon. For an enabled provider under globally enabled enrichment, inspect `msgvault person enrichment profiles --json`, review the resulting policy, and use `msgvault person enrichment consent <fingerprint>` if that exact fingerprint lacks active consent. Enabling a provider does not enable global enrichment. Request caps affect the fingerprint, but changing a disabled provider's caps does not register a new profile. Retry and enabled-state changes alone do not change the fingerprint.
+Call `get_enrichment_policy` to read existing provider enabled states, numeric limits, the settings ETag, and restart state. Pass that exact ETag to `update_enrichment_policy` to change only enabled state or numeric limits after approval; provider setup remains operator-managed.
+
+After you edit the policy, restart the daemon. Enabling a provider does not enable global enrichment. When a provider is enabled under globally enabled enrichment, run `msgvault person enrichment profiles --json` to review the resulting policy, and if that exact fingerprint lacks active consent, run `msgvault person enrichment consent <fingerprint>`.
+
+Request caps affect the fingerprint, though changing a disabled provider's caps does not register a new profile. Retry and enabled-state changes alone do not change the fingerprint.
 
 An edit proceeds only when the daemon response lets msgvault reconstruct the existing provider policy; otherwise it is refused. Exa reconstruction requires credential metadata from successful native credential-endpoint validation, which proves its omitted poll endpoint is empty. Missing metadata or a contradictory nonempty poll endpoint causes refusal; other required policy fields must also be reconstructable. SixtyFour edits require both endpoints to be available. A native update can remove a previously stored credential bound to a different origin. If a write reports `operation_may_have_completed: true`, read the policy again before retrying.
 
@@ -1443,7 +1503,7 @@ messages with none deletable refuses without saving a batch. The 100,000 limit
 counts Gmail, Microsoft Graph, and IMAP matches, including skipped ones.
 Structured filters stage eligible Gmail and Microsoft Graph mail and do not
 report `skipped_count`. If a selection is too large, narrow it with `before:`,
-`after:`, or `account` and stage each part separately.
+`after:`, `account`, or `source_id` and stage each part separately.
 
 Queries containing OR and text terms run full-text search once so body and
 metadata matches share date ordering and one limit. Other queries check

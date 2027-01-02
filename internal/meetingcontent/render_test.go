@@ -1,8 +1,11 @@
 package meetingcontent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	stdhtml "html"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/yuin/goldmark/v2/parser"
+	"github.com/yuin/goldmark/v2/renderer/html"
 )
 
 func TestRenderSummaryOnly(t *testing.T) {
@@ -280,6 +285,33 @@ func TestRenderMarkdownIsDeterministicAndCitesArchive(t *testing.T) {
 	assertions.NotContains(first.Content, "METADATA_SENTINEL")
 }
 
+func TestRenderNeverAddsAnEmptyTranscriptSegment(t *testing.T) {
+	requirements := require.New(t)
+	content := Content{
+		Summary: Section{State: StateEmpty}, Notes: Section{State: StateUnsupported},
+		Transcript: Transcript{State: StateAvailable, Segments: []Segment{
+			{Speaker: "Morgan Example", Text: strings.Repeat("👨‍👩‍👧", 8)},
+		}},
+		Actions: []Action{}, ActionCoverage: CoverageAvailable,
+	}
+	entry := renderEntry(46, "Emoji transcript", content)
+	full, err := Render("archive", []Entry{entry}, PacketOptions{Format: FormatJSON, IncludeTranscript: true, MaxBytes: 16384})
+	requirements.NoError(err)
+
+	for budget := full.ContentBytes - 1; budget > 0; budget-- {
+		candidate, renderErr := Render("archive", []Entry{entry}, PacketOptions{Format: FormatJSON, IncludeTranscript: true, MaxBytes: budget})
+		if errors.Is(renderErr, ErrBudgetTooSmall) {
+			break
+		}
+		requirements.NoError(renderErr)
+		for _, meeting := range packetFromJSON(t, candidate.Content).Meetings {
+			for _, segment := range meeting.Content.Transcript.Segments {
+				requirements.NotEmpty(segment.Text, "budget %d", budget)
+			}
+		}
+	}
+}
+
 func TestRenderRejectsImpossibleMinimalBudget(t *testing.T) {
 	result, err := Render("archive", nil, PacketOptions{Format: FormatJSON, MaxBytes: 1})
 	assert.Nil(t, result)
@@ -348,4 +380,60 @@ func TestRenderMergesParticipantsByPhone(t *testing.T) {
 	markdown, err := Render("archive", []Entry{entry}, PacketOptions{Format: FormatMarkdown, MaxBytes: 8192})
 	requirements.NoError(err)
 	assertions.Contains(markdown.Content, "- to: Pat Example <+16045550100> (participant 5)")
+}
+
+func TestRenderMarkdownPreservesSourceMessageIDInCodeSpan(t *testing.T) {
+	cases := []struct {
+		name       string
+		id         string
+		wantSource string
+	}{
+		{name: "plain", id: "plan-2", wantSource: "`plan-2`"},
+		{name: "inner backtick", id: "plan`2", wantSource: "``plan`2``"},
+		{name: "outer backticks", id: "`plan`", wantSource: "`` `plan` ``"},
+		{name: "double backtick run", id: "a``b", wantSource: "```a``b```"},
+		{name: "leading and trailing spaces", id: " plan ", wantSource: "`  plan  `"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := renderEntry(61, "Weekly", Content{})
+			entry.Meeting.SourceMessageID = tc.id
+			rendered, err := Render("archive", []Entry{entry}, PacketOptions{Format: FormatMarkdown, MaxBytes: 8192})
+			require.NoError(t, err)
+
+			const label = "Source message ID: "
+			var line string
+			for candidate := range strings.Lines(rendered.Content) {
+				if strings.HasPrefix(candidate, label) {
+					line = strings.TrimSuffix(candidate, "\n")
+					break
+				}
+			}
+			require.NotEmpty(t, line)
+			assert.Equal(t, label+tc.wantSource, line)
+
+			var page bytes.Buffer
+			source := []byte(line)
+			require.NoError(t, html.New().Render(&page, source, parser.New().Parse(source)))
+			match := regexp.MustCompile(`(?s)<code>(.*?)</code>`).FindAllStringSubmatch(page.String(), -1)
+			require.Len(t, match, 1)
+			assert.Equal(t, tc.id, stdhtml.UnescapeString(match[0][1]))
+		})
+	}
+}
+
+func TestRenderKeepsFullTranscriptBeforeRepeatingSegments(t *testing.T) {
+	speech := strings.Repeat("inventory ", 240) + "Set the deposit to $500"
+	entry := renderEntry(46, "Deposit", Content{
+		Summary: Section{State: StateEmpty}, Notes: Section{State: StateEmpty},
+		Transcript: Transcript{State: StateAvailable, Text: speech, Segments: []Segment{
+			{Text: speech, OffsetSeconds: new(145.0)},
+		}},
+		Actions: []Action{}, ActionCoverage: CoverageAvailable,
+	})
+	options := PacketOptions{Format: FormatMarkdown, IncludeTranscript: true, MaxBytes: 4096}
+	result, err := Render("archive", []Entry{entry}, options)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(result.Content), options.MaxBytes)
+	assert.Contains(t, result.Content, "Set the deposit to $500")
 }

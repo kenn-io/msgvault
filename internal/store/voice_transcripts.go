@@ -5,6 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/mediadelivery"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 const voiceSearchSetting = "voice_transcript_search_enabled"
@@ -25,7 +29,7 @@ func (s *Store) SetVoiceTranscriptSearch(ctx context.Context, enabled bool) erro
 		if enabled {
 			value = "1"
 		}
-		if err := setArchiveMetadataValueTx(ctx, tx, voiceSearchSetting, value); err != nil {
+		if err := dbcore.SetMetadataValue(ctx, tx, voiceSearchSetting, value); err != nil {
 			return err
 		}
 		if enabled {
@@ -52,8 +56,8 @@ func (s *Store) SetVoiceTranscriptSearch(ctx context.Context, enabled bool) erro
 }
 
 // VoiceTranscriptMappings returns a bounded page of retained Beeper recordings.
-func (s *Store) VoiceTranscriptMappings(ctx context.Context, destination string, after int64, limit int) ([]BeeperMediaMapping, error) {
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT `+beeperMediaOccurrenceColumns("o")+` FROM beeper_media_occurrences o`+beeperMediaCurrentJoin+`
+func (s *Store) VoiceTranscriptMappings(ctx context.Context, destination string, after int64, limit int) ([]mediadelivery.Mapping, error) {
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT `+ledger.OccurrenceColumns("o")+` FROM beeper_media_occurrences o`+ledger.CurrentJoin+`
 		AND o.destination_key=? AND o.source_type='beeper' AND a.media_type='voice_note' AND o.retention_state='retained'
 		AND o.transcript_sha256='' AND o.attachment_id>?
 		AND NOT EXISTS (SELECT 1 FROM voice_transcripts v WHERE v.message_id=o.message_id AND v.attachment_id=o.attachment_id
@@ -62,12 +66,12 @@ func (s *Store) VoiceTranscriptMappings(ctx context.Context, destination string,
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var result []BeeperMediaMapping
+	var result []mediadelivery.Mapping
 	for rows.Next() {
-		var m BeeperMediaMapping
+		var m mediadelivery.Mapping
 		var next sql.NullTime
-		targets := beeperMediaOccurrenceScanTargets(&m)
-		targets[beeperMediaNextActionIndex] = &next
+		targets := ledger.OccurrenceScanTargets(&m)
+		targets[ledger.NextActionIndex] = &next
 		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}
@@ -77,7 +81,7 @@ func (s *Store) VoiceTranscriptMappings(ctx context.Context, destination string,
 }
 
 // SaveVoiceTranscript checks the setting and retained version in the same transaction as the index update.
-func (s *Store) SaveVoiceTranscript(ctx context.Context, m BeeperMediaMapping, text string) error {
+func (s *Store) SaveVoiceTranscript(ctx context.Context, m mediadelivery.Mapping, text string) error {
 	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE archive_metadata SET value=value WHERE key=? AND value='1'`, voiceSearchSetting)
 		if err != nil {
@@ -91,7 +95,7 @@ func (s *Store) SaveVoiceTranscript(ctx context.Context, m BeeperMediaMapping, t
 			return err
 		}
 		var current int
-		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM beeper_media_occurrences o`+beeperMediaCurrentJoin+`
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM beeper_media_occurrences o`+ledger.CurrentJoin+`
 			AND o.destination_key=? AND o.occurrence_ref=? AND o.revision=? AND o.retention_state='retained'
 			AND o.transcript_sha256='' AND o.message_id=? AND o.attachment_id=? AND a.id=o.attachment_id AND m.id=o.message_id
 			AND o.vault_uid=? AND o.source_id=? AND o.source_version_id=? AND o.content_version_id=?`, m.DestinationKey, m.OccurrenceRef, m.Revision, m.MessageID, m.AttachmentID, m.VaultUID, m.DocbankSourceID, m.SourceVersionID, m.ContentVersionID).Scan(&current)

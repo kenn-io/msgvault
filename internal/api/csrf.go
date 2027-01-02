@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
+	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -33,7 +36,7 @@ func (s *Server) requestSecurityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, host, err := s.effectiveRequestOrigin(r)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_forwarded_headers", "Invalid forwarded scheme or host")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_forwarded_headers", "Invalid forwarded scheme or host")
 			return
 		}
 		auth, ok := preclassifiedAuthFromRequest(r)
@@ -41,24 +44,29 @@ func (s *Server) requestSecurityMiddleware(next http.Handler) http.Handler {
 			auth = s.classifyAPIRequestDirect(r)
 		}
 		if auth.Mode == AuthModeLoopback && !s.keylessLoopbackHostAllowed(r) {
-			writeError(w, http.StatusForbidden, "untrusted_host",
+			apiwire.WriteError(w, http.StatusForbidden, "untrusted_host",
 				"Keyless loopback daemon rejects requests for unrecognized hosts; connect via 127.0.0.1 or localhost")
 			return
 		}
 		if auth.Mode == AuthModeSession && !ambientOriginAllowed(r, scheme, host) {
-			writeError(w, http.StatusForbidden, "cross_origin_session",
+			apiwire.WriteError(w, http.StatusForbidden, "cross_origin_session",
 				"Session-cookie requests must be same-origin; use API-key authentication for cross-origin access")
 			return
 		}
-		if auth.Mode == AuthModeLoopback && !isSafeMethod(r.Method) && !ambientOriginAllowed(r, scheme, host) {
-			writeError(w, http.StatusForbidden, "cross_origin_loopback",
+		if auth.Mode == AuthModeLoopback && !apiwire.IsSafeMethod(r.Method) && !ambientOriginAllowed(r, scheme, host) {
+			apiwire.WriteError(w, http.StatusForbidden, "cross_origin_loopback",
 				"Keyless loopback mutations must be same-origin; configure an API key for cross-origin access")
+			return
+		}
+		if auth.Mode == AuthModeLoopback && s.keylessReadFromOtherSite(r, scheme, host) {
+			apiwire.WriteError(w, http.StatusForbidden, "cross_origin_loopback",
+				"Without an API key, web pages on other sites can read this daemon only if cors_origins lists their exact origin; configure an API key for other access")
 			return
 		}
 		if auth.Mode == AuthModeRemoteClient {
 			publicHealth := r.URL.Path == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
 			if !publicHealth && !strings.HasPrefix(r.URL.Path, "/api/v1/") {
-				writeError(w, http.StatusForbidden, "forbidden", "Operation is not available to remote clients")
+				apiwire.WriteError(w, http.StatusForbidden, "forbidden", "Operation is not available to remote clients")
 				return
 			}
 			// Set here because Huma raw handlers read the original request context.
@@ -72,6 +80,27 @@ func (s *Server) requestSecurityMiddleware(next http.Handler) http.Handler {
 		ctx := apiprotocol.WithBrowserOrigin(context.WithValue(r.Context(), requestSecurityContextKey{}, security), scheme+"://"+host)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// keylessReadFromOtherSite reports whether a web page of another site makes this
+// read. Without an API key the daemon trusts each request that reaches it, and
+// the browser of the owner can reach it for any page. The owner can allow an
+// origin by listing it in cors_origins. A wildcard there is only for callers
+// that send a key. The Web UI shell and the public routes stay reachable, so
+// that links to them work.
+func (s *Server) keylessReadFromOtherSite(r *http.Request, scheme, host string) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	private := strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/debug/") || isNativeMCPPath(r.URL.Path)
+	if !private || r.URL.Path == daemon.DefaultPingPath || r.URL.Path == DaemonIdentityPath {
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) == 1 && origins[0] != "*" && slices.Contains(s.cfg.Server.CORSOrigins, origins[0]) {
+		return false
+	}
+	return crossOriginRead(r, scheme, host)
 }
 
 // ambientOriginAllowed reports whether a request authorized by an ambient
@@ -145,32 +174,23 @@ func securityFromRequest(r *http.Request) (requestSecurity, bool) {
 
 func (s *Server) csrfMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isSafeMethod(r.Method) || s.requestAuthentication(r).Mode != AuthModeSession {
+		if apiwire.IsSafeMethod(r.Method) || s.requestAuthentication(r).Mode != AuthModeSession {
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		security, ok := securityFromRequest(r)
 		if !ok || !requestOriginMatches(r, security.scheme, security.host) {
-			writeError(w, http.StatusForbidden, "csrf_rejected", "Browser mutation origin or CSRF token is invalid")
+			apiwire.WriteError(w, http.StatusForbidden, "csrf_rejected", "Browser mutation origin or CSRF token is invalid")
 			return
 		}
 		if !constantTimeTokenEqual(r.Header.Get(csrfHeaderName), security.auth.Session.CSRFToken) {
-			writeError(w, http.StatusForbidden, "csrf_rejected", "Browser mutation origin or CSRF token is invalid")
+			apiwire.WriteError(w, http.StatusForbidden, "csrf_rejected", "Browser mutation origin or CSRF token is invalid")
 			return
 		}
 
 		next.ServeHTTP(w, r)
 	})
-}
-
-func isSafeMethod(method string) bool {
-	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return true
-	default:
-		return false
-	}
 }
 
 func constantTimeTokenEqual(got, want string) bool {

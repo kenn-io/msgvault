@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/deletion"
+	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -207,8 +209,8 @@ func task6PostHandlerFailureServer(sentinel string) *sdkmcp.Server {
 		closedObject(map[string]*jsonschema.Schema{
 			"secret": {Type: "string", Pattern: "^public$"},
 		}, "secret"),
-		func(_ *handlers, _ context.Context, _ toolRequest) (*toolResult, error) {
-			return jsonResult(map[string]any{"secret": sentinel})
+		func(_ *handlers, _ context.Context, _ contract.Request) (*contract.Result, error) {
+			return contract.JSONResult(map[string]any{"secret": sentinel})
 		},
 	)
 	sdkmcp.AddTool[map[string]any, any](
@@ -217,15 +219,6 @@ func task6PostHandlerFailureServer(sentinel string) *sdkmcp.Server {
 		officialToolHandler(definition.bind(&handlers{})),
 	)
 	return server
-}
-
-func task6CaptureLogs(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	previousLogger := slog.Default()
-	logs := &bytes.Buffer{}
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previousLogger) })
-	return logs
 }
 
 func task6AssertPostHandlerFailureIsPrivate(
@@ -243,7 +236,7 @@ func task6AssertPostHandlerFailureIsPrivate(
 
 func TestMCPPostHandlerErrorIsolationModernHTTP(t *testing.T) {
 	const sentinel = "task6-http-private-output"
-	logs := task6CaptureLogs(t)
+	logs := mcptest.CaptureLogs(t)
 	handler := sdkmcp.NewStreamableHTTPHandler(
 		func(*http.Request) *sdkmcp.Server {
 			return task6PostHandlerFailureServer(sentinel)
@@ -266,7 +259,7 @@ func TestMCPPostHandlerErrorIsolationModernHTTP(t *testing.T) {
 
 func TestMCPPostHandlerErrorIsolationModernStdio(t *testing.T) {
 	const sentinel = "task6-stdio-private-output"
-	logs := task6CaptureLogs(t)
+	logs := mcptest.CaptureLogs(t)
 	peer := newTask5RawStdioPeerWithServer(t, task6PostHandlerFailureServer(sentinel))
 	response, raw := peer.callRaw(
 		t,
@@ -471,7 +464,7 @@ func TestMCPStdioLegacyCanConfirmCalendarMutation(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	backend := &calendarMCPFake{}
-	peer := newTask5RawStdioPeer(t, ServeOptions{Calendar: backend, DelegatedOnly: true, AllowCalendarWrites: true})
+	peer := newTask5RawStdioPeer(t, delegatedCalendarOptions(backend, "calendar.write"))
 	initialized := peer.call(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"calendar-confirmation-test","version":"1"}}}`)
 	requirements.Nil(initialized.Error)
 	peer.writeLiteralLine(t, `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`)
@@ -609,7 +602,7 @@ func TestMCPModernHTTPHeaderAgreement(t *testing.T) {
 		Engine: &querytest.MockEngine{},
 	}, HTTPOptions{}).Handler
 	discoverBody := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
-	toolBody := task3ToolCallBody(1, ToolGetStats, `{}`)
+	toolBody := task3ToolCallBody(1, messages.ToolGetStats, `{}`)
 	tests := []struct {
 		name       string
 		request    *http.Request
@@ -731,52 +724,73 @@ func TestMCPModernHTTPOriginAuthAndBodyLimit(t *testing.T) {
 	checks.Equal("no-store", recorder.Header().Get("Cache-Control"))
 }
 
-func TestMCPModernHTTPCancellation(t *testing.T) {
-	started := make(chan struct{}, 1)
-	release := make(chan struct{})
-	canceled := make(chan struct{}, 1)
-	engine := &querytest.MockEngine{
-		GetTotalStatsFunc: func(ctx context.Context, _ query.StatsOptions) (*query.TotalStats, error) {
-			started <- struct{}{}
-			select {
-			case <-ctx.Done():
-				canceled <- struct{}{}
-				return nil, ctx.Err()
-			case <-release:
-				return &query.TotalStats{}, nil
+func TestMCPHTTPCancellation(t *testing.T) {
+	for _, protocolVersion := range []string{task3ModernProtocolVersion, "2025-11-25"} {
+		t.Run(protocolVersion, func(t *testing.T) {
+			started := make(chan struct{}, 1)
+			release := make(chan struct{})
+			canceled := make(chan struct{}, 1)
+			engine := &querytest.MockEngine{
+				GetTotalStatsFunc: func(ctx context.Context, _ query.StatsOptions) (*query.TotalStats, error) {
+					started <- struct{}{}
+					select {
+					case <-ctx.Done():
+						canceled <- struct{}{}
+						return nil, ctx.Err()
+					case <-release:
+						return &query.TotalStats{}, nil
+					}
+				},
 			}
-		},
-	}
-	handler := newMCPHTTPServer(ServeOptions{Engine: engine}, HTTPOptions{}).Handler
-	ctx, cancel := context.WithCancel(t.Context())
-	req := task3ModernRequest(t.Context(), "tools/call", ToolGetStats, task3ToolCallBody(1, ToolGetStats, `{}`)).WithContext(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = task3Serve(handler, req)
-	}()
+			handler := newMCPHTTPServer(ServeOptions{Engine: engine}, HTTPOptions{}).Handler
+			newRequest := func(ctx context.Context, method, name, body string) *http.Request {
+				req := task3ModernRequest(ctx, method, name, body)
+				req.Header.Set("Mcp-Protocol-Version", protocolVersion)
+				return req
+			}
+			listBody := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+			callBody := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_stats","arguments":{}}}`
+			if protocolVersion == task3ModernProtocolVersion {
+				listBody = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+				callBody = task3ToolCallBody(2, messages.ToolGetStats, `{}`)
+			}
+			// Requests share one server, so a call must follow its own request and
+			// not the one that came first.
+			recorder, response := task3Serve(handler, newRequest(t.Context(), "tools/list", "", listBody))
+			task3RequireSuccess(t, recorder, response)
 
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		close(release)
-		require.FailNow(t, "blocking tool handler did not start")
-	}
-	cancel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req := newRequest(ctx, "tools/call", messages.ToolGetStats, callBody)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = task3Serve(handler, req)
+			}()
 
-	wasCanceled := false
-	select {
-	case <-canceled:
-		wasCanceled = true
-	case <-time.After(5 * time.Second):
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				close(release)
+				require.FailNow(t, "blocking tool handler did not start")
+			}
+			cancel()
+
+			wasCanceled := false
+			select {
+			case <-canceled:
+				wasCanceled = true
+			case <-time.After(5 * time.Second):
+			}
+			close(release)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "HTTP request did not finish after releasing handler")
+			}
+			assert.True(t, wasCanceled, "canceling the HTTP request must cancel the real tool handler")
+		})
 	}
-	close(release)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "HTTP request did not finish after releasing handler")
-	}
-	assert.True(t, wasCanceled, "canceling the HTTP request must cancel the real tool handler")
 }
 
 type task3CountingManifestSaver struct {
@@ -890,8 +904,8 @@ func TestMCPInvocationLimitRateBurst(t *testing.T) {
 	handler := newMCPHTTPServerWithPolicy(ServeOptions{Engine: engine}, HTTPOptions{}, policy).Handler
 
 	for id := 1; id <= 2; id++ {
-		body := task3ToolCallBody(id, ToolGetStats, `{}`)
-		recorder, response := task3Serve(handler, task3ModernRequest(t.Context(), "tools/call", ToolGetStats, body))
+		body := task3ToolCallBody(id, messages.ToolGetStats, `{}`)
+		recorder, response := task3Serve(handler, task3ModernRequest(t.Context(), "tools/call", messages.ToolGetStats, body))
 		task3RequireSuccess(t, recorder, response)
 		assert.Equal(true, response.Result["isError"], "result: %#v", response.Result)
 		assert.Equal("server is busy; retry this tool call later", task3ToolErrorText(t, response))
@@ -1044,8 +1058,8 @@ func TestMCPInvocationLimitConcurrentCallsShareHTTPPolicy(t *testing.T) {
 	for id := 1; id <= 8; id++ {
 		go func() {
 			defer wait.Done()
-			body := task3ToolCallBody(id, ToolGetStats, `{}`)
-			_, _ = task3Serve(handler, task3ModernRequest(t.Context(), "tools/call", ToolGetStats, body))
+			body := task3ToolCallBody(id, messages.ToolGetStats, `{}`)
+			_, _ = task3Serve(handler, task3ModernRequest(t.Context(), "tools/call", messages.ToolGetStats, body))
 		}()
 	}
 	for range 8 {
@@ -1062,10 +1076,10 @@ func TestMCPInvocationLimitConcurrentCallsShareHTTPPolicy(t *testing.T) {
 	var ninthResponse task3RPCResponse
 	go func() {
 		defer close(ninthDone)
-		body := task3ToolCallBody(9, ToolGetStats, `{}`)
+		body := task3ToolCallBody(9, messages.ToolGetStats, `{}`)
 		ninthRecorder, ninthResponse = task3Serve(
 			handler,
-			task3ModernRequest(t.Context(), "tools/call", ToolGetStats, body),
+			task3ModernRequest(t.Context(), "tools/call", messages.ToolGetStats, body),
 		)
 	}()
 

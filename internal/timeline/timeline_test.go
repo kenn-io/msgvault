@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -14,8 +15,10 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/timeline"
 )
@@ -112,7 +115,7 @@ func seedTimelineArchive(t *testing.T) (*storetest.Fixture, timeline.Sources, in
 	require.NoError(err)
 	require.NoError(f.Store.ReplaceMessageRecipients(evtID, "to", []int64{alice}, []string{"Alice"}))
 
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 	require.NoError(err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
@@ -123,6 +126,59 @@ func seedTimelineArchive(t *testing.T) (*storetest.Fixture, timeline.Sources, in
 	require.NoError(err)
 	src.Clock = func() time.Time { return day.Add(time.Hour) }
 	return f, src, alicePerson.ID, msg1, msg2, "evt:" + strconv.FormatInt(evtID, 10)
+}
+
+func TestTimelineDuringFirstIndexAndTimezoneRebuild(t *testing.T) {
+	f := storetest.New(t)
+	day := time.Date(2024, 2, 1, 12, 0, 0, 0, time.UTC)
+	for _, date := range []time.Time{day, day.AddDate(0, 0, 1)} {
+		f.PersistEmail(storetest.EmailSpec{From: "sender@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: date})
+	}
+	sender := f.EnsureParticipant("sender@example.test", "Sender", "example.test")
+	_, _, err := f.Store.CreatePersonFromParticipant(sender)
+	require.NoError(t, err)
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC", BatchSize: 1, MaxBatches: 1})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.ErrorIs(t, err, activity.ErrWorkRemaining)
+
+	src := timeline.Sources{Store: f.Store, Location: time.UTC}
+	scope := timeline.Scope{Owner: true}
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{Date: day.Format(time.DateOnly), Scope: scope})
+	require.NoError(t, err)
+	assert.True(t, tl.ActivityUninitialized)
+	assert.True(t, tl.ActivityPending)
+	require.Len(t, tl.Days, 1)
+	assert.NotEmpty(t, tl.Days[0].Bursts)
+
+	tl, err = timeline.Build(t.Context(), src, timeline.Request{Scope: scope})
+	require.NoError(t, err)
+	require.Len(t, tl.History, 1)
+	assert.Equal(t, day.Format(time.DateOnly), tl.History[0].Time.Format(time.DateOnly))
+
+	tl, err = timeline.Build(t.Context(), src, timeline.Request{With: "sender@example.test", Scope: scope})
+	require.NoError(t, err)
+	require.NotNil(t, tl.Person)
+	assert.Positive(t, tl.Person.PersonID)
+	assert.Zero(t, tl.Person.InteractionCount)
+	assert.Nil(t, tl.Person.LastContactAt)
+	assert.Empty(t, tl.Person.CadenceStatus)
+
+	for range 15 {
+		_, err = projector.RunOnce(t.Context())
+		if err == nil {
+			break
+		}
+		require.ErrorIs(t, err, activity.ErrWorkRemaining)
+	}
+	require.NoError(t, err)
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	_, err = activityrepo.New(f.Store).ClaimActivityTimezoneTransitionContext(t.Context(), ny.String())
+	require.NoError(t, err)
+	src.Location = ny
+	_, err = timeline.Build(t.Context(), src, timeline.Request{Scope: scope})
+	require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
 }
 
 func TestTimelinePartialPersonHandle(t *testing.T) {
@@ -181,6 +237,120 @@ func TestTimelinePartialUnicodePersonName(t *testing.T) {
 	require.Len(t, ambiguous.Candidates, 2)
 	assert.Equal(t, elodiePerson.ID, ambiguous.Candidates[0].PersonID)
 	assert.Equal(t, elona, ambiguous.Candidates[1].ParticipantID)
+}
+
+func TestTimelineAnchorDailyNotes(t *testing.T) {
+	f, src, _, msg1, msg2, _ := seedTimelineArchive(t)
+	for _, date := range []string{"2026-10-20", "2026-10-21"} {
+		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: date, Body: "Note for " + date, Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{
+		Around: "2026-10-21",
+		Scope:  timeline.Scope{Owner: true},
+	})
+	require.NoError(t, err)
+	var bodies []string
+	var mailIDs []int64
+	for _, entry := range tl.History {
+		if entry.Burst != nil {
+			mailIDs = append(mailIDs, entry.Burst.AnchorMessageID)
+		}
+		if entry.Note != nil {
+			bodies = append(bodies, entry.Note.Body.Text)
+		}
+	}
+	assert.NotEmpty(t, mailIDs)
+	assert.Subset(t, []int64{msg1, msg2}, mailIDs)
+	assert.Equal(t, []string{"Note for 2026-10-21", "Met Alice about Q4 targets"}, bodies)
+}
+
+func TestTimelineAnchorSkippedDate(t *testing.T) {
+	f := storetest.New(t)
+	loc, err := time.LoadLocation("Pacific/Apia")
+	require.NoError(t, err)
+	for _, date := range []string{"2011-12-30", "2011-12-31"} {
+		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: date, Body: date, Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: loc}, timeline.Request{
+		Around: "2011-12-30", Scope: timeline.Scope{Owner: true},
+	})
+	require.NoError(t, err)
+	require.Len(t, tl.History, 1)
+	require.NotNil(t, tl.History[0].Note)
+	assert.Equal(t, "2011-12-30", tl.History[0].Note.Body.Text)
+
+	// Mail on the 31st brings in both notes, which share the same midnight.
+	at := time.Date(2011, 12, 31, 14, 0, 0, 0, loc)
+	f.NewMessage().WithSourceMessageID("apia-mail").WithSentAt(at).Create(t, f.Store)
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: loc.String()})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	for range 100 {
+		tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: loc}, timeline.Request{
+			Around: "2011-12-30", Scope: timeline.Scope{Owner: true},
+		})
+		require.NoError(t, err)
+		var bodies []string
+		for _, entry := range tl.History {
+			if entry.Note != nil {
+				bodies = append(bodies, entry.Note.Body.Text)
+			}
+		}
+		require.Equal(t, []string{"2011-12-30", "2011-12-31"}, bodies)
+	}
+}
+
+func TestTimelineAnchorEqualTimeNoteOrder(t *testing.T) {
+	f := storetest.New(t)
+	const day = "2001-01-01"
+	// Backdated notes share midnight. Include IDs on both sides of 10.
+	for i := 1; i <= 10; i++ {
+		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: day, Body: strconv.Itoa(i), Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store}, timeline.Request{
+		Around: day, Scope: timeline.Scope{Owner: true},
+	})
+	require.NoError(t, err)
+	require.Len(t, tl.History, 10)
+	for i, entry := range tl.History {
+		require.NotNil(t, entry.Note)
+		require.Equal(t, strconv.Itoa(i+1), entry.Note.Body.Text)
+	}
+}
+
+func TestTimelineAnchorEqualTimeMeetingOrder(t *testing.T) {
+	f, src, _, _, msg2, evtRef := seedTimelineArchive(t)
+	// The fixture's meeting starts at 16:00; move its reply to that instant.
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sent_at = ? WHERE id = ?`),
+		time.Date(2026, 10, 22, 16, 0, 0, 0, time.UTC), msg2)
+	require.NoError(t, err)
+	msgRef := "msg:" + strconv.FormatInt(msg2, 10)
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{
+		Around: msgRef, Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+	})
+	require.NoError(t, err)
+	var refs []string
+	for _, entry := range tl.History {
+		if entry.Ref == evtRef || entry.Ref == msgRef {
+			refs = append(refs, entry.Ref)
+		}
+	}
+	assert.Equal(t, []string{evtRef, msgRef}, refs)
 }
 
 func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
@@ -293,11 +463,13 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal(timeline.ModeAnchor, tl.Mode)
 		require.NotNil(tl.Anchor)
 		assert.Equal(msgRef, tl.Anchor.Ref)
-		require.Len(tl.History, 1, "before=0 after=0 must not include surrounding 48h meetings")
-		assert.True(tl.History[0].Anchor)
-		assert.Equal(msgRef, tl.History[0].Ref)
-		require.NotNil(tl.History[0].Message)
-		assert.Equal("Draft attached", tl.History[0].Message.Snippet.Text)
+		require.Len(tl.History, 2, "before=0 after=0 must include only the daily note and anchor, without surrounding meetings")
+		require.NotNil(tl.History[0].Note)
+		assert.Equal("Met Alice about Q4 targets", tl.History[0].Note.Body.Text)
+		assert.True(tl.History[1].Anchor)
+		assert.Equal(msgRef, tl.History[1].Ref)
+		require.NotNil(tl.History[1].Message)
+		assert.Equal("Draft attached", tl.History[1].Message.Snippet.Text)
 		_, err = json.Marshal(tl)
 		require.NoError(err)
 	})
@@ -315,7 +487,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		m.Snippet = sql.NullString{String: "Draft \xff invalid", Valid: true}
 		badID, err := f.Store.UpsertMessage(m)
 		require.NoError(err)
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -394,7 +566,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			RawFormat: "granola_json",
 		})
 		require.NoError(err)
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -455,8 +627,10 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope: trScope,
 		})
 		require.NoError(err)
+		assert.Contains(delAnchorTL.OmittedSections, "notes")
 		foundDelAnchor := false
 		for _, e := range delAnchorTL.History {
+			assert.Nil(e.Note)
 			if e.Kind == "meeting" && e.Ref == wantRef {
 				foundDelAnchor = true
 			}
@@ -481,9 +655,9 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			RawFormat: "granola_json",
 		})
 		require.NoError(err)
-		parsedEv, err := store.ParseMeetingLinkRef(evtRef)
+		parsedEv, err := meetinglink.Parse(evtRef)
 		require.NoError(err)
-		parsedTr, err := store.ParseMeetingLinkRef("msg:" + strconv.FormatInt(linkedTrID, 10))
+		parsedTr, err := meetinglink.Parse("msg:" + strconv.FormatInt(linkedTrID, 10))
 		require.NoError(err)
 		_, err = f.Store.DecideMeetingLinkContext(t.Context(), parsedEv, parsedTr, "link")
 		require.NoError(err)
@@ -617,7 +791,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.NoError(err)
 		require.NoError(f.Store.ReplaceMessageRecipients(overnightID, "to", []int64{alicePart}, []string{"Alice"}))
 
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -773,7 +947,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		mB.Snippet = sql.NullString{String: "Same timestamp B", Valid: true}
 		idB, err := f.Store.UpsertMessage(mB)
 		require.NoError(err)
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -830,7 +1004,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			_, err = f.Store.UpsertMessage(m)
 			require.NoError(err)
 		}
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -938,7 +1112,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.NoError(err)
 		require.NoError(f.Store.ReplaceMessageRecipients(trID, "to", []int64{grace}, []string{"Grace"}))
 
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -1015,12 +1189,12 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.Len(tl.Days[0].Notes, 1)
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "Manual note before activity build")
-		assert.Contains(md, "Conversations will appear when activity has been indexed.")
+		assert.Contains(md, "Activity, history, and contact details may be incomplete until indexing finishes.")
 		tl.Days[0].Notes = nil
 		tl.ActivityUninitialized = false
 		md = timeline.Markdown(tl)
 		assert.Contains(md, "- (no projected activity)")
-		assert.NotContains(md, "Conversations will appear when activity has been indexed.")
+		assert.NotContains(md, "Activity, history, and contact details may be incomplete until indexing finishes.")
 	})
 
 	t.Run("over ten upcoming meetings tomorrow caps at ten and sets Truncated", func(t *testing.T) {
@@ -1042,7 +1216,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			})
 			require.NoError(err)
 		}
-		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
+		proj, err := activity.NewProjector(activityrepo.New(fresh.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
 		require.NoError(err)
@@ -1095,9 +1269,10 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope:     timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.NoError(err)
-		require.Len(tl.History, 1)
-		require.NotNil(tl.History[0].Meeting)
-		assert.Equal("cancelled", tl.History[0].Meeting.Status)
+		require.Len(tl.History, 2)
+		require.NotNil(tl.History[0].Note)
+		require.NotNil(tl.History[1].Meeting)
+		assert.Equal("cancelled", tl.History[1].Meeting.Status)
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "[meeting cancelled] Cancelled Sync")
 	})
@@ -1131,7 +1306,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
 
 		// After initialization, genuinely missing references still return ErrUnknownReference.
-		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
+		proj, err := activity.NewProjector(activityrepo.New(fresh.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
 		require.NoError(err)
@@ -1218,7 +1393,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			require.NoError(err)
 		}
 
-		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "America/Sao_Paulo"})
+		proj, err := activity.NewProjector(activityrepo.New(fresh.Store), activity.Options{Timezone: "America/Sao_Paulo"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
 		require.NoError(err)
@@ -1329,7 +1504,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.NoError(err)
 		require.NoError(fresh.Store.ReplaceMessageRecipients(allDayID, "to", []int64{alicePart}, []string{"Alice TZ"}))
 
-		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "America/New_York"})
+		proj, err := activity.NewProjector(activityrepo.New(fresh.Store), activity.Options{Timezone: "America/New_York"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
 		require.NoError(err)
@@ -1385,8 +1560,10 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal("burst", relTL.History[1].Kind)
 	})
 
-	t.Run("undated relationship view includes older completed recurring series", func(t *testing.T) {
-		require, assert := require.New(t), assert.New(t)
+	const cancelled = `"status":"cancelled"`
+	testSeries := func(t *testing.T, rule string, dated bool, editsByYear map[int]string) *timeline.Timeline {
+		t.Helper()
+		require := require.New(t)
 		fresh := storetest.New(t)
 		colleaguePart := fresh.EnsureParticipant("former-colleague@example.test", "Former Colleague", "example.test")
 		_, _, err := fresh.Store.CreatePersonFromParticipant(colleaguePart)
@@ -1396,21 +1573,40 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.NoError(err)
 		require.NoError(fresh.Store.UpdateSourceSyncConfig(t.Context(), calSrc.ID, `{"calendar_id":"owner@example.test","time_zone":"UTC"}`))
 
-		// Completed 3-occurrence weekly series from March 2023 (over 3 years before clock in Oct 2026).
+		const key = "Lunch"
 		seriesStart := time.Date(2023, 3, 1, 15, 0, 0, 0, time.UTC)
+		if rule == "FREQ=MONTHLY" && !dated {
+			seriesStart = time.Date(2026, 10, 1, 15, 0, 0, 0, time.UTC)
+		}
+		recurrence, err := json.Marshal(strings.Split("RRULE:"+rule, "\n"))
+		require.NoError(err)
 		seriesEnd := seriesStart.Add(30 * time.Minute)
-		rawSeries := fmt.Sprintf(`{"id":"evt-old-series","status":"confirmed","start":{"dateTime":%q,"timeZone":"UTC"},"end":{"dateTime":%q,"timeZone":"UTC"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"],"attendees":[{"email":"former-colleague@example.test","displayName":"Former Colleague"}]}`,
-			seriesStart.Format(time.RFC3339), seriesEnd.Format(time.RFC3339))
+		rawSeries := fmt.Sprintf(`{"id":%q,"status":"confirmed","start":{"dateTime":%q,"timeZone":"UTC"},"end":{"dateTime":%q,"timeZone":"UTC"},"recurrence":%s,"attendees":[{"email":"former-colleague@example.test","displayName":"Former Colleague"}]}`,
+			key, seriesStart.Format(time.RFC3339), seriesEnd.Format(time.RFC3339), recurrence)
 		seriesID, err := fresh.Store.PersistMessage(&store.MessagePersistData{
-			Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: "cal-old-series", MessageType: "calendar_event", SentAt: sql.NullTime{Time: seriesStart, Valid: true}, Subject: sql.NullString{String: "2023 Weekly Sync", Valid: true}},
-			Conversation: &store.ConversationPersistData{SourceConversationID: "cal-old-series", ConversationType: "calendar", Title: "2023 Weekly Sync"},
+			Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: key, MessageType: "calendar_event", SentAt: sql.NullTime{Time: seriesStart, Valid: true}, Subject: sql.NullString{String: key, Valid: true}},
+			Conversation: &store.ConversationPersistData{SourceConversationID: key, ConversationType: "calendar", Title: key},
 			RawMIME:      []byte(rawSeries), RawFormat: "gcal_json",
 			Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
 		})
 		require.NoError(err)
 		require.NoError(fresh.Store.ReplaceMessageRecipients(seriesID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
-
-		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
+		for year, fields := range editsByYear {
+			at := seriesStart.AddDate(year-seriesStart.Year(), 0, 0)
+			id := fmt.Sprintf("%s_%s", key, at.Format("20060102T150405Z"))
+			raw := fmt.Sprintf(`{"id":%q,%s,"recurringEventId":%q,"originalStartTime":{"dateTime":%q,"timeZone":"UTC"}}`, id, fields, key, at.Format(time.RFC3339))
+			editID, err := fresh.Store.PersistMessage(&store.MessagePersistData{
+				Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: id, MessageType: "calendar_event", SentAt: sql.NullTime{Time: at, Valid: true}},
+				Conversation: &store.ConversationPersistData{SourceConversationID: key, ConversationType: "calendar", Title: key},
+				RawMIME:      []byte(raw), RawFormat: "gcal_json",
+				Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+			})
+			require.NoError(err)
+			if fields != cancelled {
+				require.NoError(fresh.Store.ReplaceMessageRecipients(editID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
+			}
+		}
+		proj, err := activity.NewProjector(activityrepo.New(fresh.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
 		require.NoError(err)
@@ -1420,11 +1616,56 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Location: time.UTC,
 			Clock:    func() time.Time { return time.Date(2026, 10, 22, 18, 0, 0, 0, time.UTC) },
 		}
-		tl, err := timeline.Build(t.Context(), freshSrc, timeline.Request{
+		req := timeline.Request{
 			With:  "former-colleague@example.test",
 			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
-		})
+		}
+		if dated {
+			req.From, req.To = "2023-03-01", "2023-03-31"
+		}
+		tl, err := timeline.Build(t.Context(), freshSrc, req)
 		require.NoError(err)
+		return tl
+	}
+	t.Run("undated relationship view warns about partial series", func(t *testing.T) {
+		assert.True(t, testSeries(t, "FREQ=MONTHLY", false, nil).Truncated)
+		assert.True(t, testSeries(t, "FREQ=MONTHLY;COUNT=24", false, nil).Truncated)
+		assert.False(t, testSeries(t, "FREQ=MONTHLY", true, nil).Truncated)
+	})
+	t.Run("excluded dates do not count as omitted history", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=4\nEXDATE:20230301T150000Z,20240301T150000Z,20250301T150000Z", false, nil)
+		require.Len(t, tl.History, 1)
+		assert.False(t, tl.Truncated)
+	})
+	t.Run("a meeting underway when history begins is not omitted", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=4\nEXDATE:20230301T150000Z,20240301T150000Z,20250301T150000Z\nRDATE:20251022T174500Z", false, nil)
+		require.Len(t, tl.History, 2)
+		assert.False(t, tl.Truncated)
+	})
+	t.Run("a meeting moved into the window is not omitted", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=5", false, map[int]string{
+			2023: cancelled, 2024: cancelled, 2025: cancelled,
+			2027: `"status":"confirmed","start":{"dateTime":"2026-11-01T15:00:00Z","timeZone":"UTC"},"end":{"dateTime":"2026-11-01T15:30:00Z","timeZone":"UTC"}`,
+		})
+		require.Len(t, tl.History, 2)
+		assert.Equal(t, "2026-11-01", tl.History[0].Time.UTC().Format(time.DateOnly))
+		assert.False(t, tl.Truncated)
+	})
+	t.Run("cancelled dates outside the window do not count as omitted meetings", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=5", false, map[int]string{2023: cancelled, 2024: cancelled, 2025: cancelled, 2027: cancelled})
+		require.Len(t, tl.History, 1)
+		assert.False(t, tl.Truncated)
+	})
+	t.Run("a remaining future date counts as omitted", func(t *testing.T) {
+		assert.True(t, testSeries(t, "FREQ=YEARLY;COUNT=5", false, map[int]string{2023: cancelled, 2024: cancelled, 2025: cancelled}).Truncated)
+	})
+	t.Run("extra date before the history window", func(t *testing.T) {
+		assert.True(t, testSeries(t, "FREQ=WEEKLY;COUNT=3\nRDATE:20210101T150000Z", false, nil).Truncated)
+	})
+	t.Run("undated relationship view includes older completed recurring series", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		tl := testSeries(t, "FREQ=WEEKLY;COUNT=3", false, nil)
+		assert.False(tl.Truncated)
 		require.Len(tl.History, 3, "undated relationship view must include completed recurring series older than 1 year")
 		assert.Equal("2023-03-15", tl.History[0].Time.UTC().Format(time.DateOnly))
 		assert.Equal("2023-03-08", tl.History[1].Time.UTC().Format(time.DateOnly))
@@ -1437,7 +1678,7 @@ func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
 	f := storetest.New(t)
 	day := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
 	f.NewMessage().WithSourceMessageID("older-mail").WithSentAt(day).Create(t, f.Store)
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)
@@ -1455,4 +1696,86 @@ func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
 	previous, err := timeline.Build(t.Context(), src, timeline.Request{Date: "2026-12-21", Scope: timeline.Scope{Owner: true}})
 	require.NoError(t, err)
 	assert.Empty(t, previous.History)
+}
+
+func TestTimelineDateAnchorUsesLocalNoonAcrossDST(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	f := storetest.New(t)
+	src := timeline.Sources{
+		Store:    f.Store,
+		Location: ny,
+		Clock:    func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) },
+	}
+
+	tests := []struct {
+		name string
+		date string
+		want time.Time
+	}{
+		{name: "standard time", date: "2026-03-07", want: time.Date(2026, 3, 7, 17, 0, 0, 0, time.UTC)},
+		{name: "spring forward", date: "2026-03-08", want: time.Date(2026, 3, 8, 16, 0, 0, 0, time.UTC)},
+		{name: "fall back", date: "2026-11-01", want: time.Date(2026, 11, 1, 17, 0, 0, 0, time.UTC)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tl, err := timeline.Build(t.Context(), src, timeline.Request{
+				Around:    tc.date,
+				Before:    0,
+				BeforeSet: true,
+				After:     0,
+				AfterSet:  true,
+				Scope:     timeline.Scope{Owner: true},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, tl.Anchor)
+			assert.Equal(t, tc.want, tl.Anchor.Time.UTC())
+			assert.Equal(t, "12:00", tl.Anchor.Time.In(ny).Format("15:04"))
+		})
+	}
+}
+
+// A long event brings in notes for the day it is listed on, not every day it covers.
+func TestTimelineAnchorLongEventNotes(t *testing.T) {
+	f := storetest.New(t)
+	calSrc, err := f.Store.GetOrCreateSource("gcal", "owner@example.test")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpdateSourceSyncConfig(t.Context(), calSrc.ID, `{"calendar_id":"owner@example.test","time_zone":"UTC"}`))
+	_, err = f.Store.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{
+			SourceID:        calSrc.ID,
+			SourceMessageID: "sabbatical",
+			MessageType:     "calendar_event",
+			SentAt:          sql.NullTime{Time: time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), Valid: true},
+			Subject:         sql.NullString{String: "Sabbatical", Valid: true},
+		},
+		Conversation: &store.ConversationPersistData{
+			SourceConversationID: "sabbatical", ConversationType: "calendar", Title: "Sabbatical",
+		},
+		RawMIME:   []byte(`{"id":"sabbatical","status":"confirmed","start":{"date":"2026-10-20"},"end":{"date":"2027-04-20"}}`),
+		RawFormat: "gcal_json",
+		Metadata:  &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+	})
+	require.NoError(t, err)
+	for _, date := range []string{"2026-10-20", "2026-10-21", "2026-11-02", "2026-11-03"} {
+		_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: date, Body: date, Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+
+	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{
+		Around: "2026-11-02", Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+	})
+	require.NoError(t, err)
+	var got []string
+	for _, entry := range tl.History {
+		if entry.Meeting != nil {
+			got = append(got, entry.Meeting.Title.Text)
+		}
+		if entry.Note != nil {
+			got = append(got, entry.Note.Body.Text)
+		}
+	}
+	assert.Equal(t, []string{"Sabbatical", "2026-10-20", "2026-11-02"}, got)
 }

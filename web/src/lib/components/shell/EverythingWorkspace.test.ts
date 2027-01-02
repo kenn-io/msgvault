@@ -11,7 +11,7 @@ import { createCaptureClient } from '../../telemetry/capture.test-support';
 import { IntegrationReadiness } from '../../kata/kata-ready.svelte';
 import { mediaReadinessKey } from '../../search/media-ready.svelte';
 import { searchModePreference } from '../../search/modes';
-import { LOAD_THROUGH_END_MAX_PAGES } from '../../explore/paging';
+import { END_BULK_PAGES } from '../../explore/paging';
 import { sourceGroup } from '../../explore/fixtures.test-support';
 import { ExploreState, parseExploreURLState } from '../../explore/state.svelte';
 import AppShell from './AppShell.svelte';
@@ -27,6 +27,7 @@ const createAPIClient = (fetchFn: typeof fetch, localFetch: typeof fetch = async
   if (path === '/api/v1/deletions') return Response.json({ manifests: [] });
   if (path === '/api/v1/embeddings/local') return localFetch(input, init);
   if (path === '/api/v1/saved-views') return Response.json({ saved_views: [] });
+  if (path === '/api/v1/promo/claim') return new Response(null, { status: 204 });
   // A source keeps Messages on its results instead of first-run setup.
   if (path === '/api/v1/sources/status') return Response.json({ sources: [sourceStatus({ id: 900 })] });
   if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
@@ -590,7 +591,7 @@ describe('EverythingWorkspace', () => {
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
     expect(await screen.findByText(/Semantic index: 50% of 2 items/)).toBeDefined();
-    expect(await screen.findByText('Vector search is still building.')).toBeDefined();
+    expect(await screen.findByText('Search by meaning is starting. Try again in a moment.')).toBeDefined();
     expect(screen.getByRole('radio', { name: 'Semantic' }).getAttribute('aria-checked')).toBe('true');
     expect(state.current.searchMode).toBe('semantic');
     rendered.unmount();
@@ -770,6 +771,9 @@ describe('EverythingWorkspace', () => {
     }));
     await Promise.resolve();
     await Promise.resolve();
+    // kit-ui batches scrollbar layout in an animation frame. Flush that work
+    // before checking for a leaked coverage poll, whose first delay is 1s.
+    vi.advanceTimersToNextFrame();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(2_000);
 
@@ -783,6 +787,8 @@ describe('EverythingWorkspace', () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     const requests: Request[] = [];
     let coverageCalls = 0;
+    let finishBuild!: (response: Response) => void;
+    const pendingBuild = new Promise<Response>((resolve) => { finishBuild = resolve; });
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
       requests.push(request);
@@ -796,11 +802,7 @@ describe('EverythingWorkspace', () => {
           cache_revision: 'cache-1', actions: coverageCalls === 1 ? ['build_index'] : []
         });
       }
-      if (path.endsWith('/cli/run')) {
-        return new Response(`${JSON.stringify({ type: 'complete' })}\n`, {
-          headers: { 'Content-Type': 'application/x-ndjson' }
-        });
-      }
+      if (path.endsWith('/cli/run')) return pendingBuild;
       return Response.json(exploreResponse());
     });
     const state = new ExploreState(window);
@@ -815,6 +817,11 @@ describe('EverythingWorkspace', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Build index' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+    await screen.findByText('Semantic index is initializing.');
+    expect(screen.queryByRole('button', { name: 'Build index' })).toBeNull();
+    finishBuild(new Response(`${JSON.stringify({ type: 'complete' })}\n`, {
+      headers: { 'Content-Type': 'application/x-ndjson' }
+    }));
     await screen.findByText('Semantic index: 100% of 2 items.');
 
     expect(coverageCalls).toBe(2);
@@ -1209,7 +1216,7 @@ describe('EverythingWorkspace', () => {
 
     Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 12, writable: true });
     await fireEvent.scroll(scrollBoxOf(grid));
-    await waitFor(() => expect(state.current.scrollAnchor).toEqual({ key: 'message:1', offset: 12 }));
+    await waitFor(() => expect(state.current.scrollAnchor).toEqual({ key: 'message:1', offset: 12, row: 0 }));
 
     expect(requests).toHaveLength(1);
     state.destroy();
@@ -1659,6 +1666,29 @@ describe('EverythingWorkspace', () => {
     state.destroy();
   });
 
+
+  it.for([
+    { revision: 'cache-1', count: 5, uncached: 2 },
+    { revision: 'live-1', count: 3, uncached: 3 }
+  ])('counts listed mail once and selects only cached mail ($revision)', async ({ revision, count, uncached }, { onTestFinished }) => {
+    window.history.replaceState(null, '', '/');
+    const rows = Array.from({ length: count }, (_, i) => ({ ...entry(i + 1), not_in_cache: i < uncached }));
+    const fetchFn = vi.fn<typeof fetch>(async (input) => Response.json(new URL((input as Request).url).pathname.endsWith('/explore/preflight')
+      ? { count: 3, deletable_count: 3, estimated_bytes: 30, cache_revision: 'cache-1', search_provenance: {}, unavailable_actions: [], action_targets: [], operation_token: 'operation-1', expires_at: '2027-07-19T10:05:00Z' }
+      : exploreResponse({ rows, total_count: 3, cache_revision: revision })));
+    const state = new ExploreState(window);
+    const view = render(AppShell, { client: createAPIClient(fetchFn), state });
+    onTestFinished(() => { view.unmount(); state.destroy(); });
+    const grid = await screen.findByRole('grid', { name: 'Messages results' });
+    await screen.findByText(`Synthetic subject ${count}`);
+
+    expect(await screen.findByText(`${count} items`)).toBeTruthy();
+    expect(grid.getAttribute('aria-rowcount')).toBe(String(count + 1));
+    if (uncached === count) return;
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Select all selectable items' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Select all 3 matching' }));
+    expect(await screen.findByText('All 3 selected')).toBeTruthy();
+  });
 
   it('loads cursor pages from grid interaction and deduplicates stable server keys', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
@@ -2388,40 +2418,10 @@ describe('EverythingWorkspace', () => {
   });
 
 
-  it('caps End at LOAD_THROUGH_END_MAX_PAGES pages per press', async () => {
-    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
-    let explorePostCount = 0;
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const request = input instanceof Request ? input : new Request(input);
-      const path = new URL(request.url).pathname;
-      if (path !== '/api/v1/explore') return Response.json(exploreResponse());
-      explorePostCount += 1;
-      const page = explorePostCount;
-      return Response.json(exploreResponse({
-        rows: [entry(page)], total_count: 10_000, next_cursor: `cursor-${page}`
-      }));
-    });
-    const state = new ExploreState(window);
-    const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
-    const grid = await screen.findByRole('grid', { name: 'Messages results' });
-    await screen.findByText('Synthetic subject 1');
-
-    grid.focus();
-    await fireEvent.keyDown(grid, { key: 'End' });
-
-    await waitFor(() => expect(explorePostCount).toBe(1 + LOAD_THROUGH_END_MAX_PAGES));
-    expect(await screen.findByText(/press End again to continue/)).toBeDefined();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(explorePostCount).toBe(1 + LOAD_THROUGH_END_MAX_PAGES);
-    rendered.unmount();
-    state.destroy();
-  });
-
-
   it('clears the End pause notice once a later press reaches the true end', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     let explorePostCount = 0;
-    const totalPages = 1 + LOAD_THROUGH_END_MAX_PAGES + 2;
+    const totalPages = 1 + END_BULK_PAGES + 2;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
       const path = new URL(request.url).pathname;
@@ -2440,7 +2440,7 @@ describe('EverythingWorkspace', () => {
 
     grid.focus();
     await fireEvent.keyDown(grid, { key: 'End' });
-    await waitFor(() => expect(explorePostCount).toBe(1 + LOAD_THROUGH_END_MAX_PAGES));
+    await waitFor(() => expect(explorePostCount).toBe(1 + END_BULK_PAGES));
     expect(await screen.findByText(/press End again to continue/)).toBeDefined();
 
     await fireEvent.keyDown(grid, { key: 'End' });
@@ -3117,7 +3117,7 @@ it('checks local availability once and opens Settings from the full-text results
     const request = input as Request;
     if (new URL(request.url).pathname === '/api/v1/embeddings/local') {
       methods.push(request.method);
-      return Response.json({ host: 'archive.example.test', enabled: false, provider: '', phase: 'idle', download_bytes: 290000000, done_bytes: 0, total_bytes: 0 });
+      return Response.json({ host: 'archive.example.test', enabled: false, provider: 'configured', phase: 'idle', download_bytes: 290000000, done_bytes: 0, total_bytes: 0 });
     }
     return Response.json(exploreResponse());
   };
@@ -3144,10 +3144,10 @@ it('checks local availability once and opens Settings from the full-text results
 
 it.each([
   { view: 'table', code: 'index_stale', detail: 'embedding scope account missing; fix [vector.embed.scope] accounts and restart the daemon', message: 'Check the embedding account scope in Settings and restart.', patch: {}, path: '/api/v1/explore' },
-  { view: 'table', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: {}, path: '/api/v1/explore' },
+  { view: 'table', code: 'vector_initializing', detail: 'Terminal instructions', message: 'Search by meaning is starting. Try again in a moment.', patch: {}, path: '/api/v1/explore' },
   { view: 'table', code: 'index_stale', detail: 'if this is a one-off account-scoped generation, set matching [vector.embed.scope] accounts and restart the daemon; otherwise run `msgvault embeddings build --full-rebuild` to rebuild', message: 'Check the embedding account scope in Settings and restart, or rebuild the search index.', patch: {}, path: '/api/v1/explore' },
-  { view: 'grouped results', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: { groupingChain: ['source'] as Array<'source'> }, path: '/api/v1/explore/groups' },
-  { view: 'timeline', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: { presentation: 'timeline' as const }, path: '/api/v1/explore' },
+  { view: 'grouped results', code: 'vector_init_failed', detail: 'Terminal instructions', message: "Search by meaning couldn't start.", patch: { groupingChain: ['source'] as Array<'source'> }, path: '/api/v1/explore/groups' },
+  { view: 'timeline', code: 'vector_initializing', detail: 'Terminal instructions', message: 'Search by meaning is starting. Try again in a moment.', patch: { presentation: 'timeline' as const }, path: '/api/v1/explore' },
 ])('offers settings for $code in $view: $message', async ({ code, detail, message, patch, path }) => {
   window.history.replaceState(null, '', '/');
   let requests = 0;
@@ -3165,50 +3165,45 @@ it.each([
     await screen.findByText(message);
     expect(screen.getByRole('button', { name: 'Try again' })).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
-    await waitFor(() => expect(state.current.workspace).toBe('settings'));
+    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
     state.commitNavigation({ workspace: 'everything' });
     await waitFor(() => expect(requests).toBe(2));
     await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    expect(state.current.searchMode).toBe('semantic');
   } finally { view.unmount(); state.destroy(); }
 });
 
-it('says search by meaning is off once', async () => {
+it.each([
+  { view: 'table', path: '/api/v1/explore', patch: {}, label: 'First message' },
+  { view: 'grouped results', path: '/api/v1/explore/groups', patch: { groupingChain: ['source'] as Array<'source'> }, label: 'Example source' },
+])('searches by words once search by meaning is off: $view', async ({ path, patch, label }) => {
+  searchModePreference.set('hybrid');
   window.history.replaceState(null, '', '/');
-  let coverageAnswered = false;
+  const modes: string[] = [];
+  const row = 'groupingChain' in patch ? { key: '1', label, count: 1, estimated_bytes: 0, latest_at: '2026-07-18T12:00:00Z' } : { key: 'message:1', kind: 'email', title: label, occurred_at: '2026-07-18T12:00:00Z', first_at: '2026-07-18T12:00:00Z', message_type: 'email', conversation_type: 'email', source_id: 1, source_type: 'gmail', source_identifier: 'owner@example.com', participant_labels: [], participant_ids: [], attachment_count: 0, attachment_size: 0, message_count: 1, deleted_from_source: false, conversation_id: 1, anchor_message_id: 1, match: {} };
   const client = createAPIClient(async input => {
-    const path = new URL((input as Request).url).pathname;
-    if (path === '/api/v1/explore') return Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
-    if (path.endsWith('/coverage')) {
-      coverageAnswered = true;
-      return Response.json({ status: 'disabled', eligible_count: 0, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', actions: [] });
-    }
-    return Response.json(exploreResponse());
-  });
+    const request = input as Request;
+    if (new URL(request.url).pathname !== path) return Response.json(exploreResponse());
+    const body = await request.clone().json();
+    modes.push(body.search_mode);
+    if (body.search_mode !== 'full_text') return Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
+    return Response.json(exploreResponse({ rows: [row], total_count: 1 }));
+  }, async () => Response.json({ host: 'archive.example.test', enabled: false, provider: 'builtin', phase: 'idle', download_bytes: 0, done_bytes: 0, total_bytes: 0 }));
   const state = new ExploreState(window);
-  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
+  state.replaceTransient({ query: 'orchard', searchMode: 'hybrid', ...patch });
   const view = render(AppShell, { client, state });
   try {
-    await screen.findByText('Search by meaning is off.');
-    await waitFor(() => expect(coverageAnswered).toBe(true));
-    await new Promise(resolve => setTimeout(resolve, 50));
-    expect(screen.queryByText(/Semantic search is disabled/)).toBeNull();
-  } finally { view.unmount(); state.destroy(); }
-});
-
-it('opens settings from a search error', async () => {
-  window.history.replaceState(null, '', '/');
-  const client = createAPIClient(async input => {
-    if (new URL((input as Request).url).pathname === '/api/v1/explore') return Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
-    return Response.json(exploreResponse());
-  });
-  const state = new ExploreState(window);
-  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
-  const view = render(AppShell, { client, state });
-  try {
-    await screen.findByText('Search by meaning is off.');
-    await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
-    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
-  } finally { view.unmount(); state.destroy(); }
+    await screen.findByText(label);
+    await screen.findByRole('button', { name: 'Turn on' });
+    expect(modes).toEqual(['hybrid', 'full_text']);
+    expect(state.current.searchMode).toBe('full_text');
+    expect(screen.queryByText('Search by meaning is off.')).toBeNull();
+    expect(searchModePreference.value).toBe('hybrid');
+  } finally {
+    view.unmount();
+    state.destroy();
+    searchModePreference.set(undefined);
+  }
 });
 
 it.each([

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/filenamediscovery"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
 )
 
 const filenameDiscoveryConsumer = "filename-discovery/v1"
@@ -142,7 +143,7 @@ func saveFilenameDiscoveryState(ctx context.Context, tx *loggedTx, state filenam
 // Existing generations remain for bounded cleanup after the new one is ready.
 func (s *Store) startFilenameDiscoveryTx(ctx context.Context, tx *loggedTx, state *filenameDiscoveryState) error {
 	q := boundQuerier{ctx: ctx, q: tx}
-	baseline, err := attachmentChangeBaseline(q)
+	baseline, err := attachmentjournal.Baseline(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -195,12 +196,12 @@ func (s *Store) FilenameDiscoveryBatchContext(ctx context.Context) (FilenameDisc
 			return err
 		}
 		q := boundQuerier{ctx: ctx, q: tx}
-		var consumer AttachmentChangeConsumer
+		var consumer attachmentjournal.Consumer
 		err = scanAttachmentChangeConsumer(q, filenameDiscoveryConsumer, &consumer)
-		if err != nil && !errors.Is(err, ErrAttachmentChangeConsumerMissing) {
+		if err != nil && !errors.Is(err, attachmentjournal.ErrConsumerMissing) {
 			return err
 		}
-		if state.Generation == 0 || errors.Is(err, ErrAttachmentChangeConsumerMissing) ||
+		if state.Generation == 0 || errors.Is(err, attachmentjournal.ErrConsumerMissing) ||
 			consumer.BaselineSequence != state.Baseline || consumer.LastSequence != state.LastSequence ||
 			consumer.ReconciliationComplete != (state.Phase != "bootstrap") {
 			if err := s.startFilenameDiscoveryTx(ctx, tx, &state); err != nil {
@@ -226,7 +227,7 @@ func (s *Store) FilenameDiscoveryBatchContext(ctx context.Context) (FilenameDisc
 			if err != nil {
 				return err
 			}
-			high, highErr := attachmentChangeBaseline(q)
+			high, highErr := attachmentjournal.Baseline(ctx, tx)
 			if highErr != nil {
 				return highErr
 			}
@@ -328,7 +329,7 @@ func (s *Store) filenameBootstrapTx(ctx context.Context, tx *loggedTx, state *fi
 		state.Revision++
 	}
 	if len(entries) < batchSize {
-		fence, err := attachmentChangeBaseline(boundQuerier{ctx: ctx, q: tx})
+		fence, err := attachmentjournal.Baseline(ctx, tx)
 		if err != nil {
 			return 0, err
 		}
@@ -410,13 +411,18 @@ func (s *Store) filenameReplayTx(ctx context.Context, tx *loggedTx, state *filen
 			updated_at=`+s.dialect.Now()+` WHERE consumer_key=?`, last, filenameDiscoveryConsumer); err != nil {
 			return 0, false, err
 		}
-		if err := pruneAttachmentChanges(boundQuerier{ctx: ctx, q: tx}); err != nil {
+		if err := attachmentjournal.Prune(ctx, tx); err != nil {
 			return 0, false, err
 		}
 		state.Revision++
 	}
 	return processed, !exhausted, nil
 }
+
+// maxFilenameTypoBytes bounds the rows that let one attachment's name match a
+// misspelled query. It fits any ordinary name. A longer one can still be found
+// by exact words and prefixes.
+const maxFilenameTypoBytes = 32 << 10
 
 func (s *Store) filenameApplyBatchTx(ctx context.Context, tx *loggedTx, state *filenameDiscoveryState, updates []filenameProjectionUpdate) error {
 	if len(updates) == 0 {
@@ -505,6 +511,7 @@ func (s *Store) filenameApplyBatchTx(ctx context.Context, tx *loggedTx, state *f
 		if !entry.valid {
 			continue
 		}
+		typoRoom := maxFilenameTypoBytes
 		for _, token := range entry.name.Tokens {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -516,7 +523,10 @@ func (s *Store) filenameApplyBatchTx(ctx context.Context, tx *loggedTx, state *f
 					return err
 				}
 			}
-			if utf8.RuneCountInString(token) < 4 {
+			// Each key is about as long as the token, and there is one for each
+			// of its characters.
+			runes := utf8.RuneCountInString(token)
+			if typoRoom -= 2 * runes * len(key); runes < 4 || typoRoom < 0 {
 				continue
 			}
 			for _, deletion := range filenamediscovery.DeleteKeys(token) {

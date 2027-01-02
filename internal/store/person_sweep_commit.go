@@ -13,60 +13,13 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
 type personSweepApplyFailpointKey struct{}
-
-type personSweepLockKind uint8
-
-const (
-	personSweepLockDailyUsage personSweepLockKind = iota + 1
-	personSweepLockBatch
-	personSweepLockWork
-)
-
-type personSweepLockCoordinate struct {
-	kind        personSweepLockKind
-	value       string
-	ordinal     int
-	callOrdinal int
-	personID    int64
-}
-
-func personSweepUsageWorkLockPlan(
-	coordinates []personSweepBatchCoordinate, personID int64,
-) []personSweepLockCoordinate {
-	days := make([]string, 0, len(coordinates))
-	for _, coordinate := range coordinates {
-		days = append(days, coordinate.day)
-	}
-	slices.Sort(days)
-	days = slices.Compact(days)
-	coordinates = append([]personSweepBatchCoordinate(nil), coordinates...)
-	slices.SortFunc(coordinates, func(a, b personSweepBatchCoordinate) int {
-		if a.ordinal != b.ordinal {
-			return a.ordinal - b.ordinal
-		}
-		return a.callOrdinal - b.callOrdinal
-	})
-	plan := make([]personSweepLockCoordinate, 0, len(days)+len(coordinates)+1)
-	for _, day := range days {
-		plan = append(plan, personSweepLockCoordinate{kind: personSweepLockDailyUsage, value: day})
-	}
-	for _, coordinate := range coordinates {
-		plan = append(plan, personSweepLockCoordinate{kind: personSweepLockBatch,
-			value: coordinate.day, ordinal: coordinate.ordinal,
-			callOrdinal: coordinate.callOrdinal})
-	}
-	if personID > 0 {
-		plan = append(plan, personSweepLockCoordinate{kind: personSweepLockWork, personID: personID})
-	}
-	return plan
-}
 
 func withPersonSweepApplyFailpoint(ctx context.Context, fail func(string) error) context.Context {
 	return context.WithValue(ctx, personSweepApplyFailpointKey{}, fail)
@@ -110,20 +63,20 @@ func (s *Store) ApplyPersonSweepStatusOnly(
 	// Take the shared policy lock before work and person rows, the order a
 	// tier change uses.
 	err = s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
-		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, request.AttemptID)
+		attempt, err := ledger.LockLeasedAttempt(ctx, s.coreTx(tx), request.AttemptID, request.Lease)
 		if err != nil {
 			return err
 		}
-		if attempt.personID != request.Lease.PersonID || attempt.leaseFence != request.Lease.Fence ||
-			attempt.status != peoplesweep.AttemptRunning {
+		if attempt.PersonID != request.Lease.PersonID || attempt.LeaseFence != request.Lease.Fence ||
+			attempt.Status != peoplesweep.AttemptRunning {
 			return peoplesweep.ErrLeaseLost
 		}
-		if err := s.requirePersonSweepBudgetRunRunning(ctx, tx, attempt.runID); err != nil {
+		if err := ledger.RequireRunningRun(ctx, s.coreTx(tx), attempt.RunID); err != nil {
 			return err
 		}
 		// No provider reservations exist yet. The shared lock planner still
 		// takes the work row before any person/profile locks in the fact apply.
-		current, err := s.lockPersonSweepUsageThenWorkTx(ctx, tx, request.AttemptID, nil, request.Lease)
+		current, err := attempt.LockUsageAndCheckLease(ctx, s.coreTx(tx), request.AttemptID, nil, request.Lease)
 		if err != nil {
 			return err
 		}
@@ -163,7 +116,7 @@ func (s *Store) ApplyPersonSweepStatusOnly(
 			WHERE id = ?`, facts.decisionRowsInserted, facts.projectionRowsWritten, request.AttemptID); err != nil {
 			return fmt.Errorf("record person sweep status-only counts: %w", err)
 		}
-		return s.refreshPersonSweepAttemptAndRunUsage(ctx, tx, request.AttemptID, attempt.runID)
+		return ledger.RefreshUsage(ctx, s.coreTx(tx), request.AttemptID, attempt.RunID)
 	})
 	if err != nil {
 		return peoplesweep.Lease{}, fmt.Errorf("apply person sweep status-only: %w", err)
@@ -229,54 +182,6 @@ func personSweepPendingStatusChangesTx(ctx context.Context, tx *loggedTx, person
 	return pending, nil
 }
 
-// DeferPersonSweepAttempt cancels pre-provider work and releases its fenced
-// lease immediately. Committed status counts survive; retry counters do not grow.
-func (s *Store) DeferPersonSweepAttempt(ctx context.Context, lease peoplesweep.Lease,
-	attemptID string, completedAt time.Time,
-) error {
-	if strings.TrimSpace(attemptID) == "" || completedAt.IsZero() {
-		return errors.New("defer person sweep attempt requires an attempt and completion time")
-	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, attemptID)
-		if err != nil {
-			return err
-		}
-		if attempt.personID != lease.PersonID || attempt.leaseFence != lease.Fence ||
-			attempt.status != peoplesweep.AttemptRunning {
-			return peoplesweep.ErrLeaseLost
-		}
-		if err := s.requirePersonSweepBudgetRunRunning(ctx, tx, attempt.runID); err != nil {
-			return err
-		}
-		batches, err := listPersonSweepBatchCoordinatesTx(ctx, tx, attemptID)
-		if err != nil {
-			return err
-		}
-		if len(batches) != 0 {
-			return errors.New("defer person sweep attempt requires no provider reservations")
-		}
-		current, err := s.lockPersonSweepUsageThenWorkTx(ctx, tx, attemptID, nil, lease)
-		if err != nil {
-			return err
-		}
-		if !current {
-			return peoplesweep.ErrLeaseLost
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE person_sweep_attempts
-			SET status = 'cancelled', completed_at = ? WHERE id = ?`,
-			s.dialect.TimestampParam(completedAt), attemptID); err != nil {
-			return fmt.Errorf("cancel deferred person sweep attempt: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_sweep_work
-			SET available_at = %s, lease_owner = '', lease_until = NULL, updated_at = %s
-			WHERE person_id = ?`, s.dialect.Now(), s.dialect.Now()), lease.PersonID); err != nil {
-			return fmt.Errorf("requeue deferred person sweep attempt: %w", err)
-		}
-		return s.refreshPersonSweepAttemptAndRunUsage(ctx, tx, attemptID, attempt.runID)
-	})
-}
-
 func (s *Store) applyPersonSweepWithAligner(
 	ctx context.Context, request peoplesweep.ApplyRequest, aligner personfacts.EvidenceAligner,
 ) (peoplesweep.ApplyResult, error) {
@@ -319,15 +224,15 @@ func (s *Store) applyPersonSweepWithAligner(
 				}
 			}
 		}
-		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, request.AttemptID)
+		attempt, err := ledger.LockLeasedAttempt(ctx, s.coreTx(tx), request.AttemptID, request.Lease)
 		if err != nil {
 			return err
 		}
-		if attempt.runID != request.RunID || attempt.personID != request.Lease.PersonID ||
-			attempt.leaseFence != request.Lease.Fence || attempt.status != peoplesweep.AttemptRunning {
+		if attempt.RunID != request.RunID || attempt.PersonID != request.Lease.PersonID ||
+			attempt.LeaseFence != request.Lease.Fence || attempt.Status != peoplesweep.AttemptRunning {
 			return peoplesweep.ErrLeaseLost
 		}
-		if err := s.requirePersonSweepBudgetRunRunning(ctx, tx, request.RunID); err != nil {
+		if err := ledger.RequireRunningRun(ctx, s.coreTx(tx), request.RunID); err != nil {
 			return err
 		}
 		if err := s.verifyPersonSweepAttemptBindingTx(ctx, tx, request, attempt); err != nil {
@@ -337,8 +242,8 @@ func (s *Store) applyPersonSweepWithAligner(
 		if err != nil {
 			return err
 		}
-		current, err := s.lockPersonSweepUsageThenWorkTx(
-			ctx, tx, request.AttemptID, coordinates, request.Lease)
+		current, err := attempt.LockUsageAndCheckLease(
+			ctx, s.coreTx(tx), request.AttemptID, coordinates, request.Lease)
 		if err != nil {
 			return err
 		}
@@ -393,6 +298,13 @@ func (s *Store) applyPersonSweepWithAligner(
 			if briefErr != nil {
 				return briefErr
 			}
+			if slices.ContainsFunc(briefEvidence, func(item preparedBriefEvidence) bool {
+				return strings.HasPrefix(item.input.SourceVersion, briefEmailVersionPrefix)
+			}) {
+				if err := s.recordBriefEmailSupportTx(ctx, tx, brief.ID, brief.GenerationID, brief.GeneratedAt, nil); err != nil {
+					return err
+				}
+			}
 			result.Mutations.BriefVersion = brief.Version
 			result.Mutations.BriefEvidenceRowsInserted = len(briefIDs)
 			if err := personSweepApplyStage(ctx, "brief"); err != nil {
@@ -440,10 +352,10 @@ func (s *Store) applyPersonSweepWithAligner(
 			WHERE id = ?`, request.AttemptID).Scan(&result.AttemptProjectedWrites); err != nil {
 			return fmt.Errorf("load person sweep attempt writes: %w", err)
 		}
-		if err := s.refreshPersonSweepAttemptAndRunUsage(ctx, tx, request.AttemptID, request.RunID); err != nil {
+		if err := ledger.RefreshUsage(ctx, s.coreTx(tx), request.AttemptID, request.RunID); err != nil {
 			return err
 		}
-		workCount, err := s.finishPersonSweepWorkTx(ctx, tx, personSweepWorkCompletion{
+		workCount, err := ledger.FinishWork(ctx, s.coreTx(tx), ledger.WorkCompletion{
 			Lease: request.Lease, ProgramFingerprint: request.Generation.ProgramFingerprint,
 			CatalogFingerprint: request.Generation.CatalogFingerprint,
 			DeferredCursorWork: request.DeferredCursorWork, BriefFailureClass: request.BriefFailureClass,
@@ -502,10 +414,10 @@ func validatePersonSweepApplyRequest(request peoplesweep.ApplyRequest) error {
 		return fmt.Errorf("apply person sweep provider generation has invalid budget: %w", err)
 	}
 	seen := make(map[peoplesweep.ProviderCallCoordinate]struct{}, len(request.Batches))
-	coordinates := make([]personSweepBatchCoordinate, 0, len(request.Batches))
+	coordinates := make([]ledger.Coordinate, 0, len(request.Batches))
 	for _, batch := range request.Batches {
 		if batch.Ordinal < 0 || batch.ReservationID == "" || batch.InputHash == "" ||
-			!validPersonSweepCallCoordinate(batch.CallOrdinal, batch.Purpose) ||
+			!peoplesweep.ValidCallCoordinate(batch.CallOrdinal, batch.Purpose) ||
 			batch.Usage.InputTokens < 0 || batch.Usage.OutputTokens < 0 ||
 			batch.ActualCostMicroUSD < 0 || batch.Latency < 0 ||
 			batch.ProviderVersion != request.Generation.ProviderVersion ||
@@ -518,16 +430,16 @@ func validatePersonSweepApplyRequest(request peoplesweep.ApplyRequest) error {
 			return errors.New("apply person sweep completed call coordinate is duplicated")
 		}
 		seen[coordinate] = struct{}{}
-		coordinates = append(coordinates, personSweepBatchCoordinate{ordinal: batch.Ordinal,
-			callOrdinal: batch.CallOrdinal, purpose: batch.Purpose})
+		coordinates = append(coordinates, ledger.Coordinate{Ordinal: batch.Ordinal,
+			CallOrdinal: batch.CallOrdinal, Purpose: batch.Purpose})
 	}
-	slices.SortFunc(coordinates, func(a, b personSweepBatchCoordinate) int {
-		if a.ordinal != b.ordinal {
-			return a.ordinal - b.ordinal
+	slices.SortFunc(coordinates, func(a, b ledger.Coordinate) int {
+		if a.Ordinal != b.Ordinal {
+			return a.Ordinal - b.Ordinal
 		}
-		return a.callOrdinal - b.callOrdinal
+		return a.CallOrdinal - b.CallOrdinal
 	})
-	if err := validatePersonSweepCallCoordinateSet(coordinates); err != nil {
+	if err := ledger.ValidateCoordinates(coordinates); err != nil {
 		return fmt.Errorf("apply person sweep: %w", err)
 	}
 	return nil
@@ -538,7 +450,7 @@ func validatePersonSweepApplyRequest(request peoplesweep.ApplyRequest) error {
 // brief failure class and a stored version are mutually exclusive: the class
 // exists precisely to say that no version was produced.
 func validatePersonSweepApplyBrief(request peoplesweep.ApplyRequest) error {
-	if request.BriefFailureClass != "" && !validPersonSweepFailureClass(request.BriefFailureClass) {
+	if request.BriefFailureClass != "" && !ledger.ValidFailureClass(request.BriefFailureClass) {
 		return errors.New("apply person sweep brief failure class is not a known class")
 	}
 	if request.BriefFailureClass != "" {
@@ -567,7 +479,7 @@ func validatePersonSweepApplyBrief(request peoplesweep.ApplyRequest) error {
 
 func (s *Store) verifyPersonSweepAttemptBindingTx(
 	ctx context.Context, tx *loggedTx, request peoplesweep.ApplyRequest,
-	attempt personSweepBudgetAttempt,
+	attempt ledger.Attempt,
 ) error {
 	var envelopeJSON, envelopeHash, program, catalog string
 	err := tx.QueryRowContext(ctx, `SELECT cursor_envelope_json, envelope_hash,
@@ -586,13 +498,13 @@ func (s *Store) verifyPersonSweepAttemptBindingTx(
 	}
 	if !reflect.DeepEqual(durable, request.CursorEnvelope) || envelopeHash != wantHash ||
 		program != request.Generation.ProgramFingerprint || catalog != request.Generation.CatalogFingerprint ||
-		attempt.providerFingerprint != request.Generation.Policy.ProviderPolicyFingerprint {
+		attempt.ProviderFingerprint != request.Generation.Policy.ProviderPolicyFingerprint {
 		return errors.New("person sweep attempt identity does not match application")
 	}
 	var provider, model string
 	var allowSensitive bool
 	if err := tx.QueryRowContext(ctx, `SELECT provider_kind, model, allow_sensitive
-		FROM person_inference_profiles WHERE fingerprint = ?`, attempt.providerFingerprint,
+		FROM person_inference_profiles WHERE fingerprint = ?`, attempt.ProviderFingerprint,
 	).Scan(&provider, &model, &allowSensitive); err != nil {
 		return fmt.Errorf("load person sweep provider profile identity: %w", err)
 	}
@@ -610,8 +522,8 @@ func (s *Store) verifyPersonSweepAttemptBindingTx(
 
 func (s *Store) personSweepApplyBatchCoordinatesTx(
 	ctx context.Context, tx *loggedTx, request peoplesweep.ApplyRequest,
-) ([]personSweepBatchCoordinate, error) {
-	coordinates, err := listPersonSweepBatchCoordinatesTx(ctx, tx, request.AttemptID)
+) ([]ledger.Coordinate, error) {
+	coordinates, err := ledger.ListCoordinates(ctx, s.coreTx(tx), request.AttemptID)
 	if err != nil {
 		return nil, err
 	}
@@ -628,7 +540,7 @@ func (s *Store) personSweepApplyBatchCoordinatesTx(
 // rows are terminalized as failed and refunded by
 // reconcilePersonSweepSuccessBatchesTx.
 func verifyPersonSweepApplyCoverage(
-	request peoplesweep.ApplyRequest, coordinates []personSweepBatchCoordinate,
+	request peoplesweep.ApplyRequest, coordinates []ledger.Coordinate,
 ) error {
 	calls := make(map[peoplesweep.ProviderCallCoordinate]struct{}, len(request.Batches))
 	for _, batch := range request.Batches {
@@ -636,11 +548,11 @@ func verifyPersonSweepApplyCoverage(
 	}
 	covered := 0
 	for _, coordinate := range coordinates {
-		if _, ok := calls[coordinate.providerCoordinate()]; ok {
+		if _, ok := calls[coordinate.ProviderCoordinate()]; ok {
 			covered++
 			continue
 		}
-		if !personSweepBriefPurpose(coordinate.purpose) || request.BriefFailureClass == "" {
+		if !personSweepBriefPurpose(coordinate.Purpose) || request.BriefFailureClass == "" {
 			return errors.New("apply person sweep batches do not exactly cover durable reservations")
 		}
 	}
@@ -660,61 +572,6 @@ func completedBatchCoordinate(batch peoplesweep.CompletedBatch) peoplesweep.Prov
 		CallOrdinal: batch.CallOrdinal, Purpose: batch.Purpose}
 }
 
-func (s *Store) lockPersonSweepUsageThenWorkTx(
-	ctx context.Context, tx *loggedTx, attemptID string,
-	coordinates []personSweepBatchCoordinate, lease peoplesweep.Lease,
-) (bool, error) {
-	current := false
-	for _, coordinate := range personSweepUsageWorkLockPlan(coordinates, lease.PersonID) {
-		switch coordinate.kind {
-		case personSweepLockDailyUsage:
-			if _, err := s.lockPersonSweepDailyUsage(ctx, tx, coordinate.value); err != nil {
-				return false, err
-			}
-		case personSweepLockBatch:
-			if _, found, err := loadPersonSweepBatchTx(
-				ctx, tx, attemptID, coordinate.ordinal, coordinate.callOrdinal,
-				s.IsPostgreSQL()); err != nil {
-				return false, err
-			} else if !found {
-				return false, errors.New("person sweep lock plan batch is missing")
-			}
-		case personSweepLockWork:
-			var err error
-			current, err = s.lockPersonSweepWorkRowTx(ctx, tx, lease)
-			if err != nil {
-				return false, err
-			}
-		}
-	}
-	return current, nil
-}
-
-func (s *Store) lockPersonSweepWorkRowTx(
-	ctx context.Context, tx *loggedTx, lease peoplesweep.Lease,
-) (bool, error) {
-	if !s.IsPostgreSQL() {
-		if _, err := tx.ExecContext(ctx, `UPDATE person_sweep_work SET person_id = person_id
-			WHERE person_id = ?`, lease.PersonID); err != nil {
-			return false, err
-		}
-	}
-	query := `SELECT lease_owner, lease_fence, COALESCE(lease_until > ` + s.dialect.Now() + `, FALSE)
-		FROM person_sweep_work WHERE person_id = ?`
-	if s.IsPostgreSQL() {
-		query += " FOR UPDATE"
-	}
-	var owner string
-	var fence int64
-	var live bool
-	if err := tx.QueryRowContext(ctx, query, lease.PersonID).Scan(&owner, &fence, &live); errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	} else if err != nil {
-		return false, fmt.Errorf("lock person sweep work: %w", err)
-	}
-	return live && owner == lease.WorkerID && fence == lease.Fence, nil
-}
-
 func personSweepRawEnvelopeHash(cursors []peoplesweep.GenerationCursor) (string, error) {
 	encoded, err := json.Marshal(cursors, json.Deterministic(true))
 	if err != nil {
@@ -727,7 +584,7 @@ func personSweepRawEnvelopeHash(cursors []peoplesweep.GenerationCursor) (string,
 func (s *Store) reconcilePersonSweepSuccessBatchesTx(
 	ctx context.Context, tx *loggedTx, request peoplesweep.ApplyRequest,
 ) (int, error) {
-	coordinates, err := listPersonSweepBatchCoordinatesTx(ctx, tx, request.AttemptID)
+	coordinates, err := ledger.ListCoordinates(ctx, s.coreTx(tx), request.AttemptID)
 	if err != nil {
 		return 0, err
 	}
@@ -741,9 +598,9 @@ func (s *Store) reconcilePersonSweepSuccessBatchesTx(
 	}
 	actualTotal := peoplesweep.Usage{}
 	for _, coordinate := range coordinates {
-		completed, applied := byCoordinate[coordinate.providerCoordinate()]
-		batch, found, err := loadPersonSweepBatchTx(ctx, tx, request.AttemptID,
-			coordinate.ordinal, coordinate.callOrdinal, s.IsPostgreSQL())
+		completed, applied := byCoordinate[coordinate.ProviderCoordinate()]
+		batch, found, err := ledger.LoadBatch(ctx, s.coreTx(tx), request.AttemptID,
+			coordinate.Ordinal, coordinate.CallOrdinal, s.IsPostgreSQL())
 		if err != nil {
 			return 0, err
 		}
@@ -753,24 +610,24 @@ func (s *Store) reconcilePersonSweepSuccessBatchesTx(
 			}
 			continue
 		}
-		if !found || batch.status != "running" || batch.reservationID != completed.ReservationID ||
-			batch.inputHash != completed.InputHash {
+		if !found || batch.Status != "running" || batch.ReservationID != completed.ReservationID ||
+			batch.InputHash != completed.InputHash {
 			return 0, errors.New("apply person sweep completed batch is not the running reservation")
 		}
-		if batch.budgetFingerprint != personSweepBudgetFingerprint(request.Budget) {
+		if batch.BudgetFingerprint != request.Budget.Fingerprint() {
 			return 0, errors.New("apply person sweep completed batch budget does not match its reservation")
 		}
-		actual := batch.reserved
+		actual := batch.Reserved
 		if completed.UsageKnown {
 			reconciledTokens := peoplesweep.TokenUsage{
-				InputTokens:  max(batch.reserved.InputTokens, completed.Usage.InputTokens),
-				OutputTokens: max(batch.reserved.OutputTokens, completed.Usage.OutputTokens),
+				InputTokens:  max(batch.Reserved.InputTokens, completed.Usage.InputTokens),
+				OutputTokens: max(batch.Reserved.OutputTokens, completed.Usage.OutputTokens),
 			}
 			reconciledCost, err := peoplesweep.EstimateCostMicroUSD(reconciledTokens, request.Budget)
 			if err != nil {
 				return 0, fmt.Errorf("apply person sweep completed batch cost: %w", err)
 			}
-			actual = peoplesweep.Usage{Requests: max(batch.reserved.Requests, 1),
+			actual = peoplesweep.Usage{Requests: max(batch.Reserved.Requests, 1),
 				InputTokens: reconciledTokens.InputTokens, OutputTokens: reconciledTokens.OutputTokens,
 				EstimatedCostMicroUSD: reconciledCost}
 		}
@@ -790,11 +647,11 @@ func (s *Store) reconcilePersonSweepSuccessBatchesTx(
 		if err != nil || changed != 1 {
 			return 0, errors.New("apply person sweep batch lost running state")
 		}
-		if err := s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-			negatePersonSweepUsage(batch.reserved), actual); err != nil {
+		if err := ledger.AdjustDailyUsage(ctx, s.coreTx(tx), batch.Day,
+			batch.Reserved.Negate(), actual); err != nil {
 			return 0, err
 		}
-		actualTotal, err = addPersonSweepUsage(actualTotal, actual)
+		actualTotal, err = actualTotal.Add(actual)
 		if err != nil {
 			return 0, err
 		}
@@ -914,68 +771,6 @@ func personSweepCursorApplyOrder(mode peoplesweep.GenerationCursorMode) int {
 	}
 }
 
-// personSweepWorkCompletion releases a claim independently of whether it
-// produced an inference generation.
-type personSweepWorkCompletion struct {
-	Lease              peoplesweep.Lease
-	ProgramFingerprint string
-	CatalogFingerprint string
-	DeferredCursorWork bool
-	BriefFailureClass  peoplesweep.FailureClass
-	BriefRetryAt       time.Time
-}
-
-func (s *Store) finishPersonSweepWorkTx(
-	ctx context.Context, tx *loggedTx, request personSweepWorkCompletion,
-) (int, error) {
-	remaining := request.DeferredCursorWork
-	var err error
-	if !remaining {
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM person_sweep_cursors c WHERE c.person_id = ?
-		AND c.program_fingerprint = ? AND c.catalog_fingerprint = ?
-		AND (c.backstop_upper_key <> '' OR
-		(c.reconciliation_complete = FALSE AND c.reconcile_after_key <> c.reconcile_upper_key) OR EXISTS (
-			SELECT 1 FROM person_sweep_changes ch WHERE ch.person_id = c.person_id
-			AND ch.source_lane = c.source_lane AND ch.sequence > c.optimistic_sequence)))`,
-			request.Lease.PersonID, request.ProgramFingerprint,
-			request.CatalogFingerprint).Scan(&remaining)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("check remaining person sweep work: %w", err)
-	}
-	var result sql.Result
-	if request.BriefFailureClass != "" {
-		// Extraction has committed, but the brief still needs a retry. Keep its
-		// delay and failure count on the existing work row so reconciliation
-		// cannot immediately publish the same brief again.
-		result, err = tx.ExecContext(ctx, `UPDATE person_sweep_work
-			SET available_at = ?, attempt_count = attempt_count + 1,
-			last_failure_class = ?, lease_owner = '', lease_until = NULL,
-			updated_at = `+s.dialect.Now()+`
-			WHERE person_id = ? AND lease_owner = ? AND lease_fence = ?`,
-			s.dialect.TimestampParam(request.BriefRetryAt), request.BriefFailureClass,
-			request.Lease.PersonID, request.Lease.WorkerID, request.Lease.Fence)
-	} else if remaining {
-		result, err = tx.ExecContext(ctx, `UPDATE person_sweep_work SET available_at = `+s.dialect.Now()+`,
-			lease_owner = '', lease_until = NULL, attempt_count = 0, last_failure_class = '', updated_at = `+s.dialect.Now()+`
-			WHERE person_id = ? AND lease_owner = ? AND lease_fence = ?`, request.Lease.PersonID,
-			request.Lease.WorkerID, request.Lease.Fence)
-	} else {
-		result, err = tx.ExecContext(ctx, `DELETE FROM person_sweep_work
-			WHERE person_id = ? AND lease_owner = ? AND lease_fence = ?`, request.Lease.PersonID,
-			request.Lease.WorkerID, request.Lease.Fence)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("finish person sweep work: %w", err)
-	}
-	changed, err := result.RowsAffected()
-	if err != nil || changed != 1 {
-		return 0, peoplesweep.ErrLeaseLost
-	}
-	return int(changed), nil
-}
-
 // preparedBriefEvidence is one cited archive item that survived alignment,
 // keyed the same way claim evidence is keyed.
 type preparedBriefEvidence struct {
@@ -1001,6 +796,7 @@ func preparePersonSweepBriefEvidence(
 	if aligner == nil {
 		return nil, errors.New("apply person sweep brief: archive evidence aligner is required")
 	}
+	ctx = request.Brief.EvidenceContext(ctx)
 	mandatory := make(map[string]bool)
 	for _, memory := range request.Brief.Boundary.EventMemory {
 		for _, ref := range memory.Sources {
@@ -1009,6 +805,13 @@ func preparePersonSweepBriefEvidence(
 				return nil, err
 			}
 			mandatory[encoded] = true
+		}
+	}
+	// Never publish prose from email whose authentication changed while
+	// the provider was running, even for an ordinary (non-event) citation.
+	for _, input := range request.Brief.Evidence {
+		if strings.HasPrefix(input.SourceVersion, briefEmailVersionFamily) {
+			mandatory[input.SourceRef] = true
 		}
 	}
 	// A source can have multiple cited versions; every one must still align.
@@ -1116,22 +919,22 @@ func personBriefInsertFromResult(
 // failed, not the extraction.
 func (s *Store) failPersonSweepBriefBatchTx(
 	ctx context.Context, tx *loggedTx, request peoplesweep.ApplyRequest,
-	batch personSweepBatch, found bool, coordinate personSweepBatchCoordinate,
+	batch ledger.Batch, found bool, coordinate ledger.Coordinate,
 ) error {
 	if !found {
 		return errors.New("apply person sweep brief batch is missing")
 	}
-	if batch.budgetFingerprint != personSweepBudgetFingerprint(request.Budget) {
+	if batch.BudgetFingerprint != request.Budget.Fingerprint() {
 		return errors.New("apply person sweep brief batch budget does not match its reservation")
 	}
-	if batch.status != "reserved" && batch.status != personSweepBatchStatusRunning {
+	if batch.Status != "reserved" && batch.Status != ledger.BatchRunning {
 		return errors.New("apply person sweep brief batch is not an open reservation")
 	}
 	actual := peoplesweep.Usage{}
-	status := personSweepBatchStatusCancelled
-	if batch.status == personSweepBatchStatusRunning {
-		status = personSweepBatchStatusFailed
-		actual = batch.reserved
+	status := ledger.BatchCancelled
+	if batch.Status == ledger.BatchRunning {
+		status = ledger.BatchFailed
+		actual = batch.Reserved
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE person_sweep_batches SET status = ?,
 		actual_requests = ?, actual_input_tokens = ?, actual_output_tokens = ?,
@@ -1140,7 +943,7 @@ func (s *Store) failPersonSweepBriefBatchTx(
 		status, actual.Requests, actual.InputTokens, actual.OutputTokens,
 		actual.EstimatedCostMicroUSD, request.BriefFailureClass,
 		s.dialect.TimestampParam(request.CompletedAt), request.AttemptID,
-		coordinate.ordinal, coordinate.callOrdinal, batch.status)
+		coordinate.Ordinal, coordinate.CallOrdinal, batch.Status)
 	if err != nil {
 		return fmt.Errorf("fail person sweep brief batch: %w", err)
 	}
@@ -1148,6 +951,6 @@ func (s *Store) failPersonSweepBriefBatchTx(
 	if err != nil || changed != 1 {
 		return errors.New("apply person sweep brief batch lost its reservation state")
 	}
-	return s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-		negatePersonSweepUsage(batch.reserved), actual)
+	return ledger.AdjustDailyUsage(ctx, s.coreTx(tx), batch.Day,
+		batch.Reserved.Negate(), actual)
 }

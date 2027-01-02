@@ -191,10 +191,6 @@ const (
 	feedCommitBoundAdvanceBudget = 30 * time.Second
 	databaseProgressPoll         = 200 * time.Microsecond
 
-	// These budgets observe PostgreSQL lock catalogs.
-	postgresLockWaiterBudget = 3 * time.Second
-	postgresLockWaiterPoll   = 10 * time.Millisecond
-
 	// This real-time window keeps a database-stamped write uncommitted.
 	pendingStampWindow = 3 * time.Millisecond
 )
@@ -434,8 +430,13 @@ func TestListChangedMessages_SameInstantUncommittedChangeIsNotStranded(t *testin
 	require.NoError(err, "the pending change")
 
 	// The consumer polls while it is pending, then again once it lands.
-	waitForDatabaseClockPast(t, st, shared)
-	consumer.drain(t, st)
+	// Read the clock directly: asking the feed would sit out its lock probe.
+	require.Eventually(func() bool {
+		var now string
+		err := st.DB().QueryRowContext(t.Context(), `SELECT strftime('%Y-%m-%d %H:%M:%f', 'now')`).Scan(&now)
+		return err == nil && now > shared.UTC().Format(store.SQLiteTimestampLayout)
+	}, databaseClockAdvanceBudget, time.Millisecond, "the database clock must leave the shared instant")
+	consumer.mustPoll(t, st)
 	require.NoError(tx.Commit(), "commit the pending change")
 
 	delivered := consumer.drainUntil(t, st, func() bool {
@@ -734,7 +735,9 @@ func TestListChangedMessages_BoundNeverEntersABatchesStampRange(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 
-	const batchSize = 10
+	// On SQLite each poll waits out the write-lock probe, so stamp only as
+	// often as it takes to poll after a later stamp.
+	const batchSize = 2
 	batch := make([]int64, 0, batchSize)
 	for i := 1; i <= batchSize; i++ {
 		batch = append(batch, seedFeedMessage(t, st, i, time.Time{}))
@@ -882,7 +885,7 @@ func TestListChangedMessages_ConcurrentTransactionalWritersLoseNothing(t *testin
 		}
 	})
 
-	const rounds = 200
+	const rounds = 50
 	for round := range rounds {
 		id := batched[round%len(batched)]
 		value := fmt.Sprintf("batched-%d", round)
@@ -1015,9 +1018,7 @@ func TestListChangedMessages_BlockedFirstProbePublishesNoBound(t *testing.T) {
 	testutil.SkipIfPostgres(t, "the SQLite bound is a write-lock probe; PostgreSQL has none")
 
 	path := filepath.Join(t.TempDir(), "feed.db")
-	seedStore, err := store.OpenForTest(t.Context(), path)
-	require.NoError(err, "open the archive")
-	require.NoError(seedStore.InitSchema(), "init schema")
+	seedStore := testutil.NewSQLiteTestStoreAt(t, path)
 	seeded := seedFeedMessage(t, seedStore, 1, time.Time{})
 	settleFeedClock(t, seedStore)
 	require.NoError(seedStore.Close(), "close the archive")

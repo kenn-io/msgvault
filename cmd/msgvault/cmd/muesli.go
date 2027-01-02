@@ -5,26 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/meetingsync"
 	"go.kenn.io/msgvault/internal/muesli"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-var (
-	syncMuesliLimit     int
-	syncMuesliAfter     string
-	syncMuesliFull      bool
-	syncMuesliWatch     bool
-	syncMuesliMeetingID int64
-)
-
-var (
-	rebuildMuesliCacheAfterWrite         = rebuildCacheAfterManualSync
-	rebuildMuesliCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
-)
+var rebuildMuesliCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
 
 const muesliConfigHint = `Add to your config.toml:
 
@@ -59,10 +48,11 @@ func probeMuesliDatabase(ctx context.Context, path string) error {
 	return reader.Close()
 }
 
-var addMuesliCmd = &cobra.Command{
-	Use:   "add-muesli [identifier]",
-	Short: "Register a local Muesli meeting database",
-	Long: `Register a configured Muesli database as a msgvault meeting source.
+func newAddMuesliCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "add-muesli [identifier]",
+		Short: "Register a local Muesli meeting database",
+		Long: `Register a configured Muesli database as a msgvault meeting source.
 
 Reads db_path from the matching [[muesli]] entry in config.toml (default:
 ~/Library/Application Support/Muesli/muesli.db) and checks that it opens
@@ -73,63 +63,55 @@ mode the daemon reads the files.
 Examples:
   msgvault add-muesli
   msgvault add-muesli mac`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			if isRemoteModeFor(state) {
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if isRemoteModeFor(invocationFromCommand(cmd)) {
 				return runMuesliClientAdd(cmd, args)
 			}
 			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		source, err := muesliSources(cfg).one(args)
-		if err != nil {
-			return err
-		}
-		accountEmail, err := source.EffectiveAccountEmail()
-		if err != nil {
-			return err
-		}
-		if err := probeMuesliDatabase(cmd.Context(), source.EffectiveDBPath()); err != nil {
-			return err
-		}
-		if source.ContactsEnabled() {
-			contacts, err := muesli.OpenContacts(cmd.Context(), source.EffectiveContactsPath())
-			if err != nil {
-				return err
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Apple Contacts: %s\n", contacts.State())
-			if contacts.State() != muesli.ContactsComplete {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(),
-					"Grant the process reading Muesli Full Disk Access so attendees picked from Contacts link to people.")
-			}
-		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeMuesli,
-			source.Identifier, accountEmail); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nMuesli source %s registered.\n", source.Identifier)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-muesli %s\n", source.Identifier)
-		return nil
-	},
+		},
+	}
 }
 
-var syncMuesliCmd = &cobra.Command{
-	Use:   "sync-muesli [identifier]",
-	Short: "Sync meetings from a local Muesli database",
-	Long: `Archive completed Muesli meetings: AI notes, typed notes, transcript, and
+func (a *storeAPIAdapter) addMuesli(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	source, err := muesliSources(cfg).one(args)
+	if err != nil {
+		return err
+	}
+	accountEmail, err := source.EffectiveAccountEmail()
+	if err != nil {
+		return err
+	}
+	if err := probeMuesliDatabase(cmd.Context(), source.EffectiveDBPath()); err != nil {
+		return err
+	}
+	if source.ContactsEnabled() {
+		contacts, err := muesli.OpenContacts(cmd.Context(), source.EffectiveContactsPath())
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Apple Contacts: %s\n", contacts.State())
+		if contacts.State() != muesli.ContactsComplete {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(),
+				"Grant the process reading Muesli Full Disk Access so attendees picked from Contacts link to people.")
+		}
+	}
+
+	if err := a.registerMeeting(cmd.Context(), cmd, sourceTypeMuesli, source.Identifier, accountEmail); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nMuesli source %s registered.\n", source.Identifier)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-muesli %s\n", source.Identifier)
+	return nil
+}
+
+func newSyncMuesliCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "sync-muesli [identifier]",
+		PreRunE: refuseBlankFlags("after"),
+		Short:   "Sync meetings from a local Muesli database",
+		Long: `Archive completed Muesli meetings: AI notes, typed notes, transcript, and
 participant emails. With no identifier, every configured [[muesli]] source is
 synced.
 
@@ -142,36 +124,45 @@ Examples:
   msgvault sync-muesli mac --limit 5
   msgvault sync-muesli --after 2026-01-01   # UTC date
   msgvault sync-muesli --full`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if syncMuesliMeetingID < 0 {
-			return errors.New("--meeting-id must be positive")
-		}
-		if !isDaemonCLISubprocess() {
-			if syncMuesliWatch && !isRemoteModeFor(state) {
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			state := invocationFromCommand(cmd)
+			flags := recorderFlags(cmd)
+			if flags.meetingID < 0 {
+				return errors.New("--meeting-id must be positive")
+			}
+			if flags.watch && !isRemoteModeFor(state) {
 				return errors.New("--watch requires a configured remote archive; same-host sync uses the daemon schedule")
 			}
 			if isRemoteModeFor(state) {
-				return runMuesliClientSync(cmd, args, syncMuesliMeetingID)
+				return runMuesliClientSync(cmd, args, flags.meetingID)
 			}
 			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		return syncRecorderSources(cmd, args, muesliSources(cfg), "Muesli", "muesli", syncMuesliAfter, func(s config.MuesliSource) string { return s.Identifier },
-			func(ctx context.Context, st *store.Store, source config.MuesliSource, after time.Time) (*muesli.ImportSummary, error) {
-				options := muesliImportOptions(source)
-				options.AttachmentsDir = cfg.AttachmentsDir()
-				options.AccountEmail, _ = source.EffectiveAccountEmail()
-				options.Full, options.Limit, options.StartedAfter = syncMuesliFull, syncMuesliLimit, after
-				options.Progress = func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }
-				options.MeetingID = syncMuesliMeetingID
-				return muesli.NewImporter(st).Import(ctx, options)
-			}, func(s *muesli.ImportSummary) int64 { return s.MeetingsAdded + s.MeetingsUpdated }, writeMuesliSummary, rebuildMuesliCacheAfterWrite)
-	},
+		},
+	}
+
+	cmd.Flags().Int("limit", 0, "max meetings processed per run (0 = no limit)")
+	cmd.Flags().String("after", "", "only meetings that start on or after this UTC date (YYYY-MM-DD)")
+	cmd.Flags().Bool("full", false, "rewrite every archived meeting, even unchanged ones (refreshes attribution)")
+	cmd.Flags().Bool("watch", false, "keep rescanning enabled remote recorder sources using their schedules")
+	cmd.Flags().Int64("meeting-id", 0, "only sync the completion-hook meeting")
+	_ = cmd.Flags().MarkHidden("meeting-id")
+	return addManualSyncCacheFlags(cmd)
+}
+
+func (a *storeAPIAdapter) syncMuesli(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	ctx := cmd.Context()
+	meetingID, _ := cmd.Flags().GetInt64("meeting-id")
+	if meetingID < 0 {
+		return errors.New("--meeting-id must be positive")
+	}
+	return syncRecorderSources(cmd, args, muesliSources(cfg), "Muesli", func(source config.MuesliSource, opts meetingsync.Options) (*muesli.ImportSummary, error) {
+		options := muesliImportOptions(source)
+		options.AttachmentsDir = cfg.AttachmentsDir()
+		options.MeetingID = meetingID
+		return opts.Muesli(ctx, a.store, options)
+	}, writeMuesliSummary)
 }
 
 func writeMuesliSummary(out io.Writer, summary *muesli.ImportSummary) {
@@ -208,19 +199,12 @@ func runConfiguredMuesliSync(ctx context.Context, st *store.Store, source config
 	return syncConfiguredRecorder(ctx, st, source, "muesli", source.Identifier, func() (*muesli.ImportSummary, error) {
 		options := muesliImportOptions(source)
 		options.AttachmentsDir = attachmentsDir
-		options.AccountEmail, _ = source.EffectiveAccountEmail()
-		return muesli.NewImporter(st).Import(ctx, options)
+		opts := meetingsync.Options{Location: dayLocation(invocationFromContext(ctx))}
+		opts.AccountEmail, _ = source.EffectiveAccountEmail()
+		return opts.Muesli(ctx, st, options)
 	}, func(s *muesli.ImportSummary) int64 { return s.MeetingsAdded + s.MeetingsUpdated }, rebuildMuesliCacheAfterScheduledSync)
 }
 
 func init() {
-	syncMuesliCmd.Flags().IntVar(&syncMuesliLimit, "limit", 0, "max meetings processed per run (0 = no limit)")
-	syncMuesliCmd.Flags().StringVar(&syncMuesliAfter, "after", "", "only meetings that start on or after this UTC date (YYYY-MM-DD)")
-	syncMuesliCmd.Flags().BoolVar(&syncMuesliFull, "full", false, "rewrite every archived meeting, even unchanged ones (refreshes attribution)")
-	syncMuesliCmd.Flags().BoolVar(&syncMuesliWatch, "watch", false, "keep rescanning enabled remote recorder sources using their schedules")
-	syncMuesliCmd.Flags().Int64Var(&syncMuesliMeetingID, "meeting-id", 0, "only sync the completion-hook meeting")
-	_ = syncMuesliCmd.Flags().MarkHidden("meeting-id")
-	addManualSyncCacheFlags(syncMuesliCmd)
-	rootCmd.AddCommand(addMuesliCmd)
-	rootCmd.AddCommand(syncMuesliCmd)
+	rootCmd.AddCommand(newAddMuesliCmd(), newSyncMuesliCmd())
 }

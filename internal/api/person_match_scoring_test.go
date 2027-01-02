@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personmatchworker"
 	"go.kenn.io/msgvault/internal/store"
@@ -244,7 +246,7 @@ func TestPersonMatchScoringConsentRoutesRequireExactDisclosure(t *testing.T) {
 	blockedBeforeConsent := personRequest(t, srv, http.MethodPost, "/api/v1/identity/scoring/run",
 		[]byte(`{"limit":1}`), "")
 	assert.Equal(http.StatusConflict, blockedBeforeConsent.Code)
-	assert.Equal("consent_required", decodeErrorEnvelope(t, blockedBeforeConsent).Error)
+	assert.Equal("consent_required", apitest.DecodeErrorEnvelope(t, blockedBeforeConsent).Error)
 
 	stale := personRequest(t, srv, http.MethodPost, "/api/v1/identity/scoring/consent",
 		[]byte(`{"disclosure_fingerprint":"stale"}`), "")
@@ -295,7 +297,7 @@ func TestPersonMatchScoringRunExplainsBelowMinimumLimit(t *testing.T) {
 	response := personRequest(t, srv, http.MethodPost, "/api/v1/identity/scoring/run",
 		[]byte(`{"limit":-3}`), "")
 	require.Equal(http.StatusBadRequest, response.Code, response.Body.String())
-	envelope := decodeErrorEnvelope(t, response)
+	envelope := apitest.DecodeErrorEnvelope(t, response)
 	assert.Equal("invalid_limit", envelope.Error)
 	assert.Equal("Limit must be at least 1", envelope.Message)
 }
@@ -417,7 +419,7 @@ func TestPersonMatchScoringBusyMutationsReportOperationInProgress(t *testing.T) 
 	} {
 		response := personRequest(t, srv, http.MethodPost, tc.path, tc.body, "")
 		require.Equal(http.StatusServiceUnavailable, response.Code, "%s: %s", tc.path, response.Body.String())
-		var got ErrorResponse
+		var got apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(response.Body.Bytes(), &got))
 		assert.Equal("operation_in_progress", got.Error)
 		assert.Contains(got.Message, "fixture archive work")
@@ -495,9 +497,11 @@ func TestPersonMatchScoringReportsIncompleteFullSweep(t *testing.T) {
 	require.NoError(err)
 	_, _, err = st.GrantPersonMatchConsentContext(t.Context(), disclosure, "fixture_operator", nil)
 	require.NoError(err)
+	const candidates = 129 // One more than a claim scans.
+	cfg.People.IdentityScoring.BatchSize = 100
 	srv := NewServer(cfg, st, nil, testLogger())
 	worker := personmatchworker.Worker{Store: st, Config: cfg.People.IdentityScoring}
-	for i := range 129 {
+	for i := range candidates {
 		left, err := st.EnsureParticipantByIdentifier("beeper", fmt.Sprintf("api-sweep-left-%d", i), "Example Left")
 		require.NoError(err)
 		right, err := st.EnsureParticipantByIdentifier("beeper", fmt.Sprintf("api-sweep-right-%d", i), "Example Right")
@@ -509,12 +513,17 @@ func TestPersonMatchScoringReportsIncompleteFullSweep(t *testing.T) {
 			Source: store.ProvenanceArchiveObservation,
 		})
 		require.NoError(err)
-		// Prepare final scores through the production worker. Repeated HTTP
-		// setup requests would exercise rate limiting rather than scan completion.
-		results, err := worker.Run(t.Context(), 1)
+	}
+	// Prepare final scores through the production worker. Repeated HTTP
+	// setup requests would exercise rate limiting rather than scan completion.
+	for scored := 0; scored < candidates; {
+		results, err := worker.Run(t.Context(), min(candidates-scored, cfg.People.IdentityScoring.BatchSize))
 		require.NoError(err)
-		require.Len(results, 1)
-		require.Equal("local_guard_blocked", results[0].Status)
+		require.NotEmpty(results)
+		for _, result := range results {
+			require.Equal("local_guard_blocked", result.Status)
+		}
+		scored += len(results)
 	}
 	for _, incomplete := range []bool{true, false} {
 		run := personRequest(t, srv, http.MethodPost, "/api/v1/identity/scoring/run", []byte(`{"limit":1}`), "")

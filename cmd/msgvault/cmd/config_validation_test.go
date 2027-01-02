@@ -77,6 +77,7 @@ func serveRunningDaemon(t *testing.T, home, version string, apiVersion int, even
 	t.Cleanup(server.Close)
 	rt := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint(""))
 	rt.Record.PID = pid
+	rt.Record.Metadata[runtimeShutdownToken] = proveTestDaemon(t, server, pid)
 	rt.Record.Version = version
 	rt.Record.Metadata[runtimeAPIVersion] = strconv.Itoa(apiVersion)
 	rt.Record.Metadata[runtimeCreateTime] = strconv.FormatInt(created, 10)
@@ -192,9 +193,9 @@ func TestInvalidDaemonConfigFailsStrictCommandsAtLoad(t *testing.T) { //nolint:p
 	}
 }
 
-func TestDaemonCLIChildStaysQuietAboutInvalidDaemonConfig(t *testing.T) { //nolint:paralleltest // root startup changes the process logger and environment
+func TestBackupScannerStaysQuietAboutInvalidDaemonConfig(t *testing.T) { //nolint:paralleltest // root startup changes the process logger and environment
 	home := writeInvalidKataHome(t, "")
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	t.Setenv(backupScannerEnv, strconv.Itoa(os.Getppid()))
 	root := newRootCommand()
 	root.AddCommand(&cobra.Command{Use: "noop", Run: func(*cobra.Command, []string) {}})
 

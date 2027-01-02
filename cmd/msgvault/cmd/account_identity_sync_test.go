@@ -14,8 +14,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -33,6 +33,19 @@ import (
 type testTransport func(*http.Request) (*http.Response, error)
 
 func (f testTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// testServiceAccountKey returns one PEM key for every synthetic service account.
+var testServiceAccountKey = sync.OnceValue(func() string {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+})
 
 // serviceAccountGmail configures a service account whose Google token and Gmail
 // responses are simulated, and reports whether the mailbox was listed. It
@@ -68,14 +81,10 @@ func serviceAccountGmail(t *testing.T) (*config.Config, *bool) {
 	})
 
 	home := t.TempDir()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(err)
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	require.NoError(err)
 	keyJSON, err := json.Marshal(map[string]string{
 		"type":         "service_account",
 		"client_email": "service@example.com",
-		"private_key":  string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+		"private_key":  testServiceAccountKey(),
 		"token_uri":    "https://token.example.com/oauth2",
 	})
 	require.NoError(err)
@@ -88,11 +97,12 @@ func serviceAccountGmail(t *testing.T) (*config.Config, *bool) {
 
 func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	saveAddAccountFlags(t)
+
 	// Registration, service-account token creation, scheduled sync, and database
 	// writes are real.
 	cfg, _ := serviceAccountGmail(t)
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 
 	for _, flag := range []string{"--no-default-identity", "", "--no-default-identity=false"} {
 		optOut := flag != "--no-default-identity=false"
@@ -104,14 +114,11 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 		}
 		cmd.SetArgs(args)
 		stop := captureStdout(t)
-		err := cmd.ExecuteContext(ctx)
+		err := cmd.ExecuteContext(testSourceContext(ctx, t))
 		output := stop()
 		require.NoError(err)
 		assert.Contains(output, "msgvault sync-full user@example.com\n")
-		st, err := store.Open(cfg.DatabaseDSN())
-		require.NoError(err)
-		t.Cleanup(func() { _ = st.Close() })
-		src, err := findGmailSource(st, "user@example.com")
+		src, err := findGmailSource(t.Context(), st, "user@example.com")
 		require.NoError(err)
 		// Seed the cursor of an already-synced mailbox so this scheduled run
 		// completes with no new messages.
@@ -167,12 +174,12 @@ func TestScheduledSyncResumesOnlyStoppedFirstSync(t *testing.T) {
 		synced, err := st.GetSourceByID(src.ID)
 		require.NoError(err)
 		assert.Equal("100", synced.SyncCursor.String)
-		require.NoError(st.RemoveSource(src.ID))
+		require.NoError(testutil.RemoveSource(st, src.ID))
 	}
 
 	// A removed account keeps its schedule, and the service account still has
 	// access, so the next scheduled run must not download the mailbox again.
-	require.NoError(st.RemoveSource(stopped(*msgsync.DefaultOptions()).ID))
+	require.NoError(testutil.RemoveSource(st, stopped(*msgsync.DefaultOptions()).ID))
 	require.ErrorContains(scheduledSync(nil), "run full sync first")
 	assert.False(*listed, "a removed account's mailbox is not listed")
 
@@ -214,13 +221,9 @@ func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {
 	})
 
 	home := t.TempDir()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(err)
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	require.NoError(err)
 	keyJSON, err := json.Marshal(map[string]string{
 		"type": "service_account", "client_email": "service@example.test",
-		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+		"private_key": testServiceAccountKey(),
 		"token_uri":   "https://token.example.com/oauth2",
 	})
 	require.NoError(err)
@@ -261,13 +264,7 @@ func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {
 
 func TestAddIMAPDefaultIdentityScheduledSync(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	savedHost, savedPort, savedUsername := imapHost, imapPort, imapUsername
-	savedNoTLS, savedSTARTTLS, savedNoDefault := imapNoTLS, imapSTARTTLS, noDefaultIdentityAddImap
-	t.Cleanup(func() {
-		imapHost, imapPort, imapUsername = savedHost, savedPort, savedUsername
-		imapNoTLS, imapSTARTTLS, noDefaultIdentityAddImap = savedNoTLS, savedSTARTTLS, savedNoDefault
-	})
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	t.Setenv("MSGVAULT_IMAP_PASSWORD", testutil.IMAPTestPassword)
 	addr, _ := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 1}, nil)
 	host, port, err := net.SplitHostPort(addr)
@@ -275,6 +272,7 @@ func TestAddIMAPDefaultIdentityScheduledSync(t *testing.T) {
 	home := t.TempDir()
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 
 	// Re-registering preserves the choice unless the flag is explicit.
 	for _, flag := range []string{"--no-default-identity", "", "--no-default-identity=false"} {
@@ -286,13 +284,10 @@ func TestAddIMAPDefaultIdentityScheduledSync(t *testing.T) {
 		}
 		cmd.SetArgs(args)
 		stop := captureStdout(t)
-		err := cmd.ExecuteContext(ctx)
+		err := cmd.ExecuteContext(testSourceContext(ctx, t))
 		output := stop()
 		require.NoError(err)
 		assert.Contains(output, "msgvault sync-full imap://"+testutil.IMAPTestUsername+"@"+net.JoinHostPort(host, port)+"\n")
-		st, err := store.Open(cfg.DatabaseDSN())
-		require.NoError(err)
-		t.Cleanup(func() { _ = st.Close() })
 		sources, err := st.ListSources(sourceTypeIMAP)
 		require.NoError(err)
 		require.Len(sources, 1)
@@ -314,16 +309,6 @@ func TestAddIMAPDefaultIdentityScheduledSync(t *testing.T) {
 }
 
 func TestAddMicrosoftDefaultIdentityOptOut(t *testing.T) {
-	savedGraph := o365Graph
-	savedO365, savedTeams := noDefaultIdentityAddO365, noDefaultIdentityAddTeams
-	savedO365Headless, savedTeamsHeadless := o365Headless, teamsHeadless
-	savedO365Tenant, savedTeamsTenant := o365TenantID, teamsTenantID
-	t.Cleanup(func() {
-		o365Graph = savedGraph
-		noDefaultIdentityAddO365, noDefaultIdentityAddTeams = savedO365, savedTeams
-		o365Headless, teamsHeadless = savedO365Headless, savedTeamsHeadless
-		o365TenantID, teamsTenantID = savedO365Tenant, savedTeamsTenant
-	})
 	for _, tc := range []struct {
 		name       string
 		newCommand func() *cobra.Command
@@ -340,6 +325,7 @@ func TestAddMicrosoftDefaultIdentityOptOut(t *testing.T) {
 			cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home},
 				Microsoft: config.MicrosoftConfig{ClientID: "synthetic-client"}}
 			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 			const email = "user@example.com"
 			mgr := microsoft.NewManager(cfg.Microsoft.ClientID, "common", cfg.Microsoft.EffectiveRedirectURI(), cfg.TokensDir(), testDiscardLogger())
 			require.NoError(os.MkdirAll(cfg.TokensDir(), 0700))
@@ -352,13 +338,10 @@ func TestAddMicrosoftDefaultIdentityOptOut(t *testing.T) {
 				}
 				cmd.SetArgs(args)
 				stop := captureStdout(t)
-				err := cmd.ExecuteContext(ctx)
+				err := cmd.ExecuteContext(testSourceContext(ctx, t))
 				output := stop()
 				require.NoError(err)
 				assert.Contains(output, tc.output)
-				st, err := store.Open(cfg.DatabaseDSN())
-				require.NoError(err)
-				t.Cleanup(func() { _ = st.Close() })
 				sources, err := st.ListSources("")
 				require.NoError(err)
 				require.Len(sources, 1)

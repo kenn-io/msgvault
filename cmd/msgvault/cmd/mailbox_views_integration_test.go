@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -26,7 +27,7 @@ func assertProviderMailboxSavedViewMCP(t *testing.T, st *store.Store, path, anal
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	engine, err := query.NewDuckDBEngine(t.Context(), analytics, path, st.DB())
+	engine, err := queryanalytics.Open(t.Context(), analytics, path, st.DB())
 	requirements.NoError(err)
 	defer func() { _ = engine.Close() }()
 	cfg := &config.Config{Server: config.ServerConfig{APIKey: "synthetic-mailbox-owner"}}
@@ -69,8 +70,8 @@ func assertProviderMailboxSavedViewMCP(t *testing.T, st *store.Store, path, anal
 		Rows []query.EntryRow `json:"rows"`
 	}
 	requirements.NoError(json.Unmarshal(wire, &page))
-	// Gmail's message is read by now, so the filters must reach the engine.
-	requirements.Len(page.Rows, 2)
+	// Only the Microsoft message is still unread, so the filters must reach the engine.
+	requirements.Len(page.Rows, 1)
 	for _, row := range page.Rows {
 		assertions.Equal("inbox", row.InboxState)
 		assertions.Equal("unread", row.ReadState)
