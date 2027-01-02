@@ -10,6 +10,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/export"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 )
 
@@ -29,6 +30,13 @@ type mcpPersonExportArgs struct {
 func (b *daemonMCPOperations) exportPersonMessages(ctx context.Context, args map[string]any) (*mcpserver.OperationResult, error) {
 	input, err := decodeMCPOperationArguments[mcpPersonExportArgs](args)
 	if err != nil {
+		return operationFailure("invalid_arguments", false), nil //nolint:nilerr // Invalid arguments are fixed refusals.
+	}
+	personID := input.PersonID
+	if personID <= 0 {
+		return operationFailure("invalid_arguments", false), nil
+	}
+	if _, err := export.ParseMessagesRequest(input.Start, input.End, input.MessageTypes, input.Sources, &personID); err != nil {
 		return operationFailure("invalid_arguments", false), nil //nolint:nilerr // Invalid arguments are fixed refusals.
 	}
 	argv := []string{
