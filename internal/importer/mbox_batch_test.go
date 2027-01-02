@@ -205,7 +205,7 @@ func TestMailImportBatchCommits(t *testing.T) {
 			var err error
 			switch kind {
 			case "pst":
-				_, err = ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: owner})
+				_, err = ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "sample.pst"), PstImportOptions{Identifier: owner})
 			case "emlx":
 				root := filepath.Join(tmp, "Inbox.mbox")
 				mkMailboxDir(t, root, map[string][]byte{"1.emlx": email.NewMessage().Subject("first").Bytes(), "2.emlx": email.NewMessage().Subject("second").Bytes()})
@@ -318,7 +318,7 @@ func cancelMailWrite(t *testing.T, st *store.Store, afterCommit bool) context.Co
 
 func TestPstCancelMixedBatch(t *testing.T) {
 	st, _ := openTestStore(t)
-	path := filepath.Join(pstTestdataDir, "support.pst")
+	path := filepath.Join(pstTestdataDir, "sample.pst")
 	opts := PstImportOptions{Identifier: "me@example.test", NoResume: true, CheckpointInterval: 1}
 	_, err := ImportPst(cancelMailWrite(t, st, true), st, path, opts)
 	require.NoError(t, err)
@@ -357,7 +357,7 @@ func TestMailBatchCancelWarning(t *testing.T) {
 				mkMailboxDir(t, dir, map[string][]byte{"1.emlx": email.NewMessage().Subject("first").Bytes(), "2.emlx": email.NewMessage().Subject("second").Bytes()})
 				_, _ = ImportEmlxDir(ctx, st, dir, EmlxImportOptions{Identifier: owner, Logger: log})
 			case "pst":
-				_, _ = ImportPst(ctx, st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: owner, Logger: log})
+				_, _ = ImportPst(ctx, st, filepath.Join(pstTestdataDir, "sample.pst"), PstImportOptions{Identifier: owner, Logger: log})
 			}
 			require.ErrorIs(t, ctx.Err(), context.Canceled)
 			assert.NotContains(t, logs.String(), "retrying individually")

@@ -190,7 +190,7 @@ func TestRecoveredLegacyNames(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	setPstFiles(t, nil, "original.bin")
 	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
-	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "sample.pst"), opts)
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(t.Context(), "UPDATE attachments SET source_part_key = NULL, attachment_role = 'unknown', role_source = 'unknown'")
 	require.NoError(t, err)
@@ -217,7 +217,7 @@ func TestRecoveredInvite(t *testing.T) {
 		return "Message-ID: <" + id + "@example.test>\r\nFrom: organizer@example.test\r\nDate: Mon, 6 Jul 2015 10:00:00 +0000"
 	})
 	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
-	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "sample.pst"), opts)
 	require.NoError(t, err)
 	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
 		return []pstreader.AttachmentEntry{{Filename: "invite.ics", MIMEType: "text/calendar; method=REQUEST", Content: []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:meeting@example.test\r\nDTSTART:20270302T120000Z\r\nORGANIZER:mailto:organizer@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")}}, nil

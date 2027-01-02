@@ -35,7 +35,7 @@ func TestMailCancelCheckpointFailure(t *testing.T) {
 					return ingest(ctx, st, id, ident, dir, labels, msgID, hash, nil, time.Time{}, log)
 				}})
 			} else {
-				path, pathErr := filepath.Abs("../pst/testdata/support.pst")
+				path, pathErr := filepath.Abs("../pst/testdata/sample.pst")
 				require.NoError(t, pathErr)
 				_, err = importPstWithBatchSize(ctx, st, path, PstImportOptions{Identifier: "owner@example.com", IngestFunc: ingest}, 1)
 			}

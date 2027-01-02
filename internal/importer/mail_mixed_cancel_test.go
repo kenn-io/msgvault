@@ -32,7 +32,7 @@ func TestMailImportCancellationWithIndependentFailure(t *testing.T) {
 				require.True(t, summary.HardErrors)
 				require.Positive(t, summary.Errors)
 			} else {
-				path, err := filepath.Abs("../pst/testdata/support.pst")
+				path, err := filepath.Abs("../pst/testdata/sample.pst")
 				require.NoError(t, err)
 				summary, err := importPstWithBatchSize(ctx, st, path, PstImportOptions{Identifier: "owner@example.com", IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
 					return fail()

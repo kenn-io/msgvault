@@ -127,7 +127,7 @@ func TestImportPst_RerunRepairsMissingIdentifiers(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
-	path := filepath.Join(pstTestdataDir, "support.pst")
+	path := filepath.Join(pstTestdataDir, "sample.pst")
 	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true}
 	first, err := ImportPst(t.Context(), st, path, opts)
 	require.NoError(err)

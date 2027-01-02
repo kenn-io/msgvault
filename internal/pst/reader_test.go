@@ -16,9 +16,9 @@ import (
 
 const testdataDir = "testdata"
 
-func supportPST(t *testing.T) string {
+func samplePST(t *testing.T) string {
 	t.Helper()
-	return filepath.Join(testdataDir, "support.pst")
+	return filepath.Join(testdataDir, "sample.pst")
 }
 
 func bit32PST(t *testing.T) string {
@@ -33,12 +33,12 @@ func TestOpen_32BitPST(t *testing.T) {
 	defer func() { _ = f.Close() }()
 }
 
-// TestWalkFolders_SkipsSearchFolders_SupportPST verifies that real search
+// TestWalkFolders_SkipsSearchFolders_SamplePST verifies that real search
 // folders are skipped while ordinary folders remain visible.
-func TestWalkFolders_SkipsSearchFolders_SupportPST(t *testing.T) {
+func TestWalkFolders_SkipsSearchFolders_SamplePST(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	f, err := pstreader.Open(supportPST(t))
+	f, err := pstreader.Open(samplePST(t))
 	require.NoError(err, "Open")
 	defer func() { _ = f.Close() }()
 
@@ -58,12 +58,12 @@ func TestWalkFolders_SkipsSearchFolders_SupportPST(t *testing.T) {
 	}
 }
 
-// TestExtractMessages_SupportPST verifies that email messages are extracted
-// with the expected properties from support.pst.
-func TestExtractMessages_SupportPST(t *testing.T) {
+// TestExtractMessages_SamplePST verifies that email messages are extracted
+// with the expected properties from sample.pst.
+func TestExtractMessages_SamplePST(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, err := pstreader.Open(supportPST(t))
+	f, err := pstreader.Open(samplePST(t))
 	require.NoError(err, "Open")
 	defer func() { _ = f.Close() }()
 
@@ -86,24 +86,24 @@ func TestExtractMessages_SupportPST(t *testing.T) {
 	})
 	require.NoError(err, "WalkFolders")
 
-	// support.pst contains exactly 17 email messages.
+	// sample.pst contains exactly 17 email messages.
 	assert.Len(emails, 17)
 
 	// Find the first known message by subject.
 	var found *pstreader.MessageEntry
 	for _, e := range emails {
-		if e.Subject == "Desktop exploits suspension notice" {
+		if e.Subject == "Quarterly roadmap review" {
 			found = e
 			break
 		}
 	}
-	require.NotNil(found, "could not find message with subject 'Desktop exploits suspension notice'")
+	require.NotNil(found, "could not find message with subject 'Quarterly roadmap review'")
 
-	assert.Equal("support@hackingteam.com", found.SenderEmail)
-	assert.Equal("RCS Support", found.SenderName)
+	assert.Equal("support@example.com", found.SenderEmail)
+	assert.Equal("Support Team", found.SenderName)
 	assert.NotEmpty(found.TransportHeaders, "expected TransportHeaders to be non-empty for an internet-delivered message")
 	assert.NotEmpty(found.MessageID, "expected MessageID to be non-empty")
-	assert.Equal(time.Date(2015, 3, 6, 16, 19, 13, 0, time.UTC), found.SentAt)
+	assert.Equal(time.Date(2024, 3, 6, 16, 19, 13, 0, time.UTC), found.SentAt)
 
 	// 16 of 17 messages store their only body as binary PidTagHtml (0x1013);
 	// the remaining message ("test") stores plain text in PidTagBody (0x1000).
@@ -126,7 +126,7 @@ func TestExtractMessages_SupportPST(t *testing.T) {
 func TestExtractMessage_MaxBodyBytes(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, err := pstreader.Open(supportPST(t))
+	f, err := pstreader.Open(samplePST(t))
 	require.NoError(err, "Open")
 	defer func() { _ = f.Close() }()
 
@@ -155,7 +155,7 @@ func TestExtractMessage_MaxBodyBytes(t *testing.T) {
 // TestExtractMessages_NonEmailsSkipped verifies that non-email items (contacts,
 // calendar, tasks) do not appear in the extracted message list.
 func TestExtractMessages_NonEmailsSkipped(t *testing.T) {
-	f, err := pstreader.Open(supportPST(t))
+	f, err := pstreader.Open(samplePST(t))
 	require.NoError(t, err, "Open")
 	defer func() { _ = f.Close() }()
 
@@ -177,14 +177,14 @@ func TestExtractMessages_NonEmailsSkipped(t *testing.T) {
 		}
 		return nil
 	})
-	// All items in support.pst should be email messages.
+	// All items in sample.pst should be email messages.
 	assert.Equal(t, total, emails, "%d non-email items unexpectedly extracted", total-emails)
 }
 
-// TestReadAttachments_SupportPST verifies that the message with known attachments
+// TestReadAttachments_SamplePST verifies that the message with known attachments
 // returns non-empty attachment content.
-func TestReadAttachments_SupportPST(t *testing.T) {
-	f, err := pstreader.Open(supportPST(t))
+func TestReadAttachments_SamplePST(t *testing.T) {
+	f, err := pstreader.Open(samplePST(t))
 	require.NoError(t, err, "Open")
 	defer func() { _ = f.Close() }()
 
@@ -201,7 +201,7 @@ func TestReadAttachments_SupportPST(t *testing.T) {
 				continue
 			}
 			require.NoError(t, err, "ExtractMessage")
-			if e.Subject != "IMPORTANT: Support portal downtime for maintenance" {
+			if e.Subject != "Scheduled maintenance notice" {
 				continue
 			}
 			found = true
@@ -225,7 +225,7 @@ func TestReadAttachments_SupportPST(t *testing.T) {
 func TestBuildRFC5322_RoundTrip(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, err := pstreader.Open(supportPST(t))
+	f, err := pstreader.Open(samplePST(t))
 	require.NoError(err, "Open")
 	defer func() { _ = f.Close() }()
 
@@ -268,7 +268,7 @@ func TestBuildRFC5322_RoundTrip(t *testing.T) {
 // TestBuildRFC5322_WithAttachments_RoundTrip verifies the attachment message
 // produces valid multipart/mixed MIME.
 func TestBuildRFC5322_WithAttachments_RoundTrip(t *testing.T) {
-	f, err := pstreader.Open(supportPST(t))
+	f, err := pstreader.Open(samplePST(t))
 	require.NoError(t, err, "Open")
 	defer func() { _ = f.Close() }()
 
@@ -284,7 +284,7 @@ func TestBuildRFC5322_WithAttachments_RoundTrip(t *testing.T) {
 				continue
 			}
 			require.NoError(t, err, "ExtractMessage")
-			if e.Subject != "IMPORTANT: Support portal downtime for maintenance" {
+			if e.Subject != "Scheduled maintenance notice" {
 				continue
 			}
 			atts, err := pstreader.ReadAttachments(msg, 0)

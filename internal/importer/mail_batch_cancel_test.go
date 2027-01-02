@@ -95,7 +95,7 @@ func TestMailImportCancelDuringBatchLookup(t *testing.T) {
 					require.False(t, summary.HardErrors)
 				}
 			} else {
-				path, err := filepath.Abs("../pst/testdata/support.pst")
+				path, err := filepath.Abs("../pst/testdata/sample.pst")
 				require.NoError(t, err)
 				summary, err := importPstWithBatchSize(ctx, st, path, PstImportOptions{Identifier: "owner@example.com"}, 1)
 				require.NoError(t, err)

@@ -1,19 +1,21 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-const supportPST = "../../../internal/pst/testdata/support.pst"
+const samplePST = "../../../internal/pst/testdata/sample.pst"
 
 func TestImportPstRunsPostSourceMigrationForEligibleSourceTypes(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
@@ -21,10 +23,10 @@ func TestImportPstRunsPostSourceMigrationForEligibleSourceTypes(t *testing.T) {
 	f.cfg.Identity.Addresses = []string{"legacy@example.com"}
 	emailSource, err := f.store.GetOrCreateSource("gmail", "mailbox@example.com")
 	require.NoError(err)
-	stdout, stderr, err := f.run(t.Context(), "import-pst", "--no-attachments", "archive@example.com", supportPST)
+	stdout, stderr, err := f.run(t.Context(), "import-pst", "--no-attachments", "archive@example.com", samplePST)
 	require.NoError(err, stderr)
 	assert.Contains(stdout, "Import complete.")
-	assert.Contains(stdout, "  File:           "+supportPST+"\n", "the caller's own spelling is reported")
+	assert.Contains(stdout, "  File:           "+samplePST+"\n", "the caller's own spelling is reported")
 
 	emailIDs, err := f.store.ListAccountIdentities(emailSource.ID)
 	require.NoError(err)
@@ -65,11 +67,26 @@ func TestImportPstInterruptedRunsMigrationAndPrintsSummary(t *testing.T) {
 
 func pstWithUnreadableFolder(t *testing.T, tmp string) string {
 	t.Helper()
-	data, err := os.ReadFile("../../../internal/pst/testdata/support.pst")
+	data, err := os.ReadFile(samplePST)
 	require.NoError(t, err)
-	// Damage the Sent Messages table without breaking the rest of the archive.
-	for i := range 64 {
-		data[467786+i] ^= 0x5a
+	pf, err := pstlib.New(bytes.NewReader(data))
+	require.NoError(t, err)
+	defer pf.Cleanup()
+	// Damage the first message NID in the Sent Messages contents table row matrix
+	// (after the 12-byte HN header and 30-byte TCINFO) so GetMessageIterator opens
+	// the table and fails during iteration without breaking the rest of the archive.
+	var contentsOff int64
+	require.NoError(t, pf.WalkFolders(func(folder *pstlib.Folder) error {
+		if folder.Name == "Sent Messages" {
+			node, nodeErr := pf.GetDataBTreeNode(folder.Identifier + 12)
+			require.NoError(t, nodeErr)
+			contentsOff = node.FileOffset
+		}
+		return nil
+	}))
+	require.NotZero(t, contentsOff)
+	for i := range 4 {
+		data[contentsOff+42+int64(i)] ^= 0x5a
 	}
 	path := filepath.Join(tmp, "damaged.pst")
 	require.NoError(t, os.WriteFile(path, data, 0o600))
@@ -104,10 +121,10 @@ func TestImportPstFailurePrintsWhatWasNotImported(t *testing.T) {
 		_, err := f.store.DB().ExecContext(t.Context(), trigger)
 		require.NoError(err)
 	}
-	stdout, _, err := f.run(t.Context(), "import-pst", "--no-attachments", "archive@example.com", supportPST)
+	stdout, _, err := f.run(t.Context(), "import-pst", "--no-attachments", "archive@example.com", samplePST)
 	require.Error(err)
 	assert.Contains(stdout, "Import failed.")
-	assert.Contains(stdout, `support.pst › "test" in Sent Messages: couldn't save the message`)
+	assert.Contains(stdout, `sample.pst › "test" in Sent Messages: couldn't save the message`)
 	assert.Contains(stdout, "import the PST again with --no-resume and no --skip-folder")
 }
 
@@ -127,9 +144,9 @@ func TestImportPstMigrationFailurePrintsWhatWasNotImported(t *testing.T) {
 		_, err := f.store.DB().ExecContext(t.Context(), trigger)
 		require.NoError(err)
 	}
-	stdout, _, err := f.run(t.Context(), "import-pst", "--no-attachments", "archive@example.com", supportPST)
+	stdout, _, err := f.run(t.Context(), "import-pst", "--no-attachments", "archive@example.com", samplePST)
 	require.ErrorContains(err, "post-source-create migrations")
-	assert.Contains(stdout, `support.pst › "test" in Sent Messages: couldn't save the message`)
+	assert.Contains(stdout, `sample.pst › "test" in Sent Messages: couldn't save the message`)
 	assert.Contains(stdout, "import the PST again with --no-resume and no --skip-folder")
 }
 
@@ -147,7 +164,7 @@ func TestImportPstCancelDuringSummary(t *testing.T) {
 	f := newDaemonImportFixture(t)
 	_, stderr, canceled, err := f.runCanceled(t, func(_, data string) bool {
 		return strings.Contains(data, "Import complete")
-	}, "import-pst", "archive@example.com", supportPST)
+	}, "import-pst", "archive@example.com", samplePST)
 	require.True(t, canceled)
 	require.NoError(t, err, stderr)
 }
