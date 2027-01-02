@@ -732,3 +732,37 @@ func TestImportOtherPathLeavesFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestImportEMLDirPreservesFirstHeaderAfterUTF8BOM(t *testing.T) {
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "Export")
+	mailbox := filepath.Join(root, "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(mailbox, 0o700))
+
+	plain := []byte("From: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\nSubject: BOM EML\r\nMessage-ID: <bom-eml@example.com>\r\n\r\nHello.\r\n")
+	withBOM := append([]byte{0xef, 0xbb, 0xbf}, plain...)
+	require.NoError(t, os.WriteFile(filepath.Join(mailbox, "bom.eml"), withBOM, 0o600))
+
+	summary, err := ImportEMLDir(t.Context(), st, root, EMLImportOptions{
+		Identifier: "bob@example.com",
+		NoResume:   true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), summary.MessagesAdded)
+
+	var (
+		messageID int64
+		subject   string
+		fromEmail string
+	)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `
+		SELECT m.id, m.subject, p.email_address
+		FROM messages m
+		JOIN participants p ON p.id = m.sender_id`).Scan(&messageID, &subject, &fromEmail))
+	assert.Equal(t, "BOM EML", subject)
+	assert.Equal(t, "alice@example.com", fromEmail)
+
+	storedRaw, err := st.GetMessageRaw(messageID)
+	require.NoError(t, err)
+	assert.Equal(t, plain, storedRaw)
+}

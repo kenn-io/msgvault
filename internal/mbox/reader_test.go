@@ -385,3 +385,27 @@ func TestValidate_FindsSeparator_WithRemoteFromSuffix(t *testing.T) {
 	data := "not mbox\nFrom a@b Sat Jan 1 00:00:00 2024 remote from mail.example.com\nSubject: x\n\nBody\n"
 	require.NoError(t, Validate(strings.NewReader(data), 1024), "Validate()")
 }
+
+func TestReaderAndValidate_LeadingUTF8BOM(t *testing.T) {
+	bom := "\xef\xbb\xbf"
+	single := bom + "From alice@example.com Mon Jan 1 00:00:00 2024\nFrom: alice@example.com\nSubject: First\n\nBody1\n"
+	require.NoError(t, Validate(strings.NewReader(single), 1024))
+
+	two := single + "\nFrom bob@example.com Mon Jan 1 00:00:01 2024\nFrom: bob@example.com\nSubject: Second\n\nBody2\n"
+	require.NoError(t, Validate(strings.NewReader(two), 1024))
+
+	r := NewReader(strings.NewReader(two))
+	msg1, err := r.Next()
+	require.NoError(t, err)
+	assert.Equal(t, "From alice@example.com Mon Jan 1 00:00:00 2024", msg1.FromLine)
+	assert.Contains(t, string(msg1.Raw), "Subject: First\n")
+	assert.Equal(t, int64(strings.Index(two, "From bob@example.com")), r.NextFromOffset())
+
+	msg2, err := r.Next()
+	require.NoError(t, err)
+	assert.Equal(t, "From bob@example.com Mon Jan 1 00:00:01 2024", msg2.FromLine)
+	assert.Contains(t, string(msg2.Raw), "Subject: Second\n")
+
+	_, err = r.Next()
+	require.ErrorIs(t, err, io.EOF)
+}

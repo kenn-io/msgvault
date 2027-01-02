@@ -27,6 +27,36 @@ var declaredCharsetParser = enmime.NewParser(
 	enmime.SetReadPartErrorPolicy(func(*enmime.Part, error) bool { return true }),
 )
 
+func isISO88591Charset(charset string) bool {
+	switch strings.ToLower(strings.TrimSpace(charset)) {
+	case "iso-8859-1", "iso8859-1", "iso8859_1", "iso88591", "iso_8859-1", "iso_8859-1:1987":
+		return true
+	default:
+		return false
+	}
+}
+
+var rfc2047ISO88591 = regexp.MustCompile(`(?i)(=\?)(?:iso-8859-1|iso8859-1|iso8859_1|iso88591|iso_8859-1|iso_8859-1:1987)((?:\*[^?\s]+)?\?[bq]\?)`)
+
+// normalizeISO88591EncodedWords rewrites ISO-8859-1 RFC 2047 encoded-word
+// labels to Windows-1252 per WHATWG, so enmime does not turn Windows-1252
+// punctuation (0x80-0x9F) into C1 control characters.
+func normalizeISO88591EncodedWords(value string) string {
+	if !strings.Contains(value, "=?") {
+		return value
+	}
+	return rfc2047ISO88591.ReplaceAllString(value, "${1}windows-1252${2}")
+}
+
+func normalizeISO88591Headers(root *enmime.Part) {
+	for key, values := range root.Header {
+		for i, v := range values {
+			values[i] = normalizeISO88591EncodedWords(v)
+		}
+		root.Header[key] = values
+	}
+}
+
 // restoreDeclaredCharset recovers declarations enmime missed or replaced with a guess.
 func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]byte {
 	candidates := root.BreadthMatchAll(func(part *enmime.Part) bool {
@@ -74,9 +104,13 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]by
 		if isCalendarPart(part) {
 			_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
 			text = []byte(textutil.UnfoldICS(string(data)))
+			calLabel := params["charset"]
+			if calLabel == "" && isISO88591Charset(part.Charset) {
+				calLabel = "windows-1252"
+			}
 			if textutil.IsNonASCIIUTF8(text) {
 				calendars[part] = data
-			} else if decoded, name := textutil.DecodeDeclared(text, params["charset"], false); name != "" && name != "utf-8" && name != "us-ascii" && name != "windows-1252" {
+			} else if decoded, name := textutil.DecodeDeclared(text, calLabel, false); name != "" && (isISO88591Charset(part.Charset) || (name != "utf-8" && name != "us-ascii" && name != "windows-1252")) {
 				calendars[part] = []byte(decoded)
 			}
 		}
@@ -90,13 +124,22 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]by
 		}
 		_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
 		label := params["charset"]
-		decoded, name := textutil.DecodeDeclared(data, label, part.ContentType == "text/html")
+		decodeLabel := label
+		if decodeLabel == "" && isISO88591Charset(part.Charset) {
+			decodeLabel = "windows-1252"
+		}
+		decoded, name := textutil.DecodeDeclared(data, decodeLabel, part.ContentType == "text/html")
 		switch name {
 		case "":
+			if decodeLabel == "" && !utf8.Valid(part.Content) {
+				part.Content, part.Charset = []byte(textutil.EnsureUTF8(string(data))), "utf-8"
+			}
 			continue
 		case "utf-8", "us-ascii", "windows-1252":
-			// Mail clients often use these defaults for other encodings.
-			if (label == "" || !strings.EqualFold(label, part.Charset)) && !textutil.IsNonASCIIUTF8(data) {
+			// Mail clients often use these defaults for other encodings, so keep
+			// enmime's detected charset unless enmime decoded as strict ISO-8859-1
+			// (which turns Windows-1252 0x80-0x9F bytes into C1 control characters).
+			if !isISO88591Charset(part.Charset) && (label == "" || !strings.EqualFold(label, part.Charset)) && !textutil.IsNonASCIIUTF8(data) {
 				continue
 			}
 		}
@@ -140,6 +183,7 @@ func parseAttachmentMediaType(value string) (string, map[string]string, []string
 }
 
 func parseAttachmentParams(value string) (string, map[string]string, []string, error) {
+	value = normalizeISO88591EncodedWords(value)
 	kind, fallback, invalid, err := parseAttachmentMediaType(value)
 	if !strings.Contains(value, "*") {
 		return kind, fallback, invalid, err
@@ -191,7 +235,11 @@ func parseAttachmentParams(value string) (string, map[string]string, []string, e
 		}
 		plain, hasPlain := ordinary[key]
 		if raw, ok := strings.CutPrefix(params[key], "\x00"); ok {
-			part, readErr := attachmentNameParser.ReadParts(strings.NewReader("Content-Type: text/plain; charset=" + label + "\r\n\r\n" + raw))
+			decodeLabel := label
+			if isISO88591Charset(decodeLabel) {
+				decodeLabel = "windows-1252"
+			}
+			part, readErr := attachmentNameParser.ReadParts(strings.NewReader("Content-Type: text/plain; charset=" + decodeLabel + "\r\n\r\n" + raw))
 			if readErr == nil && len(part.Errors) == 0 {
 				decoded := string(part.Content)
 				if decoded != "\uFFFD" && (!hasPlain || !strings.ContainsRune(decoded, utf8.RuneError)) {

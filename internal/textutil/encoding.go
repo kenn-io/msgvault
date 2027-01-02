@@ -144,10 +144,9 @@ func ReplaceNUL(s string) string {
 // GetEncodingByName returns an encoding for the given IANA charset name.
 func GetEncodingByName(name string) encoding.Encoding {
 	switch name {
-	case "windows-1252", "CP1252", "cp1252":
+	case "windows-1252", "CP1252", "cp1252",
+		"ISO-8859-1", "iso-8859-1", "latin1", "latin-1": // WHATWG superset of ISO-8859-1
 		return charmap.Windows1252
-	case "ISO-8859-1", "iso-8859-1", "latin1", "latin-1":
-		return charmap.ISO8859_1
 	case "ISO-8859-15", "iso-8859-15", "latin9":
 		return charmap.ISO8859_15
 	case "ISO-8859-2", "iso-8859-2", "latin2":

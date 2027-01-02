@@ -234,7 +234,9 @@ msgvault import-maildir ~/Maildir --identifier you@example.com
 
 Each mailbox needs `cur`, `new`, and `tmp` directories. msgvault reads
 delivered messages from `cur` and `new`, skips `tmp` and symlinks, and leaves
-your source files untouched. Nested folders and filename flags become archive
+your source files untouched. Messages compressed with gzip, zstd, or bzip2
+(such as Dovecot's `mail_compress` / `zlib` storage) are decompressed
+automatically. Nested folders and filename flags become archive
 labels.
 
 To add new messages and labels or resume an interrupted run, run the same

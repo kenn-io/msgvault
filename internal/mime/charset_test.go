@@ -179,3 +179,96 @@ func TestParse_InvalidDeclaredUTF8StillRecovered(t *testing.T) {
 	assert.Equal(t, charsetHTML, msg.BodyHTML)
 	assert.Equal(t, charsetText, msg.BodyText)
 }
+
+func TestParse_ISO88591TreatedAsWindows1252(t *testing.T) {
+	const (
+		win1252Bytes = "\x93Hello\x94 \x96 it\x92s \x805"
+		wantText     = "\u201cHello\u201d \u2013 it\u2019s \u20ac5"
+	)
+
+	// Short and long bodies across ISO-8859-1 aliases, US-ASCII, and undeclared charsets.
+	longBytes := strings.Repeat("Plain English prose before punctuation. ", 6) + win1252Bytes
+	wantLong := strings.Repeat("Plain English prose before punctuation. ", 6) + wantText
+
+	for _, tc := range []struct {
+		name   string
+		header string
+		body   string
+		want   string
+	}{
+		{"iso-8859-1 short", "Content-Type: text/plain; charset=iso-8859-1", win1252Bytes, wantText},
+		{"iso-8859-1 long", "Content-Type: text/plain; charset=ISO-8859-1", longBytes, wantLong},
+		{"iso8859-1 alias", "Content-Type: text/plain; charset=iso8859-1", win1252Bytes, wantText},
+		{"iso8859_1 alias", "Content-Type: text/plain; charset=iso8859_1", win1252Bytes, wantText},
+		{"iso88591 alias", "Content-Type: text/plain; charset=iso88591", win1252Bytes, wantText},
+		{"iso_8859-1 alias", "Content-Type: text/plain; charset=iso_8859-1", win1252Bytes, wantText},
+		{"iso_8859-1:1987 alias", "Content-Type: text/plain; charset=iso_8859-1:1987", win1252Bytes, wantText},
+		{"us-ascii long", "Content-Type: text/plain; charset=us-ascii", longBytes, wantLong},
+		{"undeclared long", "Content-Type: text/plain", longBytes, wantLong},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := "From: alice@example.com\r\nSubject: Test\r\n" + tc.header + "\r\n\r\n" + tc.body
+			msg := mustParse(t, []byte(raw))
+			assert.Equal(t, tc.want, msg.BodyText)
+		})
+	}
+
+	t.Run("html body", func(t *testing.T) {
+		raw := "From: alice@example.com\r\nSubject: HTML\r\nContent-Type: text/html; charset=iso-8859-1\r\n\r\n<p>" + win1252Bytes + "</p>"
+		msg := mustParse(t, []byte(raw))
+		assert.Equal(t, "<p>"+wantText+"</p>", msg.BodyHTML)
+		assert.Equal(t, wantText, msg.BodyText)
+	})
+
+	t.Run("RFC 2047 headers and RFC 2231 filename", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"From: =?ISO-8859-1?Q?Ren=E9_=96_O=92Brien?= <rene@example.com>",
+			"Subject: =?iso-8859-1?Q?=93Quote=94_=805?=",
+			"Content-Type: multipart/mixed; boundary=b",
+			"",
+			"--b",
+			"Content-Type: text/plain; charset=iso-8859-1",
+			"",
+			win1252Bytes,
+			"--b",
+			"Content-Type: application/octet-stream",
+			"Content-Disposition: attachment; filename*=ISO-8859-1''%93invoice%94-%805.pdf",
+			"",
+			"PDF",
+			"--b--",
+			"",
+		}, "\r\n")
+		msg := mustParse(t, []byte(raw))
+		assert.Equal(t, "\u201cQuote\u201d \u20ac5", msg.Subject)
+		require.Len(t, msg.From, 1)
+		assert.Equal(t, "René \u2013 O\u2019Brien", msg.From[0].Name)
+		assert.Equal(t, wantText, msg.BodyText)
+		require.Len(t, msg.Attachments, 1)
+		assert.Equal(t, "\u201cinvoice\u201d-\u20ac5.pdf", msg.Attachments[0].Filename)
+	})
+
+	t.Run("calendar part", func(t *testing.T) {
+		ics := "BEGIN:VCALENDAR\r\nSUMMARY:" + win1252Bytes + "\r\nEND:VCALENDAR\r\n"
+		raw := "From: alice@example.com\r\nSubject: Invite\r\nContent-Type: text/calendar; charset=iso-8859-1\r\n\r\n" + ics
+		msg := mustParse(t, []byte(raw))
+		require.Len(t, msg.CalendarParts, 1)
+		assert.Contains(t, string(msg.CalendarParts[0].Content), wantText)
+	})
+
+	t.Run("salvageHeaders RFC 2047", func(t *testing.T) {
+		raw := []byte("Subject: =?ISO-8859-1?Q?=93Salvaged=94_=805?=\r\n\r\nbody")
+		msg := salvageHeaders(raw)
+		assert.Equal(t, "\u201cSalvaged\u201d \u20ac5", msg.Subject)
+	})
+}
+
+func TestParse_LeadingUTF8BOM(t *testing.T) {
+	raw := append([]byte{0xef, 0xbb, 0xbf}, []byte("From: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\nSubject: BOM Test\r\nX-Gmail-Labels: Inbox\r\n\r\nHello.\r\n")...)
+	msg := mustParse(t, raw)
+	require.Len(t, msg.From, 1)
+	assert.Equal(t, "alice@example.com", msg.From[0].Email)
+	assert.Equal(t, "Alice", msg.From[0].Name)
+	assert.Equal(t, "BOM Test", msg.Subject)
+	assert.Equal(t, "Hello.\r\n", msg.BodyText)
+	assert.Equal(t, []string{"Inbox"}, ParseGmailLabels(raw))
+}

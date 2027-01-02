@@ -1,12 +1,16 @@
 package importer
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/testutil/email"
@@ -202,6 +206,140 @@ func TestImportMaildirJointAuthorDirectionUsesSender(t *testing.T) {
 			var fromMe bool
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages`).Scan(&fromMe))
 			assert.Equal(t, tc.want, fromMe)
+		})
+	}
+}
+
+func TestImportMaildirDecompressesDovecotFormats(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "mail")
+	email.Maildir(t, root)
+
+	gzipRaw := []byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Gzip Dovecot\r\nMessage-ID: <gz@example.com>\r\n\r\nHello from gzip.\r\n")
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, err := gzw.Write(gzipRaw)
+	require.NoError(err)
+	require.NoError(gzw.Close())
+
+	zstdRaw := []byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Zstd Dovecot\r\nMessage-ID: <zst@example.com>\r\n\r\nHello from zstd.\r\n")
+	enc, err := zstd.NewWriter(nil)
+	require.NoError(err)
+	zstdCompressed := enc.EncodeAll(zstdRaw, nil)
+	require.NoError(enc.Close())
+
+	bzip2Raw := []byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Bzip2 Dovecot\r\nMessage-ID: <bz2@example.com>\r\n\r\nHello from bzip2.\r\n")
+	bzip2Compressed := []byte{
+		0x42, 0x5a, 0x68, 0x39, 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, 0x31, 0x30, 0x2b, 0xb6, 0x00, 0x00,
+		0x13, 0xdf, 0x80, 0x00, 0x12, 0x40, 0x03, 0x10, 0x15, 0x55, 0x62, 0x0c, 0x00, 0x3b, 0xb6, 0xdf,
+		0x50, 0x20, 0x00, 0x74, 0x23, 0x50, 0x83, 0x46, 0x9a, 0x06, 0x80, 0xd1, 0xa3, 0x4c, 0xd4, 0x1a,
+		0x26, 0x91, 0xb4, 0x80, 0x00, 0x00, 0xd0, 0xd0, 0xc1, 0x2c, 0x89, 0x0e, 0x03, 0xc3, 0xcc, 0x33,
+		0x9d, 0x1a, 0x65, 0xd0, 0x8d, 0xaa, 0xe7, 0x52, 0xcd, 0x55, 0xed, 0xc4, 0xe8, 0x16, 0x19, 0x78,
+		0x91, 0x29, 0xbe, 0x4c, 0x0e, 0x0e, 0x17, 0x14, 0x64, 0x22, 0x73, 0xf3, 0xd8, 0x06, 0x49, 0x6f,
+		0x2d, 0xfa, 0x14, 0x36, 0x9c, 0xc1, 0x28, 0x26, 0x55, 0x5e, 0x46, 0x48, 0x28, 0x38, 0xbb, 0x07,
+		0x37, 0xb5, 0xab, 0x34, 0xa8, 0x30, 0xd1, 0xf8, 0xbb, 0x92, 0x29, 0xc2, 0x84, 0x81, 0x89, 0x81,
+		0x5d, 0xb0,
+	}
+
+	require.NoError(os.WriteFile(filepath.Join(root, "cur", "msg-gz"), gzBuf.Bytes(), 0o600))
+	require.NoError(os.WriteFile(filepath.Join(root, "cur", "msg-zst"), zstdCompressed, 0o600))
+	require.NoError(os.WriteFile(filepath.Join(root, "cur", "msg-bz2"), bzip2Compressed, 0o600))
+
+	opts := MaildirImportOptions{Identifier: "bob@example.com"}
+	summary, err := ImportMaildir(t.Context(), st, root, opts)
+	require.NoError(err)
+	assert.Equal(int64(3), summary.MessagesAdded)
+	assert.Zero(summary.Errors)
+	assert.False(summary.HardErrors)
+
+	wantBySubject := map[string]struct {
+		body string
+		raw  []byte
+	}{
+		"Gzip Dovecot":  {"Hello from gzip.\r\n", gzipRaw},
+		"Zstd Dovecot":  {"Hello from zstd.\r\n", zstdRaw},
+		"Bzip2 Dovecot": {"Hello from bzip2.\r\n", bzip2Raw},
+	}
+
+	rows, err := st.DB().QueryContext(t.Context(), `
+		SELECT m.id, m.subject, mb.body_text
+		FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id`)
+	require.NoError(err)
+	defer func() { require.NoError(rows.Close()) }()
+	seen := 0
+	for rows.Next() {
+		var (
+			id      int64
+			subject string
+			body    string
+		)
+		require.NoError(rows.Scan(&id, &subject, &body))
+		want, ok := wantBySubject[subject]
+		require.True(ok, "unexpected subject %q", subject)
+		assert.Equal(want.body, body)
+		storedRaw, err := st.GetMessageRaw(id)
+		require.NoError(err)
+		assert.Equal(want.raw, storedRaw)
+		seen++
+	}
+	require.NoError(rows.Err())
+	assert.Equal(3, seen)
+
+	// Re-importing the same compressed files is idempotent.
+	second, err := ImportMaildir(t.Context(), st, root, opts)
+	require.NoError(err)
+	assert.Zero(second.MessagesAdded)
+	assert.Equal(int64(3), second.MessagesSkipped)
+}
+
+func TestImportMaildirCompressedFailuresDoNotStoreGarbage(t *testing.T) {
+	t.Run("oversized decompressed payload", func(t *testing.T) {
+		st, tmp := openTestStore(t)
+		root := filepath.Join(tmp, "mail")
+		email.Maildir(t, root)
+
+		var gzBuf bytes.Buffer
+		gzw := gzip.NewWriter(&gzBuf)
+		_, err := gzw.Write([]byte("Subject: Bomb\r\n\r\n" + strings.Repeat("A", 4096)))
+		require.NoError(t, err)
+		require.NoError(t, gzw.Close())
+		require.NoError(t, os.WriteFile(filepath.Join(root, "new", "bomb"), gzBuf.Bytes(), 0o600))
+
+		result, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{
+			Identifier:      "bob@example.com",
+			MaxMessageBytes: 128,
+		})
+		require.NoError(t, err)
+		assert.True(t, result.HardErrors)
+		assert.Equal(t, int64(1), result.Errors)
+		assert.Zero(t, result.MessagesAdded)
+	})
+
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"corrupt gzip", []byte{0x1f, 0x8b, 0x08, 0x00, 0xff, 0xff, 0xff}},
+		{"corrupt zstd", []byte{0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00, 0x00}},
+		{"unsupported xz", []byte{0xfd, '7', 'z', 'X', 'Z', 0x00, 0x01, 0x02}},
+		{"unsupported lz4", []byte{0x04, 0x22, 0x4d, 0x18, 0x01, 0x02}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, tmp := openTestStore(t)
+			root := filepath.Join(tmp, "mail")
+			email.Maildir(t, root)
+			require.NoError(t, os.WriteFile(filepath.Join(root, "cur", "bad"), tc.data, 0o600))
+
+			result, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{
+				Identifier: "bob@example.com",
+			})
+			require.NoError(t, err)
+			assert.True(t, result.HardErrors)
+			assert.Equal(t, int64(1), result.Errors)
+			assert.Zero(t, result.MessagesAdded)
 		})
 	}
 }
