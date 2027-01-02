@@ -541,3 +541,100 @@ func TestScheduledEnrichmentCountsPersonWaitingImmediatelyAfterKeyRejection(t *t
 	require.True(state.Paused)
 	require.Equal(int64(1), state.Waiting)
 }
+
+func TestRegisterAllowsRenamedProviderAndPreservesConsentAndWork(t *testing.T) {
+	requirements := require.New(t)
+	checks := assert.New(t)
+	f := storetest.New(t)
+	repo := enrichment.New(f.Store)
+
+	providerCfg, profile, target := enrichmenttest.WorkerProfile(t, f, "exa-initial", "EXA_KEY")
+	_, _, err := repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	requirements.NoError(err)
+	person := enrichmenttest.Person(t, f, "renamed-provider@example.test")
+	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
+	requirements.NoError(err)
+
+	// Edit the target field description before renaming the Exa people provider;
+	// consent and queued work must still carry over across the rename.
+	def, err := f.Store.GetAttributeDefinitionBySlugContext(t.Context(), store.AttributeObjectPerson, target.Slug)
+	requirements.NoError(err)
+	editedDesc := "Updated description after consent"
+	descPtr := &editedDesc
+	_, err = f.Store.UpdateAttributeDefinitionContext(t.Context(), def.ID, def.Revision, store.AttributeDefinitionUpdate{
+		Description: &descPtr,
+	})
+	requirements.NoError(err)
+
+	// Record accumulated spend on the original profile so we can also verify
+	// that reusing the old name for a new provider does not combine their costs.
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
+		INSERT INTO person_enrichment_day_counters
+			(profile_fingerprint, utc_day, requests_started, cost_reserved_usd_micros, cost_charged_usd_micros)
+		VALUES (?, ?, 1, 0, 250)`), profile.Fingerprint, time.Now().UTC().Format(time.DateOnly))
+	requirements.NoError(err)
+
+	t.Setenv("RENAME_SUPPRESSION_KEY", strings.Repeat("s", 32))
+	creds := CredentialsForConfig(enrichmenttest.Config(t))
+	baseCfg := personenrichment.Config{
+		Enabled:           true,
+		Schedule:          "*/15 * * * *",
+		BatchSize:         25,
+		LeaseDuration:     5 * time.Minute,
+		SuppressionKeyEnv: "RENAME_SUPPRESSION_KEY",
+	}
+
+	renamedCfg := providerCfg
+	renamedCfg.Name = "exa-renamed"
+	reusedNameCfg := providerCfg
+	reusedNameCfg.Name = "exa-initial"
+	reusedNameCfg.MaxRequestsPerDay = providerCfg.MaxRequestsPerDay + 10
+	cfg := baseCfg
+	// Place the brand-new provider reusing the old name first to ensure
+	// startup renames existing profiles before inserting new ones.
+	cfg.Providers = []personenrichment.ProviderConfig{reusedNameCfg, renamedCfg}
+
+	sched := scheduler.New(nil)
+	requirements.NoError(Register(t.Context(), sched, f.Store, cfg, creds))
+
+	loaded, err := repo.LoadProviderProfile(t.Context(), profile.Fingerprint)
+	requirements.NoError(err)
+	checks.Equal("exa-renamed", loaded.Name)
+
+	active, err := repo.HasActivePersonEnrichmentConsent(t.Context(), profile.Fingerprint)
+	requirements.NoError(err)
+	checks.True(active)
+
+	renamedState, err := repo.PersonEnrichmentProviderStateContext(t.Context(), loaded)
+	requirements.NoError(err)
+	checks.Equal(int64(250), renamedState.CostUSDMicros)
+	checks.True(renamedState.CostEstimated)
+
+	catalog, err := f.Store.BuildPersonFactCatalogContext(t.Context(), true)
+	requirements.NoError(err)
+	reusedProfile, err := repo.ResolveSavedPersonEnrichmentProfile(t.Context(), reusedNameCfg, catalog)
+	requirements.NoError(err)
+	reusedState, err := repo.PersonEnrichmentProviderStateContext(t.Context(), reusedProfile)
+	requirements.NoError(err)
+	checks.Zero(reusedState.CostUSDMicros, "new provider reusing the old name must not inherit prior spend")
+	checks.False(reusedState.CostEstimated)
+
+	now := time.Now().UTC().Add(time.Minute)
+	run, _, err := repo.StartRun(t.Context(), personenrichment.RunStart{
+		Kind: "scheduled", RequestedBy: "after-rename", RequestedAt: now,
+	})
+	requirements.NoError(err)
+	lease, err := repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+		RunID: run.ID, Owner: "renamed-worker", ProviderName: "exa-renamed",
+		ProfileFingerprint: profile.Fingerprint, Now: now, LeaseDuration: time.Minute,
+	})
+	requirements.NoError(err)
+	requirements.NotNil(lease)
+	checks.Equal(person.ID, lease.PersonID)
+
+	// Two enabled providers with identical settings must still be rejected.
+	dupCfg := baseCfg
+	dupCfg.Providers = []personenrichment.ProviderConfig{providerCfg, renamedCfg}
+	err = Register(t.Context(), scheduler.New(nil), f.Store, dupCfg, creds)
+	requirements.ErrorContains(err, "same settings")
+}

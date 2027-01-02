@@ -955,15 +955,66 @@ func TestPersonEnrichmentHistoryRejectsInvalidFiltersBeforeProxy(t *testing.T) {
 
 func TestPersonEnrichmentRenamedProvider(t *testing.T) {
 	f := storetest.New(t)
-	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "original", "TEST_PROVIDER_KEY")
-	_, _, err := enrichment.New(f.Store).GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	ctx := t.Context()
+	repo := enrichment.New(f.Store)
+	provider, profile, target := enrichmenttest.WorkerProfile(t, f, "original", "TEST_PROVIDER_KEY")
+	_, _, err := repo.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
+
+	// Record accumulated cost and today's request count on the initial policy,
+	// then update the policy before renaming so cost history spans policies
+	// while daily request counts and limits stay specific to the active policy.
+	today := time.Now().UTC().Format(time.DateOnly)
+	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`
+		INSERT INTO person_enrichment_day_counters
+			(profile_fingerprint, utc_day, requests_started, cost_reserved_usd_micros, cost_charged_usd_micros)
+		VALUES (?, ?, 1, 0, 123)`), profile.Fingerprint, today)
+	require.NoError(t, err)
+
+	provider.MaxRequestsPerDay++
+	updatedProfile, err := provider.Profile(personfacts.Catalog{Targets: []personfacts.TargetDescriptor{target}})
+	require.NoError(t, err)
+	require.NotEqual(t, profile.Fingerprint, updatedProfile.Fingerprint)
+	_, err = repo.EnsurePersonEnrichmentProfile(ctx, updatedProfile)
+	require.NoError(t, err)
+	_, _, err = repo.GrantPersonEnrichmentConsent(ctx, updatedProfile.Fingerprint, "test")
+	require.NoError(t, err)
+
 	provider.Name = "renamed"
-	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}, f.Store)
-	states, problem, err := enrichmentjob.States(t.Context(), f.Store, deps.config(), deps.lookupEnv, nil)
+	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{
+		Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY",
+		Providers: []personenrichment.ProviderConfig{provider},
+	}, f.Store)
+
+	// Before restart: no setup problem, consent and prior cost history remain visible.
+	states, problem, err := enrichmentjob.States(ctx, f.Store, deps.config(), deps.lookupEnv, nil)
 	require.NoError(t, err)
-	assert.NotEmpty(t, problem)
-	assert.Contains(t, states[0].Notice, provider.Name)
+	assert.Empty(t, problem)
+	require.Len(t, states, 1)
+	assert.Equal(t, provider.Name, states[0].Name)
+	assert.Equal(t, updatedProfile.Fingerprint, states[0].Fingerprint)
+	assert.True(t, states[0].Consent)
+	assert.Empty(t, states[0].Notice)
+	assert.Equal(t, int64(123), states[0].CostUSDMicros)
+	assert.True(t, states[0].CostEstimated)
+	assert.Zero(t, states[0].RequestsToday)
+	assert.Equal(t, provider.MaxRequestsPerDay, states[0].MaxRequestsPerDay)
+
+	// After restart ensures the renamed profile, accumulated cost and estimated
+	// status still survive while daily request count stays on the new policy.
+	renamedProfile, err := repo.ResolveSavedPersonEnrichmentProfile(ctx, provider, personfacts.Catalog{Targets: []personfacts.TargetDescriptor{target}})
+	require.NoError(t, err)
+	_, err = repo.EnsurePersonEnrichmentProfile(ctx, renamedProfile)
+	require.NoError(t, err)
+
+	states, problem, err = enrichmentjob.States(ctx, f.Store, deps.config(), deps.lookupEnv, nil)
+	require.NoError(t, err)
+	assert.Empty(t, problem)
+	require.Len(t, states, 1)
+	assert.Equal(t, int64(123), states[0].CostUSDMicros)
+	assert.True(t, states[0].CostEstimated)
+	assert.Zero(t, states[0].RequestsToday)
+	assert.Equal(t, provider.MaxRequestsPerDay, states[0].MaxRequestsPerDay)
 }
 
 func TestPersonEnrichmentInvalidEndpoint(t *testing.T) {
