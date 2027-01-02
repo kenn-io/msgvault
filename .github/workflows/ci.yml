@@ -309,7 +309,7 @@ jobs:
         with:
           install: false
 
-      # Retry only the downloads, so a failed check reports its errors once.
+      # Retry only the tool downloads, so a failed check reports its errors once.
       - name: Install check tools
         run: kit-retry 3 5 mise install --include-task-tools
 
@@ -1024,8 +1024,9 @@ jobs:
         with:
           install: false
 
-      # Retry only the downloads, so a failed check reports its errors once.
-      - name: Install Intel SDE
+      # Installs the tools of every task, including Intel SDE. Retry only the
+      # downloads, so a failed check reports its errors once.
+      - name: Install task tools
         shell: bash
         run: kit-retry 3 5 mise install --include-task-tools
 

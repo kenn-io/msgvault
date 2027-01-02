@@ -39,6 +39,13 @@
       "separateMultipleMajor": false
     },
     {
+      "description": ["ci.yml names the Debian image as a job container and for `docker run`. Update every copy together."],
+      "matchManagers": ["custom.regex", "github-actions"],
+      "matchPackageNames": ["debian"],
+      "groupName": "CI Debian image",
+      "groupSlug": "ci-debian-image"
+    },
+    {
       "matchManagers": ["gomod"],
       "groupName": "Go dependencies",
       "groupSlug": "go-dependencies",
