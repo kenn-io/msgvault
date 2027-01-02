@@ -1,7 +1,6 @@
 package store_test
 
 import (
-	"fmt"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -311,7 +310,7 @@ func TestPersonDaysContext_RecurringMeetingsMergeCountsFilterAndPagination(t *te
 
 func TestPersonDaysContext_RecurringMeetingsRespectActivityTimezone(t *testing.T) {
 	// 01:00 UTC on March 6 and March 13 is March 5 (20:00 EST) and March 12 (21:00 EDT) in America/New_York.
-	ics := fmt.Sprintf("" +
+	ics := "" +
 		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//demo//EN\r\n" +
 		"BEGIN:VEVENT\r\n" +
 		"UID:late-evening@example.test\r\n" +
@@ -323,7 +322,7 @@ func TestPersonDaysContext_RecurringMeetingsRespectActivityTimezone(t *testing.T
 		"ORGANIZER;CN=Owner:mailto:owner@example.test\r\n" +
 		"ATTENDEE;CN=Ada Example;PARTSTAT=ACCEPTED:mailto:ada@example.test\r\n" +
 		"END:VEVENT\r\n" +
-		"END:VCALENDAR\r\n")
+		"END:VCALENDAR\r\n"
 
 	f, personID := importRecurringICSAndProject(t, ics, "America/New_York", false)
 	page, err := f.Store.PersonDaysContext(t.Context(), store.PersonDaysRequest{
