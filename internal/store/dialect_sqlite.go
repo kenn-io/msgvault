@@ -397,9 +397,14 @@ func (d *SQLiteDialect) InsertOrIgnoreSuffix() string { return "" }
 func (d *SQLiteDialect) FTSUpsert(q querier, doc FTSDoc) error {
 	_, err := q.Exec(
 		`INSERT OR REPLACE INTO messages_fts(rowid, message_id, subject, body, from_addr, to_addr, cc_addr)
-		VALUES (?, ?, ?, ?, ?, ?, ? || COALESCE(char(10) || NULLIF(`+voiceSearchSQL(false, bigintParam)+`, ''), ''))`,
-		doc.MessageID, doc.MessageID, doc.Subject, doc.Body,
-		doc.FromAddr, doc.ToAddrs, doc.CcAddrs, doc.MessageID,
+		VALUES (?, ?, ?, ?, ?, ?, ? || COALESCE(char(10) || NULLIF(`+sqliteutil.FTSSegmentFunction+`(`+voiceSearchSQL(false, bigintParam)+`), ''), ''))`,
+		doc.MessageID, doc.MessageID,
+		sqldialect.SegmentSQLiteFTSText(doc.Subject),
+		sqldialect.SegmentSQLiteFTSText(doc.Body),
+		sqldialect.SegmentSQLiteFTSText(doc.FromAddr),
+		sqldialect.SegmentSQLiteFTSText(doc.ToAddrs),
+		sqldialect.SegmentSQLiteFTSText(doc.CcAddrs),
+		doc.MessageID,
 	)
 	return err
 }
@@ -417,13 +422,15 @@ func (d *SQLiteDialect) FTSMatches(q querier, doc FTSDoc) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	voice := speech.String
+	voice := sqldialect.SegmentSQLiteFTSText(speech.String)
 	if voice != "" {
 		voice = "\n" + voice
 	}
-	return subject.String == doc.Subject && body.String == doc.Body &&
-		fromAddr.String == doc.FromAddr && toAddrs.String == doc.ToAddrs &&
-		ccAddrs.String == doc.CcAddrs+voice, nil
+	return subject.String == sqldialect.SegmentSQLiteFTSText(doc.Subject) &&
+		body.String == sqldialect.SegmentSQLiteFTSText(doc.Body) &&
+		fromAddr.String == sqldialect.SegmentSQLiteFTSText(doc.FromAddr) &&
+		toAddrs.String == sqldialect.SegmentSQLiteFTSText(doc.ToAddrs) &&
+		ccAddrs.String == sqldialect.SegmentSQLiteFTSText(doc.CcAddrs)+voice, nil
 }
 
 // FTSSearchClause returns SQL fragments for FTS5 full-text search.
@@ -491,9 +498,13 @@ func (d *SQLiteDialect) InvalidateFTSForMessage(q querier, messageID int64) erro
 // Parameters: fromID(?), toID(?)
 func (d *SQLiteDialect) FTSBackfillBatchSQL() string {
 	envelope := storedFTSEnvelopeSQL("GROUP_CONCAT")
+	seg := func(expr string) string {
+		return sqliteutil.FTSSegmentFunction + "(" + expr + ")"
+	}
 	return `INSERT OR REPLACE INTO messages_fts (rowid, message_id, subject, body, from_addr, to_addr, cc_addr)
-		SELECT m.id, m.id, ` + envelope.subject + `, COALESCE(mb.body_text, ''), ` +
-		envelope.fromAddr + `, ` + envelope.toAddrs + `, ` + envelope.ccAddrs + ` || COALESCE(char(10) || NULLIF(` + voiceSearchSQL(false, "m.id") + `, ''), '')` + `
+		SELECT m.id, m.id, ` + seg(envelope.subject) + `, ` + seg("COALESCE(mb.body_text, '')") + `, ` +
+		seg(envelope.fromAddr) + `, ` + seg(envelope.toAddrs) + `, ` +
+		seg(envelope.ccAddrs+` || COALESCE(char(10) || NULLIF(`+voiceSearchSQL(false, "m.id")+`, ''), '')`) + `
 		FROM messages m
 		LEFT JOIN message_bodies mb ON mb.message_id = m.id
 		WHERE m.id >= ? AND m.id < ?`

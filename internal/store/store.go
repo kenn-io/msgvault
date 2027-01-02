@@ -3081,6 +3081,15 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 			}); err != nil {
 				return err
 			}
+		} else {
+			if err := runOrDefer(func(ctx context.Context) error {
+				if err := s.upgradeSQLiteFTSUnspacedContext(ctx); err != nil {
+					return fmt.Errorf("upgrade full-text search segmentation: %w", err)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
 		}
 	}
 

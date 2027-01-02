@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -132,6 +133,7 @@ func preferSnippetProse(text string) string {
 }
 
 func boundedMatchSnippet(text string) string {
+	text = sqldialect.StripSQLiteFTSSeparator(text)
 	text = preferSnippetProse(text)
 	start := 0
 	for i, r := range []rune(text) {
