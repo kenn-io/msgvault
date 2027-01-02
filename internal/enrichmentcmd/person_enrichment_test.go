@@ -428,7 +428,7 @@ func TestPersonEnrichmentSuppressPersonSkipsMalformedProfileURLAndAppliesCrossPr
 	requirements.ErrorIs(err, personenrichment.ErrSuppressed)
 }
 
-func TestLegacyProviderScopedPersonOptOutBlocksReaddressedAndNewProviders(t *testing.T) {
+func TestProviderScopedPersonMarkerOptOutBlocksReaddressedAndNewProviders(t *testing.T) {
 	requirements := require.New(t)
 	f := storetest.New(t)
 	participantID := f.EnsureParticipant("legacy@example.test", "Legacy OptOut", "example.test")
@@ -439,8 +439,9 @@ func TestLegacyProviderScopedPersonOptOutBlocksReaddressedAndNewProviders(t *tes
 	hasher, err := personenrichment.NewSuppressionHasher(bytes.Repeat([]byte{'l'}, 32))
 	requirements.NoError(err)
 
-	// Simulate an opt-out persisted by an older version under oldProfile.ProviderNamespace
-	// only (no "all" namespace row).
+	// Simulate a pre-global opt-out carrying the local person marker
+	// (msgvault-person:<uid>) under oldProfile.ProviderNamespace only (no "all"
+	// namespace row); released v0.29.0 opt-outs did not write this marker.
 	localDigest := hasher.Digest(
 		oldProfile.ProviderNamespace,
 		personenrichment.SuppressionProviderPersonID,
