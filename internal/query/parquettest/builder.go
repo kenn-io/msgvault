@@ -75,6 +75,7 @@ type SourceFixture struct {
 	ID           int64
 	AccountEmail string
 	SourceType   string // "gmail", "whatsapp", etc. Defaults to "gmail".
+	DisplayName  string
 }
 
 // ParticipantFixture defines a participant row for Parquet test data.
@@ -228,9 +229,16 @@ func (b *Builder) AddSource(email string) int64 {
 
 // AddSourceWithType adds a source with a specific type and returns its ID.
 func (b *Builder) AddSourceWithType(email, sourceType string) int64 {
+	return b.AddSourceWithDisplayName(email, sourceType, "")
+}
+
+// AddSourceWithDisplayName adds a source with a specific type and display name.
+func (b *Builder) AddSourceWithDisplayName(email, sourceType, displayName string) int64 {
 	id := b.nextSrcID
 	b.nextSrcID++
-	b.Sources = append(b.Sources, SourceFixture{ID: id, AccountEmail: email, SourceType: sourceType})
+	b.Sources = append(b.Sources, SourceFixture{
+		ID: id, AccountEmail: email, SourceType: sourceType, DisplayName: displayName,
+	})
 	return id
 }
 
@@ -598,7 +606,7 @@ func (b *Builder) sourcesSQL() string {
 		if st == "" {
 			st = "gmail"
 		}
-		return fmt.Sprintf("(%d::BIGINT, %s, %s)", s.ID, SQLStr(s.AccountEmail), SQLStr(st))
+		return fmt.Sprintf("(%d::BIGINT, %s, %s, %s)", s.ID, SQLStr(s.AccountEmail), SQLStr(st), SQLStr(s.DisplayName))
 	})
 }
 
@@ -706,6 +714,7 @@ const (
 	MessagesCols               = "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, hidden_text_present, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, list_id, is_from_me, year, month"
 	messagesColsWithDeletedAt  = "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, hidden_text_present, attachment_count, deleted_at, deleted_from_source_at, sender_id, owner_participant_id, message_type, list_id, is_from_me, year, month"
 	SourcesCols                = "id, account_email, source_type"
+	sourcesColsWithDisplayName = "id, account_email, source_type, display_name"
 	ParticipantsCols           = "id, email_address, domain, display_name, phone_number"
 	participantIdentifiersCols = "participant_id, identifier_type, identifier_value, display_value, is_primary"
 	MessageRecipientsCols      = "message_id, participant_id, recipient_type, display_name"
@@ -814,7 +823,7 @@ func (b *Builder) AddAuxiliaryTables(pb *TableBuilder) {
 		empty                                bool
 	}{
 		{"mailbox_state", "mailbox_state", "state.parquet", "message_id, inbox_state, read_state", "(0::BIGINT, 'unknown', 'unknown')", strings.Join(b.MailboxStates, ","), len(b.MailboxStates) == 0},
-		{"sources", "sources", "sources.parquet", SourcesCols, "(0::BIGINT, '', 'gmail')", b.sourcesSQL(), len(b.Sources) == 0},
+		{"sources", "sources", "sources.parquet", sourcesColsWithDisplayName, "(0::BIGINT, '', 'gmail', '')", b.sourcesSQL(), len(b.Sources) == 0},
 		{parquetviews.DatasetPersonDisplayNames, parquetviews.DatasetPersonDisplayNames, "person_display_names.parquet", "participant_id, person_id, display_name", "(0::BIGINT, 0::BIGINT, NULL::VARCHAR)", strings.Join(b.PersonDisplayNames, ","), len(b.PersonDisplayNames) == 0},
 		{"participants", "participants", "participants.parquet", ParticipantsCols, "(0::BIGINT, '', '', '', '')", b.participantsSQL(), len(b.Participants) == 0},
 		{"participant_identifiers", "participant_identifiers", "participant_identifiers.parquet", participantIdentifiersCols, "(0::BIGINT, '', '', '', false)", b.participantIdentifiersSQL(), len(b.participantIdentifiers) == 0},

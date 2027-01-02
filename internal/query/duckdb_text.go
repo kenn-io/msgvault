@@ -76,6 +76,25 @@ func textSenderCondition(match string) string {
 			WHERE fr.participant_id IN (` + senders + `))))`
 }
 
+func duckDBTextContactIdentifierExpr(alias string) string {
+	return `(SELECT NULLIF(TRIM(COALESCE(NULLIF(TRIM(pi_tc.display_value), ''), pi_tc.identifier_value)), '') ` +
+		`FROM participant_identifiers pi_tc ` +
+		`WHERE pi_tc.participant_id = ` + alias + `.id ` +
+		`AND pi_tc.identifier_type = 'username' ` +
+		`AND TRIM(COALESCE(NULLIF(TRIM(pi_tc.display_value), ''), pi_tc.identifier_value, '')) <> '' ` +
+		`ORDER BY COALESCE(pi_tc.is_primary, FALSE) DESC, pi_tc.identifier_value LIMIT 1)`
+}
+
+// duckDBTextContactExpr keeps DuckDB contact grouping and filtering on the
+// same key: phone, then email, then display name, then username or stored
+// identifier, returning NULL for completely unnamed participants.
+func duckDBTextContactExpr(alias string) string {
+	return "COALESCE(NULLIF(TRIM(" + alias + ".phone_number), ''), " +
+		"NULLIF(TRIM(" + alias + ".email_address), ''), " +
+		"NULLIF(" + participantNameExpr(alias) + ", ''), " +
+		duckDBTextContactIdentifierExpr(alias) + ")"
+}
+
 // buildTextFilterConditions builds WHERE conditions from a TextFilter.
 // All conditions use the msg. prefix and assume the standard parquetCTEs.
 func (e *DuckDBEngine) buildTextFilterConditions(
@@ -117,7 +136,7 @@ func (e *DuckDBEngine) buildTextFilterConditions(
 	}
 	if filter.ContactPhone != "" {
 		conditions = append(conditions, textSenderCondition(
-			"COALESCE(NULLIF(p_filter.phone_number, ''), p_filter.email_address) = ?"))
+			duckDBTextContactExpr("p_filter")+" = ?"))
 		args = append(args, filter.ContactPhone, filter.ContactPhone)
 	}
 	if filter.ContactName != "" {
@@ -128,7 +147,7 @@ func (e *DuckDBEngine) buildTextFilterConditions(
 	if filter.SourceType != "" {
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM src
-			WHERE src.id = msg.source_id AND src.source_type = ?
+			WHERE src.id = msg.source_id AND `+textSourceLabelExpr("src")+` = ?
 		)`)
 		args = append(args, filter.SourceType)
 	}
@@ -259,7 +278,7 @@ func (e *DuckDBEngine) listConversations(
 		SELECT
 			conv.id,
 			COALESCE(NULLIF(conv.title, ''), conv_names.name, '') AS title,
-			COALESCE(src.source_type, '') AS source_type,
+			COALESCE(`+textSourceLabelExpr("src")+`, '') AS source_type,
 			cs.message_count,
 			cs.participant_count,
 			cs.last_message_at,
@@ -309,8 +328,7 @@ func textAggViewDef(
 ) (aggViewDef, error) {
 	switch view {
 	case TextViewContacts:
-		keyExpr := "COALESCE(NULLIF(p_sender.phone_number, ''), " +
-			"p_sender.email_address)"
+		keyExpr := duckDBTextContactExpr("p_sender")
 		return aggViewDef{
 			keyExpr:    keyExpr,
 			joinClause: textSenderJoin,
@@ -324,10 +342,11 @@ func textAggViewDef(
 			nullGuard:  nameExpr + " IS NOT NULL",
 		}, nil
 	case TextViewSources:
+		sourceExpr := textSourceLabelExpr("src")
 		return aggViewDef{
-			keyExpr:    "src.source_type",
+			keyExpr:    sourceExpr,
 			joinClause: "JOIN src ON src.id = msg.source_id",
-			nullGuard:  "src.source_type IS NOT NULL",
+			nullGuard:  sourceExpr + " IS NOT NULL",
 		}, nil
 	case TextViewLabels:
 		return getViewDef(ViewLabels, granularity, "")

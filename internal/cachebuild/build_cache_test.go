@@ -2052,7 +2052,7 @@ func TestBuildCache_EmptyDatabase(t *testing.T) {
 		CREATE TABLE imap_message_memberships (message_id INTEGER, source_id INTEGER, flags TEXT);
 		CREATE TABLE imap_drafts (current_message_id INTEGER, pending_original_message_id INTEGER);
 		CREATE TABLE gmail_drafts (current_message_id INTEGER, pending_original_message_id INTEGER);
-		CREATE TABLE sources (id INTEGER PRIMARY KEY, source_type TEXT NOT NULL DEFAULT 'gmail', identifier TEXT);
+		CREATE TABLE sources (id INTEGER PRIMARY KEY, source_type TEXT NOT NULL DEFAULT 'gmail', identifier TEXT, display_name TEXT);
 		CREATE TABLE messages (id INTEGER PRIMARY KEY, source_id INTEGER, source_message_id TEXT, rfc822_message_id TEXT, sent_at TIMESTAMP, size_estimate INTEGER, has_attachments BOOLEAN, hidden_text_present BOOLEAN NOT NULL DEFAULT FALSE, subject TEXT, snippet TEXT, conversation_id INTEGER, deleted_from_source_at TIMESTAMP, attachment_count INTEGER DEFAULT 0, list_id TEXT, sender_id INTEGER, message_type TEXT NOT NULL DEFAULT 'email', is_from_me BOOLEAN DEFAULT FALSE, is_sent BOOLEAN DEFAULT TRUE, metadata TEXT, deleted_at DATETIME);
 		CREATE TABLE participants (id INTEGER PRIMARY KEY, email_address TEXT, domain TEXT, display_name TEXT, phone_number TEXT);
 		CREATE TABLE participant_identifiers (id INTEGER PRIMARY KEY, participant_id INTEGER, identifier_type TEXT, identifier_value TEXT, display_value TEXT, is_primary BOOLEAN, service_id INTEGER, scope_kind TEXT, scope_value TEXT);
@@ -3256,4 +3256,63 @@ func TestBuildCacheWarningExportScope(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildCacheExportsSourceDisplayName(t *testing.T) {
+	req := require.New(t)
+	assert := assert.New(t)
+
+	tmpDir := cachetest.SetupSQLiteEmpty(t)
+	dbPath := filepath.Join(tmpDir, "test.db")
+	analyticsDir := filepath.Join(tmpDir, "analytics")
+
+	db, err := sql.Open("sqlite3", dbPath)
+	req.NoError(err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err = db.ExecContext(t.Context(), `
+		INSERT INTO sources (id, source_type, identifier, display_name) VALUES
+			(10, 'beeper', 'signal-acct', 'Beeper Signal'),
+			(11, 'beeper', 'whatsapp-acct', 'Beeper WhatsApp'),
+			(12, 'imessage', 'owner@chat.test', NULL);
+		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title) VALUES
+			(10, 10, 'sig-room', 'direct_chat', 'Signal Room'),
+			(11, 11, 'wa-room', 'direct_chat', 'WhatsApp Room');
+		INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, snippet) VALUES
+			(100, 10, 10, 'sig-m1', 'signal', '2026-01-10 10:00:00', 'hi signal'),
+			(101, 11, 11, 'wa-m1', 'whatsapp', '2026-01-11 10:00:00', 'hi whatsapp');
+	`)
+	req.NoError(err)
+
+	_, err = Build(t.Context(), dbPath, analyticsDir, true)
+	req.NoError(err)
+
+	duck, err := sql.Open("duckdb", "")
+	req.NoError(err)
+	t.Cleanup(func() { _ = duck.Close() })
+
+	rows, err := duck.QueryContext(t.Context(), fmt.Sprintf(
+		`SELECT id, source_type, display_name FROM read_parquet('%s') WHERE id IN (10, 11, 12) ORDER BY id`,
+		filepath.Join(analyticsDir, "sources", "*.parquet"),
+	))
+	req.NoError(err)
+	defer func() { _ = rows.Close() }()
+
+	type srcRow struct {
+		id          int64
+		sourceType  string
+		displayName string
+	}
+	var got []srcRow
+	for rows.Next() {
+		var r srcRow
+		req.NoError(rows.Scan(&r.id, &r.sourceType, &r.displayName))
+		got = append(got, r)
+	}
+	req.NoError(rows.Err())
+	assert.Equal([]srcRow{
+		{id: 10, sourceType: "beeper", displayName: "Beeper Signal"},
+		{id: 11, sourceType: "beeper", displayName: "Beeper WhatsApp"},
+		{id: 12, sourceType: "imessage", displayName: ""},
+	}, got)
 }

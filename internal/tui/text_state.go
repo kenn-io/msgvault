@@ -72,6 +72,9 @@ type textState struct {
 	conversationsLoadingMore bool // A next page is in flight
 	conversationsComplete    bool // The loaded list has no further page
 
+	messagesLoadingMore bool // A next timeline page is in flight
+	messagesComplete    bool // The loaded timeline has no further page
+
 	messages             []query.MessageSummary
 	cursor               int
 	scrollOffset         int
@@ -85,7 +88,8 @@ type textState struct {
 	// unfilteredMessages holds the original timeline messages before
 	// search filtering. Repeated searches always filter from this
 	// snapshot to prevent stacking breadcrumbs and narrowing results.
-	unfilteredMessages []query.MessageSummary
+	unfilteredMessages         []query.MessageSummary
+	unfilteredMessagesComplete bool
 }
 
 // textNavSnapshot stores state for text mode navigation history.
@@ -125,6 +129,33 @@ func (ts *textState) clampCursorToConversations() {
 	}
 	if ts.scrollOffset > ts.cursor {
 		ts.scrollOffset = ts.cursor
+	}
+}
+
+// replaceMessagesKeepingSelection swaps in a reread timeline and keeps the
+// cursor on the highlighted message.
+func (ts *textState) replaceMessagesKeepingSelection(rows []query.MessageSummary) {
+	if ts.cursor < len(ts.messages) {
+		id := ts.messages[ts.cursor].ID
+		i := slices.IndexFunc(rows, func(row query.MessageSummary) bool {
+			return row.ID == id
+		})
+		if i >= 0 {
+			ts.cursor = i
+		}
+	}
+	ts.messages = rows
+}
+
+// clampCursorToMessages ensures cursor and scrollOffset
+// are within valid bounds after timeline data changes.
+func (ts *textState) clampCursorToMessages() {
+	n := len(ts.messages)
+	if ts.cursor >= n {
+		ts.cursor = max(n-1, 0)
+	}
+	if ts.scrollOffset < 0 {
+		ts.scrollOffset = 0
 	}
 }
 

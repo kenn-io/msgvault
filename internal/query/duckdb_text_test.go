@@ -537,3 +537,95 @@ func TestDuckDBListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 	}, got)
 	assert.Equal(t, []string{"", "", "", "+15558880002", "Alex, Mira, Rod", "Lena Fischer", "Mira, Rod", "Stored Title"}, titles)
 }
+
+func TestDuckDBTextContactsWithoutPhoneOrEmail(t *testing.T) {
+	t.Parallel()
+	req := require.New(t)
+	assert := assert.New(t)
+
+	b := parquettest.NewBuilder(t)
+	src := b.AddSourceWithDisplayName("signal-acct", "beeper", "Beeper Signal")
+	phoneUser := b.AddPhoneParticipant("+15550000201", "Phone Person")
+	nameOnly := b.AddParticipant("", "", "Maya NameOnly")
+	usernameOnly := b.AddParticipant("", "", "")
+	b.AddParticipantIdentifier(usernameOnly, "username", "handle_one", "@handle_one", true)
+	unnamed := b.AddParticipant("", "", "")
+
+	b.AddMessage(parquettest.MessageOpt{SourceID: src, ConversationID: 401, MessageType: "signal", SenderID: &phoneUser, ConversationTitle: "Phone Chat"})
+	b.AddMessage(parquettest.MessageOpt{SourceID: src, ConversationID: 402, MessageType: "signal", SenderID: &nameOnly, ConversationTitle: "Maya Chat"})
+	b.AddMessage(parquettest.MessageOpt{SourceID: src, ConversationID: 403, MessageType: "signal", SenderID: &usernameOnly, ConversationTitle: "Handle Chat"})
+	b.AddMessage(parquettest.MessageOpt{SourceID: src, ConversationID: 404, MessageType: "signal", SenderID: &unnamed, ConversationTitle: "Unnamed Chat"})
+
+	engine := BuildEngine(b)
+	rows, err := engine.TextAggregate(t.Context(), TextViewContacts, TextAggregateOptions{})
+	req.NoError(err)
+
+	got := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		assert.NotEmpty(r.Key, "Contacts view must never merge nameless senders into an empty row")
+		got[r.Key] = r.Count
+	}
+	assert.Equal(map[string]int64{
+		"+15550000201":  1,
+		"Maya NameOnly": 1,
+		"@handle_one":   1,
+	}, got)
+
+	for key, wantConvID := range map[string]int64{
+		"Maya NameOnly": 402,
+		"@handle_one":   403,
+	} {
+		convs, err := engine.ListConversations(t.Context(), TextFilter{ContactPhone: key})
+		req.NoError(err)
+		req.Len(convs, 1, "drill for %q must match only that contact", key)
+		assert.Equal(wantConvID, convs[0].ConversationID)
+	}
+}
+
+func TestDuckDBTextSourcesShowDisplayName(t *testing.T) {
+	t.Parallel()
+	req := require.New(t)
+	assert := assert.New(t)
+
+	b := parquettest.NewBuilder(t)
+	sigSrc := b.AddSourceWithDisplayName("signal-acct", "beeper", "Beeper Signal")
+	waSrc := b.AddSourceWithDisplayName("whatsapp-acct", "beeper", "Beeper WhatsApp")
+	imsgSrc := b.AddSourceWithType("owner@chat.test", "imessage")
+	alice := b.AddPhoneParticipant("+15550000301", "Alice")
+
+	b.AddMessage(parquettest.MessageOpt{SourceID: sigSrc, ConversationID: 501, MessageType: "signal", SenderID: &alice, ConversationTitle: "Signal Chat"})
+	b.AddMessage(parquettest.MessageOpt{SourceID: waSrc, ConversationID: 502, MessageType: "whatsapp", SenderID: &alice, ConversationTitle: "WhatsApp Chat"})
+	b.AddMessage(parquettest.MessageOpt{SourceID: imsgSrc, ConversationID: 503, MessageType: "imessage", SenderID: &alice, ConversationTitle: "iMessage Chat"})
+
+	engine := BuildEngine(b)
+
+	convs, err := engine.ListConversations(t.Context(), TextFilter{})
+	req.NoError(err)
+	req.Len(convs, 3)
+	byConv := make(map[int64]string, len(convs))
+	for _, c := range convs {
+		byConv[c.ConversationID] = c.SourceType
+	}
+	assert.Equal(map[int64]string{
+		501: "Beeper Signal",
+		502: "Beeper WhatsApp",
+		503: "imessage",
+	}, byConv)
+
+	sources, err := engine.TextAggregate(t.Context(), TextViewSources, TextAggregateOptions{})
+	req.NoError(err)
+	got := make(map[string]int64, len(sources))
+	for _, r := range sources {
+		got[r.Key] = r.Count
+	}
+	assert.Equal(map[string]int64{
+		"Beeper Signal":   1,
+		"Beeper WhatsApp": 1,
+		"imessage":        1,
+	}, got)
+
+	drilled, err := engine.ListConversations(t.Context(), TextFilter{SourceType: "Beeper Signal"})
+	req.NoError(err)
+	req.Len(drilled, 1)
+	assert.Equal(int64(501), drilled[0].ConversationID)
+}

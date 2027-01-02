@@ -38,6 +38,7 @@ type textMessagesLoadedMsg struct {
 	requestID              uint64
 	presentationGeneration uint64
 	retry                  tea.Cmd
+	complete               bool // True when no messages follow these
 }
 
 type textMessageLoadedMsg struct {
@@ -70,6 +71,7 @@ type textStatsLoadedMsg struct {
 func (m *Model) nextTextRequestID() uint64 {
 	// A newer request drops the response of a load-more in flight.
 	m.textState.conversationsLoadingMore = false
+	m.textState.messagesLoadingMore = false
 	m.textRequestID++
 	return m.textRequestID
 }
@@ -207,8 +209,43 @@ func (m *Model) loadTextAggregate() tea.Cmd {
 	return load
 }
 
+const textTimelineDefaultPageSize = 500
+
+func (m *Model) textTimelinePageSize() int {
+	if limit := m.textState.filter.Pagination.Limit; limit > 0 {
+		return limit
+	}
+	return textTimelineDefaultPageSize
+}
+
+// maybeLoadMoreTextMessages loads the next page when the cursor nears the
+// end of the loaded conversation timeline.
+func (m *Model) maybeLoadMoreTextMessages() tea.Cmd {
+	if m.textState.level != textLevelTimeline || m.textState.globalSearchTimeline {
+		return nil
+	}
+	loaded := len(m.textState.messages)
+	if loaded == 0 || m.loading || m.textState.messagesLoadingMore ||
+		m.textState.messagesComplete {
+		return nil
+	}
+	prefetch := min(20, max(m.textTimelinePageSize()/5, 1))
+	if m.textState.cursor < loaded-prefetch {
+		return nil
+	}
+	cmd := m.loadTextMessagePages(loaded + m.textTimelinePageSize())
+	m.textState.messagesLoadingMore = true
+	return cmd
+}
+
 // loadTextMessages fetches messages for the selected conversation.
 func (m *Model) loadTextMessages() tea.Cmd {
+	return m.loadTextMessagePages(max(m.textState.cursor+1, m.textTimelinePageSize()))
+}
+
+// loadTextMessagePages reads timeline pages from the start of the active sort
+// order until the list holds through messages or runs out.
+func (m *Model) loadTextMessagePages(through int) tea.Cmd {
 	te := m.textEngine
 	convID := m.textState.selectedConvID
 	filter := m.textState.filter
@@ -217,18 +254,39 @@ func (m *Model) loadTextMessages() tea.Cmd {
 	// messages it would match only the contact's own.
 	filter.ContactPhone = ""
 	filter.ContactName = ""
+	pageSize := m.textTimelinePageSize()
+	filter.Pagination.Limit = pageSize
 	requestID := m.nextTextRequestID()
 	presentationGeneration := m.presentationGeneration
 	var load tea.Cmd
 	load = safeCmdWithPanic(
 		func() tea.Msg {
-			msgs, err := te.ListConversationMessages(
-				context.Background(), convID, filter,
-			)
+			ctx := context.Background()
+			var msgs []query.MessageSummary
+			fetched := 0
+			complete := false
+			for !complete && len(msgs) < through {
+				pageFilter := filter
+				pageFilter.Pagination.Offset = fetched
+				page, err := te.ListConversationMessages(ctx, convID, pageFilter)
+				if err != nil {
+					return textMessagesLoadedMsg{
+						retry: load, query: filter.SearchQuery, err: err,
+						requestID: requestID, presentationGeneration: presentationGeneration,
+					}
+				}
+				prevLen := len(msgs)
+				fetched += len(page)
+				msgs = appendUniqueMessages(msgs, page)
+				complete = len(page) < pageSize
+				if len(msgs) == prevLen {
+					break
+				}
+			}
+			complete = complete && len(msgs) == fetched
 			return textMessagesLoadedMsg{
-				retry:    retryIfFailed(err, load),
-				messages: msgs, query: filter.SearchQuery, err: err, requestID: requestID,
-				presentationGeneration: presentationGeneration,
+				messages: msgs, query: filter.SearchQuery, complete: complete,
+				requestID: requestID, presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
