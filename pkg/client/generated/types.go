@@ -19736,6 +19736,7 @@ func (t TimelinePerson) Validate() error {
 type TimelinePersonHeader struct {
 	Address          *string                `json:"address,omitzero"`
 	Agenda           []string               `json:"agenda,omitempty"`
+	AgendaTruncated  *bool                  `json:"agenda_truncated,omitempty"`
 	Brief            *TimelineUntrustedText `json:"brief,omitempty"`
 	CadenceDueAt     *time.Time             `json:"cadence_due_at,omitempty"`
 	CadenceStatus    *string                `json:"cadence_status,omitzero"`

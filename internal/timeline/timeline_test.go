@@ -1,6 +1,7 @@
 package timeline_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/meetinglink"
+	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/activityrepo"
@@ -1778,4 +1780,96 @@ func TestTimelineAnchorLongEventNotes(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{"Sabbatical", "2026-10-20", "2026-11-02"}, got)
+}
+
+type stubAgendaSource struct {
+	result personagenda.Result
+}
+
+func (s stubAgendaSource) List(_ context.Context, _ int64) (personagenda.Result, error) {
+	return s.result, nil
+}
+
+func TestTimelineRelationshipAgendaTruncation(t *testing.T) {
+	f := storetest.New(t)
+	alex := f.EnsureParticipant("alex@example.org", "Alex Example", "example.org")
+	_, _, err := f.Store.CreatePersonFromParticipant(alex)
+	require.NoError(t, err)
+
+	makeItems := func(count int) []personagenda.Item {
+		items := make([]personagenda.Item, 0, count)
+		for i := 1; i <= count; i++ {
+			items = append(items, personagenda.Item{Title: fmt.Sprintf("Proposal %02d", i)})
+		}
+		return items
+	}
+
+	t.Run("ten non-empty items plus blank items are not truncated", func(t *testing.T) {
+		items := append(makeItems(10), personagenda.Item{Title: "   "}, personagenda.Item{Title: ""})
+		tl, err := timeline.Build(t.Context(), timeline.Sources{
+			Store:    f.Store,
+			Location: time.UTC,
+			Agenda:   stubAgendaSource{result: personagenda.Result{Items: items}},
+		}, timeline.Request{
+			With:  "alex@example.org",
+			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, tl.Person)
+		assert.Len(t, tl.Person.Agenda, 10)
+		assert.Equal(t, "Proposal 10", tl.Person.Agenda[9])
+		assert.False(t, tl.Person.AgendaTruncated)
+		assert.False(t, tl.Truncated)
+		md := timeline.Markdown(tl)
+		assert.Contains(t, md, "- Proposal 10\n")
+		assert.NotContains(t, md, "more agenda items exist")
+		assert.NotContains(t, md, "Results capped to per-section limits")
+	})
+
+	t.Run("eleven open items caps at ten and signals truncation in JSON and Markdown", func(t *testing.T) {
+		tl, err := timeline.Build(t.Context(), timeline.Sources{
+			Store:    f.Store,
+			Location: time.UTC,
+			Agenda:   stubAgendaSource{result: personagenda.Result{Items: makeItems(11)}},
+		}, timeline.Request{
+			With:  "alex@example.org",
+			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, tl.Person)
+		assert.Len(t, tl.Person.Agenda, 10)
+		assert.Equal(t, "Proposal 01", tl.Person.Agenda[0])
+		assert.Equal(t, "Proposal 10", tl.Person.Agenda[9])
+		assert.True(t, tl.Person.AgendaTruncated)
+		assert.True(t, tl.Truncated)
+
+		raw, err := json.Marshal(tl)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), `"agenda_truncated":true`)
+		assert.Contains(t, string(raw), `"truncated":true`)
+
+		md := timeline.Markdown(tl)
+		assert.Contains(t, md, "### Agenda\n")
+		assert.Contains(t, md, "- Proposal 10\n")
+		assert.NotContains(t, md, "Proposal 11")
+		assert.Contains(t, md, "more agenda items exist")
+		assert.Contains(t, md, "Results capped to per-section limits")
+	})
+
+	t.Run("upstream truncated agenda with fewer than ten items still signals truncation", func(t *testing.T) {
+		tl, err := timeline.Build(t.Context(), timeline.Sources{
+			Store:    f.Store,
+			Location: time.UTC,
+			Agenda:   stubAgendaSource{result: personagenda.Result{Items: makeItems(3), Truncated: true}},
+		}, timeline.Request{
+			With:  "alex@example.org",
+			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, tl.Person)
+		assert.Len(t, tl.Person.Agenda, 3)
+		assert.True(t, tl.Person.AgendaTruncated)
+		assert.True(t, tl.Truncated)
+		assert.Contains(t, timeline.Markdown(tl), "more agenda items exist")
+	})
 }

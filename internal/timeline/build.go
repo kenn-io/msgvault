@@ -550,12 +550,20 @@ func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.
 		if src.Agenda != nil {
 			if agenda, err := src.Agenda.List(ctx, target.PersonID); err == nil {
 				for _, item := range agenda.Items {
-					if title := strings.TrimSpace(item.Title); title != "" {
-						header.Agenda = append(header.Agenda, title)
+					title := strings.TrimSpace(item.Title)
+					if title == "" {
+						continue
 					}
-					if len(header.Agenda) >= 10 {
+					if len(header.Agenda) >= maxAgendaItems {
+						header.AgendaTruncated = true
+						out.Truncated = true
 						break
 					}
+					header.Agenda = append(header.Agenda, title)
+				}
+				if agenda.Truncated {
+					header.AgendaTruncated = true
+					out.Truncated = true
 				}
 			}
 		}

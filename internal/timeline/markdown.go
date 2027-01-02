@@ -180,10 +180,13 @@ func writePersonHeader(b *strings.Builder, p *PersonHeader, loc *time.Location) 
 	if p.Brief != nil && p.Brief.Text != "" {
 		fmt.Fprintf(b, "\n> %s\n", p.Brief.Text)
 	}
-	if len(p.Agenda) > 0 {
+	if len(p.Agenda) > 0 || p.AgendaTruncated {
 		b.WriteString("\n### Agenda\n")
 		for _, item := range p.Agenda {
 			fmt.Fprintf(b, "- %s\n", item)
+		}
+		if p.AgendaTruncated {
+			b.WriteString("- (more agenda items exist; check the full person agenda)\n")
 		}
 	}
 }

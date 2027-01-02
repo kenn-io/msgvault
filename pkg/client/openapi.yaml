@@ -19469,6 +19469,8 @@ components:
           items:
             type: string
           type: array
+        agenda_truncated:
+          type: boolean
         brief:
           $ref: "#/components/schemas/TimelineUntrustedText"
         cadence_due_at:

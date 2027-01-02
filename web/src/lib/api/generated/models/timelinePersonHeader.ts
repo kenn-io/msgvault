@@ -6,6 +6,7 @@ import type { TimelineUntrustedText } from "./timelineUntrustedText";
 export interface TimelinePersonHeader {
   address?: string;
   agenda?: string[];
+  agenda_truncated?: boolean;
   brief?: TimelineUntrustedText;
   cadence_due_at?: string;
   cadence_status?: string;
