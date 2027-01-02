@@ -31,6 +31,7 @@ var (
 	ErrRequestBudgetExceeded      = errors.New("person enrichment request budget exceeded")
 	ErrCostBudgetExceeded         = errors.New("person enrichment cost budget exceeded")
 	ErrAccountingDisabled         = errors.New("person enrichment starts disabled by accounting violation")
+	ErrRequestAlreadyAttempted    = errors.New("person enrichment request was already attempted")
 )
 
 type ProviderError struct {

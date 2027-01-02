@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 func TestPersonEnrichmentClaimLocksRunBeforeBindingWork(t *testing.T) {
@@ -594,4 +595,121 @@ func TestPersonEnrichmentCompleteRunDerivesTruthfulState(t *testing.T) {
 		checks.Equal(int64(1), got.FailedCount)
 		checks.Equal(int64(1), got.SuppressedCount)
 	})
+}
+
+func TestPersonEnrichmentRecoverySettlesStartingWorkAndPreservesPendingAttempt(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := newEnrichmentWorkFixture(t)
+
+	otherParticipantID, err := f.store.EnsureParticipant(
+		"pending-peer@example.test", "Pending Peer", "example.test")
+	require.NoError(err)
+	otherPerson, _, err := f.store.CreatePersonFromParticipantContext(t.Context(), otherParticipantID)
+	require.NoError(err)
+	_, err = f.store.SetPersonTrackingContext(t.Context(), otherPerson.ID, true)
+	require.NoError(err)
+
+	run := f.startRun(t, "restart-mixed")
+	f.enqueue(t)
+	require.NoError(f.repo.PutPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkInput{
+		PersonID: otherPerson.ID, ProfileFingerprint: f.profile.Fingerprint,
+		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerTracked, Generation: "revision:1"},
+		DueAt:   f.now,
+	}))
+
+	startingLease := f.claim(t, run.ID, "stopped-worker-a")
+	startingStart := testAttemptStart(&f, run.ID, "a")
+	startingStart.PersonID = startingLease.PersonID
+	startingAttempt, created, err := f.repo.BeginAttempt(t.Context(), startingLease.Token, startingStart)
+	require.NoError(err)
+	require.True(created)
+
+	pendingLease := f.claim(t, run.ID, "stopped-worker-b")
+	require.NotEqual(startingLease.PersonID, pendingLease.PersonID)
+	pendingStart := testAttemptStart(&f, run.ID, "b")
+	pendingStart.PersonID = pendingLease.PersonID
+	pendingAttempt, created, err := f.repo.BeginAttempt(t.Context(), pendingLease.Token, pendingStart)
+	require.NoError(err)
+	require.True(created)
+	require.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), pendingAttempt.Token))
+	require.NoError(f.repo.RecordProviderStarted(t.Context(), pendingAttempt.Token, personenrichment.Attempt{
+		State: personenrichment.AttemptPending, JobID: "pending-job-keep", StartedAt: f.now,
+		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
+		ProgramFingerprint: strings.Repeat("c", 64),
+	}))
+	require.NoError(f.repo.SchedulePoll(t.Context(), pendingAttempt.Token, personenrichment.Result{
+		State: personenrichment.ResultPending, JobID: "pending-job-keep", PollAfter: time.Minute,
+		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
+	}))
+
+	recovered, err := f.repo.RecoverPersonEnrichmentRunsContext(t.Context(), f.now.Add(time.Minute))
+	require.NoError(err)
+	assert.Equal(int64(1), recovered)
+
+	afterStarting, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), startingAttempt.ID)
+	require.NoError(err)
+	assert.Equal("uncertain_start", afterStarting.State)
+
+	afterPending, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), pendingAttempt.ID)
+	require.NoError(err)
+	assert.Equal("pending", afterPending.State)
+
+	startingWork, err := f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
+		PersonID: startingLease.PersonID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
+	})
+	require.NoError(err)
+	assert.Empty(startingWork, "settled uncertain-start work must not stay queued with its consumed trigger")
+
+	pendingWork, err := f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
+		PersonID: pendingLease.PersonID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
+	})
+	require.NoError(err)
+	require.Len(pendingWork, 1)
+	require.NotNil(pendingWork[0].RunID)
+	assert.Equal(run.ID, *pendingWork[0].RunID)
+	require.NotNil(pendingWork[0].ActiveAttemptID)
+	assert.Equal(pendingAttempt.ID, *pendingWork[0].ActiveAttemptID)
+	assert.Nil(pendingWork[0].LeaseOwner)
+
+	gotRun, err := f.repo.GetPersonEnrichmentRunContext(t.Context(), run.ID)
+	require.NoError(err)
+	assert.Equal("queued", gotRun.State)
+}
+
+func TestPersonEnrichmentRecoveryPreservesFreshTriggerOnStartingAttempt(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := newEnrichmentWorkFixture(t)
+	run := f.startRun(t, "restart-starting-fresh")
+	f.enqueue(t)
+	lease := f.claim(t, run.ID, "stopped-worker")
+	attempt, created, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	require.NoError(err)
+	require.True(created)
+
+	require.NoError(f.repo.EnqueuePersonEnrichmentContext(t.Context(), ledger.TriggerInput{
+		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
+		Kind: personenrichment.TriggerManual, Generation: "manual:after-start", DueAt: f.now,
+	}))
+
+	recovered, err := f.repo.RecoverPersonEnrichmentRunsContext(t.Context(), f.now.Add(time.Minute))
+	require.NoError(err)
+	assert.Equal(int64(1), recovered)
+
+	afterAttempt, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	require.NoError(err)
+	assert.Equal("uncertain_start", afterAttempt.State)
+
+	work := f.work(t)
+	require.Len(work, 1)
+	assert.Nil(work[0].RunID)
+	assert.Nil(work[0].ActiveAttemptID)
+	assert.False(work[0].HasFreshTrigger)
+	assert.Equal(int64(16), work[0].TriggerMask)
+	assert.Equal("manual:after-start", work[0].TriggerGeneration)
+
+	gotRun, err := f.repo.GetPersonEnrichmentRunContext(t.Context(), run.ID)
+	require.NoError(err)
+	assert.Equal("failed", gotRun.State)
 }

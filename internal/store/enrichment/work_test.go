@@ -1047,6 +1047,71 @@ func TestPersonEnrichmentFreshTriggerSurvivesActiveAttemptRetryRelease(t *testin
 	assert.Equal("manual:fresh-after-retry", work[0].TriggerGeneration)
 }
 
+func TestPersonEnrichmentExpiryDuringPendingManualLookupReplacesQueuedTrigger(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := newEnrichmentWorkFixture(t)
+	manualRun, _, err := f.repo.StartManualPersonEnrichmentRunContext(
+		t.Context(), f.person.ID, f.profile.Fingerprint, "manual-key", f.now)
+	require.NoError(err)
+
+	lease := f.claim(t, manualRun.ID, "worker-manual-start")
+	require.Equal(personenrichment.TriggerManual, lease.Trigger.Kind)
+	start := testAttemptStart(&f, manualRun.ID, "1")
+	start.Trigger = lease.Trigger
+	attempt, created, err := f.repo.BeginAttempt(t.Context(), lease.Token, start)
+	require.NoError(err)
+	require.True(created)
+	require.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	require.NoError(f.repo.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
+		State: personenrichment.AttemptPending, JobID: "manual-async-job", StartedAt: f.now,
+		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
+		ProgramFingerprint: strings.Repeat("b", 64),
+	}))
+	require.NoError(f.repo.SchedulePoll(t.Context(), attempt.Token, personenrichment.Result{
+		State: personenrichment.ResultPending, JobID: "manual-async-job", PollAfter: time.Minute,
+		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
+	}))
+
+	// A lower-priority claim_expiry trigger arrives while the manual job is
+	// waiting to poll (lease_owner is NULL, active_attempt_id is still set).
+	require.NoError(f.repo.EnqueuePersonEnrichmentContext(t.Context(), ledger.TriggerInput{
+		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
+		Kind: personenrichment.TriggerExpiry, Generation: "expiry:claim-1", DueAt: f.now,
+	}))
+	work := f.work(t)
+	require.Len(work, 1)
+	assert.Equal(int64(4), work[0].TriggerMask, "fresh lower-priority trigger must replace consumed manual trigger")
+	assert.Equal("expiry:claim-1", work[0].TriggerGeneration)
+	assert.True(work[0].HasFreshTrigger)
+
+	// Polling the active async job reclaims under the original attempt trigger
+	// so the in-flight paid job can finish without failing binding verification.
+	pollLease := f.claim(t, manualRun.ID, "worker-manual-poll")
+	require.NotNil(pollLease.ActiveAttempt)
+	assert.Equal(attempt.Trigger, pollLease.Trigger)
+	require.NoError(enrichment.CompletePersonEnrichmentAttemptForTest(t.Context(), f.store, pollLease.Token, ledger.AttemptCompletion{
+		State: "succeeded", CompletedAt: f.now.Add(time.Minute),
+	}))
+
+	work = f.work(t)
+	require.Len(work, 1)
+	assert.Nil(work[0].RunID)
+	assert.Nil(work[0].ActiveAttemptID)
+	assert.False(work[0].HasFreshTrigger)
+	assert.Equal(int64(4), work[0].TriggerMask)
+	assert.Equal("expiry:claim-1", work[0].TriggerGeneration)
+
+	scheduledRun := f.startRun(t, "scheduled-after-manual-expiry")
+	nextLease := f.claim(t, scheduledRun.ID, "worker-scheduled")
+	assert.Equal(personenrichment.Trigger{Kind: personenrichment.TriggerExpiry, Generation: "expiry:claim-1"}, nextLease.Trigger)
+	nextStart := testAttemptStart(&f, scheduledRun.ID, "2")
+	nextStart.Trigger = nextLease.Trigger
+	_, created, err = f.repo.BeginAttempt(t.Context(), nextLease.Token, nextStart)
+	require.NoError(err)
+	assert.True(created)
+}
+
 func TestPersonEnrichmentStaleAttemptRetainsReplacementWork(t *testing.T) {
 	requirements := require.New(t)
 	checks := assert.New(t)

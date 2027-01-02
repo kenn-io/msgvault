@@ -2916,3 +2916,274 @@ func TestWorkerReclaimedUncertainStartReadErrorIsNotReplayed(t *testing.T) {
 	requirements.NoError(err)
 	checks.Empty(queued)
 }
+
+func TestWorkerRestartMidStartDoesNotBlockLaterScheduledLookups(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	f := newWorkerFixture(t, "restart-mid-start", nil)
+	ben := addTrackedWorkerPerson(t, f.db, "ben", "Ben Example")
+
+	f.enqueuePerson(t, f.person.ID, f.now)
+	f.enqueuePerson(t, ben.ID, f.now.Add(time.Second))
+
+	// Ana starts an attempt with real request hashes and the daemon restarts
+	// before Start completes.
+	anaLease, err := f.repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+		RunID: f.run.ID, Owner: "stopped-worker", ProviderName: f.profile.Name, ProfileFingerprint: f.profile.Fingerprint,
+		Now: f.now, LeaseDuration: time.Hour,
+	})
+	requirements.NoError(err)
+	requirements.NotNil(anaLease)
+	requirements.Equal(f.person.ID, anaLease.PersonID)
+	anaInput, err := f.store.LoadRequestInput(t.Context(), *anaLease)
+	requirements.NoError(err)
+	_, anaHashes, err := personenrichment.BuildRequest(anaInput, f.profile)
+	requirements.NoError(err)
+	anaAttempt, _, err := f.repo.BeginAttempt(t.Context(), anaLease.Token, personenrichment.AttemptStart{
+		RunID: f.run.ID, PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
+		PersonRevision: anaInput.PersonRevision, Trigger: anaLease.Trigger,
+		PayloadHash: anaHashes.PayloadHash, RequestHash: anaHashes.RequestHash,
+	})
+	requirements.NoError(err)
+	requirements.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), anaAttempt.Token))
+
+	recoveredAt := f.now.Add(time.Minute)
+	recovered, err := f.repo.RecoverPersonEnrichmentRunsContext(t.Context(), recoveredAt)
+	requirements.NoError(err)
+	checks.Equal(int64(1), recovered)
+
+	var startedURLs []string
+	provider := &functionProvider{start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+		startedURLs = append(startedURLs, request.Identity.PublicProfileURLs...)
+		result := workerResult(t, request, f.target, "req-ben", "", false, "", personenrichment.Cost{})
+		return personenrichment.Attempt{
+			State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+			AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+			ProgramFingerprint: workerProgramFingerprint(t, false, ""), Result: &result,
+		}, nil
+	}}
+	opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+	opts.Owner = "restarted-worker"
+	opts.Clock = func() time.Time { return recoveredAt }
+	store.SetPersonEnrichmentClockForTest(f.store, opts.Clock)
+
+	nextRun, _, err := f.repo.StartRun(t.Context(), personenrichment.RunStart{
+		Kind: "scheduled", RequestedBy: "after-restart", RequestedAt: recoveredAt,
+	})
+	requirements.NoError(err)
+
+	worker, err := personenrichment.NewWorker(
+		f.repo, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		map[string]personenrichment.ProviderFactory{
+			f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) { return provider, nil },
+		}, opts)
+	requirements.NoError(err)
+
+	for {
+		processed, runErr := worker.RunOnce(t.Context(), nextRun.ID)
+		requirements.NoError(runErr)
+		if !processed {
+			break
+		}
+	}
+	requirements.NoError(f.repo.CompleteRun(t.Context(), nextRun.ID, personenrichment.RunCompletion{CompletedAt: recoveredAt}))
+
+	checks.Equal([]string{"https://profiles.example.test/ben"}, startedURLs, "Ben must be looked up without replaying Ana's uncertain start")
+	gotRun, err := f.repo.GetPersonEnrichmentRunContext(t.Context(), nextRun.ID)
+	requirements.NoError(err)
+	checks.Equal("succeeded", gotRun.State)
+}
+
+func TestWorkerExpiryDuringManualLookupDoesNotBlockScheduledLookups(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	f := newWorkerFixture(t, "manual-expiry-race", nil)
+	ben := addTrackedWorkerPerson(t, f.db, "ben-expiry", "Ben Expiry")
+
+	now := f.now
+	opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+	opts.Owner = "expiry-race-worker"
+	opts.Clock = func() time.Time { return now }
+	store.SetPersonEnrichmentClockForTest(f.store, opts.Clock)
+
+	var starts []personenrichment.Request
+	provider := &functionProvider{
+		start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+			starts = append(starts, request)
+			if len(starts) == 1 {
+				return personenrichment.Attempt{
+					State: personenrichment.AttemptPending, RequestID: "manual-req", JobID: "manual-job",
+					StartedAt: now, PollAfter: time.Minute, AdapterVersion: "test-adapter-v1", SchemaVersion: "test-wire-v1",
+					ProgramFingerprint: workerProgramFingerprint(t, false, ""),
+				}, nil
+			}
+			result := workerResult(t, request, f.target, fmt.Sprintf("req-%d", len(starts)), "", false, "", personenrichment.Cost{})
+			return personenrichment.Attempt{
+				State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+				AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+				ProgramFingerprint: workerProgramFingerprint(t, false, ""), Result: &result,
+			}, nil
+		},
+		poll: func(_ context.Context, attempt personenrichment.Attempt) (personenrichment.Result, error) {
+			return workerResult(t, starts[0], f.target, attempt.RequestID, attempt.JobID, false, "", personenrichment.Cost{}), nil
+		},
+	}
+
+	worker, err := personenrichment.NewWorker(
+		f.repo, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		map[string]personenrichment.ProviderFactory{
+			f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) { return provider, nil },
+		}, opts)
+	requirements.NoError(err)
+
+	// Start manual lookup for Ana; provider returns pending so the lease is released until poll.
+	manualRun, _, err := f.repo.StartManualPersonEnrichmentRunContext(
+		t.Context(), f.person.ID, f.profile.Fingerprint, "manual-key", now)
+	requirements.NoError(err)
+	processed, err := worker.RunOnce(t.Context(), manualRun.ID)
+	requirements.NoError(err)
+	requirements.True(processed)
+
+	// While Ana's manual lookup waits to poll, a lower-priority expiry arrives for Ana and Ben is queued.
+	requirements.NoError(f.repo.EnqueuePersonEnrichmentContext(t.Context(), ledger.TriggerInput{
+		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
+		Kind: personenrichment.TriggerExpiry, Generation: "expiry:ana-1", DueAt: now,
+	}))
+	f.enqueuePerson(t, ben.ID, now.Add(time.Second))
+
+	// Finish polling Ana's manual lookup.
+	now = now.Add(time.Minute)
+	processed, err = worker.RunOnce(t.Context(), manualRun.ID)
+	requirements.NoError(err)
+	requirements.True(processed)
+	requirements.NoError(f.repo.CompleteRun(t.Context(), manualRun.ID, personenrichment.RunCompletion{CompletedAt: now}))
+
+	// Scheduled run must process both Ana's expiry trigger and Ben without conflict.
+	scheduledRun, _, err := f.repo.StartRun(t.Context(), personenrichment.RunStart{
+		Kind: "scheduled", RequestedBy: "after-manual-expiry", RequestedAt: now,
+	})
+	requirements.NoError(err)
+	for {
+		processed, err = worker.RunOnce(t.Context(), scheduledRun.ID)
+		requirements.NoError(err)
+		if !processed {
+			break
+		}
+	}
+	requirements.NoError(f.repo.CompleteRun(t.Context(), scheduledRun.ID, personenrichment.RunCompletion{CompletedAt: now}))
+
+	gotScheduled, err := f.repo.GetPersonEnrichmentRunContext(t.Context(), scheduledRun.ID)
+	requirements.NoError(err)
+	checks.Equal("succeeded", gotScheduled.State)
+	requirements.Len(starts, 3)
+	checks.Equal([]string{"https://profiles.example.test/worker-person"}, starts[0].Identity.PublicProfileURLs)
+	checks.Equal([]string{"https://profiles.example.test/worker-person"}, starts[1].Identity.PublicProfileURLs)
+	checks.Equal([]string{"https://profiles.example.test/ben-expiry"}, starts[2].Identity.PublicProfileURLs)
+	anaScheduledAttempts, err := f.repo.ListPersonEnrichmentAttemptsContext(t.Context(), enrichment.PersonEnrichmentAttemptFilter{
+		PersonID: f.person.ID, RunID: scheduledRun.ID, Limit: 10,
+	})
+	requirements.NoError(err)
+	requirements.Len(anaScheduledAttempts, 1)
+	checks.Equal(string(personenrichment.TriggerExpiry), anaScheduledAttempts[0].TriggerKind)
+	checks.Equal("succeeded", anaScheduledAttempts[0].State)
+	benScheduledAttempts, err := f.repo.ListPersonEnrichmentAttemptsContext(t.Context(), enrichment.PersonEnrichmentAttemptFilter{
+		PersonID: ben.ID, RunID: scheduledRun.ID, Limit: 10,
+	})
+	requirements.NoError(err)
+	requirements.Len(benScheduledAttempts, 1)
+	checks.Equal("succeeded", benScheduledAttempts[0].State)
+}
+
+func TestWorkerSettlesAlreadyAttemptedLeftoverWorkWithoutBlockingQueue(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	f := newWorkerFixture(t, "leftover-duplicate-work", nil)
+	ben := addTrackedWorkerPerson(t, f.db, "ben-behind", "Ben Behind")
+
+	f.enqueuePerson(t, f.person.ID, f.now)
+	anaLease, err := f.repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+		RunID: f.run.ID, Owner: "old-worker", ProviderName: f.profile.Name, ProfileFingerprint: f.profile.Fingerprint,
+		Now: f.now, LeaseDuration: time.Hour,
+	})
+	requirements.NoError(err)
+	requirements.NotNil(anaLease)
+	anaInput, err := f.store.LoadRequestInput(t.Context(), *anaLease)
+	requirements.NoError(err)
+	_, anaHashes, err := personenrichment.BuildRequest(anaInput, f.profile)
+	requirements.NoError(err)
+	anaAttempt, _, err := f.repo.BeginAttempt(t.Context(), anaLease.Token, personenrichment.AttemptStart{
+		RunID: f.run.ID, PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
+		PersonRevision: anaInput.PersonRevision, Trigger: anaLease.Trigger,
+		PayloadHash: anaHashes.PayloadHash, RequestHash: anaHashes.RequestHash,
+	})
+	requirements.NoError(err)
+	requirements.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), anaAttempt.Token))
+
+	// Simulate a pre-existing database state where Ana's attempt was already
+	// marked uncertain_start in an earlier run while her consumed work row was
+	// left behind with the same trigger.
+	recoveredAt := f.now.Add(time.Minute)
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
+		UPDATE person_enrichment_attempts
+		SET state = 'uncertain_start', failure_class = 'uncertain_start',
+		    completed_at = ?, lease_owner = NULL, lease_until = NULL
+		WHERE run_id = ?`), recoveredAt, f.run.ID)
+	requirements.NoError(err)
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
+		UPDATE person_enrichment_work
+		SET run_id = NULL, active_attempt_id = NULL, lease_owner = NULL, lease_until = NULL
+		WHERE person_id = ? AND profile_fingerprint = ?`), f.person.ID, f.profile.Fingerprint)
+	requirements.NoError(err)
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
+		UPDATE person_enrichment_runs
+		SET state = 'failed', completed_at = ? WHERE id = ?`), recoveredAt, f.run.ID)
+	requirements.NoError(err)
+
+	f.enqueuePerson(t, ben.ID, recoveredAt)
+
+	var startedURLs []string
+	provider := &functionProvider{start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+		startedURLs = append(startedURLs, request.Identity.PublicProfileURLs...)
+		result := workerResult(t, request, f.target, "req-ben-behind", "", false, "", personenrichment.Cost{})
+		return personenrichment.Attempt{
+			State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+			AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+			ProgramFingerprint: workerProgramFingerprint(t, false, ""), Result: &result,
+		}, nil
+	}}
+	opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+	opts.Owner = "cleanup-worker"
+	opts.Clock = func() time.Time { return recoveredAt }
+	store.SetPersonEnrichmentClockForTest(f.store, opts.Clock)
+
+	nextRun, _, err := f.repo.StartRun(t.Context(), personenrichment.RunStart{
+		Kind: "scheduled", RequestedBy: "drain-leftover", RequestedAt: recoveredAt,
+	})
+	requirements.NoError(err)
+
+	worker, err := personenrichment.NewWorker(
+		f.repo, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		map[string]personenrichment.ProviderFactory{
+			f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) { return provider, nil },
+		}, opts)
+	requirements.NoError(err)
+
+	for {
+		processed, runErr := worker.RunOnce(t.Context(), nextRun.ID)
+		requirements.NoError(runErr)
+		if !processed {
+			break
+		}
+	}
+	requirements.NoError(f.repo.CompleteRun(t.Context(), nextRun.ID, personenrichment.RunCompletion{CompletedAt: recoveredAt}))
+
+	checks.Equal([]string{"https://profiles.example.test/ben-behind"}, startedURLs, "leftover duplicate work must settle without re-sending Ana or blocking Ben")
+	remaining, err := f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
+		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
+	})
+	requirements.NoError(err)
+	checks.Empty(remaining)
+	gotRun, err := f.repo.GetPersonEnrichmentRunContext(t.Context(), nextRun.ID)
+	requirements.NoError(err)
+	checks.Equal("succeeded", gotRun.State)
+}

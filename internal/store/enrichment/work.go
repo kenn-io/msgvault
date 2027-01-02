@@ -340,6 +340,12 @@ func (s *Store) claimWorkOnce(
 			if err != nil {
 				return err
 			}
+			// An in-flight async job polls under its original attempt trigger so a
+			// fresh trigger queued while waiting to poll does not discard the paid
+			// provider job before SettleTerminalWork retains the fresh trigger.
+			if active.State == "pending" && active.JobID != "" {
+				trigger = active.Trigger
+			}
 		}
 		lease = &personenrichment.WorkLease{
 			Token: token, ProviderName: options.ProviderName, ProfileFingerprint: fingerprint,
@@ -652,14 +658,18 @@ func (s *Store) BeginAttempt(
 		}
 
 		var existingID, existingRunID, existingPersonID int64
-		var existingFingerprint string
-		err = tx.QueryRowContext(ctx, `SELECT id, run_id, person_id, profile_fingerprint
+		var existingFingerprint, existingState string
+		err = tx.QueryRowContext(ctx, `SELECT id, run_id, person_id, profile_fingerprint, state
 			FROM person_enrichment_attempts WHERE request_hash = ?`, start.RequestHash).Scan(
-			&existingID, &existingRunID, &existingPersonID, &existingFingerprint)
+			&existingID, &existingRunID, &existingPersonID, &existingFingerprint, &existingState)
 		if err == nil {
-			if existingRunID != start.RunID || existingPersonID != start.PersonID ||
-				existingFingerprint != start.ProfileFingerprint {
+			if existingPersonID != start.PersonID || existingFingerprint != start.ProfileFingerprint {
 				return ErrRequestHashConflict
+			}
+			if existingRunID != start.RunID ||
+				(existingState != "queued" && existingState != "starting" &&
+					existingState != "pending" && existingState != "retry_wait") {
+				return fmt.Errorf("%w: %w", ErrRequestHashConflict, personenrichment.ErrRequestAlreadyAttempted)
 			}
 			existingToken := token
 			existingToken.AttemptID = existingID
