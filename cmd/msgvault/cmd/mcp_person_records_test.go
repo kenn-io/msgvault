@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -79,6 +80,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 			{nil, "invalid_arguments", 0},
 			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Example", "envelope": map[string]any{"source": "user"}}}}}, "invalid_arguments", 0},
 			{map[string]any{"contact_points": map[string]any{"add": []any{map[string]any{"address_kind": "email", "original_value": "person@example.test", "envelope": map[string]any{"source": "enrichment"}}}}}, "invalid_arguments", 0},
+			{map[string]any{"source": "user", "names": map[string]any{"supersede": []int64{1}}}, "invalid_arguments", 0},
 			{map[string]any{}, "invalid_profile_value", 0},
 			{map[string]any{"names": map[string]any{"add": adds}}, "profile_patch_too_large", 0},
 			{map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "data": base64.StdEncoding.EncodeToString(make([]byte, (8<<20)+1))}}}}, "invalid_profile_value", 0},
@@ -414,4 +416,52 @@ func TestPersonRecordLargeProfileAndSmallMedia(t *testing.T) {
 		assertions.NotEqual(etag, updated.ETag)
 		assertions.Nil(updated.Profile)
 	})
+}
+
+func TestMCPPersonRecordRemovalRequiresCardDAVReview(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	f := storetest.NewOn(t, lendTestArchive(t))
+	backend, id := newPersonRecord(t, f, "removal@example.test", nil)
+
+	// Older daemons lacking top-level source on patchPersonStructuredProfile must not expose patch_person_record.
+	caps, err := backend.client.MCPCapabilities(t.Context())
+	requirements.NoError(err)
+	for i := range caps.Routes {
+		if caps.Routes[i].OperationID == "patchPersonStructuredProfile" {
+			caps.Routes[i].RequestProperties = slices.DeleteFunc(slices.Clone(caps.Routes[i].RequestProperties), func(p string) bool { return p == "source" })
+		}
+	}
+	assertions.NotContains(newDaemonMCPOperations(backend.client, caps).capabilities(), "patch_person_record")
+
+	// Seed a user-declared formatted name and email directly in the store (no inference debt yet).
+	_, err = f.Store.AddPersonNameContext(t.Context(), id, store.PersonNameInput{
+		NameKind: store.PersonNameFormatted, Formatted: new("Alex Example"), OriginalValue: "Alex Example",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	requirements.NoError(err)
+	email, err := f.Store.AddPersonContactPointContext(t.Context(), id, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "alex.user@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	requirements.NoError(err)
+
+	var revBefore int64
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT COALESCE(MAX(inference_revision), 0) FROM person_carddav_inference_state WHERE person_id = ?`), id).Scan(&revBefore))
+	assertions.Zero(revBefore)
+
+	current, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
+	requirements.NoError(err)
+
+	// Removing the user-declared email without replacement via MCP advances inference_revision.
+	removed, err := backend.ExecuteOperation(t.Context(), "patch_person_record", map[string]any{
+		"person_id": id, "etag": current.ETag,
+		"patch": map[string]any{"contact_points": map[string]any{"supersede": []int64{email.Envelope.ID}}},
+	})
+	requirements.NoError(err)
+	requirements.False(removed.IsError)
+
+	var revAfter int64
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT COALESCE(MAX(inference_revision), 0) FROM person_carddav_inference_state WHERE person_id = ?`), id).Scan(&revAfter))
+	assertions.Equal(int64(1), revAfter)
 }

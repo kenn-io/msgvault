@@ -31,7 +31,7 @@ func personRecordCapabilities(hasRoute mcpRouteCheck, caps *apiprotocol.MCPCapab
 			names = append(names, route.name)
 		}
 	}
-	if slices.Contains(names, "get_person_record") && hasRoute("patchPersonStructuredProfile", http.MethodPatch, "/api/v1/people/{id}/profile") && mcpRequestPropertiesPresent(caps, "patchPersonStructuredProfile", "names", "contact_points", "addresses", "dates", "categories", "media") {
+	if slices.Contains(names, "get_person_record") && hasRoute("patchPersonStructuredProfile", http.MethodPatch, "/api/v1/people/{id}/profile") && mcpRequestPropertiesPresent(caps, "patchPersonStructuredProfile", "names", "contact_points", "addresses", "dates", "categories", "media", "source") {
 		names = append(names, "patch_person_record")
 	}
 	return names
@@ -51,6 +51,9 @@ func personPatchArgsHasSource(args map[string]any) bool {
 	patch, ok := args["patch"].(map[string]any)
 	if !ok {
 		return false
+	}
+	if _, present := patch["source"]; present {
+		return true
 	}
 	for _, key := range []string{"names", "contact_points", "addresses", "dates", "categories", "media"} {
 		section, ok := patch[key].(map[string]any)
@@ -79,6 +82,7 @@ func personPatchArgsHasSource(args map[string]any) bool {
 }
 
 func stampEnrichmentSourceOnPersonPatch(patch *generated.PersonProfilePatchRequest) {
+	patch.Source = new(generated.PersonProfilePatchRequestSourceEnrichment)
 	source := string(store.ProvenanceEnrichment)
 	if p := patch.Names; p != nil {
 		for i := range p.Add {

@@ -4053,6 +4053,9 @@ components:
             - user
             - enrichment
           type: string
+          x-enum-names:
+            - CreatePersonRequestSourceUser
+            - CreatePersonRequestSourceEnrichment
       required:
         - participant_id
       type: object
@@ -12244,6 +12247,9 @@ components:
             - user
             - enrichment
           type: string
+          x-enum-names:
+            - PatchPersonRequestSourceUser
+            - PatchPersonRequestSourceEnrichment
       required:
         - display_name
       type: object
@@ -15720,6 +15726,15 @@ components:
           $ref: "#/components/schemas/PersonMediaPatchRequest"
         names:
           $ref: "#/components/schemas/PersonNamePatchRequest"
+        source:
+          description: Provenance of profile removals; defaults to user
+          enum:
+            - user
+            - enrichment
+          type: string
+          x-enum-names:
+            - PersonProfilePatchRequestSourceUser
+            - PersonProfilePatchRequestSourceEnrichment
       type: object
     PersonRelationship:
       properties:
@@ -33132,6 +33147,17 @@ paths:
           name: dry_run
           schema:
             type: boolean
+        - description: Provenance of the attribute clear; defaults to user
+          in: query
+          name: source
+          schema:
+            enum:
+              - user
+              - enrichment
+            type: string
+            x-enum-names:
+              - ClearPersonAttributeQuerySourceUser
+              - ClearPersonAttributeQuerySourceEnrichment
       responses:
         "200":
           content:

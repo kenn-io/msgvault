@@ -21,7 +21,7 @@ type daemonMCPNamedPeopleBrowser struct {
 }
 
 func (b daemonMCPNamedPeopleBrowser) PromoteWithDisplayName(ctx context.Context, participantID int64, name *string) (*mcpserver.OperationResult, error) {
-	return readMCPOperationJSON[generated.Person](ctx, b.client, http.MethodPost, "/api/v1/people", &generated.CreatePersonRequestOptions{Body: &generated.CreatePersonBody{ParticipantID: participantID, DisplayName: name, Source: new(generated.Enrichment)}}, http.StatusOK, http.StatusCreated)
+	return readMCPOperationJSON[generated.Person](ctx, b.client, http.MethodPost, "/api/v1/people", &generated.CreatePersonRequestOptions{Body: &generated.CreatePersonBody{ParticipantID: participantID, DisplayName: name, Source: new(generated.CreatePersonRequestSourceEnrichment)}}, http.StatusOK, http.StatusCreated)
 }
 
 func supportsNamedPromotion(capabilities *apiprotocol.MCPCapabilities) bool {

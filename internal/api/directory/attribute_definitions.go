@@ -299,7 +299,7 @@ func (s *Handler) writeAttributeError(w http.ResponseWriter, err error) {
 		apiwire.WriteError(w, http.StatusBadRequest, "attribute_uniqueness_unsupported", err.Error())
 	case errors.Is(err, store.ErrAttributeDefinitionInvalid):
 		apiwire.WriteError(w, http.StatusBadRequest, "attribute_invalid", err.Error())
-	case errors.Is(err, store.ErrAttributeValueInvalid):
+	case errors.Is(err, store.ErrAttributeValueInvalid), errors.Is(err, store.ErrInvalidProvenance):
 		apiwire.WriteError(w, http.StatusBadRequest, "attribute_value_invalid", err.Error())
 	case errors.Is(err, store.ErrAttributeDefinitionNotFound):
 		apiwire.WriteError(w, http.StatusNotFound, "attribute_definition_not_found",

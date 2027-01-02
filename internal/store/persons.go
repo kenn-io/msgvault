@@ -120,15 +120,16 @@ func (e *PersonBindingConflictError) Unwrap() error {
 type Person struct {
 	SenderCeilingReadout
 
-	Ensure          *PersonEnsureInfo `json:"ensure,omitempty"`
-	ID              int64             `json:"id"`
-	VCardUID        string            `json:"vcard_uid"`
-	CardDAVBindings []CardDAVBinding  `json:"carddav_bindings,omitempty"`
-	DisplayName     *string           `json:"display_name,omitzero" nullable:"false"`
-	Revision        int64             `json:"revision"`
-	ParticipantIDs  []int64           `json:"participant_ids"`
-	CreatedAt       time.Time         `json:"created_at"`
-	UpdatedAt       time.Time         `json:"updated_at"`
+	Ensure            *PersonEnsureInfo `json:"ensure,omitempty"`
+	ID                int64             `json:"id"`
+	VCardUID          string            `json:"vcard_uid"`
+	CardDAVBindings   []CardDAVBinding  `json:"carddav_bindings,omitempty"`
+	DisplayName       *string           `json:"display_name,omitzero" nullable:"false"`
+	DisplayNameSource Provenance        `json:"-"`
+	Revision          int64             `json:"revision"`
+	ParticipantIDs    []int64           `json:"participant_ids"`
+	CreatedAt         time.Time         `json:"created_at"`
+	UpdatedAt         time.Time         `json:"updated_at"`
 }
 
 func (s *Store) CreatePersonFromParticipant(participantID int64) (*Person, bool, error) {
@@ -217,9 +218,13 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameSourceContext(
 			return err
 		}
 		if created && explicitDisplayName && person.DisplayName != nil && provenanceIsInferred(normalizedSource) {
-			if err := s.recordInferredDisplayNameTx(ctx, tx, person.ID, *person.DisplayName, normalizedSource); err != nil {
-				return err
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE persons SET display_name_source = ? WHERE id = ?`,
+				string(normalizedSource), person.ID,
+			); err != nil {
+				return fmt.Errorf("record inferred display name source for person %d: %w", person.ID, err)
 			}
+			person.DisplayNameSource = normalizedSource
 			if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, person.ID); err != nil {
 				return err
 			}
@@ -243,23 +248,26 @@ func normalizePersonDisplayNameSource(source Provenance) (Provenance, error) {
 	}
 }
 
-func (s *Store) recordInferredDisplayNameTx(
-	ctx context.Context, tx *loggedTx, personID int64, name string, source Provenance,
-) error {
-	nameRow, err := s.addPersonNameTx(ctx, tx, personID, PersonNameInput{
-		NameKind: PersonNameFormatted, Formatted: &name, OriginalValue: name,
-		Envelope: ValueEnvelopeInput{Source: source},
-	})
+func (s *Store) personDisplayNameSuppliesVCardFullNameTx(
+	ctx context.Context, tx *loggedTx, personID int64, attributes []personInferenceExportAttribute,
+) (bool, error) {
+	var displayName sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT display_name FROM persons WHERE id = ?`, personID).Scan(&displayName); err != nil {
+		return false, fmt.Errorf("read person %d display name before clear: %w", personID, err)
+	}
+	names, err := s.listPersonNamesTx(ctx, tx, personID, true)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE persons SET display_name_source_name_id = ? WHERE id = ?`,
-		nameRow.Envelope.ID, personID,
-	); err != nil {
-		return fmt.Errorf("record inferred display name owner for person %d: %w", personID, err)
+	profile := PersonProfile{
+		Person: Person{ID: personID, DisplayName: nullStringPtr(displayName)},
+		Names:  names,
 	}
-	return nil
+	if personInferenceProjectionHasRenderedFullName(profile, attributes) {
+		return false, nil
+	}
+	_, sourceNameID, _, ok := profile.DerivedVCardFullName()
+	return ok && sourceNameID == 0, nil
 }
 
 // createPersonFromComponentTx promotes a resolved participant cluster inside
@@ -1033,49 +1041,60 @@ func (s *Store) updatePersonDisplayNameOnce(
 			nameChanged = !previousName.Valid || previousName.String != *displayName
 		}
 
-		// An unchanged name keeps its owning inferred row, so the link stays.
-		releaseOwner := ""
+		// An unchanged name keeps its owning inferred row and display-name source.
+		ownerClause := ""
+		updateArgs := make([]any, 0, 4)
+		updateArgs = append(updateArgs, displayName)
 		if nameChanged {
-			releaseOwner = "display_name_source_name_id = NULL,"
+			var nextSource any
+			if displayName != nil && provenanceIsInferred(source) {
+				nextSource = string(source)
+			}
+			ownerClause = "display_name_source_name_id = NULL, display_name_source = ?,"
+			updateArgs = append(updateArgs, nextSource)
+		}
+		updateArgs = append(updateArgs, id, expectedRevision)
+
+		before, err := s.captureInferenceExportPeopleTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		displaySuppliedFullName := false
+		if nameChanged && provenanceIsInferred(source) && displayName == nil {
+			displaySuppliedFullName, err = s.personDisplayNameSuppliesVCardFullNameTx(ctx, tx, id, before[id].Attributes)
+			if err != nil {
+				return err
+			}
 		}
 		var updatedID int64
-		if err := s.reviewInferenceExportChangesTx(ctx, tx, id, func() error {
-			err := tx.QueryRowContext(ctx, fmt.Sprintf(`
-				UPDATE persons
-				SET display_name = ?, %s
-				    revision = revision + 1,
-				    vcard_projection_revision = vcard_projection_revision + 1,
-				    updated_at = %s
-				WHERE id = ? AND revision = ?
-				RETURNING id
-			`, releaseOwner, s.dialect.Now()), displayName, id, expectedRevision).Scan(&updatedID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return s.personCASMissTx(ctx, tx, id)
+		err = tx.QueryRowContext(ctx, fmt.Sprintf(`
+			UPDATE persons
+			SET display_name = ?, %s
+			    revision = revision + 1,
+			    vcard_projection_revision = vcard_projection_revision + 1,
+			    updated_at = %s
+			WHERE id = ? AND revision = ?
+			RETURNING id
+		`, ownerClause, s.dialect.Now()), updateArgs...).Scan(&updatedID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return s.personCASMissTx(ctx, tx, id)
+		}
+		if err != nil {
+			return fmt.Errorf("update person %d: %w", id, err)
+		}
+		if nameChanged && ownerID.Valid {
+			if err := s.supersedePersonNameTx(ctx, tx, id, ownerID.Int64, nil); err != nil {
+				return fmt.Errorf("supersede formatted name for person %d: %w", id, err)
 			}
-			if err != nil {
-				return fmt.Errorf("update person %d: %w", id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET owns_display_name = FALSE WHERE person_id = ?`, updatedID); err != nil {
+			return fmt.Errorf("retain local display-name ownership: %w", err)
+		}
+		if displaySuppliedFullName {
+			if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, updatedID); err != nil {
+				return err
 			}
-			if nameChanged && ownerID.Valid {
-				if err := s.supersedePersonNameTx(ctx, tx, id, ownerID.Int64, nil); err != nil {
-					return fmt.Errorf("supersede formatted name for person %d: %w", id, err)
-				}
-			}
-			if nameChanged && provenanceIsInferred(source) {
-				if displayName != nil {
-					if err := s.recordInferredDisplayNameTx(ctx, tx, updatedID, *displayName, source); err != nil {
-						return err
-					}
-				} else if !ownerID.Valid {
-					if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, updatedID); err != nil {
-						return err
-					}
-				}
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET owns_display_name = FALSE WHERE person_id = ?`, updatedID); err != nil {
-				return fmt.Errorf("retain local display-name ownership: %w", err)
-			}
-			return nil
-		}); err != nil {
+		} else if err := s.invalidateInferenceExportChangesTx(ctx, tx, before); err != nil {
 			return err
 		}
 

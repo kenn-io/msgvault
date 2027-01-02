@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -404,13 +405,46 @@ func TestSchemaVersionAddsDisplayNameOwnerOnUpgrade(t *testing.T) {
 }
 
 func displayNameOwnerColumnCountQuery() string {
+	return personColumnCountQuery("display_name_source_name_id")
+}
+
+func personColumnCountQuery(column string) string {
 	if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
-		return `SELECT COUNT(*) FROM information_schema.columns
+		return fmt.Sprintf(`SELECT COUNT(*) FROM information_schema.columns
 			WHERE table_schema = current_schema() AND table_name = 'persons'
-			AND column_name = 'display_name_source_name_id'`
+			AND column_name = '%s'`, column)
 	}
-	return `SELECT COUNT(*) FROM pragma_table_info('persons')
-		WHERE name = 'display_name_source_name_id'`
+	return fmt.Sprintf(`SELECT COUNT(*) FROM pragma_table_info('persons')
+		WHERE name = '%s'`, column)
+}
+
+func TestSchemaVersionAddsDisplayNameSourceOnUpgrade(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	_, err := s.DB().ExecContext(t.Context(), s.Rebind("UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'"),
+		strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+	var columns int
+	require.NoError(s.DB().QueryRowContext(t.Context(), personColumnCountQuery("display_name_source")).Scan(&columns))
+	if columns > 0 {
+		_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE persons DROP COLUMN display_name_source`)
+		require.NoError(err)
+	}
+	_, err = s.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
+		VALUES ('legacy-name-source-upgrade', 'Legacy Source Example')`)
+	require.NoError(err)
+
+	require.NoError(s.InitSchemaContext(t.Context()))
+	columns = 0
+	require.NoError(s.DB().QueryRowContext(t.Context(), personColumnCountQuery("display_name_source")).Scan(&columns))
+	assert.Equal(1, columns)
+	var displayName string
+	var displayNameSource sql.NullString
+	require.NoError(s.DB().QueryRowContext(t.Context(), `SELECT display_name, display_name_source FROM persons
+		WHERE vcard_uid = 'legacy-name-source-upgrade'`).Scan(&displayName, &displayNameSource))
+	assert.Equal("Legacy Source Example", displayName)
+	assert.False(displayNameSource.Valid)
 }
 
 func TestSchemaVersionSQLiteFailedUpgrade(t *testing.T) {
@@ -665,6 +699,7 @@ var (
 		90: "b98fbcbcf02ec039ac99cb2090a330de40d13cd3b5533b0106c6cd0d6f99dcdf",
 		91: "320c7e122cce06e60ecc4e10c917017c67a9dd14b8b931a1c6246cfac248300f",
 		92: "53f9a1a6340782d283d9d7ae6100a89219dd2cd782a49f3a33a5835478d52143",
+		93: "b77ec312045b971ddd32ee23da13d6c78f3f3d6d8e27e231b4202977d2e4465d",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -754,6 +789,7 @@ var (
 		90: "ac25ef5c468ffd899994184b67403319370bdbe9f816924c92264b04f3291eb8",
 		91: "76f4505bda599cfc650df03508e7fb23b6e8713df1170025a840246a3ac0a11a",
 		92: "1325c703df05ccee7c6bd46d0ad715aa0c2ceed2e9d01edeea82c32b389c2cab",
+		93: "7c609bb1577722b3cd739b0ae86a4de53daf2912becae65cc76207f9e50f1e97",
 	}
 )
 

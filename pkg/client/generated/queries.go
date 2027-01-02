@@ -1164,6 +1164,24 @@ type ClearPersonAttributeQuery struct {
 
 	// DryRun Validate and preview without writing
 	DryRun *bool `json:"dry_run,omitempty"`
+
+	// Source Provenance of the attribute clear; defaults to user
+	Source *ClearPersonAttributeQuerySource `json:"source,omitempty"`
+}
+
+func (c ClearPersonAttributeQuery) Validate() error {
+	var errors runtime.ValidationErrors
+	if c.Source != nil {
+		if v, ok := any(c.Source).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Source", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type SetPersonAttributeQuery struct {

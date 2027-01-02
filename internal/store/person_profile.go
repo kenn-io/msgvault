@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -51,10 +52,11 @@ func (profile PersonProfile) DerivedVCardFullName() (value string, sourceNameID 
 		return "", 0, false, false
 	}
 	value = *profile.Person.DisplayName
-	return value, 0, false, strings.TrimSpace(value) != ""
+	return value, 0, provenanceIsInferred(profile.Person.DisplayNameSource), strings.TrimSpace(value) != ""
 }
 
 type PersonProfilePatch struct {
+	Source        Provenance               `json:"source,omitzero"`
 	Names         *PersonNamePatch         `json:"names,omitzero" nullable:"false"`
 	ContactPoints *PersonContactPointPatch `json:"contact_points,omitzero" nullable:"false"`
 	Addresses     *PersonAddressPatch      `json:"addresses,omitzero" nullable:"false"`
@@ -128,6 +130,11 @@ func (s *Store) ApplyPersonProfilePatchContext(
 	personID, expectedRevision int64,
 	patch PersonProfilePatch,
 ) (*PersonProfile, error) {
+	source, err := normalizePersonDisplayNameSource(patch.Source)
+	if err != nil {
+		return nil, err
+	}
+	patch.Source = source
 	operations := countPersonProfilePatchOperations(patch)
 	if operations == 0 {
 		return nil, ErrPersonProfilePatchEmpty
@@ -164,9 +171,25 @@ func (s *Store) applyPersonProfilePatchOnce(
 		if err != nil {
 			return fmt.Errorf("update person profile revision: %w", err)
 		}
-		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
-			return s.applyPersonProfilePatchTx(ctx, tx, personID, patch)
-		}); err != nil {
+		before, err := s.captureInferenceExportPeopleTx(ctx, tx, personID)
+		if err != nil {
+			return err
+		}
+		removedExported := false
+		if provenanceIsInferred(patch.Source) {
+			removedExported, err = s.personProfilePatchRemovesExportedTx(ctx, tx, personID, patch)
+			if err != nil {
+				return err
+			}
+		}
+		if err := s.applyPersonProfilePatchTx(ctx, tx, personID, patch); err != nil {
+			return err
+		}
+		if removedExported {
+			if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+				return err
+			}
+		} else if err := s.invalidateInferenceExportChangesTx(ctx, tx, before); err != nil {
 			return err
 		}
 		if patch.ContactPoints != nil && len(patch.ContactPoints.Supersede) > 0 {
@@ -239,6 +262,96 @@ func countPersonProfilePatchOperations(patch PersonProfilePatch) int {
 		count += len(patch.Media.Add) + len(patch.Media.Supersede)
 	}
 	return count
+}
+
+func (s *Store) personProfilePatchRemovesExportedTx(
+	ctx context.Context, tx *loggedTx, personID int64, patch PersonProfilePatch,
+) (bool, error) {
+	if patch.Names != nil && len(patch.Names.Supersede) > 0 {
+		names, err := s.listPersonNamesTx(ctx, tx, personID, true)
+		if err != nil {
+			return false, err
+		}
+		for _, name := range names {
+			if slices.Contains(patch.Names.Supersede, name.Envelope.ID) {
+				if _, ok := name.VCardProjection(); ok {
+					return true, nil
+				}
+			}
+		}
+	}
+	if patch.ContactPoints != nil && len(patch.ContactPoints.Supersede) > 0 {
+		points, err := s.listPersonContactPointsTx(ctx, tx, personID, true)
+		if err != nil {
+			return false, err
+		}
+		for _, point := range points {
+			if slices.Contains(patch.ContactPoints.Supersede, point.Envelope.ID) {
+				if _, ok := point.VCardProjection(); ok {
+					return true, nil
+				}
+			}
+		}
+	}
+	if patch.Addresses != nil && len(patch.Addresses.Supersede) > 0 {
+		addresses, err := s.listPersonAddressesTx(ctx, tx, personID, true)
+		if err != nil {
+			return false, err
+		}
+		for _, address := range addresses {
+			if slices.Contains(patch.Addresses.Supersede, address.Envelope.ID) &&
+				personAddressExportsToCardDAV(address) {
+				return true, nil
+			}
+		}
+	}
+	if patch.Dates != nil && len(patch.Dates.Supersede) > 0 {
+		dates, err := s.listPersonDatesTx(ctx, tx, personID, true)
+		if err != nil {
+			return false, err
+		}
+		for _, date := range dates {
+			if slices.Contains(patch.Dates.Supersede, date.Envelope.ID) {
+				if _, ok := date.VCardProjection(); ok {
+					return true, nil
+				}
+			}
+		}
+	}
+	if patch.Categories != nil && len(patch.Categories.Supersede) > 0 {
+		categories, err := s.listPersonCategoriesTx(ctx, tx, personID, true)
+		if err != nil {
+			return false, err
+		}
+		for _, category := range categories {
+			if slices.Contains(patch.Categories.Supersede, category.Envelope.ID) {
+				if _, ok := category.VCardProjection(); ok {
+					return true, nil
+				}
+			}
+		}
+	}
+	if patch.Media != nil && len(patch.Media.Supersede) > 0 {
+		items, err := s.listPersonMediaTx(ctx, tx, personID, true)
+		if err != nil {
+			return false, err
+		}
+		for _, item := range items {
+			if slices.Contains(patch.Media.Supersede, item.Envelope.ID) {
+				if _, ok := item.VCardProjection(); ok {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
+func personAddressExportsToCardDAV(address PersonAddress) bool {
+	_, ok, err := address.VCardProjection()
+	// Treat unparseable legacy address rows conservatively as exported so
+	// removing them through an inferred patch still requires review.
+	return ok || err != nil
 }
 
 func (s *Store) applyPersonProfilePatchTx(

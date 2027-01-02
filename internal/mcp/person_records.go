@@ -35,6 +35,8 @@ type PersonMediaContent struct {
 }
 
 func stripPersonRecordPatchSource(patch *jsonschema.Schema) {
+	delete(patch.Properties, "source")
+	patch.Required = slices.DeleteFunc(patch.Required, func(name string) bool { return name == "source" })
 	stripEnvelopeSource := func(env *jsonschema.Schema) {
 		if env == nil {
 			return

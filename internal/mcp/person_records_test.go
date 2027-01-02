@@ -29,6 +29,7 @@ func TestPersonRecordPatchSchemaOmitsSourceAndRejectsIt(t *testing.T) {
 	require.True(ok)
 	patchProps, ok := patchSchema["properties"].(map[string]any)
 	require.True(ok)
+	assert.NotContains(patchProps, "source")
 
 	sections := []string{"names", "contact_points", "addresses", "dates", "categories", "media"}
 	for _, sectionName := range sections {
@@ -65,6 +66,7 @@ func TestPersonRecordPatchSchemaOmitsSourceAndRejectsIt(t *testing.T) {
 		{"dates", map[string]any{"dates": map[string]any{"add": []any{map[string]any{"date_kind": "custom", "date_text": "2020", "envelope": map[string]any{"source": "user"}}}}}},
 		{"categories", map[string]any{"categories": map[string]any{"add": []any{map[string]any{"original_value": "Friends", "envelope": map[string]any{"source": "enrichment"}}}}}},
 		{"media", map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "uri": "https://example.test/a.png", "envelope": map[string]any{"source": "user"}}}}}},
+		{"patch_source", map[string]any{"source": "user", "contact_points": map[string]any{"supersede": []int64{1}}}},
 	} {
 		result := rawCallTool(t, opts, "patch_person_record", map[string]any{
 			"person_id": 1, "etag": `"person-1-r1"`, "patch": tc.patch,

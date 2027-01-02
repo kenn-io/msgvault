@@ -315,13 +315,17 @@ func (s *Store) loadPersonInferenceExportContactsTx(
 		projection.Names = append(projection.Names, component)
 	}
 	if currentOnly {
-		var displayName sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT display_name FROM persons WHERE id = ?`, personID).Scan(&displayName); err != nil {
+		var displayName, displayNameSource sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT display_name, display_name_source FROM persons WHERE id = ?`, personID).Scan(&displayName, &displayNameSource); err != nil {
 			return fmt.Errorf("read person %d display name for CardDAV inference projection: %w", personID, err)
 		}
 		profile := PersonProfile{
-			Person: Person{ID: personID, DisplayName: nullStringPtr(displayName)},
-			Names:  names,
+			Person: Person{
+				ID:                personID,
+				DisplayName:       nullStringPtr(displayName),
+				DisplayNameSource: Provenance(displayNameSource.String),
+			},
+			Names: names,
 		}
 		if !personInferenceProjectionHasRenderedFullName(profile, projection.Attributes) {
 			if value, _, inferred, ok := profile.DerivedVCardFullName(); ok {

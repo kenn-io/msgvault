@@ -1322,7 +1322,7 @@ func (s *Store) adoptCardDAVNameForUnnamedPersonTx(
 	if err != nil {
 		return vcard.ResourceEnvelope{}, false, err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE persons SET display_name = ?, display_name_source_name_id = NULL
+	result, err := tx.ExecContext(ctx, `UPDATE persons SET display_name = ?, display_name_source_name_id = NULL, display_name_source = NULL
 		WHERE id = ? AND display_name IS NULL`, displayName, personID)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, false, fmt.Errorf("adopt CardDAV display name: %w", err)
@@ -1764,7 +1764,7 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 	if remoteOwnsDisplay || clearLocalFullName {
 		acceptedDisplayName := strings.TrimSpace(input.DisplayName)
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE persons SET display_name_source_name_id = NULL WHERE id = ?`, personID,
+			`UPDATE persons SET display_name_source_name_id = NULL, display_name_source = NULL WHERE id = ?`, personID,
 		); err != nil {
 			return false, fmt.Errorf("clear local display name source during CardDAV rebase: %w", err)
 		}
@@ -1943,7 +1943,7 @@ func (s *Store) retireCardDAVImportedProjectionTx(
 	}
 	if remoteOwnsDisplay {
 		result, err := tx.ExecContext(ctx, `UPDATE persons SET display_name = NULL,
-			display_name_source_name_id = NULL
+			display_name_source_name_id = NULL, display_name_source = NULL
 			WHERE id = ?`, personID)
 		if err != nil {
 			return fmt.Errorf("clear retired CardDAV display label: %w", err)

@@ -1127,10 +1127,17 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		setEnumNames(result.Properties["status"], qualifiedEnumNames("HexRemoteResultStatus", []string{"registered", "created", "updated", "unchanged", "refreshed"}))
 	}
 	for _, operation := range documentOperations(doc) {
-		if operation.OperationID == "importHexRecording" {
+		switch operation.OperationID {
+		case "importHexRecording":
 			for _, parameter := range operation.Parameters {
 				if parameter.Name == "track" {
 					setEnumNames(parameter.Schema, qualifiedEnumNames("ImportHexRecordingQueryTrack", []string{"system", "microphone"}))
+				}
+			}
+		case "clearPersonAttribute":
+			for _, parameter := range operation.Parameters {
+				if parameter.Name == exploreFilterSource {
+					setEnumNames(parameter.Schema, qualifiedEnumNames("ClearPersonAttributeQuerySource", []string{"user", "enrichment"}))
 				}
 			}
 		}
@@ -1147,6 +1154,15 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				"AppendPersonNoteRequestSourceEnrichment",
 				"AppendPersonNoteRequestSourceSystem",
 			},
+		},
+		"CreatePersonRequest": {
+			exploreFilterSource: qualifiedEnumNames("CreatePersonRequestSource", []string{"user", "enrichment"}),
+		},
+		"PatchPersonRequest": {
+			exploreFilterSource: qualifiedEnumNames("PatchPersonRequestSource", []string{"user", "enrichment"}),
+		},
+		"PersonProfilePatchRequest": {
+			exploreFilterSource: qualifiedEnumNames("PersonProfilePatchRequestSource", []string{"user", "enrichment"}),
 		},
 		"CreateCommunicationServiceRequest": {
 			"normalization": {

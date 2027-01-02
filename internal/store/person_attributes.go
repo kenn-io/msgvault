@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store/personmerge"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 // PersonAttributeValue is one typed value and its history metadata.
@@ -53,6 +54,7 @@ type PersonAttributeSupersedeInput struct {
 	DefinitionSlug  string
 	Ordinal         *int64
 	At              *time.Time
+	Source          Provenance
 	Actor           *string
 	ExpectedValueID *int64
 	DryRun          bool
@@ -234,9 +236,23 @@ func (s *Store) insertPersonAttributeValueTx(
 // replacement. Unlike Set it also works on inactive definitions: retracting a
 // stale value from a retired definition must stay possible. As in Set, the
 // definition is loaded and checked inside each attempt's transaction.
+func personAttributeExportsToCardDAV(definition AttributeDefinition, value AttributeValue) bool {
+	if definition.VCardProperty == nil {
+		return false
+	}
+	if value.Type == AttributeValueJSON || value.Type == AttributeValueRecordReference {
+		return false
+	}
+	return !vcard.IsReservedProperty(*definition.VCardProperty)
+}
+
 func (s *Store) SupersedePersonAttributeValueContext(
 	ctx context.Context, input PersonAttributeSupersedeInput,
 ) (*PersonAttributeWrite, error) {
+	source, err := normalizePersonDisplayNameSource(input.Source)
+	if err != nil {
+		return nil, err
+	}
 	if err := validateAttributeOrdinal(input.Ordinal); err != nil {
 		return nil, err
 	}
@@ -264,14 +280,22 @@ func (s *Store) SupersedePersonAttributeValueContext(
 			if err != nil {
 				return nil, err
 			}
-			if err := s.appendManualPersonFactAttributePinTx(
-				ctx, tx, *definition, input.PersonID, personAttributeActor(input.Actor, ProvenanceUser)); err != nil {
-				return nil, err
+			if source.IsDeclared() {
+				if err := s.appendManualPersonFactAttributePinTx(
+					ctx, tx, *definition, input.PersonID, personAttributeActor(input.Actor, source)); err != nil {
+					return nil, err
+				}
 			}
 			if err := s.bumpPersonVCardProjectionsTx(ctx, tx, input.PersonID); err != nil {
 				return nil, err
 			}
-			if err := s.invalidateInferenceFullNameExposureChangesTx(
+			if provenanceIsInferred(source) {
+				if closed != nil && personAttributeExportsToCardDAV(*definition, closed.Value) {
+					if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, input.PersonID); err != nil {
+						return nil, err
+					}
+				}
+			} else if err := s.invalidateInferenceFullNameExposureChangesTx(
 				ctx, tx, inferenceProjectionBefore,
 			); err != nil {
 				return nil, err

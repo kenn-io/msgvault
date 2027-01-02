@@ -119,11 +119,14 @@ func (resolve Routes) RegisterPersonAttributeRoutes(api huma.API) {
 		"/people/{id}/attributes/{slug}", "Supersede a person's attribute value")
 	AddPersonIDParameter(&clearOperation)
 	addAttributeSlugParameter(&clearOperation)
+	sourceParam := apiwire.QueryStringParam("source", "Provenance of the attribute clear; defaults to user", false)
+	sourceParam.Schema.Enum = []any{"user", "enrichment"}
 	clearOperation.Parameters = append(clearOperation.Parameters,
 		apiwire.QueryIntegerParam("ordinal", "Ordinal for a multi-valued definition"),
 		apiwire.QueryIntegerParam("expected_value_id",
 			"Compare-and-swap: the current value ID expected to be superseded"),
-		apiwire.QueryBooleanParam("dry_run", "Validate and preview without writing"))
+		apiwire.QueryBooleanParam("dry_run", "Validate and preview without writing"),
+		sourceParam)
 	clearOperation.Responses = apiwire.JSONResponsesFor[store.PersonAttributeWrite](api)
 	apiwire.AddErrorResponses(api, clearOperation.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
@@ -313,10 +316,11 @@ func (s *Handler) handleClearPersonAttribute(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
+	source := store.Provenance(strings.TrimSpace(r.URL.Query().Get("source")))
 	write, err := attributes.SupersedePersonAttributeValueContext(r.Context(),
 		store.PersonAttributeSupersedeInput{
 			PersonID: personID, DefinitionSlug: slug, Ordinal: query.ordinal,
-			ExpectedValueID: query.expectedValueID, DryRun: query.dryRun,
+			Source: source, ExpectedValueID: query.expectedValueID, DryRun: query.dryRun,
 		})
 	if err != nil {
 		s.writeAttributeError(w, err)

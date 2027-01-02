@@ -46,6 +46,7 @@ type StructuredPersonProfile store.PersonProfile
 type ValueEnvelopeInput store.ValueEnvelopeInput
 
 type PersonProfilePatchRequest struct {
+	Source        store.Provenance                `json:"source,omitzero" enum:"user,enrichment" doc:"Provenance of profile removals; defaults to user"`
 	Names         *PersonNamePatchRequest         `json:"names,omitzero" nullable:"false"`
 	ContactPoints *PersonContactPointPatchRequest `json:"contact_points,omitzero" nullable:"false"`
 	Addresses     *PersonAddressPatchRequest      `json:"addresses,omitzero" nullable:"false"`

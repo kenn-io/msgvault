@@ -355,6 +355,7 @@ CREATE TABLE IF NOT EXISTS persons (
     vcard_uid                 TEXT NOT NULL UNIQUE,
     display_name              TEXT,
     display_name_source_name_id BIGINT,
+    display_name_source       TEXT,
     revision                  BIGINT NOT NULL DEFAULT 1,
     vcard_projection_revision BIGINT NOT NULL DEFAULT 1,
     -- Moves only on delivery policy writes so enrichments and CardDAV baselines stay intact;

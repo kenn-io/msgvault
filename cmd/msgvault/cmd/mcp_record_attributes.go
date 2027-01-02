@@ -28,7 +28,7 @@ func recordAttributeMCPCapabilities(hasRoute mcpRouteCheck, caps *apiprotocol.MC
 		{"list_attribute_definitions", "listAttributeDefinitions", http.MethodGet, "/api/v1/attribute-definitions", "", []string{"object_type", "include_hidden"}, nil},
 		{"get_attribute_definition", "getAttributeDefinition", http.MethodGet, "/api/v1/attribute-definitions/{id}", "", nil, nil},
 		{attributeSetOperation, "setPersonAttribute", http.MethodPut, "/api/v1/people/{id}/attributes/{slug}", "get_attribute_definition", []string{"dry_run"}, []string{"value", "ordinal", "expected_value_id", attributeSourceKey, "source_ref", "confidence", "actor", "active_from", "active_until"}},
-		{"clear_person_attribute", "clearPersonAttribute", http.MethodDelete, "/api/v1/people/{id}/attributes/{slug}", "get_attribute_definition", []string{"ordinal", "expected_value_id", "dry_run"}, nil},
+		{"clear_person_attribute", "clearPersonAttribute", http.MethodDelete, "/api/v1/people/{id}/attributes/{slug}", "get_attribute_definition", []string{"ordinal", "expected_value_id", "dry_run", attributeSourceKey}, nil},
 		{"create_attribute_definition", "createAttributeDefinition", http.MethodPost, "/api/v1/attribute-definitions", "", nil, []string{"object_type", "slug", "label", "description", "value_type", "field_type", "record_target", "cardinality", "display_order", "is_required", "is_searchable", "is_sensitive", "is_audited", "options", "vcard_property"}},
 		{"patch_attribute_definition", "patchAttributeDefinition", http.MethodPatch, "/api/v1/attribute-definitions/{id}", "get_attribute_definition", nil, []string{"label", "description", "display_order", "is_sensitive", "is_active"}},
 		{"delete_attribute_definition", "deleteAttributeDefinition", http.MethodDelete, "/api/v1/attribute-definitions/{id}", "get_attribute_definition", nil, nil},
@@ -112,11 +112,14 @@ func attributeRequest(name string, args map[string]any) (string, string, runtime
 		}
 		return http.MethodPut, "/api/v1/people/{id}/attributes/{slug}", &generated.SetPersonAttributeRequestOptions{PathParams: &generated.SetPersonAttributePath{ID: in.PersonID, Slug: in.Slug}, Query: &generated.SetPersonAttributeQuery{DryRun: in.DryRun}, Body: &in.SetPersonAttributeBody}, true
 	case "clear_person_attribute":
+		if _, hasSource := args[attributeSourceKey]; hasSource {
+			return "", "", nil, false
+		}
 		in, err := decodeMCPOperationArguments[attributeClearArgs](args)
 		if err != nil || in.PersonID <= 0 || store.ValidateAttributeSlug(in.Slug) != nil {
 			return "", "", nil, false
 		}
-		return http.MethodDelete, "/api/v1/people/{id}/attributes/{slug}", &generated.ClearPersonAttributeRequestOptions{PathParams: &generated.ClearPersonAttributePath{ID: in.PersonID, Slug: in.Slug}, Query: &generated.ClearPersonAttributeQuery{Ordinal: in.Ordinal, ExpectedValueID: in.ExpectedValueID, DryRun: in.DryRun}}, true
+		return http.MethodDelete, "/api/v1/people/{id}/attributes/{slug}", &generated.ClearPersonAttributeRequestOptions{PathParams: &generated.ClearPersonAttributePath{ID: in.PersonID, Slug: in.Slug}, Query: &generated.ClearPersonAttributeQuery{Ordinal: in.Ordinal, ExpectedValueID: in.ExpectedValueID, DryRun: in.DryRun, Source: new(generated.ClearPersonAttributeQuerySourceEnrichment)}}, true
 	case "list_attribute_definitions":
 		in, err := decodeMCPOperationArguments[attributeDefinitionsArgs](args)
 		if err != nil {
@@ -209,6 +212,12 @@ func (b *daemonMCPOperations) recordAttributeDisclosure(ctx context.Context, nam
 			body := request.Body
 			disclosedSource = string(*body.Source)
 			args["actor"] = *body.Actor
+		} else {
+			request, ok := options.(*generated.ClearPersonAttributeRequestOptions)
+			if !ok || request.Query == nil || request.Query.Source == nil {
+				return "", true, &mcpserver.OperationRefusalError{Code: invalidArguments}
+			}
+			disclosedSource = string(*request.Query.Source)
 		}
 		previewArgs := maps.Clone(args)
 		previewArgs["dry_run"] = true

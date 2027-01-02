@@ -183,13 +183,16 @@ func (s *Store) splitPersonMergeOnce(
 		if err != nil {
 			return err
 		}
-		var displayName, displayNameSourceNameID any
+		var displayName, displayNameSourceNameID, displayNameSource any
 		var displayNameOwnerID *int64
 		if selection.restoresAbsorbed && absorbedRoot.DisplayName != nil {
 			displayName = *absorbedRoot.DisplayName
 			displayNameOwnerID = absorbedRoot.DisplayNameSourceNameID
 			if displayNameOwnerID != nil {
 				displayNameSourceNameID = *displayNameOwnerID
+			}
+			if absorbedRoot.DisplayNameSource != nil {
+				displayNameSource = *absorbedRoot.DisplayNameSource
 			}
 		}
 		displayOwnerRows := snapshot.Rows
@@ -199,9 +202,9 @@ func (s *Store) splitPersonMergeOnce(
 		}
 		var newPersonID int64
 		if err := tx.QueryRowContext(ctx,
-			`INSERT INTO persons (vcard_uid, display_name, display_name_source_name_id)
-			VALUES (?, ?, ?) RETURNING id`,
-			newUID, displayName, displayNameSourceNameID,
+			`INSERT INTO persons (vcard_uid, display_name, display_name_source_name_id, display_name_source)
+			VALUES (?, ?, ?, ?) RETURNING id`,
+			newUID, displayName, displayNameSourceNameID, displayNameSource,
 		).Scan(&newPersonID); err != nil {
 			return fmt.Errorf("create split person: %w", err)
 		}
@@ -316,13 +319,17 @@ func (s *Store) splitPersonMergeOnce(
 					if ownerCurrent {
 						displayName = *ancestor.absorbedRoot.DisplayName
 						displayNameSourceNameID = nil
+						displayNameSource = nil
 						displayNameOwnerID = candidateOwnerID
 						if displayNameOwnerID != nil {
 							displayNameSourceNameID = *displayNameOwnerID
 						}
+						if ancestor.absorbedRoot.DisplayNameSource != nil {
+							displayNameSource = *ancestor.absorbedRoot.DisplayNameSource
+						}
 						if _, err := tx.ExecContext(ctx, `UPDATE persons SET
-							display_name = ?, display_name_source_name_id = ? WHERE id = ?`,
-							displayName, displayNameSourceNameID, newPersonID); err != nil {
+							display_name = ?, display_name_source_name_id = ?, display_name_source = ? WHERE id = ?`,
+							displayName, displayNameSourceNameID, displayNameSource, newPersonID); err != nil {
 							return fmt.Errorf("restore ancestor split display name: %w", err)
 						}
 						displayOwnerRows = ancestor.snapshot.Rows
@@ -1176,7 +1183,7 @@ func (s *Store) clearPersonSplitDisplayNameOwnerTx(
 	ctx context.Context, tx *loggedTx, personID, nameID int64,
 ) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE persons
-		SET display_name = NULL, display_name_source_name_id = NULL
+		SET display_name = NULL, display_name_source_name_id = NULL, display_name_source = NULL
 		WHERE id = ? AND display_name_source_name_id = ?`, personID, nameID); err != nil {
 		return fmt.Errorf("clear retired split display-name owner %d for person %d: %w", nameID, personID, err)
 	}

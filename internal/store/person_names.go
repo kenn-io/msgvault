@@ -332,7 +332,7 @@ func (s *Store) supersedePersonNameTx(
 		return nil
 	}
 	result, err := tx.ExecContext(ctx,
-		`UPDATE persons SET display_name = NULL, display_name_source_name_id = NULL
+		`UPDATE persons SET display_name = NULL, display_name_source_name_id = NULL, display_name_source = NULL
 		WHERE id = ? AND display_name = ? AND display_name_source_name_id = ?`,
 		personID, strings.TrimSpace(*name.Formatted), name.Envelope.ID,
 	)

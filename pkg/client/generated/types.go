@@ -15728,6 +15728,9 @@ type PersonProfilePatchRequest struct {
 	Dates         *PersonDatePatchRequest         `json:"dates,omitempty"`
 	Media         *PersonMediaPatchRequest        `json:"media,omitempty"`
 	Names         *PersonNamePatchRequest         `json:"names,omitempty"`
+
+	// Source Provenance of profile removals; defaults to user
+	Source *PersonProfilePatchRequestSource `json:"source,omitempty"`
 }
 
 func (p PersonProfilePatchRequest) Validate() error {
@@ -15771,6 +15774,13 @@ func (p PersonProfilePatchRequest) Validate() error {
 		if v, ok := any(p.Names).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("Names", err)
+			}
+		}
+	}
+	if p.Source != nil {
+		if v, ok := any(p.Source).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Source", err)
 			}
 		}
 	}

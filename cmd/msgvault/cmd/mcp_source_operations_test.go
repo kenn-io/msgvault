@@ -573,7 +573,7 @@ func TestMCPDisplayNameAndNamedPromotionRequireCardDAVReview(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	st := lendTestArchive(t)
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler)}))
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler)}))
 
 	inferenceRevision := func(personID int64) int64 {
 		t.Helper()
@@ -581,6 +581,13 @@ func TestMCPDisplayNameAndNamedPromotionRequireCardDAVReview(t *testing.T) {
 		err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(MAX(inference_revision), 0) FROM person_carddav_inference_state WHERE person_id = ?`), personID).Scan(&rev)
 		requirements.NoError(err)
 		return rev
+	}
+	displayNameSource := func(personID int64) string {
+		t.Helper()
+		var source string
+		err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(display_name_source, '') FROM persons WHERE id = ?`), personID).Scan(&source)
+		requirements.NoError(err)
+		return source
 	}
 
 	// MCP promote_person with explicit display_name stamps enrichment provenance and advances inference_revision.
@@ -592,13 +599,12 @@ func TestMCPDisplayNameAndNamedPromotionRequireCardDAVReview(t *testing.T) {
 	promoted := operationOutput[generated.Person](t, promotedResult)
 	assertions.Equal(new("Agent Promoted"), promoted.DisplayName)
 	assertions.Equal(int64(1), inferenceRevision(promoted.ID))
+	assertions.Equal(string(store.ProvenanceEnrichment), displayNameSource(promoted.ID))
 	profile, err := st.GetPersonProfileContext(t.Context(), promoted.ID)
 	requirements.NoError(err)
-	requirements.Len(profile.Names, 1)
-	assertions.Equal(store.ProvenanceEnrichment, profile.Names[0].Envelope.Source)
-	assertions.Equal(new("Agent Promoted"), profile.Names[0].Formatted)
+	assertions.Empty(profile.Names)
 
-	// MCP set_person_display_name stamps enrichment provenance and advances inference_revision.
+	// MCP set_person_display_name stamps enrichment provenance and advances inference_revision without adding person_names rows.
 	editResult, err := backend.ExecuteOperation(t.Context(), "get_person_edit_context", map[string]any{"person_id": promoted.ID})
 	requirements.NoError(err)
 	edit := operationOutput[mcpserver.PersonEditContext](t, editResult)
@@ -609,11 +615,10 @@ func TestMCPDisplayNameAndNamedPromotionRequireCardDAVReview(t *testing.T) {
 	renamed := operationOutput[mcpserver.PersonEditContext](t, renameResult)
 	assertions.Equal(new("Agent Renamed"), renamed.Person.DisplayName)
 	assertions.Equal(int64(2), inferenceRevision(promoted.ID))
+	assertions.Equal(string(store.ProvenanceEnrichment), displayNameSource(promoted.ID))
 	profile, err = st.GetPersonProfileContext(t.Context(), promoted.ID)
 	requirements.NoError(err)
-	requirements.Len(profile.Names, 1)
-	assertions.Equal(store.ProvenanceEnrichment, profile.Names[0].Envelope.Source)
-	assertions.Equal(new("Agent Renamed"), profile.Names[0].Formatted)
+	assertions.Empty(profile.Names)
 
 	// Passing source over MCP to set_person_display_name is rejected.
 	rejected, err := backend.ExecuteOperation(t.Context(), "set_person_display_name", map[string]any{

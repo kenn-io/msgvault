@@ -7,6 +7,7 @@ import type { PersonContactPointPatchRequest } from "./personContactPointPatchRe
 import type { PersonDatePatchRequest } from "./personDatePatchRequest";
 import type { PersonMediaPatchRequest } from "./personMediaPatchRequest";
 import type { PersonNamePatchRequest } from "./personNamePatchRequest";
+import type { PersonProfilePatchRequestSource } from "./personProfilePatchRequestSource";
 
 export interface PersonProfilePatchRequest {
   addresses?: PersonAddressPatchRequest;
@@ -15,4 +16,6 @@ export interface PersonProfilePatchRequest {
   dates?: PersonDatePatchRequest;
   media?: PersonMediaPatchRequest;
   names?: PersonNamePatchRequest;
+  /** Provenance of profile removals; defaults to user */
+  source?: PersonProfilePatchRequestSource;
 }

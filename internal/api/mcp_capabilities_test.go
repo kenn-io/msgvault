@@ -107,7 +107,8 @@ func TestMCPCapabilitiesDescribeRealOperationRoutes(t *testing.T) {
 		assertions.Equal(tc.method, routes[tc.id].Method)
 		assertions.Equal(tc.path, routes[tc.id].Path)
 	}
-	assertions.ElementsMatch([]string{"names", "contact_points", "addresses", "dates", "categories", "media"}, routes["patchPersonStructuredProfile"].RequestProperties)
+	assertions.ElementsMatch([]string{"names", "contact_points", "addresses", "dates", "categories", "media", "source"}, routes["patchPersonStructuredProfile"].RequestProperties)
+	assertions.Contains(routes["clearPersonAttribute"].QueryParameters, "source")
 	assertions.Contains(routes["listDeletions"].QueryParameters, "status")
 	assertions.Contains(routes["runCLI"].RequestProperties, "args")
 	assertions.ElementsMatch([]string{"cursor", "limit", "person_id"}, routes["listLoops"].QueryParameters)

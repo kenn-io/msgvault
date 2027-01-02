@@ -15966,6 +15966,12 @@ components:
           $ref: "#/components/schemas/PersonMediaPatchRequest"
         names:
           $ref: "#/components/schemas/PersonNamePatchRequest"
+        source:
+          description: Provenance of profile removals; defaults to user
+          enum:
+            - user
+            - enrichment
+          type: string
       type: object
     PersonRelationship:
       additionalProperties: true
@@ -33443,6 +33449,14 @@ paths:
           name: dry_run
           schema:
             type: boolean
+        - description: Provenance of the attribute clear; defaults to user
+          in: query
+          name: source
+          schema:
+            enum:
+              - user
+              - enrichment
+            type: string
       responses:
         "200":
           content:

@@ -59,6 +59,16 @@ func TestMCPAttributeWritesRequireDefinitionRoute(t *testing.T) {
 	names = newDaemonMCPOperations(b.client, caps).capabilities()
 	assert.NotContains(t, names, "set_person_attribute")
 	assert.NotContains(t, names, "clear_person_attribute")
+
+	// Older daemons lacking source on clearPersonAttribute must not expose clear_person_attribute over MCP.
+	freshCaps, err := b.client.MCPCapabilities(t.Context())
+	require.NoError(t, err)
+	for i := range freshCaps.Routes {
+		if freshCaps.Routes[i].OperationID == "clearPersonAttribute" {
+			freshCaps.Routes[i].QueryParameters = slices.DeleteFunc(slices.Clone(freshCaps.Routes[i].QueryParameters), func(p string) bool { return p == "source" })
+		}
+	}
+	assert.NotContains(t, newDaemonMCPOperations(b.client, freshCaps).capabilities(), "clear_person_attribute")
 }
 
 func attributeOperation(t *testing.T, b *daemonMCPOperations, name string, args map[string]any) *mcpserver.OperationResult {
@@ -216,7 +226,7 @@ func TestMCPAttributeProvenance(t *testing.T) {
 
 	// Setting a vCard-mapped attribute over MCP advances CardDAV inference review state.
 	vcardProp := "X-MCP-FAVORITE"
-	_, err := st.CreateAttributeDefinitionContext(t.Context(), store.AttributeDefinitionInput{
+	def, err := st.CreateAttributeDefinitionContext(t.Context(), store.AttributeDefinitionInput{
 		UniversalID: "a1c9a03d-5cf0-4d3b-a029-4248d56ef3c1", ObjectType: store.AttributeObjectPerson,
 		Slug: "mcp_favorite", Label: "MCP favorite",
 		ValueType: store.AttributeValueText, FieldType: store.AttributeFieldText,
@@ -230,6 +240,32 @@ func TestMCPAttributeProvenance(t *testing.T) {
 	var inferenceRev int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(MAX(inference_revision), 0) FROM person_carddav_inference_state WHERE person_id = ?`), person).Scan(&inferenceRev))
 	assert.Positive(inferenceRev)
+
+	// Clearing a user-declared exported attribute over MCP rejects caller-supplied source,
+	// discloses enrichment provenance, advances inference_revision, and records no manual pin.
+	userVal := "sencha"
+	_, err = st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
+		PersonID: person, DefinitionSlug: "mcp_favorite",
+		Value: store.AttributeValue{Type: store.AttributeValueText, Text: &userVal}, Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	var revBeforeClear, pinsBeforeClear int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(MAX(inference_revision), 0) FROM person_carddav_inference_state WHERE person_id = ?`), person).Scan(&revBeforeClear))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM person_fact_pin_events WHERE person_id = ? AND target_key = ? AND pinned = TRUE`), person, def.UniversalID).Scan(&pinsBeforeClear))
+
+	clearWithSource := map[string]any{"person_id": person, "slug": "mcp_favorite", "source": "user"}
+	assert.True(call("clear_person_attribute", clearWithSource).IsError)
+	_, err = b.OperationDisclosure(t.Context(), "clear_person_attribute", clearWithSource)
+	attributeRefused(t, err, "invalid_arguments")
+	attributeError(t, attributeOperation(t, b, "clear_person_attribute", clearWithSource), "invalid_arguments")
+
+	require.False(call("clear_person_attribute", map[string]any{"person_id": person, "slug": "mcp_favorite"}).IsError)
+	assert.Contains(approvals[len(approvals)-1], `"source":"enrichment"`)
+	var revAfterClear, pinsAfterClear int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(MAX(inference_revision), 0) FROM person_carddav_inference_state WHERE person_id = ?`), person).Scan(&revAfterClear))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM person_fact_pin_events WHERE person_id = ? AND target_key = ? AND pinned = TRUE`), person, def.UniversalID).Scan(&pinsAfterClear))
+	assert.Greater(revAfterClear, revBeforeClear)
+	assert.Equal(pinsBeforeClear, pinsAfterClear)
 }
 
 func TestMCPAttributePersonDefinitions(t *testing.T) {
