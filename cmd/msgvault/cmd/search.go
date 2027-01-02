@@ -102,6 +102,9 @@ before:2026-07-01T00:00:00-04:00.
 Unlike --account, which selects a whole archive source, account: matches only
 messages attributed to that address.
 
+from:me finds Gmail and IMAP mail only from addresses you confirmed. If sent
+mail is missing, add the address with msgvault identity add.
+
 List-Id values are matched as case-insensitive literal substrings. Quote values
 that contain spaces. Repeating list: or list-id: requires every value to match.
 Bare words and "quoted phrases" perform full-text search in the default mode.

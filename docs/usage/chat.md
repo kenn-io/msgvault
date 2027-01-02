@@ -420,6 +420,10 @@ Delegated sessions select tools from the grant's sources and permissions. They
 require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
+With optional write flags off, the default stdio `tools/list` response budget
+(including output schemas) is capped in tests at 370,000 bytes for an mbox-only
+archive and 440,000 bytes with every family available.
+
 ### Native daemon endpoints
 
 Connect directly to your running daemon at `http://127.0.0.1:8080/mcp`
