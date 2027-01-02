@@ -43,6 +43,8 @@ func TestPersonMergeHTTPErrorMapping(t *testing.T) {
 			wantStatus: http.StatusBadRequest, wantCode: "person_split_invalid_participants"},
 		{name: "candidate state", err: store.ErrPersonMergeCandidateState,
 			wantStatus: http.StatusConflict, wantCode: "person_merge_candidate_state_changed"},
+		{name: "candidate current changed", err: store.ErrPersonMergeCandidateCurrentChanged,
+			wantStatus: http.StatusConflict, wantCode: "person_merge_candidate_state_changed"},
 		{name: "missing candidate", err: store.ErrPersonMergeCandidateNotFound,
 			wantStatus: http.StatusNotFound, wantCode: "person_merge_candidate_not_found"},
 		{name: "snapshot", err: personmerge.ErrSnapshotCorrupt,
@@ -61,6 +63,10 @@ func TestPersonMergeHTTPErrorMapping(t *testing.T) {
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &apiErr))
 			assert.Equal(test.wantCode, apiErr.Error)
 			assert.NotContains(response.Body.String(), "private driver detail")
+			if errors.Is(test.err, store.ErrPersonMergeCandidateCurrentChanged) {
+				assert.NotContains(apiErr.Message, "reload and retry")
+				assert.Contains(apiErr.Message, "reject this candidate")
+			}
 		})
 	}
 }

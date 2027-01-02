@@ -280,4 +280,61 @@ describe('PersonSplitSteps', () => {
     expect(screen.queryByText(/^This profile changed since you opened it\.$/)).toBeNull();
     controller.destroy();
   });
+
+  it('lists links left untouched by overlapping merges in the split receipt', async () => {
+    const response = {
+      ...result(false),
+      unrestored_rows: [
+        {
+          table_name: 'person_attribute_values',
+          original_row_id: 42,
+          original_row_key: 'concealed-link-key',
+          action: 'deduplicated',
+          link: {
+            owner_kind: 'person' as const,
+            owner_id: 3,
+            owner_label: 'Carol',
+            field_slug: 'manager',
+            field_label: 'Manager',
+            target_person_id: 1,
+            target_label: 'Alice',
+            active: false,
+          },
+        },
+        {
+          table_name: 'organization_attribute_values',
+          original_row_id: 43,
+          original_row_key: 'concealed-org-key',
+          action: 'repointed',
+          link: {
+            owner_kind: 'organization' as const,
+            owner_id: 8,
+            owner_label: 'Acme Corp',
+            field_slug: 'advisor',
+            field_label: 'Advisor',
+            target_person_id: 1,
+            target_label: 'Alice',
+            active: true,
+          },
+        },
+      ],
+    };
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const request = input as Request, path = new URL(request.url).pathname;
+      if (path === '/api/v1/people/12/split' && request.method === 'POST') return Response.json(response);
+      if (path === '/api/v1/people/12') return Response.json(person(12, 4, [701], 'Synthetic Source'), { headers: { ETag: '"person-12-r4"' } });
+      if (path === '/api/v1/people/12/profile') return Response.json(emptyProfile(response.source_person));
+      if (path === '/api/v1/people/19/profile') return Response.json(emptyProfile(response.new_person));
+      throw new Error(`Unexpected ${request.method} ${path}`);
+    });
+    const { controller } = await preparedController(fetchFn, undefined, () => ({ ...mergeDetail().labels, incomplete: false, participant_ids: [701], addresses: [addressFixture(701, 'email', 'person701@example.org')] }));
+    render(PersonSplitSteps, { controller, onOpenPerson: vi.fn() });
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'person701@example.org' }));
+    await act(() => { controller.confirmSplit(); return controller.submitSplit(); });
+
+    expect(await screen.findByText('Left as is: Carol · Manager → Alice (inactive)')).toBeDefined();
+    expect(screen.getByText('Left as is: Acme Corp · Advisor → Alice (active)')).toBeDefined();
+    expect(document.body.textContent).not.toMatch(/concealed-link-key|concealed-org-key/i);
+    controller.destroy();
+  });
 });

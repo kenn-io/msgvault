@@ -340,7 +340,40 @@ func writePersonSplitResult(w io.Writer, result *generated.PersonSplitResult) er
 		result.Split.SourceRevisionBefore, result.Split.SourceRevisionAfter,
 		result.ExactReversal, result.UIDAliasDisposition, len(result.AmbiguousRows),
 		result.IdentityRevision, result.CacheState)
+	if len(result.UnrestoredRows) > 0 {
+		_, _ = fmt.Fprintf(w, "Unrestored rows: %d\n", len(result.UnrestoredRows))
+		for _, row := range result.UnrestoredRows {
+			if row.Link == nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "  Left as is: %s\n", formatPersonSplitLinkRef(*row.Link))
+		}
+	}
 	return nil
+}
+
+func formatPersonSplitLinkRef(link generated.PersonSplitLinkRef) string {
+	ownerKind := string(link.OwnerKind)
+	owner := fmt.Sprintf("%s #%d", ownerKind, link.OwnerID)
+	if link.OwnerLabel != nil && strings.TrimSpace(*link.OwnerLabel) != "" {
+		owner = fmt.Sprintf("%s (%s #%d)", strings.TrimSpace(*link.OwnerLabel), ownerKind, link.OwnerID)
+	}
+	field := "link"
+	switch {
+	case link.FieldLabel != nil && strings.TrimSpace(*link.FieldLabel) != "":
+		field = strings.TrimSpace(*link.FieldLabel)
+	case link.FieldSlug != nil && strings.TrimSpace(*link.FieldSlug) != "":
+		field = strings.TrimSpace(*link.FieldSlug)
+	}
+	target := fmt.Sprintf("person #%d", link.TargetPersonID)
+	if link.TargetLabel != nil && strings.TrimSpace(*link.TargetLabel) != "" {
+		target = fmt.Sprintf("%s (person #%d)", strings.TrimSpace(*link.TargetLabel), link.TargetPersonID)
+	}
+	state := "inactive"
+	if link.Active {
+		state = "active"
+	}
+	return fmt.Sprintf("%s — %s -> %s (%s)", owner, field, target, state)
 }
 
 func writePersonMergeHistory(w io.Writer, history []generated.PersonMergeSummary) error {

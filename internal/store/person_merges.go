@@ -26,17 +26,18 @@ const personMergeActionDeduplicated = "deduplicated"
 const maxPersonOperationIdempotencyKeyBytes = 128
 
 var (
-	ErrPersonMergeNotFound          = errors.New("person merge not found")
-	ErrPersonSplitNotFound          = errors.New("person split not found")
-	ErrPersonMergeAlreadySplit      = errors.New("person merge lineage already split")
-	ErrPersonMergeLineageConflict   = errors.New("participant consolidation crosses person merge lineage")
-	ErrPersonMergeIdempotency       = errors.New("person merge idempotency conflict")
-	ErrPersonMergeCandidateState    = errors.New("person merge candidate state conflict")
-	ErrPersonMergeCandidateNotFound = errors.New("person merge candidate not found")
-	ErrPersonSplitRevision          = errors.New("person split revision conflict")
-	ErrPersonSplitIdempotency       = errors.New("person split idempotency conflict")
-	ErrPersonSplitOwnership         = errors.New("person merge is not owned by source person")
-	ErrPersonSplitReviewed          = errors.New("person merge has accepted review candidates")
+	ErrPersonMergeNotFound                = errors.New("person merge not found")
+	ErrPersonSplitNotFound                = errors.New("person split not found")
+	ErrPersonMergeAlreadySplit            = errors.New("person merge lineage already split")
+	ErrPersonMergeLineageConflict         = errors.New("participant consolidation crosses person merge lineage")
+	ErrPersonMergeIdempotency             = errors.New("person merge idempotency conflict")
+	ErrPersonMergeCandidateState          = errors.New("person merge candidate state conflict")
+	ErrPersonMergeCandidateCurrentChanged = errors.New("person merge candidate current value changed")
+	ErrPersonMergeCandidateNotFound       = errors.New("person merge candidate not found")
+	ErrPersonSplitRevision                = errors.New("person split revision conflict")
+	ErrPersonSplitIdempotency             = errors.New("person split idempotency conflict")
+	ErrPersonSplitOwnership               = errors.New("person merge is not owned by source person")
+	ErrPersonSplitReviewed                = errors.New("person merge has accepted review candidates")
 )
 
 // PersonMergeRequest identifies the surviving and absorbed profiles and the
@@ -173,13 +174,27 @@ type PersonSplit struct {
 	CreatedAt            time.Time `json:"created_at"`
 }
 
+// PersonSplitLinkRef identifies a person-reference attribute link that a split
+// left as it is so users and agents can inspect and repair it by hand.
+type PersonSplitLinkRef struct {
+	OwnerKind      string `json:"owner_kind" enum:"person,organization"`
+	OwnerID        int64  `json:"owner_id"`
+	OwnerLabel     string `json:"owner_label,omitzero"`
+	FieldSlug      string `json:"field_slug,omitzero"`
+	FieldLabel     string `json:"field_label,omitzero"`
+	TargetPersonID int64  `json:"target_person_id"`
+	TargetLabel    string `json:"target_label,omitzero"`
+	Active         bool   `json:"active"`
+}
+
 // PersonMergeRowRef identifies an operation-journal row without exposing its
 // snapshot payload.
 type PersonMergeRowRef struct {
-	TableName     string `json:"table_name"`
-	OriginalRowID *int64 `json:"original_row_id,omitzero" nullable:"false"`
-	OriginalKey   string `json:"original_row_key"`
-	Action        string `json:"action"`
+	TableName     string              `json:"table_name"`
+	OriginalRowID *int64              `json:"original_row_id,omitzero" nullable:"false"`
+	OriginalKey   string              `json:"original_row_key"`
+	Action        string              `json:"action"`
+	Link          *PersonSplitLinkRef `json:"link,omitzero" nullable:"false"`
 }
 
 // PersonSplitResult is the committed split plus both resulting people and
@@ -974,6 +989,9 @@ func (s *Store) moveCorePersonProfileTx(
 	if err := s.movePersonCategoriesTx(ctx, tx, mergeID, survivorID, absorbedID); err != nil {
 		return err
 	}
+	if err := s.closePersonMergeSelfReferencesTx(ctx, tx, mergeID, survivorID, absorbedID); err != nil {
+		return err
+	}
 	if err := s.movePersonAttributesTx(ctx, tx, mergeID, survivorID, absorbedID); err != nil {
 		return err
 	}
@@ -1005,6 +1023,9 @@ func (s *Store) moveCorePersonProfileTx(
 		ORDER BY employment.person_id`, absorbedID, survivorID, absorbedID)
 	if err != nil {
 		return fmt.Errorf("load inbound organization attribute projections: %w", err)
+	}
+	if err := s.deduplicateInboundPersonReferencesTx(ctx, tx, mergeID, survivorID, absorbedID); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE person_attribute_values
 		SET value_record_id = ? WHERE value_record_type = 'person' AND value_record_id = ?`,
@@ -1145,9 +1166,7 @@ func (s *Store) moveStructuredPersonRowsTx(
 		return fmt.Errorf("read survivor %s ordinal: %w", table, err)
 	}
 	if maxOrdinal >= 0 {
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET ordinal = ordinal + ?
-			WHERE person_id = ? AND active_until IS NULL AND superseded_at IS NULL`, table),
-			maxOrdinal+1, absorbedID); err != nil {
+		if err := shiftActiveOrdinalsTx(ctx, tx, table, absorbedID, nil, maxOrdinal+1); err != nil {
 			return fmt.Errorf("reordinal absorbed %s rows: %w", table, err)
 		}
 	}
@@ -1197,9 +1216,7 @@ func (s *Store) movePersonCategoriesTx(
 		return fmt.Errorf("read survivor category ordinal: %w", err)
 	}
 	if maxOrdinal >= 0 {
-		if _, err := tx.ExecContext(ctx, `UPDATE person_categories SET ordinal = ordinal + ?
-			WHERE person_id = ? AND active_until IS NULL AND superseded_at IS NULL`,
-			maxOrdinal+1, absorbedID); err != nil {
+		if err := shiftActiveOrdinalsTx(ctx, tx, "person_categories", absorbedID, nil, maxOrdinal+1); err != nil {
 			return fmt.Errorf("reordinal absorbed categories: %w", err)
 		}
 	}
@@ -1415,11 +1432,10 @@ func (s *Store) movePersonAttributesTx(
 		if value.maxOrdinal < 0 {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE person_attribute_values
-			SET ordinal = ordinal + ?
-			WHERE person_id = ? AND definition_id = ?
-			  AND active_until IS NULL AND superseded_at IS NULL`,
-			value.maxOrdinal+1, absorbedID, value.definitionID); err != nil {
+		defID := value.definitionID
+		if err := shiftActiveOrdinalsTx(
+			ctx, tx, personmerge.PersonAttributeValuesTableName, absorbedID, &defID, value.maxOrdinal+1,
+		); err != nil {
 			return fmt.Errorf("reordinal absorbed multi attributes: %w", err)
 		}
 	}
@@ -1429,6 +1445,151 @@ func (s *Store) movePersonAttributesTx(
 		return fmt.Errorf("move absorbed person attributes: %w", err)
 	}
 	return nil
+}
+
+// shiftActiveOrdinalsTx advances active ordinals in descending order so
+// shifting contiguous or edited rows never trips partial unique indexes on
+// (person_id, ..., ordinal) in SQLite or PostgreSQL.
+func shiftActiveOrdinalsTx(
+	ctx context.Context, tx *loggedTx, table string, personID int64, definitionID *int64, delta int64,
+) error {
+	if delta <= 0 {
+		return nil
+	}
+	quotedTable := dbschema.QuoteIdentifier(table)
+	var ids []int64
+	var err error
+	if definitionID != nil {
+		ids, err = personMergeRowIDsTx(ctx, tx,
+			`SELECT id FROM `+quotedTable+`
+			 WHERE person_id = ? AND definition_id = ?
+			   AND active_until IS NULL AND superseded_at IS NULL
+			 ORDER BY ordinal DESC, id DESC`,
+			personID, *definitionID)
+	} else {
+		ids, err = personMergeRowIDsTx(ctx, tx,
+			`SELECT id FROM `+quotedTable+`
+			 WHERE person_id = ?
+			   AND active_until IS NULL AND superseded_at IS NULL
+			 ORDER BY ordinal DESC, id DESC`,
+			personID)
+	}
+	if err != nil {
+		return fmt.Errorf("load %s rows to shift ordinals: %w", table, err)
+	}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE `+quotedTable+` SET ordinal = ordinal + ? WHERE id = ?`,
+			delta, id); err != nil {
+			return fmt.Errorf("shift %s row %d ordinal: %w", table, id, err)
+		}
+	}
+	return nil
+}
+
+// closePersonMergeSelfReferencesTx closes active person-reference attributes
+// between the survivor and absorbed profiles before attributes move and
+// repoint, so merging two people never creates a self-reference or a bogus
+// self-referential merge candidate.
+func (s *Store) closePersonMergeSelfReferencesTx(
+	ctx context.Context, tx *loggedTx, mergeID, survivorID, absorbedID int64,
+) error {
+	selfRefIDs, err := personMergeRowIDsTx(ctx, tx, `SELECT id FROM person_attribute_values
+		WHERE value_record_type = 'person'
+		  AND active_until IS NULL AND superseded_at IS NULL
+		  AND ((person_id = ? AND value_record_id = ?)
+		    OR (person_id = ? AND value_record_id = ?))
+		ORDER BY id`, survivorID, absorbedID, absorbedID, survivorID)
+	if err != nil {
+		return fmt.Errorf("load self-referencing person attributes before merge: %w", err)
+	}
+	for _, valueID := range selfRefIDs {
+		if _, err := tx.ExecContext(ctx, `UPDATE person_attribute_values SET
+			active_until = COALESCE(active_until,
+				CASE WHEN `+s.dialect.Now()+` < active_from THEN active_from ELSE `+s.dialect.Now()+` END),
+			superseded_at = COALESCE(superseded_at, `+s.dialect.Now()+`)
+			WHERE id = ?`, valueID); err != nil {
+			return fmt.Errorf("close self-referencing person attribute %d: %w", valueID, err)
+		}
+	}
+	return markPersonMergeRowsDeduplicatedTx(
+		ctx, tx, mergeID, personmerge.PersonAttributeValuesTableName, selfRefIDs,
+	)
+}
+
+// deduplicateInboundPersonReferencesTx closes active inbound references to the
+// absorbed person on any third-party person or organization that already has an
+// active reference to the survivor in the same attribute definition, avoiding
+// duplicate references after repointing.
+func (s *Store) deduplicateInboundPersonReferencesTx(
+	ctx context.Context, tx *loggedTx, mergeID, survivorID, absorbedID int64,
+) error {
+	dupPersonAttrIDs, err := personMergeRowIDsTx(ctx, tx, `SELECT absorbed.id
+		FROM person_attribute_values absorbed
+		WHERE absorbed.value_record_type = 'person'
+		  AND absorbed.value_record_id = ?
+		  AND absorbed.person_id NOT IN (?, ?)
+		  AND absorbed.active_until IS NULL AND absorbed.superseded_at IS NULL
+		  AND EXISTS (
+			SELECT 1 FROM person_attribute_values existing
+			WHERE existing.person_id = absorbed.person_id
+			  AND existing.definition_id = absorbed.definition_id
+			  AND existing.value_record_type = 'person'
+			  AND existing.value_record_id = ?
+			  AND existing.active_until IS NULL AND existing.superseded_at IS NULL
+		  )
+		ORDER BY absorbed.id`, absorbedID, survivorID, absorbedID, survivorID)
+	if err != nil {
+		return fmt.Errorf("load duplicate inbound person attribute references: %w", err)
+	}
+	for _, valueID := range dupPersonAttrIDs {
+		if _, err := tx.ExecContext(ctx, `UPDATE person_attribute_values SET
+			active_until = COALESCE(active_until,
+				CASE WHEN `+s.dialect.Now()+` < active_from THEN active_from ELSE `+s.dialect.Now()+` END),
+			superseded_at = COALESCE(superseded_at, `+s.dialect.Now()+`)
+			WHERE id = ?`, valueID); err != nil {
+			return fmt.Errorf("close duplicate inbound person attribute %d: %w", valueID, err)
+		}
+	}
+	if err := markPersonMergeRowsDeduplicatedTx(
+		ctx, tx, mergeID, personmerge.PersonAttributeValuesTableName, dupPersonAttrIDs,
+	); err != nil {
+		return err
+	}
+
+	dupOrgAttrIDs, err := personMergeRowIDsTx(ctx, tx, `SELECT absorbed.id
+		FROM organization_attribute_values absorbed
+		WHERE absorbed.definition_id IN (
+			SELECT id FROM attribute_definitions
+			WHERE object_type = 'organization' AND value_type = 'record_reference'
+		)
+		  AND absorbed.active_until IS NULL AND absorbed.superseded_at IS NULL
+		  AND absorbed.value_record_type = 'person'
+		  AND absorbed.value_record_id = ?
+		  AND EXISTS (
+			SELECT 1 FROM organization_attribute_values existing
+			WHERE existing.organization_id = absorbed.organization_id
+			  AND existing.definition_id = absorbed.definition_id
+			  AND existing.value_record_type = 'person'
+			  AND existing.value_record_id = ?
+			  AND existing.active_until IS NULL AND existing.superseded_at IS NULL
+		  )
+		ORDER BY absorbed.id`, absorbedID, survivorID)
+	if err != nil {
+		return fmt.Errorf("load duplicate inbound organization attribute references: %w", err)
+	}
+	for _, valueID := range dupOrgAttrIDs {
+		if _, err := tx.ExecContext(ctx, `UPDATE organization_attribute_values SET
+			active_until = COALESCE(active_until,
+				CASE WHEN `+s.dialect.Now()+` < active_from THEN active_from ELSE `+s.dialect.Now()+` END),
+			superseded_at = COALESCE(superseded_at, `+s.dialect.Now()+`)
+			WHERE id = ?`, valueID); err != nil {
+			return fmt.Errorf("close duplicate inbound organization attribute %d: %w", valueID, err)
+		}
+	}
+	return markPersonMergeRowsDeduplicatedTx(
+		ctx, tx, mergeID, "organization_attribute_values", dupOrgAttrIDs,
+	)
 }
 
 func personMergeJSONValuesEqual(left, right sql.NullString) (bool, error) {

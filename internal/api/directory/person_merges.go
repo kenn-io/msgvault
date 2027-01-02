@@ -352,9 +352,12 @@ func (s *Handler) writePersonMergeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrPersonMergeCandidateNotFound):
 		apiwire.WriteError(w, http.StatusNotFound, "person_merge_candidate_not_found",
 			"Person merge candidate not found")
+	case errors.Is(err, store.ErrPersonMergeCandidateCurrentChanged):
+		apiwire.WriteError(w, http.StatusConflict, "person_merge_candidate_state_changed",
+			"The field was edited after the merge; reject this candidate or edit the field directly")
 	case errors.Is(err, store.ErrPersonMergeCandidateState):
 		apiwire.WriteError(w, http.StatusConflict, "person_merge_candidate_state_changed",
-			"The candidate or current person value changed; reload and retry")
+			"The candidate state changed; reload and inspect the candidate")
 	case errors.Is(err, personmerge.ErrSplitParticipants):
 		apiwire.WriteError(w, http.StatusBadRequest, "person_split_invalid_participants", err.Error())
 	case errors.Is(err, personmerge.ErrInvalid):

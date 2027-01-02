@@ -6,6 +6,7 @@
   import InlineNotice from '../common/InlineNotice.svelte';
   import MergeProfileCards from './MergeProfileCards.svelte';
   import { addressText, distinctLabels, withoutName } from '../../directory/merge-labels';
+  import type { PersonSplitLinkRef } from '../../api/generated/models/personSplitLinkRef';
   import type { PersonMergeHistoryController } from '../../directory/person-merge-history-controller.svelte';
 
   interface Props {
@@ -40,7 +41,14 @@
     const n = rows?.length ?? 0;
     return n ? `${n} ${n === 1 ? 'record' : 'records'} couldn't be ${verb}` : '';
   }
+  function linkSummary(link: PersonSplitLinkRef): string {
+    const owner = link.owner_label?.trim() || `${link.owner_kind === 'organization' ? 'Organization' : 'Person'} #${link.owner_id}`;
+    const field = link.field_label?.trim() || link.field_slug?.trim() || 'Link';
+    const target = link.target_label?.trim() || `Person #${link.target_person_id}`;
+    return `${owner} · ${field} → ${target} (${link.active ? 'active' : 'inactive'})`;
+  }
   const committed = $derived(controller.committedResult?.result ?? null);
+  const leftLinks = $derived((committed?.unrestored_rows ?? []).flatMap(row => row.link ? [row.link] : []));
   /** Labels over every address the profile held before the split, so a choice, its preview, and the receipt read alike. */
   const participantLabels = $derived(distinctLabels([...controller.sourcePerson?.participant_ids ?? [],
     ...committed?.source_person.participant_ids ?? [], ...committed?.new_person.participant_ids ?? []], addressLabel));
@@ -80,6 +88,7 @@
             {#if partial}<li>Partly restored</li>{/if}
             {#if count(committed.ambiguous_rows, 'matched')}<li>{count(committed.ambiguous_rows, 'matched')}</li>{/if}
             {#if count(committed.unrestored_rows, 'restored')}<li>{count(committed.unrestored_rows, 'restored')}</li>{/if}
+            {#each leftLinks as link}<li>Left as is: {linkSummary(link)}</li>{/each}
             <li>{committed.uid_alias_disposition === 'retired_uid_alias_retargeted' ? 'Links to the merged-in profile now open the new person' : `Links to the merged-in profile still open ${remainingName}`}</li>
           </ul>
         {/if}
