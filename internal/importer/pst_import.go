@@ -365,13 +365,6 @@ func importPstWithBatchSize(
 	}
 	folderWhere := func(path string) string { return pstBase + " › " + pstFolderName(path) }
 
-	// Save initial checkpoint only for new syncs; resuming preserves the existing cursor.
-	if !summary.WasResumed {
-		if err := savePstCheckpoint(ctx, st, syncID, cpFile, archiveID, 0, "", 0, &cp); err != nil {
-			log.Warn("failed to save initial checkpoint", "error", err)
-		}
-	}
-
 	// Open PST file.
 	pstFile, err := pstreader.Open(absPath)
 	if err != nil {
@@ -836,6 +829,12 @@ func importPstWithBatchSize(
 				break
 			}
 
+			// Don't reserve this archive if even its folders are unreadable.
+			if cp.PageToken == "" {
+				if err := savePstCheckpoint(ctx, st, syncID, cpFile, archiveID, 0, "", 0, &cp); err != nil {
+					log.Warn("failed to save initial checkpoint", "error", err)
+				}
+			}
 			currentMsgIdx++
 
 			// Resume: skip messages already processed in the resumed folder.

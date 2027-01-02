@@ -430,6 +430,23 @@ func TestParseFromLineDate_NamedTimezone(t *testing.T) {
 	require.Equal(t, 2024, got.Year())
 }
 
+func TestImportMbox_EmptyFileDoesNotBlockNextImport(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := MboxImportOptions{Identifier: "me@example.com"}
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "Drafts")
+	require.NoError(t, os.WriteFile(empty, nil, 0o600))
+	_, err := ImportMbox(t.Context(), st, empty, opts)
+	require.ErrorContains(t, err, "separators")
+
+	inbox := filepath.Join(dir, "Inbox")
+	message := "From a@example.com Mon Jan 1 00:00:00 2024\nFrom: a@example.com\nSubject: Hello\n\nBody\n"
+	require.NoError(t, os.WriteFile(inbox, []byte(message), 0o600))
+	summary, err := ImportMbox(t.Context(), st, inbox, opts)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, summary.MessagesAdded)
+}
+
 func TestImportMbox_InvalidInput_ReturnsErrorAndFailsSync(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
