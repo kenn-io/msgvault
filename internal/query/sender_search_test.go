@@ -21,7 +21,8 @@ func TestSenderSearch(t *testing.T) {
 	assert.NotContains(t, explainSearchPlan(t, env, search.Parse("from:me")), "SCAN ms")
 	alex := env.AddParticipant(dbtest.ParticipantOpts{Email: new("alex@example.com"), DisplayName: new("Alex Kim")})
 	bob := env.AddParticipant(dbtest.ParticipantOpts{Email: new("jimbob@example.com"), DisplayName: new("James Bob")})
-	for range 4 {
+	env.AddMessage(dbtest.MessageOpts{FromID: alex, ToIDs: []int64{alex}})
+	for range 3 {
 		env.AddMessage(dbtest.MessageOpts{FromID: alex})
 	}
 	env.AddMessage(dbtest.MessageOpts{FromID: bob})
@@ -52,8 +53,8 @@ func TestSenderSearch(t *testing.T) {
 		want  []int64
 	}{
 		{"from:me", []int64{100, 101, 102, 103, chatID}},
-		{"to:me", []int64{toAlex}},
-		{"-to:me from:kim", []int64{100, 101, 102, 103}},
+		{"to:me", []int64{100, toAlex}},
+		{"-to:me from:kim", []int64{101, 102, 103}},
 		{"from:alex", []int64{100, 101, 102, 103, 105, 109}},
 		{"from:kim", []int64{100, 101, 102, 103}},
 		{"from:李zoe", []int64{106, 107}}, {"from:élodie", []int64{106, 107}}, {"from:álvaro", []int64{106}},
