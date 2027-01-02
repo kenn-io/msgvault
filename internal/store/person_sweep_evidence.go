@@ -811,6 +811,69 @@ func sweepDateBounds(since, until string) (*time.Time, *time.Time, error) {
 	return after, before, nil
 }
 
+var _ peoplesweep.SourceVerifier = (*Store)(nil)
+
+// VerifyPersonSweepSources reports whether every evidence item sent to a model
+// provider still matches the live archive in content, version, coordinates,
+// authorship, and eligibility.
+func (s *Store) VerifyPersonSweepSources(
+	ctx context.Context, personID int64, items []peoplesweep.EvidenceItem,
+) (bool, error) {
+	if len(items) == 0 {
+		return true, nil
+	}
+	byLane := make(map[peoplesweep.SourceClass][]int64)
+	for _, item := range items {
+		if item.PersonID != personID {
+			return false, nil
+		}
+		if item.Ref.SourceLane != peoplesweep.SourceConversationText &&
+			item.Ref.SourceLane != peoplesweep.SourceMeetingText {
+			return false, nil
+		}
+		byLane[item.Ref.SourceLane] = append(byLane[item.Ref.SourceLane], item.Ref.MessageID)
+	}
+	type sourceKey struct {
+		lane      peoplesweep.SourceClass
+		messageID int64
+	}
+	currentByKey := make(map[sourceKey]peoplesweep.EvidenceItem, len(items))
+	for lane, ids := range byLane {
+		unique := uniquePersonSweepMessageIDs(ids)
+		for start := 0; start < len(unique); start += maxPersonSweepEvidenceRows {
+			end := min(start+maxPersonSweepEvidenceRows, len(unique))
+			hydrated, _, err := s.hydratePersonSweepMessageSet(ctx, personID, lane, unique[start:end], 0)
+			if err != nil {
+				return false, err
+			}
+			for _, current := range hydrated {
+				currentByKey[sourceKey{lane: lane, messageID: current.Ref.MessageID}] = current
+			}
+		}
+	}
+	for _, item := range items {
+		current, ok := currentByKey[sourceKey{lane: item.Ref.SourceLane, messageID: item.Ref.MessageID}]
+		if !ok || !personSweepEvidenceItemUnchanged(item, current) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func personSweepEvidenceItemUnchanged(sent, current peoplesweep.EvidenceItem) bool {
+	return current.Ref == sent.Ref &&
+		samePersonSweepSubject(sent.SubjectPersonID, current.SubjectPersonID) &&
+		current.SourceVersion == sent.SourceVersion &&
+		current.ContentSHA256 == sent.ContentSHA256 &&
+		current.Excerpt == sent.Excerpt &&
+		current.Highlight == sent.Highlight &&
+		personFactPortableTime(sent.EventTime).Equal(personFactPortableTime(current.EventTime)) &&
+		personFactPortableTime(sent.RecordedTime).Equal(personFactPortableTime(current.RecordedTime)) &&
+		current.IdentityBasisPoints == sent.IdentityBasisPoints &&
+		current.Directness == sent.Directness &&
+		current.Authority == sent.Authority
+}
+
 type PersonSweepEvidenceAligner struct{ Store *Store }
 
 func (a PersonSweepEvidenceAligner) Align(ctx context.Context, input personfacts.EvidenceInput) (personfacts.AlignmentResult, error) {

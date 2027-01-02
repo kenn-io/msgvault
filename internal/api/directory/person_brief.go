@@ -620,6 +620,9 @@ func (s *Handler) writePersonBriefError(w http.ResponseWriter, err error) {
 		apiwire.WriteError(w, http.StatusConflict, "person_brief_no_supported_lane",
 			"The consented people inference profile's `allowed_sources` do not include "+
 				"`conversation_text`, the only lane a brief reads in this version")
+	case errors.Is(err, peoplesweep.ErrOperationGateBusy):
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "operation_in_progress",
+			"another operation is running")
 	case errors.Is(err, peoplesweep.ErrPersonBriefBusy):
 		apiwire.WriteError(w, http.StatusConflict, "person_brief_busy",
 			"Another worker is sweeping this person right now; nothing was generated. "+

@@ -459,10 +459,10 @@ type briefCall struct {
 func (w *Worker) runBriefCall(
 	ctx context.Context, call briefCall, accounting *sweepCallAccounting,
 	reservations *[]BudgetReservation,
-) (*BriefResult, FailureClass, Lease, error) {
+) (*BriefResult, EvidencePacket, FailureClass, Lease, error) {
 	lease := call.lease
 	if err := call.plan.preflightFailure; err != nil {
-		return nil, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
+		return nil, EvidencePacket{}, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
 	}
 	var window BriefWindow
 	var err error
@@ -480,34 +480,34 @@ func (w *Worker) runBriefCall(
 		if errors.Is(err, ErrNoBriefEvidence) {
 			// Nothing to summarize is not a failure: the person is enrolled but
 			// has no eligible evidence in the profile's lanes and dates.
-			return nil, "", lease, nil
+			return nil, EvidencePacket{}, "", lease, nil
 		}
-		return nil, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
+		return nil, EvidencePacket{}, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
 	}
 
 	prepared, err := w.Runner.PrepareStructured(ctx, window.Batch.Request)
 	if err != nil {
-		return nil, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
+		return nil, EvidencePacket{}, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
 	}
 	estimate, err := EstimateWireTokenReservation(
 		prepared.WireRequest(), window.Batch.Request.MaxOutputTokens)
 	if err != nil {
-		return nil, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
+		return nil, EvidencePacket{}, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
 	}
 	estimatedCost, err := EstimateCostMicroUSD(estimate, w.Config.Budgets)
 	if err != nil {
-		return nil, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
+		return nil, EvidencePacket{}, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
 	}
 	execution, err := w.Runner.BeginStructuredExecution(ctx, prepared)
 	if err != nil {
-		return nil, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
+		return nil, EvidencePacket{}, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
 	}
 	preparedCall, err := execution.PrimaryCall(prepared)
 	if err != nil {
-		return nil, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
+		return nil, EvidencePacket{}, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
 	}
 
-	reservation, err := w.Store.ReservePersonSweepBudget(ctx, BudgetReservationRequest{
+	reservation, err := w.workStore().ReservePersonSweepBudget(ctx, BudgetReservationRequest{
 		RunID: call.runID, AttemptID: call.attemptID, BatchOrdinal: call.batchOrdinal,
 		CallOrdinal: 0, Purpose: ProviderCallPurposeBrief, PersonID: lease.PersonID,
 		ProviderFingerprint: call.profile.Fingerprint,
@@ -521,27 +521,28 @@ func (w *Worker) runBriefCall(
 	if err != nil {
 		// Budget exhaustion defers the brief to the next run; the reservation
 		// rolled back, so there is nothing to reconcile.
-		return nil, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
+		return nil, EvidencePacket{}, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
 	}
 	*reservations = append(*reservations, reservation)
 
 	current := sweepProviderCall{batch: window.Batch, prepared: prepared, estimate: estimate,
 		estimatedCost: estimatedCost, reservation: reservation, callOrdinal: 0,
 		purpose: ProviderCallPurposeBrief}
+	briefVerifyCtx := withBriefEmailPins(ctx, w.briefEmailPins())
 	for {
-		renewed, renewErr := w.Store.RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
+		renewed, renewErr := w.workStore().RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
 		if renewErr != nil {
-			return nil, "", lease, renewErr
+			return nil, EvidencePacket{}, "", lease, renewErr
 		}
 		if renewed == nil {
-			return nil, "", lease, ErrLeaseLost
+			return nil, EvidencePacket{}, "", lease, ErrLeaseLost
 		}
 		lease = *renewed
 		started := w.now()
 		marked := false
 		updated, response, runErr := w.runPreparedWithLeaseHeartbeat(ctx, lease,
 			func(markCtx context.Context) error {
-				if markErr := w.Store.MarkPersonSweepBudgetStarted(
+				if markErr := w.workStore().MarkPersonSweepBudgetStarted(
 					markCtx, current.reservation, lease); markErr != nil {
 					return markErr
 				}
@@ -552,20 +553,20 @@ func (w *Worker) runBriefCall(
 		if !marked {
 			// The store never recorded the call as started, so the reservation
 			// is still refundable and the attempt cannot be trusted to finish.
-			_ = w.Store.ReleasePersonSweepBudget(ctx, current.reservation)
-			return nil, "", lease, briefMarkFailure(runErr)
+			_ = w.workStore().ReleasePersonSweepBudget(ctx, current.reservation)
+			return nil, EvidencePacket{}, "", lease, briefMarkFailure(runErr)
 		}
 		latency := max(time.Duration(0), w.now().Sub(started))
 		if structuredResponseCompleted(response) {
 			if recordErr := accounting.record(current, response, latency); recordErr != nil {
-				return nil, briefFailureClass(recordErr), lease, call.plan.fatalError(ctx, recordErr)
+				return nil, EvidencePacket{}, briefFailureClass(recordErr), lease, call.plan.fatalError(ctx, recordErr)
 			}
 		}
 
 		var failure *ValidationFailure
 		if runErr != nil {
 			if !errors.As(runErr, &failure) || current.callOrdinal != 0 || failure.repair {
-				return nil, briefFailureClass(runErr), lease, call.plan.fatalError(ctx, runErr)
+				return nil, EvidencePacket{}, briefFailureClass(runErr), lease, call.plan.fatalError(ctx, runErr)
 			}
 		} else {
 			parsed, parseErr := ParseBrief(response.Output, window, call.profile)
@@ -576,44 +577,55 @@ func (w *Worker) runBriefCall(
 				if buildErr != nil {
 					if errors.Is(buildErr, ErrEmptyBrief) && parsed.DroppedItemCount == 0 &&
 						call.plan.retireVersion > 0 && briefEventMemoryChanged(call.plan, window) {
-						if err := w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, call.plan.retireVersion, call.resolvedAt, nil); err != nil {
-							return nil, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
+						err := w.withOperationGate(ctx, func() error {
+							if verifyErr := w.verifyPacketSources(briefVerifyCtx, lease.PersonID, window.Batch.Packet); verifyErr != nil {
+								return verifyErr
+							}
+							return w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, call.plan.retireVersion, call.resolvedAt, nil)
+						})
+						if err != nil {
+							return nil, EvidencePacket{}, briefFailureClass(err), lease, call.plan.fatalError(ctx, err)
 						}
 					}
-					return nil, FailureInvalidOutput, lease, nil
+					return nil, EvidencePacket{}, FailureInvalidOutput, lease, nil
 				}
 				// Brief text and citations do not independently establish a profile
 				// fact. Keep possible attributes in the saved structure as suggestions.
-				return &result, "", lease, nil
+				return &result, window.Batch.Packet, "", lease, nil
 			}
 			if current.callOrdinal != 0 {
-				return nil, FailureInvalidOutput, lease, nil
+				return nil, EvidencePacket{}, FailureInvalidOutput, lease, nil
 			}
 			semanticFailure, semanticErr := execution.SemanticValidationFailure(response)
 			if semanticErr != nil {
-				return nil, briefFailureClass(semanticErr), lease, call.plan.fatalError(ctx, semanticErr)
+				return nil, EvidencePacket{}, briefFailureClass(semanticErr), lease, call.plan.fatalError(ctx, semanticErr)
 			}
 			failure = &semanticFailure
 		}
 
+		// Do not send a repair request if any archive item in the sent brief
+		// window changed while the primary call was running.
+		if verifyErr := w.verifyPacketSources(briefVerifyCtx, lease.PersonID, window.Batch.Packet); verifyErr != nil {
+			return nil, EvidencePacket{}, briefFailureClass(verifyErr), lease, call.plan.fatalError(ctx, verifyErr)
+		}
 		repair, repairErr := execution.PrepareRepair(*failure)
 		if repairErr != nil {
-			return nil, briefFailureClass(repairErr), lease, call.plan.fatalError(ctx, repairErr)
+			return nil, EvidencePacket{}, briefFailureClass(repairErr), lease, call.plan.fatalError(ctx, repairErr)
 		}
 		repairCall, repairErr := execution.RepairCall(repair)
 		if repairErr != nil {
-			return nil, briefFailureClass(repairErr), lease, call.plan.fatalError(ctx, repairErr)
+			return nil, EvidencePacket{}, briefFailureClass(repairErr), lease, call.plan.fatalError(ctx, repairErr)
 		}
 		repairEstimate, estimateErr := EstimateWireTokenReservation(
 			repair.WireRequest(), window.Batch.Request.MaxOutputTokens)
 		if estimateErr != nil {
-			return nil, briefFailureClass(estimateErr), lease, call.plan.fatalError(ctx, estimateErr)
+			return nil, EvidencePacket{}, briefFailureClass(estimateErr), lease, call.plan.fatalError(ctx, estimateErr)
 		}
 		repairCost, estimateErr := EstimateCostMicroUSD(repairEstimate, w.Config.Budgets)
 		if estimateErr != nil {
-			return nil, briefFailureClass(estimateErr), lease, call.plan.fatalError(ctx, estimateErr)
+			return nil, EvidencePacket{}, briefFailureClass(estimateErr), lease, call.plan.fatalError(ctx, estimateErr)
 		}
-		repairReservation, reserveErr := w.Store.ReservePersonSweepBudget(ctx, BudgetReservationRequest{
+		repairReservation, reserveErr := w.workStore().ReservePersonSweepBudget(ctx, BudgetReservationRequest{
 			RunID: call.runID, AttemptID: call.attemptID, BatchOrdinal: call.batchOrdinal,
 			CallOrdinal: 1, Purpose: ProviderCallPurposeBriefRepair, PersonID: lease.PersonID,
 			ProviderFingerprint: call.profile.Fingerprint,
@@ -625,7 +637,7 @@ func (w *Worker) runBriefCall(
 			EstimatedCostMicroUSD: repairCost, Budget: w.Config.Budgets,
 		})
 		if reserveErr != nil {
-			return nil, briefFailureClass(reserveErr), lease, call.plan.fatalError(ctx, reserveErr)
+			return nil, EvidencePacket{}, briefFailureClass(reserveErr), lease, call.plan.fatalError(ctx, reserveErr)
 		}
 		*reservations = append(*reservations, repairReservation)
 		current = sweepProviderCall{batch: window.Batch, prepared: repair, estimate: repairEstimate,
@@ -637,7 +649,8 @@ func (w *Worker) runBriefCall(
 
 // fatalError preserves automatic sweep progress on missing consent, but a manual request needs the refusal.
 func (plan briefPlan) fatalError(ctx context.Context, cause error) error {
-	if errors.Is(cause, ErrLeaseLost) || errors.Is(cause, errLeaseHeartbeat) || (plan.forced && errors.Is(cause, ErrPersonSweepConsentRevoked)) {
+	if errors.Is(cause, ErrLeaseLost) || errors.Is(cause, errLeaseHeartbeat) ||
+		(plan.forced && (errors.Is(cause, ErrPersonSweepConsentRevoked) || errors.Is(cause, ErrOperationGateBusy))) {
 		return cause
 	}
 	return ctx.Err()

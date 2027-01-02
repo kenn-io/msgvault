@@ -170,14 +170,16 @@ func (p *commitmentPass) readBatch(ctx context.Context, personID int64, sources 
 		return false, err
 	}
 	p.invalid = 0
-	active, err := p.Commitments.HasActivePersonCommitmentConsent(ctx, p.profile.Fingerprint)
-	if err != nil {
-		return false, err
-	}
-	if !active {
-		return false, ErrPersonSweepConsentRevoked
-	}
-	return true, p.Commitments.SaveCommitmentReads(ctx, reads)
+	return true, p.withOperationGate(ctx, func() error {
+		active, err := p.Commitments.HasActivePersonCommitmentConsent(ctx, p.profile.Fingerprint)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return ErrPersonSweepConsentRevoked
+		}
+		return p.Commitments.SaveCommitmentReads(ctx, reads)
+	})
 }
 
 func (p *commitmentPass) call(ctx context.Context, personID int64, sources []CommitmentSource) ([]CommitmentRead, error) {
@@ -218,7 +220,9 @@ func (p *commitmentPass) call(ctx context.Context, personID int64, sources []Com
 		RunID: p.runID, PersonID: personID, UTCDate: day,
 		PersonUsage: p.person, RunUsage: p.usage, Estimate: estimate, Budget: budget,
 	}
-	if err := p.Commitments.ReserveCommitmentBudget(ctx, reservation); err != nil {
+	if err := p.withOperationGate(ctx, func() error {
+		return p.Commitments.ReserveCommitmentBudget(ctx, reservation)
+	}); err != nil {
 		return nil, err
 	}
 	started := false
@@ -239,7 +243,9 @@ func (p *commitmentPass) call(ctx context.Context, personID int64, sources []Com
 	}
 	settleCtx, cancel := personSweepCleanupContext(ctx)
 	defer cancel()
-	if err := p.Commitments.SettleCommitmentRunBudget(settleCtx, reservation, actual); err != nil {
+	if err := p.withOperationGate(settleCtx, func() error {
+		return p.Commitments.SettleCommitmentRunBudget(settleCtx, reservation, actual)
+	}); err != nil {
 		return nil, errors.Join(runErr, err)
 	}
 	if p.usage, err = p.usage.Add(actual); err != nil {

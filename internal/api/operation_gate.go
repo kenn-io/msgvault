@@ -719,9 +719,11 @@ func classifyRequestGate(r *http.Request, auth requestAuthentication) (requestGa
 		return requestGateAPIRead, "", nil
 	}
 	// Provider handlers take the gate only for their local mutations. Device
-	// authorization and synthetic network checks must not block archive work.
+	// authorization, synthetic network checks, and manual brief generation must
+	// not block archive work while waiting on external providers.
 	if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/mail-sign-in" || r.URL.Path == gmailReconnectPath || r.URL.Path == mailSignInReturnPath || r.URL.Path == "/api/v1/settings/people-inference/codex/login" ||
-		(strings.HasPrefix(r.URL.Path, "/api/v1/settings/people-inference/providers/") && strings.HasSuffix(r.URL.Path, "/check"))) {
+		(strings.HasPrefix(r.URL.Path, "/api/v1/settings/people-inference/providers/") && strings.HasSuffix(r.URL.Path, "/check")) ||
+		isPersonBriefGeneratePath(r.URL.Path)) {
 		return requestGateNone, "", nil
 	}
 	if r.URL.Path == "/api/v1/cli/repair-message" {

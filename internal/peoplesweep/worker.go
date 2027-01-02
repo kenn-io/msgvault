@@ -415,9 +415,16 @@ type Worker struct {
 	SenderAuthPins map[int64][]string
 	// Commitments reads promises after the people in a run. Nil turns it off.
 	Commitments CommitmentStore
-	Clock       func() time.Time
-	NewID       func() string
-	WorkerID    string
+	// OperationGate, when set, is acquired around local store writes and
+	// released before model provider calls. Nil runs without a gate.
+	OperationGate func(context.Context) (func(), bool)
+	// SourceVerifier, when set, checks that sent archive items have not changed
+	// before sending a repair request or committing a result. When nil, Sink or
+	// Archive is used if it implements SourceVerifier.
+	SourceVerifier SourceVerifier
+	Clock          func() time.Time
+	NewID          func() string
+	WorkerID       string
 }
 
 func personSweepAttemptEnvelopeHash(cursors []GenerationCursor) (string, error) {
@@ -465,7 +472,7 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	if runID == "" {
 		return RunResult{}, errors.New("person sweep worker generated an empty run ID")
 	}
-	_, err = w.Store.StartPersonSweepRun(ctx, StartRun{ID: runID, Kind: request.Kind,
+	_, err = w.workStore().StartPersonSweepRun(ctx, StartRun{ID: runID, Kind: request.Kind,
 		Mode: request.Mode, ProgramFingerprint: ProgramFingerprint(),
 		CatalogFingerprint: catalog.Fingerprint, ProviderFingerprint: profile.Fingerprint,
 		StartedAt: now})
@@ -476,7 +483,7 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	if err := w.reconcile(ctx, profile, catalog, now, request); err != nil {
 		cleanupCtx, cancel := personSweepCleanupContext(ctx)
 		defer cancel()
-		finishErr := w.Store.FinishPersonSweepRun(cleanupCtx, runID, RunFailed, w.now())
+		finishErr := w.workStore().FinishPersonSweepRun(cleanupCtx, runID, RunFailed, w.now())
 		return result, errors.Join(err, finishErr)
 	}
 	// A forced brief for one person must produce a claim even when the journal
@@ -484,10 +491,10 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	// would otherwise be claimable and the manual request would silently do
 	// nothing. Enrollment was already required above.
 	if w.forcedSinglePersonBrief(request) {
-		if _, err := w.Store.EnsurePersonSweepWork(ctx, request.PersonID, true); err != nil {
+		if _, err := w.workStore().EnsurePersonSweepWork(ctx, request.PersonID, true); err != nil {
 			cleanupCtx, cancel := personSweepCleanupContext(ctx)
 			defer cancel()
-			finishErr := w.Store.FinishPersonSweepRun(cleanupCtx, runID, RunFailed, w.now())
+			finishErr := w.workStore().FinishPersonSweepRun(cleanupCtx, runID, RunFailed, w.now())
 			return result, errors.Join(err, finishErr)
 		}
 	}
@@ -495,7 +502,7 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	deferred := 0
 	deferredPeople := make([]int64, 0)
 	for result.PeopleAttempted < limit {
-		lease, claimErr := w.Store.ClaimPersonSweep(ctx, ClaimRequest{
+		lease, claimErr := w.workStore().ClaimPersonSweep(ctx, ClaimRequest{
 			WorkerID: w.WorkerID, LeaseDuration: w.Config.LeaseDuration,
 			AvailableAt: w.now(), PersonID: request.PersonID, ExcludePersonIDs: deferredPeople,
 		})
@@ -576,7 +583,7 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	}
 	cleanupCtx, cancel := personSweepCleanupContext(ctx)
 	defer cancel()
-	if err := w.Store.FinishPersonSweepRun(cleanupCtx, runID, status, w.now()); err != nil {
+	if err := w.workStore().FinishPersonSweepRun(cleanupCtx, runID, status, w.now()); err != nil {
 		firstErr = errors.Join(firstErr, err)
 	}
 	return result, firstErr
@@ -617,8 +624,10 @@ func (w *Worker) runPerson(
 ) (PersonRunResult, error) {
 	ctx, releaseLease := w.holdLease(ctx, lease)
 	defer releaseLease()
-	recheck, err := w.Sink.RecheckPersonSweepEvidence(withBriefEmailPins(ctx, w.briefEmailPins()), lease,
-		statusGeneration(lease.PersonID, profile, catalog, resolvedAt))
+	recheck, err := withOperationGateValue(ctx, w, func() (ApplyMutationMetadata, error) {
+		return w.Sink.RecheckPersonSweepEvidence(withBriefEmailPins(ctx, w.briefEmailPins()), lease,
+			statusGeneration(lease.PersonID, profile, catalog, resolvedAt))
+	})
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}
@@ -646,7 +655,9 @@ func (w *Worker) runPerson(
 			}
 		}
 		if retire {
-			if err := w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, plan.retireVersion, resolvedAt, plan.emailCheck.Withdrawn); err != nil {
+			if err := w.withOperationGate(ctx, func() error {
+				return w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, plan.retireVersion, resolvedAt, plan.emailCheck.Withdrawn)
+			}); err != nil {
 				if fatal := plan.fatalError(ctx, err); fatal != nil {
 					return PersonRunResult{}, w.failClaim(ctx, lease, "", fatal)
 				}
@@ -662,7 +673,7 @@ func (w *Worker) runPerson(
 		keys = append(keys, CursorKey{PersonID: lease.PersonID, SourceLane: lane,
 			ProgramFingerprint: ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint})
 	}
-	cursors, err := w.Store.EnsurePersonSweepCursors(ctx, keys)
+	cursors, err := w.workStore().EnsurePersonSweepCursors(ctx, keys)
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}
@@ -743,7 +754,7 @@ func (w *Worker) runPerson(
 			return w.failClaim(ctx, lease, "",
 				errors.New("person sweep worker generated an empty attempt ID"))
 		}
-		if err := w.Store.StartPersonSweepAttempt(ctx, StartAttempt{ID: attemptID, RunID: runID,
+		if err := w.workStore().StartPersonSweepAttempt(ctx, StartAttempt{ID: attemptID, RunID: runID,
 			PersonID: lease.PersonID, LeaseFence: lease.Fence, Mode: mode,
 			CursorEnvelope: envelope, EnvelopeHash: hash, StartedAt: resolvedAt, Recheck: recheck}); err != nil {
 			return w.failClaim(ctx, lease, attemptID, err)
@@ -758,7 +769,7 @@ func (w *Worker) runPerson(
 		if err != nil {
 			return w.finalizeFailure(ctx, lease, attemptID, nil, nil, err, resolvedAt)
 		}
-		renewed, err := w.Store.RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
+		renewed, err := w.workStore().RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
 		if err != nil {
 			return w.finalizeFailure(ctx, lease, attemptID, nil, nil, err, resolvedAt)
 		}
@@ -768,8 +779,10 @@ func (w *Worker) runPerson(
 		generation := statusGeneration(lease.PersonID, profile, catalog, resolvedAt)
 		generation.SourceCursors = sourceCursors
 		generation.EvidenceStatusChanges = changes
-		applied, err := w.Sink.ApplyPersonSweepStatusOnly(ctx, StatusOnlyApplyRequest{
-			AttemptID: attemptID, Lease: *renewed, CompletedAt: w.now(), Generation: generation,
+		applied, err := withOperationGateValue(ctx, w, func() (Lease, error) {
+			return w.Sink.ApplyPersonSweepStatusOnly(ctx, StatusOnlyApplyRequest{
+				AttemptID: attemptID, Lease: *renewed, CompletedAt: w.now(), Generation: generation,
+			})
 		})
 		if err != nil {
 			return w.finalizeFailure(ctx, *renewed, attemptID, nil, nil, err, resolvedAt)
@@ -873,7 +886,7 @@ func (w *Worker) runPerson(
 			return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil, hashErr, resolvedAt)
 		}
 		if selectedHash != attemptEnvelopeHash {
-			if err := w.Store.RebindPersonSweepAttempt(ctx, lease, attemptID, assembly.CursorEnvelope); err != nil {
+			if err := w.workStore().RebindPersonSweepAttempt(ctx, lease, attemptID, assembly.CursorEnvelope); err != nil {
 				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil, err, resolvedAt)
 			}
 			attemptEnvelopeHash = selectedHash
@@ -884,7 +897,7 @@ func (w *Worker) runPerson(
 			// A queued brief can become ineligible while waiting to retry. With
 			// extraction caught up, finish the idle claim without an inference
 			// attempt. The store preserves work that arrived during assembly.
-			if err := w.Store.CompleteIdlePersonSweep(ctx, lease, ProgramFingerprint(), catalog.Fingerprint); err != nil {
+			if err := w.workStore().CompleteIdlePersonSweep(ctx, lease, ProgramFingerprint(), catalog.Fingerprint); err != nil {
 				return PersonRunResult{}, failAttemptOrClaim(err)
 			}
 			return PersonRunResult{PersonID: lease.PersonID, ProjectedWrites: recheck.ProjectionRowsWritten}, nil
@@ -942,7 +955,7 @@ func (w *Worker) runPerson(
 	// provider call. A later batch must never discover a run/person/day budget
 	// violation after an earlier batch has already crossed the network boundary.
 	for _, batch := range assembly.Batches {
-		renewed, renewErr := w.Store.RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
+		renewed, renewErr := w.workStore().RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
 		if renewErr != nil {
 			return PersonRunResult{}, w.finalizePreflightFailure(ctx, lease, attemptID, reservations,
 				accounting.completedUsage, renewErr, resolvedAt)
@@ -968,7 +981,7 @@ func (w *Worker) runPerson(
 			return PersonRunResult{}, w.finalizePreflightFailure(ctx, lease, attemptID, reservations,
 				accounting.completedUsage, estimateErr, resolvedAt)
 		}
-		reservation, reserveErr := w.Store.ReservePersonSweepBudget(ctx, BudgetReservationRequest{
+		reservation, reserveErr := w.workStore().ReservePersonSweepBudget(ctx, BudgetReservationRequest{
 			RunID: runID, AttemptID: attemptID, BatchOrdinal: batch.Ordinal, CallOrdinal: 0,
 			Purpose:  ProviderCallPurposePrimary,
 			PersonID: lease.PersonID, ProviderFingerprint: profile.Fingerprint,
@@ -1007,7 +1020,7 @@ func (w *Worker) runPerson(
 		call := primary
 		preparedCall := primaryCalls[primaryIndex]
 		for {
-			renewed, renewErr := w.Store.RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
+			renewed, renewErr := w.workStore().RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
 			if renewErr != nil {
 				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
 					accounting.completedUsage, renewErr, resolvedAt)
@@ -1023,14 +1036,14 @@ func (w *Worker) runPerson(
 			marked := false
 			lease, response, runErr = w.runPreparedWithLeaseHeartbeat(ctx, lease,
 				func(markCtx context.Context) error {
-					if markErr := w.Store.MarkPersonSweepBudgetStarted(markCtx, call.reservation, lease); markErr != nil {
+					if markErr := w.workStore().MarkPersonSweepBudgetStarted(markCtx, call.reservation, lease); markErr != nil {
 						return markErr
 					}
 					marked = true
 					return nil
 				}, preparedCall)
 			if !marked {
-				_ = w.Store.ReleasePersonSweepBudget(ctx, call.reservation)
+				_ = w.workStore().ReleasePersonSweepBudget(ctx, call.reservation)
 				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
 					accounting.completedUsage, runErr, resolvedAt)
 			}
@@ -1051,6 +1064,10 @@ func (w *Worker) runPerson(
 			} else {
 				parsed, parseErr := ParseExtraction(response.Output, call.batch, profile)
 				if parseErr == nil {
+					if verifyErr := w.verifyPacketSources(ctx, lease.PersonID, primary.batch.Packet); verifyErr != nil {
+						return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
+							accounting.completedUsage, verifyErr, resolvedAt)
+					}
 					claims = append(claims, parsed...)
 					break
 				}
@@ -1068,6 +1085,13 @@ func (w *Worker) runPerson(
 				failure = &semanticFailure
 			}
 
+			// Other saves can edit or remove source messages while the primary
+			// call is waiting on the provider. Do not pay for a repair request
+			// against text that no longer matches the archive.
+			if verifyErr := w.verifyPacketSources(ctx, lease.PersonID, primary.batch.Packet); verifyErr != nil {
+				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
+					accounting.completedUsage, verifyErr, resolvedAt)
+			}
 			repair, repairErr := execution.PrepareRepair(*failure)
 			if repairErr != nil {
 				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
@@ -1089,7 +1113,7 @@ func (w *Worker) runPerson(
 				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
 					accounting.completedUsage, estimateErr, resolvedAt)
 			}
-			repairReservation, reserveErr := w.Store.ReservePersonSweepBudget(ctx, BudgetReservationRequest{
+			repairReservation, reserveErr := w.workStore().ReservePersonSweepBudget(ctx, BudgetReservationRequest{
 				RunID: runID, AttemptID: attemptID, BatchOrdinal: primary.batch.Ordinal,
 				CallOrdinal: 1, Purpose: ProviderCallPurposeRepair,
 				PersonID: lease.PersonID, ProviderFingerprint: profile.Fingerprint,
@@ -1114,10 +1138,11 @@ func (w *Worker) runPerson(
 	// stretch of interaction, so it runs after every extraction batch and takes
 	// the next batch ordinal. A brief failure never rolls back the extraction.
 	var brief *BriefResult
+	var briefPacket EvidencePacket
 	var briefFailure FailureClass
 	if plan.run {
 		var fatal error
-		brief, briefFailure, lease, fatal = w.runBriefCall(ctx, briefCall{
+		brief, briefPacket, briefFailure, lease, fatal = w.runBriefCall(ctx, briefCall{
 			runID: runID, attemptID: attemptID, lease: lease, profile: profile,
 			catalog: catalog, resolvedAt: resolvedAt, plan: plan,
 			batchOrdinal: len(assembly.Batches),
@@ -1143,7 +1168,7 @@ func (w *Worker) runPerson(
 		Policy: personfacts.PolicyContext{AllowSensitive: profile.AllowSensitive,
 			ProviderPolicyFingerprint: profile.Fingerprint}, Claims: claims,
 		EvidenceStatusChanges: assembly.EvidenceStatusChanges}
-	renewed, renewErr := w.Store.RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
+	renewed, renewErr := w.workStore().RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
 	if renewErr != nil {
 		return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
 			accounting.completedUsage, renewErr, resolvedAt)
@@ -1165,18 +1190,51 @@ func (w *Worker) runPerson(
 		Budget: w.Config.Budgets, CursorAdvances: advances,
 		DeferredCursorWork: deferredCursorWork, Brief: brief, BriefFailureClass: briefFailure,
 		BriefRetryAt: briefRetryAt, CompletedAt: completedAt}
-	apply, applyErr := w.Sink.ApplyPersonSweep(ctx, applyRequest)
-	if brief != nil && (errors.Is(applyErr, ErrBriefEventEvidenceChanged) ||
-		errors.Is(applyErr, ErrBriefEventMemoryChanged)) {
-		// The first apply refused before writing. Preserve paid usage and
-		// extraction, and let the normal brief-only retry retain its work.
-		briefFailure = briefFailureClass(applyErr)
-		applyRequest.Brief = nil
-		applyRequest.BriefFailureClass = briefFailure
-		applyRequest.BriefRetryAt = completedAt.Add(personSweepRetryDelay(attemptID,
-			lease.AttemptCount, 0, w.Config.RetryBase, w.Config.RetryMax))
-		apply, applyErr = w.Sink.ApplyPersonSweep(ctx, applyRequest)
-	}
+	var apply ApplyResult
+	applyErr := w.withOperationGate(ctx, func() error {
+		// Verify under the operation gate that no sent source changed during
+		// the provider call before committing extraction or brief results.
+		// When a brief ran after extraction, extraction batches were already
+		// verified when their calls finished and ApplyPersonSweep aligns every
+		// claim citation under the gate, so a change during the brief call
+		// drops only the brief rather than rolling back completed extraction.
+		if !plan.run {
+			for _, batch := range admitted {
+				if err := w.verifyPacketSources(ctx, lease.PersonID, batch.batch.Packet); err != nil {
+					return err
+				}
+			}
+		}
+		if applyRequest.Brief != nil {
+			if err := w.verifyPacketSources(withBriefEmailPins(ctx, w.briefEmailPins()), lease.PersonID, briefPacket); err != nil {
+				if errors.Is(err, ErrPersonSweepSourceChanged) {
+					// Preserve extraction and let the normal brief-only retry
+					// rebuild the brief against the updated archive.
+					briefFailure = briefFailureClass(err)
+					applyRequest.Brief = nil
+					applyRequest.BriefFailureClass = briefFailure
+					applyRequest.BriefRetryAt = completedAt.Add(personSweepRetryDelay(attemptID,
+						lease.AttemptCount, 0, w.Config.RetryBase, w.Config.RetryMax))
+				} else {
+					return err
+				}
+			}
+		}
+		var err error
+		apply, err = w.Sink.ApplyPersonSweep(ctx, applyRequest)
+		if applyRequest.Brief != nil && (errors.Is(err, ErrBriefEventEvidenceChanged) ||
+			errors.Is(err, ErrBriefEventMemoryChanged)) {
+			// The first apply refused before writing. Preserve paid usage and
+			// extraction, and let the normal brief-only retry retain its work.
+			briefFailure = briefFailureClass(err)
+			applyRequest.Brief = nil
+			applyRequest.BriefFailureClass = briefFailure
+			applyRequest.BriefRetryAt = completedAt.Add(personSweepRetryDelay(attemptID,
+				lease.AttemptCount, 0, w.Config.RetryBase, w.Config.RetryMax))
+			apply, err = w.Sink.ApplyPersonSweep(ctx, applyRequest)
+		}
+		return err
+	})
 	if applyErr != nil {
 		return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
 			accounting.completedUsage, applyErr, resolvedAt)
@@ -1233,7 +1291,7 @@ func (w *Worker) holdLease(ctx context.Context, lease Lease) (context.Context, f
 			case <-leaseCtx.Done():
 				return
 			case <-ticker.C:
-				renewed, err := w.Store.RenewPersonSweep(leaseCtx, lease, w.Config.LeaseDuration)
+				renewed, err := w.workStore().RenewPersonSweep(leaseCtx, lease, w.Config.LeaseDuration)
 				if err == nil && renewed != nil {
 					lease = *renewed
 					continue
@@ -1272,7 +1330,7 @@ func (w *Worker) runPreparedWithLeaseHeartbeat(
 				result <- leaseHeartbeatResult{lease: current}
 				return
 			case <-ticker.C:
-				renewed, err := w.Store.RenewPersonSweep(heartbeatCtx, current, w.Config.LeaseDuration)
+				renewed, err := w.workStore().RenewPersonSweep(heartbeatCtx, current, w.Config.LeaseDuration)
 				if err != nil || renewed == nil {
 					select {
 					case <-stop:
@@ -1327,7 +1385,7 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 ) error {
 	after := int64(0)
 	for {
-		page, err := w.Store.ReconcilePersonSweepWorkContext(ctx, GapRequest{
+		page, err := w.workStore().ReconcilePersonSweepWorkContext(ctx, GapRequest{
 			ProgramFingerprint: ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint,
 			SourceLanes: profile.AllowedSources, AfterPersonID: after, PersonID: request.PersonID,
 			Limit: w.Config.WorkBatchSize, Now: now, BackstopInterval: w.Config.BackstopInterval,
@@ -1375,7 +1433,7 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 					// Other window failures belong to this person's attempt. The
 					// normal brief call records them without blocking extraction
 					// for everyone else in the run.
-					if _, err := w.Store.EnsurePersonSweepWork(ctx, personID, false); err != nil {
+					if _, err := w.workStore().EnsurePersonSweepWork(ctx, personID, false); err != nil {
 						return fmt.Errorf("publish person %d brief work: %w", personID, err)
 					}
 				}
@@ -1431,7 +1489,7 @@ func (w *Worker) finalizeFailure(ctx context.Context, lease Lease, attemptID str
 		w.Config.RetryBase, w.Config.RetryMax))
 	cleanupCtx, cancel := personSweepCleanupContext(ctx)
 	defer cancel()
-	err := w.Store.FinalizePersonSweepFailure(cleanupCtx, FailureFinalization{Lease: lease,
+	err := w.workStore().FinalizePersonSweepFailure(cleanupCtx, FailureFinalization{Lease: lease,
 		AttemptID: attemptID, Class: class, RetryAt: retryAt,
 		Reservations: append([]BudgetReservation(nil), reservations...),
 		Completed:    append([]CompletedUsage(nil), completed...), FinalizedAt: now})
@@ -1451,7 +1509,7 @@ func (w *Worker) finalizePreflightFailure(ctx context.Context, lease Lease, atte
 	var releaseErr error
 	for _, reservation := range reservations {
 		releaseErr = errors.Join(releaseErr,
-			w.Store.ReleasePersonSweepBudget(cleanupCtx, reservation))
+			w.workStore().ReleasePersonSweepBudget(cleanupCtx, reservation))
 	}
 	return w.finalizeFailure(ctx, lease, attemptID, reservations, completed,
 		errors.Join(cause, releaseErr), startedAt)
@@ -1463,7 +1521,7 @@ func (w *Worker) finalizePreflightFailure(ctx context.Context, lease Lease, atte
 func (w *Worker) deferAttempt(ctx context.Context, lease Lease, attemptID string, startedAt time.Time) error {
 	cleanupCtx, cancel := personSweepCleanupContext(ctx)
 	defer cancel()
-	if err := w.Store.DeferPersonSweepAttempt(cleanupCtx, lease, attemptID, w.now()); err != nil {
+	if err := w.workStore().DeferPersonSweepAttempt(cleanupCtx, lease, attemptID, w.now()); err != nil {
 		return w.finalizeFailure(ctx, lease, attemptID, nil, nil, err, startedAt)
 	}
 	return ErrPersonSweepDeferred
@@ -1480,7 +1538,7 @@ func (w *Worker) failClaim(ctx context.Context, lease Lease, attemptID string, c
 		w.Config.RetryBase, w.Config.RetryMax))
 	cleanupCtx, cancel := personSweepCleanupContext(ctx)
 	defer cancel()
-	if err := w.Store.FailPersonSweepWork(cleanupCtx, WorkFailure{Lease: lease,
+	if err := w.workStore().FailPersonSweepWork(cleanupCtx, WorkFailure{Lease: lease,
 		AttemptID: attemptID, Class: class, RetryAt: retryAt}); err != nil {
 		return errors.Join(cause, err)
 	}
@@ -1512,9 +1570,9 @@ func classifyPersonSweepFailure(err error) (FailureClass, time.Duration) {
 		return FailureBudget, 0
 	case errors.Is(err, ErrLeaseLost):
 		return FailureLeaseLost, 0
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), errors.Is(err, ErrOperationGateBusy):
 		return FailureTimeout, 0
-	case errors.Is(err, ErrInvalidStructuredOutput), errors.As(err, &invalid):
+	case errors.Is(err, ErrInvalidStructuredOutput), errors.Is(err, ErrPersonSweepSourceChanged), errors.As(err, &invalid):
 		return FailureInvalidOutput, 0
 	case errors.As(err, &provider):
 		if provider.StatusCode == http.StatusTooManyRequests {
