@@ -472,6 +472,9 @@ func canonicalReferences(refs []kataevidence.Reference) ([]kataevidence.Referenc
 		if err != nil {
 			return nil, err
 		}
+		if !kataevidence.IsRedactedIdentity(canonical.SourceIdentifier) || !kataevidence.IsRedactedIdentity(canonical.SourceMessageID) {
+			return nil, kataevidence.ErrInvalidReference
+		}
 		if id := kataevidence.ID(canonical); !seen[id] {
 			seen[id] = true
 			result = append(result, canonical)

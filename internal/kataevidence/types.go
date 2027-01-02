@@ -90,18 +90,22 @@ type DocbankReference struct {
 }
 
 // DocbankBinding is the retained Docbank delivery of one attachment: its
-// source tuple and occurrence key in Reference, and Docbank's identities.
+// redacted source tuple and occurrence key in Reference, and Docbank's
+// identities. LegacySourceDigest holds the unkeyed digest of the raw source
+// tuple so pre-redaction citations remain readable without keeping raw
+// identifiers on the binding.
 type DocbankBinding struct {
-	Reference        Reference
-	Revision         string
-	SourceID         string
-	SourceVersionID  string
-	SuppliedInputID  string
-	VaultUID         string
-	ContentVersionID string
-	ContentSHA256    string
-	Profile          string
-	Display          Display
+	Reference          Reference
+	LegacySourceDigest string
+	Revision           string
+	SourceID           string
+	SourceVersionID    string
+	SuppliedInputID    string
+	VaultUID           string
+	ContentVersionID   string
+	ContentSHA256      string
+	Profile            string
+	Display            Display
 }
 
 // Selector identifies a stored occurrence and either an exact range or a

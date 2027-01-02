@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json/v2"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/mediasubmit"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -207,9 +210,17 @@ func TestKataDocbankBindingDeliverySelection(t *testing.T) {
 				require.ErrorIs(err, kataevidence.ErrUnavailable)
 			} else {
 				require.NoError(err)
+				var secretHex string
+				require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key = 'kata_evidence_secret'`).Scan(&secretHex))
+				secret, err := hex.DecodeString(secretHex)
+				require.NoError(err)
+				redactedRef := ref
+				redactedRef.SourceIdentifier = kataevidence.RedactSourceIdentifier(secret, "signal")
+				redactedRef.SourceMessageID = kataevidence.RedactSourceMessageID(secret, "voice1")
 				assert.Equal(kataevidence.DocbankBinding{
-					Reference: ref,
-					Revision:  mapping.Revision, SourceID: "source-aaaa", SourceVersionID: "version", SuppliedInputID: inputID,
+					Reference:          redactedRef,
+					LegacySourceDigest: kataevidence.LegacySourceDigest("signal", "voice1"),
+					Revision:           mapping.Revision, SourceID: "source-aaaa", SourceVersionID: "version", SuppliedInputID: inputID,
 					VaultUID: "vault", ContentVersionID: "content", ContentSHA256: audio.Hash, Profile: mapping.ProcessingProfile,
 					Display: kataevidence.Display{Filename: "voice.wav"},
 				}, binding)
@@ -218,14 +229,15 @@ func TestKataDocbankBindingDeliverySelection(t *testing.T) {
 			case "content refresh", "revoked":
 				sources, err := f.Store.KataCitationSource(t.Context(), audio.MessageID, audio.AttachmentID)
 				require.NoError(err)
-				var renditions []kataevidence.Reference
+				var keys []string
 				for _, source := range sources {
 					if source.Kind == "docbank_rendition" {
-						renditions = append(renditions, source)
+						sourceKeys := kataevidence.SourceKeys(source)
+						keys = append(keys, sourceKeys[len(sourceKeys)-1])
 					}
 				}
-				require.Len(renditions, 1)
-				assert.Equal(kataevidence.SourceKeys(ref), kataevidence.SourceKeys(renditions[0]))
+				legacyKeys := kataevidence.SourceKeys(ref)
+				assert.Contains(keys, legacyKeys[len(legacyKeys)-1])
 			case "reused attachment":
 				sources, err := f.Store.KataCitationSource(t.Context(), audio.MessageID, audio.AttachmentID)
 				require.NoError(err)
@@ -235,4 +247,150 @@ func TestKataDocbankBindingDeliverySelection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKataEvidenceRedactsSourceIdentifiers(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		sourceType      string
+		identifier      string
+		sourceMessageID string
+		forbidden       []string
+	}{
+		{
+			name:            "whatsapp phone number",
+			sourceType:      "whatsapp",
+			identifier:      "+447700900123",
+			sourceMessageID: "wamid.HBgNNDQ3NzAwOTAwMTIz",
+			forbidden:       []string{"+447700900123", "447700900123", "wamid.HBgNNDQ3NzAwOTAwMTIz"},
+		},
+		{
+			name:            "email address",
+			sourceType:      "gmail",
+			identifier:      "owner.private@example.com",
+			sourceMessageID: "gmail-msg-987654",
+			forbidden:       []string{"owner.private@example.com", "gmail-msg-987654"},
+		},
+		{
+			name:            "telegram sender account ID",
+			sourceType:      "telegram",
+			identifier:      "tg-owner-10001",
+			sourceMessageID: "tg:chat-55555:from-777888999:msg-42",
+			forbidden:       []string{"tg-owner-10001", "777888999", "chat-55555"},
+		},
+		{
+			name:            "messenger chat folder name",
+			sourceType:      "messenger",
+			identifier:      "fb-owner-export",
+			sourceMessageID: "inbox/jordan_lee_987654/message_1.json#4",
+			forbidden:       []string{"fb-owner-export", "jordan_lee_987654"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			f := storetest.New(t)
+			src, err := f.Store.GetOrCreateSource(tc.sourceType, tc.identifier)
+			require.NoError(err)
+			convID, err := f.Store.EnsureConversation(t.Context(), src.ID, "thread-1", "Chat")
+			require.NoError(err)
+			msgID, err := f.Store.UpsertMessage(&store.Message{
+				SourceID:        src.ID,
+				ConversationID:  convID,
+				SourceMessageID: tc.sourceMessageID,
+				MessageType:     tc.sourceType,
+			})
+			require.NoError(err)
+			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("INSERT INTO message_bodies (message_id,body_text) VALUES (?,?)"), msgID, "Please send the revised budget by Friday.")
+			require.NoError(err)
+
+			svc := kataevidence.New(f.Store)
+			selector := kataevidence.Selector{Kind: "message", MessageID: msgID, Quote: "send the revised budget"}
+			prepared, err := svc.Prepare(t.Context(), []kataevidence.Selector{selector})
+			require.NoError(err)
+			ref := prepared[0].Reference
+			assert.True(kataevidence.IsRedactedIdentity(ref.SourceIdentifier))
+			assert.True(kataevidence.IsRedactedIdentity(ref.SourceMessageID))
+
+			encoded, err := json.Marshal(prepared[0])
+			require.NoError(err)
+			for _, raw := range tc.forbidden {
+				assert.NotContains(string(encoded), raw, "prepared evidence must not leak %q", raw)
+			}
+
+			// Re-preparing yields identical redacted identifiers and digests.
+			again, err := svc.Prepare(t.Context(), []kataevidence.Selector{selector})
+			require.NoError(err)
+			assert.Equal(prepared[0].ID, again[0].ID)
+			assert.Equal(prepared[0].Passage, again[0].Passage)
+			assert.Equal(ref.SourceIdentifier, again[0].Reference.SourceIdentifier)
+			assert.Equal(ref.SourceMessageID, again[0].Reference.SourceMessageID)
+
+			// Resolving the redacted reference succeeds, and row reuse with a
+			// different source_message_id is rejected.
+			resolved, err := svc.ResolveAround(t.Context(), ref, 0)
+			require.NoError(err)
+			assert.Equal(kataevidence.Available, resolved.State)
+
+			// Pre-redaction plain-text references stay readable and findable.
+			legacy := ref
+			legacy.SourceIdentifier = tc.identifier
+			legacy.SourceMessageID = tc.sourceMessageID
+			resolvedLegacy, err := svc.ResolveAround(t.Context(), legacy, 0)
+			require.NoError(err)
+			assert.Equal(kataevidence.Available, resolvedLegacy.State)
+
+			sources, err := f.Store.KataCitationSource(t.Context(), msgID, 0)
+			require.NoError(err)
+			var keys []string
+			for _, source := range sources {
+				keys = append(keys, kataevidence.SourceKeys(source)[0])
+			}
+			assert.Contains(keys, kataevidence.SourceKeys(ref)[0])
+			assert.Contains(keys, kataevidence.SourceKeys(legacy)[0])
+
+			// Mixed redacted/plain references are rejected.
+			mixed := ref
+			mixed.SourceMessageID = tc.sourceMessageID
+			resolvedMixed, err := svc.ResolveAround(t.Context(), mixed, 0)
+			require.NoError(err)
+			assert.Equal(kataevidence.Unavailable, resolvedMixed.State)
+
+			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET source_message_id=? WHERE id=?"), tc.sourceMessageID+"-reused", msgID)
+			require.NoError(err)
+			reused, err := svc.ResolveAround(t.Context(), ref, 0)
+			require.NoError(err)
+			assert.Equal(kataevidence.Unavailable, reused.State)
+		})
+	}
+
+	// Two archives with the exact same WhatsApp number produce different hashes
+	// because each archive generates its own secret in archive_metadata.
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	f1 := storetest.New(t)
+	f2 := storetest.New(t)
+	preparePhone := func(f *storetest.Fixture) kataevidence.Reference {
+		src, err := f.Store.GetOrCreateSource("whatsapp", "+447700900123")
+		requirements.NoError(err)
+		convID, err := f.Store.EnsureConversation(t.Context(), src.ID, "thread-1", "Chat")
+		requirements.NoError(err)
+		msgID, err := f.Store.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: convID, SourceMessageID: "msg-1", MessageType: "whatsapp"})
+		requirements.NoError(err)
+		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("INSERT INTO message_bodies (message_id,body_text) VALUES (?,?)"), msgID, "Budget due Friday")
+		requirements.NoError(err)
+		prepared, err := kataevidence.New(f.Store).Prepare(t.Context(), []kataevidence.Selector{{Kind: "message", MessageID: msgID, Quote: "Budget"}})
+		requirements.NoError(err)
+		return prepared[0].Reference
+	}
+	ref1 := preparePhone(f1)
+	ref2 := preparePhone(f2)
+	assertions.NotEqual(ref1.SourceIdentifier, ref2.SourceIdentifier)
+	assertions.NotEqual(ref1.SourceMessageID, ref2.SourceMessageID)
+
+	// A corrupt secret in archive_metadata fails closed instead of falling back to plain text.
+	_, err := f1.Store.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value = 'not-hex' WHERE key = 'kata_evidence_secret'`)
+	requirements.NoError(err)
+	_, err = kataevidence.New(f1.Store).Prepare(t.Context(), []kataevidence.Selector{{Kind: "message", MessageID: ref1.MessageID, Quote: "Budget"}})
+	requirements.ErrorIs(err, kataevidence.ErrArchiveUnavailable)
 }

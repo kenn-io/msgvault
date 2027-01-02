@@ -1,6 +1,7 @@
 package kataevidence
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -91,6 +92,52 @@ func Digest(domain string, fields ...string) string {
 		_, _ = io.WriteString(hash, strconv.Itoa(len(field))+":"+field)
 	}
 	return hex.EncodeToString(hash.Sum(nil))
+}
+
+const redactedIdentityPrefix = "hmac-sha256:"
+
+// KeyedDigest is the hex HMAC-SHA256 of a domain tag and fields, encoded with
+// the same length-prefixed framing as Digest.
+func KeyedDigest(key []byte, domain string, fields ...string) string {
+	mac := hmac.New(sha256.New, key)
+	for _, field := range append([]string{domain}, fields...) {
+		// An HMAC never fails to write.
+		_, _ = io.WriteString(mac, strconv.Itoa(len(field))+":"+field)
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// RedactSourceIdentifier hashes a source account identifier (such as a phone
+// number or email address) with an archive-local secret so Kata issues never
+// store the raw identifier.
+func RedactSourceIdentifier(secret []byte, value string) string {
+	return redactedIdentityPrefix + KeyedDigest(secret, "msgvault.kata.source-identifier.v1", value)
+}
+
+// RedactSourceMessageID hashes a source message ID (which can carry sender
+// account IDs or chat folder names) with an archive-local secret so Kata
+// issues never store the raw message ID.
+func RedactSourceMessageID(secret []byte, value string) string {
+	return redactedIdentityPrefix + KeyedDigest(secret, "msgvault.kata.source-message-id.v1", value)
+}
+
+// IsRedactedIdentity reports whether value has the hmac-sha256:<64-hex> format
+// produced by RedactSourceIdentifier and RedactSourceMessageID.
+func IsRedactedIdentity(value string) bool {
+	digest, ok := strings.CutPrefix(value, redactedIdentityPrefix)
+	return ok && len(digest) == 64 && strings.Trim(digest, "0123456789abcdef") == ""
+}
+
+// LegacySourceDigest hashes a raw source identifier and message ID so
+// ReadKataEvidenceSource can still match pre-redaction citations without
+// carrying raw identifiers on DocbankBinding.
+func LegacySourceDigest(sourceIdentifier, sourceMessageID string) string {
+	return Digest("msgvault.kata.legacy-source.v1", sourceIdentifier, sourceMessageID)
+}
+
+// IdentitiesEqual compares two identity strings in constant time.
+func IdentitiesEqual(a, b string) bool {
+	return hmac.Equal([]byte(a), []byte(b))
 }
 
 func validIdentity(s string) bool {

@@ -488,3 +488,42 @@ func TestDocbankRechecksVisibilityAndColdAbsence(t *testing.T) {
 		})
 	}
 }
+
+func TestDocbankReadAcceptsRedactedAndPreRedactionReferences(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newFakeDocbank()
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	f.binding.Reference.SourceIdentifier = kataevidence.RedactSourceIdentifier(secret, "+447700900123")
+	f.binding.Reference.SourceMessageID = kataevidence.RedactSourceMessageID(secret, "tg:99887766:voice1")
+	f.binding.LegacySourceDigest = kataevidence.LegacySourceDigest("+447700900123", "tg:99887766:voice1")
+
+	reader := kataevidence.NewDocbankReader(f, f, func(context.Context) (string, error) { return "destination", nil }, f.MediaRevision)
+	selector := kataevidence.Selector{Kind: "docbank_rendition", MessageID: 4, AttachmentID: 9, MaxChars: new(10)}
+	prepared, err := reader.LoadKataEvidenceSource(t.Context(), selector)
+	require.NoError(err)
+	assert.True(kataevidence.IsRedactedIdentity(prepared.Reference.SourceIdentifier))
+	assert.True(kataevidence.IsRedactedIdentity(prepared.Reference.SourceMessageID))
+	prepared.Reference.DocbankRendition.EndRune = 10
+
+	got, err := reader.ReadKataEvidenceSource(t.Context(), prepared.Reference)
+	require.NoError(err)
+	assert.True(strings.HasPrefix(got.Text, prepared.Text))
+
+	legacy := prepared.Reference
+	legacy.SourceIdentifier = "+447700900123"
+	legacy.SourceMessageID = "tg:99887766:voice1"
+	got, err = reader.ReadKataEvidenceSource(t.Context(), legacy)
+	require.NoError(err)
+	assert.True(strings.HasPrefix(got.Text, prepared.Text))
+
+	wrongLegacy := legacy
+	wrongLegacy.SourceIdentifier = "+447700900999"
+	_, err = reader.ReadKataEvidenceSource(t.Context(), wrongLegacy)
+	require.ErrorIs(err, kataevidence.ErrUnavailable)
+
+	mixed := prepared.Reference
+	mixed.SourceMessageID = "tg:99887766:voice1"
+	_, err = reader.ReadKataEvidenceSource(t.Context(), mixed)
+	require.ErrorIs(err, kataevidence.ErrUnavailable)
+}

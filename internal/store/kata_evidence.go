@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -14,6 +15,86 @@ import (
 	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
+const (
+	kataEvidenceSecretKey   = "kata_evidence_secret"
+	kataEvidenceSecretBytes = 32
+)
+
+// ErrKataEvidenceSecretCorrupt means the archive's stored secret for redacting
+// Kata evidence identifiers is present but not a valid 32-byte hex key.
+var ErrKataEvidenceSecretCorrupt = errors.New("kata evidence secret is corrupt")
+
+func decodeKataEvidenceSecret(raw string) ([]byte, error) {
+	if len(raw) != kataEvidenceSecretBytes*2 {
+		return nil, ErrKataEvidenceSecretCorrupt
+	}
+	secret, err := hex.DecodeString(raw)
+	if err != nil || len(secret) != kataEvidenceSecretBytes || hex.EncodeToString(secret) != raw {
+		return nil, ErrKataEvidenceSecretCorrupt
+	}
+	return secret, nil
+}
+
+// readKataEvidenceSecret reads the archive-local HMAC secret without mutating
+// the database. A missing secret reports found=false.
+func (s *Store) readKataEvidenceSecret(ctx context.Context) ([]byte, bool, error) {
+	var raw string
+	err := s.db.QueryRowContext(
+		ctx, s.Rebind(`SELECT value FROM archive_metadata WHERE key = ?`), kataEvidenceSecretKey,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read Kata evidence secret: %w", err)
+	}
+	secret, err := decodeKataEvidenceSecret(raw)
+	if err != nil {
+		return nil, false, fmt.Errorf("decode Kata evidence secret: %w", err)
+	}
+	return secret, true, nil
+}
+
+// ensureKataEvidenceSecret returns the archive-local HMAC secret, creating and
+// persisting one in archive_metadata on first use.
+func (s *Store) ensureKataEvidenceSecret(ctx context.Context) ([]byte, error) {
+	if secret, found, err := s.readKataEvidenceSecret(ctx); err != nil || found {
+		return secret, err
+	}
+	var secret []byte
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+		random := make([]byte, kataEvidenceSecretBytes)
+		if _, err := rand.Read(random); err != nil {
+			return fmt.Errorf("generate Kata evidence secret: %w", err)
+		}
+		candidate := hex.EncodeToString(random)
+		insertSQL := s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO archive_metadata (key, value) VALUES (?, ?)`)
+		if _, err := tx.ExecContext(ctx, insertSQL, kataEvidenceSecretKey, candidate); err != nil {
+			return fmt.Errorf("persist Kata evidence secret: %w", err)
+		}
+		var stored string
+		if err := tx.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key = ?`, kataEvidenceSecretKey).Scan(&stored); err != nil {
+			return fmt.Errorf("verify Kata evidence secret: %w", err)
+		}
+		decoded, err := decodeKataEvidenceSecret(stored)
+		if err != nil {
+			return fmt.Errorf("decode Kata evidence secret: %w", err)
+		}
+		secret = decoded
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return secret, nil
+}
+
+func redactKataReference(ref kataevidence.Reference, secret []byte) kataevidence.Reference {
+	ref.SourceIdentifier = kataevidence.RedactSourceIdentifier(secret, ref.SourceIdentifier)
+	ref.SourceMessageID = kataevidence.RedactSourceMessageID(secret, ref.SourceMessageID)
+	return ref
+}
+
 // LoadKataEvidenceSource reads a named representation of one live occurrence.
 // It never changes the active extraction or starts processing.
 func (s *Store) LoadKataEvidenceSource(ctx context.Context, selector kataevidence.Selector) (kataevidence.SourceRecord, error) {
@@ -21,10 +102,19 @@ func (s *Store) LoadKataEvidenceSource(ctx context.Context, selector kataevidenc
 	if err != nil {
 		return kataevidence.SourceRecord{}, err
 	}
-	return s.loadKataEvidenceSource(ctx, uid, selector)
+	secret, err := s.ensureKataEvidenceSecret(ctx)
+	if err != nil {
+		return kataevidence.SourceRecord{}, err
+	}
+	record, err := s.loadKataEvidenceSourceRaw(ctx, uid, selector)
+	if err != nil {
+		return record, err
+	}
+	record.Reference = redactKataReference(record.Reference, secret)
+	return record, nil
 }
 
-func (s *Store) loadKataEvidenceSource(ctx context.Context, uid string, selector kataevidence.Selector) (kataevidence.SourceRecord, error) {
+func (s *Store) loadKataEvidenceSourceRaw(ctx context.Context, uid string, selector kataevidence.Selector) (kataevidence.SourceRecord, error) {
 	var result kataevidence.SourceRecord
 	result.Reference = kataevidence.Reference{Version: kataevidence.Version, Kind: selector.Kind, ArchiveUID: uid, MessageID: selector.MessageID}
 	ref := &result.Reference
@@ -59,6 +149,8 @@ func (s *Store) loadKataEvidenceSource(ctx context.Context, uid string, selector
 // would be cited by, without reading bodies or extracted text: the message, or
 // the attachment as an extracted file and as each Docbank delivery of it.
 // Messages deleted at their source and revoked deliveries stay findable.
+// Returns both redacted and pre-redaction source tuples so lookup finds both
+// new and historical Kata issues; the returned references stay inside msgvault.
 func (s *Store) KataCitationSource(ctx context.Context, messageID, attachmentID int64) ([]kataevidence.Reference, error) {
 	uid, err := s.ArchiveUIDContext(ctx)
 	if err != nil {
@@ -69,8 +161,18 @@ func (s *Store) KataCitationSource(ctx context.Context, messageID, attachmentID 
 	if err := s.kataMessageSource(ctx, &ref, &display); err != nil {
 		return nil, err
 	}
+	secret, hasSecret, err := s.readKataEvidenceSecret(ctx)
+	if err != nil {
+		return nil, err
+	}
+	appendVariants := func(dst []kataevidence.Reference, raw kataevidence.Reference) []kataevidence.Reference {
+		if hasSecret {
+			dst = append(dst, redactKataReference(raw, secret))
+		}
+		return append(dst, raw)
+	}
 	if attachmentID == 0 {
-		return []kataevidence.Reference{ref}, nil
+		return appendVariants(nil, ref), nil
 	}
 	ref.AttachmentID = attachmentID
 	var refs []kataevidence.Reference
@@ -79,6 +181,7 @@ func (s *Store) KataCitationSource(ctx context.Context, messageID, attachmentID 
 	if err == nil {
 		file := ref
 		file.Kind, file.OccurrenceKey = "document_chunk", legacyDocumentOccurrenceKey(messageID, partKey, attachmentID)
+		// document_chunk citations were retired before source redaction.
 		refs = append(refs, file)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("read Kata attachment: %w", err)
@@ -91,6 +194,7 @@ func (s *Store) KataCitationSource(ctx context.Context, messageID, attachmentID 
 		return nil, fmt.Errorf("read Kata Docbank occurrences: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	var lastOccurrence string
 	for rows.Next() {
 		delivered := ref
 		delivered.Kind = "docbank_rendition"
@@ -98,8 +202,9 @@ func (s *Store) KataCitationSource(ctx context.Context, messageID, attachmentID 
 			return nil, fmt.Errorf("scan Kata Docbank occurrence: %w", err)
 		}
 		// Each destination keeps its own row for the same occurrence.
-		if last := len(refs) - 1; last < 0 || refs[last].OccurrenceKey != delivered.OccurrenceKey {
-			refs = append(refs, delivered)
+		if delivered.OccurrenceKey != lastOccurrence {
+			lastOccurrence = delivered.OccurrenceKey
+			refs = appendVariants(refs, delivered)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -131,6 +236,7 @@ func (s *Store) KataDocbankBinding(ctx context.Context, destination string, atta
 		return kataevidence.DocbankBinding{}, err
 	}
 	var occurred nullableTimestamp
+	var rawIdentifier, rawMessageID string
 	ref := &result.Reference
 	ref.Version, ref.Kind, ref.ArchiveUID, ref.AttachmentID = kataevidence.Version, "docbank_rendition", uid, attachmentID
 	// The producer hashes the source tuple; reconciliation revokes its older revisions.
@@ -146,7 +252,7 @@ func (s *Store) KataDocbankBinding(ctx context.Context, destination string, atta
 		  AND o.destination_key=? AND a.id=? AND o.retention_state='retained'
 		`), destination, attachmentID).Scan(&result.VaultUID, &result.ContentVersionID, &result.ContentSHA256,
 		&result.Revision, &result.SourceID, &result.SourceVersionID, &result.SuppliedInputID, &result.Profile,
-		&ref.MessageID, &ref.SourceType, &ref.SourceIdentifier, &ref.SourceMessageID, &ref.OccurrenceKey,
+		&ref.MessageID, &ref.SourceType, &rawIdentifier, &rawMessageID, &ref.OccurrenceKey,
 		&result.Display.Filename, &result.Display.ContainingTitle, &occurred)
 	if errors.Is(err, sql.ErrNoRows) {
 		return kataevidence.DocbankBinding{}, kataevidence.ErrUnavailable
@@ -157,13 +263,21 @@ func (s *Store) KataDocbankBinding(ctx context.Context, destination string, atta
 	if occurred.Valid {
 		result.Display.Timestamp = occurred.Time
 	}
-	if result.VaultUID == "" || result.ContentVersionID == "" || result.Revision == "" || result.SourceID == "" || result.SourceVersionID == "" || result.Profile == "supplied-transcript" && result.SuppliedInputID == "" {
+	if result.VaultUID == "" || result.ContentVersionID == "" || result.Revision == "" || result.SourceID == "" || result.SourceVersionID == "" || result.Profile == "supplied-transcript" && result.SuppliedInputID == "" ||
+		rawIdentifier == "" || strings.TrimSpace(rawMessageID) == "" {
 		return kataevidence.DocbankBinding{}, kataevidence.ErrUnavailable
 	}
+	secret, err := s.ensureKataEvidenceSecret(ctx)
+	if err != nil {
+		return kataevidence.DocbankBinding{}, err
+	}
+	ref.SourceIdentifier = kataevidence.RedactSourceIdentifier(secret, rawIdentifier)
+	ref.SourceMessageID = kataevidence.RedactSourceMessageID(secret, rawMessageID)
+	result.LegacySourceDigest = kataevidence.LegacySourceDigest(rawIdentifier, rawMessageID)
 	return result, nil
 }
 
-// kataMessageSource fills ref's source tuple and display from its message.
+// kataMessageSource fills ref's raw source tuple and display from its message.
 func (s *Store) kataMessageSource(ctx context.Context, ref *kataevidence.Reference, display *kataevidence.Display) error {
 	var occurred nullableTimestamp
 	var sourceMessageID sql.NullString
@@ -179,8 +293,9 @@ func (s *Store) kataMessageSource(ctx context.Context, ref *kataevidence.Referen
 	if err != nil {
 		return fmt.Errorf("read Kata evidence occurrence: %w", err)
 	}
-	// A citation names its source by this ID, so a message without one cannot be cited.
-	if !sourceMessageID.Valid || strings.TrimSpace(sourceMessageID.String) == "" {
+	// A citation names its source by account and message ID, so a message without
+	// either cannot be cited.
+	if ref.SourceIdentifier == "" || !sourceMessageID.Valid || strings.TrimSpace(sourceMessageID.String) == "" {
 		return kataevidence.ErrUnsupported
 	}
 	ref.SourceMessageID = sourceMessageID.String
@@ -206,14 +321,33 @@ func (s *Store) ReadKataEvidenceSource(ctx context.Context, ref kataevidence.Ref
 		return empty, kataevidence.ErrUnavailable
 	}
 	selector := kataevidence.Selector{Kind: ref.Kind, MessageID: ref.MessageID, AttachmentID: ref.AttachmentID}
-	record, err := s.loadKataEvidenceSource(ctx, uid, selector)
+	record, err := s.loadKataEvidenceSourceRaw(ctx, uid, selector)
 	if err != nil {
 		return empty, err
 	}
 	actual := record.Reference
-	if actual.SourceType != ref.SourceType ||
-		actual.SourceIdentifier != ref.SourceIdentifier || actual.SourceMessageID != ref.SourceMessageID ||
-		actual.OccurrenceKey != ref.OccurrenceKey {
+	if actual.SourceType != ref.SourceType || actual.OccurrenceKey != ref.OccurrenceKey {
+		return empty, kataevidence.ErrUnavailable
+	}
+	redactedID := kataevidence.IsRedactedIdentity(ref.SourceIdentifier)
+	redactedMsg := kataevidence.IsRedactedIdentity(ref.SourceMessageID)
+	switch {
+	case redactedID && redactedMsg:
+		secret, found, err := s.readKataEvidenceSecret(ctx)
+		if err != nil {
+			return empty, err
+		}
+		if !found ||
+			!kataevidence.IdentitiesEqual(ref.SourceIdentifier, kataevidence.RedactSourceIdentifier(secret, actual.SourceIdentifier)) ||
+			!kataevidence.IdentitiesEqual(ref.SourceMessageID, kataevidence.RedactSourceMessageID(secret, actual.SourceMessageID)) {
+			return empty, kataevidence.ErrUnavailable
+		}
+	case !redactedID && !redactedMsg:
+		// Pre-redaction citations stored raw identifiers; keep them readable via context.
+		if actual.SourceIdentifier != ref.SourceIdentifier || actual.SourceMessageID != ref.SourceMessageID {
+			return empty, kataevidence.ErrUnavailable
+		}
+	default:
 		return empty, kataevidence.ErrUnavailable
 	}
 	switch ref.Kind {
