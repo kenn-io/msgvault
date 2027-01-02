@@ -3689,6 +3689,13 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		apiwire.WriteError(w, http.StatusBadRequest, "missing_id", "Message id is required")
 		return
 	}
+	includeSenderClass := true
+	if parsed, present, err := apiwire.QueryBool(r, "include_sender_class"); err != nil {
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	} else if present {
+		includeSenderClass = parsed
+	}
 
 	msg, err := s.resolveCLIMessage(r, idStr)
 	if err != nil {
@@ -3711,12 +3718,14 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	from := ""
-	if len(msg.From) == 1 {
-		from = msg.From[0].Email
+	if includeSenderClass {
+		from := ""
+		if len(msg.From) == 1 {
+			from = msg.From[0].Email
+		}
+		msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
+		msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
 	}
-	msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
-	msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
 	if !s.maskMessageDetail(w, r, msg) {
 		return
 	}

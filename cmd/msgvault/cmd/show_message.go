@@ -88,7 +88,7 @@ func showHTTPMessage(cmd *cobra.Command, idStr string) (result error) {
 	defer func() { _ = s.Close() }()
 	defer reportSuccessfulCLIAction(cmd, s, "message_opened", "", "", &result)
 
-	msg, err := s.GetCLIMessage(cmd.Context(), idStr)
+	msg, err := s.GetCLIMessageWithOptions(cmd.Context(), idStr, showMessageJSON)
 	if errors.Is(err, store.ErrMessageNotFound) {
 		return notFoundMessageErr(idStr, err)
 	}
